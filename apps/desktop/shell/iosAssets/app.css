@@ -1,73 +1,285 @@
 :root {
   color-scheme: light dark;
-  --bg: #f6f7f9;
-  --surface: #ffffff;
-  --border: #dcdfe6;
-  --text: #1c1f24;
-  --muted: #5f6672;
-  --primary: #2563eb;
-  --danger: #dc2626;
+  --uiBgCanvas: #f7f7f8;
+  --uiBgSurface: #ffffff;
+  --uiBgNode: #ffffff;
+  --uiBgElevated: #ffffff;
+  --uiFillSubtle: rgba(24, 24, 27, 0.035);
+  --uiFillDefault: rgba(24, 24, 27, 0.06);
+  --uiFillStrong: rgba(24, 24, 27, 0.09);
+  --uiTextPrimary: #18181b;
+  --uiTextSecondary: #52525b;
+  --uiTextTertiary: #6b6b74;
+  --uiTextDisabled: #a1a1aa;
+  --uiBorderControl: #85858e;
+  --uiBorderDefault: #e0e0e4;
+  --uiBorderSubtle: #ececef;
+
+  --uiBrand: #ff3d24;
+  --uiBrandFill: #d02e19;
+  --uiBrandFillHover: #bd2815;
+  --uiBrandFillPressed: #b32512;
+  --uiBrandText: #d02e19;
+  --uiBrandTint: #fff4f2;
+  --uiBrandTintStrong: #fee9e5;
+
+  --uiDangerTint: #ffeff0;
+  --uiDangerTintHover: #fedfe2;
+  --uiDangerText: #a6344c;
+  --uiDangerIcon: #d14a65;
+  --uiWarningTint: #fef2e1;
+  --uiWarningText: #855904;
+  --uiWarningIcon: #ab7302;
+  --uiSuccessTint: #e8f9eb;
+  --uiSuccessText: #057836;
+  --uiSuccessIcon: #059a46;
+  --uiInfoTint: #ebf5ff;
+  --uiInfoText: #0465af;
+  --uiInfoIcon: #0683df;
+
+  --uiBackdrop: rgba(15, 15, 18, 0.36);
+  --uiShadowCard: 0 1px 3px rgba(15, 15, 18, 0.06), 0 1px 2px rgba(15, 15, 18, 0.04);
+  --uiShadowElevated: 0 12px 32px rgba(15, 15, 18, 0.14);
+  --uiRadiusSm: 8px;
+  --uiRadiusMd: 12px;
+  --uiRadiusLg: 16px;
+  --uiRadiusFull: 999px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111317;
-    --surface: #1b1e24;
-    --border: #2e333d;
-    --text: #eef1f5;
-    --muted: #9aa3b2;
-    --primary: #3b82f6;
-    --danger: #ef4444;
+    --uiBgCanvas: #181818;
+    --uiBgSurface: #1f1f21;
+    --uiBgNode: #27272a;
+    --uiBgElevated: #27272a;
+    --uiFillSubtle: rgba(255, 255, 255, 0.05);
+    --uiFillDefault: rgba(255, 255, 255, 0.08);
+    --uiFillStrong: rgba(255, 255, 255, 0.12);
+    --uiTextPrimary: #f4f4f5;
+    --uiTextSecondary: #b4b4bc;
+    --uiTextTertiary: #a3a3ac;
+    --uiTextDisabled: #5c5c64;
+    --uiBorderControl: #73737c;
+    --uiBorderDefault: #38383d;
+    --uiBorderSubtle: #2c2c30;
+
+    --uiBrand: #ff3d24;
+    --uiBrandFill: #d02e19;
+    --uiBrandFillHover: #da311b;
+    --uiBrandFillPressed: #c62b17;
+    --uiBrandText: #ff806b;
+    --uiBrandTint: #3b1c17;
+    --uiBrandTintStrong: #4c221b;
+
+    --uiDangerTint: #3b1d22;
+    --uiDangerTintHover: #4d252b;
+    --uiDangerText: #f7a3ad;
+    --uiDangerIcon: #ea808f;
+    --uiWarningTint: #382811;
+    --uiWarningText: #e4b572;
+    --uiWarningIcon: #d49838;
+    --uiSuccessTint: #153320;
+    --uiSuccessText: #8ed09c;
+    --uiSuccessIcon: #62bb78;
+    --uiInfoTint: #152d42;
+    --uiInfoText: #8cc3fc;
+    --uiInfoIcon: #60aaf3;
+
+    --uiBackdrop: rgba(0, 0, 0, 0.62);
+    --uiShadowCard: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --uiShadowElevated: 0 14px 36px rgba(0, 0, 0, 0.5);
   }
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
-  min-height: 100vh;
-  background: var(--bg);
-  color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-  padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px);
+  padding: 0;
+  height: 100%;
+  background: var(--uiBgCanvas);
+  color: var(--uiTextPrimary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
 }
 
-.shell {
-  max-width: 520px;
-  margin: 0 auto;
+[hidden],
+.hidden {
+  display: none !important;
+}
+
+.appShell {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  height: 100dvh;
+  min-height: 100vh;
+  overflow: hidden;
+  background: var(--uiBgCanvas);
 }
 
-.header {
+.inChatView .appHeader {
+  padding-bottom: 6px;
+}
+
+.appHeader {
+  flex-shrink: 0;
+  background: var(--uiBgSurface);
+  border-bottom: 1px solid var(--uiBorderSubtle);
+  padding: calc(env(safe-area-inset-top) + 10px) max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.appHeaderTop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
-.header h1 {
+.appBrandGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.appBrandMark {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBrand);
+  flex-shrink: 0;
+}
+
+.appBrand {
   margin: 0;
-  font-size: 22px;
+  font-size: 19px;
   font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--uiTextPrimary);
 }
 
-.badge {
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--muted);
-  background: var(--surface);
+.connectionPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  max-width: 65%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.connectionPillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiTextTertiary);
+  flex-shrink: 0;
+}
+
+.connectionPillOnline {
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+}
+
+.connectionPillOnline .statusDot {
+  background: var(--uiSuccessIcon);
+}
+
+.connectionPillOffline {
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+}
+
+.connectionPillOffline .statusDot {
+  background: var(--uiWarningIcon);
+}
+
+.connectionPillDisconnected {
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+}
+
+.appNav {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.navTabBtn {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.navTabActive {
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+  font-weight: 600;
+}
+
+.appMain {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.viewPanel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px max(14px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 24px) max(14px, env(safe-area-inset-left));
+}
+
+.viewPanelChat {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewContainer {
+  max-width: 640px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  background: var(--uiBgNode);
+  border-radius: var(--uiRadiusLg);
+  box-shadow: var(--uiShadowCard);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -78,13 +290,21 @@ body {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+  color: var(--uiTextPrimary);
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .muted {
   margin: 0;
   font-size: 14px;
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--uiTextSecondary);
   word-break: break-word;
 }
 
@@ -92,79 +312,168 @@ body {
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
-  min-height: 1.5em;
-  color: var(--primary);
+  color: var(--uiInfoText);
   word-break: break-word;
 }
 
 .noticeError {
-  color: var(--danger);
+  color: var(--uiDangerText);
 }
 
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
+}
+
+.formField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .fieldLabel {
   font-size: 13px;
-  color: var(--muted);
+  font-weight: 500;
+  color: var(--uiTextSecondary);
 }
 
-.select {
+.fieldHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--uiTextTertiary);
+}
+
+.select,
+.textInput,
+.textareaInput,
+.searchInput,
+.questionInput,
+.composerInput {
   width: 100%;
   min-height: 44px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
+  padding: 10px 12px;
+  border: 1px solid var(--uiBorderDefault);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font-family: inherit;
   font-size: 15px;
+  line-height: 1.4;
+}
+
+.textareaInput,
+.composerInput {
+  resize: vertical;
+  min-height: 52px;
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 44px;
-  min-width: 96px;
+  min-width: 72px;
   padding: 0 16px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 15px;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font-family: inherit;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.btn:disabled {
-  opacity: 0.5;
+.btn:hover:not(:disabled) {
+  background: var(--uiFillStrong);
 }
 
 .btnPrimary {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: var(--uiBrandFill);
   color: #ffffff;
+}
+
+.btnPrimary:hover:not(:disabled) {
+  background: var(--uiBrandFillHover);
+}
+
+.btnPrimary:active:not(:disabled) {
+  background: var(--uiBrandFillPressed);
 }
 
 .btnDanger {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #ffffff;
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
 }
 
-.deviceList {
+.btnDanger:hover:not(:disabled) {
+  background: var(--uiDangerTintHover);
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: none;
+  background-color: var(--uiBrandTintStrong);
+  box-shadow: 0 0 0 2px var(--uiBrandFill);
+}
+
+.btnPrimary:focus-visible {
+  background: var(--uiBrandFillPressed);
+}
+
+button:disabled,
+select:disabled,
+input:disabled,
+textarea:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+[aria-busy="true"] {
+  opacity: 0.72;
+  cursor: progress;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.badgeBrand {
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+}
+
+.deviceList,
+.botList {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .deviceItem {
@@ -172,29 +481,823 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  padding: 12px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+}
+
+.deviceItemActive {
+  background: var(--uiBrandTint);
 }
 
 .deviceMeta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
 }
 
+.deviceTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .deviceName {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
+  color: var(--uiTextPrimary);
   word-break: break-word;
 }
 
 .deviceSub {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--uiTextSecondary);
 }
 
-.hidden {
+.offlineBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+}
+
+.offlineBannerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.offlineBannerTitle {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.offlineBannerText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.offlineBannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.listToolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.listToolbarActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.botListItem {
+  display: block;
+}
+
+.botCard {
+  width: 100%;
+  min-height: 68px;
+  padding: 14px;
+  border: 0;
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiShadowCard);
+  color: var(--uiTextPrimary);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.botCard:hover {
+  background: var(--uiBgElevated);
+}
+
+.botCardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.botCardTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.botCardName {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--uiTextPrimary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.botRunningBadge {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.botCardTime {
+  font-size: 12px;
+  color: var(--uiTextTertiary);
+  flex-shrink: 0;
+}
+
+.botCardPreview {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--uiTextSecondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.listEmpty {
+  text-align: center;
+  padding: 24px 12px;
+}
+
+.infoList {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.infoRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--uiBorderSubtle);
+}
+
+.infoRow:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.infoRow dt {
+  font-size: 13px;
+  color: var(--uiTextSecondary);
+}
+
+.infoRow dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--uiTextPrimary);
+  text-align: right;
+  word-break: break-word;
+}
+
+.modalDialog {
+  width: min(92vw, 420px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiShadowElevated);
+}
+
+.modalDialog::backdrop {
+  background: var(--uiBackdrop);
+}
+
+.modalForm {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modalTitle {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.toastBar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 20px);
+  transform: translateX(-50%);
+  max-width: min(90vw, 420px);
+  padding: 10px 16px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiTextPrimary);
+  color: var(--uiBgSurface);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--uiShadowElevated);
+  z-index: 2100;
+  text-align: center;
+}
+
+.toastBarError {
+  background: var(--uiDangerText);
+  color: #ffffff;
+}
+
+/* Chat view (mounted by chatView.js) */
+.chatView {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--uiBgCanvas);
+  overflow: hidden;
+}
+
+.chatHeader {
+  flex-shrink: 0;
+  background: var(--uiBgSurface);
+  border-bottom: 1px solid var(--uiBorderSubtle);
+  padding: 8px max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chatHeaderMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chatBackBtn,
+.chatRefreshBtn {
+  min-width: 60px;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.chatTitleGroup {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chatTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chatStatusBadge {
+  flex-shrink: 0;
+}
+
+.chatStatusOffline {
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+}
+
+.chatStatusSyncing {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.chatStatusRunning {
+  background: var(--uiBrandTint);
+  color: var(--uiBrandText);
+}
+
+.chatModelBar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chatModelSelect {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.chatModelNotice {
+  font-size: 12px;
+}
+
+.chatBanner {
+  flex-shrink: 0;
+  padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.chatBannerOffline {
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+}
+
+.chatBannerDetached {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.chatNotice {
+  flex-shrink: 0;
+  padding: 4px max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
+  min-height: 0;
+}
+
+.chatNotice:empty {
   display: none;
+}
+
+.chatMessages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px max(14px, env(safe-area-inset-right)) 16px max(14px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chatEmpty {
+  text-align: center;
+  padding: 28px 12px;
+}
+
+.messageItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 92%;
+  padding: 12px 14px;
+  border-radius: var(--uiRadiusLg);
+  box-shadow: var(--uiShadowCard);
+}
+
+.messageUser {
+  align-self: flex-end;
+  background: var(--uiBrandTint);
+  color: var(--uiTextPrimary);
+}
+
+.messageAssistant {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 100%;
+  background: var(--uiBgNode);
+  color: var(--uiTextPrimary);
+}
+
+.messageMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.messageRole {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--uiTextSecondary);
+}
+
+.messageTime {
+  font-size: 11px;
+  color: var(--uiTextTertiary);
+}
+
+.messageBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 15px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.userMessageText {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.messageError {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+  font-size: 13px;
+}
+
+.markdownBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.markdownBody p {
+  margin: 0;
+}
+
+.markdownBody a {
+  color: var(--uiBrandText);
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.markdownBody code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--uiFillDefault);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.codeBlock {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillDefault);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.codeBlock code {
+  padding: 0;
+  background: transparent;
+}
+
+.thinkingBlock {
+  padding: 8px 10px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  font-size: 13px;
+  color: var(--uiTextSecondary);
+}
+
+.thinkingBlock summary {
+  cursor: pointer;
+  font-weight: 500;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.thinkingBody {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.toolCard {
+  padding: 10px 12px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  border: 1px solid var(--uiBorderSubtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.toolHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.toolName {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--uiTextPrimary);
+  word-break: break-all;
+}
+
+.toolStatus {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: var(--uiRadiusFull);
+  flex-shrink: 0;
+}
+
+.toolStatusRunning {
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+}
+
+.toolStatusDone {
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+}
+
+.toolStatusError {
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+}
+
+.toolArgsPreview,
+.toolResultText,
+.questionToolArgs,
+.textPreviewContent {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillDefault);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.toolResultBlock summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--uiTextSecondary);
+  padding: 4px 0;
+}
+
+.questionCard {
+  padding: 12px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiInfoTint);
+  border: 1px solid var(--uiBorderDefault);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.questionTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--uiTextPrimary);
+}
+
+.questionText {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--uiTextPrimary);
+  white-space: pre-wrap;
+}
+
+.questionForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.questionField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.questionChoiceGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.questionChoiceLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiBgSurface);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.questionOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.questionOptionBtn {
+  min-height: 44px;
+}
+
+.questionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.messageAttachments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attachmentThumbCard,
+.attachmentFileCard {
+  padding: 8px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  border: 1px solid var(--uiBorderSubtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.attachmentThumbImg {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  border-radius: var(--uiRadiusSm);
+  object-fit: contain;
+}
+
+.attachmentThumbHint {
+  font-size: 12px;
+  color: var(--uiTextTertiary);
+}
+
+.attachmentThumbCaption {
+  font-size: 12px;
+  color: var(--uiTextSecondary);
+  word-break: break-all;
+}
+
+.attachmentFileRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.attachmentFileName {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--uiTextPrimary);
+  word-break: break-all;
+}
+
+.attachmentPreviewBtn {
+  min-width: 64px;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.attachmentPlainBadge {
+  flex-shrink: 0;
+}
+
+.pendingSendCard {
+  align-self: flex-end;
+  width: 100%;
+  max-width: 92%;
+  padding: 12px 14px;
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pendingSendHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pendingSendBadge {
+  background: var(--uiBgSurface);
+  color: var(--uiWarningText);
+}
+
+.pendingSendText {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--uiTextPrimary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pendingSendActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chatComposer {
+  flex-shrink: 0;
+  background: var(--uiBgSurface);
+  border-top: 1px solid var(--uiBorderSubtle);
+  padding: 10px max(12px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 10px) max(12px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attachmentDraftList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attachmentDraftItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px 4px 10px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  font-size: 12px;
+}
+
+.attachmentDraftName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.attachmentDraftRemove {
+  min-width: 32px;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.composerRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.attachBtn,
+.sendBtn,
+.stopBtn {
+  min-width: 58px;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.composerInput {
+  flex: 1;
+  min-width: 0;
+  max-height: 140px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
 }
