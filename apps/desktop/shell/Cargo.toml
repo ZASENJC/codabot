@@ -44,6 +44,9 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "android")'.dependencies]
 coda-mobile = { path = "../../../crates/codaMobile" }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+coda-mobile = { path = "../../../crates/codaMobile", features = ["relay"] }
+
 [target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
 libc = "0.2"
 tempfile = "3"

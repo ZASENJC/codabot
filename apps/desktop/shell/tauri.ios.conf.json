@@ -1,0 +1,18 @@
+{
+  "productName": "Coda Bot",
+  "identifier": "com.coda.mobile",
+  "build": {
+    "frontendDist": "mobileAssets"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "iOS": {
+      "minimumSystemVersion": "15.0"
+    }
+  }
+}
