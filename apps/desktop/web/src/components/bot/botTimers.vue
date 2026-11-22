@@ -36,17 +36,20 @@
           <span v-if="timer.lastError" class="timerError">上次失败：{{ timer.lastError }}</span>
         </div>
         <el-switch :modelValue="timer.enabled" :loading="busyId === timer.id" :disabled="busyId !== undefined" :aria-label="`启用 ${timer.title}`" @change="toggle(timer, Boolean($event))" />
-        <el-button text circle :disabled="busyId !== undefined" :aria-label="`编辑 ${timer.title}`" @click="edit(timer)"><icon-pencil :size="16" /></el-button>
-        <el-button text circle class="dangerButton" :disabled="busyId !== undefined" :aria-label="`删除 ${timer.title}`" @click="remove(timer)"><icon-trash :size="16" /></el-button>
+        <actionButton iconOnly size="medium" compactTouch :disabled="busyId !== undefined" :aria-label="`编辑 ${timer.title}`" @click="edit(timer)"><icon-pencil :size="16" aria-hidden="true" /></actionButton>
+        <actionButton iconOnly size="medium" compactTouch class="dangerButton" :disabled="busyId !== undefined" :aria-label="`删除 ${timer.title}`" @click="remove(timer)"><icon-trash :size="16" aria-hidden="true" /></actionButton>
       </li>
     </ul>
     <p v-else class="dialogMessage">还没有例行任务。</p>
     <template #footer>
       <template v-if="draft">
-        <el-button :disabled="saving" @click="draft = undefined">返回</el-button>
-        <el-button type="primary" nativeType="submit" form="botTimerForm" :loading="saving" :disabled="!canSave">保存</el-button>
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="draft = undefined">返回</actionButton>
+        <actionButton variant="primary" size="medium" compactTouch nativeType="submit" form="botTimerForm" :loading="saving" :disabled="!canSave">保存</actionButton>
       </template>
-      <el-button v-else type="primary" @click="edit()"><icon-plus :size="16" />新建例行任务</el-button>
+      <actionButton v-else variant="primary" size="medium" compactTouch @click="edit()">
+        <icon-plus :size="16" aria-hidden="true" />
+        <span>新建例行任务</span>
+      </actionButton>
     </template>
   </el-dialog>
 </template>
@@ -56,6 +59,7 @@ import { computed, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
+import actionButton from "@/components/ui/actionButton.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { filterAndRankModels } from "@/lib/modelSearch";
@@ -210,9 +214,19 @@ async function remove(timer: BotTimer) {
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
-    .el-button { margin: 0; }
+    @media (pointer: coarse) {
+      gap: var(--uiSpace12);
+    }
+
     .timerIcon { flex-shrink: 0; color: var(--uiTextSecondary); }
-    .dangerButton { color: var(--uiDangerText); }
+    .dangerButton.actionButton {
+      color: var(--uiDangerText);
+
+      &:hover:not(:disabled),
+      &:focus-visible {
+        color: var(--uiDangerText);
+      }
+    }
 
     .timerText {
       display: flex;
