@@ -1,7 +1,7 @@
 <template>
   <section class="liteCoda" aria-label="Coda Cloud">
     <ol ref="timeline" class="timeline" aria-live="polite" :aria-busy="loading" @scroll="onTimelineScroll">
-      <li v-if="error" class="notice" role="alert">{{ error }} <el-button text size="small" @click="load">重试</el-button></li>
+      <li v-if="error" class="notice" role="alert">{{ error }} <actionButton compactTouch @click="load">重试</actionButton></li>
       <li v-else-if="!loading && !items.length" class="notice intro">
         <botAvatar neutral size="var(--heroSize)" />
         <p>我是 Coda Cloud，可以陪你聊天，也能生成图片、视频和音乐。生成结果保留 24 小时，请及时下载。</p>
@@ -50,9 +50,9 @@
           @focus="onInputFocus"
           @click="onInputClick"
           @keydown.enter.exact.prevent="send" />
-        <el-button class="sendButton" type="primary" circle nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId || chatRunning" aria-label="发送" title="发送">
-          <icon-arrow-up v-if="!sending" :size="16" />
-        </el-button>
+        <actionButton class="sendButton" variant="primary" iconOnly size="medium" compactTouch nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId || chatRunning" aria-label="发送" title="发送">
+          <icon-arrow-up :size="16" aria-hidden="true" />
+        </actionButton>
       </div>
     </form>
   </section>
@@ -63,6 +63,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { isMobile } from "@/lib/platform";
 import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
@@ -429,7 +430,7 @@ void load();
         &::placeholder { color: var(--uiTextTertiary); }
       }
 
-      .sendButton { flex-shrink: 0; width: 32px; height: 32px; }
+      .sendButton { flex-shrink: 0; }
     }
   }
 

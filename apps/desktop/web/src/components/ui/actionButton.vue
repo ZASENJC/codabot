@@ -1,5 +1,8 @@
 <template>
-  <button :type="nativeType ?? 'button'" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch, loading }]" :disabled="disabled || loading" :aria-busy="loading || undefined">
+  <a v-if="href" :href="href" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch }]">
+    <slot />
+  </a>
+  <button v-else :type="nativeType ?? 'button'" class="actionButton" :class="[variantClass, sizeClass, { iconOnly, compactTouch, loading }]" :disabled="disabled || loading" :aria-busy="loading || undefined">
     <icon-loader-2 v-if="loading" class="loadingIcon" :size="14" aria-hidden="true" />
     <slot v-if="!loading || !iconOnly" />
   </button>
@@ -10,6 +13,7 @@ import { computed } from "vue";
 import { IconLoader2 } from "@tabler/icons-vue";
 
 const props = defineProps<{
+  href?: string;
   nativeType?: "button" | "submit" | "reset";
   iconOnly?: boolean;
   primary?: boolean;
@@ -46,6 +50,7 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   font-size: var(--uiFontLabel);
   font-weight: 500;
   line-height: var(--uiLineLabel);
+  text-decoration: none;
   cursor: pointer;
   touch-action: manipulation;
   transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
