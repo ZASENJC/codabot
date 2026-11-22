@@ -15,7 +15,7 @@ export default router.post("/", validateFields({ directory: z.string().min(1).ma
   target.path = resolve(dirname(target.path), basename(resolve(source.directory, req.body.target)));
   const release = u.workspaceFile.lockWorkspaceFiles([source.path, target.path]);
   try {
-    u.workspaceLease.assertLease(source.directory, req.get("x-coda-lease"));
+    await u.workspaceLease.assertLease(source.directory, req.get("x-coda-lease"));
     await u.workspaceFile.renameWorkspaceFile(source.path, target.path);
   }
   finally { release(); }
