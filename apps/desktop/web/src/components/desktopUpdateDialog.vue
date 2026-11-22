@@ -48,28 +48,30 @@
       </div>
     </div>
     <template #footer>
-      <el-button @click="visible = false">关闭</el-button>
-      <el-button v-if="updateError && !snapshot?.installFailure && !updateInProgress" tag="a" class="footerLinkButton" :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
-      <el-button v-if="snapshot?.installFailure?.downloadUrl" tag="a" type="primary" class="footerLinkButton" :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</el-button>
-      <el-button v-else-if="snapshot?.updating && !working" type="primary" @click="triggerUpdateAction('read')">重新读取状态</el-button>
-      <el-button
+      <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">关闭</actionButton>
+      <actionButton v-if="updateError && !snapshot?.installFailure && !updateInProgress" variant="secondary" size="medium" compactTouch :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
+      <actionButton v-if="snapshot?.installFailure?.downloadUrl" variant="primary" size="medium" compactTouch :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
+      <actionButton v-else-if="snapshot?.updating && !working" variant="primary" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
+      <actionButton
         v-else-if="snapshot?.canUpdate && snapshot.updateAvailable"
-        :type="snapshot.updateReady ? 'danger' : 'primary'"
+        :variant="snapshot.updateReady ? 'danger' : 'primary'"
+        size="medium"
+        compactTouch
         :loading="working"
         @click="triggerUpdateAction(snapshot.updateReady ? 'apply' : 'download')">
         {{ snapshot.updateReady ? "重启并更新" : "下载更新" }}
-      </el-button>
-      <el-button
+      </actionButton>
+      <actionButton
         v-else-if="snapshot?.updateAvailable"
-        tag="a"
-        type="primary"
-        class="footerLinkButton"
+        variant="primary"
+        size="medium"
+        compactTouch
         :href="downloadPageUrl"
         target="_blank"
         rel="noopener noreferrer"
         @click="visible = false">
         下载新版安装包
-      </el-button>
+      </actionButton>
     </template>
   </el-dialog>
 </template>
@@ -84,6 +86,7 @@ import {
   IconCircleCheck,
   IconRefresh,
 } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import {
   desktopUpdateAction as action,
@@ -141,10 +144,6 @@ function triggerUpdateAction(nextAction: "read" | "check" | "download" | "apply"
 <style lang="scss" scoped>
 .loadingIcon {
   animation: spin 1.2s linear infinite;
-}
-
-.footerLinkButton {
-  text-decoration: none;
 }
 
 .updateResult {
