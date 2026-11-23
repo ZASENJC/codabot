@@ -22,7 +22,7 @@
       <botDetailBody :bot="bot" />
     </aside>
   </div>
-  <el-dialog v-else :modelValue="true" width="420px" alignCenter appendToBody @close="emit('close')">
+  <modalDialog v-else :modelValue="true" width="420px" alignCenter @close="emit('close')">
     <template #header="{ titleId, titleClass }">
       <button
         v-if="!bot.members && canEditAvatar"
@@ -38,7 +38,7 @@
       <span v-if="bot.members" class="dialogSubtitle">群聊 · {{ bot.members.length }} 位成员</span>
     </template>
     <botDetailBody :bot="bot" />
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -47,6 +47,7 @@ import { IconInfoCircle, IconX } from "@tabler/icons-vue";
 import { mobileConnection } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import botAvatar from "./botAvatar.vue";
 import botDetailBody from "./botDetailBody.vue";
 import { botMood, type BotSummary } from "./botState";

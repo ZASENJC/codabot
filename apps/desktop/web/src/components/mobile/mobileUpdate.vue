@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="mobileUpdateVisible" class="mobileUpdateDialog" width="420px" alignCenter appendToBody>
+  <modalDialog v-model="mobileUpdateVisible" class="mobileUpdateDialog" width="420px" alignCenter>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" :data-tone="available ? 'brand' : mobileUpdateError ? 'warning' : 'success'">
         <icon-download v-if="available" aria-hidden="true" />
@@ -29,13 +29,14 @@
       <actionButton v-if="available && update?.url" variant="primary" size="medium" compactTouch :href="update.url" target="_blank" rel="noopener noreferrer" @click="mobileUpdateVisible = false">下载新版</actionButton>
       <actionButton v-else-if="mobileUpdateError" variant="primary" size="medium" compactTouch :loading="mobileUpdateChecking" @click="retry">重新检查</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from "vue";
 import { IconAlertCircle, IconArrowRight, IconCircleCheck, IconDownload } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { checkMobileUpdate, mobileUpdate, mobileUpdateChecking, mobileUpdateError, mobileUpdateVisible } from "@/lib/mobileUpdate";
 
@@ -56,7 +57,7 @@ function retry() {
 </script>
 
 <style lang="scss">
-.el-dialog.mobileUpdateDialog {
+.modalDialogPanel.mobileUpdateDialog {
   .versionComparison {
     display: flex;
     align-items: center;

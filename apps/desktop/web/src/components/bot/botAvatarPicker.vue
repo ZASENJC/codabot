@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :modelValue="true" width="420px" alignCenter appendToBody @close="emit('close')">
+  <modalDialog :modelValue="true" width="420px" alignCenter @close="emit('close')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-photo /></span>
       <span :id="titleId" :class="titleClass">{{ bot ? `更换「${bot.name}」的头像` : "选择 Coda 头像" }}</span>
@@ -54,7 +54,7 @@
         </div>
       </div>
     </div>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -63,6 +63,7 @@ import { ElMessage } from "element-plus";
 import { IconCheck, IconPhoto, IconRefresh, IconUpload } from "@tabler/icons-vue";
 import { allBotAvatarIds, getBotPreset, isBuiltinBotAvatarId, isCustomBotAvatar, type BuiltinBotAvatarId } from "@coda/bot";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import botAvatar from "./botAvatar.vue";
 import { errorMessage, updateBotAvatar, type BotSummary } from "./botState";
 

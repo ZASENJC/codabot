@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="420px" alignCenter appendToBody>
+  <modalDialog v-model="visible" width="420px" alignCenter>
     <template #header="{ titleId, titleClass }">
       <span
         class="dialogBadge"
@@ -74,7 +74,7 @@
         下载新版安装包
       </actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -88,6 +88,7 @@ import {
   IconRefresh,
 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import progressBar from "@/components/ui/progressBar.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import {

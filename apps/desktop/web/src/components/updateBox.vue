@@ -1,10 +1,9 @@
 <template>
-  <el-dialog
+  <modalDialog
     v-model="visible"
     class="updateBox"
     width="520px"
     alignCenter
-    appendToBody
     destroyOnClose
     :showClose="false"
     :closeOnClickModal="false"
@@ -45,13 +44,14 @@
     <template #footer>
       <actionButton class="confirmButton" variant="primary" size="medium" compactTouch @click="visible = false">开始使用<icon-arrow-right :size="16" aria-hidden="true" /></actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from "vue";
 import { IconArrowRight, IconSparkles, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import statusTag from "@/components/ui/statusTag.vue";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import updateNotes from "./updateBox.md?raw";
@@ -87,8 +87,8 @@ const buildTiles = computed(() => {
 </script>
 
 <style lang="scss">
-.el-dialog.updateBox {
-  .el-dialog__header {
+.modalDialogPanel.updateBox {
+  .modalDialogHeader {
     .updateTitle {
       display: inline-flex;
       align-items: center;

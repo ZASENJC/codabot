@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" class="settingsDialog" width="600px" alignCenter appendToBody>
+  <modalDialog v-model="visible" class="settingsDialog" width="600px" alignCenter>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">设置</span>
@@ -52,7 +52,7 @@
         </div>
       </div>
     </div>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -62,6 +62,7 @@ import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { hostCapabilities } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
 import dotBadge from "@/components/ui/dotBadge.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   IconAdjustments,
   IconChevronDown,
@@ -284,7 +285,7 @@ onMounted(() => {
   window.addEventListener("coda:account-login", onAccountLogin);
   window.addEventListener("coda:open-providers", onOpenProviders);
 });
-// el-dialog 首次打开才渲染正文，ref 在那之后才有值。
+// modalDialog 首次打开才渲染正文，ref 在那之后才有值。
 watch(stageInner, (element, previous) => {
   if (previous) {
     stageObserver.unobserve(previous);
@@ -504,16 +505,16 @@ onBeforeUnmount(() => {
 </style>
 
 <style lang="scss">
-.settingsDialog.el-dialog {
+.settingsDialog.modalDialogPanel {
   // 正文左右各借 8px 内边距：可点击行的悬停底板（左右外扩 8px）与滑块端点圆钮落在内边距里，不算横向溢出。
-  .el-dialog__body {
+  .modalDialogBody {
     margin-inline: calc(var(--uiSpace8) * -1);
     padding-inline: var(--uiSpace8);
   }
 }
 
 // 设置里的内容区照常可滚动，但不显示任何滚动条。
-.settingsDialog.el-dialog {
+.settingsDialog.modalDialogPanel {
   &,
   * {
     scrollbar-width: none;

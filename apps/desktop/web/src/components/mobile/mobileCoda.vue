@@ -131,22 +131,22 @@
 
     <mobileConnect v-model="connectVisible" @openAccount="openSettingsPanel('account')" />
     <mobileUpdateDialog />
-    <el-dialog v-model="membersVisible" width="420px" appendToBody>
+    <modalDialog v-model="membersVisible" width="420px">
       <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-users /></span><span :id="titleId" :class="titleClass">群聊成员</span></template>
       <botDetailBody v-if="currentBot && membersVisible" :bot="currentBot" membersOnly />
-    </el-dialog>
-    <el-dialog v-model="libraryVisible" width="420px" appendToBody>
+    </modalDialog>
+    <modalDialog v-model="libraryVisible" width="420px">
       <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-books /></span><span :id="titleId" :class="titleClass">资料库</span></template>
       <botDetailBody v-if="currentBot && libraryVisible" :bot="currentBot" libraryOnly />
-    </el-dialog>
-    <el-dialog v-model="folderVisible" width="300px" appendToBody>
+    </modalDialog>
+    <modalDialog v-model="folderVisible" width="300px">
       <template #header="{ titleId, titleClass }"><span class="dialogBadge"><icon-folder /></span><span :id="titleId" :class="titleClass">移到分组</span></template>
       <div class="folderChoices">
         <button class="mobileRow" type="button" @click="move(null)">未分组</button>
         <button v-for="folder in folders" :key="folder.id" class="mobileRow" type="button" @click="move(folder.id)">{{ folder.name }}</button>
         <button class="mobileRow" type="button" @click="newFolder"><icon-plus :size="20" />新建分组</button>
       </div>
-    </el-dialog>
+    </modalDialog>
     <dailyUsage v-if="directory" ref="dailyUsageRef" :covered="screen !== 'list' && screen !== 'chat'" />
     <botAvatarPicker v-if="avatarTarget" :bot="avatarTarget" @close="avatarBot = undefined" />
     <botAvatarPicker
@@ -179,6 +179,7 @@ import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   botDirectory, botLastModel, botMood, botRequest, bots, createFolder, effectiveDockKeys, errorMessage, folders, isBotRunning, liveBotActivityLabel, loadBots, moveToFolder, nextFolderName,
   rememberBotModel, renameBot, reorderFolders, type BotSummary,

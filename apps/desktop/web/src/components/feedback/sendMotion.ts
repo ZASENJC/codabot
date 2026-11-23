@@ -20,8 +20,8 @@ function pose(y: number, rotate: number, scale: number): string {
 }
 
 export function foldIntoCard(dialog: HTMLElement | null | undefined, face: HTMLElement | null | undefined) {
-  const overlay = dialog?.closest<HTMLElement>(".el-overlay");
-  const wrapper = dialog?.closest<HTMLElement>(".el-overlay-dialog");
+  const overlay = dialog?.closest<HTMLElement>(".modalDialogOverlay");
+  const wrapper = overlay;
   if (!dialog || !face || !overlay || !wrapper || reducedMotion() || !duration("--uiDurationSlow")) return null;
   const slow = duration("--uiDurationSlow");
   const base = duration("--uiDurationBase");

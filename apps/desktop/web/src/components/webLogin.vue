@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="loginPrompt" class="webLogin" width="420px" alignCenter appendToBody @open="refreshNotice">
+  <modalDialog v-model="loginPrompt" class="webLogin" width="420px" alignCenter @open="refreshNotice">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-login /></span>
       <span :id="titleId" :class="titleClass">登录后继续</span>
@@ -19,7 +19,7 @@
         {{ busy ? "正在跳转…" : "登录" }}
       </actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -27,6 +27,7 @@ import { onBeforeUnmount, ref } from "vue";
 import { IconLogin } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import { localDirectorySupported } from "@/lib/browserCapabilities";
 import { clearFailureNotice, isRemoteTransitioning, loginPrompt, message, onSessionNotice, readFailureNotice, startLogin } from "@/lib/webSession";
 
