@@ -34,9 +34,9 @@
         </button>
       </div>
       <div class="inputBar">
-        <el-select v-model="modelId" class="modelSelect" filterable defaultFirstOption :filterMethod="onModelFilter" placeholder="搜索模型" aria-label="模型" :disabled="sending || !modelChoices.length" :noDataText="modelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :teleported="false" @keydown.esc.capture="modelQuery = ''" @visibleChange="onModelVisibleChange">
-          <el-option v-for="model in filteredModelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
-        </el-select>
+        <selectBox v-model="modelId" class="modelSelect" filterable defaultFirstOption :filterMethod="onModelFilter" placeholder="搜索模型" aria-label="模型" :disabled="sending || !modelChoices.length" :noDataText="modelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :teleported="false" @keydown.esc.capture="modelQuery = ''" @visibleChange="onModelVisibleChange">
+          <selectOption v-for="model in filteredModelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
+        </selectBox>
         <textarea
           ref="input"
           v-model="prompt"
@@ -64,6 +64,8 @@ import axios from "axios";
 import { ElMessage } from "element-plus";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import { isMobile } from "@/lib/platform";
 import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
@@ -410,7 +412,7 @@ void load();
         flex-shrink: 0;
         width: 168px;
 
-        :deep(.el-select__wrapper) { border-radius: var(--uiRadiusFull); background: var(--uiBgCanvas); box-shadow: none; }
+        :deep(.selectTrigger) { border-radius: var(--uiRadiusFull); background: var(--uiBgCanvas); box-shadow: none; }
       }
 
       .promptInput {

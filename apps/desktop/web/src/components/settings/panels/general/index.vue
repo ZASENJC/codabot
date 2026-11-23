@@ -30,15 +30,15 @@
         <span id="canvasEdgeColorTitle" class="settingRowTitle">节点连线高亮颜色</span>
       </div>
       <div class="settingRowControl">
-        <el-select
+        <selectBox
           class="edgeColorSelect"
           :modelValue="generalSettings.canvasEdgeColorMode"
           aria-label="节点连线颜色模式"
-          @change="value => updateGeneralSettings({ canvasEdgeColorMode: value })">
-          <el-option label="不使用高亮颜色" value="none" />
-          <el-option label="跟随主题色" value="theme" />
-          <el-option label="自选颜色" value="custom" />
-        </el-select>
+          @change="value => updateGeneralSettings({ canvasEdgeColorMode: value as 'none' | 'theme' | 'custom' })">
+          <selectOption label="不使用高亮颜色" value="none" />
+          <selectOption label="跟随主题色" value="theme" />
+          <selectOption label="自选颜色" value="custom" />
+        </selectBox>
         <label
           v-if="generalSettings.canvasEdgeColorMode === 'custom'"
           class="colorPickerSwatch"
@@ -63,6 +63,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import canvasShortcuts from "./canvasShortcuts.vue";
 import nodeMenuSettings from "./nodeMenuSettings.vue";

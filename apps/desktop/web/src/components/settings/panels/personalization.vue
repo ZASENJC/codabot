@@ -68,7 +68,7 @@
         <div class="settingRowDesc">{{ embeddingHint }}</div>
       </div>
       <div class="settingRowControl">
-        <el-select
+        <selectBox
           :modelValue="embeddingSelection"
           class="embeddingSelect"
           placeholder="不使用，只按关键词"
@@ -76,10 +76,10 @@
           :disabled="savingEmbedding || !memoryEnabled"
           aria-label="记忆检索的向量模型"
           @visibleChange="(open: boolean) => open && loadEmbeddingModels()"
-          @change="(value: string) => setEmbeddingModel(value)">
-          <el-option label="不使用，只按关键词" value="" />
-          <el-option v-for="model in embeddingOptions" :key="model.modelId" :label="`${model.label} · ${model.providerLabel}`" :value="model.modelId" />
-        </el-select>
+          @change="value => setEmbeddingModel(String(value))">
+          <selectOption label="不使用，只按关键词" value="" />
+          <selectOption v-for="model in embeddingOptions" :key="model.modelId" :label="`${model.label} · ${model.providerLabel}`" :value="model.modelId" />
+        </selectBox>
       </div>
     </div>
 
@@ -189,6 +189,8 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 

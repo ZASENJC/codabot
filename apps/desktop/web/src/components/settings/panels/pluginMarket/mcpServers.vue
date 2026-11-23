@@ -113,9 +113,13 @@
               <textInput v-model="form.name" :disabled="saving || testing" autocomplete="off" :maxlength="100" />
             </formField>
             <formField label="连接方式">
-              <el-select v-model="form.transport" :disabled="saving || testing" aria-label="MCP 连接方式">
-                <el-option v-for="(label, transport) in transportLabels" :key="transport" :value="transport" :label :disabled="transport === 'stdio' && !localSupported" />
-              </el-select>
+              <selectBox
+                :modelValue="form.transport"
+                :disabled="saving || testing"
+                aria-label="MCP 连接方式"
+                @update:modelValue="value => (form.transport = value as McpServerConfig['transport'])">
+                <selectOption v-for="(label, transport) in transportLabels" :key="transport" :value="transport" :label :disabled="transport === 'stdio' && !localSupported" />
+              </selectBox>
             </formField>
           </div>
           <template v-if="form.transport === 'stdio'">
@@ -230,6 +234,8 @@ import inlineAlert from "@/components/ui/inlineAlert.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import mcpImportForm from "./mcpImportForm.vue";
@@ -586,7 +592,7 @@ async function removeServer(server: McpServerConfig) {
       gap: var(--uiSpace16);
     }
 
-    .el-select {
+    .selectBox {
       width: 100%;
     }
 

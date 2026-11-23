@@ -374,20 +374,20 @@
               <div class="heroWorkspaceBar">
                 <span class="heroWorkspaceLabel">当前项目文件夹</span>
                 <div class="heroWorkspaceControls">
-                  <el-select
+                  <selectBox
                     v-if="dshState.workspaces.length"
                     :modelValue="currentWorkspaceId"
                     placeholder="选择项目文件夹"
                     size="default"
                     class="heroWorkspaceSelect"
                     aria-label="选择项目文件夹"
-                    @change="selectWorkspaceById">
-                    <el-option
+                    @change="selectWorkspaceById(String($event))">
+                    <selectOption
                       v-for="ws in dshState.workspaces"
                       :key="ws.workspaceId"
                       :label="`${ws.title} (${ws.path})`"
                       :value="ws.workspaceId" />
-                  </el-select>
+                  </selectBox>
                   <actionButton class="addFolderBtn" variant="secondary" size="medium" compactTouch @click="addWorkspaceFolder">
                     <icon-folder-plus :size="16" aria-hidden="true" />
                     <span>添加文件夹</span>
@@ -543,7 +543,7 @@
 
               <div class="composerToolbar">
                 <div class="composerLeftControls">
-                  <el-select
+                  <selectBox
                     v-if="availableModelOptions.length"
                     v-model="selectedModelKey"
                     size="small"
@@ -556,11 +556,11 @@
                     <template #prefix>
                       <modelIcon v-if="currentModelOption" :model="currentModelOption.model" :size="15" />
                     </template>
-                    <el-option-group
+                    <selectGroup
                       v-for="group in modelGroups"
                       :key="group.id"
                       :label="group.name">
-                      <el-option
+                      <selectOption
                         v-for="model in group.models"
                         :key="`${model.provider}:::${model.id}`"
                         :label="model.name || model.id"
@@ -571,11 +571,11 @@
                             <span class="modelScrollText">{{ model.name || model.id }}</span>
                           </span>
                         </div>
-                      </el-option>
-                    </el-option-group>
-                  </el-select>
+                      </selectOption>
+                    </selectGroup>
+                  </selectBox>
 
-                  <el-select
+                  <selectBox
                     v-if="currentReasoningEfforts.length"
                     v-model="selectedReasoningEffort"
                     size="small"
@@ -583,12 +583,12 @@
                     class="effortSelectControl"
                     aria-label="选择思考强度"
                     @change="handleModelChange">
-                    <el-option
+                    <selectOption
                       v-for="effort in currentReasoningEfforts"
                       :key="effort.id"
                       :label="effort.name || effort.id"
                       :value="effort.id" />
-                  </el-select>
+                  </selectBox>
 
                   <button
                     v-if="!accountInfo.signedIn && !dshState.accountModels"
@@ -711,14 +711,14 @@
               <div class="envInfoRow">
                 <span class="envInfoLabel">账号站点模型</span>
                 <div class="siteSwitchInline">
-                  <el-select
+                  <selectBox
                     :modelValue="currentSiteId"
                     size="small"
                     class="siteSelectControl"
                     aria-label="选择账号站点"
-                    @change="handleSiteSelectChange">
-                    <el-option v-for="(label, id) in tenantLabels" :key="id" :label="label" :value="id" />
-                  </el-select>
+                    @change="handleSiteSelectChange(String($event) as SiteId)">
+                    <selectOption v-for="(label, id) in tenantLabels" :key="id" :label="label" :value="id" />
+                  </selectBox>
                   <actionButton variant="secondary" compactTouch :loading="refreshingModels" @click="refreshAccountModels">
                     刷新模型
                   </actionButton>
@@ -883,6 +883,9 @@ import harnessPicker from "@/components/harnessPicker.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectGroup from "@/components/ui/selectGroup.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import { isBuiltinHarness, type LocalHarness } from "@/lib/codaWork";
 
 const piAgent = defineAsyncComponent(() => import("./piAgent.vue"));
@@ -3335,14 +3338,14 @@ onUnmounted(() => {
                 .modelSelectControl {
                   width: 220px;
 
-                  :deep(.el-select__wrapper) {
+                  :deep(.selectTrigger) {
                     min-height: 28px;
                     padding: 0 10px;
                     gap: var(--uiSpace6);
                     border-radius: var(--uiRadiusFull);
                   }
 
-                  :deep(.el-select__prefix) {
+                  :deep(.selectPrefix) {
                     display: inline-flex;
                     align-items: center;
                     flex-shrink: 0;
@@ -3352,7 +3355,7 @@ onUnmounted(() => {
                 .effortSelectControl {
                   width: 112px;
 
-                  :deep(.el-select__wrapper) {
+                  :deep(.selectTrigger) {
                     min-height: 28px;
                     padding: 0 10px;
                     gap: var(--uiSpace6);

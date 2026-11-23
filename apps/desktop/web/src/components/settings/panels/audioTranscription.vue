@@ -16,11 +16,17 @@
         <span v-if="!canConfigure && status" class="settingRowDesc">引擎与模型路径只能在执行设备本机配置。</span>
       </div>
       <div class="settingRowControl">
-        <el-select id="transcriptionEngine" v-model="draft.engine" class="engineSelect" :disabled="!canConfigure || saving" aria-label="转写引擎">
-          <el-option value="auto" label="自动（优先系统转写）" />
-          <el-option value="native" label="系统转写（macOS）" :disabled="status?.platform !== 'darwin'" />
-          <el-option value="whisper" label="Whisper 本机转写" />
-        </el-select>
+        <selectBox
+          id="transcriptionEngine"
+          :modelValue="draft.engine"
+          class="engineSelect"
+          :disabled="!canConfigure || saving"
+          aria-label="转写引擎"
+          @update:modelValue="value => (draft.engine = value as AudioTranscriptionConfig['engine'])">
+          <selectOption value="auto" label="自动（优先系统转写）" />
+          <selectOption value="native" label="系统转写（macOS）" :disabled="status?.platform !== 'darwin'" />
+          <selectOption value="whisper" label="Whisper 本机转写" />
+        </selectBox>
       </div>
     </div>
 
@@ -61,6 +67,8 @@ import axios from "axios";
 import type { AudioTranscriptionConfig, AudioTranscriptionStatus } from "@coda/contracts/desktop";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 
 const headers = { "x-coda-workspace": "1" };
 const status = ref<AudioTranscriptionStatus>();

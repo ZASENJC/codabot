@@ -5,7 +5,7 @@
       <span class="choiceText">{{ tool.question?.question }}</span>
     </div>
     <div v-if="waiting" class="choiceRow">
-      <el-select
+      <selectBox
         ref="choiceSelect"
         v-model="selected"
         class="choiceSelect"
@@ -15,14 +15,14 @@
         :disabled="submitting"
         :aria-label="tool.question?.question"
         @visibleChange="onSelectVisibleChange">
-        <el-option v-for="option in options" :key="option" :label="option" :value="option" />
-      </el-select>
+        <selectOption v-for="option in options" :key="option" :label="option" :value="option" />
+      </selectBox>
       <!-- 所选模型目录声明的生成参数；换模型时换成新模型的选项与默认值。 -->
       <div v-for="field in paramFields" :key="`${selected}:${field.field}`" class="paramItem">
         <span class="paramTitle">{{ field.title }}</span>
-        <el-select v-model="paramValues[field.field]" class="paramSelect" popperClass="modelChoicePopper" :disabled="submitting" :aria-label="field.title">
-          <el-option v-for="option in field.options" :key="option" :label="option" :value="option" />
-        </el-select>
+        <selectBox v-model="paramValues[field.field]" class="paramSelect" popperClass="modelChoicePopper" :disabled="submitting" :aria-label="field.title">
+          <selectOption v-for="option in field.options" :key="option" :label="option" :value="option" />
+        </selectBox>
       </div>
       <actionButton variant="primary" size="medium" compactTouch :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">生成</actionButton>
       <actionButton size="medium" compactTouch :loading="cancelling" :disabled="submitting" @click="answer(true)">取消</actionButton>
@@ -37,11 +37,13 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage, type ElSelect } from "element-plus";
+import { ElMessage } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import { isMobile } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
 import { botRequest, errorMessage } from "./botState";
@@ -50,7 +52,7 @@ import { botRequest, errorMessage } from "./botState";
 const { tool } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
 const scope = useAgentScope();
-const choiceSelect = ref<InstanceType<typeof ElSelect>>();
+const choiceSelect = ref<InstanceType<typeof selectBox>>();
 const options = computed(() => tool.question?.options ?? []);
 const selected = ref(options.value[0] ?? "");
 const submitting = ref(false);
@@ -68,7 +70,7 @@ function syncSelectPopper() {
   if (popperFrame) return;
   popperFrame = requestAnimationFrame(() => {
     popperFrame = 0;
-    choiceSelect.value?.tooltipRef?.updatePopper?.();
+    choiceSelect.value?.updatePosition();
   });
 }
 
