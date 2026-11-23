@@ -6,6 +6,7 @@ import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
 import { attachAccountVaultAuthority } from "@coda/server/desktopAccountVault";
 import { attachFileQueueAuthority } from "@coda/server/fileQueue";
+import { attachLanTlsAuthority } from "@coda/server/lanTls";
 import { setRuntimeHost } from "@coda/server/platform";
 import { attachPluginHostBridges } from "@coda/server/pluginHostBridges";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
@@ -54,8 +55,10 @@ const {
   providerVault,
   accountVault,
   relayAgent,
+  lanTls,
   providerProxyUrl,
   providerProxyToken,
+  internalAuthToken,
 } = JSON.parse(boot.value);
 if (
   type !== "boot"
@@ -66,13 +69,16 @@ if (
   || providerVault !== 1
   || (accountVault !== undefined && accountVault !== 0 && accountVault !== 1)
   || (relayAgent !== undefined && relayAgent !== 0 && relayAgent !== 1)
+  || (lanTls !== 0 && lanTls !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
+  || (internalAuthToken !== undefined && (typeof internalAuthToken !== "string" || internalAuthToken.length < 32))
 ) {
   throw new Error("桌面啟動握手無效");
 }
 const accountVaultEnabled = accountVault === 1;
 const relayAgentEnabled = relayAgent === 1;
+const lanTlsEnabled = lanTls === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
@@ -81,6 +87,9 @@ const fileQueueControl = attachFileQueueAuthority({ proxyUrl: providerProxyUrl, 
 const providerVaultControl = attachProviderVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const accountVaultControl = accountVaultEnabled
   ? attachAccountVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken, relayAgent: relayAgentEnabled })
+  : undefined;
+const lanTlsControl = lanTlsEnabled
+  ? attachLanTlsAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
   : undefined;
 const updates = updaterPipe(send);
 
@@ -104,6 +113,10 @@ void (async () => {
   try {
     for await (const line of messages) {
       const command = JSON.parse(line);
+      if (command.type === "ping" && (typeof command.id === "number" || typeof command.id === "string")) {
+        send({ type: "pong", id: command.id });
+        continue;
+      }
       updates.receive(command);
       if (bridges?.receive(command)) {
         continue;
@@ -129,6 +142,7 @@ void (async () => {
     fileQueueControl.close();
     providerVaultControl.close();
     accountVaultControl?.close();
+    lanTlsControl?.close();
     updates.close();
     if (!cleanup) process.exit(1);
     try { await cleanup(); } catch { console.error("桌面服務未完成收尾"); process.exit(1); }
@@ -157,7 +171,7 @@ const navigate = (port: number, remote: boolean) => {
 connection = await connect(app, data, resolve(assets, "mcp/stdio.js"), navigate, error => {
   console.error("設備連線切換失敗", error);
   process.exit(1);
-}, bindApplyResponse);
+}, bindApplyResponse, internalAuthToken);
 cleanup = async () => {
   stopBotScheduler();
   const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true)]);
@@ -183,6 +197,7 @@ app.locals.desktopVaultBridge = {
   proxyToken: providerProxyToken,
   accountVault: accountVaultEnabled,
   relayAgent: relayAgentEnabled,
+  lanTls: lanTlsEnabled,
 };
 startBotScheduler();
 navigate(connection.port, connection.remote);

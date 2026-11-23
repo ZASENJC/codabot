@@ -11,8 +11,26 @@
       <textInput id="botTimerPrompt" v-model="draft.prompt" type="textarea" :rows="4" maxlength="4000" showWordLimit :disabled="saving" />
       <span class="fieldLabel">时间</span>
       <segmentedRadio v-model="draft.kind" :options="scheduleKindOptions" :disabled="saving" aria-label="时间安排" />
-      <el-time-picker v-if="draft.kind === 'daily'" v-model="draft.time" format="HH:mm" valueFormat="HH:mm" :clearable="false" aria-label="每天的时间" :disabled="saving" />
-      <el-date-picker v-else-if="draft.kind === 'once'" v-model="draft.at" type="datetime" format="YYYY-MM-DD HH:mm" :clearable="false" aria-label="执行时间" :disabled="saving" />
+      <input
+        v-if="draft.kind === 'daily'"
+        class="nativePickerInput"
+        type="time"
+        :value="draft.time"
+        aria-label="每天的时间"
+        :disabled="saving"
+        @input="onTimeInput"
+        @change="onTimeInput"
+        @blur="onTimeBlur" />
+      <input
+        v-else-if="draft.kind === 'once'"
+        class="nativePickerInput"
+        type="datetime-local"
+        :value="formatDateTimeLocal(draft.at)"
+        aria-label="执行时间"
+        :disabled="saving"
+        @input="onDateTimeInput"
+        @change="onDateTimeInput"
+        @blur="onDateTimeBlur" />
       <div v-else class="intervalField">
         <span>每</span>
         <numberInput v-model="draft.minutes" :min="5" :max="10080" :step="5" aria-label="检查间隔（分钟）" :disabled="saving" />
@@ -112,6 +130,70 @@ watch(() => [bot.file, bot.modified] as const, async ([file]) => {
   } catch { /* 读取失败时退回最近选择的模型 */ }
 }, { immediate: true });
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function formatDateTimeLocal(date: Date): string {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function parseDateTimeLocal(value: string): Date | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  const seconds = match[6] ? Number(match[6]) : 0;
+  const parsed = new Date(year, month - 1, day, hours, minutes, seconds, 0);
+  if (
+    Number.isNaN(parsed.getTime())
+    || parsed.getFullYear() !== year
+    || parsed.getMonth() !== month - 1
+    || parsed.getDate() !== day
+    || parsed.getHours() !== hours
+    || parsed.getMinutes() !== minutes
+  ) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function onTimeInput(event: Event) {
+  if (!draft.value) return;
+  const value = (event.target as HTMLInputElement).value;
+  if (/^\d{2}:\d{2}$/.test(value)) {
+    draft.value.time = value;
+  }
+}
+
+function onTimeBlur(event: Event) {
+  if (!draft.value) return;
+  const input = event.target as HTMLInputElement;
+  if (!/^\d{2}:\d{2}$/.test(input.value)) {
+    input.value = draft.value.time;
+  }
+}
+
+function onDateTimeInput(event: Event) {
+  if (!draft.value) return;
+  const parsed = parseDateTimeLocal((event.target as HTMLInputElement).value);
+  if (parsed) {
+    draft.value.at = parsed;
+  }
+}
+
+function onDateTimeBlur(event: Event) {
+  if (!draft.value) return;
+  const input = event.target as HTMLInputElement;
+  if (!parseDateTimeLocal(input.value)) {
+    input.value = formatDateTimeLocal(draft.value.at);
+  }
+}
+
 function edit(timer?: BotTimer) {
   const schedule = timer?.schedule;
   draft.value = {
@@ -141,7 +223,7 @@ async function submit(timer: Omit<BotTimer, "id" | "modelId"> & { id?: string; m
 async function save() {
   const value = draft.value;
   if (!value || !canSave.value) return;
-  if (value.kind === "once" && value.at.getTime() <= Date.now()) return ElMessage.warning("执行时间需要晚于现在");
+  if (value.kind === "once" && (Number.isNaN(value.at.getTime()) || value.at.getTime() <= Date.now())) return ElMessage.warning("执行时间需要晚于现在");
   saving.value = true;
   try {
     await submit({ id: value.id, title: value.title.trim(), prompt: value.prompt.trim(), schedule: scheduleOf(value), enabled: value.enabled, modelId: value.modelId });
@@ -190,6 +272,46 @@ async function remove(timer: BotTimer) {
     color: var(--uiTextPrimary);
     font-size: var(--uiFontBodySm);
     font-weight: 500;
+  }
+
+  .nativePickerInput {
+    box-sizing: border-box;
+    height: 32px;
+    padding: 0 var(--uiSpace12);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    outline: none;
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    font-family: inherit;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    caret-color: var(--uiBrand);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+    &:hover:not(:disabled):not(:focus) {
+      background: var(--uiFillStrong);
+    }
+
+    &:focus:not(:disabled) {
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiShadowNode);
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    @media (max-width: 640px), (pointer: coarse) {
+      height: 40px;
+      font-size: max(16px, var(--uiFontBody));
+      line-height: var(--uiLineBody);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
   }
 
   .intervalField {

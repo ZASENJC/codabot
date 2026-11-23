@@ -20,13 +20,29 @@ use zeroize::Zeroizing;
 
 const service: &str = "app.codabot.scopedCredential.v1";
 const secretLimit: usize = 2500; // Fits the Windows 2560-byte credential blob with the binding prefix.
-#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+#[cfg(any(
+    feature = "offlineProviders",
+    feature = "desktopAccount",
+    feature = "lanTls"
+))]
 const maxChunkParts: u8 = 8;
-#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+#[cfg(any(
+    feature = "offlineProviders",
+    feature = "desktopAccount",
+    feature = "lanTls"
+))]
 const chunkPayloadLimit: usize = 2048;
-#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+#[cfg(any(
+    feature = "offlineProviders",
+    feature = "desktopAccount",
+    feature = "lanTls"
+))]
 const chunkedSecretLimit: usize = 16384; // 8 * 2048 B
-#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+#[cfg(any(
+    feature = "offlineProviders",
+    feature = "desktopAccount",
+    feature = "lanTls"
+))]
 const chunkedManifestMagic: &[u8; 16] = b"\x00CODA_CHUNKED_V1";
 const bodyLimit: usize = 2 * 1024 * 1024;
 static lookups: Semaphore = Semaphore::const_new(8);
@@ -171,6 +187,12 @@ impl Vault {
     pub(crate) fn desktopAccount(profile: &str, issuerHash: &str) -> Result<Self, VaultError> {
         Ok(Self {
             scope: scopeId(&["desktopAccount", profile, issuerHash])?,
+        })
+    }
+    #[cfg(feature = "lanTls")]
+    pub(crate) fn lanTls(profile: &str, kind: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["lanTls", profile, kind])?,
         })
     }
     pub fn plugin(
@@ -431,7 +453,11 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     fn entryPart(&self, handle: &CredentialHandle, index: u8) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);
         hash.update(&self.scope);
@@ -440,7 +466,11 @@ impl Vault {
         hash.update(&[index]);
         openEntry(&URL_SAFE_NO_PAD.encode(hash.finish().as_ref()))
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) fn bindRecordChunked(
         &self,
         origin: &str,
@@ -502,7 +532,11 @@ impl Vault {
         }
         Ok(handle)
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) fn loadChunked(
         &self,
         handle: &CredentialHandle,
@@ -548,7 +582,11 @@ impl Vault {
         }
         Ok(Zeroizing::new(payload.to_vec()))
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) fn authorizeRecordChunked(
         &self,
         handle: &CredentialHandle,
@@ -556,7 +594,11 @@ impl Vault {
     ) -> Result<(), VaultError> {
         self.loadChunked(handle, origin).map(drop)
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) fn removeChunked(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
         let mut firstErr: Option<VaultError> = None;
         let mainEntry = self.entry(handle)?;
@@ -597,7 +639,11 @@ impl Vault {
         }
         Ok(())
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) async fn bindRecordChunkedAsync(
         &self,
         origin: &str,
@@ -612,7 +658,11 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) async fn loadChunkedAsync(
         &self,
         handle: &CredentialHandle,
@@ -627,7 +677,11 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) async fn authorizeRecordChunkedAsync(
         &self,
         handle: &CredentialHandle,
@@ -642,7 +696,11 @@ impl Vault {
         .await
         .map_err(|_| VaultError::Unavailable)?
     }
-    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
     pub(crate) async fn removeChunkedAsync(
         &self,
         handle: &CredentialHandle,

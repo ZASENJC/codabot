@@ -16,6 +16,7 @@
     "./fileQueue": "./src/utils/workspace/fileQueueAuthority.ts",
     "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
     "./desktopAccountVault": "./src/utils/desktop/accountVaultAuthority.ts",
+    "./lanTls": "./src/utils/mobileLink/lanTlsAuthority.ts",
     "./pluginHostBridges": "./src/utils/plugins/hostBridges.ts"
   },
   "scripts": {
