@@ -81,10 +81,10 @@
 
     <transition name="mobilePageSlide">
       <section v-if="detailVisible && currentBot" class="mobileDetail mobilePage overlayPage" :class="{ isCovered: underlay !== 'detail' }" :inert="screen !== 'detail'" :aria-label="`${currentBot.name} 的详情`">
-        <header class="mobileHeader"><button type="button" class="mobileIconButton" aria-label="返回聊天" @click="goBack"><icon-chevron-left :size="26" /></button><span class="headerSpacer" /><el-dropdown trigger="click" :showArrow="false" @command="runCommand">
+        <header class="mobileHeader"><button type="button" class="mobileIconButton" aria-label="返回聊天" @click="goBack"><icon-chevron-left :size="26" /></button><span class="headerSpacer" /><dropdownMenu trigger="click" placement="bottom-end" @command="runCommand">
           <button class="mobileIconButton" type="button" aria-label="会话操作"><icon-dots :size="25" /></button>
-          <template #dropdown><el-dropdown-menu><el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item><el-dropdown-item v-if="!currentBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</el-dropdown-item><el-dropdown-item command="folder" :icon="IconFolder">移到分组</el-dropdown-item><el-dropdown-item v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" class="dangerItem">删除</el-dropdown-item></el-dropdown-menu></template>
-        </el-dropdown></header>
+          <template #dropdown><dropdownItem command="rename" :icon="IconPencil">重命名</dropdownItem><dropdownItem v-if="!currentBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</dropdownItem><dropdownItem command="folder" :icon="IconFolder">移到分组</dropdownItem><dropdownItem v-if="!currentBot.isDefault" command="remove" :icon="IconTrash" danger>删除</dropdownItem></template>
+        </dropdownMenu></header>
         <div class="detailScroll">
           <div class="detailHero">
             <button v-if="!currentBot.members && canEditAvatar" type="button" class="mobileAvatarTrigger" aria-label="更换头像" @click="avatarBot = currentBot.file">
@@ -177,6 +177,8 @@ import botChat from "@/components/bot/botChat.vue";
 import dailyUsage from "@/components/bot/dailyUsage.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
 import {
   botDirectory, botLastModel, botMood, botRequest, bots, createFolder, effectiveDockKeys, errorMessage, folders, isBotRunning, liveBotActivityLabel, loadBots, moveToFolder, nextFolderName,
   rememberBotModel, renameBot, reorderFolders, type BotSummary,
@@ -893,7 +895,6 @@ onBeforeUnmount(() => {
   .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar, > .createAvatarTrigger { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .actionButton { margin-top: var(--uiSpace16); min-height: 44px; } }
 }
 .folderChoices .mobileRow { min-height: 44px; }
-.el-dropdown-menu__item.dangerItem { color: var(--uiDangerText); }
 .el-notification.studioNotification { margin-top: env(safe-area-inset-top); cursor: pointer; white-space: pre-line; }
 @keyframes studioPulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .mobileCoda .badgeDot.isRunning { animation: none; } }

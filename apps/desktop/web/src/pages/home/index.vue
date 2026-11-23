@@ -32,15 +32,15 @@
     <assetLibraryDialog v-if="assetsMounted" v-model="assetsVisible" />
     <harnessPicker v-model="harnessPickerVisible" @select="openHarness" />
     <workspacePicker ref="relocationPicker" hideTrigger />
-    <el-dropdown ref="projectMenu" trigger="contextmenu" virtualTriggering :virtualRef="projectMenuAnchor" placement="bottom-start" :showArrow="false" @command="handleProjectCommand">
+    <dropdownMenu ref="projectMenu" trigger="contextmenu" virtualTriggering :virtualRef="projectMenuAnchor" placement="bottom-start" :menuLabel="projectMenuTarget?.name" @command="handleProjectCommand">
       <template #dropdown>
-        <el-dropdown-menu v-if="projectMenuTarget" :aria-label="projectMenuTarget.name">
-          <el-dropdown-item command="open" :icon="IconFolderOpen" :disabled="creating || opening">打开项目</el-dropdown-item>
-          <el-dropdown-item command="rename" :icon="IconEdit" divided>重命名</el-dropdown-item>
-          <el-dropdown-item command="remove" :icon="IconTrash" class="dangerAction">从列表移除</el-dropdown-item>
-        </el-dropdown-menu>
+        <template v-if="projectMenuTarget">
+          <dropdownItem command="open" :icon="IconFolderOpen" :disabled="creating || opening">打开项目</dropdownItem>
+          <dropdownItem command="rename" :icon="IconEdit" divided>重命名</dropdownItem>
+          <dropdownItem command="remove" :icon="IconTrash" danger>从列表移除</dropdownItem>
+        </template>
       </template>
-    </el-dropdown>
+    </dropdownMenu>
   </div>
 </template>
 
@@ -48,7 +48,6 @@
 import axios from "axios";
 import { storeToRefs } from "pinia";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
-import type { ElDropdown } from "element-plus";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -71,6 +70,8 @@ import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
 import harnessPicker from "@/components/harnessPicker.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import { isBuiltinHarness, isCodaWorkModule, type LocalHarness } from "@/lib/codaWork";
 import { drawDialogFrom, expandIntoPage } from "./dockMotion";
 import bg from "@/pages/hello/bg.vue";
@@ -216,7 +217,8 @@ watch([creating, opening], ([creating, opening]) => {
 const sortedProjects = computed(() => [...projectList.value].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt));
 
 // 项目右键菜单：幻灯片与排列共用，操作与卡片右上角按钮一致。
-const projectMenu = ref<InstanceType<typeof ElDropdown>>();
+type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
+const projectMenu = ref<DropdownMenuHandle>();
 const projectMenuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const projectMenuTarget = shallowRef<Project>();
 async function openProjectMenu(event: MouseEvent, project: Project) {
@@ -227,7 +229,7 @@ async function openProjectMenu(event: MouseEvent, project: Project) {
   await nextTick();
   projectMenu.value?.handleOpen();
 }
-function handleProjectCommand(command: string) {
+function handleProjectCommand(command: unknown) {
   const project = projectMenuTarget.value;
   if (!project) return;
   if (command === "open") void openProject(project);
@@ -391,6 +393,4 @@ async function createProject(name?: string) {
 .homeView-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
 .homeView-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit); }
 .homeView-enter-from, .homeView-leave-to { opacity: 0; }
-
-:global(.el-dropdown-menu__item.dangerAction) { color: var(--uiDangerText); }
 </style>

@@ -3,18 +3,16 @@
     <div class="shortcutHeader">
       <span id="canvasShortcutsTitle" class="settingSubTitle">工作台快捷键</span>
       <div class="shortcutActions">
-        <el-dropdown trigger="click" @command="changeBindMode" @visibleChange="bindModeVisible = $event">
-          <el-button text aria-label="快捷键绑定方式">
+        <dropdownMenu trigger="click" @command="changeBindMode" @visibleChange="bindModeVisible = $event">
+          <actionButton size="medium" compactTouch aria-label="快捷键绑定方式">
             {{ bindMode === 'listen' ? '按键录制' : '手动填写' }}
             <component :is="bindModeVisible ? IconChevronUp : IconChevronDown" :size="14" aria-hidden="true" />
-          </el-button>
+          </actionButton>
           <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="listen" :icon="IconKeyboard">按键录制</el-dropdown-item>
-              <el-dropdown-item command="input" :icon="IconEdit">手动填写</el-dropdown-item>
-            </el-dropdown-menu>
+            <dropdownItem command="listen" :icon="IconKeyboard">按键录制</dropdownItem>
+            <dropdownItem command="input" :icon="IconEdit">手动填写</dropdownItem>
           </template>
-        </el-dropdown>
+        </dropdownMenu>
         <actionButton size="medium" compactTouch @click="resetShortcuts"><icon-restore :size="14" aria-hidden="true" />恢复默认</actionButton>
       </div>
     </div>
@@ -74,6 +72,8 @@ import { IconRestore, IconChevronDown, IconChevronUp, IconKeyboard, IconEdit, Ic
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isShortcutAllowed, normalizeShortcut, type CanvasShortcutAction } from "@coda/workbench/canvasShortcuts";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
 import keyInput from "./keyInput.vue";
 
 const bindMode = ref<"listen" | "input">("listen");
@@ -142,14 +142,6 @@ function resetShortcuts() {
       display: flex;
       align-items: center;
       gap: var(--uiSpace4);
-
-      .el-button {
-        margin-left: 0;
-
-        svg {
-          margin-left: var(--uiSpace4);
-        }
-      }
     }
   }
 

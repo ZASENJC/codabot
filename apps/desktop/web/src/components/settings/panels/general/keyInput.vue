@@ -36,26 +36,28 @@
         </span>
       </button>
       <!-- 行尾固定一个 28 的位置：可选「无需按键」时是下拉箭头（菜单里已有取消绑定），否则是清除按钮，未绑定时只占位。 -->
-      <el-button
+      <actionButton
         v-if="!allowNone"
         class="clearButton"
         :style="draft ? undefined : { visibility: 'hidden' }"
-        text
-        :icon="IconX"
+        iconOnly
+        compactTouch
         :disabled="disabled || !draft"
         :aria-label="`清除${label}`"
         title="取消绑定"
-        @click="setBinding('')" />
+        @click="setBinding('')">
+        <icon-x :size="14" aria-hidden="true" />
+      </actionButton>
     </template>
-    <el-dropdown v-if="allowNone" class="bindingOptions" :disabled="disabled" trigger="click" @command="setBinding" @visibleChange="optionsVisible = $event">
-      <el-button text :icon="optionsVisible ? IconChevronUp : IconChevronDown" :disabled="disabled" :aria-label="`设置${label}`" title="无需按键或取消绑定" />
+    <dropdownMenu v-if="allowNone" class="bindingOptions" :disabled="disabled" trigger="click" @command="setBinding" @visibleChange="optionsVisible = $event">
+      <actionButton class="optionsButton" iconOnly compactTouch :disabled="disabled" :aria-label="`设置${label}`" title="无需按键或取消绑定">
+        <component :is="optionsVisible ? IconChevronUp : IconChevronDown" :size="14" aria-hidden="true" />
+      </actionButton>
       <template #dropdown>
-        <el-dropdown-menu>
-          <el-dropdown-item command="None">无需按键</el-dropdown-item>
-          <el-dropdown-item command="">取消绑定</el-dropdown-item>
-        </el-dropdown-menu>
+        <dropdownItem command="None">无需按键</dropdownItem>
+        <dropdownItem command="">取消绑定</dropdownItem>
       </template>
-    </el-dropdown>
+    </dropdownMenu>
   </div>
 </template>
 
@@ -63,6 +65,9 @@
 import { ref, watch } from "vue";
 import { IconX, IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import { getShortcutBindings, isModifierShortcut, shortcutFromEvent, shortcutLabel } from "@coda/workbench/canvasShortcuts";
+import actionButton from "@/components/ui/actionButton.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
 
 const { code, mode, label, hold = false, disabled = false, allowNone = false } = defineProps<{
   code: string; mode: "listen" | "input"; label: string; hold?: boolean; disabled?: boolean; allowNone?: boolean;
@@ -197,7 +202,7 @@ function setBinding(value: string) {
     }
   }
 
-  .clearButton {
+  .clearButton.actionButton {
     flex-shrink: 0;
     width: 28px;
     height: 28px;
@@ -209,7 +214,7 @@ function setBinding(value: string) {
   .bindingOptions {
     flex-shrink: 0;
 
-    .el-button {
+    .optionsButton {
       width: 28px;
       height: 28px;
       padding: 0;
@@ -222,7 +227,7 @@ function setBinding(value: string) {
   }
 
   @media (pointer: coarse) {
-    .clearButton {
+    .clearButton.actionButton {
       opacity: 1;
     }
   }

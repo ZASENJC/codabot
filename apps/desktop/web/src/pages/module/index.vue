@@ -326,7 +326,7 @@
                 <span class="titleText">新对话</span>
               </span>
 
-              <el-dropdown
+              <dropdownMenu
                 v-if="dshState.workspaces.length"
                 trigger="click"
                 @command="handleWorkspaceSwitch">
@@ -336,22 +336,20 @@
                   <icon-chevron-down :size="12" aria-hidden="true" />
                 </button>
                 <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item
-                      v-for="ws in dshState.workspaces"
-                      :key="ws.workspaceId"
-                      :command="ws.workspaceId"
-                      :class="{ 'is-selected': currentWorkspaceId === ws.workspaceId }">
-                      <icon-folder :size="15" aria-hidden="true" />
-                      <span>{{ ws.title }}</span>
-                    </el-dropdown-item>
-                    <el-dropdown-item divided command="__add__">
-                      <icon-folder-plus :size="15" aria-hidden="true" />
-                      <span>添加项目文件夹…</span>
-                    </el-dropdown-item>
-                  </el-dropdown-menu>
+                  <dropdownItem
+                    v-for="ws in dshState.workspaces"
+                    :key="ws.workspaceId"
+                    :command="ws.workspaceId"
+                    :selected="currentWorkspaceId === ws.workspaceId">
+                    <icon-folder :size="15" aria-hidden="true" />
+                    <span>{{ ws.title }}</span>
+                  </dropdownItem>
+                  <dropdownItem divided command="__add__">
+                    <icon-folder-plus :size="15" aria-hidden="true" />
+                    <span>添加项目文件夹…</span>
+                  </dropdownItem>
                 </template>
-              </el-dropdown>
+              </dropdownMenu>
               <button v-else class="workspacePill" type="button" @click="addWorkspaceFolder">
                 <icon-folder-plus :size="13" aria-hidden="true" />
                 <span>添加项目文件夹</span>
@@ -883,6 +881,8 @@ import messageMarkdown from "@/components/messageMarkdown.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import harnessPicker from "@/components/harnessPicker.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
 import { isBuiltinHarness, type LocalHarness } from "@/lib/codaWork";
 
 const piAgent = defineAsyncComponent(() => import("./piAgent.vue"));

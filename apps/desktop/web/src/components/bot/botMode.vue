@@ -66,38 +66,38 @@
     <dailyUsage v-if="directory" ref="dailyUsageRef" v-model:printing="usagePrinting" />
     <workspacePicker v-if="hostCapabilities.agentTools" ref="workspacePickerRef" hideTrigger />
     <userMenu coda />
-    <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :showArrow="false" @command="runCommand" @visibleChange="menuOpen = $event">
+    <dropdownMenu ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="top" :menuLabel="menuBot ? menuBot.name : menuTarget?.kind === 'bots' ? `已选 ${menuTarget.files.length} 项` : menuTarget?.kind === 'folder' ? menuTarget.folder.name : undefined" @command="runCommand" @visibleChange="menuOpen = $event">
       <template #dropdown>
-        <el-dropdown-menu v-if="menuBot" :aria-label="menuBot.name">
-          <el-dropdown-item command="rename" :icon="IconPencil">重命名</el-dropdown-item>
-          <el-dropdown-item command="detail" :icon="IconInfoCircle">详情</el-dropdown-item>
-          <el-dropdown-item v-if="!menuBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</el-dropdown-item>
-          <el-dropdown-item command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</el-dropdown-item>
-          <el-dropdown-item v-if="!menuBot.members && hostCapabilities.agentTools" command="bindWorkspace" :icon="IconFolder">{{ menuBot.workspace ? `更换工作区（${workspaceDisplayName(menuBot.workspace)}）` : "绑定工作区" }}</el-dropdown-item>
-          <el-dropdown-item v-if="!menuBot.members && menuBot.workspace && hostCapabilities.agentTools" command="clearWorkspace" :icon="IconFolderOff">解绑工作区</el-dropdown-item>
-          <el-dropdown-item v-for="(folder, index) in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare" :divided="index === 0">移到「{{ folder.name }}」</el-dropdown-item>
-          <el-dropdown-item command="newFolder" :icon="IconFolderPlus" :divided="!otherFolders.length">新建分组</el-dropdown-item>
-          <el-dropdown-item v-if="menuFolder" command="leaveFolder" :icon="IconFolderMinus">移出「{{ menuFolder.name }}」</el-dropdown-item>
-          <el-dropdown-item v-if="!menuBot.isDefault" command="remove" :icon="IconTrash" divided class="dangerItem">删除</el-dropdown-item>
-        </el-dropdown-menu>
-        <el-dropdown-menu v-else-if="menuTarget?.kind === 'bots'" :aria-label="`已选 ${menuTarget.files.length} 项`">
-          <el-dropdown-item v-for="folder in folders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare">移到「{{ folder.name }}」</el-dropdown-item>
-          <el-dropdown-item command="newFolder" :icon="IconFolderPlus">新建分组</el-dropdown-item>
-          <el-dropdown-item v-if="menuTarget.files.some(folderOf)" command="leaveFolder" :icon="IconFolderMinus">移出分组</el-dropdown-item>
-          <el-dropdown-item v-if="batchRemovable.length" command="remove" :icon="IconTrash" divided class="dangerItem">删除 {{ batchRemovable.length }} 项</el-dropdown-item>
-        </el-dropdown-menu>
-        <el-dropdown-menu v-else-if="menuTarget?.kind === 'folder'" :aria-label="menuTarget.folder.name">
-          <el-dropdown-item command="folderRename" :icon="IconPencil">重命名分组</el-dropdown-item>
-          <el-dropdown-item command="folderRemove" :icon="IconFolderOpen">解散分组</el-dropdown-item>
-        </el-dropdown-menu>
+        <template v-if="menuBot">
+          <dropdownItem command="rename" :icon="IconPencil">重命名</dropdownItem>
+          <dropdownItem command="detail" :icon="IconInfoCircle">详情</dropdownItem>
+          <dropdownItem v-if="!menuBot.members && canEditAvatar" command="avatar" :icon="IconPhoto">更换头像</dropdownItem>
+          <dropdownItem command="timers" :icon="IconClock">例行任务{{ menuBot.timers.length ? `（${menuBot.timers.length}）` : "" }}</dropdownItem>
+          <dropdownItem v-if="!menuBot.members && hostCapabilities.agentTools" command="bindWorkspace" :icon="IconFolder">{{ menuBot.workspace ? `更换工作区（${workspaceDisplayName(menuBot.workspace)}）` : "绑定工作区" }}</dropdownItem>
+          <dropdownItem v-if="!menuBot.members && menuBot.workspace && hostCapabilities.agentTools" command="clearWorkspace" :icon="IconFolderOff">解绑工作区</dropdownItem>
+          <dropdownItem v-for="(folder, index) in otherFolders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare" :divided="index === 0">移到「{{ folder.name }}」</dropdownItem>
+          <dropdownItem command="newFolder" :icon="IconFolderPlus" :divided="!otherFolders.length">新建分组</dropdownItem>
+          <dropdownItem v-if="menuFolder" command="leaveFolder" :icon="IconFolderMinus">移出「{{ menuFolder.name }}」</dropdownItem>
+          <dropdownItem v-if="!menuBot.isDefault" command="remove" :icon="IconTrash" divided danger>删除</dropdownItem>
+        </template>
+        <template v-else-if="menuTarget?.kind === 'bots'">
+          <dropdownItem v-for="folder in folders" :key="folder.id" :command="`move:${folder.id}`" :icon="IconFolderShare">移到「{{ folder.name }}」</dropdownItem>
+          <dropdownItem command="newFolder" :icon="IconFolderPlus">新建分组</dropdownItem>
+          <dropdownItem v-if="menuTarget.files.some(folderOf)" command="leaveFolder" :icon="IconFolderMinus">移出分组</dropdownItem>
+          <dropdownItem v-if="batchRemovable.length" command="remove" :icon="IconTrash" divided danger>删除 {{ batchRemovable.length }} 项</dropdownItem>
+        </template>
+        <template v-else-if="menuTarget?.kind === 'folder'">
+          <dropdownItem command="folderRename" :icon="IconPencil">重命名分组</dropdownItem>
+          <dropdownItem command="folderRemove" :icon="IconFolderOpen">解散分组</dropdownItem>
+        </template>
       </template>
-    </el-dropdown>
+    </dropdownMenu>
   </main>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import { ElMessage, ElMessageBox, type ElDropdown } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconPhoto, IconTrash } from "@tabler/icons-vue";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
@@ -110,6 +110,8 @@ import relayDialog from "@/pages/home/relayDialog.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import botAvatarPicker from "./botAvatarPicker.vue";
 import botChat from "./botChat.vue";
 import botCreate from "./botCreate.vue";
@@ -254,7 +256,8 @@ async function selectCreated(bot: BotSummary) {
   await loadBots().catch(() => {});
 }
 
-const menu = ref<InstanceType<typeof ElDropdown>>();
+type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
+const menu = ref<DropdownMenuHandle>();
 const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuTarget = shallowRef<DockMenuTarget>();
 const menuOpen = ref(false);
@@ -321,7 +324,8 @@ async function runBatchCommand(command: string, files: string[]) {
   }
 }
 
-async function runCommand(command: string) {
+async function runCommand(command: unknown) {
+  if (typeof command !== "string") return;
   const target = menuTarget.value;
   if (!target) return;
   try {
@@ -495,6 +499,4 @@ onBeforeUnmount(() => clearInterval(poll));
     }
   }
 }
-
-:global(.el-dropdown-menu__item.dangerItem) { color: var(--uiDangerText); }
 </style>
