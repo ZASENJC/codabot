@@ -241,7 +241,9 @@ fn ensureLegacyBackup(
         return Ok(());
     }
     let mut ts = nowMillis();
-    while dataDir.join(format!("migrationBackup.{ts}.sha256.json")).exists()
+    while dataDir
+        .join(format!("migrationBackup.{ts}.sha256.json"))
+        .exists()
         || dataDir
             .join(format!("{legacyName}.preVaultBackup.{ts}"))
             .exists()
@@ -314,8 +316,9 @@ async fn generateAndPersist(
     profile: LanTlsProfile,
     deviceId: &str,
 ) -> Result<LoadedLanTlsMaterial, LanTlsError> {
-    let generated = generateLanCert(deviceId, profile.validityDays())
-        .map_err(|err| LanTlsError::unavailableWithMessage("CERT_GENERATE_FAILED", err.message()))?;
+    let generated = generateLanCert(deviceId, profile.validityDays()).map_err(|err| {
+        LanTlsError::unavailableWithMessage("CERT_GENERATE_FAILED", err.message())
+    })?;
 
     let now = nowMillis();
     let notBefore = generated
@@ -384,9 +387,9 @@ pub(crate) async fn ensureProfileMaterial(
     ensureSafeDirectory(dataDir)?;
 
     let normalizedRequested = match requestedDeviceId {
-        Some(raw) => Some(
-            validateDeviceId(raw).map_err(|err| LanTlsError::badRequest(err.message()))?,
-        ),
+        Some(raw) => {
+            Some(validateDeviceId(raw).map_err(|err| LanTlsError::badRequest(err.message()))?)
+        }
         None => None,
     };
 
@@ -419,8 +422,9 @@ pub(crate) async fn ensureProfileMaterial(
             .await
             .map_err(LanTlsError::fromVault)?;
         let keyPem = Zeroizing::new(
-            String::from_utf8(keyBytes.to_vec())
-                .map_err(|_| LanTlsError::unavailable("VAULT_KEY_CORRUPT"))?,
+            std::str::from_utf8(&keyBytes)
+                .map_err(|_| LanTlsError::unavailable("VAULT_KEY_CORRUPT"))?
+                .to_owned(),
         );
 
         let verified = verifyCertAndKeyPair(&state.cert, &keyPem, &storedDeviceId).ok();
@@ -447,6 +451,7 @@ pub(crate) async fn ensureProfileMaterial(
     // Case 2: First-time migration from legacy `lanTls.json` / `mobileLinkTls.json` if present.
     let lPath = legacyPath(dataDir, profile);
     if let Some(rawLegacy) = readRegularBytes(&lPath)? {
+        let rawLegacy = Zeroizing::new(rawLegacy);
         // Always back up legacy file before touching keychain or generating new state.
         ensureLegacyBackup(dataDir, profile, &rawLegacy)?;
 

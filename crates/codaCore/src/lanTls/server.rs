@@ -60,7 +60,8 @@ pub(crate) struct DynamicCertResolver {
 
 impl fmt::Debug for DynamicCertResolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DynamicCertResolver").finish_non_exhaustive()
+        f.debug_struct("DynamicCertResolver")
+            .finish_non_exhaustive()
     }
 }
 
@@ -189,16 +190,15 @@ impl RunningListener {
     }
 }
 
-pub(crate) async fn startListener(config: ListenerStartConfig) -> Result<RunningListener, LanTlsError> {
+pub(crate) async fn startListener(
+    config: ListenerStartConfig,
+) -> Result<RunningListener, LanTlsError> {
     if config.upstreamPort == 0 {
         return Err(LanTlsError::badRequest("上游本地端口无效"));
     }
     if config.lanProxySecret.is_empty()
         || config.lanProxySecret.len() > 256
-        || !config
-            .lanProxySecret
-            .bytes()
-            .all(|b| b.is_ascii_graphic())
+        || !config.lanProxySecret.bytes().all(|b| b.is_ascii_graphic())
     {
         return Err(LanTlsError::badRequest("局域网代理密钥格式无效"));
     }
@@ -206,8 +206,12 @@ pub(crate) async fn startListener(config: ListenerStartConfig) -> Result<Running
         return Err(LanTlsError::badRequest("直连模式必须指定固定监听端口"));
     }
 
-    let listener = bindListener(config.profile, config.preferredPort, config.allowFallbackPort)
-        .await?;
+    let listener = bindListener(
+        config.profile,
+        config.preferredPort,
+        config.allowFallbackPort,
+    )
+    .await?;
     let boundPort = listener
         .local_addr()
         .map_err(|_| LanTlsError::unavailable("LISTENER_ADDR_ERROR"))?
@@ -363,10 +367,8 @@ fn staticResponse(status: StatusCode, body: &'static str) -> Response<ProxyBody>
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -499,12 +501,11 @@ async fn proxyInboundRequest(
     };
     let _ = upstreamTcp.set_nodelay(true);
 
-    let (mut sender, conn) = match clientHttp1::handshake::<_, Incoming>(TokioIo::new(upstreamTcp))
-        .await
-    {
-        Ok(pair) => pair,
-        Err(_) => return staticResponse(StatusCode::BAD_GATEWAY, "Upstream Handshake Failed"),
-    };
+    let (mut sender, conn) =
+        match clientHttp1::handshake::<_, Incoming>(TokioIo::new(upstreamTcp)).await {
+            Ok(pair) => pair,
+            Err(_) => return staticResponse(StatusCode::BAD_GATEWAY, "Upstream Handshake Failed"),
+        };
 
     let driverHandle = tokio::spawn(async move {
         let _ = conn.await;

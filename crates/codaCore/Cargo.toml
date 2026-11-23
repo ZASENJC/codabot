@@ -7,13 +7,14 @@ publish.workspace = true
 [features]
 credentials = ["dep:apple-native-keyring-store", "dep:keyring", "dep:keyring-core", "dep:memchr", "dep:reqwest", "dep:tokio", "dep:zeroize", "tokio/sync", "tokio/time"]
 desktopAccount = ["credentials", "model", "oidc", "dep:axum", "dep:bytes", "dep:futures-util", "dep:hyper", "dep:hyper-util", "dep:reqwest", "dep:rustls", "dep:rustls-pki-types", "dep:rustls-webpki", "dep:tokio", "dep:tokio-rustls", "dep:tokio-tungstenite", "dep:tokio-util", "dep:uuid", "dep:zeroize"]
-gateway = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio"]
+gateway = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio", "dep:zeroize"]
 lanTls = ["credentials", "dep:axum", "dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:rcgen", "dep:rustls", "dep:rustls-pki-types", "dep:rustls-webpki", "dep:time", "dep:tokio", "dep:tokio-rustls", "dep:uuid", "dep:zeroize"]
 model = ["credentials", "dep:bytes", "dep:coda-contracts", "dep:tokio-util"]
 offlineProviders = ["credentials", "model", "dep:axum", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util", "dep:uuid"]
 oidc = ["credentials", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:tokio-util"]
 storage = ["dep:cap-std", "dep:cap-fs-ext", "dep:parking_lot", "dep:rustix", "dep:uuid", "dep:winx"]
 storageProxy = ["storage", "dep:axum", "dep:tokio", "tokio/sync", "tokio/time"]
+supervisor = ["gateway", "storage", "storageProxy", "offlineProviders", "desktopAccount", "lanTls", "dep:tokio", "dep:zeroize"]
 
 [[bin]]
 name = "codaGateway"
@@ -67,4 +68,4 @@ rustix = { version = "1", features = ["fs"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winx = { version = "0.36.4", optional = true }
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

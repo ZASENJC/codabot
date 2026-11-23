@@ -27,4 +27,6 @@ mod origin;
 pub mod storage;
 #[cfg(feature = "storageProxy")]
 pub mod storageProxy;
+#[cfg(feature = "supervisor")]
+pub mod supervisor;
 pub mod update;

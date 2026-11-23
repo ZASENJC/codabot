@@ -102,6 +102,10 @@ pub fn router(
 ) -> Router {
     let modelRoutes =
         crate::modelProxy::onlineRouter(Arc::clone(&authority), proxyToken.as_str().to_owned());
+    #[cfg(not(feature = "offlineProviders"))]
+    let modelRoutes = modelRoutes.merge(crate::modelProxy::cancelRouter(
+        proxyToken.as_str().to_owned(),
+    ));
     let state = AccountProxyState {
         authority,
         relayAgent,
