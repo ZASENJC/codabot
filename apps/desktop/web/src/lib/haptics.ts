@@ -8,10 +8,11 @@ const bridge = isMobile ? (window as Window & { codaNative?: { haptic?: (kind: H
 // 用户真实点到的可交互元素才反馈；程序触发的 click（如系统返回时代点关闭按钮）不重复反馈。
 const interactive = [
   "button", "a[href]", "summary", "input[type='checkbox']", "[role='button']", "[role='radio']", "[role='switch']", "[role='checkbox']", "[role='menuitem']", "[role='option']",
-  "[role='tab']", ".el-switch", ".el-checkbox", ".el-radio", ".selectTrigger", ".selectOption", ".el-select__wrapper", ".dropdownItem", ".el-dropdown-menu__item", ".el-select-dropdown__item",
+  "[role='tab']", ".checkBox", ".selectTrigger", ".selectOption", ".dropdownItem",
+  ".el-switch", ".el-checkbox", ".el-radio", ".el-select__wrapper", ".el-dropdown-menu__item", ".el-select-dropdown__item",
 ].join(",");
-// 点在遮罩本身上（不是里面的内容）会收起浮窗，同样算一次点按：设置卡片、底部弹层、确认框与手机模型面板。
-const scrims = ".mobileSheetLayer, .modalDialogOverlay, .el-overlay-message-box, .mobileModelSplitOverlay";
+// 点在遮罩本身上（不是里面的内容）会收起浮窗，同样算一次点按：设置卡片、底部弹层、确认框、图片预览与手机模型面板。
+const scrims = ".mobileSheetLayer, .modalDialogOverlay, .imageLightbox, .el-overlay-message-box, .mobileModelSplitOverlay";
 let lastAt = 0;
 
 export function haptic(kind: HapticKind = "tap") {
@@ -26,7 +27,7 @@ function onClick(event: MouseEvent) {
   if (!event.isTrusted || !(event.target instanceof Element)) return;
   if (event.target.matches(scrims)) return haptic("tap");
   const target = event.target.closest(interactive);
-  if (!target || target.matches(":disabled, [aria-disabled='true'], .is-disabled")) return;
+  if (!target || target.matches(":disabled, [aria-disabled='true'], .is-disabled, .isDisabled, .disabled")) return;
   haptic("tap");
 }
 

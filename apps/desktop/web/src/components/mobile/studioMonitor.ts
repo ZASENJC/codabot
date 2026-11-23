@@ -1,7 +1,6 @@
 import { onBeforeUnmount, ref, watch, type Ref } from "vue";
 import axios from "axios";
-import { ElNotification } from "element-plus";
-import "element-plus/es/components/notification/style/css";
+import { toast } from "@/components/ui/toast";
 
 // 创作任务的后台监控：离开创作页或切到其他应用再回来，仍按原任务 ID 跟踪执行设备上的任务，结束时提示一次。
 // 只读任务列表，不重发、不恢复；任务本身由执行设备运行（手机本机由前台服务保活，连接电脑时在电脑上运行）。
@@ -20,12 +19,15 @@ function notify(record: TaskRecord, open: (requestId: string) => void) {
     : record.state === "cancelled" ? `${label}任务已取消` : `${label}任务结果待确认`;
   const prompt = (record.prompt ?? "").trim();
   const detail = record.state === "failed" && record.result?.message ? record.result.message : record.state === "unknown" ? "请到创作页查询原任务，勿重复提交" : "";
-  const notification = ElNotification({
+  const notification = toast({
     title,
     message: [prompt.length > 40 ? `${prompt.slice(0, 40)}…` : prompt, detail].filter(Boolean).join("\n"),
     type: record.state === "succeeded" ? "success" : record.state === "failed" ? "error" : "warning",
     customClass: "studioNotification",
     duration: 6000,
+    showClose: true,
+    polite: true,
+    reportError: false,
     onClick: () => { notification.close(); open(record.requestId); },
   });
 }

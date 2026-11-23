@@ -472,6 +472,7 @@ html {
         margin-top: var(--windowInsetTop) !important;
       }
     }
+    .imageLightbox .lightboxClose,
     .el-image-viewer__wrapper .el-image-viewer__close {
       top: max(40px, calc(var(--windowInsetTop) + 16px));
     }
@@ -972,7 +973,6 @@ textarea {
     align-items: stretch;
     gap: var(--uiSpace8);
 
-    > .el-button,
     > .actionButton.actionButton {
       width: 100%;
       height: 40px;

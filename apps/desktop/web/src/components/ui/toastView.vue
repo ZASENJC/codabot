@@ -4,15 +4,28 @@
       v-for="item in items"
       :key="item.id"
       class="toastItem"
-      :class="item.type"
-      :role="item.type === 'error' || item.type === 'warning' ? 'alert' : 'status'"
-      :aria-live="item.type === 'error' || item.type === 'warning' ? 'assertive' : 'polite'"
+      :class="[item.type, item.customClass, { hasTitle: !!item.title, isClickable: !!item.onClick }]"
+      :role="item.polite || (item.type !== 'error' && item.type !== 'warning') ? 'status' : 'alert'"
+      :aria-live="item.polite || (item.type !== 'error' && item.type !== 'warning') ? 'polite' : 'assertive'"
       @mouseenter="onPause(item.id, 'hover')"
       @mouseleave="onResume(item.id, 'hover')"
       @focusin="onPause(item.id, 'focus')"
-      @focusout="onFocusOut(item.id, $event)">
+      @focusout="onFocusOut(item.id, $event)"
+      @keydown.esc.stop="item.showClose && onClose(item.id)">
       <component :is="statusIcons[item.type]" class="toastIcon" :size="16" aria-hidden="true" />
-      <span class="toastMessage">{{ item.message }}</span>
+      <div
+        v-if="item.title || item.onClick"
+        class="toastBody"
+        :class="{ isClickable: !!item.onClick }"
+        :role="item.onClick ? 'button' : undefined"
+        :tabindex="item.onClick ? 0 : undefined"
+        @click="onItemClick(item)"
+        @keydown.enter.prevent="onItemClick(item)"
+        @keydown.space.prevent="onItemClick(item)">
+        <div v-if="item.title" class="toastTitle">{{ item.title }}</div>
+        <div v-if="item.message" class="toastMessage">{{ item.message }}</div>
+      </div>
+      <span v-else class="toastMessage">{{ item.message }}</span>
       <button
         v-if="item.showClose"
         type="button"
@@ -43,6 +56,10 @@ function onFocusOut(id: number, event: FocusEvent) {
   const relatedTarget = event.relatedTarget as Node | null;
   if (currentTarget && relatedTarget && currentTarget.contains(relatedTarget)) return;
   props.onResume(id, "focus");
+}
+
+function onItemClick(item: ToastItem) {
+  item.onClick?.();
 }
 
 const statusIcons: Record<ToastType, typeof IconInfoCircle> = {
@@ -123,9 +140,43 @@ const closeLabel = computed(() => translate("关闭"));
     }
   }
 
+  &.isClickable {
+    min-height: 44px;
+    align-items: center;
+  }
+
   .toastIcon {
     flex-shrink: 0;
     margin-top: 2px;
+  }
+
+  .toastBody {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+
+    &.isClickable {
+      cursor: pointer;
+      border-radius: var(--uiRadiusSm);
+      touch-action: manipulation;
+
+      &:focus-visible {
+        outline: 2px solid var(--uiBrandText);
+        outline-offset: 2px;
+      }
+    }
+
+    .toastTitle {
+      font-size: var(--uiFontBody);
+      font-weight: 600;
+      line-height: var(--uiLineTitleSm);
+    }
+
+    .toastMessage {
+      white-space: pre-line;
+    }
   }
 
   .toastMessage {

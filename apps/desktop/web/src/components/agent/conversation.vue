@@ -864,7 +864,7 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 6px;
     margin: 0 12px 8px;
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     font-size: 12px;
 
     .spinIcon {

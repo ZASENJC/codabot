@@ -897,7 +897,6 @@ onBeforeUnmount(() => {
   .createForm { display: flex; flex-direction: column; align-items: stretch; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow-y: auto; > .botAvatar, > .createAvatarTrigger { align-self: center; margin-block: var(--uiSpace16); } > .modelPopover { width: 100%; } > .actionButton { margin-top: var(--uiSpace16); min-height: 44px; } }
 }
 .folderChoices .mobileRow { min-height: 44px; }
-.el-notification.studioNotification { margin-top: env(safe-area-inset-top); cursor: pointer; white-space: pre-line; }
 @keyframes studioPulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .mobileCoda .badgeDot.isRunning { animation: none; } }
 </style>

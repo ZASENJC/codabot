@@ -2,13 +2,11 @@
 import "@/lib/webSession";
 import "@/lib/viewport";
 import { createApp, h, nextTick, reactive, ref, watch } from "vue";
-import { ElResult } from "element-plus";
+import { IconAlertTriangle } from "@tabler/icons-vue";
 import { createPinia } from "pinia";
 import { createPersistedState } from "pinia-plugin-persistedstate";
 import App from "./App.vue";
 import "@/assets/main.scss";
-import "element-plus/es/components/message-box/style/css";
-import "element-plus/es/components/result/style/css";
 
 import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
@@ -245,13 +243,70 @@ function mountMobileStartupError(error: unknown) {
     }
   }
   createApp({
-    render: () => h("div", { class: "startupErrorFallback" }, [
-      h(ElResult, {
-        icon: "error",
-        title: requiresWebView2Update ? translate("需要更新 WebView2") : requiresMobileWebViewUpdate ? "需要更新系统浏览器内核" : translate("启动失败"),
-        subTitle: error instanceof Error ? error.message : translate("无法加载应用，请重试。"),
-      }, {
-        extra: () => [h("div", { style: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexWrap: "wrap", gap: "var(--uiSpace12)" } }, [
+    render: () => h("main", {
+      class: "startupErrorFallback",
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "calc(var(--windowInsetTop, 0px) + var(--uiSpace24)) var(--uiSpace24) var(--uiSpace24)",
+        background: "var(--uiBgCanvas)",
+        color: "var(--uiTextPrimary)",
+        fontFamily: "var(--uiFontSans)",
+      },
+    }, [
+      h("section", {
+        "aria-labelledby": "startupErrorTitle",
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          width: "100%",
+          maxWidth: "460px",
+          textAlign: "center",
+        },
+      }, [
+        h("span", {
+          "aria-hidden": "true",
+          style: {
+            display: "grid",
+            placeItems: "center",
+            width: "56px",
+            height: "56px",
+            marginBottom: "var(--uiSpace16)",
+            borderRadius: "var(--uiRadiusFull)",
+            background: "var(--uiDangerTint)",
+            color: "var(--uiDangerIcon)",
+          },
+        }, [h(IconAlertTriangle, { size: 28 })]),
+        h("h1", {
+          id: "startupErrorTitle",
+          style: {
+            margin: "0 0 var(--uiSpace8)",
+            fontSize: "var(--uiFontHeading)",
+            lineHeight: "var(--uiLineHeading)",
+            fontWeight: "600",
+          },
+        }, requiresWebView2Update ? translate("需要更新 WebView2") : requiresMobileWebViewUpdate ? "需要更新系统浏览器内核" : translate("启动失败")),
+        h("p", {
+          role: "alert",
+          style: {
+            margin: "0 0 var(--uiSpace24)",
+            color: "var(--uiTextSecondary)",
+            fontSize: "var(--uiFontBody)",
+            lineHeight: "var(--uiLineBody)",
+            overflowWrap: "anywhere",
+          },
+        }, error instanceof Error ? error.message : translate("无法加载应用，请重试。")),
+        h("div", {
+          style: {
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexWrap: "wrap",
+            gap: "var(--uiSpace12)",
+          },
+        }, [
           h(actionButton, {
             primary: true,
             size: "medium",
@@ -262,8 +317,17 @@ function mountMobileStartupError(error: unknown) {
           }, () => requiresWebView2Update ? translate("前往微软官网更新") : translate("重试")),
           isRemoteConnection ? h(actionButton, { variant: "secondary", size: "medium", loading: disconnecting.value, onClick: leaveRemote }, () => "断开并独立运行") : null,
         ]),
-        recoveryError.value ? h("p", { role: "alert" }, recoveryError.value) : null],
-      }),
+        recoveryError.value ? h("p", {
+          role: "alert",
+          style: {
+            margin: "var(--uiSpace12) 0 0",
+            color: "var(--uiDangerText)",
+            fontSize: "var(--uiFontBodySm)",
+            lineHeight: "var(--uiLineBodySm)",
+            overflowWrap: "anywhere",
+          },
+        }, recoveryError.value) : null,
+      ]),
     ]),
   }).mount("#app");
   await nextTick();

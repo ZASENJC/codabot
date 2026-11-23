@@ -6,10 +6,15 @@ export type ToastType = "success" | "warning" | "info" | "error";
 export type ToastPauseSource = "hover" | "focus";
 
 export type ToastOptions = {
+  title?: string;
   message: string;
   type?: ToastType;
   duration?: number;
   showClose?: boolean;
+  customClass?: string;
+  polite?: boolean;
+  reportError?: boolean;
+  onClick?: () => void;
 };
 
 export type ToastHandle = {
@@ -18,10 +23,14 @@ export type ToastHandle = {
 
 export type ToastItem = {
   id: number;
+  title?: string;
   message: string;
   type: ToastType;
   duration: number;
   showClose: boolean;
+  customClass?: string;
+  polite: boolean;
+  onClick?: () => void;
 };
 
 type TimerState = {
@@ -115,19 +124,36 @@ function ensureMounted() {
   }).mount(host);
 }
 
-function normalizeOptions(options: string | ToastOptions, forcedType?: ToastType): Required<ToastOptions> {
+type NormalizedToastOptions = {
+  title?: string;
+  message: string;
+  type: ToastType;
+  duration: number;
+  showClose: boolean;
+  customClass?: string;
+  polite: boolean;
+  reportError: boolean;
+  onClick?: () => void;
+};
+
+function normalizeOptions(options: string | ToastOptions, forcedType?: ToastType): NormalizedToastOptions {
   const base = typeof options === "string" ? { message: options } : options;
   return {
+    title: base.title,
     message: base.message,
     type: forcedType ?? base.type ?? "info",
     duration: base.duration ?? defaultDuration,
     showClose: base.showClose ?? false,
+    customClass: base.customClass,
+    polite: base.polite ?? false,
+    reportError: base.reportError ?? true,
+    onClick: base.onClick,
   };
 }
 
 function showToast(options: string | ToastOptions, forcedType?: ToastType): ToastHandle {
   const normalized = normalizeOptions(options, forcedType);
-  if (normalized.type === "error") {
+  if (normalized.type === "error" && normalized.reportError) {
     for (const listener of [...errorListeners]) {
       try {
         listener(normalized.message);
@@ -140,10 +166,14 @@ function showToast(options: string | ToastOptions, forcedType?: ToastType): Toas
   const id = nextId++;
   items.push({
     id,
+    title: normalized.title,
     message: normalized.message,
     type: normalized.type,
     duration: normalized.duration,
     showClose: normalized.showClose,
+    customClass: normalized.customClass,
+    polite: normalized.polite,
+    onClick: normalized.onClick,
   });
   if (normalized.duration > 0) {
     scheduleClose(id, normalized.duration);

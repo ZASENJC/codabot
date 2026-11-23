@@ -65,12 +65,12 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
-import { useZIndex } from "element-plus";
 import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute } from "vue-router";
 import { elementLocales } from "@coda/i18n/elementPlus";
 import { locale } from "@coda/i18n/vue";
 import type { updateSnapshot } from "@coda/contracts/desktop";
+import { currentOverlayZIndex } from "@/lib/floating";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile, isDesktop, isMacWindow, isWindowsWindow } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
@@ -188,8 +188,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", preventPageZoomShortcut);
 });
 
-const { currentZIndex } = useZIndex();
-watchEffect(() => document.documentElement.style.setProperty("--markdown-tooltip-z-index", String(currentZIndex.value + 1)));
+watchEffect(() => document.documentElement.style.setProperty("--markdown-tooltip-z-index", String(currentOverlayZIndex.value + 1)));
 
 watchEffect(() => {
   if (!isMobile) return;

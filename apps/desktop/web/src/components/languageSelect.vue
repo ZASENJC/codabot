@@ -85,10 +85,10 @@ function navigateLanguages(event: KeyboardEvent) {
   .systemCard,
   .languageCard {
     min-width: 0;
-    border: 1px solid var(--el-border-color-lighter);
+    border: 1px solid var(--uiBorderSubtle);
     border-radius: 10px;
-    background: var(--el-bg-color-overlay);
-    color: var(--el-text-color-primary);
+    background: var(--uiBgElevated);
+    color: var(--uiTextPrimary);
     font: inherit;
     text-align: start;
     cursor: pointer;
@@ -100,19 +100,19 @@ function navigateLanguages(event: KeyboardEvent) {
       flex-shrink: 0;
       width: 16px;
       height: 16px;
-      border: 1px solid var(--el-border-color);
+      border: 1px solid var(--uiBorderDefault);
       border-radius: 50%;
-      background: var(--el-bg-color-overlay);
-      color: var(--el-color-white);
+      background: var(--uiBgElevated);
+      color: var(--uiTextOnBrand);
     }
-    &:hover { border-color: var(--el-color-primary-light-5); background: var(--el-fill-color-extra-light); }
+    &:hover { border-color: color-mix(in srgb, var(--uiBrandText) 50%, var(--uiBorderDefault)); background: var(--uiFillSubtle); }
     &[aria-checked="true"] {
-      border-color: var(--el-color-primary);
-      background: var(--el-color-primary-light-9);
-      box-shadow: inset 0 0 0 1px var(--el-color-primary-light-8);
-      .selectionMark { border-color: var(--el-color-primary); background: var(--el-color-primary); }
+      border-color: var(--uiBrandText);
+      background: var(--uiBrandTint);
+      box-shadow: inset 0 0 0 1px var(--uiBrandTintStrong);
+      .selectionMark { border-color: var(--uiBrandFill); background: var(--uiBrandFill); }
     }
-    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
   }
   .systemCard {
     display: flex;
@@ -121,7 +121,7 @@ function navigateLanguages(event: KeyboardEvent) {
     width: 100%;
     padding: 8px 10px;
 
-    .systemIcon { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: 8px; background: var(--el-fill-color-light); color: var(--el-text-color-regular); }
+    .systemIcon { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: 8px; background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
     .systemText {
       display: flex;
       flex: 1;
@@ -130,7 +130,7 @@ function navigateLanguages(event: KeyboardEvent) {
       min-width: 0;
       overflow-wrap: anywhere;
       strong { font-size: 13px; font-weight: 500; line-height: 1.45; }
-      small { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.4; }
+      small { color: var(--uiTextSecondary); font-size: 12px; line-height: 1.4; }
     }
   }
   .languageGrid {

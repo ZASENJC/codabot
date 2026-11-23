@@ -59,7 +59,7 @@ watch([container, () => props.src], ([element, src], _previous, onCleanup) => {
       loop: props.loop,
       playsInline: true,
       lang: "zh-cn",
-      theme: "var(--el-color-primary)",
+      theme: "var(--uiBrand)",
       setting: true,
       playbackRate: true,
       fullscreen: true,

@@ -269,11 +269,11 @@ async function renameHistory(item: AgentHistory) {
     align-items: center;
     gap: 8px;
     padding: 2px 8px 10px;
-    color: var(--el-text-color-primary);
+    color: var(--uiTextPrimary);
     font-size: 13px;
     font-weight: 500;
 
-    span { color: var(--el-text-color-secondary); font-weight: 400; }
+    span { color: var(--uiTextSecondary); font-weight: 400; }
   }
 
   .subAgentList {
@@ -297,15 +297,15 @@ async function renameHistory(item: AgentHistory) {
         width: 100%;
         padding: 10px 8px;
         border: 0;
-        border-radius: var(--el-border-radius-base);
+        border-radius: var(--uiRadiusSm);
         background: transparent;
-        color: var(--el-text-color-primary);
+        color: var(--uiTextPrimary);
         font: inherit;
         text-align: left;
         cursor: pointer;
 
-        &:hover, &.selected { background: var(--el-fill-color-light); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+        &:hover, &.selected { background: var(--uiFillSubtle); }
+        &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
 
         .statusDot {
           flex-shrink: 0;
@@ -313,12 +313,12 @@ async function renameHistory(item: AgentHistory) {
           height: 7px;
           margin-top: 6px;
           border-radius: 50%;
-          background: var(--el-text-color-placeholder);
+          background: var(--uiTextTertiary);
 
-          &[data-status="running"] { background: var(--el-color-primary); }
-          &[data-status="completed"] { background: var(--el-color-success); }
-          &[data-status="error"] { background: var(--el-color-danger); }
-          &[data-status="limited"], &[data-status="inputRequired"], &[data-status="unknown"] { background: var(--el-color-warning); }
+          &[data-status="running"] { background: var(--uiBrand); }
+          &[data-status="completed"] { background: var(--uiSuccessIcon); }
+          &[data-status="error"] { background: var(--uiDangerIcon); }
+          &[data-status="limited"], &[data-status="inputRequired"], &[data-status="unknown"] { background: var(--uiWarningIcon); }
         }
 
         .subAgentInfo {
@@ -342,13 +342,13 @@ async function renameHistory(item: AgentHistory) {
             -webkit-line-clamp: 2;
             overflow: hidden;
             overflow-wrap: anywhere;
-            color: var(--el-text-color-secondary);
+            color: var(--uiTextSecondary);
             font-size: 12px;
             line-height: 18px;
           }
         }
 
-        .selectedIcon { flex-shrink: 0; margin-top: 2px; color: var(--el-color-primary); }
+        .selectedIcon { flex-shrink: 0; margin-top: 2px; color: var(--uiBrandText); }
       }
     }
   }
@@ -363,7 +363,7 @@ async function renameHistory(item: AgentHistory) {
 
   .historyTips {
     margin: 12px 8px;
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     font-size: 12px;
     line-height: 1.7;
     text-align: center;
@@ -373,12 +373,12 @@ async function renameHistory(item: AgentHistory) {
     display: flex;
     align-items: center;
     width: 100%;
-    border-radius: var(--el-border-radius-base);
-    color: var(--el-text-color-regular);
+    border-radius: var(--uiRadiusSm);
+    color: var(--uiTextPrimary);
 
     &:hover, &.selected {
-      color: var(--el-color-primary);
-      background: var(--el-fill-color-light);
+      color: var(--uiBrandText);
+      background: var(--uiFillSubtle);
     }
 
     .historySelect {

@@ -1,8 +1,9 @@
 import { defineComponent, h, ref, watch, type Component, type PropType } from "vue";
-import { useZIndex } from "element-plus";
 import { UI } from "vue-stream-markdown";
+import { acquireOverlayZIndex } from "@/lib/floating";
 
 const openLayers = new Map<symbol, number>();
+const overlaySelector = ".modalDialogOverlay, .imageLightbox, .el-overlay, .el-drawer";
 
 function withOverlayLayer(component: Component, isAlert = false) {
   return defineComponent({
@@ -11,23 +12,23 @@ function withOverlayLayer(component: Component, isAlert = false) {
     emits: ["update:open", "cancel"],
     setup(props, { attrs, emit, slots }) {
       const key = Symbol();
-      const { nextZIndex } = useZIndex();
       const zIndex = ref(0);
       watch(() => props.open, (open, _previous, onCleanup) => {
         if (!open) return;
         // Alert 的遮罩使用 zIndex - 1，两个层级一起分配，确保遮罩也高于父窗口。
-        nextZIndex();
-        zIndex.value = nextZIndex();
+        const backdropLayer = acquireOverlayZIndex();
+        const contentLayer = acquireOverlayZIndex();
+        zIndex.value = contentLayer.zIndex;
         openLayers.set(key, zIndex.value);
         let closeOnKeyup = false;
         const handleEscape = (event: KeyboardEvent) => {
           if (event.key !== "Escape" || event.isComposing || zIndex.value !== Math.max(...openLayers.values())) return;
           if (event.type === "keydown") {
-            closeOnKeyup = !Array.from(document.querySelectorAll<HTMLElement>(".el-overlay, .el-drawer"))
+            closeOnKeyup = !Array.from(document.querySelectorAll<HTMLElement>(overlaySelector))
               .some(element => element.getClientRects().length && Number(getComputedStyle(element).zIndex) > zIndex.value);
             if (!closeOnKeyup) return;
           }
-          // 原组件在 keyup 关闭，Element Plus 在 keydown 关闭；同一次 Esc 只交给最上层。
+          // 原组件在 keyup 关闭，自有弹窗与 Element Plus 在 keydown 关闭；同一次 Esc 只交给最上层。
           event.stopImmediatePropagation();
           if (event.type !== "keyup" || !closeOnKeyup) return;
           if (props.close) props.close();
@@ -39,6 +40,8 @@ function withOverlayLayer(component: Component, isAlert = false) {
         window.addEventListener("keydown", handleEscape, true);
         window.addEventListener("keyup", handleEscape, true);
         onCleanup(() => {
+          backdropLayer.release();
+          contentLayer.release();
           openLayers.delete(key);
           window.removeEventListener("keydown", handleEscape, true);
           window.removeEventListener("keyup", handleEscape, true);
