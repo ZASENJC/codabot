@@ -113,12 +113,11 @@
       :skill="selectedSkill"
       @saved="refreshInstalled"
       @closed="selectedSkill = undefined" />
-    <el-dialog
+    <modalDialog
       v-if="selectedPlugin"
       v-model="detailsVisible"
       width="520px"
       alignCenter
-      appendToBody
       destroyOnClose
       :closeOnPressEscape="!configForm?.busy"
       :showClose="!configForm?.busy"
@@ -255,7 +254,7 @@
           <span>编辑 Agent</span>
         </actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
   </div>
 </template>
 
@@ -284,6 +283,7 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";

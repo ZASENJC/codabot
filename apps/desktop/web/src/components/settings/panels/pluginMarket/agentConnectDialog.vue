@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="420px" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+  <modalDialog v-model="visible" width="420px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-link aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">连接远程 Agent</span>
@@ -14,7 +14,7 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="!name.trim() || !cardUrl.trim()" @click="connect">连接</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -25,6 +25,7 @@ import { IconLink } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 
 const emit = defineEmits<{ saved: []; closed: [] }>();

@@ -1,5 +1,6 @@
 <template>
-  <div v-loading="loading" class="deviceLink">
+  <div class="deviceLink" :aria-busy="loading">
+    <loadingMask :loading="loading" />
     <div class="settingRow" aria-labelledby="linkModesTitle">
       <div class="settingRowText">
         <div id="linkModesTitle" class="settingRowTitle">两种连接方式</div>
@@ -439,6 +440,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import selectBox from "@/components/ui/selectBox.vue";
@@ -857,6 +859,7 @@ onBeforeUnmount(() => {
 
 <style lang="scss" scoped>
 .deviceLink {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;

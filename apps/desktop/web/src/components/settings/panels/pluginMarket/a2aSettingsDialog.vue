@@ -1,10 +1,11 @@
 <template>
-  <el-dialog v-model="visible" width="520px" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+  <modalDialog v-model="visible" width="520px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">A2A 服务</span>
     </template>
-    <form v-loading="loading" @submit.prevent="save">
+    <form class="a2aForm" :aria-busy="loading" @submit.prevent="save">
+      <loadingMask :loading="loading" />
       <formField label="允许外部 Agent 调用本地团队"><toggleSwitch v-model="enabled" :disabled="loading || saving" aria-label="开启 A2A 服务" /></formField>
       <formField label="授权工作区">
         <div class="directoryField"><textInput v-model="directory" dir="ltr" placeholder="选择允许团队操作的工作区" :disabled="loading || saving" /><workspacePicker v-model="directory" :disabled="loading || saving" /></div>
@@ -21,7 +22,7 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">关闭</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !loaded || (enabled && (!directory.trim() || !selectedModel))" @click="save">保存</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -35,6 +36,8 @@ import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
@@ -105,6 +108,9 @@ async function save() {
 </script>
 
 <style scoped lang="scss">
+.a2aForm {
+  position: relative;
+}
 .directoryField {
   display: flex;
   gap: 8px;

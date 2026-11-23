@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="420px" alignCenter appendToBody destroyOnClose :closeOnClickModal="false" :closeOnPressEscape="!form?.busy" :showClose="!form?.busy" :beforeClose="handleBeforeClose">
+  <modalDialog v-model="visible" width="420px" alignCenter destroyOnClose :closeOnClickModal="false" :closeOnPressEscape="!form?.busy" :showClose="!form?.busy" :beforeClose="handleBeforeClose">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">{{ plugin.displayName }}配置</span>
@@ -9,13 +9,14 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="form?.busy" @click="requestClose">取消</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="form?.saving" :disabled="!canManage || form?.busy || !form?.ready" @click="form?.save()">保存</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
 import { useTemplateRef } from "vue";
 import { IconSettings } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";
 import type { Plugin } from "./types";
 

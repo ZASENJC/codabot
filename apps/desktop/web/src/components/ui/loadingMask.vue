@@ -26,6 +26,7 @@ defineProps<{
   gap: var(--uiSpace8);
   border-radius: inherit;
   background: var(--uiMaterialGlass);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   color: var(--uiTextSecondary);
 }
@@ -42,7 +43,7 @@ defineProps<{
   color: var(--uiTextSecondary);
 }
 
-@supports not (backdrop-filter: blur(4px)) {
+@supports not ((backdrop-filter: blur(4px)) or (-webkit-backdrop-filter: blur(4px))) {
   .loadingMask {
     background: var(--uiBgElevated);
   }
@@ -51,6 +52,7 @@ defineProps<{
 @media (prefers-reduced-transparency: reduce) {
   .loadingMask {
     background: var(--uiBgElevated);
+    -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 }

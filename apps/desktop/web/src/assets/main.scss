@@ -268,7 +268,6 @@ html:root {
   .el-dropdown__popper {
     > .el-scrollbar { border-radius: max(0px, calc(var(--el-popper-border-radius) - 1px)); }
   }
-  .el-dialog { --el-dialog-border-radius: var(--uiRadiusLg); }
   .el-tag { --el-tag-border-radius: var(--uiRadiusSm); }
 }
 
@@ -462,9 +461,7 @@ html {
 
   &.macWindowInset,
   &.winWindowInset {
-    .el-overlay-dialog,
     .modalDialogOverlay { box-sizing: border-box; padding-top: var(--windowInsetTop); }
-    .el-dialog.is-fullscreen,
     .modalDialogPanel.is-fullscreen {
       box-sizing: border-box;
       height: 100%;
@@ -861,6 +858,7 @@ textarea {
 }
 
 /* 11.3 对话框 / 设置弹窗 */
+// 供 packages/workbench 過渡使用（宿主 v-loading 已清零），待工作台遷移完成後移除
 .el-loading-mask {
   border-radius: inherit;
   background-color: var(--uiMaterialGlass) !important;
@@ -882,7 +880,6 @@ textarea {
   &:hover { opacity: 1; }
 }
 
-.el-dialog,
 .el-message-box,
 .modalDialogPanel {
   border: none !important;
@@ -891,14 +888,12 @@ textarea {
   background: var(--uiBgElevated) !important;
   box-shadow: var(--uiShadowDialog) !important;
 
-  .el-dialog__header,
   .el-message-box__header,
   .modalDialogHeader {
     padding: 0 0 12px !important;
     margin-right: 0;
   }
 
-  .el-dialog__title,
   .el-message-box__title,
   .modalDialogTitle {
     color: var(--uiTextPrimary);
@@ -907,12 +902,10 @@ textarea {
     font-weight: 600;
   }
 
-  .el-dialog__body,
   .modalDialogBody {
     color: var(--uiTextPrimary);
   }
 
-  .el-dialog__headerbtn,
   .el-message-box__headerbtn {
     top: 16px;
     right: 16px;
@@ -921,7 +914,6 @@ textarea {
     border-radius: var(--uiRadiusFull);
 
     // EP 默认用 --el-color-info（映射为信息蓝），规范是 ghost 图标按钮的 textSecondary。
-    .el-dialog__close,
     .el-message-box__close {
       color: var(--uiTextSecondary);
     }
@@ -930,7 +922,6 @@ textarea {
     &:focus-visible {
       outline: none;
       background: var(--uiFillDefault);
-      .el-dialog__close,
       .el-message-box__close {
         color: var(--uiTextPrimary);
       }
@@ -940,7 +931,6 @@ textarea {
 
 /* 11.3 D26 / D30：对话框与工作窗为竖向卡片。宽度由各处 width 取 300 / 420 / 520 / 600，高度随内容，最高 85vh；
    浏览器面板与全屏预览加 wideDialog 或用 fullscreen，保持横向排版。 */
-.el-overlay-dialog:has(> .el-dialog:not(.is-fullscreen):not(.wideDialog)),
 .modalDialogOverlay:has(> .modalDialogPanel:not(.is-fullscreen):not(.wideDialog)) {
   display: flex;
   align-items: center;
@@ -948,7 +938,6 @@ textarea {
   padding: 16px;
 }
 
-.el-dialog:not(.is-fullscreen):not(.wideDialog),
 .modalDialogPanel:not(.is-fullscreen):not(.wideDialog) {
   display: flex;
   flex-direction: column;
@@ -956,7 +945,6 @@ textarea {
   max-height: 85vh;
   margin: auto !important;
 
-  .el-dialog__header,
   .modalDialogHeader {
     display: flex;
     flex-direction: column;
@@ -966,21 +954,17 @@ textarea {
     text-align: center;
   }
 
-  .el-dialog__body,
   .modalDialogBody {
     flex: 1;
     min-height: 0;
     overflow: auto;
   }
 
-  .el-dialog__footer,
   .modalDialogFooter {
     flex-shrink: 0;
     padding: 20px 0 0 !important;
   }
 
-  .el-dialog__footer,
-  .el-dialog__footer > .dialogActions,
   .modalDialogFooter,
   .modalDialogFooter > .dialogActions {
     display: flex;
@@ -1108,14 +1092,12 @@ textarea {
   }
 }
 
-.accountLoginDialog.el-dialog,
 .accountLoginDialog.modalDialogPanel {
   display: flex;
   flex-direction: column;
   max-height: min(620px, calc(100dvh - 32px));
   border-radius: var(--uiRadiusLg);
 
-  .el-dialog__body,
   .modalDialogBody {
     display: flex;
     flex: 1;
@@ -1198,9 +1180,7 @@ textarea {
   .el-message { max-width: calc(100vw - 24px); }
   .el-notification { max-width: calc(100vw - 24px); }
 
-  .el-overlay-dialog,
   .modalDialogOverlay {
-    display: flex !important;
     align-items: flex-end !important;
     justify-content: stretch !important;
     padding: 0 !important;
@@ -1211,7 +1191,6 @@ textarea {
   }
 
   // 选择器多一层，压过上面卡片规则的 margin: auto。
-  .el-overlay-dialog .el-dialog:not(.is-fullscreen),
   .modalDialogOverlay .modalDialogPanel:not(.is-fullscreen) {
     position: relative;
     width: 100% !important;
@@ -1238,46 +1217,37 @@ textarea {
   }
 
   // 反馈弹窗提交时缩成卡片（components/feedback/sendMotion.ts），手机上改为四角圆角，与桌面一致。
-  .el-overlay-dialog .el-dialog.isSending:not(.is-fullscreen),
   .modalDialogOverlay .modalDialogPanel.isSending:not(.is-fullscreen) {
     border-radius: var(--uiRadiusLg) !important;
     &::before { display: none; }
   }
 
-  .dialog-fade-enter-active,
   .modalDialogFade-enter-active {
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
-    .el-dialog:not(.is-fullscreen),
     .modalDialogPanel:not(.is-fullscreen) {
       animation: none !important;
       transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
     }
   }
 
-  .dialog-fade-leave-active,
   .modalDialogFade-leave-active {
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
-    .el-dialog:not(.is-fullscreen),
     .modalDialogPanel:not(.is-fullscreen) {
       animation: none !important;
       transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo) !important;
     }
   }
 
-  .dialog-fade-enter-from,
   .modalDialogFade-enter-from {
     opacity: 0;
-    .el-dialog:not(.is-fullscreen),
     .modalDialogPanel:not(.is-fullscreen) {
       opacity: 1;
       transform: translate3d(0, 100%, 0) !important;
     }
   }
 
-  .dialog-fade-leave-to,
   .modalDialogFade-leave-to {
     opacity: 0;
-    .el-dialog:not(.is-fullscreen),
     .modalDialogPanel:not(.is-fullscreen) {
       opacity: 1;
       transform: translate3d(0, 100%, 0) !important;
@@ -1329,7 +1299,7 @@ textarea {
     }
   }
 
-  .el-dialog.is-fullscreen { height: var(--appHeight); overflow: auto; }
+  .modalDialogPanel.is-fullscreen { height: var(--appHeight); overflow: auto; }
   .settingRowControl { max-width: 100%; }
 }
 

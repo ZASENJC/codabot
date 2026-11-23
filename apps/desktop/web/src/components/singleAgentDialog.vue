@@ -1,10 +1,9 @@
 <template>
-  <el-dialog
+  <modalDialog
     v-model="visible"
     class="singleAgentDialog"
     width="600px"
     alignCenter
-    appendToBody
     destroyOnClose
     :closeOnClickModal="false">
     <template #header="{ titleId, titleClass }">
@@ -63,7 +62,7 @@
       </aside>
     </div>
     <template v-if="slots.footer" #footer><slot name="footer" v-bind="slotContext" /></template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script lang="ts">
@@ -86,6 +85,7 @@ import type { SingleAgentEvent } from "@coda/contracts/singleAgent/types";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { ToolCall } from "@coda/tools-scaffold/runtime";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import modelPopover from "@/components/modelPopover.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import toolMessage from "./agent/toolMessage.vue";
@@ -347,7 +347,7 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
 </script>
 
 <style lang="scss">
-.singleAgentDialog.el-dialog {
+.singleAgentDialog.modalDialogPanel {
   .singleAgentBody {
     display: flex;
     flex-direction: column;

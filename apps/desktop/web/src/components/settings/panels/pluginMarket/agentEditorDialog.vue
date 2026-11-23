@@ -1,11 +1,12 @@
 <template>
-  <el-dialog v-model="visible" width="600px" alignCenter appendToBody :beforeClose="close" @closed="emit('closed')">
+  <modalDialog v-model="visible" width="600px" alignCenter :beforeClose="close" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-sparkles-2 aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">Agent · {{ agent.displayName }}</span>
     </template>
     <inlineAlert v-if="error" :title="error" type="error" showIcon />
-    <div v-loading="loading" class="agentEditor">
+    <div class="agentEditor" :aria-busy="loading">
+      <loadingMask :loading="loading" />
       <nav class="fileList" aria-label="Agent 文件">
         <button
           v-if="readme"
@@ -38,7 +39,7 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving || confirming" @click="close()">关闭</actionButton>
       <actionButton v-if="canManage" variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !selectedFile || selectedFile.content === selectedFile.original" @click="save">保存当前文件</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -49,6 +50,8 @@ import { IconBook, IconFile, IconSparkles2 } from "@tabler/icons-vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import type { Plugin } from "./types";
 
 const { agent, canManage } = defineProps<{ agent: Plugin; canManage: boolean }>();
@@ -118,6 +121,7 @@ async function save() {
 
 <style scoped lang="scss">
 .agentEditor {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);

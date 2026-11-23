@@ -10,7 +10,8 @@
     <inlineAlert v-if="listError" class="listError" :title="listError" type="error" showIcon>
       <actionButton variant="secondary" size="medium" @click="refreshKey++">重试</actionButton>
     </inlineAlert>
-    <div v-loading="loading" class="serverList" role="list" aria-label="MCP 服务列表" :aria-busy="loading">
+    <div class="serverList" role="list" aria-label="MCP 服务列表" :aria-busy="loading">
+      <loadingMask :loading="loading" />
       <div v-for="server in servers" :key="server.id" class="settingRow" role="listitem">
         <div class="settingRowText">
           <span class="settingRowTitle">{{ server.name }}</span>
@@ -78,11 +79,10 @@
     </div>
     <p v-if="!loading && !servers.length && !listError" class="listStatus">暂无已配置的 MCP 服务</p>
 
-    <el-dialog
+    <modalDialog
       v-model="editorVisible"
       width="520px"
       alignCenter
-      appendToBody
       destroyOnClose
       :closeOnClickModal="false"
       :closeOnPressEscape="!saving"
@@ -207,7 +207,7 @@
         </template>
         <actionButton v-else primary size="medium" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
   </div>
 </template>
 
@@ -231,6 +231,8 @@ import actionButton from "@/components/ui/actionButton.vue";
 import disclosureSection from "@/components/ui/disclosureSection.vue";
 import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
@@ -518,9 +520,14 @@ async function removeServer(server: McpServerConfig) {
   }
 
   .serverList {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
+
+    &[aria-busy="true"] {
+      min-height: 72px;
+    }
 
     .serverWarning,
     .serverError {

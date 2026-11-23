@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="600px" alignCenter appendToBody :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving">
+  <modalDialog v-model="visible" width="600px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-code aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">Agent 系统提示词</span>
@@ -22,7 +22,7 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -32,6 +32,7 @@ import { ElMessage } from "element-plus";
 import { IconCode } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 
 const visible = defineModel<boolean>({ default: false });
 const draft = ref("");
