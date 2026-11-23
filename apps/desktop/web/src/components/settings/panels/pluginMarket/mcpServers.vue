@@ -51,13 +51,12 @@
               @click="openEditor(server)">
               <icon-edit :size="16" aria-hidden="true" />
             </actionButton>
-            <el-popconfirm
+            <popConfirm
               :title="`确定删除“${server.name}”吗？`"
               width="240"
               confirmButtonText="删除"
               cancelButtonText="取消"
               confirmButtonType="danger"
-              hideIcon
               @confirm="removeServer(server)">
               <template #reference>
                 <actionButton
@@ -71,7 +70,7 @@
                   <icon-trash :size="16" aria-hidden="true" />
                 </actionButton>
               </template>
-            </el-popconfirm>
+            </popConfirm>
           </template>
           <span v-else class="settingTag">{{ server.enabled ? "已启用" : "已禁用" }}</span>
         </div>
@@ -228,6 +227,7 @@ import actionButton from "@/components/ui/actionButton.vue";
 import disclosureSection from "@/components/ui/disclosureSection.vue";
 import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import popConfirm from "@/components/ui/popConfirm.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
