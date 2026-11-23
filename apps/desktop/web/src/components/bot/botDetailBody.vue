@@ -98,24 +98,26 @@
       <p v-else-if="loadError" class="itemError" role="alert">{{ loadError }}</p>
       <p v-else class="detailEmpty">对话里还没有文件。</p>
     </template>
-    <el-dropdown ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" :showArrow="false" @command="runFileCommand">
+    <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
-        <el-dropdown-menu v-if="menuFile" aria-label="文件操作">
-          <el-dropdown-item command="copyPath" :icon="IconCopy">复制绝对路径</el-dropdown-item>
-          <el-dropdown-item v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</el-dropdown-item>
-        </el-dropdown-menu>
+        <template v-if="menuFile">
+          <dropdownItem command="copyPath" :icon="IconCopy">复制绝对路径</dropdownItem>
+          <dropdownItem v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
+        </template>
       </template>
-    </el-dropdown>
+    </dropdownMenu>
   </div>
 </template>
 
 <script setup lang="ts">
 import axios from "axios";
 import { computed, nextTick, reactive, ref, shallowRef, watch } from "vue";
-import { ElMessage, type ElDropdown } from "element-plus";
+import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconRadar } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import workspaceMedia from "@/components/workspaceMedia.vue";
@@ -134,7 +136,8 @@ const { bot, libraryOnly = false, membersOnly = false } = defineProps<{ bot: Bot
 const scope = useAgentScope();
 const pickerRef = ref<InstanceType<typeof workspacePicker>>();
 const workspaceSaving = ref(false);
-const fileMenu = ref<InstanceType<typeof ElDropdown>>();
+type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
+const fileMenu = ref<DropdownMenuHandle>();
 const fileAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuFile = shallowRef<ResolvedDialogFile>();
 const tab = ref<"members" | "timers" | "library">(
@@ -329,7 +332,7 @@ async function onFileContextMenu(event: MouseEvent) {
   fileMenu.value?.handleOpen();
 }
 
-async function runFileCommand(command: string) {
+async function runFileCommand(command: unknown) {
   const target = menuFile.value;
   if (!target) return;
   try {

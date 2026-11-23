@@ -33,22 +33,22 @@
       <icon-fish :size="20" aria-hidden="true" />
       <span v-if="overlayRunning" class="activeDot" aria-hidden="true" />
     </button>
-    <el-dropdown v-if="bot.members" ref="memberMenu" trigger="contextmenu" virtualTriggering :virtualRef="memberAnchor" placement="bottom-start" :showArrow="false" @command="runMemberCommand">
+    <dropdownMenu v-if="bot.members" ref="memberMenu" trigger="contextmenu" virtualTriggering :virtualRef="memberAnchor" placement="bottom-start" :menuLabel="menuMember?.name" @command="runMemberCommand">
       <template #dropdown>
-        <el-dropdown-menu v-if="menuMember" :aria-label="menuMember.name">
-          <el-dropdown-item command="mention" :icon="IconAt">@{{ menuMember.name }}</el-dropdown-item>
-          <el-dropdown-item command="detail" :icon="IconInfoCircle">详情</el-dropdown-item>
-        </el-dropdown-menu>
+        <template v-if="menuMember">
+          <dropdownItem command="mention" :icon="IconAt">@{{ menuMember.name }}</dropdownItem>
+          <dropdownItem command="detail" :icon="IconInfoCircle">详情</dropdownItem>
+        </template>
       </template>
-    </el-dropdown>
-    <el-dropdown ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" :showArrow="false" @command="runFileCommand">
+    </dropdownMenu>
+    <dropdownMenu ref="fileMenu" trigger="contextmenu" virtualTriggering :virtualRef="fileAnchor" placement="bottom-start" menuLabel="文件操作" @command="runFileCommand">
       <template #dropdown>
-        <el-dropdown-menu v-if="menuFile" aria-label="文件操作">
-          <el-dropdown-item command="copyPath" :icon="IconCopy">复制绝对路径</el-dropdown-item>
-          <el-dropdown-item v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</el-dropdown-item>
-        </el-dropdown-menu>
+        <template v-if="menuFile">
+          <dropdownItem command="copyPath" :icon="IconCopy">复制绝对路径</dropdownItem>
+          <dropdownItem v-if="hostCapabilities.revealFile" command="revealFile" :icon="IconFolderOpen">在文件夹中打开</dropdownItem>
+        </template>
       </template>
-    </el-dropdown>
+    </dropdownMenu>
   </section>
 </template>
 
@@ -92,7 +92,7 @@ function runIntroSerial<T>(signal: AbortSignal, task: () => Promise<T>): Promise
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
-import { ElMessage, type ElDropdown } from "element-plus";
+import { ElMessage } from "element-plus";
 import { IconAt, IconCopy, IconFish, IconFolderOpen, IconInfoCircle } from "@tabler/icons-vue";
 import { isBrowserAsrSupported } from "@coda/asr";
 import { parseBotIntro } from "@coda/bot";
@@ -106,6 +106,8 @@ import { mobileConnection } from "@/lib/mobile";
 import { copyDialogFilePath, readFileDataset, resolveDialogFile, revealDialogFile, workspaceDisplayName, type ResolvedDialogFile } from "@/lib/codaFiles";
 import conversation from "@/components/agent/conversation.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import dropdownItem from "@/components/ui/dropdownItem.vue";
+import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import { agentScopeKey, useAgentScope } from "@/components/agent/scope";
 import type { AgentConversation, AgentIntro } from "@/components/agent/types";
 import { haptic } from "@/lib/haptics";
@@ -115,11 +117,12 @@ import { botLastModel, botRequest, errorMessage, findBot, isBotRunning, loadBots
 // 对话区只有消息与输入框；重命名在卡牌上就地进行。
 const { bot, active } = defineProps<{ bot: BotSummary; active: boolean }>();
 const emit = defineEmits<{ open: [file: string]; detail: [file: string] }>();
+type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const root = ref<HTMLElement>();
-const memberMenu = ref<InstanceType<typeof ElDropdown>>();
+const memberMenu = ref<DropdownMenuHandle>();
 const memberAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuMember = shallowRef<BotSummary>();
-const fileMenu = ref<InstanceType<typeof ElDropdown>>();
+const fileMenu = ref<DropdownMenuHandle>();
 const fileAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const menuFile = shallowRef<ResolvedDialogFile>();
 const parentScope = useAgentScope();
@@ -399,14 +402,14 @@ async function onChatContextMenu(event: MouseEvent) {
   fileMenu.value?.handleOpen();
 }
 
-function runMemberCommand(command: string) {
+function runMemberCommand(command: unknown) {
   const member = menuMember.value;
   if (!member) return;
   if (command === "mention") view.value?.talkTo({ file: member.file, name: member.name });
   else if (command === "detail") emit("detail", member.file);
 }
 
-async function runFileCommand(command: string) {
+async function runFileCommand(command: unknown) {
   const target = menuFile.value;
   if (!target) return;
   try {
