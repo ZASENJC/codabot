@@ -143,9 +143,9 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     height: auto;
     padding: 6px 8px;
     box-sizing: border-box;
-    border: 1px solid var(--el-border-color);
+    border: 1px solid var(--uiBorderDefault);
     border-radius: 8px;
-    background: var(--el-fill-color-extra-light);
+    background: var(--uiFillSubtle);
 
     .textAttachmentButton,
     .fileAttachmentCard {
@@ -156,12 +156,12 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       padding: 0;
       border: none;
       background: transparent;
-      color: var(--el-text-color-primary);
+      color: var(--uiTextPrimary);
       font: inherit;
       font-size: 12px;
       &.textAttachmentButton { cursor: pointer; }
 
-      svg { flex-shrink: 0; color: var(--el-color-primary); }
+      svg { flex-shrink: 0; color: var(--uiBrandText); }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
 
@@ -177,10 +177,10 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     height: 100%;
     padding: 0;
     overflow: hidden;
-    border: 1px solid var(--el-border-color);
+    border: 1px solid var(--uiBorderDefault);
     border-radius: 10px;
     background: transparent;
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     cursor: pointer;
 
     video {

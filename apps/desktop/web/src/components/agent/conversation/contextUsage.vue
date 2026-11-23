@@ -77,7 +77,7 @@ const inputTokens = computed(() => props.stats ? props.stats.tokens.input + prop
     }
 
     .contextHeader {
-      color: var(--el-text-color-primary);
+      color: var(--uiTextPrimary);
     }
 
     .contextTokens {
@@ -86,7 +86,7 @@ const inputTokens = computed(() => props.stats ? props.stats.tokens.input + prop
     }
 
     .contextHint {
-      color: var(--el-text-color-secondary);
+      color: var(--uiTextSecondary);
       font-size: 12px;
     }
   }

@@ -36,7 +36,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watchEffect } from "vue";
-import { useZIndex } from "element-plus";
+import { currentOverlayZIndex } from "@/lib/floating";
 
 const maximized = ref(false);
 const focused = ref(typeof document !== "undefined" ? document.hasFocus() : true);
@@ -44,7 +44,6 @@ const defaultHost = shallowRef<HTMLElement | null>(null);
 // 原生 <dialog>.showModal() 进入浏览器顶层并使其外部节点 inert；动态挂入顶层模态 dialog 内保持窗口按钮可点。
 const modalDialogHost = shallowRef<HTMLDialogElement | null>(null);
 const modalStack: HTMLDialogElement[] = [];
-const { currentZIndex } = useZIndex();
 let dialogObserver: MutationObserver | undefined;
 
 function sendToHost(payload: Record<string, unknown>) {
@@ -152,7 +151,7 @@ watchEffect(() => {
 });
 
 watchEffect(() => {
-  document.documentElement.style.setProperty("--uiZWindowControls", String(Math.max(2200, currentZIndex.value + 20)));
+  document.documentElement.style.setProperty("--uiZWindowControls", String(Math.max(2200, currentOverlayZIndex.value + 20)));
 });
 
 onMounted(() => {

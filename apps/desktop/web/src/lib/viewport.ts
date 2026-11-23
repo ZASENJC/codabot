@@ -105,6 +105,13 @@ export function handleMobileBack(): boolean {
     modelSheet.click();
     return true;
   }
+  const imageLightbox = document.querySelector<HTMLElement>(".imageLightbox");
+  if (isVisible(imageLightbox)) {
+    const closeBtn = imageLightbox.querySelector<HTMLElement>(".lightboxClose");
+    if (closeBtn) { closeBtn.click(); return true; }
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+    return true;
+  }
   const imageViewer = document.querySelector(".el-image-viewer__wrapper");
   if (isVisible(imageViewer)) {
     const closeBtn = imageViewer.querySelector<HTMLElement>(".el-image-viewer__close");
@@ -119,10 +126,11 @@ export function handleMobileBack(): boolean {
     const cancelBtn = topBox.querySelector<HTMLElement>(".el-message-box__headerbtn, .el-message-box__btns .el-button:not(.el-button--primary)");
     if (cancelBtn) { cancelBtn.click(); return true; }
   }
-  const poppers = Array.from(document.querySelectorAll('.el-popper[aria-hidden="false"]')).filter(isVisible);
-  if (poppers.length) {
+  const floatingPoppers = Array.from(document.querySelectorAll(".popoverSurface, .dropdownMenuSurface, .selectPopper, .popConfirmSurface")).filter(isVisible);
+  const elPoppers = Array.from(document.querySelectorAll('.el-popper[aria-hidden="false"]')).filter(isVisible);
+  if (floatingPoppers.length || elPoppers.length) {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
-    document.body.click();
+    if (elPoppers.length) document.body.click();
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     return true;
   }

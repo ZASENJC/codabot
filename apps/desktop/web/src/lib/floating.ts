@@ -1,3 +1,5 @@
+import { readonly, ref } from "vue";
+
 export type FloatingPlacement =
   | "top"
   | "top-start"
@@ -19,21 +21,36 @@ type FloatingAlign = "center" | "start" | "end";
 
 const baseOverlayZIndex = 2050;
 const maxOverlayZIndex = 2098;
-let activeOverlayCount = 0;
-let nextOverlayZIndex = baseOverlayZIndex;
+let nextOverlayZIndexValue = baseOverlayZIndex;
+const activeOverlayZIndices: number[] = [];
+const currentOverlayZIndexRef = ref(baseOverlayZIndex);
+
+export const currentOverlayZIndex = readonly(currentOverlayZIndexRef);
+
+export function nextOverlayZIndex(): number {
+  const zIndex = Math.min(nextOverlayZIndexValue, maxOverlayZIndex);
+  nextOverlayZIndexValue = Math.min(nextOverlayZIndexValue + 1, maxOverlayZIndex);
+  currentOverlayZIndexRef.value = zIndex;
+  return zIndex;
+}
 
 export function acquireOverlayZIndex(): { zIndex: number; release: () => void } {
-  const zIndex = Math.min(nextOverlayZIndex, maxOverlayZIndex);
-  activeOverlayCount += 1;
-  nextOverlayZIndex = Math.min(nextOverlayZIndex + 1, maxOverlayZIndex);
+  const zIndex = nextOverlayZIndex();
+  activeOverlayZIndices.push(zIndex);
   let released = false;
   return {
     zIndex,
     release() {
       if (released) return;
       released = true;
-      activeOverlayCount = Math.max(0, activeOverlayCount - 1);
-      if (activeOverlayCount === 0) nextOverlayZIndex = baseOverlayZIndex;
+      const index = activeOverlayZIndices.lastIndexOf(zIndex);
+      if (index !== -1) activeOverlayZIndices.splice(index, 1);
+      if (activeOverlayZIndices.length === 0) {
+        nextOverlayZIndexValue = baseOverlayZIndex;
+        currentOverlayZIndexRef.value = baseOverlayZIndex;
+      } else {
+        currentOverlayZIndexRef.value = activeOverlayZIndices[activeOverlayZIndices.length - 1]!;
+      }
     },
   };
 }

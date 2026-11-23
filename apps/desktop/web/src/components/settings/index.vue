@@ -524,9 +524,5 @@ onBeforeUnmount(() => {
   &::-webkit-scrollbar {
     display: none;
   }
-
-  .el-scrollbar__bar {
-    display: none;
-  }
 }
 </style>

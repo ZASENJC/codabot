@@ -294,12 +294,12 @@ const chunks = computed(() => {
   }
 
   .markdownChunk {
-    --background: var(--el-bg-color);
-    --foreground: var(--el-text-color-primary);
-    --muted: var(--el-fill-color-light);
-    --muted-foreground: var(--el-text-color-secondary);
-    --border: var(--el-border-color-lighter);
-    --primary: var(--el-color-primary);
+    --background: var(--uiBgSurface);
+    --foreground: var(--uiTextPrimary);
+    --muted: var(--uiFillSubtle);
+    --muted-foreground: var(--uiTextSecondary);
+    --border: var(--uiBorderSubtle);
+    --primary: var(--uiBrandText);
     font-size: inherit;
     line-height: inherit;
 
@@ -310,18 +310,18 @@ const chunks = computed(() => {
 
   :deep(.markdownExternalLink),
   :deep(.markdownFileLink) {
-    color: var(--uiBrandText, var(--el-color-primary));
+    color: var(--uiBrandText);
     text-decoration: underline;
     text-underline-offset: 2px;
     overflow-wrap: anywhere;
     cursor: pointer;
 
     &:hover { opacity: 0.85; }
-    &:focus-visible { outline: 2px solid var(--uiBrand, var(--el-color-primary)); outline-offset: 2px; border-radius: 2px; }
+    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; border-radius: 2px; }
   }
 
   :deep(.markdownLinkLoading) {
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     overflow-wrap: anywhere;
   }
 }

@@ -42,11 +42,11 @@
 import { translate } from "@coda/i18n/vue";
 
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from "vue";
-import { ClickOutside as vClickOutside } from "element-plus";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { IconAt, IconBox, IconCheck, IconChevronLeft, IconChevronRight, IconFileText, IconFolder, IconVector, IconVideo, IconMusic, IconPhoto, IconSearch, IconX } from "@tabler/icons-vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
+import { vClickOutside } from "@/lib/clickOutside";
 import { useMentionSources, type MentionAsset, type MentionNode, type MentionOutput } from "./mentionSources";
 import actionButton from "@/components/ui/actionButton.vue";
 import mentionThumbnail from "./mentionThumbnail.vue";
@@ -398,7 +398,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
     box-shadow: var(--uiShadowMenu);
     overflow-y: auto;
     overscroll-behavior: contain;
-    color: var(--el-text-color-primary);
+    color: var(--uiTextPrimary);
 
     .mentionScroll {
       overflow-y: auto;
@@ -418,14 +418,14 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
         border: 0;
         border-radius: 5px;
         background: transparent;
-        color: var(--el-text-color-secondary);
+        color: var(--uiTextSecondary);
         font: inherit;
         font-size: 12px;
         white-space: nowrap;
         cursor: pointer;
 
-        &.selected { background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+        &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &:focus-visible { outline: 2px solid var(--uiBrandText); outline-offset: -2px; }
       }
     }
     .mentionBreadcrumb {
@@ -448,7 +448,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
         flex-wrap: wrap;
         gap: 4px;
         padding: 22px 10px;
-        color: var(--el-text-color-secondary);
+        color: var(--uiTextSecondary);
         font-size: 12px;
         overflow-wrap: anywhere;
 
@@ -471,13 +471,13 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
           border: 0;
           border-radius: 5px;
           background: transparent;
-          color: var(--el-text-color-primary);
+          color: var(--uiTextPrimary);
           text-align: left;
           font: inherit;
           cursor: pointer;
 
-          &.active, &:focus-visible { background: var(--el-fill-color-light); }
-          &.checked { background: var(--el-color-primary-light-9); }
+          &.active, &:focus-visible { background: var(--uiFillSubtle); }
+          &.checked { background: var(--uiBrandTint); }
           &.unavailable { opacity: 0.5; cursor: not-allowed; }
           .mentionContent {
             display: flex;
@@ -488,10 +488,10 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
 
             .mentionName, .mentionDescription { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .mentionName { font-size: 13px; }
-            .mentionDescription { color: var(--el-text-color-secondary); font-size: 11px; }
+            .mentionDescription { color: var(--uiTextSecondary); font-size: 11px; }
           }
-          .mentionState { flex-shrink: 0; font-size: 11px; color: var(--el-text-color-secondary); }
-          .mentionArrow { flex-shrink: 0; color: var(--el-text-color-secondary); }
+          .mentionState { flex-shrink: 0; font-size: 11px; color: var(--uiTextSecondary); }
+          .mentionArrow { flex-shrink: 0; color: var(--uiTextSecondary); }
           .mentionCheck {
             display: flex;
             align-items: center;
@@ -499,17 +499,17 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
             flex-shrink: 0;
             width: 14px;
             height: 14px;
-            border: 1px solid var(--el-border-color);
+            border: 1px solid var(--uiBorderDefault);
             border-radius: 3px;
 
-            &.selected { background: var(--el-color-primary); border-color: var(--el-color-primary); color: white; }
+            &.selected { background: var(--uiBrandFill); border-color: var(--uiBrandFill); color: var(--uiTextOnBrand); }
           }
         }
       }
       .mentionMore { width: 100%; font-size: 12px; }
     }
-    .mentionFooter { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 34px; padding: 5px 10px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-secondary); font-size: 11px; }
-    .mentionError { padding: 0 10px 8px; color: var(--el-color-danger); font-size: 12px; overflow-wrap: anywhere; }
+    .mentionFooter { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 34px; padding: 5px 10px; border-top: 1px solid var(--uiBorderSubtle); color: var(--uiTextSecondary); font-size: 11px; }
+    .mentionError { padding: 0 10px 8px; color: var(--uiDangerText); font-size: 12px; overflow-wrap: anywhere; }
   }
 }
 </style>

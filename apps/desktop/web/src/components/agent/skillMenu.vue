@@ -19,7 +19,7 @@
 import { computed, nextTick, ref, useId, watch } from "vue";
 import axios from "axios";
 import { IconBook } from "@tabler/icons-vue";
-import { ClickOutside as vClickOutside } from "element-plus";
+import { vClickOutside } from "@/lib/clickOutside";
 import actionButton from "@/components/ui/actionButton.vue";
 
 const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement }>();
@@ -126,7 +126,7 @@ defineExpose({ handleKeydown });
 
     .skillStatus {
       padding: 12px;
-      color: var(--el-text-color-secondary);
+      color: var(--uiTextSecondary);
     }
 
     .skillItem {
@@ -136,16 +136,16 @@ defineExpose({ handleKeydown });
       width: 100%;
       padding: 8px;
       border: none;
-      border-radius: var(--el-border-radius-base);
+      border-radius: var(--uiRadiusSm);
       background: transparent;
-      color: var(--el-text-color-primary);
+      color: var(--uiTextPrimary);
       font: inherit;
       text-align: left;
       overflow-wrap: anywhere;
       cursor: pointer;
 
       &.active, &:focus-visible {
-        background: var(--el-fill-color-light);
+        background: var(--uiFillSubtle);
       }
 
       .skillName {
@@ -155,7 +155,7 @@ defineExpose({ handleKeydown });
       }
 
       .skillDescription {
-        color: var(--el-text-color-secondary);
+        color: var(--uiTextSecondary);
         font-size: 12px;
       }
     }
