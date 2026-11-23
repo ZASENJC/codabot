@@ -211,10 +211,7 @@ struct ListenerDisconnectInput {
     tag: Option<String>,
 }
 
-async fn handleListenerDisconnect(
-    State(state): State<LanTlsProxyState>,
-    req: Request,
-) -> Response {
+async fn handleListenerDisconnect(State(state): State<LanTlsProxyState>, req: Request) -> Response {
     if !verifyControlAuth(req.headers(), &state.proxyToken) {
         return unauthorizedResponse();
     }

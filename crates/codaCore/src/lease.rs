@@ -205,6 +205,14 @@ impl Leases {
         }
     }
 
+    /// Clears all active workspace leases across the process and returns how many entries were cleared.
+    pub fn releaseAll() -> usize {
+        let mut table = workspaces.lock();
+        let count = table.len();
+        table.clear();
+        count
+    }
+
     pub(crate) fn allowWrite(&self) -> Result<(), StorageError> {
         assertWriteById(&self.id, Some(&self.client))
     }

@@ -58,6 +58,7 @@ const {
   lanTls,
   providerProxyUrl,
   providerProxyToken,
+  internalAuthToken,
 } = JSON.parse(boot.value);
 if (
   type !== "boot"
@@ -71,6 +72,7 @@ if (
   || (lanTls !== 0 && lanTls !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
+  || (internalAuthToken !== undefined && (typeof internalAuthToken !== "string" || internalAuthToken.length < 32))
 ) {
   throw new Error("桌面啟動握手無效");
 }
@@ -111,6 +113,10 @@ void (async () => {
   try {
     for await (const line of messages) {
       const command = JSON.parse(line);
+      if (command.type === "ping" && (typeof command.id === "number" || typeof command.id === "string")) {
+        send({ type: "pong", id: command.id });
+        continue;
+      }
       updates.receive(command);
       if (bridges?.receive(command)) {
         continue;
@@ -165,7 +171,7 @@ const navigate = (port: number, remote: boolean) => {
 connection = await connect(app, data, resolve(assets, "mcp/stdio.js"), navigate, error => {
   console.error("設備連線切換失敗", error);
   process.exit(1);
-}, bindApplyResponse);
+}, bindApplyResponse, internalAuthToken);
 cleanup = async () => {
   stopBotScheduler();
   const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true)]);

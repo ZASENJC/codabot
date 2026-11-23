@@ -1,4 +1,5 @@
 import express from "express";
+import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { hostname } from "node:os";
 import { posix } from "node:path";
@@ -11,10 +12,12 @@ import { closeModules } from "@coda/server/modules";
 import { languageRequest, translateError, translateMessage } from "@coda/server-kit/i18n";
 
 export default async function createDesktopConnection(app: express.Express, directory: string, mcpEntry: string,
-  onNavigate: (port: number, remote: boolean) => void, onError: (error: unknown) => void, onLocalApply?: express.RequestHandler) {
+  onNavigate: (port: number, remote: boolean) => void, onError: (error: unknown) => void, onLocalApply?: express.RequestHandler,
+  internalAuthToken?: string) {
   let current: { connection: Awaited<ReturnType<typeof createRemoteConnection>>; server: Server; sockets: Set<Socket>; port: number };
   let switching = false;
   let closed = false;
+  const expectedInternalAuth = internalAuthToken ? Buffer.from(internalAuthToken, "utf8") : undefined;
   const nativePosts = new Set([
     "/api/desktop/ready", "/api/desktop/devtools", "/api/desktop/clipboard/read", "/api/desktop/clipboard/write",
     "/api/desktop/selectSaveFile", "/api/desktop/saveFile",
@@ -55,6 +58,15 @@ export default async function createDesktopConnection(app: express.Express, dire
     gateway.use(languageRequest);
     let origin = "";
     gateway.use((req, res, next) => {
+      if (expectedInternalAuth) {
+        const rawAuth = req.headers["x-coda-internal-auth"];
+        if (typeof rawAuth !== "string") return void res.sendStatus(403);
+        const actualAuth = Buffer.from(rawAuth, "utf8");
+        if (actualAuth.length !== expectedInternalAuth.length || !timingSafeEqual(actualAuth, expectedInternalAuth)) {
+          return void res.sendStatus(403);
+        }
+        delete req.headers["x-coda-internal-auth"];
+      }
       const localSocket = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
       const source = req.get("origin");
       const referer = req.get("referer");
@@ -100,7 +112,15 @@ export default async function createDesktopConnection(app: express.Express, dire
     await once(server, "listening");
     const port = (server.address() as AddressInfo).port;
     origin = `http://127.0.0.1:${port}`;
-    if (!connection.remote) await initializeMcpRuntime(app, origin, mcpEntry);
+    if (!connection.remote) {
+      await initializeMcpRuntime(
+        app,
+        origin,
+        mcpEntry,
+        process.execPath,
+        internalAuthToken ? { "x-coda-internal-auth": internalAuthToken } : {},
+      );
+    }
     return { connection, server, sockets, port };
   }
 
