@@ -17,7 +17,7 @@ type FfmpegInternals = ffmpeg.FfmpegCommand & {
 const native = ffmpeg.prototype as FfmpegInternals;
 
 /** 原生 fluent 工厂；路径与最终参数均受工作区边界约束，不修改库的全局原型。 */
-export function createFfmpeg(directory: string): typeof ffmpeg {
+export function createFfmpeg(directory: string, signal?: AbortSignal): typeof ffmpeg {
   const root = realpathSync(directory);
   if (!statSync(root).isDirectory()) throw new Error("FFmpeg 工作区必须是目录");
 
@@ -121,7 +121,7 @@ export function createFfmpeg(directory: string): typeof ffmpeg {
       callback(error);
       return;
     }
-    probe(this, args, resolvePath, this.options.cwd!, root);
+    probe(this, args, resolvePath, this.options.cwd!, root, signal);
   };
   proto.screenshots = proto.screenshot = proto.takeScreenshots = proto.thumbnail = proto.thumbnails = function(config, folder) {
     const settings = typeof config === "number" ? { count: config } : { ...(config || { count: 1 }) };

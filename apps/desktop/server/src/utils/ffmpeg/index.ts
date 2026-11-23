@@ -29,7 +29,7 @@ export async function createWorkspaceFfmpeg(cwd: string, signal?: AbortSignal) {
       name: "FfmpegRequiredError", code: "FFMPEG_REQUIRED", status: 424,
     });
   }
-  const ffmpeg = createFfmpeg(cwd);
+  const ffmpeg = createFfmpeg(cwd, signal);
   ffmpeg.setFfmpegPath(tools.ffmpeg.path);
   ffmpeg.setFfprobePath(tools.ffprobe.path);
   return ffmpeg;
