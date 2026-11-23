@@ -13,16 +13,17 @@
 </template>
 
 <script setup lang="ts">
-import { useTemplateRef } from "vue";
+import { defineAsyncComponent, useTemplateRef } from "vue";
 import { IconSettings } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
-import pluginConfigForm from "./pluginConfigForm.vue";
+import type pluginConfigFormComponent from "./pluginConfigForm.vue";
 import type { Plugin } from "./types";
 
 const { plugin, canManage } = defineProps<{ plugin: Plugin; canManage: boolean }>();
 const visible = defineModel<boolean>({ default: false });
-const form = useTemplateRef<InstanceType<typeof pluginConfigForm>>("form");
+const pluginConfigForm = defineAsyncComponent(() => import("./pluginConfigForm.vue"));
+const form = useTemplateRef<InstanceType<typeof pluginConfigFormComponent>>("form");
 
 async function requestClose() {
   try {

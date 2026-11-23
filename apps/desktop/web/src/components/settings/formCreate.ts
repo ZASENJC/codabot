@@ -1,28 +1,34 @@
-import formCreate from "@form-create/element-ui";
-import {
-  ElForm, ElFormItem, ElRow, ElCol, ElInput, ElInputNumber, ElSwitch,
-  ElSelect, ElOption, ElCheckbox, ElCheckboxGroup, ElRadio, ElRadioGroup,
-} from "element-plus";
-import "element-plus/es/components/form/style/css";
-import "element-plus/es/components/form-item/style/css";
-import "element-plus/es/components/row/style/css";
-import "element-plus/es/components/col/style/css";
-import "element-plus/es/components/input/style/css";
-import "element-plus/es/components/input-number/style/css";
-import "element-plus/es/components/switch/style/css";
-import "element-plus/es/components/select/style/css";
-import "element-plus/es/components/option/style/css";
-import "element-plus/es/components/checkbox/style/css";
-import "element-plus/es/components/checkbox-group/style/css";
-import "element-plus/es/components/radio/style/css";
-import "element-plus/es/components/radio-group/style/css";
-
-for (const [name, component] of Object.entries({
-  "el-form": ElForm, "el-form-item": ElFormItem, "el-row": ElRow, "el-col": ElCol,
-  "el-input": ElInput, "el-input-number": ElInputNumber, "el-switch": ElSwitch,
-  "el-select": ElSelect, "el-option": ElOption, "el-checkbox": ElCheckbox,
-  "el-checkbox-group": ElCheckboxGroup, "el-radio": ElRadio, "el-radio-group": ElRadioGroup,
-})) formCreate.component(name, component);
+import { ensureElementPlus } from "@/lib/elementPlus";
+import type formCreateRuntime from "@form-create/element-ui";
 
 export type { Api, Options, Rule } from "@form-create/element-ui";
-export default formCreate;
+export type FormCreate = typeof formCreateRuntime;
+
+let loading: Promise<FormCreate> | undefined;
+
+export function loadFormCreate(): Promise<FormCreate> {
+  return loading ??= Promise.all([
+    ensureElementPlus(),
+    import("@form-create/element-ui"),
+  ]).then(([{ elementPlus }, { default: formCreate }]) => {
+    for (const [name, component] of Object.entries({
+      "el-form": elementPlus.ElForm,
+      "el-form-item": elementPlus.ElFormItem,
+      "el-row": elementPlus.ElRow,
+      "el-col": elementPlus.ElCol,
+      "el-input": elementPlus.ElInput,
+      "el-input-number": elementPlus.ElInputNumber,
+      "el-switch": elementPlus.ElSwitch,
+      "el-select": elementPlus.ElSelect,
+      "el-option": elementPlus.ElOption,
+      "el-checkbox": elementPlus.ElCheckbox,
+      "el-checkbox-group": elementPlus.ElCheckboxGroup,
+      "el-radio": elementPlus.ElRadio,
+      "el-radio-group": elementPlus.ElRadioGroup,
+    })) formCreate.component(name, component);
+    return formCreate;
+  }).catch(error => {
+    loading = undefined;
+    throw error;
+  });
+}

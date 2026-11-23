@@ -7,7 +7,8 @@
       "DOM.Iterable"
     ],
     "types": [
-      "vite/client"
+      "vite/client",
+      "element-plus/global"
     ],
     "paths": {
       "@/*": [

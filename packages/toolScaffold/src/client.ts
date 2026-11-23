@@ -1,20 +1,48 @@
+/// <reference types="vite/client" />
 import * as vueRuntime from "vue";
-import * as elementPlusRuntime from "element-plus";
 import axios from "axios";
-import formCreate from "@form-create/element-ui";
 import type { Component } from "vue";
+import type * as elementPlusRuntime from "element-plus";
+import type formCreateRuntime from "@form-create/element-ui";
 
 export { createBrowserAsr, isBrowserAsrSupported, isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@coda/asr";
 export type { BrowserAsrState, BrowserAsrResult, BrowserAsrError, BrowserAsrOptions, BrowserAudioAsrOptions } from "@coda/asr";
 
 type ToolRenderer = { name: string; tools: string[]; configComponent?: boolean; url: string };
 const toolWindow = window as typeof window & {
-  codaToolHost?: { vue: typeof vueRuntime; elementPlus: typeof elementPlusRuntime; axios: typeof axios; formCreate: typeof formCreate };
+  ensureCodaElementPlus?: () => Promise<{ elementPlus: typeof elementPlusRuntime }>;
+  codaToolHost?: {
+    vue: typeof vueRuntime;
+    elementPlus: typeof elementPlusRuntime;
+    axios: typeof axios;
+    formCreate: typeof formCreateRuntime;
+  };
   codaToolViews?: Record<string, Record<string, Component>>;
 };
-toolWindow.codaToolHost = { vue: vueRuntime, elementPlus: elementPlusRuntime, axios, formCreate };
 const componentLoads = new Map<string, Promise<Record<string, Component>>>();
 let rendererRequest: Promise<ToolRenderer[]> | undefined;
+let hostReady: Promise<void> | undefined;
+
+async function ensureToolHost(): Promise<void> {
+  if (toolWindow.codaToolHost) return;
+  hostReady ??= (async () => {
+    const [elementPlus, { default: formCreate }] = await Promise.all([
+      toolWindow.ensureCodaElementPlus
+        ? toolWindow.ensureCodaElementPlus().then(({ elementPlus }) => elementPlus)
+        : Promise.all([
+            import("element-plus"),
+            import("element-plus/dist/index.css"),
+            import("element-plus/theme-chalk/dark/css-vars.css"),
+          ]).then(([module]) => module),
+      import("@form-create/element-ui"),
+    ]);
+    toolWindow.codaToolHost = { vue: vueRuntime, elementPlus, axios, formCreate };
+  })().catch(error => {
+    hostReady = undefined;
+    throw error;
+  });
+  await hostReady;
+}
 
 async function getRenderers() {
   rendererRequest ??= axios.get<{ code: number; data: ToolRenderer[]; message?: string }>("/api/tools/renderers")
@@ -48,6 +76,7 @@ async function loadComponent(renderer: ToolRenderer, toolName: string): Promise<
     !new RegExp(`^/api/tools/client\\?name=${renderer.name}&version=[a-f0-9]{64}$`).test(renderer.url)) {
     throw new Error("工具界面地址无效");
   }
+  await ensureToolHost();
   let pending = componentLoads.get(renderer.url);
   if (!pending) {
     pending = new Promise<Record<string, Component>>((resolve, reject) => {

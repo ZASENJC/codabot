@@ -1,11 +1,10 @@
 <template>
-  <el-config-provider :locale="elementLocale" :zIndex="2000">
-    <mobileCoda v-if="isMobile" />
-    <template v-else>
+  <mobileCoda v-if="isMobile" />
+  <template v-else>
     <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染。 -->
     <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || choosing || setupGuidePending">
       <router-view v-if="!onCoda || workspaceInBackground" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
-        <transition name="el-fade-in" mode="out-in">
+        <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
         </transition>
       </router-view>
@@ -56,19 +55,16 @@
         <actionButton v-if="installFailure.downloadUrl" variant="primary" size="medium" compactTouch :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
       </template>
     </modalDialog>
-    </template>
-    <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
-    <feedbackNotice />
-    <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
-  </el-config-provider>
+  </template>
+  <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
+  <feedbackNotice />
+  <feedbackDialog v-if="activeFeedback" :error="activeFeedback.error" />
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
 import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute } from "vue-router";
-import { elementLocales } from "@coda/i18n/elementPlus";
-import { locale } from "@coda/i18n/vue";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { currentOverlayZIndex } from "@/lib/floating";
 import { hostCapabilities, isWeb } from "@/lib/host";
@@ -87,7 +83,6 @@ import { toast } from "@/components/ui/toast";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";
-import "element-plus/theme-chalk/dark/css-vars.css";
 
 const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobileCoda.vue"));
 const botMode = defineAsyncComponent(() => import("@/components/bot/botMode.vue"));
@@ -111,8 +106,6 @@ const choosing = computed(() => modeChoosing.value && !setupGuidePending.value);
 const botActive = computed(() => onCoda.value && !choosing.value);
 const botMounted = ref(false);
 watch(botActive, active => { if (active) botMounted.value = true; }, { immediate: true });
-
-const elementLocale = computed(() => elementLocales[locale.value]);
 
 const updateBoxVisible = ref(false);
 const updateBoxBuild = shallowRef<{ version: string; hash: string }>();
@@ -234,6 +227,23 @@ watchEffect(() => {
 // 选好模式后分屏页淡出，露出已经铺满画面的那一层。
 .chooserFade-leave-active { transition: opacity 280ms var(--uiEaseStandard); }
 .chooserFade-leave-to { opacity: 0; }
+
+.routeFade-enter-active,
+.routeFade-leave-active {
+  transition: opacity 200ms var(--uiEaseStandard);
+}
+
+.routeFade-enter-from,
+.routeFade-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .routeFade-enter-active,
+  .routeFade-leave-active {
+    transition: none;
+  }
+}
 
 .installFailureContent {
   .failureMessage {
