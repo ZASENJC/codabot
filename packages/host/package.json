@@ -9,6 +9,8 @@
     "./services": "./src/services.ts",
     "./serviceBridge": { "types": "./src/serviceBridge.ts", "bun": "./src/serviceBridge.ts" },
     "./browser": { "types": "./src/browser.ts", "bun": "./src/browser.ts" },
+    "./ffmpegBridge": { "types": "./src/ffmpegBridge.ts", "bun": "./src/ffmpegBridge.ts" },
+    "./asrBridge": { "types": "./src/asrBridge.ts", "bun": "./src/asrBridge.ts" },
     "./source": "./src/source.ts",
     "./sandbox": { "types": "./src/sandbox.ts", "bun": "./src/sandbox.ts" },
     "./bun": { "types": "./src/bun.ts", "bun": "./src/bun.ts" }

@@ -1,18 +1,27 @@
+#![allow(non_snake_case, non_upper_case_globals)]
 use crate::{group::Group, layout::Layout, window};
 use coda_core::{
     desktopAccount::{
-        DesktopAccountAuthority, DesktopAccountConfig, RelayAgent, proxy as account_proxy,
+        DesktopAccountAuthority, DesktopAccountConfig, RelayAgent, proxy as accountProxy,
     },
-    lanTls::{self as lan_tls, LanTlsManager},
+    lanTls::{self as lanTls, LanTlsManager},
     lease::{LeaseOutcome, Leases},
     offlineProviders::{OfflineProviderProxy, ProxyConfig},
-    storage::{StorageError, WriteQueue},
+    storage::StorageError,
     storageProxy,
+    supervisor::{
+        policy::{
+            HealthPolicy, HeartbeatOutcome, HeartbeatTracker, RestartTracker, StartupPolicy,
+            SupervisorState,
+        },
+        runtime::{GatewayHost, GenerationResources, generateInternalAuthToken},
+    },
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
+    mem,
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -24,23 +33,35 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-const CONTROL_WRITER_QUEUE_CAPACITY: usize = 256;
-const CONTROL_LINE_RETAIN_BYTES: usize = 64 * 1024;
+const controlWriterQueueCapacity: usize = 256;
+const controlLineRetainBytes: usize = 64 * 1024;
+const defaultAccountOrigin: &str = "https://auth.codabot.app";
+const defaultGatewayOrigin: &str = "https://gateway.codabot.app";
+const defaultWorkbenchOrigin: &str = "https://web.codabot.app";
 
 type StdinSender = tauri::async_runtime::Sender<Vec<u8>>;
 
-fn encode_frame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
+fn encodeFrame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let mut payload = serde_json::to_vec(message)?;
     payload.push(b'\n');
     Ok(payload)
 }
 
-fn write_raw(stdin: &mut ChildStdin, payload: &[u8]) -> io::Result<()> {
+fn writeRaw(stdin: &mut ChildStdin, payload: &[u8]) -> io::Result<()> {
     stdin.write_all(payload)?;
     stdin.flush()
 }
 
-fn lease_error(id: &str, err: &StorageError) -> Value {
+fn cloneLayout(layout: &Layout) -> Layout {
+    Layout {
+        root: layout.root.clone(),
+        assets: layout.assets.clone(),
+        bun: layout.bun.clone(),
+        install: layout.install.clone(),
+    }
+}
+
+fn leaseError(id: &str, err: &StorageError) -> Value {
     json!({
         "type": "workspaceLease",
         "id": id,
@@ -50,7 +71,7 @@ fn lease_error(id: &str, err: &StorageError) -> Value {
     })
 }
 
-fn lease_outcome(id: &str, outcome: LeaseOutcome) -> Value {
+fn leaseOutcome(id: &str, outcome: LeaseOutcome) -> Value {
     match outcome {
         LeaseOutcome::Granted { expiresAt } => json!({
             "type": "workspaceLease",
@@ -77,49 +98,49 @@ fn lease_outcome(id: &str, outcome: LeaseOutcome) -> Value {
     }
 }
 
-fn handle_workspace_lease(frame: &Value) -> Option<Value> {
+fn handleWorkspaceLease(frame: &Value) -> Option<Value> {
     let id = frame.get("id").and_then(Value::as_str)?;
     let op = frame.get("op").and_then(Value::as_str);
     let directory = frame.get("directory").and_then(Value::as_str);
     let (Some(op), Some(directory)) = (op, directory) else {
-        return Some(lease_error(id, &StorageError::Invalid));
+        return Some(leaseError(id, &StorageError::Invalid));
     };
     let path = Path::new(directory);
     let answer = match op {
         "claim" => {
-            let client_id = frame.get("clientId").and_then(Value::as_str);
+            let clientId = frame.get("clientId").and_then(Value::as_str);
             let label = frame.get("label").and_then(Value::as_str);
             let force = frame.get("force").and_then(Value::as_bool);
-            match (client_id, label, force) {
-                (Some(client_id), Some(label), Some(force)) => {
-                    match Leases::openWithLabel(path, client_id, label) {
-                        Ok(lease) => lease_outcome(id, lease.claimDetailed(force)),
-                        Err(err) => lease_error(id, &err),
+            match (clientId, label, force) {
+                (Some(clientId), Some(label), Some(force)) => {
+                    match Leases::openWithLabel(path, clientId, label) {
+                        Ok(lease) => leaseOutcome(id, lease.claimDetailed(force)),
+                        Err(err) => leaseError(id, &err),
                     }
                 }
-                _ => lease_error(id, &StorageError::Invalid),
+                _ => leaseError(id, &StorageError::Invalid),
             }
         }
         "renew" => match frame.get("clientId").and_then(Value::as_str) {
-            Some(client_id) => match Leases::open(path, client_id) {
-                Ok(lease) => lease_outcome(id, lease.renewDetailed()),
-                Err(err) => lease_error(id, &err),
+            Some(clientId) => match Leases::open(path, clientId) {
+                Ok(lease) => leaseOutcome(id, lease.renewDetailed()),
+                Err(err) => leaseError(id, &err),
             },
-            None => lease_error(id, &StorageError::Invalid),
+            None => leaseError(id, &StorageError::Invalid),
         },
         "assert" => {
-            let client_id = match frame.get("clientId") {
+            let clientId = match frame.get("clientId") {
                 None | Some(Value::Null) => Ok(None),
                 Some(Value::String(s)) => Ok(Some(s.as_str())),
                 Some(_) => Err(StorageError::Invalid),
             };
-            match client_id.and_then(|cid| Leases::assertWrite(path, cid)) {
+            match clientId.and_then(|cid| Leases::assertWrite(path, cid)) {
                 Ok(()) => json!({ "type": "workspaceLease", "id": id, "ok": true, "value": {} }),
-                Err(err) => lease_error(id, &err),
+                Err(err) => leaseError(id, &err),
             }
         }
         "release" => match frame.get("clientId").and_then(Value::as_str) {
-            Some(client_id) => match Leases::open(path, client_id) {
+            Some(clientId) => match Leases::open(path, clientId) {
                 Ok(lease) => {
                     lease.release();
                     json!({
@@ -129,30 +150,26 @@ fn handle_workspace_lease(frame: &Value) -> Option<Value> {
                         "value": { "released": true },
                     })
                 }
-                Err(err) => lease_error(id, &err),
+                Err(err) => leaseError(id, &err),
             },
-            None => lease_error(id, &StorageError::Invalid),
+            None => leaseError(id, &StorageError::Invalid),
         },
-        _ => lease_error(id, &StorageError::Invalid),
+        _ => leaseError(id, &StorageError::Invalid),
     };
     Some(answer)
 }
 
-const DEFAULT_ACCOUNT_ORIGIN: &str = "https://auth.codabot.app";
-const DEFAULT_GATEWAY_ORIGIN: &str = "https://gateway.codabot.app";
-const DEFAULT_WORKBENCH_ORIGIN: &str = "https://web.codabot.app";
-
-fn resolve_service_origin(env_name: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
-    if let Ok(runtime_val) = std::env::var(env_name) {
-        let trimmed = runtime_val.trim();
+fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
+    if let Ok(runtimeVal) = std::env::var(envName) {
+        let trimmed = runtimeVal.trim();
         return if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_owned())
         };
     }
-    if let Some(baked_val) = baked {
-        let trimmed = baked_val.trim();
+    if let Some(bakedVal) = baked {
+        let trimmed = bakedVal.trim();
         return if trimmed.is_empty() {
             None
         } else {
@@ -162,106 +179,160 @@ fn resolve_service_origin(env_name: &str, baked: Option<&str>, fallback: &str) -
     Some(fallback.to_owned())
 }
 
+struct SupervisorControl {
+    state: SupervisorState,
+    generationId: u64,
+    layout: Option<Layout>,
+    internalAuthToken: Option<String>,
+    restartTracker: RestartTracker,
+    heartbeat: HeartbeatTracker,
+    manualStop: bool,
+    updateHandoffActive: bool,
+    pendingApplyId: Option<String>,
+}
+
+impl SupervisorControl {
+    fn new() -> Self {
+        Self {
+            state: SupervisorState::Stopped,
+            generationId: 0,
+            layout: None,
+            internalAuthToken: None,
+            restartTracker: RestartTracker::withDefaults(),
+            heartbeat: HeartbeatTracker::withDefaults(),
+            manualStop: false,
+            updateHandoffActive: false,
+            pendingApplyId: None,
+        }
+    }
+}
+
 pub struct Backend {
     child: Mutex<Option<(Child, Group)>>,
+    supervisor: Mutex<SupervisorControl>,
     input: Mutex<Option<Arc<StdinSender>>>,
-    provider_proxy: Mutex<Option<OfflineProviderProxy>>,
-    file_queue_owner: Mutex<Option<String>>,
-    account_authority: Mutex<Option<Arc<DesktopAccountAuthority>>>,
-    relay_agent: Mutex<Option<Arc<RelayAgent>>>,
-    lan_tls_manager: Mutex<Option<Arc<LanTlsManager>>>,
-    active_pid: AtomicU32,
+    resources: Mutex<GenerationResources>,
+    gateway: Mutex<GatewayHost>,
+    activePid: AtomicU32,
 }
 
 impl Backend {
     pub fn pid(&self) -> u32 {
-        self.active_pid.load(Ordering::Acquire)
+        self.activePid.load(Ordering::Acquire)
     }
 
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
+            supervisor: Mutex::new(SupervisorControl::new()),
             input: Mutex::new(None),
-            provider_proxy: Mutex::new(None),
-            file_queue_owner: Mutex::new(None),
-            account_authority: Mutex::new(None),
-            relay_agent: Mutex::new(None),
-            lan_tls_manager: Mutex::new(None),
-            active_pid: AtomicU32::new(0),
+            resources: Mutex::new(GenerationResources::default()),
+            gateway: Mutex::new(GatewayHost::new()),
+            activePid: AtomicU32::new(0),
         }
     }
 
     pub fn start(&self, app: &AppHandle, layout: Layout) -> io::Result<()> {
+        {
+            let mut sup = self.supervisor.lock().unwrap();
+            sup.manualStop = false;
+            sup.updateHandoffActive = false;
+            sup.pendingApplyId = None;
+            sup.restartTracker.reset();
+            sup.layout = Some(cloneLayout(&layout));
+        }
+        self.spawnGeneration(app, &layout)
+    }
+
+    fn spawnGeneration(&self, app: &AppHandle, layout: &Layout) -> io::Result<()> {
         let mut generation = self.child.lock().unwrap();
         if generation.is_some() {
             return Err(io::Error::other("先前的桌面服務尚未退出"));
         }
-        let (roots, inject_bot_home, isolated_vault_profile) = layout.resolve_data_roots()?;
-        let sso_origin = resolve_service_origin(
+        let rtHandle = tauri::async_runtime::handle();
+        let tokioHandle = rtHandle.inner();
+        self.gateway.lock().unwrap().ensureStarted(tokioHandle)?;
+
+        let internalAuthToken = generateInternalAuthToken()?;
+        let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
+        let ssoOrigin = resolveServiceOrigin(
             "CODA_DESKTOP_ACCOUNT_ORIGIN",
             option_env!("CODA_DESKTOP_ACCOUNT_ORIGIN"),
-            DEFAULT_ACCOUNT_ORIGIN,
+            defaultAccountOrigin,
         );
-        let gateway_origin = resolve_service_origin(
+        let gatewayOrigin = resolveServiceOrigin(
             "CODA_DESKTOP_GATEWAY_ORIGIN",
             option_env!("CODA_DESKTOP_GATEWAY_ORIGIN"),
-            DEFAULT_GATEWAY_ORIGIN,
+            defaultGatewayOrigin,
         );
-        let workbench_origin = resolve_service_origin(
+        let workbenchOrigin = resolveServiceOrigin(
             "CODA_DESKTOP_WORKBENCH_ORIGIN",
             option_env!("CODA_DESKTOP_WORKBENCH_ORIGIN"),
-            DEFAULT_WORKBENCH_ORIGIN,
+            defaultWorkbenchOrigin,
         );
 
-        let account_bundle = match sso_origin {
+        let accountBundle = match ssoOrigin {
             Some(sso) => {
                 let authority = DesktopAccountAuthority::new(DesktopAccountConfig {
                     dataDir: roots.data.clone(),
-                    isolatedDataDir: isolated_vault_profile,
+                    isolatedDataDir: isolatedVaultProfile,
                     ssoOrigin: sso,
-                    gatewayOrigin: gateway_origin,
-                    workbenchOrigin: workbench_origin,
+                    gatewayOrigin,
+                    workbenchOrigin,
                 })
                 .map_err(|err| {
                     io::Error::other(format!("無法初始化桌面帳號權威：{}", err.code()))
                 })?;
-                let relay_agent = RelayAgent::new(Arc::clone(&authority));
-                Some((authority, relay_agent))
+                let relayAgent = RelayAgent::new(Arc::clone(&authority));
+                Some((authority, relayAgent))
             }
             None => None,
         };
-        let account_enabled = account_bundle.is_some();
+        let accountEnabled = accountBundle.is_some();
 
-        let lan_tls_profile = lan_tls::deriveVaultProfile(&roots.data, isolated_vault_profile)
+        let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
             .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
-        let lan_tls_manager = Arc::new(LanTlsManager::new(roots.data.clone(), lan_tls_profile));
+        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
 
-        let file_queue_owner = uuid::Uuid::new_v4().simple().to_string();
-        let mount_owner = file_queue_owner.clone();
-        let mount_bundle = account_bundle.clone();
-        let mount_lan_tls = Arc::clone(&lan_tls_manager);
+        let fileQueueOwner = uuid::Uuid::new_v4().simple().to_string();
+        let mountOwner = fileQueueOwner.clone();
+        let mountBundle = accountBundle.clone();
+        let mountLanTls = Arc::clone(&lanTlsManager);
         let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithExtensions(
             ProxyConfig {
                 dataDir: roots.data.clone(),
-                isolatedProfile: isolated_vault_profile,
+                isolatedProfile: isolatedVaultProfile,
             },
-            move |proxy_token, router| {
+            move |proxyToken, router| {
                 let router = router
                     .merge(storageProxy::router(
-                        mount_owner,
-                        proxy_token.as_str().to_owned(),
+                        mountOwner,
+                        proxyToken.as_str().to_owned(),
                     ))
-                    .merge(lan_tls::router(mount_lan_tls, proxy_token.clone()));
-                if let Some((authority, relay_agent)) = mount_bundle {
-                    router.merge(account_proxy::router(authority, relay_agent, proxy_token))
+                    .merge(lanTls::router(mountLanTls, proxyToken.clone()));
+                if let Some((authority, relayAgent)) = mountBundle {
+                    router.merge(accountProxy::router(authority, relayAgent, proxyToken))
                 } else {
                     router
                 }
             },
         ))
         .map_err(|err| io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code())))?;
-        let proxy_url = proxy.baseUrl();
-        let proxy_token = proxy.proxyToken().to_owned();
+
+        let proxyUrl = proxy.baseUrl();
+        let proxyToken = proxy.proxyToken().to_owned();
+        let (accountAuthority, relayAgent) = match accountBundle {
+            Some((authority, agent)) => (Some(authority), Some(agent)),
+            None => (None, None),
+        };
+        let mut genResources = GenerationResources::new(
+            proxy,
+            fileQueueOwner,
+            accountAuthority,
+            relayAgent,
+            lanTlsManager,
+        );
+
         let mut command = Command::new(&layout.bun);
         command
             .arg(layout.assets.join("sidecar.js"))
@@ -272,7 +343,7 @@ impl Backend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if inject_bot_home {
+        if injectBotHome {
             command.env("CODA_BOT_HOME", &roots.bots);
         } else {
             command.env_remove("CODA_BOT_HOME");
@@ -280,58 +351,61 @@ impl Backend {
         let (mut child, group) = match Group::spawn(&mut command) {
             Ok(pair) => pair,
             Err(err) => {
-                drop(proxy);
-                tauri::async_runtime::block_on(lan_tls_manager.shutdownAll());
-                WriteQueue::global().releaseOwner(&file_queue_owner);
-                if let Some((_, agent)) = account_bundle {
-                    tauri::async_runtime::block_on(agent.stop());
-                }
+                genResources.shutdown(tokioHandle);
                 return Err(err);
             }
         };
+
         let pid = child.id();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut stdin = child.stdin.take().unwrap();
-        if let Some((authority, relay_agent)) = account_bundle {
-            *self.account_authority.lock().unwrap() = Some(authority);
-            *self.relay_agent.lock().unwrap() = Some(relay_agent);
-        }
-        *self.lan_tls_manager.lock().unwrap() = Some(lan_tls_manager);
-        *self.file_queue_owner.lock().unwrap() = Some(file_queue_owner);
-        *self.provider_proxy.lock().unwrap() = Some(proxy);
+        let genId = {
+            let mut sup = self.supervisor.lock().unwrap();
+            sup.generationId = sup.generationId.wrapping_add(1).max(1);
+            sup.state = SupervisorState::Starting;
+            sup.internalAuthToken = Some(internalAuthToken.clone());
+            sup.heartbeat.reset();
+            sup.generationId
+        };
+        *self.resources.lock().unwrap() = genResources;
         *generation = Some((child, group));
-        self.active_pid.store(pid, Ordering::Release);
+        self.activePid.store(pid, Ordering::Release);
         drop(generation);
+
         let key = uuid::Uuid::new_v4().to_string();
-        if let Err(error) = encode_frame(&json!({
+        if let Err(error) = encodeFrame(&json!({
             "type": "boot",
             "key": key,
             "pluginHost": 1,
             "workspaceLease": 1,
             "fileQueue": 1,
             "providerVault": 1,
-            "accountVault": if account_enabled { 1 } else { 0 },
-            "relayAgent": if account_enabled { 1 } else { 0 },
+            "accountVault": if accountEnabled { 1 } else { 0 },
+            "relayAgent": if accountEnabled { 1 } else { 0 },
             "lanTls": 1,
-            "providerProxyUrl": proxy_url,
-            "providerProxyToken": proxy_token,
+            "providerProxyUrl": proxyUrl,
+            "providerProxyToken": proxyToken,
+            "internalAuthToken": internalAuthToken,
         }))
-        .and_then(|payload| write_raw(&mut stdin, &payload))
+        .and_then(|payload| writeRaw(&mut stdin, &payload))
         {
             drop(stdin);
-            let _ = self.stop();
+            self.cleanupDeadGeneration(pid);
             return Err(error);
         }
-        let (writer_tx, mut writer_rx) =
-            tauri::async_runtime::channel::<Vec<u8>>(CONTROL_WRITER_QUEUE_CAPACITY);
-        let input = Arc::new(writer_tx);
+
+        let (writerTx, mut writerRx) =
+            tauri::async_runtime::channel::<Vec<u8>>(controlWriterQueueCapacity);
+        let input = Arc::new(writerTx);
         // 弱參照只屬於這一代 Bun，不把晚到的回覆寫入下一代，也不阻止 stop 關閉 stdin。
         let reply = Arc::downgrade(&input);
-        let bridge_reply = Arc::downgrade(&input);
+        let bridgeReply = Arc::downgrade(&input);
+        let heartbeatReply = Arc::downgrade(&input);
         *self.input.lock().unwrap() = Some(input);
+
         thread::spawn(move || {
-            while let Some(payload) = writer_rx.blocking_recv() {
-                if let Err(error) = write_raw(&mut stdin, &payload) {
+            while let Some(payload) = writerRx.blocking_recv() {
+                if let Err(error) = writeRaw(&mut stdin, &payload) {
                     if error.kind() != io::ErrorKind::BrokenPipe {
                         eprintln!("桌面子程序寫入失敗：{}", error.kind());
                     }
@@ -339,6 +413,10 @@ impl Backend {
                 }
             }
         });
+
+        self.spawnStartupWatchdog(app.clone(), genId);
+        self.spawnHeartbeatMonitor(app.clone(), genId, heartbeatReply);
+
         let handle = app.clone();
         thread::spawn(move || {
             // 子程序的 stdout 也可能收到套件輸出。只有帶啟動時經私管道交付的隨機前綴才是控制幀。
@@ -347,10 +425,10 @@ impl Backend {
             let (mut supervisor, mut outbound) = coda_host::control::Supervisor::withBridges();
             tauri::async_runtime::spawn(async move {
                 while let Some(wire) = outbound.recv().await {
-                    let Ok(payload) = encode_frame(&wire) else {
+                    let Ok(payload) = encodeFrame(&wire) else {
                         continue;
                     };
-                    let Some(sender) = bridge_reply.upgrade() else {
+                    let Some(sender) = bridgeReply.upgrade() else {
                         break;
                     };
                     if sender.send(payload).await.is_err() {
@@ -361,8 +439,8 @@ impl Backend {
             let result = (|| -> io::Result<()> {
                 loop {
                     line.clear();
-                    if line.capacity() > CONTROL_LINE_RETAIN_BYTES {
-                        line.shrink_to(CONTROL_LINE_RETAIN_BYTES);
+                    if line.capacity() > controlLineRetainBytes {
+                        line.shrink_to(controlLineRetainBytes);
                     }
                     let count = (&mut stdout)
                         .take(coda_host::control::controlChannelMaxLineBytes as u64)
@@ -380,48 +458,343 @@ impl Backend {
                             let _ = supervisor.handleBridgeReply(&frame);
                             continue;
                         }
-                        if frame.get("type").and_then(Value::as_str) == Some("pluginHost") {
-                            let answer = tauri::async_runtime::block_on(supervisor.handle(&frame));
-                            if let Some(sender) = reply.upgrade() {
-                                let payload = encode_frame(&answer)?;
-                                if sender.blocking_send(payload).is_err() {
-                                    break;
+                        match frame.get("type").and_then(Value::as_str) {
+                            Some("pong") => {
+                                if let Some(pongId) = frame.get("id").and_then(Value::as_u64) {
+                                    handle.state::<Backend>().recordPong(genId, pongId);
                                 }
+                                continue;
                             }
-                            continue;
-                        }
-                        if frame.get("type").and_then(Value::as_str) == Some("workspaceLease") {
-                            if let Some(answer) = handle_workspace_lease(&frame)
-                                && let Some(sender) = reply.upgrade()
-                            {
-                                let payload = encode_frame(&answer)?;
-                                if sender.blocking_send(payload).is_err() {
-                                    break;
+                            Some("pluginHost") => {
+                                let answer =
+                                    tauri::async_runtime::block_on(supervisor.handle(&frame));
+                                if let Some(sender) = reply.upgrade() {
+                                    let payload = encodeFrame(&answer)?;
+                                    if sender.blocking_send(payload).is_err() {
+                                        break;
+                                    }
                                 }
+                                continue;
                             }
-                            continue;
+                            Some("workspaceLease") => {
+                                if let Some(answer) = handleWorkspaceLease(&frame)
+                                    && let Some(sender) = reply.upgrade()
+                                {
+                                    let payload = encodeFrame(&answer)?;
+                                    if sender.blocking_send(payload).is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                            _ => {}
                         }
-                        let event = serde_json::from_value(frame)?;
+                        let mut event: window::Event = serde_json::from_value(frame)?;
+                        match &mut event {
+                            window::Event::Navigate { port, .. } if *port != 0 => {
+                                let publicPort = handle
+                                    .state::<Backend>()
+                                    .attachGatewayUpstream(genId, *port)?;
+                                *port = publicPort;
+                            }
+                            window::Event::Update {
+                                id,
+                                op: crate::update::Op::Apply,
+                                ..
+                            } => {
+                                handle.state::<Backend>().markUpdateHandoff(id);
+                            }
+                            _ => {}
+                        }
                         window::event(&handle, event).map_err(io::Error::other)?;
                     }
                 }
                 Ok(())
             })();
-            handle.state::<Backend>().clear_generation_input(&reply);
+            let backend = handle.state::<Backend>();
+            backend.clearGenerationInput(&reply);
             drop(supervisor);
             if let Err(error) = result {
                 eprintln!("桌面子程序連線失敗：{error}");
             }
-            if handle.state::<Backend>().pid() == pid {
-                let updater = handle.state::<crate::update::Updater>();
-                updater.confirm(false);
-                updater.backend_failed(&handle);
-            }
+            backend.handleGenerationExit(&handle, genId, pid);
         });
         Ok(())
     }
 
+    fn spawnStartupWatchdog(&self, app: AppHandle, genId: u64) {
+        let timeout = StartupPolicy::default().timeout;
+        thread::spawn(move || {
+            let deadline = Instant::now() + timeout;
+            loop {
+                {
+                    let backend = app.state::<Backend>();
+                    let sup = backend.supervisor.lock().unwrap();
+                    if sup.generationId != genId || sup.state != SupervisorState::Starting {
+                        return;
+                    }
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    eprintln!("桌面服務啟動逾時（{}s），正在終止並重試", timeout.as_secs());
+                    app.state::<Backend>().terminateUnhealthyGeneration(genId);
+                    return;
+                }
+                thread::sleep((deadline - now).min(Duration::from_millis(200)));
+            }
+        });
+    }
+
+    fn spawnHeartbeatMonitor(&self, app: AppHandle, genId: u64, heartbeatReply: Weak<StdinSender>) {
+        let policy = HealthPolicy::default();
+        thread::spawn(move || {
+            let mut lastPingAt: Option<Instant> = None;
+            loop {
+                thread::sleep(Duration::from_millis(250));
+                let now = Instant::now();
+                let mut pingToSend: Option<u64> = None;
+                let mut unresponsive = false;
+                {
+                    let backend = app.state::<Backend>();
+                    let mut sup = backend.supervisor.lock().unwrap();
+                    if sup.generationId != genId || sup.manualStop {
+                        return;
+                    }
+                    if sup.state.isHealthCheckExempt() {
+                        lastPingAt = None;
+                        continue;
+                    }
+                    if sup.heartbeat.hasInFlight() {
+                        match sup.heartbeat.checkTimeout(now) {
+                            HeartbeatOutcome::Ok => {}
+                            HeartbeatOutcome::TimedOut { consecutive } => {
+                                eprintln!("桌面服務心跳逾時（連續第 {consecutive} 次）");
+                                lastPingAt = None;
+                            }
+                            HeartbeatOutcome::Unresponsive => {
+                                unresponsive = true;
+                            }
+                        }
+                    } else if lastPingAt
+                        .is_none_or(|prev| now.saturating_duration_since(prev) >= policy.interval)
+                    {
+                        let id = sup.heartbeat.issuePing(now);
+                        lastPingAt = Some(now);
+                        pingToSend = Some(id);
+                    }
+                }
+                if unresponsive {
+                    eprintln!("桌面服務心跳連續逾時，判定卡死並終止重試");
+                    app.state::<Backend>().terminateUnhealthyGeneration(genId);
+                    return;
+                }
+                if let Some(id) = pingToSend {
+                    let Some(sender) = heartbeatReply.upgrade() else {
+                        return;
+                    };
+                    let Ok(payload) = encodeFrame(&json!({ "type": "ping", "id": id })) else {
+                        return;
+                    };
+                    if sender.blocking_send(payload).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn recordPong(&self, genId: u64, id: u64) {
+        let mut sup = self.supervisor.lock().unwrap();
+        if sup.generationId == genId {
+            sup.heartbeat.recordPong(id);
+        }
+    }
+
+    fn markUpdateHandoff(&self, id: &str) {
+        let mut sup = self.supervisor.lock().unwrap();
+        sup.updateHandoffActive = true;
+        sup.pendingApplyId = Some(id.to_owned());
+    }
+
+    fn attachGatewayUpstream(&self, genId: u64, bunPort: u16) -> io::Result<u16> {
+        let token = {
+            let mut sup = self.supervisor.lock().unwrap();
+            if sup.generationId != genId || sup.manualStop || sup.state == SupervisorState::Stopping
+            {
+                return Err(io::Error::other("桌面服務世代已變更，拒絕掛載上游"));
+            }
+            if sup.state == SupervisorState::Starting {
+                sup.state = SupervisorState::Running;
+            }
+            sup.internalAuthToken.clone()
+        };
+        self.gateway.lock().unwrap().attachUpstream(bunPort, token)
+    }
+
+    fn terminateUnhealthyGeneration(&self, genId: u64) {
+        let shouldTerminate = {
+            let sup = self.supervisor.lock().unwrap();
+            sup.generationId == genId && !sup.manualStop && sup.state != SupervisorState::Stopping
+        };
+        if !shouldTerminate {
+            return;
+        }
+        self.gateway.lock().unwrap().detachUpstream();
+        self.input.lock().unwrap().take();
+        if let Some((_, group)) = self.child.lock().unwrap().as_ref() {
+            let _ = group.terminate();
+        }
+    }
+
+    fn cleanupDeadGeneration(&self, expectedPid: u32) {
+        self.gateway.lock().unwrap().detachUpstream();
+        self.input.lock().unwrap().take();
+        {
+            let mut generation = self.child.lock().unwrap();
+            if let Some((ref mut child, ref group)) = *generation
+                && child.id() == expectedPid
+            {
+                let _ = group.terminate();
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while Instant::now() < deadline {
+                    if matches!(child.try_wait(), Ok(Some(_)))
+                        && matches!(group.active(), Ok(false))
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+                generation.take();
+            }
+        }
+        let _ =
+            self.activePid
+                .compare_exchange(expectedPid, 0, Ordering::AcqRel, Ordering::Acquire);
+        self.shutdownGenerationResources();
+    }
+
+    fn handleGenerationExit(&self, app: &AppHandle, genId: u64, pid: u32) {
+        let updater = app.state::<crate::update::Updater>();
+        let decision = {
+            let mut sup = self.supervisor.lock().unwrap();
+            if sup.generationId != genId {
+                return;
+            }
+            if sup.manualStop || sup.state == SupervisorState::Stopping {
+                return;
+            }
+            let inhibitRestart =
+                sup.updateHandoffActive || updater.has_transaction() || updater.is_recovering();
+            if inhibitRestart {
+                sup.state = SupervisorState::Failed;
+                None
+            } else if let Some(backoff) = sup.restartTracker.recordFailure(Instant::now()) {
+                sup.state = SupervisorState::Restarting;
+                let layout = sup.layout.as_ref().map(cloneLayout);
+                Some((backoff, layout))
+            } else {
+                sup.state = SupervisorState::Failed;
+                None
+            }
+        };
+
+        self.cleanupDeadGeneration(pid);
+
+        if let Some((backoff, Some(layout))) = decision {
+            eprintln!(
+                "桌面服務異常退出，將在 {}ms 後自動重啟",
+                backoff.as_millis()
+            );
+            self.scheduleRestart(app, genId, backoff, layout);
+            return;
+        }
+
+        self.shutdownGateway();
+        updater.confirm(false);
+        updater.backend_failed(app);
+    }
+
+    fn scheduleRestart(&self, app: &AppHandle, genId: u64, backoff: Duration, layout: Layout) {
+        let appHandle = app.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + backoff;
+            while Instant::now() < deadline {
+                {
+                    let backend = appHandle.state::<Backend>();
+                    let sup = backend.supervisor.lock().unwrap();
+                    if sup.generationId != genId
+                        || sup.manualStop
+                        || sup.state != SupervisorState::Restarting
+                    {
+                        return;
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
+            let backend = appHandle.state::<Backend>();
+            {
+                let sup = backend.supervisor.lock().unwrap();
+                if sup.generationId != genId
+                    || sup.manualStop
+                    || sup.state != SupervisorState::Restarting
+                {
+                    return;
+                }
+            }
+            if let Err(error) = backend.spawnGeneration(&appHandle, &layout) {
+                eprintln!("桌面服務自動重啟失敗：{error}");
+                backend.handleRestartSpawnFailure(&appHandle, genId);
+            }
+        });
+    }
+
+    fn handleRestartSpawnFailure(&self, app: &AppHandle, genId: u64) {
+        let updater = app.state::<crate::update::Updater>();
+        let nextRetry = {
+            let mut sup = self.supervisor.lock().unwrap();
+            if sup.generationId != genId || sup.manualStop || sup.updateHandoffActive {
+                return;
+            }
+            if let Some(backoff) = sup.restartTracker.recordFailure(Instant::now()) {
+                sup.state = SupervisorState::Restarting;
+                sup.layout.as_ref().map(|l| (backoff, cloneLayout(l)))
+            } else {
+                sup.state = SupervisorState::Failed;
+                None
+            }
+        };
+        if let Some((backoff, layout)) = nextRetry {
+            eprintln!(
+                "桌面服務重啟失敗，將在 {}ms 後再次重試",
+                backoff.as_millis()
+            );
+            self.scheduleRestart(app, genId, backoff, layout);
+            return;
+        }
+        self.shutdownAllResources();
+        updater.confirm(false);
+        updater.backend_failed(app);
+    }
+
     pub fn send(&self, message: Value) -> io::Result<()> {
+        match message.get("type").and_then(Value::as_str) {
+            Some("handoffFailed") => {
+                let mut sup = self.supervisor.lock().unwrap();
+                sup.updateHandoffActive = false;
+                sup.pendingApplyId = None;
+            }
+            Some("reply") if message.get("error").is_some() => {
+                if let Some(replyId) = message.get("id").and_then(Value::as_str) {
+                    let mut sup = self.supervisor.lock().unwrap();
+                    if sup.pendingApplyId.as_deref() == Some(replyId) {
+                        sup.updateHandoffActive = false;
+                        sup.pendingApplyId = None;
+                    }
+                }
+            }
+            _ => {}
+        }
         let sender = self
             .input
             .lock()
@@ -429,13 +802,13 @@ impl Backend {
             .as_ref()
             .cloned()
             .ok_or_else(|| io::Error::other("桌面子程序尚未啟動"))?;
-        let payload = encode_frame(&message)?;
+        let payload = encodeFrame(&message)?;
         sender
             .blocking_send(payload)
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "桌面子程序輸入通道已關閉"))
     }
 
-    fn clear_generation_input(&self, generation: &Weak<StdinSender>) {
+    fn clearGenerationInput(&self, generation: &Weak<StdinSender>) {
         let mut slot = self.input.lock().unwrap();
         if let (Some(current), Some(target)) = (slot.as_ref(), generation.upgrade())
             && Arc::ptr_eq(current, &target)
@@ -448,12 +821,29 @@ impl Backend {
     // Err 保留該代，不能啟動第二份服務或讓等待 GUI 退出的助手回滾。
     pub fn stop(&self) -> io::Result<bool> {
         let mut generation = self.child.lock().unwrap();
+        {
+            let mut sup = self.supervisor.lock().unwrap();
+            sup.manualStop = true;
+            sup.state = SupervisorState::Stopping;
+        }
         let Some((child, group)) = generation.as_mut() else {
+            {
+                let mut sup = self.supervisor.lock().unwrap();
+                sup.generationId = sup.generationId.wrapping_add(1).max(1);
+                sup.state = SupervisorState::Stopped;
+            }
+            drop(generation);
+            self.shutdownAllResources();
             return Ok(false);
         };
         #[cfg(unix)]
         group.seal()?;
-        self.active_pid.store(0, Ordering::Release);
+        {
+            let mut sup = self.supervisor.lock().unwrap();
+            sup.generationId = sup.generationId.wrapping_add(1).max(1);
+        }
+        self.gateway.lock().unwrap().detachUpstream();
+        self.activePid.store(0, Ordering::Release);
         self.input.lock().unwrap().take(); // EOF 也處理父程序異常退出。
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -461,7 +851,9 @@ impl Backend {
                 && !group.active()?
             {
                 generation.take();
-                self.shutdown_vault_services();
+                drop(generation);
+                self.shutdownAllResources();
+                self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
                 return Ok(status.success());
             }
             if Instant::now() >= deadline {
@@ -469,41 +861,81 @@ impl Backend {
             }
             thread::sleep(Duration::from_millis(40));
         }
-        group.terminate()?;
+        if let Err(err) = group.terminate() {
+            drop(generation);
+            self.shutdownAllResources();
+            self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
+            return Err(err);
+        }
         let deadline = Instant::now() + Duration::from_secs(4);
+        let mut lastActiveErr: Option<io::Error> = None;
         loop {
-            if child.try_wait()?.is_some() && !group.active()? {
-                generation.take();
-                self.shutdown_vault_services();
-                return Ok(false);
+            let exited = match child.try_wait() {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(err) => {
+                    drop(generation);
+                    self.shutdownAllResources();
+                    self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
+                    return Err(err);
+                }
+            };
+            if exited {
+                match group.active() {
+                    Ok(false) => {
+                        generation.take();
+                        drop(generation);
+                        self.shutdownAllResources();
+                        self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
+                        return Ok(false);
+                    }
+                    Ok(true) => lastActiveErr = None,
+                    Err(err) => lastActiveErr = Some(err),
+                }
             }
             if Instant::now() >= deadline {
-                return Err(io::Error::other("未能確認受管程序已全部退出"));
+                drop(generation);
+                self.shutdownAllResources();
+                self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
+                return Err(
+                    lastActiveErr.unwrap_or_else(|| io::Error::other("未能確認受管程序已全部退出"))
+                );
             }
             thread::sleep(Duration::from_millis(40));
         }
     }
 
-    fn shutdown_vault_services(&self) {
-        if let Some(manager) = self.lan_tls_manager.lock().unwrap().take() {
-            tauri::async_runtime::block_on(manager.shutdownAll());
-        }
-        if let Some(agent) = self.relay_agent.lock().unwrap().take() {
-            tauri::async_runtime::block_on(agent.stop());
-        }
-        self.provider_proxy.lock().unwrap().take();
-        if let Some(owner) = self.file_queue_owner.lock().unwrap().take() {
-            WriteQueue::global().releaseOwner(&owner);
-        }
-        self.account_authority.lock().unwrap().take();
+    fn shutdownGenerationResources(&self) {
+        let mut resources = mem::take(&mut *self.resources.lock().unwrap());
+        let rtHandle = tauri::async_runtime::handle();
+        resources.shutdown(rtHandle.inner());
+    }
+
+    fn shutdownGateway(&self) {
+        let rtHandle = tauri::async_runtime::handle();
+        self.gateway.lock().unwrap().shutdown(rtHandle.inner());
+    }
+
+    fn shutdownAllResources(&self) {
+        self.shutdownGenerationResources();
+        self.shutdownGateway();
     }
 
     pub fn resume_live(&self) -> bool {
         #[cfg(unix)]
         if self.pid() != 0
             && let Some((child, group)) = self.child.lock().unwrap().as_mut()
+            && matches!(child.try_wait(), Ok(None))
+            && group.reopen().is_ok()
         {
-            return matches!(child.try_wait(), Ok(None)) && group.reopen().is_ok();
+            let mut sup = self.supervisor.lock().unwrap();
+            sup.manualStop = false;
+            sup.updateHandoffActive = false;
+            sup.pendingApplyId = None;
+            if sup.state == SupervisorState::Stopping {
+                sup.state = SupervisorState::Running;
+            }
+            return true;
         }
         false
     }
