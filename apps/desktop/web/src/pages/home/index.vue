@@ -49,7 +49,6 @@ import axios from "axios";
 import { storeToRefs } from "pinia";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage, ElMessageBox } from "element-plus";
 import {
   IconBox, IconCarouselHorizontal, IconEdit, IconFolderOpen,
   IconLayoutBoard, IconLibraryPhoto, IconTerminal2, IconTrash,
@@ -70,8 +69,10 @@ import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
 import harnessPicker from "@/components/harnessPicker.vue";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
+import { toast } from "@/components/ui/toast";
 import { isBuiltinHarness, isCodaWorkModule, type LocalHarness } from "@/lib/codaWork";
 import { drawDialogFrom, expandIntoPage } from "./dockMotion";
 import bg from "@/pages/hello/bg.vue";
@@ -251,7 +252,7 @@ async function openProject(project: Project) {
     try { opened = await workspaceStore.openProject(directory); }
     catch (err) {
       if (!axios.isAxiosError(err) || err.response?.status !== 404) throw err;
-      const reselect = await ElMessageBox.confirm(`项目“${project.name}”的文件夹不存在，是否重新选择文件夹？`, "工作目录不存在", {
+      const reselect = await confirmDialog.confirm(`项目“${project.name}”的文件夹不存在，是否重新选择文件夹？`, "工作目录不存在", {
         confirmButtonText: "重新选择", cancelButtonText: "取消", type: "warning",
       }).then(() => true, () => false);
       if (!reselect) return;
@@ -267,20 +268,20 @@ async function openProject(project: Project) {
     await enterWorkspace();
   } catch (err) {
     workspaceStore.setEditing(false);
-    ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
+    toast.error(axios.isAxiosError<{ message?: string }>(err)
       ? err.response?.data.message || "无法打开项目，请重试"
       : err instanceof Error ? err.message : "无法打开项目，请重试");
   } finally { opening.value = false; }
 }
 
 function showProjectError(err: unknown, fallback: string) {
-  ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
+  toast.error(axios.isAxiosError<{ message?: string }>(err)
     ? err.response?.data.message || fallback
     : err instanceof Error ? err.message : fallback);
 }
 
 async function renameProject(project: Project) {
-  const result = await ElMessageBox.prompt("请输入项目名称", "重命名项目", {
+  const result = await confirmDialog.prompt("请输入项目名称", "重命名项目", {
     inputValue: project.name, confirmButtonText: "保存", cancelButtonText: "取消",
     inputValidator: value => !!value?.trim() || "项目名称不能为空",
   }).catch(() => null);
@@ -315,7 +316,7 @@ async function createProject(name?: string) {
     await enterWorkspace();
   } catch (err) {
     workspaceStore.setEditing(false);
-    ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
+    toast.error(axios.isAxiosError<{ message?: string }>(err)
       ? err.response?.data.message || "无法打开或创建项目，请重试"
       : err instanceof Error ? err.message : "无法打开或创建项目，请重试");
   } finally {

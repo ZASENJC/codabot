@@ -28,11 +28,11 @@
 <script setup lang="ts">
 import axios from "axios";
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
 import { IconCode } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import { toast } from "@/components/ui/toast";
 
 const visible = defineModel<boolean>({ default: false });
 const draft = ref("");
@@ -74,7 +74,7 @@ async function save() {
   saveError.value = "";
   try {
     await saveSettings(() => ({ agentSystemPrompt }));
-    ElMessage.success("系统提示词已保存");
+    toast.success("系统提示词已保存");
     visible.value = false;
   } catch (error) {
     saveError.value = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || "保存失败，请重试；当前内容已保留" : error instanceof Error ? error.message : "保存失败，请重试；当前内容已保留";

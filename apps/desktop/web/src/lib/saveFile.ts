@@ -1,5 +1,5 @@
 import axios from "axios";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { isMobile, isDesktop } from "./platform";
 
 declare global {
@@ -82,7 +82,7 @@ export function registerDownloads() {
       }).then(blob => saveFile(blob, fileName))
       : saveFile(() => axios.get<Blob>(url.href, { responseType: "blob" }).then(({ data }) => data), fileName);
     void download.catch(error => {
-      ElMessage.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "保存文件失败");
+      toast.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "保存文件失败");
     }).finally(() => {
       pending.delete(link);
       link.dispatchEvent(new CustomEvent("downloadstate", { detail: false }));

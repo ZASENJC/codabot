@@ -28,7 +28,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { IconSettings } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
@@ -101,7 +101,7 @@ async function save() {
     if (data.code !== 200) throw new Error(data.message || "保存 A2A 设置失败");
     applySettings(data.data);
     emit("saved");
-    ElMessage.success("A2A 设置已保存");
+    toast.success("A2A 设置已保存");
   } catch (cause) { error.value = errorMessage(cause); }
   finally { saving.value = false; }
 }

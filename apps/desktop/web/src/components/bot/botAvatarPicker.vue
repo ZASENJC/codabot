@@ -59,8 +59,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ElMessage } from "element-plus";
 import { IconCheck, IconPhoto, IconRefresh, IconUpload } from "@tabler/icons-vue";
+import { toast } from "@/components/ui/toast";
 import { allBotAvatarIds, getBotPreset, isBuiltinBotAvatarId, isCustomBotAvatar, type BuiltinBotAvatarId } from "@coda/bot";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -225,10 +225,10 @@ async function pickBuiltin(id: BuiltinBotAvatarId) {
   saving.value = true;
   try {
     await updateBotAvatar(bot.file, { action: "set", avatar: id });
-    ElMessage.success("已更换头像");
+    toast.success("已更换头像");
     emit("close");
   } catch (error) {
-    ElMessage.error(errorMessage(error, "更换头像失败，请重试"));
+    toast.error(errorMessage(error, "更换头像失败，请重试"));
   } finally {
     saving.value = false;
   }
@@ -248,10 +248,10 @@ async function onFileChange(event: Event) {
       return;
     }
     await updateBotAvatar(bot.file, { action: "set", dataBase64: dataUrl });
-    ElMessage.success("已更换自定义头像");
+    toast.success("已更换自定义头像");
     emit("close");
   } catch (error) {
-    ElMessage.error(errorMessage(error, "上传头像失败，请重试"));
+    toast.error(errorMessage(error, "上传头像失败，请重试"));
   } finally {
     saving.value = false;
   }
@@ -267,10 +267,10 @@ async function resetAvatar() {
   saving.value = true;
   try {
     await updateBotAvatar(bot.file, { action: "reset" });
-    ElMessage.success("已恢复默认头像");
+    toast.success("已恢复默认头像");
     emit("close");
   } catch (error) {
-    ElMessage.error(errorMessage(error, "恢复默认头像失败，请重试"));
+    toast.error(errorMessage(error, "恢复默认头像失败，请重试"));
   } finally {
     saving.value = false;
   }

@@ -1,19 +1,18 @@
 import axios from "axios";
 import { normalizeLocale } from "@coda/i18n";
 import { computed, nextTick, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { invalidateNodeModels, type NodeModelPricing } from "@coda/nodes-scaffold/nodeAi";
 import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isShortcutAllowed, normalizeShortcut, type CanvasShortcuts } from "@coda/workbench/canvasShortcuts";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { normalizeNodeMenu, type StoredNodeMenuItem } from "@coda/contracts/nodeMenu";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { toast } from "@/components/ui/toast";
 import { accountCacheRevision, currentAccountScopeKey, peekDesktopAccount, selectedSite } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { sessionUser } from "@/lib/webSession";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isCloudRelay, isMobile } from "@/lib/platform";
-import "element-plus/es/components/message/style/css";
 
 export const settings = ref<Record<string, unknown>>({});
 // ACT: 页面在 loadSettings 完成后才挂载，加载标记仅保留在设置初始化与自动保存内部。
@@ -513,5 +512,5 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
 
 watch(settings, () => {
   if (!settingsReady || applyingSettings) return;
-  void saveSettings().catch(() => { ElMessage.error("设置保存失败，请稍后重试"); });
+  void saveSettings().catch(() => { toast.error("设置保存失败，请稍后重试"); });
 }, { deep: true, flush: "sync" });

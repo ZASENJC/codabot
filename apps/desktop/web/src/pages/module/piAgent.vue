@@ -82,7 +82,6 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
 import { computed, onMounted, provide, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSwitchHorizontal } from "@tabler/icons-vue";
 import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -90,6 +89,7 @@ import harnessPicker from "@/components/harnessPicker.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import { toast } from "@/components/ui/toast";
 import type { LocalHarness } from "@/lib/codaWork";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -144,7 +144,7 @@ async function activateDirectory(path: string, silent = false) {
     currentDirectory.value = opened.project.directory;
   } catch (error) {
     if (silent) currentDirectory.value = "";
-    else ElMessage.error(error instanceof Error ? error.message : "打开项目文件夹失败");
+    else toast.error(error instanceof Error ? error.message : "打开项目文件夹失败");
   } finally {
     switchingDirectory.value = false;
   }

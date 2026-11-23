@@ -131,8 +131,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconArrowUp, IconCamera, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
+import { toast } from "@/components/ui/toast";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
 import { appMode } from "@/lib/appMode";
 import { workspaceDisplayName } from "@/lib/codaFiles";
@@ -275,7 +275,7 @@ async function importCardFile(file: File) {
     }
     nameInput.value?.focus();
   } catch (error) {
-    ElMessage.error(errorMessage(error, "解析角色卡失败"));
+    toast.error(errorMessage(error, "解析角色卡失败"));
   }
 }
 
@@ -362,7 +362,7 @@ async function submit() {
     });
     emit("created", bot);
   } catch (error) {
-    ElMessage.error(errorMessage(error, isGroup.value ? "新建群聊失败" : "新建 Coda 失败"));
+    toast.error(errorMessage(error, isGroup.value ? "新建群聊失败" : "新建 Coda 失败"));
     nameInput.value?.focus();
   } finally {
     saving.value = false;

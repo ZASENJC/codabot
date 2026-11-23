@@ -49,11 +49,11 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconCheck, IconUsers } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import { toast } from "@/components/ui/toast";
 import botAvatar from "./botAvatar.vue";
 import { botRequest, errorMessage } from "./botState";
 
@@ -123,7 +123,7 @@ async function answer(cancel: boolean) {
       if (cancel) tool.question.skipped = true;
     }
   } catch (error) {
-    ElMessage.error(errorMessage(error, "提交选择失败，请重试"));
+    toast.error(errorMessage(error, "提交选择失败，请重试"));
   } finally {
     submitting.value = false;
     cancelling.value = false;

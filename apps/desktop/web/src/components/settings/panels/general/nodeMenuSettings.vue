@@ -123,12 +123,12 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
-import { ElMessage } from "element-plus";
 import { IconBox, IconFolder, IconFolderOpen, IconFolderMinus, IconRestore, IconChevronRight, IconEdit, IconEye, IconEyeOff, IconPlus, IconDragDrop, IconFileText, IconPhoto, IconVideo, IconMusic, IconMusicBolt, IconCube3dSphere, IconPhotoAi, IconCameraAi } from "@tabler/icons-vue";
 import { normalizeNodeMenu, resolveNodeMenu, serializeNodeMenu, type NodeMenuItem } from "@coda/contracts/nodeMenu";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
+import { toast } from "@/components/ui/toast";
 
 type MenuEntry = { item: NodeMenuItem; parentId: string; depth: number; siblings: NodeMenuItem[]; index: number; path: string[] };
 type MenuColumn = { id: string; depth: number; label: string; items: NodeMenuItem[] };
@@ -308,7 +308,7 @@ function renameItem() {
   if (!item) return;
   const label = itemName.value.trim();
   if (!item.type && !label) {
-    ElMessage.warning("分组名称不能为空");
+    toast.warning("分组名称不能为空");
     itemName.value = item.label;
     return;
   }

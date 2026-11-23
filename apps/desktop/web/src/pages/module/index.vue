@@ -834,7 +834,8 @@ import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useMenuCommand } from "@/lib/menuCommand";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import {
   IconArrowLeft,
   IconArrowUp,
@@ -1510,7 +1511,7 @@ async function recheckEnvironment() {
     envInfo.unsupportedVersion = result.unsupportedVersion || "";
     if (envInfo.installed) {
       manualPathInput.value = envInfo.executable;
-      ElMessage.success(`已检测到本地 DSH v${envInfo.version}`);
+      toast.success(`已检测到本地 DSH v${envInfo.version}`);
       envSetupDialogVisible.value = false;
       if (envInfo.firstOpen) {
         firstOpenDialogVisible.value = true;
@@ -1550,7 +1551,7 @@ async function submitManualLocate() {
     await callDsh("acknowledge").catch(() => {});
     envInfo.firstOpen = false;
     envSetupDialogVisible.value = false;
-    ElMessage.success(`已定位并启用本地 DSH v${result.version}`);
+    toast.success(`已定位并启用本地 DSH v${result.version}`);
     await startAndLoadDsh();
   } catch (error) {
     locateError.value = error instanceof Error ? error.message : "无法验证该路径下的 DSH 程序";
@@ -1569,7 +1570,7 @@ async function addWorkspaceFolder() {
       selectWorkspaceById(res.workspace.workspaceId);
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "添加项目文件夹失败");
+    toast.error(error instanceof Error ? error.message : "添加项目文件夹失败");
   }
 }
 
@@ -1656,7 +1657,7 @@ async function createNewSession(workspaceId?: string) {
     composerTextareaRef.value?.focus();
   } catch (error) {
     resetActiveSessionBlank();
-    ElMessage.error(error instanceof Error ? error.message : "新建对话失败");
+    toast.error(error instanceof Error ? error.message : "新建对话失败");
   }
 }
 
@@ -1682,12 +1683,12 @@ async function selectSession(sessionId: string, workspaceId?: string) {
     if (res?.state) applyStateSnapshot(res.state);
     await scrollToBottom();
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "打开对话失败");
+    toast.error(error instanceof Error ? error.message : "打开对话失败");
   }
 }
 
 async function promptRenameWorkspace(ws: DshWorkspace) {
-  const result = await ElMessageBox.prompt("请输入项目文件夹显示名称", "重命名项目", {
+  const result = await confirmDialog.prompt("请输入项目文件夹显示名称", "重命名项目", {
     inputValue: ws.title,
     confirmButtonText: "保存",
     cancelButtonText: "取消",
@@ -1698,12 +1699,12 @@ async function promptRenameWorkspace(ws: DshWorkspace) {
     const res = await callDsh("renameWorkspace", { workspaceId: ws.workspaceId, title: result.value.trim() });
     if (res?.state) applyStateSnapshot(res.state);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "重命名项目失败");
+    toast.error(error instanceof Error ? error.message : "重命名项目失败");
   }
 }
 
 async function removeWorkspace(ws: DshWorkspace) {
-  const confirmed = await ElMessageBox.confirm(
+  const confirmed = await confirmDialog.confirm(
     `从侧边栏移除项目“${ws.title}”？本地文件夹及已有对话历史将完整保留。`,
     "移除项目文件夹",
     { confirmButtonText: "移除", cancelButtonText: "取消", type: "warning" },
@@ -1716,12 +1717,12 @@ async function removeWorkspace(ws: DshWorkspace) {
     }
     if (res?.state) applyStateSnapshot(res.state);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "移除项目失败");
+    toast.error(error instanceof Error ? error.message : "移除项目失败");
   }
 }
 
 async function promptRenameSession(sess: DshSessionSummary) {
-  const result = await ElMessageBox.prompt("请输入对话标题", "重命名对话", {
+  const result = await confirmDialog.prompt("请输入对话标题", "重命名对话", {
     inputValue: sess.title === "新对话" ? "" : sess.title,
     confirmButtonText: "保存",
     cancelButtonText: "取消",
@@ -1732,7 +1733,7 @@ async function promptRenameSession(sess: DshSessionSummary) {
     const res = await callDsh("renameSession", { sessionId: sess.sessionId, title: result.value.trim() });
     if (res?.state) applyStateSnapshot(res.state);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "重命名对话失败");
+    toast.error(error instanceof Error ? error.message : "重命名对话失败");
   }
 }
 
@@ -1754,7 +1755,7 @@ async function togglePinSession(sessionId: string) {
     const res = await callDsh(action, { sessionId });
     if (res?.state) applyStateSnapshot(res.state);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "操作失败");
+    toast.error(error instanceof Error ? error.message : "操作失败");
   }
 }
 
@@ -1767,7 +1768,7 @@ async function archiveSessionItem(sessionId: string) {
     }
     if (res?.state) applyStateSnapshot(res.state);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "归档对话失败");
+    toast.error(error instanceof Error ? error.message : "归档对话失败");
   }
 }
 
@@ -1892,9 +1893,9 @@ async function refreshAccountModels() {
   try {
     const res = await callDsh("refresh", { siteId: currentSiteId.value });
     if (res?.state) applyStateSnapshot(res.state);
-    ElMessage.success("已同步最新站点账号模型");
+    toast.success("已同步最新站点账号模型");
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "刷新模型失败");
+    toast.error(error instanceof Error ? error.message : "刷新模型失败");
   } finally {
     refreshingModels.value = false;
   }
@@ -1948,9 +1949,9 @@ function formatJsonSafe(raw: string) {
 async function copyText(text: string) {
   try {
     await writeClipboardText(text);
-    ElMessage.success("已复制到剪贴板");
+    toast.success("已复制到剪贴板");
   } catch {
-    ElMessage.error("复制失败");
+    toast.error("复制失败");
   }
 }
 
@@ -2000,7 +2001,7 @@ async function openProjectFolder() {
     }
   } catch (error) {
     openedProjectDirectory = "";
-    ElMessage.error(error instanceof Error ? error.message : "打开工作区项目文件夹失败");
+    toast.error(error instanceof Error ? error.message : "打开工作区项目文件夹失败");
   }
 }
 

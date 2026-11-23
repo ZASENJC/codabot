@@ -118,7 +118,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { IconBug, IconCircleCheck, IconClipboard, IconMessageReport, IconPhotoPlus, IconSend, IconX } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
@@ -203,12 +203,12 @@ function appendImageBlobs(blobs: readonly Blob[]): Promise<boolean> {
     if (unmounted || sending.value || !visible.value) return false;
     const remaining = maxFeedbackImages - images.value.length;
     if (remaining <= 0) {
-      ElMessage.warning(`最多可添加 ${maxFeedbackImages} 张图片`);
+      toast.warning(`最多可添加 ${maxFeedbackImages} 张图片`);
       return false;
     }
     const selected = blobs.slice(0, remaining);
     if (blobs.length > remaining) {
-      ElMessage.warning(`最多可添加 ${maxFeedbackImages} 张图片，已取前 ${remaining} 张`);
+      toast.warning(`最多可添加 ${maxFeedbackImages} 张图片，已取前 ${remaining} 张`);
     }
     let added = 0;
     for (const blob of selected) {
@@ -222,7 +222,7 @@ function appendImageBlobs(blobs: readonly Blob[]): Promise<boolean> {
         images.value = [...images.value, prepared];
         added += 1;
       } catch (err) {
-        if (!unmounted) ElMessage.error(err instanceof Error ? err.message : "读取图片失败");
+        if (!unmounted) toast.error(err instanceof Error ? err.message : "读取图片失败");
       }
     }
     return added > 0;
@@ -274,12 +274,12 @@ async function pasteFromClipboard() {
   try {
     const blobs = await readNativeClipboardImages();
     if (!blobs.length) {
-      ElMessage.info("剪贴板里没有图片");
+      toast.info("剪贴板里没有图片");
       return;
     }
     await appendImageBlobs(blobs);
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : "读取剪贴板图片失败，请直接使用快捷键粘贴");
+    toast.error(err instanceof Error ? err.message : "读取剪贴板图片失败，请直接使用快捷键粘贴");
   }
 }
 
@@ -360,7 +360,7 @@ async function submit() {
     sent.value = true;
     await motion?.slideOut();
     visible.value = false;
-    ElMessage.success("反馈已送达，谢谢你！");
+    toast.success("反馈已送达，谢谢你！");
   } finally {
     sending.value = false;
   }

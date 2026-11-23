@@ -61,11 +61,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import axios from "axios";
-import { ElMessage } from "element-plus";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import { toast } from "@/components/ui/toast";
 import { isMobile } from "@/lib/platform";
 import { filterAndRankModels } from "@/lib/modelSearch";
 import { keyboardOpen, touchInput } from "@/lib/viewport";
@@ -264,7 +264,7 @@ async function send() {
     schedulePoll();
     void scrollToEnd();
   } catch (cause) {
-    ElMessage.error(failure(cause, "发送失败，请稍后重试"));
+    toast.error(failure(cause, "发送失败，请稍后重试"));
   } finally {
     sending.value = false;
   }

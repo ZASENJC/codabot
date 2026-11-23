@@ -97,8 +97,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconFolder, IconFolderMinus, IconFolderOff, IconFolderOpen, IconFolderPlus, IconFolderShare, IconInfoCircle, IconPencil, IconPhoto, IconTrash } from "@tabler/icons-vue";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
@@ -278,7 +279,7 @@ async function openMenu(anchor: DOMRect, target: DockMenuTarget) {
 
 async function promptName(title: string, initial: string) {
   try {
-    const { value } = await ElMessageBox.prompt("", title, {
+    const { value } = await confirmDialog.prompt("", title, {
       inputValue: initial, confirmButtonText: "保存", cancelButtonText: "取消",
       inputValidator: text => (text.trim().length >= 1 && text.trim().length <= 40) || "请输入 1–40 个字符",
     });
@@ -292,7 +293,7 @@ async function removeBot(file: string) {
   const bot = findBot(file);
   if (!bot || bot.isDefault) return;
   try {
-    await ElMessageBox.confirm(`删除后「${bot.name}」的对话记录和例行任务都会删除，无法恢复。`, bot.members ? "删除群聊" : "删除 Coda", {
+    await confirmDialog.confirm(`删除后「${bot.name}」的对话记录和例行任务都会删除，无法恢复。`, bot.members ? "删除群聊" : "删除 Coda", {
       type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
     });
   } catch { return; }
@@ -303,14 +304,14 @@ async function removeBot(file: string) {
 // 批量删除逐个进行：正在回复的会被服务端拒绝（409），其余照常删除，最后一起提示。
 async function removeBots(files: string[]) {
   try {
-    await ElMessageBox.confirm(`删除后这 ${files.length} 项的对话记录和例行任务都会删除，无法恢复。`, `删除 ${files.length} 项`, {
+    await confirmDialog.confirm(`删除后这 ${files.length} 项的对话记录和例行任务都会删除，无法恢复。`, `删除 ${files.length} 项`, {
       type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
     });
   } catch { return; }
   const failures: unknown[] = [];
   for (const file of files) await botRequest("delete", "/api/bot/remove", { file }).catch(err => failures.push(err));
   await loadBots();
-  if (failures.length) ElMessage.error(`${failures.length} 项未删除：${errorMessage(failures[0], "请稍后重试")}`);
+  if (failures.length) toast.error(`${failures.length} 项未删除：${errorMessage(failures[0], "请稍后重试")}`);
 }
 
 async function runBatchCommand(command: string, files: string[]) {
@@ -345,11 +346,11 @@ async function runCommand(command: unknown) {
       const chosen = await workspacePickerRef.value?.chooseDirectory();
       if (chosen) {
         await updateBotWorkspace(file, chosen);
-        ElMessage.success(`已绑定工作区：${workspaceDisplayName(chosen)}`);
+        toast.success(`已绑定工作区：${workspaceDisplayName(chosen)}`);
       }
     } else if (command === "clearWorkspace") {
       await updateBotWorkspace(file, null);
-      ElMessage.success("已恢复默认专属工作区");
+      toast.success("已恢复默认专属工作区");
     } else if (command === "remove") await removeBot(file);
     else if (command.startsWith("move:")) await moveToFolder([file], command.slice("move:".length));
     else if (command === "leaveFolder") await moveToFolder([file], null);
@@ -358,7 +359,7 @@ async function runCommand(command: unknown) {
       if (name) await createFolder(name, [file]);
     }
   } catch (err) {
-    ElMessage.error(errorMessage(err, "操作失败，请重试"));
+    toast.error(errorMessage(err, "操作失败，请重试"));
   }
 }
 

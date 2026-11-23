@@ -92,8 +92,8 @@ function runIntroSerial<T>(signal: AbortSignal, task: () => Promise<T>): Promise
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconAt, IconCopy, IconFish, IconFolderOpen, IconInfoCircle } from "@tabler/icons-vue";
+import { toast } from "@/components/ui/toast";
 import { isBrowserAsrSupported } from "@coda/asr";
 import { parseBotIntro } from "@coda/bot";
 import { locale } from "@coda/i18n/vue";
@@ -416,7 +416,7 @@ async function runFileCommand(command: unknown) {
     if (command === "copyPath") await copyDialogFilePath(target);
     else if (command === "revealFile") await revealDialogFile(target);
   } catch (err) {
-    ElMessage.error(errorMessage(err, "文件操作失败"));
+    toast.error(errorMessage(err, "文件操作失败"));
   }
 }
 
@@ -448,7 +448,7 @@ async function toggleFishPetOverlay() {
     });
     overlayRunning.value = Boolean(next?.running);
   } catch (err) {
-    ElMessage.error(errorMessage(err, "切换大肥鱼桌宠失败"));
+    toast.error(errorMessage(err, "切换大肥鱼桌宠失败"));
   } finally {
     togglingOverlay.value = false;
   }

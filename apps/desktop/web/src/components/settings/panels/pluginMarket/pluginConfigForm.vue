@@ -11,7 +11,7 @@ import axios from "axios";
 import { computed, ref, shallowRef, toRaw, watch, type Component } from "vue";
 import { loadToolConfigComponent } from "@coda/tools-scaffold/client";
 import formCreate, { type Api, type Options } from "../../formCreate";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import type { Plugin } from "./types";
 
@@ -121,7 +121,7 @@ async function save() {
     // 文件扩展的配置由工作台缓存，已打开的文档随事件更新。
     if (targetPlugin.type === "ext") window.dispatchEvent(new CustomEvent("coda:ext-config-updated", { detail: { name: targetPlugin.name, config: data.data } }));
     if (targetPlugin.type === "node") window.dispatchEvent(new Event("coda:node-config-updated"));
-    ElMessage.success("插件配置已保存");
+    toast.success("插件配置已保存");
     emit("saved");
   } catch (error) {
     configError.value = axios.isAxiosError(error)

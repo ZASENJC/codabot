@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { isNavigationFailure, loadRouteLocation } from "vue-router";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { modeChosen, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { saveSettings } from "@/stores/settings";
@@ -74,7 +74,7 @@ router.afterEach((to, _from, failure) => {
 
 // 开关在其他页面或设备上被关闭、或工作台被删除时，本页同样离开 Work；离开失败时留在原处，之后的导航都只能回到 Coda。
 watch(workbenchAvailable, enabled => {
-  if (!enabled) void leaveWork().catch(error => ElMessage.error(error instanceof Error ? `工作台未能关闭：${error.message}` : "工作台未能关闭，请重试"));
+  if (!enabled) void leaveWork().catch(error => toast.error(error instanceof Error ? `工作台未能关闭：${error.message}` : "工作台未能关闭，请重试"));
 });
 
 // 删除本机下载的工作台：与关闭相同，先离开 Work，离开成功后才删除；删除失败原样抛出。

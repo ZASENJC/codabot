@@ -111,7 +111,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import axios from "axios";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import { IconDownload, IconExternalLink, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -237,7 +237,7 @@ async function updateConfig(patch: Partial<FfmpegConfig>) {
     });
     return props.visible && !readController.signal.aborted ? await refreshStatus() : false;
   } catch (error) {
-    ElMessage.error(errorMessage(error));
+    toast.error(errorMessage(error));
     return false;
   } finally {
     saving.value = false;

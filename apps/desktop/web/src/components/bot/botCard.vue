@@ -43,8 +43,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconPlus } from "@tabler/icons-vue";
+import { toast } from "@/components/ui/toast";
 import { useAgentScope } from "@/components/agent/scope";
 import botAvatar from "./botAvatar.vue";
 import { botMood, botTint, errorMessage, folderWashStops, hasPendingTimer, isBotRunning, liveBotActivityLabel, renameBot, renameFolder, renamingCard, type BotFolder, type BotSummary } from "./botState";
@@ -92,7 +92,7 @@ async function commitRename() {
     if (folder) await renameFolder(folder.id, next);
     else if (bot) await renameBot(scope.directory(), bot.file, next);
   } catch (error) {
-    ElMessage.error(errorMessage(error, "重命名失败，请重试"));
+    toast.error(errorMessage(error, "重命名失败，请重试"));
   } finally {
     renaming.value = false;
     await finishRename();

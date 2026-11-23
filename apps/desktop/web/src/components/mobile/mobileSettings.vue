@@ -93,7 +93,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconInfoCircle, IconMessageReport, IconMoodSmile, IconPalette, IconRefresh, IconServer, IconShieldCheck } from "@tabler/icons-vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { readAccount, readEntitlement, type DesktopAccount } from "@/lib/cloudClient";
 import { openFeedback } from "@/lib/feedback";
@@ -166,7 +166,7 @@ async function setPermission(value: PermissionMode) {
   if (saving.value || value === mode.value) return;
   saving.value = true;
   try { await saveSettings(() => ({ botPermissionMode: value })); }
-  catch { ElMessage.error("保存权限失败，请重试"); }
+  catch { toast.error("保存权限失败，请重试"); }
   finally { saving.value = false; }
 }
 onMounted(() => { void loadAccount(); window.addEventListener("coda:account-authenticated", loadAccount); });

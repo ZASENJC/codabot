@@ -82,9 +82,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconDownload, IconFlipHorizontal, IconFlipVertical, IconRotate2, IconRotateClockwise2, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-vue";
 import { useControls, useZoom, type ControlsConfig } from "vue-stream-markdown";
+import { toast } from "@/components/ui/toast";
 import { isMobile } from "@/lib/platform";
 import { haptic } from "@/lib/haptics";
 import { narrowScreen } from "@/lib/viewport";
@@ -348,7 +348,7 @@ async function download() {
   if (!props.src || !props.handleDownload || downloading.value) return;
   downloading.value = true;
   try { await props.handleDownload(props.src); }
-  catch (cause) { ElMessage.error(cause instanceof Error ? cause.message : "图片下载失败"); }
+  catch (cause) { toast.error(cause instanceof Error ? cause.message : "图片下载失败"); }
   finally { downloading.value = false; }
 }
 

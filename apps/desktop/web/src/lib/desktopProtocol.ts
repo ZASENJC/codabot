@@ -1,8 +1,9 @@
 import axios from "axios";
 import { t, translate } from "@coda/i18n/vue";
 import { h } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
 import type { AccountLoginRequest, PluginInstallRequest, PluginInstallType } from "@coda/contracts/desktop";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import { selectSite } from "./cloudClient";
 
 declare global {
@@ -24,12 +25,12 @@ export function registerDesktopProtocol() {
     const key = `${request.type}:${request.url}`;
     if (pending.has(key)) return;
     if (pending.size >= 20) {
-      ElMessage.warning("待确认的安装请求过多，请稍后重试");
+      toast.warning("待确认的安装请求过多，请稍后重试");
       return;
     }
     pending.add(key);
     queue = queue.then(() => confirmInstall(request)).catch(error => {
-      ElMessage.error(error instanceof Error ? error.message : "安装插件失败");
+      toast.error(error instanceof Error ? error.message : "安装插件失败");
     }).finally(() => pending.delete(key));
   };
   const handleLogin = (event: WindowEventMap["coda:account-login"]) => {
@@ -41,7 +42,7 @@ export function registerDesktopProtocol() {
       if (pending.has(key)) return;
       pending.add(key);
       queue = queue.then(() => completeLogin(request)).catch(error => {
-        ElMessage.error(error instanceof Error ? error.message : "账号操作未完成");
+        toast.error(error instanceof Error ? error.message : "账号操作未完成");
       }).finally(() => pending.delete(key));
     });
   };
@@ -63,10 +64,10 @@ export function registerDesktopProtocol() {
   }
 
   async function confirmInstall(request: PluginInstallRequest) {
-    const confirmed = await ElMessageBox.confirm(
+    const confirmed = await confirmDialog.confirm(
       h("div", { style: { overflowWrap: "anywhere" } }, [
         h("p", `${labels[request.type]}：${request.fileName}`),
-        h("p", { style: { maxHeight: "120px", overflow: "auto", fontSize: "12px", color: "var(--el-text-color-secondary)" } }, request.url),
+        h("p", { style: { maxHeight: "120px", overflow: "auto", fontSize: "12px", color: "var(--uiTextSecondary)" } }, request.url),
         h("p", translate("插件可能执行代码并访问本地文件，请仅安装信任来源的插件。")),
       ]),
       "安装插件",
@@ -74,7 +75,7 @@ export function registerDesktopProtocol() {
     ).then(() => true, () => false);
     if (!confirmed) return;
 
-    const loading = ElMessage({ message: "正在安装插件…", duration: 0 });
+    const loading = toast({ message: "正在安装插件…", duration: 0 });
     try {
       const { data } = await axios.post("/api/desktop/plugins/install", { type: request.type, url: request.url }, {
         headers: { "x-coda-desktop": "1" },
@@ -84,7 +85,7 @@ export function registerDesktopProtocol() {
       if (typeof data.data?.name !== "string" || !data.data.name.trim()) throw new Error("安装接口未返回有效的插件名称，请先检查插件列表，再重试");
       window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type: request.type, name: data.data.name } }));
       if (request.type === "ext") window.dispatchEvent(new CustomEvent("coda:ext-updated", { detail: { name: data.data.name } }));
-      ElMessage({ type: "success", message: `${labels[request.type]}已安装` });
+      toast({ type: "success", message: `${labels[request.type]}已安装` });
     } catch (error) {
       let message = error instanceof Error ? error.message : translate("安装失败，请稍后重试");
       if (axios.isAxiosError(error)) {
@@ -101,7 +102,7 @@ export function registerDesktopProtocol() {
           message = t`安装接口返回异常（HTTP ${response.status}），请重启或更新 Coda Bot 后重试`;
         }
       }
-      ElMessage({ type: "error", message: `${labels[request.type]}“${request.fileName}”安装失败：${message}`, duration: 10000, showClose: true });
+      toast({ type: "error", message: `${labels[request.type]}“${request.fileName}”安装失败：${message}`, duration: 10000, showClose: true });
     } finally {
       loading.close();
     }

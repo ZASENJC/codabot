@@ -67,7 +67,6 @@ import { translate } from "@coda/i18n/vue";
 
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import axios from "axios";
-import { ElMessage } from "element-plus";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import qqCommunityQr from "@/assets/qqCommunity.png";
@@ -82,6 +81,7 @@ import dotBadge from "@/components/ui/dotBadge.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import { toast } from "@/components/ui/toast";
 import {
   desktopUpdateSource as updateSource,
   desktopUpdateCustomUrl as customUpdateUrl,
@@ -130,7 +130,7 @@ async function saveUpdateSource(source: string) {
   try {
     await saveSettings(() => ({ desktopUpdateSource: source }));
   } catch (error) {
-    ElMessage.error(getUpdateError(error));
+    toast.error(getUpdateError(error));
   } finally {
     sourceSaving.value = false;
   }

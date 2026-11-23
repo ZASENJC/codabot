@@ -70,8 +70,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -226,13 +227,13 @@ async function submit(timer: Omit<BotTimer, "id" | "modelId"> & { id?: string; m
 async function save() {
   const value = draft.value;
   if (!value || !canSave.value) return;
-  if (value.kind === "once" && (Number.isNaN(value.at.getTime()) || value.at.getTime() <= Date.now())) return ElMessage.warning("执行时间需要晚于现在");
+  if (value.kind === "once" && (Number.isNaN(value.at.getTime()) || value.at.getTime() <= Date.now())) return toast.warning("执行时间需要晚于现在");
   saving.value = true;
   try {
     await submit({ id: value.id, title: value.title.trim(), prompt: value.prompt.trim(), schedule: scheduleOf(value), enabled: value.enabled, modelId: value.modelId });
     draft.value = undefined;
   } catch (error) {
-    ElMessage.error(errorMessage(error, "保存例行任务失败"));
+    toast.error(errorMessage(error, "保存例行任务失败"));
   } finally {
     saving.value = false;
   }
@@ -241,20 +242,20 @@ async function save() {
 async function toggle(timer: BotTimer, enabled: boolean) {
   busyId.value = timer.id;
   try { await submit({ ...timer, enabled }); }
-  catch (error) { ElMessage.error(errorMessage(error, "更新例行任务失败")); }
+  catch (error) { toast.error(errorMessage(error, "更新例行任务失败")); }
   finally { busyId.value = undefined; }
 }
 
 async function remove(timer: BotTimer) {
   try {
-    await ElMessageBox.confirm(`删除例行任务「${timer.title}」？`, "删除例行任务", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
+    await confirmDialog.confirm(`删除例行任务「${timer.title}」？`, "删除例行任务", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
   busyId.value = timer.id;
   try {
     await botRequest("delete", "/api/bot/timer/remove", { file: bot.file, id: timer.id });
     await loadBots();
   } catch (error) {
-    ElMessage.error(errorMessage(error, "删除例行任务失败"));
+    toast.error(errorMessage(error, "删除例行任务失败"));
   } finally {
     busyId.value = undefined;
   }

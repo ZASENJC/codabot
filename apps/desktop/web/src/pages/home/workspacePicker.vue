@@ -67,12 +67,13 @@
 <script setup lang="ts">
 import axios from "axios";
 import { onBeforeUnmount, ref } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
 import { IconFolder, IconFolderPlus, IconFile, IconChevronDown, IconChevronUp, IconArrowLeft } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import loadingMask from "@/components/ui/loadingMask.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import { toast } from "@/components/ui/toast";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isMobile, isDesktop, isRemoteMobile, isRemoteConnection } from "@/lib/platform";
 import { isWeb } from "@/lib/host";
@@ -122,7 +123,7 @@ async function chooseDirectory(): Promise<string | null> {
       return await new Promise<string | null>(resolve => { finishSelection = resolve; });
     }
   } catch (error) {
-    ElMessage.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || "无法打开文件夹选择器，请重试" : error instanceof Error ? error.message : "无法打开文件夹选择器，请重试");
+    toast.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || "无法打开文件夹选择器，请重试" : error instanceof Error ? error.message : "无法打开文件夹选择器，请重试");
     return null;
   }
   finally { selecting.value = false; finishSelection = undefined; }
@@ -150,14 +151,14 @@ async function manageEntry(action: "mkdir" | "rename" | "remove", entry?: Worksp
   editing.value = true;
   try {
     if (action === "remove" && entry) {
-      await ElMessageBox.confirm(entry.type === "directory"
+      await confirmDialog.confirm(entry.type === "directory"
         ? `确定删除文件夹“${entry.name}”及其全部内容？此操作无法撤销。`
         : `确定删除文件“${entry.name}”？此操作无法撤销。`, "删除确认", {
         type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
       });
       await files.remove(entry.path, entry.type === "directory");
     } else {
-      const { value } = await ElMessageBox.prompt("请输入名称", action === "mkdir" ? "新建文件夹" : "重命名", {
+      const { value } = await confirmDialog.prompt("请输入名称", action === "mkdir" ? "新建文件夹" : "重命名", {
         inputValue: entry?.name ?? "新建文件夹",
         inputValidator: value => {
           const name = value?.trim();
@@ -177,7 +178,7 @@ async function manageEntry(action: "mkdir" | "rename" | "remove", entry?: Worksp
     }
     await loadDirectory(directory.path);
   } catch (error) {
-    if (error !== "cancel" && error !== "close") ElMessage.error(axios.isAxiosError<{ message?: string }>(error)
+    if (error !== "cancel" && error !== "close") toast.error(axios.isAxiosError<{ message?: string }>(error)
       ? error.response?.data?.message || "操作失败，请重试" : error instanceof Error ? error.message : "操作失败，请重试");
   } finally { editing.value = false; }
 }

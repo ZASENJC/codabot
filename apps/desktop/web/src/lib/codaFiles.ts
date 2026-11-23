@@ -1,8 +1,8 @@
 import axios from "axios";
-import { ElMessage } from "element-plus";
 import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { translate } from "@coda/i18n/vue";
+import { toast } from "@/components/ui/toast";
 import { writeClipboardText } from "./clipboard";
 import { hostCapabilities } from "./host";
 import useWorkspaceFiles from "./workspaceFiles";
@@ -432,7 +432,7 @@ async function resolveExistingTarget(file: ResolvedDialogFile): Promise<{ direct
 export async function copyDialogFilePath(file: ResolvedDialogFile): Promise<void> {
   const resolved = await resolveExistingTarget(file);
   await writeClipboardText(resolved.absolutePath);
-  ElMessage.success("已复制绝对路径");
+  toast.success("已复制绝对路径");
 }
 
 export async function revealDialogFile(file: ResolvedDialogFile): Promise<void> {

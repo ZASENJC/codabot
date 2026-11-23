@@ -31,7 +31,7 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { IconCheck, IconTerminal2 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -51,7 +51,7 @@ async function confirm() {
     visible.value = false;
     emit("select", harness);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "保存 harness 选择失败");
+    toast.error(error instanceof Error ? error.message : "保存 harness 选择失败");
   } finally {
     saving.value = false;
   }

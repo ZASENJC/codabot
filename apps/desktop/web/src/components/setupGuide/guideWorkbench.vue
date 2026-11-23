@@ -24,7 +24,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { IconCircleCheck, IconDownload, IconLoader2 } from "@tabler/icons-vue";
 import workMark from "@/components/bot/workMark.vue";
 import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
@@ -55,7 +55,7 @@ async function setUp() {
     if (!workbenchEnabled.value && !await setWorkbenchEnabled(true)) return;
     if (!workbenchInstalled.value) await downloadWorkbench();
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "工作台设置失败，请重试");
+    toast.error(error instanceof Error ? error.message : "工作台设置失败，请重试");
   } finally {
     switching.value = false;
   }

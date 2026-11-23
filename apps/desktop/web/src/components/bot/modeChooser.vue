@@ -32,7 +32,7 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import bg from "@/pages/hello/bg.vue";
 import { reducedMotion } from "@/pages/home/dockMotion";
 import { chooseMode, type AppMode } from "@/lib/appMode";
@@ -58,7 +58,7 @@ async function pick(mode: AppMode) {
   } catch {
     setModeOrigin(undefined);
     picked.value = undefined;
-    ElMessage.error("保存模式选择失败，请重试");
+    toast.error("保存模式选择失败，请重试");
     return;
   }
   await enterMode(mode);
