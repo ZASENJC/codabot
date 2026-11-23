@@ -121,7 +121,7 @@
       </div>
     </div>
 
-    <el-dialog v-model="memoryVisible" width="520px" alignCenter appendToBody>
+    <modalDialog v-model="memoryVisible" width="520px" alignCenter>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge"><icon-eye aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">Coda Bot 记忆</span>
@@ -175,7 +175,7 @@
           <span>编辑</span>
         </actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
   </div>
 </template>
 
@@ -189,6 +189,7 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";

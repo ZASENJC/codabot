@@ -5,7 +5,7 @@ export function reducedMotion() {
 }
 
 function visibleDialogs() {
-  return [...document.querySelectorAll<HTMLElement>(".el-overlay-dialog .el-dialog, .modalDialogOverlay .modalDialogPanel")].filter(item => item.getClientRects().length);
+  return [...document.querySelectorAll<HTMLElement>(".modalDialogOverlay .modalDialogPanel")].filter(item => item.getClientRects().length);
 }
 
 // 从入口按钮以圆形扩展为全屏遮罩，新页面就绪后淡出；导航失败也会移除遮罩。
@@ -36,7 +36,7 @@ const closeDuration = 520;
 const dialogCleanups = new WeakMap<HTMLElement, () => void>();
 const overflowLocks = new WeakMap<HTMLElement, { count: number; top: number; left: number }>();
 
-// 卡片的 transform 会计入外层 .el-overlay-dialog（overflow: auto）的可滚动溢出，clip-path 不会减少溢出；
+// 卡片的 transform 会计入外层 .modalDialogOverlay（overflow: auto）的可滚动溢出，clip-path 不会减少溢出；
 // 动画期间临时出现的滚动条会在底部闪出灰条并挤动对话框。开、收动画期间禁止该容器产生滚动，结束后恢复。
 function lockOverflow(element: HTMLElement) {
   const lock = overflowLocks.get(element) ?? { count: 0, top: element.scrollTop, left: element.scrollLeft };
@@ -83,26 +83,22 @@ function visibleRect(element: Element | undefined, fallback: DOMRect) {
 
 // 对话框离开时反向收回到入口按钮；只淡出遮罩底色，卡片保持可见直到收回。隐藏后清理动画与临时样式。
 function watchDialogClose(dialog: HTMLElement, origin: Element, originRect: DOMRect) {
-  const overlay = dialog.closest<HTMLElement>(".el-overlay, .modalDialogOverlay");
-  const wrapper = dialog.closest<HTMLElement>(".el-overlay-dialog, .modalDialogOverlay");
-  if (!overlay || !wrapper) return;
-  dialogCleanups.get(overlay)?.();
-  overlay.style.setProperty("--el-transition-duration", `${closeDuration}ms`);
-  overlay.style.setProperty("--modalDialogTransitionDuration", `${closeDuration}ms`);
+  const overlay = dialog.closest<HTMLElement>(".modalDialogOverlay");
+  if (!overlay) return;
+  const overlayEl: HTMLElement = overlay;
+  dialogCleanups.get(overlayEl)?.();
+  overlayEl.style.setProperty("--modalDialogTransitionDuration", `${closeDuration}ms`);
   let running: Animation[] = [];
   let unlock = () => {};
   const observer = new MutationObserver(() => {
-    const leaving = overlay.classList.contains("dialog-fade-leave-active") || overlay.classList.contains("modalDialogFade-leave-active");
+    const leaving = overlayEl.classList.contains("modalDialogFade-leave-active");
     if (leaving && !running.length && !reducedMotion()) {
-      unlock = lockOverflow(wrapper);
+      unlock = lockOverflow(overlayEl);
       const frames = cardFrames(dialog, visibleRect(origin, originRect)).reverse().map(frame => ({ ...frame, offset: 1 - (frame.offset as number) }));
-      const overlayBg = getComputedStyle(overlay).backgroundColor;
+      const overlayBg = getComputedStyle(overlayEl).backgroundColor;
       running = [
         dialog.animate(frames, { duration: closeDuration, easing, fill: "forwards" }),
-        overlay === wrapper
-          ? overlay.animate([{ opacity: 1, backgroundColor: overlayBg, transform: "none" }, { opacity: 1, backgroundColor: "transparent", transform: "none" }], { duration: closeDuration, easing, fill: "forwards" })
-          : overlay.animate([{ opacity: 1, backgroundColor: overlayBg }, { opacity: 1, backgroundColor: "transparent" }], { duration: closeDuration, easing, fill: "forwards" }),
-        ...(overlay === wrapper ? [] : [wrapper.animate([{ opacity: 1, transform: "none" }, { opacity: 1, transform: "none" }], { duration: closeDuration, fill: "forwards" })]),
+        overlayEl.animate([{ opacity: 1, backgroundColor: overlayBg, transform: "none" }, { opacity: 1, backgroundColor: "transparent", transform: "none" }], { duration: closeDuration, easing, fill: "forwards" }),
       ];
     } else if (!leaving && running.length) cleanup();
   });
@@ -111,12 +107,11 @@ function watchDialogClose(dialog: HTMLElement, origin: Element, originRect: DOMR
     running.forEach(animation => animation.cancel());
     running = [];
     unlock();
-    overlay!.style.removeProperty("--el-transition-duration");
-    overlay!.style.removeProperty("--modalDialogTransitionDuration");
-    if (dialogCleanups.get(overlay!) === cleanup) dialogCleanups.delete(overlay!);
+    overlayEl.style.removeProperty("--modalDialogTransitionDuration");
+    if (dialogCleanups.get(overlayEl) === cleanup) dialogCleanups.delete(overlayEl);
   }
-  observer.observe(overlay, { attributes: true, attributeFilter: ["class"] });
-  dialogCleanups.set(overlay, cleanup);
+  observer.observe(overlayEl, { attributes: true, attributeFilter: ["class"] });
+  dialogCleanups.set(overlayEl, cleanup);
 }
 
 // 打开对话框前调用：等对话框挂载后从按钮抽出卡片，关闭时自动反向收回。
@@ -132,9 +127,9 @@ export function drawDialogFrom(origin: Element | undefined) {
       if (++frames < 30) requestAnimationFrame(step);
       return;
     }
-    const wrapper = dialog.closest<HTMLElement>(".el-overlay-dialog, .modalDialogOverlay");
-    if (!dialog.getBoundingClientRect().width || !wrapper) return;
-    const unlock = lockOverflow(wrapper);
+    const overlay = dialog.closest<HTMLElement>(".modalDialogOverlay");
+    if (!dialog.getBoundingClientRect().width || !overlay) return;
+    const unlock = lockOverflow(overlay);
     dialog.animate(cardFrames(dialog, rect), { duration: openDuration, easing }).finished.then(unlock, unlock);
     watchDialogClose(dialog, origin, rect);
   };

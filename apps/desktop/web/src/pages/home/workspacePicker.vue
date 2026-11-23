@@ -4,7 +4,7 @@
     <span class="directoryName">{{ selectedDirectory ? selectedDirectory.split(/[\\/]/).filter(Boolean).at(-1) || selectedDirectory : '工作目录' }}</span>
     <component :is="dialogVisible ? IconChevronUp : IconChevronDown" :size="14" aria-hidden="true" />
   </actionButton>
-  <el-dialog v-model="dialogVisible" :title="isMobile && !isRemoteMobile ? '选择手机工作目录' : '选择服务器工作目录'" width="520px" alignCenter appendToBody :closeOnClickModal="!editing" :closeOnPressEscape="!editing" :showClose="!editing" @close="finishSelection?.(null)">
+  <modalDialog v-model="dialogVisible" :title="isMobile && !isRemoteMobile ? '选择手机工作目录' : '选择服务器工作目录'" width="520px" alignCenter :closeOnClickModal="!editing" :closeOnPressEscape="!editing" :showClose="!editing" @close="finishSelection?.(null)">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-folder aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">{{ isMobile && !isRemoteMobile ? "选择手机工作目录" : "选择服务器工作目录" }}</span>
@@ -21,44 +21,47 @@
         </actionButton>
       </div>
       <inlineAlert v-if="browseError" :title="browseError" type="error" />
-      <div v-loading="loading" class="entryTableWrap" :aria-busy="loading">
-        <table class="entryTable">
-          <thead>
-            <tr>
-              <th scope="col" class="nameCol">名称</th>
-              <th scope="col" class="actionsCol">操作</th>
-            </tr>
-          </thead>
-          <tbody v-if="listing?.entries.length">
-            <tr v-for="row in listing.entries" :key="`${row.type}:${row.path}`" class="entryRow">
-              <td class="nameCell">
-                <actionButton v-if="row.type === 'directory'" class="entryName" compactTouch :title="row.name" :disabled="loading || editing" @click="loadDirectory([listing?.path, row.path].filter(Boolean).join('/'))">
-                  <icon-folder :size="18" aria-hidden="true" />
-                  <span>{{ row.name }}</span>
-                </actionButton>
-                <span v-else class="fileName" :title="row.name"><icon-file :size="18" aria-hidden="true" /><span>{{ row.name }}</span></span>
-              </td>
-              <td class="actionsCell">
-                <div class="rowActions">
-                  <actionButton class="rowAction" compactTouch :disabled="loading || editing" :aria-label="`重命名 ${row.name}`" @click="manageEntry('rename', row)">重命名</actionButton>
-                  <actionButton class="rowAction dangerAction" compactTouch :disabled="loading || editing" :aria-label="`删除 ${row.name}`" @click="manageEntry('remove', row)">删除</actionButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-          <tbody v-else>
-            <tr class="emptyRow">
-              <td colspan="2" class="emptyCell">当前目录为空</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="entryTableShell" :aria-busy="loading">
+        <loadingMask :loading="loading" />
+        <div class="entryTableWrap">
+          <table class="entryTable">
+            <thead>
+              <tr>
+                <th scope="col" class="nameCol">名称</th>
+                <th scope="col" class="actionsCol">操作</th>
+              </tr>
+            </thead>
+            <tbody v-if="listing?.entries.length">
+              <tr v-for="row in listing.entries" :key="`${row.type}:${row.path}`" class="entryRow">
+                <td class="nameCell">
+                  <actionButton v-if="row.type === 'directory'" class="entryName" compactTouch :title="row.name" :disabled="loading || editing" @click="loadDirectory([listing?.path, row.path].filter(Boolean).join('/'))">
+                    <icon-folder :size="18" aria-hidden="true" />
+                    <span>{{ row.name }}</span>
+                  </actionButton>
+                  <span v-else class="fileName" :title="row.name"><icon-file :size="18" aria-hidden="true" /><span>{{ row.name }}</span></span>
+                </td>
+                <td class="actionsCell">
+                  <div class="rowActions">
+                    <actionButton class="rowAction" compactTouch :disabled="loading || editing" :aria-label="`重命名 ${row.name}`" @click="manageEntry('rename', row)">重命名</actionButton>
+                    <actionButton class="rowAction dangerAction" compactTouch :disabled="loading || editing" :aria-label="`删除 ${row.name}`" @click="manageEntry('remove', row)">删除</actionButton>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+            <tbody v-else>
+              <tr class="emptyRow">
+                <td colspan="2" class="emptyCell">当前目录为空</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="editing" @click="dialogVisible = false">取消</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :disabled="loading || editing || !listing || !!browseError" @click="confirmDirectory">选择此目录</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -68,6 +71,8 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconFolder, IconFolderPlus, IconFile, IconChevronDown, IconChevronUp, IconArrowLeft } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isMobile, isDesktop, isRemoteMobile, isRemoteConnection } from "@/lib/platform";
 import { isWeb } from "@/lib/host";
@@ -215,104 +220,108 @@ function confirmDirectory() {
     }
   }
 
-  .entryTableWrap {
+  .entryTableShell {
     position: relative;
-    height: 300px;
-    overflow-y: auto;
-    overflow-x: hidden;
+    overflow: hidden;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgSurface);
 
-    .entryTable {
-      width: 100%;
-      table-layout: fixed;
-      border-collapse: separate;
-      border-spacing: 0;
+    .entryTableWrap {
+      height: 300px;
+      overflow-y: auto;
+      overflow-x: hidden;
 
-      thead {
-        th {
-          position: sticky;
-          top: 0;
-          z-index: 1;
-          padding: var(--uiSpace8) var(--uiSpace12);
-          background: var(--uiBgSurface);
-          border-bottom: 1px solid var(--uiBorderSubtle);
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontLabel);
-          line-height: var(--uiLineLabel);
-          font-weight: 500;
-          text-align: left;
-          white-space: nowrap;
-        }
+      .entryTable {
+        width: 100%;
+        table-layout: fixed;
+        border-collapse: separate;
+        border-spacing: 0;
 
-        .nameCol {
-          min-width: 160px;
-        }
-
-        .actionsCol {
-          width: 136px;
-          text-align: right;
-        }
-      }
-
-      tbody {
-        .entryRow {
-          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-
-          &:hover {
-            background: var(--uiFillSubtle);
-          }
-
-          td {
-            padding: var(--uiSpace6) var(--uiSpace12);
+        thead {
+          th {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            padding: var(--uiSpace8) var(--uiSpace12);
+            background: var(--uiBgSurface);
             border-bottom: 1px solid var(--uiBorderSubtle);
-            color: var(--uiTextPrimary);
-            font-size: var(--uiFontBodySm);
-            line-height: var(--uiLineBodySm);
-            vertical-align: middle;
-          }
-
-          &:last-child td {
-            border-bottom: none;
-          }
-
-          .nameCell {
-            min-width: 0;
-            overflow: hidden;
-          }
-
-          .actionsCell {
-            text-align: right;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+            font-weight: 500;
+            text-align: left;
             white-space: nowrap;
           }
+
+          .nameCol {
+            min-width: 160px;
+          }
+
+          .actionsCol {
+            width: 136px;
+            text-align: right;
+          }
         }
 
-        .emptyRow .emptyCell {
-          height: 240px;
-          padding: var(--uiSpace24) var(--uiSpace16);
-          color: var(--uiTextTertiary);
-          font-size: var(--uiFontBodySm);
-          line-height: var(--uiLineBodySm);
-          text-align: center;
-          vertical-align: middle;
+        tbody {
+          .entryRow {
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+            &:hover {
+              background: var(--uiFillSubtle);
+            }
+
+            td {
+              padding: var(--uiSpace6) var(--uiSpace12);
+              border-bottom: 1px solid var(--uiBorderSubtle);
+              color: var(--uiTextPrimary);
+              font-size: var(--uiFontBodySm);
+              line-height: var(--uiLineBodySm);
+              vertical-align: middle;
+            }
+
+            &:last-child td {
+              border-bottom: none;
+            }
+
+            .nameCell {
+              min-width: 0;
+              overflow: hidden;
+            }
+
+            .actionsCell {
+              text-align: right;
+              white-space: nowrap;
+            }
+          }
+
+          .emptyRow .emptyCell {
+            height: 240px;
+            padding: var(--uiSpace24) var(--uiSpace16);
+            color: var(--uiTextTertiary);
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+            text-align: center;
+            vertical-align: middle;
+          }
         }
       }
-    }
 
-    @media (max-width: 640px), (pointer: coarse) {
-      .entryTable {
-        thead .actionsCol {
-          width: 152px;
+      @media (max-width: 640px), (pointer: coarse) {
+        .entryTable {
+          thead .actionsCol {
+            width: 152px;
+          }
+
+          tbody .entryRow td {
+            padding: var(--uiSpace4) var(--uiSpace8);
+          }
         }
 
-        tbody .entryRow td {
-          padding: var(--uiSpace4) var(--uiSpace8);
+        .entryName.actionButton,
+        .rowActions .rowAction.actionButton {
+          min-height: 44px;
         }
-      }
-
-      .entryName.actionButton,
-      .rowActions .rowAction.actionButton {
-        min-height: 44px;
       }
     }
   }

@@ -638,12 +638,11 @@
         </div>
       </section>
 
-      <el-dialog
+      <modalDialog
         v-model="firstOpenDialogVisible"
         title="已自动检测并启用本地 DSH"
         width="420px"
         alignCenter
-        appendToBody
         :closeOnClickModal="false"
         @close="acknowledgeFirstOpen">
         <template #header="{ titleId, titleClass }">
@@ -673,14 +672,13 @@
           <actionButton variant="secondary" size="medium" @click="switchToManualLocate">手动定位其他路径</actionButton>
           <actionButton variant="primary" size="medium" @click="confirmFirstOpen">开始使用</actionButton>
         </template>
-      </el-dialog>
+      </modalDialog>
 
-      <el-dialog
+      <modalDialog
         v-model="envSetupDialogVisible"
         :title="envInfo.installed ? '本地 DeepSeek Harness 环境' : '未检测到本地 DeepSeek Harness'"
         width="520px"
         alignCenter
-        appendToBody
         :closeOnClickModal="envInfo.installed"
         :closeOnPressEscape="envInfo.installed"
         :showClose="envInfo.installed">
@@ -785,21 +783,20 @@
           <actionButton variant="secondary" size="medium" :loading="inspectingEnv" @click="recheckEnvironment">重新检测环境</actionButton>
           <actionButton v-if="envInfo.installed" variant="primary" size="medium" @click="envSetupDialogVisible = false">完成</actionButton>
         </template>
-      </el-dialog>
+      </modalDialog>
 
-      <el-dialog
+      <modalDialog
         v-model="accountDialogVisible"
         class="accountLoginDialog"
         title="账号登录"
         width="420px"
-        alignCenter
-        appendToBody>
+        alignCenter>
         <template #header="{ titleId, titleClass }">
           <span class="dialogBadge" data-tone="brand"><icon-user aria-hidden="true" /></span>
           <span :id="titleId" :class="titleClass">账号登录</span>
         </template>
         <accountPanel v-if="accountDialogVisible" offlineEntry @authenticated="onAccountAuthenticated" @openProviders="onAccountDialogOpenProviders" />
-      </el-dialog>
+      </modalDialog>
 
       <workspacePicker ref="directoryPickerRef" hideTrigger />
       <harnessPicker v-model="harnessPickerVisible" @select="changeHarness" />
@@ -883,6 +880,7 @@ import harnessPicker from "@/components/harnessPicker.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectGroup from "@/components/ui/selectGroup.vue";
 import selectOption from "@/components/ui/selectOption.vue";

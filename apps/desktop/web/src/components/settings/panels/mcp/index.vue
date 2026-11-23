@@ -95,21 +95,21 @@
       </div>
     </div>
 
-    <el-dialog v-model="skillVisible" width="520px" alignCenter appendToBody>
+    <modalDialog v-model="skillVisible" width="520px" alignCenter>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="info"><icon-file-text aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">Coda Bot Skill</span>
       </template>
       <div class="skillContent"><messageMarkdown :content="skillContent" /></div>
-    </el-dialog>
-    <el-dialog v-model="copyVisible" width="420px" alignCenter appendToBody @opened="copyInput?.select()">
+    </modalDialog>
+    <modalDialog v-model="copyVisible" width="420px" alignCenter @opened="copyInput?.select()">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge"><icon-copy aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">复制 {{ copyTitle }}</span>
       </template>
       <p class="copyHint">浏览器无法自动复制，请选中文本后手动复制。{{ copyHasCredential ? "此配置包含访问凭证，请仅提供给可信的客户端。" : "" }}</p>
       <textInput ref="copyInput" :modelValue="copyContent" type="textarea" dir="ltr" :autosize="{ minRows: 8, maxRows: 16 }" readonly :aria-label="copyTitle" />
-    </el-dialog>
+    </modalDialog>
   </div>
 </template>
 
@@ -124,6 +124,7 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import messageMarkdown from "@/components/messageMarkdown.vue";

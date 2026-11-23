@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" class="relayDialog" title="接力" width="420px" alignCenter appendToBody @open="startPolling" @close="stopPolling">
+  <modalDialog v-model="visible" class="relayDialog" title="接力" width="420px" alignCenter @open="startPolling" @close="stopPolling">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="info"><icon-device-desktop aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">接力</span>
@@ -11,7 +11,8 @@
         <icon-refresh :size="16" aria-hidden="true" />
       </actionButton>
     </div>
-    <div v-loading="loading" class="deviceList" :aria-busy="loading">
+    <div class="deviceList" :aria-busy="loading">
+      <loadingMask :loading="loading" />
       <p v-if="!loading && !devices.length" class="dialogMessage">暂无在线电脑，请在电脑上登录同一账号。</p>
       <div v-for="device in devices" :key="device.id" class="deviceRow">
         <icon-device-desktop :size="20" aria-hidden="true" />
@@ -38,7 +39,7 @@
       </div>
     </div>
     <inlineAlert v-if="error" :title="error" type="error" />
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -48,6 +49,8 @@ import { locale } from "@coda/i18n/vue";
 import { IconDeviceDesktop, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { appMode, saveMode } from "@/lib/appMode";
@@ -150,6 +153,7 @@ async function toggle(device: Device, enabled: boolean) {
 }
 
 .deviceList {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace8);

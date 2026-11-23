@@ -11,7 +11,7 @@ const interactive = [
   "[role='tab']", ".el-switch", ".el-checkbox", ".el-radio", ".selectTrigger", ".selectOption", ".el-select__wrapper", ".dropdownItem", ".el-dropdown-menu__item", ".el-select-dropdown__item",
 ].join(",");
 // 点在遮罩本身上（不是里面的内容）会收起浮窗，同样算一次点按：设置卡片、底部弹层、确认框与手机模型面板。
-const scrims = ".mobileSheetLayer, .modalDialogOverlay, .el-overlay-dialog, .el-overlay-message-box, .mobileModelSplitOverlay";
+const scrims = ".mobileSheetLayer, .modalDialogOverlay, .el-overlay-message-box, .mobileModelSplitOverlay";
 let lastAt = 0;
 
 export function haptic(kind: HapticKind = "tap") {

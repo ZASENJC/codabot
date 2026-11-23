@@ -1,10 +1,11 @@
 <template>
-  <el-dialog v-model="visible" modalClass="deviceConnectOverlay" width="420px" alignCenter appendToBody :closeOnClickModal="!submitting" :closeOnPressEscape="!submitting" :showClose="!submitting">
+  <modalDialog v-model="visible" modalClass="deviceConnectOverlay" width="420px" alignCenter :closeOnClickModal="!submitting" :closeOnPressEscape="!submitting" :showClose="!submitting">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="info"><icon-devices /></span>
       <span :id="titleId" :class="titleClass">设备互联</span>
     </template>
-    <div v-loading="loading" class="mobileConnect">
+    <div class="mobileConnect" :aria-busy="loading">
+      <loadingMask :loading="loading" />
       <segmentedRadio v-if="choosingConnection" class="inputModes" :modelValue="view" :options="connectionModes" :disabled="loading || submitting" block aria-label="连接方式" @change="onModeChange">
         <template #option="{ option }">
           <span class="modeOption"><component :is="option.icon" :size="16" aria-hidden="true" />{{ option.label }}</span>
@@ -230,7 +231,7 @@
       <p v-if="restarting" class="description" role="status">正在切换连接…</p>
       </div>
     </div>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -256,6 +257,8 @@ import { isDesktop, isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
 import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import loadingMask from "@/components/ui/loadingMask.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
 import statusTag from "@/components/ui/statusTag.vue";
 import textInput from "@/components/ui/textInput.vue";
@@ -639,12 +642,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
-:global(.deviceConnectOverlay),
-:global(.deviceConnectOverlay .el-overlay-dialog) { scrollbar-width: none; }
-:global(.deviceConnectOverlay::-webkit-scrollbar),
-:global(.deviceConnectOverlay .el-overlay-dialog::-webkit-scrollbar) { display: none; }
+:global(.deviceConnectOverlay) { scrollbar-width: none; }
+:global(.deviceConnectOverlay::-webkit-scrollbar) { display: none; }
 
 .mobileConnect {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace16);

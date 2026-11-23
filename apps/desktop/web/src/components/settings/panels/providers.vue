@@ -127,11 +127,10 @@
       </div>
     </div>
 
-    <el-dialog
+    <modalDialog
       v-model="editorVisible"
       width="520px"
       alignCenter
-      appendToBody
       :closeOnClickModal="false"
       :closeOnPressEscape="!busyAction"
       :showClose="!busyAction"
@@ -347,7 +346,7 @@
           {{ editingId ? "保存" : "添加" }}
         </actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
   </div>
 </template>
 
@@ -374,6 +373,7 @@ import { invalidateNodeModels } from "@coda/nodes-scaffold/nodeAi";
 import { refreshAiModels } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 
 type ModelType = "text" | "image" | "video" | "audio" | "embedding";
 type ProviderProtocol = "openai" | "openaiCompletions" | "openaiResponses" | "anthropic";

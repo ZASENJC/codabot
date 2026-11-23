@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="600px" alignCenter appendToBody :beforeClose="close" @closed="emit('closed')">
+  <modalDialog v-model="visible" width="600px" alignCenter :beforeClose="close" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-book aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">编辑技能 · {{ skill.displayName }}</span>
@@ -58,7 +58,7 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving || moving || confirming" @click="close()">关闭</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="fileLoading || !!fileError || draft === original || confirming" @click="save">保存</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -68,6 +68,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconBook, IconFilePlus } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import skillTreeNode, { type SkillTreeDropType, type SkillTreeNodeData } from "./skillTreeNode.vue";
 import type { Plugin } from "./types";

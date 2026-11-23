@@ -1,12 +1,12 @@
 <template>
-  <el-dialog v-model="visible" width="520px" alignCenter appendToBody destroyOnClose>
+  <modalDialog v-model="visible" width="520px" alignCenter destroyOnClose>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="info"><icon-movie aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">FFmpeg</span>
     </template>
     <inlineAlert class="installationHint" title="安装完成后，请重新发起刚才的操作。" type="info" showIcon />
     <ffmpeg v-if="visible" :downloadOnOpen="true" />
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -15,6 +15,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconMovie } from "@tabler/icons-vue";
 import { isMobile, isRemoteMobile } from "@/lib/platform";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import ffmpeg from "./panels/pluginMarket/ffmpeg.vue";
 
 const visible = ref(false);
