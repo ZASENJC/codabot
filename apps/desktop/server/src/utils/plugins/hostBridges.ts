@@ -1,3 +1,11 @@
+import type { HostInput } from "@coda/contracts/hostApi";
+import {
+  createBunAsrResponder,
+  type AsrContext,
+  type AsrHandler,
+  type AsrWireIn,
+  type AsrWireOut,
+} from "@coda/host/asrBridge";
 import {
   createBunBrowserResponder,
   type BrowserContext,
@@ -5,6 +13,13 @@ import {
   type BrowserWireIn,
   type BrowserWireOut,
 } from "@coda/host/browser";
+import {
+  createBunFfmpegResponder,
+  type FfmpegContext,
+  type FfmpegHandler,
+  type FfmpegWireIn,
+  type FfmpegWireOut,
+} from "@coda/host/ffmpegBridge";
 import {
   createBunServiceResponder,
   type ServiceContext,
@@ -15,8 +30,12 @@ import type { ServiceHandler } from "@coda/host/services";
 import type { BrowserCapabilityOptions } from "./browserHandler";
 import type { ServiceRouterContext } from "./serviceRouter";
 
+type FileRoot = HostInput<"ffmpeg">["inputs"][number]["root"];
+
 export const pluginServiceEnvelopeType = "pluginService" as const;
 export const pluginBrowserEnvelopeType = "pluginBrowser" as const;
+export const pluginFfmpegEnvelopeType = "pluginFfmpeg" as const;
+export const pluginAsrEnvelopeType = "pluginAsr" as const;
 /** 低於 Rust `controlChannelMaxLineBytes`（3 MiB + 64 KiB），為 key 前綴與換行保留 32 KiB 餘裕。 */
 export const controlChannelMaxReplyBytes = 3 * 1024 * 1024 + 32 * 1024;
 
@@ -30,7 +49,21 @@ export type PluginBrowserEnvelope = {
   frame: BrowserWireOut | BrowserWireIn;
 };
 
-export type PluginHostBridgeEnvelope = PluginServiceEnvelope | PluginBrowserEnvelope;
+export type PluginFfmpegEnvelope = {
+  type: "pluginFfmpeg";
+  frame: FfmpegWireOut | FfmpegWireIn;
+};
+
+export type PluginAsrEnvelope = {
+  type: "pluginAsr";
+  frame: AsrWireOut | AsrWireIn;
+};
+
+export type PluginHostBridgeEnvelope =
+  | PluginServiceEnvelope
+  | PluginBrowserEnvelope
+  | PluginFfmpegEnvelope
+  | PluginAsrEnvelope;
 
 export interface PluginHostTurnRegistration {
   callId: string;
@@ -44,11 +77,14 @@ export interface PluginHostTurnRegistration {
   service?: ServiceRouterContext;
   enableCompanionWindow?: boolean;
   browser?: BrowserCapabilityOptions;
+  fsRoots?: Partial<Record<FileRoot, string>>;
+  enableFfmpeg?: boolean;
+  enableAsr?: boolean;
 }
 
 export interface PluginHostBridgesControl {
   receive(envelope: unknown): boolean;
-  inFlightCount(): { service: number; browser: number };
+  inFlightCount(): { service: number; browser: number; ffmpeg: number; asr: number };
   close(): void;
 }
 
@@ -59,11 +95,15 @@ interface RegisteredTurnEntry {
   serviceRouterPromise?: Promise<ServiceHandler>;
   browserHandler?: BrowserHandler;
   browserCapabilityPromise?: Promise<BrowserHandler>;
+  ffmpegHandler?: FfmpegHandler;
+  ffmpegCapabilityPromise?: Promise<FfmpegHandler>;
+  asrHandler?: AsrHandler;
+  asrCapabilityPromise?: Promise<AsrHandler>;
 }
 
 const maxRegisteredTurns = 256;
 const maxCallIdLength = 128;
-const maxRequestIdLength = 128;
+const maxRequestIdLength = 256;
 
 const registeredTurns = new Map<string, RegisteredTurnEntry>();
 let activeBridges: PluginHostBridgesControl | undefined;
@@ -71,6 +111,7 @@ let activeBridges: PluginHostBridgesControl | undefined;
 let serviceRouterModulePromise: Promise<typeof import("./serviceRouter")> | undefined;
 let companionWindowModulePromise: Promise<typeof import("./companionWindow")> | undefined;
 let browserHandlerModulePromise: Promise<typeof import("./browserHandler")> | undefined;
+let ffmpegAsrHandlersModulePromise: Promise<typeof import("./ffmpegAsrHandlers")> | undefined;
 
 function loadServiceRouterModule() {
   serviceRouterModulePromise ??= import("./serviceRouter").catch(err => {
@@ -94,6 +135,14 @@ function loadBrowserHandlerModule() {
     throw err;
   });
   return browserHandlerModulePromise;
+}
+
+function loadFfmpegAsrHandlersModule() {
+  ffmpegAsrHandlersModulePromise ??= import("./ffmpegAsrHandlers").catch(err => {
+    ffmpegAsrHandlersModulePromise = undefined;
+    throw err;
+  });
+  return ffmpegAsrHandlersModulePromise;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -222,6 +271,116 @@ function resolveBrowserHandler(context: BrowserContext): BrowserHandler | null {
   return entry.browserHandler;
 }
 
+function resolveFfmpegHandler(context: FfmpegContext): FfmpegHandler | null {
+  const entry = registeredTurns.get(context.callId);
+  if (!entry) return null;
+  const reg = entry.registration;
+  if (reg.restricted === true || context.restricted || reg.enableFfmpeg !== true || !reg.fsRoots) return null;
+  if (!matchesCommonIdentity(reg, context)) return null;
+
+  if (!entry.ffmpegHandler) {
+    const fsRoots = reg.fsRoots;
+    const turnCallId = entry.callId;
+    entry.ffmpegHandler = async (request, signal) => {
+      signal.throwIfAborted();
+      if (registeredTurns.get(turnCallId) !== entry) {
+        throw Object.assign(
+          new Error("No active FFmpeg handler for this context"),
+          { status: 403, code: "FORBIDDEN" },
+        );
+      }
+      if (!entry.ffmpegCapabilityPromise) {
+        entry.ffmpegCapabilityPromise = (async () => {
+          const { createFfmpegCapabilityHandler } = await loadFfmpegAsrHandlersModule();
+          if (registeredTurns.get(turnCallId) !== entry) {
+            throw Object.assign(
+              new Error("No active FFmpeg handler for this context"),
+              { status: 403, code: "FORBIDDEN" },
+            );
+          }
+          return createFfmpegCapabilityHandler({ fsRoots, restricted: false });
+        })().catch(err => {
+          entry.ffmpegCapabilityPromise = undefined;
+          throw err;
+        });
+      }
+      const handler = await entry.ffmpegCapabilityPromise;
+      signal.throwIfAborted();
+      if (registeredTurns.get(turnCallId) !== entry) {
+        throw Object.assign(
+          new Error("No active FFmpeg handler for this context"),
+          { status: 403, code: "FORBIDDEN" },
+        );
+      }
+      const result = await handler(request, signal);
+      signal.throwIfAborted();
+      if (registeredTurns.get(turnCallId) !== entry) {
+        throw Object.assign(
+          new Error("No active FFmpeg handler for this context"),
+          { status: 403, code: "FORBIDDEN" },
+        );
+      }
+      return result;
+    };
+  }
+  return entry.ffmpegHandler;
+}
+
+function resolveAsrHandler(context: AsrContext): AsrHandler | null {
+  const entry = registeredTurns.get(context.callId);
+  if (!entry) return null;
+  const reg = entry.registration;
+  if (reg.restricted === true || context.restricted || reg.enableAsr !== true || !reg.fsRoots) return null;
+  if (!matchesCommonIdentity(reg, context)) return null;
+
+  if (!entry.asrHandler) {
+    const fsRoots = reg.fsRoots;
+    const turnCallId = entry.callId;
+    entry.asrHandler = async (request, signal) => {
+      signal.throwIfAborted();
+      if (registeredTurns.get(turnCallId) !== entry) {
+        throw Object.assign(
+          new Error("No active ASR handler for this context"),
+          { status: 403, code: "FORBIDDEN" },
+        );
+      }
+      if (!entry.asrCapabilityPromise) {
+        entry.asrCapabilityPromise = (async () => {
+          const { createAsrCapabilityHandler } = await loadFfmpegAsrHandlersModule();
+          if (registeredTurns.get(turnCallId) !== entry) {
+            throw Object.assign(
+              new Error("No active ASR handler for this context"),
+              { status: 403, code: "FORBIDDEN" },
+            );
+          }
+          return createAsrCapabilityHandler({ fsRoots, restricted: false });
+        })().catch(err => {
+          entry.asrCapabilityPromise = undefined;
+          throw err;
+        });
+      }
+      const handler = await entry.asrCapabilityPromise;
+      signal.throwIfAborted();
+      if (registeredTurns.get(turnCallId) !== entry) {
+        throw Object.assign(
+          new Error("No active ASR handler for this context"),
+          { status: 403, code: "FORBIDDEN" },
+        );
+      }
+      const result = await handler(request, signal);
+      signal.throwIfAborted();
+      if (registeredTurns.get(turnCallId) !== entry) {
+        throw Object.assign(
+          new Error("No active ASR handler for this context"),
+          { status: 403, code: "FORBIDDEN" },
+        );
+      }
+      return result;
+    };
+  }
+  return entry.asrHandler;
+}
+
 export function registerPluginHostTurn(registration: PluginHostTurnRegistration): () => void {
   const callId = typeof registration.callId === "string" ? registration.callId.trim() : "";
   if (!callId || callId.length > maxCallIdLength) {
@@ -242,12 +401,14 @@ export function registerPluginHostTurn(registration: PluginHostTurnRegistration)
   if (registeredTurns.size >= maxRegisteredTurns) {
     throw new Error("已達插件宿主回合登記上限");
   }
+  const normalizedFsRoots = registration.fsRoots !== undefined ? { ...registration.fsRoots } : undefined;
   const entry: RegisteredTurnEntry = {
     callId,
     registration: {
       ...registration,
       callId,
       ...(normalizedBrowser !== undefined ? { browser: normalizedBrowser } : {}),
+      ...(normalizedFsRoots !== undefined ? { fsRoots: normalizedFsRoots } : {}),
     },
   };
   registeredTurns.set(callId, entry);
@@ -288,8 +449,12 @@ export function attachPluginHostBridges(send: (frame: object) => unknown): Plugi
   let closed = false;
 
   const sendBridgeReply = async (
-    envelopeType: typeof pluginServiceEnvelopeType | typeof pluginBrowserEnvelopeType,
-    reply: ServiceWireIn | BrowserWireIn,
+    envelopeType:
+      | typeof pluginServiceEnvelopeType
+      | typeof pluginBrowserEnvelopeType
+      | typeof pluginFfmpegEnvelopeType
+      | typeof pluginAsrEnvelopeType,
+    reply: ServiceWireIn | BrowserWireIn | FfmpegWireIn | AsrWireIn,
   ) => {
     if (closed) return;
     const envelope = { type: envelopeType, frame: reply };
@@ -325,17 +490,36 @@ export function attachPluginHostBridges(send: (frame: object) => unknown): Plugi
     resolveHandler: resolveBrowserHandler,
   });
 
+  const ffmpegResponder = createBunFfmpegResponder({
+    send: reply => sendBridgeReply(pluginFfmpegEnvelopeType, reply),
+    resolveHandler: resolveFfmpegHandler,
+  });
+
+  const asrResponder = createBunAsrResponder({
+    send: reply => sendBridgeReply(pluginAsrEnvelopeType, reply),
+    resolveHandler: resolveAsrHandler,
+  });
+
   const generation: PluginHostBridgesControl = {
     receive(envelope: unknown): boolean {
       if (!isPlainRecord(envelope)) return false;
       const envelopeType = envelope.type;
-      if (envelopeType !== pluginServiceEnvelopeType && envelopeType !== pluginBrowserEnvelopeType) {
+      if (
+        envelopeType !== pluginServiceEnvelopeType
+        && envelopeType !== pluginBrowserEnvelopeType
+        && envelopeType !== pluginFfmpegEnvelopeType
+        && envelopeType !== pluginAsrEnvelopeType
+      ) {
         return false;
       }
       if (closed) return true;
       const frame = envelope.frame;
       if (!isBasicBridgeFrame(frame)) return true;
-      if (frame.type === "call" && !isPlainRecord(frame.args)) {
+      if (
+        (envelopeType === pluginServiceEnvelopeType || envelopeType === pluginBrowserEnvelopeType)
+        && frame.type === "call"
+        && !isPlainRecord(frame.args)
+      ) {
         void sendBridgeReply(envelopeType, {
           type: "error",
           requestId: frame.requestId,
@@ -347,8 +531,12 @@ export function attachPluginHostBridges(send: (frame: object) => unknown): Plugi
       }
       if (envelopeType === pluginServiceEnvelopeType) {
         serviceResponder.receive(frame as ServiceWireOut);
-      } else {
+      } else if (envelopeType === pluginBrowserEnvelopeType) {
         browserResponder.receive(frame as BrowserWireOut);
+      } else if (envelopeType === pluginFfmpegEnvelopeType) {
+        ffmpegResponder.receive(frame as FfmpegWireOut);
+      } else {
+        asrResponder.receive(frame as AsrWireOut);
       }
       return true;
     },
@@ -356,6 +544,8 @@ export function attachPluginHostBridges(send: (frame: object) => unknown): Plugi
       return {
         service: serviceResponder.inFlightCount(),
         browser: browserResponder.inFlightCount(),
+        ffmpeg: ffmpegResponder.inFlightCount(),
+        asr: asrResponder.inFlightCount(),
       };
     },
     close() {
@@ -363,6 +553,8 @@ export function attachPluginHostBridges(send: (frame: object) => unknown): Plugi
       closed = true;
       serviceResponder.close();
       browserResponder.close();
+      ffmpegResponder.close();
+      asrResponder.close();
       if (activeBridges === generation) {
         activeBridges = undefined;
       }

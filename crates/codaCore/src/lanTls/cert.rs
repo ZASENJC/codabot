@@ -13,7 +13,9 @@ use {
         CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
         KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
     },
-    ring::{rand::SystemRandom, signature::ECDSA_P256_SHA256_ASN1_SIGNING, signature::EcdsaKeyPair},
+    ring::{
+        rand::SystemRandom, signature::ECDSA_P256_SHA256_ASN1_SIGNING, signature::EcdsaKeyPair,
+    },
     rustls::{crypto::ring::sign::any_ecdsa_type, sign::CertifiedKey},
     rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
     std::{
@@ -200,7 +202,9 @@ fn decodeSinglePem(
     if b64.is_empty() {
         return Err(CertError::InvalidEncoding);
     }
-    BASE64_STD.decode(&b64).map_err(|_| CertError::InvalidEncoding)
+    BASE64_STD
+        .decode(&b64)
+        .map_err(|_| CertError::InvalidEncoding)
 }
 
 /// Parse and verify a single self-signed LAN certificate PEM (`128..=8192` bytes):
@@ -234,8 +238,7 @@ pub fn parseAndVerifyLanCertPem(
     let serverName = ServerName::try_from(expectedServerName.to_owned())
         .map_err(|_| CertError::InvalidServerName)?;
     let parsed = EndEntityCert::try_from(&certDer).map_err(|_| CertError::ParseFailed)?;
-    let anchor =
-        webpki::anchor_from_trusted_cert(&certDer).map_err(|_| CertError::ParseFailed)?;
+    let anchor = webpki::anchor_from_trusted_cert(&certDer).map_err(|_| CertError::ParseFailed)?;
     let now = UnixTime::now();
     parsed
         .verify_for_usage(
@@ -321,7 +324,8 @@ pub fn verifyCertAndKeyPair(
 
     let privateKey = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keyDer.to_vec()));
     let signingKey = any_ecdsa_type(&privateKey).map_err(|_| CertError::InvalidPrivateKey)?;
-    let certifiedKey = CertifiedKey::new(vec![CertificateDer::from(parsed.der.clone())], signingKey);
+    let certifiedKey =
+        CertifiedKey::new(vec![CertificateDer::from(parsed.der.clone())], signingKey);
     certifiedKey
         .keys_match()
         .map_err(|_| CertError::KeyMismatch)?;
@@ -347,8 +351,8 @@ pub fn generateLanCert(deviceId: &str, validityDays: i64) -> Result<GeneratedLan
     let keyPair =
         KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| CertError::GenerationFailed)?;
 
-    let mut params =
-        CertificateParams::new(vec![serverName.clone()]).map_err(|_| CertError::GenerationFailed)?;
+    let mut params = CertificateParams::new(vec![serverName.clone()])
+        .map_err(|_| CertError::GenerationFailed)?;
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, serverName);
     dn.push(DnType::OrganizationName, "Coda Bot");

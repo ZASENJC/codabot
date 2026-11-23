@@ -2,6 +2,7 @@ import { msg } from "@coda/i18n";
 import { messageError } from "@coda/i18n/errors";
 import { chainMethods, queryMethods, runMethods } from "./browserTypes";
 import type { BrowserFfmpegRequest, FfmpegCall, FfmpegRemoteEvent } from "./browserTypes";
+import { probeSignalKey } from "./probe";
 import type { FfmpegCommand, FfmpegFactory } from "./types";
 
 export { chainMethods, queryMethods, runMethods } from "./browserTypes";
@@ -11,6 +12,7 @@ const queryNames = new Set<string>(queryMethods);
 const runNames = new Set<string>(runMethods);
 const inputNames = new Set(["input", "addInput", "mergeAdd"]);
 const outputNames = new Set(["output", "addOutput", "save", "saveToFile", "concat", "concatenate", "mergeToFile"]);
+const cancelFallbackMs = 5_000;
 
 function serializeError(error: unknown) {
   return error instanceof Error
@@ -44,11 +46,20 @@ export async function executeRemoteFfmpeg(
     }
     let command = factory(request.options);
     for (const call of request.calls) command = invoke(command, call) as FfmpegCommand;
+    (command as FfmpegCommand & { [probeSignalKey]?: AbortSignal })[probeSignalKey] = signal;
     await new Promise<void>(resolve => {
       let finished = false;
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
       const send = (event: string, args: unknown[]) => { if (!finished) emit({ event, args }); };
+      const killCommand = () => {
+        try { command.kill("SIGKILL"); } catch {}
+      };
       const finish = (event: string, args: unknown[]) => {
         if (finished) return;
+        if (cancelTimer) {
+          clearTimeout(cancelTimer);
+          cancelTimer = undefined;
+        }
         if (signal.aborted) {
           event = "error";
           args = [serializeError(signal.reason ?? new DOMException("FFmpeg 已取消", "AbortError"))];
@@ -59,15 +70,31 @@ export async function executeRemoteFfmpeg(
         resolve();
       };
       const fail = (error: unknown, ...args: unknown[]) => finish("error", [serializeError(error), ...args]);
+      const armCancelFallback = () => {
+        if (finished || cancelTimer) return;
+        cancelTimer = setTimeout(() => {
+          cancelTimer = undefined;
+          if (!queryNames.has(operation.method)) killCommand();
+          finish("error", [serializeError(signal.reason ?? new DOMException("FFmpeg 已取消", "AbortError"))]);
+        }, cancelFallbackMs);
+        cancelTimer.unref?.();
+      };
       const cancel = () => {
-        // ACT: kill 只发送信号；等原生完成事件再返回，调用方才能安全清理输出文件。
-        if (!queryNames.has(operation.method)) command.kill("SIGKILL");
+        // ACT: kill 只发送信号；等原生完成事件再返回，调用方才能安全清理输出文件；超时保底防 Windows 句柄异常遗漏事件。
+        if (!queryNames.has(operation.method)) {
+          killCommand();
+          armCancelFallback();
+        }
       };
       signal.addEventListener("abort", cancel, { once: true });
       // ACT: 取消可能早于 spawn；保留监听，准备阶段结束后立即终止，且接住迟到的 error。
       command.on("start", (...args) => {
-        if (signal.aborted) command.kill("SIGKILL");
-        else send("start", args);
+        if (signal.aborted) {
+          killCommand();
+          armCancelFallback();
+        } else {
+          send("start", args);
+        }
       });
       command.on("error", fail);
       command.on("end", (...args) => finish("end", args));
