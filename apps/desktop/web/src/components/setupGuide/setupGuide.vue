@@ -71,7 +71,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import router from "@/router";
 import { appMode, workbenchAvailable, type AppMode } from "@/lib/appMode";
@@ -154,7 +154,7 @@ async function finish() {
   try {
     await finishSetupGuide();
   } catch {
-    ElMessage.warning("引导的完成记录保存失败，下次启动时可能再次出现。");
+    toast.warning("引导的完成记录保存失败，下次启动时可能再次出现。");
   }
 }
 

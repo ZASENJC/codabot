@@ -82,11 +82,11 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconReceipt, IconShare, IconX } from "@tabler/icons-vue";
 import type { DailyUsage } from "@coda/contracts/desktop";
 import { appMode } from "@/lib/appMode";
 import actionButton from "@/components/ui/actionButton.vue";
+import { toast } from "@/components/ui/toast";
 import saveFile from "@/lib/saveFile";
 import { reducedMotion } from "@/pages/home/dockMotion";
 import { botRequest, errorMessage } from "./botState";
@@ -180,7 +180,7 @@ function print() {
 function runCommand(prompt: string) {
   if (!isPrintTodayCommand(prompt)) return false;
   if (printing.value || centered.value || pendingToday) {
-    ElMessage.info("小票已经在打印了");
+    toast.info("小票已经在打印了");
     return true;
   }
   prepareReceiptSound();
@@ -188,7 +188,7 @@ function runCommand(prompt: string) {
   pendingToday = request;
   botRequest<DailyUsage>("get", "/api/usage/daily", { date: dateKey(new Date()) })
     .then(data => { if (pendingToday === request && appMode.value === "bot") startPrint(data, "今日用量小票"); })
-    .catch(error => { if (pendingToday === request) ElMessage.error(errorMessage(error, "读取今天的用量失败，请重试")); })
+    .catch(error => { if (pendingToday === request) toast.error(errorMessage(error, "读取今天的用量失败，请重试")); })
     .finally(() => { if (pendingToday === request) pendingToday = 0; });
   return true;
 }
@@ -352,9 +352,9 @@ async function share() {
   try {
     const { renderReceiptImage } = await import("./receiptImage");
     const image = await renderReceiptImage(view.value, paper);
-    if (await saveFile(image, `codaUsage${view.value.date.replaceAll("-", "")}.png`)) ElMessage.success("小票图片已保存");
+    if (await saveFile(image, `codaUsage${view.value.date.replaceAll("-", "")}.png`)) toast.success("小票图片已保存");
   } catch (error) {
-    ElMessage.error(errorMessage(error, "保存小票图片失败，请重试"));
+    toast.error(errorMessage(error, "保存小票图片失败，请重试"));
   } finally {
     sharing.value = false;
   }

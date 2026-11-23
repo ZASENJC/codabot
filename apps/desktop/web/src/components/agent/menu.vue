@@ -92,7 +92,8 @@
 <script setup lang="ts">
 import axios from "axios";
 import { nextTick, ref, shallowRef, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { toast } from "@/components/ui/toast";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import type { AgentHistory } from "./types";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -154,7 +155,7 @@ async function openMediaConfig() {
     canManageTools.value = data.data.canManage;
     configVisible.value = true;
   } catch (error) {
-    ElMessage.error(axios.isAxiosError(error) ? error.response?.data?.message || "读取工具配置失败" : error instanceof Error ? error.message : "读取工具配置失败");
+    toast.error(axios.isAxiosError(error) ? error.response?.data?.message || "读取工具配置失败" : error instanceof Error ? error.message : "读取工具配置失败");
   } finally { configLoading.value = false; }
 }
 
@@ -184,7 +185,7 @@ function saveName(event: Event) {
 }
 
 async function renameHistory(item: AgentHistory) {
-  const result = await ElMessageBox.prompt("请输入对话名称", "重命名对话", {
+  const result = await confirmDialog.prompt("请输入对话名称", "重命名对话", {
     inputValue: item.name,
     confirmButtonText: "保存",
     cancelButtonText: "取消",

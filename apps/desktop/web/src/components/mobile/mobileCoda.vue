@@ -161,7 +161,8 @@
 import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import { IconBooks, IconCamera, IconChevronDown, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconDevices, IconDots, IconDownload, IconFolder, IconPencil, IconPhoto, IconPlus, IconSearch, IconShieldCheck, IconSparkles, IconTrash, IconUser, IconUsers } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels } from "@coda/bot";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -297,7 +298,7 @@ const reorder = useGroupReorder({
   onDrop: async ids => {
     reordering.value = true;
     try { await reorderFolders(ids); }
-    catch (cause) { ElMessage.error(errorMessage(cause, "调整分组顺序失败，请重试")); }
+    catch (cause) { toast.error(errorMessage(cause, "调整分组顺序失败，请重试")); }
     finally { reordering.value = false; }
   },
 });
@@ -451,7 +452,7 @@ async function quickConnectAccountDevice() {
     await changeDeviceConnection("connect", { deviceId: target.deviceId });
   } catch (cause) {
     quickConnecting.value = false;
-    ElMessage.error(errorMessage(cause, "连接电脑失败"));
+    toast.error(errorMessage(cause, "连接电脑失败"));
   }
 }
 async function load() {
@@ -480,7 +481,7 @@ async function create() {
     newAvatarDraft.value = undefined;
     await loadBots();
     await router.replace({ path: "/coda", query: { view: "chat", chat: bot.file } });
-  } catch (cause) { ElMessage.error(errorMessage(cause, "创建失败")); }
+  } catch (cause) { toast.error(errorMessage(cause, "创建失败")); }
   finally { creating.value = false; }
 }
 async function runCommand(command: string) {
@@ -490,28 +491,28 @@ async function runCommand(command: string) {
   if (command === "avatar") { avatarBot.value = bot.file; return; }
   try {
     if (command === "rename") {
-      const answer = await ElMessageBox.prompt("", "重命名", { inputValue: bot.name, confirmButtonText: "保存", cancelButtonText: "取消", inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符" });
+      const answer = await confirmDialog.prompt("", "重命名", { inputValue: bot.name, confirmButtonText: "保存", cancelButtonText: "取消", inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符" });
       await renameBot(directory.value, bot.file, answer.value.trim());
     } else if (command === "remove" && !bot.isDefault) {
-      await ElMessageBox.confirm(`删除「${bot.name}」及其聊天记录？`, "删除会话", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
+      await confirmDialog.confirm(`删除「${bot.name}」及其聊天记录？`, "删除会话", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
       await botRequest("delete", "/api/bot/remove", { file: bot.file });
       await loadBots();
       removed();
     }
-  } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(errorMessage(cause, "操作失败")); }
+  } catch (cause) { if (cause !== "cancel" && cause !== "close") toast.error(errorMessage(cause, "操作失败")); }
 }
 async function move(folder: string | null) {
   if (!current.value) return;
   try { await moveToFolder([current.value], folder); folderVisible.value = false; }
-  catch (cause) { ElMessage.error(errorMessage(cause, "移动失败")); }
+  catch (cause) { toast.error(errorMessage(cause, "移动失败")); }
 }
 async function newFolder() {
   if (!current.value) return;
   try {
-    const { value } = await ElMessageBox.prompt("", "新建分组", { inputValue: nextFolderName(), confirmButtonText: "创建", cancelButtonText: "取消", inputValidator: name => !!name.trim() && name.trim().length <= 40 || "请输入 1–40 个字符" });
+    const { value } = await confirmDialog.prompt("", "新建分组", { inputValue: nextFolderName(), confirmButtonText: "创建", cancelButtonText: "取消", inputValidator: name => !!name.trim() && name.trim().length <= 40 || "请输入 1–40 个字符" });
     await createFolder(value.trim(), [current.value]);
     folderVisible.value = false;
-  } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(errorMessage(cause, "创建分组失败")); }
+  } catch (cause) { if (cause !== "cancel" && cause !== "close") toast.error(errorMessage(cause, "创建分组失败")); }
 }
 let polling = false;
 let lastAccountRefreshAt = 0;

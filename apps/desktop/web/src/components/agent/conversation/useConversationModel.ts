@@ -1,5 +1,5 @@
 import { computed, ref, type Ref } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import type { AgentContext } from "@coda/contracts/agent/types";
 import { modelChoices } from "@/stores/settings";
@@ -49,7 +49,7 @@ export default function useConversationModel(
           reasoningEffort.value = saved.thinkingLevel;
           contextLimit.value = saved.contextWindow;
           outputLimit.value = saved.maxOutputTokens;
-          ElMessage.error(`模型配置未保存：${errorMessage(error, "请稍后重新选择")}`);
+          toast.error(`模型配置未保存：${errorMessage(error, "请稍后重新选择")}`);
         }
       } finally {
         if (current === revision) {

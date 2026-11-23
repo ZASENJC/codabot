@@ -76,7 +76,7 @@
 import { locale, t, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus } from "@tabler/icons-vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
@@ -329,7 +329,7 @@ async function insertMentions(mentions: AgentMention[]) {
   const instance = sender;
   if (!instance || locked.value || !props.active) return;
   const currentIds = new Set(instance.getTagData().mention.map(item => item.id));
-  if (currentIds.size + mentions.length > 20) return ElMessage.warning("每条消息最多提及 20 个输出或素材");
+  if (currentIds.size + mentions.length > 20) return toast.warning("每条消息最多提及 20 个输出或素材");
   insertingMentions = true;
   try {
     if (mentionPosition?.node.instance.$el.isConnected) mentionPosition.node.instance.focus(mentionPosition.node.offset);
@@ -341,7 +341,7 @@ async function insertMentions(mentions: AgentMention[]) {
       await instance.setMention({ id: mention.id, name: mentionName(mention) });
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "添加提及失败");
+    toast.error(error instanceof Error ? error.message : "添加提及失败");
   } finally {
     mentionQuery.value = undefined;
     mentionPosition = undefined;
@@ -362,7 +362,7 @@ async function insertGroupMention(_member: GroupMentionMember, insertText: strin
       hasDraft.value = !!getDraftContent().trim();
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "添加提及失败");
+    toast.error(error instanceof Error ? error.message : "添加提及失败");
   } finally {
     mentionQuery.value = undefined;
     mentionPosition = undefined;
@@ -469,7 +469,7 @@ async function restoreTextAttachment(index: number) {
     await instance.setText(`${instance.isEmpty(false) ? "" : "\n"}${text}`);
     if (sender === instance) draftAttachments.value = draftAttachments.value.filter(item => item !== attachment);
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "还原文本附件失败，请重试");
+    toast.error(error instanceof Error ? error.message : "还原文本附件失败，请重试");
   } finally {
     restoringAttachment.value = false;
   }
@@ -486,7 +486,7 @@ function pasteAttachments(event: ClipboardEvent) {
     } catch (error) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      ElMessage.warning(error instanceof Error ? error.message : "无法添加文本附件");
+      toast.warning(error instanceof Error ? error.message : "无法添加文本附件");
       return;
     }
   }
@@ -543,19 +543,19 @@ function addAttachments(files: File[]) {
     const readableMimeType = getReadableFileMimeType(file.name, file.type);
     const mimeType = readableMimeType ?? file.type.split(";")[0]!.trim().toLowerCase();
     if (!readableMimeType && !/^(image|video)\//.test(mimeType)) {
-      ElMessage.warning("只支持图片、视频和受支持的文本或文档文件");
+      toast.warning("只支持图片、视频和受支持的文本或文档文件");
       continue;
     }
     if (!file.size || file.size > 100 * 1024 * 1024) {
-      ElMessage.warning("附件不能为空且不能超过 100 MB");
+      toast.warning("附件不能为空且不能超过 100 MB");
       continue;
     }
     if (mimeType === "text/plain" && file.size > 400000) {
-      ElMessage.warning("文本附件不能超过 400000 字节");
+      toast.warning("文本附件不能超过 400000 字节");
       continue;
     }
     if (draftAttachments.value.length >= 20) {
-      ElMessage.warning("每条消息最多添加 20 个附件");
+      toast.warning("每条消息最多添加 20 个附件");
       break;
     }
     draftAttachments.value.push({ name: file.name, path: "", mimeType, file });

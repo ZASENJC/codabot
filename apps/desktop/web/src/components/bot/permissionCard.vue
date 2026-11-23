@@ -25,12 +25,12 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ElMessage } from "element-plus";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import { permissionChoices } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import { toast } from "@/components/ui/toast";
 import { botRequest, errorMessage } from "./botState";
 
 // 自动审查拦下的重要操作：主人在对话里允许或拒绝，回答经提问通道交回服务端，由服务端决定是否执行。
@@ -63,7 +63,7 @@ async function answer(choice: string) {
     // 授权后工具可能还要执行一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) Object.assign(tool.question, { answered: true, permissionAnswer: choice });
   } catch (error) {
-    ElMessage.error(errorMessage(error, "提交授权失败，请重试"));
+    toast.error(errorMessage(error, "提交授权失败，请重试"));
   } finally {
     submitting.value = undefined;
   }

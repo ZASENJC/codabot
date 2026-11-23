@@ -112,8 +112,8 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, nextTick, reactive, ref, shallowRef, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconCheck, IconClock, IconCopy, IconFileText, IconFolder, IconFolderOpen, IconPlus, IconRadar } from "@tabler/icons-vue";
+import { toast } from "@/components/ui/toast";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";
@@ -196,9 +196,9 @@ async function chooseWorkspace() {
   workspaceSaving.value = true;
   try {
     await updateBotWorkspace(bot.file, chosen);
-    ElMessage.success(`已绑定工作区：${workspaceDisplayName(chosen)}`);
+    toast.success(`已绑定工作区：${workspaceDisplayName(chosen)}`);
   } catch (err) {
-    ElMessage.error(errorMessage(err, "绑定工作区失败"));
+    toast.error(errorMessage(err, "绑定工作区失败"));
   } finally {
     workspaceSaving.value = false;
   }
@@ -209,9 +209,9 @@ async function clearWorkspace() {
   workspaceSaving.value = true;
   try {
     await updateBotWorkspace(bot.file, null);
-    ElMessage.success("已恢复默认专属工作区");
+    toast.success("已恢复默认专属工作区");
   } catch (err) {
-    ElMessage.error(errorMessage(err, "解绑工作区失败"));
+    toast.error(errorMessage(err, "解绑工作区失败"));
   } finally {
     workspaceSaving.value = false;
   }
@@ -241,9 +241,9 @@ async function submitAddMembers() {
     await addGroupMembers(bot.file, pickedToAdd.value);
     addingMembers.value = false;
     pickedToAdd.value = [];
-    ElMessage.success(`已新增 ${count} 位群聊成员`);
+    toast.success(`已新增 ${count} 位群聊成员`);
   } catch (err) {
-    ElMessage.error(errorMessage(err, "新增群聊成员失败"));
+    toast.error(errorMessage(err, "新增群聊成员失败"));
   } finally {
     addingSaving.value = false;
   }
@@ -339,7 +339,7 @@ async function runFileCommand(command: unknown) {
     if (command === "copyPath") await copyDialogFilePath(target);
     else if (command === "revealFile") await revealDialogFile(target);
   } catch (err) {
-    ElMessage.error(errorMessage(err, "文件操作失败"));
+    toast.error(errorMessage(err, "文件操作失败"));
   }
 }
 </script>

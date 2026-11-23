@@ -37,13 +37,13 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import { toast } from "@/components/ui/toast";
 import { isMobile } from "@/lib/platform";
 import { touchInput } from "@/lib/viewport";
 import { botRequest, errorMessage } from "./botState";
@@ -134,7 +134,7 @@ async function answer(cancel: boolean) {
     // 选好后生成还要一阵，此时不再算等主人答卡，主人可以追加消息。
     if (tool.question?.callId === callId) tool.question.answered = true;
   } catch (error) {
-    ElMessage.error(errorMessage(error, "提交选择失败，请重试"));
+    toast.error(errorMessage(error, "提交选择失败，请重试"));
   } finally {
     submitting.value = false;
     cancelling.value = false;

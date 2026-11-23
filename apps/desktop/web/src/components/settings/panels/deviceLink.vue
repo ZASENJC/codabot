@@ -437,14 +437,15 @@
 import axios from "axios";
 import { msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
 import actionButton from "@/components/ui/actionButton.vue";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import loadingMask from "@/components/ui/loadingMask.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
@@ -566,7 +567,7 @@ async function updateRelayConfig(patch: { autoStart?: boolean; primaryWorkspace?
   try {
     relay.value = (await axios.post<ApiResponse<RelayStatus>>("/api/desktop/relay/config", patch, { headers: desktopHeaders })).data.data;
   } catch (cause) {
-    ElMessage.error(errorMessage(cause));
+    toast.error(errorMessage(cause));
   } finally {
     relaySaving.value = false;
   }
@@ -608,7 +609,7 @@ async function connectPeerDevice(peer: AccountRelayDevice) {
     await changeDeviceConnection("connect", { deviceId: peer.deviceId });
   } catch (cause) {
     connectingPeerId.value = "";
-    ElMessage.error(errorMessage(cause));
+    toast.error(errorMessage(cause));
   }
 }
 
@@ -625,9 +626,9 @@ function errorMessage(cause: unknown) {
 async function copyConnectionInfo(value: string) {
   try {
     await writeClipboardText(value);
-    ElMessage.success("已复制");
+    toast.success("已复制");
   } catch {
-    ElMessage.error("复制失败，请手动选择并复制");
+    toast.error("复制失败，请手动选择并复制");
   }
 }
 
@@ -651,7 +652,7 @@ async function reconnectSavedDirect() {
     await changeDeviceConnection("connect", { useSavedDirect: true });
   } catch (cause) {
     error.value = errorMessage(cause);
-    ElMessage.error(error.value);
+    toast.error(error.value);
     saving.value = false;
   }
 }
@@ -663,10 +664,10 @@ async function clearSavedDirectRecord() {
   try {
     await axios.post("/api/connection/disconnect", { clearSavedDirect: true }, { headers: { "x-coda-workspace": "1" } });
     mobileConnection.value = { ...mobileConnection.value, pairedConnection: null };
-    ElMessage.success("已清除配对记录，登录后默认使用账号接力");
+    toast.success("已清除配对记录，登录后默认使用账号接力");
   } catch (cause) {
     error.value = errorMessage(cause);
-    ElMessage.error(error.value);
+    toast.error(error.value);
   } finally {
     saving.value = false;
   }
@@ -744,7 +745,7 @@ async function saveConfig(enabled = form.enabled) {
     pairingMessage.value = "";
     pairedSuccessfully.value = pairingFinished.value = false;
     autoPairingUrl = "";
-    if (await loadStatus()) ElMessage.success("互联配置已保存");
+    if (await loadStatus()) toast.success("互联配置已保存");
   } catch (cause) {
     form.enabled = status.value.hubEnabled ?? status.value.enabled;
     error.value = errorMessage(cause);
@@ -798,7 +799,7 @@ async function revokeDevice(id: string) {
   revoking.value = true;
   error.value = "";
   try {
-    await ElMessageBox.confirm("撤销后，这个设备将无法继续访问当前 Coda Bot。", "撤销设备授权", { confirmButtonText: "撤销授权", cancelButtonText: "取消", type: "warning" });
+    await confirmDialog.confirm("撤销后，这个设备将无法继续访问当前 Coda Bot。", "撤销设备授权", { confirmButtonText: "撤销授权", cancelButtonText: "取消", type: "warning" });
     const { data } = await axios.post<ApiResponse<unknown>>("/api/mobileLink/revoke", { id }, { headers });
     if (data.code !== 200) throw new Error(data.message || "撤销授权失败");
     await loadStatus(false);

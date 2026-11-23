@@ -1,7 +1,7 @@
 import axios from "axios";
-import { ElMessage } from "element-plus";
 import { isNavigationFailure } from "vue-router";
 import router from "@/router";
+import { toast } from "@/components/ui/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { acquireLease } from "@/lib/projectLease";
 import { harnessSession, workbenchAvailable } from "@/lib/appMode";
@@ -10,7 +10,7 @@ import { enterMode, workspaceInBackground } from "@/lib/modeRoute";
 // 从 Coda 切到 Work：按首页同样的规则打开工程（单端占用由用户决定），再交给工程的 Agent 面板打开会话。
 export async function openHarness(target: { directory: string; sessionFile?: string }) {
   if (!workbenchAvailable.value) {
-    ElMessage.warning("工作台已关闭或尚未下载，可在「设置 → 独立模块」中开启或下载");
+    toast.warning("工作台已关闭或尚未下载，可在「设置 → 独立模块」中开启或下载");
     return;
   }
   const workspaceStore = useWorkspaceStore();
@@ -27,7 +27,7 @@ export async function openHarness(target: { directory: string; sessionFile?: str
     const directory = workspaceStore.project?.directory;
     if (target.sessionFile && directory) harnessSession.value = { directory, file: target.sessionFile };
   } catch (error) {
-    ElMessage.error(axios.isAxiosError<{ message?: string }>(error)
+    toast.error(axios.isAxiosError<{ message?: string }>(error)
       ? error.response?.data?.message || "无法打开项目，请重试"
       : error instanceof Error ? error.message : "无法打开项目，请重试");
   }

@@ -30,11 +30,11 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ElMessage } from "element-plus";
 import { IconCheck, IconShieldCheck, IconShieldOff, IconShieldQuestion } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import actionButton from "@/components/ui/actionButton.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
+import { toast } from "@/components/ui/toast";
 import { saveSettings, settings } from "@/stores/settings";
 import { errorMessage } from "./botState";
 
@@ -52,7 +52,7 @@ async function choose(value: PermissionMode) {
   try {
     await saveSettings(() => ({ botPermissionMode: value }));
   } catch (error) {
-    ElMessage.error(errorMessage(error, "切换权限失败，请重试"));
+    toast.error(errorMessage(error, "切换权限失败，请重试"));
   } finally {
     saving.value = false;
   }

@@ -36,12 +36,12 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
 import { IconAlertCircle, IconBook, IconClock, IconCopy, IconFolder, IconMessageForward, IconPhoto, IconTool, IconUsers } from "@tabler/icons-vue";
 import { botTools, hostTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import messageMarkdown from "@/components/messageMarkdown.vue";
+import { toast } from "@/components/ui/toast";
 import { fileDataset, openDialogFile, resolveDialogFile } from "@/lib/codaFiles";
 import botAvatar from "./botAvatar.vue";
 import { findBotByRef } from "./botState";
@@ -199,7 +199,7 @@ async function onLineClick() {
       const message = axios.isAxiosError<{ message?: string }>(error)
         ? error.response?.data?.message || "无法打开此文件"
         : error instanceof Error && error.message ? error.message : "无法打开此文件";
-      ElMessage.error(message);
+      toast.error(message);
     }
   }
 }

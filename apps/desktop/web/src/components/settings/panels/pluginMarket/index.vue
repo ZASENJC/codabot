@@ -278,7 +278,8 @@ import {
   IconTrash,
   IconUpload,
 } from "@tabler/icons-vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -492,9 +493,9 @@ function errorMessage(error: unknown, fallback: string) {
 async function copyCard(url: string) {
   try {
     await writeClipboardText(url);
-    ElMessage.success("Agent Card 地址已复制");
+    toast.success("Agent Card 地址已复制");
   } catch {
-    await ElMessageBox.alert(url, "Agent Card 地址", { confirmButtonText: "关闭" }).catch(() => {});
+    await confirmDialog.alert(url, "Agent Card 地址", { confirmButtonText: "关闭", closeOnClickModal: false }).catch(() => {});
   }
 }
 
@@ -529,9 +530,9 @@ async function installFile(event: Event) {
     if (!type) throw new Error("请选择文件扩展 ext-*.umd.js、Agent .agent.zip、节点 .umd.js、工具 .tool.js 或技能 .zip、.md、.tar、.tar.gz、.tgz 文件");
     if (type === "agent" && !agentMarketEnabled) throw new Error("Agent 功能处于测试阶段，暂未开放安装");
     await installPluginFile(type, file);
-    ElMessage.success(`${pluginTypes[type].label}已安装`);
+    toast.success(`${pluginTypes[type].label}已安装`);
   } catch (error) {
-    ElMessage.error(errorMessage(error, "安装插件失败，请重试"));
+    toast.error(errorMessage(error, "安装插件失败，请重试"));
   } finally {
     installing.value = false;
   }
@@ -567,7 +568,7 @@ async function exportPlugin(plugin: Plugin) {
         .catch(() => null);
       if (typeof data?.message === "string") message = data.message;
     }
-    ElMessage.error(message);
+    toast.error(message);
   } finally {
     exportingPlugins.value.delete(plugin.key);
   }
@@ -579,10 +580,10 @@ async function installBuiltinPlugin(plugin: Plugin) {
   try {
     const { data } = await axios.post("/api/tools/install", { name: plugin.name }, { headers: requestHeaders });
     if (data.code !== 200) throw new Error(data.message || "安装插件失败");
-    ElMessage.success(`${plugin.displayName}已安装`);
+    toast.success(`${plugin.displayName}已安装`);
     window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type: plugin.type, name: plugin.name } }));
   } catch (error) {
-    ElMessage.error(errorMessage(error, "安装插件失败，请重试"));
+    toast.error(errorMessage(error, "安装插件失败，请重试"));
   } finally {
     pendingPlugins.value.delete(plugin.key);
   }
@@ -616,13 +617,13 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
         selectedPlugin.value = undefined;
       }
       if (plugin.optional) refreshInstalled();
-      ElMessage.success("插件已卸载");
+      toast.success("插件已卸载");
     } else plugin.enabled = enabled;
     if (plugin.type === "node")
       window.dispatchEvent(new CustomEvent("coda:plugin-installed", { detail: { type: plugin.type, name: plugin.name } }));
     if (plugin.type === "ext") window.dispatchEvent(new CustomEvent("coda:ext-updated", { detail: { name: plugin.name } }));
   } catch (error) {
-    ElMessage.error(errorMessage(error, `${actionLabel}失败，请重试`));
+    toast.error(errorMessage(error, `${actionLabel}失败，请重试`));
   } finally {
     pendingPlugins.value.delete(plugin.key);
   }

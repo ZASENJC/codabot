@@ -91,7 +91,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import axios from "axios";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, IconMusic, IconPencil, IconPhoto, IconPlus, IconSparkles, IconStack2, IconTrash } from "@tabler/icons-vue";
 import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
@@ -344,7 +345,7 @@ async function confirmNotice(): Promise<boolean> {
     noticeVisible.value = false;
     return true;
   } catch (cause) {
-    ElMessage.error(failure(cause, "保存确认状态失败，请重试"));
+    toast.error(failure(cause, "保存确认状态失败，请重试"));
     return false;
   } finally {
     confirmingNotice.value = false;
@@ -407,7 +408,7 @@ async function requestLeave(): Promise<boolean> {
     return true;
   } catch (cause) {
     localStateError.value = failure(cause, "创作草稿保存失败");
-    ElMessage.error(failure(cause, "创作草稿尚未保存成功，请重试"));
+    toast.error(failure(cause, "创作草稿尚未保存成功，请重试"));
     return false;
   } finally {
     leaving.value = false;
@@ -914,7 +915,7 @@ async function queryTask(item: Item, recover = false) {
     }
     await queryStatuses(scope, [item]);
   } catch (cause) {
-    if (current(scope)) ElMessage.error(failure(cause, "原任务暂时无法查询，请勿重复提交"));
+    if (current(scope)) toast.error(failure(cause, "原任务暂时无法查询，请勿重复提交"));
   } finally {
     if (current(scope)) { querying.value = ""; schedulePoll(); }
   }
@@ -975,7 +976,7 @@ async function send() {
       if (!current(scope)) return;
       if (blocked) {
         const where = sessions.value?.sessions.find(session => session.entries.some(entry => entry.requestId === blocked))?.name;
-        ElMessage.warning(`相同内容已有待确认的原任务${where ? `（在「${where}」）` : ""}，请先查询或恢复原任务`);
+        toast.warning(`相同内容已有待确认的原任务${where ? `（在「${where}」）` : ""}，请先查询或恢复原任务`);
       } else storageError.value = "原请求日志读取或保存失败（可能已被其他页面修改），未提交生成任务";
       return;
     }
@@ -1036,7 +1037,7 @@ async function send() {
       // 404 只表示本次没查到，不能证明未创建；这里只查询，绝不重发 generate。
       else await queryStatuses(scope, [item]).catch(() => {});
     } else {
-      ElMessage.error(failure(cause, "提交准备失败，未发送生成请求"));
+      toast.error(failure(cause, "提交准备失败，未发送生成请求"));
     }
   } finally {
     if (current(scope)) { sending.value = false; schedulePoll(); }
@@ -1054,9 +1055,9 @@ async function save(asset: GeneratedMedia) {
       if (!current(scope)) throw new Error("执行设备或工作区已变化，请重新保存");
       return new Blob([await files.read(asset.path)], { type: asset.mimeType });
     }, name);
-    if (current(scope) && saved) ElMessage.success("已保存");
+    if (current(scope) && saved) toast.success("已保存");
   } catch (cause) {
-    if (current(scope)) ElMessage.error(failure(cause, "保存失败"));
+    if (current(scope)) toast.error(failure(cause, "保存失败"));
   } finally {
     if (current(scope)) saving.value = "";
   }
@@ -1079,7 +1080,7 @@ async function changeSessions(mutate: (data: StudioSessions) => StudioSessions, 
     bindActiveDraft();
     return true;
   } catch (cause) {
-    if (current(scope)) ElMessage.error(failure(cause, fallback));
+    if (current(scope)) toast.error(failure(cause, fallback));
     return false;
   } finally {
     if (current(scope)) { sessionSaving.value = false; schedulePoll(); }
@@ -1100,7 +1101,7 @@ async function createSession() {
 async function renameSession(session: { id: string; name: string }) {
   let name: string;
   try {
-    ({ value: name } = await ElMessageBox.prompt("", "重命名会话", {
+    ({ value: name } = await confirmDialog.prompt("", "重命名会话", {
       inputValue: session.name, confirmButtonText: "保存", cancelButtonText: "取消",
       inputValidator: value => !!value.trim() && value.trim().length <= 40 || "请输入 1–40 个字符",
     }));
@@ -1111,11 +1112,11 @@ async function removeSession(session: { id: string; name: string; entries: Studi
   const ids = new Set(session.entries.map(entry => entry.requestId));
   const running = () => new Error("这个会话还有进行中或待确认的任务，结束后再删除");
   if (items.value.some(item => ids.has(item.requestId) && !isTerminal(item.state))) {
-    ElMessage.warning(running().message);
+    toast.warning(running().message);
     return;
   }
   try {
-    await ElMessageBox.confirm(`删除「${session.name}」？只删除这个会话的记录分组，已生成的文件仍保留在 Coda 工作区。`, "删除会话", {
+    await confirmDialog.confirm(`删除「${session.name}」？只删除这个会话的记录分组，已生成的文件仍保留在 Coda 工作区。`, "删除会话", {
       type: "warning", confirmButtonText: "删除", cancelButtonText: "取消",
     });
   } catch { return; }

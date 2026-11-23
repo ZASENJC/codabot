@@ -61,7 +61,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { createEasedFollow } from "@/lib/easedFollow";
 import botCard from "./botCard.vue";
 import { useCardDrag } from "./cardDrag";
@@ -117,7 +117,7 @@ const { press, pressFolder, draggingFiles, draggingFolderId, dropKey, wasDraggin
       const folder = await target.apply(drag);
       if (folder) expandFolder(folder);
     } catch (error) {
-      ElMessage.error(errorMessage(error, "调整卡片失败，请重试"));
+      toast.error(errorMessage(error, "调整卡片失败，请重试"));
     }
   },
 });

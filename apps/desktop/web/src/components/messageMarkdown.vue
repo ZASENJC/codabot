@@ -24,7 +24,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, h } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { Markdown, NodeList, parseMarkdownIntoBlocks } from "vue-stream-markdown";
 import { MarkdownAstParser, postnormalize, type DefinitionNode, type ParsedNode, type SyntaxTree } from "@markmend/ast";
 import type { CodeOptions, ControlsConfig, ImageNodeRendererProps, LinkNodeRendererProps, ShikiOptions } from "vue-stream-markdown";
@@ -149,7 +149,7 @@ async function handleOpenLocalFile(target: ResolvedDialogFile) {
     const message = axios.isAxiosError<{ message?: string }>(error)
       ? error.response?.data?.message || "无法打开此文件"
       : error instanceof Error && error.message ? error.message : "无法打开此文件";
-    ElMessage.error(message);
+    toast.error(message);
   }
 }
 

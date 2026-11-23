@@ -14,7 +14,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { IconCircleCheck, IconShieldCheck, IconShieldOff, IconShieldQuestion } from "@tabler/icons-vue";
 import { defaultPermissionMode, parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import { saveSettings, settings } from "@/stores/settings";
@@ -30,7 +30,7 @@ async function choose(value: PermissionMode) {
   try {
     await saveSettings(() => ({ botPermissionMode: value }));
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "切换权限失败，请重试");
+    toast.error(error instanceof Error ? error.message : "切换权限失败，请重试");
   } finally {
     saving.value = false;
   }

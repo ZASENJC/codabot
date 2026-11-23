@@ -216,7 +216,6 @@ import type { updateSnapshot } from "@coda/contracts/desktop";
 import saveFile from "@/lib/saveFile";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { installPluginFile } from "../../installPluginFile";
-import { ElMessage } from "element-plus";
 import axios from "axios";
 import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, IconRefresh, IconEdit, IconTrash } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -224,6 +223,7 @@ import checkBox from "@/components/ui/checkBox.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import { toast } from "@/components/ui/toast";
 
 const developerStore = useDeveloperStore();
 const router = useRouter();
@@ -250,7 +250,7 @@ async function openUpdateBox() {
     }
     updateBoxVisible.value = true;
   } catch (error) {
-    ElMessage.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "读取版本信息失败");
+    toast.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "读取版本信息失败");
   } finally {
     openingUpdateBox.value = false;
   }
@@ -274,7 +274,7 @@ async function saveCustomUpdateUrl() {
       ...(url || current.desktopUpdateSource !== "custom" ? {} : { desktopUpdateSource: "auto" }),
     }));
     customUpdateUrl.value = url;
-    ElMessage.success("自定义更新源已保存");
+    toast.success("自定义更新源已保存");
   } catch (error) {
     updateUrlError.value = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "保存更新源失败";
   } finally {
@@ -291,7 +291,7 @@ async function resetMode() {
     loadStorage();
     await router.replace("/home");
   } catch {
-    ElMessage.error("重置模式选择失败，请重试");
+    toast.error("重置模式选择失败，请重试");
   } finally {
     resettingMode.value = false;
   }

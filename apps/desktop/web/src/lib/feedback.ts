@@ -1,5 +1,5 @@
 import { shallowRef, type App } from "vue";
-import { ElMessage } from "element-plus";
+import { onToastError } from "@/components/ui/toast";
 import router from "@/router";
 import { browserLabel, clientKind } from "./anonymousData";
 import { clip, describeError, joinArguments, redact } from "./feedbackRedact";
@@ -377,17 +377,10 @@ function watchConsole() {
   return { log: error, restore: () => Object.assign(console, { error, warn }) };
 }
 
-// ACT: 只拦应用自己这份 Element Plus 的 ElMessage.error；插件包内打包的副本与 ElMessage({ type: "error" }) 不计入。
 function watchToasts() {
-  const showError = ElMessage.error;
-  ElMessage.error = ((options, appContext) => {
-    const message = typeof options === "string" ? options : (options as { message?: unknown } | undefined)?.message;
-    record("toast", typeof message === "string" ? message : "（非文字提示）");
-    return showError(options, appContext);
-  }) as typeof ElMessage.error;
-  return () => {
-    ElMessage.error = showError;
-  };
+  return onToastError(message => {
+    record("toast", message || "（非文字提示）");
+  });
 }
 
 function onError(event: ErrorEvent) {

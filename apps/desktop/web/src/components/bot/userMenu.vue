@@ -121,7 +121,6 @@ import { computed, defineAsyncComponent, onBeforeUnmount, ref } from "vue";
 import axios from "axios";
 import { appMode, workbenchAvailable } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
-import { ElMessage } from "element-plus";
 import {
   IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconCloudDownload, IconDevices, IconExternalLink, IconFileText, IconGauge,
   IconInfoCircle, IconLogin, IconLogout, IconMessageReport, IconSettings, IconUser,
@@ -131,6 +130,7 @@ import type { SiteEntitlement } from "@coda/identity/types";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
+import { toast } from "@/components/ui/toast";
 import settings from "@/components/settings/index.vue";
 import accountPanel from "@/components/settings/panels/account.vue";
 import webAccount from "@/components/webAccount.vue";
@@ -318,9 +318,9 @@ async function signOut() {
   try {
     const confirmed = await signOutAccount(account.value.tenant ?? selectedSite());
     open.value = false;
-    if (!confirmed) ElMessage.warning("本机已退出，云端暂未确认撤销设备授权");
+    if (!confirmed) toast.warning("本机已退出，云端暂未确认撤销设备授权");
   } catch (error) {
-    ElMessage.error(errorMessage(error, "退出登录失败，请重试"));
+    toast.error(errorMessage(error, "退出登录失败，请重试"));
   } finally {
     signingOut.value = false;
   }

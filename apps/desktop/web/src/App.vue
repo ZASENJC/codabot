@@ -65,7 +65,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
-import { ElMessage, useZIndex } from "element-plus";
+import { useZIndex } from "element-plus";
 import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute } from "vue-router";
 import { elementLocales } from "@coda/i18n/elementPlus";
@@ -83,6 +83,7 @@ import { setupGuidePending } from "@/lib/setupGuide";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import { toast } from "@/components/ui/toast";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";
@@ -161,7 +162,7 @@ function rememberUpdateBox() {
   void saveSettings(current => {
     const seenBuilds = Array.isArray(current.updateBoxSeenBuilds) ? current.updateBoxSeenBuilds.filter(value => typeof value === "string") : [];
     return seenBuilds.includes(buildKey) ? undefined : { updateBoxSeenBuilds: [...seenBuilds, buildKey] };
-  }).catch(() => { ElMessage.warning("更新说明的展示记录保存失败，下次启动时可能再次显示。"); });
+  }).catch(() => { toast.warning("更新说明的展示记录保存失败，下次启动时可能再次显示。"); });
 }
 
 function preventPageZoom(event: WheelEvent) {

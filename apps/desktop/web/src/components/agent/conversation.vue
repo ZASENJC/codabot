@@ -67,7 +67,7 @@ import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
 import axios from "axios";
 import { IconLoader2 } from "@tabler/icons-vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import { getReadableFileExtension, getReadableFileMimeType } from "@coda/contracts/documentFormats";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { prepareCloudProject } from "@/lib/cloudClient";
@@ -292,7 +292,7 @@ function refresh(session: AgentConversation) {
 // 群聊回复进行中也能选，这位成员正在协作时消息直接插进它的回合，不在协作中时服务端拒绝。
 const directTarget = ref<NonNullable<AgentMessage["directTo"]>>();
 function talkTo(member: NonNullable<AgentMessage["directTo"]>) {
-  if (editingId.value !== undefined) return ElMessage.warning("请等编辑结束后再单独传话");
+  if (editingId.value !== undefined) return toast.warning("请等编辑结束后再单独传话");
   directTarget.value = member;
   input.value?.focus();
 }
@@ -341,9 +341,9 @@ function runLocalCommand() {
 async function copyMessage(content: string) {
   try {
     await writeClipboardText(content);
-    ElMessage.success("已复制");
+    toast.success("已复制");
   } catch {
-    ElMessage.error("复制失败，请重试");
+    toast.error("复制失败，请重试");
   }
 }
 
@@ -369,7 +369,7 @@ async function deleteMessage(item: AgentMessage) {
       !(item.replyTo && message.role === "assistant" && !message.report && message.replyTo === item.replyTo));
   } catch (error) {
     const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
-    ElMessage.error(message || (error instanceof Error ? error.message : "删除消息失败"));
+    toast.error(message || (error instanceof Error ? error.message : "删除消息失败"));
   } finally {
     deletingId.value = undefined;
   }
@@ -477,17 +477,17 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     : draft?.mentionedIds ?? [];
   const references = resend ? [] : source && !editing ? source.mentions ?? [] : draft?.mentions ?? [];
   const mentions = references.filter(mention => mentionedIds.includes(mention.id)).map(mention => ({ ...mention }));
-  if (mentionedIds.some(id => !mentions.some(mention => mention.id === id))) return ElMessage.warning("存在无法读取的提及，请删除后重新选择");
+  if (mentionedIds.some(id => !mentions.some(mention => mention.id === id))) return toast.warning("存在无法读取的提及，请删除后重新选择");
   if (!source && !resend && editingId.value !== undefined) return;
   const resendIndex = source ? messages.value.findIndex(item => item.id === source.id) : -1;
   if (source && (source.role !== "user" || resendIndex < 0)) return;
   const resendFrom = source ? source.entryId ?? (source.unconfirmed ? undefined : messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId) : undefined;
   if (locked.value || !instance || (!prompt && !attachments.length)) return;
   const model = selectedModelChoice.value;
-  if (!directory) return ElMessage.warning("请先打开项目");
-  if (!model) return ElMessage.warning("请先选择模型");
+  if (!directory) return toast.warning("请先打开项目");
+  if (!model) return toast.warning("请先选择模型");
   const directTo = resend ? resend.message.directTo : source ? undefined : directTarget.value;
-  if (directTo && (attachments.length || mentions.length)) return ElMessage.warning("单独传话只能发文字");
+  if (directTo && (attachments.length || mentions.length)) return toast.warning("单独传话只能发文字");
   if (directTo && !prompt) return;
 
   const requestController = new AbortController();
@@ -640,7 +640,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
       return;
     }
     if (requestController.signal.aborted) {
-      if ((source && !accepted) || !ownsStream) ElMessage.info("已停止生成");
+      if ((source && !accepted) || !ownsStream) toast.info("已停止生成");
       else currentReply.cancelled = true;
       if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
         emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "done", cancelled: true } });
@@ -649,7 +649,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     }
     const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     const message = responseMessage || (error instanceof Error ? error.message : "发送失败，请重试");
-    if ((source && !accepted) || !ownsStream) { userMessage.error = message; ElMessage.error(message); }
+    if ((source && !accepted) || !ownsStream) { userMessage.error = message; toast.error(message); }
     else currentReply.error = message;
     if (ownsStream && props.initialSession?.parentFile && props.sessionFile) {
       emit("event", { type: "subAgentEvent", file: props.sessionFile, event: { type: "error", message } });
@@ -707,9 +707,9 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
   const draft = instance?.getDraft();
   const prompt = draft?.prompt.trim() ?? "";
   if (!instance || !draft || !appendable.value || !prompt) return;
-  if (draft.attachments.length || draft.mentionedIds.length) return ElMessage.warning("回复进行中只能追加文字，附件请等当前回复结束后发送");
+  if (draft.attachments.length || draft.mentionedIds.length) return toast.warning("回复进行中只能追加文字，附件请等当前回复结束后发送");
   const model = selectedModelChoice.value;
-  if (!model) return ElMessage.warning("请先选择模型");
+  if (!model) return toast.warning("请先选择模型");
   const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, directTo, at: new Date().toISOString() });
   messages.value.push(userMessage);
   if (directTo) directTarget.value = undefined;
@@ -751,7 +751,7 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
         if (resend.accepted || resend.uncertain) return;
         if (resend.failure) message = resend.failure;
       }
-      if (!requestController.signal.aborted) ElMessage.error(message);
+      if (!requestController.signal.aborted) toast.error(message);
       // 文字与发送对象成对退回输入框；输入框已有内容或已改选别的成员时不退回，消息留在列表里标出失败，避免送错对象或丢字。
       const restorable = input.value === instance && !instance.getDraft().prompt.trim()
         && (!directTarget.value || directTarget.value.file === directTo?.file);

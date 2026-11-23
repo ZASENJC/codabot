@@ -1,5 +1,5 @@
 import axios from "axios";
-import { ElMessageBox } from "element-plus";
+import { confirmDialog } from "@/components/ui/confirmDialog";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isWeb } from "./host";
 
@@ -130,7 +130,7 @@ export async function acquireLease(directory: string, ask = true) {
     if (previous?.done) await previous.done;
     if (await requestWebLock(directory, lockName, false)) return true;
     if (!ask) throw new Error("项目正在其他标签页中打开，请回到首页重新打开");
-    const takeover = await ElMessageBox.confirm("项目正在其他标签页中打开。接管后对方会停止编辑并回到首页，对方已保存的内容保留。", "项目正在其他客户端使用", {
+    const takeover = await confirmDialog.confirm("项目正在其他标签页中打开。接管后对方会停止编辑并回到首页，对方已保存的内容保留。", "项目正在其他客户端使用", {
       confirmButtonText: "接管", cancelButtonText: "取消", type: "warning",
     }).then(() => true, () => false);
     if (!takeover) return false;
@@ -144,7 +144,7 @@ export async function acquireLease(directory: string, ask = true) {
   catch (error) {
     if (conflictCode(error) !== "leaseHeld") throw error;
     if (!ask) throw new Error(`${conflictMessage(error)}，请回到首页重新打开`);
-    const takeover = await ElMessageBox.confirm(`${conflictMessage(error)}。接管后对方会停止编辑并回到首页，对方已保存的内容保留。`, "项目正在其他客户端使用", {
+    const takeover = await confirmDialog.confirm(`${conflictMessage(error)}。接管后对方会停止编辑并回到首页，对方已保存的内容保留。`, "项目正在其他客户端使用", {
       confirmButtonText: "接管", cancelButtonText: "取消", type: "warning",
     }).then(() => true, () => false);
     if (!takeover) return false;

@@ -113,11 +113,12 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { ElMessage, ElMessageBox } from "element-plus";
 import { IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import actionButton from "@/components/ui/actionButton.vue";
+import { confirmDialog } from "@/components/ui/confirmDialog";
+import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
 import { removeWorkbench, setWorkbenchEnabled } from "@/lib/modeRoute";
@@ -147,7 +148,7 @@ async function loadModules() {
     moduleList.value = data.data;
   } catch (err) {
     if (current === requestId && !lifetime.signal.aborted) {
-      ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
+      toast.error(axios.isAxiosError<{ message?: string }>(err)
         ? err.response?.data?.message || "读取模块列表失败"
         : err instanceof Error ? err.message : "读取模块列表失败");
     }
@@ -163,7 +164,7 @@ async function openModule(id: string) {
 async function runModuleAction(item: HostModule, action: "enable" | "disable" | "uninstall") {
   if (pendingModules.value.has(item.id)) return;
   if (action === "uninstall") {
-    const confirmed = await ElMessageBox.confirm(`卸载“${item.label}”？模块数据和用户文件将保留。`, "卸载模块", {
+    const confirmed = await confirmDialog.confirm(`卸载“${item.label}”？模块数据和用户文件将保留。`, "卸载模块", {
       confirmButtonText: "卸载", cancelButtonText: "取消", type: "warning",
     }).then(() => true, () => false);
     if (!confirmed || lifetime.signal.aborted) return;
@@ -181,7 +182,7 @@ async function runModuleAction(item: HostModule, action: "enable" | "disable" | 
     window.dispatchEvent(new CustomEvent("coda:modules-updated", { detail: { name: item.id, action } }));
   } catch (err) {
     if (!lifetime.signal.aborted) {
-      ElMessage.error(axios.isAxiosError<{ message?: string }>(err)
+      toast.error(axios.isAxiosError<{ message?: string }>(err)
         ? err.response?.data?.message || "模块操作失败，请重试"
         : err instanceof Error ? err.message : "模块操作失败，请重试");
     }
@@ -199,16 +200,16 @@ async function startWorkbenchDownload() {
   try {
     await downloadWorkbench();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : "下载工作台失败，请重试");
+    toast.error(err instanceof Error ? err.message : "下载工作台失败，请重试");
   }
 }
 watch(() => workbenchState.value?.downloading, (downloading, previous) => {
-  if (previous && !downloading && workbenchInstalled.value) ElMessage.success("工作台已下载");
+  if (previous && !downloading && workbenchInstalled.value) toast.success("工作台已下载");
 });
 
 async function removeInstalledWorkbench() {
   if (workbenchBusy.value) return;
-  const confirmed = await ElMessageBox.confirm(
+  const confirmed = await confirmDialog.confirm(
     "删除后 Work 首页、工作台、素材库界面、内置 Agent 与 DSH 都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
     "删除工作台",
     { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
@@ -218,7 +219,7 @@ async function removeInstalledWorkbench() {
   try {
     await removeWorkbench();
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : "删除工作台失败，请重试");
+    toast.error(err instanceof Error ? err.message : "删除工作台失败，请重试");
   } finally {
     removingWorkbench.value = false;
   }
@@ -228,7 +229,7 @@ async function removeInstalledWorkbench() {
 async function toggleWorkbench(enabled: boolean) {
   if (switchingWorkbench.value) return;
   if (!enabled) {
-    const confirmed = await ElMessageBox.confirm(
+    const confirmed = await confirmDialog.confirm(
       "关闭后 Work 首页、工作台、内置 Agent 与 DSH 都会隐藏，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新开启。",
       "关闭工作台",
       { confirmButtonText: "关闭", cancelButtonText: "取消", type: "warning" },
@@ -239,7 +240,7 @@ async function toggleWorkbench(enabled: boolean) {
   try {
     await setWorkbenchEnabled(enabled);
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : "保存工作台开关失败，请重试");
+    toast.error(err instanceof Error ? err.message : "保存工作台开关失败，请重试");
   } finally {
     switchingWorkbench.value = false;
   }

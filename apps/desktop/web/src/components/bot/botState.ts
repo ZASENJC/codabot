@@ -1,6 +1,6 @@
 import { computed, reactive, ref } from "vue";
 import axios from "axios";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import type { BotPresetId } from "@coda/bot";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { magpieDefaultModel, saveSettings, settings } from "@/stores/settings";
@@ -200,7 +200,7 @@ export const botLastModel = computed<BotModelPick | undefined>(() => {
 });
 export function rememberBotModel(pick: BotModelPick) {
   if (isMagpiePick(pick.modelId)) return;
-  saveSettings(() => ({ botLastModel: pick })).catch(() => { ElMessage.warning("模型选择没能保存，下次打开时可能不会沿用"); });
+  saveSettings(() => ({ botLastModel: pick })).catch(() => { toast.warning("模型选择没能保存，下次打开时可能不会沿用"); });
 }
 
 // 新建页选中的群聊成员：点选，或把底部单个 Coda 的卡牌拖到新建页；与服务端一致最多 12 位。

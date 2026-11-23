@@ -37,7 +37,7 @@
 import { computed, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { translate } from "@coda/i18n/vue";
-import { ElMessage } from "element-plus";
+import { toast } from "@/components/ui/toast";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { harnessSession } from "@/lib/appMode";
 import type { AgentConversation, AgentHistory } from "./types";
@@ -149,7 +149,7 @@ function setSessionFile(item: OpenConversation, file: string) {
 async function newConversation() {
   if (loading.value || historyLoading.value) return;
   const directory = scope.directory();
-  if (!directory) return ElMessage.warning("请先打开项目");
+  if (!directory) return toast.warning("请先打开项目");
   const currentRequest = ++requestId;
   loading.value = true;
   try {
@@ -163,7 +163,7 @@ async function newConversation() {
     showConversation(session);
     initialized.value = true;
   } catch (error) {
-    if (currentRequest === requestId) ElMessage.error(axios.isAxiosError(error)
+    if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "新建对话失败"
       : error instanceof Error ? error.message : "新建对话失败");
   } finally {
@@ -201,7 +201,7 @@ async function loadHistory(openLatest = false) {
       initialized.value = true;
     }
   } catch (error) {
-    if (currentRequest === requestId) ElMessage.error(error instanceof Error ? error.message : "读取历史对话失败");
+    if (currentRequest === requestId) toast.error(error instanceof Error ? error.message : "读取历史对话失败");
   } finally {
     if (currentRequest === requestId) {
       historyLoading.value = false;
@@ -226,7 +226,7 @@ async function selectConversation(file: string) {
     showConversation(session);
     initialized.value = true;
   } catch (error) {
-    if (currentRequest === requestId) ElMessage.error(error instanceof Error ? error.message : "读取对话失败");
+    if (currentRequest === requestId) toast.error(error instanceof Error ? error.message : "读取对话失败");
   } finally {
     if (currentRequest === requestId) loading.value = false;
   }
@@ -237,7 +237,7 @@ async function renameConversation(file: string, value: string) {
   const item = history.value.find(item => item.file === file);
   const nextName = value.trim();
   if (!directory || loading.value || historyLoading.value || (!item && file !== sessionFile.value)) return;
-  if (!nextName || nextName.length > 80) return ElMessage.warning("请输入 1–80 个字符的对话名称");
+  if (!nextName || nextName.length > 80) return toast.warning("请输入 1–80 个字符的对话名称");
   if (nextName === (file === sessionFile.value ? name.value : item?.name)) return;
   const currentRequest = ++requestId;
   loading.value = true;
@@ -251,7 +251,7 @@ async function renameConversation(file: string, value: string) {
     const opened = conversations.value.find(item => item.file === file);
     if (opened) opened.name = data.data.name;
   } catch (error) {
-    if (currentRequest === requestId) ElMessage.error(axios.isAxiosError(error)
+    if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "重命名对话失败"
       : error instanceof Error ? error.message : "重命名对话失败");
   } finally {
@@ -262,7 +262,7 @@ async function renameConversation(file: string, value: string) {
 async function removeConversation(file: string) {
   const directory = scope.directory();
   if (!directory || loading.value || historyLoading.value || history.value.length <= 1 || !history.value.some(item => item.file === file)) return;
-  if (!/^[\w-]+\.jsonl$/.test(file)) return ElMessage.error("对话文件名无效");
+  if (!/^[\w-]+\.jsonl$/.test(file)) return toast.error("对话文件名无效");
   const currentRequest = ++requestId;
   loading.value = true;
   try {
@@ -275,7 +275,7 @@ async function removeConversation(file: string) {
     }
     conversations.value = conversations.value.filter(item => item.file !== file);
   } catch (error) {
-    if (currentRequest === requestId) ElMessage.error(axios.isAxiosError(error)
+    if (currentRequest === requestId) toast.error(axios.isAxiosError(error)
       ? error.response?.data?.message || "移除历史对话失败"
       : error instanceof Error ? error.message : "移除历史对话失败");
   } finally {
