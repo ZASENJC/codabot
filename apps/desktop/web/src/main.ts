@@ -2,13 +2,12 @@
 import "@/lib/webSession";
 import "@/lib/viewport";
 import { createApp, h, nextTick, reactive, ref, watch } from "vue";
-import { ElButton, ElResult } from "element-plus";
+import { ElResult } from "element-plus";
 import { createPinia } from "pinia";
 import { createPersistedState } from "pinia-plugin-persistedstate";
 import App from "./App.vue";
 import "@/assets/main.scss";
 import "element-plus/es/components/message-box/style/css";
-import "element-plus/es/components/button/style/css";
 import "element-plus/es/components/result/style/css";
 
 import router from "@/router";
@@ -29,6 +28,7 @@ import { refreshWorkbenchState } from "@/lib/workbenchState";
 import { bootSession, saveFailureNotice, sessionUser, setIdentityMismatchHandler, setSignedOutHandler } from "@/lib/webSession";
 import windowControls from "@/components/windowControls.vue";
 import mobileStartupError from "@/components/mobile/mobileStartupError.vue";
+import actionButton from "@/components/ui/actionButton.vue";
 
 // 桌面融合标题栏独立于业务 App 挂载：启动等待、设置加载失败与 WebView2 升级提示页均保留窗口拖动与右上角控制按钮。
 if (hasInsetTitlebar) {
@@ -251,14 +251,17 @@ function mountMobileStartupError(error: unknown) {
         title: requiresWebView2Update ? translate("需要更新 WebView2") : requiresMobileWebViewUpdate ? "需要更新系统浏览器内核" : translate("启动失败"),
         subTitle: error instanceof Error ? error.message : translate("无法加载应用，请重试。"),
       }, {
-        extra: () => [h(ElButton, {
-          type: "primary",
-          disabled: disconnecting.value,
-          onClick: () => requiresWebView2Update
-            ? window.open("https://developer.microsoft.com/microsoft-edge/webview2/#download", "_blank")
-            : window.location.reload(),
-        }, () => requiresWebView2Update ? translate("前往微软官网更新") : translate("重试")),
-        isRemoteConnection ? h(ElButton, { loading: disconnecting.value, onClick: leaveRemote }, () => "断开并独立运行") : null,
+        extra: () => [h("div", { style: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexWrap: "wrap", gap: "var(--uiSpace12)" } }, [
+          h(actionButton, {
+            primary: true,
+            size: "medium",
+            disabled: disconnecting.value,
+            onClick: () => requiresWebView2Update
+              ? window.open("https://developer.microsoft.com/microsoft-edge/webview2/#download", "_blank")
+              : window.location.reload(),
+          }, () => requiresWebView2Update ? translate("前往微软官网更新") : translate("重试")),
+          isRemoteConnection ? h(actionButton, { variant: "secondary", size: "medium", loading: disconnecting.value, onClick: leaveRemote }, () => "断开并独立运行") : null,
+        ]),
         recoveryError.value ? h("p", { role: "alert" }, recoveryError.value) : null],
       }),
     ]),

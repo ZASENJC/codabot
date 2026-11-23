@@ -48,12 +48,15 @@
         </div>
       </div>
       <div class="settingRowControl">
-        <el-popover trigger="click" placement="top" title="QQ 扫码加入交流群" :width="264">
+        <popoverPanel trigger="click" placement="top" title="QQ 扫码加入交流群" :width="264">
           <template #reference>
-            <el-button :icon="IconQrcode">展示二维码</el-button>
+            <actionButton variant="secondary" size="medium">
+              <icon-qrcode :size="14" aria-hidden="true" />
+              <span>展示二维码</span>
+            </actionButton>
           </template>
           <img class="qqCommunityQr" :src="qqCommunityQr" width="597" height="685" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
-        </el-popover>
+        </popoverPanel>
       </div>
     </div>
   </div>
@@ -76,6 +79,7 @@ import {
 import { saveSettings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import dotBadge from "@/components/ui/dotBadge.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import {
   desktopUpdateSource as updateSource,
   desktopUpdateCustomUrl as customUpdateUrl,

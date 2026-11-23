@@ -137,6 +137,37 @@ function mainAxisOverflow(
   return Math.max(0, coords.left + width - (viewportWidth - viewportPadding));
 }
 
+function isActiveCssValue(value?: string): boolean {
+  return Boolean(value && value !== "none");
+}
+
+function fixedContainingBlockOffset(floating: HTMLElement): { top: number; left: number } {
+  if (typeof window === "undefined") return { top: 0, left: 0 };
+  let current = floating.parentElement;
+  while (current && current !== document.body && current !== document.documentElement) {
+    const style = window.getComputedStyle(current);
+    const hasTransform =
+      isActiveCssValue(style.transform) ||
+      isActiveCssValue(style.translate) ||
+      isActiveCssValue(style.rotate) ||
+      isActiveCssValue(style.scale) ||
+      isActiveCssValue(style.perspective) ||
+      isActiveCssValue(style.filter) ||
+      isActiveCssValue(style.backdropFilter);
+    const hasContain = /(?:paint|layout|strict|content)/.test(style.contain || "");
+    const hasWillChange = /\b(?:transform|translate|rotate|scale|perspective|filter|backdrop-filter)\b/.test(style.willChange || "");
+    if (hasTransform || hasContain || hasWillChange) {
+      const rect = current.getBoundingClientRect();
+      return {
+        top: rect.top + current.clientTop,
+        left: rect.left + current.clientLeft,
+      };
+    }
+    current = current.parentElement;
+  }
+  return { top: 0, left: 0 };
+}
+
 export function computeFloatingPosition(
   anchor: FloatingAnchor,
   floating: HTMLElement,
@@ -181,8 +212,9 @@ export function computeFloatingPosition(
 
   const maxLeft = Math.max(viewportPadding, viewportWidth - width - viewportPadding);
   const maxTop = Math.max(viewportPadding, viewportHeight - height - viewportPadding);
-  const left = Math.round(Math.min(Math.max(chosenCoords.left, viewportPadding), maxLeft));
-  const top = Math.round(Math.min(Math.max(chosenCoords.top, viewportPadding), maxTop));
+  const originOffset = fixedContainingBlockOffset(floating);
+  const left = Math.round(Math.min(Math.max(chosenCoords.left, viewportPadding), maxLeft) - originOffset.left);
+  const top = Math.round(Math.min(Math.max(chosenCoords.top, viewportPadding), maxTop) - originOffset.top);
 
   return {
     top,

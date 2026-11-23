@@ -1,10 +1,10 @@
 <template>
-  <el-popover v-model:visible="open" trigger="click" placement="top-end" :width="264" :offset="10" :showArrow="false" popperClass="botPermissionPopper">
+  <popoverPanel v-model:visible="open" :disabled="disabled" trigger="click" placement="top-end" :width="264" :offset="10" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="botPermissionPopper" panelLabel="权限模式">
     <template #reference>
-      <el-button class="permissionButton" :class="mode" text circle :disabled="disabled" :aria-label="`权限：${permissionModeLabels[mode].label}`" :title="`权限：${permissionModeLabels[mode].label}`" :aria-busy="saving">
+      <actionButton class="permissionButton" :class="mode" iconOnly compactTouch :disabled="disabled" :aria-label="`权限：${permissionModeLabels[mode].label}`" :title="`权限：${permissionModeLabels[mode].label}`" :aria-busy="saving">
         <!-- 18px 时盾牌外沿约 15px、线宽 1.5px，与旁边的上下文用量圆环一致。 -->
         <component :is="icons[mode]" :size="18" aria-hidden="true" />
-      </el-button>
+      </actionButton>
     </template>
     <div class="permissionMenu" role="radiogroup" aria-label="权限模式">
       <button
@@ -25,7 +25,7 @@
         <icon-check v-if="item === mode" class="optionCheck" :size="16" aria-hidden="true" />
       </button>
     </div>
-  </el-popover>
+  </popoverPanel>
 </template>
 
 <script setup lang="ts">
@@ -33,6 +33,8 @@ import { computed, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconCheck, IconShieldCheck, IconShieldOff, IconShieldQuestion } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
+import actionButton from "@/components/ui/actionButton.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import { saveSettings, settings } from "@/stores/settings";
 import { errorMessage } from "./botState";
 
@@ -72,8 +74,6 @@ async function choose(value: PermissionMode) {
   @media (max-width: 640px) { width: 40px; height: 40px; }
 }
 
-.botPermissionPopper.el-popover.el-popper { padding: var(--uiSpace6); }
-
 .botPermissionPopper .permissionMenu {
   display: flex;
   flex-direction: column;
@@ -95,7 +95,7 @@ async function choose(value: PermissionMode) {
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) { background: var(--uiFillDefault); }
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
     &:disabled { opacity: 0.5; cursor: default; }
 
     .optionIcon { flex-shrink: 0; margin-top: 2px; color: var(--uiTextSecondary); }

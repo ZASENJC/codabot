@@ -192,20 +192,20 @@
       </div>
       <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
       <!-- 侧边详情挂在下拉弹层内，点档位、拖滑动条都算弹层内操作，下拉框不会收起。 -->
-      <el-popover
+      <popoverPanel
         v-if="modelOpen && hoveredDetail && activeRowEl"
-        :visible="detailVisible"
+        v-model:visible="detailVisible"
         :virtualRef="activeRowEl"
         virtualTriggering
+        trigger="manual"
         :appendTo="`.el-popper.${popperId}`"
         placement="left-start"
         :fallbackPlacements="['right-start', 'left-start']"
         :offset="10"
         :width="256"
-        :showArrow="false"
-        :popperOptions="detailPopperOptions"
         :popperStyle="{ padding: '0' }"
-        popperClass="codaModelDetailPopover">
+        popperClass="codaModelDetailPopover"
+        panelLabel="模型详情与思考强度">
         <div
           ref="detailPanelRef"
           class="modelDetailContent"
@@ -214,7 +214,7 @@
           @pointerdown="pinDetail">
           <modelDetails :detail="hoveredDetail" :limits="limits" @reasoning="pickReasoning" @limit="pickLimit" />
         </div>
-      </el-popover>
+      </popoverPanel>
     </template>
   </div>
 </template>
@@ -229,6 +229,7 @@ import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nod
 import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel } from "@/stores/settings";
 import { filterAndRankModels, highlightModelText, suggestModelCompletion } from "@/lib/modelSearch";
 import { isMobile } from "@/lib/platform";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import modelDetails from "./modelDetails.vue";
 
 const selectedModel = defineModel<string>({ default: "" });
@@ -251,13 +252,6 @@ const selectRef = ref<InstanceType<typeof ElSelect>>();
 const selectedTextRef = ref<HTMLElement>();
 const detailPanelRef = ref<HTMLElement>();
 const selectPopperOptions = { strategy: "fixed" as const };
-const detailPopperOptions = {
-  strategy: "absolute" as const,
-  modifiers: [
-    { name: "flip", options: { padding: 14 } },
-    { name: "preventOverflow", options: { padding: 14, tether: false } },
-  ],
-};
 const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "极致" };
 const reasoningHint = "思考越深，回答前想得越久，速度更慢、用量更多；默认按模型自身设置。";
 const modelGroups = aiModelGroups;
@@ -507,6 +501,11 @@ function handleFilter(query: string) {
     activeRowEl.value = undefined;
   }
   void nextTick(() => {
+    if (activeRowEl.value && !activeRowEl.value.isConnected) {
+      cancelHideDetail();
+      detailVisible.value = false;
+      activeRowEl.value = undefined;
+    }
     selectRef.value?.tooltipRef?.updatePopper?.();
     refreshOverflowAnimations();
   });
@@ -882,13 +881,8 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-// 详情仍在选择弹层内，由 Popper 跟随模型行定位，并响应滚动、窗口与卡片尺寸变化。
+// 详情仍在选择弹层内，跟随模型行定位，并响应滚动、窗口与卡片尺寸变化。
 .codaModelDetailPopover {
-  &[data-popper-reference-hidden="true"] {
-    visibility: hidden;
-    pointer-events: none;
-  }
-
   .modelDetailContent {
     max-height: calc(100dvh - 28px);
     padding: var(--uiSpace12) var(--uiSpace16);
