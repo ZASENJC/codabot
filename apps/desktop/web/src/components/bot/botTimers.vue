@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :modelValue="true" width="420px" alignCenter appendToBody @close="emit('close')">
+  <modalDialog :modelValue="true" width="420px" alignCenter @close="emit('close')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" :data-tone="draft && !draft.id ? 'brand' : undefined"><icon-clock /></span>
       <span :id="titleId" :class="titleClass">{{ draft ? (draft.id ? '编辑例行任务' : '新建例行任务') : `${bot.name} 的例行任务` }}</span>
@@ -65,7 +65,7 @@
         <span>新建例行任务</span>
       </actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -74,6 +74,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { IconClock, IconPencil, IconPlus, IconRadar, IconTrash } from "@tabler/icons-vue";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import selectBox from "@/components/ui/selectBox.vue";

@@ -1,11 +1,10 @@
 <template>
-  <el-dialog
+  <modalDialog
     v-model="visible"
     class="feedbackDialog"
     :class="{ isSending: sending }"
     width="440px"
     alignCenter
-    appendToBody
     :closeOnClickModal="false"
     :closeOnPressEscape="!sending"
     :showClose="!sending"
@@ -114,7 +113,7 @@
       <actionButton variant="secondary" size="medium" compactTouch :disabled="sending" @click="visible = false">取消</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="sending" :disabled="!description.trim() || processingImages" @click="submit">提交反馈</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -126,6 +125,7 @@ import checkBox from "@/components/ui/checkBox.vue";
 import formField from "@/components/ui/formField.vue";
 import imagePreview from "@/components/ui/imagePreview.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import { readClipboardFiles, readClipboardImage } from "@/lib/clipboard";
 import {
@@ -349,7 +349,7 @@ async function submit() {
   sending.value = true;
   failure.value = "";
   const report = preview.value ?? build();
-  const motion = foldIntoCard(face.value?.closest<HTMLElement>(".el-dialog"), face.value);
+  const motion = foldIntoCard(face.value?.closest<HTMLElement>(".modalDialogPanel"), face.value);
   try {
     const [result] = await Promise.allSettled([submitFeedback(report), motion?.folded]);
     if (result.status === "rejected") {
@@ -505,7 +505,7 @@ async function submit() {
 
 .inlineAlert { margin-top: var(--uiSpace12); }
 
-// 卡面盖住整个弹窗（定位到 .el-dialog），平时透明且不响应指针，由 sendMotion 淡入。
+// 卡面盖住整个弹窗（定位到 .modalDialogPanel），平时透明且不响应指针，由 sendMotion 淡入。
 .sendFace {
   position: absolute;
   inset: 0;

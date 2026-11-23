@@ -47,12 +47,11 @@
       </div>
     </form>
 
-    <el-dialog
+    <modalDialog
       v-model="noticeVisible"
       class="studioNoticeDialog"
       width="420px"
       alignCenter
-      appendToBody
       :beforeClose="onNoticeBeforeClose">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="brand"><icon-sparkles aria-hidden="true" /></span>
@@ -65,9 +64,9 @@
       <template #footer>
         <actionButton variant="primary" size="medium" :loading="confirmingNotice" @click="confirmNotice">我知道了</actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
 
-    <el-dialog v-model="sessionsVisible" class="studioSessionsDialog" width="420px" appendToBody>
+    <modalDialog v-model="sessionsVisible" class="studioSessionsDialog" width="420px">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge"><icon-stack2 aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">创作会话</span>
@@ -85,7 +84,7 @@
       <template #footer>
         <actionButton variant="primary" size="medium" :disabled="sessionLocked" :loading="sessionSaving" @click="createSession">新建会话</actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
   </section>
 </template>
 
@@ -98,6 +97,7 @@ import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -1383,7 +1383,7 @@ watch(() => [directory, backend.value], () => {
 
 <style lang="scss">
 // 会话列表弹层传送到 body，不能用 scoped 样式。
-.el-dialog.studioNoticeDialog {
+.modalDialogPanel.studioNoticeDialog {
   .studioNoticeDialogBody {
     display: grid;
     gap: var(--uiSpace8);
@@ -1396,7 +1396,7 @@ watch(() => [directory, backend.value], () => {
   }
 }
 
-.el-dialog.studioSessionsDialog {
+.modalDialogPanel.studioSessionsDialog {
   .sessionList {
     display: grid;
     gap: var(--uiSpace4);

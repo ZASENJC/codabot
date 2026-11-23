@@ -126,13 +126,18 @@ export function handleMobileBack(): boolean {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     return true;
   }
-  const dialogs = Array.from(document.querySelectorAll(".el-overlay-dialog")).filter(dialog => {
+  const dialogs = Array.from(document.querySelectorAll<HTMLElement>(".el-overlay-dialog, .modalDialogOverlay")).filter(dialog => {
     const overlay = dialog.closest(".el-overlay");
     return (!overlay || isVisible(overlay)) && isVisible(dialog);
   });
   if (dialogs.length) {
-    const topDialog = dialogs.at(-1)!;
-    const closeBtn = topDialog.querySelector<HTMLElement>(".el-dialog__headerbtn");
+    const resolveZIndex = (element: HTMLElement) => {
+      const target = element.closest<HTMLElement>(".el-overlay") ?? element;
+      const value = Number.parseInt(window.getComputedStyle(target).zIndex, 10);
+      return Number.isNaN(value) ? 0 : value;
+    };
+    const topDialog = dialogs.reduce((best, item) => (resolveZIndex(item) >= resolveZIndex(best) ? item : best));
+    const closeBtn = topDialog.querySelector<HTMLElement>(".modalDialogClose, .el-dialog__headerbtn");
     if (closeBtn) { closeBtn.click(); return true; }
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
     return true;

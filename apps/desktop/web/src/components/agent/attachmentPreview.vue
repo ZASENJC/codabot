@@ -29,21 +29,21 @@
     </button>
     <div v-else class="fileAttachmentCard" :title="attachment.name"><icon-file-text :size="18" /><span>{{ attachment.name }}</span></div>
     <actionButton v-if="removable" class="removeAttachment" variant="secondary" iconOnly compactTouch :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" aria-hidden="true" /></actionButton>
-    <el-dialog v-model="videoPreviewVisible" width="600px" alignCenter appendToBody destroyOnClose>
+    <modalDialog v-model="videoPreviewVisible" width="600px" alignCenter destroyOnClose>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="info"><icon-video /></span>
         <span :id="titleId" :class="titleClass">{{ attachment.name }}</span>
       </template>
       <video v-if="videoPreviewVisible" class="videoPreview" :src="thumbnailUrl" controls playsinline preload="metadata" />
-    </el-dialog>
-    <el-dialog v-model="textPreviewVisible" width="520px" alignCenter appendToBody destroyOnClose>
+    </modalDialog>
+    <modalDialog v-model="textPreviewVisible" width="520px" alignCenter destroyOnClose>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge"><icon-file-text /></span>
         <span :id="titleId" :class="titleClass">{{ attachment.name }}</span>
       </template>
       <p v-if="textLoading || textError" class="dialogMessage" :role="textError ? 'alert' : 'status'">{{ textLoading ? '正在读取…' : textError }}</p>
       <pre v-else class="textPreview">{{ textContent }}</pre>
-    </el-dialog>
+    </modalDialog>
   </div>
 </template>
 
@@ -54,6 +54,7 @@ import { IconFileText, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
 import actionButton from "@/components/ui/actionButton.vue";
 import imagePreview from "@/components/ui/imagePreview.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { AgentAttachment } from "./types";
 import { readTextAttachment } from "./textAttachments";

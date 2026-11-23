@@ -32,7 +32,7 @@
       @opened="rememberUpdateBox"
       @close="rememberUpdateBox" />
     <desktopUpdateDialog v-if="updateDialogMounted" v-model="desktopUpdateDialogVisible" />
-    <el-dialog v-if="installFailure" v-model="installFailureVisible" width="420px" alignCenter appendToBody :closeOnClickModal="false">
+    <modalDialog v-if="installFailure" v-model="installFailureVisible" width="420px" alignCenter :closeOnClickModal="false">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="danger"><icon-alert-triangle /></span>
         <span :id="titleId" :class="titleClass">更新未成功</span>
@@ -55,7 +55,7 @@
         <actionButton variant="secondary" size="medium" compactTouch @click="installFailureVisible = false">稍后</actionButton>
         <actionButton v-if="installFailure.downloadUrl" variant="primary" size="medium" compactTouch :href="installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
       </template>
-    </el-dialog>
+    </modalDialog>
     </template>
     <!-- 报错通知与反馈弹窗在桌面、安卓与 Web 共用。 -->
     <feedbackNotice />
@@ -82,6 +82,7 @@ import { modeChoosing, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import feedbackNotice from "@/components/feedback/feedbackNotice.vue";
 import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";

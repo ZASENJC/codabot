@@ -104,14 +104,14 @@
   </popoverPanel>
   <!-- Coda 上按需挂载；Work 首页常驻，登录提示等全局事件要能打开它。挂到工作台时由宿主提供 settings 实例。 -->
   <settings v-if="!externalSettings && (settingsMounted || !coda)" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false; settingsPanel = undefined" />
-  <el-dialog v-if="hasAccountEntry" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
+  <modalDialog v-if="hasAccountEntry" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-user /></span>
       <span :id="titleId" :class="titleClass">{{ isWeb ? "账号" : "账号登录" }}</span>
     </template>
     <webAccount v-if="accountVisible && isWeb" />
     <accountPanel v-else-if="accountVisible" offlineEntry @authenticated="loadAccount" @openProviders="openProviders" />
-  </el-dialog>
+  </modalDialog>
   <mobileConnect v-if="hostCapabilities.deviceConnection" v-model="connectVisible" />
   <relayDialog v-else-if="isWeb" v-model="connectVisible" />
 </template>
@@ -129,6 +129,7 @@ import {
 import { openFeedback } from "@/lib/feedback";
 import type { SiteEntitlement } from "@coda/identity/types";
 import qqCommunityQr from "@/assets/qqCommunity.png";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import settings from "@/components/settings/index.vue";
 import accountPanel from "@/components/settings/panels/account.vue";

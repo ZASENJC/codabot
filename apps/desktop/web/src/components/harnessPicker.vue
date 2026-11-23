@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" width="420px" alignCenter appendToBody @open="choice = selectedHarness().id">
+  <modalDialog v-model="visible" width="420px" alignCenter @open="choice = selectedHarness().id">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-terminal-2 /></span>
       <span :id="titleId" :class="titleClass">选择本地 harness</span>
@@ -26,7 +26,7 @@
       <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">取消</actionButton>
       <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="!choice" @click="confirm">打开</actionButton>
     </template>
-  </el-dialog>
+  </modalDialog>
 </template>
 
 <script setup lang="ts">
@@ -34,6 +34,7 @@ import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { IconCheck, IconTerminal2 } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import modalDialog from "@/components/ui/modalDialog.vue";
 import { localHarnesses, saveSelectedHarness, selectedHarness, type LocalHarness } from "@/lib/codaWork";
 
 const visible = defineModel<boolean>({ default: false });
