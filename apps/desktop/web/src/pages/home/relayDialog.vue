@@ -24,7 +24,7 @@
           <span class="deviceState" :class="{ online: device.enabled }">{{ stateText(device) }}</span>
           <span v-if="device.primaryDirectory" class="deviceDirectory" dir="ltr">主工作区目录：{{ device.primaryDirectory }}</span>
         </span>
-        <el-tooltip :disabled="!device.primary" content="主工作区保持开启接力" placement="top" :showArrow="false">
+        <tooltipHint :disabled="!device.primary" content="主工作区保持开启接力" placement="top">
           <span>
             <toggleSwitch
               :modelValue="device.enabled"
@@ -33,7 +33,7 @@
               :aria-label="`接力 ${device.name}`"
               @change="value => toggle(device, value)" />
           </span>
-        </el-tooltip>
+        </tooltipHint>
         <actionButton variant="primary" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
       </div>
     </div>
@@ -49,6 +49,7 @@ import { IconDeviceDesktop, IconRefresh } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { appMode, saveMode } from "@/lib/appMode";
 
 type Device = {

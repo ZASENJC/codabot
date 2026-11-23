@@ -14,6 +14,7 @@ import {
   type DeviceLanTlsCredentials,
   type StoredLanTlsRecord,
 } from "./lanTls";
+import { isLanTlsAuthorityExpected, requireLanTlsAuthority } from "./lanTlsAuthority";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fingerprintHexPattern = /^[0-9a-f]{64}$/i;
@@ -111,6 +112,22 @@ function mobileLinkTlsFilePath(): string {
 
 export function ensureMobileLinkTls(forceRotate = false): Promise<DirectLinkTlsCredentials> {
   const task = async (): Promise<DirectLinkTlsCredentials> => {
+    if (isLanTlsAuthorityExpected()) {
+      const publicCert = await requireLanTlsAuthority().ensureCertificate({
+        profile: "direct",
+        forceRotate,
+      });
+      return {
+        deviceId: publicCert.deviceId,
+        serverName: publicCert.serverName,
+        cert: publicCert.cert,
+        key: "",
+        fingerprint256: publicCert.fingerprint,
+        shortFingerprint: publicCert.shortFingerprint,
+        validTo: publicCert.notAfter,
+      };
+    }
+
     const filePath = mobileLinkTlsFilePath();
     if (
       !forceRotate &&

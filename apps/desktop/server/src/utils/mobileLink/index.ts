@@ -1,7 +1,8 @@
 import express from "express";
 import type { Application, Request, Response, NextFunction } from "express";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
-import type { Socket } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 import { dirname, isAbsolute, posix, resolve } from "node:path";
@@ -18,6 +19,13 @@ import {
   verifyPairingProof,
   type DirectLinkTlsCredentials,
 } from "./directTls";
+import {
+  isLanTlsAuthorityExpected,
+  lanConnIdHeader,
+  lanProxySecretHeader,
+  lanTagDeviceHeader,
+  requireLanTlsAuthority,
+} from "./lanTlsAuthority";
 
 export { isCloudRelayActive };
 export const getLocalDeviceId = getUniqueDeviceId;
@@ -39,7 +47,7 @@ export type MobileLinkConfig = {
   directories: string[];
   devices: MobileLinkPairedDevice[];
 };
-type Listener = { server: HttpsServer; sockets: Map<Socket, Set<string>>; tls: DirectLinkTlsCredentials };
+type Listener = { server: HttpsServer | HttpServer; sockets: Map<Socket, Set<string>>; tls: DirectLinkTlsCredentials; rustManaged?: boolean };
 type PairingState = {
   codeHash: string;
   manualCode: string;
@@ -186,26 +194,57 @@ function matchesHash(value: string, hash: string) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-function closeListener(listener?: Listener) {
+async function closeListener(listener?: Listener, stopRust = true) {
   if (!listener) return;
-  listener.server.close();
-  for (const socket of listener.sockets.keys()) socket.destroy();
+  try {
+    if (listener.rustManaged && stopRust) {
+      await requireLanTlsAuthority().stopListener("direct");
+    }
+  } finally {
+    listener.server.close();
+    for (const socket of listener.sockets.keys()) socket.destroy();
+  }
 }
 
 async function listen(app: Application, port: number) {
+  const useRustLanTls = isLanTlsAuthorityExpected();
   const tls = await ensureMobileLinkTls();
   const runtime = getRuntime(app);
   runtime.tls = tls;
   const gateway = express();
+  let upstreamSecret = "";
+  if (useRustLanTls) {
+    upstreamSecret = randomBytes(32).toString("base64url");
+    const expectedSecret = Buffer.from(upstreamSecret);
+    gateway.use((req, res, next) => {
+      const providedSecret = Buffer.from(req.get(lanProxySecretHeader) ?? "");
+      if (
+        !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") ||
+        providedSecret.length !== expectedSecret.length ||
+        !timingSafeEqual(providedSecret, expectedSecret)
+      ) {
+        return void res.sendStatus(403);
+      }
+      delete req.headers[lanProxySecretHeader];
+      delete req.headers[lanConnIdHeader];
+      delete req.headers[lanTagDeviceHeader];
+      next();
+    });
+  }
   const listener: Listener = {
-    server: createHttpsServer({ key: tls.key, cert: tls.cert, minVersion: "TLSv1.2" }, gateway),
+    server: useRustLanTls
+      ? createHttpServer(gateway)
+      : createHttpsServer({ key: tls.key, cert: tls.cert, minVersion: "TLSv1.2" }, gateway),
     sockets: new Map(),
     tls,
+    ...(useRustLanTls ? { rustManaged: true } : {}),
   };
-  listener.server.on("secureConnection", tlsSocket => {
-    listener.sockets.set(tlsSocket, new Set());
-    tlsSocket.once("close", () => listener.sockets.delete(tlsSocket));
-  });
+  if (!useRustLanTls) {
+    listener.server.on("secureConnection", tlsSocket => {
+      listener.sockets.set(tlsSocket, new Set());
+      tlsSocket.once("close", () => listener.sockets.delete(tlsSocket));
+    });
+  }
   gateway.use("/api/mobileLink/pair", express.json({ limit: "16kb" }));
   gateway.use((req, res, next) => {
     const path = posix.normalize(decodeURIComponent(new URL(req.url, "https://localhost").pathname).replaceAll("\\", "/")).toLowerCase().replace(/\/$/, "");
@@ -241,7 +280,11 @@ async function listen(app: Application, port: number) {
         devices: config.devices.map(item => (item.id === device.id ? { ...item, appVersion: nextVersion } : item)),
       });
     }
-    listener.sockets.get(req.socket)?.add(device.id);
+    if (useRustLanTls) {
+      res.setHeader(lanTagDeviceHeader, device.id);
+    } else {
+      listener.sockets.get(req.socket)?.add(device.id);
+    }
     app(req, res, next);
   });
   gateway.use((cause: unknown, _req: Request, res: Response, next: NextFunction) => {
@@ -249,6 +292,30 @@ async function listen(app: Application, port: number) {
     const body = errorFromCause(cause);
     res.status(body.code).set("Cache-Control", "no-store").json(body);
   });
+  if (useRustLanTls) {
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      listener.server.once("error", rejectPromise);
+      listener.server.listen(0, "127.0.0.1", () => {
+        listener.server.off("error", rejectPromise);
+        resolvePromise();
+      });
+    });
+    const upstreamPort = (listener.server.address() as AddressInfo).port;
+    try {
+      await requireLanTlsAuthority().startListener({
+        profile: "direct",
+        deviceId: tls.deviceId,
+        preferredPort: port,
+        allowFallbackPort: false,
+        upstreamPort,
+        upstreamSecret,
+      });
+    } catch (cause) {
+      listener.server.close();
+      throw cause;
+    }
+    return listener;
+  }
   await new Promise<void>((resolvePromise, rejectPromise) => {
     listener.server.once("error", rejectPromise);
     listener.server.listen(port, "0.0.0.0", () => {
@@ -288,7 +355,7 @@ export async function startMobileLinkRuntime(app: Application) {
   if (config.enabled && !runtime.listener) {
     const listener = await listen(app, config.port);
     if (runtime.supported) runtime.listener = listener;
-    else closeListener(listener);
+    else await closeListener(listener).catch(() => {});
   }
   if (process.env.CODA_REMOTE_SERVE === "1" && runtime.listener) {
     const status = getMobileLinkStatus(app);
@@ -308,7 +375,7 @@ export function stopMobileLinkRuntime(app: Application) {
   const runtime = getRuntime(app);
   runtime.pairing = undefined;
   runtime.lastSeen.clear();
-  closeListener(runtime.listener);
+  void closeListener(runtime.listener).catch(() => {});
   runtime.listener = undefined;
   runtime.supported = false;
   stopCloudRelay();
@@ -350,15 +417,18 @@ export async function configureMobileLink(app: Application, value: Omit<MobileLi
     runtime.pairing = undefined;
     runtime.lastSeen.clear();
     if (!value.enabled || replaceListener) {
-      closeListener(runtime.listener);
+      await closeListener(runtime.listener, !replaceListener);
       runtime.listener = listener;
+    } else if (runtime.listener?.rustManaged) {
+      // 共享范围变化时让已有流断开，下一次请求重新检查当前目录权限。
+      await requireLanTlsAuthority().disconnectListener("direct");
     } else {
       // 共享范围变化时让已有流断开，下一次请求重新检查当前目录权限。
       for (const socket of runtime.listener?.sockets.keys() ?? []) socket.destroy();
     }
     return getMobileLinkStatus(app);
   } catch (error) {
-    closeListener(listener);
+    await closeListener(listener).catch(() => {});
     throw error;
   } finally {
     runtime.changing = false;
@@ -500,8 +570,12 @@ export async function pairMobileDevice(
   const config = getMobileLinkConfig();
   const hadExisting = config.devices.some(item => item.id === clientDeviceId);
   if (hadExisting) {
-    for (const [socket, socketDevices] of runtime.listener?.sockets ?? []) {
-      if (socketDevices.has(clientDeviceId)) socket.destroy();
+    if (runtime.listener?.rustManaged) {
+      await requireLanTlsAuthority().disconnectListener("direct", clientDeviceId);
+    } else {
+      for (const [socket, socketDevices] of runtime.listener?.sockets ?? []) {
+        if (socketDevices.has(clientDeviceId)) socket.destroy();
+      }
     }
   }
   const nextDevice: MobileLinkPairedDevice = {
@@ -528,11 +602,15 @@ export async function pairMobileDevice(
   };
 }
 
-export function revokeMobileDevice(app: Application, id: string) {
+export async function revokeMobileDevice(app: Application, id: string) {
   const config = getMobileLinkConfig();
   conf.set("mobileLink", { ...config, devices: config.devices.filter(item => item.id !== id) });
   const runtime = getRuntime(app);
   if (runtime.lastPairedDeviceId === id) runtime.lastPairedDeviceId = undefined;
   runtime.lastSeen.delete(id);
-  for (const [socket, devices] of runtime.listener?.sockets ?? []) if (devices.has(id)) socket.destroy();
+  if (runtime.listener?.rustManaged) {
+    await requireLanTlsAuthority().disconnectListener("direct", id);
+  } else {
+    for (const [socket, devices] of runtime.listener?.sockets ?? []) if (devices.has(id)) socket.destroy();
+  }
 }

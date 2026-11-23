@@ -13,9 +13,9 @@
     <div class="modelDetailSection">
       <div class="sectionHeader">
         <span :id="reasoningId" class="sectionTitle">思考强度</span>
-        <el-tooltip :content="detail.reasoningHint" placement="top" :enterable="false" :showAfter="200">
+        <tooltipHint :content="detail.reasoningHint" placement="top" :enterable="false" :showAfter="200">
           <span class="reasoningHelp" tabindex="0" :aria-label="detail.reasoningHint"><icon-help-circle :size="13" aria-hidden="true" /></span>
-        </el-tooltip>
+        </tooltipHint>
       </div>
       <span v-if="!detail.reasoningOptions.length" class="reasoningNone">这个模型不支持调节思考强度</span>
       <div v-else class="reasoningLevels" role="radiogroup" :aria-labelledby="reasoningId">
@@ -70,6 +70,7 @@ import { useId } from "vue";
 import { IconHelpCircle } from "@tabler/icons-vue";
 import type { buildModelPricingRows } from "@coda/nodes-scaffold/nodeAi";
 import rangeSlider from "@/components/ui/rangeSlider.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
 
 defineProps<{
   detail: {

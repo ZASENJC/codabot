@@ -186,14 +186,13 @@
             <icon-copy :size="16" aria-hidden="true" />
             <span>复制 Card</span>
           </actionButton>
-          <el-popconfirm
+          <popConfirm
             v-if="isInstalled(selectedPlugin) && canUninstallPlugin(selectedPlugin)"
             :title="`确定卸载“${selectedPlugin.displayName}”${selectedPlugin.type === 'skill' ? '及其附属文件' : ''}吗？`"
             width="280"
             confirmButtonText="卸载"
             cancelButtonText="取消"
             confirmButtonType="danger"
-            hideIcon
             @confirm="updatePlugin(selectedPlugin, 'uninstall')">
             <template #reference>
               <actionButton
@@ -207,7 +206,7 @@
                 <span>卸载</span>
               </actionButton>
             </template>
-          </el-popconfirm>
+          </popConfirm>
         </div>
         <actionButton
           v-if="!isInstalled(selectedPlugin)"
@@ -285,6 +284,7 @@ import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
+import popConfirm from "@/components/ui/popConfirm.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import pluginConfigForm from "./pluginConfigForm.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
