@@ -1,5 +1,5 @@
 <template>
-  <span class="mentionContent"><template v-for="(part, index) in parts" :key="index"><el-tooltip v-if="part.mention" :content="sourceLabel(part.mention)" :showArrow="false"><button class="mentionTag" type="button" :aria-label="`预览 ${mentionName(part.mention)}`" @click="preview(part.mention.id)"><mentionThumbnail v-if="mentionThumbnailProps(part.mention).thumbnail" class="inlineMentionThumbnail" v-bind="mentionThumbnailProps(part.mention)" :directory="directory"><icon-at :size="13" /></mentionThumbnail><icon-at v-else :size="13" /><span class="mentionLabel">{{ mentionName(part.mention) }}</span></button></el-tooltip><template v-else>{{ part.text }}</template></template></span>
+  <span class="mentionContent"><template v-for="(part, index) in parts" :key="index"><tooltipHint v-if="part.mention" :content="sourceLabel(part.mention)"><button class="mentionTag" type="button" :aria-label="`预览 ${mentionName(part.mention)}`" @click="preview(part.mention.id)"><mentionThumbnail v-if="mentionThumbnailProps(part.mention).thumbnail" class="inlineMentionThumbnail" v-bind="mentionThumbnailProps(part.mention)" :directory="directory"><icon-at :size="13" /></mentionThumbnail><icon-at v-else :size="13" /><span class="mentionLabel">{{ mentionName(part.mention) }}</span></button></tooltipHint><template v-else>{{ part.text }}</template></template></span>
   <el-dialog v-model="previewVisible" width="520px" alignCenter appendToBody destroyOnClose>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-at /></span>
@@ -32,6 +32,7 @@ import axios from "axios";
 import { IconAt, IconFile, IconTrash } from "@tabler/icons-vue";
 import type { AgentMention } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
+import tooltipHint from "@/components/ui/tooltipHint.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { mentionName, mentionParts, mentionThumbnailProps } from "./mentionText";
 import mentionThumbnail from "./mentionThumbnail.vue";

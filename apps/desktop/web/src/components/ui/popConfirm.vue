@@ -1,0 +1,240 @@
+<template>
+  <span ref="triggerRef" class="popConfirmTrigger" @click="onTriggerClick">
+    <slot name="reference" />
+  </span>
+  <Teleport to="body">
+    <Transition name="popConfirmFade">
+      <div
+        v-if="open"
+        ref="floatingRef"
+        class="popConfirmSurface"
+        role="alertdialog"
+        aria-modal="false"
+        :aria-labelledby="titleId"
+        tabindex="-1"
+        :style="floatingStyle">
+        <p :id="titleId" class="popConfirmTitle">{{ title }}</p>
+        <div class="popConfirmActions">
+          <actionButton variant="secondary" size="compact" @click="onCancel">
+            {{ cancelButtonText }}
+          </actionButton>
+          <actionButton :variant="confirmButtonType === 'danger' ? 'danger' : 'primary'" size="compact" @click="onConfirm">
+            {{ confirmButtonText }}
+          </actionButton>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
+import actionButton from "@/components/ui/actionButton.vue";
+import {
+  acquireOverlayZIndex,
+  computeFloatingPosition,
+  observeFloating,
+  registerEscDismiss,
+  type FloatingPlacement,
+} from "@/lib/floating";
+
+const props = withDefaults(
+  defineProps<{
+    title: string;
+    width?: number | string;
+    confirmButtonText?: string;
+    cancelButtonText?: string;
+    confirmButtonType?: "primary" | "danger";
+    placement?: FloatingPlacement;
+    disabled?: boolean;
+  }>(),
+  {
+    width: 240,
+    confirmButtonText: "确定",
+    cancelButtonText: "取消",
+    confirmButtonType: "primary",
+    placement: "top",
+    disabled: false,
+  },
+);
+
+const emit = defineEmits<{
+  confirm: [];
+  cancel: [];
+}>();
+
+const titleId = useId();
+const triggerRef = ref<HTMLElement | null>(null);
+const floatingRef = ref<HTMLElement | null>(null);
+const open = ref(false);
+const position = ref({ top: 0, left: 0, transformOrigin: "bottom center" });
+const zIndex = ref(2050);
+
+let stopObserving: (() => void) | undefined;
+let unregisterEsc: (() => void) | undefined;
+let releaseZIndex: (() => void) | undefined;
+let outsideBound = false;
+
+const resolvedWidth = computed(() => {
+  if (typeof props.width === "number") return `${props.width}px`;
+  const trimmed = props.width.trim();
+  return /^\d+$/.test(trimmed) ? `${trimmed}px` : trimmed;
+});
+
+const floatingStyle = computed(() => ({
+  top: `${position.value.top}px`,
+  left: `${position.value.left}px`,
+  width: resolvedWidth.value,
+  transformOrigin: position.value.transformOrigin,
+  zIndex: zIndex.value,
+}));
+
+function restoreTriggerFocus() {
+  const focusable = triggerRef.value?.querySelector<HTMLElement>(
+    "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
+  );
+  (focusable ?? triggerRef.value)?.focus();
+}
+
+function handleOutsidePointerDown(event: PointerEvent) {
+  const target = event.target as Node | null;
+  if (!target) return;
+  if (floatingRef.value?.contains(target) || triggerRef.value?.contains(target)) return;
+  open.value = false;
+}
+
+function cleanupOverlay() {
+  stopObserving?.();
+  stopObserving = undefined;
+  unregisterEsc?.();
+  unregisterEsc = undefined;
+  releaseZIndex?.();
+  releaseZIndex = undefined;
+  if (outsideBound && typeof document !== "undefined") {
+    document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+    outsideBound = false;
+  }
+}
+
+function updatePosition() {
+  if (!triggerRef.value || !floatingRef.value) return;
+  const next = computeFloatingPosition(triggerRef.value, floatingRef.value, {
+    placement: props.placement,
+    offset: 8,
+  });
+  position.value = {
+    top: next.top,
+    left: next.left,
+    transformOrigin: next.transformOrigin,
+  };
+}
+
+function onTriggerClick(event: MouseEvent) {
+  if (props.disabled) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("[disabled], [aria-disabled='true']")) return;
+  open.value = !open.value;
+}
+
+function onConfirm() {
+  open.value = false;
+  emit("confirm");
+}
+
+function onCancel() {
+  open.value = false;
+  emit("cancel");
+}
+
+watch(
+  () => props.disabled,
+  disabled => {
+    if (disabled) open.value = false;
+  },
+);
+
+watch(open, async visible => {
+  if (!visible) {
+    cleanupOverlay();
+    return;
+  }
+  const layer = acquireOverlayZIndex();
+  zIndex.value = layer.zIndex;
+  releaseZIndex = layer.release;
+  unregisterEsc = registerEscDismiss(() => {
+    open.value = false;
+    restoreTriggerFocus();
+  });
+  if (typeof document !== "undefined" && !outsideBound) {
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    outsideBound = true;
+  }
+  await nextTick();
+  if (!open.value || !triggerRef.value || !floatingRef.value) return;
+  updatePosition();
+  stopObserving = observeFloating(triggerRef.value, floatingRef.value, updatePosition);
+});
+
+watch([() => props.placement, () => props.width, () => props.title], () => {
+  if (open.value) void nextTick(updatePosition);
+});
+
+onBeforeUnmount(() => {
+  cleanupOverlay();
+});
+</script>
+
+<style scoped lang="scss">
+.popConfirmTrigger {
+  display: inline-flex;
+  align-items: center;
+}
+
+.popConfirmSurface {
+  position: fixed;
+  box-sizing: border-box;
+  max-width: calc(100vw - 24px);
+  padding: var(--uiSpace16);
+  border: none;
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiShadowMenu);
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontSans);
+  outline: none;
+
+  .popConfirmTitle {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    overflow-wrap: anywhere;
+  }
+
+  .popConfirmActions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--uiSpace8);
+    margin-top: var(--uiSpace12);
+  }
+}
+
+.popConfirmFade-enter-active {
+  transition:
+    opacity var(--uiDurationBase) var(--uiEaseEnter),
+    transform var(--uiDurationBase) var(--uiEaseEnter);
+}
+
+.popConfirmFade-leave-active {
+  transition:
+    opacity var(--uiDurationFast) var(--uiEaseExit),
+    transform var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.popConfirmFade-enter-from,
+.popConfirmFade-leave-to {
+  opacity: 0;
+  transform: scale(0.96);
+}
+</style>
