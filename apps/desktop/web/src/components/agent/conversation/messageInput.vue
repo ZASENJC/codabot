@@ -867,7 +867,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       gap: 4px;
       padding: 4px 8px 8px;
 
-      > :is(.el-button, .actionButton):not(.sendButton) {
+      > .actionButton:not(.sendButton) {
         width: 28px;
         height: 28px;
         margin-left: 0;
@@ -889,10 +889,6 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         margin: 0;
         padding: 0;
         border-radius: var(--uiRadiusFull);
-
-        &.is-text {
-          background-color: transparent;
-        }
       }
 
       .voiceButton {
@@ -965,7 +961,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       .senderActions {
         flex-wrap: wrap;
         gap: 4px;
-        > :is(.el-button, .actionButton):not(.sendButton), .contextButton, .voiceButton, .sendButton {
+        > .actionButton:not(.sendButton), .contextButton, .voiceButton, .sendButton {
           width: 40px;
           height: 40px;
           flex-shrink: 0;
@@ -1073,16 +1069,11 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
           height: 40px;
         }
       }
-      .senderActions > :is(.el-button, .actionButton) {
+      .senderActions > .actionButton {
         width: 44px;
         height: 44px;
         margin: 0;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
-
-        &.el-button:active:not(:disabled) {
-          transform: scale(0.92);
-          transition-duration: var(--uiDurationInstant);
-        }
       }
       // 只缩放图标；紧凑输入栏的按钮在按住时仍有完整的触控区。
       .mobileAddButton, .senderActions > .actionButton {

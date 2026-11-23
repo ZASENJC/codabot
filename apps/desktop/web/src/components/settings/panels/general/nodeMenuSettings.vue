@@ -54,19 +54,18 @@
                 <span v-if="item.type && disabledTypes.has(item.type)" class="settingTag itemStatus" title="已停用">停用</span>
               </button>
               <div class="rowActions" @dragstart.stop.prevent>
-                <el-popover
+                <popoverPanel
                   :visible="editingId === item.id"
                   trigger="click"
                   placement="bottom-end"
                   :width="260"
-                  :showArrow="false"
-                  :persistent="false"
-                  :hideAfter="0"
                   :popperStyle="{ padding: 'var(--uiSpace12)', borderRadius: 'var(--uiRadiusMd)' }"
+                  panelLabel="编辑菜单项"
+                  @click.stop
                   @update:visible="visible => setEditingVisible(item.id, visible)"
                   @afterEnter="focusName">
                   <template #reference>
-                    <button class="rowAction" type="button" :aria-label="`编辑${item.label}`" title="编辑" @click.stop>
+                    <button class="rowAction" type="button" :aria-label="`编辑${item.label}`" title="编辑">
                       <icon-edit :size="14" aria-hidden="true" />
                     </button>
                   </template>
@@ -85,7 +84,7 @@
                         @keydown.enter.prevent="renameItem" />
                     </label>
                   </div>
-                </el-popover>
+                </popoverPanel>
                 <button
                   class="rowAction visibilityButton"
                   :class="{ isHidden: item.hidden }"
@@ -129,6 +128,7 @@ import { IconBox, IconFolder, IconFolderOpen, IconFolderMinus, IconRestore, Icon
 import { normalizeNodeMenu, resolveNodeMenu, serializeNodeMenu, type NodeMenuItem } from "@coda/contracts/nodeMenu";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 
 type MenuEntry = { item: NodeMenuItem; parentId: string; depth: number; siblings: NodeMenuItem[]; index: number; path: string[] };
 type MenuColumn = { id: string; depth: number; label: string; items: NodeMenuItem[] };

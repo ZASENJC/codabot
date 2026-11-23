@@ -1,18 +1,18 @@
 <template>
-  <el-popover
+  <popoverPanel
     ref="popoverRef"
     v-model:visible="visible"
+    :disabled="disabled"
     :trigger="touchInput ? 'click' : 'hover'"
     placement="top-end"
     :width="280"
     :offset="10"
-    :showArrow="false"
-    :popperOptions="popperOptions"
-    popperClass="agentContextPopover">
+    popperClass="agentContextPopover"
+    panelLabel="上下文用量">
     <template #reference>
-      <el-button class="contextButton" text circle :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量" @pointerdown="touchInput && $event.preventDefault()">
+      <actionButton class="contextButton" iconOnly compactTouch :disabled="disabled" :aria-label="usage?.tokens == null ? '查看上下文用量，暂无数据' : `查看上下文用量，已使用 ${contextPercent.toFixed(1)}%`" title="查看上下文用量" @pointerdown="touchInput && $event.preventDefault()">
         <progressBar type="circle" :width="15" :strokeWidth="1.5" :percentage="Math.min(100, contextPercent)" :color="contextColor" :showText="false" aria-hidden="true" />
-      </el-button>
+      </actionButton>
     </template>
     <div class="contextUsage">
       <div class="contextHeader"><span>上下文用量</span><span class="contextHint">估算</span></div>
@@ -32,27 +32,22 @@
         <div v-if="stats.tokensPerSecond !== undefined" class="contextTokens"><span>生成速度</span><span>{{ stats.tokensPerSecond.toFixed(1) }} tok/s</span></div>
       </div>
     </div>
-  </el-popover>
+  </popoverPanel>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import type { ElPopover } from "element-plus";
 import type { AgentContext, AgentStats } from "@coda/contracts/agent/types";
 import { touchInput } from "@/lib/viewport";
+import actionButton from "@/components/ui/actionButton.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import progressBar from "@/components/ui/progressBar.vue";
 
 const props = defineProps<{ usage?: AgentContext; stats?: AgentStats; contextWindow: number; disabled: boolean }>();
 const visible = defineModel<boolean>("visible", { default: false });
-const popoverRef = ref<InstanceType<typeof ElPopover>>();
-const popperOptions = {
-  modifiers: [
-    { name: "flip", options: { padding: 12 } },
-    { name: "preventOverflow", options: { padding: 12, tether: false } },
-  ],
-};
+const popoverRef = ref<InstanceType<typeof popoverPanel>>();
 function syncPopper() {
-  if (visible.value) void popoverRef.value?.popperRef?.popperInstanceRef?.update();
+  if (visible.value) popoverRef.value?.updatePosition();
 }
 onMounted(() => window.addEventListener("coda:viewport-resize", syncPopper));
 onBeforeUnmount(() => window.removeEventListener("coda:viewport-resize", syncPopper));

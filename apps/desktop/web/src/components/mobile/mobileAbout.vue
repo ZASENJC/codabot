@@ -19,10 +19,10 @@
       <p class="aboutContact">
         <a :href="qqLink" target="_blank" rel="noopener noreferrer"><span class="srText">{{ texts.qq }}</span><span aria-hidden="true">{{ shown.qq }}</span></a>
         <span class="aboutDot" aria-hidden="true">·</span>
-        <el-popover trigger="click" placement="top" title="QQ 扫码加入交流群" :width="240">
+        <popoverPanel trigger="click" placement="top" title="QQ 扫码加入交流群" :width="240">
           <template #reference><button type="button" class="aboutQrButton">二维码</button></template>
           <img class="aboutQr" :src="qqCommunityQr" width="597" height="685" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
-        </el-popover>
+        </popoverPanel>
       </p>
       <p class="aboutContact">
         <a :href="siteLink" target="_blank" rel="noopener noreferrer"><span class="srText">官网 {{ texts.site }}</span><span aria-hidden="true">{{ shown.site }}</span></a>
@@ -38,6 +38,7 @@ import { haptic } from "@/lib/haptics";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { glyphRamp, loadGlyphFigure, sampleGlyphFigure } from "@/lib/glyphFigure";
 import { darkTheme } from "@/stores/settings";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 
 // 手机「关于 Coda」：官网首屏同款的 Coda 线稿字符画（沿用 apps/site 的 glyphTide figure 采样规则；手机不挂 WebGL 潮汐，用 2D 画布静态绘制），
 // 下面是名字与标语，页脚是版本与联系方式。按住页面时字符画与文字持续乱码，松开后逐字归位；减弱动效时不播放。
@@ -331,8 +332,10 @@ $serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC"
     a, .aboutQrButton {
       display: inline-flex;
       align-items: center;
-      min-height: 32px;
-      padding: 0 var(--uiSpace4);
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 var(--uiSpace8);
       border: 0;
       border-radius: var(--uiRadiusSm);
       background: transparent;

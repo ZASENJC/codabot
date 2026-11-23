@@ -11,15 +11,15 @@
     @click="openUpdateDialog">
     <icon-cloud-download :size="20" aria-hidden="true" />
   </button>
-  <el-popover v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :showArrow="false" popperClass="userMenuPopper" @show="onMenuShow" @hide="flyout = []">
+  <popoverPanel v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="userMenuPopper" panelLabel="用户菜单" @show="onMenuShow" @hide="flyout = []">
     <template #reference>
-      <button type="button" class="userButton floatButton" :class="{ noModeSwitch: !workbenchAvailable }" :aria-label="buttonLabel" :title="buttonLabel" aria-haspopup="true" :aria-expanded="open">
+      <button type="button" class="userButton floatButton" :class="{ noModeSwitch: !workbenchAvailable }" :aria-label="buttonLabel" :title="buttonLabel">
         <img v-if="showCustomAvatar" class="userAvatarImg" :src="avatarUrl!" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
         <span v-else-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
       </button>
     </template>
-    <nav class="userMenu" aria-label="用户菜单" @keydown.esc.stop="open = false">
+    <nav class="userMenu" aria-label="用户菜单">
       <component
         :is="entitlement?.rechargeUrl ? 'a' : 'div'"
         v-if="showQuota"
@@ -101,7 +101,7 @@
         </button>
       </template>
     </nav>
-  </el-popover>
+  </popoverPanel>
   <!-- Coda 上按需挂载；Work 首页常驻，登录提示等全局事件要能打开它。挂到工作台时由宿主提供 settings 实例。 -->
   <settings v-if="!externalSettings && (settingsMounted || !coda)" v-model="settingsVisible" :coda="coda" :panel="settingsPanel" @closed="settingsMounted = false; settingsPanel = undefined" />
   <el-dialog v-if="hasAccountEntry" v-model="accountVisible" class="accountLoginDialog" width="420px" alignCenter appendToBody>
@@ -129,6 +129,7 @@ import {
 import { openFeedback } from "@/lib/feedback";
 import type { SiteEntitlement } from "@coda/identity/types";
 import qqCommunityQr from "@/assets/qqCommunity.png";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import settings from "@/components/settings/index.vue";
 import accountPanel from "@/components/settings/panels/account.vue";
 import webAccount from "@/components/webAccount.vue";
@@ -524,10 +525,8 @@ onBeforeUnmount(() => {
   }
 }
 
-:global(.userMenuPopper.el-popover.el-popper) { padding: var(--uiSpace6); }
-
 @media (max-width: 640px), (hover: none) and (pointer: coarse) {
-  :global(.userMenuPopper.el-popover.el-popper) {
+  :global(.popoverSurface.userMenuPopper) {
     width: min(280px, calc(100vw - 24px)) !important;
     max-height: calc(var(--appHeight) - 124px);
     overflow-y: auto;

@@ -183,15 +183,15 @@
             <icon-circle-check class="successIcon" :size="16" aria-hidden="true" />
             <span>连接成功</span>
             <span class="settingTag">{{ testResult.tools.length }} 个工具</span>
-            <el-popover v-if="testResult.tools.length" placement="top-start" :width="300" trigger="click" :showArrow="false">
-              <template #reference><el-button type="primary" link>查看工具</el-button></template>
+            <popoverPanel v-if="testResult.tools.length" placement="top-start" :width="300" trigger="click" panelLabel="工具列表">
+              <template #reference><button type="button" class="viewToolsButton">查看工具</button></template>
               <div class="toolList">
                 <div v-for="tool in testResult.tools" :key="tool.name" class="toolItem">
                   <div class="toolName">{{ tool.name }}</div>
                   <p v-if="tool.description" class="toolDescription">{{ tool.description }}</p>
                 </div>
               </div>
-            </el-popover>
+            </popoverPanel>
           </template>
         </div>
       </div>
@@ -228,6 +228,7 @@ import disclosureSection from "@/components/ui/disclosureSection.vue";
 import formField from "@/components/ui/formField.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import segmentedRadio from "@/components/ui/segmentedRadio.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
@@ -697,6 +698,45 @@ async function removeServer(server: McpServerConfig) {
       min-width: 0;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
+    }
+
+    .viewToolsButton {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      padding: var(--uiSpace2) var(--uiSpace6);
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiBrandText);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: var(--uiLineBodySm);
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiBrandTint);
+      }
+
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiBrandTintStrong);
+      }
+
+      @media (max-width: 640px), (pointer: coarse) {
+        &::before {
+          position: absolute;
+          top: 50%;
+          left: 50%;
+          width: max(100%, 44px);
+          height: max(100%, 44px);
+          transform: translate(-50%, -50%);
+          content: "";
+        }
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {

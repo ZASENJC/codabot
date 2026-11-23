@@ -18,12 +18,12 @@
       <span class="conversationTitle" :class="{ readOnly: parentFile }" :title="name" :tabindex="sessionFile && !parentFile ? 0 : -1" @dblclick="editName" @keydown.enter.prevent="editName">{{ name }}</span>
     </span>
     <div class="menuActions">
-      <el-popover v-if="subAgents?.length" v-model:visible="subAgentsVisible" trigger="click" placement="bottom-end" :width="340" :showArrow="false" :popperStyle="{ maxWidth: 'calc(100vw - 24px)' }">
+      <popoverPanel v-if="subAgents?.length" v-model:visible="subAgentsVisible" trigger="click" placement="bottom-end" :width="340" :popperStyle="{ maxWidth: 'calc(100vw - 24px)' }" panelLabel="子 Agent">
         <template #reference>
-          <el-button class="subAgentTrigger" text circle :aria-label="`子 Agent，共 ${subAgents.length} 个`" :aria-expanded="subAgentsVisible" title="子 Agent">
-            <icon-users-group :size="16" />
+          <actionButton class="menuAction subAgentTrigger" iconOnly compactTouch :aria-label="`子 Agent，共 ${subAgents.length} 个`" title="子 Agent">
+            <icon-users-group :size="16" aria-hidden="true" />
             <span class="subAgentCount" aria-hidden="true">{{ subAgents.length }}</span>
-          </el-button>
+          </actionButton>
         </template>
         <div class="subAgentMenu">
           <div class="subAgentHeader">子 Agent <span>{{ subAgents.length }}</span></div>
@@ -45,11 +45,13 @@
             </li>
           </ul>
         </div>
-      </el-popover>
+      </popoverPanel>
       <actionButton v-if="!parentFile" class="menuAction" iconOnly compactTouch aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" aria-hidden="true" /></actionButton>
-      <el-popover v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-end" :width="280" :showArrow="false" @show="emit('history')">
+      <popoverPanel v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-end" :width="280" panelLabel="历史对话" @show="emit('history')">
         <template #reference>
-          <el-button text circle :loading="loading" :icon="IconHistory" :aria-expanded="historyVisible" aria-label="历史对话" title="历史对话" />
+          <actionButton class="menuAction" iconOnly compactTouch :loading="loading" aria-label="历史对话" title="历史对话">
+            <icon-history :size="16" aria-hidden="true" />
+          </actionButton>
         </template>
         <div class="historyList" role="group" aria-label="历史对话">
           <p v-if="!history.length" class="historyTips" role="status">{{ loading ? "正在加载对话…" : "暂无历史对话，点击“新建对话”开始。" }}</p>
@@ -76,7 +78,7 @@
             </actionButton>
           </div>
         </div>
-      </el-popover>
+      </popoverPanel>
       <actionButton v-if="scope.kind === 'project'" class="menuAction" iconOnly compactTouch :loading="configLoading" aria-label="媒体生成控制" title="媒体生成控制" @click="openMediaConfig">
         <icon-adjustments-horizontal :size="16" aria-hidden="true" />
       </actionButton>
@@ -94,6 +96,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import type { AgentHistory } from "./types";
 import type { AgentSubAgent } from "@coda/contracts/agent/types";
 import actionButton from "@/components/ui/actionButton.vue";
+import popoverPanel from "@/components/ui/popoverPanel.vue";
 import textInput from "@/components/ui/textInput.vue";
 import pluginConfigDialog from "@/components/settings/panels/pluginMarket/pluginConfigDialog.vue";
 import type { Plugin } from "@/components/settings/panels/pluginMarket/types";
@@ -255,21 +258,6 @@ async function renameHistory(item: AgentHistory) {
     .menuAction {
       width: 28px;
       height: 28px;
-    }
-
-    :deep(.el-button) {
-      width: 28px;
-      height: 28px;
-      margin: 0;
-      padding: 0;
-      border-radius: var(--uiRadiusFull);
-      color: var(--uiTextSecondary);
-      .el-icon { font-size: 16px; }
-
-      &:hover:not(:disabled) {
-        background: var(--uiFillDefault);
-        color: var(--uiTextPrimary);
-      }
     }
   }
 }
