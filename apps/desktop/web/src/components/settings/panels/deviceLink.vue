@@ -362,9 +362,15 @@
             <div class="settingRowTitle">电脑地址</div>
           </div>
           <div class="settingRowControl">
-            <el-select v-if="(status?.addresses.length ?? 0) > 1" v-model="selectedAddress" class="addressSelect" :disabled="busy || !status" aria-label="局域网地址">
-              <el-option v-for="address in status?.addresses ?? []" :key="address" :label="address" :value="address" />
-            </el-select>
+            <selectBox
+              v-if="(status?.addresses.length ?? 0) > 1"
+              :modelValue="selectedAddress"
+              class="addressSelect"
+              :disabled="busy || !status"
+              aria-label="局域网地址"
+              @update:modelValue="value => (selectedAddress = String(value))">
+              <selectOption v-for="address in status?.addresses ?? []" :key="address" :label="address" :value="address" />
+            </selectBox>
             <code v-else class="codeText" dir="ltr">{{ selectedAddress || "未找到可用地址" }}</code>
           </div>
         </div>
@@ -435,6 +441,8 @@ import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";

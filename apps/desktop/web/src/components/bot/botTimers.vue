@@ -37,9 +37,9 @@
         <span>分钟检查一次，有新变化才汇报</span>
       </div>
       <span class="fieldLabel">执行模型</span>
-      <el-select v-model="draft.modelId" filterable defaultFirstOption :filterMethod="onTimerModelFilter" :noDataText="timerModelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :disabled="saving" aria-label="例行任务执行模型" @keydown.esc.capture="timerModelQuery = ''" @visibleChange="onTimerModelVisibleChange">
-        <el-option v-for="model in filteredTimerModels" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
-      </el-select>
+      <selectBox v-model="draft.modelId" filterable defaultFirstOption :filterMethod="onTimerModelFilter" :noDataText="timerModelQuery.trim() ? '没有匹配的模型' : '暂无可用模型'" noMatchText="没有匹配的模型" :disabled="saving" aria-label="例行任务执行模型" @keydown.esc.capture="timerModelQuery = ''" @visibleChange="onTimerModelVisibleChange">
+        <selectOption v-for="model in filteredTimerModels" :key="model.modelId" :value="model.modelId" :label="`${model.providerLabel} · ${model.label}`" />
+      </selectBox>
     </form>
     <ul v-else-if="bot.timers.length" class="timerList">
       <li v-for="timer in bot.timers" :key="timer.id" class="timerItem">
@@ -76,6 +76,8 @@ import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import numberInput from "@/components/ui/numberInput.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";

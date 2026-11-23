@@ -8,7 +8,7 @@ const bridge = isMobile ? (window as Window & { codaNative?: { haptic?: (kind: H
 // 用户真实点到的可交互元素才反馈；程序触发的 click（如系统返回时代点关闭按钮）不重复反馈。
 const interactive = [
   "button", "a[href]", "summary", "input[type='checkbox']", "[role='button']", "[role='radio']", "[role='switch']", "[role='checkbox']", "[role='menuitem']", "[role='option']",
-  "[role='tab']", ".el-switch", ".el-checkbox", ".el-radio", ".el-select__wrapper", ".dropdownItem", ".el-dropdown-menu__item", ".el-select-dropdown__item",
+  "[role='tab']", ".el-switch", ".el-checkbox", ".el-radio", ".selectTrigger", ".selectOption", ".el-select__wrapper", ".dropdownItem", ".el-dropdown-menu__item", ".el-select-dropdown__item",
 ].join(",");
 // 点在遮罩本身上（不是里面的内容）会收起浮窗，同样算一次点按：设置卡片、底部弹层、确认框与手机模型面板。
 const scrims = ".mobileSheetLayer, .el-overlay-dialog, .el-overlay-message-box, .mobileModelSplitOverlay";

@@ -93,10 +93,15 @@
             <div class="settingRowDesc">{{ selectedInstaller.description }}</div>
           </div>
           <div class="settingRowControl">
-            <el-select v-model="installType" class="typeSelect" :disabled="!!installing" aria-label="安装插件类型">
-              <el-option v-for="(item, type) in installTypes" :key="type" :label="item.label" :value="type" />
-              <el-option label="Agent（暂未开放）" value="agent" disabled />
-            </el-select>
+            <selectBox
+              :modelValue="installType"
+              class="typeSelect"
+              :disabled="!!installing"
+              aria-label="安装插件类型"
+              @update:modelValue="value => (installType = value as keyof typeof installTypes)">
+              <selectOption v-for="(item, type) in installTypes" :key="type" :label="item.label" :value="type" />
+              <selectOption label="Agent（暂未开放）" value="agent" disabled />
+            </selectBox>
             <input ref="fileInput" class="fileInput" type="file" :accept="selectedInstaller.accept" @change="installFile" />
             <actionButton variant="secondary" size="medium" compactTouch :loading="installing === 'file'" :disabled="!!installing" @click="fileInput?.click()">
               <icon-file-upload v-if="installing !== 'file'" :size="16" aria-hidden="true" />
@@ -217,6 +222,8 @@ import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, Ic
 import actionButton from "@/components/ui/actionButton.vue";
 import checkBox from "@/components/ui/checkBox.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 
 const developerStore = useDeveloperStore();
 const router = useRouter();

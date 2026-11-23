@@ -35,9 +35,9 @@
             <component :is="option.icon" :size="16" aria-hidden="true" />{{ option.label }}
           </button>
         </div>
-        <el-select ref="modelSelect" v-model="modelId" class="modelSelect" popperClass="mobileStudioModelPopper" placeholder="选择模型" aria-label="模型" placement="top-end" :fallbackPlacements="['top-end', 'bottom-end']" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" @change="onModelChange" @visibleChange="onSelectVisibleChange">
-          <el-option v-for="model in modelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
-        </el-select>
+        <selectBox ref="modelSelect" v-model="modelId" class="modelSelect" popperClass="mobileStudioModelPopper" placeholder="选择模型" aria-label="模型" placement="top-end" :fallbackPlacements="['top-end', 'bottom-end']" :disabled="sending || !modelChoices.length" noDataText="暂无可用模型" @change="onModelChange" @visibleChange="onSelectVisibleChange">
+          <selectOption v-for="model in modelChoices" :key="model.modelId" :label="model.label" :value="model.modelId" />
+        </selectBox>
       </div>
       <div class="inputBar">
         <textarea ref="input" v-model="prompt" class="promptInput" rows="1" maxlength="8000" :placeholder="placeholders[mode]" aria-label="描述" :disabled="sending || leaving || sessionSaving || !draftReady" @input="onPromptInput" />
@@ -92,12 +92,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import axios from "axios";
-import { ElMessage, ElMessageBox, type ElSelect } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, IconMusic, IconPencil, IconPhoto, IconPlus, IconSparkles, IconStack2, IconTrash } from "@tabler/icons-vue";
 import { musicInputSchema } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { TextSnapshot } from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
@@ -170,7 +172,7 @@ const localStateReady = ref(false);
 const boundDraftKeyRef = ref("");
 const savedModels = ref<Partial<Record<Mode, string>>>({});
 const studioRoot = ref<HTMLElement>();
-const modelSelect = ref<InstanceType<typeof ElSelect>>();
+const modelSelect = ref<InstanceType<typeof selectBox>>();
 const timeline = ref<HTMLElement>();
 const input = ref<HTMLTextAreaElement>();
 const activeSession = computed(() => sessions.value?.sessions.find(session => session.id === sessions.value!.activeId));
@@ -432,7 +434,7 @@ function syncSelectPopper() {
   if (popperFrame) return;
   popperFrame = requestAnimationFrame(() => {
     popperFrame = 0;
-    modelSelect.value?.tooltipRef?.updatePopper?.();
+    modelSelect.value?.updatePosition();
   });
 }
 
@@ -1340,7 +1342,7 @@ watch(() => [directory, backend.value], () => {
       flex: 1;
       min-width: 0;
 
-      :deep(.el-select__wrapper) { min-height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); }
+      :deep(.selectTrigger) { min-height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); }
     }
 
     .inputBar {

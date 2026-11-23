@@ -109,9 +109,9 @@
     </template>
     <template v-else>
       <div class="modelSelectHost" @keydown.capture="handleSelectKeydown">
-        <el-select
+        <selectBox
           ref="selectRef"
-          v-model="selectedModel"
+          :modelValue="selectedModel"
           class="modelSelectInput"
           filterable
           defaultFirstOption
@@ -119,12 +119,12 @@
           fitInputWidth
           :disabled="disabled"
           :placeholder="modelOpen ? '搜索模型…' : '选择模型'"
-          aria-label="选择模型"
+          ariaLabel="选择模型"
           :noDataText="isSearching ? '没有匹配的模型' : '当前站点没有可用模型'"
           noMatchText="没有匹配的模型"
           placement="top-start"
-          :popperOptions="selectPopperOptions"
           :popperClass="`codaModelSelectPopper ${popperId}`"
+          @update:modelValue="selectedModel = String($event)"
           @change="handleModelChange"
           @visibleChange="handleVisibleChange">
           <template #prefix>
@@ -140,7 +140,7 @@
             </span>
           </template>
           <template v-if="isSearching">
-            <el-option
+            <selectOption
               v-for="entry in rankedModels"
               :key="entry.model.id"
               :label="entry.model.label"
@@ -163,11 +163,11 @@
                   <span :class="{ isDiscounted: ratioLabels.get(entry.model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(entry.model.modelId)!.current }}</span>
                 </span>
               </div>
-            </el-option>
+            </selectOption>
           </template>
           <template v-else>
-            <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
-              <el-option
+            <selectGroup v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+              <selectOption
                 v-for="model in provider.models"
                 :key="model.id"
                 :label="model.label"
@@ -185,10 +185,10 @@
                     <span :class="{ isDiscounted: ratioLabels.get(model.modelId)!.original }" aria-hidden="true">{{ ratioLabels.get(model.modelId)!.current }}</span>
                   </span>
                 </div>
-              </el-option>
-            </el-option-group>
+              </selectOption>
+            </selectGroup>
           </template>
-        </el-select>
+        </selectBox>
       </div>
       <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
       <!-- 侧边详情挂在下拉弹层内，点档位、拖滑动条都算弹层内操作，下拉框不会收起。 -->
@@ -198,7 +198,7 @@
         :virtualRef="activeRowEl"
         virtualTriggering
         trigger="manual"
-        :appendTo="`.el-popper.${popperId}`"
+        :appendTo="`.selectPopper.${popperId}`"
         placement="left-start"
         :fallbackPlacements="['right-start', 'left-start']"
         :offset="10"
@@ -221,7 +221,6 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
-import type { ElSelect } from "element-plus";
 import { IconChevronDown, IconSearch, IconSparkles, IconX } from "@tabler/icons-vue";
 import { modelIcon } from "@coda/model-icons";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -230,6 +229,9 @@ import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel
 import { filterAndRankModels, highlightModelText, suggestModelCompletion } from "@/lib/modelSearch";
 import { isMobile } from "@/lib/platform";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
+import selectBox, { type SelectValue } from "@/components/ui/selectBox.vue";
+import selectGroup from "@/components/ui/selectGroup.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import modelDetails from "./modelDetails.vue";
 
 const selectedModel = defineModel<string>({ default: "" });
@@ -248,10 +250,9 @@ const popperId = `codaModelPopper${useId().replace(/[^\w-]/g, "")}`;
 const tokenStep = 1024;
 const rootRef = ref<HTMLElement>();
 const modelOpen = ref(false);
-const selectRef = ref<InstanceType<typeof ElSelect>>();
+const selectRef = ref<InstanceType<typeof selectBox>>();
 const selectedTextRef = ref<HTMLElement>();
 const detailPanelRef = ref<HTMLElement>();
-const selectPopperOptions = { strategy: "fixed" as const };
 const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "极致" };
 const reasoningHint = "思考越深，回答前想得越久，速度更慢、用量更多；默认按模型自身设置。";
 const modelGroups = aiModelGroups;
@@ -463,7 +464,7 @@ function showDetail(model: ResolvedAiModel, event: MouseEvent) {
   cancelHideDetail();
   const target = event.currentTarget as HTMLElement | null;
   updateOverflowElement(target?.querySelector<HTMLElement>(".modelScrollText"));
-  activeRowEl.value = target?.closest<HTMLElement>(".el-select-dropdown__item") ?? target ?? undefined;
+  activeRowEl.value = target?.closest<HTMLElement>(".selectOption") ?? target ?? undefined;
   hoveredModel.value = model;
   detailVisible.value = true;
 }
@@ -506,7 +507,7 @@ function handleFilter(query: string) {
       detailVisible.value = false;
       activeRowEl.value = undefined;
     }
-    selectRef.value?.tooltipRef?.updatePopper?.();
+    selectRef.value?.updatePosition();
     refreshOverflowAnimations();
   });
 }
@@ -535,13 +536,13 @@ function scheduleHideDetail() {
   }, 80);
 }
 
-function handleModelChange(value: string) {
+function handleModelChange(value: SelectValue) {
   searchQuery.value = "";
-  pickModel(readNodeModelId(value), { thinkingLevel: "", contextWindow: undefined, maxOutputTokens: undefined });
+  pickModel(readNodeModelId(String(value)), { thinkingLevel: "", contextWindow: undefined, maxOutputTokens: undefined });
   void nextTick(refreshOverflowAnimations);
 }
 
-// Element 选完后把焦点留在选择框；compact 下放开焦点，鼠标离开后才能收回图标。
+// 选完后焦点会留在选择框；compact 下放开焦点，鼠标离开后才能收回图标。
 async function releaseCompactFocus() {
   await nextTick();
   if (!props.compact || modelOpen.value) return;
@@ -637,7 +638,7 @@ onBeforeUnmount(() => {
     width: 100%;
     min-width: 0;
 
-    .el-select__wrapper {
+    .selectTrigger {
       min-height: 28px;
       padding: 0 8px;
       gap: 6px;
@@ -645,70 +646,45 @@ onBeforeUnmount(() => {
       box-shadow: none;
       border-radius: var(--uiRadiusFull);
 
-      &:hover:not(.is-disabled) {
-        background: var(--el-fill-color-light);
+      &:hover:not(.isDisabled):not(.isOpen):not(.isFocused) {
+        background: var(--uiFillSubtle);
       }
 
-      &.is-focused {
+      &.isOpen:not(.isDisabled),
+      &.isFocused:not(.isDisabled),
+      &:focus-within:not(.isDisabled) {
         background: var(--uiBgElevated);
         box-shadow: var(--uiShadowNode);
       }
     }
 
-    .el-select__prefix {
+    .selectPrefix {
       flex-shrink: 0;
       color: var(--uiTextSecondary);
     }
 
-    .el-select__selection {
+    .selectValueArea {
       flex: 1;
-      flex-wrap: nowrap;
       min-width: 0;
       overflow: hidden;
       isolation: isolate;
     }
 
-    .el-select__input-wrapper {
-      position: relative;
-      z-index: 1;
-      flex: 1;
-      min-width: 0;
-
-      &.is-hidden {
-        position: absolute;
-        opacity: 0;
-        z-index: -1;
-      }
-    }
-
-    .el-select__input {
+    .selectInput {
       width: 100%;
       min-width: 0;
       color: var(--uiTextPrimary);
     }
 
-    .el-select__selected-item.el-select__placeholder {
-      position: absolute;
-      inset-inline: 0;
-      top: 50%;
-      transform: translateY(-50%);
-      z-index: 0;
-      display: block;
-      width: 100%;
-      min-width: 0;
-      color: var(--el-text-color-regular);
+    .selectDisplay {
       overflow: hidden;
       text-overflow: clip;
       white-space: nowrap;
-      pointer-events: none;
-
-      &.is-transparent {
-        color: var(--uiTextTertiary);
-      }
 
       .modelSelectLabel {
         display: block;
         width: 100%;
+        min-width: 0;
         overflow: hidden;
         text-overflow: clip;
         white-space: nowrap;
@@ -745,15 +721,17 @@ onBeforeUnmount(() => {
     clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
   }
 
-  .modelSelectInput .el-select__wrapper {
+  .modelSelectInput .selectTrigger {
     gap: 8px;
     min-height: 32px;
     padding: 0 8px;
     background: transparent;
     box-shadow: none;
 
-    &:hover:not(.is-disabled),
-    &.is-focused {
+    &:hover:not(.isDisabled):not(.isOpen):not(.isFocused),
+    &.isOpen:not(.isDisabled),
+    &.isFocused:not(.isDisabled),
+    &:focus-within:not(.isDisabled) {
       background: transparent;
       box-shadow: none;
     }
@@ -763,24 +741,26 @@ onBeforeUnmount(() => {
   @media (max-width: 640px) {
     height: 40px;
     clip-path: inset(0 calc(100% - 40px) 0 0 round var(--uiRadiusFull));
-    .modelSelectInput .el-select__wrapper { min-height: 40px; padding-inline: 12px; }
+    .modelSelectInput .selectTrigger { min-height: 40px; padding-inline: 12px; }
   }
 }
 
 .formField .modelPopover {
   width: 100%;
 
-  .modelSelectInput .el-select__wrapper {
+  .modelSelectInput .selectTrigger {
     min-height: 32px;
     padding: 4px 12px;
     background: var(--uiFillDefault);
     box-shadow: none;
 
-    &:hover:not(.is-disabled) {
+    &:hover:not(.isDisabled):not(.isOpen):not(.isFocused) {
       background: var(--uiFillStrong);
     }
 
-    &.is-focused {
+    &.isOpen:not(.isDisabled),
+    &.isFocused:not(.isDisabled),
+    &:focus-within:not(.isDisabled) {
       background: var(--uiBgElevated);
       box-shadow: var(--uiShadowNode);
     }
@@ -788,19 +768,19 @@ onBeforeUnmount(() => {
 }
 
 .codaModelSelectPopper {
-  .el-select-dropdown {
+  .selectList {
     max-width: 100%;
   }
 
-  .el-select-group__title {
+  .selectGroupTitle {
     display: flex;
     align-items: center;
-    height: 28px !important;
-    padding-inline: var(--uiMenuItemPaddingX) !important;
-    font-size: var(--uiFontCaption) !important;
-    line-height: var(--uiLineCaption) !important;
+    height: 28px;
+    padding-inline: var(--uiMenuItemPaddingX);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
     font-weight: 500;
-    color: var(--uiTextTertiary) !important;
+    color: var(--uiTextTertiary);
     overflow-x: auto;
     overflow-y: hidden;
     white-space: nowrap;
@@ -812,9 +792,13 @@ onBeforeUnmount(() => {
     }
   }
 
-  .el-select-dropdown__item {
+  .selectOption {
     overflow: hidden;
     text-overflow: clip;
+
+    .selectOptionContent {
+      text-overflow: clip;
+    }
 
     .modelOptionRow {
       display: flex;

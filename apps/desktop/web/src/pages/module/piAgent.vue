@@ -14,7 +14,7 @@
       </div>
       <div class="headerRight">
         <template v-if="!embedded">
-          <el-select
+          <selectBox
             v-if="projectList.length"
             :modelValue="currentDirectory"
             size="small"
@@ -23,16 +23,16 @@
             class="projectSelect"
             aria-label="选择项目文件夹"
             :disabled="switchingDirectory"
-            @change="selectProjectDirectory">
-            <el-option
+            @change="selectProjectDirectory(String($event))">
+            <selectOption
               v-for="item in projectList"
               :key="item.directory"
               :label="item.name"
               :value="item.directory">
               <span class="projectOptionName">{{ item.name }}</span>
               <span class="projectOptionPath">{{ item.directory }}</span>
-            </el-option>
-          </el-select>
+            </selectOption>
+          </selectBox>
           <button
             class="iconActionButton"
             type="button"
@@ -88,6 +88,8 @@ import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
 import harnessPicker from "@/components/harnessPicker.vue";
 import actionButton from "@/components/ui/actionButton.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import type { LocalHarness } from "@/lib/codaWork";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 import { useWorkspaceStore } from "@/stores/workspace";

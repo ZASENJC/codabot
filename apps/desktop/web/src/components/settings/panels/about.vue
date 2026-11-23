@@ -16,16 +16,16 @@
         </div>
       </div>
       <div class="settingRowControl">
-        <el-select :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="saveUpdateSource">
+        <selectBox :modelValue="updateSource" class="updateSourceSelect" aria-label="更新源" :disabled="working || sourceSaving" @change="value => saveUpdateSource(String(value))">
           <template #prefix>
             <icon-brand-github v-if="updateSource === 'github'" :size="14" aria-hidden="true" />
             <icon-world v-else :size="14" aria-hidden="true" />
           </template>
-          <el-option label="自动选择" value="auto" />
-          <el-option label="官方源" value="official" />
-          <el-option label="GitHub" value="github" />
-          <el-option v-if="customUpdateUrl" label="自定义源" value="custom" />
-        </el-select>
+          <selectOption label="自动选择" value="auto" />
+          <selectOption label="官方源" value="official" />
+          <selectOption label="GitHub" value="github" />
+          <selectOption v-if="customUpdateUrl" label="自定义源" value="custom" />
+        </selectBox>
         <dotBadge :hidden="!hasDesktopUpdate">
           <actionButton primary size="medium" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
             {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
@@ -80,6 +80,8 @@ import { saveSettings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import dotBadge from "@/components/ui/dotBadge.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import {
   desktopUpdateSource as updateSource,
   desktopUpdateCustomUrl as customUpdateUrl,

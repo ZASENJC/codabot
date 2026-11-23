@@ -32,21 +32,23 @@
         </span>
       </div>
       <div class="settingRowControl downloadActions">
-        <el-select
+        <selectBox
           :modelValue="config.source"
           class="sourceSelect"
           :disabled="!status || loading || saving || busy || submitting"
           filterable
           placeholder="选择下载线路"
           aria-label="FFmpeg 下载源"
-          @change="(source) => updateConfig({ source })">
-          <el-option-group v-for="group in sourceGroups" :key="group.label" :label="group.label">
-            <el-option v-for="source in group.sources" :key="source.id" class="sourceOption" :label="source.label" :value="source.id">
-              <span class="sourceLabel" :title="source.label">{{ source.label }}</span>
-              <span class="sourceDescription" :title="source.description">{{ source.description }}</span>
-            </el-option>
-          </el-option-group>
-        </el-select>
+          @change="source => updateConfig({ source: String(source) })">
+          <selectGroup v-for="group in sourceGroups" :key="group.label" :label="group.label">
+            <selectOption v-for="source in group.sources" :key="source.id" :label="source.label" :value="source.id">
+              <span class="sourceOption">
+                <span class="sourceLabel" :title="source.label">{{ source.label }}</span>
+                <span class="sourceDescription" :title="source.description">{{ source.description }}</span>
+              </span>
+            </selectOption>
+          </selectGroup>
+        </selectBox>
         <actionButton variant="secondary" size="medium" compactTouch :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
           <icon-download v-if="!(submitting || busy)" :size="16" aria-hidden="true" />
           <span>{{ busy ? phaseLabels[download.phase] : download.phase === 'error' ? '重试安装' : downloaded || download.phase === 'completed' ? '重新安装' : '下载并安装' }}</span>
@@ -80,11 +82,11 @@
           <span class="settingRowDesc">{{ modeDescriptions[config.mode] }}</span>
         </div>
         <div class="settingRowControl">
-          <el-select class="modeSelect" :modelValue="config.mode" :disabled="loading || saving || busy || submitting" aria-label="FFmpeg 运行方式" @change="(mode) => updateConfig({ mode })">
-            <el-option label="自动选择" value="auto" />
-            <el-option label="使用下载版" value="download" />
-            <el-option label="使用系统安装版" value="system" />
-          </el-select>
+          <selectBox class="modeSelect" :modelValue="config.mode" :disabled="loading || saving || busy || submitting" aria-label="FFmpeg 运行方式" @change="mode => updateConfig({ mode: mode as FfmpegConfig['mode'] })">
+            <selectOption label="自动选择" value="auto" />
+            <selectOption label="使用下载版" value="download" />
+            <selectOption label="使用系统安装版" value="system" />
+          </selectBox>
         </div>
       </div>
       <template v-if="status">
@@ -116,6 +118,9 @@ import actionButton from "@/components/ui/actionButton.vue";
 import disclosureSection from "@/components/ui/disclosureSection.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import progressBar from "@/components/ui/progressBar.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectGroup from "@/components/ui/selectGroup.vue";
+import selectOption from "@/components/ui/selectOption.vue";
 import { saveSettings, settings } from "@/stores/settings";
 
 type FfmpegConfig = { mode: "auto" | "download" | "system"; source: string };
@@ -278,6 +283,7 @@ onBeforeUnmount(stopReading);
   align-items: baseline;
   justify-content: space-between;
   gap: var(--uiSpace4) var(--uiSpace12);
+  white-space: normal;
 
   .sourceLabel {
     min-width: 0;
