@@ -1,10 +1,9 @@
 import * as vue from "vue";
 import * as vueRouter from "vue-router";
-import * as elementPlus from "element-plus";
-import { ElFocusTrap } from "element-plus/es/components/focus-trap/index";
 import axios from "axios";
 import * as i18n from "@coda/i18n/vue";
 import * as modelIcons from "@coda/model-icons";
+import { ensureElementPlus } from "@/lib/elementPlus";
 import { workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
 // 桌面客户端构建中替换 workbenchSource.ts：工作台不随安装包，从本机安装目录加载服务端已验签的脚本与样式。
@@ -27,6 +26,7 @@ export function loadWorkbenchModule(): Promise<WorkbenchModule> {
   return loading ??= (async () => {
     const revision = workbenchState.value?.revision;
     if (!workbenchInstalled.value || !revision) throw new Error("工作台尚未下载或与当前版本不一致，请在「设置 → 独立模块」下载");
+    const { elementPlus, ElFocusTrap } = await ensureElementPlus();
     Object.assign(window, { codaWorkbenchHost: { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons } });
     const query = `revision=${encodeURIComponent(revision)}`;
     const style = Object.assign(document.createElement("link"), { rel: "stylesheet", href: `/api/workbench/files?name=workbench.css&${query}` });

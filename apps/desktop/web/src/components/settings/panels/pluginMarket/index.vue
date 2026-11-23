@@ -287,7 +287,7 @@ import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import pluginConfigForm from "./pluginConfigForm.vue";
+import type pluginConfigFormComponent from "./pluginConfigForm.vue";
 import skillEditorDialog from "./skillEditorDialog.vue";
 import agentEditorDialog from "./agentEditorDialog.vue";
 import agentConnectDialog from "./agentConnectDialog.vue";
@@ -334,7 +334,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("coda:plugin-installed", refreshInstalled);
   clearTimeout(searchTimer);
 });
-const configForm = useTemplateRef<InstanceType<typeof pluginConfigForm>>("configForm");
+const pluginConfigForm = defineAsyncComponent(() => import("./pluginConfigForm.vue"));
+const configForm = useTemplateRef<InstanceType<typeof pluginConfigFormComponent>>("configForm");
 const selectedPlugin = ref<Plugin>();
 const selectedSkill = ref<Plugin>();
 const detailsVisible = ref(false);

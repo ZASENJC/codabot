@@ -2,7 +2,6 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import components from "unplugin-vue-components/vite";
-import { ElementPlusResolver } from "unplugin-vue-components/resolvers";
 import desktopConfig from "../../../electrobun.config.ts";
 import postcssConfig from "../../../postcss.config.ts";
 import { i18nPlugin } from "@coda/i18n/vite";
@@ -56,7 +55,6 @@ export default defineConfig(({ mode }) => {
         // 不打包工作台的桌面构建少用几个组件，不改写声明文件，避免每次构建都弄脏工作树。
         dts: installedWorkbench ? false : "src/types/components.d.ts",
         resolvers: [
-          ElementPlusResolver(),
           (name) => {
             if (name.startsWith("Icon")) return { name, from: "@tabler/icons-vue" };
           },

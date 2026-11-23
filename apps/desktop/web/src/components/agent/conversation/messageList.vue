@@ -171,12 +171,12 @@ const motionLimitMs = 3000;
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
-import browserPanel from "@coda/tool-browser/panel";
 import { isBrowserTool } from "@coda/tool-browser/client";
+import { ensureElementPlus } from "@/lib/elementPlus";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -194,6 +194,11 @@ import { narrowScreen, touchInput } from "@/lib/viewport";
 import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
 import { toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
+
+const browserPanel = defineAsyncComponent(async () => {
+  await ensureElementPlus();
+  return import("@coda/tool-browser/panel");
+});
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
 const emit = defineEmits<{ fillPrompt: [prompt: string]; sendPrompt: [prompt: string]; retryIntro: []; copy: [content: string]; edit: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();

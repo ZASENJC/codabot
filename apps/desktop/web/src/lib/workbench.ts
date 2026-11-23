@@ -22,6 +22,7 @@ import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue } from "@/lib/mcpControl";
 import { isBuiltinHarness, selectedHarness } from "@/lib/codaWork";
 import { leaveWorkspace } from "@/lib/modeRoute";
+import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { legacyNodeAi, workbenchAi } from "@/lib/workbenchAi";
 
@@ -49,6 +50,7 @@ function createWorkbenchHost(): WorkbenchHost {
 let host: WorkbenchHost | undefined;
 
 export async function loadWorkbench() {
+  await ensureElementPlus();
   const workbench = await loadWorkbenchModule();
   workbench.installWorkbench(host ??= createWorkbenchHost());
   return workbench;

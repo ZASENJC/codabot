@@ -20,6 +20,7 @@ import { recentFeedbackLogs, registerFeedback } from "@/lib/feedback";
 import { loadSettings, refreshAiModels, settingsStorage } from "@/stores/settings";
 import { startDesktopUpdateAutoCheck } from "@/stores/desktopUpdate";
 import { registerLanguage } from "@/lib/i18n";
+import { registerElementPlusApp } from "@/lib/elementPlus";
 import { locale, translate } from "@coda/i18n/vue";
 import { isWeb } from "@/lib/host";
 import { refreshWorkbenchState } from "@/lib/workbenchState";
@@ -53,6 +54,7 @@ document.addEventListener("contextmenu", event => {
 });
 
 const app = createApp(App);
+registerElementPlusApp(app);
 app.onUnmount(registerFeedback(app));
 app.onUnmount(registerLanguage());
 const requiresWebView2Update = isDesktop && /Windows/i.test(navigator.userAgent)

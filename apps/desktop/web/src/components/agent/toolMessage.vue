@@ -47,11 +47,15 @@ import modelChoiceCard from "@/components/bot/modelChoiceCard.vue";
 import botChoiceCard from "@/components/bot/botChoiceCard.vue";
 import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { useAgentScope } from "./scope";
+import { ensureElementPlus } from "@/lib/elementPlus";
 
 // bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
 const hostLineTools = new Set<string>(Object.values(hostTools));
-const questionCard = defineAsyncComponent(() => import("@coda/tool-ask-user/questionCard"));
+const questionCard = defineAsyncComponent(async () => {
+  await ensureElementPlus();
+  return import("@coda/tool-ask-user/questionCard");
+});
 
 const { tool, todoPlan, messageStreaming, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; todoPlan?: TodoPlanPayload; messageStreaming?: boolean; directory?: string; toolSessionId?: string }>();
 const emit = defineEmits<{ copy: [content: string] }>();

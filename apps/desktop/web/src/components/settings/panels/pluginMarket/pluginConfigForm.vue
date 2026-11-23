@@ -1,16 +1,16 @@
 <template>
   <div class="pluginConfigForm">
-    <component v-if="customConfig && configView" ref="configInstance" :is="configView" v-model="formValues" :disabled="!canManage || busy" :callAction="boundCallAction" />
-    <form-create v-else-if="!customConfig" v-model="formValues" v-model:api="formApi" :rule="formRules" :option="formOptions" />
+    <div v-if="loading" class="loadingHint" role="status" aria-busy="true">正在加载配置表单…</div>
+    <component v-else-if="customConfig && configView" ref="configInstance" :is="configView" v-model="formValues" :disabled="!canManage || busy" :callAction="boundCallAction" />
+    <component v-else-if="!customConfig && formCreateComponent" :is="formCreateComponent" v-model="formValues" v-model:api="formApi" :rule="formRules" :option="formOptions" />
     <inlineAlert v-if="configError" :title="configError" type="error" showIcon />
   </div>
 </template>
 
 <script setup lang="ts">
 import axios from "axios";
-import { computed, ref, shallowRef, toRaw, watch, type Component } from "vue";
-import { loadToolConfigComponent } from "@coda/tools-scaffold/client";
-import formCreate, { type Api, type Options } from "../../formCreate";
+import { computed, markRaw, ref, shallowRef, toRaw, watch, type Component } from "vue";
+import { loadFormCreate, type Api, type FormCreate, type Options } from "../../formCreate";
 import { toast } from "@/components/ui/toast";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import type { Plugin } from "./types";
@@ -30,8 +30,10 @@ function enqueuePluginTask<T>(key: string, task: () => Promise<T>): Promise<T> {
 const { plugin, canManage } = defineProps<{ plugin: Plugin; canManage: boolean }>();
 const emit = defineEmits<{ saved: [] }>();
 const formApi = shallowRef<Api>();
-const formRules = shallowRef<ReturnType<typeof formCreate.copyRules>>([]);
+const formCreateComponent = shallowRef<Component>();
+const formRules = shallowRef<ReturnType<FormCreate["copyRules"]>>([]);
 const formValues = ref<Record<string, unknown>>({});
+const loading = ref(false);
 const saving = ref(false);
 const closing = ref(false);
 const busy = computed(() => saving.value || closing.value);
@@ -57,31 +59,42 @@ watch(() => plugin, async (_, __, onCleanup) => {
     });
   };
   formApi.value = undefined;
+  formCreateComponent.value = undefined;
   configView.value = undefined;
   configInstance.value = undefined;
-  formRules.value = formCreate.copyRules(plugin.configRules ?? []);
+  formRules.value = [];
   formValues.value = structuredClone(toRaw(plugin.config ?? {}));
   configError.value = "";
+  loading.value = false;
   if (plugin.installed === false) return;
-  if (!customConfig.value) return;
+  loading.value = true;
   try {
-    const [component, latest] = await Promise.all([
-      loadToolConfigComponent(plugin.name),
-      canManage ? axios.get<{ code: number; data: { tools: Plugin[]; canManage: boolean }; message?: string }>("/api/tools/get", {
-        headers: { "x-coda-workspace": "1" },
-      }) : undefined,
-    ]);
-    if (cancelled) return;
-    if (!component) throw new Error("工具配置界面不可用，请确认工具已启用");
-    if (latest) {
-      const tool = latest.data.data?.tools?.find(item => item.name === plugin.name);
-      if (latest.data.code !== 200 || !latest.data.data.canManage || !tool) throw new Error("无法读取最新的工具配置");
-      plugin.config = tool.config ?? {};
-      formValues.value = structuredClone(toRaw(plugin.config));
+    if (customConfig.value) {
+      const [component, latest] = await Promise.all([
+        import("@coda/tools-scaffold/client").then(({ loadToolConfigComponent }) => loadToolConfigComponent(plugin.name)),
+        canManage ? axios.get<{ code: number; data: { tools: Plugin[]; canManage: boolean }; message?: string }>("/api/tools/get", {
+          headers: { "x-coda-workspace": "1" },
+        }) : undefined,
+      ]);
+      if (cancelled) return;
+      if (!component) throw new Error("工具配置界面不可用，请确认工具已启用");
+      if (latest) {
+        const tool = latest.data.data?.tools?.find(item => item.name === plugin.name);
+        if (latest.data.code !== 200 || !latest.data.data.canManage || !tool) throw new Error("无法读取最新的工具配置");
+        plugin.config = tool.config ?? {};
+        formValues.value = structuredClone(toRaw(plugin.config));
+      }
+      configView.value = component;
+      return;
     }
-    configView.value = component;
+    const formCreate = await loadFormCreate();
+    if (cancelled) return;
+    formRules.value = formCreate.copyRules(plugin.configRules ?? []);
+    formCreateComponent.value = markRaw(formCreate);
   } catch (error) {
-    if (!cancelled) configError.value = error instanceof Error ? error.message : "工具配置界面加载失败";
+    if (!cancelled) configError.value = error instanceof Error ? error.message : customConfig.value ? "工具配置界面加载失败" : "配置表单加载失败";
+  } finally {
+    if (!cancelled) loading.value = false;
   }
 }, { immediate: true });
 
@@ -139,5 +152,11 @@ defineExpose({ save, prepareClose, ready, saving, busy });
   flex-direction: column;
   gap: var(--uiSpace12);
   min-width: 0;
+
+  .loadingHint {
+    padding: var(--uiSpace12) 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+  }
 }
 </style>
