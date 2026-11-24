@@ -1,4 +1,5 @@
 use super::Navigation;
+use crate::navigation::is_desktop_main_page;
 use std::{
     io,
     sync::{
@@ -6,21 +7,8 @@ use std::{
         mpsc,
     },
 };
-use tauri::{Manager, Url, WebviewWindow, WindowEvent};
+use tauri::{Manager, WebviewWindow, WindowEvent};
 use webview2_com::{WebMessageReceivedEventHandler, take_pwstr};
-
-fn is_main_page(source: &str, port: u16) -> bool {
-    Url::parse(source).is_ok_and(|url| {
-        port != 0
-            && url.scheme() == "http"
-            && url.host_str() == Some("127.0.0.1")
-            && url.port() == Some(port)
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query_pairs().any(|(k, v)| k == "desktop" && v == "1")
-    })
-}
 
 fn report_state(main: &WebviewWindow, maximized: bool) -> tauri::Result<()> {
     main.eval(format!(
@@ -41,11 +29,11 @@ pub fn attach(main: &WebviewWindow) -> tauri::Result<()> {
                 let mut uri = Default::default();
                 args.Source(&mut uri)?;
                 let port = window.state::<Navigation>().port();
-                if !is_main_page(&take_pwstr(uri), port) {
+                if !is_desktop_main_page(&take_pwstr(uri), port) {
                     return Ok(());
                 }
                 sender.Source(&mut uri)?;
-                if !is_main_page(&take_pwstr(uri), port) {
+                if !is_desktop_main_page(&take_pwstr(uri), port) {
                     return Ok(());
                 }
                 let mut message = Default::default();

@@ -139,3 +139,16 @@ pub fn loopback_url(port: u16, path_and_query: &str) -> io::Result<Url> {
     }
     Ok(url)
 }
+
+pub fn is_desktop_main_page(source: &str, port: u16) -> bool {
+    Url::parse(source).is_ok_and(|url| {
+        port != 0
+            && url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port() == Some(port)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query_pairs().any(|(k, v)| k == "desktop" && v == "1")
+    })
+}

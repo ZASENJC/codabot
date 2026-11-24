@@ -19,6 +19,9 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(windows)]
 #[path = "winChrome.rs"]
 mod chrome;
+#[cfg(target_os = "macos")]
+#[path = "macChrome.rs"]
+mod chrome;
 
 pub struct Navigation {
     pub policy: NavigationPolicy,
@@ -168,6 +171,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         .transparent(true)
                         .hidden_title(true)
                         .title_bar_style(TitleBarStyle::Overlay)
+                        .initialization_script(include_str!("macChrome.js"))
                         .effects(
                             EffectsBuilder::new()
                                 .effect(Effect::LiquidGlassRegular)
@@ -209,7 +213,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         let _ = window.hide();
                     }
                 });
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 chrome::attach(&main)?;
             }
             for url in state.queue.lock().unwrap().drain(..) {
