@@ -37,6 +37,7 @@ const allowedArgKeys = new Set([
   "action", "appId", "appSecret", "ownerOpenid", "sandbox", "modelId",
   "autoReplyProbability", "proactiveReplyProbability", "proactiveGroupWhitelist",
   "chatType", "targetId", "groupQuery", "limit", "unreadOnly", "markRead",
+  "sinceMinutes", "since", "until", "senderQuery", "keyword",
   "text", "markdown", "replyToMessageId", "imageWorkspacePaths", "imageUrl", "savePath",
   "ratePerHour", "minMessages", "cooldownMinutes", "maxPerHour", "quietStartHour", "quietEndHour", "recordOutcome",
 ]);
@@ -223,12 +224,17 @@ function buildParameters(readOnly: boolean): JsonObject {
       autoReplyProbability: { type: "number", minimum: 0, maximum: 100 },
       proactiveReplyProbability: { type: "number", minimum: 0, maximum: 100 },
       proactiveGroupWhitelist: { type: "array", items: { type: "string", maxLength: 128 }, maxItems: 200 },
-      chatType: { type: "string", enum: ["group", "c2c", "private", "channel", "dms"] },
-      targetId: { type: "string", minLength: 1, maxLength: 256 },
-      groupQuery: { type: "string", maxLength: 200 },
-      limit: { type: "integer", minimum: 1, maximum: 100 },
-      unreadOnly: { type: "boolean" },
-      markRead: { type: "boolean" },
+      chatType: { type: "string", enum: ["group", "c2c", "private", "channel", "dms"], description: "Chat type: group, c2c/private, channel, or dms." },
+      targetId: { type: "string", minLength: 1, maxLength: 256, description: "Target chat ID (group_openid, user_openid, channel_id, or guild_id)." },
+      groupQuery: { type: "string", maxLength: 200, description: "readGroupMemory only: group name keyword or group_openid." },
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "readMessages: max messages to return (1–200). Set according to the triggering user's request; defaults to 30 (or 100 when unreadOnly or a time/sender/keyword filter is provided)." },
+      unreadOnly: { type: "boolean", description: "readMessages: unread only. Default false." },
+      markRead: { type: "boolean", description: "readMessages: clear unread flags after reading. Default true." },
+      sinceMinutes: { type: "integer", minimum: 1, maximum: 10080, description: "readMessages: only read messages from the last N minutes (1–10080)." },
+      since: { type: "string", maxLength: 64, description: "readMessages: only read messages at or after this time (ISO-8601 or YYYY-MM-DD HH:mm:ss)." },
+      until: { type: "string", maxLength: 64, description: "readMessages: only read messages at or before this time (ISO-8601 or YYYY-MM-DD HH:mm:ss)." },
+      senderQuery: { type: "string", maxLength: 128, description: "readMessages: filter messages by sender nickname or openid substring." },
+      keyword: { type: "string", maxLength: 128, description: "readMessages: filter messages by text keyword substring." },
       text: { type: "string", maxLength: 10000 },
       markdown: { type: "string", maxLength: 10000 },
       replyToMessageId: { type: "string", maxLength: 256 },
@@ -372,19 +378,149 @@ const plugin: ToolPluginV2 = {
         }
 
         if (action === "readMessages") {
-          const limit = typeof args.limit === "number" && Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 100 ? args.limit : 20;
+          const parseBoundary = (raw: unknown, label: string, endOfDay = false): number | undefined => {
+            if (raw === undefined) return undefined;
+            if (typeof raw !== "string" || !raw.trim() || raw.length > 64) {
+              throw new Error(`${label} 时间格式无效，请使用 ISO-8601 或 YYYY-MM-DD HH:mm:ss`);
+            }
+            const trimmed = raw.trim();
+            const validateCalendarDate = (year: number, month: number, day: number) => {
+              if (month < 1 || month > 12 || day < 1 || day > 31) {
+                throw new Error(`${label} 日期无效：${trimmed}`);
+              }
+              const probe = new Date(Date.UTC(year, month - 1, day));
+              if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
+                throw new Error(`${label} 日期无效：${trimmed}`);
+              }
+            };
+            const localDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+            if (localDateOnly) {
+              const year = Number(localDateOnly[1]);
+              const month = Number(localDateOnly[2]);
+              const day = Number(localDateOnly[3]);
+              validateCalendarDate(year, month, day);
+              const date = endOfDay
+                ? new Date(year, month - 1, day, 23, 59, 59, 999)
+                : new Date(year, month - 1, day, 0, 0, 0, 0);
+              return date.getTime();
+            }
+            const isoOrLocal = /^(\d{4})-(\d{2})-(\d{2})[ Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/.exec(trimmed);
+            if (!isoOrLocal) {
+              throw new Error(`${label} 时间格式无效，请使用 ISO-8601 或 YYYY-MM-DD HH:mm:ss`);
+            }
+            const year = Number(isoOrLocal[1]);
+            const month = Number(isoOrLocal[2]);
+            const day = Number(isoOrLocal[3]);
+            const hour = Number(isoOrLocal[4]);
+            const minute = Number(isoOrLocal[5]);
+            const hasSecond = isoOrLocal[6] !== undefined;
+            const hasFraction = isoOrLocal[7] !== undefined;
+            const second = hasSecond ? Number(isoOrLocal[6]) : (endOfDay ? 59 : 0);
+            const ms = hasFraction
+              ? Number(isoOrLocal[7]!.padEnd(3, "0").slice(0, 3))
+              : (endOfDay ? 999 : 0);
+            validateCalendarDate(year, month, day);
+            if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+              throw new Error(`${label} 时间无效：${trimmed}`);
+            }
+            const isUtc = isoOrLocal[8] !== undefined;
+            const tzSign = isoOrLocal[9];
+            if (isUtc || tzSign) {
+              let offsetMinutes = 0;
+              if (tzSign) {
+                const tzHour = Number(isoOrLocal[10]);
+                const tzMin = Number(isoOrLocal[11]);
+                if (tzHour < 0 || tzHour > 23 || tzMin < 0 || tzMin > 59) {
+                  throw new Error(`${label} 时区偏移无效：${trimmed}`);
+                }
+                offsetMinutes = (tzSign === "+" ? 1 : -1) * (tzHour * 60 + tzMin);
+              }
+              return Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMinutes * 60_000;
+            }
+            return new Date(year, month - 1, day, hour, minute, second, ms).getTime();
+          };
+          if (args.chatType !== undefined && (typeof args.chatType !== "string" || !chatTypes.has(args.chatType))) {
+            throw new Error("readMessages 的 chatType 无效");
+          }
+          if (args.unreadOnly !== undefined && typeof args.unreadOnly !== "boolean") {
+            throw new Error("unreadOnly 必须是布尔值");
+          }
+          if (args.markRead !== undefined && typeof args.markRead !== "boolean") {
+            throw new Error("markRead 必须是布尔值");
+          }
+          if (args.senderQuery !== undefined && (typeof args.senderQuery !== "string" || args.senderQuery.length > 128)) {
+            throw new Error("senderQuery 必须是长度不超过 128 的字符串");
+          }
+          if (args.keyword !== undefined && (typeof args.keyword !== "string" || args.keyword.length > 128)) {
+            throw new Error("keyword 必须是长度不超过 128 的字符串");
+          }
+          const sinceMinutes = args.sinceMinutes !== undefined
+            ? (() => {
+                if (typeof args.sinceMinutes !== "number" || !Number.isInteger(args.sinceMinutes) || args.sinceMinutes < 1 || args.sinceMinutes > 10080) {
+                  throw new Error("sinceMinutes 必须是 1 到 10080 的整数");
+                }
+                return args.sinceMinutes;
+              })()
+            : undefined;
+          let sinceMs = sinceMinutes !== undefined ? Date.now() - sinceMinutes * 60_000 : undefined;
+          const parsedSince = parseBoundary(args.since, "since", false);
+          if (parsedSince !== undefined) sinceMs = sinceMs !== undefined ? Math.max(sinceMs, parsedSince) : parsedSince;
+          const untilMs = parseBoundary(args.until, "until", true);
+          if (sinceMs !== undefined && untilMs !== undefined && sinceMs > untilMs) {
+            throw new Error("读取时间范围无效：since 不能晚于 until");
+          }
+          const senderNeedle = typeof args.senderQuery === "string" ? args.senderQuery.trim().toLowerCase() : "";
+          const keywordNeedle = typeof args.keyword === "string" ? args.keyword.trim().toLowerCase() : "";
+          const filterChatType = typeof args.chatType === "string"
+            ? (args.chatType === "private" ? "c2c" : args.chatType)
+            : undefined;
+          const unreadOnly = args.unreadOnly === true;
+          const hasFilter = Boolean(unreadOnly || sinceMs !== undefined || untilMs !== undefined || senderNeedle || keywordNeedle);
+          const defaultLimit = hasFilter ? 100 : 30;
+          const limit = args.limit === undefined
+            ? defaultLimit
+            : typeof args.limit === "number" && Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 200
+              ? args.limit
+              : (() => { throw new Error("limit 必须是 1 到 200 的整数"); })();
           const store = await kvGetObj("qqOfficial.messages", signal);
           const all = Array.isArray(store.items) ? store.items : [];
           const targetId = args.targetId !== undefined ? validateTargetId(args.targetId, "readMessages") : "";
-          const unreadOnly = args.unreadOnly === true;
-          const filtered = all.filter(item => {
+          const matched = all.filter(item => {
             if (!item || typeof item !== "object" || Array.isArray(item)) return false;
             const m = item as Record<string, unknown>;
+            const normalizedItemChatType = m.chatType === "private" ? "c2c" : m.chatType;
+            if (filterChatType && normalizedItemChatType !== filterChatType) return false;
             if (targetId && m.targetId !== targetId) return false;
             if (unreadOnly && m.read === true) return false;
+            const ts = typeof m.timestamp === "number" ? m.timestamp : typeof m.timestamp === "string" ? Date.parse(m.timestamp) : NaN;
+            if (sinceMs !== undefined && (!Number.isFinite(ts) || ts < sinceMs)) return false;
+            if (untilMs !== undefined && (!Number.isFinite(ts) || ts > untilMs)) return false;
+            if (senderNeedle) {
+              const name = typeof m.senderName === "string" ? m.senderName.toLowerCase() : "";
+              const sid = typeof m.senderId === "string" ? m.senderId.toLowerCase() : "";
+              if (!name.includes(senderNeedle) && !sid.includes(senderNeedle)) return false;
+            }
+            if (keywordNeedle) {
+              const bodyText = typeof m.text === "string" ? m.text.toLowerCase() : "";
+              if (!bodyText.includes(keywordNeedle)) return false;
+            }
             return true;
-          }).slice(-limit);
-          const payload: JsonObject = { messages: filtered as JsonValue[], total: filtered.length };
+          });
+          const selected = matched.slice(-limit);
+          if (args.markRead !== false && selected.some(item => (item as Record<string, unknown>).read !== true)) {
+            const selectedSet = new Set(selected);
+            const updated = all.map(item => (selectedSet.has(item) && item && typeof item === "object" && !Array.isArray(item)
+              ? { ...(item as JsonObject), read: true }
+              : item)) as JsonValue[];
+            await call("kv.set", { key: "qqOfficial.messages", value: { ...store, items: updated } }, signal);
+          }
+          const payload: JsonObject = {
+            messages: selected as JsonValue[],
+            total: selected.length,
+            totalMatched: matched.length,
+            truncated: matched.length > selected.length,
+            appliedLimit: limit,
+          };
           return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }], details: payload };
         }
 
