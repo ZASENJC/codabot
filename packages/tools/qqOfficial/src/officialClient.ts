@@ -441,9 +441,13 @@ interface ChatRingBuffer {
   dispatchRecords: Map<string, DispatchRecord>;
 }
 
-const maxBufferedPerChat = 200;
+const maxBufferedPerChat = 500;
+export const passiveGroupContextLimit = 30;
+const defaultActiveReadLimit = 30;
+const defaultFilteredReadLimit = 100;
+const maxReadLimit = 200;
 const botStateTimeoutMs = 3_500;
-const botStateNegativeTtlMs = 60_000;
+const botStateNegativeTtlMs = 10 * 60_000;
 
 // QQ 官方网关 Intents 位掩码：
 // 1 << 25: GROUP_AND_C2C_EVENT（群聊与 C2C 单聊事件）
@@ -468,6 +472,7 @@ interface GatewayPayload {
 export interface QqOfficialInboundEvent {
   item: OfficialMessageItem;
   trigger: AutoReplyTrigger;
+  recentContext?: OfficialMessageItem[];
   sendReply: (text: string, options?: { intermediate?: boolean }) => Promise<void>;
 }
 
@@ -505,15 +510,6 @@ type ImageClassifierHandler = (input: {
   signal?: AbortSignal;
 }) => Promise<"sticker" | "tmp">;
 
-type RecordGroupMessageHandler = (input: {
-  pluginName: "qqOfficial";
-  groupId: string;
-  groupName?: string;
-  senderName: string;
-  timeText: string;
-  text: string;
-}) => void | Promise<void>;
-
 function getGlobalInboundHandler(): InboundHandler | undefined {
   const fn = (globalThis as Record<string, unknown>).__codaQqOfficialInboundHandler;
   return typeof fn === "function" ? (fn as InboundHandler) : undefined;
@@ -529,9 +525,74 @@ function getGlobalImageClassifierHandler(): ImageClassifierHandler | undefined {
   return typeof fn === "function" ? (fn as ImageClassifierHandler) : undefined;
 }
 
-function getGlobalRecordGroupMessageHandler(): RecordGroupMessageHandler | undefined {
-  const fn = (globalThis as Record<string, unknown>).__codaQqRecordGroupMessage;
-  return typeof fn === "function" ? (fn as RecordGroupMessageHandler) : undefined;
+function parseTimeBoundary(raw: string, label: string, endOfDay = false): number {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error(`${label} 不能为空`);
+
+  const validateCalendarDate = (year: number, month: number, day: number) => {
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      throw new Error(`${label} 日期无效：${trimmed}`);
+    }
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
+      throw new Error(`${label} 日期无效：${trimmed}`);
+    }
+  };
+
+  const localDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (localDateOnly) {
+    const year = Number(localDateOnly[1]);
+    const month = Number(localDateOnly[2]);
+    const day = Number(localDateOnly[3]);
+    validateCalendarDate(year, month, day);
+    const date = endOfDay
+      ? new Date(year, month - 1, day, 23, 59, 59, 999)
+      : new Date(year, month - 1, day, 0, 0, 0, 0);
+    return date.getTime();
+  }
+
+  const isoOrLocal = /^(\d{4})-(\d{2})-(\d{2})[ Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/.exec(trimmed);
+  if (!isoOrLocal) {
+    throw new Error(`${label} 时间格式无效，请使用 ISO-8601 或 YYYY-MM-DD HH:mm:ss`);
+  }
+
+  const year = Number(isoOrLocal[1]);
+  const month = Number(isoOrLocal[2]);
+  const day = Number(isoOrLocal[3]);
+  const hour = Number(isoOrLocal[4]);
+  const minute = Number(isoOrLocal[5]);
+  const hasSecond = isoOrLocal[6] !== undefined;
+  const hasFraction = isoOrLocal[7] !== undefined;
+  const second = hasSecond ? Number(isoOrLocal[6]) : (endOfDay ? 59 : 0);
+  const ms = hasFraction
+    ? Number(isoOrLocal[7]!.padEnd(3, "0").slice(0, 3))
+    : (endOfDay ? 999 : 0);
+
+  validateCalendarDate(year, month, day);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    throw new Error(`${label} 时间无效：${trimmed}`);
+  }
+
+  const isUtc = isoOrLocal[8] !== undefined;
+  const tzSign = isoOrLocal[9];
+  if (isUtc || tzSign) {
+    let offsetMinutes = 0;
+    if (tzSign) {
+      const tzHour = Number(isoOrLocal[10]);
+      const tzMin = Number(isoOrLocal[11]);
+      if (tzHour < 0 || tzHour > 23 || tzMin < 0 || tzMin > 59) {
+        throw new Error(`${label} 时区偏移无效：${trimmed}`);
+      }
+      offsetMinutes = (tzSign === "+" ? 1 : -1) * (tzHour * 60 + tzMin);
+    }
+    return Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMinutes * 60_000;
+  }
+
+  return new Date(year, month - 1, day, hour, minute, second, ms).getTime();
+}
+
+function hasImageAttachment(attachments: readonly OfficialAttachmentItem[]): boolean {
+  return attachments.some(att => att.contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp)$/i.test(att.filename));
 }
 
 const emptyFiles: ToolFiles = {
@@ -1281,6 +1342,9 @@ export class OfficialBotConnectionManager {
           existingRecord.state = "cancelled";
         }
       } else if (existingRecord.state === "none" && upgradedTrigger === "mention" && getGlobalInboundHandler()) {
+        if (!existingRecord.groupImageTask && chatType === "group" && hasImageAttachment(mergedItem.attachments)) {
+          existingRecord.groupImageTask = this.silentlyIngestGroupImages(mergedItem.chatKey, mergedItem.messageId);
+        }
         const slot: QueuedReplySlot = { item: mergedItem, trigger: "mention", cancelled: false };
         existingRecord.slot = slot;
         existingRecord.state = "queued";
@@ -1322,27 +1386,14 @@ export class OfficialBotConnectionManager {
 
     if (item.isSelf) return;
     this.maybeSendStickerReply(item);
-    if (chatType === "group") {
-      const recordGroup = getGlobalRecordGroupMessageHandler();
-      if (recordGroup) {
-        void Promise.resolve(
-          recordGroup({
-            pluginName: "qqOfficial",
-            groupId: item.targetId,
-            senderName: item.senderName,
-            timeText: item.timeText,
-            text: item.text,
-          }),
-        ).catch(() => {});
-      }
-    }
-    const groupImageTask = chatType === "group" && attachments.some(att => att.contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp)$/i.test(att.filename))
-      ? this.silentlyIngestGroupImages(item)
-      : undefined;
-    record.groupImageTask = groupImageTask;
+    // 未觸發回覆的普通群聊訊息只留在本機環形緩衝，不觸發後台模型請求、記憶壓縮或圖片視覺分析。
     if (effectiveConfig.readOnly || classification === "unknownMention") return;
     const trigger = decideAutoReply(effectiveConfig, item, roll);
     if (trigger && getGlobalInboundHandler()) {
+      const groupImageTask = chatType === "group" && hasImageAttachment(attachments)
+        ? this.silentlyIngestGroupImages(item.chatKey, item.messageId)
+        : undefined;
+      record.groupImageTask = groupImageTask;
       const slot: QueuedReplySlot = { item, trigger, cancelled: false };
       record.slot = slot;
       record.state = "queued";
@@ -1459,13 +1510,16 @@ export class OfficialBotConnectionManager {
     return { bytes, contentType, ext: safeExt };
   }
 
-  private async silentlyIngestGroupImages(item: OfficialMessageItem): Promise<void> {
+  private async silentlyIngestGroupImages(chatKey: string, messageId: string): Promise<void> {
     const ingest = getGlobalGroupImageIngestHandler();
     if (!ingest) return;
-    let updated = false;
-    for (const att of item.attachments) {
+    const buffer = this.chatBuffers.get(chatKey);
+    const snapshot = buffer?.items.find(entry => entry.messageId === messageId);
+    if (!snapshot) return;
+    const savedByUrl = new Map<string, { savedPath: string; category?: "sticker" | "tmp" }>();
+    for (const att of snapshot.attachments) {
       const isImg = att.contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp)$/i.test(att.filename);
-      if (!isImg || !att.url) continue;
+      if (!isImg || !att.url || att.savedPath || savedByUrl.has(att.url)) continue;
       try {
         const { bytes, contentType } = await this.fetchAttachmentBytes(att.url);
         const saved = await ingest({
@@ -1474,27 +1528,101 @@ export class OfficialBotConnectionManager {
           rawNameOrUrl: att.filename || att.url,
           contentType: contentType || att.contentType,
           hint: {
-            chatType: item.chatType,
+            chatType: snapshot.chatType,
             filename: att.filename,
             width: att.width,
             height: att.height,
           },
         });
-        att.savedPath = saved.savedPath;
-        if (saved.category === "sticker" || saved.category === "tmp") {
-          att.category = saved.category;
-        }
-        updated = true;
+        savedByUrl.set(att.url, {
+          savedPath: saved.savedPath,
+          ...(saved.category === "sticker" || saved.category === "tmp" ? { category: saved.category } : {}),
+        });
       } catch {}
     }
-    if (updated) {
-      const rawContent = item.text.replace(/\s*\[(?:图片|附件):[^\]]*\]/g, "").trim();
-      const notes = item.attachments.map(att => {
+    if (savedByUrl.size === 0) return;
+    const applySaved = (target: OfficialMessageItem | undefined) => {
+      if (!target) return;
+      for (const att of target.attachments) {
+        const saved = savedByUrl.get(att.url);
+        if (!saved) continue;
+        att.savedPath = saved.savedPath;
+        if (saved.category) att.category = saved.category;
+      }
+      const rawContent = target.text.replace(/\s*\[(?:图片|附件):[^\]]*\]/g, "").trim();
+      const notes = target.attachments.map(att => {
         const prefix = att.contentType.startsWith("image/") ? "图片" : "附件";
         const savedNote = att.savedPath ? ` saved=${att.savedPath}` : "";
         return `[${prefix}:${att.filename} url=${att.url}${savedNote}]`;
       });
-      item.text = [rawContent === "[空消息]" ? "" : rawContent, ...notes].filter(Boolean).join(" ") || "[空消息]";
+      target.text = [rawContent === "[空消息]" ? "" : rawContent, ...notes].filter(Boolean).join(" ") || "[空消息]";
+    };
+    const latestBuffer = this.chatBuffers.get(chatKey);
+    const liveItem = latestBuffer?.items.find(entry => entry.messageId === messageId);
+    const liveSlotItem = latestBuffer?.dispatchRecords.get(messageId)?.slot?.item;
+    applySaved(liveItem);
+    if (liveSlotItem && liveSlotItem !== liveItem) applySaved(liveSlotItem);
+  }
+
+  getRecentContextMessages(
+    chatKey: string,
+    currentMessageId: string,
+    limit = passiveGroupContextLimit,
+  ): OfficialMessageItem[] {
+    const buffer = this.chatBuffers.get(chatKey);
+    if (!buffer || limit <= 0) return [];
+    const currentIndex = buffer.items.findIndex(entry => entry.messageId === currentMessageId);
+    const preceding = (currentIndex >= 0
+      ? buffer.items.slice(0, currentIndex)
+      : buffer.items.filter(entry => entry.messageId !== currentMessageId))
+      .filter(entry => {
+        const clean = entry.text.replace(/\s+/g, " ").trim();
+        return Boolean(clean && clean !== "[空消息]");
+      });
+    return preceding.slice(-limit).map(entry => ({
+      ...entry,
+      attachments: entry.attachments.map(att => ({ ...att })),
+    }));
+  }
+
+  private recordSelfOutboundMessage(
+    chatType: NormalizedOfficialChatType,
+    targetId: string,
+    text: string,
+    sentMessageId?: string,
+  ): void {
+    const clean = text.trim();
+    if (!clean) return;
+    const buffer = this.getOrCreateBuffer(chatType, targetId);
+    const messageId = sentMessageId?.trim() || `self-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    if (buffer.seenIds.has(messageId)) return;
+    const timestamp = Date.now();
+    buffer.seenIds.add(messageId);
+    buffer.items.push({
+      messageId,
+      chatKey: buffer.chatKey,
+      chatType,
+      targetId,
+      ...(buffer.guildId ? { guildId: buffer.guildId } : {}),
+      senderId: this.selfId || "self",
+      senderName: this.selfNickname || "QQ官方机器人",
+      isOwner: false,
+      isSelf: true,
+      mentionedBot: false,
+      timestamp,
+      timeText: formatTimestamp(timestamp),
+      text: clean,
+      attachments: [],
+      eventType: "SELF_MESSAGE_SEND",
+    });
+    while (buffer.items.length > maxBufferedPerChat) {
+      const removed = buffer.items.shift();
+      if (removed) {
+        buffer.unreadIds.delete(removed.messageId);
+        buffer.seenIds.delete(removed.messageId);
+        buffer.seqByMsgId.delete(removed.messageId);
+        buffer.dispatchRecords.delete(removed.messageId);
+      }
     }
   }
 
@@ -1529,12 +1657,17 @@ export class OfficialBotConnectionManager {
           isOwner: Boolean(latestOwner && slot.item.senderId === latestOwner),
         };
         const currentTrigger = slot.trigger;
+        // 被動觸發群聊回覆時按需自動讀取最近 30 條上下文（不含當前觸發訊息）。
+        const recentContext = currentItem.chatType === "group"
+          ? this.getRecentContextMessages(currentItem.chatKey, currentItem.messageId, passiveGroupContextLimit)
+          : undefined;
         record.state = "started";
         const turnStore = { sentChatKeys: new Set<string>() };
         await replyTurnStorage.run(turnStore, () =>
           activeHandler({
             item: currentItem,
             trigger: currentTrigger,
+            ...(recentContext ? { recentContext } : {}),
             sendReply: async (replyText: string, replyOptions?: { intermediate?: boolean }) => {
               const trimmed = stripOutboundReplyThinking(replyText);
               if (!trimmed || this.generation !== queuedGeneration || this.getEffectiveConfig().readOnly) return;
@@ -1712,19 +1845,65 @@ export class OfficialBotConnectionManager {
     limit?: number;
     unreadOnly?: boolean;
     markRead?: boolean;
+    sinceMinutes?: number;
+    since?: string;
+    until?: string;
+    senderQuery?: string;
+    keyword?: string;
   }) {
     if (this.hasCredentials()) this.ensureStarted();
-    const limit = Math.min(Math.max(1, options.limit ?? 25), 100);
     const markRead = options.markRead ?? true;
+    let sinceMs: number | undefined;
+    if (options.sinceMinutes !== undefined) {
+      if (typeof options.sinceMinutes !== "number" || !Number.isInteger(options.sinceMinutes) || options.sinceMinutes < 1 || options.sinceMinutes > 10080) {
+        throw new Error("sinceMinutes 必须是 1 到 10080 的整数");
+      }
+      sinceMs = Date.now() - options.sinceMinutes * 60_000;
+    }
+    if (options.since !== undefined) {
+      const parsedSince = parseTimeBoundary(options.since, "since", false);
+      sinceMs = sinceMs !== undefined ? Math.max(sinceMs, parsedSince) : parsedSince;
+    }
+    const untilMs = options.until !== undefined ? parseTimeBoundary(options.until, "until", true) : undefined;
+    if (sinceMs !== undefined && untilMs !== undefined && sinceMs > untilMs) {
+      throw new Error("读取时间范围无效：since 不能晚于 until");
+    }
+    const senderNeedle = options.senderQuery?.trim().toLowerCase() ?? "";
+    const keywordNeedle = options.keyword?.trim().toLowerCase() ?? "";
+    const hasExplicitFilter = Boolean(options.unreadOnly || sinceMs !== undefined || untilMs !== undefined || senderNeedle || keywordNeedle);
+    const defaultLimit = hasExplicitFilter ? defaultFilteredReadLimit : defaultActiveReadLimit;
+    let limit = defaultLimit;
+    if (options.limit !== undefined) {
+      if (typeof options.limit !== "number" || !Number.isInteger(options.limit) || options.limit < 1 || options.limit > maxReadLimit) {
+        throw new Error(`limit 必须是 1 到 ${maxReadLimit} 的整数`);
+      }
+      limit = options.limit;
+    }
 
-    if (!options.targetId) {
-      const summaries = this.getBufferSummaries();
+    const matches = (item: OfficialMessageItem, buffer: ChatRingBuffer) => {
+      if (options.unreadOnly && !buffer.unreadIds.has(item.messageId)) return false;
+      if (sinceMs !== undefined && item.timestamp < sinceMs) return false;
+      if (untilMs !== undefined && item.timestamp > untilMs) return false;
+      if (
+        senderNeedle &&
+        !item.senderName.toLowerCase().includes(senderNeedle) &&
+        !item.senderId.toLowerCase().includes(senderNeedle)
+      ) {
+        return false;
+      }
+      if (keywordNeedle && !item.text.toLowerCase().includes(keywordNeedle)) return false;
+      return true;
+    };
+
+    if (!options.targetId?.trim()) {
+      const filterChatType = options.chatType ? normalizeChatType(options.chatType) : undefined;
+      const summaries = this.getBufferSummaries().filter(summary => !filterChatType || summary.chatType === filterChatType);
       const collected: OfficialMessageItem[] = [];
       for (const summary of summaries) {
         const buffer = this.chatBuffers.get(summary.chatKey);
         if (!buffer) continue;
         for (const item of buffer.items) {
-          if (!options.unreadOnly || buffer.unreadIds.has(item.messageId)) {
+          if (matches(item, buffer)) {
             collected.push(item);
           }
         }
@@ -1738,17 +1917,32 @@ export class OfficialBotConnectionManager {
       }
       return {
         chatSummaries: summaries,
+        totalMatched: collected.length,
+        truncated: collected.length > selected.length,
+        appliedLimit: limit,
         messages: selected,
       };
     }
 
     const chatType = normalizeChatType(options.chatType);
     const targetId = options.targetId.trim();
-    const buffer = this.getOrCreateBuffer(chatType, targetId);
-    const sourceList = options.unreadOnly
-      ? buffer.items.filter(item => buffer.unreadIds.has(item.messageId))
-      : buffer.items;
-    const selected = sourceList.slice(-limit);
+    const chatKey = `${chatType}:${targetId}`;
+    const buffer = this.chatBuffers.get(chatKey);
+    if (!buffer) {
+      return {
+        chatKey,
+        chatType,
+        targetId,
+        totalBuffered: 0,
+        totalMatched: 0,
+        truncated: false,
+        appliedLimit: limit,
+        remainingUnreadCount: 0,
+        messages: [] as OfficialMessageItem[],
+      };
+    }
+    const matched = buffer.items.filter(item => matches(item, buffer));
+    const selected = matched.slice(-limit);
     if (markRead) {
       for (const item of selected) {
         buffer.unreadIds.delete(item.messageId);
@@ -1758,6 +1952,10 @@ export class OfficialBotConnectionManager {
       chatKey: buffer.chatKey,
       chatType,
       targetId,
+      totalBuffered: buffer.items.length,
+      totalMatched: matched.length,
+      truncated: matched.length > selected.length,
+      appliedLimit: limit,
       remainingUnreadCount: buffer.unreadIds.size,
       messages: selected,
     };
@@ -1910,6 +2108,7 @@ export class OfficialBotConnectionManager {
       if (sent.id) messageIds.push(String(sent.id));
       recordOutboundSignature(chatKey, cleanText);
       if (!options.intermediate) {
+        this.recordSelfOutboundMessage(chatType, targetId, cleanText, sent.id ? String(sent.id) : undefined);
         replyTurnStorage.getStore()?.sentChatKeys.add(chatKey);
       }
     }
