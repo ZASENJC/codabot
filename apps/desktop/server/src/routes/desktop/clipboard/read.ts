@@ -47,7 +47,7 @@ export default Router().post("/", validateFields({ format: z.enum(["image", "fil
     return;
   }
   if (req.body.format === "files") {
-    const paths = clipboardPaths(desktop.readClipboardText() ?? "");
+    const paths = clipboardPaths(await desktop.readClipboardText() ?? "");
     const files = [];
     for (const path of paths) {
       const file = await readClipboardFile(path);
@@ -60,5 +60,5 @@ export default Router().post("/", validateFields({ format: z.enum(["image", "fil
     res.json(success({ files }));
     return;
   }
-  res.json(success({ text: desktop.readClipboardText() ?? "" }));
+  res.json(success({ text: await desktop.readClipboardText() ?? "" }));
 });

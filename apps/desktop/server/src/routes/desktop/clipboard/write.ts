@@ -15,7 +15,7 @@ export default Router().post("/", validateFields({
     const png = await new Bun.Image(Buffer.from(req.body.image, "base64")).png().buffer();
     desktop.writeClipboardImage(new Uint8Array(png));
   } else if (typeof req.body.text === "string") {
-    desktop.writeClipboardText(req.body.text);
+    await desktop.writeClipboardText(req.body.text);
   } else {
     return res.status(400).json(error("缺少剪贴板内容", null, 400));
   }

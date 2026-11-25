@@ -122,10 +122,11 @@ export interface DesktopRuntime {
   activateWindow?(): void;
   showItemInFolder(path: string): void;
   openPath(path: string): boolean;
-  readClipboardText(): string | null;
+  // Tauri 外壳经父子控制通道代读写剪贴板，因此文字读写可能是异步的，调用方一律 await。
+  readClipboardText(): string | null | Promise<string | null>;
   readClipboardImage(): Uint8Array | null;
   writeClipboardImage(image: Uint8Array): void;
-  writeClipboardText(text: string): void;
+  writeClipboardText(text: string): void | Promise<void>;
   selectDirectory(): Promise<string | null>;
   allowLocalNavigation?(origin: string): () => void;
   selectSaveFile(fileName: string): Promise<string | null>;

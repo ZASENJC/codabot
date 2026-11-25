@@ -487,6 +487,17 @@ impl Backend {
                                 }
                                 continue;
                             }
+                            Some("clipboard") => {
+                                if let Some(answer) = crate::clipboard::handle(&frame)
+                                    && let Some(sender) = reply.upgrade()
+                                {
+                                    let payload = encodeFrame(&answer)?;
+                                    if sender.blocking_send(payload).is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
                             _ => {}
                         }
                         let mut event: window::Event = serde_json::from_value(frame)?;
