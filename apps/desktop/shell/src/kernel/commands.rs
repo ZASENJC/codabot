@@ -45,8 +45,13 @@ pub(super) async fn run(
     let (tx, rx) = mpsc::channel(64);
     let id = input.options.run_id.to_string();
     let action = Arc::new(
-        Action::new(Some(id), Arc::new(model), input.tools, Some(tx.clone()))
-            .map_err(|_| invalid())?,
+        Action::new(
+            Some(id.clone()),
+            Arc::new(model),
+            input.tools,
+            Some(tx.clone()),
+        )
+        .map_err(|_| invalid())?,
     );
     let session = state.activate(&input.handle, action.clone())?;
     let guard = Running {
@@ -61,20 +66,30 @@ pub(super) async fn run(
     action.started.cancel();
     tokio::spawn(async move {
         let mut guard = Some(guard);
-        while let Some(event) = events.recv().await {
-            let done = matches!(event, KernelEvent::Done { .. });
-            if done {
-                drop(guard.take());
+        let forward = async {
+            while let Some(event) = events.recv().await {
+                let done = matches!(event, KernelEvent::Done { .. });
+                if done {
+                    drop(guard.take());
+                }
+                // A send can lose the reader between the two select polls.
+                if tx.send(json!({"event":event})).await.is_err() {
+                    return false;
+                }
+                if done {
+                    break;
+                }
             }
-            // Product subscribers do not own execution; losing this private channel also
-            // closes outstanding tool callbacks, so unacknowledged tools cannot continue.
-            tokio::select! {
-                _ = action.stop.cancelled() => (),
-                _ = tx.send(json!({"event":event})) => (),
-            }
-            if done {
-                break;
-            }
+            true
+        };
+        let delivered = tokio::select! {
+            biased;
+            _ = action.disconnected() => false,
+            delivered = forward => delivered,
+        };
+        if !delivered {
+            // Keep the session and callback registration alive through the engine's final append.
+            session.kernel.abort(&session.id, &id).await;
         }
     });
     let body = Body::from_stream(stream::unfold(rx, |mut rx| async move {

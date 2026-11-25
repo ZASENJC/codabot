@@ -86,7 +86,23 @@ impl Action {
         })
     }
 
+    fn isDisconnected(&self) -> bool {
+        self.stop.is_cancelled() || self.frames.as_ref().is_some_and(Frames::is_closed)
+    }
+
+    pub(super) async fn disconnected(&self) {
+        if let Some(tx) = &self.frames {
+            tokio::select! {
+                _ = self.stop.cancelled() => (),
+                _ = tx.closed() => (),
+            }
+        } else {
+            self.stop.cancelled().await;
+        }
+    }
+
     pub(super) async fn reply(&self, request: &str, answer: Answer) -> Result<()> {
+        ensure!(!self.isDisconnected(), "STALE_CALLBACK");
         let tx = self
             .pending
             .lock()
@@ -103,10 +119,7 @@ impl Action {
         update: Option<&(dyn Fn(e::ToolResult) -> Result<()> + Send + Sync)>,
         cancel: CancellationToken,
     ) -> Result<Answer> {
-        ensure!(
-            !cancel.is_cancelled() && !self.stop.is_cancelled(),
-            "CANCELLED"
-        );
+        ensure!(!cancel.is_cancelled(), "CANCELLED");
         let tx = self
             .frames
             .as_ref()
@@ -143,6 +156,12 @@ impl Action {
                 }
             }
         }.await;
+        // The engine checks its parent token after this future returns. A lost reader
+        // must wait for run-scoped cancellation, even if sending the frame failed first.
+        if self.isDisconnected() {
+            cancel.cancelled().await;
+            bail!("HOST_DISCONNECTED");
+        }
         self.pending.lock().take();
         outcome
     }
@@ -284,7 +303,13 @@ impl e::ModelTransport for Host {
             tokio::pin!(response);
             tokio::select! {
                 biased;
-                _ = action.stop.cancelled() => { requestCancel.cancel(); response.await },
+                _ = action.disconnected() => {
+                    if request.run_id.is_some() {
+                        cancel.cancelled().await;
+                    }
+                    requestCancel.cancel();
+                    response.await
+                },
                 value = &mut response => value,
             }
         })
