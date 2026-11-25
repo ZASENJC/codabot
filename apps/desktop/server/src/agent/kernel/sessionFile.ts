@@ -65,12 +65,15 @@ export function readRows(input: Uint8Array, visit: (row: Fields, index: number) 
   if (!index) throw new Error("line 1: missing_header");
 }
 
-export function readCodaSession(input: Uint8Array) {
+export function readCodaSession(input: Uint8Array, readLegacy = false) {
   let header!: SessionHeader;
   const entries: SessionEntry[] = [];
   const byId = new Map<string, SessionEntry>();
   readRows(input, (row, index) => {
-    if (!index) { header = parseKernelInput(sessionHeaderSchema, row); return; }
+    if (!index) {
+      header = parseKernelInput(sessionHeaderSchema, readLegacy && row.version === 1 ? { ...row, version: 2 } : row);
+      return;
+    }
     const entry = parseKernelInput(sessionEntrySchema, row);
     if (entry.id === header.id || byId.has(entry.id)) throw new Error("duplicate_id");
     const previous = (id: string) => { if (!byId.has(id)) throw new Error("unknown_reference"); };

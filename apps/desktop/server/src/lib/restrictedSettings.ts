@@ -5,6 +5,7 @@ import { redactSecrets } from "@/utils/mcp/operations";
 const protectedSettings = {
   mcp: "MCP 配置只能在电脑本机上修改",
   agentSystemPrompt: "系统提示词只能在电脑本机上修改",
+  agent: "对话内核只能在电脑本机上切换",
   botPermissionMode: "权限模式只能在电脑本机上切换",
   desktopUpdateSource: "更新源只能在电脑本机上修改",
   desktopUpdateCustomUrl: "更新源只能在电脑本机上修改",

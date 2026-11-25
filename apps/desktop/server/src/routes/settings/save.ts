@@ -16,6 +16,7 @@ export default router.put("/", validateFields({ settings: z.record(z.string(), z
     "自定义更新源必须是不含账号、查询参数或锚点的 HTTP(S) 地址").optional(),
   mcp: z.object({ enabled: z.boolean().optional(), token: z.string().optional(), port: z.number().int().min(1).max(65535).optional() }).optional(),
   workbench: z.object({ enabled: z.boolean().optional() }).optional(),
+  agent: z.object({ kernel: z.enum(["pi", "codacli"]).optional() }).optional(),
 })).refine(value => value.desktopUpdateSource !== "custom" || !!value.desktopUpdateCustomUrl, {
   path: ["desktopUpdateCustomUrl"], message: "选择自定义更新源前，请先填写有效地址",
 }) }), async (req, res) => {

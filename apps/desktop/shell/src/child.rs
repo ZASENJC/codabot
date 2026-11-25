@@ -212,6 +212,7 @@ pub struct Backend {
     supervisor: Mutex<SupervisorControl>,
     input: Mutex<Option<Arc<StdinSender>>>,
     resources: Mutex<GenerationResources>,
+    kernel: Mutex<Option<crate::kernel::Generation>>,
     gateway: Mutex<GatewayHost>,
     activePid: AtomicU32,
 }
@@ -227,6 +228,7 @@ impl Backend {
             supervisor: Mutex::new(SupervisorControl::new()),
             input: Mutex::new(None),
             resources: Mutex::new(GenerationResources::default()),
+            kernel: Mutex::new(None),
             gateway: Mutex::new(GatewayHost::new()),
             activePid: AtomicU32::new(0),
         }
@@ -297,6 +299,8 @@ impl Backend {
         let fileQueueOwner = uuid::Uuid::new_v4().simple().to_string();
         let mountOwner = fileQueueOwner.clone();
         let mountBundle = accountBundle.clone();
+        let kernel = crate::kernel::Generation::default();
+        let mountKernel = kernel.clone();
         let mountLanTls = Arc::clone(&lanTlsManager);
         let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithExtensions(
             ProxyConfig {
@@ -310,11 +314,17 @@ impl Backend {
                         proxyToken.as_str().to_owned(),
                     ))
                     .merge(lanTls::router(mountLanTls, proxyToken.clone()));
-                if let Some((authority, relayAgent)) = mountBundle {
-                    router.merge(accountProxy::router(authority, relayAgent, proxyToken))
+                let router = if let Some((authority, relayAgent)) = mountBundle {
+                    router.merge(accountProxy::router(
+                        authority,
+                        relayAgent,
+                        proxyToken.clone(),
+                    ))
                 } else {
                     router
-                }
+                };
+                let kernelRoutes = mountKernel.router(router.clone(), proxyToken);
+                router.merge(kernelRoutes)
             },
         ))
         .map_err(|err| io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code())))?;
@@ -368,6 +378,7 @@ impl Backend {
             sup.generationId
         };
         *self.resources.lock().unwrap() = genResources;
+        *self.kernel.lock().unwrap() = Some(kernel);
         *generation = Some((child, group));
         self.activePid.store(pid, Ordering::Release);
         drop(generation);
@@ -919,6 +930,9 @@ impl Backend {
     fn shutdownGenerationResources(&self) {
         let mut resources = mem::take(&mut *self.resources.lock().unwrap());
         let rtHandle = tauri::async_runtime::handle();
+        if let Some(kernel) = self.kernel.lock().unwrap().take() {
+            rtHandle.inner().block_on(kernel.shutdown());
+        }
         resources.shutdown(rtHandle.inner());
     }
 

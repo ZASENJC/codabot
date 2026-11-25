@@ -1,0 +1,77 @@
+import { z } from "zod";
+import { kernelCommands, kernelEventSchema, kernelVersion, parseKernelInput } from "@coda/contracts/kernelEvent";
+import { isProviderVaultAuthorityExpected, requireProviderVaultProxyConnection } from "@/utils/desktop/providerVaultAuthority";
+
+const id = kernelCommands.sessionHandle.shape.id;
+const frameSchema = z.union([
+  z.strictObject({ event: kernelEventSchema }), z.strictObject({ cancel: id }),
+  z.strictObject({ callback: z.literal("beforeModel"), requestId: id, sessionId: id, runId: id }),
+  z.strictObject({ callback: z.enum(["review", "execute"]), requestId: id, sessionId: id, runId: id,
+    call: z.strictObject({ id, name: id, args: kernelCommands.toolDescriptor.shape.parameters }) }),
+]);
+export type Callback = Extract<z.output<typeof frameSchema>, { callback: string }>;
+export const openResult = z.strictObject({ handle: id, sessionId: id });
+export const digestResult = z.strictObject({ sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+export const snapshotResult = z.strictObject({ jsonl: z.string().min(1) });
+const maxFrameBytes = 64 * 1024 * 1024;
+
+export function channelError(message = "内核控制通道不可用", cause?: unknown) {
+  return Object.assign(new Error(message, { cause }), { status: 503, code: "KERNEL_CONTROL_UNAVAILABLE" });
+}
+
+export async function kernelRequest(action: "status" | "open" | "run" | "reply" | "abort" | "compact" | "close" | "snapshot", body: object, signal?: AbortSignal) {
+  const { proxyUrl, proxyToken } = requireProviderVaultProxyConnection();
+  const streaming = action === "run";
+  const timeout = streaming || action === "compact" || action === "abort" ? undefined : AbortSignal.timeout(15_000);
+  let response: Response;
+  try {
+    response = await fetch(`${proxyUrl}/_control/kernel/${action}`, { method: "POST", redirect: "error",
+      headers: { "x-coda-vault-proxy-token": proxyToken, "Content-Type": "application/json", Accept: streaming ? "application/x-ndjson" : "application/json" },
+      body: JSON.stringify(body), signal: timeout && signal ? AbortSignal.any([timeout, signal]) : signal ?? timeout, timeout: false,
+    });
+  } catch (cause) { signal?.throwIfAborted(); throw channelError(undefined, cause); }
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null) as { code?: unknown } | null;
+    const code = typeof failure?.code === "string" && /^[A-Z0-9_]{1,100}$/.test(failure.code) ? failure.code : "KERNEL_CONTROL_UNAVAILABLE";
+    throw Object.assign(new Error(`内核${action}请求失败（${code}）`), { status: response.status >= 500 || response.status === 404 ? 503 : response.status, code });
+  }
+  return response;
+}
+
+export async function readReply<S extends z.ZodType>(response: Response, schema: S): Promise<z.output<S>> {
+  try { return schema.parse(await response.json()); }
+  catch (cause) { throw channelError("内核返回的控制响应无效", cause); }
+}
+
+export async function kernelCommand(action: "close" | "abort" | "reply", body: object) {
+  await readReply(await kernelRequest(action, body), z.strictObject({}));
+}
+
+export async function getCodacliAvailability(): Promise<{ available: boolean; reason?: string }> {
+  if (!isProviderVaultAuthorityExpected()) return { available: false, reason: "当前运行环境没有 Rust 内核，使用 pi" };
+  await readReply(await kernelRequest("status", {}), z.strictObject({ available: z.literal(true), version: z.literal(kernelVersion) }));
+  return { available: true };
+}
+
+export async function* kernelFrames(response: Response) {
+  if (!response.body || response.headers.get("content-type")?.split(";")[0]?.trim() !== "application/x-ndjson") throw channelError("内核未返回 NDJSON 事件流");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let rest = "";
+  const frame = (line: string) => {
+    if (line.length > maxFrameBytes) throw channelError("内核事件超过大小限制");
+    return parseKernelInput(frameSchema, JSON.parse(line));
+  };
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const lines = (rest + decoder.decode(chunk.value, { stream: true })).split("\n");
+      rest = lines.pop()!;
+      if (rest.length > maxFrameBytes) throw channelError("内核事件超过大小限制");
+      for (const line of lines) yield frame(line);
+    }
+    rest += decoder.decode();
+    if (rest) yield frame(rest);
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}

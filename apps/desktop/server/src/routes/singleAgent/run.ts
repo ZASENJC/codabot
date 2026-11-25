@@ -23,7 +23,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   req.socket.once("close", abort);
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   try {
-    await u.singleAgent.run(input, event => {
+    await u.singleAgent.run({ ...input, localOwner: u.workspace.isLocalWorkspaceRequest(req), clientId: req.get("x-coda-lease") }, event => {
       if (!res.destroyed) res.write(`${JSON.stringify(event.type === "error" ? { ...event, message: translateError(new Error(event.message)) } : event)}\n`);
     }, controller.signal, () => {
       res.set({ "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });

@@ -25,7 +25,7 @@ const router = createRouter({
     {
       path: "/module/:name?",
       beforeEnter: to => hostCapabilities.modules
-        || (hostCapabilities.agent && to.params.name === "piCodingAgent")
+        || (hostCapabilities.agent && (to.params.name === "builtinHarness" || to.params.name === "piCodingAgent"))
         || { path: "/home", replace: true },
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadModulePage()),
     },

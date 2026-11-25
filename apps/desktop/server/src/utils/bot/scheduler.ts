@@ -1,6 +1,7 @@
 import { join, resolve } from "node:path";
 import { readFile, realpath, stat } from "@coda/file";
 import { readHistoryRows } from "@/agent/kernel/historyRows";
+import { memoryHistory } from "@/agent/kernel/history";
 import { stripThinkingChain, type BotSender } from "@coda/bot";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/server-kit/files";
@@ -105,7 +106,7 @@ async function resolveBotModelConfig(
       break;
     }
     try {
-      const entries = readHistoryRows(await readFile(join(sessionDir, file), "utf8"));
+      const entries = memoryHistory(home, readHistoryRows(await readFile(join(sessionDir, file)))).getBranch();
       for (const entry of entries) {
         const record = entry as { type?: string; modelId?: unknown; message?: { model?: unknown } };
         if (record.type === "model_change" && typeof record.modelId === "string" && record.modelId.trim()) {

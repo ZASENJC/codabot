@@ -18,13 +18,25 @@ export function createFileToolSdk(): ToolSdk {
 }
 
 export function createHostBashTool(cwd: string, shellPath?: string): HostToolDefinition {
-  return createBashToolDefinition(cwd, {
+  const definition = createBashToolDefinition(cwd, {
     exposeSessionEnvironment: false, shellPath,
     spawnHook: shellPath ? context => {
       const bash = getShellConfig();
       return { ...context, env: { ...context.env, CODA_JOB_BASH: bash.shell, CODA_JOB_STDIN: bash.commandTransport === "stdin" ? "1" : "0" } };
     } : undefined,
   });
+  type Result = Awaited<ReturnType<typeof definition.execute>>;
+  // SDK 以 undefined 表示这两个可选字段尚无值；保留其余字段供 C3 严格校验。
+  function normalize(result: Result): Result {
+    if (!result.details) return result;
+    const { truncation, fullOutputPath, ...other } = result.details;
+    return { ...result, details: { ...other, ...(truncation === undefined ? {} : { truncation }),
+      ...(fullOutputPath === undefined ? {} : { fullOutputPath }) } };
+  }
+  const wrapped: typeof definition = { ...definition, async execute(id, params, signal, update, context) {
+    return normalize(await definition.execute(id, params, signal, update ? partial => update(normalize(partial)) : undefined, context));
+  } };
+  return wrapped;
 }
 
 // 宿主包装后的 execute 是唯一执行入口；保留原对象上的内置参数预处理与插件元数据。

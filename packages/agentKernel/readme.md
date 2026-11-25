@@ -9,7 +9,7 @@
 
 ### 桌面宿主接线
 
-`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。历史句柄对应一个存活的会话管理器，同一把工作区锁保护分支修改和落盘。替换内核前继续读写原 pi JSONL；C3 v2 的线协议版本和持久格式由已有契约单独管理。
+`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。默认由 pi 处理回合。Tauri 桌面可在开发者选项切换到 codacli；Bun 经本代受信回环通道传递模型选择、工具声明和运行参数。`beforeModel` 在每次模型请求前执行，`review` 与 `execute` 回调按会话、回合、调用 ID 逐项关联。新内核写 Coda v2；已转换文件在切回 pi 后继续使用同一份 v2，宿主投影用于历史显示。无 Rust 宿主的环境显示原因并使用 pi。
 
 ### C3 v2 的寫入邊界
 
@@ -34,4 +34,4 @@ UTF-8，一行一個 JSON 物件，以換行結束。第一行只能是 `Session
 | `compaction`、`branch_summary`、`context_edit` | 各對應 `compaction`、`branchSummary`、`contextEdit`；保留摘要、引用、replacement/null、details/systemMessage/usage 等，不重新計算 |
 | `label`、`session_info`、`custom`、`custom_message` | `label`、`sessionInfo`、`custom`、`customMessage`。保留 customType、資料、display 與內容，特別是 `codaReasoning`、群聊、轉告、報告、刪除與暫存條目；最後兩種不可混淆是否投入模型上下文 |
 
-採取一次性轉換時，先在同一會話鎖下嚴格讀取**全部** JSON 行與引用，再完整暫存、複核投影與附加資料、保留舊檔備份後原子切換。舊版 pi 要先依支援版本完成升格；未知版本、無法無損表示的角色/內容、損壞尾行與斷鏈直接拒絕，不吞掉條目、不覆寫原檔。P0 **不**轉換任何真實存檔，也不切換模型或內核。
+採取一次性轉換時，先在同一會話鎖下嚴格讀取**全部** JSON 行與引用，再完整暫存、複核投影與附加資料、保留舊檔備份後原子切換。舊版 pi 要先依支援版本完成升格；未知版本、無法無損表示的角色/內容、損壞尾行與斷鏈直接拒絕，不吞掉條目、不覆寫原檔。M3 的產品轉換在會話鎖內逐檔執行，先排他保存 `<原檔名>.piOriginal`，核對來源修訂後才原子發布 v2。再次轉換已有 v2 的檔案只列為 `current`。不相容、忙碌或儲存失敗的檔案分別列出，保留來源。

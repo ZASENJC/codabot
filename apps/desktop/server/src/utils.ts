@@ -17,6 +17,7 @@ import * as workspace from "@/utils/workspace";
 import * as workspaceFile from "@/utils/workspace/files";
 import * as workspaceDownload from "@/utils/workspace/download";
 import * as workspaceProjects from "@/utils/workspace/projects";
+import { convertKnownHistories } from "@/utils/workspace/convertHistories";
 import * as workspaceLease from "@/utils/workspace/lease";
 import * as cloudRelay from "@/utils/mobileLink/cloudRelay";
 import * as chatImages from "@/utils/workspace/chatImages";
@@ -69,6 +70,7 @@ export default {
   workspaceFile,
   workspaceDownload,
   workspaceProjects,
+  convertKnownHistories,
   workspaceLease,
   cloudRelay,
   chatImages,

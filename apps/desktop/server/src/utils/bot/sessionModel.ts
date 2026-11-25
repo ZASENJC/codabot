@@ -1,11 +1,12 @@
 import { readFile } from "@coda/file";
 import { z } from "zod";
 import type { HostHistoryRow } from "@coda/agent-kernel";
-import { memoryHistory } from "@/agent/kernel/history";
-import { encodeHistoryRows } from "@/agent/kernel/historyRows";
+import { memoryHistory, recoverHistoryBeforeWrite } from "@/agent/kernel/history";
+import { codaHistoryVersion, oldPiHistory, readHistoryRows } from "@/agent/kernel/historyRows";
+import { replaceHistoryRows } from "@/agent/kernel/historyStorage";
 import { thinkingLevels } from "@coda/contracts/modelReasoning";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
-import { resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
+import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { botFileSchema } from "./registry";
 
 export const botModelConfigSchema = z.object({
@@ -29,14 +30,16 @@ const sessionModelChangeSchema = z.object({
   type: z.literal("model_change"), provider: z.literal("newApi"), modelId: z.string().trim().min(1),
 });
 
-async function readStrictSessionEntries(path: string): Promise<HostHistoryRow[]> {
-  const raw = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+async function readStrictSessionEntries(path: string) {
+  const raw = await readFile(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw Object.assign(new Error("这位成员已不在了，请刷新后重试"), { status: 404 });
     throw error;
   });
   let entries: HostHistoryRow[];
   try {
-    entries = raw.split("\n").filter(line => line.trim()).map(line => JSON.parse(line) as HostHistoryRow);
+    entries = codaHistoryVersion(raw) === undefined && !oldPiHistory(raw)
+      ? raw.toString("utf8").split("\n").filter(line => line.trim()).map(line => JSON.parse(line) as HostHistoryRow)
+      : readHistoryRows(raw);
   } catch (error) {
     if (error instanceof SyntaxError) throw Object.assign(new Error("成员会话文件损坏，请检查后重试"), { status: 400 });
     throw error;
@@ -50,7 +53,7 @@ async function readStrictSessionEntries(path: string): Promise<HostHistoryRow[]>
     }
     knownIds.add(parsed.data.id);
   }
-  return entries;
+  return { raw, entries };
 }
 
 // 主会话当前分支是单聊与群聊交接共用的模型选择来源。
@@ -60,7 +63,7 @@ export async function readMemberSessionModel(home: string, file: string): Promis
   const active = getActiveAgentSession(path);
   const entries = active
     ? active.history.snapshot()
-    : await readStrictSessionEntries(path);
+    : (await readStrictSessionEntries(path)).entries;
   if (entries[0]?.type !== "session") throw Object.assign(new Error("成员会话文件无效，请检查后重试"), { status: 400 });
   const history = memoryHistory(home, entries);
   const branch = history.getBranch();
@@ -95,7 +98,8 @@ export async function saveBotSessionModel(home: string, file: string, input: Mem
   const { path } = await resolveWorkspacePath(home, `.agent/sessions/${file}`);
   if (getActiveAgentSession(path)) throw Object.assign(new Error("请等当前回复结束后再切换模型"), { status: 409 });
   return await withWorkspaceFileLock([path], async () => {
-    const entries = await readStrictSessionEntries(path);
+    recoverHistoryBeforeWrite(home, path);
+    const { raw, entries } = await readStrictSessionEntries(path);
     const history = memoryHistory(home, structuredClone(entries));
     history.appendModelChange("newApi", config.modelId);
     history.appendCustomEntry("codaReasoning", {
@@ -105,7 +109,7 @@ export async function saveBotSessionModel(home: string, file: string, input: Mem
     });
     // ACT: SDK 在空会话中只保留内存条目；原子保存完整快照，也保留非当前分支的全部历史。
     const added = history.getEntries().slice(entries.length - 1);
-    await writeWorkspaceFile(path, encodeHistoryRows([...entries, ...added]));
+    replaceHistoryRows(path, raw, entries, [...entries, ...added], home);
     return config;
   });
 }

@@ -20,7 +20,7 @@ pub fn generateInternalAuthToken() -> io::Result<String> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     rng.fill(&mut *bytes)
         .map_err(|_| io::Error::other("無法產生隨機內部認證權杖"))?;
-    Ok(URL_SAFE_NO_PAD.encode(&*bytes))
+    Ok(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
 }
 
 /// Owns all per-generation Rust delegated services for one Bun sidecar generation.

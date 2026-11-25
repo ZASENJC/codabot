@@ -63,12 +63,25 @@ export const piHistory = {
   open(cwd: string, path: string, directory: string): HostHistory {
     return wrapHistory(SessionManager.open(path, directory, cwd));
   },
+  trackWrites(history: HostHistory, commit: (entry: Exclude<HostHistoryRow, { type: "session" }>, write: () => void) => void) {
+    const manager = unwrapHistory(history);
+    const persist = manager._persist.bind(manager);
+    manager._persist = entry => commit(entry, () => persist(entry));
+  },
   memory(cwd: string, rows?: HostHistoryRow[]): HostHistory {
     return wrapHistory(SessionManager.inMemory(cwd, undefined, rows));
   },
-  async list(cwd: string, directory: string) {
-    const sessions = await SessionManager.list(cwd, directory);
-    return sessions.map(({ path, name, modified, firstMessage, messageCount, parentSessionPath }) =>
-      ({ path, name, modified, firstMessage, messageCount, parentSessionPath }));
+  // SDK 把 _persist 放在追加提交点，抛错会同时回滚 leaf 与索引。宿主保留同一个 HostHistory
+  // 引用供工具与页面使用，原生刷新时替换内部投影。SDK 本身始终以内存模式持有 C3。
+  project(history: HostHistory | undefined, cwd: string, rows: HostHistoryRow[], path: string | undefined,
+    persist: (entry: Exclude<HostHistoryRow, { type: "session" }>) => void) {
+    const manager = SessionManager.inMemory(cwd, undefined, rows);
+    manager.getSessionFile = () => path;
+    manager._persist = persist;
+    const view = wrapHistory(manager);
+    if (!history) return view;
+    Object.assign(history, view);
+    managers.set(history, manager);
+    return history;
   },
 };

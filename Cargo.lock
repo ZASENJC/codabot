@@ -297,6 +297,8 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
+ "serde_json",
+ "serde_path_to_error",
  "sync_wrapper",
  "tower",
  "tower-layer",
@@ -727,6 +729,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "coda"
+version = "0.2.0"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e#dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e"
+dependencies = [
+ "anyhow",
+ "coda-protocol",
+ "futures-util",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "coda-contracts"
 version = "0.1.0"
 dependencies = [
@@ -785,11 +800,16 @@ dependencies = [
 name = "coda-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arboard",
+ "axum",
  "block2",
+ "coda-contracts",
  "coda-core",
  "coda-host",
+ "coda-kernel",
  "coda-mobile",
+ "futures-util",
  "libc",
  "objc2",
  "objc2-app-kit",
@@ -798,8 +818,10 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-web-kit",
+ "parking_lot",
  "serde",
  "serde_json",
+ "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
@@ -807,9 +829,11 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "tokio",
  "uuid",
  "webview2-com",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -839,16 +863,22 @@ dependencies = [
 name = "coda-kernel"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "axum",
  "chrono",
+ "coda",
  "coda-contracts",
  "coda-core",
+ "coda-protocol",
  "jsonschema",
  "parking_lot",
  "ring",
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -882,6 +912,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "coda-protocol"
+version = "0.1.0"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e#dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4452,6 +4491,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
