@@ -29,6 +29,9 @@ struct Row<'a> {
     summary: Option<&'a RawValue>,
     #[serde(borrow)]
     metadata: Option<&'a RawValue>,
+    display: Option<bool>,
+    #[serde(borrow)]
+    details: Option<&'a RawValue>,
     call_id: Option<String>,
     is_error: Option<bool>,
 }
@@ -141,9 +144,14 @@ fn project(row: &Row, body: Option<&RawValue>, result: &mut Vec<Message>) -> Res
             }
             _ => return Err(invalid),
         },
-        "customMessage" => Message::User {
+        "customMessage" => Message::Custom(crate::embedded::CustomMessage {
+            custom_type: row.name.clone().ok_or(invalid)?,
+            display: row.display.ok_or(invalid)?,
             content: contents(body)?,
-        },
+            details: nested(row.details, &["value"])?
+                .map(|v| decode(Some(v)))
+                .transpose()?,
+        }),
         "toolResult" => Message::Tool {
             call_id: row.call_id.clone().ok_or(invalid)?,
             name: row.name.clone().ok_or(invalid)?,

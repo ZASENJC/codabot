@@ -15,7 +15,8 @@ pub(super) fn promptTokens(request: &ModelRequest) -> Result<usize> {
     let mut tokens = (chars(&request.system_prompt) + tools).div_ceil(4);
     for message in &request.messages {
         let length = match message {
-            Message::User { content }
+            Message::Custom(crate::embedded::CustomMessage { content, .. })
+            | Message::User { content }
             | Message::System { content }
             | Message::Tool {
                 result: coda::embedded::ToolResult { content, .. },

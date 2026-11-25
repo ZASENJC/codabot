@@ -35,7 +35,7 @@ export type ActiveAgentSession = {
   appendable?: boolean; ending?: boolean; modelRetry?: number;
   steer?(prompt: string): Promise<void>;
   // 主人在回复中追加、还没送到模型的文字（按到达顺序）：读取会话时排在末尾，页面刷新时不会看不见。
-  queuedOwnerMessages?(): readonly string[];
+  queuedOwnerMessages?(): readonly string[] | Promise<readonly string[]>;
   abort(): Promise<void>;
   // 这一轮彻底结束（已注销、释放会话锁）时完成：收尾期间到达的新消息等它结束后再处理。
   settled: Promise<void>;
@@ -316,9 +316,9 @@ export async function listAgentSessions(cwd: string, directory: string) {
 
 // 主人在回复中追加、还在排队的消息还没写进会话（要等当前这批工具执行完才送到模型，群聊主持可能要等成员很久），
 // 读取会话时排在末尾，页面刷新或重新打开时照样看得到；送达后由会话里的正式条目取代。id 由页面另行分配。
-function queuedOwnerMessages(active: ActiveAgentSession | undefined): (Omit<SessionMessage, "entryId"> & { entryId?: undefined })[] {
+async function queuedOwnerMessages(active: ActiveAgentSession | undefined): Promise<(Omit<SessionMessage, "entryId"> & { entryId?: undefined })[]> {
   const at = new Date().toISOString();
-  return (active?.queuedOwnerMessages?.() ?? []).map(content => ({ id: "queued", role: "user", content, parts: [], queued: true, at }));
+  return (await active?.queuedOwnerMessages?.() ?? []).map(content => ({ id: "queued", role: "user", content, parts: [], queued: true, at }));
 }
 
 export async function getAgentSession(cwd: string, path: string, leafId?: string) {
@@ -574,7 +574,7 @@ export async function getAgentSession(cwd: string, path: string, leafId?: string
   return {
     file: basename(path),
     name: history.getSessionName() || (firstUserMessage?.content.trim() || firstUserMessage?.attachments?.[0]?.name)?.slice(0, 60) || "新对话",
-    messages: [...messages, ...queuedOwnerMessages(active)],
+    messages: [...messages, ...await queuedOwnerMessages(active)],
     modelRetry: active?.modelRetry,
     historyId: history.getSessionId(),
     leafId: partial ? active!.history.getLeafId() : history.getLeafId(),

@@ -103,6 +103,7 @@ fn result(r: ToolResult) -> Result<KernelToolResult> {
 }
 fn event(e: Event) -> Result<KernelEvent> {
     Ok(match e {
+        Event::InputDelivered { .. } => return Err(KernelError("UNEXPECTED_INPUT_EVENT")),
         Event::Start { model } => KernelEvent::Start {
             model: c3Model(&model)?,
         },
@@ -165,13 +166,19 @@ impl Drop for CompactScope {
         *self.0.lock() = Operation::Idle;
     }
 }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunFrame {
+    Event(KernelEvent),
+    InputDelivered(embedded::SteeringMessage),
+}
 impl Kernel {
     pub fn run(
         &self,
         sessionId: &str,
         input: RunOptions,
         maxRequests: NonZeroU16,
-    ) -> Result<UnboundedReceiver<KernelEvent>> {
+    ) -> Result<(UnboundedReceiver<RunFrame>, embedded::TurnInput)> {
         let rt = tokio::runtime::Handle::try_current().map_err(|_| KernelError("NO_RUNTIME"))?;
         if input.content.is_empty()
             || input.context_window.is_some_and(|v| v.get() > 10_485_760)
@@ -196,12 +203,15 @@ impl Kernel {
         let session = self.opened(sessionId)?;
         let runId = options.run_id.clone();
         let finished = embedded::CancellationToken::new();
-        let mut source = {
+        let turn = {
             let mut operation = session.operation.lock();
             if !matches!(*operation, Operation::Idle) {
                 return Err(KernelError("SESSION_BUSY"));
             }
-            let source = session.engine.run(options).map_err(engineError)?;
+            let source = session
+                .engine
+                .run_with_input(options)
+                .map_err(engineError)?;
             *operation = Operation::Run {
                 id: runId.clone(),
                 finished: finished.clone(),
@@ -209,12 +219,19 @@ impl Kernel {
             };
             source
         };
+        let mut source = turn.events;
         let (tx, rx) = mpsc::unbounded_channel();
         let sessionId = sessionId.to_owned();
         rt.spawn(async move {
             let mut failure = None;
             let terminal = loop {
-                let next = source.recv().await.map(|mut next| {
+                let next = match source.recv().await {
+                    Some(Event::InputDelivered { message }) => {
+                        let _ = tx.send(RunFrame::InputDelivered(message));
+                        continue;
+                    }
+                    next => next,
+                }.map(|mut next| {
                     if let Event::Error { code, message } = &mut next
                         && matches!(code.as_str(), "MODEL_PREFLIGHT" | "SESSION_LOAD")
                         && let Operation::Run { id, inputError, .. } =
@@ -241,16 +258,16 @@ impl Kernel {
                     Some(Ok(done @ KernelEvent::Done { .. })) if failure.is_none() => break done,
                     Some(Ok(KernelEvent::Done { .. })) | None => {
                         let error = failure.unwrap_or(KernelError("KERNEL_WORKER"));
-                        let _ = tx.send(KernelEvent::Error {
+                        let _ = tx.send(RunFrame::Event(KernelEvent::Error {
                             code: error.0.try_into().expect("static error code"),
                             message: error.0.to_owned(),
-                        });
+                        }));
                         break KernelEvent::Done {
                             reason: KernelEventReason::Failed,
                         };
                     }
                     Some(Ok(e)) if failure.is_none() => {
-                        let _ = tx.send(e);
+                        let _ = tx.send(RunFrame::Event(e));
                     }
                     Some(Err(e)) if failure.is_none() => {
                         failure = Some(e);
@@ -265,10 +282,10 @@ impl Kernel {
             }
             drop(operation);
             drop(session);
-            let _ = tx.send(terminal);
+            let _ = tx.send(RunFrame::Event(terminal));
             finished.cancel();
         });
-        Ok(rx)
+        Ok((rx, turn.input))
     }
     pub async fn abort(&self, sessionId: &str, runId: &str) {
         let Ok(session) = self.opened(sessionId) else {

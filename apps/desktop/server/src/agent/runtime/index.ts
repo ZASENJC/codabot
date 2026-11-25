@@ -230,7 +230,7 @@ export async function run(
         profile?.onOwnerMessage?.(text);
         steeredOwnerCount++;
       },
-      queuedOwnerMessages: () => [...pendingSteers, ...(active.session?.getSteeringMessages() ?? [])],
+      queuedOwnerMessages: async () => [...pendingSteers, ...(await active.session?.getSteeringMessages() ?? [])],
       abort: () => { controller.abort(); onCancel?.(); return finished.promise; },
       settled: finished.promise,
     };
@@ -340,10 +340,10 @@ export async function run(
       }
       resources.refreshRuntimeContext();
       await session.reloadResources();
-      session.setActiveTools(activeTools().map(tool => tool.name));
+      await session.setActiveTools(activeTools().map(tool => tool.name));
     };
     profile?.onBindReload?.(applyToolGroups);
-    if (toolGroups.length || profile?.isToolAllowed) session.setActiveTools(activeTools().map(tool => tool.name));
+    if (toolGroups.length || profile?.isToolAllowed) await session.setActiveTools(activeTools().map(tool => tool.name));
     active.session = session;
     for (const item of pendingSteers.splice(0)) await session.steer(item);
     // 压缩分层见 docs/memoryAndContext.md：发给模型前裁剪较早的工具输出；上下文超过阈值时本轮开始前先压缩。
@@ -571,6 +571,7 @@ export async function run(
     }
 
     session.subscribe((event) => {
+      if (event.type === "message_end" && event.message.role === "user") sendUserMessage();
       if (event.type === "model_retry") retryUpdate?.(event.attempt, event.code);
       if (event.type === "compaction_start" || event.type === "compaction_end") {
         send({ type: "compaction", active: event.type === "compaction_start" });
@@ -760,9 +761,11 @@ export async function run(
       signal?.removeEventListener("abort", abort);
       try {
         // ACT: 用户停止时 SDK 队列可能尚未投递；保留已确认接收的文字，重开子会话也不会丢失。
-        const pending = session.clearQueue();
-        for (const content of [...pendingSteers.splice(0), ...pending.steering, ...pending.followUp]) {
-          history.appendMessage({ role: "user", content, timestamp: Date.now() });
+        const pending = await session.clearQueue();
+        const returned = pending.ordered ?? [...pending.steering, ...pending.followUp].map(text => ({ text }));
+        for (const item of [...pendingSteers.splice(0).map(text => ({ text })), ...returned]) {
+          if ("text" in item) history.appendMessage({ role: "user", content: item.text, timestamp: Date.now() });
+          else history.appendCustomMessageEntry(item.customType, item.content, item.display, item.details);
         }
         sendUserMessage();
         if (resendEntry && !messageAccepted && resumeLeafId) {
