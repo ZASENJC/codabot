@@ -15,10 +15,11 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 ## 模型、工具与取消
 
 - `run` 将 C3 的模型、system prompt、输入、思考档位和预算交给 `EmbeddedEngine`。每轮先做 B4 本地预检，在线绑定账号租户与 epoch，离线绑定宿主核准的 `customProviderId` 和本机访问权限。`transport` 通过本代 Rust Router 调用现有模型代理，凭据在 Rust 侧注入。支持 Chat Completions 和原生 Anthropic Messages。其他协议在请求前返回错误。
+- 保留供应商 `magpie` 通过 `kind: "magpie"` 绑定 Bun 读取的当前桥接快照。B4 仅接收 Rust 进程内扩展提供的桥接配置，并复核模型、协议、本机访问权限与 HTTP(S) 回环地址。请求沿用产品 User-Agent、取消、响应脱敏和禁止重定向规则。每次模型请求前复核快照，凭据只用于此次授权。
 - 桌面控制入口位于 `apps/desktop/shell/src/kernel`，与受监管的 Bun 进程共享本代回环代理和随机令牌。`run` 的 NDJSON 携带 C3 事件和宿主回调。每次出站前由 `beforeModel` 核对当前宿主状态。模型先保存工具意图，Bun 再按会话、回合、调用 ID 审查并执行，每个工具回报只对应本次请求。
 - `abort(sessionId, runId)` 等待相应模型或工具收尾及存储提交。已提交用户消息的运行以 assistant 行保存中止内容，`metadata.kernel` 记录 `stopReason: "aborted"` 和 `runId`。历史回放使用内核生成的取消说明。工具批次先补齐已有调用 ID 的结果，再追加中止行。断开页面订阅由 Bun 处理。
 - `compact` 使用选定分支做一次无工具的全量摘要。成功后 `firstKeptEntryId` 指向新摘要本身，旧行、其他分支及宿主 metadata 仍在原文件中。pi 自动压缩触发点和最近原文保留策略另见[产品路线](../../docs/productFamily.md)。
 
 ## 使用范围
 
-桌面设置缺省 `pi`。当前宿主模型目录仅声明文本上下文窗口，图片附件和工具截图在模型出站前返回 `MODEL_VISION_BUDGET_UNAVAILABLE`。启用视觉前需明确各模型图像 token 的可信上限；文件传输字节限制单独执行。C3 适配遇到无法安全投入模型的历史投影时报告错误；原始条目仍可读取。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。
+桌面设置缺省 `pi`。当前宿主模型目录仅声明文本上下文窗口，图片附件和工具截图在模型出站前返回 `MODEL_VISION_BUDGET_UNAVAILABLE`。启用视觉前需明确各模型图像 token 的可信上限；文件传输字节限制单独执行。pi 的分段系统提示和工具声明变化在 C3 v2 中原样保留。遇到非空 `sections`、`toolsAdded` 或 `toolsRemoved` 时，续写事件与显式压缩均带 `UNSUPPORTED_SYSTEM_HISTORY`，桌面提示切回 pi；加载在模型出站前结束。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。

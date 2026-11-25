@@ -114,7 +114,7 @@ pub(crate) enum Operation {
     Run {
         id: String,
         finished: crate::embedded::CancellationToken,
-        preflightError: Option<KernelError>,
+        inputError: Option<KernelError>,
     },
     Compact,
 }
