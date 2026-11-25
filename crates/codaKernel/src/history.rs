@@ -88,24 +88,6 @@ fn blocks(raw: Option<&RawValue>) -> Result<Vec<Block>> {
         })
         .collect()
 }
-fn systemExtras(raw: Option<&RawValue>) -> Result<()> {
-    // 上游协议只有纯 system 内容。不能把旧工具声明重新授权，也不能吞掉分段提示词变更。
-    for key in ["sections", "toolsAdded", "toolsRemoved"] {
-        if let Some(v) = nested(raw, &[key])? {
-            let empty = match key {
-                "sections" => {
-                    serde_json::from_str::<Fields>(v.get()).is_ok_and(|map| map.is_empty())
-                }
-                _ => serde_json::from_str::<Vec<&RawValue>>(v.get())
-                    .is_ok_and(|array| array.is_empty()),
-            };
-            if !empty {
-                return Err(KernelError("UNSUPPORTED_SYSTEM_HISTORY"));
-            }
-        }
-    }
-    Ok(())
-}
 fn assistant(row: &Row, body: Option<&RawValue>) -> Result<Option<Message>> {
     let kernel = nested(row.metadata, &["kernel"])?;
     let pi = nested(row.metadata, &["pi", "message"])?;
@@ -114,6 +96,8 @@ fn assistant(row: &Row, body: Option<&RawValue>) -> Result<Option<Message>> {
         .map(|v| decode::<String>(Some(v)))
         .transpose()?;
     match reason.as_deref() {
+        // pi 的 Chat/Messages 编码器跳过旧 pi 的失败和中止助手消息；原生中止仍用内核取消标记。
+        Some("aborted") if kernel.is_none() && pi.is_some() => Ok(None),
         Some("aborted") => {
             let run_id = nested(kernel, &["runId"])?
                 .or(nested(pi, &["runId"])?)
@@ -140,7 +124,11 @@ fn project(row: &Row, body: Option<&RawValue>, result: &mut Vec<Message>) -> Res
                 content: contents(body)?,
             },
             Some("system") => {
-                systemExtras(nested(row.metadata, &["pi", "message"])?)?;
+                // Coda 的 before_agent_start 强制本轮提示词；pi 在发送前折叠全部历史 system 行。
+                // 工具由本轮宿主声明及授权，不能把存档的增删差分重新注册为可执行工具。
+                if nested(row.metadata, &["pi", "message"])?.is_some() {
+                    return Ok(());
+                }
                 Message::System {
                     content: contents(body)?,
                 }
@@ -183,21 +171,17 @@ fn project(row: &Row, body: Option<&RawValue>, result: &mut Vec<Message>) -> Res
             }
         }
         "compaction" => {
-            if let Some(system) = nested(row.metadata, &["pi", "entry", "systemMessage"])? {
-                if decode::<String>(nested(Some(system), &["role"])?)? != "system" {
-                    return Err(invalid);
-                }
-                systemExtras(Some(system))?;
-                let raw = nested(Some(system), &["content"])?;
-                let content = if raw.is_some_and(|v| v.get().starts_with('"')) {
-                    vec![Content::Text { text: decode(raw)? }]
-                } else {
-                    contents(raw)?
-                };
-                result.push(Message::System { content });
+            // pi 将压缩保存的 systemMessage 也纳入上述折叠；摘要请求本身排除系统历史。
+            if let Some(system) = nested(row.metadata, &["pi", "entry", "systemMessage"])?
+                && decode::<String>(nested(Some(system), &["role"])?)? != "system"
+            {
+                return Err(invalid);
             }
+            let summary: String = decode(row.summary)?;
             Message::Summary {
-                text: decode(row.summary)?,
+                text: format!(
+                    "The conversation history before this point was compacted into the following summary:\n\n<summary>\n{summary}\n</summary>"
+                ),
             }
         }
         "usage" | "model" | "thinkingLevel" | "custom" | "label" | "sessionInfo"
