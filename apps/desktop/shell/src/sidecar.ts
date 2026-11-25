@@ -12,6 +12,7 @@ import { attachPluginHostBridges } from "@coda/server/pluginHostBridges";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
 import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
 import { t } from "@coda/server-kit/i18n";
+import { clipboardPipe } from "./clipboard";
 import { parseProtocolUrl } from "./protocol";
 import { bindApplyResponse, updaterPipe } from "./updater";
 import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
@@ -92,6 +93,7 @@ const lanTlsControl = lanTlsEnabled
   ? attachLanTlsAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
   : undefined;
 const updates = updaterPipe(send);
+const clipboard = clipboardPipe(send);
 
 let closing = false;
 let reportingReady = false;
@@ -129,6 +131,10 @@ void (async () => {
         leaseControl.receive(command);
         continue;
       }
+      if (command.type === "clipboard") {
+        clipboard.receive(command);
+        continue;
+      }
       if (command.type === "loading") reportingReady = false;
       if (command.type === "protocol" && typeof command.url === "string") {
         try { openUrl(command.url); } catch { console.error("無效的 Coda 協議連結"); }
@@ -144,6 +150,7 @@ void (async () => {
     accountVaultControl?.close();
     lanTlsControl?.close();
     updates.close();
+    clipboard.close();
     if (!cleanup) process.exit(1);
     try { await cleanup(); } catch { console.error("桌面服務未完成收尾"); process.exit(1); }
     process.exit(0);
@@ -182,6 +189,8 @@ const runtime = {
   openUrl,
   updater: await updates.connect(info),
   activateWindow() { send({ type: "activate" }); },
+  readClipboardText: clipboard.readText,
+  writeClipboardText: clipboard.writeText,
   async ready(failed = false) {
     reportingReady = !failed && !connection!.remote;
     send({ type: "ready", failed: failed && !connection!.remote });

@@ -3,6 +3,8 @@ pub mod navigation;
 #[cfg(desktop)]
 mod child;
 #[cfg(desktop)]
+mod clipboard;
+#[cfg(desktop)]
 mod desktop;
 #[cfg(desktop)]
 #[path = "processGroup.rs"]
