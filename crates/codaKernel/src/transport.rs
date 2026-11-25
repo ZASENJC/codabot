@@ -1,0 +1,569 @@
+//! 由受监管的桌面宿主绑定一次目录选择，实际请求仍经过本代 B4 代理。
+mod stream;
+use anyhow::{Result, anyhow, bail, ensure};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{HeaderValue, Request, StatusCode, header},
+    response::Response,
+};
+use coda::embedded::{
+    Block, BoxFuture, CancellationToken, Content, Message, ModelDelta, ModelReply, ModelRequest,
+    ModelTransport,
+};
+use coda_contracts::RunOptionsThinkingLevel;
+use coda_core::{
+    model::{
+        DeviceAccess, ModelCallPlan, ModelCallTarget, ModelGateway, ModelProtocol,
+        ProxyModelFrames, maxModelBodyBytes,
+    },
+    modelProxy::ModelStreamFinished,
+    offlineProviders::EmbeddedTextModel,
+};
+use parking_lot::Mutex;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use stream::completionsReply;
+use tower::ServiceExt;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+type Emit<'a> = dyn Fn(ModelDelta) -> Result<()> + Send + Sync + 'a;
+
+/// 只能由已核验工程、目录和接力上下文的宿主构造。协议和模型能力均来自该目录项。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopModelGrant {
+    modelId: String,
+    protocol: ModelProtocol,
+    streaming: bool,
+    toolCalls: bool,
+    reasoningLevels: Vec<RunOptionsThinkingLevel>,
+    contextWindow: usize,
+    maxOutputTokens: usize,
+    target: Target,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum Target {
+    Online {
+        tenant: String,
+        epoch: String,
+    },
+    Custom {
+        providerId: String,
+        deviceAccess: String,
+    },
+}
+
+#[derive(Clone)]
+pub struct DesktopModelProxy {
+    router: Router,
+    token: Arc<Zeroizing<String>>,
+}
+
+impl DesktopModelProxy {
+    pub fn new(router: Router, token: Arc<Zeroizing<String>>) -> Self {
+        Self { router, token }
+    }
+
+    /// 在创建运行或压缩命令前调用。目录标识决定上游模型，网络地址和凭据只由 B4 决定。
+    pub async fn bind(
+        &self,
+        grant: DesktopModelGrant,
+        workspace: &str,
+    ) -> Result<DesktopModelTransport> {
+        ensure!(
+            matches!(
+                grant.protocol,
+                ModelProtocol::OpenAiCompletions | ModelProtocol::AnthropicMessages
+            ),
+            "所选模型协议暂不支持"
+        );
+        ensure!(
+            grant.streaming && grant.contextWindow > 0 && grant.maxOutputTokens > 0,
+            "模型流式能力或预算无效"
+        );
+        let (model, target, path, preflight, input) = match &grant.target {
+            Target::Online { tenant, epoch } => {
+                ensure!(
+                    !grant.modelId.starts_with("custom:"),
+                    "账号模型不能绑定离线供应商"
+                );
+                (
+                    grant.modelId.as_str(),
+                    ModelCallTarget::Online { tenant, epoch },
+                    "/m/online/v1".to_owned(),
+                    "/_control/model/online/preflight",
+                    json!({"tenant":tenant,"epoch":epoch,"modelId":grant.modelId,"protocol":grant.protocol}),
+                )
+            }
+            Target::Custom {
+                providerId,
+                deviceAccess,
+            } => {
+                if deviceAccess != "localOwner" {
+                    return Err(coda_core::model::ModelError::Denied.into());
+                }
+                let model = grant
+                    .modelId
+                    .strip_prefix(&format!("custom:{providerId}:"))
+                    .ok_or_else(|| anyhow!("目录模型与供应商不匹配"))?;
+                let family = if grant.protocol == ModelProtocol::AnthropicMessages {
+                    "anthropic"
+                } else {
+                    "openai"
+                };
+                (
+                    model,
+                    ModelCallTarget::Custom {
+                        providerId,
+                        deviceAccess: DeviceAccess::LocalOwner,
+                    },
+                    format!("/m/custom/{providerId}/{family}"),
+                    "/_control/model/custom/preflight",
+                    json!({"providerId":providerId,"deviceAccess":deviceAccess,"modelId":model,"protocol":grant.protocol}),
+                )
+            }
+        };
+        ModelGateway::preflightCall(&ModelCallPlan {
+            target,
+            protocol: grant.protocol,
+            expectedModelId: Some(model),
+            bodyLen: 0,
+            bodyModelId: Some(model),
+        })?;
+        ensure!(
+            HeaderValue::from_str(model)?.to_str().is_ok(),
+            "模型标识不能用于代理标头"
+        );
+        let upstream = model.to_owned();
+        let path = format!("{path}/{}", grant.protocol.upstreamPath(None)?);
+        let transport = DesktopModelTransport {
+            proxy: self.clone(),
+            grant,
+            path,
+            upstream,
+            workspace: workspace.to_owned(),
+            signed: Mutex::default(),
+        };
+        let mut request = transport
+            .post(preflight)
+            .body(Body::from(serde_json::to_vec(&input)?))?;
+        transport.addSelection(&mut request, false, None, None, None);
+        let response = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.router.clone().oneshot(request),
+        )
+        .await??;
+        let response = checked(response)?;
+        let result: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await?)?;
+        ensure!(result["ok"] == true, "模型预检失败");
+        Ok(transport)
+    }
+}
+
+#[derive(Debug)]
+struct ProxyFailure(StatusCode);
+impl std::fmt::Display for ProxyFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "模型代理返回 HTTP {}", self.0.as_u16())
+    }
+}
+impl std::error::Error for ProxyFailure {}
+
+/// 对受信代理响应仅暴露状态和固定错误码。
+pub fn preflightFailure(error: &anyhow::Error) -> (StatusCode, &'static str) {
+    let status = if let Some(failure) = error.downcast_ref::<ProxyFailure>() {
+        failure.0
+    } else if let Some(failure) = error.downcast_ref::<coda_core::model::ModelError>() {
+        return (
+            StatusCode::from_u16(failure.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+            failure.code(),
+        );
+    } else if error.is::<tokio::time::error::Elapsed>() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    let code = match status {
+        StatusCode::UNAUTHORIZED => "ACCOUNT_REQUIRED",
+        StatusCode::FORBIDDEN => "MODEL_DENIED",
+        StatusCode::NOT_FOUND => "MODEL_UNAVAILABLE",
+        StatusCode::CONFLICT => "MODEL_CONFLICT",
+        StatusCode::PAYMENT_REQUIRED => "MODEL_PAYMENT_REQUIRED",
+        StatusCode::TOO_MANY_REQUESTS => "MODEL_BUSY",
+        s if s.is_server_error() => "MODEL_GATEWAY_UNAVAILABLE",
+        _ => "MODEL_PREFLIGHT",
+    };
+    (status, code)
+}
+
+fn checked(response: Response) -> Result<Response> {
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(ProxyFailure(response.status()).into())
+    }
+}
+
+/// 每个运行独占一个实例。Messages 的签名思考块只供本轮工具续调使用。
+pub struct DesktopModelTransport {
+    proxy: DesktopModelProxy,
+    grant: DesktopModelGrant,
+    path: String,
+    upstream: String,
+    workspace: String,
+    signed: Mutex<HashMap<String, Vec<(usize, Value)>>>,
+}
+
+impl DesktopModelTransport {
+    fn post(&self, path: &str) -> axum::http::request::Builder {
+        Request::post(path)
+            .header("x-coda-vault-proxy-token", self.proxy.token.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+    }
+    fn addSelection(
+        &self,
+        request: &mut Request<Body>,
+        tools: bool,
+        thinking: Option<String>,
+        window: Option<usize>,
+        output: Option<usize>,
+    ) {
+        if matches!(self.grant.target, Target::Custom { .. }) {
+            request.extensions_mut().insert(EmbeddedTextModel {
+                id: self.upstream.clone(),
+                protocol: self.grant.protocol,
+                tools,
+                thinking,
+                contextWindow: window,
+                maxOutputTokens: output,
+            });
+        }
+    }
+    fn anthropic(&self) -> bool {
+        self.grant.protocol == ModelProtocol::AnthropicMessages
+    }
+
+    fn prepare(&self, req: &ModelRequest) -> Result<Request<Body>> {
+        let provider = match &self.grant.target {
+            Target::Online { .. } => None,
+            Target::Custom { providerId, .. } => Some(providerId),
+        };
+        ensure!(
+            req.model.id == self.grant.modelId && req.model.provider.as_ref() == provider,
+            "模型或供应商与已授权选择不匹配"
+        );
+        let usesTools = !req.tools.is_empty() || req.messages.iter().any(|m| matches!(m, Message::Tool {..}) || matches!(m, Message::Assistant {blocks} if blocks.iter().any(|b| matches!(b, Block::ToolCall {..}))));
+        ensure!(!usesTools || self.grant.toolCalls, "模型未声明工具调用能力");
+        ensure!(
+            req.messages.len() <= 4000 && !req.messages.is_empty() && req.tools.len() <= 256,
+            "消息或工具数量无效"
+        );
+        let level = req.settings.thinking_level.as_deref();
+        if let Some(level) = level {
+            ensure!(
+                self.grant.reasoningLevels.contains(&level.parse()?),
+                "不支持所选思考强度"
+            );
+        }
+        let window = req
+            .settings
+            .context_window
+            .unwrap_or(self.grant.contextWindow);
+        ensure!(
+            window > 0 && window <= self.grant.contextWindow,
+            "上下文上限超过目录声明"
+        );
+        let max = req
+            .settings
+            .max_output_tokens
+            .unwrap_or(self.grant.maxOutputTokens)
+            .min(self.grant.maxOutputTokens);
+        ensure!(max > 0, "输出预算无效");
+        let mut payload = self.payload(req)?;
+        // payload() 已排除缺少计量上界的视觉输入。只对文本投影保守预留上下文。
+        let promptBytes = serde_json::to_vec(&payload)?.len();
+        ensure!(promptBytes <= maxModelBodyBytes, "请求超过模型代理限制");
+        let output = window.saturating_sub(promptBytes).min(max);
+        ensure!(output > 0, "当前上下文预算不足");
+        payload["max_tokens"] = json!(output);
+        if self.anthropic() {
+            if let Some(level) = level.filter(|v| *v != "off") {
+                let target = match level {
+                    "minimal" => 1024,
+                    "low" => 2048,
+                    "medium" => 8192,
+                    _ => 16384,
+                };
+                let budget = output.saturating_sub(1024).min(target);
+                ensure!(budget >= 1024, "输出预算不足以启用思考");
+                payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+            }
+        } else if let Some(level) = level {
+            payload["reasoning_effort"] = json!(if level == "off" { "none" } else { level });
+        }
+        let bytes = serde_json::to_vec(&payload)?;
+        ensure!(bytes.len() <= maxModelBodyBytes, "请求超过模型代理限制");
+        let id = Uuid::new_v4().to_string();
+        let mut builder = self
+            .post(&self.path)
+            .header(header::ACCEPT, "text/event-stream")
+            .header("x-coda-model-id", &self.upstream)
+            .header("x-coda-model-request-id", &id)
+            .header("idempotency-key", id)
+            .header("x-coda-session-id", &req.session_id);
+        if req.run_id.is_none() {
+            builder = builder.header("x-coda-compact", "1");
+        }
+        if self.anthropic() && payload.get("thinking").is_some() {
+            builder = builder.header("anthropic-beta", "interleaved-thinking-2025-05-14");
+        }
+        builder = match &self.grant.target {
+            Target::Online { tenant, epoch } => builder
+                .header("x-coda-account-tenant", tenant)
+                .header("x-coda-account-epoch", epoch),
+            Target::Custom { deviceAccess, .. } => {
+                builder.header("x-coda-device-access", deviceAccess)
+            }
+        };
+        let mut request = builder.body(Body::from(bytes))?;
+        self.addSelection(
+            &mut request,
+            usesTools,
+            level.map(str::to_owned),
+            Some(window),
+            Some(output),
+        );
+        Ok(request)
+    }
+
+    fn scrub(&self, s: &str) -> String {
+        if self.workspace.len() <= 1 || s.starts_with("data:") {
+            return s.to_owned();
+        }
+        s.replace(&self.workspace, "{workspace}")
+            .replace(&self.workspace.replace('\\', "/"), "{workspace}")
+            .replace(&self.workspace.replace('/', "\\"), "{workspace}")
+    }
+    fn scrubValue(&self, v: &mut Value) {
+        match v {
+            Value::String(s) => *s = self.scrub(s),
+            Value::Array(arr) => arr.iter_mut().for_each(|v| self.scrubValue(v)),
+            Value::Object(map) => map.values_mut().for_each(|v| self.scrubValue(v)),
+            _ => (),
+        }
+    }
+    fn parts(&self, content: &[Content]) -> Result<Vec<Value>> {
+        ensure!(content.len() <= 1024, "消息内容过多");
+        content
+            .iter()
+            .map(|part| Ok(json!({"type":"text", "text": self.scrub(textContent(part)?)})))
+            .collect()
+    }
+    fn payload(&self, req: &ModelRequest) -> Result<Value> {
+        let native = self.anthropic();
+        let mut system = vec![];
+        let mut messages = vec![];
+        let mut addSystem = |text: String, messages: &mut Vec<Value>| {
+            if native {
+                system.push(text);
+            } else {
+                messages.push(json!({"role":"system","content":text}));
+            }
+        };
+        if !req.system_prompt.is_empty() {
+            addSystem(self.scrub(&req.system_prompt), &mut messages);
+        }
+        for msg in &req.messages {
+            let message = match msg {
+                Message::System { content } => {
+                    ensure!(
+                        !native || messages.is_empty(),
+                        "Messages 不支持会话中途插入系统消息"
+                    );
+                    addSystem(self.scrub(&plain(content)?), &mut messages);
+                    continue;
+                }
+                Message::Summary { text } => {
+                    json!({"role":"user","content":[{"type":"text","text":self.scrub(text)}]})
+                }
+                Message::User { content } => json!({"role":"user","content":self.parts(content)?}),
+                Message::Assistant { blocks } => self.assistant(blocks)?,
+                Message::Tool {
+                    call_id, result, ..
+                } if native => {
+                    json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call_id,"is_error":result.is_error,"content":self.parts(&result.content)?}]})
+                }
+                Message::Tool {
+                    call_id, result, ..
+                } => {
+                    let text = self.scrub(&plain(&result.content)?);
+                    let text = if text.trim().is_empty() {
+                        "(no tool output)"
+                    } else {
+                        &text
+                    };
+                    json!({"role":"tool","tool_call_id":call_id,"content":if result.is_error {format!("[tool error]\n{text}")} else {text.to_owned()}})
+                }
+                Message::Aborted { .. } => bail!("中止历史须经内核投影"),
+            };
+            if native
+                && messages
+                    .last()
+                    .is_some_and(|prev: &Value| prev["role"] == message["role"])
+            {
+                let previous = messages
+                    .last_mut()
+                    .and_then(|m| m["content"].as_array_mut())
+                    .ok_or_else(|| anyhow!("无效消息块"))?;
+                previous.extend(
+                    message["content"]
+                        .as_array()
+                        .ok_or_else(|| anyhow!("无效消息块"))?
+                        .iter()
+                        .cloned(),
+                );
+            } else {
+                messages.push(message);
+            }
+        }
+        let mut body = json!({"model":self.upstream,"stream":true,"messages":messages});
+        if native {
+            if !system.is_empty() {
+                body["system"] = json!(system.join("\n\n"));
+            }
+        } else {
+            body["stream_options"] = json!({"include_usage":true});
+            body["n"] = json!(1);
+        }
+        if !req.tools.is_empty() {
+            let tools = req.tools.iter().map(|tool| {
+                let mut parameters = Value::Object(tool.parameters.clone());
+                self.scrubValue(&mut parameters);
+                let description = self.scrub(&tool.description);
+                if native {json!({"name":tool.name,"description":description,"input_schema":parameters})}
+                else {json!({"type":"function","function":{"name":tool.name,"description":description,"parameters":parameters}})}
+            }).collect();
+            body["tools"] = Value::Array(tools);
+        }
+        Ok(body)
+    }
+    fn assistant(&self, blocks: &[Block]) -> Result<Value> {
+        let mut parts = vec![];
+        let mut calls = vec![];
+        let mut text = String::new();
+        let mut firstCall = None;
+        for block in blocks {
+            match block {
+                Block::Text { text: raw } => {
+                    let t = self.scrub(raw);
+                    if self.anthropic() {
+                        parts.push(json!({"type":"text","text":t}));
+                    } else {
+                        text.push_str(&t);
+                    }
+                }
+                Block::ToolCall { call } => {
+                    firstCall.get_or_insert(&call.id);
+                    let mut args = Value::Object(call.args.clone());
+                    self.scrubValue(&mut args);
+                    if self.anthropic() {
+                        parts.push(
+                            json!({"type":"tool_use","id":call.id,"name":call.name,"input":args}),
+                        );
+                    } else {
+                        calls.push(json!({"type":"function","id":call.id,"function":{"name":call.name,"arguments":serde_json::to_string(&args)?}}));
+                    }
+                }
+                Block::Thinking { .. } => (),
+                Block::Image { .. } => return Err(missingVisionBudget.into()),
+            }
+        }
+        if self.anthropic() {
+            if let Some(signed) = firstCall.and_then(|id| self.signed.lock().get(id).cloned()) {
+                for (index, block) in signed {
+                    ensure!(index <= parts.len(), "签名块与工具历史不匹配");
+                    parts.insert(index, block);
+                }
+            }
+            return Ok(json!({"role":"assistant","content":parts}));
+        }
+        let mut msg = json!({"role":"assistant","content":text});
+        if !calls.is_empty() {
+            msg["tool_calls"] = Value::Array(calls);
+        }
+        Ok(msg)
+    }
+}
+
+pub(crate) const missingVisionBudget: crate::KernelError =
+    crate::KernelError("MODEL_VISION_BUDGET_UNAVAILABLE");
+
+fn textContent(content: &Content) -> Result<&str> {
+    match content {
+        Content::Text { text } => Ok(text),
+        Content::Image { .. } => Err(missingVisionBudget.into()),
+    }
+}
+
+fn plain(content: &[Content]) -> Result<String> {
+    ensure!(content.len() <= 1024, "消息内容过多");
+    content
+        .iter()
+        .map(textContent)
+        .collect::<Result<Vec<_>>>()
+        .map(|parts| parts.join("\n"))
+}
+
+impl ModelTransport for DesktopModelTransport {
+    fn preflight(&self, request: &ModelRequest) -> Result<()> {
+        self.prepare(request).map(drop)
+    }
+    fn complete<'a>(
+        &'a self,
+        req: &'a ModelRequest,
+        emit: &'a Emit<'_>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<ModelReply>> {
+        Box::pin(async move {
+            let request = self.prepare(req)?;
+            let mut response = tokio::select! { biased; _ = cancel.cancelled() => bail!("已取消"), r = self.proxy.router.clone().oneshot(request) => checked(r?)? };
+            let finished = response.extensions_mut().remove::<ModelStreamFinished>();
+            let read = async move {
+                ensure!(
+                    response
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.split(';').next())
+                        .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream")),
+                    "模型未返回 SSE"
+                );
+                let frames = ProxyModelFrames::new(response.into_body());
+                let requestId = Uuid::new_v4().simple().to_string();
+                let send = |mut delta| {
+                    let (ModelDelta::Thinking { block_id, .. } | ModelDelta::Text { block_id, .. }) =
+                        &mut delta;
+                    block_id.insert_str(0, &requestId);
+                    emit(delta)
+                };
+                if self.anthropic() {
+                    self.messagesReply(frames, &send).await
+                } else {
+                    completionsReply(frames, &send).await
+                }
+            };
+            // read/drop 关闭代理接收端，B4 流泵同时监听 tx.closed()，等待其释放真实网络连接。
+            let result = tokio::select! { biased; _ = cancel.cancelled() => Err(anyhow!("已取消")), r = tokio::time::timeout(Duration::from_secs(600),read) => r.map_err(|_| anyhow!("模型流超时")).and_then(|r|r) };
+            if let Some(done) = finished {
+                done.0.cancelled().await;
+            }
+            result
+        })
+    }
+}

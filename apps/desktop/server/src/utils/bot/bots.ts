@@ -1,6 +1,7 @@
 import { join, sep } from "node:path";
 import { readFile, readdir, stat, type Stats } from "@coda/file";
 import { readHistoryRows } from "@/agent/kernel/historyRows";
+import { memoryHistory } from "@/agent/kernel/history";
 import { botStoreId, defaultCodaIntroFor, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
 import { isWorkbenchAvailable } from "@/utils/workbench";
 import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
@@ -24,10 +25,11 @@ async function summarize(path: string) {
   const info = await stat(path);
   const cached = summaries.get(path);
   if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return { info, summary: cached.summary };
-  const entries = readHistoryRows(await readFile(path, "utf8"));
+  const rows = readHistoryRows(await readFile(path));
   let summary: SessionSummary | undefined;
-  const header = entries[0];
+  const header = rows[0];
   if (header?.type === "session") {
+    const entries = memoryHistory(header.cwd, rows).getBranch();
     // 转达消息的会话正文带来源说明，摘要改用原文或例行任务名。
     const relays = new Map<string, string>();
     for (const entry of entries) {
@@ -130,8 +132,8 @@ export async function listBots(home: string): Promise<BotSummary[]> {
   const items = await Promise.all(validFiles.map(async file => {
     const path = join(directory, file);
     const { info, summary } = await summarize(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return { info: undefined, summary: undefined };
-      throw error;
+      if (error.code !== "ENOENT") console.warn("无法读取单个 Coda 会话摘要", file);
+      return { info: undefined, summary: undefined };
     });
     if (!info || !summary || summary.child) return undefined;
     const meta = registry.bots[file];

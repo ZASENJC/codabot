@@ -310,6 +310,64 @@ struct MigrationBackupManifest {
     stateSha256: String,
 }
 
+/// 由 Rust 嵌入内核通过进程内请求扩展传入。对同一份供应商快照校验后才读取其钥匙串句柄。
+#[derive(Clone)]
+pub struct EmbeddedTextModel {
+    pub id: String,
+    pub protocol: crate::model::ModelProtocol,
+    pub tools: bool,
+    pub thinking: Option<String>,
+    pub contextWindow: Option<usize>,
+    pub maxOutputTokens: Option<usize>,
+}
+
+impl EmbeddedTextModel {
+    fn authorize(&self, record: &VaultProviderRecord) -> Result<(), OfflineProviderError> {
+        use crate::model::ModelProtocol::{AnthropicMessages, OpenAiCompletions};
+        if !record.enabled
+            || !matches!(
+                (record.protocol, self.protocol),
+                (OfflineProviderProtocol::Anthropic, AnthropicMessages)
+                    | (
+                        OfflineProviderProtocol::Openai
+                            | OfflineProviderProtocol::OpenaiCompletions,
+                        OpenAiCompletions
+                    )
+            )
+        {
+            return Err(OfflineProviderError::forbidden(
+                "供应商已停用或不支持所选协议",
+            ));
+        }
+        let model = record
+            .models
+            .iter()
+            .find(|m| m.id == self.id && m.modelType == OfflineModelType::Text)
+            .ok_or_else(|| OfflineProviderError::forbidden("供应商未开放所选文本模型"))?;
+        if model.streaming == Some(false)
+            || (self.tools && model.toolCalls == Some(false))
+            || self
+                .thinking
+                .as_ref()
+                .zip(model.reasoningLevels.as_ref())
+                .is_some_and(|(level, levels)| !levels.is_empty() && !levels.contains(level))
+            || self
+                .maxOutputTokens
+                .zip(model.maxOutputTokens)
+                .is_some_and(|(n, max)| n as u64 > max)
+            || self
+                .contextWindow
+                .zip(model.contextWindow)
+                .is_some_and(|(n, max)| n as u64 > max)
+        {
+            return Err(OfflineProviderError::forbidden(
+                "模型能力或预算已变化，请重新选择",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ProxyProviderRecord {
     pub id: String,
@@ -1306,29 +1364,35 @@ impl OfflineProviderStore {
     pub(crate) async fn inspectForPreflight(
         &self,
         id: &str,
+        embedded: Option<&EmbeddedTextModel>,
     ) -> Result<ProxyProviderRecord, OfflineProviderError> {
         let mut guard = self.lock.lock().await;
         self.ensureLoadedUnlocked(&mut guard).await?;
-        let state = guard.as_ref().expect("loaded");
-        state
+        let item = guard
+            .as_ref()
+            .expect("loaded")
             .providers
             .iter()
             .find(|item| item.id == id)
-            .map(|item| ProxyProviderRecord {
-                id: item.id.clone(),
-                protocol: item.protocol,
-                baseUrl: item.baseUrl.clone(),
-                apiKeyHandle: item.apiKeyHandle.clone(),
-                enabled: item.enabled,
-            })
-            .ok_or_else(|| OfflineProviderError::notFound("目标供应商不存在或已被删除"))
+            .ok_or_else(|| OfflineProviderError::notFound("目标供应商不存在或已被删除"))?;
+        if let Some(request) = embedded {
+            request.authorize(item)?;
+        }
+        Ok(ProxyProviderRecord {
+            id: item.id.clone(),
+            protocol: item.protocol,
+            baseUrl: item.baseUrl.clone(),
+            apiKeyHandle: item.apiKeyHandle.clone(),
+            enabled: item.enabled,
+        })
     }
 
     pub(crate) async fn resolveForProxy(
         &self,
         id: &str,
+        embedded: Option<&EmbeddedTextModel>,
     ) -> Result<(ProxyProviderRecord, Option<Zeroizing<Vec<u8>>>), OfflineProviderError> {
-        let record = self.inspectForPreflight(id).await?;
+        let record = self.inspectForPreflight(id, embedded).await?;
 
         let secret = match record.apiKeyHandle.as_deref() {
             None => None,

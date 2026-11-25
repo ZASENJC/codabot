@@ -1,14 +1,14 @@
 import { useHost } from "./host";
 
-// 本地 harness 清单：内置 pi-coding-agent 与本机外部 harness 模块统一在此登记。
+// 内置页使用宿主选中的内核，旧设置 ID 和 piCodingAgent 深链仍可打开它。
 export const localHarnesses = [
-  { id: "pi", module: "piCodingAgent", label: "Pi Coding Agent（pi-coding-agent）", description: "使用 Coda Bot 内置的 pi-coding-agent 运行时，直接在工程目录中对话与操作。" },
+  { id: "pi", module: "builtinHarness", label: "Coda 内置 Harness", description: "使用开发者设置选定的对话内核，在当前工程中对话与操作。" },
   { id: "dsh", module: "deepseekHarness", label: "DeepSeek Harness（DSH）", description: "使用本机安装的 DeepSeek Harness 0.2.x，通过 MCP 连接 Coda Bot。" },
 ] as const;
 export type LocalHarness = typeof localHarnesses[number];
 
 export function isBuiltinHarness(name: string) {
-  return name === "piCodingAgent";
+  return name === "builtinHarness" || name === "piCodingAgent";
 }
 
 export function selectedHarness(): LocalHarness {
@@ -25,5 +25,5 @@ export async function saveSelectedHarness(harness: LocalHarness) {
 }
 
 export function isCodaWorkModule(name: string) {
-  return localHarnesses.some(item => item.module === name);
+  return isBuiltinHarness(name) || localHarnesses.some(item => item.module === name);
 }

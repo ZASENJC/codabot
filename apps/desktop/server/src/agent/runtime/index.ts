@@ -11,7 +11,7 @@ import {
   type ProgressNoteOptions,
 } from "@coda/bot";
 import type { HostToolDefinition } from "@coda/agent-kernel";
-import { createHostSession, createHistory, openHistory } from "@/agent/kernel";
+import { assertCodacliWriteAccess, createHostSession, createHistory, openHistory, selectHostKernel } from "@/agent/kernel";
 import type { CanvasContext, QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent, AgentMention, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema, mentionPrompt, snapshotMentions, validateMentionTokens } from "@/agent/runtime/mentions";
@@ -85,6 +85,7 @@ type AgentOptions = {
   canvas?: CanvasContext;
   question?: QuestionContext;
   localClient: boolean;
+  clientId?: string;
   // 设备互联与 Web 接力的回合：只使用共享目录内的受限工具，不加载主人记忆与全局提示词，
   // 不能接入本机正在运行的另一类回合。由服务端按请求来源判定。
   restricted?: boolean;
@@ -111,6 +112,7 @@ export async function run(
     canvas,
     question,
     localClient,
+    clientId,
     restricted = false,
     signal,
     onCancel,
@@ -180,6 +182,7 @@ export async function run(
     return;
   }
   // ACT: SDK 新会话先分配文件名、首条回复才落盘；只锁所属文件，允许不同对话同时运行。
+  const kernel = await selectHostKernel();
   const newHistory = sessionPath ? undefined : createHistory(cwd, sessionsDir);
   const lockPath = sessionPath ?? newHistory!.getSessionFile()!;
   const controller = new AbortController();
@@ -190,7 +193,8 @@ export async function run(
   let messageAccepted = false;
   try {
     await withWorkspaceFileLock([lockPath], async () => {
-      // 持锁后再确认会话存在：删除会话持同一把锁，SDK 打开缺失的文件会就地新建空会话。
+      if (kernel.kernel === "codacli") await assertCodacliWriteAccess(cwd, clientId);
+    // 持锁后再确认会话存在：删除会话持同一把锁，SDK 打开缺失的文件会就地新建空会话。
     if (sessionPath) {
       const file = await stat(sessionPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") throw Object.assign(new Error("会话不存在，请重新打开对话"), { status: 404 });
@@ -220,10 +224,11 @@ export async function run(
       appendable: Boolean((profile && !relay) || parentFile),
       steer: async text => {
         if (!text) return;
+        if (active.session) await active.session.steer(text);
+        else if (kernel.kernel === "codacli") throw Object.assign(new Error("内核正在准备本轮会话，请稍后再发"), { status: 409 });
+        else pendingSteers.push(text);
         profile?.onOwnerMessage?.(text);
         steeredOwnerCount++;
-        if (active.session) await active.session.steer(text);
-        else pendingSteers.push(text);
       },
       queuedOwnerMessages: () => [...pendingSteers, ...(active.session?.getSteeringMessages() ?? [])],
       abort: () => { controller.abort(); onCancel?.(); return finished.promise; },
@@ -317,7 +322,10 @@ export async function run(
     if (previous.hasMessages && previous.thinkingLevel !== effectiveThinkingLevel) history.appendThinkingLevelChange(effectiveThinkingLevel);
     history.appendCustomEntry("codaReasoning", { thinkingLevel: thinkingLevel ?? null, contextWindow: contextWindow ?? null, maxOutputTokens: maxOutputTokens ?? null });
     // 此时可能已确认接收插话。先建立会话接管队列，再在下方受 finally 保护的区间检查取消并落盘。
-    const session = await createHostSession({ cwd, resources, binding, history, tools: tools.map(withToolRules), steerAll: true });
+    const session = await createHostSession({ cwd, resources, binding, history, tools: tools.map(withToolRules), steerAll: true,
+      question, clientId, localOwner: localClient && !restricted && !cloudRelay, signal,
+      onFallback: reason => send({ type: "statusReply", id: randomUUID(), content: reason, at: new Date().toISOString() }),
+    }, kernel);
     // SDK 的 tools 同时决定能注册哪些工具，所以全部注册后再切到当前可用的；展开或更改绑定时重新加载资源再切换。
     // 系统提示词与工具集合无关，SDK 在同一轮的下一次模型调用前按当前工具刷新请求里的工具定义。
     applyToolGroups = async (expandTools?: readonly string[]) => {
@@ -351,11 +359,11 @@ export async function run(
         && !hasPendingAgentQuestion(active)
         && (lastStatusEmittedAt === 0 || now - lastStatusEmittedAt >= botStatusReplyIntervalMs);
     }
-    session.transformMessages(messages => {
-      const pruned = pruneToolResults(messages);
+    session.transformMessages((messages, projectionHistory) => {
+      const pruned = projectionHistory ? createToolResultPruner(projectionHistory)(messages) : pruneToolResults(messages);
       const buildProgressNote = profile?.buildProgressNote;
       if (!buildProgressNote) return pruned;
-      return projectToolProgressNotes(history, pruned, () => {
+      return projectToolProgressNotes(projectionHistory ?? history, pruned, () => {
         const lastUser = pruned.findLastIndex(item => item.role === "user");
         const turnItems = pruned.slice(lastUser + 1);
         const steps = turnItems.filter(item => item.role === "toolResult").length;
@@ -434,6 +442,17 @@ export async function run(
         }));
         return { ...message, content: content.flat() };
       })) };
+    }, () => {
+      const needsMedia = (items: AgentMention[], files: { mimeType: string }[]) => files.some(item => item.mimeType.startsWith("video/"))
+        || items.some(item => ["IMAGE", "MASK", "VIDEO"].includes(item.dataType));
+      const historicalMedia = history.getBranch().some(entry => {
+        if (entry.type !== "custom" || !["codaAttachments", "codaUserMessage"].includes(entry.customType)) return false;
+        const parsed = z.object({ attachments: agentAttachmentsSchema, mentions: agentMentionsSchema.optional() }).safeParse(entry.data);
+        return parsed.success && needsMedia(parsed.data.mentions ?? [], parsed.data.attachments);
+      });
+      if (needsMedia(mentions, attachments) || historicalMedia) {
+        throw Object.assign(new Error("当前 codacli 内核无法装配此分支的媒体引用，请切换到 pi 后继续"), { status: 409 });
+      }
     });
 
     const resumeLeafId = history.getLeafId();
@@ -552,6 +571,7 @@ export async function run(
     }
 
     session.subscribe((event) => {
+      if (event.type === "model_retry") retryUpdate?.(event.attempt, event.code);
       if (event.type === "compaction_start" || event.type === "compaction_end") {
         send({ type: "compaction", active: event.type === "compaction_start" });
         // 手动压缩只有本轮开始前的提前压缩（见下文），失败时上下文还没到窗口上限，照常回复，由 SDK 在接近上限时再压缩。
@@ -639,7 +659,8 @@ export async function run(
             send({ type: part.type, blockId, content: part.type === "text" ? part.text : part.thinking, done: true });
           } else if (part.type === "toolCall") {
             toolBlocks.set(part.id, blockId);
-            send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
+            const status = liveTools.get(part.id)?.status;
+            if (!status || status === "running") send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
           }
         });
         if (profile?.enableLongTurnStatusReplies && stepHasToolCall) {
@@ -682,7 +703,7 @@ export async function run(
       }
     });
     const abort = () => {
-      void session.abort();
+      void session.abort().catch(error => console.error("取消会话失败", error));
       session.abortCompaction();
     };
     signal?.addEventListener("abort", abort, { once: true });
@@ -712,7 +733,9 @@ export async function run(
       send({ type: "stats", stats: getAgentStats(history), contextUsage: getAgentContext(history, session.contextWindow) });
       if (shouldCompactEarly(history.getBranch(), policy.threshold)) {
         // 失败已由 compaction_end 记进日志（不吞掉），本轮照常发送；用户停止时下面抛出中止。
-        await session.compact().catch(() => undefined);
+        await session.compact().catch((error: unknown) => {
+          if (error instanceof Error && "stopHostRun" in error && error.stopHostRun) throw error;
+        });
         signal?.throwIfAborted();
       }
       // ACT: 纯文本附件全文进入上下文；视频在请求时加载，图片和文档由 read 按需读取。

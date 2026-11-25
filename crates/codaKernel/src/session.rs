@@ -111,6 +111,27 @@ impl SessionFile {
         self.entries.iter().map(|e| e.line.as_str())
     }
 
+    pub(crate) fn selectedLeaf(&self, leaf: Option<&str>) -> io::Result<Option<String>> {
+        if let Some(id) = leaf {
+            if !self.indices.contains_key(id) {
+                return Err(io::Error::other("unknown session leaf"));
+            }
+            return Ok(Some(id.to_owned()));
+        }
+        #[derive(serde::Deserialize)]
+        struct EntryId {
+            id: String,
+        }
+        self.entries
+            .last()
+            .map(|e| {
+                serde_json::from_str::<EntryId>(&e.line)
+                    .map(|v| v.id)
+                    .map_err(io::Error::other)
+            })
+            .transpose()
+    }
+
     fn ancestors(&self, leaf: Option<usize>) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(leaf, |&i| self.entries[i].parent)
     }

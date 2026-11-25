@@ -255,7 +255,7 @@ function resolveWorkModule() {
   const module = selectedHarness().module;
   if (isBuiltinHarness(module)) return hostCapabilities.agent ? module : "";
   if (hostCapabilities.modules && enabledModuleIds.value.includes(module)) return module;
-  return hostCapabilities.agent ? "piCodingAgent" : "";
+  return hostCapabilities.agent ? "builtinHarness" : "";
 }
 
 async function ensureWorkMcp(targetModule: string) {

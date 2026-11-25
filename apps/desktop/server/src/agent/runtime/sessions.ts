@@ -2,8 +2,9 @@ import { z } from "zod";
 import { basename, dirname, resolve } from "node:path";
 import { readFile, readdir } from "@coda/file";
 import type { HostAgentSession, HostHistory, HostHistoryEntry, HostHistoryRow } from "@coda/agent-kernel";
-import { createHistory, listHistories, memoryHistory, openHistory } from "@/agent/kernel/history";
+import { createHistory, listHistories, memoryHistory, openHistory, readStoredRows, recoverHistoryBeforeWrite } from "@/agent/kernel/history";
 import { encodeHistoryRows, readHistoryRows } from "@/agent/kernel/historyRows";
+import { convertedBytes, readHistoryFile, replaceHistoryRows } from "@/agent/kernel/historyStorage";
 import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
 import { isQuestionPending } from "@/agent/bridge/question";
@@ -176,17 +177,11 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
     throw Object.assign(new Error("请选择要删除的消息"), { status: 400 });
   }
   return await withWorkspaceFileLock([path], async () => {
-    // ACT: 删除会重写 JSONL，必须拒绝损坏行，不能沿用 SDK 会跳过损坏行的读取器。
-    let entries: HostHistoryRow[];
-    try {
-      entries = (await readFile(path, "utf8"))
-        .split("\n")
-        .filter((line) => line.trim())
-        .map((line) => JSON.parse(line));
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      throw Object.assign(new Error("会话文件损坏，无法删除消息"), { status: 400 });
-    }
+    recoverHistoryBeforeWrite(cwd, path);
+    const source = readHistoryFile(path);
+    convertedBytes(source, cwd);
+    const original = readHistoryRows(source);
+    let entries: HostHistoryRow[] = original;
     if (entries[0]?.type !== "session") throw Object.assign(new Error("会话文件无效"), { status: 400 });
     const entrySchema = z.object({ type: z.string(), id: z.string().min(1), parentId: z.string().nullable(), timestamp: z.string() });
     const knownIds = new Set<string>();
@@ -266,7 +261,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
           : entry
       ),
     ];
-    await writeWorkspaceFile(path, encodeHistoryRows(entries));
+    replaceHistoryRows(path, source, original, entries, cwd);
     return await getAgentSession(cwd, path);
   });
 }
@@ -297,7 +292,7 @@ export async function renameAgentSession(cwd: string, path: string, name: string
     return { name: active.history.getSessionName()! };
   }
   return await withWorkspaceFileLock([path], async () => {
-    const entries = readHistoryRows(await readFile(path, "utf8"));
+    const entries = readHistoryRows(await readFile(path));
     if (entries[0]?.type !== "session") throw Object.assign(new Error("会话文件无效"), { status: 400 });
     const history = openHistory(cwd, path);
     history.appendSessionInfo(name);
@@ -326,11 +321,10 @@ function queuedOwnerMessages(active: ActiveAgentSession | undefined): (Omit<Sess
   return (active?.queuedOwnerMessages?.() ?? []).map(content => ({ id: "queued", role: "user", content, parts: [], queued: true, at }));
 }
 
-export async function getAgentSession(cwd: string, path: string) {
-  const active = getActiveAgentSession(path);
-  const entries = active
-    ? active.history.snapshot()
-    : readHistoryRows(await readFile(path, "utf8"));
+export async function getAgentSession(cwd: string, path: string, leafId?: string) {
+  const running = getActiveAgentSession(path);
+  const active = leafId === undefined || leafId === running?.history.getLeafId() ? running : undefined;
+  const entries = running ? running.history.snapshot() : readStoredRows(cwd, path);
   if (entries[0]?.type !== "session") throw Object.assign(new Error("会话文件无效"), { status: 400 });
   const partial = active?.session?.streamingMessage;
   if (partial?.role === "assistant") entries.push({
@@ -340,6 +334,14 @@ export async function getAgentSession(cwd: string, path: string) {
     .filter(entry => entry.type === "message" && entry.message.role === "assistant")
     .map((entry, index) => [(entry as HostHistoryEntry).id, index + 1]) : []);
   const history = memoryHistory(cwd, entries);
+  const selected = leafId ?? running?.history.getLeafId();
+  if (!partial && selected !== undefined) {
+    if (selected === null) history.resetLeaf();
+    else if (history.getEntry(selected)) history.branch(selected);
+    else throw Object.assign(new Error("所选会话分支不存在"), { status: 404 });
+  }
+  const storedEntries = history.getEntries().filter(entry => entry.id !== "streaming" || !partial);
+  const parents = new Set(storedEntries.map(entry => entry.parentId));
   const branch = history.getBranch();
   const reasoning = branch.findLast(entry => entry.type === "custom" && entry.customType === "codaReasoning");
   // 旧会话的记录没有上下文与最大输出，读出为未设置（按模型上限）。
@@ -563,7 +565,7 @@ export async function getAgentSession(cwd: string, path: string) {
   const selection = history.getBranch().findLast((entry) => entry.type === "model_change");
   const model = selection?.type === "model_change" ? { provider: selection.provider, modelId: selection.modelId } : context.model;
   const subAgents = new Map<string, AgentSubAgent>();
-  for (const entry of history.getEntries()) {
+  for (const entry of branch) {
     if (entry.type !== "custom" || entry.customType !== "codaSubAgent") continue;
     const agent = entry.data as AgentSubAgent;
     const interrupted = agent.status === "running" && !active && !getActiveAgentSession(resolve(dirname(path), agent.file));
@@ -575,6 +577,8 @@ export async function getAgentSession(cwd: string, path: string) {
     messages: [...messages, ...queuedOwnerMessages(active)],
     modelRetry: active?.modelRetry,
     historyId: history.getSessionId(),
+    leafId: partial ? active!.history.getLeafId() : history.getLeafId(),
+    branches: storedEntries.filter(entry => !parents.has(entry.id)).map(entry => ({ leafId: entry.id, timestamp: entry.timestamp })),
     requestReceipts: branch.flatMap(entry => {
       const id = entry.type === "custom" && entry.customType === "codaRequestReceipt" ? (entry.data as { requestId?: unknown } | undefined)?.requestId : undefined;
       return typeof id === "string" ? [id] : [];

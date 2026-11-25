@@ -645,7 +645,7 @@ async fn handleProxy(State(state): State<ProxyState>, req: Request) -> Response 
         Err(err) => return errorResponse(err),
     };
 
-    let (record, secret) = match state.store.resolveForProxy(&providerId).await {
+    let (record, secret) = match state.store.resolveForProxy(&providerId, None).await {
         Ok(pair) => pair,
         Err(err) => return errorResponse(err),
     };

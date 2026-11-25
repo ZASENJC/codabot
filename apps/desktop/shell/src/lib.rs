@@ -12,6 +12,8 @@ mod group;
 #[cfg(desktop)]
 mod handoff;
 #[cfg(desktop)]
+mod kernel;
+#[cfg(desktop)]
 mod layout;
 #[cfg(desktop)]
 mod page;

@@ -276,6 +276,7 @@ pub struct ScopedFiles {
     pub(crate) dir: Arc<Dir>,
     pub(crate) rootKey: PathKey,
     pub(crate) lease: Option<Leases>,
+    pub(crate) sessionQueueScope: Option<Arc<str>>,
 }
 
 impl ScopedFiles {
@@ -290,6 +291,7 @@ impl ScopedFiles {
             dir: Arc::new(dir),
             rootKey,
             lease: None,
+            sessionQueueScope: None,
         })
     }
 
@@ -337,8 +339,13 @@ impl ScopedFiles {
         let parts = components(relative)?;
         let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Read,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         let parent = descend(&self.dir, parents)?;
         let mut bytes = Vec::new();
         openFile(&parent, name, false)?
@@ -424,8 +431,13 @@ impl ScopedFiles {
         let parts = components(relative)?;
         let (name, parents) = parts.split_last().ok_or(StorageError::Invalid)?;
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Write,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         self.allowWrite()?;
         let dir = descend(&self.dir, parents)?;
 

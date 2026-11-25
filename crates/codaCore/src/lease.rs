@@ -112,6 +112,15 @@ impl Leases {
 
     /// Derive the granted subdirectory from this workspace, not from a caller's path or client ID.
     pub fn scope(&self, grantedDirectory: &str) -> Result<ScopedFiles, StorageError> {
+        self.scopeInQueue(grantedDirectory, None)
+    }
+
+    /// The trusted sidecar passes its current WriteQueue scope for session-file reads and CAS.
+    pub fn scopeInQueue(
+        &self,
+        grantedDirectory: &str,
+        scope: Option<&str>,
+    ) -> Result<ScopedFiles, StorageError> {
         let parts = components(grantedDirectory)?;
         let dir = descend(&self.dir, &parts)?;
         let rootKey = self.rootKey.joinParts(&parts);
@@ -119,6 +128,7 @@ impl Leases {
             dir: Arc::new(dir),
             rootKey,
             lease: Some(self.clone()),
+            sessionQueueScope: scope.map(Arc::from),
         })
     }
 
