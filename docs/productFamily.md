@@ -252,7 +252,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 Rust 第三轮只读审查仍有一项 P1：Bun 异常断开私有回调流可能早于引擎收到取消信号，使已落盘的用户消息缺少 `metadata.kernel.stopReason="aborted"` 行。换代清理已调整为先向引擎发出取消，再解除回调；断连先到的时序尚待修复和进程退出验证。模型目录当前缺少图像 token 上界，视觉请求在出站前给出 `MODEL_VISION_BUDGET_UNAVAILABLE`。需要运行中插话、当轮更换工具集或由宿主重写模型上下文时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭断连及旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
 
-macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。macOS 另以全新 Git 缓存从声明的上游 URL 按完整 SHA 获取成功。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
+macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。该轮 macOS 另以全新 Git 缓存从 `Waitforw1nd/NoHumanCode` 按完整 SHA 获取成功。切换到 fork 的 Coda 提交 `a778d1a6` 在 `Windows 构建机` 重新通过冻结安装、SDK 准备和全仓类型检查；系统 Git 能读到 fork 分支头 `dd90bc8f`，但传输对象包时返回 `curl 18`、`early EOF`，`cargo build --locked` 以 101 退出，未进入 Rust 编译。本轮 macOS 冷缓存同样在获取 fork 对象包时遇到 `curl 18` 和 `early EOF`，已停止自动重试。远端分支头和 GitHub 源码树已核对，直接从 fork 完成 Cargo 解析与原生编译仍待验证。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
 
 ### 7.4 M4：替换 pi
 
