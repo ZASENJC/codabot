@@ -22,4 +22,4 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 
 ## 使用范围
 
-桌面设置缺省 `pi`。当前宿主模型目录仅声明文本上下文窗口，图片附件和工具截图在模型出站前返回 `MODEL_VISION_BUDGET_UNAVAILABLE`。启用视觉前需明确各模型图像 token 的可信上限；文件传输字节限制单独执行。pi 的分段系统提示和工具声明变化在 C3 v2 中原样保留。遇到非空 `sections`、`toolsAdded` 或 `toolsRemoved` 时，续写事件与显式压缩均带 `UNSUPPORTED_SYSTEM_HISTORY`，桌面提示切回 pi；加载在模型出站前结束。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。
+桌面设置缺省 `pi`。当前宿主模型目录仅声明文本上下文窗口，图片附件和工具截图在模型出站前返回 `MODEL_VISION_BUDGET_UNAVAILABLE`。启用视觉前需明确各模型图像 token 的可信上限；文件传输字节限制单独执行。已转换的 pi 分段系统提示与工具增删记录在 C3 v2 中原样保留。Coda 为 pi 强制本轮提示词并声明本轮有效工具，Rust 模型投影相应跳过旧 pi 系统消息及压缩快照中的系统头。压缩摘要按 pi 的 `<summary>` 包装投入后续模型请求。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。
