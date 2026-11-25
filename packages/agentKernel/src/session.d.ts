@@ -10,7 +10,7 @@ export type HostSessionEvent =
   | { type: "tool_execution_update"; toolName: string; toolCallId: string; partialResult: ToolResult }
   | { type: "tool_execution_end"; toolName: string; toolCallId: string; result: ToolResult; isError: boolean }
   | { type: "model_retry"; attempt: number; code: string }
-  | { type: "compaction_start" }
+  | { type: "compaction_start"; reason?: "manual" | "threshold" | "overflow" }
   | { type: "compaction_end"; reason: "manual" | "threshold" | "overflow"; result?: { summary: string }; errorMessage?: string };
 
 export interface HostPromptContext {

@@ -1,4 +1,4 @@
-import { estimateTokens, getLastAssistantUsage, SessionManager } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, getLastAssistantUsage, SessionManager, SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import type { HostHistory, HostHistoryRow } from "@coda/agent-kernel";
 import { calculateContextTokens } from "@/agent/runtime/context";
@@ -25,6 +25,17 @@ export function compactTokensBefore(history: HostHistory, liveSystem: () => { co
     systemTokens = Math.ceil((content.length + toolChars) / 4);
   }
   return messages.reduce((sum, m) => m.role === "system" ? sum : sum + estimateTokens(m), systemTokens);
+}
+
+// 与 createPiSession 相同，使用 SDK 内存设置；应用只覆盖 keepRecentTokens，不覆盖阈值预留。
+export function needsPromptCompaction(history: HostHistory, model: { modelId: string; contextWindow: number }, liveSystem: () => { content: string; toolChars: number }): boolean {
+  const manager = unwrapHistory(history);
+  const last = manager.buildSessionProjection().messages.findLast(message => message.role === "assistant");
+  if (!last) return false;
+  const boundary = manager.getBranch().findLast(entry => entry.type === "compaction");
+  if (boundary && last.timestamp <= Date.parse(boundary.timestamp)) return false;
+  const settings = SettingsManager.inMemory().getCompactionSettings({ provider: "newApi", id: model.modelId });
+  return shouldCompact(compactTokensBefore(history, liveSystem), model.contextWindow, settings);
 }
 
 // 压缩后先估算摘要与保留消息。只有最后一次有效用量仍属于当前投影、且之后未删除消息时才沿用它。

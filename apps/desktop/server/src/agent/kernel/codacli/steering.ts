@@ -38,7 +38,12 @@ export function steeringQueue() {
       return serial(async () => {
         target = next;
         while (local.length) {
-          await kernelCommand("enqueue", { target, message: local[0] });
+          try { await kernelCommand("enqueue", { target, message: local[0] }); }
+          catch (cause) {
+            // 首次预检可能已经结束本次 run，未确认接收的插话留给恢复后的 run 或最终清队列。
+            if (cause instanceof Error && "code" in cause && cause.code === "STEERING_CLOSED") break;
+            throw cause;
+          }
           local.shift();
         }
       });
