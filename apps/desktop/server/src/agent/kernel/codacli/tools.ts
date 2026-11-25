@@ -40,6 +40,7 @@ export function toolDescriptors(tools: Map<string, HostToolDefinition>, names: R
 
 export function toolCallbacks(input: {
   sessionId: string; runId: string; handle: string; signal: AbortSignal; context: HostToolExecutionContext;
+  beforeRequest(signal: AbortSignal, pendingTokens: number, terminate: boolean): Promise<{ kind: "continue" } | { kind: "compact"; instructions: string; tokensBefore: number }>;
   beforeModel(signal: AbortSignal, terminate: boolean): Promise<ToolResultOverride[] | false>;
   activeTool(name: string): HostToolDefinition | undefined; fail(cause: unknown): void;
 }) {
@@ -54,11 +55,22 @@ export function toolCallbacks(input: {
   async function respond(frame: Callback, signal: AbortSignal) {
     const { requestId, sessionId, runId } = frame;
     const reply = (fields: object) => kernelCommand("reply", { handle: input.handle, requestId, runId, sessionId, ...fields });
+    const terminate = batchTermination.length > 0 && batchTermination.every(Boolean);
+    if (frame.callback === "beforeRequest") {
+      let answer: object = { error: true };
+      try {
+        signal.throwIfAborted();
+        const decision = await input.beforeRequest(signal, frame.pendingTokens, terminate);
+        signal.throwIfAborted();
+        answer = { decision };
+      } catch (cause) { failure = cause instanceof Error ? cause : new Error("请求前压缩决策失败"); }
+      await reply(answer);
+      return;
+    }
     if (frame.callback === "beforeModel") {
       let overrides: ToolResultOverride[] | false = false;
       try {
         signal.throwIfAborted();
-        const terminate = batchTermination.length > 0 && batchTermination.every(Boolean);
         batchTermination = [];
         overrides = await input.beforeModel(signal, terminate);
         signal.throwIfAborted();

@@ -103,7 +103,10 @@ fn result(r: ToolResult) -> Result<KernelToolResult> {
 }
 fn event(e: Event) -> Result<KernelEvent> {
     Ok(match e {
-        Event::InputDelivered { .. } => return Err(KernelError("UNEXPECTED_INPUT_EVENT")),
+        Event::InputDelivered { .. } | Event::CompactionEnd { .. } => {
+            return Err(KernelError("UNEXPECTED_CONTROL_EVENT"));
+        }
+        Event::CompactionStart { .. } => KernelEvent::Compaction { active: true },
         Event::Start { model } => KernelEvent::Start {
             model: c3Model(&model)?,
         },
@@ -139,13 +142,16 @@ fn event(e: Event) -> Result<KernelEvent> {
             message,
         },
         Event::Done { reason } => KernelEvent::Done {
-            reason: match reason {
-                DoneReason::Completed => KernelEventReason::Completed,
-                DoneReason::Aborted => KernelEventReason::Aborted,
-                DoneReason::Failed => KernelEventReason::Failed,
-            },
+            reason: doneReason(reason),
         },
     })
+}
+fn doneReason(reason: DoneReason) -> KernelEventReason {
+    match reason {
+        DoneReason::Completed => KernelEventReason::Completed,
+        DoneReason::Aborted => KernelEventReason::Aborted,
+        DoneReason::Failed => KernelEventReason::Failed,
+    }
 }
 fn engineError(e: anyhow::Error) -> KernelError {
     if let Some(error) = e.downcast_ref::<KernelError>() {
@@ -171,6 +177,12 @@ impl Drop for CompactScope {
 pub enum RunFrame {
     Event(KernelEvent),
     InputDelivered(embedded::SteeringMessage),
+    // C3 的压缩事件仍是 active 布尔值；私有通道携带终态以区分摘要已提交、失败和取消。
+    #[serde(untagged)]
+    CompactionEnd {
+        event: KernelEvent,
+        compactionReason: KernelEventReason,
+    },
 }
 impl Kernel {
     pub fn run(
@@ -226,6 +238,10 @@ impl Kernel {
             let mut failure = None;
             let terminal = loop {
                 let next = match source.recv().await {
+                    Some(Event::CompactionEnd { reason }) => {
+                        let _ = tx.send(RunFrame::CompactionEnd { event: KernelEvent::Compaction { active: false }, compactionReason: doneReason(reason) });
+                        continue;
+                    }
                     Some(Event::InputDelivered { message }) => {
                         let _ = tx.send(RunFrame::InputDelivered(message));
                         continue;
