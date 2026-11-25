@@ -3,8 +3,16 @@ import { kernelCommands, kernelEventSchema, kernelVersion, parseKernelInput } fr
 import { isProviderVaultAuthorityExpected, requireProviderVaultProxyConnection } from "@/utils/desktop/providerVaultAuthority";
 
 const id = kernelCommands.sessionHandle.shape.id;
+const text = z.string().refine(value => value.isWellFormed(), "C3_INVALID_CONTENT");
+const content = z.tuple([z.strictObject({ Text: z.strictObject({ text }) })]);
+export const inputSchema = z.union([
+  z.strictObject({ User: z.strictObject({ content }) }),
+  z.strictObject({ Custom: z.strictObject({ custom_type: id, content, display: z.boolean(), details: z.json().optional() }) }),
+]);
+export type SteeringMessage = z.output<typeof inputSchema>;
+export const inputResult = z.strictObject({ messages: z.array(inputSchema) });
 const frameSchema = z.union([
-  z.strictObject({ event: kernelEventSchema }), z.strictObject({ cancel: id }),
+  z.strictObject({ inputDelivered: inputSchema }), z.strictObject({ event: kernelEventSchema }), z.strictObject({ cancel: id }),
   z.strictObject({ callback: z.literal("beforeModel"), requestId: id, sessionId: id, runId: id }),
   z.strictObject({ callback: z.enum(["review", "execute"]), requestId: id, sessionId: id, runId: id,
     call: z.strictObject({ id, name: id, args: kernelCommands.toolDescriptor.shape.parameters }) }),
@@ -28,7 +36,7 @@ export function channelError(message = "内核控制通道不可用", cause?: un
   return Object.assign(new Error(message, { cause }), { status: 503, code: "KERNEL_CONTROL_UNAVAILABLE" });
 }
 
-export async function kernelRequest(action: "status" | "open" | "run" | "reply" | "abort" | "compact" | "close" | "snapshot", body: object, signal?: AbortSignal) {
+export async function kernelRequest(action: "status" | "open" | "run" | "reply" | "abort" | "compact" | "close" | "snapshot" | "enqueue" | "clearQueue" | "pending" | "setTools", body: object, signal?: AbortSignal) {
   const { proxyUrl, proxyToken } = requireProviderVaultProxyConnection();
   const streaming = action === "run";
   const timeout = streaming || action === "compact" || action === "abort" ? undefined : AbortSignal.timeout(15_000);
@@ -52,7 +60,7 @@ export async function readReply<S extends z.ZodType>(response: Response, schema:
   catch (cause) { throw channelError("内核返回的控制响应无效", cause); }
 }
 
-export async function kernelCommand(action: "close" | "abort" | "reply", body: object) {
+export async function kernelCommand(action: "close" | "abort" | "reply" | "enqueue" | "setTools", body: object) {
   await readReply(await kernelRequest(action, body), z.strictObject({}));
 }
 

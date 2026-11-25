@@ -83,6 +83,8 @@ async function flushInbox(room: Room, slot: Slot) {
   for (const post of slot.inbox.splice(0)) {
     try {
       await active.session.sendCustomMessage({ customType: groupPostType, content: formatGroupPost(post), display: false, details: post }, { deliverAs: "steer" });
+      const waiting = room.slots.get(slot.file);
+      if (waiting === slot) waiting.wake?.("queued");
     } catch (error) {
       console.error("群聊协作消息插入失败，改为放进收件箱", error);
       slot.inbox.push(post);
@@ -166,7 +168,9 @@ export async function waitGroupMessages(group: string, member: string, seconds: 
   signal?.throwIfAborted();
   slot.waits++;
   let reason: WaitEnd = "message";
-  if (!slot.inbox.length && hasQueuedPost(room, slot)) reason = "queued";
+  const queued = !slot.inbox.length && await hasQueuedPost(room, slot);
+  signal?.throwIfAborted();
+  if (queued) reason = "queued";
   else if (!slot.inbox.length) {
     let cleanup = () => {};
     reason = await new Promise<WaitEnd>(resolve => {

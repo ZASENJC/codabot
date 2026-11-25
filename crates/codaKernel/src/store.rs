@@ -19,6 +19,7 @@ struct RequestAudit {
     thinking: Option<String>,
     tokensBefore: Option<u64>,
     runId: Option<String>,
+    definitions: Arc<Vec<crate::embedded::ToolDefinition>>,
     validators: Arc<HashMap<String, jsonschema::Validator>>,
 }
 pub(crate) struct Store {
@@ -61,9 +62,9 @@ impl ModelTransport for Store {
             .audit
             .lock()
             .as_ref()
-            .filter(|a| a.runId == request.run_id)
-            .map(|a| a.validators.clone());
-        let validators = match cached {
+            .filter(|a| a.runId == request.run_id && *a.definitions == request.tools)
+            .map(|a| (a.definitions.clone(), a.validators.clone()));
+        let (definitions, validators) = match cached {
             Some(validators) => validators,
             None => {
                 let mut validators = HashMap::new();
@@ -72,7 +73,7 @@ impl ModelTransport for Store {
                         .map_err(|_| KernelError("INVALID_TOOL_SCHEMA"))?;
                     validators.insert(tool.name.clone(), schema);
                 }
-                Arc::new(validators)
+                (Arc::new(request.tools.clone()), Arc::new(validators))
             }
         };
         if let Err(error) = self.model.preflight(request) {
@@ -95,6 +96,7 @@ impl ModelTransport for Store {
             model: c3Model(&request.model)?,
             thinking: request.settings.thinking_level.clone(),
             runId: request.run_id.clone(),
+            definitions,
             validators,
             tokensBefore,
         });
@@ -129,7 +131,8 @@ impl ModelTransport for Store {
 fn estimateTokens(message: &Message) -> u64 {
     let len = |s: &str| s.encode_utf16().count() as u64;
     let chars = match message {
-        Message::User { content }
+        Message::Custom(crate::embedded::CustomMessage { content, .. })
+        | Message::User { content }
         | Message::System { content }
         | Message::Tool {
             result: crate::embedded::ToolResult { content, .. },
@@ -223,6 +226,13 @@ fn messageRow(message: &Message) -> Result<Value> {
         Message::System { content } | Message::User { content } => {
             json!({"type":"message","role":if matches!(message,Message::System{..}) {"system"} else {"user"},"content":content.iter().map(contentRow).collect::<Vec<_>>() })
         }
+        Message::Custom(custom) => {
+            let mut row = json!({"type":"customMessage","name":custom.custom_type,"display":custom.display,"content":custom.content.iter().map(contentRow).collect::<Vec<_>>()});
+            if let Some(details) = &custom.details {
+                row["details"] = json!({"value":details});
+            }
+            row
+        }
         Message::Assistant { blocks } => {
             json!({"type":"message","role":"assistant","content":blocks.iter().map(blockRow).collect::<Vec<_>>() })
         }
@@ -238,6 +248,52 @@ fn messageRow(message: &Message) -> Result<Value> {
         }
         Message::Summary { .. } => return Err(KernelError("INVALID_ENTRY")),
     })
+}
+impl crate::Kernel {
+    /// Only a worker interrupted during the append lacks a receipt. Check the selected CAS
+    /// branch before returning any of that batch for host-side persistence.
+    pub fn reconcileInput(
+        &self,
+        id: &str,
+        batch: crate::embedded::UnconfirmedInput,
+    ) -> Result<Vec<crate::embedded::SteeringMessage>> {
+        let session = self.opened(id)?;
+        let record = session.record.lock();
+        if record.revision() == batch.expected_revision {
+            return Ok(batch.messages);
+        }
+        let conflict = KernelError("STEERING_COMMIT_UNCONFIRMED");
+        let branch = record
+            .tree
+            .branch(record.leaf.as_deref())
+            .map_err(|_| conflict)?;
+        let mut appended = Vec::new();
+        let mut found = batch.expected_revision.is_empty();
+        for line in branch {
+            let mut row: Value = serde_json::from_str(line).map_err(|_| conflict)?;
+            if found {
+                if row["type"] == "message" || row["type"] == "customMessage" {
+                    let fields = row.as_object_mut().ok_or(conflict)?;
+                    for key in ["id", "parentId", "timestamp"] {
+                        fields.remove(key);
+                    }
+                    appended.push(row);
+                }
+            } else {
+                found = row["id"] == batch.expected_revision;
+            }
+        }
+        let expected = batch
+            .messages
+            .into_iter()
+            .map(|m| messageRow(&Message::from(m)))
+            .collect::<Result<Vec<_>>>()?;
+        if found && appended.ends_with(&expected) {
+            Ok(Vec::new())
+        } else {
+            Err(conflict)
+        }
+    }
 }
 fn rows(entries: &[Entry], audit: &RequestAudit) -> Result<Vec<Value>> {
     let mut rows = Vec::new();

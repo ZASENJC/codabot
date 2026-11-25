@@ -71,7 +71,8 @@ impl DesktopModelTransport {
                     json!({"role":"system","content":self.scrub(&plain(content)?)})
                 }
                 Message::Summary { text } => json!({"role":"user","content":self.scrub(text)}),
-                Message::User { content } => {
+                Message::Custom(crate::embedded::CustomMessage { content, .. })
+                | Message::User { content } => {
                     json!({"role":"user","content":self.parts(content, &mut imageBytes)?})
                 }
                 Message::Assistant { blocks } => {

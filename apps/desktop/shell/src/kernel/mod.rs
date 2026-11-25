@@ -2,6 +2,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod callbacks;
 mod commands;
+mod steering;
 
 use axum::{
     Json, Router,
@@ -38,6 +39,7 @@ struct Session {
     kernel: Kernel,
     host: Arc<Host>,
     pendingAbort: Mutex<Option<Option<String>>>,
+    input: Mutex<Option<(String, coda_kernel::embedded::TurnInput)>>,
 }
 #[derive(Default, Clone)]
 pub struct Generation {
@@ -60,6 +62,10 @@ impl Generation {
             )
             .route("/run", post(commands::run))
             .route("/reply", post(commands::reply))
+            .route("/enqueue", post(steering::enqueue))
+            .route("/pending", post(steering::pending))
+            .route("/clearQueue", post(steering::clear))
+            .route("/setTools", post(steering::setTools))
             .route("/abort", post(commands::abort))
             .route("/compact", post(commands::compact))
             .route("/snapshot", post(snapshot))
@@ -278,6 +284,7 @@ fn openSession(input: Open) -> ResponseResult<Session> {
         id,
         workspace: input.workspace,
         pendingAbort: Mutex::default(),
+        input: Mutex::default(),
         kernel,
         host,
     })

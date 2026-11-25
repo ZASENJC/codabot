@@ -20,6 +20,8 @@ export interface HostPromptContext {
 }
 
 /** 进程内产品会话。历史、授权、工具可见性与模型选择由调用者提供。 */
+export type QueuedInput = { text: string } | { customType: string; content: string; display: boolean; details?: unknown };
+type QueueResult = { steering: string[]; followUp: string[]; ordered?: QueuedInput[] };
 export interface HostAgentSession {
   readonly contextWindow?: number;
   readonly lastAssistant?: AiAssistantMessage;
@@ -27,12 +29,12 @@ export interface HostAgentSession {
   subscribe(listener: (event: HostSessionEvent) => void): () => void;
   prompt(text: string, options?: { expandPromptTemplates?: boolean }): Promise<void>;
   steer(text: string): Promise<void>;
-  hasQueuedCustomMessage(type: string): boolean;
+  hasQueuedCustomMessage(type: string): boolean | Promise<boolean>;
   sendCustomMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options: { deliverAs: "steer" }): Promise<void>;
-  getSteeringMessages(): readonly string[];
-  clearQueue(): { steering: string[]; followUp: string[] };
+  getSteeringMessages(): readonly string[] | Promise<readonly string[]>;
+  clearQueue(): QueueResult | Promise<QueueResult>;
   refreshContext(): void;
-  setActiveTools(names: string[]): void;
+  setActiveTools(names: string[]): void | Promise<void>;
   reloadResources(): Promise<void>;
   setKeepRecentTokens(tokens: number): void;
   transformMessages(transform: (messages: HostHistoryMessage[], projectionHistory?: HostHistory) => HostHistoryMessage[]): void;

@@ -46,7 +46,7 @@ pub fn result(input: KernelToolResult) -> e::ToolResult {
 pub struct Action {
     pub id: Option<String>,
     model: Arc<dyn e::ModelTransport>,
-    tools: Vec<e::ToolDefinition>,
+    tools: Mutex<Vec<e::ToolDefinition>>,
     frames: Option<Frames>,
     pending: Mutex<Option<(String, mpsc::Sender<Answer>)>>,
     pub stop: CancellationToken,
@@ -61,8 +61,25 @@ impl Action {
         tools: Vec<ToolDescriptor>,
         frames: Option<Frames>,
     ) -> Result<Self> {
+        Ok(Self {
+            id,
+            model,
+            frames,
+            tools: Mutex::new(Self::definitions(tools)?),
+            pending: Mutex::new(None),
+            stop: CancellationToken::new(),
+            finished: CancellationToken::new(),
+            started: CancellationToken::new(),
+        })
+    }
+    pub(super) fn updateTools(&self, tools: Vec<ToolDescriptor>) -> Result<()> {
+        *self.tools.lock() = Self::definitions(tools)?;
+        Ok(())
+    }
+    fn definitions(tools: Vec<ToolDescriptor>) -> Result<Vec<e::ToolDefinition>> {
+        ensure!(tools.len() <= 256, "TOO_MANY_TOOLS");
         let mut names = std::collections::HashSet::new();
-        let tools = tools
+        tools
             .into_iter()
             .map(|t| {
                 let name = t.name.to_string();
@@ -73,17 +90,7 @@ impl Action {
                     parameters: t.parameters.0.into_iter().map(|(k, v)| (k, v.0)).collect(),
                 })
             })
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            id,
-            model,
-            tools,
-            frames,
-            pending: Mutex::new(None),
-            stop: CancellationToken::new(),
-            finished: CancellationToken::new(),
-            started: CancellationToken::new(),
-        })
+            .collect()
     }
 
     fn isDisconnected(&self) -> bool {
@@ -185,7 +192,7 @@ impl Host {
 
 impl e::ToolHost for Host {
     fn definitions(&self, _: &str, id: &str) -> Result<Vec<e::ToolDefinition>> {
-        Ok(self.action(Some(id))?.tools.clone())
+        Ok(self.action(Some(id))?.tools.lock().clone())
     }
     fn review<'a>(
         &'a self,
