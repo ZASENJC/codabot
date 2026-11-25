@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { getAgentImageReference, saveAgentImage, type AgentImageReference } from "@/agent/runtime/imageAttachments";
 import { z } from "zod";
 import { kernelJsonSchema, prepareKernelToolResult } from "@coda/contracts/kernelEvent";
 import type { HostToolResult } from "@coda/agent-kernel";
@@ -6,7 +8,8 @@ import { piUsage } from "../pi/audit";
 
 // C3 由 details 保存宿主扩展；插件自己的同名字段总是再包一层，回读时只解一层。
 const extraResult = z.strictObject({ codaHostToolResult: z.literal(1), details: kernelJsonSchema,
-  usage: piUsage.optional(), structuredContent: kernelJsonSchema.optional() });
+  usage: piUsage.optional(), structuredContent: kernelJsonSchema.optional(),
+  images: z.array(z.strictObject({ index: z.int().nonnegative(), reference: z.unknown() })).max(1024).optional() });
 
 export class InvalidHostToolResult extends Error {}
 
@@ -25,15 +28,33 @@ export function prepareHostToolResult(result: HostToolResult): HostToolResult {
   }
 }
 
-export function packHostToolResult(value: HostToolResult) {
+type SavedImage = { index: number; reference: AgentImageReference };
+
+export async function packFinalToolResult(cwd: string, value: HostToolResult, signal: AbortSignal) {
+  if (!value.content.some(part => part.type === "image")) return packHostToolResult(value);
+  const content: HostToolResult["content"] = [];
+  const images: SavedImage[] = [];
+  const observation = randomUUID();
+  for (const [index, part] of value.content.entries()) {
+    if (part.type === "text") { content.push(part); continue; }
+    const saved = await saveAgentImage(cwd, part, `tool:${observation}:${index}`, signal);
+    content.push({ type: "text", text: saved.text });
+    images.push({ index, reference: saved.codaImage });
+  }
+  return packResult({ ...value, content }, images);
+}
+
+export function packHostToolResult(value: HostToolResult) { return packResult(value); }
+
+function packResult(value: HostToolResult, images?: SavedImage[]) {
   const result = prepareHostToolResult(value);
   const details = result.details;
-  const extended = result.usage !== undefined || result.structuredContent !== undefined
+  const extended = images !== undefined || result.usage !== undefined || result.structuredContent !== undefined
     || typeof details === "object" && details !== null && Object.hasOwn(details, "codaHostToolResult");
   try {
     return prepareKernelToolResult({
       content: result.content.map(part => part.type === "text" ? { type: "text", text: part.text } : part),
-      details: extended ? { codaHostToolResult: 1, details,
+      details: extended ? { codaHostToolResult: 1, details, ...(images ? { images } : {}),
         ...(result.usage === undefined ? {} : { usage: piUsage.parse(result.usage) }),
         ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }) } : details,
       ...(result.isError === undefined ? {} : { isError: result.isError }),
@@ -43,10 +64,19 @@ export function packHostToolResult(value: HostToolResult) {
   }
 }
 
-export function unpackHostToolResult(details: unknown): Pick<HostToolResult, "details" | "usage" | "structuredContent"> {
+export function unpackHostToolResult(details: unknown, content?: HostToolResult["content"]): Partial<HostToolResult> {
   if (!details || typeof details !== "object" || !Object.hasOwn(details, "codaHostToolResult")) return { details };
   const parsed = extraResult.safeParse(details);
   if (!parsed.success) return { details };
-  const { codaHostToolResult: _version, ...result } = parsed.data;
-  return result;
+  const { codaHostToolResult: _version, images, ...result } = parsed.data;
+  if (!images || !content) return result;
+  const restored = [...content];
+  for (const { index, reference } of images) {
+    const part = restored[index];
+    if (part?.type !== "text" || "codaImage" in part) throw new Error("历史工具图片引用位置无效");
+    const saved = { ...part, codaImage: reference };
+    if (!getAgentImageReference(saved)) throw new Error("历史工具图片附件引用无效");
+    restored[index] = saved;
+  }
+  return { ...result, content: restored };
 }

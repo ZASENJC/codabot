@@ -514,7 +514,7 @@ impl DesktopModelTransport {
                     } else {
                         "(no tool output)"
                     };
-                    json!({"role":"tool","tool_call_id":call_id,"content":if result.is_error {format!("[tool error]\n{text}")} else {text.to_owned()}})
+                    json!({"role":"tool","tool_call_id":call_id,"content":text})
                 }
                 Message::Aborted { .. } => bail!("中止历史须经内核投影"),
             };
