@@ -28,7 +28,9 @@ impl MagpieBridge {
         if provider != "magpie"
             || !matches!(
                 protocol,
-                ModelProtocol::OpenAiCompletions | ModelProtocol::AnthropicMessages
+                ModelProtocol::OpenAiCompletions
+                    | ModelProtocol::OpenAiResponses
+                    | ModelProtocol::AnthropicMessages
             )
             || !selection.is_some_and(|s| Some(s.id.as_str()) == model && s.protocol == protocol)
         {
