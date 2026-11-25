@@ -13,6 +13,8 @@ export type SteeringMessage = z.output<typeof inputSchema>;
 export const inputResult = z.strictObject({ messages: z.array(inputSchema) });
 const frameSchema = z.union([
   z.strictObject({ inputDelivered: inputSchema }), z.strictObject({ event: kernelEventSchema }), z.strictObject({ cancel: id }),
+  z.strictObject({ event: z.strictObject({ type: z.literal("compaction"), active: z.literal(false) }), compactionReason: z.enum(["completed", "aborted", "failed"]) }),
+  z.strictObject({ callback: z.literal("beforeRequest"), requestId: id, sessionId: id, runId: id, pendingTokens: z.int().nonnegative() }),
   z.strictObject({ callback: z.literal("beforeModel"), requestId: id, sessionId: id, runId: id }),
   z.strictObject({ callback: z.enum(["review", "execute"]), requestId: id, sessionId: id, runId: id,
     call: z.strictObject({ id, name: id, args: kernelCommands.toolDescriptor.shape.parameters }) }),
@@ -24,6 +26,8 @@ export const snapshotResult = z.strictObject({ jsonl: z.string().min(1) });
 const maxFrameBytes = 64 * 1024 * 1024;
 
 export function kernelErrorMessage(code: string, fallback: string): string {
+  if (code === "COMPACTION_MODEL" || code === "COMPACTION_SUMMARY") return "回合内压缩未能生成摘要，本轮已停止。";
+  if (code === "COMPACTION_PREFLIGHT") return "回合内摘要未通过模型预检，请使用更大窗口或手动压缩后继续。";
   if (code === "C3_INVALID_JSON") return "内核收到无法解析的 JSON 数据。";
   if (code === "C3_INVALID_CONTENT") return "内核收到包含无效 Unicode 字符的内容。";
   if (code === "C3_INVALID_IDENTIFIER") return "内核收到包含无效 Unicode 字符的标识。";
