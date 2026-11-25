@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { mkdir, readdir, rm, stat } from "@coda/file";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { openHistory } from "@/agent/kernel/history";
+import { encodeHistoryRows } from "@/agent/kernel/historyRows";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
 import { withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
@@ -39,10 +40,10 @@ export async function ensureRestrictedThread(home: string, botFile: string) {
   const exists = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
   if (!exists) {
     await mkdir(dirname(path), { recursive: true });
-    const history = SessionManager.open(path, dirname(path), home);
+    const history = openHistory(home, path);
     history.appendCustomEntry("codaRestrictedThread", { bot: botFile });
     history.appendSessionInfo("受限设备对话");
-    await writeWorkspaceFile(path, [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n", true)
+    await writeWorkspaceFile(path, encodeHistoryRows(history.snapshot()), true)
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
   }
   return relative;
@@ -67,12 +68,12 @@ export async function ensureQqThread(
   });
   if (!exists) {
     await mkdir(dirname(path), { recursive: true });
-    const history = SessionManager.open(path, dirname(path), home);
+    const history = openHistory(home, path);
     history.appendCustomEntry("codaQqThread", { bot: botFile, pluginName, chatType, targetId, ...(guest ? { guest: true } : {}) });
     history.appendSessionInfo(`QQ(${pluginName}:${chatType}:${targetId.slice(0, 24)}${guest ? ":guest" : ""})`);
     await writeWorkspaceFile(
       path,
-      [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n",
+      encodeHistoryRows(history.snapshot()),
       true,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error;
@@ -92,10 +93,10 @@ export async function ensureGroupThread(home: string, group: { file: string; nam
   const exists = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; });
   if (!exists) {
     await mkdir(dirname(path), { recursive: true });
-    const history = SessionManager.open(path, dirname(path), home);
+    const history = openHistory(home, path);
     history.appendCustomEntry("codaGroupThread", { group: group.file, member });
     history.appendSessionInfo(`群聊「${group.name}」`);
-    await writeWorkspaceFile(path, [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n", true)
+    await writeWorkspaceFile(path, encodeHistoryRows(history.snapshot()), true)
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
   }
   return `${threadDirectory}/${group.file.replace(/\.jsonl$/, "")}/${member}`;
@@ -114,7 +115,7 @@ async function appendReport(home: string, member: string, report: GroupReport) {
     const shown = `请求：${clip(report.request, reportLimits.request)}\n我的回复：${clip(report.reply, reportLimits.reply) || "（没有回复正文）"}`;
     // 交给模型的正文多一句怎么查原文；页面只显示请求与回复（details.content）。
     const content = `【我在群聊 ${JSON.stringify(report.group)} 里被叫到】\n${shown}\n需要群里的完整内容时，用 readBotChat 读取这个群（file: ${report.groupFile}）。`;
-    SessionManager.open(path, dirname(path), home).appendCustomMessageEntry("codaGroupReport", content, true, {
+    openHistory(home, path).appendCustomMessageEntry("codaGroupReport", content, true, {
       group: report.group, groupFile: report.groupFile, content: shown,
     });
   });
@@ -143,7 +144,7 @@ async function appendQqNotice(home: string, botFile: string, notice: QqTurnNotic
   const path = join(sessionsDirectory(home), botFile);
   if (getActiveAgentSession(path)) return false;
   return await withWorkspaceFileLock([path], () => {
-    SessionManager.open(path, dirname(path), home).appendCustomEntry("codaNotice", {
+    openHistory(home, path).appendCustomEntry("codaNotice", {
       label,
       ...(suffix ? { suffix } : {}),
     });

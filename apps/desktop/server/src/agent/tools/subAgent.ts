@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import { teamNameSchema } from "@coda/teams-scaffold/runtime";
 import { thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -41,11 +41,11 @@ const runTeamParameters = z.strictObject({
 
 async function executeTeamTask(options: {
   cwd: string;
-  tools: ToolDefinition[];
+  tools: HostToolDefinition[];
   canvas?: CanvasContext;
   protectedPaths?: string[];
   botStoreId?: string;
-  wrapTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
+  wrapTools?: (tools: HostToolDefinition[], context?: { isBuiltinTeam?: boolean }) => HostToolDefinition[];
   modelOptions?: SubAgentModel;
   defaultModel?: { modelId: string; thinkingLevel?: ThinkingLevel };
   task: { name: string; team: string; task: string; taskId?: string; contextId?: string };
@@ -71,9 +71,7 @@ async function executeTeamTask(options: {
     const resolved = options.modelId
       ? { modelId: rawModelId, thinkingLevel: rawThinkingLevel }
       : await u.bot.resolveRunnableBotModelConfig(cwd, { modelId: rawModelId, thinkingLevel: rawThinkingLevel }, signal);
-    const modelId = resolved.modelId;
-    const { runtime, effectiveThinkingLevel } = await createAgentModel(cwd, "newApi", modelId, resolved.thinkingLevel);
-    modelOptions = { modelRuntime: runtime, model: runtime.getModel("newApi", modelId), thinkingLevel: effectiveThinkingLevel };
+    modelOptions = { binding: await createAgentModel(cwd, "newApi", resolved.modelId, resolved.thinkingLevel) };
   }
   const runner = await createTeamRunner({ ...modelOptions, cwd, tools, canvas, protectedPaths, botStoreId, wrapTools, name: task.team });
   return runner.run(task.task, signal, onProgress);
@@ -81,13 +79,13 @@ async function executeTeamTask(options: {
 
 export async function createRunTeamTool(options: {
   cwd: string;
-  getTools: () => ToolDefinition[];
+  getTools: () => HostToolDefinition[];
   canvas?: CanvasContext;
   protectedPaths?: string[];
   botStoreId?: string;
   defaultModel?: { modelId: string; thinkingLevel?: ThinkingLevel };
-  wrapTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
-}): Promise<ToolDefinition> {
+  wrapTools?: (tools: HostToolDefinition[], context?: { isBuiltinTeam?: boolean }) => HostToolDefinition[];
+}): Promise<HostToolDefinition> {
   const teams = (await listTeams()).filter(team => team.enabled && !team.loadError);
   return {
     name: "runTeam",
@@ -111,7 +109,7 @@ export async function createRunTeamTool(options: {
       const content = () => [{ type: "text" as const, text: JSON.stringify({ tasks: results }) }];
       const update = () => { if (!signal?.aborted) onUpdate?.({ content: content(), details: {} }); };
       update();
-      const contextModelId = (executionContext?.model as { id?: string } | undefined)?.id;
+      const contextModelId = executionContext?.model?.id;
       const defaultModel = options.defaultModel ?? (contextModelId ? { modelId: contextModelId } : undefined);
       const availableTools = options.getTools();
       await Promise.all(list.map(async (task, index) => {
@@ -135,12 +133,12 @@ export async function createRunTeamTool(options: {
 }
 
 export async function createSubAgentTool({ cwd, tools, canvas, runTask, ...modelOptions }: SubAgentModel & {
-  cwd: string; tools: ToolDefinition[]; canvas?: CanvasContext;
+  cwd: string; tools: HostToolDefinition[]; canvas?: CanvasContext;
   runTask: (name: string, task: string, signal?: AbortSignal, onProgress?: (text: string) => void) => Promise<{ result: SubAgentResult; usage: ReturnType<typeof emptyUsage> }>;
-}): Promise<ToolDefinition> {
+}): Promise<HostToolDefinition> {
   if (tools.some(tool => tool.name === "subAgent")) throw new Error("工具名称 subAgent 已被内置子任务工具占用");
   const teams = (await listTeams()).filter(team => team.enabled && !team.loadError);
-  const subAgentTool: ToolDefinition = {
+  const subAgentTool: HostToolDefinition = {
     name: "subAgent", label: "子任务与团队",
     description: `Run delegated independent tasks in parallel. Omit team to create a sub-agent that can continue the conversation and inherits the host tools, including asking questions, further delegation and report; set team to call an installed team or external A2A. Host tools: ${[...tools.map(tool => tool.name), "subAgent"].join(", ")}. Teams: ${JSON.stringify(teams.map(({ name, description, kind }) => ({ name, description, kind })))}. Local teams split work per their manifest. No fixed limit on task count, concurrency, turns or total duration; the user can stop them.`,
     promptSnippet: "Use subAgent to delegate independent work, or set team to call an installed team.",

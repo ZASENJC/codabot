@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostHistory, HostToolDefinition } from "@coda/agent-kernel";
 
 // 按组折叠的工具（docs/memoryAndContext.md）：默认不进工具列表，模型用 loadTools 展开。
 // 展开记成会话条目 codaToolGroups，本会话之后一直保留；每展开一组提示词变一次，所以只增不减。
@@ -7,17 +7,17 @@ export type ToolGroup = { name: string; label: string; description: string; tool
 
 const entryType = "codaToolGroups";
 
-export function loadedToolGroups(history: SessionManager) {
+export function loadedToolGroups(history: HostHistory) {
   const entry = history.getBranch().findLast(item => item.type === "custom" && item.customType === entryType);
   const groups = entry?.type === "custom" ? (entry.data as { groups?: unknown })?.groups : undefined;
   return Array.isArray(groups) ? groups.filter((name): name is string => typeof name === "string") : [];
 }
 
-export function saveToolGroups(history: SessionManager, groups: string[]) {
+export function saveToolGroups(history: HostHistory, groups: string[]) {
   history.appendCustomEntry(entryType, { groups });
 }
 
-export function createLoadToolsTool(groups: ToolGroup[], load: (names: string[]) => Promise<void>): ToolDefinition {
+export function createLoadToolsTool(groups: ToolGroup[], load: (names: string[]) => Promise<void>): HostToolDefinition {
   const parameters = z.strictObject({
     groups: z.array(z.enum(groups.map(group => group.name) as [string, ...string[]])).min(1).describe("Groups to expand"),
   });

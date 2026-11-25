@@ -1,5 +1,5 @@
 import { readFile } from "@coda/file";
-import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
+import { readHistoryRows } from "@/agent/kernel/historyRows";
 import { stripThinkingChain } from "@coda/bot";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
@@ -92,7 +92,7 @@ export async function runDelegatedAgent(options: {
     send({ type: "done" });
   }
   const { path } = await resolveWorkspacePath(cwd, `.agent/sessions/${child.file}`);
-  const entries = parseSessionEntries(await readFile(path, "utf8"));
+  const entries = readHistoryRows(await readFile(path, "utf8"));
   const usage = emptyUsage();
   for (const entry of entries) {
     if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult") && entry.message.usage) addUsage(usage, entry.message.usage);

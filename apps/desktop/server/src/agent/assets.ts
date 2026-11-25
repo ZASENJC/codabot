@@ -1,4 +1,4 @@
-import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createFileToolSdk } from "@/agent/kernel/hostTools";
 import { lstat, readFile, realpath } from "@coda/file";
 import { assetRequestSchema } from "@coda/tool-asset-operator/runtime";
 import type { ToolContext } from "@coda/tools-scaffold/runtime";
@@ -51,13 +51,13 @@ export function createAssetContext(cwd: string, assertWritable?: (path: string) 
           signal?.throwIfAborted();
           if (resolve(candidate) !== absolutePath) throw new Error("只能读取本次已授权的素材快照");
         };
-        const reader = createReadToolDefinition(root, { operations: {
+        const reader = createFileToolSdk().createReadToolDefinition(root, { operations: {
           access: async candidate => { allowSnapshot(candidate); },
           readFile: async candidate => { allowSnapshot(candidate); return readDocument(file.path, file.content, mimeType); },
           detectImageMimeType: async candidate => { allowSnapshot(candidate); return isImage ? mimeType : null; },
         } });
-        const read = await reader.execute(id, { path: absolutePath, offset: request.offset, limit: request.limit }, signal, onUpdate, executionContext as Parameters<typeof reader.execute>[4]);
-        return { content: [{ type: "text", text: JSON.stringify(details) }, ...read.content], details: { ...read.details, ...details } };
+        const read = await reader.execute(id, { path: absolutePath, offset: request.offset, limit: request.limit }, signal, onUpdate, executionContext);
+        return { content: [{ type: "text", text: JSON.stringify(details) }, ...read.content], details: { ...(typeof read.details === "object" ? read.details : {}), ...details } };
       } else if (action === "create" || action === "update") {
         const content = request.content ?? await readWorkspaceSource(cwd, request.sourcePath!, signal);
         signal?.throwIfAborted();

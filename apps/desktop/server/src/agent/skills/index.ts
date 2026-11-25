@@ -1,7 +1,7 @@
 import { t } from "@/lib/i18n";
-import { existsSync, mkdir, readFile, realpath, realpathSync, stat } from "@coda/file";
+import { mkdir, readFile, realpath, stat } from "@coda/file";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { loadSkills } from "@earendil-works/pi-coding-agent";
+import { loadSkillsFromDir } from "./discovery";
 import { parseFrontmatter } from "@/utils/skills/catalog";
 import type { SkillContext, SkillLocation, SkillScope } from "@coda/tools-scaffold/runtime";
 import conf from "@/utils/conf";
@@ -9,26 +9,13 @@ import { assertNotBuiltinPlugin, isKnownBuiltinPlugin } from "@/utils/plugins/bu
 import { directory, isEnabled } from "@/utils/skills/files";
 import { isWithin, resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
+export type { AgentSkill } from "./discovery";
+
 export function loadAgentSkills(cwd: string, scope?: SkillScope) {
   if (scope !== undefined && scope !== "workspace" && scope !== "global") throw new Error("技能范围无效");
-  const agentDir = join(cwd, ".agent");
-  const wsSkillDir = join(cwd, "skill");
-  const globalRoot = directory();
-
-  const wsLoaded = scope !== "global" && existsSync(wsSkillDir)
-    ? loadSkills({ cwd, agentDir, includeDefaults: false, skillPaths: [wsSkillDir] })
-    : { skills: [], diagnostics: [] };
-  const workspaceRoot = scope !== "global" ? (() => { try { return realpathSync(cwd); } catch { return undefined; } })() : undefined;
-  const wsFiltered = wsLoaded.skills.filter(skill => {
-    if (isKnownBuiltinPlugin("skill", skill.name)) return false;
-    if (!workspaceRoot) return false;
-    try { return isWithin(workspaceRoot, realpathSync(skill.filePath)); }
-    catch { return false; }
-  });
-
-  const globalLoaded = scope !== "workspace" && existsSync(globalRoot)
-    ? loadSkills({ cwd, agentDir, includeDefaults: false, skillPaths: [globalRoot] })
-    : { skills: [], diagnostics: [] };
+  const wsLoaded = scope !== "global" ? loadSkillsFromDir(join(cwd, "skill"), cwd) : { skills: [], diagnostics: [] };
+  const wsFiltered = wsLoaded.skills.filter(skill => !isKnownBuiltinPlugin("skill", skill.name));
+  const globalLoaded = scope !== "workspace" ? loadSkillsFromDir(directory()) : { skills: [], diagnostics: [] };
   const globalFiltered = globalLoaded.skills.filter(skill => isEnabled(skill.name));
 
   // 自定义技能保持工作区优先；系统内置技能不会被工作区同名文件覆盖或屏蔽。

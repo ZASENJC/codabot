@@ -10,11 +10,8 @@ import {
   extractShortStatusReplies,
   type ProgressNoteOptions,
 } from "@coda/bot";
-import {
-  createAgentSession,
-  SessionManager,
-  type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
+import { createHostSession, createHistory, openHistory } from "@/agent/kernel";
 import type { CanvasContext, QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { AgentEvent, AgentMention, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema, mentionPrompt, snapshotMentions, validateMentionTokens } from "@/agent/runtime/mentions";
@@ -23,7 +20,6 @@ import { createAgentTools } from "@/agent/tools";
 import { createAgentResources } from "@/agent/runtime/resources";
 import { withToolRules } from "@/agent/runtime/prompt";
 import { createAgentModel, getAgentModelConfiguration } from "@/agent/runtime/model";
-import { configureAgentRequests } from "@/agent/runtime/requests";
 import { compactionPolicy, createToolResultPruner, projectToolProgressNotes, shouldCompactEarly } from "@/agent/runtime/context";
 import { getAgentImageReference, getOffloadedImageText, readAgentImage } from "@/agent/runtime/imageAttachments";
 import { createSubAgentTool } from "@/agent/tools/subAgent";
@@ -52,7 +48,7 @@ import { getRuntimePlatform } from "@/lib/platform";
 // isToolAllowed 与 allowedSkills 用于按身份（如单个 Coda 的插件表）过滤可用工具和技能；onBindReload 在插件绑定变更时刷新会话激活工具与提示词；
 // onCompaction 在上下文压缩成功后拿到摘要（例如顺带整理记忆）。
 export type AgentProfile = {
-  systemPrompt: string | (() => string); tools: ToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; ownerContext?: false; ownerMemory?: false; toolGroups?: readonly ToolGroup[];
+  systemPrompt: string | (() => string); tools: HostToolDefinition[]; onOwnerMessage?: (content: string) => void; memory?: MemoryContext; ownerContext?: false; ownerMemory?: false; toolGroups?: readonly ToolGroup[];
   // 身份自带的会话信息（工作区、插件绑定、群成员、置顶记忆等），变化时以 <system-reminder> 追加到消息里，不进系统提示词。
   runtimeContext?: () => string[];
   onCompaction?: (summary: string) => void;
@@ -61,7 +57,7 @@ export type AgentProfile = {
   // Coda 对话/群聊：回复超过 2 分钟仍未完整完成时，按至少 2 分钟的冷却间隔将单条简短状态回复发送到对话中。
   enableLongTurnStatusReplies?: boolean;
   persistLocalStatusReplies?: boolean;
-  isToolAllowed?: (tool: ToolDefinition) => boolean;
+  isToolAllowed?: (tool: HostToolDefinition) => boolean;
   allowedSkills?: () => ReadonlySet<string> | undefined;
   onBindReload?: (reload: (expandTools?: readonly string[]) => Promise<void>) => void;
 };
@@ -184,7 +180,7 @@ export async function run(
     return;
   }
   // ACT: SDK 新会话先分配文件名、首条回复才落盘；只锁所属文件，允许不同对话同时运行。
-  const newHistory = sessionPath ? undefined : SessionManager.create(cwd, sessionsDir);
+  const newHistory = sessionPath ? undefined : createHistory(cwd, sessionsDir);
   const lockPath = sessionPath ?? newHistory!.getSessionFile()!;
   const controller = new AbortController();
   signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -202,7 +198,7 @@ export async function run(
       });
       if (!file.isFile()) throw Object.assign(new Error("会话必须是普通文件"), { status: 400 });
     }
-    const history = newHistory ?? SessionManager.open(sessionPath!, sessionsDir, cwd);
+    const history = newHistory ?? openHistory(cwd, sessionPath!, sessionsDir);
     const file = basename(history.getSessionFile()!);
     const parentFile = getParentSessionFile(history);
     const child = getSubAgentInfo(history)?.data;
@@ -239,7 +235,8 @@ export async function run(
       if (attempt) console.warn("模型请求重连", { file, code, attempt });
       send({ type: "modelRetry", attempt, code });
     } : undefined;
-    const { provider, runtime, effectiveThinkingLevel, stream: streamModel } = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens }, retryUpdate);
+    const binding = await createAgentModel(cwd, providerId, modelId, thinkingLevel, { contextWindow, maxOutputTokens }, retryUpdate);
+    const { effectiveThinkingLevel, stream: streamModel } = binding;
     const mobile = getRuntimePlatform().mobile;
     // 受限设备不是主人上下文：不注册记忆工具，提示词不带主人的长期记忆、全局 AGENTS.md 与保存的系统提示词。
     const ownerContext = profile?.ownerContext !== false && !restricted;
@@ -257,7 +254,7 @@ export async function run(
     }
     // 子 Agent 以默认身份在同一工作区递归运行，换用其他身份时不提供。
     if (!mobile && !profile) tools.push(await createSubAgentTool({
-      cwd, tools, canvas, modelRuntime: runtime, model: runtime.getModel(providerId, modelId), thinkingLevel: effectiveThinkingLevel,
+      cwd, tools, canvas, binding,
       runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent({
         cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, localClient, restricted, signal: taskSignal, send, onProgress,
       }),
@@ -314,21 +311,13 @@ export async function run(
     const snapshots = await snapshotMentions(cwd, mentions, previousMentions?.success ? previousMentions.data : [], signal);
     mentionFiles = snapshots.created;
     mentions = agentMentionsSchema.parse(snapshots.mentions);
-    const previous = history.buildSessionContext();
+    const previous = history.selection();
     if (previous.model?.provider !== providerId || previous.model.modelId !== modelId)
       history.appendModelChange(providerId, modelId);
-    if (previous.messages.length && previous.thinkingLevel !== effectiveThinkingLevel) history.appendThinkingLevelChange(effectiveThinkingLevel);
+    if (previous.hasMessages && previous.thinkingLevel !== effectiveThinkingLevel) history.appendThinkingLevelChange(effectiveThinkingLevel);
     history.appendCustomEntry("codaReasoning", { thinkingLevel: thinkingLevel ?? null, contextWindow: contextWindow ?? null, maxOutputTokens: maxOutputTokens ?? null });
-    const { session } = await createAgentSession({
-      cwd,
-      ...resources,
-      modelRuntime: runtime,
-      model: runtime.getModel(providerId, modelId),
-      thinkingLevel: effectiveThinkingLevel,
-      sessionManager: history,
-      tools: tools.map((tool) => tool.name),
-      customTools: tools.map(withToolRules),
-    });
+    // 此时可能已确认接收插话。先建立会话接管队列，再在下方受 finally 保护的区间检查取消并落盘。
+    const session = await createHostSession({ cwd, resources, binding, history, tools: tools.map(withToolRules), steerAll: true });
     // SDK 的 tools 同时决定能注册哪些工具，所以全部注册后再切到当前可用的；展开或更改绑定时重新加载资源再切换。
     // 系统提示词与工具集合无关，SDK 在同一轮的下一次模型调用前按当前工具刷新请求里的工具定义。
     applyToolGroups = async (expandTools?: readonly string[]) => {
@@ -342,20 +331,17 @@ export async function run(
         }
       }
       resources.refreshRuntimeContext();
-      await resources.resourceLoader.reload();
-      session.setActiveToolsByName(activeTools().map(tool => tool.name));
+      await session.reloadResources();
+      session.setActiveTools(activeTools().map(tool => tool.name));
     };
     profile?.onBindReload?.(applyToolGroups);
-    if (toolGroups.length || profile?.isToolAllowed) session.setActiveToolsByName(activeTools().map(tool => tool.name));
-    configureAgentRequests(session);
-    session.agent.steeringMode = "all";
+    if (toolGroups.length || profile?.isToolAllowed) session.setActiveTools(activeTools().map(tool => tool.name));
     active.session = session;
     for (const item of pendingSteers.splice(0)) await session.steer(item);
     // 压缩分层见 docs/memoryAndContext.md：发给模型前裁剪较早的工具输出；上下文超过阈值时本轮开始前先压缩。
-    const policy = compactionPolicy(session.model?.contextWindow ?? 0);
-    resources.settingsManager.applyOverrides({ compaction: { keepRecentTokens: policy.keepRecentTokens } });
+    const policy = compactionPolicy(session.contextWindow ?? 0);
+    session.setKeepRecentTokens(policy.keepRecentTokens);
     const pruneToolResults = createToolResultPruner(history);
-    const transformContext = session.agent.transformContext;
     const turnStartedAt = Date.now();
     let lastStatusEmittedAt = 0;
     let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -365,8 +351,8 @@ export async function run(
         && !hasPendingAgentQuestion(active)
         && (lastStatusEmittedAt === 0 || now - lastStatusEmittedAt >= botStatusReplyIntervalMs);
     }
-    session.agent.transformContext = async (messages, contextSignal) => {
-      const pruned = pruneToolResults(transformContext ? await transformContext(messages, contextSignal) : messages);
+    session.transformMessages(messages => {
+      const pruned = pruneToolResults(messages);
       const buildProgressNote = profile?.buildProgressNote;
       if (!buildProgressNote) return pruned;
       return projectToolProgressNotes(history, pruned, () => {
@@ -380,27 +366,12 @@ export async function run(
         if (note && allowStatusReply && statusTimer !== undefined) scheduleNextStatusFlush(30_000);
         return note;
       });
-    };
-
-    const streamFunction = session.agent.streamFunction;
-    session.agent.streamFunction = async (...args) => {
-      const compacting = session.isCompacting;
-      const stream = await streamFunction(...args);
-      // ACT: 摘要落盘前拒绝空正文，压缩、重试和普通回复仍由 SDK 处理。
-      if (compacting) {
-        const response = await stream.result();
-        if (response.stopReason === "stop" && !response.content.some(part => part.type === "text" && part.text.trim())) {
-          throw new Error("模型返回了空摘要，已保留原上下文");
-        }
-      }
-      return stream;
-    };
+    });
 
     // ACT: 历史和本轮引用共用文件能力判断与协议转换，会话只保存工作区快照路径。
     const mediaContents = new Map<string, ReturnType<typeof readAiReferences>>();
-    const onPayload = session.agent.onPayload;
-    session.agent.onPayload = async (payload, requestModel) => {
-      const body = (await onPayload?.(payload, requestModel) ?? payload) as Record<string, unknown>;
+    session.transformPayload(async (payload, protocol) => {
+      const body = payload as Record<string, unknown>;
       sendUserMessage();
       const imageReferences = new Map(history.getBranch().flatMap(entry => {
         const reference = entry.type === "custom" && entry.customType === "codaImageAttachment"
@@ -430,7 +401,7 @@ export async function run(
         }
       }
       if (!mediaMessages.size) return body;
-      const activeProtocol = requestModel?.api || provider.protocol;
+      const activeProtocol = protocol || binding.model.protocol;
       const isResponses = activeProtocol === "openai-responses";
       const field = isResponses ? "input" : "messages";
       const textType = isResponses ? "input_text" : "text";
@@ -455,7 +426,7 @@ export async function run(
             const key = saved ? saved.path : `${source.id}:${index}`;
             if (!mediaContents.has(key)) mediaContents.set(key, saved
               ? readAgentImage(cwd, saved, signal).then(image => [{ dataType: "IMAGE", value: `data:${image.mimeType};base64,${image.data}` }])
-              : readAiReferences(cwd, [media], signal, { ...provider, protocol: activeProtocol }));
+              : readAiReferences(cwd, [media], signal, { apiUrl: "", apiKey: "", protocol: activeProtocol }));
             content.push(...referenceContent(activeProtocol, "", await mediaContents.get(key)!, index).slice(1).map(content =>
               ["image", "image_url", "input_image"].includes((content as { type: string }).type) ? { ...content, codaImageId: id } : content));
           }
@@ -463,7 +434,7 @@ export async function run(
         }));
         return { ...message, content: content.flat() };
       })) };
-    };
+    });
 
     const resumeLeafId = history.getLeafId();
     let userMessageId = history.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
@@ -707,7 +678,7 @@ export async function run(
       }
       if (event.type === "message_end" || event.type === "compaction_end") {
         // ACT: SDK 先通知监听器再保存消息，等本次同步落盘后按消息边界更新，避免逐 token 扫描历史。
-        queueMicrotask(() => send({ type: "stats", stats: getAgentStats(history, timing), contextUsage: getAgentContext(history, session.model?.contextWindow) }));
+        queueMicrotask(() => send({ type: "stats", stats: getAgentStats(history, timing), contextUsage: getAgentContext(history, session.contextWindow) }));
       }
     });
     const abort = () => {
@@ -738,7 +709,7 @@ export async function run(
         }
       }
       send({ type: "session", file: basename(history.getSessionFile()!) });
-      send({ type: "stats", stats: getAgentStats(history), contextUsage: getAgentContext(history, session.model?.contextWindow) });
+      send({ type: "stats", stats: getAgentStats(history), contextUsage: getAgentContext(history, session.contextWindow) });
       if (shouldCompactEarly(history.getBranch(), policy.threshold)) {
         // 失败已由 compaction_end 记进日志（不吞掉），本轮照常发送；用户停止时下面抛出中止。
         await session.compact().catch(() => undefined);
@@ -779,7 +750,7 @@ export async function run(
         }
         // ACT: 只记录有首个内容增量的生成耗时，旧历史和未计时输出不参与速度统计。
         if (timing.decodeMs > 0) history.appendCustomEntry("codaTiming", timing);
-        send({ type: "stats", stats: getAgentStats(history), contextUsage: getAgentContext(history, session.model?.contextWindow) });
+        send({ type: "stats", stats: getAgentStats(history), contextUsage: getAgentContext(history, session.contextWindow) });
         if (parentFile && child) {
           const entry = history.getBranch().findLast(entry => entry.type === "message" && entry.message.role === "assistant");
           const last = entry?.type === "message" ? entry.message : undefined;

@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { basename, dirname, resolve } from "node:path";
 import { readFile, readdir } from "@coda/file";
-import { estimateTokens, getLastAssistantUsage, SessionManager } from "@earendil-works/pi-coding-agent";
-import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
-import { calculateContextTokens } from "@/agent/runtime/context";
-import type { AgentSession, FileEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { HostAgentSession, HostHistory, HostHistoryEntry, HostHistoryRow } from "@coda/agent-kernel";
+import { createHistory, listHistories, memoryHistory, openHistory } from "@/agent/kernel/history";
+import { encodeHistoryRows, readHistoryRows } from "@/agent/kernel/historyRows";
 import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
 import { isQuestionPending } from "@/agent/bridge/question";
@@ -26,7 +25,7 @@ export const agentAttachmentsSchema = z
   .max(20);
 
 export type ActiveAgentSession = {
-  history: SessionManager; session?: AgentSession; send: (event: AgentEvent) => void;
+  history: HostHistory; session?: HostAgentSession; send: (event: AgentEvent) => void;
   entryOffset: number; tools: Map<string, AgentToolCall>;
   // 这一轮是否来自本地配对的受限设备；另一类请求不能接入、追加或停止它。
   restricted?: boolean;
@@ -129,23 +128,23 @@ export function registerAgentSession(path: string, active: ActiveAgentSession) {
   return () => { if (activeSessions.get(key) === active) activeSessions.delete(key); };
 }
 
-export function getSubAgentInfo(history: SessionManager) {
+export function getSubAgentInfo(history: HostHistory) {
   return history.getEntries().find(entry => entry.type === "custom" && entry.customType === "codaSubAgentInfo") as
-    (SessionEntry & { data: AgentSubAgent }) | undefined;
+    (HostHistoryEntry & { data: AgentSubAgent }) | undefined;
 }
 
-export function getParentSessionFile(history: SessionManager) {
-  const parent = history.getHeader()?.parentSession;
+export function getParentSessionFile(history: HostHistory) {
+  const parent = history.getParentSession();
   return parent && getSubAgentInfo(history) ? basename(parent) : undefined;
 }
 
-async function updateAgentSession(cwd: string, file: string, update: (history: SessionManager, active?: ActiveAgentSession) => void | Promise<void>) {
+async function updateAgentSession(cwd: string, file: string, update: (history: HostHistory, active?: ActiveAgentSession) => void | Promise<void>) {
   if (!/^[\w-]+\.jsonl$/.test(file)) throw new Error("父会话标识无效");
   const { path } = await resolveWorkspacePath(cwd, `.agent/sessions/${file}`);
   const active = getActiveAgentSession(path);
   if (active) return update(active.history, active);
   await withWorkspaceFileLock([path], async () => {
-    const pending = update(SessionManager.open(path, dirname(path), cwd));
+    const pending = update(openHistory(cwd, path));
     if (pending) await pending;
   });
 }
@@ -178,7 +177,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
   }
   return await withWorkspaceFileLock([path], async () => {
     // ACT: 删除会重写 JSONL，必须拒绝损坏行，不能沿用 SDK 会跳过损坏行的读取器。
-    let entries: FileEntry[];
+    let entries: HostHistoryRow[];
     try {
       entries = (await readFile(path, "utf8"))
         .split("\n")
@@ -198,11 +197,11 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
       }
       knownIds.add(parsed.data.id);
     }
-    const history = SessionManager.inMemory(cwd, undefined, entries);
+    const history = memoryHistory(cwd, entries);
     const branch = history.getBranch();
-    const isUserEntry = (entry: SessionEntry) =>
+    const isUserEntry = (entry: HostHistoryEntry) =>
       (entry.type === "message" && entry.message.role === "user") || (entry.type === "custom" && entry.customType === "codaDeletedUser");
-    const isDeletableAssistantOrStatus = (entry: SessionEntry) =>
+    const isDeletableAssistantOrStatus = (entry: HostHistoryEntry) =>
       (entry.type === "message" && entry.message.role === "assistant") ||
       (entry.type === "custom" && (entry.customType === "codaStatusReply" || entry.customType === "codaGroupDirect"));
     let targets = branch.filter((entry) => options.entryIds?.includes(entry.id));
@@ -267,7 +266,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
           : entry
       ),
     ];
-    await writeWorkspaceFile(path, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    await writeWorkspaceFile(path, encodeHistoryRows(entries));
     return await getAgentSession(cwd, path);
   });
 }
@@ -275,7 +274,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
 // model：新建时选定的模型，还没聊过时读取会话也能拿到它。
 export async function createAgentConversation(cwd: string, child?: Omit<AgentSubAgent, "file" | "status">, model?: { modelId: string; thinkingLevel?: ThinkingLevel }) {
   const { path: directory } = await resolveWorkspacePath(cwd, ".agent/sessions", true);
-  const history = SessionManager.create(cwd, directory, child ? { parentSession: child.parentFile } : undefined);
+  const history = createHistory(cwd, directory, child?.parentFile);
   const path = history.getSessionFile()!;
   const thinkingLevel = child?.thinkingLevel ?? model?.thinkingLevel;
   history.appendCustomEntry("codaReasoning", { thinkingLevel: thinkingLevel ?? null });
@@ -287,7 +286,7 @@ export async function createAgentConversation(cwd: string, child?: Omit<AgentSub
   if (model) history.appendModelChange("newApi", model.modelId);
   if (thinkingLevel) history.appendThinkingLevelChange(thinkingLevel);
   // ACT: SDK 默认等首条回复才落盘；先保存会话头，让空对话也能被历史列表读取。
-  await writeWorkspaceFile(path, [history.getHeader(), ...history.getEntries()].map(entry => JSON.stringify(entry)).join("\n") + "\n", true);
+  await writeWorkspaceFile(path, encodeHistoryRows(history.snapshot()), true);
   return getAgentSession(cwd, path);
 }
 
@@ -298,9 +297,9 @@ export async function renameAgentSession(cwd: string, path: string, name: string
     return { name: active.history.getSessionName()! };
   }
   return await withWorkspaceFileLock([path], async () => {
-    const entries = parseSessionEntries(await readFile(path, "utf8"));
+    const entries = readHistoryRows(await readFile(path, "utf8"));
     if (entries[0]?.type !== "session") throw Object.assign(new Error("会话文件无效"), { status: 400 });
-    const history = SessionManager.open(path, dirname(path), cwd);
+    const history = openHistory(cwd, path);
     history.appendSessionInfo(name);
     return { name: history.getSessionName()! };
   });
@@ -308,7 +307,7 @@ export async function renameAgentSession(cwd: string, path: string, name: string
 
 export async function listAgentSessions(cwd: string, directory: string) {
   const files = new Set((await readdir(directory, { withFileTypes: true })).filter((item) => item.isFile()).map((item) => item.name));
-  const sessions = await SessionManager.list(cwd, directory);
+  const sessions = await listHistories(cwd, directory);
   return sessions
     .filter((item) => files.has(basename(item.path)) && !item.parentSessionPath)
     .sort((left, right) => right.modified.getTime() - left.modified.getTime())
@@ -330,17 +329,17 @@ function queuedOwnerMessages(active: ActiveAgentSession | undefined): (Omit<Sess
 export async function getAgentSession(cwd: string, path: string) {
   const active = getActiveAgentSession(path);
   const entries = active
-    ? [active.history.getHeader()!, ...active.history.getEntries()]
-    : parseSessionEntries(await readFile(path, "utf8"));
+    ? active.history.snapshot()
+    : readHistoryRows(await readFile(path, "utf8"));
   if (entries[0]?.type !== "session") throw Object.assign(new Error("会话文件无效"), { status: 400 });
-  const partial = active?.session?.agent.state.streamingMessage;
+  const partial = active?.session?.streamingMessage;
   if (partial?.role === "assistant") entries.push({
     type: "message", id: "streaming", parentId: active!.history.getLeafId(), timestamp: new Date().toISOString(), message: partial,
   });
   const messageIndices = new Map(active ? entries.slice(active.entryOffset + 1)
     .filter(entry => entry.type === "message" && entry.message.role === "assistant")
-    .map((entry, index) => [(entry as SessionEntry).id, index + 1]) : []);
-  const history = SessionManager.inMemory(cwd, undefined, entries);
+    .map((entry, index) => [(entry as HostHistoryEntry).id, index + 1]) : []);
+  const history = memoryHistory(cwd, entries);
   const branch = history.getBranch();
   const reasoning = branch.findLast(entry => entry.type === "custom" && entry.customType === "codaReasoning");
   // 旧会话的记录没有上下文与最大输出，读出为未设置（按模型上限）。
@@ -559,7 +558,7 @@ export async function getAgentSession(cwd: string, path: string) {
   if (activeReply) activeReply.streaming = true;
   const messages = groupedMessages.filter((message) => message.content || message.parts.length || message.error || message.cancelled || message.attachments?.length || message.mentions?.length);
   const firstUserMessage = messages.find((item) => item.role === "user");
-  const context = history.buildSessionContext();
+  const context = history.selection();
   // 会话选的模型以 model_change 为准：回复里记的是发给上游的模型名，自定义供应商的模型不带 custom: 前缀，对不上可选列表。
   const selection = history.getBranch().findLast((entry) => entry.type === "model_change");
   const model = selection?.type === "model_change" ? { provider: selection.provider, modelId: selection.modelId } : context.model;
@@ -581,7 +580,7 @@ export async function getAgentSession(cwd: string, path: string) {
       return typeof id === "string" ? [id] : [];
     }),
     stats: getAgentStats(history),
-    contextUsage: getAgentContext(history, active?.session?.model?.contextWindow ?? 262144),
+    contextUsage: getAgentContext(history, active?.session?.contextWindow ?? 262144),
     providerId: model?.provider,
     modelId: model?.modelId,
     thinkingLevel: reasoningSelection.success ? reasoningSelection.data.thinkingLevel ?? undefined : context.thinkingLevel,
@@ -597,7 +596,7 @@ export function getToolResultText(content: { type: string; text?: string }[]) {
   return content.map((part) => (part.type === "text" ? part.text : `[${part.type}]`)).join("\n");
 }
 
-export function getAgentStats(history: SessionManager, timing?: { outputTokens: number; decodeMs: number }) {
+export function getAgentStats(history: HostHistory, timing?: { outputTokens: number; decodeMs: number }) {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
   let outputTokens = timing?.outputTokens ?? 0;
   let decodeMs = timing?.decodeMs ?? 0;
@@ -633,24 +632,8 @@ export function getAgentStats(history: SessionManager, timing?: { outputTokens: 
   return { tokens, tokensPerSecond: decodeMs > 0 ? (outputTokens * 1000) / decodeMs : undefined };
 }
 
-export function getAgentContext(history: SessionManager, contextWindow = 0) {
+export function getAgentContext(history: HostHistory, contextWindow = 0) {
   if (contextWindow <= 0) return undefined;
-  const branch = history.getBranch();
-  const compactionIndex = branch.findLastIndex((entry) => entry.type === "compaction");
-  const recent = branch.slice(compactionIndex + 1);
-  const usage = getLastAssistantUsage(recent);
-  const messages = history.buildSessionContext().messages;
-  const usageIndex = messages.findLastIndex((message) => message.role === "assistant" && message.usage === usage);
-  const deletedAfterReply = branch.some(
-    (entry) =>
-      entry.type === "custom" &&
-      (entry.customType === "codaDeletedUser" || entry.customType === "codaDeletedEntry") &&
-      Date.parse(entry.timestamp) >= (messages[usageIndex]?.timestamp ?? 0)
-  );
-  // ACT: 压缩后先按摘要与保留消息估算，首条新回复后再使用模型 usage。
-  const tokens =
-    usage && usageIndex >= 0 && !deletedAfterReply
-      ? calculateContextTokens(usage) + messages.slice(usageIndex + 1).reduce((total, message) => total + estimateTokens(message), 0)
-      : messages.reduce((total, message) => total + estimateTokens(message), 0);
+  const tokens = history.contextTokens();
   return { tokens, contextWindow, percent: (tokens / contextWindow) * 100 };
 }

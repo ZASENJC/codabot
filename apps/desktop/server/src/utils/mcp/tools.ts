@@ -2,7 +2,7 @@ import { t } from "@/lib/i18n";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { realpath, stat, mkdir } from "@coda/file";
 import { z } from "zod";
-import { executeToolForMcp } from "@/agent/kernel/pi/tools";
+import { executeToolForMcp } from "@/agent/kernel/hostTools";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import type { McpTool } from "@coda/mcp";
 import { assertWorkspaceFileNotOpen, createAgentTools, documentToolDescriptions, documentToolSchemas } from "@/agent/tools";

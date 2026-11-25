@@ -42,7 +42,7 @@ export function createA2aRouter() {
               const cwd = await resolveA2aWorkspace();
               // 保存时已规范化目录；不允许运行前把该目录替换成指向其他位置的链接。
               if (cwd !== settings.directory) throw new Error("A2A 工作目录已变化，请在设置中重新授权");
-              const { runtime, effectiveThinkingLevel } = await createAgentModel(cwd, "newApi", settings.modelId, settings.thinkingLevel);
+              const binding = await createAgentModel(cwd, "newApi", settings.modelId, settings.thinkingLevel);
               const connection = getConnection(undefined, cwd);
               const canvas: CanvasContext | undefined = connection ? {
                 id: connection.state.canvasId ?? "a2a", tools: connection.state.tools,
@@ -50,8 +50,7 @@ export function createA2aRouter() {
               } : undefined;
               const tools = await createAgentTools(cwd, canvas, undefined, true, [], undefined, { localClient: false });
               current = { userId: request.userId, runner: await createTeamRunner({
-                name, cwd, tools, canvas, modelRuntime: runtime,
-                model: runtime.getModel("newApi", settings.modelId), thinkingLevel: effectiveThinkingLevel,
+                name, cwd, tools, canvas, binding,
               }) };
               pending.set(request.taskId, current);
             }

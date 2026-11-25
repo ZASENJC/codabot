@@ -1,16 +1,17 @@
-import { createAssistantMessageEventStream, getCurrentTools, normalizeContext, type AssistantMessage, type Context, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { HostModelBinding, HostModelDescription, HostModelStreamOptions } from "@coda/agent-kernel";
+import type { AiAssistantMessage, AiContext } from "@coda/contracts/ai";
+import { normalizeModelContext, readModelResponse } from "@/agent/kernel/modelTransport";
 import { splitThinkingChain } from "@coda/bot";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { isEmbeddingModelId } from "@coda/providers/compat";
-import { modelThinkingLevels, sdkThinkingLevel, type ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { SiteModelPricing, TenantId } from "@coda/identity/types";
 import {
   createModelRetry,
   type ModelRetryUpdate,
   type StreamAiResponseDetail,
   type StreamAiOptions,
-  openAiCompat,
-  openAiResponsesCompat,
+  getCurrentAiTools,
   resolveOpenAiProtocolOrder,
   streamAi,
   streamAnthropicAi,
@@ -105,12 +106,12 @@ function mayBecomeLeakedThinkingPrefix(trimmed: string): boolean {
 }
 
 // 净化发往上游模型的历史消息：剥除存量会话正文中曾被反代混入的思考链（防止少样本示范传染），并过滤 Anthropic 下无签名的剥离思考块。
-function sanitizeUpstreamContext<T extends Context>(context: T, anthropic: boolean): T {
+function sanitizeUpstreamContext<T extends AiContext>(context: T, anthropic: boolean): T {
   let changed = false;
   const messages = context.messages.map(message => {
     if (message.role !== "assistant" || !Array.isArray(message.content)) return message;
     let msgChanged = false;
-    const nextParts: AssistantMessage["content"] = [];
+    const nextParts: AiAssistantMessage["content"] = [];
     for (const part of message.content) {
       if (part.type === "thinking") {
         if (anthropic && !part.redacted && !part.thinkingSignature?.trim()) {
@@ -141,10 +142,10 @@ function sanitizeUpstreamContext<T extends Context>(context: T, anthropic: boole
 }
 
 // 将上游反代未拆分而混入 text 块开头的 `<thought>` / `<thinking>` / `vet_context:` 思考链归一化为独立的 thinking 与 text 块。
-function normalizeAssistantMessageThinking(message: AssistantMessage): AssistantMessage {
+function normalizeAssistantMessageThinking(message: AiAssistantMessage): AiAssistantMessage {
   if (message.content.some(part => part.type === "thinking")) return message;
   let changed = false;
-  const nextContent: AssistantMessage["content"] = [];
+  const nextContent: AiAssistantMessage["content"] = [];
   for (const part of message.content) {
     if (part.type !== "text") {
       nextContent.push(part);
@@ -451,14 +452,14 @@ function mergeModelGatewayHeaders(
 
 // reasoning 为本次选定的思考强度（不传则不带推理参数）；maxOutputTokens 不超过模型声明的输出上限。
 export async function fetchDesktopAi(input: {
-  directory: string; projectId?: string; requestId: string; modelId: string; context: Context | TranscriptContext;
+  directory: string; projectId?: string; requestId: string; modelId: string; context: AiContext;
   references?: unknown[]; messages?: unknown[]; signal?: AbortSignal; reasoning?: ThinkingLevel; maxOutputTokens?: number;
   onRetry?: ModelRetryUpdate;
   onReasoningRejected?: () => void;
   onPayload?: StreamAiOptions["onPayload"]; sessionId?: string; purpose?: AiRequestPurpose;
 }) {
   const project = await readDesktopProject(input.directory, input.projectId);
-  const context = normalizeContext(sanitize(input.context, input.directory));
+  const context = normalizeModelContext(sanitize(input.context, input.directory));
   const references = sanitize(input.references, input.directory) as Awaited<ReturnType<typeof readAiReferences>> | undefined;
   const messages = sanitize(input.messages, input.directory);
   const toolHistory = context.messages.some(message => message.role === "toolResult" || message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
@@ -486,7 +487,7 @@ export async function fetchDesktopAi(input: {
     throw Object.assign(new Error("所选文本模型未开放或已下线，请重新选择"), { status: 400 });
   }
   if (!selected.streaming) throw Object.assign(new Error("所选文本模型未开放流式生成"), { status: 400 });
-  if ((("tools" in input.context && input.context.tools?.length) || getCurrentTools(context.messages).length || toolHistory || rawToolHistory) && !selected.toolCalls) {
+  if ((("tools" in input.context && input.context.tools?.length) || getCurrentAiTools(context.messages).length || toolHistory || rawToolHistory) && !selected.toolCalls) {
     throw Object.assign(new Error("所选文本模型未声明工具调用能力"), { status: 400 });
   }
   if (input.reasoning && !modelThinkingLevels(selected.reasoningLevels).includes(input.reasoning)) {
@@ -746,138 +747,19 @@ export async function fetchDesktopAi(input: {
   return new Response(readable, { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
 }
 
-function emptyUsage() {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-}
-
-// reasoningLevels 有值时声明模型支持推理，SDK 才会把会话的思考强度原样交给 streamDesktopAi。
-export function desktopAiModel(
-  model: Pick<DesktopAiCatalogModel, "modelId" | "label" | "contextWindow" | "maxOutputTokens"> & {
-    protocol?: DesktopAiCatalogModel["protocol"];
-    reasoningLevels?: readonly ThinkingLevel[];
-  },
-): Model<"openai-completions" | "openai-responses" | "anthropic-messages"> {
-  const levels = model.reasoningLevels ?? [];
-  const api = model.protocol ?? officialWireProtocol(model.modelId);
-  return {
-    id: model.modelId,
-    name: model.label,
-    provider: "newApi",
-    api,
-    baseUrl: "",
-    ...(api === "openai-responses" ? { compat: openAiResponsesCompat } : api === "openai-completions" ? { compat: openAiCompat } : {}),
-    reasoning: levels.length > 0, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: model.contextWindow, maxTokens: model.maxOutputTokens,
-    ...(levels.length ? { thinkingLevelMap: Object.fromEntries(levels.map(level => [sdkThinkingLevel(level), level])) } : {}),
-  } as Model<"openai-completions" | "openai-responses" | "anthropic-messages">;
-}
-
-// reasoning 默认取 SDK 传来的会话档位；“关闭”不会经 SDK 传来，由调用方显式给出。
+// 宿主绑定的是用户实际选择的模型，传输时仍按工程与当前账号重新核验。
 export function streamDesktopAi(
   directory: string,
-  model: Model<"openai-completions" | "openai-responses" | "anthropic-messages">,
-  context: Context | TranscriptContext,
-  options?: SimpleStreamOptions & { onReasoningRejected?: () => void },
+  model: Pick<HostModelDescription, "modelId" | "protocol" | "maxOutputTokens">,
+  context: AiContext,
+  options?: HostModelStreamOptions & { onReasoningRejected?: () => void },
   reasoning: ThinkingLevel | undefined = options?.reasoning,
   purpose?: AiRequestPurpose,
   onRetry?: ModelRetryUpdate,
-) {
-  const output = createAssistantMessageEventStream();
-  void (async () => {
-    const partial: AssistantMessage = {
-      role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
-      timestamp: Date.now(), stopReason: "pending", usage: emptyUsage(),
-    };
-    let started = false;
-    let finished = false;
-    let contentIndex = -1;
-    let activeKind: "text" | "thinking" | undefined;
-    const start = () => {
-      if (started) return;
-      started = true;
-      output.push({ type: "start", partial });
-    };
-    const closeContent = () => {
-      if (activeKind === undefined || contentIndex < 0) return;
-      const part = partial.content[contentIndex];
-      if (activeKind === "text" && part?.type === "text") output.push({ type: "text_end", contentIndex, content: part.text, partial });
-      if (activeKind === "thinking" && part?.type === "thinking") output.push({ type: "thinking_end", contentIndex, content: part.thinking, partial });
-      activeKind = undefined;
-    };
-    const delta = (kind: "text" | "thinking", value: string) => {
-      start();
-      if (activeKind !== kind) {
-        closeContent();
-        contentIndex++;
-        partial.content.push(kind === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "" });
-        activeKind = kind;
-        output.push({ type: kind === "text" ? "text_start" : "thinking_start", contentIndex, partial });
-      }
-      const part = partial.content[contentIndex];
-      if (part?.type === "text" && kind === "text") part.text += value;
-      if (part?.type === "thinking" && kind === "thinking") part.thinking += value;
-      output.push({ type: kind === "text" ? "text_delta" : "thinking_delta", contentIndex, delta: value, partial });
-    };
-    try {
-      options?.signal?.throwIfAborted();
-      const normalized = normalizeContext(sanitize(context, directory));
-      const response = await fetchDesktopAi({
-        directory, requestId: crypto.randomUUID(), modelId: model.id, context: normalized, signal: options?.signal,
-        reasoning, maxOutputTokens: options?.maxTokens || model.maxTokens || undefined,
-        onPayload: options?.onPayload, sessionId: options?.sessionId, purpose, onRetry, onReasoningRejected: options?.onReasoningRejected,
-      });
-      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      try {
-        while (true) {
-          const next = await reader.read();
-          if (next.done) break;
-          buffer += next.value;
-          let boundary = buffer.indexOf("\n\n");
-          while (boundary >= 0) {
-            const block = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
-            boundary = buffer.indexOf("\n\n");
-            const data = block.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
-            if (!data) continue;
-            const event = JSON.parse(data) as { type?: string; delta?: unknown; message?: unknown };
-            if (event.type === "text" || event.type === "reasoning") {
-              if (typeof event.delta !== "string") throw new Error("云端文本增量格式无效");
-              delta(event.type === "text" ? "text" : "thinking", event.delta);
-              continue;
-            }
-            if (event.type === "error") throw new Error(typeof event.message === "string" && event.message.trim() ? event.message : "文本生成未完成，结果待确认；请勿重放原请求");
-            if (event.type !== "done") continue;
-            const message = event.message as AssistantMessage;
-            if (message?.role !== "assistant" || !Array.isArray(message.content) || !["stop", "length", "toolUse", "deferred"].includes(message.stopReason)) {
-              throw new Error("模型返回消息不完整");
-            }
-            closeContent();
-            start();
-            for (const part of message.content.filter(part => part.type === "toolCall")) {
-              contentIndex++;
-              partial.content.push(part);
-              output.push({ type: "toolcall_start", contentIndex, partial });
-              output.push({ type: "toolcall_end", contentIndex, toolCall: part, partial });
-            }
-            output.push({ type: "done", reason: message.stopReason as "stop" | "length" | "toolUse" | "deferred", message });
-            finished = true;
-          }
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-        reader.releaseLock();
-      }
-      if (!finished) throw new Error("文本数据流提前结束，结果待确认");
-    } catch (error) {
-      start();
-      closeContent();
-      const reason = options?.signal?.aborted ? "aborted" : "error";
-      output.push({ type: "error", reason, error: {
-        ...partial, stopReason: reason, errorMessage: error instanceof Error ? error.message : "文本请求失败",
-      } });
-    } finally { output.end(); }
-  })();
-  return output;
+): ReturnType<HostModelBinding["stream"]> {
+  return readModelResponse(model, () => fetchDesktopAi({
+    directory, requestId: crypto.randomUUID(), modelId: model.modelId, context: normalizeModelContext(context), signal: options?.signal,
+    reasoning, maxOutputTokens: options?.maxTokens || model.maxOutputTokens || undefined,
+    onPayload: options?.onPayload, sessionId: options?.sessionId, purpose, onRetry, onReasoningRejected: options?.onReasoningRejected,
+  }), options?.signal);
 }

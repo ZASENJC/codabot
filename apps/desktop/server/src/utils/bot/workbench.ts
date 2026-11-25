@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import { harnessTools } from "@coda/bot";
 import { canvasOperations, canvasSchemas, type CanvasOperationName } from "@coda/tool-canvas/runtime";
 import type { AgentEvent } from "@coda/contracts/agent/types";
@@ -75,7 +75,7 @@ export async function callWorkbench(options: WorkbenchOptions, requested: string
 }
 
 // 在后台的 Work 工作台里操作最近工程；参数按工作台操作的 schema 校验。
-export function createWorkbenchTool(options: WorkbenchOptions): ToolDefinition {
+export function createWorkbenchTool(options: WorkbenchOptions): HostToolDefinition {
   const operations = canvasOperations.map(item => `- ${item.name} (${item.label}): ${item.description}\n  args schema: ${JSON.stringify(z.toJSONSchema(item.parameters, { io: "input", target: "draft-07" }))}`).join("\n");
   return {
     name: harnessTools.workbench,

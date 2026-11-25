@@ -1,12 +1,11 @@
-import type { Usage } from "@earendil-works/pi-ai";
-import { createAgentSession, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { AgentSession, CreateAgentSessionOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostAgentSession, HostHistory, HostModelBinding, HostToolDefinition } from "@coda/agent-kernel";
+import type { AiUsage } from "@coda/contracts/ai";
+import { createHostSession, memoryHistory } from "@/agent/kernel";
 import type { ToolCall } from "@coda/tools-scaffold/runtime";
 import { createAgentResources } from "@/agent/runtime/resources";
 import { withToolRules } from "@/agent/runtime/prompt";
-import { configureAgentRequests } from "@/agent/runtime/requests";
 
-export type SubAgentModel = Pick<CreateAgentSessionOptions, "modelRuntime" | "model" | "thinkingLevel">;
+export type SubAgentModel = { binding: HostModelBinding };
 export type SubAgentResult = {
   name: string;
   status: "running" | "completed" | "error" | "limited" | "cancelled" | "inputRequired";
@@ -15,11 +14,11 @@ export type SubAgentResult = {
   contextId?: string;
 };
 
-export function emptyUsage(): Usage {
+export function emptyUsage(): AiUsage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
 
-export function addUsage(total: Usage, value: Usage) {
+export function addUsage(total: AiUsage, value: AiUsage) {
   for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) total[key] += value[key];
   for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) total.cost[key] += value.cost[key];
 }
@@ -28,10 +27,10 @@ export async function runSubAgent(options: SubAgentModel & {
   cwd: string;
   name: string;
   task: string;
-  tools: ToolDefinition[];
+  tools: HostToolDefinition[];
   instructions?: string;
   signal?: AbortSignal;
-  history?: SessionManager;
+  history?: HostHistory;
   inputRequired?: () => string | undefined;
   // false 时子 Agent 不加载主人的全局记忆、AGENTS.md 与保存的系统提示词（受限设备、非主人回合）。
   ownerContext?: boolean;
@@ -41,16 +40,17 @@ export async function runSubAgent(options: SubAgentModel & {
   const { cwd, name, task, tools, instructions, signal = new AbortController().signal, history, inputRequired, ownerContext = true, onTool, onProgress, ...modelOptions } = options;
   const result: SubAgentResult = { name, status: "running", result: "准备执行" };
   const usage = emptyUsage();
-  let session: AgentSession | undefined;
+  let session: HostAgentSession | undefined;
   const abort = () => { void session?.abort(); };
   signal.addEventListener("abort", abort, { once: true });
   // A2A 继续任务复用内存历史；只汇总本次新增记录，避免重复计费。
-  const previousEntries = history?.getEntries().length ?? 0;
+  const sessionHistory = history ?? memoryHistory(cwd);
+  const previousEntries = sessionHistory.getEntries().length;
   try {
     signal.throwIfAborted();
     const activeTools = tools.map(tool => ({
       ...tool,
-      async execute(...args: Parameters<ToolDefinition["execute"]>) {
+      async execute(...args: Parameters<HostToolDefinition["execute"]>) {
         signal.throwIfAborted();
         // ACT: SDK 在整批工具结束后才停轮；提出问题后不再执行本批后续操作。
         if (inputRequired?.()) throw new Error("任务正在等待调用方补充输入，不能继续执行工具");
@@ -69,23 +69,12 @@ export async function runSubAgent(options: SubAgentModel & {
       },
     }));
     const resources = await createAgentResources(cwd, activeTools, {
-      settings: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } } }),
       instructions, ownerContext,
     });
     signal.throwIfAborted();
-    ({ session } = await createAgentSession({
-      ...modelOptions, ...resources, cwd,
-      sessionManager: history ?? SessionManager.inMemory(cwd),
-      customTools: activeTools.map(withToolRules),
-      tools: activeTools.map(tool => tool.name),
-    }));
-    configureAgentRequests(session);
+    session = await createHostSession({ ...modelOptions, cwd, signal, history: sessionHistory, resources,
+      compaction: false, tools: activeTools.map(withToolRules), stopAfterTurn: inputRequired ? () => Boolean(inputRequired()) : undefined });
     signal.throwIfAborted();
-    const finishTurn = session.agent.finishTurn;
-    session.agent.finishTurn = async (turn, turnSignal) => {
-      const decision = await finishTurn?.(turn, turnSignal);
-      return inputRequired?.() ? { action: "end" } : (decision ?? undefined);
-    };
     session.subscribe(event => {
       if (signal.aborted) return;
       if (event.type === "message_start" && event.message.role === "assistant") onProgress?.("正在处理");
@@ -94,7 +83,7 @@ export async function runSubAgent(options: SubAgentModel & {
     await session.prompt(`You are running an independent delegated sub-task. Handle only the task below and follow the authorization and workspace rules. If information or authorization is missing, explain the blocker and hand back to the caller; if requestInput is provided, use it to wait for more input. Finish with a concise conclusion, the workspace-relative paths of files you actually changed, what you verified, and what is unfinished; write long outputs to authorized workspace files.\n\n${JSON.stringify({ name, task })}`, { expandPromptTemplates: false });
     signal.throwIfAborted();
     const question = inputRequired?.();
-    const reply = session.messages.findLast(message => message.role === "assistant");
+    const reply = session.lastAssistant;
     if (!reply || reply.role !== "assistant") throw new Error("子任务没有返回回复");
     if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || "子任务执行失败");
     const text = question ?? reply.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim();
@@ -110,7 +99,7 @@ export async function runSubAgent(options: SubAgentModel & {
     if (session) {
       try {
         await session.abort();
-        for (const entry of session.sessionManager.getEntries().slice(previousEntries)) {
+        for (const entry of sessionHistory.getEntries().slice(previousEntries)) {
           if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult") && entry.message.usage) addUsage(usage, entry.message.usage);
         }
       } finally { session.dispose(); }

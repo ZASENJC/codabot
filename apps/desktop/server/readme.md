@@ -40,7 +40,7 @@
 - AI 傳輸共用 `@coda/contracts/ai` 自有型別與 `@coda/server-kit/ai` 的 `createAiStreams(drivers)`；serverKit 不依賴 pi。桌面 `src/agent/kernel/pi/http.ts` 與 lite 自有 `cloud/piAi.ts` 各提供薄 pi driver，保留 Anthropic、OpenAI 兩協定、附件、payload、fallback 與取消。lite 不匯入桌面源码。產品仍使用 pi，沒有新增內核切換、會話雙寫或新服務。
 
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。
-- 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/pi/tools.ts` 在舊執行器邊界轉接參數、更新、取消及失敗；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。這不是完整的 C3 會話內核，沒有切換會話檔或設定。
+- 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/hostTools.ts` 将 C3 工具接入宿主，`kernel/pi/fileTools.ts` 在会话注册时适配工具定义；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。這不是完整的 C3 會話內核，沒有切換會話檔或設定。
 
 - **调用方**：可由 `src/index.ts` 作为独立服务启动，也可通过 `package.json` 的 `exports`（`./app`、`./remoteConnection`、`./platform`、`./mcp`、`./modules`、`./mobileLink`、`./browser`、`./bot`）被 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 在进程内复用。
 - **依赖的内部包**：`@coda/bot`、`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/mcp`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`、`@coda/teams-scaffold`、`@coda/tool-asset-operator`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。

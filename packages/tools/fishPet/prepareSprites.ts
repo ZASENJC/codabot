@@ -1,12 +1,10 @@
 import { mkdir, readFile, writeFile } from "@coda/file";
+import photon from "@silvia-odwyer/photon-node";
 import { createHash } from "node:crypto";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 
 const assetRoot = process.argv[2];
 if (!assetRoot) throw new Error("请提供大肥鱼素材库目录");
-const projectRoot = resolve(import.meta.dir, "../../..");
-const agentRoot = dirname(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectRoot, "apps/desktop/server")));
-const photon = await import(Bun.resolveSync("@silvia-odwyer/photon-node", agentRoot));
 const sourcePath = "reference/gengjing-gengjing-064-2b9efce369.webp";
 const source = await readFile(resolve(assetRoot, sourcePath));
 const image = photon.PhotonImage.new_from_byteslice(new Uint8Array(source));

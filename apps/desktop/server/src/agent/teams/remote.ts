@@ -1,6 +1,6 @@
 import { t } from "@/lib/i18n";
 import { randomUUID } from "node:crypto";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { AiUsage } from "@coda/contracts/ai";
 import { createTeamA2aClient, SendMessageRequest, GetTaskRequest, CancelTaskRequest, TaskState, Role, type Message, type Task, type Artifact } from "@coda/teams-scaffold/a2a";
 import { emptyUsage, type SubAgentResult } from "@/agent/runtime/subAgent";
 import { getRemoteTeam } from "@/utils/teams";
@@ -12,7 +12,7 @@ export async function runRemoteTeam(options: {
   contextId?: string;
   signal?: AbortSignal;
   onProgress?: (text: string) => void;
-}): Promise<{ result: SubAgentResult; usage: Usage }> {
+}): Promise<{ result: SubAgentResult; usage: AiUsage }> {
   const { name, task, signal, onProgress } = options;
   const result: SubAgentResult = { name, status: "running", result: "准备连接远端团队", taskId: options.taskId, contextId: options.contextId };
   const artifacts = new Map<string, string>();

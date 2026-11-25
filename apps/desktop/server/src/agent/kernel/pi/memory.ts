@@ -9,6 +9,7 @@ import {
 import { sdkThinkingLevel } from "@coda/contracts/modelReasoning";
 import { projectPiEvents } from "./events";
 import { prepareModelStream } from "./stream";
+import { streamPiBinding, unwrapPiModel } from "./model";
 
 type ModelRequest = Pick<KernelCommand<"runOptions">, "model" | "thinkingLevel" | "contextWindow" | "maxOutputTokens">;
 type ModelResolver = (cwd: string, input: ModelRequest, purpose: "run" | "compaction", onRetry?: (attempt: number, code: string) => void, signal?: AbortSignal)
@@ -23,11 +24,10 @@ const desktopModel: ModelResolver = async (cwd, input, purpose, retry, signal) =
     throw new Error("invalid_model_binding");
   }
   const { createAgentModel } = await import("@/agent/runtime/model");
-  const selected = await createAgentModel(cwd, "newApi", key, input.thinkingLevel, input, retry, signal);
-  const model = selected.runtime.getModel("newApi", key);
-  if (!model) throw new Error("model_unavailable");
-  return { model, stream: (m, context, opts) => purpose === "compaction" ? selected.stream(context, opts ?? {}, "compaction")
-    : selected.runtime.streamSimple(m, context, opts) };
+  const binding = await createAgentModel(cwd, "newApi", key, input.thinkingLevel, input, retry, signal);
+  const { modelRuntime, model } = await unwrapPiModel(binding);
+  return { model, stream: (m, context, options) => purpose === "compaction" ? streamPiBinding(binding, context, options, "compaction")
+    : modelRuntime.streamSimple(m, context, options) };
 };
 
 function bindTool(tool: KernelTool): AgentTool {

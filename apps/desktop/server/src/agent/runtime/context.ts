@@ -1,8 +1,5 @@
-import type { AgentSession, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { HostHistory, HostHistoryEntry, HostHistoryMessage } from "@coda/agent-kernel";
 import type { TokenUsage } from "@/utils/usage";
-
-type ContextMessages = Parameters<NonNullable<AgentSession["agent"]["transformContext"]>>[0];
-type ContextMessage = ContextMessages[number];
 
 const progressNoteEntry = "codaToolProgressNote";
 
@@ -10,7 +7,7 @@ function progressResultKey(toolCallId: string, timestamp: number) {
   return `${timestamp}:${toolCallId}`;
 }
 
-export function projectToolProgressNotes(history: SessionManager, messages: ContextMessages, nextNote: () => string | undefined): ContextMessages {
+export function projectToolProgressNotes(history: HostHistory, messages: HostHistoryMessage[], nextNote: () => string | undefined): HostHistoryMessage[] {
   const notes = new Map<string, string>();
   for (const entry of history.getBranch()) {
     if (entry.type !== "custom" || entry.customType !== progressNoteEntry) continue;
@@ -56,19 +53,19 @@ const pruneEntryType = "codaPrune";
 const compactRatio = 0.75;
 const keepRecentCap = 20000;
 
-function textLength(message: ContextMessage) {
+function textLength(message: HostHistoryMessage) {
   if (message.role !== "toolResult") return 0;
   return message.content.reduce((total, part) => total + (part.type === "text" ? part.text.length : 0), 0);
 }
 
-function prune(message: ContextMessage): ContextMessage {
+function prune(message: HostHistoryMessage): HostHistoryMessage {
   if (message.role !== "toolResult") return message;
   const text = message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
   const note = `${text.slice(0, pruneKeepLength)}\n[Earlier tool output: about ${text.length - pruneKeepLength} characters omitted to save context; call the tool again if you need it]`;
   return { ...message, content: [{ type: "text", text: note }, ...message.content.filter(part => part.type !== "text")] };
 }
 
-function savedBoundary(history: SessionManager) {
+function savedBoundary(history: HostHistory) {
   const entry = history.getBranch().findLast(item => item.type === "custom" && item.customType === pruneEntryType);
   const toolCallId = entry?.type === "custom" ? (entry.data as { toolCallId?: unknown })?.toolCallId : undefined;
   return typeof toolCallId === "string" ? toolCallId : undefined;
@@ -78,8 +75,8 @@ function savedBoundary(history: SessionManager) {
 // 只有一次能省够多，或者距上一轮已超过缓存有效期（缓存反正已凉）时才推进，并记进会话，下次打开沿用。
 // 边界所在的消息被压缩进摘要后找不到，留下的消息都比它新，不需要裁剪。
 // 每次都从当前分支读取边界：重发历史消息会切换分支，旧分支上推进的边界不再适用。
-export function createToolResultPruner(history: SessionManager) {
-  return (messages: ContextMessages): ContextMessages => {
+export function createToolResultPruner(history: HostHistory) {
+  return (messages: HostHistoryMessage[]): HostHistoryMessage[] => {
     let boundary = savedBoundary(history);
     const find = () => boundary ? messages.findIndex(item => item.role === "toolResult" && item.toolCallId === boundary) : -1;
     let index = find();
@@ -119,7 +116,7 @@ export function calculateContextTokens(usage: TokenUsage & { totalTokens?: numbe
 
 // 按上一次请求的实际上下文判断：超过阈值才压缩，刚压缩过、还没有新请求时不压缩。
 // 最近两次压缩都省不到 10% 说明内容压不下去，停止主动压缩，交给 pi 在接近窗口上限时处理。
-export function shouldCompactEarly(branch: SessionEntry[], threshold: number) {
+export function shouldCompactEarly(branch: HostHistoryEntry[], threshold: number) {
   if (threshold <= 0) return false;
   const compactions: { before: number; after?: number }[] = [];
   let tokens = 0;

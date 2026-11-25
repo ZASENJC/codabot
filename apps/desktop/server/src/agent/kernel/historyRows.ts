@@ -1,8 +1,8 @@
-import type { FileEntry } from "@earendil-works/pi-coding-agent";
+import type { HostHistoryRow } from "@coda/agent-kernel";
 
 // 舊 pi 歷史的唯讀投影。略過損壞行，不代表完整有效；不可用於轉檔或寫回。
-export function parseSessionEntries(content: string): FileEntry[] {
-  const entries: FileEntry[] = [];
+export function readHistoryRows(content: string): HostHistoryRow[] {
+  const entries: HostHistoryRow[] = [];
   for (const line of content.trim().split("\n")) {
     if (!line.trim()) continue;
     try {
@@ -12,4 +12,8 @@ export function parseSessionEntries(content: string): FileEntry[] {
     }
   }
   return entries;
+}
+
+export function encodeHistoryRows(rows: HostHistoryRow[]): string {
+  return rows.map(entry => JSON.stringify(entry)).join("\n") + "\n";
 }

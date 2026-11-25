@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import type { MemoryScope } from "@coda/bot";
 import { isMemoryEnabled, maxDocumentLength, pinnedDocumentLength, readDocument, saveDocument, saveNickname } from "@/utils/personalization";
 import { addMemory, invalidateMemory, searchMemories, updateMemory, type MemoryEntry } from "@/utils/memoryStore";
@@ -37,7 +37,7 @@ function result(details: object) {
   return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
 }
 
-export function createMemoryTool(context: MemoryContext = workContext): ToolDefinition {
+export function createMemoryTool(context: MemoryContext = workContext): HostToolDefinition {
   const readable = (scope?: MemoryScope) => scope ? context.read[scope] ?? [] : Object.values(context.read).flat();
   const writable = Object.values(context.write).filter((key): key is string => Boolean(key));
   const show = (entry: MemoryEntry) => ({

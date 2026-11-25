@@ -1,6 +1,6 @@
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { existsSync, stat } from "@coda/file";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { openHistory } from "@/agent/kernel/history";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
 import { getRuntimePlatform } from "@/lib/platform";
 import { assertToolActive, getToolLifecycleSignal, loadTool, toolDataDirectory, toolsDirectory } from "@/utils/plugins/tools";
@@ -23,7 +23,7 @@ async function syncMailbox(home: string, file: string, abort: AbortSignal) {
       if (getActiveAgentSession(path)) throw Object.assign(new Error("主 Coda 会话正在回复"), { code: "EBUSY" });
       await withWorkspaceFileLock([path], () => {
         if (!existsSync(path)) throw new Error("主 Coda 会话不存在");
-        const history = SessionManager.open(path, dirname(path), home);
+        const history = openHistory(home, path);
         if (!history.getEntries().some(entry => entry.type === "custom" && entry.customType === "codaNotice" && (entry.data as { mailId?: string })?.mailId === mailId)) {
           history.appendCustomEntry("codaNotice", { mailId, label: label.slice(0, 120), suffix: suffix.slice(0, 120) });
         }
