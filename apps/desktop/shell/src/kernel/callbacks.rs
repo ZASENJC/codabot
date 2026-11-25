@@ -12,6 +12,7 @@ pub type Frames = mpsc::Sender<Value>;
 
 pub(super) enum Answer {
     Approved(bool),
+    Decision(e::CompactionDecision),
     ToolResultOverrides(Vec<ToolResultOverride>),
     Partial(e::ToolResult),
     Result(e::ToolResult),
@@ -276,6 +277,52 @@ fn projectToolResults(
 }
 
 impl e::ModelTransport for Host {
+    fn before_request<'a>(
+        &'a self,
+        request: &'a e::ModelRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<e::CompactionDecision>> {
+        Box::pin(async move {
+            ensure!(
+                request.purpose == e::RequestPurpose::Generation,
+                "UNEXPECTED_REQUEST_PURPOSE"
+            );
+            let id = request
+                .run_id
+                .as_deref()
+                .ok_or_else(|| anyhow!("MISSING_RUN"))?;
+            // 续轮的最后一个已提交项必为 assistant 或 tool，其后的用户/自定义输入刚选批，还未落盘。
+            let pendingTokens: usize = request
+                .messages
+                .iter()
+                .rev()
+                .map_while(|m| match m {
+                    e::Message::User { content }
+                    | e::Message::Custom(e::CustomMessage { content, .. }) => Some(content),
+                    _ => None,
+                })
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .map(|p| match p {
+                            e::Content::Text { text } => text.encode_utf16().count(),
+                            e::Content::Image { .. } => 4800,
+                        })
+                        .sum::<usize>()
+                        .div_ceil(4)
+                })
+                .sum();
+            let frame = json!({"callback":"beforeRequest","sessionId":request.session_id,"runId":id,"pendingTokens":pendingTokens});
+            match self
+                .action(Some(id))?
+                .callback(frame, None, cancel.clone())
+                .await?
+            {
+                Answer::Decision(decision) if !cancel.is_cancelled() => Ok(decision),
+                _ => bail!("INVALID_COMPACTION_DECISION"),
+            }
+        })
+    }
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         self.action(request.run_id.as_deref())?
             .model
@@ -289,7 +336,11 @@ impl e::ModelTransport for Host {
     ) -> BoxFuture<'a, Result<e::ModelReply>> {
         Box::pin(async move {
             let action = self.action(request.run_id.as_deref())?;
-            let projected = if let Some(id) = &request.run_id {
+            let projected = if request.purpose == e::RequestPurpose::Generation {
+                let id = request
+                    .run_id
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("MISSING_RUN"))?;
                 let frame =
                     json!({"callback":"beforeModel","sessionId":request.session_id,"runId":id});
                 match action.callback(frame, None, cancel.clone()).await? {
