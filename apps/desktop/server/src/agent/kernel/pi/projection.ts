@@ -30,8 +30,11 @@ export function projectSession(header: SessionHeader, entries: SessionEntry[]): 
     if (entry.type !== "message" && entry.type !== "toolResult") return row;
     const message = row.message as Record<string, unknown>;
     const stamp = { timestamp: Date.parse(entry.timestamp) };
-    if (entry.type === "toolResult") return { ...row, message: { ...stamp,
-      ...(entry.metadata && !entry.metadata.pi && Object.hasOwn(entry.metadata, "details") ? unpackHostToolResult(entry.metadata.details) : {}), ...message } };
+    if (entry.type === "toolResult") {
+      const extra = entry.metadata && !entry.metadata.pi && Object.hasOwn(entry.metadata, "details")
+        ? unpackHostToolResult(entry.metadata.details, entry.content) : {};
+      return { ...row, message: { ...stamp, ...extra, ...message, ...(extra.content ? { content: extra.content } : {}) } };
+    }
     if (entry.role !== "assistant") return { ...row, message: { ...stamp, ...message } };
     const kernel = entry.metadata?.kernel;
     const aborted = kernel && typeof kernel === "object" && !Array.isArray(kernel) && kernel.stopReason === "aborted";

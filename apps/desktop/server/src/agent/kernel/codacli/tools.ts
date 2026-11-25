@@ -5,7 +5,7 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { hasProductReview, authorizeProductTool, reviewTools } from "@/utils/bot/review";
 import { redactSecrets } from "@/utils/mcp/redaction";
 import type { ToolResultOverride } from "./context";
-import { InvalidHostToolResult, prepareHostToolResult, packHostToolResult } from "./toolResult";
+import { InvalidHostToolResult, prepareHostToolResult, packFinalToolResult, packHostToolResult } from "./toolResult";
 import { channelError, kernelCommand, kernelErrorMessage, type Callback } from "./control";
 
 function executionError(cause: unknown): HostToolResult {
@@ -116,7 +116,7 @@ export function toolCallbacks(input: {
         value = executionError(cause);
       }
       toolSignal.throwIfAborted();
-      final = { result: packHostToolResult(value) };
+      final = { result: await packFinalToolResult(input.context.cwd, value, toolSignal) };
       batchTermination.push(value.terminate === true);
     } catch (cause) {
       failure = invalidProgress.signal.aborted ? invalidProgress.signal.reason : cause instanceof Error ? cause : new Error("工具执行失败");

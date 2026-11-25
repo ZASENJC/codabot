@@ -1,4 +1,6 @@
 //! 由受监管的桌面宿主绑定一次目录选择，实际请求仍经过本代 B4 代理。
+mod budget;
+mod responses;
 mod stream;
 use anyhow::{Result, anyhow, bail, ensure};
 use axum::{
@@ -39,6 +41,8 @@ pub struct DesktopModelGrant {
     protocol: ModelProtocol,
     streaming: bool,
     toolCalls: bool,
+    #[serde(default)]
+    vision: bool,
     reasoningLevels: Vec<RunOptionsThinkingLevel>,
     contextWindow: usize,
     maxOutputTokens: usize,
@@ -83,7 +87,9 @@ impl DesktopModelProxy {
         ensure!(
             matches!(
                 grant.protocol,
-                ModelProtocol::OpenAiCompletions | ModelProtocol::AnthropicMessages
+                ModelProtocol::OpenAiCompletions
+                    | ModelProtocol::OpenAiResponses
+                    | ModelProtocol::AnthropicMessages
             ),
             "所选模型协议暂不支持"
         );
@@ -300,13 +306,23 @@ impl DesktopModelTransport {
             .unwrap_or(self.grant.maxOutputTokens)
             .min(self.grant.maxOutputTokens);
         ensure!(max > 0, "输出预算无效");
-        let mut payload = self.payload(req)?;
-        // payload() 已排除缺少计量上界的视觉输入。只对文本投影保守预留上下文。
-        let promptBytes = serde_json::to_vec(&payload)?.len();
-        ensure!(promptBytes <= maxModelBodyBytes, "请求超过模型代理限制");
-        let output = window.saturating_sub(promptBytes).min(max);
-        ensure!(output > 0, "当前上下文预算不足");
-        payload["max_tokens"] = json!(output);
+        let responses = self.grant.protocol == ModelProtocol::OpenAiResponses;
+        let mut payload = if responses {
+            self.responsesPayload(req)?
+        } else {
+            self.payload(req)?
+        };
+        let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
+        ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
+        if responses {
+            ensure!(
+                output >= 16,
+                crate::KernelError("MODEL_RESPONSES_MIN_OUTPUT")
+            );
+            payload["max_output_tokens"] = json!(output);
+        } else {
+            payload["max_tokens"] = json!(output);
+        }
         if self.anthropic() {
             if let Some(level) = level.filter(|v| *v != "off") {
                 let target = match level {
@@ -316,8 +332,17 @@ impl DesktopModelTransport {
                     _ => 16384,
                 };
                 let budget = output.saturating_sub(1024).min(target);
-                ensure!(budget >= 1024, "输出预算不足以启用思考");
+                ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
                 payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+            }
+        } else if responses {
+            match level {
+                None => (),
+                Some("off") => payload["reasoning"] = json!({"effort":"none"}),
+                Some(effort) => {
+                    payload["reasoning"] = json!({"effort":effort,"summary":"auto"});
+                    payload["include"] = json!(["reasoning.encrypted_content"]);
+                }
             }
         } else if let Some(level) = level {
             payload["reasoning_effort"] = json!(if level == "off" { "none" } else { level });
@@ -373,11 +398,58 @@ impl DesktopModelTransport {
             _ => (),
         }
     }
-    fn parts(&self, content: &[Content]) -> Result<Vec<Value>> {
+    fn part(&self, part: &Content, imageBytes: &mut usize) -> Result<Value> {
+        match part {
+            Content::Text { text } => {
+                let kind = if self.grant.protocol == ModelProtocol::OpenAiResponses {
+                    "input_text"
+                } else {
+                    "text"
+                };
+                Ok(json!({"type":kind, "text":self.scrub(text)}))
+            }
+            Content::Image { mime_type, data } => {
+                ensure!(
+                    !matches!(self.grant.target, Target::Online { .. }),
+                    crate::KernelError("MODEL_ACCOUNT_VISION")
+                );
+                ensure!(
+                    self.grant.vision,
+                    crate::KernelError("MODEL_VISION_UNSUPPORTED")
+                );
+                ensure!(
+                    matches!(
+                        mime_type.as_str(),
+                        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                    ),
+                    crate::KernelError("MODEL_IMAGE_FORMAT")
+                );
+                *imageBytes += data.len();
+                ensure!(
+                    *imageBytes <= 20 * 1024 * 1024,
+                    crate::KernelError("MODEL_IMAGES_TOO_LARGE")
+                );
+                if self.anthropic() {
+                    Ok(
+                        json!({"type":"image","source":{"type":"base64","media_type":mime_type,"data":data}}),
+                    )
+                } else if self.grant.protocol == ModelProtocol::OpenAiResponses {
+                    Ok(
+                        json!({"type":"input_image","detail":"auto","image_url":format!("data:{mime_type};base64,{data}")}),
+                    )
+                } else {
+                    Ok(
+                        json!({"type":"image_url","image_url":{"url":format!("data:{mime_type};base64,{data}")}}),
+                    )
+                }
+            }
+        }
+    }
+    fn parts(&self, content: &[Content], imageBytes: &mut usize) -> Result<Vec<Value>> {
         ensure!(content.len() <= 1024, "消息内容过多");
         content
             .iter()
-            .map(|part| Ok(json!({"type":"text", "text": self.scrub(textContent(part)?)})))
+            .map(|part| self.part(part, imageBytes))
             .collect()
     }
     fn payload(&self, req: &ModelRequest) -> Result<Value> {
@@ -394,7 +466,10 @@ impl DesktopModelTransport {
         if !req.system_prompt.is_empty() {
             addSystem(self.scrub(&req.system_prompt), &mut messages);
         }
-        for msg in &req.messages {
+        let mut imageBytes = 0;
+        let mut toolImages = Vec::new();
+        let mut history = req.messages.iter().peekable();
+        while let Some(msg) = history.next() {
             let message = match msg {
                 Message::System { content } => {
                     ensure!(
@@ -407,23 +482,39 @@ impl DesktopModelTransport {
                 Message::Summary { text } => {
                     json!({"role":"user","content":[{"type":"text","text":self.scrub(text)}]})
                 }
-                Message::User { content } => json!({"role":"user","content":self.parts(content)?}),
+                Message::User { content } => {
+                    json!({"role":"user","content":self.parts(content, &mut imageBytes)?})
+                }
                 Message::Assistant { blocks } => self.assistant(blocks)?,
                 Message::Tool {
                     call_id, result, ..
                 } if native => {
-                    json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call_id,"is_error":result.is_error,"content":self.parts(&result.content)?}]})
+                    json!({"role":"user","content":[{"type":"tool_result","tool_use_id":call_id,"is_error":result.is_error,"content":self.parts(&result.content, &mut imageBytes)?}]})
                 }
                 Message::Tool {
                     call_id, result, ..
                 } => {
-                    let text = self.scrub(&plain(&result.content)?);
-                    let text = if text.trim().is_empty() {
-                        "(no tool output)"
-                    } else {
+                    ensure!(result.content.len() <= 1024, "消息内容过多");
+                    let mut texts = vec![];
+                    let mut hasImage = false;
+                    for part in &result.content {
+                        match part {
+                            Content::Text { text } => texts.push(self.scrub(text)),
+                            Content::Image { .. } => {
+                                hasImage = true;
+                                toolImages.push(self.part(part, &mut imageBytes)?);
+                            }
+                        }
+                    }
+                    let text = texts.join("\n");
+                    let text = if !text.trim().is_empty() {
                         &text
+                    } else if hasImage {
+                        "(see attached image)"
+                    } else {
+                        "(no tool output)"
                     };
-                    json!({"role":"tool","tool_call_id":call_id,"content":if result.is_error {format!("[tool error]\n{text}")} else {text.to_owned()}})
+                    json!({"role":"tool","tool_call_id":call_id,"content":text})
                 }
                 Message::Aborted { .. } => bail!("中止历史须经内核投影"),
             };
@@ -445,6 +536,12 @@ impl DesktopModelTransport {
                 );
             } else {
                 messages.push(message);
+            }
+            if !toolImages.is_empty() && !matches!(history.peek(), Some(Message::Tool { .. })) {
+                let mut parts =
+                    vec![json!({"type":"text","text":"Attached image(s) from tool result:"})];
+                parts.append(&mut toolImages);
+                messages.push(json!({"role":"user","content":parts}));
             }
         }
         let mut body = json!({"model":self.upstream,"stream":true,"messages":messages});
@@ -496,7 +593,7 @@ impl DesktopModelTransport {
                     }
                 }
                 Block::Thinking { .. } => (),
-                Block::Image { .. } => return Err(missingVisionBudget.into()),
+                Block::Image { .. } => return Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
             }
         }
         if self.anthropic() {
@@ -516,13 +613,10 @@ impl DesktopModelTransport {
     }
 }
 
-pub(crate) const missingVisionBudget: crate::KernelError =
-    crate::KernelError("MODEL_VISION_BUDGET_UNAVAILABLE");
-
 fn textContent(content: &Content) -> Result<&str> {
     match content {
         Content::Text { text } => Ok(text),
-        Content::Image { .. } => Err(missingVisionBudget.into()),
+        Content::Image { .. } => Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
     }
 }
 
@@ -567,10 +661,11 @@ impl ModelTransport for DesktopModelTransport {
                     block_id.insert_str(0, &requestId);
                     emit(delta)
                 };
-                if self.anthropic() {
-                    self.messagesReply(frames, &send).await
-                } else {
-                    completionsReply(frames, &send).await
+                match self.grant.protocol {
+                    ModelProtocol::AnthropicMessages => self.messagesReply(frames, &send).await,
+                    ModelProtocol::OpenAiResponses => self.responsesReply(frames, &send).await,
+                    ModelProtocol::OpenAiCompletions => completionsReply(frames, &send).await,
+                    _ => bail!("不支持的模型协议"),
                 }
             };
             // read/drop 关闭代理接收端，B4 流泵同时监听 tx.closed()，等待其释放真实网络连接。
