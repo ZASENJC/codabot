@@ -2,7 +2,7 @@ import { z } from "zod";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { mkdir, readFile, realpath, stat } from "@coda/file";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import type { BotChoiceOption } from "@coda/contracts/agent/toolCalls";
 import type { AgentEvent } from "@coda/contracts/agent/types";
@@ -512,7 +512,7 @@ async function resolveMessageTargetBot(
 }
 
 // 群聊协作回合里的成员工具：在群里发言并实时送达协作中的成员，等其他成员发来的消息。
-function createGroupRunTools(self: BotSummary, groupRun: NonNullable<BotCollabOptions["groupRun"]>): ToolDefinition[] {
+function createGroupRunTools(self: BotSummary, groupRun: NonNullable<BotCollabOptions["groupRun"]>): HostToolDefinition[] {
   return [
     {
       name: botTools.post,
@@ -548,10 +548,10 @@ function createGroupRunTools(self: BotSummary, groupRun: NonNullable<BotCollabOp
   ];
 }
 
-export function createCollabTools(options: BotCollabOptions): ToolDefinition[] {
+export function createCollabTools(options: BotCollabOptions): HostToolDefinition[] {
   const { self } = options;
   // 把消息交给另一个 bot 运行一轮，转发它的进度并取回回复正文；群聊里同时把它的状态回复发进群。
-  const relayToBot = async (bot: BotSummary, group: boolean, message: string, signal: AbortSignal | undefined, onUpdate: Parameters<ToolDefinition["execute"]>[3]) => {
+  const relayToBot = async (bot: BotSummary, group: boolean, message: string, signal: AbortSignal | undefined, onUpdate: Parameters<HostToolDefinition["execute"]>[3]) => {
     const details = { bot: bot.name, file: bot.file, group };
     onUpdate?.(result(details));
     let toolId = "";

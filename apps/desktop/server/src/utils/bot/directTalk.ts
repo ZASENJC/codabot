@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { openHistory } from "@/agent/kernel/history";
 import type { AgentEvent, AgentToolCall } from "@coda/contracts/agent/types";
 import { botTools, stripThinkingChain } from "@coda/bot";
 import { getActiveAgentSession, hasPendingAgentQuestion, registerAgentSession, type AgentRelay } from "@/agent";
@@ -53,7 +53,7 @@ export async function runDirectTalk({ home, group, member, content, modelId, sig
   let unregister = () => {};
   try {
     await withWorkspaceFileLock([path], async () => {
-      const history = SessionManager.open(path, dirname(path), home);
+      const history = openHistory(home, path);
       unregister = registerAgentSession(path, {
         history, send, tools, entryOffset: history.getEntries().length,
         abort: () => { controller.abort(); return finished.promise; },

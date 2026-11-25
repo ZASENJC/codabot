@@ -1,13 +1,11 @@
 import { dirname, join } from "node:path";
 import { mkdir, rm } from "@coda/file";
 import { t } from "@/lib/i18n";
-import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostAgentSession, HostHistory, HostToolDefinition } from "@coda/agent-kernel";
+import { createHostSession, memoryHistory } from "@/agent/kernel";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { createAgentToolContext } from "@/agent/tools";
 import { createAgentModel } from "@/agent/runtime/model";
-import { configureAgentRequests } from "@/agent/runtime/requests";
-import { createCodaExtension } from "@/agent/runtime/codaExtension";
 import { withToolRules } from "@/agent/runtime/prompt";
 import { getToolResultText } from "@/agent/runtime/sessions";
 import { createQuestionContext, answerQuestion } from "@/agent/bridge/question";
@@ -19,12 +17,12 @@ import type { SingleAgentEvent, SingleAgentResult, SingleAgentStatus, SingleAgen
 
 type ClientCall = {
   finish(result: SingleAgentToolResult | Error): void;
-  onUpdate?: Parameters<ToolDefinition["execute"]>[3];
+  onUpdate?: Parameters<HostToolDefinition["execute"]>[3];
 };
 type RunState = {
   id: string;
   controller: AbortController;
-  session?: AgentSession;
+  session?: HostAgentSession;
   status: SingleAgentStatus;
   pauseRequested: boolean;
   activeActions: number;
@@ -39,9 +37,9 @@ type SingleSession = {
   id: string;
   cwd: string;
   workspaceAvailable: boolean;
-  history: SessionManager;
+  history: HostHistory;
   systemPrompt: string;
-  tools: ToolDefinition[];
+  tools: HostToolDefinition[];
   active?: RunState;
   closed: boolean;
   closing?: Promise<void>;
@@ -80,7 +78,7 @@ async function waitForResume(active: RunState) {
   finally { signal.removeEventListener("abort", abort); }
 }
 
-function createClientTool(session: SingleSession, descriptor: SingleAgentToolDescriptor): ToolDefinition {
+function createClientTool(session: SingleSession, descriptor: SingleAgentToolDescriptor): HostToolDefinition {
   return {
     ...descriptor,
     label: descriptor.label || descriptor.name,
@@ -116,7 +114,7 @@ export async function create(options: {
   const cwd = options.directory ?? join(dirname(conf.path), "singleAgent", id);
   if (!options.directory) await mkdir(cwd, { recursive: true });
   const session: SingleSession = {
-    id, cwd, workspaceAvailable: !!options.directory, history: SessionManager.inMemory(cwd),
+    id, cwd, workspaceAvailable: !!options.directory, history: memoryHistory(cwd),
     systemPrompt: options.systemPrompt ?? "", tools: [], closed: false,
   };
   sessions.set(id, session);
@@ -131,7 +129,7 @@ export async function create(options: {
     const names = new Set<string>();
     for (const reference of options.tools) {
       signal?.throwIfAborted();
-      let definitions: ToolDefinition[];
+      let definitions: HostToolDefinition[];
       if (typeof reference !== "string" && "name" in reference) definitions = [createClientTool(session, reference)];
       else {
         const pluginName = typeof reference === "string" ? reference : reference.plugin;
@@ -192,7 +190,7 @@ export async function run(options: {
     }, () => active.controller.abort(new Error("用户取消了提问")));
     const tools = state.tools.map(tool => ({
       ...tool,
-      async execute(...args: Parameters<ToolDefinition["execute"]>) {
+      async execute(...args: Parameters<HostToolDefinition["execute"]>) {
         await waitForResume(active);
         active.activeActions++;
         const signal = args[2] ? AbortSignal.any([args[2], active.controller.signal]) : active.controller.signal;
@@ -205,38 +203,19 @@ export async function run(options: {
         finally { finishAction(active); }
       },
     }));
-    const { runtime, effectiveThinkingLevel } = await createAgentModel(state.cwd, "newApi", options.modelId, options.thinkingLevel);
+    const binding = await createAgentModel(state.cwd, "newApi", options.modelId, options.thinkingLevel);
     active.controller.signal.throwIfAborted();
-    const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } } });
-    const agentDir = join(state.cwd, ".agent");
-    // 工具规则写进各工具定义；系统提示词只用调用方给的或 Coda 的默认说明，经 Coda 会话扩展整段替换 SDK 拼装的提示词。
     const systemPrompt = state.systemPrompt || "You are Coda. Complete the user's task, using the provided tools as needed.";
-    const resourceLoader = new DefaultResourceLoader({
-      cwd: state.cwd, agentDir, settingsManager,
-      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      systemPrompt: "", systemPromptOverride: () => systemPrompt, appendSystemPrompt: [],
-      extensionFactories: [createCodaExtension({ systemPrompt: () => systemPrompt, runtimeContext: () => [`Working directory: ${JSON.stringify(state.cwd)}.`] })],
+    const session = await createHostSession({
+      cwd: state.cwd, binding, history: state.history, signal: active.controller.signal, tools: tools.map(withToolRules), compaction: false,
+      resources: { systemPrompt: () => systemPrompt, runtimeContext: () => [`Working directory: ${JSON.stringify(state.cwd)}.`] },
+      requestActivity: {
+        async begin() { await waitForResume(active); active.activeActions++; },
+        end: () => finishAction(active),
+      },
     });
-    await resourceLoader.reload();
-    active.controller.signal.throwIfAborted();
-    const { session } = await createAgentSession({
-      cwd: state.cwd, agentDir, modelRuntime: runtime, model: runtime.getModel("newApi", options.modelId),
-      thinkingLevel: effectiveThinkingLevel, sessionManager: state.history, settingsManager, resourceLoader,
-      tools: tools.map(tool => tool.name), customTools: tools.map(withToolRules),
-    });
-    configureAgentRequests(session);
     active.session = session;
     active.controller.signal.throwIfAborted();
-    const streamFunction = session.agent.streamFunction;
-    session.agent.streamFunction = async (...args) => {
-      await waitForResume(active);
-      active.activeActions++;
-      try {
-        const stream = await streamFunction(...args);
-        void stream.result().then(() => finishAction(active), () => finishAction(active));
-        return stream;
-      } catch (error) { finishAction(active); throw error; }
-    };
     let messageIndex = 0;
     const toolBlocks = new Map<string, string>();
     session.subscribe(event => {
@@ -281,7 +260,7 @@ export async function run(options: {
     });
     await session.prompt(options.prompt, { expandPromptTemplates: false });
     active.controller.signal.throwIfAborted();
-    const reply = session.messages.findLast(message => message.role === "assistant");
+    const reply = session.lastAssistant;
     if (!reply || reply.role !== "assistant") throw new Error("模型未返回回复");
     if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || "模型请求失败");
     if (reply.stopReason === "length") throw new Error("模型回复因长度限制被截断，未能完整生成回答。");

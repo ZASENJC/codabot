@@ -1,0 +1,43 @@
+import type { AiAssistantMessage, AiAssistantMessageEvent, AiUsage } from "@coda/contracts/ai";
+import type { ToolResult } from "@coda/contracts/agent/toolCalls";
+import type { HostHistoryMessage } from "./history";
+
+/** 当前宿主在流式回合中使用的通知。与持久文件格式、C3 线协议分别演进。 */
+export type HostSessionEvent =
+  | { type: "message_start" | "message_end"; message: HostHistoryMessage }
+  | { type: "message_update"; assistantMessageEvent: AiAssistantMessageEvent }
+  | { type: "tool_execution_start"; toolName: string; toolCallId: string; args: Record<string, unknown> }
+  | { type: "tool_execution_update"; toolName: string; toolCallId: string; partialResult: ToolResult }
+  | { type: "tool_execution_end"; toolName: string; toolCallId: string; result: ToolResult; isError: boolean }
+  | { type: "compaction_start" }
+  | { type: "compaction_end"; reason: "manual" | "threshold" | "overflow"; result?: { summary: string }; errorMessage?: string };
+
+export interface HostPromptContext {
+  systemPrompt(): string;
+  runtimeContext(): string[];
+  summarize?(request: { systemPrompt: string; prompt: string; signal: AbortSignal }): Promise<{ text: string; usage?: AiUsage }>;
+}
+
+/** 进程内产品会话。历史、授权、工具可见性与模型选择由调用者提供。 */
+export interface HostAgentSession {
+  readonly contextWindow?: number;
+  readonly lastAssistant?: AiAssistantMessage;
+  readonly streamingMessage?: HostHistoryMessage;
+  subscribe(listener: (event: HostSessionEvent) => void): () => void;
+  prompt(text: string, options?: { expandPromptTemplates?: boolean }): Promise<void>;
+  steer(text: string): Promise<void>;
+  hasQueuedCustomMessage(type: string): boolean;
+  sendCustomMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options: { deliverAs: "steer" }): Promise<void>;
+  getSteeringMessages(): readonly string[];
+  clearQueue(): { steering: string[]; followUp: string[] };
+  refreshContext(): void;
+  setActiveTools(names: string[]): void;
+  reloadResources(): Promise<void>;
+  setKeepRecentTokens(tokens: number): void;
+  transformMessages(transform: (messages: HostHistoryMessage[]) => HostHistoryMessage[]): void;
+  transformPayload(transform: (payload: unknown, protocol: string) => Promise<unknown>): void;
+  compact(): Promise<unknown>;
+  abort(): Promise<void>;
+  abortCompaction(): void;
+  dispose(): void;
+}

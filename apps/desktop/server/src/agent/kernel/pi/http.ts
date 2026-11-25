@@ -10,8 +10,8 @@ import { QWEN_TOKEN_PLAN_MODELS } from "@earendil-works/pi-ai/providers/qwen-tok
 import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
 import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
 import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
-import { normalizeContext, type Context, type Model, type OpenAICompletionsCompat, type OpenAIResponsesCompat, type TranscriptContext } from "@earendil-works/pi-ai";
-import type { AiEventStream } from "@coda/contracts/ai";
+import { normalizeContext, type Model, type OpenAICompletionsCompat, type OpenAIResponsesCompat } from "@earendil-works/pi-ai";
+import type { AiContext, AiEventStream, AiTranscriptContext } from "@coda/contracts/ai";
 import { createAiStreams, type AiDriverRequest, type AiProtocolDrivers, type OpenAiWireProtocol } from "@coda/server-kit/ai";
 
 // 此相容參數屬目前 pi adapter，不是 Coda HTTP wire schema。
@@ -92,8 +92,12 @@ function modelBase(request: AiDriverRequest) {
   };
 }
 
+export function normalizeModelContext(input: AiContext): AiTranscriptContext {
+  return normalizeContext(input);
+}
+
 function context(request: AiDriverRequest) {
-  return normalizeContext(request.context as unknown as Context | TranscriptContext);
+  return normalizeContext(request.context);
 }
 
 function onPayload(request: AiDriverRequest) {

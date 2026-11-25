@@ -2,7 +2,7 @@ import { z } from "zod";
 import { homedir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { lstat, readFile, readdir } from "@coda/file";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import { hostTools } from "@coda/bot";
 
 // 本机其他 Agent 的记忆与全局规则文件，路径相对主目录；dir 按 depth 层收集其中的 .md。
@@ -70,7 +70,7 @@ function result<T extends object>(details: T) {
 }
 
 // 只读：列出与读取本机其他 Agent 的记忆，供 bot 整理后经 memory 工具写入全局记忆。读取需主人授权（见 reviewToolCall）。
-export function createOtherMemoryTool(): ToolDefinition {
+export function createOtherMemoryTool(): HostToolDefinition {
   return {
     name: hostTools.otherMemory,
     label: "其他 Agent 的记忆",

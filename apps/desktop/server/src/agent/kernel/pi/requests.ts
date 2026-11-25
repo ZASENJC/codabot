@@ -11,7 +11,7 @@ function contentHash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export function configureAgentRequests(session: AgentSession, limits?: { maxRequestImageBytes?: number; maxRequestBytes?: number }) {
+export function configurePiRequests(session: AgentSession, limits?: { maxRequestImageBytes?: number; maxRequestBytes?: number }) {
   // Work、Coda、委派及臨時會話共用此處，工具審查與執行逐一完成才派下一項。
   session.agent.toolExecution = "sequential";
   for (const value of Object.values(limits ?? {})) {

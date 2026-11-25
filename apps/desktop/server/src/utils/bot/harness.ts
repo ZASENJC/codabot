@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import { harnessTools } from "@coda/bot";
 import { getKnownProjects } from "@/utils/workspace/projects";
 
@@ -20,8 +20,8 @@ function result<T extends object>(details: T) {
 
 // 最近工程供后台操作工作台与在 Work 中打开前确认目标；bot 只在主人明确要求时带主人去 Work 打开工程，Work 界面关闭时不提供这一项。
 // 只接受本机最近打开过、且当前请求有权访问的工程（登记时已规范为真实路径）。
-export function createHarnessTools(options: HarnessToolOptions, openInWork: boolean): ToolDefinition[] {
-  const tools: ToolDefinition[] = [
+export function createHarnessTools(options: HarnessToolOptions, openInWork: boolean): HostToolDefinition[] {
+  const tools: HostToolDefinition[] = [
     {
       name: harnessTools.list,
       label: "最近工程",

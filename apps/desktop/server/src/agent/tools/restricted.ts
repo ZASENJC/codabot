@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 
 // 标记跟随工具对象继承到子 Agent，不能通过委派重新获得本机管理权限。
 const restrictedToolKey = Symbol("restrictedTool");
@@ -12,16 +12,16 @@ export function isRestrictedToolPlugin(name: string) {
   return restrictedPlugins.has(name) || retiredBundledTools.has(name);
 }
 
-export function areToolsRestricted(tools: ToolDefinition[]): boolean {
+export function areToolsRestricted(tools: HostToolDefinition[]): boolean {
   return tools.some(tool => Reflect.get(tool, restrictedToolKey) === true);
 }
 
-export function restrictAgentTools<T extends ToolDefinition>(tools: T[]): T[] {
+export function restrictAgentTools<T extends HostToolDefinition>(tools: T[]): T[] {
   return tools.filter(tool => !restrictedPlugins.has(tool.name) && !restrictedPlugins.has((tool as T & { pluginName?: string }).pluginName ?? "")).map(tool => {
     const restricted = {
       ...tool,
       [restrictedToolKey]: true,
-      async execute(...args: Parameters<ToolDefinition["execute"]>) {
+      async execute(...args: Parameters<HostToolDefinition["execute"]>) {
         const input = args[1] as { action?: string; scope?: string; name?: string } | undefined;
         if (tool.name === "teamResources" && input?.action === "write") {
           throw Object.assign(new Error("共享连接不能修改全局团队资料"), { status: 403 });

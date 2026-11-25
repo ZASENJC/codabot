@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { mkdir, realpath, rename, stat, writeAtomic } from "@coda/file";
 import { z } from "zod";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -210,7 +210,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     }
   }
   // QQ 插件连接或扫码时把插件独占绑定到当前会话；包在审查里面，被拒绝的调用不改绑定。
-  const bindQqOnConnect = (tool: ToolDefinition): ToolDefinition => {
+  const bindQqOnConnect = (tool: HostToolDefinition): HostToolDefinition => {
     if (tool.name !== "qqOfficial") return tool;
     return {
       ...tool,
@@ -227,7 +227,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
       },
     };
   };
-  const wrapTools = (items: ToolDefinition[], isBuiltinTeamContext?: boolean) =>
+  const wrapTools = (items: HostToolDefinition[], isBuiltinTeamContext?: boolean) =>
     reviewTools(toolsForSender(items, sender).map(bindQqOnConnect), options.question, intent, () => currentWorkspace ?? botDirectory, {
       protectedPluginPaths: builtinProtectedPaths,
       isBuiltinTeamContext,

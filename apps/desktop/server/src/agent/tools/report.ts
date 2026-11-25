@@ -1,9 +1,9 @@
 import { z } from "zod";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import { reportToParent } from "@/agent/runtime/sessions";
 import type { AgentEvent } from "@coda/contracts/agent/types";
 
-export function createReportTool(cwd: string, parentFile: string, file: string, name: string, send: (event: AgentEvent) => void): ToolDefinition {
+export function createReportTool(cwd: string, parentFile: string, file: string, name: string, send: (event: AgentEvent) => void): HostToolDefinition {
   const parameters = z.strictObject({ content: z.string().trim().min(1).max(16000).describe("Conclusion, progress or issue needing coordination to report to the parent Agent") });
   return {
     name: "report", label: "上报父 Agent",

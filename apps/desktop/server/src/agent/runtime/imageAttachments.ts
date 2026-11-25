@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { AiImageContent, AiTextContent } from "@coda/contracts/ai";
 import { formatDimensionNote, resizeImage } from "@/utils/image/resize";
 import { mkdir, readFile, realpath, stat, writeAtomic } from "@coda/file";
 import { createHash } from "node:crypto";
@@ -6,7 +6,7 @@ import { z } from "zod";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
 export type AgentImageReference = { id: string; path: string; sourcePath: string; mimeType: string; bytes: number; note?: string };
-export type AgentImagePart = TextContent & { codaImage: AgentImageReference };
+export type AgentImagePart = AiTextContent & { codaImage: AgentImageReference };
 
 export function getOffloadedImageText(reference: AgentImageReference) {
   return `图片已移出本次模型上下文，附件保留在 ${reference.sourcePath}；需要查看时可用 read 重新读取。`;
@@ -56,7 +56,7 @@ async function saveImageBytes(cwd: string, bytes: Uint8Array, mimeType: string, 
   return relativePath;
 }
 
-export async function readAgentImage(cwd: string, reference: AgentImageReference, signal?: AbortSignal): Promise<ImageContent> {
+export async function readAgentImage(cwd: string, reference: AgentImageReference, signal?: AbortSignal): Promise<AiImageContent> {
   signal?.throwIfAborted();
   const checked = getAgentImageReference({ type: "text", text: "", codaImage: reference });
   if (!checked) throw new Error("图片附件引用无效");
@@ -69,7 +69,7 @@ export async function readAgentImage(cwd: string, reference: AgentImageReference
   return { type: "image", mimeType: checked.mimeType, data: bytes.toString("base64") };
 }
 
-export async function saveAgentImage(cwd: string, image: ImageContent, id: string, signal?: AbortSignal): Promise<AgentImagePart> {
+export async function saveAgentImage(cwd: string, image: AiImageContent, id: string, signal?: AbortSignal): Promise<AgentImagePart> {
   signal?.throwIfAborted();
   referenceSchema.shape.id.parse(id);
   const mimeType = referenceSchema.shape.mimeType.parse(image.mimeType?.toLowerCase());

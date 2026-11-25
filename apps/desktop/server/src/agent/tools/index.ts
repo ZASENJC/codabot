@@ -11,10 +11,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { access, constants, copyFile, lstat, mkdir, readFile, readdir, rm, rmdir, stat, withFileAccess } from "@coda/file";
 import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
-import {
-  defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
-  detectSupportedImageMimeTypeFromFile, type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
+import { createFileToolSdk, toHostToolDefinition } from "@/agent/kernel/hostTools";
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@coda/tools-scaffold/runtime";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
 import u from "@/utils";
@@ -29,7 +27,6 @@ import type { PluginBuilderSkillScope } from "@coda/tool-plugin-builder/runtime"
 import { createRunTeamTool } from "@/agent/tools/subAgent";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
-import { toPiTool } from "@/agent/kernel/pi/tools";
 import { isRestrictedToolPlugin, restrictAgentTools } from "@/agent/tools/restricted";
 import { getRuntimePlatform } from "@/lib/platform";
 
@@ -135,6 +132,7 @@ export function createAgentToolContext(
   localClient = true,
   onPluginInstalled?: (installed: { kind: "tool" | "skill"; name: string; skillScope?: PluginBuilderSkillScope }) => Promise<void>,
 ): ToolContext {
+  const fileTools = createFileToolSdk();
   const skillsDirectory = join(dirname(u.conf.path), "skills");
   const defaultBotRoot = botStoreId ? join(cwd, botStoreId) : cwd;
   const currentBoundWorkspace = () => typeof botWorkspace === "function" ? botWorkspace() : botWorkspace;
@@ -235,7 +233,7 @@ export function createAgentToolContext(
     readdir: async (path, readOnly = false) => readdir(await resolvePath(path, readOnly)),
     detectImageMimeType: async (path, readOnly = false) => {
       const target = await resolvePath(path, readOnly);
-      return withFileAccess([target], "read", () => detectSupportedImageMimeTypeFromFile(target));
+      return withFileAccess([target], "read", () => fileTools.detectSupportedImageMimeTypeFromFile(target));
     },
     writeFile: (path, content, exclusive = false) => withWritePaths([path], async ([target]) => {
       const workspaceSkillDir = join(cwd, "skill").toLowerCase();
@@ -377,10 +375,10 @@ export function createAgentToolContext(
       },
     } : undefined,
     sdk: {
-      defineTool,
-      createWriteToolDefinition: (directory, options) => dynamicRootTool(directory, createWriteToolDefinition, options),
-      createEditToolDefinition: (directory, options) => dynamicRootTool(directory, createEditToolDefinition, options),
-      createLsToolDefinition: (directory, options) => dynamicRootTool(directory, createLsToolDefinition, options),
+      defineTool: fileTools.defineTool,
+      createWriteToolDefinition: (directory, options) => dynamicRootTool(directory, fileTools.createWriteToolDefinition, options),
+      createEditToolDefinition: (directory, options) => dynamicRootTool(directory, fileTools.createEditToolDefinition, options),
+      createLsToolDefinition: (directory, options) => dynamicRootTool(directory, fileTools.createLsToolDefinition, options),
       createReadToolDefinition: (directory, options) => {
         const buildRead = (targetDir: string) => {
           const operations = options?.operations ?? {
@@ -388,7 +386,7 @@ export function createAgentToolContext(
             access: (path: string) => files.access(path, true),
             detectImageMimeType: (path: string) => files.detectImageMimeType(path, true),
           };
-          const tool = createReadToolDefinition(targetDir, { ...options, operations: {
+          const tool = fileTools.createReadToolDefinition(targetDir, { ...options, operations: {
             ...operations,
             readFile: async path => readDocument(path, await operations.readFile(path)),
           } });
@@ -401,7 +399,7 @@ export function createAgentToolContext(
   };
 }
 
-export type AgentToolDefinition = ToolDefinition & { pluginName?: string };
+export type AgentToolDefinition = HostToolDefinition & { pluginName?: string };
 
 export type AgentToolsOptions = {
   mainMailbox?: ToolContext["mainMailbox"];
@@ -413,7 +411,7 @@ export type AgentToolsOptions = {
   connectionId?: string;
   botWorkspace?: string | (() => string | undefined);
   callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
-  wrapTeamTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
+  wrapTeamTools?: (tools: HostToolDefinition[], context?: { isBuiltinTeam?: boolean }) => HostToolDefinition[];
   onPluginInstalled?: (installed: { kind: "tool" | "skill"; name: string; skillScope?: PluginBuilderSkillScope }) => Promise<void>;
 };
 
@@ -526,9 +524,9 @@ export async function createAgentTools(
       },
     });
   }
-  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, restricted ? false : agentOptions.localClient ?? true, restricted)) register(toPiTool(tool));
+  for (const tool of u.mcpOperations.createAppOperationTools(() => cwd, restricted ? false : agentOptions.localClient ?? true, restricted)) register(toHostToolDefinition(tool));
   if (includeMcp && !restricted) {
-    for (const tool of await createMcpAgentTools(botStoreId ? "coda" : "work")) register(toPiTool(tool));
+    for (const tool of await createMcpAgentTools(botStoreId ? "coda" : "work")) register(toHostToolDefinition(tool));
   }
   const defaultModel = agentOptions.modelId ? { modelId: agentOptions.modelId, thinkingLevel: agentOptions.thinkingLevel } : undefined;
   register(await createRunTeamTool({

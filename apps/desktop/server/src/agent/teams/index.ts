@@ -1,7 +1,8 @@
 import { t } from "@/lib/i18n";
 import { join } from "node:path";
 import { z } from "zod";
-import { SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
+import { memoryHistory } from "@/agent/kernel/history";
 import type { CanvasContext } from "@coda/tools-scaffold/runtime";
 import { teamResourcePathSchema } from "@coda/teams-scaffold/runtime";
 import { createAgentToolContext } from "@/agent/tools";
@@ -23,11 +24,11 @@ const delegationSchema = z.strictObject({
 export async function createTeamRunner(options: SubAgentModel & {
   name: string;
   cwd: string;
-  tools: ToolDefinition[];
+  tools: HostToolDefinition[];
   canvas?: CanvasContext;
   protectedPaths?: string[];
   botStoreId?: string;
-  wrapTools?: (tools: ToolDefinition[], context?: { isBuiltinTeam?: boolean }) => ToolDefinition[];
+  wrapTools?: (tools: HostToolDefinition[], context?: { isBuiltinTeam?: boolean }) => HostToolDefinition[];
 }) {
   const { name, cwd, tools, canvas, protectedPaths = [], botStoreId, wrapTools, ...modelOptions } = options;
   const restricted = areToolsRestricted(tools);
@@ -45,7 +46,7 @@ export async function createTeamRunner(options: SubAgentModel & {
     const { plugin, metadata } = await loadTool(pluginName, join(directory, "tools"));
     return { plugin, metadata, config: validateToolConfig(plugin, config) };
   }));
-  const memberTools = new Map<string, ToolDefinition[]>();
+  const memberTools = new Map<string, HostToolDefinition[]>();
   const instructions = new Map<string, string>();
   for (const [memberName, member] of Object.entries(manifest.members)) {
     const available = new Map(hostTools.map(tool => [tool.name, tool]));
@@ -67,7 +68,7 @@ export async function createTeamRunner(options: SubAgentModel & {
     instructions.set(memberName, new TextDecoder("utf-8", { fatal: true }).decode(files.get(member.instructions)));
   }
   // ACT: 协调成员保留内存历史供 A2A 补充输入；本地调用结束即释放，不创建额外对话文件。
-  const history = SessionManager.inMemory(cwd);
+  const history = memoryHistory(cwd);
 
   return {
     manifest,
@@ -78,7 +79,7 @@ export async function createTeamRunner(options: SubAgentModel & {
         const member = manifest.members[memberName]!;
         const roots = [member.instructions, ...(member.skills ?? []).map(skill => `skills/${skill}`), ...(member.knowledge ?? []).map(path => `knowledge/${path}`)];
         const allowed = (path: string) => roots.some(root => path === root || path.startsWith(`${root}/`));
-        const resourceTool: ToolDefinition = {
+        const resourceTool: HostToolDefinition = {
           name: "teamResources", label: "团队资料",
           description: "Read or maintain the private resources this member is allowed to use. list returns paths, read returns content, write creates or fully rewrites a text file. Content belongs to this team only and is never registered as a global skill. Changes to member instructions take effect from the next team task. New lessons must be real and general, with no private project content.",
           promptSnippet: "Use teamResources to read this member's private skills, knowledge and references when needed.",

@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
 import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
 import type { MediaModel } from "@coda/media/types";
@@ -61,8 +61,8 @@ function modelOptions(name: string, models: ChoiceModel[], params: unknown, requ
 
 // 生成媒体前请主人选模型；这类没有可用模型时返回 undefined，按权限审查照常执行（由生成工具报出原因）。
 async function chooseModel(
-  id: string, name: string, params: unknown, question: QuestionContext, listModels: ToolDefinition,
-  signal: AbortSignal | undefined, ctx: Parameters<ToolDefinition["execute"]>[4],
+  id: string, name: string, params: unknown, question: QuestionContext, listModels: HostToolDefinition,
+  signal: AbortSignal | undefined, ctx: Parameters<HostToolDefinition["execute"]>[4],
 ): Promise<ModelPick | undefined> {
   const requested = requestedModelId(name, params);
   const listed = await listModels.execute(id, {}, signal, undefined, ctx);
@@ -85,12 +85,12 @@ async function chooseModel(
 // 转达与例行任务没有提问通道，需要授权又没通过复核的操作直接拒绝，由 bot 在回复里请主人确认。
 // 每次回复创建一次工具集：“本轮都允许”只记在这里，按工具与审查原因区分，回复结束即失效。
 export function reviewTools(
-  tools: ToolDefinition[],
+  tools: HostToolDefinition[],
   question?: QuestionContext,
   intent?: OwnerIntent,
   getWorkspace?: () => string | undefined,
   extraOptions?: { protectedPluginPaths?: readonly string[]; isBuiltinTeamContext?: boolean },
-): ToolDefinition[] {
+): HostToolDefinition[] {
   const allowedThisTurn = new Set<string>();
   // 本轮主人在模型选择卡上为每种生成选定的模型：同一模型的同类生成不再弹卡。
   const chosenModels = new Map<string, string>();

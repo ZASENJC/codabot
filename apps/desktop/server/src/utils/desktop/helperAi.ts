@@ -1,6 +1,7 @@
-import type { Context } from "@earendil-works/pi-ai";
+import type { AiAssistantMessage, AiContext } from "@coda/contracts/ai";
+import { officialWireProtocol } from "@/utils/desktop/officialModels";
 import { modelThinkingLevels, thinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
-import { desktopAiModel, findDesktopAiModel, readDesktopProject, streamDesktopAi } from "@/utils/desktop/ai";
+import { findDesktopAiModel, readDesktopProject, streamDesktopAi } from "@/utils/desktop/ai";
 
 // 开场白、意图复核、记忆整理等一次性辅助请求优先用的思考档位，按从低到高取模型支持的第一档。
 const helperThinkingPreference = thinkingLevels.filter(level => level !== "off");
@@ -23,11 +24,11 @@ async function helperThinkingLevel(directory: string, modelId: string, signal?: 
 export async function runDesktopHelperAi(
   directory: string,
   modelId: string,
-  context: Context,
+  context: AiContext,
   options: { signal: AbortSignal; maxTokens: number },
   onDelta?: (delta: string) => void,
-) {
-  const model = desktopAiModel({ modelId, label: modelId, contextWindow: 0, maxOutputTokens: 0 });
+): Promise<AiAssistantMessage> {
+  const model = { modelId, protocol: officialWireProtocol(modelId), maxOutputTokens: 0 };
   let reasoningRejected = false;
   const attempt = async (reasoning: ThinkingLevel | undefined) => {
     const stream = streamDesktopAi(directory, model, context, { ...options, onReasoningRejected: () => { reasoningRejected = true; } }, reasoning);

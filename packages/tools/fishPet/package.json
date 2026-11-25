@@ -14,12 +14,14 @@
     "typecheck": "tsc"
   },
   "dependencies": {
+    "@coda/file": "workspace:*",
     "element-plus": "^2.13.6",
     "vue": "^3.5.32",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@coda/host": "workspace:*",
-    "@coda/tools-scaffold": "workspace:*"
+    "@coda/tools-scaffold": "workspace:*",
+    "@silvia-odwyer/photon-node": "0.3.4"
   }
 }

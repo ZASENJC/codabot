@@ -2,14 +2,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, unlink, writeFile } from "@coda/file";
 import { zipSync } from "fflate";
-import {
-  createEditToolDefinition,
-  createLsToolDefinition,
-  createReadToolDefinition,
-  createWriteToolDefinition,
-  defineTool,
-  detectSupportedImageMimeTypeFromFile,
-} from "@earendil-works/pi-coding-agent";
+import { createFileToolSdk } from "@/agent/kernel/hostTools";
 import { loadSkillsFromDir, parseFrontmatter } from "@/utils/skills/catalog";
 import { botTools, builtinToolPlugins, harnessTools, hostTools } from "@coda/bot";
 import { createPluginManifest, parsePluginManifest, parseSemver, pluginHeader } from "@coda/contracts/pluginManifest";
@@ -570,14 +563,7 @@ async function collectOtherActiveToolNames(excludePluginName: string, cwd: strin
         writeFile: dryFiles.writeTextFile,
         asr: { transcribe: dryFiles.fail },
         ffmpeg: dryFiles.fail,
-        sdk: {
-          defineTool,
-          createReadToolDefinition,
-          createWriteToolDefinition,
-          createEditToolDefinition,
-          createLsToolDefinition,
-          detectSupportedImageMimeTypeFromFile,
-        },
+        sdk: createFileToolSdk(),
       });
       for (const def of defs) if (def?.name) occupied.add(def.name);
     } catch { /* 其他插件异常不在当前插件校验中放大。 */ }
@@ -704,14 +690,7 @@ async function dryRunAndInstallTool(options: {
         writeFile: dryFiles.writeTextFile,
         asr: { transcribe: dryFiles.fail },
         ffmpeg: dryFiles.fail,
-        sdk: {
-          defineTool,
-          createReadToolDefinition,
-          createWriteToolDefinition,
-          createEditToolDefinition,
-          createLsToolDefinition,
-          detectSupportedImageMimeTypeFromFile,
-        },
+        sdk: createFileToolSdk(),
       });
       if (!Array.isArray(definitions) || !definitions.length) {
         badRequest("createTools 必须返回至少包含 1 个 ToolDefinition 的非空数组");

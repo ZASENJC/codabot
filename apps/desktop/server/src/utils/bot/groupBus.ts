@@ -59,8 +59,7 @@ function activeSessionOf(room: Room, slot: Slot) {
 
 // 已作为插话排队、还没送到模型的群消息：pi 要等当前这批工具执行完才送达，等待前要先放行，否则会被 waitGroup 挡住。
 function hasQueuedPost(room: Room, slot: Slot) {
-  const queued = activeSessionOf(room, slot)?.session?.agent.peekQueuedMessages() ?? [];
-  return queued.some(message => (message as { customType?: unknown }).customType === groupPostType);
+  return activeSessionOf(room, slot)?.session?.hasQueuedCustomMessage(groupPostType) ?? false;
 }
 
 // 把收件箱里的消息送到成员：它在 waitGroup 里等时直接唤醒；回合正在运行时作为插话在它下一步前送达；

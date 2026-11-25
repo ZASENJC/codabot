@@ -15,3 +15,8 @@ export interface AgentKernel {
   abort(sessionId: string, runId: string): Promise<void>;
   compact(sessionId: string, model: KernelModel, instructions?: string): Promise<KernelCommand<"compactionResult">>;
 }
+
+export type { HostToolDefinition, HostToolExecutionContext, HostToolResult } from "./tool";
+export type { HostHistory, HostHistoryMessage, HostHistoryEntry, HostHistoryRow } from "./history";
+export type { HostAgentSession, HostPromptContext, HostSessionEvent } from "./session";
+export type * from "./model";

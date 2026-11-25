@@ -116,9 +116,8 @@ flowchart TB
     - 在 Windows x64、macOS arm64、Linux x64、Android arm64 上能编译运行。
     - 在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
-  - 产品继续用 pi。[`clientRefactorMap.md`](./clientRefactorMap.md) 第 4 节的 pi 解耦停在第 5 步，适配器在 `apps/desktop/server/src/agent/kernel/pi/`。
-  - 适配器以外仍有 39 个源码文件直接引用 `@earendil-works/pi-*`（2026-11-25 统计，主要在 `utils/bot`、`agent/runtime`、`agent/tools`）。
-  - 会话仍是 pi 格式。
+  - 桌面 Server 的 pi 包引用已全部收进 `apps/desktop/server/src/agent/kernel/pi/`。Coda、Work、团队与子会话通过宿主接口使用现有内核，历史仍为 pi JSONL。
+  - 2026-11-25 按 `apps`、`packages` 源码统计，适配器外由 39 个文件减至 3 个：节点 UMD 外部依赖映射、浏览器 Work 宿主和独立 Lite 协议驱动。路径及保留原因见 [`clientRefactorMap.md` 第 4 节](./clientRefactorMap.md#4-pi-解耦工作流-c)。
 - **目标**：接入后与 pi 双跑对比，再默认启用，最后移除 pi（第 7 节 M3、M4）。
 
 ### 4.3 Coda Work
@@ -208,7 +207,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 ### 7.3 M3：codacli 融合接入
 
-**前置 A（本仓库）：pi 收口到适配器。** 适配器以外的 39 个文件改为只依赖 `@coda/agent-kernel`，从 pi 借用的工具函数改为自有实现，`toolScaffold` 与 `serverKit/ai` 去掉 pi 类型。这就是 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 4 节第 1–3、5 步原定的完成标准：除适配器外没有地方 import pi。此前 C 工作流停在第 5 步，替换 pi 需要它收尾。
+**前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
 
 **前置 B（NoHumanCode 仓库）：** 补上 4.2 列出的嵌入接口、四个平台的构建，以及不依赖 DPAPI 的凭据接入。
 

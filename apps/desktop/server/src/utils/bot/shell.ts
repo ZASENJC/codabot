@@ -1,4 +1,5 @@
-import { createBashToolDefinition, getShellConfig, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { HostToolDefinition } from "@coda/agent-kernel";
+import { createHostBashTool } from "@/agent/kernel/hostTools";
 import { hostTools } from "@coda/bot";
 
 // 未指定截止时间时，以真实终端输出判断是否仍有活动；单次执行始终有总时限。
@@ -15,21 +16,14 @@ function clip(text: string) {
 
 // bot 的 bash：默认在当前 Coda 的工作区（已绑定的文件夹工作区，或专属文件夹 ~/.coda/cd-<uuid>）运行，执行前经 reviewToolCall 按权限模式审查。
 // Windows 需要 Git Bash，找不到时由运行时报错。
-export function createShellTool(home: string | (() => string)): ToolDefinition {
+export function createShellTool(home: string | (() => string)): HostToolDefinition {
   const getHome = () => typeof home === "function" ? home() : home;
   const shellPath = process.platform === "win32" || process.env.CODA_TAURI_SHELL_GROUPS ? process.env.CODA_SHELL_JOB : undefined;
-  const buildBash = (directory: string) => createBashToolDefinition(directory, {
-    exposeSessionEnvironment: false, shellPath,
-    spawnHook: shellPath ? context => {
-      const bash = getShellConfig();
-      return { ...context, env: { ...context.env, CODA_JOB_BASH: bash.shell, CODA_JOB_STDIN: bash.commandTransport === "stdin" ? "1" : "0" } };
-    } : undefined,
-  });
-  const cache = new Map<string, ReturnType<typeof buildBash>>();
+  const cache = new Map<string, HostToolDefinition>();
   const resolveTool = (directory: string) => {
     let cached = cache.get(directory);
     if (!cached) {
-      cached = buildBash(directory);
+      cached = createHostBashTool(directory, shellPath);
       cache.set(directory, cached);
     }
     return cached;
@@ -79,5 +73,5 @@ export function createShellTool(home: string | (() => string)): ToolDefinition {
         clearTimeout(idleTimer);
       }
     },
-  } as ToolDefinition;
+  };
 }

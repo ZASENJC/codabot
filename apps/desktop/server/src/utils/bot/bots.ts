@@ -1,6 +1,6 @@
 import { join, sep } from "node:path";
 import { readFile, readdir, stat, type Stats } from "@coda/file";
-import { parseSessionEntries } from "@/agent/kernel/pi/sessionEntries";
+import { readHistoryRows } from "@/agent/kernel/historyRows";
 import { botStoreId, defaultCodaIntroFor, defaultCodaPersona, getBotPreset, type BotPresetId } from "@coda/bot";
 import { isWorkbenchAvailable } from "@/utils/workbench";
 import { getActiveAgentSession, getToolResultText, hasActiveGroupThreadSession } from "@/agent";
@@ -24,7 +24,7 @@ async function summarize(path: string) {
   const info = await stat(path);
   const cached = summaries.get(path);
   if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return { info, summary: cached.summary };
-  const entries = parseSessionEntries(await readFile(path, "utf8"));
+  const entries = readHistoryRows(await readFile(path, "utf8"));
   let summary: SessionSummary | undefined;
   const header = entries[0];
   if (header?.type === "session") {

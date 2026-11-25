@@ -12,6 +12,7 @@ import type {
 import { createAiEventStream } from "./eventStream";
 import { z } from "zod";
 import { createModelRetry } from "./modelRetry";
+export { createAiEventStream };
 export { createModelRetry, type ModelRetryUpdate } from "./modelRetry";
 import { Readable } from "node:stream";
 import type { Dispatcher } from "undici/index.js";

@@ -7,6 +7,10 @@
 - 工具保留 `name`、`description`、`parameters`（JSON Schema）、`execute(args, signal, context)`。context 只提供 callId、進度回報。`execute` 不經線路序列化；適配層用 descriptor + `callId` 派發、關聯更新/結果，呼叫之前必須經宿主審查。`abort(sessionId,runId)` 只停止所屬回合，完成時即已釋放工具/會話鎖；重複 abort 不得影響下一輪。
 - `compact` 成功才返回追加的 compaction entryId，進行中會話不能被第二位寫入者壓縮。沒有在線失敗後按同名離線模型重送的分支。
 
+### 桌面宿主接线
+
+`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。历史句柄对应一个存活的会话管理器，同一把工作区锁保护分支修改和落盘。替换内核前继续读写原 pi JSONL；C3 v2 的线协议版本和持久格式由已有契约单独管理。
+
 ### C3 v2 的寫入邊界
 
 `AgentKernel.version` 必須等於 `kernelVersion`（2）；宿主在首次呼叫前核對，不接受未知版本。命令與事件沿用原形狀，不為每個 delta 加版號。存檔由第一行的 `format`、`version` 選擇讀取器；`getSessionFileVersion` 只辨識 Coda v1/v2，不代表通過全檔驗證。
