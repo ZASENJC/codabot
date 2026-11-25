@@ -44,6 +44,8 @@
 
 ## 独立 Harness 模块
 
+> 本节描述的是产品系列中 **Coda Harness** 的现状。文中的“Coda Bot Work”、工作区顶部的「Work」覆盖层都是改名前的叫法，实际指 Harness；拆包与改名计划见 [`productFamily.md`](./productFamily.md) 第 6–7 节。
+
 Coda Bot Work 支持内置的 `pi-coding-agent`（路由标识 `piCodingAgent`）与运行在本机外部 harness 上的独立模块（如 DeepSeek Harness，模块 ID 仍为 `deepseekHarness` 以沿用已有数据目录与安装记录）；本地 harness 清单维护在 `packages/workbench/src/codaWork.ts`。内置 `pi-coding-agent` 在具备本机 Agent 能力（`hostCapabilities.agent`）时直接可用，外部模块通过可选模块宿主加载并在「设置 → 独立模块」中启用、停用或卸载。首页入口弹出本地 harness 选择器（含 `Pi Coding Agent（pi-coding-agent）` 与 `DeepSeek Harness（DSH）`），确认后打开所选 harness；页面左上角或顶部可随时更换 harness。内置 `pi-coding-agent` 独立打开时（`packages/workbench/src/module/piAgent.vue`）直接复用宿主注入的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，可在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
 
 打开工程后，工作区顶部唯一的「工作台 | 文件 | Work」切换可一键在工作台、文件面板与 Coda Bot Work 之间切换；Work 模式下顶部另有「返回工作台」按钮。Work 以覆盖层显示，工作区页面保持挂载，画布与文档继续向现有 MCP 页面控制连接注册，Work 期间停用画布的快捷键、缩放与拖放；选择内置 `pi-coding-agent` 时直接复用当前工作区的 `canvas` 上下文且覆盖层保持挂载以不中断回复，选择外部 harness 时通过模块宿主提供的 Coda Bot MCP 工具（`getAppState`、工作台与文档工具等）控制当前工作区，不另建控制通道。切换时默认把当前工作区目录作为 harness 的项目文件夹打开并选中；工作区在 Work 期间切换工程时同步打开新目录。外部 harness 在 MCP 未开启时先说明本机控制影响并请求确认：确认后生成访问令牌并开启 MCP，选择不开启则仍进入 Work 但不能控制工作区，关闭对话框则留在工作台。没有打开工程时（首页入口）保持原独立行为。进入 DSH 模块时自动检测本机环境并自动选择可用的 DSH（`0.2.x`）直接启动连接：首次打开通过弹窗向用户说明直接使用本地 DSH 环境及读取到的版本号；若未检测到可用 DSH，则在弹窗中说明如何安装或由用户手动定位。模块界面遵循[设计规范](./designSystem.md)，左侧为项目文件夹与会话侧边栏（左上角为退出按钮：独立打开时返回首页，Work 模式下返回工作台），右侧为对话栏。独立入口不依赖打开 Coda Bot 工程；DSH 工作区可添加已有本机文件夹，并在专用数据目录维护 DSH Profile、会话和配置；原 `DSH_HOME` 只提供兼容运行组件，不导入模型与账号凭据配置。模块停用或移除时停止其子进程和本机端口，保留会话、素材和原用户文件。
@@ -55,7 +57,7 @@ Coda Bot Work 支持内置的 `pi-coding-agent`（路由标识 `piCodingAgent`�
 - 本机 HTTP 路径与响应形状保持现有节点调用方式；新请求只传 `modelId`，校验仍在接口边界执行。
 - 生成提交不自动重试，查询失败不会重新提交生成。取消仅请求终止，不能承诺上游撤销费用。
 - local 配置与工作区继续按单机方式管理；旧 `customProviders`、`mediaProviderConfigs` 和专用供应商目录只在启动时不可逆清理，cloud 的用户偏好、项目与素材独立隔离。
-- 桌面本机以 local 模式启动；联网账号、网关与 Web 工作台使用 Linux 构建机 上的 `*.codabot.app`（见[本地测试与桌面落地](../AGENTS.md#本地测试与桌面落地)）。Docker APP 仅在构建落地期间需要联调时临时运行，测试后停用并删除；完整流程见 [本地测试与桌面落地](../AGENTS.md#本地测试与桌面落地)。
+- 桌面本机以 local 模式启动；联网账号、网关与 Web 工作台使用 生产机 上的 `*.codabot.app`（见[本地测试与桌面落地](../AGENTS.md#本地测试与桌面落地)）。Docker APP 仅在构建落地期间需要联调时临时运行，测试后停用并删除；完整流程见 [本地测试与桌面落地](../AGENTS.md#本地测试与桌面落地)。
 
 线上功能限制必须同时作用于后端权限和功能装配；轻量构建应避免加载未启用的重型模块，不能只隐藏菜单。
 

@@ -2,6 +2,8 @@
 
 界面上 bot 叫 **Coda**（品牌名，不翻译），harness 叫 **Work**。本文与代码里的标识符、接口路径和 `appMode` 取值仍用 `bot`、`harness`。
 
+> 本文的 harness 模式指产品系列中的 **Coda Work**，不是 **Coda Harness**。Work 工作区里的「Work」覆盖层与 `/module/*` 独立模块页才属于 Coda Harness。产品划分与改名计划见 [`productFamily.md`](./productFamily.md)。
+
 Coda Bot 的本体是个人 Agent（bot），所有交互都可以通过和 bot 对话完成。桌面应用分两种模式，可随时切换，互不影响：
 
 - **bot 模式**：用自然语言和 bot 聊天。bot 默认就是用户的助手，问题直接回答，事情用自己工作区（顶层 `~/.coda`，每个 Coda 拥有独立的 `cd-<uuid>` 专属文件夹）里的工具直接做，不把任务交给 harness；只有主人明确要求“在 Work 中打开”某个工程时，才带主人去 harness。

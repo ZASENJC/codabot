@@ -31,6 +31,7 @@
 | 自定义供应商、Magpie 桥接 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) 第 1 节的离线自定义 Provider 与 Magpie 段落、第 4 节 → `apps/desktop/server/src/utils/desktop/providers.ts`、`magpieBridge.ts` → 设置面板 `apps/desktop/web/src/components/settings/panels/providers.vue` | 供应商的存放与按 `customProviderId` 路由；`~/.coda/magpie.json` 的格式、校验与断开后的模型回退；配套 Magpie 插件不在本仓库，改 UA、文件格式或回环地址校验要同步改插件 |
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
 | 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” → Windows 另看 [`docs/windowsFixLog.md`](./windowsFixLog.md) | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
+| 产品系列、模块归属、一级入口、模块下载与删除、自研内核替换 pi | [`docs/productFamily.md`](./productFamily.md) → [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除” → [`docs/moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块” → [`docs/clientRefactorMap.md`](./clientRefactorMap.md) 第 3–4 节 | Coda Bot、CLI、Work、Harness 的定位与代码归属、模块规则、旧标识冲突、M1–M4 路线与待确认决策 |
 | 客户端架构重构（Tauri 外壳、Rust 核心、pi 解耦、去 Bun） | [`docs/clientRefactorMap.md`](./clientRefactorMap.md) → `AGENTS.md`“跨平台与桌面发布”“Server”“Bot 本体” | 终态与过渡架构、先冻结的四份契约、九条工作流的范围与开工条件、阶段里程碑、实施时须同步修改的规范条目 |
 | P0 契約（host、插件 v2、內核、前端 API） | [`docs/clientContracts.md`](./clientContracts.md) → 各包 README、生成的 JSON Schema 與 HTTP 清單 | 已凍結型別、授權邊界、pi 存檔對照、實作留白及重新產生方式 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
@@ -58,7 +59,7 @@
 
 | 级别 | 文档 | 用法 |
 | --- | --- | --- |
-| 现行规则 | `AGENTS.md`、`docs/pluginSpecification.md`、`docs/cloudSso.md`、各脚手架 README | 按规则执行 |
+| 现行规则 | `AGENTS.md`、`docs/pluginSpecification.md`、`docs/cloudSso.md`、`docs/productFamily.md` 第 1–6 节、各脚手架 README | 按规则执行 |
 | 现状说明 | `docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、`docs/codaSsoGatewayUnifiedDesign.md`、各包 README | 描述当前实现，与源码不符时以源码为准并更正 |
-| 规划（未实施） | `docs/clientRefactorMap.md` | 作为重构方向与分工依据；与 `AGENTS.md` 或源码冲突时以它们为准，进入对应阶段时再改规范 |
+| 规划（未实施） | `docs/clientRefactorMap.md`、`docs/productFamily.md` 第 7–9 节 | 作为重构方向与分工依据；与 `AGENTS.md` 或源码冲突时以它们为准，进入对应阶段时再改规范 |
 | 历史记录 | `docs/versionCheckpoints.md`、`docs/windowsFixLog.md`、`docs/archive/`（含 `legacyRecords.md` 中移出的逐项实测记录） | 只用来判断来龙去脉与回退位置，不作为现行规则 |
