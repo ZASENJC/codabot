@@ -248,7 +248,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 | 显式压缩 | 压缩后续聊及重开成功 | 两种协议均保存非空全量摘要；1024-token 窗口的下一次请求在本机以 `MODEL_PREFLIGHT` 拒绝 | 策略有差异，限额对齐待处理 |
 | 旧会话继续 | 可按原格式打开 | 一份含完整 pi Messages 历史的会话已转为 v2，备份保留切换前原字节；首次续写报 `SESSION_LOAD` | 该会话的续写未通过 |
 
-无模型对照中，pi 压缩行若带有非空 `metadata.pi.entry.systemMessage.sections` 或 `toolsAdded`，v2 存档可完整恢复原行，但当前 Rust 投影报 `UNSUPPORTED_SYSTEM_HISTORY`，引擎对外统一为 `SESSION_LOAD`。实发所用旧会话的原件已随临时环境清理，不能据此断定原件的唯一致错行。
+pi 的系统历史按名称更新提示段落，也可增删工具声明。codacli 的历史投影无法无损表达这些更新；当前续写与显式压缩会返回 `UNSUPPORTED_SYSTEM_HISTORY`，并提示在开发者设置切回 pi。对一份含两段系统提示、39 个历史工具声明的真实 v2 会话副本做了隔离验证：原生打开成功，续写和压缩均在模型调用前返回该诊断，各行保持一致。表中 M3 首轮实发的临时原件已清理，其唯一致错行无法追溯。
 
 原生直接观测到 `start → … → done`；拒绝时一项 `toolResult` 对应一个调用 ID，同批剩余项依序得到 `TOOL_NOT_EXECUTED`，随后 `error(TOOL_DENIED) → done(failed)`。pi 的对照由宿主事件映射得到。
 
