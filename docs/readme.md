@@ -26,7 +26,7 @@
 
 ## 云端与架构
 
-- [产品系列与模块架构](./productFamily.md)：Coda Bot（主体）、Coda CLI（自研内核）、Coda Work（工作台画布）、Coda Harness 的定位、代码归属、模块的入口与删除规则，以及后续路线（分类规则现行，路线为规划）。
+- [产品系列与模块架构](./productFamily.md)：Coda Bot（主体）、Coda CLI（自研内核，接替 pi）、Coda Work（工作台画布）、Coda Harness 的定位、代码归属、模块的入口与删除规则、codacli 融合方式，以及后续路线（分类规则现行，路线为规划）。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：当前源码的整体关系、插件接入、Bot 工具调用时序与数据边界。
 - [插件清单与运行规范](./pluginSpecification.md)：四类插件的公共清单契约、文件头格式、运行环境过滤、安装覆盖、内置同步、配置脱敏规则、本次改动摘要与后续模型开发流程。
 - [Cloud SSO 规则](./cloudSso.md)：三租户身份、OIDC、模型网关与计费的硬性规则（已批准生效）。
