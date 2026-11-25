@@ -285,15 +285,13 @@ pub(crate) fn messages(record: &Record, compacting: bool) -> Result<Vec<Message>
             Some(replacement) => *replacement,
             None => row.content,
         };
-        if row.kind == "custom"
-            && matches!(
-                row.name.as_deref(),
-                Some("codaImageAttachment" | "codaImageOffload")
-            )
-        {
+        if row.kind == "custom" && row.name.as_deref() == Some("codaImageAttachment") {
             return Err(KernelError("UNSUPPORTED_HOST_PROJECTION"));
         }
-        requireRepresentableBlocks(row)?;
+        // 工具图片引用与 codaImageOffload 由 Bun 在逐请求覆盖里投影。
+        if row.kind != "toolResult" {
+            requireRepresentableBlocks(row)?;
+        }
         project(row, body, &mut result)?;
     }
     Ok(result)

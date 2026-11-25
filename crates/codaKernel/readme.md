@@ -23,4 +23,4 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 
 ## 使用范围
 
-桌面设置缺省 `pi`。图像输入需由当前目录明确声明，Magpie 使用桥接快照的 `vision`。用户内容及工具结果的每张图片按 pi 估算为 1200 token；工具图片由 Bun 复用 pi 附件缩放与读取。内联图片上限 20 MiB，模型请求总上限 32 MiB。账号目录待 SSO 登记图像能力，含图对话会在出站前提示切回 pi。pi 的分段系统提示和工具声明变化在 C3 v2 中原样保留。遇到非空 `sections`、`toolsAdded` 或 `toolsRemoved` 时，续写事件与显式压缩均带 `UNSUPPORTED_SYSTEM_HISTORY`，桌面提示切回 pi；加载在模型出站前结束。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。
+桌面设置缺省 `pi`。图像输入需由当前目录明确声明，Magpie 使用桥接快照的 `vision`。用户内容及工具结果的每张图片按 pi 估算为 1200 token。C3 工具行保存引用文本和宿主的分块引用。Bun 在逐请求覆盖中读取缩放后的附件，按预算卸载较早的图片并保存 `codaImageOffload`；重新打开与切回 pi 均读取同一引用。内联图片上限 20 MiB，模型请求总上限 32 MiB。账号目录待 SSO 登记图像能力，含图对话会在出站前提示切回 pi。pi 的分段系统提示和工具声明变化在 C3 v2 中原样保留。遇到非空 `sections`、`toolsAdded` 或 `toolsRemoved` 时，续写事件与显式压缩均带 `UNSUPPORTED_SYSTEM_HISTORY`，桌面提示切回 pi；加载在模型出站前结束。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。
