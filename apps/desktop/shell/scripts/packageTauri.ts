@@ -20,15 +20,68 @@ const stage = join(repo, "build/tauri");
 const target = join(repo, "target");
 const output = join(repo, "build/desktop/tauri", mac ? "macArm64" : win ? "windowsX64" : "linuxX64");
 const env: NodeJS.ProcessEnv = { ...process.env, CARGO_TARGET_DIR: target, CODA_WEB_WORKBENCH: "installed" };
+async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } | undefined> {
+  const output = await $`security find-identity -v -p codesigning`.nothrow().text();
+  const identities = output
+    .split(/\r?\n/)
+    .map(line => /^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"/.exec(line))
+    .filter((match): match is RegExpExecArray => Boolean(match))
+    .map(match => ({ hash: match[1]!, name: match[2]! }));
+  return (
+    identities.find(item => item.name.startsWith("Developer ID Application:")) ??
+    identities.find(item => item.name.startsWith("Apple Development:"))
+  );
+}
+
 let identity = "-";
-if (mac && env.macCodesign === "1") {
-  identity = env.ELECTROBUN_DEVELOPER_ID || env.APPLE_SIGNING_IDENTITY || "";
-  env.APPLE_API_KEY ??= env.ELECTROBUN_APPLEAPIKEY;
-  env.APPLE_API_ISSUER ??= env.ELECTROBUN_APPLEAPIISSUER;
-  env.APPLE_API_KEY_PATH ??= env.ELECTROBUN_APPLEAPIKEYPATH;
-  if (!identity || identity === "-" || !env.APPLE_API_KEY || !env.APPLE_API_ISSUER || !env.APPLE_API_KEY_PATH) {
-    throw new Error("正式 macOS 簽名及公證設定不完整");
+if (mac) {
+  if (env.macCodesign === "1") {
+    identity = (env.ELECTROBUN_DEVELOPER_ID || env.APPLE_SIGNING_IDENTITY || "").trim();
+    env.APPLE_API_KEY ??= env.ELECTROBUN_APPLEAPIKEY;
+    env.APPLE_API_ISSUER ??= env.ELECTROBUN_APPLEAPIISSUER;
+    env.APPLE_API_KEY_PATH ??= env.ELECTROBUN_APPLEAPIKEYPATH;
+    // 正式發佈走 API Key 公證，移除殘留 Apple ID 變數避免 tauri-bundler 優先誤走 Apple ID 路徑。
+    for (const key of ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"]) {
+      delete env[key];
+    }
+    if (!identity || identity === "-" || !env.APPLE_API_KEY || !env.APPLE_API_ISSUER || !env.APPLE_API_KEY_PATH) {
+      throw new Error("正式 macOS 簽名及公證設定不完整");
+    }
+  } else {
+    // 非正式發佈一律清掉公證與臨時憑證環境變數（含 macCodesign=0 與顯式 ad-hoc），避免 tauri-bundler 誤啟公證或讀入外部 P12。
+    for (const key of [
+      "APPLE_API_KEY",
+      "APPLE_API_ISSUER",
+      "APPLE_API_KEY_PATH",
+      "APPLE_ID",
+      "APPLE_PASSWORD",
+      "APPLE_TEAM_ID",
+      "APPLE_CERTIFICATE",
+      "APPLE_CERTIFICATE_PASSWORD",
+      "APPLE_PROVIDER_SHORT_NAME",
+    ]) {
+      delete env[key];
+    }
+    const explicit = (env.APPLE_SIGNING_IDENTITY || env.ELECTROBUN_DEVELOPER_ID || "").trim();
+    const isCi = env.CI === "true" || env.CI === "1";
+    if (env.macCodesign !== "0" && !isCi && explicit !== "-") {
+      // 本機建置預設改用固定證書簽名（Developer ID 優先，其次 Apple Development），維持穩定的 Team ID 與 designated requirement，
+      // 避免 ad-hoc 每次重編譯變更 CDHash 導致 macOS 登入鑰匙串授權反覆失效；明確設 macCodesign=0 或 APPLE_SIGNING_IDENTITY=- 仍退回 ad-hoc。
+      if (explicit) {
+        identity = explicit;
+        console.log(`本機 macOS 固定簽名：${identity}`);
+      } else {
+        const detected = await detectLocalMacIdentity();
+        if (detected) {
+          identity = detected.hash;
+          console.log(`本機 macOS 固定簽名：${detected.name} (${detected.hash})`);
+        } else {
+          console.warn("未偵測到本機 macOS 程式碼簽名證書，退回 ad-hoc 簽名（重裝後可能重新觸發鑰匙串授權）。");
+        }
+      }
+    }
   }
+  env.APPLE_SIGNING_IDENTITY = identity;
 }
 await $`${process.execPath} run stage:tauri`.cwd(shell).env(env);
 await mkdir(resolve(output, ".."), { recursive: true });
@@ -36,7 +89,8 @@ const work = await mkdtemp(`${output}.`);
 try {
   if (mac) {
     // 嵌在 Resources 的 Mach-O 不是 Tauri 的 sidecar 清單；須在 .app、DMG 簽章／公證前簽好。
-    const timestamp = identity === "-" ? [] : ["--timestamp"];
+    // 僅正式發佈（macCodesign=1）向 Apple TSA 申請時間戳，本機固定簽名停用遠端時間戳避免離線失敗。
+    const timestamp = env.macCodesign === "1" ? ["--timestamp"] : identity === "-" ? [] : ["--timestamp=none"];
     const native = ["app/codaUpdate", "app/shellJob", "app/audioTranscriber", "app/systemAudioTap",
       ...(await readdir(join(stage, "app"), { recursive: true })).filter(path => /\.(node|dylib)$/.test(path)).map(path => `app/${path}`),
     ];
