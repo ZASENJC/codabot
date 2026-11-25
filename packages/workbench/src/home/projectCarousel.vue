@@ -41,12 +41,13 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { Project } from "@/stores/workspace";
-import { createEasedFollow } from "@/lib/easedFollow";
+import { useHost, type WorkbenchProject } from "../host";
 import projectCard from "./projectCard.vue";
 
-const props = defineProps<{ projects: Project[]; disabled?: boolean; busy?: boolean }>();
-const emit = defineEmits<{ open: [project: Project]; create: []; rename: [project: Project]; remove: [project: Project]; menu: [event: MouseEvent, project: Project] }>();
+const { createEasedFollow } = useHost();
+
+const props = defineProps<{ projects: WorkbenchProject[]; disabled?: boolean; busy?: boolean }>();
+const emit = defineEmits<{ open: [project: WorkbenchProject]; create: []; rename: [project: WorkbenchProject]; remove: [project: WorkbenchProject]; menu: [event: MouseEvent, project: WorkbenchProject] }>();
 const carousel = ref<HTMLElement>();
 // 最接近正中的项目；位置本身是小数，每帧直接写进 CSS 变量，不触发组件重渲染。
 const active = ref(0);
@@ -144,7 +145,7 @@ function release() {
 }
 
 // 鼠标点哪张开哪张；触屏先把点到的卡片滑到正中，再点才打开；横滑结束时的点击不算。
-function openCard(index: number, project: Project) {
+function openCard(index: number, project: WorkbenchProject) {
   if (dragged) return;
   if (touching && index !== active.value) return follow.to(index);
   emit("open", project);

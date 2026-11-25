@@ -20,7 +20,7 @@ import { botHomeDirectory } from "@/utils/workspace";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { readDocument } from "@/utils/personalization";
 import conf from "@/utils/conf";
-import { isWorkbenchAvailable } from "@/utils/workbench";
+import { isWorkbenchAvailable, isWorkbenchInstalled } from "@/utils/workbench";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
 import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
@@ -232,9 +232,10 @@ export async function createBotProfile(home: string, file: string, options: BotR
       protectedPluginPaths: builtinProtectedPaths,
       isBuiltinTeamContext,
     });
-  // 工作台关闭或未下载时 Coda 不得到工作台、文档与在 Work 中打开工程的工具，提示词里也不提 Work；其他工具不受影响。
-  const workbenchEnabled = await isWorkbenchAvailable();
-  const workbench = !options.relay && options.workbench && workbenchEnabled ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
+  // 工作台已下载时 Coda 可在后台操作工作台与文档、列出最近工程；开关只管 Work 界面，关闭时只停用在 Work 中打开工程，提示词不提切换到 Work。
+  // 未下载或已删除时这些都不提供，提示词也不提 Work；其他工具不受影响。
+  const [workbenchInstalled, workUi] = await Promise.all([isWorkbenchInstalled(), isWorkbenchAvailable()]);
+  const workbench = !options.relay && options.workbench && workbenchInstalled ? { resolveDirectory: options.resolveDirectory, bridge: options.workbench } : undefined;
   const plugins = await createAgentTools(home, undefined, options.question, true, internal, storeId, {
     mainMailbox: options.mainMailboxRequest && options.localClient && bot.isDefault && !bot.members && !options.relay && !options.room &&
       !options.externalConnector && !options.depth && !options.sessionFileOverride && options.activeSessionFile === file
@@ -301,7 +302,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
     ...plugins,
     createShellTool(() => currentWorkspace ?? botDirectory),
     createOtherMemoryTool(),
-    ...(workbenchEnabled ? createHarnessTools(options) : []),
+    ...(workbenchInstalled ? createHarnessTools(options, workUi) : []),
     ...(workbench ? [createWorkbenchTool(workbench)] : []),
     ...createCollabTools({
       home, self: bot, modelId: options.modelId, localClient: options.localClient, restricted,
@@ -382,7 +383,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
       }).catch(() => undefined)
     : undefined;
   const promptOptions = () => ({
-    persona: persona.content, sender, pinned, qqGroupMemorySection, workbench: workbenchEnabled,
+    persona: persona.content, sender, pinned, qqGroupMemorySection, workbench: workUi ? "work" as const : workbenchInstalled ? "background" as const : "off" as const,
     identity: { name: currentName, storeId, workspace: configuredWorkspace, workspaceMissing: workspaceMissing || undefined, members: currentMembers, isDefault: bot.isDefault, room: options.room?.name, roomMembers: groupRun?.members, preset: bot.preset, persona: currentPersona, plugins: boundPlugins },
   });
   const toolGroups = botToolGroups

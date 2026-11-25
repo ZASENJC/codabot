@@ -1,4 +1,4 @@
-import { reducedMotion } from "@/pages/home/dockMotion";
+import { reducedMotion } from "@/lib/reducedMotion";
 
 // 曲线读取全局 token（规范 §9.4），不在 JS 里另写。
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

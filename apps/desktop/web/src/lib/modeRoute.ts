@@ -4,7 +4,7 @@ import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { modeChosen, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { saveSettings } from "@/stores/settings";
-import { deleteWorkbench } from "@/lib/workbenchState";
+import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
 import { hostCapabilities } from "@/lib/host";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
@@ -67,9 +67,10 @@ export async function setWorkbenchEnabled(enabled: boolean) {
   return true;
 }
 
-// 工作台不可用（关闭或删除）后从工作台回到 Coda 时不留在后台：离开守卫已保存并释放占用，这里关掉它。
-router.afterEach((to, _from, failure) => {
-  if (!failure && to.path === "/coda" && !workbenchAvailable.value && workRoute.value?.path === "/workspace") leaveWorkspace();
+// Work 界面不可用（关闭或删除）后从前台工作台回到 Coda 时不留在后台：离开守卫已保存并释放占用，这里关掉它。
+// Coda 自己在后台打开的工作台不经过这里，照常留在后台。
+router.afterEach((to, from, failure) => {
+  if (!failure && from.path === "/workspace" && to.path === "/coda" && !workbenchAvailable.value && workRoute.value?.path === "/workspace") leaveWorkspace();
 });
 
 // 开关在其他页面或设备上被关闭、或工作台被删除时，本页同样离开 Work；离开失败时留在原处，之后的导航都只能回到 Coda。
@@ -86,8 +87,8 @@ export async function removeWorkbench() {
 
 // 取得目标工程的工作台：Work 正开着它就直接用；没开工程，或开着的是 Coda 自己打开的工程，就在后台打开；主人正在编辑别的工程时拒绝。
 async function workbenchFor(directory: string, signal: AbortSignal) {
-  // 服务端在工作台关闭时不提供工具；这里拦下关闭前已开始的回合。
-  if (!workbenchAvailable.value) throw new Error("工作台已关闭或尚未下载，请主人在「设置 → 独立模块」开启或下载后再操作");
+  // 开关只管 Work 界面，关闭后 Coda 仍在后台用已下载的工作台；服务端在未下载或已删除时不提供工具，这里拦下删除前已开始的回合。
+  if (!workbenchInstalled.value) throw new Error("工作台尚未下载或已删除，请主人在「设置 → 独立模块」下载后再操作");
   const workspaceStore = useWorkspaceStore();
   const current = workspaceStore.project?.directory;
   const mounted = router.currentRoute.value.path === "/workspace" || workspaceInBackground.value;

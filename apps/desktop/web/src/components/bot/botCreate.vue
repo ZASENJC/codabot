@@ -140,7 +140,7 @@ import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";
 import modelPopover from "@/components/modelPopover.vue";
-import workspacePicker from "@/pages/home/workspacePicker.vue";
+import workspacePicker from "@/components/workspacePicker.vue";
 import botAvatar from "./botAvatar.vue";
 import botAvatarPicker, { type AvatarDraftChoice } from "./botAvatarPicker.vue";
 import { draggingFiles, dropKey } from "./cardDrag";

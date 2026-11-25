@@ -1,4 +1,4 @@
-import { saveSettings, settings } from "@/stores/settings";
+import { useHost } from "./host";
 
 // 本地 harness 清单：内置 pi-coding-agent 与本机外部 harness 模块统一在此登记。
 export const localHarnesses = [
@@ -12,12 +12,12 @@ export function isBuiltinHarness(name: string) {
 }
 
 export function selectedHarness(): LocalHarness {
-  const id = (settings.value.codaWork as { harness?: unknown } | undefined)?.harness;
+  const id = (useHost().settings.value.codaWork as { harness?: unknown } | undefined)?.harness;
   return localHarnesses.find(item => item.id === id) ?? localHarnesses[0];
 }
 
 export async function saveSelectedHarness(harness: LocalHarness) {
-  await saveSettings(current => {
+  await useHost().saveSettings(current => {
     const raw = current.codaWork;
     const codaWork = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     return { codaWork: { ...codaWork, harness: harness.id } };

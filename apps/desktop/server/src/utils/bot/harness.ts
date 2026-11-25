@@ -18,13 +18,14 @@ function result<T extends object>(details: T) {
   return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
 }
 
-// bot 只在主人明确要求时带主人去 Work 打开工程；只接受本机最近打开过、且当前请求有权访问的工程（登记时已规范为真实路径）。
-export function createHarnessTools(options: HarnessToolOptions): ToolDefinition[] {
-  return [
+// 最近工程供后台操作工作台与在 Work 中打开前确认目标；bot 只在主人明确要求时带主人去 Work 打开工程，Work 界面关闭时不提供这一项。
+// 只接受本机最近打开过、且当前请求有权访问的工程（登记时已规范为真实路径）。
+export function createHarnessTools(options: HarnessToolOptions, openInWork: boolean): ToolDefinition[] {
+  const tools: ToolDefinition[] = [
     {
       name: harnessTools.list,
       label: "最近工程",
-      description: "List projects recently opened in Work that this device can access, most recent first. Use only when the owner asks to open a project in Work.",
+      description: "List projects recently opened in Work that this device can access, most recent first. Use it to find the target project before operating its workbench or opening it in Work.",
       promptSnippet: "List recent Work projects.",
       parameters: z.toJSONSchema(z.strictObject({}), { io: "input", target: "draft-07" }),
       async execute(_id, _params, signal) {
@@ -54,4 +55,5 @@ export function createHarnessTools(options: HarnessToolOptions): ToolDefinition[
       },
     },
   ];
+  return openInWork ? tools : tools.filter(tool => tool.name !== harnessTools.open);
 }

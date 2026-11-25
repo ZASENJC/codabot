@@ -4,7 +4,7 @@
       <div class="settingRowText">
         <span id="workbenchSwitchTitle" class="settingRowTitle">工作台</span>
         <span class="settingRowDesc">{{ workbenchInstalled
-          ? "Work 首页、画布与文件面板、内置 Agent 与 DSH。关闭后只保留 Coda，Coda 也不再操作工作台；工程与会话保留。"
+          ? "Work 首页、画布与文件面板、内置 Agent 与 DSH。关闭后界面只保留 Coda，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
           : "Work 首页、画布与文件面板、内置 Agent 与 DSH，下载后使用；未下载时只有 Coda。" }}</span>
         <span v-if="workbenchState?.error && !workbenchState.downloading" class="settingRowDesc workbenchError" role="alert">{{ workbenchState.error }}</span>
       </div>
@@ -230,7 +230,7 @@ async function toggleWorkbench(enabled: boolean) {
   if (switchingWorkbench.value) return;
   if (!enabled) {
     const confirmed = await confirmDialog.confirm(
-      "关闭后 Work 首页、工作台、内置 Agent 与 DSH 都会隐藏，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新开启。",
+      "关闭后 Work 首页、工作台、内置 Agent 与 DSH 都会隐藏，界面只保留 Coda；Coda 仍可在后台操作工作台。工程文件与会话保留，可随时在这里重新开启。",
       "关闭工作台",
       { confirmButtonText: "关闭", cancelButtonText: "取消", type: "warning" },
     ).then(() => true, () => false);

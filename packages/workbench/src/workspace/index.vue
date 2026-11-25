@@ -166,6 +166,7 @@ import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSear
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useCanvasTasks } from "@coda/nodes-scaffold/nodeAi";
 import { useHost } from "../host";
+import { isBuiltinHarness, selectedHarness } from "../codaWork";
 import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
 import workspaceMenu from "./components/workspaceMenu.vue";
@@ -173,9 +174,11 @@ import floatingAgent from "./components/floatingAgent.vue";
 
 const {
   appMode, useMenuCommand, workspace: workspaceStore, saveSettings, mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue,
-  isBuiltinHarness, selectedHarness, hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
-  components: { qrCode, userMenu, settings, codaWork },
+  hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
+  components: { qrCode, userMenu, settings },
 } = useHost();
+// 工作区里的 Work 覆盖层就是独立模块页，嵌入时由工作台指定模块与工程目录。
+const codaWork = defineAsyncComponent(() => import("../module/index.vue"));
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
 const activePanel = ref<"canvas" | "document">("canvas");

@@ -34,7 +34,7 @@
 import { ref } from "vue";
 import { toast } from "@/components/ui/toast";
 import bg from "@/pages/hello/bg.vue";
-import { reducedMotion } from "@/pages/home/dockMotion";
+import { reducedMotion } from "@/lib/reducedMotion";
 import { chooseMode, type AppMode } from "@/lib/appMode";
 import { enterMode } from "@/lib/modeRoute";
 import { hasInsetTitlebar } from "@/lib/platform";

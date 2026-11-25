@@ -1,4 +1,4 @@
-import { reducedMotion } from "@/pages/home/dockMotion";
+import { reducedMotion } from "@/lib/reducedMotion";
 
 const followEase = 0.2;
 
