@@ -31,6 +31,7 @@ export type ResolvedMagpieTextModel = {
   v1BaseUrl: string;
   apiKey: string;
   scopeKey: string;
+  kernelProtocol?: Exclude<WireProtocol, "openai-responses">;
   headers: Record<string, string>;
   model: {
     providerLabel: string;
@@ -607,6 +608,9 @@ export function parseMagpieBridgeContent(
           preferredProtocol: wire.preferredProtocol ?? officialWireProtocol(id),
           supportedProtocols: wire.supportedProtocols,
         })[0]!;
+    // 两个 OpenAI 端点都开放时，嵌入内核可选 Chat；显式声明的未知端点不猜协议。
+    const kernelWire = rawModel.nativeEndpoints?.length && wire.protocol !== "anthropic-messages"
+      ? wire.supportedProtocols?.find(protocol => protocol === "openai-completions") : effectiveProtocol;
     const catalogModelId = customModelKey(magpieProviderId, id);
     models.push({
       providerId: magpieProviderId,
@@ -616,6 +620,7 @@ export function parseMagpieBridgeContent(
       v1BaseUrl,
       apiKey,
       scopeKey,
+      kernelProtocol: kernelWire === "openai-responses" ? undefined : kernelWire,
       headers: { "User-Agent": userAgent },
       model: {
         providerLabel: magpieProviderLabel,

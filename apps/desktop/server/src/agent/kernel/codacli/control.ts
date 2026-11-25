@@ -15,6 +15,12 @@ export const digestResult = z.strictObject({ sha256: z.string().regex(/^[a-f0-9]
 export const snapshotResult = z.strictObject({ jsonl: z.string().min(1) });
 const maxFrameBytes = 64 * 1024 * 1024;
 
+export function kernelErrorMessage(code: string, fallback: string): string {
+  return code === "UNSUPPORTED_SYSTEM_HISTORY"
+    ? "此会话的 pi 历史包含分段系统提示或工具声明，codacli 无法完整回放。请在开发者设置中切回 pi 后继续。"
+    : fallback;
+}
+
 export function channelError(message = "内核控制通道不可用", cause?: unknown) {
   return Object.assign(new Error(message, { cause }), { status: 503, code: "KERNEL_CONTROL_UNAVAILABLE" });
 }
@@ -33,7 +39,7 @@ export async function kernelRequest(action: "status" | "open" | "run" | "reply" 
   if (!response.ok) {
     const failure = await response.json().catch(() => null) as { code?: unknown } | null;
     const code = typeof failure?.code === "string" && /^[A-Z0-9_]{1,100}$/.test(failure.code) ? failure.code : "KERNEL_CONTROL_UNAVAILABLE";
-    throw Object.assign(new Error(`内核${action}请求失败（${code}）`), { status: response.status >= 500 || response.status === 404 ? 503 : response.status, code });
+    throw Object.assign(new Error(kernelErrorMessage(code, `内核${action}请求失败（${code}）`)), { status: response.status >= 500 || response.status === 404 ? 503 : response.status, code });
   }
   return response;
 }
