@@ -52,7 +52,7 @@ export type AgentProfile = {
   // 身份自带的会话信息（工作区、插件绑定、群成员、置顶记忆等），变化时以 <system-reminder> 追加到消息里，不进系统提示词。
   runtimeContext?: () => string[];
   onCompaction?: (summary: string) => void;
-  // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（不落盘）。
+  // 长任务达到步数或耗时阈值时，在当次发给模型的上下文末尾附上进度汇报提醒（提示另存为宿主记录，原始工具正文保持不变）。
   buildProgressNote?: (steps: number, elapsedMs: number, allowStatusReply?: boolean, options?: ProgressNoteOptions) => string | undefined;
   // Coda 对话/群聊：回复超过 2 分钟仍未完整完成时，按至少 2 分钟的冷却间隔将单条简短状态回复发送到对话中。
   enableLongTurnStatusReplies?: boolean;

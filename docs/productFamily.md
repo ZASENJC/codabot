@@ -239,7 +239,9 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 通过宿主审查的工具在执行中抛出普通异常时，回调返回带脱敏错误正文的 `isError: true` 工具结果。授权与调用不符、无效进度、取消和控制通道故障仍按宿主失败处理。固定内核自 `f67ca7e2` 起保存错误结果并交给模型继续；取消、宿主回调失败、审查拒绝及请求与事件上限仍结束本轮。安装版（构建 `d8cb7a14`，Magpie `workbuddy/deepseek-v4.1-flash`）实测 5 次模型请求：记忆新增、命中检索与标为失效三次工具调用均把结果交回模型；故意缺 `id` 的 `update` 报错交回模型后，模型复述报错并正常结束本轮。
 
-同一实测发现新的阻断：Coda 对话一轮调用工具满 3 次或超过 15 秒后，宿主要在发给模型的工具结果后附加进度提示，较长对话还会裁剪早期工具输出。codacli 不支持这类请求前改写，`beforeModel` 检查以 `KERNEL_CONTEXT_UNSUPPORTED` 终止本轮。进入 M4 前须关闭。
+**工具进度提示与裁剪（2026-11-26）。** Coda 在一轮工具调用满 3 步或耗时达到 15 秒后，按现有规则为工具结果追加进度提示；长上下文沿用 pi 的早期工具输出裁剪边界。codacli 在 `beforeModel` 读取当前分支，复用同一套投影，将 `codaToolProgressNote`、`codaPrune` 经运行中的宿主队列保存。Rust 只按唯一调用 ID 替换本次请求副本的工具正文，重新预检后出站。归档保留原始工具结果，重开会话时重用已保存的提示和边界。对话投影增删、重新排序消息或修改工具正文以外的字段时仍报 `KERNEL_CONTEXT_UNSUPPORTED`。显式压缩沿用选定分支的原文。
+
+隔离的 `/api/bot`、产品 Rust Router 与本机模拟 Chat Completions 端点联调发出 5 次模型 POST。首轮三次实际 `memory` 检索后，第 4 次请求的第三条工具结果带三步进度提示；磁盘仅存一条提示记录，工具原文完整。重开同一会话后的第 5 次上行逐字复用了该工具结果。另用 9 万与 5 万字符的工具结果验证裁剪：只裁剪较早一条，边界保存一次，重复计算和重开均得到相同文本。本次安装版与真实模型待另验。
 
 **M3 产品实测与进入 M4 的门槛（2026-11-25）**
 
@@ -258,7 +260,7 @@ pi 的系统历史按名称更新提示段落，也可增删工具声明。codac
 
 原生直接观测到 `start → … → done`；拒绝时一项 `toolResult` 对应一个调用 ID，同批剩余项依序得到 `TOOL_NOT_EXECUTED`，随后 `error(TOOL_DENIED) → done(failed)`。pi 的对照由宿主事件映射得到。
 
-Rust 第三轮只读审查仍有一项 P1：Bun 异常断开私有回调流可能早于引擎收到取消信号，使已落盘的用户消息缺少 `metadata.kernel.stopReason="aborted"` 行。换代清理已调整为先向引擎发出取消，再解除回调；断连先到的时序尚待修复和进程退出验证。模型目录当前缺少图像 token 上界，视觉请求在出站前给出 `MODEL_VISION_BUDGET_UNAVAILABLE`。需要运行中插话、当轮更换工具集或由宿主重写模型上下文时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭断连及旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
+Rust 第三轮只读审查仍有一项 P1：Bun 异常断开私有回调流可能早于引擎收到取消信号，使已落盘的用户消息缺少 `metadata.kernel.stopReason="aborted"` 行。换代清理已调整为先向引擎发出取消，再解除回调；断连先到的时序尚待修复和进程退出验证。模型目录当前缺少图像 token 上界，视觉请求在出站前给出 `MODEL_VISION_BUDGET_UNAVAILABLE`。需要运行中插话、当轮更换工具集或工具正文以外的模型上下文改写时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭断连及旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
 
 macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。该轮 macOS 另以全新 Git 缓存从 `Waitforw1nd/NoHumanCode` 按完整 SHA 获取成功。切换到 fork 的 Coda 提交 `a778d1a6` 在 `Windows 构建机` 重新通过冻结安装、SDK 准备和全仓类型检查；系统 Git 能读到 fork 分支头 `dd90bc8f`，但传输对象包时返回 `curl 18`、`early EOF`，`cargo build --locked` 以 101 退出，未进入 Rust 编译。本轮 macOS 冷缓存同样在获取 fork 对象包时遇到 `curl 18` 和 `early EOF`，已停止自动重试。远端分支头和 GitHub 源码树已核对，直接从 fork 完成 Cargo 解析与原生编译仍待验证。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
 

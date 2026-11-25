@@ -162,9 +162,14 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
             if (!isDeepStrictEqual(grant, await route(signal))) throw new Error("本轮模型授权发生变化，请重新发送");
             if (!isDeepStrictEqual(names, activeTools)) throw unsupported("本轮变化的工具列表");
             if (!memory) refreshCodacliHistory(history);
-            context.check(history, true);
+            else if (context.hasTransforms) {
+              const { jsonl } = await readReply(await kernelRequest("snapshot", { handle }, signal), snapshotResult);
+              refreshCodacliHistory(history, undefined, new TextEncoder().encode(jsonl));
+            }
+            context.check(true);
+            const overrides = context.toolResultOverrides(history);
             signal.throwIfAborted();
-            return true;
+            return overrides;
           },
         });
         try {
@@ -203,7 +208,8 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     try {
       await operate(null, async signal => {
         const grant = await route(signal);
-        context.check(history, false);
+        // 压缩按所选分支的原文生成摘要；正常对话的裁剪和进度提示只作用于模型续轮。
+        context.check(false);
         const instructions = `${compactionSystemPrompt}\n\n${checkpointFormat}`;
         return async handle => {
           if (grant.target.kind === "magpie" && !isDeepStrictEqual(grant, await route(signal))) {
