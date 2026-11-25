@@ -1,6 +1,6 @@
 import type { AiAssistantMessage, AiAssistantMessageEvent, AiUsage } from "@coda/contracts/ai";
 import type { ToolResult } from "@coda/contracts/agent/toolCalls";
-import type { HostHistoryMessage } from "./history";
+import type { HostHistory, HostHistoryMessage } from "./history";
 
 /** 当前宿主在流式回合中使用的通知。与持久文件格式、C3 线协议分别演进。 */
 export type HostSessionEvent =
@@ -9,6 +9,7 @@ export type HostSessionEvent =
   | { type: "tool_execution_start"; toolName: string; toolCallId: string; args: Record<string, unknown> }
   | { type: "tool_execution_update"; toolName: string; toolCallId: string; partialResult: ToolResult }
   | { type: "tool_execution_end"; toolName: string; toolCallId: string; result: ToolResult; isError: boolean }
+  | { type: "model_retry"; attempt: number; code: string }
   | { type: "compaction_start" }
   | { type: "compaction_end"; reason: "manual" | "threshold" | "overflow"; result?: { summary: string }; errorMessage?: string };
 
@@ -34,8 +35,8 @@ export interface HostAgentSession {
   setActiveTools(names: string[]): void;
   reloadResources(): Promise<void>;
   setKeepRecentTokens(tokens: number): void;
-  transformMessages(transform: (messages: HostHistoryMessage[]) => HostHistoryMessage[]): void;
-  transformPayload(transform: (payload: unknown, protocol: string) => Promise<unknown>): void;
+  transformMessages(transform: (messages: HostHistoryMessage[], projectionHistory?: HostHistory) => HostHistoryMessage[]): void;
+  transformPayload(transform: (payload: unknown, protocol: string) => Promise<unknown>, assertNativeProjection?: () => void): void;
   compact(): Promise<unknown>;
   abort(): Promise<void>;
   abortCompaction(): void;

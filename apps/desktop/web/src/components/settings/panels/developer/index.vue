@@ -53,6 +53,8 @@
         </div>
       </div>
 
+      <kernelSettings v-if="!isRemoteConnection" />
+
       <div class="settingRow">
         <div class="settingRowText">
           <div class="settingRowTitle">Agent 系统提示词</div>
@@ -209,6 +211,7 @@ import { locale, msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, defineAsyncComponent, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useDeveloperStore } from "@/stores/developer";
+import kernelSettings from "./kernelSettings.vue";
 import { modeChosen, resetModeChoice } from "@/lib/appMode";
 import { saveSettings, settings } from "@/stores/settings";
 import { desktopUpdateSnapshot } from "@/stores/desktopUpdate";

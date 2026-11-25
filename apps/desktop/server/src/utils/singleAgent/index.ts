@@ -65,8 +65,8 @@ function finishAction(active: RunState) {
   if (active.pauseRequested && !active.activeActions && !active.controller.signal.aborted) setStatus(active, "paused");
 }
 
-async function waitForResume(active: RunState) {
-  const signal = active.controller.signal;
+async function waitForResume(active: RunState, requestSignal?: AbortSignal) {
+  const signal = requestSignal ? AbortSignal.any([active.controller.signal, requestSignal]) : active.controller.signal;
   signal.throwIfAborted();
   if (!active.pauseRequested) return;
   if (!active.activeActions) setStatus(active, "paused");
@@ -163,6 +163,8 @@ export async function run(options: {
   sessionId: string;
   runId: string;
   prompt: string;
+  localOwner?: boolean;
+  clientId?: string;
   modelId: string;
   thinkingLevel?: ThinkingLevel;
 }, send: (event: SingleAgentEvent) => void, signal?: AbortSignal, onStart?: () => void) {
@@ -176,7 +178,7 @@ export async function run(options: {
   const abort = () => { active.controller.abort(signal?.reason); };
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
-  const stopSdk = () => { void active.session?.abort(); };
+  const stopSdk = () => { void active.session?.abort().catch(error => console.error("临时会话取消失败", error)); };
   active.controller.signal.addEventListener("abort", stopSdk, { once: true });
   const toolResults: SingleAgentResult["toolResults"] = [];
   const imageToolResults = new Map<string, SingleAgentToolResult>();
@@ -191,7 +193,7 @@ export async function run(options: {
     const tools = state.tools.map(tool => ({
       ...tool,
       async execute(...args: Parameters<HostToolDefinition["execute"]>) {
-        await waitForResume(active);
+        await waitForResume(active, args[2]);
         active.activeActions++;
         const signal = args[2] ? AbortSignal.any([args[2], active.controller.signal]) : active.controller.signal;
         try {
@@ -209,8 +211,10 @@ export async function run(options: {
     const session = await createHostSession({
       cwd: state.cwd, binding, history: state.history, signal: active.controller.signal, tools: tools.map(withToolRules), compaction: false,
       resources: { systemPrompt: () => systemPrompt, runtimeContext: () => [`Working directory: ${JSON.stringify(state.cwd)}.`] },
+      localOwner: options.localOwner, clientId: options.clientId, question: active.questions.context,
+      onFallback: reason => send({ type: "statusReply", id: crypto.randomUUID(), content: reason, at: new Date().toISOString() }),
       requestActivity: {
-        async begin() { await waitForResume(active); active.activeActions++; },
+        async begin(signal) { await waitForResume(active, signal); active.activeActions++; },
         end: () => finishAction(active),
       },
     });
@@ -241,7 +245,9 @@ export async function run(options: {
         if (part.type === "text" || part.type === "thinking") send({ type: part.type, blockId, content: part.type === "text" ? part.text : part.thinking, done: true });
         if (part.type === "toolCall") {
           toolBlocks.set(part.id, blockId);
-          send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
+          if (!toolResults.some(result => result.id === part.id)) {
+            send({ type: "tool", blockId, tool: { id: part.id, name: part.name, args: part.arguments, status: "running" } });
+          }
         }
       });
       if (event.type === "tool_execution_start" || event.type === "tool_execution_end" || event.type === "tool_execution_update") {

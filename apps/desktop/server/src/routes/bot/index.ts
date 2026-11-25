@@ -155,7 +155,7 @@ export default Router().post("/", validateFields(inputSchema.shape), withBackgro
         mainMailboxRequest: getRuntimePlatform().local && localClient && !u.mobileLink.isMobileLinkRequest(req),
       });
       await u.agent.run({
-        ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, restricted, question: questions.context, signal: controller.signal, onCancel: cancel,
+        ...options, sessionFile: threadFile ?? botFile, modelId, profile, providerId: "newApi", cwd, localClient, clientId: req.get("x-coda-lease"), restricted, question: questions.context, signal: controller.signal, onCancel: cancel,
       }, send);
     }
     send({ type: "done", cancelled: controller.signal.aborted || undefined });

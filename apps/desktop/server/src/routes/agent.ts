@@ -48,7 +48,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   req.socket.once("close", close);
   const localClient = u.workspace.isLocalWorkspaceRequest(req);
   try {
-    await u.agent.run({ ...options, providerId: "newApi", cwd, canvas: bridge?.context, question: questions.context, localClient, restricted, signal: controller.signal, onCancel: close }, send);
+    await u.agent.run({ ...options, providerId: "newApi", cwd, canvas: bridge?.context, question: questions.context, localClient, clientId: req.get("x-coda-lease"), restricted, signal: controller.signal, onCancel: close }, send);
     send({ type: "done", cancelled: controller.signal.aborted || undefined });
   } catch (error) {
     send(controller.signal.aborted ? { type: "done", cancelled: true }

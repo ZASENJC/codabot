@@ -87,6 +87,13 @@ export function convertPiEntry(row: Row) {
     case "message": {
       const { role, content, ...extra } = fields(take("message"));
       id(role);
+      if (role === "custom" || role === "hookMessage") {
+        const { customType, display, details: _details, ...message } = extra;
+        validatePiMessage(role, message);
+        body = { type: "customMessage", name: customType, display, content: blocks(content, audit, "custom"), ...wrap(extra, "details") };
+        audit.message = { ...message, role };
+        break;
+      }
       if (role !== "user" && role !== "assistant" && role !== "system" && role !== "toolResult") return invalid();
       validatePiMessage(role, extra);
       if (role === "toolResult") {
@@ -140,7 +147,11 @@ export function restorePiEntry(entry: SessionEntry): Row {
     case "label": return { ...base, type: entry.type, targetId: entry.targetId, ...(entry.label === undefined ? {} : { label: entry.label }) };
     case "sessionInfo": return { ...base, type: "session_info", ...(entry.name === undefined ? {} : { name: entry.name }) };
     case "custom": return { ...base, type: entry.type, customType: entry.name, ...(entry.data ? { data: entry.data.value } : {}) };
-    case "customMessage": return { ...base, type: "custom_message", customType: entry.name, display: entry.display,
-      content: restoreBlocks(entry.content, audit), ...(entry.details ? { details: entry.details.value } : {}) };
+    case "customMessage": {
+      const message = { customType: entry.name, display: entry.display, content: restoreBlocks(entry.content, audit),
+        ...(entry.details ? { details: entry.details.value } : {}) };
+      return audit.message?.role === "custom" || audit.message?.role === "hookMessage"
+        ? { ...base, type: "message", message: { ...audit.message, ...message } } : { ...base, type: "custom_message", ...message };
+    }
   }
 }

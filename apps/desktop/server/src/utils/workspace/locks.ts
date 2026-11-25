@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
 import { currentFileAccessScope, runWithFileAccessScope } from "@coda/file";
 import { isWithin } from "@coda/server-kit/files";
@@ -22,7 +23,23 @@ export async function assertWorkspaceAncestorsIdle(path: string): Promise<void> 
   }
 }
 
+const heldPaths = new AsyncLocalStorage<Set<string>>();
+
+export const holdsSessionFileLock = (path: string) => heldPaths.getStore()?.has(busyKey(path)) === true;
+
+export function withSessionFileLock<T>(path: string, action: () => T | Promise<T>): Promise<T> {
+  return holdsSessionFileLock(path) ? Promise.resolve().then(action) : withWorkspaceFileLock([path], action);
+}
+
 export async function withWorkspaceFileLock<T>(paths: string[], action: () => T | Promise<T>): Promise<T> {
+  return acquireWorkspaceFiles(paths, async () => {
+    const held = new Set(paths.map(busyKey));
+    try { return await heldPaths.run(held, action); }
+    finally { held.clear(); }
+  });
+}
+
+async function acquireWorkspaceFiles<T>(paths: string[], action: () => T | Promise<T>): Promise<T> {
   if (isFileQueueAuthorityExpected()) {
     if (!paths.length) {
       await checkWorkspaceAncestorsIdle([], currentFileAccessScope());
