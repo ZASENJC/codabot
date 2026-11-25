@@ -209,7 +209,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 **前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
 
-**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e`。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
+**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `f67ca7e21a9780b507f13482c0222d08d1c1126d`。该提交在 `dd90bc8f` 之上，让嵌入模式把宿主返回的错误工具结果交给模型继续。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
 
 **前置 B 已完成。** NoHumanCode 提供只编入内核的 `EmbeddedEngine`，由宿主注入模型传输、工具审查与执行、会话存储。Windows x64、macOS arm64、Linux x64 和 Android arm64 均已构建，Android 尚无真机运行记录。
 
@@ -237,7 +237,9 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 **工具结果与异常（2026-11-26）。** Bun 在首次脱敏前，按 pi 写盘的 JSON 语义为工具的 `details`、`structuredContent` 取快照。对象中的 `undefined` 字段省略，数组中的空位或 `undefined` 变为 `null`，`Date` 按 `toJSON` 输出。C3 对实际传输的快照仍执行严格校验；循环引用、BigInt 等无法序列化的结果，以及非法 Unicode 等不合契约的数据，均以可读原因拒绝。这样 `memory.add` 和有命中的 `memory.search` 能把已完成的操作及结果回传。
 
-通过宿主审查的工具在执行中抛出普通异常时，回调返回带脱敏错误正文的 `isError: true` 工具结果。授权与调用不符、无效进度、取消和控制通道故障仍按宿主失败处理。当前固定内核 `dd90bc8f` 收到错误结果后以 `TOOL_FAILED` 结束该轮；后续是否把错误交给模型继续由内核决定。隔离数据库已验证实际记忆新增、命中检索和回调结果，安装版真实模型续轮待验。
+通过宿主审查的工具在执行中抛出普通异常时，回调返回带脱敏错误正文的 `isError: true` 工具结果。授权与调用不符、无效进度、取消和控制通道故障仍按宿主失败处理。固定内核自 `f67ca7e2` 起保存错误结果并交给模型继续；取消、宿主回调失败、审查拒绝及请求与事件上限仍结束本轮。安装版（构建 `d8cb7a14`，Magpie `workbuddy/deepseek-v4.1-flash`）实测 5 次模型请求：记忆新增、命中检索与标为失效三次工具调用均把结果交回模型；故意缺 `id` 的 `update` 报错交回模型后，模型复述报错并正常结束本轮。
+
+同一实测发现新的阻断：Coda 对话一轮调用工具满 3 次或超过 15 秒后，宿主要在发给模型的工具结果后附加进度提示，较长对话还会裁剪早期工具输出。codacli 不支持这类请求前改写，`beforeModel` 检查以 `KERNEL_CONTEXT_UNSUPPORTED` 终止本轮。进入 M4 前须关闭。
 
 **M3 产品实测与进入 M4 的门槛（2026-11-25）**
 
