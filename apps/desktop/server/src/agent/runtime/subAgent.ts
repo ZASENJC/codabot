@@ -41,7 +41,7 @@ export async function runSubAgent(options: SubAgentModel & {
   const result: SubAgentResult = { name, status: "running", result: "准备执行" };
   const usage = emptyUsage();
   let session: HostAgentSession | undefined;
-  const abort = () => { void session?.abort(); };
+  const abort = () => { void session?.abort().catch(error => console.error("子会话取消失败", error)); };
   signal.addEventListener("abort", abort, { once: true });
   // A2A 继续任务复用内存历史；只汇总本次新增记录，避免重复计费。
   const sessionHistory = history ?? memoryHistory(cwd);
@@ -73,7 +73,7 @@ export async function runSubAgent(options: SubAgentModel & {
     });
     signal.throwIfAborted();
     session = await createHostSession({ ...modelOptions, cwd, signal, history: sessionHistory, resources,
-      compaction: false, tools: activeTools.map(withToolRules), stopAfterTurn: inputRequired ? () => Boolean(inputRequired()) : undefined });
+      onFallback: onProgress, compaction: false, tools: activeTools.map(withToolRules), stopAfterTurn: inputRequired ? () => Boolean(inputRequired()) : undefined });
     signal.throwIfAborted();
     session.subscribe(event => {
       if (signal.aborted) return;
@@ -84,12 +84,17 @@ export async function runSubAgent(options: SubAgentModel & {
     signal.throwIfAborted();
     const question = inputRequired?.();
     const reply = session.lastAssistant;
-    if (!reply || reply.role !== "assistant") throw new Error("子任务没有返回回复");
-    if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || "子任务执行失败");
-    const text = question ?? reply.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim();
-    if (!text) throw new Error("子任务没有返回文本结果");
-    result.status = question ? "inputRequired" : reply.stopReason === "length" || text.length > 16000 ? "limited" : "completed";
-    result.result = `${text.slice(0, 16000)}${text.length > 16000 ? "\n[结果过长，已截断；请读取工作区产物]" : ""}${reply.stopReason === "length" ? "\n[模型输出达到长度限制，任务可能未完成]" : ""}`.trim();
+    if (question) {
+      result.status = "inputRequired";
+      result.result = question;
+    } else {
+      if (!reply || reply.role !== "assistant") throw new Error("子任务没有返回回复");
+      if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || "子任务执行失败");
+      const text = reply.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim();
+      if (!text) throw new Error("子任务没有返回文本结果");
+      result.status = reply.stopReason === "length" || text.length > 16000 ? "limited" : "completed";
+      result.result = `${text.slice(0, 16000)}${text.length > 16000 ? "\n[结果过长，已截断；请读取工作区产物]" : ""}${reply.stopReason === "length" ? "\n[模型输出达到长度限制，任务可能未完成]" : ""}`.trim();
+    }
   } catch (error) {
     result.status = signal.aborted ? "cancelled" : "error";
     const reason = signal.aborted ? signal.reason : error;

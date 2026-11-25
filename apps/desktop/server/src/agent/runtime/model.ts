@@ -1,6 +1,9 @@
-import type { HostModelBinding, HostModelDescription } from "@coda/agent-kernel";
+import type { HostModelBinding, HostModelDescription, HostKernelRoute } from "@coda/agent-kernel";
 import { sessionThinkingLevel } from "@/agent/kernel/modelTransport";
 import type { ModelRetryUpdate } from "@/utils/ai";
+import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { desktopProjectSession } from "@/utils/desktop/manifest";
+import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { findDesktopAiModel, readDesktopProject, streamDesktopAi } from "@/utils/desktop/ai";
 
@@ -32,6 +35,24 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
   };
   return {
     model,
+    requestedThinkingLevel: thinkingLevel,
+    async resolveKernelRoute(signal): Promise<HostKernelRoute> {
+      const projectNow = await readDesktopProject(cwd, project.projectId);
+      const custom = parseCustomModelKey(modelId);
+      const account = custom ? undefined : await desktopProjectSession(projectNow);
+      const current = await findDesktopAiModel(projectNow, modelId, signal);
+      if (!current?.streaming || current.modelId !== modelId || current.customProviderId !== custom?.providerId) {
+        throw Object.assign(new Error("模型已停用或供应商发生变化，请重新选择"), { status: 409 });
+      }
+      if (!custom && (!account?.viaAccountVaultProxy || account.accountEpoch === undefined)) {
+        throw Object.assign(new Error("模型缺少受信账号授权，请重新登录"), { status: 401 });
+      }
+      signal.throwIfAborted();
+      return { modelId, protocol: current.protocol, streaming: current.streaming, toolCalls: current.toolCalls,
+        reasoningLevels: modelThinkingLevels(current.reasoningLevels), contextWindow: current.contextWindow, maxOutputTokens: current.maxOutputTokens,
+        target: custom ? { kind: "custom", providerId: custom.providerId, deviceAccess: isCloudRelayActive() ? "remote" : "localOwner" }
+          : { kind: "online", tenant: account!.tenant, epoch: String(account!.accountEpoch) } };
+    },
     effectiveThinkingLevel: sessionThinkingLevel(thinkingLevel),
     // 上游使用本轮原始档位（包括 off 与 ultra）；压缩摘要走同一条受信路由。
     stream: (context, options, purpose) => streamDesktopAi(cwd, model, context, options, thinkingLevel, purpose,

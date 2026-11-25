@@ -8,7 +8,11 @@ import { unwrapPiModel } from "./model";
 import { configurePiRequests } from "./requests";
 import { toPiToolDefinition } from "./fileTools";
 
-type SessionOptions = {
+export type SessionOptions = {
+  clientId?: string;
+  localOwner?: boolean;
+  question?: import("@coda/tools-scaffold/runtime").QuestionContext;
+  onFallback?: (reason: string) => void;
   cwd: string;
   history: HostHistory;
   binding: HostModelBinding;
@@ -18,7 +22,7 @@ type SessionOptions = {
   compaction?: false;
   steerAll?: boolean;
   stopAfterTurn?: () => boolean;
-  requestActivity?: { begin(): Promise<void>; end(): void };
+  requestActivity?: { begin(signal?: AbortSignal): Promise<void>; end(): void };
 };
 
 function configureTurn(session: AgentSession, { steerAll, stopAfterTurn, requestActivity, compaction }: SessionOptions) {
@@ -49,7 +53,11 @@ function configureTurn(session: AgentSession, { steerAll, stopAfterTurn, request
   };
 }
 
-export async function createHostSession(options: SessionOptions): Promise<HostAgentSession> {
+export function projectedMessages(history: HostHistory): HostHistoryMessage[] {
+  return unwrapHistory(history).buildSessionContext().messages;
+}
+
+export async function createPiSession(options: SessionOptions): Promise<HostAgentSession> {
   const { cwd, history, binding, resources, tools } = options;
   const agentDir = join(cwd, ".agent");
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, provider: { maxRetries: 0 } },

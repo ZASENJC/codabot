@@ -32,7 +32,7 @@ export function formatRuntimeContext(sections: readonly string[], replacing: boo
 
 export const compactionSystemPrompt = `You are the context compaction engine of Coda. Read the conversation between the user and Coda and output only the structured checkpoint the instructions describe. Do not continue the conversation and do not answer questions in it.`;
 
-const checkpointFormat = `Output EXACTLY the Markdown structure below, keeping every section in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section; never drop a section. Keep names, quotes and creative content in the language the user used.
+export const checkpointFormat = `Output EXACTLY the Markdown structure below, keeping every section in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section; never drop a section. Keep names, quotes and creative content in the language the user used.
 
 ## Primary Request and Intent
 ## Constraints and Preferences
