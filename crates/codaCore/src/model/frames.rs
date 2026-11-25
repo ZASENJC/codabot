@@ -10,7 +10,11 @@ use zeroize::Zeroizing;
 #[derive(Deserialize)]
 pub struct FunctionDelta {
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "argumentFragment")]
     pub arguments: Option<String>,
+}
+fn argumentFragment<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 #[derive(Deserialize)]
 pub struct ToolDelta {
@@ -269,7 +273,7 @@ impl StreamingModelResponse {
         let worker = tokio::spawn(async move {
             let mut guard = EchoGuard::new(secret.as_deref().map(Vec::as_slice));
             let read = async {
-                let mut stream = Frames::new(reply);
+                let mut stream = Frames::new(Source::Http(reply));
                 loop {
                     let data = stream.next().await?;
                     if data == b"[DONE]" {
@@ -316,8 +320,72 @@ impl Drop for StreamingModelResponse {
     }
 }
 
+enum Source {
+    Http(Response),
+    #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+    Proxy(axum::body::Body),
+}
+
+impl Source {
+    async fn chunk(&mut self) -> Result<Option<Bytes>, ModelError> {
+        match self {
+            Self::Http(reply) => reply
+                .chunk()
+                .await
+                .map_err(|_| VaultError::Unavailable.into()),
+            #[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+            Self::Proxy(body) => {
+                use axum::body::HttpBody;
+                use std::{future::poll_fn, pin::Pin};
+                loop {
+                    match poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await {
+                        Some(Ok(frame)) => {
+                            if let Ok(data) = frame.into_data() {
+                                return Ok(Some(data));
+                            }
+                        }
+                        Some(Err(_)) => return Err(ModelError::Protocol),
+                        None => return Ok(None),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 读取已经由桌面 B4 代理过滤过的 SSE 响应，沿用同一组帧、总量与空闲上限。
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+pub struct ProxyModelFrames {
+    frames: Frames,
+    completions: EchoGuard<'static>,
+}
+
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+impl ProxyModelFrames {
+    pub fn new(body: axum::body::Body) -> Self {
+        Self {
+            frames: Frames::new(Source::Proxy(body)),
+            completions: EchoGuard::new(None),
+        }
+    }
+    pub async fn nextData(&mut self) -> Result<Vec<u8>, ModelError> {
+        self.frames.next().await
+    }
+    pub async fn nextCompletion(&mut self) -> Result<Option<ModelChunk>, ModelError> {
+        let data = self.nextData().await?;
+        if data == b"[DONE]" {
+            return self
+                .completions
+                .finished
+                .then_some(None)
+                .ok_or(ModelError::Protocol);
+        }
+        self.completions.decode(&data).map(Some)
+    }
+}
+
 struct Frames {
-    reply: Response,
+    reply: Source,
     chunk: Bytes,
     pos: usize,
     total: usize,
@@ -327,7 +395,7 @@ struct Frames {
     data: Vec<u8>,
 }
 impl Frames {
-    fn new(reply: Response) -> Self {
+    fn new(reply: Source) -> Self {
         Self {
             reply,
             chunk: Bytes::new(),
@@ -345,8 +413,7 @@ impl Frames {
             if self.pos == self.chunk.len() {
                 self.chunk = timeout(Duration::from_secs(120), self.reply.chunk())
                     .await
-                    .map_err(|_| VaultError::Timeout)?
-                    .map_err(|_| VaultError::Unavailable)?
+                    .map_err(|_| VaultError::Timeout)??
                     .ok_or(ModelError::Protocol)?;
                 self.total += self.chunk.len();
                 self.pos = 0;

@@ -7,6 +7,8 @@ use crate::{
     origin,
 };
 use coda_contracts::{KernelContent, KernelModel, RunOptionsThinkingLevel, ToolDescriptor};
+#[cfg(any(feature = "offlineProviders", feature = "desktopAccount"))]
+pub use frames::ProxyModelFrames;
 pub use frames::{
     Choice, Delta, Finish, FunctionDelta, ModelChunk, PromptDetails, StreamingModelResponse,
     ToolDelta, Usage,

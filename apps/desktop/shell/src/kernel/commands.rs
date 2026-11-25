@@ -1,0 +1,204 @@
+use super::{
+    Bridge, Failure, ResponseResult, Running,
+    callbacks::{Action, Answer, result},
+    invalid, unavailable,
+};
+use axum::{
+    Json,
+    body::Body,
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use coda_contracts::{
+    CompactSession, KernelEvent, KernelModel, KernelToolResult, RunOptions, ToolDescriptor,
+};
+use coda_kernel::transport::DesktopModelGrant;
+use futures_util::stream;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{convert::Infallible, num::NonZeroU16, sync::Arc};
+use tokio::sync::mpsc;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Run {
+    handle: String,
+    options: RunOptions,
+    tools: Vec<ToolDescriptor>,
+    route: DesktopModelGrant,
+}
+
+pub(super) async fn run(
+    State(state): State<Bridge>,
+    Json(input): Json<Run>,
+) -> ResponseResult<Response> {
+    let session = state.session(&input.handle)?;
+    let model = state
+        .proxy
+        .bind(input.route, &session.workspace)
+        .await
+        .map_err(|error| {
+            let (status, code) = coda_kernel::transport::preflightFailure(&error);
+            Failure(status, code)
+        })?;
+    let (tx, rx) = mpsc::channel(64);
+    let id = input.options.run_id.to_string();
+    let action = Arc::new(
+        Action::new(Some(id), Arc::new(model), input.tools, Some(tx.clone()))
+            .map_err(|_| invalid())?,
+    );
+    let session = state.activate(&input.handle, action.clone())?;
+    let guard = Running {
+        session: session.clone(),
+        finished: action.finished.clone(),
+    };
+    let mut events = session.kernel.run(
+        &session.id,
+        input.options,
+        NonZeroU16::new(64).expect("positive request limit"),
+    )?;
+    action.started.cancel();
+    tokio::spawn(async move {
+        let mut guard = Some(guard);
+        while let Some(event) = events.recv().await {
+            let done = matches!(event, KernelEvent::Done { .. });
+            if done {
+                drop(guard.take());
+            }
+            // Product subscribers do not own execution; losing this private channel also
+            // closes outstanding tool callbacks, so unacknowledged tools cannot continue.
+            tokio::select! {
+                _ = action.stop.cancelled() => (),
+                _ = tx.send(json!({"event":event})) => (),
+            }
+            if done {
+                break;
+            }
+        }
+    });
+    let body = Body::from_stream(stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|line| (Ok::<_, Infallible>(format!("{line}\n")), rx))
+    }));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Reply {
+    handle: String,
+    session_id: String,
+    run_id: String,
+    request_id: String,
+    approved: Option<bool>,
+    result: Option<KernelToolResult>,
+    partial: Option<KernelToolResult>,
+    error: Option<bool>,
+}
+pub(super) async fn reply(
+    State(state): State<Bridge>,
+    Json(input): Json<Reply>,
+) -> ResponseResult<Json<Value>> {
+    let session = state.session(&input.handle)?;
+    if session.id != input.session_id {
+        return Err(invalid());
+    }
+    let action = session
+        .host
+        .action(Some(&input.run_id))
+        .map_err(|_| Failure(StatusCode::CONFLICT, "STALE_RUN"))?;
+    let answer = match (input.approved, input.result, input.partial, input.error) {
+        (Some(value), None, None, None) => Answer::Approved(value),
+        (None, Some(value), None, None) => Answer::Result(result(value)),
+        (None, None, Some(value), None) => Answer::Partial(result(value)),
+        (None, None, None, Some(true)) => Answer::Error,
+        _ => return Err(invalid()),
+    };
+    action
+        .reply(&input.request_id, answer)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "STALE_CALLBACK"))?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Abort {
+    handle: String,
+    session_id: String,
+    run_id: Option<String>,
+}
+pub(super) async fn abort(
+    State(state): State<Bridge>,
+    Json(input): Json<Abort>,
+) -> ResponseResult<Json<Value>> {
+    let session = state.session(&input.handle)?;
+    if session.id != input.session_id {
+        return Err(invalid());
+    }
+    // An abort may arrive while the run is still awaiting the asynchronous route grant.
+    *session.pendingAbort.lock() = Some(input.run_id.clone());
+    if let Ok(action) = session.host.action(input.run_id.as_deref()) {
+        if let Some(id) = input.run_id {
+            tokio::select! {
+                _ = action.started.cancelled() => session.kernel.abort(&session.id,&id).await,
+                _ = action.finished.cancelled() => (),
+            }
+        } else {
+            action.stop.cancel();
+        }
+        action.finished.cancelled().await;
+    }
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Compact {
+    handle: String,
+    model: KernelModel,
+    instructions: Option<String>,
+    route: DesktopModelGrant,
+}
+pub(super) async fn compact(
+    State(state): State<Bridge>,
+    Json(input): Json<Compact>,
+) -> ResponseResult<Json<Value>> {
+    let session = state.session(&input.handle)?;
+    let model = state
+        .proxy
+        .bind(input.route, &session.workspace)
+        .await
+        .map_err(|error| {
+            let (status, code) = coda_kernel::transport::preflightFailure(&error);
+            Failure(status, code)
+        })?;
+    let action = Arc::new(Action::new(None, Arc::new(model), vec![], None).map_err(|_| invalid())?);
+    let session = state.activate(&input.handle, action.clone())?;
+    let guard = Running {
+        session: session.clone(),
+        finished: action.finished.clone(),
+    };
+    let command = CompactSession {
+        session_id: session.id.as_str().try_into().map_err(|_| invalid())?,
+        model: input.model,
+        instructions: input.instructions,
+    };
+    // A closed HTTP reader cannot drop the engine's compaction future mid-commit.
+    let result = tokio::spawn(async move {
+        let _guard = guard;
+        session.kernel.compact(command).await
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    Ok(Json(json!(result)))
+}
