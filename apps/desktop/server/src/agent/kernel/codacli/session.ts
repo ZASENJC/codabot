@@ -118,7 +118,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
   async function route(signal: AbortSignal) {
     if (!binding.resolveKernelRoute) throw new Error("当前模型没有受信的内核路由");
     const grant = await binding.resolveKernelRoute(signal);
-    if (grant.target.kind === "custom" && (!access.localOwner || grant.target.deviceAccess !== "localOwner")) {
+    if (grant.target.kind !== "online" && (!access.localOwner || grant.target.deviceAccess !== "localOwner")) {
       throw Object.assign(new Error("仅电脑本机主人可以使用自定义供应商模型"), { status: 403 });
     }
     return grant;
@@ -136,7 +136,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
       const names = new Set(activeTools);
       const descriptors = toolDescriptors(tools, names);
       return async (handle, signal) => {
-        events = hostEvents(binding.model, send);
+        events = hostEvents({ ...binding.model, protocol: grant.protocol }, send);
         const io = new AbortController();
         let activity = false;
         let stoppedAtTurn = false;
@@ -200,6 +200,9 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
         context.check(history, false);
         const instructions = `${compactionSystemPrompt}\n\n${checkpointFormat}`;
         return async handle => {
+          if (grant.target.kind === "magpie" && !isDeepStrictEqual(grant, await route(signal))) {
+            throw new Error("本轮模型授权发生变化，请重新发送");
+          }
           const result = await readReply(await kernelRequest("compact", { handle, model, instructions, route: grant }), kernelCommands.compactionResult);
           entryId = result.entryId;
         };

@@ -2,6 +2,7 @@ import type { HostModelBinding, HostModelDescription, HostKernelRoute } from "@c
 import { sessionThinkingLevel } from "@/agent/kernel/modelTransport";
 import type { ModelRetryUpdate } from "@/utils/ai";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
+import { magpieProviderId, resolveMagpieTextModel } from "@/utils/desktop/magpieBridge";
 import { desktopProjectSession } from "@/utils/desktop/manifest";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -39,6 +40,21 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
     async resolveKernelRoute(signal): Promise<HostKernelRoute> {
       const projectNow = await readDesktopProject(cwd, project.projectId);
       const custom = parseCustomModelKey(modelId);
+      if (custom?.providerId === magpieProviderId) {
+        if (isCloudRelayActive()) throw Object.assign(new Error("接力连接仅可使用当前登录账号有权限的模型"), { status: 403 });
+        const bridge = await resolveMagpieTextModel(modelId, magpieProviderId);
+        signal.throwIfAborted();
+        if (!bridge) throw Object.assign(new Error("Magpie 已断开或模型已移除，请重新选择"), { status: 409 });
+        const current = bridge.model;
+        const protocol = bridge.kernelProtocol;
+        if (!protocol) {
+          throw Object.assign(new Error("codacli 仅支持 Chat Completions 和 Messages。请在开发者设置中切回 pi 使用此 Magpie 模型。"), { status: 400 });
+        }
+        return { modelId, protocol, streaming: current.streaming, toolCalls: current.toolCalls,
+          reasoningLevels: modelThinkingLevels(current.reasoningLevels), contextWindow: current.contextWindow, maxOutputTokens: current.maxOutputTokens,
+          target: { kind: "magpie", providerId: magpieProviderId, deviceAccess: "localOwner",
+            bridge: { v1BaseUrl: bridge.v1BaseUrl, apiKey: bridge.apiKey, userAgent: bridge.headers["User-Agent"]! } } };
+      }
       const account = custom ? undefined : await desktopProjectSession(projectNow);
       const current = await findDesktopAiModel(projectNow, modelId, signal);
       if (!current?.streaming || current.modelId !== modelId || current.customProviderId !== custom?.providerId) {
