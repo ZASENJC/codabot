@@ -34,8 +34,12 @@ export function needsPromptCompaction(history: HostHistory, model: { modelId: st
   if (!last) return false;
   const boundary = manager.getBranch().findLast(entry => entry.type === "compaction");
   if (boundary && last.timestamp <= Date.parse(boundary.timestamp)) return false;
+  return exceedsCompactionThreshold(compactTokensBefore(history, liveSystem), model);
+}
+
+export function exceedsCompactionThreshold(tokens: number, model: { modelId: string; contextWindow: number }): boolean {
   const settings = SettingsManager.inMemory().getCompactionSettings({ provider: "newApi", id: model.modelId });
-  return shouldCompact(compactTokensBefore(history, liveSystem), model.contextWindow, settings);
+  return shouldCompact(tokens, model.contextWindow, settings);
 }
 
 // 压缩后先估算摘要与保留消息。只有最后一次有效用量仍属于当前投影、且之后未删除消息时才沿用它。

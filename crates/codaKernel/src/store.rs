@@ -18,6 +18,7 @@ struct RequestAudit {
     model: KernelModel,
     thinking: Option<String>,
     tokensBefore: Option<u64>,
+    purpose: crate::embedded::RequestPurpose,
     runId: Option<String>,
     definitions: Arc<Vec<crate::embedded::ToolDefinition>>,
     validators: Arc<HashMap<String, jsonschema::Validator>>,
@@ -53,6 +54,16 @@ impl Store {
     }
 }
 impl ModelTransport for Store {
+    fn before_request<'a>(
+        &'a self,
+        request: &'a ModelRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, anyhow::Result<crate::embedded::CompactionDecision>> {
+        Box::pin(async move {
+            self.checkSession(&request.session_id)?;
+            self.model.before_request(request, cancel).await
+        })
+    }
     fn preflight(&self, request: &ModelRequest) -> anyhow::Result<()> {
         self.checkSession(&request.session_id)?;
         if request.tools.len() > 256 {
@@ -97,6 +108,7 @@ impl ModelTransport for Store {
             definitions,
             validators,
             tokensBefore,
+            purpose: request.purpose,
         });
         Ok(())
     }
@@ -272,8 +284,8 @@ fn rows(entries: &[Entry], audit: &RequestAudit) -> Result<Vec<Value>> {
                 }
                 rows.push(messageRow(m)?);
             }
-            Entry::Usage(u) => rows.push(json!({"type":"usage","category":if audit.tokensBefore.is_some() {"compaction"} else {"model"},"model":audit.model,"usage":usage(*u)?})),
-            Entry::Compaction {summary} => rows.push(json!({"type":"compaction","summary":summary,"tokensBefore":audit.tokensBefore.ok_or(KernelError("MISSING_MODEL_AUDIT"))?,"metadata":{"kernel":{"tokensBeforeEstimated":true}}})),
+            Entry::Usage(u) => rows.push(json!({"type":"usage","category":if audit.purpose == crate::embedded::RequestPurpose::Compaction {"compaction"} else {"model"},"model":audit.model,"usage":usage(*u)?})),
+            Entry::Compaction {summary, tokens_before} => rows.push(json!({"type":"compaction","summary":summary,"tokensBefore":tokens_before.or(audit.tokensBefore).ok_or(KernelError("MISSING_MODEL_AUDIT"))?,"metadata":{"kernel":{"tokensBeforeEstimated":true}}})),
         }
     }
     Ok(rows)

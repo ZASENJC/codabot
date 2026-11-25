@@ -731,7 +731,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 [[package]]
 name = "coda"
 version = "0.2.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=eacd419d82aa31a3b587ab9364095f2b1acea398#eacd419d82aa31a3b587ab9364095f2b1acea398"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=b64bbbcc75ae1fdf660b02f26086570f9628a26e#b64bbbcc75ae1fdf660b02f26086570f9628a26e"
 dependencies = [
  "anyhow",
  "coda-protocol",
@@ -917,7 +917,7 @@ dependencies = [
 [[package]]
 name = "coda-protocol"
 version = "0.1.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=eacd419d82aa31a3b587ab9364095f2b1acea398#eacd419d82aa31a3b587ab9364095f2b1acea398"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=b64bbbcc75ae1fdf660b02f26086570f9628a26e#b64bbbcc75ae1fdf660b02f26086570f9628a26e"
 dependencies = [
  "serde",
  "serde_json",

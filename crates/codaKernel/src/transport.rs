@@ -357,7 +357,7 @@ impl DesktopModelTransport {
             .header("x-coda-model-request-id", &id)
             .header("idempotency-key", id)
             .header("x-coda-session-id", &req.session_id);
-        if req.run_id.is_none() {
+        if req.purpose == coda::embedded::RequestPurpose::Compaction {
             builder = builder.header("x-coda-compact", "1");
         }
         if self.anthropic() && payload.get("thinking").is_some() {

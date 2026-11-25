@@ -34,6 +34,7 @@ export function hostEvents(model: HostModelDescription, send: (event: HostSessio
   return {
     get last() { return last; }, get streaming() { return streaming; }, get error() { return error; },
     beginModel() { if (toolFinished) finish(); },
+    beginCompaction() { finish(toolFinished ? "toolUse" : "stop"); send({ type: "compaction_start", reason: "threshold" }); },
     delivered(input: QueuedInput) {
       finish(toolFinished ? "toolUse" : "stop");
       const timestamp = Date.now();
@@ -43,7 +44,7 @@ export function hostEvents(model: HostModelDescription, send: (event: HostSessio
       send({ type: "message_start", message });
       send({ type: "message_end", message });
     },
-    handle(event: KernelEvent) {
+    handle(event: Exclude<KernelEvent, { type: "compaction" }>) {
       switch (event.type) {
         case "start": return;
         case "text": case "thinking": {
@@ -91,7 +92,6 @@ export function hostEvents(model: HostModelDescription, send: (event: HostSessio
         }
         case "error": error = Object.assign(new Error(kernelErrorMessage(event.code, event.message || event.code)), { code: event.code }); return;
         case "retry": send({ type: "model_retry", attempt: event.attempt, code: event.code }); return;
-        case "compaction": send(event.active ? { type: "compaction_start" } : { type: "compaction_end", reason: "threshold" }); return;
         case "done": {
           if (event.reason !== "completed" && !error) error = new Error(event.reason === "aborted" ? "本次回复已停止" : "内核运行失败");
           finish(event.reason === "aborted" ? "aborted" : error ? "error" : "stop");

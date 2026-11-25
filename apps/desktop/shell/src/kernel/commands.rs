@@ -119,11 +119,22 @@ pub(super) struct Reply {
     run_id: String,
     request_id: String,
     approved: Option<bool>,
+    decision: Option<Decision>,
     #[serde(default, deserialize_with = "presentOverrides")]
     overrides: Option<Vec<ToolResultOverride>>,
     result: Option<KernelToolResult>,
     partial: Option<KernelToolResult>,
     error: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum Decision {
+    Continue,
+    Compact {
+        instructions: String,
+        #[serde(rename = "tokensBefore")]
+        tokens_before: u64,
+    },
 }
 // 缺少字段表示旧协议；显式的 null 不是合法覆盖列表。
 fn presentOverrides<'de, D: serde::Deserializer<'de>>(
@@ -145,17 +156,39 @@ pub(super) async fn reply(
         .action(Some(&input.run_id))
         .map_err(|_| Failure(StatusCode::CONFLICT, "STALE_RUN"))?;
     let answer = match (
+        input.decision,
         input.approved,
         input.overrides,
         input.result,
         input.partial,
         input.error,
     ) {
-        (Some(true), Some(overrides), None, None, None) => Answer::ToolResultOverrides(overrides),
-        (Some(value), None, None, None, None) => Answer::Approved(value),
-        (None, None, Some(value), None, None) => Answer::Result(result(value)),
-        (None, None, None, Some(value), None) => Answer::Partial(result(value)),
-        (None, None, None, None, Some(true)) => Answer::Error,
+        (None, Some(true), Some(overrides), None, None, None) => {
+            Answer::ToolResultOverrides(overrides)
+        }
+        (None, Some(value), None, None, None, None) => Answer::Approved(value),
+        (None, None, None, Some(value), None, None) => Answer::Result(result(value)),
+        (None, None, None, None, Some(value), None) => Answer::Partial(result(value)),
+        (None, None, None, None, None, Some(true)) => Answer::Error,
+        (Some(Decision::Continue), None, None, None, None, None) => {
+            Answer::Decision(coda_kernel::embedded::CompactionDecision::Continue)
+        }
+        (
+            Some(Decision::Compact {
+                instructions,
+                tokens_before,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ) if tokens_before <= 9_007_199_254_740_991 && instructions.len() <= 64 * 1024 => {
+            Answer::Decision(coda_kernel::embedded::CompactionDecision::Compact {
+                instructions,
+                tokens_before,
+            })
+        }
         _ => return Err(invalid()),
     };
     action
