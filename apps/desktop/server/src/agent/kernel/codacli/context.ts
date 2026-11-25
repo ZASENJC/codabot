@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import type { HostAgentSession, HostHistory } from "@coda/agent-kernel";
+import type { HostAgentSession, HostHistory, HostHistoryMessage } from "@coda/agent-kernel";
 import { readFile } from "@coda/file";
 import { parseFrontmatter } from "@/utils/skills/catalog";
 import { formatRuntimeContext, runtimeContextType } from "@/agent/runtime/codaExtension";
-import { memoryHistory } from "../history";
+import { kernelContentSchema, parseKernelInput, type KernelContent } from "@coda/contracts/kernelEvent";
 import { type SessionOptions, projectedMessages } from "../pi/session";
 
 export function unsupported(feature: string) {
@@ -12,6 +12,22 @@ export function unsupported(feature: string) {
 
 function sections(options: SessionOptions) {
   return options.resources.runtimeContext().map(s => s.trim()).filter(Boolean);
+}
+
+export type ToolResultOverride = { callId: string; content: KernelContent[] };
+const resultContent = kernelContentSchema.array();
+
+function changedToolResults(original: HostHistoryMessage[], projected: HostHistoryMessage[]): ToolResultOverride[] {
+  if (original.length !== projected.length) throw unsupported("改变消息数量的历史投影");
+  const overrides: ToolResultOverride[] = [];
+  for (const [index, before] of original.entries()) {
+    const after = projected[index];
+    if (isDeepStrictEqual(before, after)) continue;
+    if (before.role !== "toolResult" || after?.role !== "toolResult"
+      || !isDeepStrictEqual(before, { ...after, content: before.content })) throw unsupported("工具结果正文以外的历史改写");
+    overrides.push({ callId: before.toolCallId, content: parseKernelInput(resultContent, after.content) });
+  }
+  return overrides;
 }
 
 export function kernelContext(options: SessionOptions) {
@@ -32,17 +48,17 @@ export function kernelContext(options: SessionOptions) {
       options.history.appendCustomMessageEntry(runtimeContextType, formatRuntimeContext(runtime, true), false, { body: runtime.join("\n\n") });
       return prompt;
     },
-    check(history: HostHistory, checkResources: boolean) {
+    check(checkResources: boolean) {
       if (checkResources && (options.resources.systemPrompt() !== prompt || !isDeepStrictEqual(runtime, sections(options)))) throw unsupported("本轮变化的提示词与会话信息");
       for (const check of payloadChecks) check();
-      if (!transforms.length) return;
-      // 用本分支的内存副本评估裁剪、进度提示与 contextEdit，避免探测本身写入活动文件。
-      const shadow = memoryHistory(options.cwd, history.snapshot());
-      const leaf = history.getLeafId();
-      if (leaf) shadow.branch(leaf); else shadow.resetLeaf();
-      const original = projectedMessages(shadow);
-      const projected = transforms.reduce((messages, transform) => transform(messages, shadow), original);
-      if (!isDeepStrictEqual(original, projected)) throw unsupported("本轮历史裁剪或工具进度提示");
+    },
+    get hasTransforms() { return transforms.length > 0; },
+    toolResultOverrides(history: HostHistory) {
+      if (!transforms.length) return [];
+      const original = projectedMessages(history);
+      // 插件即便就地修改输入，也不能修改历史引用或掩盖差异；宿主轨迹则经真实 history 的 pending 队列保存。
+      const projected = transforms.reduce((messages, transform) => transform(messages, history), structuredClone(original));
+      return changedToolResults(original, projected);
     },
   };
 }
