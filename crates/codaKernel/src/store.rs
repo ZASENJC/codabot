@@ -85,13 +85,11 @@ impl ModelTransport for Store {
             }
             return Err(error);
         }
-        // 显式压缩的最后一条是摘要指令；tokensBefore 仅估算此前的模型投影，绝不用于额度或准入。
-        let tokensBefore = request.run_id.is_none().then(|| {
-            request
-                .messages
-                .split_last()
-                .map_or(0, |(_, history)| history.iter().map(estimateTokens).sum())
-        });
+        // 统计来自受信宿主的当前分支，与生成摘要的无工具请求有不同的系统提示和历史。
+        let tokensBefore = match *self.operation.lock() {
+            Operation::Compact(tokens) if request.run_id.is_none() => Some(tokens),
+            _ => None,
+        };
         *self.audit.lock() = Some(RequestAudit {
             model: c3Model(&request.model)?,
             thinking: request.settings.thinking_level.clone(),
@@ -127,44 +125,12 @@ impl ModelTransport for Store {
         })
     }
 }
-// 与宿主估计口径一致，按 UTF-16 长度和每图 4800 字符估算，每条消息分别向上取整。
-fn estimateTokens(message: &Message) -> u64 {
-    let len = |s: &str| s.encode_utf16().count() as u64;
-    let chars = match message {
-        Message::Custom(crate::embedded::CustomMessage { content, .. })
-        | Message::User { content }
-        | Message::System { content }
-        | Message::Tool {
-            result: crate::embedded::ToolResult { content, .. },
-            ..
-        } => content
-            .iter()
-            .map(|p| match p {
-                Content::Text { text } => len(text),
-                Content::Image { .. } => 4800,
-            })
-            .sum(),
-        Message::Assistant { blocks }
-        | Message::Aborted {
-            partial: blocks, ..
-        } => blocks
-            .iter()
-            .map(|p| match p {
-                Block::Text { text } | Block::Thinking { text } => len(text),
-                Block::Image { .. } => 4800,
-                Block::ToolCall { call } => len(&call.name) + len(&json!(call.args).to_string()),
-            })
-            .sum(),
-        Message::Summary { text } => len(text),
-    };
-    (chars * 2).div_ceil(7)
-}
 impl SessionStore for Store {
     fn load<'a>(&'a self, id: &'a str) -> BoxFuture<'a, anyhow::Result<Snapshot>> {
         Box::pin(async move {
             self.checkSession(id)?;
             let record = self.record.clone();
-            let compact = matches!(*self.operation.lock(), Operation::Compact);
+            let compact = matches!(*self.operation.lock(), Operation::Compact(_));
             let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
                 let rec = record.lock();
                 Ok(Snapshot {

@@ -301,7 +301,14 @@ impl Kernel {
             finished.cancelled().await;
         }
     }
-    pub async fn compact(&self, input: CompactSession) -> Result<CompactionResult> {
+    pub async fn compact(
+        &self,
+        input: CompactSession,
+        tokensBefore: u64,
+    ) -> Result<CompactionResult> {
+        if tokensBefore > 9_007_199_254_740_991 {
+            return Err(KernelError("INVALID_CONTEXT_TOKENS"));
+        }
         let rt = tokio::runtime::Handle::try_current().map_err(|_| KernelError("NO_RUNTIME"))?;
         let session = self.opened(&input.session_id)?;
         let model = modelKey(&input.model)?;
@@ -310,7 +317,7 @@ impl Kernel {
             if !matches!(*operation, Operation::Idle) {
                 return Err(KernelError("SESSION_BUSY"));
             }
-            *operation = Operation::Compact;
+            *operation = Operation::Compact(tokensBefore);
             CompactScope(session.operation.clone())
         };
         // 请求方离开时，仍持有注册记录直到上游摘要和 CAS 完成。

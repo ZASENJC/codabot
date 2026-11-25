@@ -1,8 +1,31 @@
 import { estimateTokens, getLastAssistantUsage, SessionManager } from "@earendil-works/pi-coding-agent";
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import type { HostHistory, HostHistoryRow } from "@coda/agent-kernel";
 import { calculateContextTokens } from "@/agent/runtime/context";
 
 const managers = new WeakMap<HostHistory, SessionManager>();
+
+// 沿用 pi 1.5 的 estimateProjectedContextTokens。原生 usage 已在 projectSession 按助手行归并。
+export function compactTokensBefore(history: HostHistory, liveSystem: () => { content: string; toolChars: number }): number {
+  const manager = unwrapHistory(history);
+  const branch = manager.getBranch();
+  const barrier = branch.findLastIndex(entry => entry.type === "context_edit" || entry.type === "compaction");
+  const usage = getLastAssistantUsage(branch.slice(barrier + 1));
+  const { messages } = manager.buildSessionProjection();
+  const index = usage ? messages.findLastIndex(message => message.role === "assistant" && message.usage === usage) : -1;
+  if (usage && index >= 0) {
+    return messages.slice(index + 1).reduce((sum, m) => sum + estimateTokens(m), calculateContextTokens(usage));
+  }
+  const system = getCurrentSystemMessage(messages.filter(m => m.role === "system"));
+  let systemTokens: number;
+  if (system) systemTokens = estimateTokens(system);
+  else {
+    // 纯原生分支只保存对话正文，使用宿主当前的系统提示与工具声明补全首次估算。
+    const { content, toolChars } = liveSystem();
+    systemTokens = Math.ceil((content.length + toolChars) / 4);
+  }
+  return messages.reduce((sum, m) => m.role === "system" ? sum : sum + estimateTokens(m), systemTokens);
+}
 
 // 压缩后先估算摘要与保留消息。只有最后一次有效用量仍属于当前投影、且之后未删除消息时才沿用它。
 function contextTokens(manager: SessionManager): number {
