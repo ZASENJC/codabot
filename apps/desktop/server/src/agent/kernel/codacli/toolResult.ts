@@ -41,7 +41,8 @@ export async function packFinalToolResult(cwd: string, value: HostToolResult, si
     content.push({ type: "text", text: saved.text });
     images.push({ index, reference: saved.codaImage });
   }
-  return packResult({ ...value, content }, images);
+  // 与 pi 的 afterToolCall 一致：正文已改成附件引用，原 structuredContent 仍可能携带整张图。
+  return packResult({ ...value, content, structuredContent: undefined }, images);
 }
 
 export function packHostToolResult(value: HostToolResult) { return packResult(value); }
