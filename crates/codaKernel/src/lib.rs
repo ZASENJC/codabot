@@ -10,4 +10,5 @@ pub mod transport;
 
 pub use coda::embedded;
 pub use kernel::{Kernel, KernelError};
+pub use run::RunFrame;
 pub use session::SessionFile;

@@ -209,7 +209,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 **前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
 
-**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `f67ca7e21a9780b507f13482c0222d08d1c1126d`。该提交在 `dd90bc8f` 之上，让嵌入模式把宿主返回的错误工具结果交给模型继续。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
+**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `eacd419d82aa31a3b587ab9364095f2b1acea398`。该提交提供回合内的插话队列，并在每次请求前读取当前工具集。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
 
 **前置 B 已完成。** NoHumanCode 提供只编入内核的 `EmbeddedEngine`，由宿主注入模型传输、工具审查与执行、会话存储。Windows x64、macOS arm64、Linux x64 和 Android arm64 均已构建，Android 尚无真机运行记录。
 
@@ -240,6 +240,10 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 **工具结果与异常（2026-11-26）。** Bun 在首次脱敏前，按 pi 写盘的 JSON 语义为工具的 `details`、`structuredContent` 取快照。对象中的 `undefined` 字段省略，数组中的空位或 `undefined` 变为 `null`，`Date` 按 `toJSON` 输出。C3 对实际传输的快照仍执行严格校验；循环引用、BigInt 等无法序列化的结果，以及非法 Unicode 等不合契约的数据，均以可读原因拒绝。这样 `memory.add` 和有命中的 `memory.search` 能把已完成的操作及结果回传。
 
 通过宿主审查的工具在执行中抛出普通异常时，回调返回带脱敏错误正文的 `isError: true` 工具结果。授权与调用不符、无效进度、取消和控制通道故障仍按宿主失败处理。固定内核自 `f67ca7e2` 起保存错误结果并交给模型继续；取消、宿主回调失败、审查拒绝及请求与事件上限仍结束本轮。安装版（构建 `d8cb7a14`，Magpie `workbuddy/deepseek-v4.1-flash`）实测 5 次模型请求：记忆新增、命中检索与标为失效三次工具调用均把结果交回模型；故意缺 `id` 的 `update` 报错交回模型后，模型复述报错并正常结束本轮。
+
+**回合中的插话和工具刷新（2026-11-26）。** 用户追加的文字、群聊发言与子会话报告按到达顺序进入同一个运行队列。pi 默认每次投递一条，Coda 主聊天把 pi 的 `steeringMode` 设为 `all`；codacli 固定在请求边界选取当时的整批消息。整批通过预检并原子落盘后，宿主才收到逐条投递事件。自定义消息保留名称、显示标志与详情，只有正文进入模型。结束或取消时，宿主按原顺序取回未投递的文字和自定义消息，沿用现有会话收尾路径保存。正在排队的消息只在内存中，进程退出前尚未交还的余项没有跨进程恢复保证。
+
+回合中的 `setActiveTools()` 更新本次运行的工具声明。下一次请求按新集合校验名称与参数；宿主在审查和实际执行时均核对启用状态。隔离会话用产品 Bun 会话入口、Rust Router 和本机 Magpie Chat 模型实发 8 次。用户插话与子会话报告各 2 次：实发请求正文包含相应随机码，模型答回该码，各只有一次投递与一条归档。插话后立即取消用 1 次：取回一条用户文字，第二次清空为空。加载工具组用 3 次：`loadTools` 后下一次请求首次声明 `readCode`，模型成功调用并答回工具结果。未点验安装版群聊页面，也未对进程退出或写回执中断注入故障。
 
 **工具进度提示与裁剪（2026-11-26）。** Coda 在一轮工具调用满 3 步或耗时达到 15 秒后，按现有规则为工具结果追加进度提示；长上下文沿用 pi 的早期工具输出裁剪边界。codacli 在 `beforeModel` 读取当前分支，复用同一套投影，将 `codaToolProgressNote`、`codaPrune` 经运行中的宿主队列保存。Rust 只按唯一调用 ID 替换本次请求副本的工具正文，重新预检后出站。归档保留原始工具结果，重开会话时重用已保存的提示和边界。对话投影增删、重新排序消息或修改工具正文以外的字段时仍报 `KERNEL_CONTEXT_UNSUPPORTED`。显式压缩沿用选定分支的原文。
 
@@ -272,7 +276,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 M3 第三轮审查发现的 Rust 断连 P1 已修复。Bun 的私有回调流断开或宿主排空时，Rust 按运行 ID 取消引擎，持有会话直到引擎写完终态。macOS 隔离验证分别在 `beforeModel` 等待、收到模型文本、工具子进程执行时强杀 Bun，另测关闭私有流和主动调用换代排空。五份归档均恰有一条匹配运行 ID 的 `metadata.kernel.stopReason="aborted"`，通过 `sessionEntrySchema` 和父链校验；模型流保留部分输出，执行中的工具留有匹配的错误结果，终端助手与子进程均已退出。新一代 Rust 宿主和 Bun 重开五份归档后均答回原会话的随机验证词。本机 Magpie 共 7 次模型 POST，故障轮 2 次、重开续写 5 次。验证使用产品 Rust Router、模型代理和临时 Bun 客户端，未覆盖安装版界面的停服与自动重启。
 
-图片输入按 pi 的估值每张计 1200 token；Magpie 仅放行桥接声明 `vision: true` 的模型。工具读图与截图复用 pi 的 `saveAgentImage` 保存原图和发送版本（最长边 2048、目标 1 MiB）。Chat 在同批工具结果后追加图片，Messages 在对应工具结果内携图。内联图片累计 20 MiB、请求 32 MiB 的限制分别执行。账号模型图像输入需要先在 SSO 登记能力；当前对含图回合提示切回 pi。普通离线供应商未声明图像输入时同样在出站前提示。需要运行中插话、当轮更换工具集或工具正文以外的模型上下文改写时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
+图片输入按 pi 的估值每张计 1200 token；Magpie 仅放行桥接声明 `vision: true` 的模型。工具读图与截图复用 pi 的 `saveAgentImage` 保存原图和发送版本（最长边 2048、目标 1 MiB）。Chat 在同批工具结果后追加图片，Messages 在对应工具结果内携图。内联图片累计 20 MiB、请求 32 MiB 的限制分别执行。账号模型图像输入需要先在 SSO 登记能力；当前对含图回合提示切回 pi。普通离线供应商未声明图像输入时同样在出站前提示。需要对工具正文以外的既有模型上下文作改写时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
 
 macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。该轮 macOS 另以全新 Git 缓存从 `Waitforw1nd/NoHumanCode` 按完整 SHA 获取成功。切换到 fork 的 Coda 提交 `a778d1a6` 在 `Windows 构建机` 重新通过冻结安装、SDK 准备和全仓类型检查；系统 Git 能读到 fork 分支头 `dd90bc8f`，但传输对象包时返回 `curl 18`、`early EOF`，`cargo build --locked` 以 101 退出，未进入 Rust 编译。本轮 macOS 冷缓存同样在获取 fork 对象包时遇到 `curl 18` 和 `early EOF`，已停止自动重试。远端分支头和 GitHub 源码树已核对，直接从 fork 完成 Cargo 解析与原生编译仍待验证。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
 

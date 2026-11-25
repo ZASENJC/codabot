@@ -18,5 +18,5 @@ export interface AgentKernel {
 
 export type { HostToolDefinition, HostToolExecutionContext, HostToolResult } from "./tool";
 export type { HostHistory, HostHistoryMessage, HostHistoryEntry, HostHistoryRow } from "./history";
-export type { HostAgentSession, HostPromptContext, HostSessionEvent } from "./session";
+export type { QueuedInput, HostAgentSession, HostPromptContext, HostSessionEvent } from "./session";
 export type * from "./model";
