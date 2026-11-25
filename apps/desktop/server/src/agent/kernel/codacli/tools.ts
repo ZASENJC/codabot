@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
+import { randomUUID } from "node:crypto";
+import { readAgentImage, saveAgentImage } from "@/agent/runtime/imageAttachments";
 import { kernelCommands, parseKernelInput } from "@coda/contracts/kernelEvent";
 import type { HostToolDefinition, HostToolExecutionContext, HostToolResult } from "@coda/agent-kernel";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
@@ -116,6 +118,16 @@ export function toolCallbacks(input: {
         value = executionError(cause);
       }
       toolSignal.throwIfAborted();
+      if (value.content.some(part => part.type === "image")) {
+        const content: HostToolResult["content"] = [];
+        const observation = randomUUID();
+        for (const [index, part] of value.content.entries()) {
+          if (part.type === "text") { content.push(part); continue; }
+          const saved = await saveAgentImage(input.context.cwd, part, `tool:${observation}:${index}`, toolSignal);
+          content.push({ type: "text", text: saved.text }, await readAgentImage(input.context.cwd, saved.codaImage, toolSignal));
+        }
+        value = { ...value, content };
+      }
       final = { result: packHostToolResult(value) };
       batchTermination.push(value.terminate === true);
     } catch (cause) {
