@@ -116,7 +116,7 @@ pub(crate) enum Operation {
         finished: crate::embedded::CancellationToken,
         inputError: Option<KernelError>,
     },
-    Compact,
+    Compact(u64),
 }
 pub(crate) struct OpenSession {
     pub record: Arc<Mutex<Record>>,

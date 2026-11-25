@@ -8,6 +8,7 @@ import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { checkpointFormat, compactionSystemPrompt } from "@/agent/runtime/codaExtension";
 import { beginCodacliTurn, codacliHistoryBytes, ensureCodacliHistory, finishCodacliTurn, invalidateCodacliMemory, refreshCodacliHistory } from "../history";
 import type { SessionOptions } from "../pi/session";
+import { compactTokensBefore } from "../pi/history";
 import { channelError, digestResult, kernelCommand, kernelErrorMessage, kernelFrames, kernelRequest, openResult, readReply, snapshotResult } from "./control";
 import { expandSkill, kernelContext, unsupported } from "./context";
 import { steeringQueue, decodeInput } from "./steering";
@@ -226,7 +227,11 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
           if (grant.target.kind === "magpie" && !isDeepStrictEqual(grant, await route(signal))) {
             throw new Error("本轮模型授权发生变化，请重新发送");
           }
-          const result = await readReply(await kernelRequest("compact", { handle, model, instructions, route: grant }), kernelCommands.compactionResult);
+          const tokensBefore = compactTokensBefore(history, () => ({
+            content: options.resources.systemPrompt(),
+            toolChars: activeTools.size ? JSON.stringify(toolDescriptors(tools, activeTools)).length : 0,
+          }));
+          const result = await readReply(await kernelRequest("compact", { handle, model, instructions, tokensBefore, route: grant }), kernelCommands.compactionResult);
           entryId = result.entryId;
         };
       });

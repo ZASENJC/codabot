@@ -200,6 +200,7 @@ pub(super) async fn abort(
 #[serde(deny_unknown_fields)]
 pub(super) struct Compact {
     handle: String,
+    tokensBefore: u64,
     model: KernelModel,
     instructions: Option<String>,
     route: DesktopModelGrant,
@@ -231,7 +232,7 @@ pub(super) async fn compact(
     // A closed HTTP reader cannot drop the engine's compaction future mid-commit.
     let result = tokio::spawn(async move {
         let _guard = guard;
-        session.kernel.compact(command).await
+        session.kernel.compact(command, input.tokensBefore).await
     })
     .await
     .map_err(|_| unavailable())??;
