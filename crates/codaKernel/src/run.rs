@@ -223,16 +223,16 @@ impl Kernel {
                         && let Some(error) = inputError.take()
                     {
                         *code = error.0.to_owned();
-                        *message = if error.0 == "MODEL_CONTEXT_LIMIT" {
-                            "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型。".to_owned()
-                        } else if error.0 == "MODEL_THINKING_BUDGET" {
-                            "剩余输出预算不足以启用思考。请关闭思考、压缩对话或提高输出上限。".to_owned()
-                        } else if error == crate::transport::missingVisionBudget {
-                            "所选模型尚未声明图像 token 计量上界，无法发送含图片或工具截图的回合"
-                                .to_owned()
-                        } else {
-                            code.clone()
-                        };
+                        *message = match error.0 {
+                            "MODEL_CONTEXT_LIMIT" => "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型。",
+                            "MODEL_THINKING_BUDGET" => "剩余输出预算不足以启用思考。请关闭思考、压缩对话或提高输出上限。",
+                            "MODEL_ACCOUNT_VISION" => "账号模型目录尚未声明图像输入，含图片的对话请在开发者设置中切回 pi。",
+                            "MODEL_VISION_UNSUPPORTED" => "所选模型未声明图像输入能力，请选择支持图片的模型或新建纯文字对话。",
+                            "MODEL_IMAGE_FORMAT" => "该格式不能作为模型图片输入，请改用 PNG、JPEG、WebP 或 GIF。",
+                            "MODEL_IMAGES_TOO_LARGE" => "本轮图片超过请求大小上限，请减少图片或新建对话。",
+                            "MODEL_IMAGE_ROLE" => "仅支持用户消息或工具结果中的图片。",
+                            _ => error.0,
+                        }.to_owned();
                     }
                     event(next)
                 });
