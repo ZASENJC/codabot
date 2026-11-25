@@ -288,12 +288,7 @@ pub(crate) fn messages(record: &Record, compacting: bool) -> Result<Vec<Message>
         if row.kind == "custom"
             && matches!(
                 row.name.as_deref(),
-                Some(
-                    "codaImageAttachment"
-                        | "codaImageOffload"
-                        | "codaToolProgressNote"
-                        | "codaPrune"
-                )
+                Some("codaImageAttachment" | "codaImageOffload")
             )
         {
             return Err(KernelError("UNSUPPORTED_HOST_PROJECTION"));

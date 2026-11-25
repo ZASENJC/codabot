@@ -2,33 +2,42 @@ use anyhow::{Result, anyhow, bail, ensure};
 use coda_contracts::{KernelContent, KernelToolResult, ToolDescriptor};
 use coda_kernel::embedded::{self as e, BoxFuture, CancellationToken};
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub type Frames = mpsc::Sender<Value>;
 
-pub enum Answer {
+pub(super) enum Answer {
     Approved(bool),
+    ToolResultOverrides(Vec<ToolResultOverride>),
     Partial(e::ToolResult),
     Result(e::ToolResult),
     Error,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ToolResultOverride {
+    call_id: String,
+    content: Vec<KernelContent>,
+}
+
+fn content(item: KernelContent) -> e::Content {
+    match item {
+        KernelContent::Text { text } => e::Content::Text { text },
+        KernelContent::Image { data, mime_type } => e::Content::Image {
+            data: data.into(),
+            mime_type,
+        },
+    }
+}
+
 pub fn result(input: KernelToolResult) -> e::ToolResult {
     e::ToolResult {
-        content: input
-            .content
-            .into_iter()
-            .map(|item| match item {
-                KernelContent::Text { text } => e::Content::Text { text },
-                KernelContent::Image { data, mime_type } => e::Content::Image {
-                    data: data.into(),
-                    mime_type,
-                },
-            })
-            .collect(),
+        content: input.content.into_iter().map(content).collect(),
         details: input.details.0,
         is_error: input.is_error.unwrap_or(false),
     }
@@ -77,7 +86,7 @@ impl Action {
         })
     }
 
-    pub async fn reply(&self, request: &str, answer: Answer) -> Result<()> {
+    pub(super) async fn reply(&self, request: &str, answer: Answer) -> Result<()> {
         let tx = self
             .pending
             .lock()
@@ -194,6 +203,52 @@ impl e::ToolHost for Host {
     }
 }
 
+// 仅修改此次出站的副本。按请求中的工具调用 ID 查找，拒绝缺失或有歧义的目标。
+fn projectToolResults(
+    request: &e::ModelRequest,
+    overrides: Vec<ToolResultOverride>,
+) -> Result<e::ModelRequest> {
+    ensure!(
+        overrides.len() <= 4000 && overrides.len() <= request.messages.len(),
+        "TOO_MANY_TOOL_RESULT_OVERRIDES"
+    );
+    let mut targets = HashMap::new();
+    for (index, message) in request.messages.iter().enumerate() {
+        if let e::Message::Tool { call_id, .. } = message {
+            ensure!(
+                targets.insert(call_id.as_str(), index).is_none(),
+                "AMBIGUOUS_TOOL_RESULT"
+            );
+        }
+    }
+    let mut projected = request.clone();
+    let mut bytes = 0;
+    for item in overrides {
+        let index = targets
+            .remove(item.call_id.as_str())
+            .ok_or_else(|| anyhow!("UNKNOWN_OR_DUPLICATE_TOOL_RESULT"))?;
+        ensure!(item.content.len() <= 1024, "TOO_MANY_TOOL_RESULT_BLOCKS");
+        bytes += item.call_id.len()
+            + item
+                .content
+                .iter()
+                .map(|block| match block {
+                    KernelContent::Text { text } => text.len(),
+                    KernelContent::Image { data, mime_type } => data.len() + mime_type.len(),
+                })
+                .sum::<usize>();
+        ensure!(
+            bytes <= coda_core::model::maxModelBodyBytes,
+            "TOOL_RESULT_OVERRIDES_TOO_LARGE"
+        );
+        let e::Message::Tool { result, .. } = &mut projected.messages[index] else {
+            bail!("INVALID_TOOL_RESULT_TARGET")
+        };
+        result.content = item.content.into_iter().map(content).collect();
+    }
+    Ok(projected)
+}
+
 impl e::ModelTransport for Host {
     fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
         self.action(request.run_id.as_deref())?
@@ -208,17 +263,22 @@ impl e::ModelTransport for Host {
     ) -> BoxFuture<'a, Result<e::ModelReply>> {
         Box::pin(async move {
             let action = self.action(request.run_id.as_deref())?;
-            if let Some(id) = &request.run_id {
+            let projected = if let Some(id) = &request.run_id {
                 let frame =
                     json!({"callback":"beforeModel","sessionId":request.session_id,"runId":id});
-                ensure!(
-                    matches!(
-                        action.callback(frame, None, cancel.clone()).await?,
-                        Answer::Approved(true)
-                    ),
-                    "MODEL_NOT_APPROVED"
-                );
-            }
+                match action.callback(frame, None, cancel.clone()).await? {
+                    Answer::Approved(true) => None,
+                    Answer::ToolResultOverrides(overrides) => {
+                        let projected = projectToolResults(request, overrides)?;
+                        action.model.preflight(&projected)?;
+                        Some(projected)
+                    }
+                    _ => bail!("MODEL_NOT_APPROVED"),
+                }
+            } else {
+                None
+            };
+            let request = projected.as_ref().unwrap_or(request);
             let requestCancel = cancel.child_token();
             let response = action.model.complete(request, emit, requestCancel.clone());
             tokio::pin!(response);

@@ -4,6 +4,7 @@ import type { HostToolDefinition, HostToolExecutionContext, HostToolResult } fro
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { hasProductReview, authorizeProductTool, reviewTools } from "@/utils/bot/review";
 import { redactSecrets } from "@/utils/mcp/redaction";
+import type { ToolResultOverride } from "./context";
 import { InvalidHostToolResult, prepareHostToolResult, packHostToolResult } from "./toolResult";
 import { channelError, kernelCommand, kernelErrorMessage, type Callback } from "./control";
 
@@ -39,7 +40,7 @@ export function toolDescriptors(tools: Map<string, HostToolDefinition>, names: R
 
 export function toolCallbacks(input: {
   sessionId: string; runId: string; handle: string; signal: AbortSignal; context: HostToolExecutionContext;
-  beforeModel(signal: AbortSignal, terminate: boolean): Promise<boolean>;
+  beforeModel(signal: AbortSignal, terminate: boolean): Promise<ToolResultOverride[] | false>;
   activeTool(name: string): HostToolDefinition | undefined; fail(cause: unknown): void;
 }) {
   type Permit = { call: Extract<Callback, { call: unknown }>["call"]; tool: HostToolDefinition; invoke: Awaited<ReturnType<typeof authorizeProductTool>> };
@@ -54,16 +55,17 @@ export function toolCallbacks(input: {
     const { requestId, sessionId, runId } = frame;
     const reply = (fields: object) => kernelCommand("reply", { handle: input.handle, requestId, runId, sessionId, ...fields });
     if (frame.callback === "beforeModel") {
-      let allowed = false;
+      let overrides: ToolResultOverride[] | false = false;
       try {
         signal.throwIfAborted();
         const terminate = batchTermination.length > 0 && batchTermination.every(Boolean);
         batchTermination = [];
-        allowed = await input.beforeModel(signal, terminate);
+        overrides = await input.beforeModel(signal, terminate);
         signal.throwIfAborted();
       }
       catch (cause) { failure = cause instanceof Error ? cause : new Error("模型请求未获授权"); }
-      await reply({ approved: allowed && !signal.aborted });
+      await reply(overrides === false || signal.aborted ? { approved: false }
+        : { approved: true, ...(overrides.length ? { overrides } : {}) });
       return;
     }
     const { call } = frame;
