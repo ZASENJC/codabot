@@ -58,22 +58,26 @@ pub(super) async fn run(
         session: session.clone(),
         finished: action.finished.clone(),
     };
-    let mut events = session.kernel.run(
+    let (mut events, turnInput) = session.kernel.run(
         &session.id,
         input.options,
         NonZeroU16::new(64).expect("positive request limit"),
     )?;
+    *session.input.lock() = Some((id.clone(), turnInput));
     action.started.cancel();
     tokio::spawn(async move {
         let mut guard = Some(guard);
         let forward = async {
             while let Some(event) = events.recv().await {
-                let done = matches!(event, KernelEvent::Done { .. });
+                let done = matches!(
+                    event,
+                    coda_kernel::RunFrame::Event(KernelEvent::Done { .. })
+                );
                 if done {
                     drop(guard.take());
                 }
                 // A send can lose the reader between the two select polls.
-                if tx.send(json!({"event":event})).await.is_err() {
+                if tx.send(json!(event)).await.is_err() {
                     return false;
                 }
                 if done {

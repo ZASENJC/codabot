@@ -1,4 +1,4 @@
-import type { HostSessionEvent, HostModelDescription } from "@coda/agent-kernel";
+import type { HostSessionEvent, HostModelDescription, HostHistoryMessage, QueuedInput } from "@coda/agent-kernel";
 import type { AiAssistantMessage, AiUsage } from "@coda/contracts/ai";
 import { kernelErrorMessage } from "./control";
 import { unpackHostToolResult } from "./toolResult";
@@ -34,6 +34,15 @@ export function hostEvents(model: HostModelDescription, send: (event: HostSessio
   return {
     get last() { return last; }, get streaming() { return streaming; }, get error() { return error; },
     beginModel() { if (toolFinished) finish(); },
+    delivered(input: QueuedInput) {
+      finish(toolFinished ? "toolUse" : "stop");
+      const timestamp = Date.now();
+      const message: HostHistoryMessage = "text" in input
+        ? { role: "user", content: [{ type: "text", text: input.text }], timestamp }
+        : { role: "custom", ...input, timestamp };
+      send({ type: "message_start", message });
+      send({ type: "message_end", message });
+    },
     handle(event: KernelEvent) {
       switch (event.type) {
         case "start": return;

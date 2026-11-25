@@ -10,6 +10,7 @@ import { beginCodacliTurn, codacliHistoryBytes, ensureCodacliHistory, finishCoda
 import type { SessionOptions } from "../pi/session";
 import { channelError, digestResult, kernelCommand, kernelErrorMessage, kernelFrames, kernelRequest, openResult, readReply, snapshotResult } from "./control";
 import { expandSkill, kernelContext, unsupported } from "./context";
+import { steeringQueue, decodeInput } from "./steering";
 import { hostEvents } from "./events";
 import { productTools, toolCallbacks, toolDescriptors } from "./tools";
 
@@ -38,6 +39,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
   const sessionId = history.getSessionId();
   const tools = productTools(options.tools, cwd, options.question);
   let activeTools = new Set(tools.keys());
+  const queue = steeringQueue();
   const listeners = new Set<(event: HostSessionEvent) => void>();
   const send = (event: HostSessionEvent) => { for (const listener of listeners) listener(event); };
   const context = kernelContext(options);
@@ -109,7 +111,10 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
             }
           }
         } finally {
-          try { await kernelCommand("close", { handle: op.handle }); }
+          try {
+            if (op.runId) await queue.clear(true);
+            await kernelCommand("close", { handle: op.handle });
+          }
           catch (cause) { if (unavailableMemory.has(history)) throw memoryFailure(cause); throw cause; }
         }
       } catch (cause) {
@@ -139,9 +144,9 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
       await ensureCodacliHistory(history, cwd);
       const command = parseKernelInput(kernelCommands.runOptions, { runId, model, systemPrompt: context.prepare(), content: [{ type: "text", text: content }],
         thinkingLevel: binding.requestedThinkingLevel, contextWindow: binding.model.contextWindow, maxOutputTokens: binding.model.maxOutputTokens });
-      const names = new Set(activeTools);
-      const descriptors = toolDescriptors(tools, names);
       return async (handle, signal) => {
+        const initialTools = activeTools;
+        const descriptors = toolDescriptors(tools, initialTools);
         events = hostEvents({ ...binding.model, protocol: grant.protocol }, send);
         const io = new AbortController();
         let activity = false;
@@ -151,7 +156,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
         const endActivity = () => { if (activity) { activity = false; options.requestActivity?.end(); } };
         const callbacks = toolCallbacks({ handle, sessionId, runId, signal: AbortSignal.any([signal, io.signal]),
           context: { cwd, mode: "rpc", hasUI: false, model: { id: binding.model.modelId, input: ["text", "image"] }, sessionManager: { getSessionId: () => sessionId } },
-          activeTool: name => activeTools.has(name) && names.has(name) ? tools.get(name) : undefined,
+          activeTool: name => activeTools.has(name) ? tools.get(name) : undefined,
           fail: error => io.abort(error),
           beforeModel: async (signal, terminate) => {
             events.beginModel();
@@ -160,22 +165,28 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
             signal.throwIfAborted();
             if (terminate || options.stopAfterTurn?.()) { stoppedAtTurn = true; return false; }
             if (!isDeepStrictEqual(grant, await route(signal))) throw new Error("本轮模型授权发生变化，请重新发送");
-            if (!isDeepStrictEqual(names, activeTools)) throw unsupported("本轮变化的工具列表");
             if (!memory) refreshCodacliHistory(history);
             else {
               const { jsonl } = await readReply(await kernelRequest("snapshot", { handle }, signal), snapshotResult);
               refreshCodacliHistory(history, undefined, new TextEncoder().encode(jsonl));
             }
             context.check(true);
-            const overrides = await context.toolResultOverrides(history, descriptors, grant, signal);
+            const overrides = await context.toolResultOverrides(history, toolDescriptors(tools, activeTools), grant, signal);
             signal.throwIfAborted();
             return overrides;
           },
         });
         try {
           const response = await kernelRequest("run", { handle, options: command, tools: descriptors, route: grant }, io.signal);
+          await queue.bind({ handle, sessionId, runId });
+          if (initialTools !== activeTools) await queue.updateTools(toolDescriptors(tools, activeTools));
           for await (const frame of kernelFrames(response)) {
             if (terminal) throw channelError("内核结束后继续发送了事件");
+            if ("inputDelivered" in frame) {
+              if (!memory) refreshCodacliHistory(history);
+              events.delivered(decodeInput(frame.inputDelivered));
+              continue;
+            }
             if ("cancel" in frame) { callbacks.cancel(frame.cancel); continue; }
             if ("callback" in frame) {
               if (frame.callback !== "beforeModel") endActivity();
@@ -234,11 +245,28 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     prompt, compact, abort,
     abortCompaction() { if (active?.runId === null) void abort().catch(error => console.error("内核压缩取消失败", error)); },
     dispose() { disposed = true; listeners.clear(); if (active) void abort().catch(error => console.error("内核会话关闭失败", error)); },
-    async steer() { throw unsupported("回复进行中的插话"); },
-    async sendCustomMessage() { throw unsupported("回复进行中的协作投递"); },
-    hasQueuedCustomMessage: () => false, getSteeringMessages: () => [], clearQueue: () => ({ steering: [], followUp: [] }),
+    async steer(text) {
+      if (disposed) throw new Error("内核会话已关闭");
+      await queue.enqueue({ text: await expandSkill(text, options, true, options.signal ?? new AbortController().signal) });
+    },
+    async sendCustomMessage(message) {
+      if (disposed) throw new Error("内核会话已关闭");
+      if (active?.runId) await queue.enqueue(message);
+      else history.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+    },
+    hasQueuedCustomMessage: async type => (await queue.pending()).some(m => "customType" in m && m.customType === type),
+    getSteeringMessages: async () => (await queue.pending()).flatMap(m => "text" in m ? [m.text] : []),
+    async clearQueue() {
+      const ordered = await queue.clear(false);
+      return { ordered, steering: ordered.flatMap(m => "text" in m ? [m.text] : []), followUp: [] };
+    },
     refreshContext() { if (active) throw unsupported("运行中的分支切换"); },
-    setActiveTools(names) { if (names.some(name => !tools.has(name))) throw new Error("工具未注册"); activeTools = new Set(names); },
+    async setActiveTools(names) {
+      const selected = new Set(names);
+      const descriptors = toolDescriptors(tools, selected);
+      activeTools = selected;
+      await queue.updateTools(descriptors);
+    },
     async reloadResources() { /* 资源闭包在每次请求的 beforeModel 屏障重新读取。 */ },
     setKeepRecentTokens() { /* codacli 压缩生成完整摘要，原文与分支仍保存在历史中。 */ },
     transformMessages: context.transformMessages, transformPayload: context.transformPayload,
