@@ -1,5 +1,6 @@
 //! 由受监管的桌面宿主绑定一次目录选择，实际请求仍经过本代 B4 代理。
 mod budget;
+mod responses;
 mod stream;
 use anyhow::{Result, anyhow, bail, ensure};
 use axum::{
@@ -86,7 +87,9 @@ impl DesktopModelProxy {
         ensure!(
             matches!(
                 grant.protocol,
-                ModelProtocol::OpenAiCompletions | ModelProtocol::AnthropicMessages
+                ModelProtocol::OpenAiCompletions
+                    | ModelProtocol::OpenAiResponses
+                    | ModelProtocol::AnthropicMessages
             ),
             "所选模型协议暂不支持"
         );
@@ -303,10 +306,23 @@ impl DesktopModelTransport {
             .unwrap_or(self.grant.maxOutputTokens)
             .min(self.grant.maxOutputTokens);
         ensure!(max > 0, "输出预算无效");
-        let mut payload = self.payload(req)?;
+        let responses = self.grant.protocol == ModelProtocol::OpenAiResponses;
+        let mut payload = if responses {
+            self.responsesPayload(req)?
+        } else {
+            self.payload(req)?
+        };
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
-        payload["max_tokens"] = json!(output);
+        if responses {
+            ensure!(
+                output >= 16,
+                crate::KernelError("MODEL_RESPONSES_MIN_OUTPUT")
+            );
+            payload["max_output_tokens"] = json!(output);
+        } else {
+            payload["max_tokens"] = json!(output);
+        }
         if self.anthropic() {
             if let Some(level) = level.filter(|v| *v != "off") {
                 let target = match level {
@@ -318,6 +334,15 @@ impl DesktopModelTransport {
                 let budget = output.saturating_sub(1024).min(target);
                 ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
                 payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+            }
+        } else if responses {
+            match level {
+                None => (),
+                Some("off") => payload["reasoning"] = json!({"effort":"none"}),
+                Some(effort) => {
+                    payload["reasoning"] = json!({"effort":effort,"summary":"auto"});
+                    payload["include"] = json!(["reasoning.encrypted_content"]);
+                }
             }
         } else if let Some(level) = level {
             payload["reasoning_effort"] = json!(if level == "off" { "none" } else { level });
@@ -375,7 +400,14 @@ impl DesktopModelTransport {
     }
     fn part(&self, part: &Content, imageBytes: &mut usize) -> Result<Value> {
         match part {
-            Content::Text { text } => Ok(json!({"type":"text", "text":self.scrub(text)})),
+            Content::Text { text } => {
+                let kind = if self.grant.protocol == ModelProtocol::OpenAiResponses {
+                    "input_text"
+                } else {
+                    "text"
+                };
+                Ok(json!({"type":kind, "text":self.scrub(text)}))
+            }
             Content::Image { mime_type, data } => {
                 ensure!(
                     !matches!(self.grant.target, Target::Online { .. }),
@@ -400,6 +432,10 @@ impl DesktopModelTransport {
                 if self.anthropic() {
                     Ok(
                         json!({"type":"image","source":{"type":"base64","media_type":mime_type,"data":data}}),
+                    )
+                } else if self.grant.protocol == ModelProtocol::OpenAiResponses {
+                    Ok(
+                        json!({"type":"input_image","detail":"auto","image_url":format!("data:{mime_type};base64,{data}")}),
                     )
                 } else {
                     Ok(
@@ -625,10 +661,11 @@ impl ModelTransport for DesktopModelTransport {
                     block_id.insert_str(0, &requestId);
                     emit(delta)
                 };
-                if self.anthropic() {
-                    self.messagesReply(frames, &send).await
-                } else {
-                    completionsReply(frames, &send).await
+                match self.grant.protocol {
+                    ModelProtocol::AnthropicMessages => self.messagesReply(frames, &send).await,
+                    ModelProtocol::OpenAiResponses => self.responsesReply(frames, &send).await,
+                    ModelProtocol::OpenAiCompletions => completionsReply(frames, &send).await,
+                    _ => bail!("不支持的模型协议"),
                 }
             };
             // read/drop 关闭代理接收端，B4 流泵同时监听 tx.closed()，等待其释放真实网络连接。

@@ -14,7 +14,7 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 
 ## 模型、工具与取消
 
-- `run` 将 C3 的模型、system prompt、输入、思考档位和预算交给 `EmbeddedEngine`。每轮先做 B4 本地预检，在线绑定账号租户与 epoch，离线绑定宿主核准的 `customProviderId` 和本机访问权限。`transport` 通过本代 Rust Router 调用现有模型代理，凭据在 Rust 侧注入。支持 Chat Completions 和原生 Anthropic Messages。其他协议在请求前返回错误。
+- `run` 将 C3 的模型、system prompt、输入、思考档位和预算交给 `EmbeddedEngine`。每轮先做 B4 本地预检，在线绑定账号租户与 epoch，离线绑定宿主核准的 `customProviderId` 和本机访问权限。`transport` 通过本代 Rust Router 调用现有模型代理，凭据在 Rust 侧注入。支持 Chat Completions、Anthropic Messages 和 OpenAI Responses。Responses 使用 `store: false`、历史输入项和 `function_call_output`，按输出序号解析文本与思考增量，收到完整成功终态后才交付工具参数与用量。同一工具续轮携回本次运行的加密思考。三种协议共用取消通道。其他协议在请求前返回错误。
 - 传输预检对消息按 pi 的 UTF-16 长度除以 4 向上取整，系统提示和工具声明一并计入。输出预算由剩余窗口和模型目录共同限定，Messages 的思考预算从输出中预留。序列化后的字节限制独立执行。
 - 保留供应商 `magpie` 通过 `kind: "magpie"` 绑定 Bun 读取的当前桥接快照。B4 仅接收 Rust 进程内扩展提供的桥接配置，并复核模型、协议、本机访问权限与 HTTP(S) 回环地址。请求沿用产品 User-Agent、取消、响应脱敏和禁止重定向规则。每次模型请求前复核快照，凭据只用于此次授权。
 - 桌面控制入口位于 `apps/desktop/shell/src/kernel`，与受监管的 Bun 进程共享本代回环代理和随机令牌。`run` 的 NDJSON 携带 C3 事件和宿主回调。每次对话出站前由 `beforeModel` 核对当前宿主状态。Bun 在活动历史上运行进度提示与裁剪投影，单次回复可携带按调用 ID 指定的工具正文覆盖。桌面外壳校验目标唯一且属于本次请求、C3 内容合法、最多 4000 项、每项最多 1024 个块、总字节受 32 MiB 限制，再对副本重新预检。原始工具输出和其他消息保持原样；实发仍要通过内核先对原请求执行的预检。模型先保存工具意图，Bun 再按会话、回合、调用 ID 审查并执行，每个工具回报只对应本次请求。
