@@ -44,7 +44,7 @@ onUnmounted(() => tide?.destroy());
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: var(--uiBgCanvas);
+  background: var(--uiBgAppNested);
   color: var(--uiTextDisabled);
   font-family: var(--uiFontMono);
   cursor: default;

@@ -321,7 +321,7 @@ async function createProject(name?: string) {
   height: var(--appHeight);
   overflow: hidden;
   color: var(--uiTextPrimary);
-  background: var(--uiBgCanvas);
+  background: var(--uiBgApp);
 
   .visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -357,8 +357,15 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiGlassRim, 0 0 0 0 transparent), var(--uiShadowFloat);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
+
+    @media (prefers-reduced-transparency: reduce) {
+      background: var(--uiBgElevated);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
 
     .viewButton {
       display: grid;

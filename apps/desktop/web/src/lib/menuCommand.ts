@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from "vue";
 
-// macOS 原生菜单转给页面的命令（apps/desktop/shell/src/appMenu.ts）：快捷键由菜单提供，页面只响应命令。
+// macOS 原生菜单转给页面的命令（Electrobun appMenu.ts / Tauri macMenu.rs）：快捷键由菜单提供，页面只响应命令。
 export type MenuCommand = "settings" | "newCoda";
 
 declare global {

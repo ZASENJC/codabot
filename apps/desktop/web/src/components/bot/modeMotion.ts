@@ -1,22 +1,217 @@
+import { isMacWindow } from "@/lib/platform";
 import { reducedMotion } from "@/lib/reducedMotion";
 
 // 曲线读取全局 token（规范 §9.4），不在 JS 里另写。
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const exit = "cubic-bezier(0.4, 0, 0.9, 0.3)";
 
-// 切换动画的起点：触发按钮中心；covered 表示首页分屏已经铺满画面，只让卡牌浮起；undefined 撤销未用上的起点。
-type Origin = { x: number; y: number } | "covered";
+// 切换动画的起点：触发按钮中心；covered 表示首页分屏已经铺满画面，只让卡牌浮起；
+// launch 表示应用首次冷启动直接落入 Coda，改用快速马赛克模糊渐清晰揭幕、不做中心圆形裁剪；undefined 撤销未用上的起点。
+type Origin = { x: number; y: number } | "covered" | "launch";
 let pendingOrigin: Origin | undefined;
 export function setModeOrigin(origin: Origin | Element | undefined) {
   if (origin instanceof Element) {
     const rect = origin.getBoundingClientRect();
-    pendingOrigin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    pendingOrigin = rect.width > 0 || rect.height > 0
+      ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      : undefined;
   } else pendingOrigin = origin;
 }
 function takeOrigin() {
   const origin = pendingOrigin ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
   pendingOrigin = undefined;
   return origin;
+}
+
+// 桌面端冷启动进入 Coda 时，等待异步 botMode 首次挂载完成再回报页面就绪，避免原生启动字标淡出后露出空白底再弹入内容。
+let resolveInitialBot: (() => void) | undefined;
+const initialBotReady = new Promise<void>(resolve => { resolveInitialBot = resolve; });
+export function markInitialBotReady() {
+  resolveInitialBot?.();
+  resolveInitialBot = undefined;
+}
+export function waitInitialBotReady(timeoutMs = 2000) {
+  if (!resolveInitialBot) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, timeoutMs);
+    void initialBotReady.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+// 冷启动快速马赛克模糊渐清晰揭幕：低分辨率 pixelated 像素砖全窗均匀分步细化（48 → 4px）配合 GPU backdrop-filter 焦距拉清（26px → 0），
+// 无任何中心扩张或径向偏置、不改主窗口位置，减弱动效时直接跳过，减弱透明度时省略 backdrop-filter。
+const mosaicSteps = [48, 32, 20, 12, 7, 4];
+const mosaicDurationMs = 460;
+const mosaicHoldFraction = 0.14;
+const mosaicSafetyTimeoutMs = 2500;
+let cancelActiveMosaic: (() => void) | undefined;
+
+function mountLaunchMosaic(waitForWindowReveal: boolean) {
+  cancelActiveMosaic?.();
+  if (typeof document === "undefined" || reducedMotion()) return;
+  const root = document.body ?? document.documentElement;
+  if (!root) return;
+
+  const overlay = document.createElement("div");
+  overlay.setAttribute("aria-hidden", "true");
+  Object.assign(overlay.style, {
+    position: "fixed",
+    inset: "0",
+    zIndex: "9999",
+    pointerEvents: "none",
+    overflow: "hidden",
+  });
+
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas.style, {
+    display: "block",
+    width: "100%",
+    height: "100%",
+    imageRendering: "pixelated",
+  });
+  overlay.append(canvas);
+  root.append(overlay);
+
+  const ctx = canvas.getContext("2d");
+  const reducedTransparency = window.matchMedia("(prefers-reduced-transparency: reduce)").matches;
+  let imageData: ImageData | undefined;
+  let lastCols = 0;
+  let lastRows = 0;
+  let rafId = 0;
+  let safetyTimer: ReturnType<typeof setTimeout> | undefined;
+  let started = false;
+  let cleaned = false;
+
+  const drawFrame = (progress: number) => {
+    const clamped = Math.min(1, Math.max(0, progress));
+    // 前 14%（约 65ms）承接主窗淡入保持粗马赛克初帧，随后 395ms 快速细化拉清。
+    const activeProgress = clamped <= mosaicHoldFraction ? 0 : (clamped - mosaicHoldFraction) / (1 - mosaicHoldFraction);
+    const eased = 1 - Math.pow(1 - activeProgress, 1.85);
+
+    if (!reducedTransparency) {
+      const blurPx = (26 * Math.pow(1 - activeProgress, 1.55)).toFixed(2);
+      const sat = (100 + 20 * (1 - activeProgress)).toFixed(0);
+      const filter = clamped >= 1 ? "none" : `blur(${blurPx}px) saturate(${sat}%)`;
+      overlay.style.setProperty("-webkit-backdrop-filter", filter);
+      overlay.style.backdropFilter = filter;
+    }
+
+    if (!ctx) return;
+    const stepIndex = Math.min(mosaicSteps.length - 1, Math.floor(eased * mosaicSteps.length));
+    const cell = mosaicSteps[stepIndex]!;
+    const cols = Math.max(1, Math.ceil(window.innerWidth / cell));
+    const rows = Math.max(1, Math.ceil(window.innerHeight / cell));
+    if (cols !== lastCols || rows !== lastRows || !imageData) {
+      canvas.width = cols;
+      canvas.height = rows;
+      imageData = ctx.createImageData(cols, rows);
+      lastCols = cols;
+      lastRows = rows;
+    }
+    const data = imageData.data;
+    const dark = document.documentElement.classList.contains("dark");
+    const baseAlpha = reducedTransparency ? 0.84 : 0.42;
+    const globalFade = 1 - eased * 0.4;
+    let offset = 0;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const hash = ((Math.imul(x + 17, 374761393) ^ Math.imul(y + 31, 668265263) ^ Math.imul(stepIndex + 1, 1442695041)) >>> 0) / 4294967295;
+        const checker = ((x + y) & 1) === 0 ? 1 : -1;
+        const threshold = hash * 0.42;
+        const local = Math.max(0, 1 - Math.max(0, eased - threshold) / (1 - threshold));
+        const alpha = Math.round(255 * baseAlpha * local * globalFade);
+        if (dark) {
+          const tone = Math.min(255, Math.max(0, Math.round(20 + hash * 34 + checker * 6)));
+          data[offset] = tone;
+          data[offset + 1] = tone;
+          data[offset + 2] = Math.min(255, tone + 4);
+        } else {
+          const tone = Math.min(255, Math.max(0, Math.round(226 + hash * 24 + checker * 5)));
+          data[offset] = tone;
+          data[offset + 1] = Math.min(255, tone + 1);
+          data[offset + 2] = Math.min(255, tone + 3);
+        }
+        data[offset + 3] = alpha;
+        offset += 4;
+      }
+    }
+    ctx.putImageData(imageData, 0, 0);
+  };
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    if (safetyTimer !== undefined) {
+      clearTimeout(safetyTimer);
+      safetyTimer = undefined;
+    }
+    window.removeEventListener("coda:window-reveal", startPlayback);
+    canvas.width = 0;
+    canvas.height = 0;
+    imageData = undefined;
+    overlay.remove();
+    if (cancelActiveMosaic === cleanup) cancelActiveMosaic = undefined;
+  };
+
+  const renderSafe = (progress: number) => {
+    try {
+      drawFrame(progress);
+      return true;
+    } catch {
+      cleanup();
+      return false;
+    }
+  };
+
+  const startPlayback = () => {
+    if (started || cleaned) return;
+    started = true;
+    if (safetyTimer !== undefined) {
+      clearTimeout(safetyTimer);
+      safetyTimer = undefined;
+    }
+    window.removeEventListener("coda:window-reveal", startPlayback);
+    // 頁面隱藏或被遮擋時 rAF 會被暫停，以完成看門狗確保遮罩必定收尾移除。
+    safetyTimer = setTimeout(cleanup, mosaicDurationMs + 300);
+    const startAt = performance.now();
+    const tick = (now: number) => {
+      if (cleaned) return;
+      const progress = (now - startAt) / mosaicDurationMs;
+      if (progress >= 1) {
+        cleanup();
+        return;
+      }
+      if (!renderSafe(progress)) return;
+      rafId = requestAnimationFrame(tick);
+    };
+    if (!renderSafe(0)) return;
+    rafId = requestAnimationFrame(tick);
+  };
+
+  cancelActiveMosaic = cleanup;
+  if (waitForWindowReveal) {
+    if (!renderSafe(0)) return;
+    window.addEventListener("coda:window-reveal", startPlayback, { once: true });
+    safetyTimer = setTimeout(startPlayback, mosaicSafetyTimeoutMs);
+  } else {
+    startPlayback();
+  }
+}
+
+export function armLaunchMosaic() {
+  mountLaunchMosaic(true);
+}
+
+export function playLaunchMosaic() {
+  mountLaunchMosaic(false);
+}
+
+export function cancelLaunchMosaic() {
+  cancelActiveMosaic?.();
 }
 
 function circle(x: number, y: number, radius: number) {
@@ -35,11 +230,16 @@ export function riseIn(root: Element, delay = 0) {
   ));
 }
 
-// 切入 bot 层：从触发点圆形揭开，再让头像与卡牌依次浮起。
+// 切入 bot 层：从触发点圆形揭开，再让头像与卡牌依次浮起；首次冷启动（launch）改由快速马赛克模糊渐清晰揭幕。
 export function revealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
   element.getAnimations().forEach(animation => animation.cancel());
   if (reducedMotion()) return done();
+  if (origin === "launch") {
+    // macOS 桌面端（Tauri 由 coda:window-reveal 觸發全窗馬賽克揭幕；Electrobun 保留原有原生啟動字標與亮窗節奏）不在此重播；其他端直接播放。
+    if (!isMacWindow) playLaunchMosaic();
+    return done();
+  }
   riseIn(element, origin === "covered" ? 80 : 200);
   if (origin === "covered") return done();
   element.animate([{ clipPath: circle(origin.x, origin.y, 0) }, { clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }], { duration: 560, easing: token("--uiEaseStandard") })
@@ -49,7 +249,8 @@ export function revealBotLayer(element: Element, done: () => void) {
 // 离开 bot 层：收拢回触发点，露出下层的 harness。
 export function concealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
-  if (reducedMotion() || origin === "covered") return done();
+  element.getAnimations().forEach(animation => animation.cancel());
+  if (reducedMotion() || origin === "covered" || origin === "launch") return done();
   const animation = element.animate(
     [{ clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }, { clipPath: circle(origin.x, origin.y, 0) }],
     { duration: 440, easing: exit, fill: "forwards" },

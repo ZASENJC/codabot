@@ -1139,7 +1139,8 @@ const welcomeSuggestions = [
           max-width: 85%;
           padding: 8px 12px;
           border-radius: var(--uiRadiusMd);
-          background: var(--uiFillDefault);
+          background: var(--uiChatBubbleUser, var(--uiFillDefault));
+          box-shadow: var(--uiGlassRim, none);
         }
       }
     }

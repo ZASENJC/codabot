@@ -163,6 +163,7 @@ impl Updater {
         true
     }
     fn stop_before_exit(&self, app: &AppHandle, code: i32) {
+        app.state::<crate::window::splash::Splash>().cancel_now(app);
         self.reserved.store(true, Ordering::SeqCst);
         loop {
             match app.state::<Backend>().stop() {
@@ -188,6 +189,7 @@ impl Updater {
         }
     }
     pub fn backend_failed(&self, app: &AppHandle) {
+        app.state::<crate::window::splash::Splash>().cancel_now(app);
         let mut active = self.handoff.lock().unwrap();
         if let Some((_, handoff)) = active.as_mut()
             && !self.cancel(app, handoff)
