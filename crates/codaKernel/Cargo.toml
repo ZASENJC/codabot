@@ -6,8 +6,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
-coda = { git = "https://github.com/ZASENJC/NoHumanCode", rev = "dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e", default-features = false }
-coda-protocol = { git = "https://github.com/ZASENJC/NoHumanCode", rev = "dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e" }
+coda = { git = "https://github.com/ZASENJC/NoHumanCode", rev = "f67ca7e21a9780b507f13482c0222d08d1c1126d", default-features = false }
+coda-protocol = { git = "https://github.com/ZASENJC/NoHumanCode", rev = "f67ca7e21a9780b507f13482c0222d08d1c1126d" }
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["model", "storage", "offlineProviders"] }
 axum = { version = "0.8", default-features = false }
