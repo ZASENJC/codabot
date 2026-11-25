@@ -1,5 +1,6 @@
 import type { HostSessionEvent, HostModelDescription } from "@coda/agent-kernel";
 import type { AiAssistantMessage, AiUsage } from "@coda/contracts/ai";
+import { kernelErrorMessage } from "./control";
 import { unpackHostToolResult } from "./toolResult";
 import type { KernelEvent } from "@coda/contracts/kernelEvent";
 
@@ -79,7 +80,7 @@ export function hostEvents(model: HostModelDescription, send: (event: HostSessio
           message().usage = { ...emptyUsage(), ...usage, totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite };
           return;
         }
-        case "error": error = Object.assign(new Error(event.message || event.code), { code: event.code }); return;
+        case "error": error = Object.assign(new Error(kernelErrorMessage(event.code, event.message || event.code)), { code: event.code }); return;
         case "retry": send({ type: "model_retry", attempt: event.attempt, code: event.code }); return;
         case "compaction": send(event.active ? { type: "compaction_start" } : { type: "compaction_end", reason: "threshold" }); return;
         case "done": {

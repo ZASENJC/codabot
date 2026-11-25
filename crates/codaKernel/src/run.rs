@@ -205,7 +205,7 @@ impl Kernel {
             *operation = Operation::Run {
                 id: runId.clone(),
                 finished: finished.clone(),
-                preflightError: None,
+                inputError: None,
             };
             source
         };
@@ -216,12 +216,11 @@ impl Kernel {
             let terminal = loop {
                 let next = source.recv().await.map(|mut next| {
                     if let Event::Error { code, message } = &mut next
-                        && code == "MODEL_PREFLIGHT"
-                        && let Operation::Run {
-                            id, preflightError, ..
-                        } = &mut *session.operation.lock()
+                        && matches!(code.as_str(), "MODEL_PREFLIGHT" | "SESSION_LOAD")
+                        && let Operation::Run { id, inputError, .. } =
+                            &mut *session.operation.lock()
                         && id == &runId
-                        && let Some(error) = preflightError.take()
+                        && let Some(error) = inputError.take()
                     {
                         *code = error.0.to_owned();
                         *message = if error == crate::transport::missingVisionBudget {

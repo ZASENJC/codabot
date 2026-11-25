@@ -77,12 +77,10 @@ impl ModelTransport for Store {
         };
         if let Err(error) = self.model.preflight(request) {
             if let Some(typed) = error.downcast_ref::<KernelError>()
-                && let Operation::Run {
-                    id, preflightError, ..
-                } = &mut *self.operation.lock()
+                && let Operation::Run { id, inputError, .. } = &mut *self.operation.lock()
                 && request.run_id.as_ref() == Some(id)
             {
-                *preflightError = Some(*typed);
+                *inputError = Some(*typed);
             }
             return Err(error);
         }
@@ -164,14 +162,21 @@ impl SessionStore for Store {
             self.checkSession(id)?;
             let record = self.record.clone();
             let compact = matches!(*self.operation.lock(), Operation::Compact);
-            tokio::task::spawn_blocking(move || {
+            let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
                 let rec = record.lock();
                 Ok(Snapshot {
                     revision: rec.revision().to_owned(),
                     messages: history::messages(&rec, compact)?,
                 })
             })
-            .await?
+            .await?;
+            // EmbeddedEngine 的运行流只回 SESSION_LOAD。沿用当轮的错误槽保留这项可操作诊断。
+            if let Err(error @ KernelError("UNSUPPORTED_SYSTEM_HISTORY")) = &snapshot
+                && let Operation::Run { inputError, .. } = &mut *self.operation.lock()
+            {
+                *inputError = Some(*error);
+            }
+            Ok(snapshot?)
         })
     }
     fn append<'a>(
