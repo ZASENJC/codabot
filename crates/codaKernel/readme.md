@@ -2,6 +2,8 @@
 
 Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主负责模型选择、权限、存储和向 Bun 转发回合事件。
 
+当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 取得，固定于 `dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e`。上游合并后，将两个依赖一起改回 `Waitforw1nd/NoHumanCode` 并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
+
 ## C3 v2 文件
 
 `SessionFile::read(BufRead)` 逐行验证 UTF-8、LF（兼容 CRLF）、JSON、引用、父链和 Unicode 纯量。`header()`、`entries()` 保留原始行及插入顺序。`branch(Some(id))` 返回选定祖先链，`branch(None)` 选择最后插入的行。`new`、`append`、`write` 只接受 v2；可无损解析的 v1 提供只读视图。孤立代理码分别报 `C3_INVALID_IDENTIFIER` 或 `C3_INVALID_CONTENT`。自由 JSON 的嵌套深度不改变格式版本。
