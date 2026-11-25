@@ -168,7 +168,7 @@ onMounted(() => {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--uiBgCanvas);
+  background: var(--uiBgAppNested);
   color: var(--uiTextPrimary);
 
   .piHeader {
@@ -180,7 +180,7 @@ onMounted(() => {
     height: 48px;
     padding: 0 var(--uiSpace16);
     border-bottom: 1px solid var(--uiBorderSubtle);
-    background: var(--uiBgCanvas);
+    background: var(--uiBgAppNested);
 
     .headerLeft,
     .headerRight {

@@ -75,7 +75,7 @@ async function pick(mode: AppMode) {
   inset: 0;
   z-index: 1500;
   overflow: hidden;
-  background: var(--uiBgCanvas);
+  background: var(--uiBgApp);
 
   .dragStrip {
     position: absolute;

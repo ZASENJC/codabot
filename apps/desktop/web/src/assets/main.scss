@@ -6,10 +6,13 @@ html:root {
 
   /* 2.1 表面与填充 */
   --uiBgCanvas: #F7F7F8;
+  --uiBgApp: var(--uiBgCanvas);
+  --uiBgAppNested: var(--uiBgApp);
   --uiBgSurface: #FFFFFF;
   --uiBgNode: #FFFFFF;
   --uiBgElevated: #FFFFFF;
   --uiBgFixedWhite: #FFFFFF;
+  --uiGlassRim: 0 0 0 0 transparent;
   --uiFillSubtle: rgba(24, 24, 27, 0.035);
   --uiFillDefault: rgba(24, 24, 27, 0.06);
   --uiFillStrong: rgba(24, 24, 27, 0.09);
@@ -304,6 +307,8 @@ html.dark {
 .uiPaperSurface {
   color-scheme: light;
   --uiBgCanvas: #F7F7F8;
+  --uiBgApp: #F7F7F8;
+  --uiBgAppNested: #F7F7F8;
   --uiBgElevated: var(--uiBgFixedWhite);
   --uiFillSubtle: rgba(24, 24, 27, 0.035);
   --uiFillDefault: rgba(24, 24, 27, 0.06);
@@ -357,6 +362,233 @@ html {
   &.macWindowInset {
     --windowInsetTop: 40px;
     --windowInsetLeft: 76px;
+
+    &.macFullscreen {
+      --windowInsetTop: 12px;
+      --windowInsetLeft: 0px;
+    }
+  }
+
+  // macOS 原生液态玻璃 / 毛玻璃窗口（Tauri macChrome.js 标记）：
+  // 根容器透出底层 NSGlassEffectView / NSVisualEffectView，并叠加以 Coda 原生底色为主的半透明底板（浅色 72% / 深色 76%），
+  // 兼顾文字对比度与底色稳重感，同时仍能随底部桌面与窗口明暗色彩柔和变化。
+  // --uiBgElevated 保持实色以保障吸顶遮挡（设置页、滚底按钮）与非模糊控件可读；玻璃浮层改用 --uiGlassSurface / --uiGlassMenu。
+  &.macGlass {
+    --uiBgApp: rgba(247, 247, 248, 0.72);
+    --uiBgAppNested: transparent;
+    --uiBgSurface: rgba(255, 255, 255, 0.78);
+    --uiBgNode: rgba(255, 255, 255, 0.88);
+    --uiMaterialGlass: rgba(255, 255, 255, 0.74);
+    --uiGlassSurface: rgba(255, 255, 255, 0.82);
+    --uiGlassMenu: rgba(255, 255, 255, 0.88);
+    --uiFillSubtle: rgba(24, 24, 27, 0.045);
+    --uiFillDefault: rgba(24, 24, 27, 0.075);
+    --uiFillStrong: rgba(24, 24, 27, 0.11);
+    --uiBorderDefault: rgba(24, 24, 27, 0.09);
+    --uiBorderSubtle: rgba(24, 24, 27, 0.055);
+    --uiGlassRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(24, 24, 27, 0.06);
+    --uiChatBubbleAssistant: rgba(255, 255, 255, 0.72);
+    --uiChatBubbleUser: rgba(24, 24, 27, 0.07);
+
+    &,
+    body,
+    #app {
+      background: transparent;
+    }
+
+    &.dark {
+      --uiBgApp: rgba(24, 24, 26, 0.76);
+      --uiBgAppNested: transparent;
+      --uiBgSurface: rgba(31, 31, 33, 0.80);
+      --uiBgNode: rgba(39, 39, 42, 0.88);
+      --uiMaterialGlass: rgba(38, 38, 42, 0.74);
+      --uiGlassSurface: rgba(39, 39, 43, 0.82);
+      --uiGlassMenu: rgba(39, 39, 43, 0.88);
+      --uiFillSubtle: rgba(255, 255, 255, 0.06);
+      --uiFillDefault: rgba(255, 255, 255, 0.095);
+      --uiFillStrong: rgba(255, 255, 255, 0.135);
+      --uiBorderDefault: rgba(255, 255, 255, 0.11);
+      --uiBorderSubtle: rgba(255, 255, 255, 0.065);
+      --uiGlassRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+      --uiChatBubbleAssistant: rgba(255, 255, 255, 0.065);
+      --uiChatBubbleUser: rgba(255, 255, 255, 0.105);
+    }
+
+    .floatButton {
+      box-shadow: var(--uiGlassRim), var(--uiShadowFloat);
+    }
+
+    .modeChooser {
+      background: var(--uiMaterialGlass);
+      -webkit-backdrop-filter: blur(28px) saturate(180%);
+      backdrop-filter: blur(28px) saturate(180%);
+    }
+
+    // 取消 Coda 对话底部实色遮块，改为消息列表下沿柔和渐隐，让输入框与卡牌栏直接悬浮在原生玻璃上。
+    .agentConversation:has(> .composerDock.covering) {
+      > .messageViewport > .messageList {
+        -webkit-mask-image: linear-gradient(
+          to bottom,
+          #000 0,
+          #000 calc(100% - var(--bottomInset, 0px) - 18px),
+          transparent calc(100% - var(--bottomInset, 0px))
+        );
+        mask-image: linear-gradient(
+          to bottom,
+          #000 0,
+          #000 calc(100% - var(--bottomInset, 0px) - 18px),
+          transparent calc(100% - var(--bottomInset, 0px))
+        );
+      }
+
+      > .composerDock.covering {
+        background: transparent;
+      }
+    }
+
+    .agentConversation .messageInput:not(.mobileChat):not(.voiceActive) {
+      background: var(--uiMaterialGlass);
+      box-shadow: var(--uiGlassRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+
+      &:focus-within {
+        background: var(--uiGlassMenu);
+        box-shadow: var(--uiGlassRim), inset 0 0 0 1px var(--uiBorderDefault);
+      }
+    }
+
+    .botCard:where(:not(.add):not(.open)) .surface,
+    .detailSlot .detailPanel {
+      background: var(--uiGlassSurface);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+      box-shadow: var(--uiGlassRim), var(--uiShadowNode);
+    }
+
+    .botCard.tinted:where(:not(.add):not(.open)) .surface {
+      background: color-mix(in srgb, var(--cardTint) var(--uiCardTintMix), var(--uiGlassSurface));
+    }
+
+    .popoverSurface,
+    .dropdownMenuSurface,
+    .selectPopper,
+    .userMenu .flyout {
+      background: var(--uiGlassMenu);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      backdrop-filter: blur(24px) saturate(180%);
+      box-shadow: var(--uiGlassRim), var(--uiShadowMenu);
+    }
+
+    .el-popper.is-light,
+    .el-popper.is-pure,
+    .el-dropdown__popper.el-popper,
+    .el-select__popper.el-popper,
+    .el-popover.el-popper {
+      background: var(--uiGlassMenu) !important;
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      backdrop-filter: blur(24px) saturate(180%);
+      box-shadow: var(--uiGlassRim), var(--uiShadowMenu) !important;
+    }
+
+    .modalDialogPanel:not(.settingsDialog),
+    .el-message-box {
+      background: var(--uiGlassMenu) !important;
+      -webkit-backdrop-filter: blur(28px) saturate(180%);
+      backdrop-filter: blur(28px) saturate(180%);
+      box-shadow: var(--uiGlassRim), var(--uiShadowDialog) !important;
+    }
+
+    .modalDialogPanel.settingsDialog {
+      box-shadow: var(--uiGlassRim), var(--uiShadowDialog) !important;
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      --uiBgApp: var(--uiBgCanvas);
+      --uiBgAppNested: var(--uiBgCanvas);
+      --uiBgSurface: #FFFFFF;
+      --uiBgNode: #FFFFFF;
+      --uiMaterialGlass: #FFFFFF;
+      --uiGlassSurface: var(--uiBgElevated);
+      --uiGlassMenu: var(--uiBgElevated);
+      --uiFillSubtle: rgba(24, 24, 27, 0.035);
+      --uiFillDefault: rgba(24, 24, 27, 0.06);
+      --uiFillStrong: rgba(24, 24, 27, 0.09);
+      --uiBorderDefault: #E0E0E4;
+      --uiBorderSubtle: #ECECEF;
+      --uiGlassRim: 0 0 0 0 transparent;
+      --uiChatBubbleAssistant: var(--uiFillSubtle);
+      --uiChatBubbleUser: var(--uiFillDefault);
+
+      & {
+        background-color: var(--uiBgCanvas);
+      }
+
+      body,
+      #app {
+        background: var(--uiBgSurface);
+      }
+
+      &.dark {
+        --uiBgApp: var(--uiBgCanvas);
+        --uiBgAppNested: var(--uiBgCanvas);
+        --uiBgSurface: #1F1F21;
+        --uiBgNode: #27272A;
+        --uiMaterialGlass: #27272A;
+        --uiGlassSurface: var(--uiBgElevated);
+        --uiGlassMenu: var(--uiBgElevated);
+        --uiFillSubtle: rgba(255, 255, 255, 0.05);
+        --uiFillDefault: rgba(255, 255, 255, 0.08);
+        --uiFillStrong: rgba(255, 255, 255, 0.12);
+        --uiBorderDefault: #38383D;
+        --uiBorderSubtle: #2C2C30;
+        --uiGlassRim: 0 0 0 0 transparent;
+        --uiChatBubbleAssistant: var(--uiFillSubtle);
+        --uiChatBubbleUser: var(--uiFillDefault);
+      }
+
+      .modeChooser {
+        background: var(--uiBgCanvas);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+
+      .agentConversation:has(> .composerDock.covering) {
+        > .messageViewport > .messageList {
+          -webkit-mask-image: none;
+          mask-image: none;
+        }
+
+        > .composerDock.covering {
+          background: var(--uiBgCanvas);
+        }
+      }
+
+      .agentConversation .messageInput:not(.mobileChat):not(.voiceActive),
+      .agentConversation .messageInput:not(.mobileChat):not(.voiceActive):focus-within {
+        background: var(--uiFillDefault);
+        box-shadow: none;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+
+      .botCard:where(:not(.add):not(.open)) .surface,
+      .detailSlot .detailPanel,
+      .popoverSurface,
+      .dropdownMenuSurface,
+      .selectPopper,
+      .userMenu .flyout,
+      .el-popper.is-light,
+      .el-popper.is-pure,
+      .el-dropdown__popper.el-popper,
+      .el-select__popper.el-popper,
+      .el-popover.el-popper,
+      .modalDialogPanel,
+      .el-message-box {
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+    }
   }
 
   // Windows 窗口：顶部 36px 用于拖动窗口，右侧 138px 留给最小化、最大化与关闭按钮。
@@ -516,10 +748,20 @@ textarea {
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
   box-shadow: var(--uiShadowFloat);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
   color: var(--uiTextPrimary);
   cursor: pointer;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    background: var(--uiBgElevated);
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--uiBgElevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 
   &:hover:not(:disabled) { background: var(--uiFillDefault); transform: scale(1.08); }
   &:active:not(:disabled) { transform: scale(0.94); }

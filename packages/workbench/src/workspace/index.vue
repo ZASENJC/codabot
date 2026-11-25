@@ -99,16 +99,17 @@
       v-model:selectedTool="selectedTool"
       ref="canvasPanelRef"
       class="canvasPanel"
-      :class="{ backgroundPanel: activePanel !== 'canvas' }"
-      :inert="activePanel !== 'canvas'"
-      :aria-hidden="activePanel !== 'canvas'"
-      :active="activePanel === 'canvas'"
+      :class="{ backgroundPanel: activePanel !== 'canvas' || workMode === 'work' }"
+      :inert="activePanel !== 'canvas' || workMode === 'work'"
+      :aria-hidden="activePanel !== 'canvas' || workMode === 'work'"
+      :active="activePanel === 'canvas' && workMode !== 'work'"
       :settingsVisible="settingsVisible || workMode === 'work'"
       :refreshing="refreshing"
       @refresh="refreshWorkspace" />
     <keep-alive :key="workspaceStore.project?.directory" :max="1">
       <documentPanel
         v-if="activePanel === 'document'"
+        v-show="workMode !== 'work'"
         :key="workspaceStore.project?.directory"
         :ref="setDocumentPanel"
         :readNode="readDocumentNode"
@@ -585,7 +586,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
   position: relative;
   width: 100%;
   height: var(--appHeight);
-  background-color: var(--uiBgCanvas);
+  background-color: var(--uiBgApp, var(--uiBgCanvas));
 
   .canvasPanel {
     position: absolute;

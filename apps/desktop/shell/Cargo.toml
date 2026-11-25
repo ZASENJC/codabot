@@ -59,6 +59,68 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+  "objc2-quartz-core",
+  "NSAccessibility",
+  "NSAffineTransform",
+  "NSAnimation",
+  "NSAnimationContext",
+  "NSAppearance",
+  "NSApplication",
+  "NSAttributedString",
+  "NSColor",
+  "NSColorSpace",
+  "NSEvent",
+  "NSFont",
+  "NSFontDescriptor",
+  "NSGradient",
+  "NSGraphics",
+  "NSImage",
+  "NSResponder",
+  "NSScreen",
+  "NSStringDrawing",
+  "NSView",
+  "NSVisualEffectView",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFDate"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColor"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "NSAffineTransform",
+  "NSArray",
+  "NSAttributedString",
+  "NSDate",
+  "NSDictionary",
+  "NSDistributedNotificationCenter",
+  "NSGeometry",
+  "NSNotification",
+  "NSObject",
+  "NSOperation",
+  "NSProcessInfo",
+  "NSRange",
+  "NSString",
+  "NSURL",
+  "NSURLRequest",
+  "NSUserDefaults",
+  "NSValue",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "CAAnimation",
+  "CABase",
+  "CAGradientLayer",
+  "CALayer",
+  "CAMediaTiming",
+  "CAMediaTimingFunction",
+  "CATransform3D",
+] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-app-kit", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKWebView"] }

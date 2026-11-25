@@ -1361,7 +1361,7 @@ const defaultEdgeOptions = markRaw({
 .canvas {
   width: 100%;
   height: 100%;
-  background-color: var(--uiBgCanvas);
+  background-color: var(--uiBgAppNested, var(--uiBgCanvas));
 
   &.compositingEnabled :deep(.vue-flow__transformationpane) {
     will-change: transform;

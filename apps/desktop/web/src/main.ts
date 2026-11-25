@@ -11,11 +11,12 @@ import "@/assets/main.scss";
 import router from "@/router";
 import { registerDesktopProtocol } from "@/lib/desktopProtocol";
 import { registerDownloads } from "@/lib/saveFile";
-import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isMacWindow, isWindowsWindow, hasInsetTitlebar } from "@/lib/platform";
+import { isMobile, isDesktop, isRemoteConnection, isRemoteMobile, isCloudRelay, isMacWindow, isMacSplashHolding, isWindowsWindow, hasInsetTitlebar } from "@/lib/platform";
 import "@/lib/mobile";
 import "@/lib/haptics";
 import { getMissingBrowserFeatures } from "@/lib/browserCapabilities";
 import { registerAnonymousData } from "@/lib/anonymousData";
+import { armLaunchMosaic, cancelLaunchMosaic, waitInitialBotReady } from "@/components/bot/modeMotion";
 import { recentFeedbackLogs, registerFeedback } from "@/lib/feedback";
 import { loadSettings, refreshAiModels, settingsStorage } from "@/stores/settings";
 import { startDesktopUpdateAutoCheck } from "@/stores/desktopUpdate";
@@ -216,15 +217,19 @@ function mountMobileStartupError(error: unknown) {
   app.onUnmount(registerDownloads());
   if (!isDesktop) return;
   if (!isRemoteConnection) app.onUnmount(registerDesktopProtocol());
+  await waitInitialBotReady();
   await nextTick();
   // ACT: 隐藏的 WebView 不依赖 requestAnimationFrame；等待首页挂载和页面资源就绪。
   if (document.readyState !== "complete") {
     await new Promise<void>((resolve) => window.addEventListener("load", () => resolve(), { once: true }));
   }
+  // Tauri macOS 冷启动字标尚在停留时预铺马赛克模糊初帧，待宿主亮出主窗（coda:window-reveal）瞬间播放渐清晰动画。
+  if (isMacSplashHolding()) armLaunchMosaic();
   await notifyDesktopReady();
   // ACT: 桌面启动后静默检查并开启运行期定时与聚焦复查；失败留待后续自动或手动重试，不阻塞启动或自动下载。
   if (!isRemoteConnection) app.onUnmount(startDesktopUpdateAutoCheck());
 }).catch(async (error) => {
+  cancelLaunchMosaic();
   console.error("页面初始化失败：", error);
   if (isMounted) app.unmount();
   if (isMobile) {
@@ -244,6 +249,9 @@ function mountMobileStartupError(error: unknown) {
       disconnecting.value = false;
     }
   }
+  const fallbackDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  document.documentElement.classList.toggle("dark", fallbackDark);
+  document.documentElement.style.colorScheme = fallbackDark ? "dark" : "light";
   createApp({
     render: () => h("main", {
       class: "startupErrorFallback",
@@ -252,7 +260,7 @@ function mountMobileStartupError(error: unknown) {
         alignItems: "center",
         justifyContent: "center",
         padding: "calc(var(--windowInsetTop, 0px) + var(--uiSpace24)) var(--uiSpace24) var(--uiSpace24)",
-        background: "var(--uiBgCanvas)",
+        background: "var(--uiBgApp)",
         color: "var(--uiTextPrimary)",
         fontFamily: "var(--uiFontSans)",
       },

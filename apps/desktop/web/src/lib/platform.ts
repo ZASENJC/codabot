@@ -11,3 +11,29 @@ export const isCloudRelay = import.meta.env.VITE_CODA_HOST !== "web" && !isMobil
 export const isMacWindow = isDesktop && /mac/i.test(navigator.platform);
 export const isWindowsWindow = isDesktop && /win/i.test(navigator.platform);
 export const hasInsetTitlebar = isMacWindow || isWindowsWindow;
+
+type MacBridgeWindow = Window & {
+  __codaMacGlass?: boolean;
+  __codaMacSystemDark?: boolean;
+  __codaSplashHolding?: boolean;
+  __codaSetMacAppearance?: (theme: string) => void;
+};
+
+// 仅在 Tauri macOS 原生玻璃窗口启用通透底面，Electrobun 及其他端维持原底色。
+export const isMacGlassWindow = isMacWindow && typeof window !== "undefined" && Boolean((window as MacBridgeWindow).__codaMacGlass);
+
+export function readMacSystemDark(): boolean | undefined {
+  if (!isMacGlassWindow) return undefined;
+  const value = (window as MacBridgeWindow).__codaMacSystemDark;
+  return typeof value === "boolean" ? value : undefined;
+}
+
+export function isMacSplashHolding(): boolean {
+  if (!isMacGlassWindow) return false;
+  return Boolean((window as MacBridgeWindow).__codaSplashHolding);
+}
+
+export function syncMacAppearance(theme: string) {
+  if (!isMacGlassWindow) return;
+  (window as MacBridgeWindow).__codaSetMacAppearance?.(theme);
+}

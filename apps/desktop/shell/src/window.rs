@@ -22,6 +22,31 @@ mod chrome;
 #[cfg(target_os = "macos")]
 #[path = "macChrome.rs"]
 mod chrome;
+#[cfg(target_os = "macos")]
+#[path = "macMenu.rs"]
+pub mod menu;
+
+#[cfg(target_os = "macos")]
+#[path = "macSplash.rs"]
+pub mod splash;
+#[cfg(not(target_os = "macos"))]
+pub mod splash {
+    use crate::layout::Layout;
+    use tauri::AppHandle;
+
+    #[derive(Default)]
+    pub struct Splash;
+
+    impl Splash {
+        pub fn start(&self, _app: &AppHandle, _layout: &Layout) {}
+        pub fn is_holding_window(&self) -> bool {
+            false
+        }
+        pub fn ensure_visible_if_revealed(&self, _app: &AppHandle) {}
+        pub fn finish(&self, _app: &AppHandle) {}
+        pub fn cancel_now(&self, _app: &AppHandle) {}
+    }
+}
 
 pub struct Navigation {
     pub policy: NavigationPolicy,
@@ -205,6 +230,10 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                             origin.y + (size.height - h) / 2.0,
                         );
                 }
+                let holding_splash = app.state::<splash::Splash>().is_holding_window();
+                if holding_splash {
+                    builder = builder.visible(false);
+                }
                 let main = builder.build()?;
                 let window = main.clone();
                 main.on_window_event(move |event| {
@@ -215,6 +244,10 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 });
                 #[cfg(any(windows, target_os = "macos"))]
                 chrome::attach(&main)?;
+                if holding_splash {
+                    app.state::<splash::Splash>()
+                        .ensure_visible_if_revealed(app);
+                }
             }
             for url in state.queue.lock().unwrap().drain(..) {
                 let _ = app
@@ -223,6 +256,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             }
         }
         Event::Ready { failed } => {
+            app.state::<splash::Splash>().finish(app);
             let generation = state.policy.generation();
             let updater = app.state::<crate::update::Updater>();
             if updater.has_transaction() || updater.is_recovering() {

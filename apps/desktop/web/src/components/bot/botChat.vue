@@ -516,7 +516,8 @@ defineExpose({ canEvict });
       max-width: 85%;
       padding: 10px 14px;
       border-radius: var(--uiRadiusLg);
-      background: var(--uiFillSubtle);
+      background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
+      box-shadow: var(--uiGlassRim, none);
     }
 
     :deep(.messageContent .messageMarkdown),

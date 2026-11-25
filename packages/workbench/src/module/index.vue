@@ -2167,11 +2167,14 @@ onUnmounted(() => {
   height: 100dvh;
   padding-top: var(--windowInsetTop);
   overflow: hidden;
-  background: var(--uiBgCanvas);
+  background: var(--uiBgApp);
   color: var(--uiTextPrimary);
 
   // 嵌入工作区时让出与文件模式相同的共享顶栏空间；独立打开时布局不变。
-  &.embedded { padding-top: var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop))); }
+  &.embedded {
+    padding-top: var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop)));
+    background: var(--uiBgAppNested);
+  }
 
   .dshPage {
     --sidebarWidth: 272px;
@@ -2180,7 +2183,7 @@ onUnmounted(() => {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--uiBgCanvas);
+    background: var(--uiBgAppNested);
 
     .sidebarBackdrop {
       display: none;
@@ -2748,7 +2751,7 @@ onUnmounted(() => {
       height: 100%;
       display: flex;
       flex-direction: column;
-      background: var(--uiBgCanvas);
+      background: var(--uiBgAppNested);
 
       .conversationHeader {
         height: 52px;
@@ -2759,7 +2762,7 @@ onUnmounted(() => {
         gap: var(--uiSpace12);
         padding: 0 var(--uiSpace20);
         border-bottom: 1px solid var(--uiBorderSubtle);
-        background: var(--uiBgCanvas);
+        background: var(--uiBgAppNested);
 
         .headerLeft {
           display: flex;

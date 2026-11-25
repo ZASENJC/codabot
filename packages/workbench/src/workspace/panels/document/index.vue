@@ -701,7 +701,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   padding-right: var(--agentWidth, 0px);
   overflow: hidden;
   // 顶栏区域与工作台、Work 一致：使用画布底色，不再额外画顶部分隔线。
-  background: var(--uiBgCanvas);
+  background: var(--uiBgAppNested, var(--uiBgCanvas));
   .documentLayout { width: 100%; height: 100%; flex: 1; min-height: 0; }
   .documentNavigation {
     display: flex;

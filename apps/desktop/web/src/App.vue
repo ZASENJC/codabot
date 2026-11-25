@@ -9,9 +9,9 @@
         </transition>
       </router-view>
     </div>
-    <!-- Coda 页首次进入时挂载，之后在 Work 中隐藏保留，进行中的回复和工作台调用不中断。 -->
-    <transition :css="false" @enter="revealBotLayer" @leave="concealBotLayer">
-      <botMode v-if="botMounted" v-show="botActive" :inert="setupGuidePending" />
+    <!-- Coda 页首次进入时挂载，之后在 Work 中隐藏保留，进行中的回复和工作台调用不中断。显式标注 persisted 避免构建期省略导致异步组件首次挂载触发两次 @enter。 -->
+    <transition v-if="botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
+      <botMode v-show="botActive" :inert="setupGuidePending" />
     </transition>
     <modeSwitch v-if="modeReady" v-show="!choosing && workbenchAvailable" :inert="setupGuidePending" />
     <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式），看完或跳过后再分屏选模式（工作台可用时）。 -->
@@ -68,7 +68,7 @@ import { useRoute } from "vue-router";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { currentOverlayZIndex } from "@/lib/floating";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { isMobile, isDesktop, isMacWindow, isWindowsWindow } from "@/lib/platform";
+import { isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
@@ -76,7 +76,7 @@ import { useMcpControl } from "@/lib/mcpControl";
 import { workbenchAvailable, workRoute } from "@/lib/appMode";
 import { modeChoosing, onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { setupGuidePending } from "@/lib/setupGuide";
-import { concealBotLayer, revealBotLayer } from "@/components/bot/modeMotion";
+import { concealBotLayer, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import { toast } from "@/components/ui/toast";
@@ -85,7 +85,17 @@ import { activeFeedback } from "@/lib/feedback";
 import updateNotes from "@/components/updateBox.md?raw";
 
 const mobileCoda = defineAsyncComponent(() => import("@/components/mobile/mobileCoda.vue"));
-const botMode = defineAsyncComponent(() => import("@/components/bot/botMode.vue"));
+const botMode = defineAsyncComponent({
+  loader: async () => {
+    try {
+      return await import("@/components/bot/botMode.vue");
+    } catch (error) {
+      initialBotEnter = false;
+      markInitialBotReady();
+      throw error;
+    }
+  },
+});
 const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
 const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChooser.vue"));
 const setupGuide = defineAsyncComponent(() => import("@/components/setupGuide/setupGuide.vue"));
@@ -105,7 +115,32 @@ const modeReady = computed(() => route.path !== "/");
 const choosing = computed(() => modeChoosing.value && !setupGuidePending.value);
 const botActive = computed(() => onCoda.value && !choosing.value);
 const botMounted = ref(false);
-watch(botActive, active => { if (active) botMounted.value = true; }, { immediate: true });
+let initialBotEnter = !isMobile && botActive.value;
+let botVisible = false;
+if (!initialBotEnter) markInitialBotReady();
+watch(botActive, active => {
+  if (active) botMounted.value = true;
+  else if (initialBotEnter) {
+    initialBotEnter = false;
+    markInitialBotReady();
+  }
+}, { immediate: true });
+
+function onBotEnter(element: Element, done: () => void) {
+  if (botVisible) return done();
+  botVisible = true;
+  if (initialBotEnter) {
+    initialBotEnter = false;
+    setModeOrigin("launch");
+  }
+  revealBotLayer(element, done);
+  markInitialBotReady();
+}
+
+function onBotLeave(element: Element, done: () => void) {
+  botVisible = false;
+  concealBotLayer(element, done);
+}
 
 const updateBoxVisible = ref(false);
 const updateBoxBuild = shallowRef<{ version: string; hash: string }>();
@@ -196,15 +231,17 @@ if (isMobile) watch(darkTheme, (dark) => {
 }, { immediate: true });
 
 watchEffect(() => {
-  const { fontScale } = uiSettings.value;
+  const { fontScale, theme } = uiSettings.value;
   const dark = darkTheme.value;
   const root = document.documentElement;
   root.classList.toggle("dark", dark);
   root.classList.toggle("macWindowInset", isMacWindow);
+  root.classList.toggle("macGlass", isMacGlassWindow);
   root.classList.toggle("winWindowInset", isWindowsWindow);
   root.setAttribute("theme-mode", dark ? "dark" : "light");
   root.style.colorScheme = dark ? "dark" : "light";
   root.style.fontSize = `${(16 * fontScale) / 100}px`;
+  syncMacAppearance(theme);
 });
 </script>
 

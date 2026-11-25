@@ -14,8 +14,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
+import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import { appMode, workbenchAvailable } from "@/lib/appMode";
-import { enterMode, modeChoosing } from "@/lib/modeRoute";
+import { enterMode, modeChoosing, onCoda } from "@/lib/modeRoute";
 import { useMenuCommand } from "@/lib/menuCommand";
 import botAvatar from "./botAvatar.vue";
 import { creatingBot } from "./botState";
@@ -28,9 +29,20 @@ const label = computed(() => appMode.value === "bot" ? "切到 Work" : "切到 C
 const mac = /mac|iphone|ipad/i.test(navigator.platform);
 const shortcutLabel = mac ? "⌘⇧B" : "Ctrl+Shift+B";
 
-function toggle() {
+async function switchTo(target: "bot" | "harness") {
   if (button.value) setModeOrigin(button.value);
-  void enterMode(appMode.value === "bot" ? "harness" : "bot");
+  try {
+    const failure = await enterMode(target);
+    if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.cancelled)) {
+      setModeOrigin(undefined);
+    }
+  } catch {
+    setModeOrigin(undefined);
+  }
+}
+
+function toggle() {
+  void switchTo(appMode.value === "bot" ? "harness" : "bot");
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -47,7 +59,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 useMenuCommand("newCoda", () => {
   if (modeChoosing.value) return;
   creatingBot.value = true;
-  void enterMode("bot");
+  if (!onCoda.value) void switchTo("bot");
 });
 </script>
 

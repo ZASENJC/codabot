@@ -12,7 +12,7 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { sessionUser } from "@/lib/webSession";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { isCloudRelay, isMobile } from "@/lib/platform";
+import { isCloudRelay, isMacGlassWindow, isMobile, readMacSystemDark } from "@/lib/platform";
 
 export const settings = ref<Record<string, unknown>>({});
 // ACT: 页面在 loadSettings 完成后才挂载，加载标记仅保留在设置初始化与自动保存内部。
@@ -54,8 +54,15 @@ export function updateUiSettings(patch: Partial<typeof defaultUiSettings>) {
 }
 
 const systemTheme = typeof window === "undefined" ? undefined : window.matchMedia("(prefers-color-scheme: dark)");
-const systemDark = ref(systemTheme?.matches ?? false);
-systemTheme?.addEventListener("change", event => { systemDark.value = event.matches; });
+const systemDark = ref(isMacGlassWindow ? (readMacSystemDark() ?? systemTheme?.matches ?? false) : (systemTheme?.matches ?? false));
+if (isMacGlassWindow) {
+  // Tauri macOS 上 NSWindow.setAppearance 会影响 WKWebView 的 prefers-color-scheme，改以原生宿主上报的真实系统外观为准。
+  window.addEventListener("coda:mac-system-theme", event => {
+    systemDark.value = Boolean((event as CustomEvent<{ dark?: boolean }>).detail?.dark);
+  });
+} else {
+  systemTheme?.addEventListener("change", event => { systemDark.value = event.matches; });
+}
 export const darkTheme = computed(() => uiSettings.value.theme === "system" ? systemDark.value : uiSettings.value.theme === "dark");
 
 // 主题切换圆形扩散动效：以触发点为圆心写入 --themeX/--themeY/--themeR，样式见 App.vue。

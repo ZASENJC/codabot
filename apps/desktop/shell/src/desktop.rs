@@ -14,6 +14,7 @@ pub(crate) fn run() {
     let app = tauri::Builder::default()
         .manage(child::Backend::new())
         .manage(window::Navigation::default())
+        .manage(window::splash::Splash::default())
         .manage(update::Updater::new(&layout, transaction))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::activate(app)
@@ -27,6 +28,8 @@ pub(crate) fn run() {
         )
         .setup(move |app| {
             let handle = app.handle();
+            #[cfg(target_os = "macos")]
+            window::menu::install(handle)?;
             let opened = handle.clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
@@ -38,8 +41,12 @@ pub(crate) fn run() {
                     window::protocol(handle, url.into());
                 }
             }
+            handle
+                .state::<window::splash::Splash>()
+                .start(handle, &layout);
             let watch_rollback = handle.state::<update::Updater>().has_transaction();
             if let Err(error) = handle.state::<child::Backend>().start(handle, layout) {
+                handle.state::<window::splash::Splash>().cancel_now(handle);
                 handle.state::<update::Updater>().confirm(false);
                 return Err(error.into());
             }
@@ -54,13 +61,16 @@ pub(crate) fn run() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => window::activate(app),
         RunEvent::ExitRequested { api, code, .. }
-            if app
-                .state::<update::Updater>()
-                .guard_new_exit(app, code.unwrap_or(0)) =>
+            if {
+                app.state::<window::splash::Splash>().cancel_now(app);
+                app.state::<update::Updater>()
+                    .guard_new_exit(app, code.unwrap_or(0))
+            } =>
         {
             api.prevent_exit()
         }
         RunEvent::Exit => {
+            app.state::<window::splash::Splash>().cancel_now(app);
             let pid = app.state::<child::Backend>().pid();
             if pid != 0 {
                 eprintln!("桌面服務在退出確認前結束：PID {pid}");

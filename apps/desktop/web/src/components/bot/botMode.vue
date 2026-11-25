@@ -405,7 +405,7 @@ onBeforeUnmount(() => clearInterval(poll));
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   overflow: hidden;
-  background: var(--uiBgCanvas);
+  background: var(--uiBgApp);
   outline: none;
 
   @media (max-width: 760px) { --heroSize: 90px; }
