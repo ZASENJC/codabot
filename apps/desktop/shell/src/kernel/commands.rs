@@ -1,6 +1,6 @@
 use super::{
     Bridge, Failure, ResponseResult, Running,
-    callbacks::{Action, Answer, result},
+    callbacks::{Action, Answer, ToolResultOverride, result},
     invalid, unavailable,
 };
 use axum::{
@@ -100,10 +100,19 @@ pub(super) struct Reply {
     run_id: String,
     request_id: String,
     approved: Option<bool>,
+    #[serde(default, deserialize_with = "presentOverrides")]
+    overrides: Option<Vec<ToolResultOverride>>,
     result: Option<KernelToolResult>,
     partial: Option<KernelToolResult>,
     error: Option<bool>,
 }
+// 缺少字段表示旧协议；显式的 null 不是合法覆盖列表。
+fn presentOverrides<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<ToolResultOverride>>, D::Error> {
+    Vec::deserialize(input).map(Some)
+}
+
 pub(super) async fn reply(
     State(state): State<Bridge>,
     Json(input): Json<Reply>,
@@ -116,11 +125,18 @@ pub(super) async fn reply(
         .host
         .action(Some(&input.run_id))
         .map_err(|_| Failure(StatusCode::CONFLICT, "STALE_RUN"))?;
-    let answer = match (input.approved, input.result, input.partial, input.error) {
-        (Some(value), None, None, None) => Answer::Approved(value),
-        (None, Some(value), None, None) => Answer::Result(result(value)),
-        (None, None, Some(value), None) => Answer::Partial(result(value)),
-        (None, None, None, Some(true)) => Answer::Error,
+    let answer = match (
+        input.approved,
+        input.overrides,
+        input.result,
+        input.partial,
+        input.error,
+    ) {
+        (Some(true), Some(overrides), None, None, None) => Answer::ToolResultOverrides(overrides),
+        (Some(value), None, None, None, None) => Answer::Approved(value),
+        (None, None, Some(value), None, None) => Answer::Result(result(value)),
+        (None, None, None, Some(value), None) => Answer::Partial(result(value)),
+        (None, None, None, None, Some(true)) => Answer::Error,
         _ => return Err(invalid()),
     };
     action
