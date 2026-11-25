@@ -209,6 +209,8 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 **前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
 
+**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e`。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
+
 **前置 B 已完成。** NoHumanCode 提供只编入内核的 `EmbeddedEngine`，由宿主注入模型传输、工具审查与执行、会话存储。Windows x64、macOS arm64、Linux x64 和 Android arm64 均已构建，Android 尚无真机运行记录。
 
 **入场实测（2026-11-25）**：首轮 `f07b64b0` 发出 99 次真实模型请求，发现独立 CLI 的会话级批准在新会话继续生效、嵌入式流式中止后续聊可能重做旧任务。修复提交 `dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e` 复测 63 次，两轮合计 162 次。切换会话或路由会重新询问；嵌入模式在正文和工具执行中分别中止，均先保存中止记录再结束，重开后只处理新问题。45 条磁盘记录（含 4 条中止行）全部通过 Coda `sessionEntrySchema`。拒绝工具、并发回合、压缩、存储冲突与 Windows 实机终端均有实测。兼容 Chat 的无参 MCP 调用已修复。
