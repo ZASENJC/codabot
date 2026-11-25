@@ -286,6 +286,10 @@ async fn readBoundedErrorBody(
     }
 }
 
+/// 进程内调用者可在丢弃响应体后等待流转发任务释放上游连接。
+#[derive(Clone)]
+pub struct ModelStreamFinished(pub crate::model::Cancellation);
+
 async fn handleUpstreamResponse(
     mut upstream: reqwest::Response,
     secrets: Vec<Zeroizing<String>>,
@@ -360,7 +364,10 @@ async fn handleUpstreamResponse(
     respHeaders.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, io::Error>>(16);
+    let finished = crate::model::Cancellation::new();
+    let notify = finished.clone().drop_guard();
     tokio::spawn(async move {
+        let _notify = notify;
         let _keepAlive = keepAlive;
         let _secrets = secrets;
         let mut filter = filter;
@@ -409,6 +416,9 @@ async fn handleUpstreamResponse(
     });
 
     let mut response = Response::new(Body::new(ReceiverBody { rx }));
+    response
+        .extensions_mut()
+        .insert(ModelStreamFinished(finished));
     *response.status_mut() =
         StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     *response.headers_mut() = respHeaders;
@@ -956,7 +966,13 @@ fn checkProviderProtocolCompat(
 }
 
 #[cfg(feature = "offlineProviders")]
-async fn handleCustomPreflight(State(state): State<CustomModelState>, req: Request) -> Response {
+async fn handleCustomPreflight(
+    State(state): State<CustomModelState>,
+    mut req: Request,
+) -> Response {
+    let embedded = req
+        .extensions_mut()
+        .remove::<crate::offlineProviders::EmbeddedTextModel>();
     if !verifyControlAuth(req.headers(), &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -985,7 +1001,11 @@ async fn handleCustomPreflight(State(state): State<CustomModelState>, req: Reque
     }
 
     // Pure local metadata check; never reads OS keychain.
-    let record = match state.store.inspectForPreflight(&input.providerId).await {
+    let record = match state
+        .store
+        .inspectForPreflight(&input.providerId, embedded.as_ref())
+        .await
+    {
         Ok(r) => r,
         Err(err) => return providerErrorResponse(err),
     };
@@ -1096,7 +1116,10 @@ fn parseCustomProxyPath(rawPath: &str) -> Result<(&str, ModelRouteFamily, &str),
 }
 
 #[cfg(feature = "offlineProviders")]
-async fn handleCustomProxy(State(state): State<CustomModelState>, req: Request) -> Response {
+async fn handleCustomProxy(State(state): State<CustomModelState>, mut req: Request) -> Response {
+    let embedded = req
+        .extensions_mut()
+        .remove::<crate::offlineProviders::EmbeddedTextModel>();
     if !verifyModelProxyAuth(req.headers(), &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -1162,7 +1185,11 @@ async fn handleCustomProxy(State(state): State<CustomModelState>, req: Request) 
         return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err));
     }
 
-    let (record, secretBytes) = match state.store.resolveForProxy(providerId).await {
+    let (record, secretBytes) = match state
+        .store
+        .resolveForProxy(providerId, embedded.as_ref())
+        .await
+    {
         Ok(pair) => pair,
         Err(err) => return providerErrorResponse(err),
     };

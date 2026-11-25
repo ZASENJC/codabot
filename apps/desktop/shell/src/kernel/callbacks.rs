@@ -1,0 +1,232 @@
+use anyhow::{Result, anyhow, bail, ensure};
+use coda_contracts::{KernelContent, KernelToolResult, ToolDescriptor};
+use coda_kernel::embedded::{self as e, BoxFuture, CancellationToken};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+pub type Frames = mpsc::Sender<Value>;
+
+pub enum Answer {
+    Approved(bool),
+    Partial(e::ToolResult),
+    Result(e::ToolResult),
+    Error,
+}
+
+pub fn result(input: KernelToolResult) -> e::ToolResult {
+    e::ToolResult {
+        content: input
+            .content
+            .into_iter()
+            .map(|item| match item {
+                KernelContent::Text { text } => e::Content::Text { text },
+                KernelContent::Image { data, mime_type } => e::Content::Image {
+                    data: data.into(),
+                    mime_type,
+                },
+            })
+            .collect(),
+        details: input.details.0,
+        is_error: input.is_error.unwrap_or(false),
+    }
+}
+
+pub struct Action {
+    pub id: Option<String>,
+    model: Arc<dyn e::ModelTransport>,
+    tools: Vec<e::ToolDefinition>,
+    frames: Option<Frames>,
+    pending: Mutex<Option<(String, mpsc::Sender<Answer>)>>,
+    pub stop: CancellationToken,
+    pub finished: CancellationToken,
+    pub started: CancellationToken,
+}
+
+impl Action {
+    pub fn new(
+        id: Option<String>,
+        model: Arc<dyn e::ModelTransport>,
+        tools: Vec<ToolDescriptor>,
+        frames: Option<Frames>,
+    ) -> Result<Self> {
+        let mut names = std::collections::HashSet::new();
+        let tools = tools
+            .into_iter()
+            .map(|t| {
+                let name = t.name.to_string();
+                ensure!(names.insert(name.clone()), "DUPLICATE_TOOL");
+                Ok(e::ToolDefinition {
+                    name,
+                    description: t.description,
+                    parameters: t.parameters.0.into_iter().map(|(k, v)| (k, v.0)).collect(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            id,
+            model,
+            tools,
+            frames,
+            pending: Mutex::new(None),
+            stop: CancellationToken::new(),
+            finished: CancellationToken::new(),
+            started: CancellationToken::new(),
+        })
+    }
+
+    pub async fn reply(&self, request: &str, answer: Answer) -> Result<()> {
+        let tx = self
+            .pending
+            .lock()
+            .as_ref()
+            .filter(|(id, _)| id == request)
+            .map(|(_, tx)| tx.clone())
+            .ok_or_else(|| anyhow!("STALE_CALLBACK"))?;
+        tx.send(answer).await.map_err(|_| anyhow!("STALE_CALLBACK"))
+    }
+
+    async fn callback(
+        &self,
+        mut frame: Value,
+        update: Option<&(dyn Fn(e::ToolResult) -> Result<()> + Send + Sync)>,
+        cancel: CancellationToken,
+    ) -> Result<Answer> {
+        ensure!(
+            !cancel.is_cancelled() && !self.stop.is_cancelled(),
+            "CANCELLED"
+        );
+        let tx = self
+            .frames
+            .as_ref()
+            .ok_or_else(|| anyhow!("MISSING_CALLBACK_CHANNEL"))?;
+        let request = Uuid::new_v4().to_string();
+        let (answer, mut rx) = mpsc::channel(16);
+        *self.pending.lock() = Some((request.clone(), answer));
+        frame["requestId"] = json!(request);
+        let outcome = async {
+            tokio::select! {
+                _ = self.stop.cancelled() => bail!("HOST_STOPPED"),
+                value = tx.send(frame) => value?,
+            }
+            let mut cancelling = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = self.stop.cancelled() => bail!("HOST_STOPPED"),
+                    _ = tx.closed() => bail!("CALLBACK_CHANNEL_CLOSED"),
+                    _ = cancel.cancelled(), if !cancelling => {
+                        // The Bun host acknowledges only after abort listeners and tool work settle.
+                        cancelling = true;
+                        tokio::select! {
+                            _ = self.stop.cancelled() => bail!("HOST_STOPPED"),
+                            sent = tx.send(json!({"cancel":request})) => sent?,
+                        }
+                    }
+                    answer = rx.recv() => match answer {
+                        Some(Answer::Partial(value)) if !cancelling => update.ok_or_else(|| anyhow!("UNEXPECTED_UPDATE"))?(value)?,
+                        Some(Answer::Partial(_)) => (),
+                        Some(Answer::Error) | None => bail!("CALLBACK_FAILED"),
+                        Some(value) => return Ok(value),
+                    },
+                }
+            }
+        }.await;
+        self.pending.lock().take();
+        outcome
+    }
+}
+
+#[derive(Default)]
+pub struct Host {
+    pub active: Mutex<Option<Arc<Action>>>,
+}
+
+impl Host {
+    pub fn action(&self, id: Option<&str>) -> Result<Arc<Action>> {
+        self.active
+            .lock()
+            .as_ref()
+            .filter(|a| a.id.as_deref() == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("STALE_RUN"))
+    }
+}
+
+impl e::ToolHost for Host {
+    fn definitions(&self, _: &str, id: &str) -> Result<Vec<e::ToolDefinition>> {
+        Ok(self.action(Some(id))?.tools.clone())
+    }
+    fn review<'a>(
+        &'a self,
+        call: &'a e::Invocation,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            match self
+                .action(Some(&call.run_id))?
+                .callback(json!({"callback":"review","sessionId":call.session_id,"runId":call.run_id,"call":call.call}), None, cancel)
+                .await?
+            {
+                Answer::Approved(ok) => Ok(ok),
+                _ => bail!("INVALID_REVIEW_REPLY"),
+            }
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        call: &'a e::Invocation,
+        update: &'a (dyn Fn(e::ToolResult) -> Result<()> + Send + Sync),
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<e::ToolResult>> {
+        Box::pin(async move {
+            match self
+                .action(Some(&call.run_id))?
+                .callback(json!({"callback":"execute","sessionId":call.session_id,"runId":call.run_id,"call":call.call}), Some(update), cancel)
+                .await?
+            {
+                Answer::Result(value) => Ok(value),
+                _ => bail!("INVALID_EXECUTE_REPLY"),
+            }
+        })
+    }
+}
+
+impl e::ModelTransport for Host {
+    fn preflight(&self, request: &e::ModelRequest) -> Result<()> {
+        self.action(request.run_id.as_deref())?
+            .model
+            .preflight(request)
+    }
+    fn complete<'a>(
+        &'a self,
+        request: &'a e::ModelRequest,
+        emit: &'a (dyn Fn(e::ModelDelta) -> Result<()> + Send + Sync),
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<e::ModelReply>> {
+        Box::pin(async move {
+            let action = self.action(request.run_id.as_deref())?;
+            if let Some(id) = &request.run_id {
+                let frame =
+                    json!({"callback":"beforeModel","sessionId":request.session_id,"runId":id});
+                ensure!(
+                    matches!(
+                        action.callback(frame, None, cancel.clone()).await?,
+                        Answer::Approved(true)
+                    ),
+                    "MODEL_NOT_APPROVED"
+                );
+            }
+            let requestCancel = cancel.child_token();
+            let response = action.model.complete(request, emit, requestCancel.clone());
+            tokio::pin!(response);
+            tokio::select! {
+                biased;
+                _ = action.stop.cancelled() => { requestCancel.cancel(); response.await },
+                value = &mut response => value,
+            }
+        })
+    }
+}
