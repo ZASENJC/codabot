@@ -223,7 +223,11 @@ impl Kernel {
                         && let Some(error) = inputError.take()
                     {
                         *code = error.0.to_owned();
-                        *message = if error == crate::transport::missingVisionBudget {
+                        *message = if error.0 == "MODEL_CONTEXT_LIMIT" {
+                            "当前对话已达到所选模型的上下文上限。请压缩对话、新建对话或选择更大窗口的模型。".to_owned()
+                        } else if error.0 == "MODEL_THINKING_BUDGET" {
+                            "剩余输出预算不足以启用思考。请关闭思考、压缩对话或提高输出上限。".to_owned()
+                        } else if error == crate::transport::missingVisionBudget {
                             "所选模型尚未声明图像 token 计量上界，无法发送含图片或工具截图的回合"
                                 .to_owned()
                         } else {
