@@ -676,6 +676,7 @@ impl Backend {
             if let Some((ref mut child, ref group)) = *generation
                 && child.id() == expectedPid
             {
+                self.drainKernel();
                 let _ = group.terminate();
                 let deadline = Instant::now() + Duration::from_secs(4);
                 while Instant::now() < deadline {
@@ -858,6 +859,7 @@ impl Backend {
             self.shutdownAllResources();
             return Ok(false);
         };
+        self.drainKernel();
         #[cfg(unix)]
         group.seal()?;
         {
@@ -927,6 +929,14 @@ impl Backend {
         }
     }
 
+    fn drainKernel(&self) {
+        if let Some(kernel) = self.kernel.lock().unwrap().as_ref() {
+            tauri::async_runtime::handle()
+                .inner()
+                .block_on(kernel.drain());
+        }
+    }
+
     fn shutdownGenerationResources(&self) {
         let mut resources = mem::take(&mut *self.resources.lock().unwrap());
         let rtHandle = tauri::async_runtime::handle();
@@ -953,6 +963,9 @@ impl Backend {
             && matches!(child.try_wait(), Ok(None))
             && group.reopen().is_ok()
         {
+            if let Some(kernel) = self.kernel.lock().unwrap().as_ref() {
+                kernel.resume();
+            }
             let mut sup = self.supervisor.lock().unwrap();
             sup.manualStop = false;
             sup.updateHandoffActive = false;

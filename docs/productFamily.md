@@ -260,7 +260,9 @@ pi 的系统历史按名称更新提示段落，也可增删工具声明。codac
 
 原生直接观测到 `start → … → done`；拒绝时一项 `toolResult` 对应一个调用 ID，同批剩余项依序得到 `TOOL_NOT_EXECUTED`，随后 `error(TOOL_DENIED) → done(failed)`。pi 的对照由宿主事件映射得到。
 
-Rust 第三轮只读审查仍有一项 P1：Bun 异常断开私有回调流可能早于引擎收到取消信号，使已落盘的用户消息缺少 `metadata.kernel.stopReason="aborted"` 行。换代清理已调整为先向引擎发出取消，再解除回调；断连先到的时序尚待修复和进程退出验证。模型目录当前缺少图像 token 上界，视觉请求在出站前给出 `MODEL_VISION_BUDGET_UNAVAILABLE`。需要运行中插话、当轮更换工具集或工具正文以外的模型上下文改写时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭断连及旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
+M3 第三轮审查发现的 Rust 断连 P1 已修复。Bun 的私有回调流断开或宿主排空时，Rust 按运行 ID 取消引擎，持有会话直到引擎写完终态。macOS 隔离验证分别在 `beforeModel` 等待、收到模型文本、工具子进程执行时强杀 Bun，另测关闭私有流和主动调用换代排空。五份归档均恰有一条匹配运行 ID 的 `metadata.kernel.stopReason="aborted"`，通过 `sessionEntrySchema` 和父链校验；模型流保留部分输出，执行中的工具留有匹配的错误结果，终端助手与子进程均已退出。新一代 Rust 宿主和 Bun 重开五份归档后均答回原会话的随机验证词。本机 Magpie 共 7 次模型 POST，故障轮 2 次、重开续写 5 次。验证使用产品 Rust Router、模型代理和临时 Bun 客户端，未覆盖安装版界面的停服与自动重启。
+
+模型目录当前缺少图像 token 上界，视觉请求在出站前给出 `MODEL_VISION_BUDGET_UNAVAILABLE`。需要运行中插话、当轮更换工具集或工具正文以外的模型上下文改写时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
 
 macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。该轮 macOS 另以全新 Git 缓存从 `Waitforw1nd/NoHumanCode` 按完整 SHA 获取成功。切换到 fork 的 Coda 提交 `a778d1a6` 在 `Windows 构建机` 重新通过冻结安装、SDK 准备和全仓类型检查；系统 Git 能读到 fork 分支头 `dd90bc8f`，但传输对象包时返回 `curl 18`、`early EOF`，`cargo build --locked` 以 101 退出，未进入 Rust 编译。本轮 macOS 冷缓存同样在获取 fork 对象包时遇到 `curl 18` 和 `early EOF`，已停止自动重试。远端分支头和 GitHub 源码树已核对，直接从 fork 完成 Cargo 解析与原生编译仍待验证。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
 

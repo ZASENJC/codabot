@@ -69,36 +69,33 @@ impl Generation {
             .with_state(state);
         Router::new().nest("/_control/kernel", api)
     }
-    pub async fn shutdown(&self) {
-        let sessions = {
+    pub async fn drain(&self) {
+        let finished: Vec<_> = {
             let mut registry = self.sessions.lock();
             registry.stopped = true;
-            std::mem::take(&mut registry.handles)
+            registry
+                .handles
+                .values()
+                .filter_map(|session| {
+                    let active = session.host.active.lock();
+                    let action = active.as_ref()?;
+                    action.stop.cancel();
+                    Some(action.finished.clone())
+                })
+                .collect()
         };
-        futures_util::future::join_all(sessions.into_values().map(|session| async move {
-            let Some(action) = session.host.active.lock().clone() else {
-                return;
-            };
-            if let Some(run) = &action.id {
-                tokio::select! {
-                    _ = action.started.cancelled() => (),
-                    _ = action.finished.cancelled() => return,
-                }
-                // EmbeddedEngine::abort signals its run before its first await. Register that
-                // cancellation before releasing a callback whose Bun generation has gone away.
-                let abort = session.kernel.abort(&session.id, run);
-                tokio::pin!(abort);
-                tokio::select! {
-                    biased;
-                    _ = &mut abort => (),
-                    _ = std::future::ready(()) => { action.stop.cancel(); abort.await; }
-                }
-            } else {
-                action.stop.cancel();
-            }
-            action.finished.cancelled().await;
-        }))
+        futures_util::future::join_all(
+            finished.into_iter().map(CancellationToken::cancelled_owned),
+        )
         .await;
+    }
+    #[cfg(unix)]
+    pub fn resume(&self) {
+        self.sessions.lock().stopped = false;
+    }
+    pub async fn shutdown(&self) {
+        self.drain().await;
+        self.sessions.lock().handles.clear();
     }
 }
 
@@ -168,6 +165,9 @@ impl Bridge {
     }
     fn activate(&self, handle: &str, action: Arc<Action>) -> ResponseResult<Arc<Session>> {
         let registry = self.sessions.lock();
+        if registry.stopped {
+            return Err(unavailable());
+        }
         let session = registry
             .handles
             .get(handle)
