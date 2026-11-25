@@ -832,10 +832,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { useMenuCommand } from "@/lib/menuCommand";
 import { useRoute, useRouter } from "vue-router";
-import { confirmDialog } from "@/components/ui/confirmDialog";
-import { toast } from "@/components/ui/toast";
 import {
   IconArrowLeft,
   IconArrowUp,
@@ -863,29 +860,18 @@ import {
   IconUser,
   IconX,
 } from "@tabler/icons-vue";
-import { hasInsetTitlebar } from "@/lib/platform";
-import { hostCapabilities } from "@/lib/host";
-import { appMode } from "@/lib/appMode";
-import { isStaleAccountError, peekDesktopAccount, readAccount, selectedSite, selectSite, type DesktopAccount } from "@/lib/cloudClient";
-import type { SiteId } from "@/lib/projectManifest";
+import type { SiteId } from "@coda/contracts/projectManifest";
 import { tenantLabels } from "@coda/identity/types";
-import { writeClipboardText } from "@/lib/clipboard";
 import { modelIcon } from "@coda/model-icons";
-import { modelChoices, refreshAiModels } from "@/stores/settings";
-import { useWorkspaceStore } from "@/stores/workspace";
-import settings from "@/components/settings/index.vue";
-import accountPanel from "@/components/settings/panels/account.vue";
-import messageMarkdown from "@/components/messageMarkdown.vue";
-import workspacePicker from "@/pages/home/workspacePicker.vue";
-import harnessPicker from "@/components/harnessPicker.vue";
-import actionButton from "@/components/ui/actionButton.vue";
-import dropdownMenu from "@/components/ui/dropdownMenu.vue";
-import dropdownItem from "@/components/ui/dropdownItem.vue";
-import modalDialog from "@/components/ui/modalDialog.vue";
-import selectBox from "@/components/ui/selectBox.vue";
-import selectGroup from "@/components/ui/selectGroup.vue";
-import selectOption from "@/components/ui/selectOption.vue";
-import { isBuiltinHarness, type LocalHarness } from "@/lib/codaWork";
+import { useHost, type WorkbenchAccount, type WorkspacePickerHandle } from "../host";
+import harnessPicker from "../harnessPicker.vue";
+import { isBuiltinHarness, type LocalHarness } from "../codaWork";
+
+const {
+  workspace: workspaceStore, hostCapabilities, hasInsetTitlebar, appMode, useMenuCommand, confirmDialog, toast, writeClipboardText,
+  isStaleAccountError, peekDesktopAccount, readAccount, selectedSite, selectSite, modelChoices, refreshAiModels,
+  components: { settings, accountPanel, messageMarkdown, workspacePicker, actionButton, dropdownMenu, dropdownItem, modalDialog, selectBox, selectGroup, selectOption, textInput },
+} = useHost();
 
 const piAgent = defineAsyncComponent(() => import("./piAgent.vue"));
 
@@ -974,13 +960,12 @@ const route = useRoute();
 const router = useRouter();
 const harnessPickerVisible = ref(false);
 const exitLabel = computed(() => props.embeddedName ? "返回 Coda Bot 工作台" : "退出 Coda Bot Work 回到首页");
-const workspaceStore = useWorkspaceStore();
 const canUseModules = hostCapabilities.modules;
 const moduleHeaders = { "x-coda-workspace": "1" };
 const pageLifetime = new AbortController();
 const moduleFrame = ref<HTMLIFrameElement>();
 const piAgentRef = ref<InstanceType<typeof piAgent>>();
-const directoryPickerRef = ref<InstanceType<typeof workspacePicker>>();
+const directoryPickerRef = ref<WorkspacePickerHandle>();
 defineExpose({ isBusy: () => piAgentRef.value?.isBusy() ?? false });
 const chatViewportRef = ref<HTMLElement>();
 const composerTextareaRef = ref<HTMLTextAreaElement>();
@@ -1027,7 +1012,7 @@ const envSetupDialogVisible = ref(false);
 const accountDialogVisible = ref(false);
 const settingsVisible = ref(false);
 useMenuCommand("settings", () => { if (!props.embeddedName) settingsVisible.value = true; });
-const accountInfo = ref<DesktopAccount>({ enabled: false, signedIn: false });
+const accountInfo = ref<WorkbenchAccount>({ enabled: false, signedIn: false });
 const manualPathInput = ref("");
 const locateError = ref("");
 const currentSiteId = ref<SiteId>(selectedSite());

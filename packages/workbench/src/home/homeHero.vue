@@ -32,11 +32,9 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 import { IconLoader2, IconPlus } from "@tabler/icons-vue";
-import { modeChosen } from "@/lib/appMode";
-import { isWeb } from "@/lib/host";
-import { localDirectorySupported } from "@/lib/localDirectory";
-import actionButton from "@/components/ui/actionButton.vue";
-import workMark from "@/components/bot/workMark.vue";
+import { useHost } from "../host";
+
+const { modeChosen, isWeb, localDirectorySupported, components: { actionButton, workMark } } = useHost();
 
 // 还没有项目时的首页，与 Coda 新建页同一版式：正中是标记和名称框。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时用工作区文件夹名称。
 defineProps<{ busy?: boolean }>();

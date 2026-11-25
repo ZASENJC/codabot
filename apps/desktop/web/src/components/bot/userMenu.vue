@@ -155,7 +155,7 @@ import { errorMessage } from "./botState";
 const { coda = false, externalSettings = false } = defineProps<{ coda?: boolean; externalSettings?: boolean }>();
 const emit = defineEmits<{ openSettings: [panel?: string] }>();
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
-const relayDialog = defineAsyncComponent(() => import("@/pages/home/relayDialog.vue"));
+const relayDialog = defineAsyncComponent(() => import("@/components/relayDialog.vue"));
 // ACT: 还没有独立的文档站，先指向仓库里的文档目录；有了公开地址后换掉。
 const docsUrl = "https://github.com/ZASENJC/codabot/tree/main/docs";
 

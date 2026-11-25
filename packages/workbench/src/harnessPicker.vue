@@ -31,12 +31,11 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { toast } from "@/components/ui/toast";
 import { IconCheck, IconTerminal2 } from "@tabler/icons-vue";
-import actionButton from "@/components/ui/actionButton.vue";
-import modalDialog from "@/components/ui/modalDialog.vue";
-import { localHarnesses, saveSelectedHarness, selectedHarness, type LocalHarness } from "@/lib/codaWork";
+import { useHost } from "./host";
+import { localHarnesses, saveSelectedHarness, selectedHarness, type LocalHarness } from "./codaWork";
 
+const { toast, components: { actionButton, modalDialog } } = useHost();
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ select: [harness: LocalHarness] }>();
 const choice = ref<string>(selectedHarness().id);

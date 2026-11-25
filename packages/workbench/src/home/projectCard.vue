@@ -30,11 +30,11 @@
 <script setup lang="ts">
 import { locale } from "@coda/i18n/vue";
 import { IconEdit, IconTrash } from "@tabler/icons-vue";
-import type { Project } from "@/stores/workspace";
+import type { WorkbenchProject } from "../host";
 import projectCover from "./projectCover.vue";
 
 // 幻灯片与排列共用的竖向项目卡片；封面比例由父级经 --coverAspect 决定。
-defineProps<{ project: Project; disabled?: boolean; tabbable?: boolean }>();
+defineProps<{ project: WorkbenchProject; disabled?: boolean; tabbable?: boolean }>();
 const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: MouseEvent] }>();
 </script>
 

@@ -80,27 +80,23 @@
 </template>
 
 <script setup lang="ts">
-import { storeToRefs } from "pinia";
-import { computed, onMounted, provide, ref, watch } from "vue";
+import { computed, onMounted, provide, ref, toRef, watch } from "vue";
 import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSwitchHorizontal } from "@tabler/icons-vue";
-import agent from "@/components/agent/index.vue";
-import { agentScopeKey } from "@/components/agent/scope";
-import harnessPicker from "@/components/harnessPicker.vue";
-import actionButton from "@/components/ui/actionButton.vue";
-import selectBox from "@/components/ui/selectBox.vue";
-import selectOption from "@/components/ui/selectOption.vue";
-import { toast } from "@/components/ui/toast";
-import type { LocalHarness } from "@/lib/codaWork";
-import workspacePicker from "@/pages/home/workspacePicker.vue";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useHost, type AgentHandle, type WorkspacePickerHandle } from "../host";
+import harnessPicker from "../harnessPicker.vue";
+import type { LocalHarness } from "../codaWork";
+
+const {
+  workspace: workspaceStore, agentScopeKey, toast,
+  components: { agent, actionButton, selectBox, selectOption, workspacePicker },
+} = useHost();
 
 // ACT: 独立页与工作区 Work 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
 const props = defineProps<{ embedded?: boolean; projectDirectory?: string }>();
 const emit = defineEmits<{ exit: []; changeHarness: [harness: LocalHarness] }>();
-const workspaceStore = useWorkspaceStore();
-const { projectList } = storeToRefs(workspaceStore);
-const agentView = ref<InstanceType<typeof agent>>();
-const directoryPickerRef = ref<InstanceType<typeof workspacePicker>>();
+const projectList = toRef(workspaceStore, "projectList");
+const agentView = ref<AgentHandle>();
+const directoryPickerRef = ref<WorkspacePickerHandle>();
 const harnessPickerVisible = ref(false);
 const switchingDirectory = ref(false);
 const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));

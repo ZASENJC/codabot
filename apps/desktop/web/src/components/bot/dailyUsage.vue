@@ -88,7 +88,7 @@ import { appMode } from "@/lib/appMode";
 import actionButton from "@/components/ui/actionButton.vue";
 import { toast } from "@/components/ui/toast";
 import saveFile from "@/lib/saveFile";
-import { reducedMotion } from "@/pages/home/dockMotion";
+import { reducedMotion } from "@/lib/reducedMotion";
 import { botRequest, errorMessage } from "./botState";
 import { buildReceiptView, isPrintTodayCommand, printTodayCommand } from "./receiptView";
 import { playFeedSound, playTearSound, prepareReceiptSound } from "./receiptSound";

@@ -40,7 +40,7 @@ import loadingMask from "@/components/ui/loadingMask.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import workspacePicker from "@/pages/home/workspacePicker.vue";
+import workspacePicker from "@/components/workspacePicker.vue";
 import { modelChoices } from "@/stores/settings";
 
 type A2aSettings = { enabled: boolean; directory: string; token?: string; url: string; modelId?: string; thinkingLevel?: ThinkingLevel };

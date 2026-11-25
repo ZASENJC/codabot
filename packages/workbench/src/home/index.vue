@@ -46,36 +46,26 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { storeToRefs } from "pinia";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, type Component } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, toRef, watch, type Component } from "vue";
 import { useRouter } from "vue-router";
 import {
   IconBox, IconCarouselHorizontal, IconEdit, IconFolderOpen,
   IconLayoutBoard, IconLibraryPhoto, IconTerminal2, IconTrash,
 } from "@tabler/icons-vue";
-import { useWorkspaceStore, type Project } from "@/stores/workspace";
-import { hostCapabilities, isWeb } from "@/lib/host";
-import { requireLogin, sessionUser } from "@/lib/webSession";
-import { forgetLocalDirectory, localDirectorySupported } from "@/lib/localDirectory";
-import { isCloudRelay, isRemoteConnection } from "@/lib/platform";
-import { acquireLease } from "@/lib/projectLease";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { blankCanvas } from "@/lib/projectManifest";
-import { settingsStorage } from "@/stores/settings";
-import userMenu from "@/components/bot/userMenu.vue";
-import workspacePicker from "./workspacePicker.vue";
+import { useHost, type UserMenuHandle, type WorkbenchProject, type WorkspacePickerHandle } from "../host";
 import homeHero from "./homeHero.vue";
 import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
-import harnessPicker from "@/components/harnessPicker.vue";
-import { confirmDialog } from "@/components/ui/confirmDialog";
-import dropdownItem from "@/components/ui/dropdownItem.vue";
-import dropdownMenu from "@/components/ui/dropdownMenu.vue";
-import { toast } from "@/components/ui/toast";
-import { isBuiltinHarness, isCodaWorkModule, type LocalHarness } from "@/lib/codaWork";
+import harnessPicker from "../harnessPicker.vue";
+import { isBuiltinHarness, isCodaWorkModule, type LocalHarness } from "../codaWork";
 import { drawDialogFrom, expandIntoPage } from "./dockMotion";
-import bg from "@/pages/hello/bg.vue";
+
+const {
+  workspace: workspaceStore, hostCapabilities, isWeb, requireLogin, sessionUser, forgetLocalDirectory, localDirectorySupported,
+  isCloudRelay, isRemoteConnection, acquireLease, useWorkspaceFiles, settingsStorage, confirmDialog, toast,
+  components: { userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
+} = useHost();
 
 type HostModule = {
   id: string;
@@ -83,8 +73,8 @@ type HostModule = {
   enabled: boolean;
 };
 
-// 素材库由工作台提供，首次打开时才加载。
-const assetLibraryDialog = defineAsyncComponent(() => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadAssetLibraryDialog()));
+// 素材库首次打开时才加载。
+const assetLibraryDialog = defineAsyncComponent(() => import("../assetLibraryDialog.vue"));
 const assetsVisible = ref(false);
 const assetsMounted = ref(false);
 watch(assetsVisible, open => { if (open) assetsMounted.value = true; });
@@ -106,10 +96,9 @@ const router = useRouter();
 const pageLifetime = new AbortController();
 const creating = ref(false);
 const opening = ref(false);
-const relocationPicker = ref<InstanceType<typeof workspacePicker>>();
-const accountMenu = ref<InstanceType<typeof userMenu>>();
-const workspaceStore = useWorkspaceStore();
-const { projectList } = storeToRefs(workspaceStore);
+const relocationPicker = ref<WorkspacePickerHandle>();
+const accountMenu = ref<UserMenuHandle>();
+const projectList = toRef(workspaceStore, "projectList");
 
 // 项目的两种展示方式：默认排列，也可切到幻灯片，按安装记住上次的选择。
 type HomeView = "film" | "grid";
@@ -221,8 +210,8 @@ const sortedProjects = computed(() => [...projectList.value].sort((left, right) 
 type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const projectMenu = ref<DropdownMenuHandle>();
 const projectMenuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
-const projectMenuTarget = shallowRef<Project>();
-async function openProjectMenu(event: MouseEvent, project: Project) {
+const projectMenuTarget = shallowRef<WorkbenchProject>();
+async function openProjectMenu(event: MouseEvent, project: WorkbenchProject) {
   projectMenu.value?.handleClose();
   projectMenuTarget.value = project;
   const rect = new DOMRect(event.clientX, event.clientY, 0, 0);
@@ -243,7 +232,7 @@ async function enterWorkspace() {
   await router.push("/workspace");
 }
 
-async function openProject(project: Project) {
+async function openProject(project: WorkbenchProject) {
   if (creating.value || opening.value || !requireLogin()) return;
   opening.value = true;
   try {
@@ -280,7 +269,7 @@ function showProjectError(err: unknown, fallback: string) {
     : err instanceof Error ? err.message : fallback);
 }
 
-async function renameProject(project: Project) {
+async function renameProject(project: WorkbenchProject) {
   const result = await confirmDialog.prompt("请输入项目名称", "重命名项目", {
     inputValue: project.name, confirmButtonText: "保存", cancelButtonText: "取消",
     inputValidator: value => !!value?.trim() || "项目名称不能为空",
@@ -289,7 +278,7 @@ async function renameProject(project: Project) {
   workspaceStore.renameProject(project.directory, result.value);
 }
 
-function removeProject(project: Project) {
+function removeProject(project: WorkbenchProject) {
   workspaceStore.removeProject(project.directory);
   // 线上 Web 同时忘记该文件夹的浏览器授权；文件本身不删除，之后可重新选择文件夹打开。
   if (isWeb) void forgetLocalDirectory(project.directory).catch(err => showProjectError(err, "清除文件夹授权失败"));
@@ -306,7 +295,7 @@ async function createProject(name?: string) {
     const files = useWorkspaceFiles(directory);
     // 新工程只分配本地 UUID 与清单；来源由清单决定，普通新建不联网、不绑定站点、不创建云端记录。
     const opened = await workspaceStore.addProject(directory, name);
-    if (opened.created && empty) await files.writeJson(opened.manifest.canvas, blankCanvas(), true);
+    if (opened.created && empty) await files.writeJson(opened.manifest.canvas, workspaceStore.blankCanvas(), true);
     workspaceStore.project = opened.project;
     workspaceStore.manifest = opened.manifest;
     if (!await acquireLease(opened.project.directory)) {

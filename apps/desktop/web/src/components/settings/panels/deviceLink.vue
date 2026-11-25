@@ -450,7 +450,7 @@ import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import qrCode from "@/components/qrCode.vue";
 import { IconChevronRight, IconFolderPlus, IconQrcode, IconRefresh, IconTrash, IconX } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
-import workspacePicker from "@/pages/home/workspacePicker.vue";
+import workspacePicker from "@/components/workspacePicker.vue";
 import { writeClipboardText } from "@/lib/clipboard";
 import {
   changeDeviceConnection,

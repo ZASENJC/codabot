@@ -17,16 +17,17 @@ const router = createRouter({
       path: "/coda",
       component: { render: () => null },
     },
+    // Work 的首页、独立模块页与工作区都在工作台包里，只经 loadWorkbench() 加载；工作台不可用时下方的全局守卫只放行 /coda。
     {
       path: "/home",
-      component: () => import("@/pages/home/index.vue"),
+      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadHomePage()),
     },
     {
       path: "/module/:name?",
       beforeEnter: to => hostCapabilities.modules
         || (hostCapabilities.agent && to.params.name === "piCodingAgent")
         || { path: "/home", replace: true },
-      component: () => import("@/pages/module/index.vue"),
+      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadModulePage()),
     },
     {
       path: "/canvas",

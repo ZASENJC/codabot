@@ -481,7 +481,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 
 ### 11.8 Work 首页
 
-实现位于 `apps/desktop/web/src/pages/home/`。四角是悬浮按钮（规格同 §11.6，全局类 `.floatButton`），中间只放项目。
+实现位于 `packages/workbench/src/home/`。四角是悬浮按钮（规格同 §11.6，全局类 `.floatButton`），中间只放项目。
 
 | 部位 | 规格 |
 |---|---|
@@ -686,9 +686,9 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 轻量前端 token 与原生控件样式 | `apps/sso/web/src/style.scss` |
 | 节点颜色变量写入 | `packages/nodeScaffold/src/nodeSkeleton.vue`（`--uiNode*` 四个变量） |
 | 节点编号与 `nextNodeSerial` | `packages/workbench/src/workspace/panels/canvas/index.vue`、`components/canvasMenu.vue` |
-| 动效工具 | `apps/desktop/web/src/pages/home/dockMotion.ts`（`reducedMotion()`）、`apps/desktop/web/src/components/bot/modeMotion.ts`、`apps/desktop/web/src/lib/easedFollow.ts`（指针跟随） |
+| 动效工具 | `apps/desktop/web/src/lib/reducedMotion.ts`（`reducedMotion()`）、`packages/workbench/src/home/dockMotion.ts`（Work 首页弹窗）、`apps/desktop/web/src/components/bot/modeMotion.ts`、`apps/desktop/web/src/lib/easedFollow.ts`（指针跟随） |
 | 悬浮按钮 | `apps/desktop/web/src/assets/main.scss` 的 `.floatButton`，位置由各组件决定 |
-| Work 首页 | `apps/desktop/web/src/pages/home/`：`homeHero`、`projectCarousel`、`projectGrid`、`projectCard`、`homeRail`；Work 标记 `components/bot/workMark.vue` |
+| Work 首页 | `packages/workbench/src/home/`：`homeHero`、`projectCarousel`、`projectGrid`、`projectCard`、`homeRail`；Work 标记 `components/bot/workMark.vue` |
 | 已删除的设置 | 主题色色块与取色器（D2）、圆角滑杆（D3）、字符潮汐调参滑杆（D40）；保留连线颜色模式（不使用 / 跟随主题 / 自选） |
 | 已移除的依赖 | TDesign 与 `--td-*` 映射（D11） |
 | 图标 | `@tabler/icons-vue` |
@@ -701,7 +701,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 | 偏差 | 位置 | 规范 |
 |---|---|---|
 | `modeMotion.ts` 的收拢曲线 `exit` 为 `cubic-bezier(0.4, 0, 0.9, 0.3)`，与 `--uiEaseExit` 不同 | `components/bot/modeMotion.ts` | 读取 `--uiEaseExit`（§9.4） |
-| Coda 界面写死的时长：卡牌 420–480ms、分组展开错峰 40ms（分组展开与收起本身已改用 `--uiDurationFold`）、模式选择页 620–720ms、`dockMotion.ts` 弹窗 720 / 520ms、扫光 2s、呼吸 1.2s | `components/bot/`、`pages/home/dockMotion.ts` | 收敛为 `--uiDuration*`；循环动效（扫光、呼吸）可加专用 token |
+| Coda 界面写死的时长：卡牌 420–480ms、分组展开错峰 40ms（分组展开与收起本身已改用 `--uiDurationFold`）、模式选择页 620–720ms、`dockMotion.ts` 弹窗 720 / 520ms、扫光 2s、呼吸 1.2s | `components/bot/`、`packages/workbench/src/home/dockMotion.ts` | 收敛为 `--uiDuration*`；循环动效（扫光、呼吸）可加专用 token |
 | 全屏层级写死：模式层 1000、模式开关 1001、模式选择页 1500、页面展开遮罩 3000，输入区内部 12 / 13 | `components/bot/`、`messageInput.vue`、`dockMotion.ts` | 在 §8 增加模式层档位后替换；组件内部只用 0 / 1 / 2 |
 | `modeSwitch.vue` 未单独处理减弱动效（依赖时长 token 归零，但其中一条曲线时长写死） | `components/bot/modeSwitch.vue` | §9.5 |
 | 组件内裸圆角约 110 处（6 / 5 / 4 / 3 / 10 / 14px 等），以及 `calc(var(--uiRadiusSm) * 1.25)` 一类派生值 | 主要在 `packages/nodes`、`packages/nodeShared` 与桌面端设置面板 | 只用四档 token（§6） |

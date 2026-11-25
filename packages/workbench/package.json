@@ -22,6 +22,7 @@
     "@coda/contracts": "workspace:*",
     "@coda/ext-scaffold": "workspace:*",
     "@coda/i18n": "workspace:*",
+    "@coda/identity": "workspace:*",
     "@coda/model-icons": "workspace:*",
     "@coda/nodes-scaffold": "workspace:*",
     "@coda/tool-canvas": "workspace:*",

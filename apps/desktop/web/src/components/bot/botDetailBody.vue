@@ -121,7 +121,7 @@ import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
 import type { AgentConversation } from "@/components/agent/types";
 import workspaceMedia from "@/components/workspaceMedia.vue";
-import workspacePicker from "@/pages/home/workspacePicker.vue";
+import workspacePicker from "@/components/workspacePicker.vue";
 import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
 import { isRemoteConnection } from "@/lib/platform";

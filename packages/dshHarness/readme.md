@@ -17,7 +17,7 @@
 - **使用方**：
   - `apps/desktop/shell/scripts/build.ts`：桌面构建时执行本包 `build` 脚本生成模块产物。
   - `apps/desktop/server/src/utils/modules/index.ts`：从数据目录或 `build/modules/` 加载 `deepseekHarness.module.js` 并注入 `Host` 上下文。
-  - `apps/desktop/web`（`src/pages/module/index.vue`、`src/lib/codaWork.ts`）：调用模块的 `scan`、`start`、`state`、`createWorkspace`、`createSession`、`selectModel`、`sendPrompt` 等动作。
+  - `packages/workbench`（`src/module/index.vue`、`src/codaWork.ts`）：经宿主 `/api/modules/*` 调用模块的 `scan`、`start`、`state`、`createWorkspace`、`createSession`、`selectModel`、`sendPrompt` 等动作。
 - **明确不做**：
   - 不读取或导入用户原有 `DSH_HOME` 的供应商配置、`.credentials.yaml` 或 `.env`（调用 `importCredentials` 直接返回 403）。
   - 不将 SSO Access Token 或离线自定义供应商明文 API Key 写入 DSH 配置文件；DSH 仅持有 `127.0.0.1` 临时端口与单实例随机 `CODA_DSH_BRIDGE_KEY` / `mcpKey`。

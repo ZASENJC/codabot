@@ -59,7 +59,6 @@ declare module 'vue' {
     GuideHero: typeof import('./../components/setupGuide/guideHero.vue')['default']
     GuidePermission: typeof import('./../components/setupGuide/guidePermission.vue')['default']
     GuideWorkbench: typeof import('./../components/setupGuide/guideWorkbench.vue')['default']
-    HarnessPicker: typeof import('./../components/harnessPicker.vue')['default']
     HarnessTaskCard: typeof import('./../components/bot/harnessTaskCard.vue')['default']
     IconLoader2: typeof import('@tabler/icons-vue')['IconLoader2']
     IconPlus: typeof import('@tabler/icons-vue')['IconPlus']
@@ -109,6 +108,7 @@ declare module 'vue' {
     Providers: typeof import('./../components/settings/panels/providers.vue')['default']
     QrCode: typeof import('./../components/qrCode.vue')['default']
     RangeSlider: typeof import('./../components/ui/rangeSlider.vue')['default']
+    RelayDialog: typeof import('./../components/relayDialog.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SegmentedRadio: typeof import('./../components/ui/segmentedRadio.vue')['default']
@@ -136,5 +136,6 @@ declare module 'vue' {
     WindowControls: typeof import('./../components/windowControls.vue')['default']
     WorkMark: typeof import('./../components/bot/workMark.vue')['default']
     WorkspaceMedia: typeof import('./../components/workspaceMedia.vue')['default']
+    WorkspacePicker: typeof import('./../components/workspacePicker.vue')['default']
   }
 }

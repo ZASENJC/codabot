@@ -59,7 +59,7 @@ export function cleanNodeMenuSettings(settings: Record<string, unknown>) {
   return true;
 }
 
-// 工作台开关（设置 → 独立模块）：关闭后只剩 Coda，Coda 不再得到工作台、文档与在 Work 中打开工程的工具，对外 MCP 也不暴露工作台工具。缺省为开启。
+// 工作台开关（设置 → 独立模块）：只管 Work 界面。关闭后界面只剩 Coda，在 Work 中打开工程随之停用；已下载的工作台仍供 Coda 与对外 MCP 在后台操作。缺省为开启。
 export function isWorkbenchEnabled() {
   return config.get("settings.workbench.enabled") !== false;
 }

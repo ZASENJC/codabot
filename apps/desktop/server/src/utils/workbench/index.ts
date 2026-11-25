@@ -84,12 +84,16 @@ function readInstalled() {
   });
 }
 
-// 页面与 Coda 判断工作台是否可用：开关开启，且页面带工作台或本机已安装与本版本一致的工作台。
-export async function isWorkbenchAvailable() {
-  if (!isWorkbenchEnabled()) return false;
+// 工作台能力是否可用：页面带工作台，或本机已安装与本版本一致的工作台；与开关无关。Coda 与对外 MCP 的工作台、文档工具看这里。
+export async function isWorkbenchInstalled() {
   const source = workbenchSource();
   if (source !== "installed") return source === "bundled";
   return matches(await readInstalled());
+}
+
+// Work 界面是否可用：工作台可用且开关开启。关闭开关只隐藏 Work 界面，在 Work 中打开工程等界面能力看这里。
+export async function isWorkbenchAvailable() {
+  return isWorkbenchEnabled() && await isWorkbenchInstalled();
 }
 
 export async function getWorkbenchState(): Promise<WorkbenchState> {
@@ -110,14 +114,13 @@ export async function installedWorkbenchFile(name: workbenchFileName) {
   return matches(current) ? join(current.directory, name) : undefined;
 }
 
-// 每个进程检查一次：已安装但与本版本不一致时更新；没装过、没删除过、开关开着且主人用过 Work（有最近工程或首次选了 Work）时自动下载。
+// 每个进程检查一次：已安装但与本版本不一致时更新（开关关着也更新，Coda 仍在后台用它）；没装过、没删除过、开关开着且主人用过 Work（有最近工程或首次选了 Work）时自动下载。
 // 失败只记在状态里，主人可在设置里重试，下次启动也会再试。返回的是判定过程，下载本身在后台进行。
 function maintain() {
   return maintaining ??= (async () => {
-    if (!isWorkbenchEnabled()) return;
     const current = await readInstalled();
     if (matches(current)) return;
-    if (!current && (await exists(removedPath()) || !usedWork())) return;
+    if (!current && (!isWorkbenchEnabled() || await exists(removedPath()) || !usedWork())) return;
     void startWorkbenchDownload();
   })().catch(error => console.error("工作台自动下载失败", error));
 }

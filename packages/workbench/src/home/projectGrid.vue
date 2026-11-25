@@ -25,11 +25,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import type { Project } from "@/stores/workspace";
+import type { WorkbenchProject } from "../host";
 import projectCard from "./projectCard.vue";
 
-const props = defineProps<{ projects: Project[]; disabled?: boolean; busy?: boolean }>();
-const emit = defineEmits<{ open: [project: Project]; create: []; rename: [project: Project]; remove: [project: Project]; menu: [event: MouseEvent, project: Project] }>();
+const props = defineProps<{ projects: WorkbenchProject[]; disabled?: boolean; busy?: boolean }>();
+const emit = defineEmits<{ open: [project: WorkbenchProject]; create: []; rename: [project: WorkbenchProject]; remove: [project: WorkbenchProject]; menu: [event: MouseEvent, project: WorkbenchProject] }>();
 
 const minCardWidth = 180;
 const columnGap = 16;
@@ -54,7 +54,7 @@ function coverRatio(directory: string) {
 // 瀑布流：按最近打开的顺序，每张放进当前最矮的一列。
 const columns = computed(() => {
   const count = columnCount.value;
-  const result = Array.from({ length: count }, () => [] as { project: Project; ratio: number; index: number }[]);
+  const result = Array.from({ length: count }, () => [] as { project: WorkbenchProject; ratio: number; index: number }[]);
   const heights = new Array<number>(count).fill(0);
   props.projects.forEach((project, index) => {
     const ratio = coverRatio(project.directory);

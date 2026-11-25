@@ -8,7 +8,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconFolder } from "@tabler/icons-vue";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { useHost } from "../host";
+
+const { useWorkspaceFiles } = useHost();
 
 const props = defineProps<{ directory: string }>();
 const element = ref<HTMLElement>();

@@ -1,4 +1,4 @@
-import { reducedMotion } from "@/pages/home/dockMotion";
+import { reducedMotion } from "@/lib/reducedMotion";
 
 // 反馈弹窗提交时的动效：弹窗缩成一张卡片、显出卡面并微微抬起（fold），发送成功后加速向下滑出视口（slideOut），失败则弹回原样（unfold）。
 // 只动 transform 与 opacity；遮罩只淡掉底色。时长与曲线读取设计 token，减弱动效时返回 null，由调用方直接收起。

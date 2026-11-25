@@ -97,7 +97,7 @@ Work 首页版式见[设计规范](./designSystem.md) §11.8：项目分排列�
 
 工作台实时保存：改动后 500ms 写盘，窗口隐藏或关闭时立刻写出，退出项目不再确认。还有任务在运行时提醒一次，主人仍可退出：带 `requestId` 的媒体与音乐任务在服务端继续，重新打开节点时续查原任务；文本、局部重绘和 Agent 回复依赖页面，退出后中止。
 
-工作台與新節點文本 AI 經 `WorkbenchHost.ai.run`／`NodeAiHost.run` 呼叫高層宿主能力，pi 與 SSE 留在 `apps/desktop/web/src/lib/workbenchAi.ts`；`workbenchHostVersion` 為 2，Rust 與 TS 驗签檢查同步。已發布節點 UMD 的兩個 pi external/global 保留，`codaNodeHost.ai` 仍提供五個舊匯出，升級 SDK 時須同步。工作台工具的节点摘要包含 `serial`，支持用 `#4` 等画面编号精确查找；连线仍使用真实节点 ID 与端口方向。Coda 的工作台操作说明保留完整 JSON Schema（含 required）。
+工作台與新節點文本 AI 經 `WorkbenchHost.ai.run`／`NodeAiHost.run` 呼叫高層宿主能力，pi 與 SSE 留在 `apps/desktop/web/src/lib/workbenchAi.ts`；`workbenchHostVersion` 為 3（v3 起 Work 首頁與獨立模組頁也在工作台包內），Rust 與 TS 驗签檢查同步。已發布節點 UMD 的兩個 pi external/global 保留，`codaNodeHost.ai` 仍提供五個舊匯出，升級 SDK 時須同步。工作台工具的节点摘要包含 `serial`，支持用 `#4` 等画面编号精确查找；连线仍使用真实节点 ID 与端口方向。Coda 的工作台操作说明保留完整 JSON Schema（含 required）。
 
 图片像素尺寸（如 `1024x1024`）已决定比例，节点只展示与当前尺寸相符的比例；服务端拒绝同时携带冲突尺寸和比例的请求。K 单位模型仍支持独立选比例。通用目录的图片默认比例与像素尺寸一致，明确的图片模型名称优先于视频或音乐计费分组，避免把图片模型送入视频接口。
 
