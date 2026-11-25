@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { homedir } from "node:os";
-import type { HostToolDefinition } from "@coda/agent-kernel";
+import type { HostToolDefinition, HostToolResult } from "@coda/agent-kernel";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
 import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
 import type { MediaModel } from "@coda/media/types";
@@ -83,7 +83,8 @@ async function chooseModel(
 
 type Execute = HostToolDefinition["execute"];
 type Invocation = (id: string, signal: Parameters<Execute>[2], update: Parameters<Execute>[3], ctx: Parameters<Execute>[4]) => ReturnType<Execute>;
-type Prepare = (id: string, params: unknown, signal: Parameters<Execute>[2], ctx: Parameters<Execute>[4]) => Promise<Invocation>;
+type PrepareResult = (result: HostToolResult) => HostToolResult;
+type Prepare = (id: string, params: unknown, signal: Parameters<Execute>[2], ctx: Parameters<Execute>[4], prepareResult?: PrepareResult) => Promise<Invocation>;
 // 私有标记随宿主包装传播。执行仍经过最外层工具（设备限权、暂停与取消等）。
 const prepareReview = Symbol("prepareReview");
 const approved = new AsyncLocalStorage<{ prepare: Prepare; params: unknown; invoke?: Invocation }>();
@@ -92,10 +93,10 @@ export function hasProductReview(tool: HostToolDefinition) {
   return prepareReview in tool;
 }
 
-export async function authorizeProductTool(tool: HostToolDefinition, id: string, params: unknown, signal: AbortSignal, ctx: Parameters<Execute>[4]) {
+export async function authorizeProductTool(tool: HostToolDefinition, id: string, params: unknown, signal: AbortSignal, ctx: Parameters<Execute>[4], prepareResult: PrepareResult) {
   const prepare: Prepare | undefined = Reflect.get(tool, prepareReview);
   if (!prepare) throw new Error("工具尚未经宿主审查");
-  const invoke = await prepare(id, params, signal, ctx);
+  const invoke = await prepare(id, params, signal, ctx, prepareResult);
   signal.throwIfAborted();
   return (executionSignal: AbortSignal, update: Parameters<Execute>[3]) => approved.run({ prepare, params, invoke },
     () => tool.execute(id, params, executionSignal, update, { ...ctx, signal: executionSignal }));
@@ -119,8 +120,8 @@ export function reviewTools(
   // 与 intent 共用同一份原话：回复中追加的消息与提问卡回答都记进来，后面的调用据此复核。
   const words = intent?.words ?? [];
   return tools.map(tool => {
-    const prepare: Prepare = async (id, params, signal, ctx) => {
-      const run: Invocation = async (id, signal, update, context) => u.mcpOperations.redactToolOutput(await tool.execute(id, params, signal, update, context));
+    const prepare: Prepare = async (id, params, signal, ctx, prepareResult = u.mcpOperations.redactToolOutput) => {
+      const run: Invocation = async (id, signal, update, context) => prepareResult(await tool.execute(id, params, signal, update, context));
       // 生成媒体：主人在对话里时一律先选模型（任何权限模式），选中即授权这次生成；改选了别的模型时换上再执行，并在结果里说明。
       const requested = requestedModelId(tool.name, params);
       if (modelChoiceTools[tool.name] && question && listModels) {
@@ -139,15 +140,16 @@ export function reviewTools(
           const picked = pick.modelId === requested ? `主人在模型选择卡上调整了参数` : `主人在模型选择卡上改选了「${pick.label}」（modelId：${pick.modelId}）`;
           const note = `${picked}${chosen.summary ? `，参数为「${chosen.summary}」` : ""}，本次按所选模型和参数${modelChoiceTools[tool.name]}`;
           return async (id, signal, onUpdate, ctx) => {
-            try {
-              const result = u.mcpOperations.redactToolOutput(await tool.execute(id, chosen.params, signal, onUpdate, ctx));
-              return { ...result, content: [{ type: "text" as const, text: `${note}。` }, ...result.content] };
-            } catch (error) {
+            let raw: HostToolResult;
+            try { raw = await tool.execute(id, chosen.params, signal, onUpdate, ctx); }
+            catch (error) {
               if (signal?.aborted) throw error;
               // 只有任务确未创建时才让 Agent 改参数重提；结果未知时按生成工具原提示查询原任务。
               const retry = taskNotCreated(error) ? `按这个模型的能力调整参数后重新提交，继续用 modelId ${pick.modelId}。` : "";
               throw new Error(`${note}，但${error instanceof Error ? error.message : "生成失败"}${retry}`, { cause: error });
             }
+            const result = prepareResult(raw);
+            return { ...result, content: [{ type: "text" as const, text: `${note}。` }, ...result.content] };
           };
         }
       }
