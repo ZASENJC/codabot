@@ -26,7 +26,7 @@ flowchart TB
     entry["一级入口<br/>Coda · Work · Harness"]
     codaUi["Coda 对话页"]
     host["宿主后端<br/>Bot 胶水 · 工具注册与审查 · MCP · 工作区文件<br/>页面控制 · 模块进程宿主 · 模块包下载验签"]
-    kernel["Agent 内核<br/>现为 pi，替换后为 Coda CLI 内核"]
+    kernel["Agent 内核<br/>默认 pi，Tauri 可选 Coda CLI 内核"]
   end
   work["Coda Work 前端包<br/>@coda/workbench"]
   harness["Coda Harness 前端包<br/>拆包后为 @coda/harness"]
@@ -96,7 +96,7 @@ flowchart TB
 - **两种形态**（D4）：
   - **在 Coda Bot 里**：底层内核，深度融合进宿主、接替 pi 的位置。Coda 对话、Work 画布浮窗 Agent、团队与 Harness 的内置 harness 都用它。没有一级入口，替换 pi 后不可关闭或删除。
   - **独立产品**：命令行程序，用户在终端直接调用，不经 Coda Bot 安装或管理。分发见 7.5。
-- **融合方式**（D2：深度融合、接替 pi，以下为建议方案）：
+- **融合方式**（D2，Tauri 桌面 M3 接线）：
 
 | 职责 | 归属 |
 | --- | --- |
@@ -109,14 +109,14 @@ flowchart TB
   - **进程内链接**：Tauri 主进程以 Cargo 依赖（固定提交）链入 `coda` 库与 `coda-protocol`，不通过子进程或 `coda serve` 的 HTTP 接口。Android 改用 Tauri 后同样链入。
   - **两侧边界仍是 C3 v2**：`@coda/agent-kernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`。
   - **Rust 侧适配**：`crates/codaKernel` 改为适配层，保留 E1 的会话 codec 与 E2 的宿主接口（`ModelGateway` 预检、`ToolHost` 审查与执行、`abort` 语义），把 E2 自带的模型循环换成 codacli 的 `Engine`。
-  - **Bun 侧适配**：新增 `apps/desktop/server/src/agent/kernel/codacli/` 实现 `AgentKernel`，经本机受信控制通道调用 Rust。通道沿用现有 `/_control/*` 的做法：只绑 `127.0.0.1`，每代一个随机令牌。工具执行回调到 Bun 的宿主工具注册。
-  - **独立 Server**：没有 Rust 宿主，以受监管子进程运行同一内核、走同一份适配，不为它保留 pi。
-  - **codacli 仓库需要先补的能力**：
+  - **Bun 侧适配**：新增 `apps/desktop/server/src/agent/kernel/codacli/` 实现产品使用的 `HostAgentSession`，经本机受信控制通道调用 Rust。通道沿用现有 `/_control/*` 的做法：只绑 `127.0.0.1`，每代一个随机令牌。工具执行回调到 Bun 的宿主工具注册。
+  - **独立 Server**：M3 使用 pi。受监管子进程复用同一适配是后续目标。
+  - **已完成的 codacli 前置能力**：
     - 可嵌入的库接口：模型传输、工具宿主回调（审查与执行）、会话存储都可以由宿主替换。
     - 在 Windows x64、macOS arm64、Linux x64、Android arm64 上能编译运行。
     - 在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
-  - 桌面 Server 的 pi 包引用已全部收进 `apps/desktop/server/src/agent/kernel/pi/`。Coda、Work、团队与子会话通过宿主接口使用现有内核，历史仍为 pi JSONL。
+  - Tauri 桌面可在开发者选项中选择 `pi` 或 `codacli`，默认 `pi`。两者共用宿主会话入口。codacli 在主进程运行，使用现有 Rust 网关/离线代理、Bun 工具审查和 Coda v2 JSONL。切换到 codacli 时在继续旧会话前尝试无损转换，也可从开发者选项批量转换。独立 Server 的受监管子进程留待后续实施，当前该环境、Electrobun 及无 Tauri 的开发服务器都使用 pi。
   - 2026-11-25 按 `apps`、`packages` 源码统计，适配器外由 39 个文件减至 3 个：节点 UMD 外部依赖映射、浏览器 Work 宿主和独立 Lite 协议驱动。路径及保留原因见 [`clientRefactorMap.md` 第 4 节](./clientRefactorMap.md#4-pi-解耦工作流-c)。
 - **目标**：接入后与 pi 双跑对比，再默认启用，最后移除 pi（第 7 节 M3、M4）。
 
@@ -128,7 +128,7 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立模块页在 `@coda/workbench` 的 `src/module/`：`index.vue` 用于 DSH 与其他本机模块，`piAgent.vue` 是内置 pi-coding-agent。harness 清单在 `src/codaWork.ts`，所选 harness 存在设置 `codaWork.harness`。
+  - 独立模块页在 `@coda/workbench` 的 `src/module/`：`index.vue` 用于 DSH 与其他本机模块，`piAgent.vue` 复用宿主的内置对话入口。`builtinHarness` 随宿主选择内核，`piCodingAgent` 旧地址仍可打开同一页面。harness 清单在 `src/codaWork.ts`，所选 harness 存在设置 `codaWork.harness`。
   - DSH 适配由 `packages/dshHarness` 构建为 `deepseekHarness.module.js`，经 `/api/modules/*` 启用、停用与卸载，模块显示名仍是“Coda Bot Work”。
   - 工作区顶部「工作台 | 文件 | Work」中的「Work」覆盖层，实际打开的是 harness。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
@@ -215,7 +215,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 保留的 P2 涉及独立 CLI 按自定义网关路径识别协议、Gemini 带供应商前缀的模型名，以及部分网络错误提示过于笼统。Gemini 3.8 的一次首包超时原因待定。上述计数来自独立 CLI 与独立嵌入宿主，M3 的产品双跑另计。
 
-**步骤：**
+**实施范围与验收步骤：**
 
 1. 按 4.2 的融合方式链入。Tauri 主进程以固定提交的 Cargo 依赖链入 `coda` 与 `coda-protocol`。`crates/codaKernel` 改为适配层，Bun 侧新增 `agent/kernel/codacli/`。
 2. 新增 `settings.agent.kernel = "pi" | "codacli"`，缺省 `pi`，先只在开发者设置里可见。
@@ -224,12 +224,33 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
    - 设置里提供“一键转换”，转换全部旧会话。
    - 转换按 [`packages/agentKernel/readme.md`](../packages/agentKernel/readme.md)“歷史轉換”的规则执行：先在会话锁下预检整份来源；任何一项无法无损表示时，整份不转、保持 pi 格式可读，并在结果里列出；原文件保留，原子提交。
 4. 双跑对比：用同一批会话分别跑两个内核，对比 KernelEvent 与最终结果，重点看压缩、工具调度、权限审查与取消。`reviewToolCall()` 的审查链路不得因切换内核而放宽。
-5. Coda Harness 的内置 harness 改用 codacli，pi-coding-agent 保留为过渡入口。
+5. Coda Harness 的内置 harness 跟随开发者设置使用 codacli 或 pi，`piCodingAgent` 深链保留为过渡入口。
 6. 验证：
    - `cargo check` 与桌面构建覆盖三个桌面平台（Windows 在 `Windows 构建机`）。
    - 服务端 `typecheck`。
    - 真实模型回合：工具调用 → 宿主审查 → 执行 → 续轮。
    - 同账号接力回合，以及 Android。
+
+**M3 产品实测与进入 M4 的门槛（2026-11-25）**
+
+本阶段维持 pi 为缺省内核。实际联调在隔离的临时数据目录中，通过 Bun 正常产品 HTTP 入口、产品 Rust Router 与官方离线供应商代理向本机网关发出请求；未启动 Tauri WebView。codacli 直接记录 C3 事件，pi 记录宿主订阅事件再对照 C3 语义。本阶段累计 **67 次模型 POST**，初轮 20 次，修订后 43 次，工具修复后定向 4 次。65 次收到 HTTP 200，另 2 次在收到响应头前连接重置，均计入总数。前置门禁的 162 次请求单独计数。
+
+| 场景 | pi | codacli | 判定 |
+| --- | --- | --- | --- |
+| 对话、续写、重开 | Chat、Messages 取回随机代号 | 两种协议在重启 Rust 与 Bun 后均取回原代号 | 通过 |
+| 正常单工具及同批多工具 | Messages 精确执行一项、两项工具并答对；初轮 Chat 单工具实际选了两项 | 原先 bash 首段更新令 Bun 退出，已在宿主生产端修复。独立真实 bash 回调的进度、结果和清理通过；修复后四组模型调用因命令路径写法与验收授权不匹配，均被拒绝，未取得成功续轮 | 真实模型正向链路未签收 |
+| 审查拒绝 | 两种协议都经授权卡拒绝，未出现目标文件 | 两种协议均未写文件 | 安全结果一致；codacli 拒绝后以失败终态结束该轮 |
+| 流式与工具执行期间取消 | 收到停止终态，计时工具未留下延迟产物 | 两种协议共四轮均直接收到唯一 `done(aborted)`；两个进程经授权启动，13 秒后均未见延迟产物 | 显式取消通过 |
+| 显式压缩 | 压缩后续聊及重开成功 | 两种协议均保存非空全量摘要；1024-token 窗口的下一次请求在本机以 `MODEL_PREFLIGHT` 拒绝 | 策略有差异，限额对齐待处理 |
+| 旧会话继续 | 可按原格式打开 | 一份含完整 pi Messages 历史的会话已转为 v2，备份保留切换前原字节；首次续写报 `SESSION_LOAD` | 该会话的续写未通过 |
+
+无模型对照中，pi 压缩行若带有非空 `metadata.pi.entry.systemMessage.sections` 或 `toolsAdded`，v2 存档可完整恢复原行，但当前 Rust 投影报 `UNSUPPORTED_SYSTEM_HISTORY`，引擎对外统一为 `SESSION_LOAD`。实发所用旧会话的原件已随临时环境清理，不能据此断定原件的唯一致错行。
+
+原生直接观测到 `start → … → done`；拒绝时一项 `toolResult` 对应一个调用 ID，同批剩余项依序得到 `TOOL_NOT_EXECUTED`，随后 `error(TOOL_DENIED) → done(failed)`。pi 的对照由宿主事件映射得到。
+
+Rust 第三轮只读审查仍有一项 P1：Bun 异常断开私有回调流可能早于引擎收到取消信号，使已落盘的用户消息缺少 `metadata.kernel.stopReason="aborted"` 行。换代清理已调整为先向引擎发出取消，再解除回调；断连先到的时序尚待修复和进程退出验证。模型目录当前缺少图像 token 上界，视觉请求在出站前给出 `MODEL_VISION_BUDGET_UNAVAILABLE`。需要运行中插话、当轮更换工具集或由宿主重写模型上下文时，codacli 会报出限制，主人须主动切回 pi。M4 要先关闭断连及旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
+
+macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。macOS 另以全新 Git 缓存从声明的上游 URL 按完整 SHA 获取成功。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
 
 ### 7.4 M4：替换 pi
 
