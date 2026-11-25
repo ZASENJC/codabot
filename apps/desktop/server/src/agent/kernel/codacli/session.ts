@@ -8,14 +8,14 @@ import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { checkpointFormat, compactionSystemPrompt } from "@/agent/runtime/codaExtension";
 import { beginCodacliTurn, codacliHistoryBytes, ensureCodacliHistory, finishCodacliTurn, invalidateCodacliMemory, refreshCodacliHistory } from "../history";
 import type { SessionOptions } from "../pi/session";
-import { compactTokensBefore } from "../pi/history";
+import { compactTokensBefore, needsPromptCompaction } from "../pi/history";
 import { channelError, digestResult, kernelCommand, kernelErrorMessage, kernelFrames, kernelRequest, openResult, readReply, snapshotResult } from "./control";
 import { expandSkill, kernelContext, unsupported } from "./context";
 import { steeringQueue, decodeInput } from "./steering";
 import { hostEvents } from "./events";
 import { productTools, toolCallbacks, toolDescriptors } from "./tools";
 
-type Operation = { runId: string | null; controller: AbortController; handle?: string; finished: Promise<void>; abortRemote?: Promise<void> };
+type Operation = { prompt: boolean; runId?: string | null; controller: AbortController; handle?: string; finished: Promise<void>; abortRemote?: Promise<void> };
 
 const caller = new AsyncLocalStorage<{ cwd: string; localOwner: boolean; clientId?: string }>();
 
@@ -70,62 +70,63 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     op.controller.abort();
     try { await remoteAbort(op); } finally { await op.finished; }
   }
-  function operate(runId: string | null, prepare: (signal: AbortSignal) => Promise<(handle: string, signal: AbortSignal) => Promise<void>>) {
+  // 整条 prompt（含轮前压缩、溢出恢复）只占用一次，取消也覆盖两段原生操作之间的交接。
+  async function operate<T>(prompt: boolean, work: (op: Operation) => Promise<T>): Promise<T> {
     assertRecoverableHistory(history);
     if (disposed || active) throw new Error(disposed ? "内核会话已关闭" : "内核会话正在使用");
     const controller = new AbortController();
     const finished = Promise.withResolvers<void>();
-    const op: Operation = { runId, controller, finished: finished.promise };
+    const op: Operation = { prompt, controller, finished: finished.promise };
     active = op;
     const onAbort = () => { void abort().catch(error => console.error("无法确认内核取消状态", error)); };
     options.signal?.addEventListener("abort", onAbort, { once: true });
-    return (async () => {
-      try {
-        options.signal?.throwIfAborted();
-        if (!memory) await assertLease(cwd, access.clientId);
-        const work = await prepare(controller.signal);
-        controller.signal.throwIfAborted();
-        op.handle = await open();
-        try {
-          controller.signal.throwIfAborted();
-          beginCodacliTurn(history);
-          try { await work(op.handle, controller.signal); }
-          catch (cause) {
-            controller.abort(cause);
-            await remoteAbort(op);
-            throw cause;
-          } finally {
-            // 先等内核与 Bun 工具终止，再合并宿主期间追加的 metadata；失败保留原历史并报错。
-            if (memory) {
-              try {
-                const { jsonl } = await readReply(await kernelRequest("snapshot", { handle: op.handle }), snapshotResult);
-                finishCodacliTurn(history, undefined, new TextEncoder().encode(jsonl));
-              } catch (cause) {
-                unavailableMemory.add(history);
-                invalidateCodacliMemory(history);
-                throw memoryFailure(cause);
-              }
-            } else {
-              const { sha256 } = await readReply(await kernelRequest("snapshot", { handle: op.handle }), digestResult);
-              await assertLease(cwd, access.clientId);
-              finishCodacliTurn(history, undefined, undefined, sha256);
-            }
-          }
-        } finally {
+    try {
+      options.signal?.throwIfAborted();
+      if (!memory) await assertLease(cwd, access.clientId);
+      return await work(op);
+    } catch (cause) {
+      if (cause instanceof Error) {
+        const message = kernelErrorMessage(cause.message, cause.message);
+        if (message !== cause.message) throw Object.assign(new Error(message, { cause }), { code: cause.message });
+      }
+      throw cause;
+    } finally { options.signal?.removeEventListener("abort", onAbort); active = undefined; finished.resolve(); }
+  }
+  async function withHandle<T>(op: Operation, runId: string | null, work: (handle: string, signal: AbortSignal) => Promise<T>) {
+    const signal = op.controller.signal;
+    signal.throwIfAborted();
+    op.runId = runId;
+    const handle = await open();
+    op.handle = handle;
+    try {
+      signal.throwIfAborted();
+      beginCodacliTurn(history);
+      try { return await work(handle, signal); }
+      catch (cause) { await remoteAbort(op); throw cause; }
+      finally {
+        // 先等内核与 Bun 工具终止，再合并宿主期间追加的 metadata；失败保留原历史并报错。
+        if (memory) {
           try {
-            if (op.runId) await queue.clear(true);
-            await kernelCommand("close", { handle: op.handle });
+            const { jsonl } = await readReply(await kernelRequest("snapshot", { handle }), snapshotResult);
+            finishCodacliTurn(history, undefined, new TextEncoder().encode(jsonl));
+          } catch (cause) {
+            unavailableMemory.add(history);
+            invalidateCodacliMemory(history);
+            throw memoryFailure(cause);
           }
-          catch (cause) { if (unavailableMemory.has(history)) throw memoryFailure(cause); throw cause; }
+        } else {
+          const { sha256 } = await readReply(await kernelRequest("snapshot", { handle }), digestResult);
+          await assertLease(cwd, access.clientId);
+          finishCodacliTurn(history, undefined, undefined, sha256);
         }
-      } catch (cause) {
-        if (cause instanceof Error) {
-          const message = kernelErrorMessage(cause.message, cause.message);
-          if (message !== cause.message) throw Object.assign(new Error(message, { cause }), { code: cause.message });
-        }
-        throw cause;
-      } finally { options.signal?.removeEventListener("abort", onAbort); active = undefined; finished.resolve(); }
-    })();
+      }
+    } finally {
+      try {
+        if (runId) await queue.clear(true);
+        await kernelCommand("close", { handle });
+      } catch (cause) { if (unavailableMemory.has(history)) throw memoryFailure(cause); throw cause; }
+      finally { op.handle = undefined; op.abortRemote = undefined; op.runId = undefined; }
+    }
   }
   async function route(signal: AbortSignal) {
     if (!binding.resolveKernelRoute) throw new Error("当前模型没有受信的内核路由");
@@ -136,113 +137,145 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     return grant;
   }
 
-  function prompt(text: string, input?: { expandPromptTemplates?: boolean }) {
+  async function runOnce(op: Operation, content: string) {
+    op.controller.signal.throwIfAborted();
     const runId = crypto.randomUUID();
-    return operate(runId, async signal => {
-      const content = await expandSkill(text, options, input?.expandPromptTemplates !== false, signal);
-      const grant = await route(signal);
-      signal.throwIfAborted();
-      await ensureCodacliHistory(history, cwd);
-      const command = parseKernelInput(kernelCommands.runOptions, { runId, model, systemPrompt: context.prepare(), content: [{ type: "text", text: content }],
-        thinkingLevel: binding.requestedThinkingLevel, contextWindow: binding.model.contextWindow, maxOutputTokens: binding.model.maxOutputTokens });
-      return async (handle, signal) => {
-        const initialTools = activeTools;
-        const descriptors = toolDescriptors(tools, initialTools);
-        events = hostEvents({ ...binding.model, protocol: grant.protocol }, send);
-        const io = new AbortController();
-        let activity = false;
-        let stoppedAtTurn = false;
-        let terminal = false;
-        let started = false;
-        const endActivity = () => { if (activity) { activity = false; options.requestActivity?.end(); } };
-        const callbacks = toolCallbacks({ handle, sessionId, runId, signal: AbortSignal.any([signal, io.signal]),
-          context: { cwd, mode: "rpc", hasUI: false, model: { id: binding.model.modelId, input: ["text", "image"] }, sessionManager: { getSessionId: () => sessionId } },
-          activeTool: name => activeTools.has(name) ? tools.get(name) : undefined,
-          fail: error => io.abort(error),
-          beforeModel: async (signal, terminate) => {
-            events.beginModel();
-            endActivity();
-            if (options.requestActivity) { await options.requestActivity.begin(signal); activity = true; }
-            signal.throwIfAborted();
-            if (terminate || options.stopAfterTurn?.()) { stoppedAtTurn = true; return false; }
-            if (!isDeepStrictEqual(grant, await route(signal))) throw new Error("本轮模型授权发生变化，请重新发送");
-            if (!memory) refreshCodacliHistory(history);
-            else {
-              const { jsonl } = await readReply(await kernelRequest("snapshot", { handle }, signal), snapshotResult);
-              refreshCodacliHistory(history, undefined, new TextEncoder().encode(jsonl));
-            }
-            context.check(true);
-            const overrides = await context.toolResultOverrides(history, toolDescriptors(tools, activeTools), grant, signal);
-            signal.throwIfAborted();
-            return overrides;
-          },
-        });
-        try {
-          const response = await kernelRequest("run", { handle, options: command, tools: descriptors, route: grant }, io.signal);
-          await queue.bind({ handle, sessionId, runId });
-          if (initialTools !== activeTools) await queue.updateTools(toolDescriptors(tools, activeTools));
-          for await (const frame of kernelFrames(response)) {
-            if (terminal) throw channelError("内核结束后继续发送了事件");
-            if ("inputDelivered" in frame) {
-              if (!memory) refreshCodacliHistory(history);
-              events.delivered(decodeInput(frame.inputDelivered));
-              continue;
-            }
-            if ("cancel" in frame) { callbacks.cancel(frame.cancel); continue; }
-            if ("callback" in frame) {
-              if (frame.callback !== "beforeModel") endActivity();
-              caller.run(access, () => callbacks.start(frame));
-              continue;
-            }
-            const { event } = frame;
-            if (event.type === "start") {
-              if (started || !isDeepStrictEqual(model, event.model)) throw channelError("内核运行模型与授权不一致");
-              started = true;
-            }
-            if (event.type === "toolCall" || event.type === "done") endActivity();
-            if (event.type === "done") terminal = true;
-            if (!memory && (event.type === "toolCall" || event.type === "done")) refreshCodacliHistory(history);
-            if (!stoppedAtTurn || event.type !== "error") events.handle(stoppedAtTurn && event.type === "done" ? { type: "done", reason: "completed" } : event);
+    const grant = await route(op.controller.signal);
+    op.controller.signal.throwIfAborted();
+    await ensureCodacliHistory(history, cwd);
+    op.controller.signal.throwIfAborted();
+    const command = parseKernelInput(kernelCommands.runOptions, { runId, model, systemPrompt: context.prepare(), content: [{ type: "text", text: content }],
+      thinkingLevel: binding.requestedThinkingLevel, contextWindow: binding.model.contextWindow, maxOutputTokens: binding.model.maxOutputTokens });
+    return withHandle(op, runId, async (handle, signal) => {
+      const initialTools = activeTools;
+      const descriptors = toolDescriptors(tools, initialTools);
+      events = hostEvents({ ...binding.model, protocol: grant.protocol }, send);
+      const io = new AbortController();
+      let activity = false;
+      let stoppedAtTurn = false;
+      let terminal = false;
+      let started = false;
+      let initialPreflight = true;
+      const endActivity = () => { if (activity) { activity = false; options.requestActivity?.end(); } };
+      const callbacks = toolCallbacks({ handle, sessionId, runId, signal: AbortSignal.any([signal, io.signal]),
+        context: { cwd, mode: "rpc", hasUI: false, model: { id: binding.model.modelId, input: ["text", "image"] }, sessionManager: { getSessionId: () => sessionId } },
+        activeTool: name => activeTools.has(name) ? tools.get(name) : undefined,
+        fail: error => io.abort(error),
+        beforeModel: async (signal, terminate) => {
+          events.beginModel();
+          endActivity();
+          if (options.requestActivity) { await options.requestActivity.begin(signal); activity = true; }
+          signal.throwIfAborted();
+          if (terminate || options.stopAfterTurn?.()) { stoppedAtTurn = true; return false; }
+          if (!isDeepStrictEqual(grant, await route(signal))) throw new Error("本轮模型授权发生变化，请重新发送");
+          if (!memory) refreshCodacliHistory(history);
+          else {
+            const { jsonl } = await readReply(await kernelRequest("snapshot", { handle }, signal), snapshotResult);
+            refreshCodacliHistory(history, undefined, new TextEncoder().encode(jsonl));
           }
-          if (!terminal || !started) throw channelError("内核事件流提前结束");
-        } finally { io.abort(); endActivity(); await callbacks.settle(); }
-        signal.throwIfAborted();
-        if (callbacks.failure) throw callbacks.failure;
-        if (events.error) throw events.error;
-      };
+          context.check(true);
+          const overrides = await context.toolResultOverrides(history, toolDescriptors(tools, activeTools), grant, signal);
+          signal.throwIfAborted();
+          return overrides;
+        },
+      });
+      try {
+        const response = await kernelRequest("run", { handle, options: command, tools: descriptors, route: grant }, io.signal);
+        await queue.bind({ handle, sessionId, runId });
+        if (initialTools !== activeTools) await queue.updateTools(toolDescriptors(tools, activeTools));
+        for await (const frame of kernelFrames(response)) {
+          if (terminal) throw channelError("内核结束后继续发送了事件");
+          // beforeModel、工具或已送达的插话都发生在用户消息提交之后，不能重放。
+          if (!("event" in frame) || !["start", "error", "done"].includes(frame.event.type)) initialPreflight = false;
+          if ("inputDelivered" in frame) {
+            if (!memory) refreshCodacliHistory(history);
+            events.delivered(decodeInput(frame.inputDelivered));
+            continue;
+          }
+          if ("cancel" in frame) { callbacks.cancel(frame.cancel); continue; }
+          if ("callback" in frame) {
+            if (frame.callback !== "beforeModel") endActivity();
+            caller.run(access, () => callbacks.start(frame));
+            continue;
+          }
+          const { event } = frame;
+          if (event.type === "start") {
+            if (started || !isDeepStrictEqual(model, event.model)) throw channelError("内核运行模型与授权不一致");
+            started = true;
+          }
+          if (event.type === "toolCall" || event.type === "done") endActivity();
+          if (event.type === "done") terminal = true;
+          if (!memory && (event.type === "toolCall" || event.type === "done")) refreshCodacliHistory(history);
+          if (!stoppedAtTurn || event.type !== "error") events.handle(stoppedAtTurn && event.type === "done" ? { type: "done", reason: "completed" } : event);
+        }
+        if (!terminal || !started) throw channelError("内核事件流提前结束");
+      } finally { io.abort(); endActivity(); await callbacks.settle(); }
+      signal.throwIfAborted();
+      if (callbacks.failure) throw callbacks.failure;
+      if (events.error) {
+        if (initialPreflight && "code" in events.error && events.error.code === "MODEL_CONTEXT_LIMIT") return events.error;
+        throw events.error;
+      }
+      return undefined;
     });
   }
 
+  function liveSystem() {
+    return { content: options.resources.systemPrompt(), toolChars: activeTools.size ? JSON.stringify(toolDescriptors(tools, activeTools)).length : 0 };
+  }
+  async function compactPhase(op: Operation, reason: "threshold" | "overflow" | "manual") {
+    op.controller.signal.throwIfAborted();
+    op.runId = null;
+    send({ type: "compaction_start", reason });
+    try {
+      const grant = await route(op.controller.signal);
+      context.check(false);
+      const instructions = `${compactionSystemPrompt}\n\n${checkpointFormat}`;
+      const result = await withHandle(op, null, async (handle, signal) => {
+        if (grant.target.kind === "magpie" && !isDeepStrictEqual(grant, await route(signal))) {
+          throw new Error("本轮模型授权发生变化，请重新发送");
+        }
+        const tokensBefore = compactTokensBefore(history, liveSystem);
+        const response = await kernelRequest("compact", { handle, model, instructions, tokensBefore, route: grant }).catch((cause: unknown) => {
+          // 一次明确失败的摘要允许阈值路径继续原请求；通道或快照故障必须交回调用方。
+          if (cause instanceof Error && "code" in cause && /^(MODEL_|ACCOUNT_REQUIRED$|EMBEDDED_ENGINE$|EMPTY_SESSION$|INCOMPLETE_TOOL_TURN$)/.test(String(cause.code))) return cause;
+          throw cause;
+        });
+        return response instanceof Error ? response : readReply(response, kernelCommands.compactionResult);
+      });
+      op.controller.signal.throwIfAborted();
+      if (result instanceof Error) {
+        if (reason === "manual") throw result;
+        if (reason === "overflow") throw new Error("上下文超限后未能完成压缩，请减少本次输入、新建对话或选择更大窗口的模型。", { cause: result });
+        send({ type: "compaction_end", reason, errorMessage: "自动压缩未能生成摘要，本轮将尝试使用原对话继续。" });
+        return;
+      }
+      const entry = history.getEntry(result.entryId);
+      if (entry?.type !== "compaction" || !entry.summary.trim()) throw channelError("内核未保存有效的压缩摘要");
+      send({ type: "compaction_end", reason, result: { summary: entry.summary } });
+      return result;
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error("内核压缩失败");
+      send({ type: "compaction_end", reason, ...(reason !== "manual" && op.controller.signal.aborted ? {} : { errorMessage: error.message }) });
+      throw Object.assign(error, { stopHostRun: true });
+    }
+  }
+  function prompt(text: string, input?: { expandPromptTemplates?: boolean }) {
+    return operate(true, async op => {
+      const content = await expandSkill(text, options, input?.expandPromptTemplates !== false, op.controller.signal);
+      const enabled = options.compaction !== false;
+      if (enabled && needsPromptCompaction(history, binding.model, liveSystem)) await compactPhase(op, "threshold");
+      const overflow = await runOnce(op, content);
+      if (!overflow) return;
+      if (!enabled) throw overflow;
+      await compactPhase(op, "overflow");
+      const failed = await runOnce(op, content);
+      if (failed) throw failed;
+    });
+  }
   async function compact() {
     if (options.compaction === false) throw new Error("此会话未启用压缩");
-    send({ type: "compaction_start" });
-    let entryId: string | undefined;
-    try {
-      await operate(null, async signal => {
-        const grant = await route(signal);
-        // 压缩按所选分支的原文生成摘要；正常对话的裁剪和进度提示只作用于模型续轮。
-        context.check(false);
-        const instructions = `${compactionSystemPrompt}\n\n${checkpointFormat}`;
-        return async handle => {
-          if (grant.target.kind === "magpie" && !isDeepStrictEqual(grant, await route(signal))) {
-            throw new Error("本轮模型授权发生变化，请重新发送");
-          }
-          const tokensBefore = compactTokensBefore(history, () => ({
-            content: options.resources.systemPrompt(),
-            toolChars: activeTools.size ? JSON.stringify(toolDescriptors(tools, activeTools)).length : 0,
-          }));
-          const result = await readReply(await kernelRequest("compact", { handle, model, instructions, tokensBefore, route: grant }), kernelCommands.compactionResult);
-          entryId = result.entryId;
-        };
-      });
-      const entry = entryId ? history.getEntry(entryId) : undefined;
-      if (entry?.type !== "compaction" || !entry.summary.trim()) throw channelError("内核未保存有效的压缩摘要");
-      send({ type: "compaction_end", reason: "manual", result: { summary: entry.summary } });
-      return { entryId };
-    } catch (cause) {
-      send({ type: "compaction_end", reason: "manual", errorMessage: cause instanceof Error ? cause.message : "压缩失败" });
-      throw Object.assign(cause instanceof Error ? cause : new Error("内核压缩失败"), { stopHostRun: true });
-    }
+    return operate(false, op => compactPhase(op, "manual"));
   }
   return {
     contextWindow: binding.model.contextWindow, get lastAssistant() { return events.last; }, get streamingMessage() { return events.streaming; },
@@ -256,7 +289,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     },
     async sendCustomMessage(message) {
       if (disposed) throw new Error("内核会话已关闭");
-      if (active?.runId) await queue.enqueue(message);
+      if (active?.prompt) await queue.enqueue(message);
       else history.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
     },
     hasQueuedCustomMessage: async type => (await queue.pending()).some(m => "customType" in m && m.customType === type),
