@@ -1,4 +1,5 @@
 //! 由受监管的桌面宿主绑定一次目录选择，实际请求仍经过本代 B4 代理。
+mod budget;
 mod stream;
 use anyhow::{Result, anyhow, bail, ensure};
 use axum::{
@@ -301,11 +302,8 @@ impl DesktopModelTransport {
             .min(self.grant.maxOutputTokens);
         ensure!(max > 0, "输出预算无效");
         let mut payload = self.payload(req)?;
-        // payload() 已排除缺少计量上界的视觉输入。只对文本投影保守预留上下文。
-        let promptBytes = serde_json::to_vec(&payload)?.len();
-        ensure!(promptBytes <= maxModelBodyBytes, "请求超过模型代理限制");
-        let output = window.saturating_sub(promptBytes).min(max);
-        ensure!(output > 0, "当前上下文预算不足");
+        let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
+        ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
         payload["max_tokens"] = json!(output);
         if self.anthropic() {
             if let Some(level) = level.filter(|v| *v != "off") {
@@ -316,7 +314,7 @@ impl DesktopModelTransport {
                     _ => 16384,
                 };
                 let budget = output.saturating_sub(1024).min(target);
-                ensure!(budget >= 1024, "输出预算不足以启用思考");
+                ensure!(budget >= 1024, crate::KernelError("MODEL_THINKING_BUDGET"));
                 payload["thinking"] = json!({"type":"enabled","budget_tokens":budget});
             }
         } else if let Some(level) = level {
