@@ -1,17 +1,20 @@
 import { isDeepStrictEqual } from "node:util";
-import { kernelCommands, kernelJsonSchema, parseKernelInput } from "@coda/contracts/kernelEvent";
+import { kernelCommands, parseKernelInput } from "@coda/contracts/kernelEvent";
 import type { HostToolDefinition, HostToolExecutionContext, HostToolResult } from "@coda/agent-kernel";
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { hasProductReview, authorizeProductTool, reviewTools } from "@/utils/bot/review";
-import { redactSecrets, redactToolOutput } from "@/utils/mcp/operations";
-import { packHostToolResult } from "./toolResult";
-import { channelError, kernelCommand, type Callback } from "./control";
+import { redactSecrets } from "@/utils/mcp/redaction";
+import { InvalidHostToolResult, prepareHostToolResult, packHostToolResult } from "./toolResult";
+import { channelError, kernelCommand, kernelErrorMessage, type Callback } from "./control";
 
-function toolResult(value: HostToolResult) {
-  const redacted = redactToolOutput(value);
-  return packHostToolResult(redacted.structuredContent === undefined ? redacted : {
-    ...redacted, structuredContent: parseKernelInput(kernelJsonSchema, redactSecrets(redacted.structuredContent)),
-  });
+function executionError(cause: unknown): HostToolResult {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  const text = String(redactSecrets(kernelErrorMessage(message, message)))
+    .replace(/\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^\r\n]+/gi, "[REDACTED]")
+    .replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi, "$1 [REDACTED]")
+    .replace(/(\b(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|token|password|(?:client[_-]?)?secret)\b["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&}]+)/gi, "$1[REDACTED]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, "[REDACTED]");
+  return { content: [{ type: "text", text }], details: {}, isError: true };
 }
 
 export function productTools(tools: HostToolDefinition[], cwd: string, question?: QuestionContext) {
@@ -72,7 +75,7 @@ export function toolCallbacks(input: {
       try {
         signal.throwIfAborted();
         if (!tool) throw new Error("工具未在本轮启用");
-        const invoke = await authorizeProductTool(tool, call.id, call.args, signal, { ...input.context, signal });
+        const invoke = await authorizeProductTool(tool, call.id, call.args, signal, { ...input.context, signal }, prepareHostToolResult);
         signal.throwIfAborted();
         if (tool !== input.activeTool(call.name)) throw new Error("工具权限已变更");
         permit = { call, tool, invoke };
@@ -91,19 +94,27 @@ export function toolCallbacks(input: {
     try {
       toolSignal.throwIfAborted();
       if (!permit || !tool || permit.tool !== tool || !isDeepStrictEqual(call, permit.call)) throw new Error("工具调用与授权不一致");
-      const value = await permit.invoke(toolSignal, partial => {
+      const invoke = () => permit.invoke(toolSignal, partial => {
         if (!acceptingUpdates || toolSignal.aborted) return;
         // 插件可在子进程 onData 等独立回调内发送进度，异常必须在此捕获。
         try {
-          const result = toolResult(partial);
+          const result = packHostToolResult(partial);
           updates = updates.then(async () => { if (!toolSignal.aborted) await reply({ partial: result }); });
           void updates.catch(input.fail);
         } catch (cause) {
           invalidProgress.abort(new Error("工具返回了无效的进度数据，本次调用已停止", { cause }));
         }
       });
+      let value: HostToolResult;
+      try { value = await invoke(); }
+      catch (cause) {
+        toolSignal.throwIfAborted();
+        if (cause instanceof InvalidHostToolResult || cause instanceof Error && (cause.name === "AbortError"
+          || "code" in cause && cause.code === "KERNEL_CONTROL_UNAVAILABLE")) throw cause;
+        value = executionError(cause);
+      }
       toolSignal.throwIfAborted();
-      final = { result: toolResult(value) };
+      final = { result: packHostToolResult(value) };
       batchTermination.push(value.terminate === true);
     } catch (cause) {
       failure = invalidProgress.signal.aborted ? invalidProgress.signal.reason : cause instanceof Error ? cause : new Error("工具执行失败");

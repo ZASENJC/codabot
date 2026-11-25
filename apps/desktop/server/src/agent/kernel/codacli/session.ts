@@ -8,7 +8,7 @@ import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { checkpointFormat, compactionSystemPrompt } from "@/agent/runtime/codaExtension";
 import { beginCodacliTurn, codacliHistoryBytes, ensureCodacliHistory, finishCodacliTurn, invalidateCodacliMemory, refreshCodacliHistory } from "../history";
 import type { SessionOptions } from "../pi/session";
-import { channelError, digestResult, kernelCommand, kernelFrames, kernelRequest, openResult, readReply, snapshotResult } from "./control";
+import { channelError, digestResult, kernelCommand, kernelErrorMessage, kernelFrames, kernelRequest, openResult, readReply, snapshotResult } from "./control";
 import { expandSkill, kernelContext, unsupported } from "./context";
 import { hostEvents } from "./events";
 import { productTools, toolCallbacks, toolDescriptors } from "./tools";
@@ -112,6 +112,12 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
           try { await kernelCommand("close", { handle: op.handle }); }
           catch (cause) { if (unavailableMemory.has(history)) throw memoryFailure(cause); throw cause; }
         }
+      } catch (cause) {
+        if (cause instanceof Error) {
+          const message = kernelErrorMessage(cause.message, cause.message);
+          if (message !== cause.message) throw Object.assign(new Error(message, { cause }), { code: cause.message });
+        }
+        throw cause;
       } finally { options.signal?.removeEventListener("abort", onAbort); active = undefined; finished.resolve(); }
     })();
   }

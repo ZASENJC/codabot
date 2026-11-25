@@ -16,6 +16,9 @@ export const snapshotResult = z.strictObject({ jsonl: z.string().min(1) });
 const maxFrameBytes = 64 * 1024 * 1024;
 
 export function kernelErrorMessage(code: string, fallback: string): string {
+  if (code === "C3_INVALID_JSON") return "内核收到无法解析的 JSON 数据。";
+  if (code === "C3_INVALID_CONTENT") return "内核收到包含无效 Unicode 字符的内容。";
+  if (code === "C3_INVALID_IDENTIFIER") return "内核收到包含无效 Unicode 字符的标识。";
   return code === "UNSUPPORTED_SYSTEM_HISTORY"
     ? "此会话的 pi 历史包含分段系统提示或工具声明，codacli 无法完整回放。请在开发者设置中切回 pi 后继续。"
     : fallback;
