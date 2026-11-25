@@ -48,9 +48,9 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
         const current = bridge.model;
         const protocol = bridge.kernelProtocol;
         if (!protocol) {
-          throw Object.assign(new Error("codacli 仅支持 Chat Completions 和 Messages。请在开发者设置中切回 pi 使用此 Magpie 模型。"), { status: 400 });
+          throw Object.assign(new Error("此 Magpie 模型未声明可用的对话协议，请重新选择模型。"), { status: 400 });
         }
-        return { modelId, protocol, streaming: current.streaming, toolCalls: current.toolCalls,
+        return { modelId, protocol, streaming: current.streaming, toolCalls: current.toolCalls, vision: current.vision === true,
           reasoningLevels: modelThinkingLevels(current.reasoningLevels), contextWindow: current.contextWindow, maxOutputTokens: current.maxOutputTokens,
           target: { kind: "magpie", providerId: magpieProviderId, deviceAccess: "localOwner",
             bridge: { v1BaseUrl: bridge.v1BaseUrl, apiKey: bridge.apiKey, userAgent: bridge.headers["User-Agent"]! } } };
@@ -65,6 +65,7 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
       }
       signal.throwIfAborted();
       return { modelId, protocol: current.protocol, streaming: current.streaming, toolCalls: current.toolCalls,
+        vision: !!custom && "vision" in current && current.vision === true,
         reasoningLevels: modelThinkingLevels(current.reasoningLevels), contextWindow: current.contextWindow, maxOutputTokens: current.maxOutputTokens,
         target: custom ? { kind: "custom", providerId: custom.providerId, deviceAccess: isCloudRelayActive() ? "remote" : "localOwner" }
           : { kind: "online", tenant: account!.tenant, epoch: String(account!.accountEpoch) } };

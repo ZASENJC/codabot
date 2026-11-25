@@ -22,6 +22,7 @@ export interface HostModelStreamOptions extends AiSimpleStreamOptions {
 export type HostKernelRoute = Pick<HostModelDescription, "modelId" | "protocol" | "contextWindow" | "maxOutputTokens" | "reasoningLevels"> & {
   streaming: boolean;
   toolCalls: boolean;
+  vision: boolean;
   target: { kind: "online"; tenant: "coda" | "siteA" | "siteB"; epoch: string }
     | { kind: "custom"; providerId: string; deviceAccess: "localOwner" | "remote" }
     | { kind: "magpie"; providerId: "magpie"; deviceAccess: "localOwner"; bridge: { v1BaseUrl: string; apiKey: string; userAgent: string } };

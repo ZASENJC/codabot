@@ -162,12 +162,12 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
             if (!isDeepStrictEqual(grant, await route(signal))) throw new Error("本轮模型授权发生变化，请重新发送");
             if (!isDeepStrictEqual(names, activeTools)) throw unsupported("本轮变化的工具列表");
             if (!memory) refreshCodacliHistory(history);
-            else if (context.hasTransforms) {
+            else {
               const { jsonl } = await readReply(await kernelRequest("snapshot", { handle }, signal), snapshotResult);
               refreshCodacliHistory(history, undefined, new TextEncoder().encode(jsonl));
             }
             context.check(true);
-            const overrides = context.toolResultOverrides(history);
+            const overrides = await context.toolResultOverrides(history, descriptors, grant, signal);
             signal.throwIfAborted();
             return overrides;
           },
