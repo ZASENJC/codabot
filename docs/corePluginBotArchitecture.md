@@ -2,7 +2,7 @@
 
 依据 2026-11-08 Windows 分支合并后的源码整理，根 `package.json` 版本为 `0.0.1-dev.10`，包含 Bot 插件绑定、统一工具注册与 MCP/团队接入。图示描述源码现状，不代表已安装客户端或线上部署版本。
 
-Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。
+Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。产品层面的划分（Coda Bot、Coda CLI、Coda Work、Coda Harness）见 [产品系列与模块架构](./productFamily.md)；本文只描述内核与插件的关系，“共享 Agent 内核”目前是 pi，计划由 Coda CLI 的自研内核替换。
 
 ## 总体关系
 
