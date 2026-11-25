@@ -17,7 +17,7 @@ use coda_core::{
         DeviceAccess, ModelCallPlan, ModelCallTarget, ModelGateway, ModelProtocol,
         ProxyModelFrames, maxModelBodyBytes,
     },
-    modelProxy::ModelStreamFinished,
+    modelProxy::{MagpieBridge, ModelStreamFinished},
     offlineProviders::EmbeddedTextModel,
 };
 use parking_lot::Mutex;
@@ -51,6 +51,11 @@ enum Target {
     Online {
         tenant: String,
         epoch: String,
+    },
+    Magpie {
+        providerId: String,
+        deviceAccess: String,
+        bridge: MagpieBridge,
     },
     Custom {
         providerId: String,
@@ -103,6 +108,11 @@ impl DesktopModelProxy {
             Target::Custom {
                 providerId,
                 deviceAccess,
+            }
+            | Target::Magpie {
+                providerId,
+                deviceAccess,
+                ..
             } => {
                 if deviceAccess != "localOwner" {
                     return Err(coda_core::model::ModelError::Denied.into());
@@ -234,7 +244,10 @@ impl DesktopModelTransport {
         window: Option<usize>,
         output: Option<usize>,
     ) {
-        if matches!(self.grant.target, Target::Custom { .. }) {
+        if let Target::Magpie { bridge, .. } = &self.grant.target {
+            request.extensions_mut().insert(bridge.clone());
+        }
+        if !matches!(self.grant.target, Target::Online { .. }) {
             request.extensions_mut().insert(EmbeddedTextModel {
                 id: self.upstream.clone(),
                 protocol: self.grant.protocol,
@@ -252,7 +265,9 @@ impl DesktopModelTransport {
     fn prepare(&self, req: &ModelRequest) -> Result<Request<Body>> {
         let provider = match &self.grant.target {
             Target::Online { .. } => None,
-            Target::Custom { providerId, .. } => Some(providerId),
+            Target::Custom { providerId, .. } | Target::Magpie { providerId, .. } => {
+                Some(providerId)
+            }
         };
         ensure!(
             req.model.id == self.grant.modelId && req.model.provider.as_ref() == provider,
@@ -327,7 +342,7 @@ impl DesktopModelTransport {
             Target::Online { tenant, epoch } => builder
                 .header("x-coda-account-tenant", tenant)
                 .header("x-coda-account-epoch", epoch),
-            Target::Custom { deviceAccess, .. } => {
+            Target::Custom { deviceAccess, .. } | Target::Magpie { deviceAccess, .. } => {
                 builder.header("x-coda-device-access", deviceAccess)
             }
         };

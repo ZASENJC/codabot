@@ -881,6 +881,11 @@ async fn handleOnlineProxy(State(state): State<OnlineModelState>, req: Request) 
 // ============================================================================
 
 #[cfg(feature = "offlineProviders")]
+mod magpie;
+#[cfg(feature = "offlineProviders")]
+pub use magpie::MagpieBridge;
+
+#[cfg(feature = "offlineProviders")]
 #[derive(Clone)]
 struct CustomModelState {
     store: Arc<OfflineProviderStore>,
@@ -893,6 +898,13 @@ pub fn customRouter(store: Arc<OfflineProviderStore>, proxyToken: String) -> Rou
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
+        .resolve_to_addrs(
+            "localhost",
+            &[
+                std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+                std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            ],
+        )
         .connect_timeout(upstreamConnectTimeout)
         .build()
         .expect("failed to build custom model proxy HTTP client");
@@ -970,6 +982,7 @@ async fn handleCustomPreflight(
     State(state): State<CustomModelState>,
     mut req: Request,
 ) -> Response {
+    let bridge = req.extensions_mut().remove::<MagpieBridge>();
     let embedded = req
         .extensions_mut()
         .remove::<crate::offlineProviders::EmbeddedTextModel>();
@@ -1000,6 +1013,17 @@ async fn handleCustomPreflight(
         return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err));
     }
 
+    if let Some(bridge) = bridge {
+        if let Err(err) = bridge.authorize(
+            &input.providerId,
+            input.modelId.as_deref(),
+            input.protocol,
+            embedded.as_ref(),
+        ) {
+            return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err));
+        }
+        return jsonResponse(StatusCode::OK, json!({ "ok": true }));
+    }
     // Pure local metadata check; never reads OS keychain.
     let record = match state
         .store
@@ -1117,6 +1141,7 @@ fn parseCustomProxyPath(rawPath: &str) -> Result<(&str, ModelRouteFamily, &str),
 
 #[cfg(feature = "offlineProviders")]
 async fn handleCustomProxy(State(state): State<CustomModelState>, mut req: Request) -> Response {
+    let bridge = req.extensions_mut().remove::<MagpieBridge>();
     let embedded = req
         .extensions_mut()
         .remove::<crate::offlineProviders::EmbeddedTextModel>();
@@ -1185,37 +1210,57 @@ async fn handleCustomProxy(State(state): State<CustomModelState>, mut req: Reque
         return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err));
     }
 
-    let (record, secretBytes) = match state
-        .store
-        .resolveForProxy(providerId, embedded.as_ref())
-        .await
-    {
-        Ok(pair) => pair,
-        Err(err) => return providerErrorResponse(err),
+    let (baseUrl, secretBytes) = if let Some(bridge) = bridge {
+        if let Err(err) = bridge.authorize(
+            providerId,
+            expectedModelId.as_deref(),
+            protocol,
+            embedded.as_ref(),
+        ) {
+            return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err));
+        }
+        let Ok(userAgent) = HeaderValue::from_str(&bridge.userAgent) else {
+            return modelErrorResponse(ModelError::Invalid, "桥接客户端标识无效");
+        };
+        outHeaders.insert(header::USER_AGENT, userAgent);
+        (
+            bridge.v1BaseUrl,
+            Some(Zeroizing::new(bridge.apiKey.as_bytes().to_vec())),
+        )
+    } else {
+        let (record, secretBytes) = match state
+            .store
+            .resolveForProxy(providerId, embedded.as_ref())
+            .await
+        {
+            Ok(pair) => pair,
+            Err(err) => return providerErrorResponse(err),
+        };
+        if !record.enabled {
+            return providerErrorResponse(OfflineProviderError::forbidden("目标供应商已停用"));
+        }
+        if let Err(err) = checkProviderProtocolCompat(record.protocol, family) {
+            return providerErrorResponse(err);
+        }
+        (record.baseUrl, secretBytes)
     };
-    if !record.enabled {
-        return providerErrorResponse(OfflineProviderError::forbidden("目标供应商已停用"));
-    }
-    if let Err(err) = checkProviderProtocolCompat(record.protocol, family) {
-        return providerErrorResponse(err);
-    }
 
     let upstreamPath = match protocol.upstreamPath(fileId.as_deref()) {
         Ok(p) => p,
         Err(err) => return modelErrorResponse(err.clone(), modelErrorDefaultMessage(&err)),
     };
     let base = match family {
-        ModelRouteFamily::OpenAi => match toOpenAiV1BaseUrl(&record.baseUrl) {
+        ModelRouteFamily::OpenAi => match toOpenAiV1BaseUrl(&baseUrl) {
             Ok(b) => b,
             Err(err) => return providerErrorResponse(err),
         },
-        ModelRouteFamily::Anthropic => format!("{}/v1", stripTrailingV1(&record.baseUrl)),
+        ModelRouteFamily::Anthropic => format!("{}/v1", stripTrailingV1(&baseUrl)),
     };
     let targetStr = match cleanQuery {
         Some(ref q) => format!("{base}/{upstreamPath}?{q}"),
         None => format!("{base}/{upstreamPath}"),
     };
-    let expectedOrigin = match Url::parse(&record.baseUrl) {
+    let expectedOrigin = match Url::parse(&baseUrl) {
         Ok(u) => u.origin().ascii_serialization(),
         Err(_) => {
             return providerErrorResponse(OfflineProviderError::unavailable(
