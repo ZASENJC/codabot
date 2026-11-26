@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { replayReasons } from "../legacyPi/reason";
 import { kernelCommands, kernelEventSchema, kernelVersion, parseKernelInput } from "@coda/contracts/kernelEvent";
 import { isProviderVaultAuthorityExpected, requireProviderVaultProxyConnection } from "@/utils/desktop/providerVaultAuthority";
 
@@ -26,14 +27,14 @@ export const snapshotResult = z.strictObject({ jsonl: z.string().min(1) });
 const maxFrameBytes = 64 * 1024 * 1024;
 
 export function kernelErrorMessage(code: string, fallback: string): string {
+  if (code === "MODEL_ACCOUNT_VISION") return "账号模型目录尚未声明图像输入能力。请选择已声明支持图像的本机模型，或移除本轮图片。";
   if (code === "COMPACTION_MODEL" || code === "COMPACTION_SUMMARY") return "回合内压缩未能生成摘要，本轮已停止。";
   if (code === "COMPACTION_PREFLIGHT") return "回合内摘要未通过模型预检，请使用更大窗口或手动压缩后继续。";
   if (code === "C3_INVALID_JSON") return "内核收到无法解析的 JSON 数据。";
   if (code === "C3_INVALID_CONTENT") return "内核收到包含无效 Unicode 字符的内容。";
   if (code === "C3_INVALID_IDENTIFIER") return "内核收到包含无效 Unicode 字符的标识。";
-  return code === "UNSUPPORTED_SYSTEM_HISTORY"
-    ? "此会话的 pi 历史包含分段系统提示或工具声明，codacli 无法完整回放。请在开发者设置中切回 pi 后继续。"
-    : fallback;
+  if (Object.hasOwn(replayReasons, code)) return `会话仅可读取（${replayReasons[code as keyof typeof replayReasons]}）。请新建会话继续。`;
+  return fallback;
 }
 
 export function channelError(message = "内核控制通道不可用", cause?: unknown) {
@@ -69,7 +70,7 @@ export async function kernelCommand(action: "close" | "abort" | "reply" | "enque
 }
 
 export async function getCodacliAvailability(): Promise<{ available: boolean; reason?: string }> {
-  if (!isProviderVaultAuthorityExpected()) return { available: false, reason: "当前运行环境没有 Rust 内核，使用 pi" };
+  if (!isProviderVaultAuthorityExpected()) return { available: false, reason: "当前设备暂不支持本机对话，请连接电脑后使用。" };
   await readReply(await kernelRequest("status", {}), z.strictObject({ available: z.literal(true), version: z.literal(kernelVersion) }));
   return { available: true };
 }

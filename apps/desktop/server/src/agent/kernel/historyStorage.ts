@@ -1,8 +1,10 @@
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { lstatSync, readFileSync, realpathSync, writeAtomicSync } from "@coda/file";
 import type { HostHistoryRow } from "@coda/agent-kernel";
-import { codaHistoryVersion, encodeHistoryRows, oldPiHistory } from "./historyRows";
-import { convertPiSession } from "./legacyPi/convert";
+import { codaHistoryVersion } from "./historyRows";
+import { checkReplayableEntry } from "./legacyPi/audit";
+import { checkContextEditTargets } from "./legacyPi/convert";
+import { readonlyReason } from "./legacyPi/reason";
 import { convertProductPiSession } from "./legacyPi/legacy";
 import { convertPiEntry } from "./legacyPi/mapping";
 import { readCodaSession } from "./sessionFile";
@@ -37,9 +39,12 @@ export function convertedBytes(bytes: Uint8Array, cwd: string): Uint8Array {
   try {
     if (version !== undefined && version !== 2) throw new Error("unsupported_session_version");
     const converted = version === 2 ? bytes : convertProductPiSession(bytes);
-    if (readCodaSession(converted).header.workspace !== cwd) throw new Error("workspace_mismatch");
+    const { header, entries } = readCodaSession(converted);
+    if (header.workspace !== cwd) throw new Error("workspace_mismatch");
+    if (version === 2) checkContextEditTargets(entries);
+    for (const entry of entries) checkReplayableEntry(entry);
     return converted;
-  } catch (error) { throw historyReadonly(error instanceof Error ? error.message : "invalid_format"); }
+  } catch (error) { throw historyReadonly(readonlyReason(error instanceof Error ? error.message : "invalid_format")); }
 }
 
 function keepOriginal(path: string, source: Buffer): void {
@@ -50,11 +55,12 @@ function keepOriginal(path: string, source: Buffer): void {
   }
 }
 
-export function writeUpgradedPi(path: string, source: Uint8Array, output: Uint8Array): void {
-  convertPiSession(output);
+export function writeConvertedHistory(path: string, source: Uint8Array, output: Uint8Array): void {
   assertHistoryRevision(path, source);
-  keepOriginal(`${path}.piLegacyOriginal`, Buffer.from(source));
-  assertHistoryRevision(path, source);
+  if (codaHistoryVersion(source) === undefined) {
+    keepOriginal(`${path}.piOriginal`, Buffer.from(source));
+    assertHistoryRevision(path, source);
+  }
   writeAtomicSync(path, output);
 }
 
@@ -65,9 +71,7 @@ export function convertHistoryFile(cwd: string, path: string, expected?: Uint8Ar
   if (expected && !source.equals(expected)) throw historyConflict();
   const output = convertedBytes(source, cwd);
   if (output === source) return { bytes: output, converted: false };
-  keepOriginal(`${path}.piOriginal`, source);
-  assertHistoryRevision(path, source);
-  writeAtomicSync(path, output);
+  writeConvertedHistory(path, source, output);
   return { bytes: output, converted: true };
 }
 
@@ -81,23 +85,14 @@ export function appendHistoryRow(source: Uint8Array, row: Exclude<HostHistoryRow
 
 // 删除与设置模型一次原子提交；未修改的原生行逐字节保留（包括未知 metadata、其他分支与原生用量）。
 export function replaceHistoryRows(path: string, source: Uint8Array, oldRows: HostHistoryRow[], rows: HostHistoryRow[], cwd: string): void {
-  convertedBytes(source, cwd);
-  if (oldPiHistory(source)) return writeUpgradedPi(path, source, Buffer.from(encodeHistoryRows(rows)));
-  const isCoda = codaHistoryVersion(source) === 2;
-  let bytes: Uint8Array;
-  if (isCoda) {
-    const lines = Buffer.from(source).toString("utf8").split("\n");
-    const result = rows.map((row, index) => {
-      if (row === oldRows[index]) return lines[index]!;
-      if (row.type === "session") throw historyConflict();
-      return JSON.stringify(convertPiEntry(JSON.parse(JSON.stringify(row))));
-    });
-    bytes = Buffer.from(`${result.join("\n")}\n`);
-    readCodaSession(bytes);
-  } else {
-    bytes = Buffer.from(encodeHistoryRows(rows));
-    convertPiSession(bytes);
-  }
-  assertHistoryRevision(path, source);
-  writeAtomicSync(path, bytes);
+  const converted = convertedBytes(source, cwd);
+  const lines = Buffer.from(converted).toString("utf8").split("\n");
+  const result = rows.map((row, index) => {
+    if (row === oldRows[index]) return lines[index]!;
+    if (row.type === "session") throw historyConflict();
+    return JSON.stringify(convertPiEntry(JSON.parse(JSON.stringify(row))));
+  });
+  const bytes = Buffer.from(`${result.join("\n")}\n`);
+  convertedBytes(bytes, cwd);
+  writeConvertedHistory(path, source, bytes);
 }

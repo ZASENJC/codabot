@@ -1,6 +1,6 @@
 use super::{
     Bridge, Failure, ResponseResult, Running,
-    callbacks::{Action, Answer, ToolResultOverride, result},
+    callbacks::{Action, Answer, ModelOverride, result},
     invalid, unavailable,
 };
 use axum::{
@@ -121,7 +121,7 @@ pub(super) struct Reply {
     approved: Option<bool>,
     decision: Option<Decision>,
     #[serde(default, deserialize_with = "presentOverrides")]
-    overrides: Option<Vec<ToolResultOverride>>,
+    overrides: Option<Vec<ModelOverride>>,
     result: Option<KernelToolResult>,
     partial: Option<KernelToolResult>,
     error: Option<bool>,
@@ -139,7 +139,7 @@ enum Decision {
 // 缺少字段表示旧协议；显式的 null 不是合法覆盖列表。
 fn presentOverrides<'de, D: serde::Deserializer<'de>>(
     input: D,
-) -> Result<Option<Vec<ToolResultOverride>>, D::Error> {
+) -> Result<Option<Vec<ModelOverride>>, D::Error> {
     Vec::deserialize(input).map(Some)
 }
 
@@ -163,9 +163,7 @@ pub(super) async fn reply(
         input.partial,
         input.error,
     ) {
-        (None, Some(true), Some(overrides), None, None, None) => {
-            Answer::ToolResultOverrides(overrides)
-        }
+        (None, Some(true), Some(overrides), None, None, None) => Answer::ModelOverrides(overrides),
         (None, Some(value), None, None, None, None) => Answer::Approved(value),
         (None, None, None, Some(value), None, None) => Answer::Result(result(value)),
         (None, None, None, None, Some(value), None) => Answer::Partial(result(value)),

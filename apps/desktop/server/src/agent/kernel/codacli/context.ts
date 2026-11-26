@@ -8,10 +8,11 @@ import { parseFrontmatter } from "@/utils/skills/catalog";
 import { formatRuntimeContext, runtimeContextType } from "@/agent/runtime/codaExtension";
 import { kernelContentSchema, parseKernelInput, type KernelContent } from "@coda/contracts/kernelEvent";
 import type { SessionOptions } from "../sessionOptions";
-import { projectedMessages } from "../historyProjection";
+import { projectedEntries } from "../historyProjection";
+import { userMedia, type UserMedia, type UserMediaOverride } from "./userMedia";
 
 export function unsupported(feature: string) {
-  return Object.assign(new Error(`当前 codacli 内核无法保留${feature}，请切换到 pi 后继续`), { status: 409, code: "KERNEL_CONTEXT_UNSUPPORTED" });
+  return Object.assign(new Error(`当前对话内核无法安全处理${feature}。请保留原会话并新建对话。`), { status: 409, code: "KERNEL_CONTEXT_UNSUPPORTED" });
 }
 
 function sections(options: SessionOptions) {
@@ -19,14 +20,21 @@ function sections(options: SessionOptions) {
 }
 
 export type ToolResultOverride = { callId: string; content: KernelContent[] };
+export type ModelOverride = ToolResultOverride | UserMediaOverride;
 const resultContent = kernelContentSchema.array();
 
 type ToolMessage = Extract<HostHistoryMessage, { role: "toolResult" }>;
-type ToolProjection = { original: ToolMessage; projected: ToolMessage; references: (AgentImageReference | undefined)[] };
+type ToolProjection = { messageIndex: number; original: ToolMessage; projected: ToolMessage; references: (AgentImageReference | undefined)[] };
 type ImageRoute = { vision: boolean; target: { kind: string } };
 const imageBudget = 20 * 1024 * 1024;
 const requestBudget = 32 * 1024 * 1024;
 const offloadRecord = z.object({ images: z.array(z.string()), thinking: z.array(z.string()) });
+
+export function assertImageRoute(route: ImageRoute) {
+  if (route.target.kind === "online" || !route.vision) throw Object.assign(new Error(route.target.kind === "online"
+    ? "账号模型目录未提供图像输入声明，当前原生账号路由仅接受文字。请移除图片，或在本机选择已声明图像输入的模型。"
+    : "所选模型未声明图像输入能力，请选择支持图片的模型或移除图片。"), { status: 422 });
+}
 
 function toolProjections(original: HostHistoryMessage[], projected: HostHistoryMessage[]): ToolProjection[] {
   if (original.length !== projected.length) throw unsupported("改变消息数量的历史投影");
@@ -50,7 +58,7 @@ function toolProjections(original: HostHistoryMessage[], projected: HostHistoryM
       if (!ref || !isDeepStrictEqual(ref, trusted.get(ref.id))) throw new Error("工具图片引用无效或不属于本次工具结果");
       return ref;
     });
-    if (references.some(Boolean) || !isDeepStrictEqual(before.content, after.content)) results.push({ original: before, projected: after, references });
+    if (references.some(Boolean) || !isDeepStrictEqual(before.content, after.content)) results.push({ messageIndex: index, original: before, projected: after, references });
   }
   return results;
 }
@@ -66,7 +74,7 @@ function requestBytes(messages: HostHistoryMessage[], prompt: string, tools: rea
   }, 0);
 }
 
-function offloadedImages(history: HostHistory, results: ToolProjection[], messages: HostHistoryMessage[],
+function offloadedImages(history: HostHistory, results: (ToolProjection | UserMedia)[], messages: HostHistoryMessage[],
   prompt: string, tools: readonly unknown[], route: ImageRoute, signal: AbortSignal) {
   const offloaded = new Set<string>();
   for (const entry of history.getBranch()) {
@@ -76,13 +84,11 @@ function offloadedImages(history: HostHistory, results: ToolProjection[], messag
     for (const id of record.data.images) offloaded.add(id);
   }
   const sizes = new Map<string, number>();
-  for (const result of results) for (const ref of result.references) {
+  for (const result of results.toSorted((a, b) => a.messageIndex - b.messageIndex)) for (const ref of result.references) {
     if (ref && !offloaded.has(ref.id)) sizes.set(ref.id, (sizes.get(ref.id) ?? 0) + 4 * Math.ceil(ref.bytes / 3));
   }
   if (!sizes.size) return offloaded;
-  if (!route.vision) throw new Error(route.target.kind === "online"
-    ? "账号模型目录尚未声明图像输入，含图片的对话请在开发者设置中切回 pi。"
-    : "所选模型未声明图像输入能力，请选择支持图片的模型或新建纯文字对话。");
+  assertImageRoute(route);
   const inline = messages.reduce((n, m) => n + ("content" in m && Array.isArray(m.content)
     ? m.content.reduce((sum, part) => sum + (part.type === "image" ? part.data.length : 0), 0) : 0), 0);
   let remaining = [...sizes.values()].reduce((sum, n) => sum + n, 0);
@@ -103,12 +109,20 @@ function offloadedImages(history: HostHistory, results: ToolProjection[], messag
   return offloaded;
 }
 
-async function toolOverrides(history: HostHistory, cwd: string, original: HostHistoryMessage[], projected: HostHistoryMessage[],
-  prompt: string, tools: readonly unknown[], route: ImageRoute, signal: AbortSignal): Promise<ToolResultOverride[]> {
+async function modelOverrides(history: HostHistory, cwd: string, users: UserMedia[], original: HostHistoryMessage[], projected: HostHistoryMessage[],
+  prompt: string, tools: readonly unknown[], route: ImageRoute, signal: AbortSignal): Promise<ModelOverride[]> {
   const results = toolProjections(original, projected);
-  const offloaded = results.some(r => r.references.some(Boolean))
-    ? offloadedImages(history, results, projected, prompt, tools, route, signal) : new Set<string>();
-  const overrides: ToolResultOverride[] = [];
+  const offloaded = users.length || results.some(r => r.references.some(Boolean))
+    ? offloadedImages(history, [...users, ...results], projected, prompt, tools, route, signal) : new Set<string>();
+  const overrides: ModelOverride[] = [];
+  for (const user of users) {
+    const images: UserMediaOverride["images"] = [];
+    for (const ref of user.references) {
+      images.push(offloaded.has(ref.id) ? { offloadedPath: ref.sourcePath }
+        : { image: await readAgentImage(cwd, ref, signal), ...(ref.note ? { note: ref.note } : {}) });
+    }
+    overrides.push({ userTextHash: user.userTextHash, occurrence: user.occurrence, matches: user.matches, images });
+  }
   for (const result of results) {
     const content: KernelContent[] = [];
     for (const [index, part] of result.projected.content.entries()) {
@@ -130,7 +144,7 @@ function checkUserImageHistory(history: HostHistory) {
   if (selected.some(row => row.type === "custom" && row.customType === "codaImageAttachment"
     || row.type === "message" && row.message.role === "user" && Array.isArray(row.message.content)
       && row.message.content.some(part => "codaImage" in part))) {
-    throw unsupported("旧会话中的用户图片附件引用");
+    throw Object.assign(new Error("此分支含有旧版用户图片附件记录。原生内核无法重放该记录，已保留原会话；请在新会话重新提及图片。"), { status: 409 });
   }
 }
 
@@ -149,20 +163,24 @@ export function kernelContext(options: SessionOptions) {
       for (const check of payloadChecks) check();
       runtime = sections(options);
       prompt = options.resources.systemPrompt();
-      // 当前快照由宿主生成。原生投影只取所选分支最新一条，并以 user 级别发送。
+      // 以宿主本轮生成的可信快照覆盖旧分支中的上下文；原生投影只发送最后一份。
       options.history.appendCustomMessageEntry(runtimeContextType, formatRuntimeContext(runtime, true), false, { body: runtime.join("\n\n") });
       return prompt;
     },
     check(checkResources: boolean) {
       if (!checkResources) checkUserImageHistory(options.history);
-      if (checkResources && (options.resources.systemPrompt() !== prompt || !isDeepStrictEqual(runtime, sections(options)))) throw unsupported("本轮变化的提示词与会话信息");
+      if (checkResources && (options.resources.systemPrompt() !== prompt || !isDeepStrictEqual(runtime, sections(options)))) {
+        throw Object.assign(new Error("本轮的提示词或会话信息已更新，已停止下一次模型请求。请在当前会话重新发送消息以使用新设置。"), { status: 409 });
+      }
       for (const check of payloadChecks) check();
     },
-    toolResultOverrides(history: HostHistory, tools: readonly unknown[], route: ImageRoute, signal: AbortSignal) {
-      const original = projectedMessages(history);
+    async modelOverrides(history: HostHistory, tools: readonly unknown[], route: ImageRoute, signal: AbortSignal) {
+      const entries = projectedEntries(history);
+      const original = entries.map(({ message }) => message);
       // 插件即便就地修改输入，也不能修改历史引用或掩盖差异；宿主轨迹则经真实 history 的 pending 队列保存。
       const projected = transforms.length ? transforms.reduce((messages, transform) => transform(messages, history), structuredClone(original)) : original;
-      return toolOverrides(history, options.cwd, original, projected, prompt, tools, route, signal);
+      const users = await userMedia(history, entries, options.cwd, signal);
+      return modelOverrides(history, options.cwd, users, original, projected, prompt, tools, route, signal);
     },
   };
 }

@@ -30,23 +30,25 @@ function entryMessages(entry: HostHistoryEntry): HostHistoryMessage[] {
   }
 }
 
-export function projectedMessages(history: HostHistory): HostHistoryMessage[] {
+export function projectedEntries(history: HostHistory) {
   const entries = selectedEntries(history.getBranch());
   const edits = new Map<string, Edit["replacement"]>();
   for (const entry of entries) if (entry.type === "context_edit") edits.set(entry.targetId, entry.replacement);
   return entries.flatMap(entry => {
     const edit = edits.get(entry.id);
     if (edit === null) return [];
-    const messages = entryMessages(entry);
-    if (!edit) return messages;
-    return messages.map(message => {
-      if (message.role !== "user" && message.role !== "assistant" && message.role !== "toolResult" && message.role !== "custom") return message;
+    return entryMessages(entry).map(message => {
+      if (!edit || (message.role !== "user" && message.role !== "assistant" && message.role !== "toolResult" && message.role !== "custom")) return { entry, message };
       // 目标行决定正文的联合类型；历史映射已按目标角色校验替换块。
       const content = typeof edit.content === "string" && (message.role === "assistant" || message.role === "toolResult")
         ? [{ type: "text", text: edit.content }] : edit.content;
-      return { ...message, content } as HostHistoryMessage;
+      return { entry, message: { ...message, content } as HostHistoryMessage };
     });
   });
+}
+
+export function projectedMessages(history: HostHistory): HostHistoryMessage[] {
+  return projectedEntries(history).map(({ message }) => message);
 }
 
 export function historySelection(history: HostHistory): ReturnType<HostHistory["selection"]> {

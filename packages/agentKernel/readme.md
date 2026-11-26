@@ -1,6 +1,6 @@
 # `@coda/agent-kernel`（C3 v2）
 
-`src/index.d.ts` 僅提供型別，沒有預設實作。C 的 pi adapter 與 E 的 Rust kernel 實作同一 `AgentKernel`；`kernelCommands`、`kernelEventSchema` 及 `sessionFile.ts` 放在 `@coda/contracts`，不 import pi、Node 或插件。C4 的 UI 事件不是內核事件，宿主繼續負責映射、工作台、提問及轉送。
+`src/index.d.ts` 僅提供型別，沒有預設實作。桌面宿主經 `codacli/` 適配 Rust 內核；`kernelCommands`、`kernelEventSchema` 及 `sessionFile.ts` 放在 `@coda/contracts`，不 import pi、Node 或插件。C4 的 UI 事件不是內核事件，宿主繼續負責映射、工作台、提問及轉送。
 
 - `createSession` 分配記憶體或持久會話，`resumeSession` 只允許已核對工作區內的 Coda 檔與有效 leaf（未指定為最後一筆 entry）。`workspace` 是受信宿主的定位符，不是插件授權。記憶體會話沒有檔。
 - `run` 接受由呼叫端分配的唯一 runId、model、文字/圖片、system prompt 及當輪工具。依序傳 `start`、增量/工具/usage 等事件及唯一的 `done`；失敗送 `error` 後 `done:failed`，顯式停止以 `done:aborted` 結束。重複 runId 或同時對同一會話開新的 run 拒絕，不接續錯誤的回合。消費者斷線或停止讀取**不等於**主人中止；宿主獨立持續消費、落盤及向頁面分發。
@@ -9,7 +9,7 @@
 
 ### 桌面宿主接线
 
-`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。默认由 pi 处理回合。Tauri 桌面可在开发者选项切换到 codacli；Bun 经本代受信回环通道传递模型选择、工具声明和运行参数。`beforeModel` 在每次模型请求前执行，`review` 与 `execute` 回调按会话、回合、调用 ID 逐项关联。新内核写 Coda v2；已转换文件在切回 pi 后继续使用同一份 v2，宿主投影用于历史显示。无 Rust 宿主的环境显示原因并使用 pi。
+`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。Tauri 桌面统一由 codacli 处理回合。Bun 经本代受信回环通道传递模型选择、工具声明和运行参数。`beforeModel` 在每次模型请求前执行，`review` 与 `execute` 回调按会话、回合、调用 ID 逐项关联。持久会话使用 Coda v2。开发者选项显示内核状态，可批量转换旧会话；不能无损转换的历史仅供读取。无 Rust 宿主的设备提示连接电脑使用。
 
 ### C3 v2 的寫入邊界
 

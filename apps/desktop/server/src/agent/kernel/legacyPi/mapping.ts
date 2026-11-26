@@ -44,7 +44,7 @@ function blocks(value: unknown, audit: Audit, role: unknown) {
         if (role !== "assistant" && role !== "edit") invalid();
         block = { type, callId: rest.id, name: rest.name, args: rest.arguments };
         delete rest.id; delete rest.name; delete rest.arguments; break;
-      default: return invalid();
+      default: throw new Error("unsupported_pi_block");
     }
     if (has(rest)) (audit.blocks ??= {})[index] = rest;
     return block;
@@ -95,7 +95,7 @@ export function convertPiEntry(row: Row) {
         audit.message = { ...message, role };
         break;
       }
-      if (role !== "user" && role !== "assistant" && role !== "system" && role !== "toolResult") return invalid();
+      if (role !== "user" && role !== "assistant" && role !== "system" && role !== "toolResult") throw new Error("unsupported_pi_role");
       validatePiMessage(role, extra);
       if (role === "toolResult") {
         body = { type: "toolResult", callId: extra.toolCallId, name: extra.toolName, isError: extra.isError, content: blocks(content, audit, role) };
