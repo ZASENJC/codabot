@@ -1,0 +1,411 @@
+//! 回合来源由验过身份的宿主入口构造。这些类型没有反序列化入口，不能从页面参数恢复权限。
+#![allow(non_snake_case)]
+
+mod resources;
+use crate::policy::{BotIdentity, BotPolicy, PromptInput, PromptOutput, Sender, WorkbenchMode};
+use coda_plugin_host::{Cancellation, Result as PolicyResult};
+pub use resources::{PromptResources, ResourceReload};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Local,
+    AccountRelay,
+    Paired,
+}
+
+/// 指实际运行进程的平台。例行和连接器没有页面，仍受手机本机纯对话限制。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Desktop,
+    Phone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Workbench {
+    Missing,
+    Background,
+    Enabled,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct PageBridges {
+    pub question: bool,
+    pub canvas: bool,
+    pub workbench: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BotSeat {
+    Default,
+    Solo,
+    GroupHost,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MemberTurn {
+    Private,
+    Direct,
+    Group,
+}
+
+#[derive(Clone)]
+pub enum BotChannel {
+    Page {
+        device: Device,
+        localClient: bool,
+        bridges: PageBridges,
+    },
+    /// sender 已由连接器对照绑定账号判定，群 ID 取自已验证的入站事件。
+    Connector {
+        sender: Sender,
+        groupId: Option<String>,
+    },
+    /// 旧记录缺少 restricted 时，沿用调度器按 localClient 推导的保守边界。
+    Routine {
+        localClient: bool,
+        restricted: Option<bool>,
+    },
+    /// 转达、主持派发或 directTo。来源权限来自父回合，不能由被委派者指定。
+    Relay {
+        localClient: bool,
+        restricted: bool,
+        member: MemberTurn,
+        sender: Sender,
+        externalConnector: bool,
+    },
+}
+
+#[derive(Clone)]
+pub enum Entry {
+    Bot {
+        channel: BotChannel,
+        seat: BotSeat,
+    },
+    Work {
+        device: Device,
+        localClient: bool,
+        child: bool,
+        bridges: PageBridges,
+    },
+    SingleAgent {
+        workspace: bool,
+    },
+    Mcp,
+}
+
+#[derive(Clone)]
+pub struct Profile {
+    platform: Platform,
+    entry: Entry,
+    workbench: Workbench,
+    memoryEnabled: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SkillAccess {
+    None,
+    Workspace,
+    /// Coda 还须和该身份绑定的 skills 取交集，未绑定才可使用全部。
+    Owner,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum QqMemory<'a> {
+    None,
+    CurrentGroup(&'a str),
+    MatchQuery,
+}
+
+fn appOwner() -> Sender {
+    Sender {
+        id: "owner".into(),
+        name: "主人".into(),
+        owner: true,
+    }
+}
+
+impl Profile {
+    pub fn new(
+        platform: Platform,
+        entry: Entry,
+        workbench: Workbench,
+        memoryEnabled: bool,
+    ) -> Self {
+        Self {
+            platform,
+            entry,
+            workbench,
+            memoryEnabled,
+        }
+    }
+
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+    pub fn workbench(&self) -> Workbench {
+        self.workbench
+    }
+
+    pub fn channel(&self) -> Option<&BotChannel> {
+        match &self.entry {
+            Entry::Bot { channel, .. } => Some(channel),
+            _ => None,
+        }
+    }
+
+    fn device(&self) -> Option<Device> {
+        match &self.entry {
+            Entry::Bot {
+                channel: BotChannel::Page { device, .. },
+                ..
+            }
+            | Entry::Work { device, .. } => Some(*device),
+            _ => None,
+        }
+    }
+
+    pub fn restricted(&self) -> bool {
+        match self.channel() {
+            Some(BotChannel::Routine {
+                restricted,
+                localClient,
+            }) => restricted.unwrap_or(!localClient),
+            Some(BotChannel::Relay { restricted, .. }) => *restricted,
+            _ => self.device() == Some(Device::Paired),
+        }
+    }
+
+    pub fn localClient(&self) -> bool {
+        if self.restricted() {
+            return false;
+        }
+        match &self.entry {
+            Entry::Bot {
+                channel:
+                    BotChannel::Page { localClient, .. }
+                    | BotChannel::Routine { localClient, .. }
+                    | BotChannel::Relay { localClient, .. },
+                ..
+            }
+            | Entry::Work { localClient, .. } => *localClient,
+            _ => false,
+        }
+    }
+
+    pub fn sender(&self) -> Sender {
+        match self.channel() {
+            Some(BotChannel::Connector { sender, .. } | BotChannel::Relay { sender, .. }) => {
+                sender.clone()
+            }
+            _ => appOwner(),
+        }
+    }
+
+    pub fn ownerWordsOnly(&self) -> bool {
+        matches!(self.channel(), Some(BotChannel::Connector { sender, groupId: Some(_) }) if sender.owner)
+    }
+
+    pub fn chatOnly(&self) -> bool {
+        self.platform == Platform::Phone
+            || self.channel().is_some() && (self.restricted() || !self.sender().owner)
+    }
+
+    /// 先用此边界选择可以读取的资源，再给策略构造输入。手机主人回合仍读取主人的说明。
+    pub fn ownerContext(&self) -> bool {
+        matches!(self.entry, Entry::Bot { .. } | Entry::Work { .. })
+            && !self.restricted()
+            && self.sender().owner
+    }
+
+    pub fn ownerMemory(&self) -> bool {
+        self.ownerContext() && self.memoryEnabled && !self.ownerWordsOnly()
+    }
+
+    pub fn skillAccess(&self) -> SkillAccess {
+        if self.chatOnly() || matches!(self.entry, Entry::SingleAgent { .. } | Entry::Mcp) {
+            SkillAccess::None
+        } else if self.restricted() {
+            SkillAccess::Workspace
+        } else {
+            SkillAccess::Owner
+        }
+    }
+
+    pub fn qqMemory(&self) -> QqMemory<'_> {
+        if !self.memoryEnabled || self.restricted() {
+            return QqMemory::None;
+        }
+        match self.channel() {
+            Some(BotChannel::Connector {
+                groupId: Some(id),
+                sender,
+            }) if !sender.owner || self.platform == Platform::Desktop => QqMemory::CurrentGroup(id),
+            Some(_) if self.platform == Platform::Desktop && self.sender().owner => {
+                QqMemory::MatchQuery
+            }
+            _ => QqMemory::None,
+        }
+    }
+
+    pub fn hasQuestion(&self) -> bool {
+        if self.chatOnly() {
+            return false;
+        }
+        match &self.entry {
+            Entry::Bot {
+                channel: BotChannel::Page { bridges, .. },
+                ..
+            }
+            | Entry::Work { bridges, .. } => bridges.question,
+            Entry::SingleAgent { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn hasCanvas(&self) -> bool {
+        match &self.entry {
+            Entry::Work { bridges, .. } => bridges.canvas && !self.chatOnly(),
+            Entry::Mcp => self.workbench != Workbench::Missing,
+            _ => false,
+        }
+    }
+
+    pub fn hasWorkbenchBridge(&self) -> bool {
+        matches!(self.channel(), Some(BotChannel::Page { bridges, .. }) if bridges.workbench)
+            && self.workbench != Workbench::Missing
+            && !self.chatOnly()
+    }
+
+    pub fn mainMailbox(&self) -> bool {
+        matches!(self.entry, Entry::Mcp)
+            || self.platform == Platform::Desktop
+                && matches!(&self.entry, Entry::Bot {
+            channel: BotChannel::Page { device: Device::Local, localClient: true, bridges }, seat: BotSeat::Default
+        } if bridges.question)
+    }
+
+    pub fn hasWorkspace(&self) -> bool {
+        !self.chatOnly() && !matches!(self.entry, Entry::SingleAgent { workspace: false })
+    }
+
+    pub fn longTurnStatus(&self) -> bool {
+        self.channel().is_some()
+            && (self.chatOnly() || !matches!(self.channel(), Some(BotChannel::Routine { .. })))
+    }
+
+    pub fn persistLocalStatus(&self) -> bool {
+        self.chatOnly()
+            || !matches!(
+                self.channel(),
+                Some(BotChannel::Relay {
+                    member: MemberTurn::Group | MemberTurn::Direct,
+                    ..
+                })
+            )
+    }
+
+    /// F 将范围映射到真实账号、Coda 和群存储键。外部连接器（包括其后续转达）不能写主记忆库。
+    pub fn botMemoryAccess(
+        &self,
+        policy: &BotPolicy,
+        cancel: Cancellation,
+    ) -> PolicyResult<Option<crate::policy::MemoryAccess>> {
+        use crate::policy::{MemoryAccessInput, PolicyInput, PolicyOutput, RelayKind};
+        let Some(channel) = self.channel() else {
+            return Ok(None);
+        };
+        if self.chatOnly() || !self.memoryEnabled {
+            return Ok(None);
+        }
+        let relay = match channel {
+            BotChannel::Page { .. } => None,
+            BotChannel::Routine { .. } => Some(RelayKind::Timer),
+            BotChannel::Relay {
+                member: MemberTurn::Group | MemberTurn::Direct,
+                ..
+            } => Some(RelayKind::Group),
+            _ => Some(RelayKind::Bot),
+        };
+        let input = MemoryAccessInput {
+            group: matches!(
+                self.entry,
+                Entry::Bot {
+                    seat: BotSeat::GroupHost,
+                    ..
+                }
+            ),
+            room: matches!(relay, Some(RelayKind::Group)),
+            relay,
+        };
+        let PolicyOutput::MemoryAccess(mut access) =
+            policy.callBot(PolicyInput::MemoryAccess(input), cancel)?
+        else {
+            return Err(coda_plugin_host::PluginError::internal(
+                "记忆策略返回类型错误",
+            ));
+        };
+        if matches!(
+            channel,
+            BotChannel::Connector { .. }
+                | BotChannel::Relay {
+                    externalConnector: true,
+                    ..
+                }
+        ) {
+            access.write.clear();
+        }
+        Ok(Some(access))
+    }
+
+    /// 连接器访客只带自己群的公开记忆。调用方按 qqMemory 查找对应群，不可传入其他群的正文。
+    pub fn botPrompt(
+        &self,
+        policy: &BotPolicy,
+        mut input: PromptInput,
+        cancel: Cancellation,
+    ) -> PolicyResult<PromptOutput> {
+        if self.channel().is_none() {
+            return Err(coda_plugin_host::PluginError::invalid(
+                "此入口没有 Coda 人设",
+            ));
+        }
+        input.sender = self.sender();
+        input.chatOnly =
+            self.platform == Platform::Phone && !self.restricted() && input.sender.owner;
+        if input.chatOnly {
+            input.sender = appOwner();
+        }
+        input.workbench = Some(match self.workbench {
+            Workbench::Enabled => WorkbenchMode::Work,
+            Workbench::Background => WorkbenchMode::Background,
+            Workbench::Missing => WorkbenchMode::Off,
+        });
+        if self.chatOnly() {
+            input.identity = input.identity.map(|id| BotIdentity {
+                name: id.name,
+                isDefault: id.isDefault,
+                preset: id.preset,
+                persona: id.persona,
+                ..Default::default()
+            });
+            input.workbench = None;
+        }
+        if self.chatOnly() || !self.ownerMemory() {
+            input.pinned = None;
+        }
+        if self.qqMemory() == QqMemory::None {
+            input.qqGroupMemorySection = None;
+        }
+        if self.restricted() {
+            input.sender.owner = false;
+        }
+        let mut output = policy.prompt(&input, cancel)?;
+        if self.restricted() {
+            output.systemPrompt.push_str("\n\n# Restricted device\nThis turn comes from a locally paired restricted device. It belongs to the owner, but the device can only chat: there are no files, terminal, workbench, plugins, external MCP, memory or QQ capabilities, and it cannot change settings or authorization on the computer. If those are needed, ask the owner to do it on the computer itself; never claim you have done them.");
+        }
+        if self.restricted() || input.chatOnly {
+            output.runtimeContext.clear();
+        }
+        Ok(output)
+    }
+}
