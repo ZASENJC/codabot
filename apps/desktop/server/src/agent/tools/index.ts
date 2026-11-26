@@ -8,7 +8,7 @@ import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { createBrowserContext } from "@/utils/browser";
 import { importImage } from "@/utils/workspace/chatImages";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { access, constants, copyFile, lstat, mkdir, readFile, readdir, rm, rmdir, stat, withFileAccess } from "@coda/file";
+import { access, constants, copyFile, lstat, mkdir, readFile, readdir, rm, rmdir, stat } from "@coda/file";
 import { botSharedDirectory, isBotStoreId } from "@coda/bot";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { HostToolDefinition } from "@coda/agent-kernel";
@@ -233,7 +233,7 @@ export function createAgentToolContext(
     readdir: async (path, readOnly = false) => readdir(await resolvePath(path, readOnly)),
     detectImageMimeType: async (path, readOnly = false) => {
       const target = await resolvePath(path, readOnly);
-      return withFileAccess([target], "read", () => fileTools.detectSupportedImageMimeTypeFromFile(target));
+      return fileTools.detectSupportedImageMimeTypeFromFile(target);
     },
     writeFile: (path, content, exclusive = false) => withWritePaths([path], async ([target]) => {
       const workspaceSkillDir = join(cwd, "skill").toLowerCase();
