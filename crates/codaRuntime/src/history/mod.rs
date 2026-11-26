@@ -140,6 +140,14 @@ impl History {
             Ok(())
         }
     }
+    /// 磁盘重发日志未清时，主档要给回滚锚点留出的字节。
+    /// ACT: 用户行已接收、finishResend 之前仍照留，最多少用一行锚点的长度。
+    fn reserved(&self) -> usize {
+        match &self.resend {
+            Some((_, Some(marker))) => marker.reserve(),
+            _ => 0,
+        }
+    }
 
     /// 显式转换可无损续写的旧档。已转换的 C3 只核对打开时的修订。
     pub fn prepare(&mut self) -> Result<()> {
@@ -191,9 +199,15 @@ impl History {
         Ok(())
     }
 
-    fn appendLine(&mut self, line: &str) -> Result<String> {
+    fn appendLine(&mut self, line: &str, reserve: usize) -> Result<String> {
         self.writable()?;
-        if self.bytes.len().saturating_add(line.len() + 1) > limit {
+        if self
+            .bytes
+            .len()
+            .saturating_add(line.len() + 1)
+            .saturating_add(reserve)
+            > limit
+        {
             return Err(KernelError("EFBIG"));
         }
         // SessionFile::append 与内核共用同一引用和 C3 校验。提交失败时撤销本次追加。
@@ -236,11 +250,11 @@ impl History {
     /// 追加宿主格式的行主体。节点 ID、parent 和 timestamp 由持锁的历史分配。
     pub fn appendHost(&mut self, body: Value) -> Result<String> {
         let row = self.hostEntry(body, self.leaf())?;
-        self.appendLine(&row.to_string())
+        self.appendLine(&row.to_string(), self.reserved())
     }
     pub fn rename(&mut self, name: &str) -> Result<()> {
         let row = work::renameRow(&uid(), self.leaf(), &now(), name)?;
-        self.appendLine(&row).map(|_| ())
+        self.appendLine(&row, self.reserved()).map(|_| ())
     }
     pub fn deleteMessages(&mut self, target: DeleteTarget<'_>) -> Result<()> {
         self.writable()?;
@@ -267,15 +281,10 @@ impl History {
         let (parent, mentions) = view.resendAnchor(self.leaf(), entryId)?;
         let old = self.leaf.clone().ok_or(conflict)?;
         let marker = if let Some(disk) = &mut self.disk {
+            let marker = resend::Marker::new(&self.bytes, &self.id, &old, parent)?;
             disk.prepare(&self.bytes)?;
-            Some(resend::Marker::create(
-                &disk.files,
-                &disk.file,
-                &self.bytes,
-                &self.id,
-                &old,
-                parent,
-            )?)
+            marker.publish(&disk.files, &disk.file)?;
+            Some(marker)
         } else {
             None
         };
@@ -300,10 +309,16 @@ impl History {
                 json!({"type":"model_change","provider":provider,"modelId":modelId}),
                 Some(old),
             )?;
+            let mut line = row.to_string();
             if let Some(marker) = marker {
                 row["id"] = json!(marker.anchorId());
+                line = row.to_string();
+                // 模型行比预留长且放不下时，改写恢复用的固定锚点；它的位置自重发开始就已留出。
+                if self.bytes.len().saturating_add(line.len() + 1) > limit {
+                    line = marker.anchorLine();
+                }
             }
-            self.appendLine(&row.to_string())?;
+            self.appendLine(&line, 0)?;
         }
         if let (Some(disk), Some((_, Some(marker)))) = (&self.disk, &self.resend) {
             disk.check()?;

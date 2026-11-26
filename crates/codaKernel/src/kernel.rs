@@ -53,6 +53,8 @@ pub(crate) struct Record {
     pub tree: SessionFile,
     pub leaf: Option<String>,
     bytes: usize,
+    // 宿主之后必须接到同一文件的字节（pending 行、重发回滚锚点）。内核写入不得占用。
+    reserved: usize,
     disk: Option<Disk>,
 }
 impl Record {
@@ -76,6 +78,7 @@ impl Record {
         let length = self.tree.entries().len();
         let mut leaf = self.leaf.clone();
         let mut size = self.bytes;
+        let budget = fileLimit.saturating_sub(self.reserved);
         let result = (|| {
             for mut row in rows {
                 let id = uid();
@@ -87,7 +90,7 @@ impl Record {
                 row["timestamp"] = json!(now());
                 let line = row.to_string();
                 size = size.saturating_add(line.len() + 1);
-                if size > fileLimit {
+                if size > budget {
                     return Err(KernelError("SESSION_TOO_LARGE"));
                 }
                 self.tree
@@ -256,6 +259,7 @@ impl Kernel {
             bytes: tree.header().len() + 1,
             tree,
             leaf: None,
+            reserved: 0,
             disk,
         };
         sessions.insert(id.to_owned(), self.session(id, record));
@@ -357,6 +361,7 @@ impl Kernel {
             tree,
             leaf,
             bytes: bytes.len(),
+            reserved: 0,
             disk,
         };
         if let Some(old) = sessions.get(&header.id) {
@@ -437,6 +442,16 @@ impl Kernel {
             return Err(KernelError("SESSION_BUSY"));
         }
         session.record.lock().leaf = None;
+        Ok(())
+    }
+    /// 宿主为终态合入或中断恢复须追加的字节预留位置。与内核写入同锁核算，任何先后顺序合计都不超上限。
+    pub fn reserveHistory(&self, sessionId: &str, bytes: usize) -> Result<()> {
+        let session = self.opened(sessionId)?;
+        let mut record = session.record.lock();
+        if record.bytes.saturating_add(bytes) > fileLimit {
+            return Err(KernelError("EFBIG"));
+        }
+        record.reserved = bytes;
         Ok(())
     }
     /// 回合仍在运行时，只读取同一把 record 锁下已经一起发布的树和叶。

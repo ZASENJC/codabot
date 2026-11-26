@@ -50,6 +50,7 @@ impl History {
         if leaf.is_none() {
             kernel.selectRoot(&self.id)?;
         }
+        kernel.reserveHistory(&self.id, self.reserved())?;
         Ok(NativeTurn {
             doc: self,
             kernel,
@@ -58,6 +59,22 @@ impl History {
             finished: false,
         })
     }
+}
+
+/// 合并时只有首行改挂到原生末叶：没有原生行时仍是原叶，否则是内核生成的 UUID。两者取大。
+fn mergedSize(rows: &[Value]) -> usize {
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut size = row.to_string().len();
+            if i == 0 {
+                let mut moved = row.clone();
+                moved["parentId"] = serde_json::json!(super::uid());
+                size = size.max(moved.to_string().len());
+            }
+            size + 1
+        })
+        .sum()
 }
 
 impl NativeTurn<'_> {
@@ -81,6 +98,12 @@ impl NativeTurn<'_> {
         }
         self.pending.push(row);
         let saved = (|| {
+            // 先在内核记录锁下占位，再写日志。ACT: 日志写失败时不回退预留，多占的位置只收紧内核额度，下次追加按实际行数重算。
+            let reserve = self
+                .doc
+                .reserved()
+                .saturating_add(mergedSize(&self.pending));
+            self.kernel.reserveHistory(&self.doc.id, reserve)?;
             if let Some(disk) = &self.doc.disk {
                 disk.lease.renew()?;
                 self.journal = Some(pending::save(
