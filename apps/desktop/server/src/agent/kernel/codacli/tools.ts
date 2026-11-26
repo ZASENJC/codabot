@@ -8,7 +8,7 @@ import type { ModelOverride } from "./context";
 import { InvalidHostToolResult, prepareHostToolResult, packFinalToolResult, packHostToolResult } from "./toolResult";
 import { channelError, kernelCommand, kernelErrorMessage, type Callback } from "./control";
 
-function executionError(cause: unknown): HostToolResult {
+export function executionError(cause: unknown): HostToolResult {
   const message = cause instanceof Error ? cause.message : String(cause);
   const text = String(redactSecrets(kernelErrorMessage(message, message)))
     .replace(/\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^\r\n]+/gi, "[REDACTED]")

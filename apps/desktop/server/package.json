@@ -17,7 +17,8 @@
     "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
     "./desktopAccountVault": "./src/utils/desktop/accountVaultAuthority.ts",
     "./lanTls": "./src/utils/mobileLink/lanTlsAuthority.ts",
-    "./pluginHostBridges": "./src/utils/plugins/hostBridges.ts"
+    "./pluginHostBridges": "./src/utils/plugins/hostBridges.ts",
+    "./legacyToolBridge": "./src/agent/kernel/codacli/legacyToolBridge.ts"
   },
   "scripts": {
     "routes": "bun src/core.ts",
