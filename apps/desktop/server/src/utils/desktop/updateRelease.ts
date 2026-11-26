@@ -1,7 +1,7 @@
 import { createPublicKey, verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import type { desktopReleasePayload, desktopReleaseSignature } from "@coda/contracts/desktop";
-import { desktopUpdatePrefix, type DesktopUpdateTrack } from "@coda/contracts/desktop";
+import { desktopUpdatePrefix } from "@coda/contracts/desktop";
 
 export type verifiedRelease = { baseUrl: string; version: string; hash: string; tarSha256: string };
 
@@ -86,13 +86,13 @@ export function verifySignedPayload(document: unknown) {
   return payload;
 }
 
-// 签名声明是唯一可信的发布信息；清单只用于驱动 SDK，必须与声明逐项一致。
-export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string; updateTrack?: DesktopUpdateTrack }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
+// 安装目标必须与签名声明逐项一致。
+export async function fetchVerifiedRelease(baseUrl: string, local: { identifier: string; channel: string }, target: { version?: string; hash?: string }): Promise<verifiedRelease> {
   getPublicKeys();
   const platform = process.platform === "win32" ? "win" : process.platform === "darwin" ? "macos" : "linux";
-  const url = new URL(`${desktopUpdatePrefix(local.channel, platform, process.arch, local.updateTrack)}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  const url = new URL(`${desktopUpdatePrefix(local.channel, platform, process.arch)}-update.sig.json`, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
   url.searchParams.set("transaction", crypto.randomUUID());
-  const payload = verifySignedPayload(await readSignature(url, local.updateTrack === "tauri" ? baseUrl : undefined));
+  const payload = verifySignedPayload(await readSignature(url, baseUrl));
   let release: desktopReleasePayload;
   try {
     release = JSON.parse(payload) as desktopReleasePayload;

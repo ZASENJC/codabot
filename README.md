@@ -33,16 +33,15 @@
 
 ## 开发
 
-需要 Git 和 Bun 1.4.4（与根目录 `package.json` 的 `packageManager` 一致）：
+需要 Git、Rust 和 Bun 1.4.4（与根目录 `package.json` 的 `packageManager` 一致）：
 
 ```sh
 bun install --frozen-lockfile
 bun run dev:plugins   # 首次或修改插件后执行
-bun run dev           # 启动 Web 与本机服务，打开 http://localhost:5173
-bun run dev:desktop   # 桌面开发客户端
+bun run dev           # 打开 Tauri 开发窗口，Vite 提供热更新
 ```
 
-类型检查 `bun run typecheck`，构建 `bun run build`，桌面构建 `bun run build:desktop`。本机服务不是多用户公网服务，不要把它暴露到公网。
+`dev:server` 和 `dev:desktop` 与 `dev` 使用同一入口，由 Rust 宿主管理本机 Bun 服务。类型检查用 `bun run typecheck`。`bun run build` 与 `bun run build:desktop` 组装当前平台的 Tauri 应用（macOS 同时生成 DMG）。`bun run package` 与 `bun run package:desktop` 经桌面包的 `scripts/release.ts --packageOnly` 生成本机安装包。旧 Electrobun 用户请手动安装 Tauri 版。
 
 - [文档目录](./docs/readme.md)：架构、身份与计费、Bot 本体、各应用与包的说明。
 - [开发与扩展指南](./docs/development.md)：源码运行、插件扩展、桌面打包和更新发布。

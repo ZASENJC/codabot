@@ -2,6 +2,9 @@ import axios from "axios";
 import { toast } from "@/components/ui/toast";
 import { isMobile, isDesktop } from "./platform";
 
+// 源码开发仍使用 WebView 的下载能力。
+const nativeDesktopSave = isDesktop && !import.meta.env.DEV;
+
 declare global {
   interface WindowEventMap {
     "coda:mobile-save": CustomEvent<{ requestId: string; saved: boolean; error?: string }>;
@@ -33,7 +36,7 @@ export default async function saveFile(content: Blob | (() => Promise<Blob>), fi
       window.location.href = target.href;
     });
   }
-  if (isDesktop) {
+  if (nativeDesktopSave) {
     const { data: selectData } = await axios.post<{ code: number; data: { token: string | null }; message?: string }>(
       "/api/desktop/selectSaveFile",
       { fileName },
@@ -88,6 +91,6 @@ export function registerDownloads() {
       link.dispatchEvent(new CustomEvent("downloadstate", { detail: false }));
     });
   }
-  if (isDesktop || isMobile) document.addEventListener("click", handleDownload, true);
+  if (nativeDesktopSave || isMobile) document.addEventListener("click", handleDownload, true);
   return () => document.removeEventListener("click", handleDownload, true);
 }

@@ -116,7 +116,7 @@ flowchart TB
     - 在 Windows x64、macOS arm64、Linux x64、Android arm64 上能编译运行。
     - 在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
-  - Tauri 桌面可在开发者选项中选择 `pi` 或 `codacli`，默认 `pi`。两者共用宿主会话入口。codacli 在主进程运行，使用现有 Rust 网关/离线代理、Bun 工具审查和 Coda v2 JSONL。切换到 codacli 时在继续旧会话前尝试无损转换，也可从开发者选项批量转换。独立 Server 的受监管子进程留待后续实施，当前该环境、Electrobun 及无 Tauri 的开发服务器都使用 pi。
+  - Tauri 桌面可在开发者选项中选择 `pi` 或 `codacli`，默认 `pi`。两者共用宿主会话入口。codacli 在主进程运行，使用现有 Rust 网关/离线代理、Bun 工具审查和 Coda v2 JSONL。切换到 codacli 时在继续旧会话前尝试无损转换，也可从开发者选项批量转换。桌面开发入口同样使用 Rust 宿主。
   - 2026-11-25 按 `apps`、`packages` 源码统计，适配器外由 39 个文件减至 3 个：节点 UMD 外部依赖映射、浏览器 Work 宿主和独立 Lite 协议驱动。路径及保留原因见 [`clientRefactorMap.md` 第 4 节](./clientRefactorMap.md#4-pi-解耦工作流-c)。
 - **目标**：接入后与 pi 双跑对比，再默认启用，最后移除 pi（第 7 节 M3、M4）。
 

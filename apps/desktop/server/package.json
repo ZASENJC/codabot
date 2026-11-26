@@ -21,10 +21,6 @@
   },
   "scripts": {
     "routes": "bun src/core.ts",
-    "dev": "NODE_ENV=dev bun --watch src/index.ts",
-    "dev:supervised": "cargo run --locked -p coda-host --bin dev",
-    "build": "bun scripts/build.ts",
-    "start": "bun ../../../build/server/index.js",
     "typecheck": "tsc"
   },
   "dependencies": {

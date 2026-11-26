@@ -21,7 +21,8 @@ const router = Router();
 
 export default router.post("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096) }), async (req, res) => {
   const desktop = u.desktop.getDesktopRuntime(req);
-  const native = !!desktop || getRuntimePlatform().nativeDevelopment;
+  const hasNativeMethod = typeof desktop?.openPath === "function";
+  const native = hasNativeMethod || getRuntimePlatform().nativeDevelopment;
   if (!native || !u.workspace.isLocalWorkspaceRequest(req)) {
     throw Object.assign(new Error("仅支持桌面客户端或本机开发页面直接打开文件"), { status: 403 });
   }
@@ -31,7 +32,7 @@ export default router.post("/", validateFields({ directory: z.string().min(1).ma
   if (!info.isFile() || !documentExtensions.has(ext) || (process.platform !== "win32" && (info.mode & 0o111) !== 0)) {
     throw Object.assign(new Error("此文件类型不支持直接打开，请右键选择在文件夹中打开"), { status: 403 });
   }
-  if (desktop) {
+  if (hasNativeMethod) {
     if (!desktop.openPath(path)) {
       throw Object.assign(new Error("无法使用默认应用打开此文件"), { status: 500 });
     }

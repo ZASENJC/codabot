@@ -180,19 +180,6 @@ tarReady:
   StrCpy $installStep "设置应用启动目录"
   SetOutPath "$INSTDIR\app\bin"
   IfErrors installFailed
-  !ifndef tauriRuntime
-  StrCpy $installStep "初始化 SDK 安装记录"
-  File "/oname=$PLUGINSDIR\initializeInstall.js" "${initializeInstallScript}"
-  IfErrors installFailed
-  nsExec::ExecToStack '"$INSTDIR\app\bin\bun.exe" "$PLUGINSDIR\initializeInstall.js" "$INSTDIR" "$DESKTOP" "$SMPROGRAMS"'
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    DetailPrint "$1"
-    Goto installFailed
-  ${EndIf}
-  !endif
-  ; SDK 将 uninstall.exe 当作原生更新助手，NSIS 卸载器必须使用不同名称。
   StrCpy $installStep "生成卸载程序"
   WriteUninstaller "$INSTDIR\UninstallNSIS.exe"
   IfErrors installFailed

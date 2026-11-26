@@ -1,5 +1,8 @@
 .git
 .github
+.claude
+.tauriDev
+**/target
 .vscode
 .idea
 .hutch

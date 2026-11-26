@@ -74,19 +74,18 @@ impl Layout {
     }
 
     pub fn load() -> io::Result<Self> {
-        // 開發程式只讀工作樹內的 stage，不從 PATH 啟動任意 Bun。
         #[cfg(debug_assertions)]
         {
-            let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../..")
-                .canonicalize()?;
-            let root = repo.join("build/tauri");
+            let shell = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let repo = shell.join("../../..").canonicalize()?;
+            let bun = env::var_os("CODA_DEV_BUN")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute() && path.is_file())
+                .ok_or_else(|| io::Error::other("請用 bun run dev 啟動桌面開發環境"))?;
             Ok(Self {
-                bun: root
-                    .join("bin")
-                    .join(format!("bun{}", env::consts::EXE_SUFFIX)),
-                assets: root.join("app"),
-                root,
+                bun,
+                assets: shell.join("src"),
+                root: repo.clone(),
                 install: repo,
             })
         }

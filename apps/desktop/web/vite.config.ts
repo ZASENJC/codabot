@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import components from "unplugin-vue-components/vite";
-import desktopConfig from "../../../electrobun.config.ts";
+import { appVersion } from "../../../appVersion";
 import postcssConfig from "../../../postcss.config.ts";
 import { i18nPlugin } from "@coda/i18n/vite";
 
@@ -16,12 +16,13 @@ export default defineConfig(({ mode }) => {
   return {
     css: { postcss: postcssConfig },
     define: {
-      "import.meta.env.appVersion": JSON.stringify(desktopConfig.app.version),
+      "import.meta.env.appVersion": JSON.stringify(appVersion),
       "import.meta.env.VITE_CODA_HOST": JSON.stringify(mode === "web" ? "web" : ""),
       "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(installedWorkbench ? "installed" : "bundled"),
     },
     server: {
-      proxy: {
+      // 只有线上工作台的 Vite 代理 Lite Server。桌面开发请求始终由 Rust 网关接收。
+      proxy: mode === "web" ? {
         "/mcp": { target: serverOrigin, changeOrigin: false },
         "/a2a": { target: serverOrigin, changeOrigin: false },
         "/api": {
@@ -33,7 +34,7 @@ export default defineConfig(({ mode }) => {
             });
           },
         },
-      },
+      } : undefined,
     },
     resolve: {
       dedupe: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "element-plus", "axios", "@form-create/element-ui"],
