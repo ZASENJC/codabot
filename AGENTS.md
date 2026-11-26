@@ -46,7 +46,7 @@
 - **用户隔离**：用户唯一约束为 `tenant + subject`，同一邮箱在三个租户是三个用户。**禁止合并账号**，禁止跨租户使用会话、令牌、积分或资源，不做跨租户迁移、额度共享或故障切换，也不建立站点账号与 `coda` 账号之间的关联。租户由服务端认证结果决定并写入令牌 `tenant` 声明；客户端只能传 `tenant_hint` 预选登录页，不能提交站点地址、issuer、用户 ID 或角色。SSO 作为 NewAPI 站点的 OIDC 登录源时只允许 `coda` 用户，令牌固定 `aud="oidcUserinfo"`，只能调用 `/oidc/userinfo`，不得调用 `/v1` 或工作台。
 - **OIDC 与令牌**：授权码 + PKCE `S256`，强制 `state`（`openid` 时强制 `nonce`），`redirect_uri` 逐字匹配；只有公开原生客户端允许 `http://127.0.0.1:{端口}/oidc/callback`（单次回调后关闭）。JWT 锁定 `alg="ES256"` 与已知 `kid` 并逐项校验声明。刷新令牌轮换在单个事务内 `SELECT … FOR UPDATE` 完成；检测到重用时在同一事务撤销整个令牌族与 `sid`。桌面令牌在 移动端由本机服务按 issuer 加密保存，在 Tauri 桌面建置由 `coda_core::desktopAccount` 存于 OS 钥匙串并由本机 Rust 受信代理代发带凭据请求（不向 Bun 暴露明文令牌），均不进入页面、localStorage 或日志。
 - **实时核验与计费网关**：**所有在线模型调用只能经过模型网关（`/v1`、`/v1beta`）**（Bearer、Anthropic `x-api-key`、Gemini `x-goog-api-key` / `?key=` 均只接受 `aud="codaGateway"` 且含 `coda.gateway` scope 的访问令牌），网关逐请求实时核验 `sid`、用户状态、模型权益与路由策略并预扣积分，不用缓存放行（仅非授权输入的站点分组端点声明允许进程内短缓存 60 秒）；桌面、DSH 与工作台不持有上游站点 Key 或站点会话，不直连站点。工作台只读请求可本地验签，写请求必须调用 `/oidc/introspect`。所有出站与上游下载禁止重定向、强制 HTTPS 白名单并阻断私网/loopback SSRF。
-- **离线自定义供应商**：仅桌面本机 `/api/desktop/providers/*` 可访问。历史 Electrobun 与独立 Server 将配置密封存于 `data/offlineProviders/{key,state.json}`；Tauri 桌面建置默认将 API Key 迁入 OS 钥匙串（`coda_core::offlineProviders`），`data/offlineProviders/vaultState.json` 仅保留非机密 metadata 与 43 字符 opaque handle，并经仅绑 `127.0.0.1` 的 Rust 本机受信代理代发带凭据请求（不提供 `getToken`，通道／钥匙串故障直接回 503 不降级），原有旧加密文件 `state.json`/`key` 备份留存且不升版覆写直至用户明确同意清理。页面不返回明文 Key，修改 Base URL 时须重新提供或清空 Key；任务恢复严格绑定原 `customProviderId`，在线网关异常不静默切换到同名自定义供应商。
+- **离线自定义供应商**：仅桌面本机 `/api/desktop/providers/*` 可访问。旧版桌面与 Android 将配置密封存于 `data/offlineProviders/{key,state.json}`；Tauri 桌面建置默认将 API Key 迁入 OS 钥匙串（`coda_core::offlineProviders`），`data/offlineProviders/vaultState.json` 仅保留非机密 metadata 与 43 字符 opaque handle，并经仅绑 `127.0.0.1` 的 Rust 本机受信代理代发带凭据请求（不提供 `getToken`，通道／钥匙串故障直接回 503 不降级），原有旧加密文件 `state.json`/`key` 备份留存且不升版覆写直至用户明确同意清理。页面不返回明文 Key，修改 Base URL 时须重新提供或清空 Key；任务恢复严格绑定原 `customProviderId`，在线网关异常不静默切换到同名自定义供应商。
 - **工作台会话**：`webSession.ts` 的 Web Locks 串行、`revision` 广播与 `x-coda-user` 比对继续适用（不一致或写请求缺失返回 409 + `x-coda-identity: mismatch`，`GET /auth/me` 例外，该头只作拒绝条件）。普通 401 不清除 Cookie，只有显式退出才清除。
 - **权益、充值与管理员**：`coda` 租户用 SSO 整数积分账本，充值走 EZpay 或支付宝、微信支付、Stripe 官方接口（凭据整体密封、下单时快照进订单）；余额变更与只追加账本在同一事务内锁钱包完成，不允许负余额；各渠道通知先验签，再在同一事务内锁订单、校验 `pending -> paid`、核对收款方、唯一流水号与精确金额后入账。首个管理员只由 `CODA_SSO_BOOTSTRAP_ADMIN_EMAIL` 授予已验证邮箱的 `coda` 用户，且须启用 TOTP 后才能管理。`siteA`/`siteB` 只展示站点实时数据（`quota: null` 不是无限，`modelIds` 为空即无可用模型），管理与充值只跳转站点 `/console`、`/console/topup`，SSO 不为站点租户记账，站点账单由站点唯一负责。
 - **模型能力登记**：定价同步收录的每个模型都要有显式能力登记，或经过核对确认通用声明可用，流程见 [`docs/modelRegistration.md`](docs/modelRegistration.md)。视频与音乐必须按精确模型 ID 登记：视频只能在代码里登记渠道适配器（`packages/providers/src/compat/videoChannels/`，唯一登记点 `registrations`，步骤见 [`docs/videoChannelRegistration.md`](docs/videoChannelRegistration.md)）；音乐在 `packages/music/src/catalog.ts` 的音乐档案或 SSO 后台「能力规格（JSON）」的 `music` 中二选一登记。文本、图片、语音在 SSO 后台「能力规格（JSON）」填写能力。所有登记都不按模型名前缀或同步结果自动匹配，旧 ID 只增不删；能力以上游说明或实测为准，不猜测。SSO 后台在打开与同步后弹窗提醒未登记或待核对的模型，并比对上游声明的视频分辨率，有变化时由管理员选择直接同步到后台声明或手动同步（不自动改声明）；站点租户（`siteA`/`siteB`）的模型能力声明与已声明模型白名单开关同样在 SSO 后台「模型与能力」「上游与分组」维护（`CODA_SITE_*_MODELS` 仅作首次启动种子）。
@@ -72,7 +72,7 @@
 ## Bot 本体（详见 `docs/botMode.md`）
 
 - bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；harness（界面名 Work，即 Coda Work；代码里 `appMode` 改名前仍叫 `harness`，不是 Coda Harness）是另一种模式。两者是按路由切换的独立页面（Coda 为 `/coda`），切换不得中断另一边进行中的工作。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），宿主胶水放 `apps/desktop/server/src/utils/bot`，会话复用内置 Agent 的 `run()`，不另建 Agent 运行时。
-- 本体运行在用户自己的设备上，桌面、安卓、设备互联与 Web 接力共用 `apps/desktop/web` 与 `@coda/server/app`。Android 首版只提供 Coda：连接电脑后端时直连代理电脑，未连接时本机对话暂停，待 N1 恢复；另有「创作」页经 `/api/ai/media/*` 在 Coda 工作区提交图片、视频、音乐异步任务（不作为对话工具）。Coda 回复与媒体任务在页面断开后继续运行，只有主人点停止才中止；手机本机由前台服务保活 Bun。数据保存在实际执行的本机，云端宿主须用户另行确认。
+- 本体运行在用户自己的设备上，桌面、安卓、设备互联与 Web 接力共用 `apps/desktop/web` 与 `@coda/server/app`。Android 首版只提供 Coda：连接电脑后端时直连代理电脑，未连接时本机对话暂停，待 N1-H 恢复；另有「创作」页经 `/api/ai/media/*` 在 Coda 工作区提交图片、视频、音乐异步任务（不作为对话工具）。Coda 回复与媒体任务在页面断开后继续运行，只有主人点停止才中止；手机本机由前台服务保活 Bun。数据保存在实际执行的本机，云端宿主须用户另行确认。
 - bot 与 Work 的会话互不出现。bot 只经 `workbench` 工具操作最近项目中、通过当前请求工作区校验的工作台，由发起对话的页面在后台执行（主人正在 Work 编辑别的工程或他端占用时拒绝），不直接改工作台 JSON；没有页面的轮次不提供该工具。bot 文件工具只在 `~/.coda` 内读写：写限于当前 Coda 的 `cd-<uuid>/` 与顶层 `shared/`、`assets/`、`skill/`，`.agent/`、`.coda.json`、`bots.json` 只读。
 - bot 的每次工具调用都经 `packages/bot` 的 `reviewToolCall()` 按主人选的权限模式（自动 / 每次询问 / 完全访问）审查：需要授权的操作须主人在授权卡上允许，没有提问通道时直接拒绝；自动模式下主人本轮原话已明确要求的操作可经复核执行，复核失败退回授权；硬性禁止的破坏性命令在任何模式下都不执行。harness 工具、bot 间协作与例行任务工具只对主人开放，统一由 `toolsForSender()` 判定；宿主和插件都不能放宽。
 - 社交平台连接等周边能力一律做成插件，核心不含平台专属代码与提示词。技术栈与仓库统一（Bun、TypeScript、Express、Vue、宿主选定的内核），外部项目只作参考并按本规范用 TS 重写，不搬运其目录、依赖与锁文件。
@@ -93,7 +93,7 @@
 - `@/` 指向 `apps/desktop/server/src/`。跨包只经包名和其声明的 exports 引用，不穿透到 `src/`；Node 内置模块用 `node:` 前缀，纯类型引用用 `import type`。代码使用双引号、分号、两空格缩进。
 - 外部输入用 `validateFields` + Zod 校验（默认校验 body，query 和 params 需显式指定）。它不会把解析结果写回请求，需要规范化时自行处理。响应使用 `success` / `error` 包装成 `{ code, data, message }`，HTTP 状态码另用 `res.status()` 设置；普通异常交给统一错误处理，不吞掉写入失败。
 - `conf` 只在 `src/utils/conf/index.ts` 初始化，使用 `u.conf` 访问。配置保存在数据目录的 `settings.json`（`configFileMode: 0o600`）：桌面开发默认用工作树 `.tauriDev/` 下的数据目录，可用 `CODA_DEV_ROOT` 整体切换；生产环境用安装目录的 `data/`，Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录。不写入会被更新替换的位置，也不依赖 `process.cwd()`。设置保存为完整覆盖，未经需求不改成合并。工作区写入是进程内单例，不支持多进程并发写入。
-- 验证：先生成路由，再按改动执行 `bun run typecheck`、`bun run build` 和实际 HTTP 验证；涉及配置的验证使用临时目录。
+- 验证：先生成路由，再执行 `bun run --cwd apps/desktop/server typecheck`，涉及打包时执行根目录 `bun run build`（Tauri 构建），再做实际 HTTP 验证；涉及配置的验证使用临时目录。
 
 ## 跨平台与桌面发布（详见 `docs/development.md`）
 
@@ -116,9 +116,9 @@
 
 - **何时构建**：任务全部完成、收尾时，若本次改动涉及 `apps/desktop/**`、`packages/**`、根 `package.json` / 锁文件或构建脚本，先询问用户是否构建安装，得到同意后再执行；一个任务只在结束时问一次，中途不反复构建。只改文档或 `apps/sso`、`apps/gateway`、`apps/lite`、`apps/site` 时不提桌面构建，按各自方式验证（类型检查、构建或已授权的生产发布）；不再默认部署到已停用的 旧开发机 Coda 环境。用户主动要求本地测试、重新构建或重新安装时直接执行。
 - **构建前核对工作树**：对照 `git status`（含暂存区），存在不是本会话产生的未提交改动时不构建，列出这些文件说明原因，由用户决定；用户仍要求构建时，避免覆盖其他会话成果或中断其正在运行的任务。
-- **构建流程**：停用并删除本项目已安装的桌面 APP 与本次测试用的容器，用当前工作树完整构建、安装并启动桌面 APP，验证应用启动、页面和受影响的关键功能。
+- **构建流程**：停用并删除本项目已安装的桌面 APP，用当前工作树完整构建、安装并启动桌面 APP，验证应用启动、页面和受影响的关键功能。
 - **本地构建与发布版保持一致（支持后续直接升级）**：默认不在本地安装或部署 Web 服务和 S3。线上 SSO 为 `https://auth.codabot.app`（OIDC issuer `/oidc`，`/sso/` 只是页面路径，不能作为 Origin），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，都部署在生产机 `生产机`；`Linux 构建机` 的旧 Coda 服务已停用，只保留恢复材料和原有 Linux 自构建用途，不得按“开发数据可丢弃”的旧规则操作生产；官网由 `apps/site` Cloudflare Worker 提供。本地构建与安装客户端时必须与线上发布版保持同一套配置：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`、`CODA_DESKTOP_GATEWAY_ORIGIN`、`CODA_DESKTOP_WORKBENCH_ORIGIN` 为上述三个地址，保留主更新源 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（`desktopConfig.ts` 默认从 `updateKeys.json` 读取官方公钥，除非用户明确要求隔离测试否则严禁置空；Android 真机安装同样加载 `~/.<发布环境文件>` 以 `androidRelease=1` 使用私有发布密钥签名），确保本机安装版后续可直接通过应用内自动更新或覆盖安装无缝升级。已有同提交正式发布归档时，优先安装该发布归档并同步 `self-extraction/<hash>.tar` 补丁基线。桌面安装版的 Work 工作台按应用版本号从主更新源下载；该版本尚未经 `publishRelease.ts` 发布时没有工作台包，本地验证工作台改用 `bun run dev` 或 `dev:desktop`（开发窗口加载工作台），不得为此改动验签或更新源。连接公网服务不等于验证了远端部署版本；不得擅自部署、修改或清理生产服务及桶内既有数据。
-- 账号测试用上述公网 SSO；验证目标或用户要求隔离环境时另起独立环境，不影响生产数据。
+- 构建落地过程中需要联调时，用开发入口 `bun run dev`（`CODA_DEV_ROOT` 指向临时目录）或仓库外临时检出联调，测完删除临时数据，不作为最终安装版本。账号测试用上述公网 SSO；验证目标或用户要求隔离环境时另起独立环境，不影响生产数据。
 - 清理只限已核实属于本项目的本地 APP、容器和可重新生成的构建产物；保留数据库、项目、素材、凭据、配置及持久数据卷，不清理其他项目或共享资源，必要时先备份。
 - macOS 应用与 DMG 卷名固定为 **Coda Bot**，应用包为 `Coda Bot.app`，安装于 `~/Applications/` 或 `/Applications/`。完整构建使用 `bun run build:desktop`。
 

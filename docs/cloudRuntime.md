@@ -116,7 +116,7 @@ bun run --cwd apps/lite/server start
 - 上传只经工具服务端，浏览器不直传 S3，因此**无需为上传开放 CORS**。预览 `302` 是浏览器直接 GET 签名地址，只需该地址对终端网络可达，不需要 CORS 配置。
 - 建议为 Bucket 配置约 1 天的 `AbortIncompleteMultipartUpload` 生命周期规则，兜底清理异常中断的残留分片。S3 写入按对象大小选择传输方式：小对象走单次 PUT，达到客户端阈值的对象由 Bun 自动分片，因此中断可能留下未完成的分片上传，需由该规则清理。正常失败路径仍由服务端删除对象，该规则属于 Bucket 侧保险，不是应用逻辑。
 
-配置完成后按上方命令启动 `apps/lite/server`。该进程始终初始化多用户工作台，不再使用 `CODA_SERVER_MODE=cloud` 或 `dev:server` / `start:server`；`dev:server` 是本地 Tauri 桌面开发的别名。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
+配置完成后按上方命令启动 `apps/lite/server`。该进程始终初始化多用户工作台，不再使用 `CODA_SERVER_MODE=cloud` 或 `dev:server`；`dev:server` 是本地 Tauri 桌面开发的别名。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
 
 ### 反向代理要求
 

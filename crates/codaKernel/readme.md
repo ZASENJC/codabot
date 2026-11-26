@@ -21,8 +21,10 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 - `run_with_input` 为每个运行创建 `TurnInput`。回环接口 `enqueue`、`pending`、`clearQueue` 以会话句柄、会话 ID 与运行 ID 定位队列。`inputDelivered` 在 C3 批量追加成功后通知宿主，`clearQueue` 的终态模式从 `take_remaining()` 交还余项。自定义消息以 `customMessage` 保存名称、正文、显示标志与可选的 `details.value`，模型只读取正文。`setTools` 更新外壳的声明快照；内核在下一次请求前读取，新调用仍经宿主逐项审查。
 - `abort(sessionId, runId)` 等待相应模型或工具收尾及存储提交。已提交用户消息的运行以 assistant 行保存中止内容，`metadata.kernel` 记录 `stopReason: "aborted"` 和 `runId`。历史回放使用内核生成的取消说明。工具批次先补齐已有调用 ID 的结果，再追加中止行。断开页面订阅由 Bun 处理。
 - 活动 run 的 `before_request` 经同一代私有回调向 Bun 询问阈值。首个生成边界由轮前检查负责，工具与插话续轮刷新当前分支，把已选批但尚未落盘的输入计入估算。`purpose: Compaction` 的请求沿用回合的 `run_id`、模型和预算，单独记录摘要用量；CAS 成功后重载分支并重新读取工具声明。C3 压缩事件保留 `active`，私有结束帧另带完成、取消或失败状态。仅成功时从新 C3 压缩行读取摘要并通知宿主。
-- `compact` 使用选定分支做一次无工具的全量摘要。成功后 `firstKeptEntryId` 指向新摘要本身，旧行、其他分支及宿主 metadata 仍在原文件中。pi 自动压缩触发点和最近原文保留策略另见[产品路线](../../docs/productFamily.md)。
+- `compact` 使用选定分支做一次无工具的全量摘要。成功后 `firstKeptEntryId` 指向新摘要本身，旧行、其他分支及宿主 metadata 仍在原文件中。轮前阈值、轮内触发时机与工具输出裁剪见[记忆与上下文](../../docs/memoryAndContext.md)。
 
 ## 使用范围
 
-桌面设置缺省 `pi`。图像输入需由当前目录明确声明，Magpie 使用桥接快照的 `vision`。用户内容及工具结果的每张图片按 pi 估算为 1200 token。C3 工具行保存引用文本和宿主的分块引用。Bun 在逐请求覆盖中读取缩放后的附件，按预算卸载较早的图片并保存 `codaImageOffload`；重新打开与切回 pi 均读取同一引用。内联图片上限 20 MiB，模型请求总上限 32 MiB。账号目录待 SSO 登记图像能力，含图对话会在出站前提示切回 pi。已转换的 pi 分段系统提示与工具增删记录在 C3 v2 中原样保留。Coda 为 pi 强制本轮提示词并声明本轮有效工具，Rust 模型投影相应跳过旧 pi 系统消息及压缩快照中的系统头。压缩摘要按 pi 的 `<summary>` 包装投入后续模型请求。旧 pi 文件的无损转换、设备来源和权限策略由 Bun 宿主负责。入场验证与本阶段的产品验证分别记录在[产品路线第 7.3 节](../../docs/productFamily.md#73-m3codacli-融合接入)。
+Tauri 桌面对话统一使用 codacli。自定义模型与 Magpie 模型按目录声明的 `vision` 处理图片。账号模型沿用网关调用，由上游判断能否接收图片。用户消息与工具结果中的图片每张估算为 1200 token。Bun 按 C3 历史中的引用读取附件、缩放图片，并按预算卸载较早的图片，保存 `codaImageOffload` 供续聊时使用。内联图片上限 20 MiB，模型请求总上限 32 MiB。
+
+宿主负责旧 pi 会话的无损转换、设备来源核对与权限审查。转换成功后，历史中的分段系统提示和工具声明留作归档，发给模型的是本轮提示词与有效工具。压缩摘要使用 `<summary>` 包装。旧会话的转换、只读条件与安装版验证见[产品路线第 7.4 节](../../docs/productFamily.md#74-m4替换-pi)。

@@ -19,7 +19,7 @@ Windows 的 Tauri 主窗不顯示系統標題列。頁內按鈕可最小化、�
 - 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{tools,nodes,ext,agents,modules}/`，MCP 与技能从源码加载。
 - 發布樹介面：`bun run --cwd apps/desktop/shell package:tauri`。版本由共用配置解析；未指定建置 hash 時自動產生，未提供 `CODA_DESKTOP_UPDATE_HELPER` 時由 Cargo 建置。助手隨包置於 `Resources/app/`，與 Bun 一起在封包前簽名。macOS 本機建置（未設 `macCodesign=1`/`0` 且非 CI）會自動選用本機既有簽名證書（`Developer ID Application` 優先，其次 `Apple Development`，不觸發公證）以固定簽名識別、避免每次重裝變更 ad-hoc CDHash 觸發 macOS 登入鑰匙串重複授權，必要時可傳 `macCodesign=0` 或 `APPLE_SIGNING_IDENTITY=-` 顯式退回 ad-hoc。工作台固定使用已安裝的簽名包。產物在 `build/desktop/tauri/<macArm64|windowsX64|linuxX64>/`，Mac 為 `Coda Bot.app` 與 `macos-arm64-CodaBot.dmg`，其他平台是 `CodaBot/`。版本檔在 bundle 的 `Resources/version.json`。
 - 內測直接安裝 Tauri，不從 Electrobun 跨引擎換裝。已安裝 Tauri 的自身更新仍使用原有信任公鑰與獨立 `tauri-update` 清單。`src/{update,handoff,page}.rs` 只以當次可信主文件確認就緒及保存批准；原 apply 回應 flush、舊服務退出後才可提交。已有批准在同一頁再進入 Work 或開啟背景工作區也會失效。遠端離線錯誤頁不代表本地啟動失敗。
-- 每代 Bun 使用 Windows Job 或 Unix 私有程序群；只有 Tauri 在 Unix 讓受管 Chrome 留在同群。pi 的每次 Bash 仍有獨立程序群及現有取消／逾時。執行命令前，隨包 `shellJob` 在該代私有目錄登記；宿主封存目錄阻止新命令，只探測登記的群，不依檔內 PID 殺程序。背景後代未退出即取消交接，原 Bun 尚在則恢復接單；新版回滾必須等候，不能同時啟動舊版。所有可攔截退出也在 `ExitRequested` 等 Bun 與後代停妥才放行，失敗保留原代且可再試，`Exit` 只記錄未停妥狀態。舊 PGID 若由無關程序群重用，可能保守誤擋交接，不會據記錄終止該群。
+- 每代 Bun 使用 Windows Job 或 Unix 私有程序群；只有 Tauri 在 Unix 讓受管 Chrome 留在同群。宿主執行的每條 Bash 命令都有獨立程序群，支援取消與逾時。執行命令前，隨包 `shellJob` 在該代私有目錄登記；宿主封存目錄阻止新命令，只探測登記的群，不依檔內 PID 殺程序。背景後代未退出即取消交接，原 Bun 尚在則恢復接單；新版回滾必須等候，不能同時啟動舊版。所有可攔截退出也在 `ExitRequested` 等 Bun 與後代停妥才放行，失敗保留原代且可再試，`Exit` 只記錄未停妥狀態。舊 PGID 若由無關程序群重用，可能保守誤擋交接，不會據記錄終止該群。
 - macOS Tauri→Tauri 實機換裝未驗證（檢查到 v0.0.2-dev.18，未下載／套用）。原生對話框、剪貼簿、浮窗、音訊、平台視覺及既有資料仍須分別驗收。
 
 ## 开发、构建与更新

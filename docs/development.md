@@ -65,7 +65,7 @@ Windows 安装器负责注册协议；macOS 需要将应用放入 `/Applications
 | 运行时与包管理 | Bun 1.4.4、Bun Workspaces；桌面业务服务由 Rust 宿主监管。 |
 | 前端 | Vue 3、Vite、TypeScript、Pinia、Element Plus、Vue Flow |
 | 服务端 | Bun、Express 5、Zod |
-| Agent | Pi Agent SDK、工具插件、Markdown 技能与记忆 |
+| Agent | Coda CLI（codacli）内核与宿主工具、工具插件、Markdown 技能与记忆 |
 | 桌面 | Tauri 2、Rust、系统 WebView |
 | 3D 与媒体 | Three.js、FFmpeg、内置站点模型协议 |
 
@@ -111,23 +111,13 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 ### 本地测试与桌面落地
 
-何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP 与本次测试容器，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`（账户中心页面 `/sso/`），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均部署在生产机 生产机。本地桌面直接使用上述服务。
+何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`（账户中心页面 `/sso/`），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均部署在生产机 生产机。本地桌面直接使用上述服务。
 
 执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（由 `desktopConfig.ts` 读取 `updateKeys.json`，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载 `~/.<发布环境文件>` 使用 `androidRelease=1` 私有发布签名）。账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
 
 ### 跨平台开发与 Windows 验证
 
 硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
-
-**历史整理路线（2026-11，Electrobun 阶段）**：下表保留当时的验证与分工。
-
-| 步骤 | 内容 | 完成标准 |
-| --- | --- | --- |
-| 1. 准备测试机 | 在 `Windows 构建机` 安装 Git、Bun（版本同根 `package.json` 的 `packageManager`）、Rust 与 `wasm32-unknown-unknown`、wasm-bindgen-cli 0.2.105、NSIS、VS 2022 Build Tools（C++），克隆仓库 | 2026-11-09 已完成：该机 `bun install --frozen-lockfile`、`bun run typecheck` 与 `bun run build:desktop`（约 200 秒）通过 |
-| 2. 统一行尾 | 新增 `.gitattributes`：`* text=auto eol=lf`，图片、字体、`.ico`/`.icns`、`.keystore`、`.pdf` 等标为 `binary` | Windows 克隆后 `git status` 干净，`.sh` 在 Linux/macOS 可直接执行 |
-| 3. 差异清单 | 与 Windows 维护者逐条列出现有差异，归为“可抹平”“平台专属”“依赖不兼容”三类 | 每条差异有归类与处理方式 |
-| 4. 外壳适配层 | 把 `apps/desktop/shell/src/index.ts` 的平台分支迁到 `src/platform/{win32,darwin,linux}.ts`（更新器、开机自启、协议注册、卸载、菜单与托盘、窗口样式）；`native/`、`installer/` 只被对应平台引用 | `index.ts` 不再直接判断 `process.platform` |
-| 5. 业务侧收口 | 改到 `routes/workspaces/selectDirectory.ts`、`files/reveal.ts`、`utils/workspace/files.ts`、`agent/runtime/sessions.ts` 等模块时，把平台分支收进所属模块的单个函数，可共用的并入 `@coda/file` 或 `@coda/server-kit` | 同一判断不在多个调用方重复出现 |
 
 **Windows 测试机**：`ssh Windows 构建机`，Windows Server 2025（10.0.26100），8 逻辑核、约 4 GB 内存，当前账户为管理员，SSH 默认进入 `cmd`（命令建议用 `powershell -NoProfile -Command` 包一层）。2026-11-09 已装好：
 
@@ -139,9 +129,9 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 | Rust | stable MSVC + `wasm32-unknown-unknown`，`%USERPROFILE%\.cargo\bin` |
 | wasm-bindgen-cli | 0.2.105 |
 | VS 2022 Build Tools | 仅 C++ 工具集与 Windows 11 SDK（Rust MSVC 链接器所需） |
-| .NET Framework `csc.exe` | 系统自带，编译 `native/*.cs` |
+| .NET Framework `csc.exe` | 系统自带，编译 `installer/*.cs` |
 
-前三项已写入系统 `Path`；Cargo 目录只在 Administrator 的用户 `Path` 中，非交互 SSH 会话需手动追加。仓库在 `<Windows 仓库目录>`（`core.autocrlf=false`），已执行过 `electrobun prepare`；自构建发布另用 `<Windows 发布目录>`（见“自构建链路发布”）。C 盘 2026-11-12 清理后剩余约 14.7 GB，`node_modules` 与 Rust 构建缓存较大，空间不足时先清 `target/` 与 `build/`。该机直连 GitHub 很慢（实测约 10 KB/s），升级 Bun 等大文件时在本机下载、核对官方 `SHA256SUMS` 后经 scp 传过去。断开 SSH 不会结束该机上的远端进程。
+前三项已写入系统 `Path`；Cargo 目录只在 Administrator 的用户 `Path` 中，非交互 SSH 会话需手动追加。仓库在 `<Windows 仓库目录>`（`core.autocrlf=false`）；自构建发布另用 `<Windows 发布目录>`（见“自构建链路发布”）。C 盘 2026-11-12 清理后剩余约 14.7 GB，`node_modules` 与 Rust 构建缓存较大，空间不足时先清 `target/` 与 `build/`。该机直连 GitHub 很慢（实测约 10 KB/s），升级 Bun 等大文件时在本机下载、核对官方 `SHA256SUMS` 后经 scp 传过去。断开 SSH 不会结束该机上的远端进程。
 
 测试机没有 GitHub 凭据，代码通过本机 `git bundle` 传过去，不在该机推送：
 
@@ -188,7 +178,7 @@ bun run build:desktop
 | `bun run typecheck` | 单独执行各工作区的类型检查。 |
 | `bun run --cwd packages/i18n extract` | 手动抽取中文源文案和来源索引，不生成其他语言的译文。 |
 
-构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:tools`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 或构建后的 `build/server/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
+构建与类型检查分别执行。注意：Linux 上 Bun 的 `--filter` 遇到含大写字母的工作区目录（如 `apps/desktop/updateServer`）会报 `ENOENT`（1.3.14 与 1.4.4 均可复现），所以 `build:nodes`、`build:ext`、`build:tools`、`build:teams`、`typecheck` 等基于 `--filter` 的脚本目前只能在 macOS、Windows 上运行；Linux 容器内改用 `--cwd` 逐包执行，见 `apps/lite/Dockerfile`（Linux 桌面构建 `apps/desktop/shell/scripts/build.ts` 同理）；逐包时只构建有 `package.json` 的目录，已删除插件被 Git 忽略的残留（如 `node_modules`）检出后仍在，不跳过会向上落到根 `build` 脚本而失败。`build:musicAudio` 需要 Rust 的 `wasm32-unknown-unknown` 目标与 wasm-bindgen-cli 0.2.105；`dev:plugins`、`build:nodes`、`build` 会先执行此构建，失败时停止。桌面构建通过 `build:nodes` 间接执行。音频工作台的 Worker 与 WASM 内联在音频节点插件中。日文歌词词典从源码的 `packages/music/assets/lyrics/` 加载；桌面宿主将 `CODA_LYRICS_ROOT` 指向随包的 `app/lyrics/`。词典加载失败可重试，依赖词典的处理需等资源就绪。
 
 音频工具写回工作区前会校验文件签名，并使用 FFprobe 验证容器和音频流；FFmpeg/FFprobe 缺失时沿用安装引导，不自动安装或重试，工具不可用时不会写入结果。真实桌面 GUI 全流程仍需单独验收。新增、移动或删除业务接口后，在 `apps/desktop/server` 执行 `bun run routes` 生成路由。
 
@@ -205,16 +195,16 @@ bun run build:desktop
 
 桌面与安卓的同源下载由 `apps/desktop/web/src/lib/saveFile.ts` 统一拦截。Blob URL 在点击捕获阶段立即开始读取，拿到 Blob 后再打开保存流程，兼容 Markdown 等生产者在 `click()` 返回后立即释放 URL；HTTP 内容仍在用户选址后读取。取消选址不写文件，读取或保存失败继续显示错误。
 
-`createApp` 全局启用 `cors()`（`Access-Control-Allow-Origin: *`），桌面和安卓的本机入口会在外层拒绝跨源请求，工作区另有请求校验。服务器工作区目录列表 `/api/workspaces/list` 和所有经 `resolveWorkspace` 的工作区接口（`/api/workspaces/*`、`/api/agent/*`、`/api/ai/media/*`、`/api/ai/music/*`、`/api/ai/generate` 等）统一经 `assertWorkspaceRequest` 要求本应用页面请求（`assertAppRequest`）：`Origin` 或 `Referer` 的主机须与 `Host` 一致，且带 `x-coda-workspace: 1`。设备互联与 Web 接力请求已凭设备凭据鉴权，不受此限。前端新增调用这些接口时须带该请求头；经反向代理部署时须保留原始 `Host`（设置等接口已有同样要求）。2026-11-04 用临时数据目录实测源码独立 Server（`NODE_ENV` 未设置与 `dev` 两种）及安卓本机服务：`Origin: https://evil.example` 的列目录、读文件、读会话与表单 POST 写入均返回 403 且未写入，无来源且无请求头的请求也返回 403；同源页面读写、设备互联（设备凭据）、MCP `appOperation` 以及安卓 WebView 同源读写均返回 200。
+`createApp` 全局启用 `cors()`（`Access-Control-Allow-Origin: *`），桌面和安卓的本机入口会在外层拒绝跨源请求，工作区另有请求校验。服务器工作区目录列表 `/api/workspaces/list` 和所有经 `resolveWorkspace` 的工作区接口（`/api/workspaces/*`、`/api/agent/*`、`/api/ai/media/*`、`/api/ai/music/*`、`/api/ai/generate` 等）统一经 `assertWorkspaceRequest` 要求本应用页面请求（`assertAppRequest`）：`Origin` 或 `Referer` 的主机须与 `Host` 一致，且带 `x-coda-workspace: 1`。设备互联与 Web 接力请求已凭设备凭据鉴权，不受此限。前端新增调用这些接口时须带该请求头；经反向代理部署时须保留原始 `Host`（设置等接口已有同样要求）。2026-11-04 用临时数据目录实测安卓 WebView 同源读写均返回 200。
 
-全局素材库 `/api/assets/*` 在 `createApp` 的公共挂载点统一经 `assertAssetRequest`：非设备互联请求的 `Origin` 或 `Referer` 主机须与 `Host` 一致。这里不要求 `x-coda-workspace`，因为图片和音视频标签带不了自定义头；2026-11-05 用 macOS WKWebView 实测 `<img>`、`<video>`、`<audio>` 及其 Range 请求都带同源 `Referer`。这些都是来源校验，不是身份认证：独立 Server 暴露到网络时，能伪造请求头的非浏览器客户端仍可访问，须由部署方限制网络可达范围。
+全局素材库 `/api/assets/*` 在 `createApp` 的公共挂载点统一经 `assertAssetRequest`：非设备互联请求的 `Origin` 或 `Referer` 主机须与 `Host` 一致。这里不要求 `x-coda-workspace`，因为图片和音视频标签带不了自定义头；2026-11-05 用 macOS WKWebView 实测 `<img>`、`<video>`、`<audio>` 及其 Range 请求都带同源 `Referer`。这些都是来源校验，不是身份认证。
 
 </details>
 
 <details>
 <summary><strong>运行线上 Web 工作台（SSO + Lite Server）</strong></summary>
 
-线上 Web 工作台与本地桌面开发互不影响：`bun run dev`、`bun run dev:desktop` 和本地工作区文件仍按原方式运行，不需要任何对象存储。线上后端是 `apps/lite/server`，前端由 `apps/desktop/web` 的 Web 模式提供；不要再使用旧 `apps/lite/web`、`dev:cloudWeb` / `build:cloudWeb`，也不要把本地 `dev:server` / `start:server` 当作云端部署入口。
+线上 Web 工作台与本地桌面开发互不影响：`bun run dev`、`bun run dev:desktop` 和本地工作区文件仍按原方式运行，不需要任何对象存储。线上后端是 `apps/lite/server`，前端由 `apps/desktop/web` 的 Web 模式提供；不要再使用旧 `apps/lite/web`、`dev:cloudWeb` / `build:cloudWeb`，也不要把本地 `dev:server` 当作云端部署入口。
 
 线上工作台必须有可用的 S3 兼容私有 Bucket，仓库不内置 MinIO，也不自动创建 Bucket、账号或凭据。主要目标是 Cloudflare R2：创建默认私有的 Bucket 和限定该 Bucket 的 `Object Read & Write` API Token，设置 Endpoint 为 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`、`CODA_S3_REGION=auto`，保持默认 path-style；R2 不需要 Bucket Policy。AWS 兼容服务才需要开启 Block Public Access 并配置只允许服务密钥的 Bucket Policy。应用不设置对象级 ACL，不会替未配置为私有的 Bucket 兜底。完整配置与官方链接见 [多用户后端](cloudRuntime.md#cloudflare-r2主要目标)。
 
@@ -388,7 +378,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 **更新源与签名**
 
-Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與 `verifyWorkbench`，使用與 Electrobun 相同的建置期公鑰（官方預設只存一份，在 `apps/desktop/shell/updateKeys.json`）。前者與本機平台、架構、渠道與版本比對，再由 `verifyTar` 驗未壓縮 tar；後者要求 `kind:"workbench"`、相同版本與宿主介面，兩檔均通過 `verifyFiles` 才能啟用。這是驗證原語，不會自行下載或啟動安裝器；現行正式客戶端仍走原有更新路徑。
+Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與 `verifyWorkbench`，使用 `apps/desktop/shell/updateKeys.json` 的官方公鑰。前者與本機平台、架構、渠道與版本比對，再由 `verifyTar` 驗未壓縮 tar；後者要求 `kind:"workbench"`、相同版本與宿主介面，兩檔均通過 `verifyFiles` 才能啟用。這是驗證原語，不會自行下載或啟動安裝器。
 
 更新源是平铺的静态文件目录，客户端按 `stable-<平台>-<架构>-tauri-update.json` 及其引用的文件名读取。为了能从任意源或镜像下载，只有签名声明 `*-update.sig.json` 决定装什么：它记录应用标识、渠道、平台、架构、版本、构建 hash 和未压缩 tar 的 SHA-256（完整包解压与补丁链得到同一个 tar），由 Ed25519 私钥签名。客户端检查更新时，先由 SDK 读取清单，再用构建时写入的公钥验签并逐项核对清单；下载完成后、重启安装前都核对待安装 tar 的 SHA-256，不一致时丢弃该包。验签或核对失败都不会安装。
 
@@ -445,7 +435,7 @@ rm pair.pem
 | `CODA_UPDATE_GITHUB_TOKEN` | Secret | 对该仓库有 Contents 写权限的细粒度令牌。 |
 | `DEEPSEEK_API_KEY` | Secret，可选 | 写中英文发布说明；未设置时按“说明写不成”处理，照常发布并留 issue 提醒。可用 `DEEPSEEK_MODEL` 改模型（默认 `deepseek-v4-pro`）。 |
 
-主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。2026-11-06 记录的旧 Windows 更新器与 Electrobun 2.0 的清单、完整包请求都带随机参数（补丁按旧 hash 命名，请求不带参数；Intel 1.18.1 的请求方式尚未核实），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
+主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Rust 更新客户端（`crates/codaCore/src/download.rs`）除补丁外的请求都附带时间戳参数 `transaction`（补丁按旧 hash 命名，请求不带参数），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
 [Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release。默认只打完整包，勾选 `generatePatch` 可验证增量构建。各平台构建后都会做启动检查（见“两条发布链路”）；它验证应用能启动并提供本机服务，不等于验证了真实安装流程、窗口界面或 macOS Gatekeeper。
 

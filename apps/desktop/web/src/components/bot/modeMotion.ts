@@ -236,7 +236,7 @@ export function revealBotLayer(element: Element, done: () => void) {
   element.getAnimations().forEach(animation => animation.cancel());
   if (reducedMotion()) return done();
   if (origin === "launch") {
-    // macOS 桌面端（Tauri 由 coda:window-reveal 觸發全窗馬賽克揭幕；Electrobun 保留原有原生啟動字標與亮窗節奏）不在此重播；其他端直接播放。
+    // macOS 桌面端由 coda:window-reveal 觸發全窗馬賽克揭幕，不在此重播；其他端直接播放。
     if (!isMacWindow) playLaunchMosaic();
     return done();
   }

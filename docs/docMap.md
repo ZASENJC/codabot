@@ -24,7 +24,7 @@
 | MCP 或对外工具暴露 | [`packages/mcp/readme.md`](../packages/mcp/readme.md) → `AGENTS.md`“工具化与 MCP” | 一份实现同时对接 Coda、Agent 与 MCP |
 | 桌面 Server 接口 | [`apps/desktop/server/readme.md`](../apps/desktop/server/readme.md) → `AGENTS.md`“Server” | 路由生成（`bun run routes`）、响应格式 |
 | 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md)；Work 工作台另看 [`packages/workbench/readme.md`](../packages/workbench/readme.md) | 组件位置、设计 token 与交互规范；工作台的宿主契约与加载方式 |
-| 生产机 生产部署与 旧开发机 迁移 | [`docs/productionDeployment.md`](./productionDeployment.md) → [`docs/cloudSso.md`](./cloudSso.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 生产机 生产现状、蓝绿热更新入口、备份恢复、旧开发机 退役及切流边界 |
+| 生产机 生产部署（旧开发机 已退役） | [`docs/productionDeployment.md`](./productionDeployment.md) → [`docs/cloudSso.md`](./cloudSso.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 生产机 生产现状、蓝绿热更新入口、备份恢复、旧开发机 退役及切流边界 |
 | 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/codaSsoGatewayUnifiedDesign.md`](./codaSsoGatewayUnifiedDesign.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则、合作站点协议（`coda.models` 与 S2S 签名）、19 种端点全协议网关、分组路由策略（端点按分组继承或自定义）与站点模型声明；`docs/archive/` 只作历史参考 |
 | 媒体生成与兼容层 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) → [`packages/providers/readme.md`](../packages/providers/readme.md)；Video 03 上游错误与定价另看 [`docs/video03Pricing.md`](./video03Pricing.md) | 固定通用端口、上游映射与未恢复型号、未实测的付费调用不写成已通过 |
 | 新模型能力登记与核对 | [`docs/modelRegistration.md`](./modelRegistration.md) → 视频与音乐交给 Agent 时看 [`docs/manualModelRegistration.md`](./manualModelRegistration.md) → 视频另看 [`docs/videoChannelRegistration.md`](./videoChannelRegistration.md) | 各类型模型的登记点、SSO 后台待登记与待核对提醒、视频与音乐的 Agent 执行规范、上游能力变化的直接同步与手动同步、视频适配器的步骤与检查清单 |
@@ -35,7 +35,6 @@
 | 客户端架构重构（Tauri 外壳、Rust 核心、pi 解耦、去 Bun） | [`docs/bunFreeHandoff.md`](./bunFreeHandoff.md)（当前进度与交接，接手先读） → [`docs/clientRefactorMap.md`](./clientRefactorMap.md) → [`docs/bunFreeDesign.md`](./bunFreeDesign.md)（去 Bun 分批设计） → `AGENTS.md`“跨平台与桌面发布”“Server”“Bot 本体” | 当前进度、阻断项与待决事项；设计原则、终态与过渡架构、先冻结的四份契约、九条工作流的范围与开工条件、阶段里程碑、实施时须同步修改的规范条目 |
 | P0 契約（host、插件 v2、內核、前端 API） | [`docs/clientContracts.md`](./clientContracts.md) → 各包 README、生成的 JSON Schema 與 HTTP 清單 | 已凍結型別、授權邊界、pi 存檔對照、實作留白及重新產生方式 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
-| 首个公测安全修复验收 | [`docs/betaReleaseValidation.md`](./betaReleaseValidation.md) → `docs/versionCheckpoints.md` 的 `betaP0P1Hardening` 记录 | P0/P1 修复的编译检查、实机步骤、预期结果与未验证限制 |
 | 多语言 | [`packages/i18n/readme.md`](../packages/i18n/readme.md) | 只有用户明确要求时才做 |
 
 ## 第 3 步：文档里查不到时

@@ -41,12 +41,12 @@
 
 - `dockerfile`：构建 `@coda/gateway` 并生成暴露 `3020` 端口的独立运行镜像。
 - `../sso/server/compose.yaml`：定义 `database`、`sso` 与 `gateway` 三个容器服务，`gateway` 依赖 `sso` 健康检查通过后启动。
-- `../sso/server/caddyfile`：Linux 构建机 开发环境入口配置；网关主机的全部路径都转发到同一进程，不按代理解码后的 `/v1` 前缀分流。仅信任 Cloudflare 官方网段提供的客户端 IP，未知 Host 返回 421。
+- `../sso/server/caddyfile` 保存了 Linux 构建机 退役前的入口配置。现行生产入口由 生产机 的 Nginx 提供，见[生产部署说明](../../docs/productionDeployment.md)。旧配置中，网关主机的全部路径都转发到同一进程，不按代理解码后的 `/v1` 前缀分流。仅信任 Cloudflare 官方网段提供的客户端 IP，未知 Host 返回 421。
 
 ## 关键约定
 
-- 所有在线模型调用必须经 `/v1` 网关实时查库核验 `sid`、用户状态与模型权益并预扣积分，不使用缓存放行计费请求（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../AGENTS.md#三租户身份与-cloud-sso)）。
-- 网关须在 SSO 完成初始化后启动，Host/Origin 校验直接比对配置中的 `CODA_GATEWAY_ORIGIN`（未设置时与 `CODA_SSO_ORIGIN` 同源，不得与站点 Origin 相同），不信任未经验证的转发头（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../AGENTS.md#三租户身份与-cloud-sso)）。
+- 所有在线模型调用必须经 `/v1` 网关实时查库核验 `sid`、用户状态与模型权益并预扣积分，不使用缓存放行计费请求（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../AGENTS.md#三租户身份与-cloud-sso详见-docscloudssomd)）。
+- 网关须在 SSO 完成初始化后启动，Host/Origin 校验直接比对配置中的 `CODA_GATEWAY_ORIGIN`（未设置时与 `CODA_SSO_ORIGIN` 同源，不得与站点 Origin 相同），不信任未经验证的转发头（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../AGENTS.md#三租户身份与-cloud-sso详见-docscloudssomd)）。
 - 所有路径（包括编码斜杠、重复斜杠和不存在的接口）都先经过安全响应头、Host/Origin、IP 限流与 Bearer 认证，再解析请求体（常规接口为 JSON，`/v1/images/edits` 为受控大小与魔数校验的 `multipart/form-data`）并匹配业务路由；不把非规范路径解码后重写成业务请求。认证后的未匹配请求统一返回 OpenAI 格式的 `404 not_found`，不使用 Express 默认 HTML 错误页。
 - HTTPS 网关设置一年 HSTS（不含 `includeSubDomains` / `preload`）、默认拒绝资源的 CSP、`no-referrer` 和 Permissions Policy，错误响应同样 `no-store`。
 - 线上网关域名为 `https://gateway.codabot.app`（见 [`AGENTS.md` 本地测试与桌面落地](../../AGENTS.md#本地测试与桌面落地)）。

@@ -515,7 +515,7 @@ Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许
 ### 11.10 设置引导
 
 实现分两处，只在本机设备首次启动时出现一次（行为见 `docs/botMode.md`「设置引导」）：
-- 屏幕级启动字标在桌面外壳 `apps/desktop/shell/native/macWindow.m`；
+- 屏幕级启动字标在桌面外壳 `apps/desktop/shell/src/macSplash.rs`；
 - 引导窗在 `apps/desktop/web/src/components/setupGuide/`。
 
 版式参照外部参考图：启动字标是屏幕正中一块四周渐隐的毛玻璃，不铺满整屏；引导窗叠在真实界面上，上方是插画场景，下方是大标题与内容，底部依次是返回、页码点和继续（D42）。
