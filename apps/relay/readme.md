@@ -15,7 +15,7 @@
 
 | 路径 | 调用方 | 鉴权 |
 | --- | --- | --- |
-| `GET /__relay/agent`（WebSocket） | 桌面与服务器后端（`cloudRelay.ts`） | 升级请求 `Authorization: Bearer <工作台令牌>`，只接受 `azp=codaDesktop`，本地验签 + 实时核验；之后每 4 分钟发 `{"t":"auth","token"}` 续验 |
+| `GET /__relay/agent`（WebSocket） | Tauri 桌面（Rust `RelayAgent` 持有出站连接，`cloudRelay.ts` 转发到本机服务） | 升级请求 `Authorization: Bearer <工作台令牌>`，只接受 `azp=codaDesktop`，本地验签 + 实时核验；之后每 4 分钟发 `{"t":"auth","token"}` 续验 |
 | `GET /__relay/devices` | 桌面、安卓、线上 Web | Bearer，`azp` 为 `codaDesktop` 或 `codaWorkbench`，本地验签 |
 | `POST /__relay/toggle` `{deviceId, enabled}` | 桌面、安卓、线上 Web | Bearer，同上，实时核验；`Origin` 必须是本服务 |
 | `POST /__relay/client` | 作为客户端的桌面或安卓（`remoteConnection.ts`） | Bearer，`azp=codaDesktop`，实时核验；`Origin` 必须是本服务 |

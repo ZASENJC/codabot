@@ -36,7 +36,9 @@
 - [双端模块边界](./moduleBoundaries.md)：共享核心与轻量在线版、完整客户端的组装边界。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)：固定通用端口与独立兼容层 `@coda/providers/compat`。
 - [Coda Bot 设计规范 v1.1](./designSystem.md)：三个前端（桌面、SSO、工作台）共用的设计规范；v1.0 定稿 PDF 已归档。
-- [客户端重构地图](./clientRefactorMap.md)：Tauri 外壳 + Rust 核心 + TS 生态的目标架构、契约、工作流分派与阶段（规划，未实施）。
+- [客户端重构地图](./clientRefactorMap.md)：Tauri 外壳 + Rust 核心 + TS 生态的目标架构、契约、工作流分派与阶段（N0 已完成，N1 进行中）。
+- [去 Bun 进度与交接](./bunFreeHandoff.md)：去 Bun 当前进度、阻断项与交接事项。
+- [去 Bun 实施设计](./bunFreeDesign.md)：N1–N5 的分批实施设计。
 
 ## 归档（`archive/`）
 
@@ -47,7 +49,8 @@
 - [SSO 整改实施规范](./archive/ssoRemediationPlan.md)：整改清单；2026-11-05 核对 41 项中 34 项已落地、7 项部分落地。
 - [AITREEZ 伙伴授权与站点计费对接方案](./archive/aitreezPartnerAuthorizationPlan.md)：siteA 伙伴授权与计费对接设计。
 - [视频生产 SaaS 顶层架构](./archive/videoSaasArchitecture.md)与[站点接口规范白皮书](./archive/siteApiWhitepaper.md)：双站点阶段的目标设计与站点接口契约，已被 Cloud SSO 取代。
-- [历史实现与验证记录](./archive/legacyRecords.md)：从多用户后端、双端模块边界、开发指南与 Cloud SSO 规则中移出的双站点、cloudWeb 与逐项实测记录。
+- [首个公测修复验收指南](./archive/betaReleaseValidation.md)与[2026-11-11 整合审查记录](./archive/localDevReview20261111.md)：Electrobun 时期的公测修复验收与整合审查，2026-11-27 归档。
+- [历史实现与验证记录](./archive/legacyRecords.md)：从多用户后端、双端模块边界、开发指南与 Cloud SSO 规则中移出的双站点、cloudWeb 与逐项实测记录，以及 Cloud SSO 的 Linux 构建机 部署记录。
 - [设计规范 v1.0（定稿）](./archive/designSystemV1.0.pdf)：已由 [v1.1](./designSystem.md) 取代（2026-11-06），PDF 导出在 §15.2 处截断。
 - [`superpowers/`](./archive/superpowers/)：实施计划（`plans/`）与设计稿（`specs/`），状态以各文件开头为准；`toneMusic*` 沿用外部项目名。
 
@@ -101,7 +104,9 @@ docs/
   moduleBoundaries.md        双端模块边界
   mediaCompatibilityLayer.md 视频与音频兼容层规范
   designSystem.md            前端设计规范 v1.1
-  clientRefactorMap.md       客户端重构地图（规划）
+  clientRefactorMap.md       客户端重构地图（N0 已完成，N1 进行中）
+  bunFreeHandoff.md          去 Bun 当前进度与交接
+  bunFreeDesign.md           去 Bun N1–N5 实施设计
   versionCheckpoints.md      版本 checkpoint 说明
   windowsFixLog.md           Windows 修复日志
   archive/                   历史设计与分阶段计划

@@ -4,27 +4,19 @@
 
 ## 桌面外殼接線
 
-1. 從受信父子通道取得**本次** Bun connection gateway 的 `127.0.0.1` 埠，傳入 `gateway::Gateway::bind(bunPort: NonZeroU16).await`。不從頁面、HTTP 標頭、URL 或啟動日誌取得目標。
-2. 用 `port()` 取得作業系統分派的新埠，將頁面導向 `http://127.0.0.1:<新埠>`。在 Tokio 執行 `serve(shutdown).await`；`shutdown` 是由外殼控制的 `Future<Output = ()>`，不是頁面可呼叫的指令。
-3. 連線模式切換、退出或 Bun 失效時觸發 `shutdown`，等待 `serve` 返回。它會關閉該世代的監聽、現有 HTTP 連線及長串流；新世代另建入口，不把舊頁面接到新的 Bun。Bun 的啟停、身分和埠生命週期由外殼負責。此功能尚未接入預設外殼。
+1. 外殼 `apps/desktop/shell/src/child.rs` 經 `supervisor::runtime::GatewayHost::ensureStarted` 以 `Gateway::bindDetached()` 長駐一個入口，作為 WebView 唯一公開入口，頁面一直導向這個 `http://127.0.0.1:<公開埠>`。
+2. 每代 Bun 啟動後，外殼從受信父子通道取得該代 Bun 的回環埠，連同每代隨機產生的 `x-coda-internal-auth` 權杖以 `attachUpstream` 接上；不從頁面、HTTP 標頭、URL 或啟動日誌取得目標。
+3. Bun 退出、主動停服或更新交接時以 `detachUpstream` 卸下上游，公開埠不變；沒有上游時入口回 503。Bun 的啟停、身分和埠生命週期由外殼負責。`Gateway::bind`／`bindWithAuth` 是固定上游的單次入口，外殼不用。
 
-入口只有一個固定的數字回環目標，不使用系統代理、不跟隨重新導向、不合成身分憑證。它核對 socket、Host 及非空 Origin，只替同源的 Origin／Referer 映射兩個埠；缺少的標頭仍缺少。外來 Referer 保留為不可能同源的 `about:invalid`，不能拿內部埠冒充同源，也不會因標頭被刪除而放行。桌面閘道拒絕此外來來源，Android 照舊由 Cookie 與各路由判定。請求與回應直接串流，不解壓、不解析 JSON、不重試。C4 的狀態、錯誤與 SSE／NDJSON 分隔符仍出自 Bun。Bun 的同源絕對 `Location` 會映回公開入口，不跳轉到內部埠。沒有 C4 入站 WebSocket；此入口不接受 CONNECT 或 Upgrade，既有對外接力 WS 仍在 Bun。
+入口只有一個固定的數字回環目標，不使用系統代理、不跟隨重新導向、不合成身分憑證。它核對 socket、Host 及非空 Origin，只替同源的 Origin／Referer 映射兩個埠；缺少的標頭仍缺少。外來 Referer 保留為不可能同源的 `about:invalid`，不能拿內部埠冒充同源，也不會因標頭被刪除而放行。桌面閘道拒絕此外來來源，Android 照舊由 Cookie 與各路由判定。請求與回應直接串流，不解壓、不解析 JSON、不重試。C4 的狀態、錯誤與 SSE／NDJSON 分隔符仍出自 Bun。Bun 的同源絕對 `Location` 會映回公開入口，不跳轉到內部埠。沒有 C4 入站 WebSocket；此入口不接受 CONNECT 或 Upgrade，桌面的對外接力 WebSocket 由 Rust `RelayAgent` 持有，本機請求交給 Bun 轉發。
 
-B1 不是 Bun 的隔離邊界。Bun 仍在原回環埠提供既有服務，A2A 等 JSON 內公告的服務地址也照舊，不掃描或重寫業務資料。正式將敏感路由移到 Rust 前，須先讓 Bun 不再能從舊入口直接處理那些操作。
+Bun 仍在自己的回環埠提供既有服務，但只接受帶本代 `x-coda-internal-auth` 權杖的請求（`apps/desktop/shell/src/connection.ts`），入口在轉發時注入權杖並先剝除呼叫方自帶的同名標頭，本機其他程式不能繞過入口直連 Bun。A2A 等 JSON 內公告的服務地址照舊，入口不掃描或重寫業務資料。
 
-## 不使用 Tauri 的開發方式
-
-先啟動自己的回環 Bun 後端，使用暫存資料目錄與 `CODA_BOT_HOME`，不要指向使用者的實際資料。若現有開發後端的埠是 `3000`，在另一個終端機從倉庫根執行：
-
-```sh
-cargo run --locked -p coda-core --features gateway --bin codaGateway -- 3000
-```
-
-只接受一個 `1` 至 `65535` 的本機 Bun 埠。終端機輸出的是新入口的 URL，`Ctrl+C` 只停止本入口，不會停止 Bun。獨立 Server 沒有桌面原生操作或 Android 包裝層；要驗證那些路由，須接相應的 Bun 入口。這不是線上 SSO 模型網關，也沒有提供 `/v1` 令牌注入。
+桌面開發統一走倉庫根的 `bun run dev`。
 
 ## B2：資料目錄、限定檔案與工作區租約
 
-啟用 `coda-core` 的 `storage` feature。以下是同步 Rust API，非同步宿主應在 blocking worker 呼叫。**B2a 產品接線邊界**：Tauri 桌面外殼預設以 `DataRoots::resolve` 統一注入資料目錄，並經父子私有控制通道以 `Leases` 擔任工作區占用單一權威；檔案寫入佇列仍維持由 Bun 單邊承擔（Electrobun 與獨立 Server 路徑維持不變）。**B2b 完成前，Rust 端的 `ScopedFiles` 不得在產品路徑上寫入 Bun 也會寫的工程目錄（如 v2 插件 fs／workspace 能力），避免同一工程同時出現兩套寫入佇列。**
+啟用 `coda-core` 的 `storage` feature。以下是同步 Rust API，非同步宿主應在 blocking worker 呼叫。**B2a 產品接線邊界**：Tauri 桌面外殼預設以 `DataRoots::resolve` 統一注入資料目錄，並經父子私有控制通道以 `Leases` 擔任工作區占用單一權威。**B2b 已將檔案寫入佇列收斂至 Rust `storage::WriteQueue` 單一權威**（經本機權杖代理 `/_control/fs/queue/*` 統一 `@coda/file`、`utils/workspace/locks.ts` 與 `ScopedFiles`），`ScopedFiles` 及 v2 插件 `fs.*` 產品寫入已解鎖，同一工程不會出現兩套寫入佇列。
 
 - `storage::DataRoots::resolve(TrustedLayout { install, home, dataOverride, botOverride, xdgDataHome, tauriDev })?` 回傳 `data` 與 `bots`。傳外殼的絕對安裝根、使用者 home，以及可信環境的 `CODA_DATA_DIR`、`CODA_BOT_HOME`、`XDG_DATA_HOME`；不從 cwd 或頁面推導，不建目錄。正式用安裝根下的 `data`；唯讀 Linux 走 XDG，Windows Bot 用 `data/coda`，其他正式桌面用 `~/.coda`。Tauri 開發版為 `install/.tauriDev/{data,bots}`，個別覆蓋優先。
 - `lease::Leases::open(&workspace, trustedClient)?`／`openWithLabel(&workspace, trustedClient, label)?` 綁定已授權的**整個工程**與可信客戶端識別（及選填顯示標籤，上限 128 位元組且不含控制字元）。該工程內的根都從它 `scope(relativeDirectory)?` 取得，`""` 表示工程本身；不要將 `assets/` 等子目錄當獨立工程。非工程的 Bot／插件私有儲存由宿主選其受信根。D 必須先比對 C1 宣告與授權、操作種類及具名根。不把建構權交給不受信程式。

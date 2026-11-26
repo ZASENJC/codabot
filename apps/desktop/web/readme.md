@@ -28,7 +28,7 @@
 
 ## 开发与构建命令
 
-在 `apps/desktop/web` 下执行（或使用 `bun run --cwd apps/desktop/web <script>`）：
+桌面联调在仓库根目录运行 `bun run dev`，由 Tauri 启动后端并挂载 Vite 热更新。下面是 `apps/desktop/web` 包自己的命令，可在该目录执行，也可从根目录运行 `bun run --cwd apps/desktop/web <script>`。
 
 - `bun run dev`：启动 Vite 开发服务器，只监听本机（默认代理本地 `127.0.0.1:3000` 的 `/api`、`/mcp`、`/a2a`）；需要让其他设备打开开发页面时手动加 `--host`，此时接口也会经代理对局域网开放
 - `bun run build`：构建桌面与移动端前端产物到 `build/web`

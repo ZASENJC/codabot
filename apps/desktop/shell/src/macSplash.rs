@@ -266,7 +266,7 @@ impl Splash {
     }
 }
 
-// appearance：1 深色、0 淺色、-1 跟隨系統（與 Electrobun / 應用設定 ui.theme 一致，缺省深色）。
+// appearance：1 深色、0 淺色、-1 跟隨系統（與應用設定 ui.theme 一致，缺省深色）。
 pub(crate) fn read_startup_appearance(layout: &Layout) -> i32 {
     let Ok((roots, _, _)) = layout.resolve_data_roots() else {
         return 1;

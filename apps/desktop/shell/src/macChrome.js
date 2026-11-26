@@ -4,7 +4,7 @@
 
   const send = action => window.webkit?.messageHandlers?.codaWindow?.postMessage(action);
 
-  // 標記當前為 Tauri macOS 原生液態玻璃／毛玻璃視窗，僅此環境啟用通透底層樣式，避免影響 Electrobun 與其他平台。
+  // 標記當前為 Tauri macOS 原生液態玻璃／毛玻璃視窗，僅此環境啟用通透底層樣式，避免影響其他平台。
   Object.defineProperty(window, "__codaMacGlass", { value: true, configurable: false });
   const addGlassClass = () => document.documentElement?.classList.add("macGlass");
   addGlassClass();

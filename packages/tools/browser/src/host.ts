@@ -52,7 +52,7 @@ function isBrowserPageUrl(value: string) {
 
 async function findExecutable(configured: string) {
   if (configured && !isAbsolute(configured)) throw new Error("executablePath 必须是浏览器程序的绝对路径");
-  // Electrobun 启动器修改环境变量后，Bun Worker 按原始大小写保存 Windows 环境变量。
+  // Windows 环境变量名不区分大小写，Bun Worker 却按原始大小写保存，统一转成大写再查找。
   const env = process.platform === "win32"
     ? Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key.toUpperCase(), value])) : process.env;
   const candidates = configured ? [configured] : process.platform === "win32"

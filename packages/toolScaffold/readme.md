@@ -12,7 +12,7 @@
 
 ## 最小可运行模板
 
-v1 的 `ToolDefinition`、`ToolResult`、`ToolExecutionContext` 與 `ToolSdk` 是腳手架自有型別，不再再匯出 pi。既有五參數 `execute(toolCallId, params, signal, onUpdate, context)`、提示詞、串行策略與文字／圖片結果不變；宿主只在直接呼叫 pi factory 的邊界適配。這不把 v1 變成 v2，也不改產品安裝路徑。
+v1 的 `ToolDefinition`、`ToolResult`、`ToolExecutionContext` 與 `ToolSdk` 是腳手架自有型別。既有五參數 `execute(toolCallId, params, signal, onUpdate, context)`、提示詞、串行策略與文字／圖片結果不變，由宿主裝配工具。這不把 v1 變成 v2，也不改產品安裝路徑。
 
 `@coda/tools-scaffold/runtime` 提供 `ToolPluginV2`、`ToolManifestV2` 型別。v2 後端只能使用 `@coda/host` 與內聯純 JS，不能使用 v1 的 `ToolContext`、pi SDK、Node 或 Bun API。開發端可顯式呼叫 `@coda/tools-scaffold/backend` 的 `await bundleBackend(entry)`：掃描所有靜態值依賴、用已讀的來源打包，最後再檢查單一 ESM，只有 `@coda/host` 可保留為外部模組。不產生首行清單，不安裝、不註冊工具。既有 `createToolConfig`、產品安裝與所有內建工具仍僅支援 v1；詳見[插件契約 v2](../../docs/clientContracts.md)。
 
@@ -180,11 +180,11 @@ await createToolConfig({
 
 配置组件接收 `modelValue`、`disabled`、`callAction(action, input?)`，通过 `update:modelValue` 更新草稿，宿主保存按钮提交草稿；组件可选暴露 `prepareClose()` 供宿主在保存或关闭弹窗前等待在途管理请求收尾并清理临时状态。`callAction` 调用本机 `/api/tools/action` 并按插件串行执行，插件可实现 `manage(action, input, context)` 短时返回，耗时准备留在插件后台。管理上下文只提供该插件的已校验 `config`、`dataDirectory`、请求中断 `signal` 和 `saveConfig(config)`；后者校验并持久化配置，不销毁当前实例。`dispose()` 可用于释放后台资源，保存、禁用、卸载和替换时调用；插件目录 `data/toolData/<name>` 保留。浏览器可通过 `loadToolConfigComponent(pluginName)` 按版本加载配置组件。
 
-`createTools(context)` 返回 Pi 的工具定义数组，一个插件可提供多个工具。全局工具的 `context.dataDirectory` 指向同一个插件专属目录；团队工具可不提供此字段。宿主传入当前工作区 `cwd`、仅属于该工具且已校验的配置 `config`、统一文件能力 `files`，以及 Pi SDK 工具构造函数。不传入应用全局设置或其他工具的配置；工具需要的密钥通过自身配置项填写。工作区文件插件通过宿主方法限制路径；只读模式只注册 `read` 与 `ls`。
+`createTools(context)` 返回脚手架的 `ToolDefinition[]`，也支持异步返回，一个插件可提供多个工具。全局工具的 `context.dataDirectory` 指向同一个插件专属目录；团队工具可不提供此字段。宿主传入当前工作区 `cwd`、仅属于该工具且已校验的配置 `config`、统一文件能力 `files`，以及实现 `ToolSdk` 的 `context.sdk`。不传入应用全局设置或其他工具的配置；工具需要的密钥通过自身配置项填写。工作区文件插件通过宿主方法限制路径；只读模式只注册 `read` 与 `ls`。
 
 `context.files` 提供 `readFile`、`access`、`stat`、`readdir`、`detectImageMimeType`、`writeFile`、`mkdir`、`rename`、`remove` 和 `copyFile`，全部接入宿主的统一文件层。读取方法第二个参数 `readOnly=true` 时额外允许读取全局技能目录；写入始终限制在当前工作区。`writeFile(path, content, exclusive?)` 原子保存，`exclusive=true` 禁止覆盖；`mkdir(path, recursive?)` 和 `remove(path, recursive?)` 默认不递归；`rename` 禁止覆盖已有目标；`copyFile(path, target, exclusive?)` 默认允许覆盖。旧 `resolvePath`、`writeFile` 入口继续保留，新工具使用 `files`，避免直接导入文件 API 或把文件层实现打入插件。已有直接调用系统 API 的旧工具需要更新其源码后重新构建。
 
-`context.skills` 提供统一的技能扫描、读取、新建和修改，复用宿主的 SDK 扫描与文件落盘。`skillOperator` 据此操作工作区 `skill/` 和全局 `data/skills/`，无需把 Pi SDK 打入工具。读取、新建、修改默认开启，可在工具配置中分别关闭；目录查询始终保留，普通工作区文件的写入范围不因此扩大。
+`context.skills` 提供统一的技能扫描、读取、新建和修改，复用宿主的技能发现与文件读写。`skillOperator` 据此操作工作区 `skill/` 和全局 `data/skills/`。读取、新建、修改默认开启，可在工具配置中分别关闭；目录查询始终保留，普通工作区文件的写入范围不因此扩大。
 
 `await context.asr.transcribe(path, { lang?, signal? })` 将工作区音频识别为文本，`path` 支持工作区内的相对路径或绝对路径，默认语言为 `zh-CN`。音频不能为空且不能超过 100 MB。优先直接调用执行设备服务端已就绪的本机系统转写（SpeechAnalyzer）或 Whisper 引擎；只有自动模式且本机能力不可用、同时当前轮次连接了工作台时才回退到浏览器识别。`packages/tools/ffmpeg` 通过 `transcribeAudio` 工具将此能力统一提供给 Coda、内置 Agent 与对外 MCP。本机引擎限制 20 分钟音频和 10 分钟处理时间，浏览器沿用 30 秒无响应/播放停滞与 15 秒收尾超时。停止整轮对话或切换工作区会取消对应请求；浏览器原生识别可能使用其供应商的在线服务，不能视为离线识别。
 

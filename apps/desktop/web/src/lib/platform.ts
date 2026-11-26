@@ -19,7 +19,7 @@ type MacBridgeWindow = Window & {
   __codaSetMacAppearance?: (theme: string) => void;
 };
 
-// 仅在 Tauri macOS 原生玻璃窗口启用通透底面，Electrobun 及其他端维持原底色。
+// 仅在 Tauri macOS 原生玻璃窗口启用通透底面，其他端维持原底色。
 export const isMacGlassWindow = isMacWindow && typeof window !== "undefined" && Boolean((window as MacBridgeWindow).__codaMacGlass);
 
 export function readMacSystemDark(): boolean | undefined {
