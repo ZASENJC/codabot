@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { mkdirSync, readdir, writeAtomicSync } from "@coda/file";
 import type { HostHistory, HostHistoryEntry, HostHistoryRow } from "@coda/agent-kernel";
 import { holdsSessionFileLock, withSessionFileLock } from "@/utils/workspace/locks";
 import { appendPending, pendingHistory, pendingView, recoverPending, removePending, savePending, sealPending } from "./pendingHistory";
 import { bindTree, newHeader, type HistoryHeader } from "./historyTree";
-import { codaHistoryVersion, encodeHistoryRows, oldPiHistory, readHistoryRows } from "./historyRows";
-import { appendHistoryRow, assertHistoryRevision, convertedBytes, convertHistoryFile, historyConflict, historyLocation, readHistoryFile, writeUpgradedPi } from "./historyStorage";
+import { codaHistoryVersion, encodeHistoryRows, readHistoryRows } from "./historyRows";
+import { appendHistoryRow, assertHistoryRevision, convertedBytes, convertHistoryFile, historyConflict, historyLocation, readHistoryFile, writeConvertedHistory } from "./historyStorage";
 import { readCodaSession } from "./sessionFile";
 import { convertPiEntry } from "./legacyPi/mapping";
 import type { SessionEntry } from "@coda/contracts/sessionFile";
@@ -26,7 +26,7 @@ function freshFile(header: HistoryHeader, path: string): HostHistory {
       document.bytes = next;
     } else if (entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant")) {
       historyLocation(header.cwd, path);
-      const bytes = Buffer.from(encodeHistoryRows([...history.snapshot(), entry]));
+      const bytes = convertedBytes(Buffer.from(encodeHistoryRows([...history.snapshot(), entry])), header.cwd);
       writeAtomicSync(path, bytes, { exclusive: true });
       document = { cwd: header.cwd, path, bytes };
       documents.set(history, document);
@@ -43,16 +43,6 @@ export function createHistory(cwd: string, directory: string, parentSession?: st
 
 export function memoryHistory(cwd: string, rows: HostHistoryRow[] = []): HostHistory {
   return bindTree(rows[0]?.type === "session" ? rows : [newHeader(cwd), ...rows]);
-}
-
-// 仅完整验证且按原字节打开的 pi 文件可以交给 SDK 直接打开；v1/v2 的内存升级和只读视图除外。
-export function piFileView(history: HostHistory): { original?: string; directory?: string } {
-  const doc = documents.get(history);
-  const path = history.getSessionFile();
-  if (!doc && path) return { directory: dirname(path) };
-  if (!doc?.path || doc.readonly || doc.legacy || codaHistoryVersion(doc.bytes) !== undefined) return {};
-  assertHistoryRevision(doc.path, doc.bytes);
-  return { original: doc.path, directory: dirname(doc.path) };
 }
 
 function bindHistory(document: Document, history?: HostHistory, leaf?: string | null, view = document.bytes) {
@@ -74,7 +64,7 @@ function bindHistory(document: Document, history?: HostHistory, leaf?: string | 
     if (document.path) {
       if (document.legacy) {
         if (!holdsSessionFileLock(document.path)) throw historyConflict();
-        writeUpgradedPi(document.path, document.legacy, bytes);
+        writeConvertedHistory(document.path, document.legacy, bytes);
         document.legacy = undefined;
       } else {
         assertHistoryRevision(document.path, document.bytes);
@@ -105,7 +95,14 @@ export function recoverHistoryBeforeWrite(cwd: string, path: string): void {
 
 export function openHistory(cwd: string, path: string): HostHistory {
   historyLocation(cwd, path);
-  recoverHistoryBeforeWrite(cwd, path);
+  try { recoverHistoryBeforeWrite(cwd, path); }
+  catch (error) {
+    if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "HISTORY_READONLY") throw error;
+    const bytes = readHistoryFile(path);
+    const journal = pendingHistory(path);
+    if (!journal) throw historyConflict();
+    return bindHistory({ cwd, path, bytes, readonly: error }, undefined, undefined, pendingView(cwd, bytes, journal));
+  }
   let bytes: Uint8Array;
   try { bytes = readHistoryFile(path); }
   catch (error) {
@@ -115,10 +112,9 @@ export function openHistory(cwd: string, path: string): HostHistory {
   const document: Document = { cwd, path, bytes };
   try {
     const checked = convertedBytes(bytes, cwd);
-    if (oldPiHistory(bytes)) {
-      document.bytes = Buffer.from(encodeHistoryRows(readHistoryRows(checked)));
+    if (checked !== bytes) {
+      document.bytes = checked;
       document.legacy = bytes;
-      return bindHistory(document);
     }
   } catch (error) {
     if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "HISTORY_READONLY") throw error;
@@ -153,7 +149,10 @@ export async function ensureCodacliHistory(history: HostHistory, cwd: string): P
   return withSessionFileLock(path, () => {
     const location = historyLocation(cwd, path);
     if (current && codaHistoryVersion(current.bytes) === 2) {
-      assertHistoryRevision(path, current.bytes);
+      if (current.legacy) {
+        writeConvertedHistory(path, current.legacy, current.bytes);
+        current.legacy = undefined;
+      } else assertHistoryRevision(path, current.bytes);
       return { ...handle, ...location };
     }
     let bytes: Uint8Array;

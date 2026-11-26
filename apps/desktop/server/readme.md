@@ -25,22 +25,20 @@
 
 ## 舊 pi 會話副本轉為 C3 v2
 
-從倉庫根執行 `bun apps/desktop/server/scripts/migratePiCopy.ts <隔離根的絕對路徑> <原檔名.jsonl>`。先建立隔離根內的 `piSource/` 與 `codaOutput/`，前者放入已停止寫入的 **pi v3 普通檔副本**，不使用符號／硬連結。只轉指定的一檔，輸出仍用相同檔名。不要對產品目錄執行，不會載入設定、掃描舊會話或改變目前使用的 pi。
+從倉庫根執行 `bun apps/desktop/server/scripts/migratePiCopy.ts <隔離根的絕對路徑> <原檔名.jsonl>`。先建立隔離根內的 `piSource/` 與 `codaOutput/`，前者放入已停止寫入的 **pi v3 普通檔副本**，不使用符號／硬連結。只轉指定的一檔，輸出仍用相同檔名。不要對產品目錄執行，不會載入設定、掃描舊會話或改變目前使用的會話。
 
 轉換在既有 TS 工作區鎖內檢查完整 UTF-8 JSONL、所有分支／引用、審計與 Unicode 純量，從最終位元組逐列反投影比對後，才排他地原子新建目的檔。成功列出來源及輸出 SHA-256，來源保留供回退；失敗不覆寫任何一方。這把鎖只管同一服務程序，不能取代操作者停止外部寫入。此工具不處理 pi v1/v2、Coda v1 或不支援的角色，不修復損壞資料；歷史 provider、工具宣告與 metadata 不能用於授權或決定執行路由。
 
-## pi 記憶體適配器（C3 v2 子集，非產品切換）
+## 桌面对话内核
 
-受信宿主可從 `src/agent/kernel/pi/memory.ts` 建立 `createPiMemoryAdapter(workspace, cwd, host)`。先核對 `version`，再呼叫 `createSession({workspace,storage:"memory"})`、`run`、`abort(sessionId,runId)` 或 `compact`。每輪僅使用本輪模型、提示詞與工具；依照 C3 的文字／圖片順序送入真正的 pi agent loop，每次工具派發由宿主的 `review(call,signal)` 決定，無審查通道就拒絕。消費者離開不會中止；顯式取消會等待在途工具結束。工具一律串行，包括原產品 Work、Coda、委派及臨時會話。模型由既有桌面路由解析，無自動切換供應商。
-
-此適配器**沒有註冊為完整 kernel**，沒有 UI、HTTP 或設定開關；產品繼續使用原先 pi runtime 與 live 檔。檔案 create 和 resume 明確回 `persistent_session_unavailable`；離線轉檔不能代替 live 恢復。持久化須待受信單一寫入方交付 Coda v2 檔及有效 leaf，再驗證重新開啟、分支、壓縮及續寫。
+Coda、Work 内置 Harness、团队和临时对话通过 `src/agent/kernel/codacli/` 接入 Rust 内核。宿主提供当轮提示词、工具声明与审查；旧会话在同一把会话锁下转换，完整校验后保留原件并发布 Coda v2。无 Rust 宿主时返回“当前设备暂不支持本机对话，请连接电脑后使用”。
 
 ## 模块边界
 
-- AI 傳輸共用 `@coda/contracts/ai` 自有型別與 `@coda/server-kit/ai` 的 `createAiStreams(drivers)`；serverKit 不依賴 pi。桌面 `src/agent/kernel/pi/http.ts` 與 lite 自有 `cloud/piAi.ts` 各提供薄 pi driver，保留 Anthropic、OpenAI 兩協定、附件、payload、fallback 與取消。lite 不匯入桌面源码。產品仍使用 pi，沒有新增內核切換、會話雙寫或新服務。
+- 桌面 Bun 的模型传输由 `utils/ai/modelDrivers.ts` 对接 `@coda/server-kit/ai`，Rust 内核使用受信模型代理。Lite 自行提供协议驱动。
 
-- `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中 Agent 的資源載入器仍由 pi 管理。
-- 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/hostTools.ts` 将 C3 工具接入宿主，`kernel/pi/fileTools.ts` 在会话注册时适配工具定义；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。這不是完整的 C3 會話內核，沒有切換會話檔或設定。
+- `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中會話的資源由宿主提供。
+- 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/hostTools.ts` 将 C3 工具接入宿主，`kernel/codacli/` 在会话注册时适配工具定义；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。
 
 - **调用方**：可由 `src/index.ts` 作为独立服务启动，也可通过 `package.json` 的 `exports`（`./app`、`./remoteConnection`、`./platform`、`./mcp`、`./modules`、`./mobileLink`、`./browser`、`./bot`）被 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 在进程内复用。
 - **依赖的内部包**：`@coda/bot`、`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/mcp`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`、`@coda/teams-scaffold`、`@coda/tool-asset-operator`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。

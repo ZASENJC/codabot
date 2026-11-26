@@ -4,7 +4,7 @@ import type { HostToolDefinition, HostToolExecutionContext, HostToolResult } fro
 import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { hasProductReview, authorizeProductTool, reviewTools } from "@/utils/bot/review";
 import { redactSecrets } from "@/utils/mcp/redaction";
-import type { ToolResultOverride } from "./context";
+import type { ModelOverride } from "./context";
 import { InvalidHostToolResult, prepareHostToolResult, packFinalToolResult, packHostToolResult } from "./toolResult";
 import { channelError, kernelCommand, kernelErrorMessage, type Callback } from "./control";
 
@@ -41,7 +41,7 @@ export function toolDescriptors(tools: Map<string, HostToolDefinition>, names: R
 export function toolCallbacks(input: {
   sessionId: string; runId: string; handle: string; signal: AbortSignal; context: HostToolExecutionContext;
   beforeRequest(signal: AbortSignal, pendingTokens: number, terminate: boolean): Promise<{ kind: "continue" } | { kind: "compact"; instructions: string; tokensBefore: number }>;
-  beforeModel(signal: AbortSignal, terminate: boolean): Promise<ToolResultOverride[] | false>;
+  beforeModel(signal: AbortSignal, terminate: boolean): Promise<ModelOverride[] | false>;
   activeTool(name: string): HostToolDefinition | undefined; fail(cause: unknown): void;
 }) {
   type Permit = { call: Extract<Callback, { call: unknown }>["call"]; tool: HostToolDefinition; invoke: Awaited<ReturnType<typeof authorizeProductTool>> };
@@ -68,7 +68,7 @@ export function toolCallbacks(input: {
       return;
     }
     if (frame.callback === "beforeModel") {
-      let overrides: ToolResultOverride[] | false = false;
+      let overrides: ModelOverride[] | false = false;
       try {
         signal.throwIfAborted();
         batchTermination = [];

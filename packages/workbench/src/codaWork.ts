@@ -1,8 +1,8 @@
 import { useHost } from "./host";
 
-// 内置页使用宿主选中的内核，旧设置 ID 和 piCodingAgent 深链仍可打开它。
+// 保留已保存的内置 Harness ID 与 piCodingAgent 深链。
 export const localHarnesses = [
-  { id: "pi", module: "builtinHarness", label: "Coda 内置 Harness", description: "使用开发者设置选定的对话内核，在当前工程中对话与操作。" },
+  { id: "pi", module: "builtinHarness", label: "Coda 内置 Harness", description: "使用 Coda CLI 内核，在当前工程中对话与操作。" },
   { id: "dsh", module: "deepseekHarness", label: "DeepSeek Harness（DSH）", description: "使用本机安装的 DeepSeek Harness 0.2.x，通过 MCP 连接 Coda Bot。" },
 ] as const;
 export type LocalHarness = typeof localHarnesses[number];
