@@ -2,7 +2,8 @@ import type { HostToolDefinition } from "@coda/agent-kernel";
 import type { HostKernelTool } from "./tools";
 import { t } from "@/lib/i18n";
 
-export { createFileToolSdk, createHostBashTool } from "./pi/fileTools";
+export { createFileToolSdk } from "../tools/fileSdk";
+export { createHostBashTool } from "../tools/shellTool";
 
 export function toHostToolDefinition(tool: HostKernelTool): HostToolDefinition {
   return {
