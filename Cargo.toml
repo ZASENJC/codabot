@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop/shell", "crates/codaContracts", "crates/codaCore", "crates/codaHost", "crates/codaKernel", "crates/codaMobile", "crates/codaPluginHost"]
+members = ["apps/desktop/shell", "crates/codaContracts", "crates/codaCore", "crates/codaHost", "crates/codaKernel", "crates/codaMobile", "crates/codaPluginHost", "crates/codaRuntime"]
 exclude = ["packages/musicAudio"]
 
 [workspace.package]
