@@ -330,10 +330,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 </details>
 
-1. 默认启用 codacli，pi 适配器保留一个版本作为回退。
-2. 下一个版本删除 pi 适配器与 `@earendil-works/pi-*` 依赖，同时结束节点 UMD 的 `legacyNodeAi` 过渡期。
-3. 同步修改第 9 节列出的规范条目。
-4. pi 移除后，[`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的“移除 Bun”重新满足前提。是否推进，须用户另行决定。
+M4 即 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的 N0，用户于 2026-11-26 同意并定下去 Bun 的目标为 N5。原先只能跑 pi 的 Electrobun、独立 Server 与 Docker 版在 N0 一并删除，因此不再保留 pi 回退版本：
+
+1. 默认启用 codacli，并在同一阶段删除 pi 适配器与桌面 Server 的 `@earendil-works/pi-*` 依赖（N0a）。
+2. 结束节点 UMD 的 `legacyNodeAi` 过渡期，线上 Work 的浏览器端 AI 改为自有实现（N0c）。
+3. 没有 Rust 宿主的 Android 暂停本机对话，到 N1 恢复。
+4. 同步修改第 9 节列出的规范条目。
 
 ### 7.5 M5：独立 CLI 分发
 
