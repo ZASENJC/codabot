@@ -25,6 +25,14 @@ export async function createDesktopFrontend(gatewayPort: number) {
   try {
     const vite = await createViteServer({
       root, configFile: resolve(root, "vite.config.ts"), mode: "desktop",
+      plugins: [{
+        name: "desktop-disable-open-in-editor",
+        enforce: "pre",
+        configureServer(server) {
+          // 与 Vite 内置处理器使用完全相同的 Connect 挂载规则，先于它终止请求。
+          server.middlewares.use("/__open-in-editor", (_req, res) => { res.writeHead(403).end(); });
+        },
+      }],
       server: {
         host: "127.0.0.1", middlewareMode: true, cors: false,
         ws: { server: viteSocket, host: "127.0.0.1", clientPort: address.port },

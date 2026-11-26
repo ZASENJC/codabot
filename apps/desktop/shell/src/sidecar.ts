@@ -15,6 +15,7 @@ import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
 import { t } from "@coda/server-kit/i18n";
 import { clipboardPipe } from "./clipboard";
 import { parseProtocolUrl } from "./protocol";
+import saveFile, { selectSaveFile } from "./saveFile";
 import { bindApplyResponse, updaterPipe } from "./updater";
 import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
 import type createDesktopConnection from "./connection";
@@ -199,6 +200,8 @@ const runtime = {
   openUrl,
   updater: await updates.connect(info),
   activateWindow() { send({ type: "activate" }); },
+  selectSaveFile,
+  saveFile,
   readClipboardText: clipboard.readText,
   writeClipboardText: clipboard.writeText,
   async ready(failed = false) {
