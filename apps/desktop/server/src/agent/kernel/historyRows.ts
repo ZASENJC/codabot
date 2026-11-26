@@ -1,6 +1,6 @@
 import type { HostHistoryRow } from "@coda/agent-kernel";
-import { projectSession } from "./pi/projection";
-import { piVersion, upgradePiRows } from "./pi/legacy";
+import { projectSession } from "./legacyPi/projection";
+import { piVersion, upgradePiRows } from "./legacyPi/legacy";
 import { readCodaSession } from "./sessionFile";
 
 export function historyHeader(input: Uint8Array): Record<string, unknown> | undefined {

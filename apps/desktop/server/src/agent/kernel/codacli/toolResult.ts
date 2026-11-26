@@ -4,11 +4,11 @@ import { z } from "zod";
 import { kernelJsonSchema, prepareKernelToolResult } from "@coda/contracts/kernelEvent";
 import type { HostToolResult } from "@coda/agent-kernel";
 import { redactSecrets, redactToolOutput } from "@/utils/mcp/redaction";
-import { piUsage } from "../pi/audit";
+import { usageSchema } from "../usage";
 
 // C3 由 details 保存宿主扩展；插件自己的同名字段总是再包一层，回读时只解一层。
 const extraResult = z.strictObject({ codaHostToolResult: z.literal(1), details: kernelJsonSchema,
-  usage: piUsage.optional(), structuredContent: kernelJsonSchema.optional(),
+  usage: usageSchema.optional(), structuredContent: kernelJsonSchema.optional(),
   images: z.array(z.strictObject({ index: z.int().nonnegative(), reference: z.unknown() })).max(1024).optional() });
 
 export class InvalidHostToolResult extends Error {}
@@ -50,14 +50,15 @@ export function packHostToolResult(value: HostToolResult) { return packResult(va
 function packResult(value: HostToolResult, images?: SavedImage[]) {
   const result = prepareHostToolResult(value);
   const details = result.details;
-  const extended = images !== undefined || result.usage !== undefined || result.structuredContent !== undefined
+  const extended = images !== undefined || result.usage !== undefined
     || typeof details === "object" && details !== null && Object.hasOwn(details, "codaHostToolResult");
   try {
+    // pi 的 afterToolCall 替换正文后只保存 content。旧信封仍按原格式解包。
+    if (result.structuredContent !== undefined) kernelJsonSchema.parse(result.structuredContent);
     return prepareKernelToolResult({
       content: result.content.map(part => part.type === "text" ? { type: "text", text: part.text } : part),
       details: extended ? { codaHostToolResult: 1, details, ...(images ? { images } : {}),
-        ...(result.usage === undefined ? {} : { usage: piUsage.parse(result.usage) }),
-        ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }) } : details,
+        ...(result.usage === undefined ? {} : { usage: usageSchema.parse(result.usage) }) } : details,
       ...(result.isError === undefined ? {} : { isError: result.isError }),
     });
   } catch {

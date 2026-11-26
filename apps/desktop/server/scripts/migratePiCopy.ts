@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { lstat, readFile, realpath, writeAtomic } from "@coda/file";
 import { normalizeWorkspacePath } from "@coda/server-kit/files";
 import { withWorkspaceFileLock } from "../src/utils/workspace/locks";
-import { convertPiSession } from "../src/agent/kernel/pi/convert";
+import { convertPiSession } from "../src/agent/kernel/legacyPi/convert";
 
 // 只由操作者提供已停寫、只含副本的隔離根。不得掃描或原地升級產品的 .agent/sessions。
 export async function migratePiCopy(root: string, file: string) {

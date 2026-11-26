@@ -1,29 +1,13 @@
 import { join } from "node:path";
 import { createAgentSession, DefaultResourceLoader, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
-import type { HostAgentSession, HostHistory, HostHistoryMessage, HostModelBinding, HostPromptContext, HostToolDefinition } from "@coda/agent-kernel";
-import type { loadAgentSkills } from "@/agent/skills";
+import type { HostAgentSession, HostHistoryMessage } from "@coda/agent-kernel";
+import type { SessionOptions } from "../sessionOptions";
 import { createCodaExtension } from "./extension";
 import { unwrapHistory } from "./history";
 import { unwrapPiModel } from "./model";
 import { configurePiRequests } from "./requests";
 import { toPiToolDefinition } from "./fileTools";
 
-export type SessionOptions = {
-  clientId?: string;
-  localOwner?: boolean;
-  question?: import("@coda/tools-scaffold/runtime").QuestionContext;
-  onFallback?: (reason: string) => void;
-  cwd: string;
-  history: HostHistory;
-  binding: HostModelBinding;
-  tools: HostToolDefinition[];
-  resources: HostPromptContext & { skills?: () => ReturnType<typeof loadAgentSkills> };
-  signal?: AbortSignal;
-  compaction?: false;
-  steerAll?: boolean;
-  stopAfterTurn?: () => boolean;
-  requestActivity?: { begin(signal?: AbortSignal): Promise<void>; end(): void };
-};
 
 function configureTurn(session: AgentSession, { steerAll, stopAfterTurn, requestActivity, compaction }: SessionOptions) {
   if (steerAll) session.agent.steeringMode = "all";
@@ -53,10 +37,6 @@ function configureTurn(session: AgentSession, { steerAll, stopAfterTurn, request
   };
 }
 
-export function projectedMessages(history: HostHistory): HostHistoryMessage[] {
-  return unwrapHistory(history).buildSessionContext().messages;
-}
-
 export async function createPiSession(options: SessionOptions): Promise<HostAgentSession> {
   const { cwd, history, binding, resources, tools } = options;
   const agentDir = join(cwd, ".agent");
@@ -74,7 +54,7 @@ export async function createPiSession(options: SessionOptions): Promise<HostAgen
   const model = await unwrapPiModel(binding);
   options.signal?.throwIfAborted();
   const { session } = await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader,
-    ...model, sessionManager: unwrapHistory(history),
+    ...model, sessionManager: unwrapHistory(history, cwd),
     tools: tools.map(tool => tool.name), customTools: tools.map(toPiToolDefinition),
   });
   configurePiRequests(session);
