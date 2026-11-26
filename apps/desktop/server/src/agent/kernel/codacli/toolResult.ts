@@ -50,14 +50,15 @@ export function packHostToolResult(value: HostToolResult) { return packResult(va
 function packResult(value: HostToolResult, images?: SavedImage[]) {
   const result = prepareHostToolResult(value);
   const details = result.details;
-  const extended = images !== undefined || result.usage !== undefined || result.structuredContent !== undefined
+  const extended = images !== undefined || result.usage !== undefined
     || typeof details === "object" && details !== null && Object.hasOwn(details, "codaHostToolResult");
   try {
+    // pi 的 afterToolCall 替换正文后只保存 content。旧信封仍按原格式解包。
+    if (result.structuredContent !== undefined) kernelJsonSchema.parse(result.structuredContent);
     return prepareKernelToolResult({
       content: result.content.map(part => part.type === "text" ? { type: "text", text: part.text } : part),
       details: extended ? { codaHostToolResult: 1, details, ...(images ? { images } : {}),
-        ...(result.usage === undefined ? {} : { usage: usageSchema.parse(result.usage) }),
-        ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }) } : details,
+        ...(result.usage === undefined ? {} : { usage: usageSchema.parse(result.usage) }) } : details,
       ...(result.isError === undefined ? {} : { isError: result.isError }),
     });
   } catch {
