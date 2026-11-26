@@ -202,7 +202,7 @@ export async function run(
       });
       if (!file.isFile()) throw Object.assign(new Error("会话必须是普通文件"), { status: 400 });
     }
-    const history = newHistory ?? openHistory(cwd, sessionPath!, sessionsDir);
+    const history = newHistory ?? openHistory(cwd, sessionPath!);
     const file = basename(history.getSessionFile()!);
     const parentFile = getParentSessionFile(history);
     const child = getSubAgentInfo(history)?.data;
