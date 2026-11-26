@@ -1,0 +1,109 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    Auto,
+    Ask,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BuiltinKind {
+    Tool,
+    Node,
+    Ext,
+    Skill,
+    Agent,
+}
+
+/// 宿主逐调用从当前设置、工作区与受信登记表装配；未取得任何一项都须中止审查。
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedReviewContext {
+    pub mode: PermissionMode,
+    pub workspace: Option<String>,
+    pub home: String,
+    pub protectedPluginPaths: Vec<String>,
+    pub isBuiltinTeamContext: bool,
+    pub readonlyOperations: BTreeSet<String>,
+    pub builtinNames: BTreeMap<BuiltinKind, BTreeSet<String>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewInput {
+    pub name: String,
+    pub params: Map<String, Value>,
+    // JSON 只能描述待审调用。权限、内置项和保护路径须由 Rust 另行传入。
+    #[serde(skip)]
+    pub context: Option<TrustedReviewContext>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct ReviewRequest<'a> {
+    pub name: &'a str,
+    pub params: &'a Map<String, Value>,
+    #[serde(flatten)]
+    pub context: &'a TrustedReviewContext,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "Value", into = "Value")]
+pub enum ReviewDecision {
+    Allow,
+    Ask { reason: String },
+    RequireConfirmation { reason: String },
+    Blocked { reason: String },
+}
+
+impl TryFrom<Value> for ReviewDecision {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        let Value::Object(mut fields) = value else {
+            return Err("审查结果必须是对象");
+        };
+        match fields.remove("allow") {
+            Some(Value::Bool(true)) if fields.is_empty() => Ok(Self::Allow),
+            Some(Value::Bool(false)) => {
+                let Some(Value::String(reason)) = fields.remove("reason") else {
+                    return Err("需授权或拦截时必须说明原因");
+                };
+                if reason.trim().is_empty() {
+                    return Err("审查原因不能为空");
+                }
+                let blocked = fields.remove("blocked");
+                let confirm = fields.remove("requireConfirmation");
+                if !fields.is_empty() {
+                    return Err("审查结果含未知字段");
+                }
+                match (blocked, confirm) {
+                    (None, None) => Ok(Self::Ask { reason }),
+                    (Some(Value::Bool(true)), None) => Ok(Self::Blocked { reason }),
+                    (None, Some(Value::Bool(true))) => Ok(Self::RequireConfirmation { reason }),
+                    _ => Err("审查结果的拦截与授权标志无效"),
+                }
+            }
+            _ => Err("审查结果的放行变体无效"),
+        }
+    }
+}
+
+impl From<ReviewDecision> for Value {
+    fn from(value: ReviewDecision) -> Self {
+        match value {
+            ReviewDecision::Allow => json!({"allow": true}),
+            ReviewDecision::Ask { reason } => json!({"allow": false, "reason": reason}),
+            ReviewDecision::RequireConfirmation { reason } => {
+                json!({"allow": false, "reason": reason, "requireConfirmation": true})
+            }
+            ReviewDecision::Blocked { reason } => {
+                json!({"allow": false, "reason": reason, "blocked": true})
+            }
+        }
+    }
+}

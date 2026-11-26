@@ -9,10 +9,11 @@ async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["json"] }
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["gateway"] }
+coda-plugin-host = { path = "../codaPluginHost" }
 futures-util = "0.3"
 http-body-util = "0.1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
