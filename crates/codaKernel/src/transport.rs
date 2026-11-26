@@ -34,24 +34,24 @@ use zeroize::Zeroizing;
 type Emit<'a> = dyn Fn(ModelDelta) -> Result<()> + Send + Sync + 'a;
 
 /// 只能由已核验工程、目录和接力上下文的宿主构造。协议和模型能力均来自该目录项。
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DesktopModelGrant {
-    modelId: String,
-    protocol: ModelProtocol,
-    streaming: bool,
-    toolCalls: bool,
+    pub modelId: String,
+    pub protocol: ModelProtocol,
+    pub streaming: bool,
+    pub toolCalls: bool,
     #[serde(default)]
-    vision: bool,
-    reasoningLevels: Vec<RunOptionsThinkingLevel>,
-    contextWindow: usize,
-    maxOutputTokens: usize,
-    target: Target,
+    pub vision: bool,
+    pub reasoningLevels: Vec<RunOptionsThinkingLevel>,
+    pub contextWindow: usize,
+    pub maxOutputTokens: usize,
+    pub target: Target,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum Target {
+pub enum Target {
     Online {
         tenant: String,
         epoch: String,
@@ -74,6 +74,12 @@ pub struct DesktopModelProxy {
 }
 
 impl DesktopModelProxy {
+    /// 原生回合的代理只在进程内调用，路由与令牌由同一宿主一次性装配。
+    pub fn inProcess(build: impl FnOnce(String) -> Router) -> Self {
+        let token = Arc::new(Zeroizing::new(Uuid::new_v4().to_string()));
+        Self::new(build(token.to_string()), token)
+    }
+
     pub fn new(router: Router, token: Arc<Zeroizing<String>>) -> Self {
         Self { router, token }
     }

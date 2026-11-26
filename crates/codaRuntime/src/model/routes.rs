@@ -1,0 +1,354 @@
+use super::*;
+use coda_core::offlineProviders::{OfflineModelType, OfflineProviderProtocol};
+use serde::Deserialize;
+use serde_json::Value;
+
+impl ModelAuthority {
+    pub(super) async fn resolve(
+        &self,
+        pick: &ModelSelection,
+        inputs: &dyn ModelInputs,
+    ) -> Result<ResolvedModel> {
+        ensure!(
+            !pick.project.projectId.is_empty()
+                && pick.project.userId.is_some() == pick.project.siteId.is_some(),
+            ModelError::Conflict
+        );
+        if let Some(provider) = &pick.customProviderId {
+            ensure!(pick.device == DeviceAccess::LocalOwner, ModelError::Denied);
+            ensure!(
+                !provider.is_empty()
+                    && provider.encode_utf16().count() <= 64
+                    && !provider.contains([':', ','])
+                    && !provider.chars().any(char::is_whitespace),
+                ModelError::Invalid
+            );
+            let id = if pick.modelId.starts_with("custom:") {
+                pick.modelId
+                    .strip_prefix(&format!("custom:{provider}:"))
+                    .ok_or(ModelError::Conflict)?
+            } else {
+                &pick.modelId
+            };
+            ensure!(
+                !id.is_empty() && !id.contains(',') && !id.chars().any(char::is_whitespace),
+                ModelError::Invalid
+            );
+            return if provider == "magpie" {
+                self.magpie(id, inputs)
+            } else {
+                self.custom(provider, id, inputs).await
+            };
+        }
+        ensure!(
+            !pick.modelId.starts_with("custom:") && !pick.modelId.is_empty(),
+            ModelError::Denied
+        );
+        self.online(pick, inputs).await
+    }
+    async fn online(
+        &self,
+        pick: &ModelSelection,
+        inputs: &dyn ModelInputs,
+    ) -> Result<ResolvedModel> {
+        let project = &pick.project;
+        ensure!(
+            !project.cloud || project.siteId.is_some(),
+            ModelError::Denied
+        );
+        let tenant = if project.cloud { project.siteId } else { None };
+        let current = self.account.listGatewayModels(tenant, true).await?;
+        ensure!(
+            current.stale != Some(true),
+            KernelError("MODEL_GATEWAY_UNAVAILABLE")
+        );
+        let snap = current.snapshot;
+        ensure!(
+            snap.issuer == self.account.issuer()
+                && current.user.id == snap.userId
+                && current.user.tenant == snap.tenant,
+            ModelError::Denied
+        );
+        ensure!(
+            !project.cloud
+                || (project.userId.as_ref() == Some(&snap.userId)
+                    && project.siteId == Some(snap.tenant)),
+            ModelError::Conflict
+        );
+        let id = &pick.modelId;
+        ensure!(
+            current.modelIds.contains(id) && !isEmbedding(id),
+            ModelError::Denied
+        );
+        let meta = current.modelMetadata.get(id).ok_or(ModelError::Protocol)?;
+        let spec: TextSpec =
+            serde_json::from_value(meta["modelSpec"].clone()).map_err(|_| ModelError::Protocol)?;
+        ensure!(
+            spec.id == *id
+                && spec.kind == "text"
+                && spec.protocol == "openaiChatCompletions"
+                && spec.streaming,
+            ModelError::Denied
+        );
+        let upstream = meta["upstreamModelId"].as_str().unwrap_or(id);
+        let official = inputs.official(upstream);
+        let declared = meta["supportedProtocols"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(openAiProtocol)
+            .collect::<Vec<_>>();
+        let preferred = openAiProtocol(&meta["preferredProtocol"])
+            .or(official.preferred)
+            .unwrap_or(ModelProtocol::OpenAiCompletions);
+        let protocol = chooseOpenAi(&declared, preferred, inputs.observedOpenAi(id));
+        let model = ModelDescription {
+            modelId: id.clone(),
+            protocol,
+            vision: true,
+            toolCalls: spec.toolCalls,
+            reasoningLevels: levels(spec.reasoningLevels, &official),
+            contextWindow: positive(spec.contextWindow.or(official.contextWindow), 262144)?,
+            maxOutputTokens: positive(official.maxOutputTokens.or(spec.maxOutputTokens), 32768)?,
+        };
+        let target = Target::Online {
+            tenant: snap.tenant.asStr().into(),
+            epoch: snap.epoch.to_string(),
+        };
+        let identity = Identity::Account {
+            snapshot: snap,
+            upstream: upstream.into(),
+            group: meta["group"].as_str().map(str::to_owned),
+        };
+        Ok(resolved(model, target, identity, upstream, None))
+    }
+    async fn custom(
+        &self,
+        provider: &str,
+        id: &str,
+        inputs: &dyn ModelInputs,
+    ) -> Result<ResolvedModel> {
+        let view = self
+            .providers
+            .list()
+            .await?
+            .into_iter()
+            .find(|p| p.id == provider && p.enabled)
+            .ok_or(ModelError::Denied)?;
+        let entry = view
+            .models
+            .iter()
+            .find(|m| {
+                m.id == id && m.modelType == OfflineModelType::Text && m.streaming != Some(false)
+            })
+            .ok_or(ModelError::Denied)?;
+        let official = inputs.official(id);
+        let key = format!("custom:{provider}:{id}");
+        let observed = inputs.providerCatalog(provider, &view.baseUrl, view.updatedAt, id);
+        ensure!(
+            observed.supportedProtocols.iter().all(|p| matches!(
+                p,
+                ModelProtocol::OpenAiCompletions | ModelProtocol::OpenAiResponses
+            )),
+            ModelError::Protocol
+        );
+        let protocol = match view.protocol {
+            OfflineProviderProtocol::Openai => chooseOpenAi(
+                &observed.supportedProtocols,
+                official
+                    .preferred
+                    .unwrap_or(ModelProtocol::OpenAiCompletions),
+                inputs.observedOpenAi(&key),
+            ),
+            OfflineProviderProtocol::OpenaiCompletions => ModelProtocol::OpenAiCompletions,
+            OfflineProviderProtocol::OpenaiResponses => ModelProtocol::OpenAiResponses,
+            OfflineProviderProtocol::Anthropic => ModelProtocol::AnthropicMessages,
+        };
+        let declared = match &entry.reasoningLevels {
+            Some(levels) => levels
+                .iter()
+                .map(|s| s.parse())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| ModelError::Invalid)?,
+            None => observed.reasoningLevels,
+        };
+        let model = ModelDescription {
+            modelId: key,
+            protocol,
+            vision: false,
+            toolCalls: entry.toolCalls.unwrap_or(true),
+            reasoningLevels: levels(declared, &official),
+            contextWindow: positive(
+                number(entry.contextWindow)?.or(official.contextWindow),
+                262144,
+            )?,
+            maxOutputTokens: positive(
+                number(entry.maxOutputTokens)?.or(official.maxOutputTokens),
+                32768,
+            )?,
+        };
+        let target = Target::Custom {
+            providerId: provider.into(),
+            deviceAccess: "localOwner".into(),
+        };
+        let identity = Identity::Provider {
+            id: provider.into(),
+            endpoint: view.baseUrl.clone(),
+            createdAt: view.createdAt,
+            updatedAt: view.updatedAt,
+        };
+        Ok(resolved(model, target, identity, id, Some(view)))
+    }
+    fn magpie(&self, id: &str, inputs: &dyn ModelInputs) -> Result<ResolvedModel> {
+        let source = self
+            .bridgeHomes
+            .iter()
+            .find_map(|home| MagpieBridge::readHome(home, id, &self.appVersion).transpose())
+            .transpose()?
+            .ok_or(ModelError::Conflict)?;
+        let bridge = source.bridge;
+        let entry = source.model;
+        let official = inputs.official(id);
+        let key = format!("custom:magpie:{id}");
+        let preferred = if entry.declaresBothOpenAi() {
+            ModelProtocol::OpenAiResponses
+        } else {
+            official
+                .preferred
+                .unwrap_or(ModelProtocol::OpenAiCompletions)
+        };
+        let protocol = entry.protocol(chooseOpenAi(&[], preferred, inputs.observedOpenAi(&key)))?;
+        let contextWindow = positive(entry.contextWindow.or(official.contextWindow), 262144)?;
+        let mut declared = Vec::new();
+        for raw in &entry.efforts {
+            let effort = raw.trim().to_ascii_lowercase();
+            if let Ok(level) = (if effort == "none" { "off" } else { &effort }).parse()
+                && !declared.contains(&level)
+            {
+                declared.push(level)
+            }
+        }
+        let model = ModelDescription {
+            modelId: key,
+            protocol,
+            vision: entry.vision == Some(true),
+            toolCalls: true,
+            contextWindow,
+            maxOutputTokens: positive(entry.maxOutputTokens.or(official.maxOutputTokens), 16384)?
+                .min(contextWindow),
+            reasoningLevels: levels(declared, &official),
+        };
+        let target = Target::Magpie {
+            providerId: "magpie".into(),
+            deviceAccess: "localOwner".into(),
+            bridge: bridge.clone(),
+        };
+        Ok(resolved(
+            model,
+            target,
+            Identity::Magpie {
+                bridge,
+                directoryId: source.directoryId,
+            },
+            id,
+            None,
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+struct TextSpec {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    protocol: String,
+    streaming: bool,
+    toolCalls: bool,
+    contextWindow: Option<usize>,
+    maxOutputTokens: Option<usize>,
+    #[serde(default)]
+    reasoningLevels: Vec<RunOptionsThinkingLevel>,
+}
+fn isEmbedding(id: &str) -> bool {
+    let id = id.trim().to_ascii_lowercase();
+    !id.contains("rerank")
+        && (id.contains("embed")
+            || id.starts_with("voyage-")
+            || ["bge-", "gte-", "e5-"].iter().any(|p| {
+                id.starts_with(p)
+                    || ['/', '_', '-']
+                        .iter()
+                        .any(|prefix| id.contains(&format!("{prefix}{p}")))
+            }))
+}
+fn openAiProtocol(v: &Value) -> Option<ModelProtocol> {
+    match v.as_str()? {
+        "openai-completions" => Some(ModelProtocol::OpenAiCompletions),
+        "openai-responses" => Some(ModelProtocol::OpenAiResponses),
+        _ => None,
+    }
+}
+fn chooseOpenAi(
+    declared: &[ModelProtocol],
+    preferred: ModelProtocol,
+    observed: Option<ModelProtocol>,
+) -> ModelProtocol {
+    observed
+        .into_iter()
+        .chain([preferred])
+        .find(|p| {
+            matches!(
+                p,
+                ModelProtocol::OpenAiCompletions | ModelProtocol::OpenAiResponses
+            ) && (declared.is_empty() || declared.contains(p))
+        })
+        .or_else(|| declared.first().copied())
+        .unwrap_or(ModelProtocol::OpenAiCompletions)
+}
+fn number(n: Option<u64>) -> Result<Option<usize>> {
+    Ok(n.map(usize::try_from).transpose()?)
+}
+fn positive(n: Option<usize>, default: usize) -> Result<usize> {
+    let v = n.unwrap_or(default);
+    ensure!(v > 0, ModelError::Invalid);
+    Ok(v)
+}
+fn levels(
+    declared: Vec<RunOptionsThinkingLevel>,
+    defaults: &CatalogDefaults,
+) -> Vec<RunOptionsThinkingLevel> {
+    if !declared.is_empty() {
+        return declared;
+    }
+    if !defaults.reasoningLevels.is_empty() {
+        return defaults.reasoningLevels.clone();
+    }
+    use RunOptionsThinkingLevel::*;
+    vec![Low, Medium, High]
+}
+fn resolved(
+    model: ModelDescription,
+    target: Target,
+    identity: Identity,
+    upstream: &str,
+    provider: Option<OfflineProviderView>,
+) -> ResolvedModel {
+    let grant = DesktopModelGrant {
+        modelId: model.modelId.clone(),
+        protocol: model.protocol,
+        streaming: true,
+        toolCalls: model.toolCalls,
+        vision: model.vision,
+        reasoningLevels: model.reasoningLevels.clone(),
+        contextWindow: model.contextWindow,
+        maxOutputTokens: model.maxOutputTokens,
+        target,
+    };
+    ResolvedModel {
+        description: model,
+        identity,
+        grant,
+        upstream: upstream.into(),
+        provider,
+    }
+}
