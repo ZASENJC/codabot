@@ -493,6 +493,16 @@ impl ScopedFiles {
         Ok(result?)
     }
 
+    /// 只检查 mkdir 所需的父目录是否已经存在，不枚举子项，也不持有整棵目录的锁。
+    /// 随后的写入仍在锁内从同一目录句柄重新走一遍路径。
+    pub fn directoryExists(&self, relative: &str) -> Result<bool, StorageError> {
+        match descend(&self.dir, &components(relative)?) {
+            Ok(_) => Ok(true),
+            Err(e) if e.code() == "ENOENT" => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn mkdir(&self, relative: &str, recursive: bool) -> Result<(), StorageError> {
         let parts = components(relative)?;
         if parts.is_empty() {

@@ -14,13 +14,35 @@ coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "offlineProviders", "storage"] }
 coda-kernel = { path = "../codaKernel" }
 coda-plugin-host = { path = "../codaPluginHost" }
+dunce = "1"
+encoding_rs = "0.8"
 futures-util = "0.3"
 http-body-util = "0.1"
+icu_normalizer = "2"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 parking_lot = "0.12"
+regex = "1"
+ring = "0.17"
+rquickjs = "0.12"
+rusqlite = { version = "0.37", features = ["bundled"] }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+serde_yaml_ng = "0.10"
 sha2 = "0.10"
+similar = "2.7"
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+coda-core = { path = "../codaCore", features = ["supervisor"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Pipes", "Win32_System_Threading"] }

@@ -300,6 +300,31 @@ fn matchesAny(patterns: &[CompiledPattern], pathSegs: &[String]) -> bool {
     patterns.iter().any(|p| matchPathSegments(p, pathSegs))
 }
 
+/// 编译一次供工作区 glob 和 grep 在同一次遍历中复用。
+pub struct PathPattern {
+    patterns: Vec<CompiledPattern>,
+    basenameOnly: bool,
+}
+
+impl PathPattern {
+    pub fn new(pattern: &str) -> Result<Self, StorageError> {
+        Ok(Self {
+            patterns: compilePattern(pattern)?,
+            basenameOnly: !pattern.contains('/'),
+        })
+    }
+
+    pub fn matches(&self, relative: &str) -> bool {
+        let relative = if self.basenameOnly {
+            relative.rsplit('/').next().unwrap_or(relative)
+        } else {
+            relative
+        };
+        let segments = relative.split('/').map(str::to_owned).collect::<Vec<_>>();
+        matchesAny(&self.patterns, &segments)
+    }
+}
+
 struct WalkFrame {
     dir: Dir,
     relSegs: Vec<String>,

@@ -1,4 +1,4 @@
-//! Cross-platform process group (Unix) and Job Object (Windows) containment for the Bun sidecar.
+//! sidecar 与原生终端使用独立的 Unix 进程组或 Windows Job。
 #![allow(non_snake_case, non_upper_case_globals)]
 use std::{
     io,
@@ -9,6 +9,128 @@ use std::{
 pub struct Group(i32, tempfile::TempDir);
 #[cfg(windows)]
 pub struct Group(std::os::windows::io::OwnedHandle);
+
+/// 每次命令独占一个进程组或 Job。Unix 守护群长同时负责宿主异常退出时的清理。
+pub struct ShellChild {
+    child: Child,
+    reaped: bool,
+    #[cfg(unix)]
+    guard: Child,
+    #[cfg(windows)]
+    job: Group,
+}
+
+impl ShellChild {
+    /// Windows 返回的主线程仍然挂起，调用方须在 Job 接管后恢复它。
+    pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::{os::unix::process::CommandExt, process::Stdio};
+            // 私有管道的唯一写端在宿主，正常收尾或宿主被 SIGKILL 都会触发 EOF。
+            // 固定脚本只向自己的进程组发信号，既不解析用户命令，也不依赖 PID 文件。
+            let mut guard = Command::new("/bin/sh")
+                .args(["-c", "IFS= read -r line; kill -KILL 0"])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()?;
+            match command.process_group(guard.id() as i32).spawn() {
+                Ok(child) => Ok(Self {
+                    child,
+                    guard,
+                    reaped: false,
+                }),
+                Err(error) => {
+                    // wait 先关闭 guard.stdin，启动失败也要回收群长。
+                    guard.wait()?;
+                    Err(error)
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+            let (child, job) = Group::spawnInJob(command, CREATE_SUSPENDED)?;
+            Ok(Self {
+                child,
+                reaped: false,
+                job,
+            })
+        }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn exited(&mut self) -> io::Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
+
+    fn stop(&mut self) -> io::Result<std::process::ExitStatus> {
+        #[cfg(unix)]
+        {
+            // 群长仍由本次调用持有，PGID 不会复用。单次 SIGKILL 也不会让守护停在 SIGSTOP。
+            let signal = Group::signal(self.guard.id() as i32, libc::SIGKILL);
+            // Darwin 对仅剩僵尸的组回 EPERM。核实 Bash 和守护均已退出后，finish 仍只读探测整组。
+            #[cfg(target_os = "macos")]
+            if matches!(&signal, Err(error) if error.raw_os_error() == Some(libc::EPERM))
+                && let Some(status) = self.child.try_wait()?
+                && self.guard.try_wait()?.is_some()
+            {
+                self.reaped = true;
+                return Ok(status);
+            }
+            signal?;
+        }
+        #[cfg(windows)]
+        self.job.terminate()?;
+        let status = self.child.wait()?;
+        #[cfg(unix)]
+        self.guard.wait()?;
+        self.reaped = true;
+        Ok(status)
+    }
+
+    /// 正常退出也清理后台后代；回收群长后仅探测，不再按数字 PID 发送终止信号。
+    pub fn finish(mut self) -> io::Result<std::process::ExitStatus> {
+        use std::time::{Duration, Instant};
+        #[cfg(unix)]
+        let id = self.guard.id() as i32;
+        let status = self.stop()?;
+        let until = Instant::now() + Duration::from_secs(4);
+        loop {
+            #[cfg(unix)]
+            let active = match Group::signal(id, 0) {
+                Ok(active) => active,
+                Err(e) if e.raw_os_error() == Some(libc::EPERM) => true,
+                Err(e) => return Err(e),
+            };
+            #[cfg(windows)]
+            let active = self.job.active()?;
+            if !active {
+                return Ok(status);
+            }
+            if Instant::now() >= until {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "终端命令或其后代尚未退出",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for ShellChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.stop();
+        }
+    }
+}
 
 #[cfg(unix)]
 impl Group {
@@ -110,6 +232,10 @@ impl Group {
 #[cfg(windows)]
 impl Group {
     pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        Self::spawnInJob(command, 0)
+    }
+
+    fn spawnInJob(command: &mut Command, flags: u32) -> io::Result<(Child, Self)> {
         use std::{
             mem::{size_of_val, zeroed},
             os::windows::{
@@ -137,8 +263,8 @@ impl Group {
         {
             return Err(io::Error::last_os_error());
         }
-        // Bun 在讀到私有 boot 幀之前不啟動服務或執行工作。
-        let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
+        // sidecar 等待私有 boot 帧；原生 shell 以挂起状态加入 Job，随后才运行用户命令。
+        let mut child = command.creation_flags(CREATE_NO_WINDOW | flags).spawn()?;
         if unsafe { AssignProcessToJobObject(raw, child.as_raw_handle() as _) } == 0 {
             let error = io::Error::last_os_error();
             child.kill()?;
