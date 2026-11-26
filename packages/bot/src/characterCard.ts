@@ -88,12 +88,15 @@ async function decompressBytes(compressed: Uint8Array, format: "deflate" | "defl
   return merged;
 }
 
-async function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
+// 浏览器与 Bun 使用 Web Streams；内置策略的 QuickJS 宿主注入同样有 2 MiB 上限的内存解码器。
+type Inflate = (compressed: Uint8Array, format: "deflate" | "deflate-raw") => Uint8Array | Promise<Uint8Array>;
+
+async function inflateZlib(compressed: Uint8Array, inflate: Inflate): Promise<Uint8Array> {
   try {
-    return await decompressBytes(compressed, "deflate");
+    return await inflate(compressed, "deflate");
   } catch (error) {
     if (error instanceof Error && error.message.includes("超出安全上限")) throw error;
-    return decompressBytes(compressed, "deflate-raw");
+    return inflate(compressed, "deflate-raw");
   }
 }
 
@@ -115,6 +118,7 @@ function decodeCardPayloadText(raw: string): string {
 
 export async function extractPngCardPayload(
   bytes: Uint8Array,
+  inflate: Inflate = decompressBytes,
 ): Promise<{ keyword: "ccv3" | "chara"; jsonText: string }> {
   if (bytes.byteLength > maxCharacterCardBytes) {
     throw new Error("角色卡文件不能超过 20MB");
@@ -182,7 +186,7 @@ export async function extractPngCardPayload(
   }
   const rawPayload = chosen.kind === "latin1"
     ? decodeLatin1(chosen.body)
-    : decoder.decode(chosen.compressed ? await inflateZlib(chosen.body) : chosen.body);
+    : decoder.decode(chosen.compressed ? await inflateZlib(chosen.body, inflate) : chosen.body);
   return { keyword: chosenKeyword, jsonText: decodeCardPayloadText(rawPayload) };
 }
 
@@ -363,6 +367,7 @@ export function replaceCardMacros(
 export async function parseCharacterCard(
   input: string | Uint8Array,
   fileName?: string,
+  inflate: Inflate = decompressBytes,
 ): Promise<ParsedCharacterCard> {
   const lowerName = fileName?.toLowerCase().trim() ?? "";
   if (input instanceof Uint8Array) {
@@ -370,7 +375,7 @@ export async function parseCharacterCard(
       throw new Error("角色卡文件不能超过 20MB");
     }
     if (isPngBytes(input) || lowerName.endsWith(".png")) {
-      const { keyword, jsonText } = await extractPngCardPayload(input);
+      const { keyword, jsonText } = await extractPngCardPayload(input, inflate);
       let parsedJson: unknown;
       try {
         parsedJson = JSON.parse(jsonText);

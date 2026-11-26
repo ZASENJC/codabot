@@ -1,0 +1,409 @@
+//! 只装配描述符。每个候选项的来源、插件实例和状态由宿主注册，策略返回的名字只能收窄这份注册。
+#![allow(non_snake_case)]
+
+mod entries;
+mod groups;
+use crate::policy::{BotPolicy, SenderTool};
+use crate::profile::{BotChannel, BotSeat, Entry, MemberTurn, Profile, Workbench};
+use coda_contracts::ToolDescriptor;
+use coda_plugin_host::{Cancellation, PluginError, Result};
+pub use entries::{McpTools, SingleReference, TeamMember, mcpTools, singleAgentTools, teamTools};
+pub use groups::{RunTarget, RunTools, ToolChange, ToolGroup, ToolSnapshot, loadedToolGroups};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotToolPolicy {
+    pub botToolGroups: Vec<ToolGroup>,
+    pub builtinToolPlugins: BTreeMap<String, Vec<String>>,
+    pub coreBotToolPlugins: Vec<String>,
+    pub exclusiveBotToolPlugins: Vec<String>,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Bindings {
+    /// None 表示使用所有已启用插件，Some(空集) 只保留核心插件。
+    pub tools: Option<BTreeSet<String>>,
+    pub exclusiveClaimedByOthers: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Plugin(String),
+    /// 已按 Coda / Work 的 MCP 服务器配置取得的目录。
+    ExternalMcp {
+        enabled: bool,
+        codaEnabled: bool,
+    },
+    Host,
+    /// MCP 的 target 包装和独立管理工具，由该入口登记。
+    Mcp,
+    /// 临时会话自己的页面回调，永远不能按名字转为宿主执行器。
+    Client,
+    TeamPlugin(String),
+    Team,
+    LoadTools,
+}
+
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub source: Source,
+    pub descriptor: ToolDescriptor,
+    pub guidelines: Vec<String>,
+}
+
+impl Registration {
+    pub fn name(&self) -> &str {
+        self.descriptor.name.as_str()
+    }
+
+    /// 对应 withToolRules；插件说明排在该工具自带的规则之前。
+    fn withRules(&self, pluginPrompt: Option<&str>) -> Self {
+        let mut seen = HashSet::new();
+        let rules: Vec<_> = pluginPrompt
+            .into_iter()
+            .chain(self.guidelines.iter().map(String::as_str))
+            .map(trimJs)
+            .filter(|s| !s.is_empty() && seen.insert(*s))
+            .collect();
+        let mut tool = self.clone();
+        if !rules.is_empty() {
+            tool.descriptor.description = format!(
+                "{}\n\nRules:\n- {}",
+                trimJs(&tool.descriptor.description),
+                rules.join("\n- ")
+            );
+        }
+        tool.guidelines.clear();
+        tool
+    }
+}
+
+pub(crate) fn trimJs(text: &str) -> &str {
+    text.trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{0085}')
+}
+
+#[derive(Clone, Debug)]
+pub enum PluginState {
+    Disabled,
+    Failed(String),
+    /// builtin 只由宿主校验过的内置发行实例赋予，不能取自包名或插件的自述。
+    Ready {
+        prompt: String,
+        readOnly: bool,
+        builtin: bool,
+    },
+}
+
+/// G 从已授权实例的 describe/createTools 取得当前配置和当前上下文的实际声明。
+/// 保留 createAgentTools 的注册顺序；不按字典序排序，不凭插件名虚构声明。
+#[derive(Default)]
+pub struct ToolCatalog {
+    pub plugins: BTreeMap<String, PluginState>,
+    pub tools: Vec<Registration>,
+}
+
+fn duplicate(name: &str) -> PluginError {
+    PluginError::invalid(format!("工具名称重复：{name}"))
+}
+fn invalid(message: &str) -> PluginError {
+    PluginError::invalid(message)
+}
+
+fn checkNames(tools: &[Registration]) -> Result<()> {
+    let mut names = HashSet::new();
+    for tool in tools {
+        if !names.insert(tool.name()) {
+            return Err(duplicate(tool.name()));
+        }
+        if tool.name().encode_utf16().count() > 1024 {
+            return Err(invalid("工具名称超过 C3 限制"));
+        }
+    }
+    Ok(())
+}
+
+fn restrictedPlugin(name: &str) -> bool {
+    matches!(
+        name,
+        "qqOfficial"
+            | "mailbox"
+            | "assetOperator"
+            | "pluginBuilder"
+            | "ffmpeg"
+            | "browser"
+            | "webFetch"
+            | "qqOnebot"
+    )
+}
+
+fn document(name: &str) -> bool {
+    matches!(
+        name,
+        "switchPanel" | "getDocument" | "openDocument" | "writeDocument"
+    )
+}
+
+fn hostReserved(name: &str) -> bool {
+    document(name)
+        || matches!(
+            name,
+            "runtimeInfo"
+                | "workspaceFiles"
+                | "runTeam"
+                | "listAppOperations"
+                | "appOperation"
+                | "memory"
+                | "report"
+                | "subAgent"
+                | "loadTools"
+                | "bash"
+                | "otherAgentMemory"
+                | "listProjects"
+                | "openInHarness"
+                | "workbench"
+                | "listBots"
+                | "readBotChat"
+                | "messageBot"
+                | "postToGroup"
+                | "waitGroup"
+                | "copyBotFile"
+                | "routine"
+                | "botPlugins"
+                | "botPersona"
+                | "botAvatar"
+                | "botWorkspace"
+                | "botGroupMembers"
+                | "todoPlan"
+                | "delegate"
+                | "teamResources"
+                | "requestInput"
+                | "getAppState"
+                | "openProject"
+                | "getSettings"
+                | "updateSettings"
+                | "runAgent"
+        )
+}
+
+// 合并注册和按入口选取都经过这一处；即使真正的内置插件被禁用也不释放保留名。
+fn checkSource(name: &str, verifiedPlugin: Option<&str>, rules: &BotToolPolicy) -> Result<()> {
+    // getMediaStatus 在媒体插件中注册、在审查中无条件放行，但旧 builtinToolPlugins 漏列。
+    let owner = if name == "getMediaStatus" {
+        Some("mediaGeneration")
+    } else {
+        rules
+            .builtinToolPlugins
+            .iter()
+            .find(|(_, names)| names.iter().any(|n| n == name))
+            .map(|(id, _)| id.as_str())
+    };
+    if hostReserved(name) || owner.is_some() && owner != verifiedPlugin {
+        return Err(invalid("工具名称由受信宿主或指定内置插件保留"));
+    }
+    Ok(())
+}
+
+fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) -> bool {
+    if profile.restricted() && (restrictedPlugin(name) || restrictedPlugin(plugin)) {
+        return false;
+    }
+    match plugin {
+        "canvas" => profile.hasCanvas(),
+        "askUser" => profile.hasQuestion(),
+        "mailbox" => profile.mainMailbox(),
+        "skillOperator" | "pluginBuilder" | "mediaGeneration" => profile.hasWorkspace(),
+        "workspace" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
+        _ => true,
+    }
+}
+
+fn hostVisible(profile: &Profile, name: &str) -> bool {
+    let bot = profile.channel().is_some();
+    let mcp = matches!(profile.entry(), Entry::Mcp);
+    let work = matches!(profile.entry(), Entry::Work { .. });
+    let groupRun = matches!(
+        profile.channel(),
+        Some(BotChannel::Relay {
+            member: MemberTurn::Group,
+            ..
+        })
+    );
+    match name {
+        "runtimeInfo" | "workspaceFiles" | "runTeam" => true,
+        "listAppOperations" | "appOperation" => !mcp,
+        "memory" => profile.ownerMemory(),
+        "subAgent" => work,
+        "report" => matches!(profile.entry(), Entry::Work { child: true, .. }),
+        "listProjects" => bot && profile.workbench() != Workbench::Missing,
+        "openInHarness" => bot && profile.workbench() == Workbench::Enabled,
+        "workbench" => profile.hasWorkbenchBridge(),
+        "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" | "bash"
+        | "otherAgentMemory" => bot,
+        "postToGroup" | "waitGroup" => groupRun,
+        "botGroupMembers" => bot && !groupRun,
+        "botPlugins" | "botPersona" | "botAvatar" | "botWorkspace" => {
+            bot && !matches!(
+                profile.entry(),
+                Entry::Bot {
+                    seat: BotSeat::GroupHost,
+                    ..
+                }
+            )
+        }
+        "todoPlan" => matches!(profile.channel(), Some(BotChannel::Page { .. })),
+        n if document(n) => work || profile.hasWorkbenchBridge(),
+        _ => false,
+    }
+}
+
+fn mcpVisible(profile: &Profile, name: &str) -> bool {
+    matches!(profile.entry(), Entry::Mcp)
+        && match name {
+            "getAppState" | "getSettings" | "updateSettings" | "runAgent" | "listAppOperations"
+            | "appOperation" => true,
+            "openProject" => profile.workbench() == Workbench::Enabled,
+            n => document(n) && profile.workbench() != Workbench::Missing,
+        }
+}
+
+impl ToolCatalog {
+    fn base(
+        &self,
+        profile: &Profile,
+        rules: &BotToolPolicy,
+        forTeam: bool,
+    ) -> Result<Vec<Registration>> {
+        if matches!(profile.entry(), Entry::SingleAgent { .. }) {
+            return Err(invalid("临时会话必须显式选择工具"));
+        }
+        if profile.chatOnly() {
+            return Ok(vec![]);
+        }
+        for (name, state) in &self.plugins {
+            if let PluginState::Failed(error) = state
+                && !(profile.restricted() && restrictedPlugin(name))
+            {
+                return Err(PluginError::new(500, "PLUGIN_LOAD_FAILED", error));
+            }
+        }
+        let mut tools = Vec::new();
+        let mut firstPlugin = HashSet::new();
+        for item in &self.tools {
+            let name = item.name();
+            let mut prompt = None;
+            let visible = match &item.source {
+                Source::Plugin(plugin) => {
+                    let Some(PluginState::Ready {
+                        prompt: text,
+                        readOnly,
+                        builtin,
+                    }) = self.plugins.get(plugin)
+                    else {
+                        continue;
+                    };
+                    if !pluginVisible(profile, name, plugin, *readOnly) {
+                        continue;
+                    }
+                    checkSource(name, builtin.then_some(plugin.as_str()), rules)?;
+                    if firstPlugin.insert(plugin) {
+                        prompt = Some(text.as_str());
+                    }
+                    true
+                }
+                Source::Host => {
+                    hostVisible(profile, name)
+                        || forTeam
+                            && matches!(profile.entry(), Entry::Mcp)
+                            && profile.workbench() != Workbench::Missing
+                            && document(name)
+                }
+                Source::ExternalMcp {
+                    enabled: true,
+                    codaEnabled,
+                } if !matches!(profile.entry(), Entry::Mcp)
+                    && !profile.restricted()
+                    && (profile.channel().is_none() || *codaEnabled) =>
+                {
+                    checkSource(name, None, rules)?;
+                    true
+                }
+                Source::Mcp => !forTeam && mcpVisible(profile, name),
+                _ => false,
+            };
+            if visible {
+                if !forTeam && matches!(profile.entry(), Entry::Mcp) {
+                    let mut item = item.clone();
+                    item.descriptor.description =
+                        std::iter::once(item.descriptor.description.as_str())
+                            .chain(prompt.filter(|s| !s.is_empty()))
+                            .chain(item.guidelines.iter().map(String::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                    item.guidelines.clear();
+                    tools.push(item);
+                } else {
+                    tools.push(item.withRules(prompt));
+                }
+            }
+        }
+        checkNames(&tools)?;
+        Ok(tools)
+    }
+}
+
+impl BotToolPolicy {
+    fn allowed(&self, item: &Registration, bindings: &Bindings) -> bool {
+        if item.name() == "mailbox" {
+            return matches!(&item.source, Source::Plugin(plugin) if plugin == "mailbox");
+        }
+        let plugin = match &item.source {
+            Source::Plugin(plugin) => Some(plugin),
+            _ => self
+                .builtinToolPlugins
+                .iter()
+                .find(|(_, tools)| tools.iter().any(|name| name == item.name()))
+                .map(|(plugin, _)| plugin),
+        };
+        let Some(plugin) = plugin else {
+            return true;
+        };
+        if self.exclusiveBotToolPlugins.contains(plugin) {
+            return bindings.tools.as_ref().map_or_else(
+                || !bindings.exclusiveClaimedByOthers.contains(plugin),
+                |bound| bound.contains(plugin),
+            );
+        }
+        bindings
+            .tools
+            .as_ref()
+            .is_none_or(|bound| self.coreBotToolPlugins.contains(plugin) || bound.contains(plugin))
+    }
+}
+
+/// QJS 只收到名字与发送者。按宿主注册顺序取交集，保持来源与 schema，未知名字无法添加能力。
+fn senderSubset(
+    profile: &Profile,
+    tools: Vec<Registration>,
+    policy: &BotPolicy,
+    cancel: Cancellation,
+) -> Result<Vec<Registration>> {
+    if profile.channel().is_none() || profile.chatOnly() {
+        return Ok(tools);
+    }
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| SenderTool {
+            name: tool.name().into(),
+        })
+        .collect();
+    let allowed: HashSet<_> = policy
+        .senderTools(&names, &profile.sender(), cancel)?
+        .into_iter()
+        .collect();
+    Ok(tools
+        .into_iter()
+        .filter(|tool| allowed.contains(tool.name()))
+        .collect())
+}
