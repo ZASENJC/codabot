@@ -71,7 +71,7 @@
 
 ## Bot 本体（详见 `docs/botMode.md`）
 
-- bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；harness（界面名 Work，即 Coda Work；代码里 `appMode` 改名前仍叫 `harness`，不是 Coda Harness）是另一种模式。两者是按路由切换的独立页面（Coda 为 `/coda`），切换不得中断另一边进行中的工作。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），宿主胶水放 `apps/desktop/server/src/utils/bot`，会话复用内置 Agent 的 `run()`，不另建 Agent 运行时。
+- bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；harness（界面名 Work，即 Coda Work；代码里 `appMode` 改名前仍叫 `harness`，不是 Coda Harness）是另一种模式。两者是按路由切换的独立页面（Coda 为 `/coda`），切换不得中断另一边进行中的工作。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），桌面原生回合的装配放 `crates/codaRuntime`，由 Tauri 外壳注入网关、模型和工具权威。N1-G 尚待完整切流验收，交付状态见 `docs/bunFreeDesign.md` 的 N1-G 记录。Bun 宿主胶水放 `apps/desktop/server/src/utils/bot`，Android 在 H 接线前保留既有 `run()` 路径。
 - 本体运行在用户自己的设备上，桌面、安卓、设备互联与 Web 接力共用 `apps/desktop/web` 与 `@coda/server/app`。Android 首版只提供 Coda：连接电脑后端时直连代理电脑，未连接时本机对话暂停，待 N1 恢复；另有「创作」页经 `/api/ai/media/*` 在 Coda 工作区提交图片、视频、音乐异步任务（不作为对话工具）。Coda 回复与媒体任务在页面断开后继续运行，只有主人点停止才中止；手机本机由前台服务保活 Bun。数据保存在实际执行的本机，云端宿主须用户另行确认。
 - bot 与 Work 的会话互不出现。bot 只经 `workbench` 工具操作最近项目中、通过当前请求工作区校验的工作台，由发起对话的页面在后台执行（主人正在 Work 编辑别的工程或他端占用时拒绝），不直接改工作台 JSON；没有页面的轮次不提供该工具。bot 文件工具只在 `~/.coda` 内读写：写限于当前 Coda 的 `cd-<uuid>/` 与顶层 `shared/`、`assets/`、`skill/`，`.agent/`、`.coda.json`、`bots.json` 只读。
 - bot 的每次工具调用都经 `packages/bot` 的 `reviewToolCall()` 按主人选的权限模式（自动 / 每次询问 / 完全访问）审查：需要授权的操作须主人在授权卡上允许，没有提问通道时直接拒绝；自动模式下主人本轮原话已明确要求的操作可经复核执行，复核失败退回授权；硬性禁止的破坏性命令在任何模式下都不执行。harness 工具、bot 间协作与例行任务工具只对主人开放，统一由 `toolsForSender()` 判定；宿主和插件都不能放宽。
