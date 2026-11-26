@@ -1,0 +1,633 @@
+//! 授权卡、提问卡与页面执行的登记和单次结算（N1-D）。
+//!
+//! 对应 `agent/bridge/question.ts`、`agent/bridge/canvas.ts`、`utils/bot/workbench.ts` 与
+//! `routes/agent/answer.ts`。每张卡有随机 callId，记下所属目录、会话、run 与来源；
+//! 只有同目录、同来源的回答能领取，先领取者结算，之后的回答一律 404。
+//! 提问随回合存活（Coda 断页后可重新领取），画布与工作台调用随发起页面存活。
+//! 临时会话的 clientTool 已由 `turn::single` 按同样规则实现，这里不重复登记。
+#![allow(non_snake_case, non_upper_case_globals)]
+use crate::{approval::Asker, tools::trimJs, turn::TurnError};
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use coda_kernel::embedded::CancellationToken;
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+/// 工作台调用的执行超时；音频转写按实际时长播放，不设超时。
+pub const pageCallTimeout: Duration = Duration::from_secs(120);
+const skippedAnswer: &str = "用户跳过了本次提问";
+const questionGone: &str = "提问所属对话已结束";
+const questionCancelled: &str = "提问已取消";
+
+/// 卡片归属。directory 是已授权的规范化工作区。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub directory: PathBuf,
+    pub sessionId: String,
+    pub runId: String,
+}
+
+/// 由认证连接适配器提供，不从请求正文推导。
+pub use crate::dispatch::RequestSource as Origin;
+mod answer;
+use answer::resolveAnswer;
+pub use answer::{AnswerInput, parseAnswerBody};
+use tokio::time::Instant;
+
+/// 事件写入回合输出，由 G 接到发起这轮对话的事件流。
+/// send 同步排入输出队列，不能同步回调登记表或阻塞等待页面。
+pub trait CardSink: Send + Sync {
+    fn send(&self, event: Value) -> Result<(), String>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    Canvas,
+    Workbench,
+}
+impl PageKind {
+    fn event(self) -> &'static str {
+        match self {
+            Self::Canvas => "canvasCall",
+            Self::Workbench => "workbenchCall",
+        }
+    }
+    fn ended(self) -> &'static str {
+        match self {
+            Self::Canvas => "工作台调用所属对话已结束",
+            Self::Workbench => "这轮对话已结束，工作台调用已停止",
+        }
+    }
+    fn timedOut(self) -> &'static str {
+        match self {
+            Self::Canvas => "工作台调用超时，请确认工作台仍然打开",
+            Self::Workbench => "工作台调用超时，请确认 Coda Bot 仍然打开",
+        }
+    }
+}
+
+type Reply = oneshot::Sender<Result<Value, String>>;
+
+enum Slot {
+    Question {
+        channelId: Uuid,
+        card: Value,
+        cancelRun: CancellationToken,
+        sink: Arc<dyn CardSink>,
+    },
+    Page(PageKind, Uuid),
+}
+
+struct Entry {
+    owner: Owner,
+    origin: Origin,
+    slot: Slot,
+    reply: Reply,
+    life: Life,
+}
+
+#[derive(Clone)]
+struct Life {
+    cancel: CancellationToken,
+    released: CancellationToken,
+    deadline: Option<Instant>,
+}
+
+impl Entry {
+    fn ended(&self) -> Option<&'static str> {
+        match &self.slot {
+            Slot::Question { cancelRun, .. }
+                if cancelRun.is_cancelled() || self.life.cancel.is_cancelled() =>
+            {
+                Some(questionCancelled)
+            }
+            Slot::Question { .. } if self.life.released.is_cancelled() => Some(questionGone),
+            Slot::Page(_, _) if self.life.cancel.is_cancelled() => Some("工作台调用已取消"),
+            Slot::Page(kind, _) if self.life.released.is_cancelled() => Some(kind.ended()),
+            Slot::Page(kind, _) if self.life.deadline.is_some_and(|end| Instant::now() >= end) => {
+                Some(kind.timedOut())
+            }
+            _ => None,
+        }
+    }
+}
+
+struct PendingGuard<'a> {
+    hub: &'a Interactions,
+    id: String,
+    dropped: &'static str,
+}
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = self.hub.pending.lock().remove(&self.id) {
+            let reason = entry.ended().unwrap_or(self.dropped);
+            let _ = settle(entry, Err(reason.into()));
+        }
+    }
+}
+
+fn checkSource(
+    expected: &Origin,
+    actual: &Origin,
+    missing: TurnError,
+    kind: &str,
+) -> Result<(), TurnError> {
+    if expected == actual {
+        return Ok(());
+    }
+    let message = match (expected, actual) {
+        (Origin::Local, Origin::Relay(_)) => {
+            format!("这条{kind}来自电脑本机发起的对话，请在电脑上回答")
+        }
+        (Origin::Relay(_), Origin::Local) => {
+            format!("这条{kind}来自接力设备发起的对话，请在接力设备上回答")
+        }
+        _ => return Err(missing),
+    };
+    Err(TurnError::new(StatusCode::CONFLICT, message))
+}
+
+/// 进程内唯一的待答登记表；G 在宿主装配时创建一份并分给各回合。
+#[derive(Default)]
+pub struct Interactions {
+    pending: Mutex<HashMap<String, Entry>>,
+}
+
+fn notFound(message: &str) -> TurnError {
+    TurnError::new(StatusCode::NOT_FOUND, message)
+}
+fn badRequest(message: &str) -> TurnError {
+    TurnError::new(StatusCode::BAD_REQUEST, message)
+}
+
+fn utf16(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn isTrue(value: Option<&Value>) -> bool {
+    value == Some(&Value::Bool(true))
+}
+
+/// 卡片事件：请求字段在前，类型与编号覆盖同名字段（同 JS 展开）。
+fn cardEvent(request: &Value, toolCallId: &str, callId: &str) -> Value {
+    let mut card = request.as_object().cloned().unwrap_or_default();
+    card.remove("answered");
+    card.remove("permissionAnswer");
+    card.insert("type".into(), json!("question"));
+    card.insert("toolCallId".into(), json!(toolCallId));
+    card.insert("callId".into(), json!(callId));
+    Value::Object(card)
+}
+
+/// 单次结算：谁从登记表里取走卡片，谁负责发授权卡的 answered 帧并交付结果。
+fn settle(entry: Entry, result: Result<Value, String>) -> Result<(), String> {
+    let mut outcome = Ok(());
+    let mut result = result;
+    if let Slot::Question { card, sink, .. } = &entry.slot
+        && isTrue(card.get("permission"))
+    {
+        let answer = match &result {
+            Ok(value) if !isTrue(value.get("skipped")) => {
+                value.get("answer").cloned().unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        };
+        let mut settled = card.clone();
+        settled["answered"] = json!(true);
+        settled["permissionAnswer"] = answer;
+        if let Err(error) = sink.send(settled) {
+            // 与旧实现一致：结算帧发不出去时这次提问以错误结束，已领取的回答也报错。
+            if result.is_ok() {
+                outcome = Err(error.clone());
+            }
+            result = Err(error);
+        }
+    }
+    let _ = entry.reply.send(result);
+    outcome
+}
+
+impl Interactions {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    /// 重新打开 Coda 时恢复该会话仍在等待的提问卡（不含已结算的）。
+    pub fn cards(&self, directory: &Path, sessionId: &str, origin: &Origin) -> Vec<Value> {
+        self.pending
+            .lock()
+            .values()
+            .filter(|e| {
+                e.owner.directory == directory
+                    && e.owner.sessionId == sessionId
+                    && &e.origin == origin
+                    && e.ended().is_none()
+            })
+            .filter_map(|e| match &e.slot {
+                Slot::Question { card, .. } => Some(card.clone()),
+                Slot::Page(..) => None,
+            })
+            .collect()
+    }
+
+    /// 是否还有待主人回答的提问；回答后仍在执行的工具不算。
+    pub fn questionPending(&self, sessionId: &str, runId: &str) -> bool {
+        self.pending.lock().values().any(|e| {
+            e.owner.sessionId == sessionId
+                && e.owner.runId == runId
+                && e.ended().is_none()
+                && matches!(e.slot, Slot::Question { .. })
+        })
+    }
+
+    /// 回答提问或授权卡，对应 answerQuestion。返回结算后的回答；取消时为 None。
+    pub fn answer(
+        &self,
+        directory: &Path,
+        callId: &str,
+        origin: &Origin,
+        input: &AnswerInput,
+    ) -> Result<Option<Value>, TurnError> {
+        let missing = || notFound("提问不存在或已结束");
+        let mut pending = self.pending.lock();
+        let result = {
+            let entry = pending.get(callId).ok_or_else(missing)?;
+            let Slot::Question { card, .. } = &entry.slot else {
+                return Err(missing());
+            };
+            if entry.owner.directory != directory || entry.ended().is_some() {
+                return Err(missing());
+            }
+            checkSource(&entry.origin, origin, missing(), "提问")?;
+            if input.cancelled {
+                None
+            } else if input.skipped {
+                Some(json!({"answer": skippedAnswer, "skipped": true}))
+            } else {
+                Some(resolveAnswer(card, input)?)
+            }
+        };
+        if pending.get(callId).and_then(Entry::ended).is_some() {
+            return Err(missing());
+        }
+        let entry = pending.remove(callId).ok_or_else(missing)?;
+        let Some(result) = result else {
+            if let Slot::Question { cancelRun, .. } = &entry.slot {
+                cancelRun.cancel();
+            }
+            let _ = settle(entry, Err(questionCancelled.into()));
+            return Ok(None);
+        };
+        settle(entry, Ok(result.clone())).map_err(|_| {
+            TurnError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "服务暂时不可用，请稍后再试",
+            )
+        })?;
+        Ok(Some(result))
+    }
+
+    async fn exchange(
+        &self,
+        id: String,
+        entry: Entry,
+        mut receiver: oneshot::Receiver<Result<Value, String>>,
+        sink: &dyn CardSink,
+        event: Value,
+    ) -> Result<Value, String> {
+        let life = entry.life.clone();
+        let (dropped, run) = match &entry.slot {
+            Slot::Question { cancelRun, .. } => (questionCancelled, Some(cancelRun.clone())),
+            Slot::Page(..) => ("工作台调用已取消", None),
+        };
+        let guard = PendingGuard {
+            hub: self,
+            id,
+            dropped,
+        };
+        {
+            let mut pending = self.pending.lock();
+            if let Some(reason) = entry.ended() {
+                return Err(reason.into());
+            }
+            pending.insert(guard.id.clone(), entry);
+            if let Err(error) = sink.send(event) {
+                pending.remove(&guard.id);
+                return Err(if error.is_empty() {
+                    "发送交互请求失败".into()
+                } else {
+                    error
+                });
+            }
+        }
+        let deadline = async {
+            match life.deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        let runCancelled = async {
+            match run {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            result = &mut receiver => return result.unwrap_or_else(|_| Err(dropped.into())),
+            _ = life.cancel.cancelled() => {},
+            _ = life.released.cancelled() => {},
+            _ = runCancelled => {},
+            _ = deadline => {},
+        }
+        drop(guard);
+        receiver.await.unwrap_or_else(|_| Err(dropped.into()))
+    }
+}
+
+/// 一次回合的提问通道。Coda 的提问在断页后仍等待，停止或回合结束才释放；Work 断页即停止。
+pub struct QuestionChannel {
+    hub: Arc<Interactions>,
+    owner: Owner,
+    origin: Origin,
+    sink: Arc<dyn CardSink>,
+    /// 对应 TurnSignals.questionsReleased。
+    released: CancellationToken,
+    /// 主人在卡上点「取消」时停止整轮（旧 onCancel）。
+    cancelRun: CancellationToken,
+    channelId: Uuid,
+}
+
+/// 宿主内置 askUser 收到的单次提交凭据，仅供同一回合、同一次调用消费。
+pub struct CommittedAnswer {
+    channelId: Uuid,
+    owner: Owner,
+    toolCallId: String,
+    question: Value,
+    answer: Value,
+}
+
+impl CommittedAnswer {
+    pub fn owner(&self) -> &Owner {
+        &self.owner
+    }
+    pub fn toolCallId(&self) -> &str {
+        &self.toolCallId
+    }
+    pub fn question(&self) -> &Value {
+        &self.question
+    }
+    pub fn answer(&self) -> &Value {
+        &self.answer
+    }
+}
+
+impl QuestionChannel {
+    pub fn new(
+        hub: Arc<Interactions>,
+        owner: Owner,
+        origin: Origin,
+        sink: Arc<dyn CardSink>,
+        released: CancellationToken,
+        cancelRun: CancellationToken,
+    ) -> Self {
+        Self {
+            hub,
+            owner,
+            origin,
+            sink,
+            released,
+            cancelRun,
+            channelId: Uuid::new_v4(),
+        }
+    }
+
+    /// 仅宿主验证内置 askUser 的执行器身份后调用。插件和通用提问接口只取得回答正文。
+    pub async fn askOwner(
+        &self,
+        toolCallId: &str,
+        request: Value,
+        cancel: &CancellationToken,
+    ) -> Result<(Value, Option<CommittedAnswer>), String> {
+        let eligible = !matches!(self.origin, Origin::Paired(_))
+            && !request
+                .as_object()
+                .is_some_and(|o| o.contains_key("permission") || o.contains_key("modelChoice"));
+        let answer = self.ask(toolCallId, request.clone(), cancel).await?;
+        let committed = (eligible && !isTrue(answer.get("skipped"))).then(|| CommittedAnswer {
+            channelId: self.channelId,
+            owner: self.owner.clone(),
+            toolCallId: toolCallId.into(),
+            question: request,
+            answer: answer.clone(),
+        });
+        Ok((answer, committed))
+    }
+
+    /// 回合结束时结算本通道仍在等待的卡片；授权卡随之发 answered 帧。
+    pub fn close(&self) {
+        let mut pending = self.hub.pending.lock();
+        self.released.cancel();
+        let ids: Vec<_> = pending
+            .iter()
+            .filter(|(_, e)| matches!(e.slot, Slot::Question { channelId, .. } if channelId == self.channelId))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some(entry) = pending.remove(&id) {
+                let _ = settle(entry, Err(questionGone.into()));
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Asker for QuestionChannel {
+    fn ownsAnswer(&self, answer: &CommittedAnswer) -> bool {
+        self.channelId == answer.channelId
+    }
+
+    async fn ask(
+        &self,
+        toolCallId: &str,
+        request: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        if self.released.is_cancelled() {
+            return Err(questionGone.into());
+        }
+        if cancel.is_cancelled() {
+            return Err(questionCancelled.into());
+        }
+        if !request.is_object() {
+            return Err("无效的提问".into());
+        }
+        let callId = Uuid::new_v4().to_string();
+        let card = cardEvent(&request, toolCallId, &callId);
+        let (reply, receiver) = oneshot::channel();
+        let entry = Entry {
+            owner: self.owner.clone(),
+            origin: self.origin.clone(),
+            slot: Slot::Question {
+                card: card.clone(),
+                channelId: self.channelId,
+                cancelRun: self.cancelRun.clone(),
+                sink: self.sink.clone(),
+            },
+            reply,
+            life: Life {
+                cancel: cancel.clone(),
+                released: self.released.clone(),
+                deadline: None,
+            },
+        };
+        self.hub
+            .exchange(callId, entry, receiver, self.sink.as_ref(), card)
+            .await
+    }
+}
+
+/// 一次回合的页面执行通道（Work 画布或 Coda 工作台），随发起页面释放。
+pub struct PageChannel {
+    hub: Arc<Interactions>,
+    owner: Owner,
+    origin: Origin,
+    kind: PageKind,
+    pageId: Uuid,
+    sink: Arc<dyn CardSink>,
+    /// 对应 TurnSignals.pageReleased。
+    released: CancellationToken,
+    /// 页面顺序执行工作台变更；轮到当前调用再发送和计时，排队不消耗超时。
+    queue: tokio::sync::Mutex<()>,
+}
+
+impl PageChannel {
+    pub fn new(
+        hub: Arc<Interactions>,
+        owner: Owner,
+        origin: Origin,
+        kind: PageKind,
+        sink: Arc<dyn CardSink>,
+        released: CancellationToken,
+    ) -> Self {
+        Self {
+            hub,
+            owner,
+            origin,
+            kind,
+            pageId: Uuid::new_v4(),
+            sink,
+            released,
+            queue: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// fields 为事件正文：画布 `{name,args}`，工作台 `{directory,name,args}`；参数由调用方按操作 schema 校验后传入。
+    pub async fn call(
+        &self,
+        fields: Map<String, Value>,
+        timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        let _turn = tokio::select! {
+            guard = self.queue.lock() => guard,
+            _ = cancel.cancelled() => return Err("工作台调用已取消".into()),
+            _ = self.released.cancelled() => return Err(self.kind.ended().into()),
+        };
+        if self.released.is_cancelled() {
+            return Err(self.kind.ended().into());
+        }
+        if cancel.is_cancelled() {
+            return Err("工作台调用已取消".into());
+        }
+        let directory = match self.kind {
+            PageKind::Canvas => self.owner.directory.clone(),
+            PageKind::Workbench => fields
+                .get("directory")
+                .and_then(Value::as_str)
+                .map(Path::new)
+                .filter(|path| path.is_absolute())
+                .ok_or("工作台调用缺少有效的工程目录")?
+                .to_owned(),
+        };
+        let deadline = timeout
+            .map(|duration| {
+                Instant::now()
+                    .checked_add(duration)
+                    .ok_or("无效的工作台超时")
+            })
+            .transpose()?;
+        let callId = Uuid::new_v4().to_string();
+        let (reply, receiver) = oneshot::channel();
+        let entry = Entry {
+            owner: Owner {
+                directory,
+                ..self.owner.clone()
+            },
+            origin: self.origin.clone(),
+            slot: Slot::Page(self.kind, self.pageId),
+            reply,
+            life: Life {
+                cancel: cancel.clone(),
+                released: self.released.clone(),
+                deadline,
+            },
+        };
+        let mut event = fields;
+        event.insert("type".into(), json!(self.kind.event()));
+        event.insert("callId".into(), json!(callId));
+        self.hub
+            .exchange(
+                callId,
+                entry,
+                receiver,
+                self.sink.as_ref(),
+                Value::Object(event),
+            )
+            .await
+    }
+
+    /// 由宿主按已认证的发起页面选择通道，绝不按请求中的 callId 查找页面实例。
+    pub fn finishPage(
+        &self,
+        directory: &Path,
+        callId: &str,
+        origin: &Origin,
+        response: &Value,
+    ) -> Result<(), TurnError> {
+        let missing = || notFound("工作台调用不存在或已结束");
+        let mut pending = self.hub.pending.lock();
+        let Some(entry) = pending.get(callId) else {
+            return Ok(());
+        };
+        if entry.owner.directory != directory || !matches!(entry.slot, Slot::Page(..)) {
+            return Err(missing());
+        }
+        checkSource(&entry.origin, origin, missing(), "工作台调用")?;
+        if !matches!(entry.slot, Slot::Page(kind,id) if kind == self.kind && id == self.pageId)
+            || entry.ended().is_some()
+        {
+            return Err(missing());
+        }
+        let result = match response.get("error") {
+            Some(Value::String(e)) => Err(if e.is_empty() {
+                "工作台调用失败".into()
+            } else {
+                e.clone()
+            }),
+            _ => Ok(response.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        if let Some(entry) = pending.remove(callId) {
+            let _ = settle(entry, result);
+        }
+        Ok(())
+    }
+}

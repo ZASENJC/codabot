@@ -809,6 +809,7 @@ dependencies = [
  "coda-host",
  "coda-kernel",
  "coda-mobile",
+ "coda-runtime",
  "futures-util",
  "libc",
  "objc2",
