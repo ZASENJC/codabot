@@ -2,7 +2,8 @@ import { customModelKey, parseCustomModelKey } from "@coda/contracts/customModel
 import { kernelCommands, parseKernelInput } from "@coda/contracts/kernelEvent";
 import { sessionEntrySchema, sessionHeaderSchema, type SessionEntry, type SessionHeader } from "@coda/contracts/sessionFile";
 import { fields } from "../sessionFile";
-import { piUsage, validatePiMessage, validatePiSummary } from "./audit";
+import { usageSchema } from "../usage";
+import { validatePiMessage, validatePiSummary } from "./audit";
 
 type Row = Record<string, unknown>;
 const has = (row: Row) => Object.keys(row).length > 0;
@@ -104,7 +105,7 @@ export function convertPiEntry(row: Row) {
       break;
     }
     case "model_change": id(rest.provider); body = { type: "model", model: model(take("modelId")) }; break;
-    case "usage": id(rest.provider); parseKernelInput(piUsage, rest.usage);
+    case "usage": id(rest.provider); parseKernelInput(usageSchema, rest.usage);
       body = { type, category: take("kind"), model: model(take("model")), usage: take("usage") }; break;
     case "thinking_level_change": body = { type: "thinkingLevel", level: take("thinkingLevel") }; break;
     case "compaction": validatePiSummary(rest, true);

@@ -1,22 +1,59 @@
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
-import { readdir, writeAtomicSync } from "@coda/file";
+import { dirname, join, resolve } from "node:path";
+import { mkdirSync, readdir, writeAtomicSync } from "@coda/file";
 import type { HostHistory, HostHistoryEntry, HostHistoryRow } from "@coda/agent-kernel";
 import { holdsSessionFileLock, withSessionFileLock } from "@/utils/workspace/locks";
 import { appendPending, pendingHistory, pendingView, recoverPending, removePending, savePending, sealPending } from "./pendingHistory";
-import { piHistory } from "./pi/history";
+import { bindTree, newHeader, type HistoryHeader } from "./historyTree";
 import { codaHistoryVersion, encodeHistoryRows, oldPiHistory, readHistoryRows } from "./historyRows";
 import { appendHistoryRow, assertHistoryRevision, convertedBytes, convertHistoryFile, historyConflict, historyLocation, readHistoryFile, writeUpgradedPi } from "./historyStorage";
 import { readCodaSession } from "./sessionFile";
-import { convertPiEntry } from "./pi/mapping";
+import { convertPiEntry } from "./legacyPi/mapping";
 import type { SessionEntry } from "@coda/contracts/sessionFile";
-
-export const createHistory = piHistory.create;
-export const memoryHistory = piHistory.memory;
 
 type NativeTurn = { leaf: string | null; pending: SessionEntry[]; journal?: Uint8Array };
 type Document = { cwd: string; path?: string; bytes: Uint8Array; legacy?: Uint8Array; readonly?: Error; turn?: NativeTurn };
 const documents = new WeakMap<HostHistory, Document>();
+
+// 新对话在出现首条用户或助手消息时才落盘；已有的空对话由创建接口显式保存。
+function freshFile(header: HistoryHeader, path: string): HostHistory {
+  let document: Document | undefined;
+  const history = bindTree([header], path, entry => {
+    if (document) {
+      const next = appendHistoryRow(document.bytes, entry);
+      assertHistoryRevision(path, document.bytes);
+      writeAtomicSync(path, next);
+      document.bytes = next;
+    } else if (entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant")) {
+      historyLocation(header.cwd, path);
+      const bytes = Buffer.from(encodeHistoryRows([...history.snapshot(), entry]));
+      writeAtomicSync(path, bytes, { exclusive: true });
+      document = { cwd: header.cwd, path, bytes };
+      documents.set(history, document);
+    }
+  });
+  return history;
+}
+
+export function createHistory(cwd: string, directory: string, parentSession?: string): HostHistory {
+  const header = newHeader(cwd, parentSession);
+  mkdirSync(directory, { recursive: true });
+  return freshFile(header, resolve(directory, `${header.timestamp.replace(/[:.]/g, "-")}_${header.id}.jsonl`));
+}
+
+export function memoryHistory(cwd: string, rows: HostHistoryRow[] = []): HostHistory {
+  return bindTree(rows[0]?.type === "session" ? rows : [newHeader(cwd), ...rows]);
+}
+
+// 仅完整验证且按原字节打开的 pi 文件可以交给 SDK 直接打开；v1/v2 的内存升级和只读视图除外。
+export function piFileView(history: HostHistory): { original?: string; directory?: string } {
+  const doc = documents.get(history);
+  const path = history.getSessionFile();
+  if (!doc && path) return { directory: dirname(path) };
+  if (!doc?.path || doc.readonly || doc.legacy || codaHistoryVersion(doc.bytes) !== undefined) return {};
+  assertHistoryRevision(doc.path, doc.bytes);
+  return { original: doc.path, directory: dirname(doc.path) };
+}
 
 function bindHistory(document: Document, history?: HostHistory, leaf?: string | null, view = document.bytes) {
   const rows = readHistoryRows(view);
@@ -24,7 +61,7 @@ function bindHistory(document: Document, history?: HostHistory, leaf?: string | 
   const sessionId = rows[0].id;
   if (history && sessionId !== history.getSessionId()) throw historyConflict();
   if (leaf && !rows.some(row => row.type !== "session" && row.id === leaf)) throw historyConflict();
-  const result = piHistory.project(history, document.cwd, rows, document.path, (entry: HostHistoryEntry) => {
+  const result = bindTree(rows, document.path, (entry: HostHistoryEntry) => {
     if (document.readonly) throw document.readonly;
     if (document.turn) {
       const turn = document.turn;
@@ -45,7 +82,7 @@ function bindHistory(document: Document, history?: HostHistory, leaf?: string | 
       }
     }
     document.bytes = bytes;
-  });
+  }, history);
   if (leaf === null) result.resetLeaf();
   else if (leaf) result.branch(leaf);
   documents.set(result, document);
@@ -66,13 +103,13 @@ export function recoverHistoryBeforeWrite(cwd: string, path: string): void {
   }
 }
 
-export function openHistory(cwd: string, path: string, directory = dirname(path)): HostHistory {
+export function openHistory(cwd: string, path: string): HostHistory {
   historyLocation(cwd, path);
   recoverHistoryBeforeWrite(cwd, path);
   let bytes: Uint8Array;
   try { bytes = readHistoryFile(path); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return piHistory.open(cwd, path, directory);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return freshFile(newHeader(cwd), resolve(path));
     throw error;
   }
   const document: Document = { cwd, path, bytes };
@@ -87,16 +124,7 @@ export function openHistory(cwd: string, path: string, directory = dirname(path)
     if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "HISTORY_READONLY") throw error;
     document.readonly = error;
   }
-  if (document.readonly || codaHistoryVersion(bytes) !== undefined) return bindHistory(document);
-  const history = piHistory.open(cwd, path, directory);
-  piHistory.trackWrites(history, (entry, persist) => {
-    assertHistoryRevision(path, document.bytes);
-    const next = appendHistoryRow(document.bytes, entry);
-    persist();
-    document.bytes = next;
-  });
-  documents.set(history, document);
-  return history;
+  return bindHistory(document);
 }
 
 export function codacliHistoryBytes(history: HostHistory): Uint8Array {

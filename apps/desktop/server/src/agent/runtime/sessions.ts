@@ -280,7 +280,7 @@ export async function createAgentConversation(cwd: string, child?: Omit<AgentSub
   }
   if (model) history.appendModelChange("newApi", model.modelId);
   if (thinkingLevel) history.appendThinkingLevelChange(thinkingLevel);
-  // ACT: SDK 默认等首条回复才落盘；先保存会话头，让空对话也能被历史列表读取。
+  // ACT: 新历史在首条用户或助手消息时落盘；先保存会话头，让空对话也能被历史列表读取。
   await writeWorkspaceFile(path, encodeHistoryRows(history.snapshot()), true);
   return getAgentSession(cwd, path);
 }
