@@ -4,7 +4,7 @@ import { realpath } from "@coda/file";
 
 const runFile = promisify(execFile);
 
-export async function selectDevelopmentDirectory(): Promise<string | null> {
+export async function selectSystemDirectory(): Promise<string | null> {
   const windowsScript = `
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)

@@ -11,7 +11,7 @@ const serverOrigin = `http://127.0.0.1:${process.env.CODA_SERVER_PORT || 3000}`;
 // web 模式构建线上 Web 工作台：宿主在构建时固定，产物与桌面前端分开存放。
 export default defineConfig(({ mode }) => {
   // 桌面客户端构建（shell 构建脚本设置 CODA_WEB_WORKBENCH=installed）不打包工作台：lib/workbenchSource.ts 换成按需加载本机安装包的
-  // lib/workbenchInstalled.ts。线上 Web、独立 Server 与开发模式仍直接打包 @coda/workbench。
+  // lib/workbenchInstalled.ts。线上 Web 与开发模式仍直接打包 @coda/workbench。
   const installedWorkbench = mode !== "web" && process.env.CODA_WEB_WORKBENCH === "installed";
   return {
     css: { postcss: postcssConfig },
@@ -21,8 +21,8 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(installedWorkbench ? "installed" : "bundled"),
     },
     server: {
-      // 只有线上工作台的 Vite 代理 Lite Server。桌面开发请求始终由 Rust 网关接收。
-      proxy: mode === "web" ? {
+      // 独立前端可代理指定后台，嵌入式开发请求始终由 Rust 网关接收。
+      proxy: mode !== "desktop" ? {
         "/mcp": { target: serverOrigin, changeOrigin: false },
         "/a2a": { target: serverOrigin, changeOrigin: false },
         "/api": {

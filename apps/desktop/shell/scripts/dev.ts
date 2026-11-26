@@ -5,8 +5,8 @@ import { appVersion } from "../../../../appVersion";
 
 const repo = resolve(import.meta.dir, "../../../..");
 const devRoot = resolve(process.env.CODA_DEV_ROOT || resolve(repo, ".tauriDev"));
-const data = resolve(process.env.CODA_DATA_DIR || resolve(devRoot, "data"));
-const bots = resolve(process.env.CODA_BOT_HOME || resolve(devRoot, "bots"));
+const data = resolve(devRoot, "data");
+const bots = resolve(devRoot, "bots");
 await Promise.all([mkdir(resolve(data, "devHome"), { recursive: true }), mkdir(bots, { recursive: true })]);
 
 const env = {

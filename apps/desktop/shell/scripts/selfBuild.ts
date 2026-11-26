@@ -182,7 +182,14 @@ const bundle = join(workDir, "coda.bundle");
 git("bundle", "create", bundle, `v${version}`);
 
 async function buildMac() {
-  const env = { ...buildEnvironment(), ...origins, appVersion: version };
+  const env = {
+    ...buildEnvironment(), ...origins, appVersion: version,
+    // 既有发布环境可继续使用原证书与公证凭据，新构建工具只接收 Apple 的标准变量。
+    APPLE_SIGNING_IDENTITY: process.env.APPLE_SIGNING_IDENTITY || process.env.ELECTROBUN_DEVELOPER_ID,
+    APPLE_API_KEY: process.env.APPLE_API_KEY || process.env.ELECTROBUN_APPLEAPIKEY,
+    APPLE_API_ISSUER: process.env.APPLE_API_ISSUER || process.env.ELECTROBUN_APPLEAPIISSUER,
+    APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
+  };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
   await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
 }
