@@ -23,6 +23,10 @@ use std::{
 use tokio::{net::TcpListener, task::JoinSet};
 use zeroize::Zeroizing;
 
+mod dispatch;
+use dispatch::Dispatch;
+pub use dispatch::{ExecutionDevice, NativeRoutes, PageOrigin};
+
 const internalAuthHeader: HeaderName = HeaderName::from_static("x-coda-internal-auth");
 const tauriWebviewOrigins: &[&str] = &[
     "tauri://localhost",
@@ -83,6 +87,7 @@ pub struct Gateway {
     listener: TcpListener,
     publicPort: u16,
     upstream: GatewayUpstream,
+    dispatch: Option<Dispatch>,
 }
 
 impl Gateway {
@@ -115,7 +120,21 @@ impl Gateway {
             listener,
             publicPort,
             upstream,
+            dispatch: None,
         })
+    }
+
+    /// 组合根在启动前登记已接管的路由。设备状态由受信连接管理器提供，每次请求重新读取。
+    pub fn withNativeRoutes(
+        mut self,
+        routes: Arc<dyn NativeRoutes>,
+        device: impl Fn() -> ExecutionDevice + Send + Sync + 'static,
+    ) -> Self {
+        self.dispatch = Some(Dispatch {
+            routes,
+            device: Arc::new(device),
+        });
+        self
     }
 
     pub fn port(&self) -> u16 {
@@ -133,6 +152,7 @@ impl Gateway {
             publicOrigin: format!("http://{publicHost}"),
             publicHost,
             upstream: self.upstream.target,
+            dispatch: self.dispatch,
             client: Client::builder(TokioExecutor::new())
                 .retry_canceled_requests(false)
                 .build_http(),
@@ -169,6 +189,7 @@ struct GatewayState {
     publicHost: String,
     publicOrigin: String,
     upstream: Arc<RwLock<Option<UpstreamTarget>>>,
+    dispatch: Option<Dispatch>,
     client: Client<HttpConnector, Body>,
 }
 
@@ -236,11 +257,16 @@ fn singleHeader(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, S
     Ok(first)
 }
 
-fn routeRequest(
+struct ValidatedRequest {
+    origin: Option<String>,
+    refererSuffix: Option<String>,
+    foreignReferer: bool,
+}
+
+fn validateRequest(
     state: &GatewayState,
-    upstream: &UpstreamTarget,
     req: &mut Request,
-) -> Result<Option<String>, StatusCode> {
+) -> Result<ValidatedRequest, StatusCode> {
     if req.method() == Method::CONNECT
         || req.uri().authority().is_some()
         || !req.uri().path().starts_with('/')
@@ -251,25 +277,19 @@ fn routeRequest(
     if singleHeader(headers, header::HOST)? != Some(&state.publicHost) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let mut matchedOrigin = None;
-    if let Some(origin) = singleHeader(headers, header::ORIGIN)? {
-        if origin == state.publicOrigin || tauriWebviewOrigins.contains(&origin) {
-            matchedOrigin = Some(origin.to_owned());
-            headers.insert(header::ORIGIN, upstream.bunOrigin.parse().unwrap());
-        } else {
-            return Err(StatusCode::FORBIDDEN);
-        }
+    let origin = singleHeader(headers, header::ORIGIN)?;
+    if origin.is_some_and(|s| s != state.publicOrigin && !tauriWebviewOrigins.contains(&s)) {
+        return Err(StatusCode::FORBIDDEN);
     }
-    if let Some(referer) = singleHeader(headers, header::REFERER)? {
-        let mapped = referer
-            .strip_prefix(&state.publicOrigin)
-            .filter(|s| s.starts_with('/'))
-            .map(|suffix| format!("{}{suffix}", upstream.bunOrigin).parse().unwrap())
-            // Desktop rejects foreign Referers; Android lets its cookie and route decide.
-            // Keep it present but opaque, so even a reference to the private port grants nothing.
-            .unwrap_or_else(|| HeaderValue::from_static("about:invalid"));
-        headers.insert(header::REFERER, mapped);
-    }
+    let referer = singleHeader(headers, header::REFERER)?;
+    let suffix = referer
+        .and_then(|s| s.strip_prefix(&state.publicOrigin))
+        .filter(|s| s.starts_with('/'));
+    let validated = ValidatedRequest {
+        origin: origin.map(String::from),
+        refererSuffix: suffix.map(String::from),
+        foreignReferer: referer.is_some() && suffix.is_none(),
+    };
     // No C4 route requires a WebSocket upgrade. Do not open a general-purpose tunnel.
     if headers.contains_key(header::UPGRADE) {
         return Err(StatusCode::BAD_REQUEST);
@@ -277,6 +297,36 @@ fn routeRequest(
     stripHopHeaders(headers, true)?;
     // Always strip any caller-supplied internal auth header before injecting the host token.
     headers.remove(internalAuthHeader);
+    for name in [
+        "x-coda-lan-proxy-secret",
+        "x-coda-lan-conn-id",
+        "x-coda-lan-tag-device",
+        "x-coda-relay-secret",
+        "x-coda-vault-proxy-token",
+    ] {
+        headers.remove(name);
+    }
+    Ok(validated)
+}
+
+fn routeUpstream(
+    req: &mut Request,
+    upstream: &UpstreamTarget,
+    validated: &ValidatedRequest,
+) -> Result<(), StatusCode> {
+    let headers = req.headers_mut();
+    if validated.origin.is_some() {
+        headers.insert(header::ORIGIN, upstream.bunOrigin.parse().unwrap());
+    }
+    if let Some(suffix) = &validated.refererSuffix {
+        headers.insert(
+            header::REFERER,
+            format!("{}{suffix}", upstream.bunOrigin).parse().unwrap(),
+        );
+    } else if validated.foreignReferer {
+        // 旧代理保留不透明的外站 Referer，让桌面或手机继续按各自策略判定。
+        headers.insert(header::REFERER, HeaderValue::from_static("about:invalid"));
+    }
     if let Some(ref token) = upstream.internalAuthToken {
         let value =
             HeaderValue::from_str(token.as_str()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -294,42 +344,97 @@ fn routeRequest(
         )
         .build()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    Ok(matchedOrigin)
+    Ok(())
+}
+
+fn statusResponse(status: StatusCode) -> Response {
+    (status, status.canonical_reason().unwrap_or("")).into_response()
 }
 
 async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Response {
-    let Some(upstream) = state.upstream.read().unwrap().clone() else {
+    let upstream = state.upstream.read().unwrap().clone();
+    if state.dispatch.is_none() && upstream.is_none() {
+        return unavailableResponse();
+    }
+    let validated = match validateRequest(&state, &mut req) {
+        Ok(value) => value,
+        Err(status) => return statusResponse(status),
+    };
+    if let Some(dispatch) = &state.dispatch {
+        let device = (dispatch.device)();
+        if device == ExecutionDevice::Switching {
+            if validated.foreignReferer {
+                return statusResponse(StatusCode::FORBIDDEN);
+            }
+            return dispatch.routes.switching(
+                req.headers()
+                    .get(header::ACCEPT_LANGUAGE)
+                    .and_then(|v| v.to_str().ok()),
+            );
+        }
+        if device.executesLocally(req.method(), req.uri().path())
+            && dispatch.routes.owns(req.method(), req.uri().path())
+        {
+            if validated.foreignReferer {
+                return statusResponse(StatusCode::FORBIDDEN);
+            }
+            let page = PageOrigin {
+                fromApp: validated.origin.is_some() || validated.refererSuffix.is_some(),
+            };
+            let response = dispatch.routes.handle(req, page).await;
+            return mapResponse(
+                response,
+                &state.publicOrigin,
+                &state.publicOrigin,
+                validated.origin.as_deref(),
+            );
+        }
+    }
+    let Some(upstream) = upstream else {
         return unavailableResponse();
     };
-    let matchedOrigin = match routeRequest(&state, &upstream, &mut req) {
-        Ok(origin) => origin,
-        Err(status) => return (status, status.canonical_reason().unwrap_or("")).into_response(),
-    };
-    let Ok(mut response) = state.client.request(req).await else {
+    if let Err(status) = routeUpstream(&mut req, &upstream, &validated) {
+        return statusResponse(status);
+    }
+    let Ok(response) = state.client.request(req).await else {
         return unavailableResponse();
     };
+    mapResponse(
+        response.map(Body::new),
+        &state.publicOrigin,
+        &upstream.bunOrigin,
+        validated.origin.as_deref(),
+    )
+}
+
+fn mapResponse(
+    mut response: Response,
+    publicOrigin: &str,
+    servingOrigin: &str,
+    matchedOrigin: Option<&str>,
+) -> Response {
     let headers = response.headers_mut();
     if stripHopHeaders(headers, false).is_err() {
         return StatusCode::BAD_GATEWAY.into_response();
     }
     headers.remove(internalAuthHeader);
     if let Some(location) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
-        && let Some(suffix) = location.strip_prefix(&upstream.bunOrigin)
+        && let Some(suffix) = location.strip_prefix(servingOrigin)
         && (suffix.is_empty() || suffix.starts_with(['/', '?', '#']))
     {
         headers.insert(
             header::LOCATION,
-            format!("{}{suffix}", state.publicOrigin).parse().unwrap(),
+            format!("{publicOrigin}{suffix}").parse().unwrap(),
         );
     }
     if headers
         .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-        .is_some_and(|v| v == upstream.bunOrigin.as_str())
+        .is_some_and(|v| v == servingOrigin)
     {
-        let restored = matchedOrigin.as_deref().unwrap_or(&state.publicOrigin);
+        let restored = matchedOrigin.unwrap_or(publicOrigin);
         if let Ok(value) = restored.parse() {
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
         }
     }
-    response.map(Body::new)
+    response
 }
