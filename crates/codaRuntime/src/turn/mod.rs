@@ -55,7 +55,7 @@ impl TurnError {
     fn busy(message: &str) -> Self {
         Self::new(StatusCode::CONFLICT, message)
     }
-    fn ended() -> Self {
+    pub(crate) fn ended() -> Self {
         Self {
             code: Some("ENDED".into()),
             ..Self::busy("当前回复已结束，请重新发送")
@@ -136,7 +136,20 @@ pub trait TurnExecution: Send + Sync {
         output: &mut TurnOutput,
     ) -> Result<(), TurnError>;
     /// 仅在同一活跃回合内执行，内核未准备好或存在待答卡时拒绝。不得重新选择模型。
-    async fn append(&self, text: &str) -> Result<(), TurnError>;
+    async fn append(&self, text: &str) -> Result<(), TurnError> {
+        let steering = self
+            .steering()
+            .ok_or_else(|| TurnError::busy("内核正在准备本轮会话，请稍后再发"))?;
+        steering.accept(text, text.to_owned()).await
+    }
+    /// 内核会话就绪后始终返回属于本持久回合的同一队列。
+    fn steering(&self) -> Option<Arc<crate::steering::Steering>> {
+        None
+    }
+    /// 宿主内部发起的 bot 转达，与已认证的跨设备连接是两个不同来源。
+    fn relayedMessage(&self) -> bool {
+        false
+    }
     /// 群里正在协作的成员须由宿主按成员线程投递，不能作为主持线程普通插话。
     async fn appendToMember(&self, _member: &str, _text: &str) -> Result<(), TurnError> {
         Err(TurnError {
@@ -160,11 +173,38 @@ pub struct TurnOutput {
     publicBot: Option<String>,
     signals: TurnSignals,
     terminal: Option<Result<Value, TurnError>>,
+    historyCursor: Option<String>,
+    admission: Option<Arc<tokio::sync::Mutex<()>>>,
     ending: Option<CancellationToken>,
 }
 impl TurnOutput {
+    /// G 在原生事件循环内逐帧调用，追加收据和已投递文字共用准入锁。
+    pub async fn kernelFrame(
+        &mut self,
+        frame: coda_kernel::RunFrame,
+        mapper: &mut events::EventMapper,
+    ) -> Result<(), TurnError> {
+        let _guard = if matches!(frame, coda_kernel::RunFrame::InputDelivered(_)) {
+            match self.admission.clone() {
+                Some(lock) => Some(lock.lock_owned().await),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let steering = self
+            .execution
+            .steering()
+            .ok_or_else(|| TurnError::busy("内核会话尚未建立"))?;
+        let mut cursor = self.historyCursor.clone();
+        for event in steering.publicFrames(frame, mapper, &mut cursor)? {
+            self.emit(event).await?;
+        }
+        self.historyCursor = cursor.or(self.historyCursor.take());
+        Ok(())
+    }
     /// 先登记再推送，订阅已断开也会完成历史跟踪。终态只由入口产生。
-    pub async fn emit(&mut self, mut event: Value) -> Result<(), TurnError> {
+    pub async fn emit(&mut self, event: Value) -> Result<(), TurnError> {
         if self.terminal.is_some() {
             return Err(TurnError::bad("回合结束后收到事件"));
         }
@@ -186,10 +226,18 @@ impl TurnOutput {
             });
             return Ok(());
         }
+        self.publish(event).await
+    }
+    async fn publish(&mut self, mut event: Value) -> Result<(), TurnError> {
         let receipt = matches!(event["type"].as_str(), Some("userMessage" | "accepted"))
             .then_some(self.receipt)
             .flatten();
         self.execution.record(&event, receipt).await?;
+        if event["type"] == "userMessage"
+            && let Some(id) = event["id"].as_str()
+        {
+            self.historyCursor = Some(id.into());
+        }
         if receipt.is_some() {
             self.receipt = None;
         }
@@ -240,6 +288,7 @@ struct Running {
     signals: TurnSignals,
     execution: Arc<dyn TurnExecution>,
     settled: CancellationToken,
+    repair: Mutex<Option<Arc<crate::steering::Steering>>>,
 }
 type Runs = Arc<Mutex<HashMap<Key, Arc<Running>>>>;
 struct Lease {
@@ -250,7 +299,9 @@ struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.active.signals.releaseBridges();
-        self.runs.lock().unwrap().remove(&self.key);
+        if self.active.repair.lock().unwrap().is_none() {
+            self.runs.lock().unwrap().remove(&self.key);
+        }
         self.active.settled.cancel();
     }
 }
@@ -322,6 +373,7 @@ impl Turns {
             signals: signals.clone(),
             execution: execution.clone(),
             settled: CancellationToken::new(),
+            repair: Default::default(),
         });
         runs.insert(key.clone(), active.clone());
         Slot::New(Lease {
@@ -329,6 +381,20 @@ impl Turns {
             key,
             active,
         })
+    }
+    // 补写失败时保留原队列；下次普通请求先修复，再允许新回合使用同一会话。
+    // 调用方持有 admission，settled 保证旧 Lease 已释放。
+    async fn repair(&self, key: &Key, active: &Arc<Running>) -> Result<(), TurnError> {
+        let pending = active.repair.lock().unwrap().clone();
+        if let Some(steering) = pending {
+            steering.finish().await?;
+            active.repair.lock().unwrap().take();
+            let mut runs = self.runs.lock().unwrap();
+            if runs.get(key).is_some_and(|run| Arc::ptr_eq(run, active)) {
+                runs.remove(key);
+            }
+        }
+        Ok(())
     }
     async fn stop(&self, key: &Key, context: &RequestContext) -> Response {
         let active = {
@@ -348,6 +414,13 @@ impl Turns {
             if matches!(context.source, RequestSource::Paired(_)) && context.source != active.source
             {
                 return context.error(TurnError::forbidden("共享连接不能停止其他设备的对话"));
+            }
+            if active.settled.is_cancelled() {
+                let _guard = active.admission.lock().await;
+                if let Err(err) = self.repair(key, &active).await {
+                    return context.error(err);
+                }
+                return Json(json!({"code":200,"data":null})).into_response();
             }
             active.signals.stop();
             active.settled.cancelled().await;
@@ -391,6 +464,14 @@ impl Turns {
         {
             return self.stop(key, &context).await;
         }
+        // 显式追加绑定请求进入时的活动回合。异步预检期间即使同名会话重开也不会串轮。
+        let appendTarget = if input.append {
+            botKey
+                .as_ref()
+                .and_then(|key| self.runs.lock().unwrap().get(key).cloned())
+        } else {
+            None
+        };
         let request = TurnRequest {
             entry,
             context: context.clone(),
@@ -405,7 +486,9 @@ impl Turns {
         let (head, ready) = oneshot::channel();
         let turns = self.clone();
         tokio::spawn(async move {
-            turns.serve(request, signals, pending, writer, head).await;
+            turns
+                .serve(request, signals, pending, appendTarget, writer, head)
+                .await;
         });
         match ready.await {
             Ok(Ok(())) => response,
@@ -421,6 +504,7 @@ impl Turns {
         request: TurnRequest,
         signals: TurnSignals,
         pending: Option<Registration>,
+        appendTarget: Option<Arc<Running>>,
         writer: EventWriter,
         head: oneshot::Sender<Result<(), TurnError>>,
     ) {
@@ -447,10 +531,15 @@ impl Turns {
             .as_deref()
             .map(Key::bot)
             .unwrap_or_else(|| Key::work(prepared.workspace, prepared.file));
-        let mut slot = self.reserve(key.clone(), &request, &signals, &prepared.execution);
+        let mut slot = if request.input.append {
+            appendTarget.map_or(Slot::Ended, Slot::Existing)
+        } else {
+            self.reserve(key.clone(), &request, &signals, &prepared.execution)
+        };
         let _ = head.send(Ok(()));
         // 追加与终态落盘互斥；遇收尾，普通消息等释放后重新抢占，显式追加只属于原轮。
         let mut admission = None;
+        let mut repairError = None;
         while let Slot::Existing(active) = &slot {
             let guard = active.admission.clone().lock_owned().await;
             if signals.cancelled.is_cancelled()
@@ -459,9 +548,18 @@ impl Turns {
             {
                 break;
             }
+            if prepared.execution.relayedMessage() {
+                break;
+            }
             let ending = active.ending.is_cancelled() || active.signals.cancelled.is_cancelled();
             if ending && request.input.append {
                 slot = Slot::Ended;
+                break;
+            }
+            if active.settled.is_cancelled()
+                && let Err(err) = self.repair(&key, active).await
+            {
+                repairError = Some(err);
                 break;
             }
             if !ending {
@@ -490,13 +588,21 @@ impl Turns {
             },
             signals: signals.clone(),
             terminal: None,
+            historyCursor: None,
+            admission: if let Slot::New(lease) = &slot {
+                Some(lease.active.admission.clone())
+            } else {
+                None
+            },
             ending: if let Slot::New(lease) = &slot {
                 Some(lease.active.ending.clone())
             } else {
                 None
             },
         };
-        let outcome = if signals.cancelled.is_cancelled() {
+        let mut outcome = if let Some(err) = repairError {
+            Err(err)
+        } else if signals.cancelled.is_cancelled() {
             Ok(())
         } else if request.input.directTo.is_some()
             && (request.input.hasReferences() || request.input.resendFrom.is_some())
@@ -505,6 +611,9 @@ impl Turns {
         } else {
             match &slot {
                 Slot::Ended => Err(TurnError::ended()),
+                Slot::Existing(_) if execution.relayedMessage() => {
+                    Err(crate::steering::relayBusy())
+                }
                 Slot::Existing(active) => Self::append(active, &request, &mut output).await,
                 Slot::New(lease) => {
                     lease
@@ -518,6 +627,23 @@ impl Turns {
         if let Slot::New(lease) = &slot {
             lease.active.ending.cancel();
             admission = Some(lease.active.admission.clone().lock_owned().await);
+            if let Some(steering) = lease.active.execution.steering() {
+                let saved = async {
+                    if let Err(err) = steering.finish().await {
+                        *lease.active.repair.lock().unwrap() = Some(steering.clone());
+                        return Err(err);
+                    }
+                    let mut cursor = output.historyCursor.clone();
+                    for event in steering.deliveredSince(&mut cursor)? {
+                        output.publish(event).await?;
+                    }
+                    Ok(())
+                }
+                .await;
+                if saved.is_err() {
+                    outcome = saved;
+                }
+            }
         }
         // 正常中止由执行器完成清理后返回 Ok；补写或落盘失败必须保留为 error。
         let completion = outcome.and(
@@ -556,6 +682,9 @@ impl Turns {
     ) -> Result<(), TurnError> {
         if active.source != req.context.source || active.localOwner != req.context.localOwner {
             return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
+        }
+        if active.execution.relayedMessage() {
+            return Err(crate::steering::relayBusy());
         }
         if req.entry == Entry::Work && !active.execution.appendableChild() {
             return Err(TurnError::busy("对话正在运行，请等待回复完成"));

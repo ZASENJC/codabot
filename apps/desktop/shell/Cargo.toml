@@ -37,6 +37,7 @@ arboard = { version = "3", default-features = false }
 coda-core = { path = "../../../crates/codaCore", features = ["gateway", "supervisor", "storage", "storageProxy", "offlineProviders", "desktopAccount", "lanTls"] }
 coda-host = { path = "../../../crates/codaHost" }
 coda-kernel = { path = "../../../crates/codaKernel" }
+coda-runtime = { path = "../../../crates/codaRuntime" }
 coda-contracts = { path = "../../../crates/codaContracts" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["json"] }

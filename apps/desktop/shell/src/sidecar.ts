@@ -62,7 +62,11 @@ const {
   providerProxyToken,
   internalAuthToken,
   gatewayPort,
+  legacyTool,
 } = JSON.parse(boot.value);
+// N1-D 工具桥只在 Rust 为本代下发 UUID 时挂接；其他取值一律视为未启用。
+const legacyToolGeneration = typeof legacyTool === "string"
+  && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(legacyTool) ? legacyTool : undefined;
 if (
   type !== "boot"
   || typeof key !== "string"
@@ -100,6 +104,7 @@ const clipboard = clipboardPipe(send);
 
 let closing = false;
 let reportingReady = false;
+let legacyToolBridge: { receive(command: unknown): boolean; close(): void } | undefined;
 let connection: Awaited<ReturnType<typeof createDesktopConnection>> | undefined;
 let cleanup: (() => Promise<void>) | undefined;
 const pending = new Map<string, DesktopProtocolRequest>();
@@ -118,6 +123,9 @@ void (async () => {
   try {
     for await (const line of messages) {
       const command = JSON.parse(line);
+      if (legacyToolBridge?.receive(command)) continue;
+      // 挂接前（应用尚未创建）收到的工具桥帧直接丢弃。
+      if (command?.type === "legacyTool") continue;
       if (command.type === "ping" && (typeof command.id === "number" || typeof command.id === "string")) {
         send({ type: "pong", id: command.id });
         continue;
@@ -145,6 +153,7 @@ void (async () => {
     }
   } finally {
     closing = true;
+    legacyToolBridge?.close();
     bridges?.close();
     control?.close();
     leaseControl.close();
@@ -173,6 +182,11 @@ const app = await createApp({
   skillsRoot: fromSource ? resolve(install, "packages/skills") : resolve(assets, "skills"),
   agentsRoot: resolve(assets, "agents"), modulesRoot: resolve(assets, "modules"),
 });
+// 工具依赖应用配置，须在 createApp 之后挂接；通道已关闭时不再挂接。
+if (legacyToolGeneration && !closing) {
+  const { attachLegacyToolBridge } = await import("@coda/server/legacyToolBridge");
+  if (!closing) legacyToolBridge = attachLegacyToolBridge(send, legacyToolGeneration);
+}
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
 const { browserRuntime } = await import("@coda/server/browser");
 browserRuntime.useManagedProcesses();

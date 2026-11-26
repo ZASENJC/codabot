@@ -1,0 +1,192 @@
+use super::*;
+
+/// 实际实例创建的候选项；G 负责核实插件发行身份、MCP 配置并送入 C 的 ToolCatalog。
+pub struct Candidate {
+    pub origin: String,
+    pub label: String,
+    pub descriptor: ToolDescriptor,
+    pub guidelines: Vec<String>,
+}
+/// 尚不能执行。选择时消费此值，失败或放弃均释放 Bun 中的同一批实例。
+pub struct Candidates {
+    context: Option<BoundContext>,
+    tools: Vec<Candidate>,
+}
+impl Candidates {
+    pub fn tools(&self) -> &[Candidate] {
+        &self.tools
+    }
+    pub async fn select(
+        mut self,
+        snapshot: &ToolSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<BoundContext, BridgeError> {
+        let mut ctx = self.context.take().ok_or_else(unavailable)?;
+        if snapshot.revision == 0 {
+            return Err(unavailable());
+        }
+        for candidate in &self.tools {
+            let Some(reg) = snapshot
+                .tools
+                .iter()
+                .find(|r| r.descriptor.name == candidate.descriptor.name)
+            else {
+                continue;
+            };
+            let Some(origin) = bridgeOrigin(reg) else {
+                continue;
+            };
+            let raw = &candidate.descriptor.description;
+            let withRules = format!(
+                "{}\n\nRules:\n- {}",
+                raw.trim(),
+                candidate.guidelines.join("\n- ")
+            );
+            if origin != candidate.origin
+                || serde_json::to_value(&reg.descriptor.parameters).ok()
+                    != serde_json::to_value(&candidate.descriptor.parameters).ok()
+                || (&reg.descriptor.description != raw
+                    && (candidate.guidelines.is_empty() || reg.descriptor.description != withRules))
+            {
+                return Err(BridgeError::Unavailable("候选工具与受信登记不一致".into()));
+            }
+            ctx.tools.push(BridgeTool {
+                label: candidate.label.clone(),
+                descriptor: reg.descriptor.clone(),
+                origin,
+            });
+        }
+        let names: Vec<_> = ctx
+            .tools
+            .iter()
+            .map(|t| t.descriptor.name.as_str())
+            .collect();
+        ctx.generation.exchange(Kind::Select,&ctx.contextId,ctx.catalogRevision,json!({"contextId":ctx.contextId,"catalogRevision":ctx.catalogRevision,"names":names}),cancel).await?;
+        ctx.revision = snapshot.revision;
+        Ok(ctx)
+    }
+}
+impl Generation {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn discover(
+        self: &Arc<Self>,
+        target: RunTarget,
+        profile: &crate::profile::Profile,
+        interactions: Arc<PageInteractions>,
+        catalog: &Catalog,
+        mut binding: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Candidates, BridgeError> {
+        if catalog.generation != self.id
+            || catalog.revision == 0
+            || binding["sessionId"].as_str() != Some(&target.sessionId)
+            || target.runId.is_empty()
+        {
+            return Err(unavailable());
+        }
+        if binding["restricted"].as_bool() != Some(profile.restricted())
+            || binding["localClient"].as_bool() != Some(profile.localClient())
+            || binding["question"] == true
+                && (!profile.hasQuestion() || interactions.question.is_none())
+            || !binding["canvas"].is_null()
+                && (!profile.hasCanvas() || interactions.canvas.is_none())
+            || binding["documents"] == true
+                && (!profile.hasWorkbenchBridge() || interactions.workbench.is_none())
+            || profile.chatOnly()
+            || profile.restricted() && binding["includeMcp"] == true
+        {
+            return Err(unavailable());
+        }
+        binding["runId"] = json!(target.runId);
+        let contextId = Uuid::new_v4().to_string();
+        let context = BoundContext {
+            generation: self.clone(),
+            contextId: contextId.clone(),
+            target,
+            interactions,
+            catalogRevision: catalog.revision,
+            revision: 0,
+            tools: vec![],
+        };
+        let body = self
+            .exchange(
+                Kind::Bind,
+                &contextId,
+                catalog.revision,
+                json!({"contextId":contextId,"binding":binding,"catalogRevision":catalog.revision}),
+                cancel,
+            )
+            .await?;
+        let mut tools = Vec::new();
+        for raw in body["tools"].as_array().ok_or_else(unavailable)? {
+            let descriptor: ToolDescriptor=serde_json::from_value(json!({"name":raw["name"],"description":raw["description"],"parameters":raw["parameters"]})).map_err(|_|unavailable())?;
+            if tools
+                .iter()
+                .any(|c: &Candidate| c.descriptor.name == descriptor.name)
+            {
+                return Err(unavailable());
+            }
+            tools.push(Candidate {
+                descriptor,
+                origin: raw["origin"].as_str().ok_or_else(unavailable)?.into(),
+                label: raw["label"].as_str().ok_or_else(unavailable)?.into(),
+                guidelines: serde_json::from_value(raw["rules"].clone())
+                    .map_err(|_| unavailable())?,
+            });
+        }
+        Ok(Candidates {
+            context: Some(context),
+            tools,
+        })
+    }
+    async fn exchange(
+        &self,
+        kind: Kind,
+        contextId: &str,
+        revision: u64,
+        body: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, BridgeError> {
+        let requestId = Uuid::new_v4().to_string();
+        let (reply, answer) = oneshot::channel();
+        self.state.lock().binds.insert(requestId.clone(), reply);
+        let mut guard = BindGuard {
+            generation: self,
+            contextId: Some(contextId),
+            requestId: &requestId,
+        };
+        let frame = Envelope {
+            requestId: requestId.clone(),
+            ..Envelope::new(kind, &self.id, body)
+        };
+        let body = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(BridgeError::Cancelled),
+            _ = tokio::time::sleep(bindTimeout) => return Err(unavailable()),
+            outcome = async { self.write(&frame).await?; answer.await.unwrap_or_else(|_| Err(unavailable())) } => outcome?,
+        };
+        if body["contextId"] != contextId || body["revision"].as_u64() != Some(revision) {
+            return Err(unavailable());
+        }
+        guard.contextId.take();
+        Ok(body)
+    }
+}
+struct BindGuard<'a> {
+    generation: &'a Generation,
+    contextId: Option<&'a str>,
+    requestId: &'a str,
+}
+impl Drop for BindGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.generation.state.lock();
+        state.binds.remove(self.requestId);
+        if let Some(chunks) = state.chunks.remove(&(self.requestId.to_owned(), 1)) {
+            state.buffered -= chunks.bytes.len();
+        }
+        drop(state);
+        if let Some(context) = self.contextId {
+            self.generation.release(context);
+        }
+    }
+}

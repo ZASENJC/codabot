@@ -41,6 +41,11 @@ const defaultWorkbenchOrigin: &str = "https://web.codabot.app";
 
 type StdinSender = tauri::async_runtime::Sender<Vec<u8>>;
 
+/// N1-D 工具桥只在开发构建且显式设置 `CODA_N1_TOOL_BRIDGE=1` 时启用；G 切流前产品默认路径不经此通道。
+fn legacyToolBridgeEnabled() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("CODA_N1_TOOL_BRIDGE").is_some_and(|v| v == "1")
+}
+
 fn encodeFrame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let mut payload = serde_json::to_vec(message)?;
     payload.push(b'\n');
@@ -213,6 +218,7 @@ pub struct Backend {
     input: Mutex<Option<Arc<StdinSender>>>,
     resources: Mutex<GenerationResources>,
     kernel: Mutex<Option<crate::kernel::Generation>>,
+    pub(crate) toolBridge: Arc<coda_runtime::bridge::ToolBridge>,
     gateway: Mutex<GatewayHost>,
     activePid: AtomicU32,
 }
@@ -229,6 +235,7 @@ impl Backend {
             input: Mutex::new(None),
             resources: Mutex::new(GenerationResources::default()),
             kernel: Mutex::new(None),
+            toolBridge: coda_runtime::bridge::ToolBridge::new(),
             gateway: Mutex::new(GatewayHost::new()),
             activePid: AtomicU32::new(0),
         }
@@ -397,7 +404,9 @@ impl Backend {
         drop(generation);
 
         let key = uuid::Uuid::new_v4().to_string();
-        if let Err(error) = encodeFrame(&json!({
+        // 每代 Bun 一个工具桥代标识，经 boot 私下交付；新开一代即撤销上一代的桥接项。
+        let legacyTool = legacyToolBridgeEnabled().then(|| self.toolBridge.open());
+        let mut boot = json!({
             "type": "boot",
             "key": key,
             "pluginHost": 1,
@@ -411,9 +420,11 @@ impl Backend {
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
             "gatewayPort": publicPort,
-        }))
-        .and_then(|payload| writeRaw(&mut stdin, &payload))
-        {
+        });
+        if let Some(generation) = &legacyTool {
+            boot["legacyTool"] = json!(generation.id());
+        }
+        if let Err(error) = encodeFrame(&boot).and_then(|payload| writeRaw(&mut stdin, &payload)) {
             drop(stdin);
             self.cleanupDeadGeneration(pid);
             return Err(error);
@@ -426,6 +437,9 @@ impl Backend {
         let reply = Arc::downgrade(&input);
         let bridgeReply = Arc::downgrade(&input);
         let heartbeatReply = Arc::downgrade(&input);
+        if let Some(generation) = &legacyTool {
+            generation.connect(Arc::downgrade(&input));
+        }
         *self.input.lock().unwrap() = Some(input);
 
         thread::spawn(move || {
@@ -479,6 +493,12 @@ impl Backend {
                     }
                     if let Some(frame) = line.strip_prefix(prefix.as_bytes()) {
                         let frame: Value = serde_json::from_slice(frame)?;
+                        if frame.get("type").and_then(Value::as_str) == Some("legacyTool") {
+                            if let Some(generation) = &legacyTool {
+                                generation.receive(frame);
+                            }
+                            continue;
+                        }
                         if coda_host::control::Supervisor::isBridgeFrame(&frame) {
                             let _ = supervisor.handleBridgeReply(&frame);
                             continue;
@@ -547,6 +567,10 @@ impl Backend {
                 }
                 Ok(())
             })();
+            // Bun 的输出已关闭：该代在途的桥接调用报结果未知，不重放。
+            if let Some(generation) = &legacyTool {
+                generation.revoke();
+            }
             let backend = handle.state::<Backend>();
             backend.clearGenerationInput(&reply);
             drop(supervisor);
