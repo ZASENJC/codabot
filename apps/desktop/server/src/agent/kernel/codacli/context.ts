@@ -7,7 +7,8 @@ import { readFile } from "@coda/file";
 import { parseFrontmatter } from "@/utils/skills/catalog";
 import { formatRuntimeContext, runtimeContextType } from "@/agent/runtime/codaExtension";
 import { kernelContentSchema, parseKernelInput, type KernelContent } from "@coda/contracts/kernelEvent";
-import { type SessionOptions, projectedMessages } from "../pi/session";
+import type { SessionOptions } from "../sessionOptions";
+import { projectedMessages } from "../historyProjection";
 
 export function unsupported(feature: string) {
   return Object.assign(new Error(`当前 codacli 内核无法保留${feature}，请切换到 pi 后继续`), { status: 409, code: "KERNEL_CONTEXT_UNSUPPORTED" });

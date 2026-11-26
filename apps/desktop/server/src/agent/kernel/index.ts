@@ -1,5 +1,5 @@
 import conf from "@/utils/conf";
-import { createPiSession, type SessionOptions } from "./pi/session";
+import type { SessionOptions } from "./sessionOptions";
 import { getCodacliAvailability } from "./codacli/control";
 import { assertRecoverableHistory, createCodacliSession } from "./codacli/session";
 
@@ -21,5 +21,5 @@ export async function createHostSession(options: SessionOptions, selection?: Awa
     if (options.onFallback) options.onFallback(selected.reason);
     else console.warn(selected.reason);
   }
-  return createPiSession(options);
+  return (await import("./pi/session")).createPiSession(options);
 }

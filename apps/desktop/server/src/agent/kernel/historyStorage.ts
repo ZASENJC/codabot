@@ -2,9 +2,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { lstatSync, readFileSync, realpathSync, writeAtomicSync } from "@coda/file";
 import type { HostHistoryRow } from "@coda/agent-kernel";
 import { codaHistoryVersion, encodeHistoryRows, oldPiHistory } from "./historyRows";
-import { convertPiSession } from "./pi/convert";
-import { convertProductPiSession } from "./pi/legacy";
-import { convertPiEntry } from "./pi/mapping";
+import { convertPiSession } from "./legacyPi/convert";
+import { convertProductPiSession } from "./legacyPi/legacy";
+import { convertPiEntry } from "./legacyPi/mapping";
 import { readCodaSession } from "./sessionFile";
 
 export const historyConflict = () => Object.assign(new Error("会话已被其他写入者修改，请重新打开"), { status: 409, code: "ESTALE" });
