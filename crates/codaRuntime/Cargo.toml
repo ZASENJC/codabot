@@ -5,15 +5,22 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["json"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 coda-contracts = { path = "../codaContracts" }
-coda-core = { path = "../codaCore", features = ["gateway"] }
+coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "offlineProviders", "storage"] }
+coda-kernel = { path = "../codaKernel" }
 coda-plugin-host = { path = "../codaPluginHost" }
 futures-util = "0.3"
 http-body-util = "0.1"
+parking_lot = "0.12"
+ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
