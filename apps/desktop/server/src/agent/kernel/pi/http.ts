@@ -1,18 +1,10 @@
+import { preferredOpenAiProtocol } from "@/utils/ai/modelCatalog";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { DEEPSEEK_MODELS } from "@earendil-works/pi-ai/providers/deepseek.models";
-import { MINIMAX_MODELS } from "@earendil-works/pi-ai/providers/minimax.models";
-import { MOONSHOTAI_MODELS } from "@earendil-works/pi-ai/providers/moonshotai.models";
-import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
-import { OPENAI_MODELS } from "@earendil-works/pi-ai/providers/openai.models";
-import { QWEN_TOKEN_PLAN_MODELS } from "@earendil-works/pi-ai/providers/qwen-token-plan.models";
-import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
-import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
-import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
 import { normalizeContext, type Model, type OpenAICompletionsCompat, type OpenAIResponsesCompat } from "@earendil-works/pi-ai";
 import type { AiContext, AiEventStream, AiTranscriptContext } from "@coda/contracts/ai";
-import { createAiStreams, type AiDriverRequest, type AiProtocolDrivers, type OpenAiWireProtocol } from "@coda/server-kit/ai";
+import { createAiStreams, type AiDriverRequest, type AiProtocolDrivers } from "@coda/server-kit/ai";
 
 // 此相容參數屬目前 pi adapter，不是 Coda HTTP wire schema。
 export const openAiCompat: OpenAICompletionsCompat = {
@@ -56,33 +48,6 @@ export const openAiResponsesCompat: OpenAIResponsesCompat = {
   supportsMidConvoEffort: false,
   supportsMaxOutputTokens: true,
 };
-
-let officialProtocolIndex: Map<string, OpenAiWireProtocol> | undefined;
-
-// 目錄順序與 Coda 既有協定偏好一致；未收錄時只對明確 codex 模型偏好 responses。
-export function preferredOpenAiProtocol(modelId: string): OpenAiWireProtocol {
-  if (!officialProtocolIndex) {
-    officialProtocolIndex = new Map();
-    const catalogs = [
-      OPENAI_MODELS, OPENAI_CODEX_MODELS, XAI_MODELS, DEEPSEEK_MODELS,
-      QWEN_TOKEN_PLAN_MODELS, MOONSHOTAI_MODELS, ZAI_MODELS, MINIMAX_MODELS, XIAOMI_MODELS,
-    ] as unknown as Record<string, { id: string; api: string }>[];
-    for (const catalog of catalogs) {
-      for (const entry of Object.values(catalog)) {
-        const key = entry.id.toLowerCase();
-        if (officialProtocolIndex.has(key)) continue;
-        if (entry.api.endsWith("responses")) officialProtocolIndex.set(key, "openai-responses");
-        else if (entry.api === "openai-completions") officialProtocolIndex.set(key, "openai-completions");
-      }
-    }
-  }
-  const normalized = modelId.split("@")[0]!.trim().toLowerCase();
-  const tail = normalized.slice(normalized.lastIndexOf("/") + 1);
-  const matched = officialProtocolIndex.get(normalized) ?? officialProtocolIndex.get(tail);
-  if (matched) return matched;
-  if (/(?:^|\/|-)codex(?:$|\/|-)/i.test(normalized) || /^gpt-[56](?:[.-]|$)/i.test(tail)) return "openai-responses";
-  return "openai-completions";
-}
 
 function modelBase(request: AiDriverRequest) {
   const { model, baseUrl } = request.configured;
