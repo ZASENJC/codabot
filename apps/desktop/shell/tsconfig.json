@@ -3,9 +3,8 @@
   "compilerOptions": {
     "lib": ["ESNext", "WebWorker"],
     "paths": {
-      "@/*": ["../server/src/*"],
-      "electrobun/main": ["../../../.hutch/devkit/api/sdks/main/index.ts"]
+      "@/*": ["../server/src/*"]
     }
   },
-  "include": ["src", "scripts", "../../../electrobun.config.ts", "../../../hutch.config.ts"]
+  "include": ["src", "scripts"]
 }

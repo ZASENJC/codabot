@@ -116,7 +116,7 @@ flowchart TB
     - 在 Windows x64、macOS arm64、Linux x64、Android arm64 上能编译运行。
     - 在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
-  - Tauri 桌面统一使用 codacli，开发者设置显示内核状态并支持批量转换。旧会话在首次续写前校验并转换为 Coda v2，无法无损转换时只读。Android 本机对话在 N1 恢复前需连接电脑。
+  - Tauri 桌面统一使用 codacli，开发者设置显示内核状态并支持批量转换。旧会话在首次续写前校验并转换为 Coda v2，无法无损转换时只读。桌面开发入口同样使用 Rust 宿主。Android 本机对话在 N1 恢复前需连接电脑。
   - 2026-11-25 按 `apps`、`packages` 源码统计，适配器外由 39 个文件减至 3 个：节点 UMD 外部依赖映射、浏览器 Work 宿主和独立 Lite 协议驱动。路径及保留原因见 [`clientRefactorMap.md` 第 4 节](./clientRefactorMap.md#4-pi-解耦工作流-c)。
 - **目标**：接入后与 pi 双跑对比，再默认启用，最后移除 pi（第 7 节 M3、M4）。
 

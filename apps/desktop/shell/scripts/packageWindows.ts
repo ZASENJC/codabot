@@ -2,9 +2,9 @@ import { $ } from "bun";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "@coda/file";
 import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
-import desktopConfig from "../../../../electrobun.config";
+import desktopConfig from "./desktopConfig";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
-import { desktopRuntime, releaseManifest, tauriStage } from "./releaseShared";
+import { targets, tauriStage } from "./releaseShared";
 
 if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("NSIS 打包需要 Windows x64 环境。");
@@ -13,8 +13,7 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 const projectDir = realpathSync(resolve(import.meta.dirname, "../../../.."));
 process.chdir(projectDir);
 const nsisDir = resolve("build/desktop/nsis");
-const tauri = desktopRuntime() === "tauri";
-const artifactDir = tauri ? join(tauriStage(), "artifacts") : resolve(desktopConfig.build.artifactFolder);
+const artifactDir = join(tauriStage(), "artifacts");
 const outputFile = join(artifactDir, `coda-${desktopConfig.app.version}-Setup.exe`);
 const installerDir = resolve("apps/desktop/shell/installer");
 const appIcon = resolve("apps/desktop/shell/assets/icon.ico");
@@ -25,18 +24,8 @@ const bootstrapper = join(webViewDir, "MicrosoftEdgeWebview2Setup.exe");
 const loader = join(webViewDir, "WebView2Loader.dll");
 const webViewCore = join(webViewDir, "Microsoft.Web.WebView2.Core.dll");
 const runningChecker = join(nsisDir, "checkRunning.exe");
-const initializeInstallScript = join(nsisDir, "initializeInstall.js");
 
 mkdirSync(webViewDir, { recursive: true });
-// ACT: 安装脚本在临时目录执行，先打包文件层依赖，避免依赖开发目录的 node_modules。
-const initializeInstallBuild = await Bun.build({
-  entrypoints: [join(installerDir, "initializeInstall.ts")],
-  outdir: nsisDir,
-  target: "bun",
-  minify: true,
-});
-if (!initializeInstallBuild.success) throw new AggregateError(initializeInstallBuild.logs, "安装初始化脚本构建失败。");
-
 const { default: prepareWebviewSdk } = await import("./webviewSdk");
 await prepareWebviewSdk(projectDir);
 await $`${csc} /nologo /target:exe /platform:x64 /optimize+ /win32icon:${appIcon} /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:${webViewCore} /out:${join(webViewDir, "checkWebView2.exe")} ${join(installerDir, "checkWebView2.cs")}`;
@@ -86,7 +75,7 @@ foreach ($file in @(${quotePowerShell(loader)}, ${quotePowerShell(webViewCore)},
 const stagingDir = mkdtempSync(join(nsisDir, "payload"));
 const tarFile = join(stagingDir, "app.tar");
 try {
-  const manifest = await file(join(artifactDir, releaseManifest("stable-win-x64-update.json"))).json();
+  const manifest = await file(join(artifactDir, targets.windowsX64.manifest!)).json();
   // ACT: 平台、通道和 Hash 由本机 SDK 生成，只检查独立打包时容易遗留的旧版本。
   if (manifest.version !== desktopConfig.app.version) throw new Error("构建产物版本不一致，请重新构建。");
   // ACT: NSIS 仅打包原始 tar，安装时释放应用并保留它作为增量更新基线。
@@ -98,9 +87,9 @@ try {
     await $`${join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")} -xf app.tar ${launcher}`.cwd(stagingDir);
     assertWindowsSigned(join(stagingDir, launcher));
   }
-  await $`${makensis} /INPUTCHARSET UTF8 ${tauri ? ["/DtauriRuntime"] : []} /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
+  await $`${makensis} /INPUTCHARSET UTF8 /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
     desktopConfig.app.version
-  } /DappIdentifier=${desktopConfig.app.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} /DinitializeInstallScript=${initializeInstallScript} ${join(installerDir, "installer.nsi")}`;
+  } /DappIdentifier=${desktopConfig.app.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} ${join(installerDir, "installer.nsi")}`;
   signWindowsFiles([outputFile]);
   console.log(`NSIS 安装包：${outputFile}`);
 } finally {

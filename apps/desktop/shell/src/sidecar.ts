@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { accessSync, constants, existsSync } from "@coda/file";
 import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
@@ -14,13 +15,15 @@ import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
 import { t } from "@coda/server-kit/i18n";
 import { clipboardPipe } from "./clipboard";
 import { parseProtocolUrl } from "./protocol";
+import saveFile, { selectSaveFile } from "./saveFile";
 import { bindApplyResponse, updaterPipe } from "./updater";
 import type { DesktopProtocolRequest, DesktopRuntime } from "@coda/contracts/desktop";
 import type createDesktopConnection from "./connection";
 
-const assets = import.meta.dir;
+const fromSource = import.meta.path.endsWith(".ts");
 const install = process.argv[2];
 if (!install || !isAbsolute(install)) throw new Error("缺少桌面安裝目錄");
+const assets = fromSource ? resolve(install, "build") : import.meta.dir;
 let data = process.env.CODA_DATA_DIR;
 if (!data) {
   data = resolve(install, "data");
@@ -30,13 +33,11 @@ if (!data) {
   }
 }
 process.env.CODA_DATA_DIR = data;
-if (process.platform === "win32") {
-  process.env.CODA_BOT_HOME ??= resolve(data, "coda");
-  process.env.CODA_SHELL_JOB = resolve(assets, "shellJob.exe");
-} else if (process.env.CODA_TAURI_SHELL_GROUPS) {
-  process.env.CODA_SHELL_JOB = resolve(assets, "shellJob");
+if (process.platform === "win32") process.env.CODA_BOT_HOME ??= resolve(data, "coda");
+if (!fromSource && (process.platform === "win32" || process.env.CODA_TAURI_SHELL_GROUPS)) {
+  process.env.CODA_SHELL_JOB = resolve(assets, process.platform === "win32" ? "shellJob.exe" : "shellJob");
 }
-process.env.CODA_LYRICS_ROOT = resolve(assets, "lyrics");
+process.env.CODA_LYRICS_ROOT = fromSource ? resolve(install, "packages/music/assets/lyrics") : resolve(assets, "lyrics");
 process.env.CODA_SIFENG_ENABLED ??= "1";
 process.env.CODA_MAIL_OUTLOOK_CLIENT_ID ??= process.env.codaMailOutlookClientId ?? "";
 process.env.CODA_MAIL_GMAIL_CLIENT_ID ??= process.env.codaMailGmailClientId ?? "";
@@ -60,6 +61,7 @@ const {
   providerProxyUrl,
   providerProxyToken,
   internalAuthToken,
+  gatewayPort,
 } = JSON.parse(boot.value);
 if (
   type !== "boot"
@@ -73,7 +75,8 @@ if (
   || (lanTls !== 0 && lanTls !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
-  || (internalAuthToken !== undefined && (typeof internalAuthToken !== "string" || internalAuthToken.length < 32))
+  || typeof internalAuthToken !== "string" || internalAuthToken.length < 32
+  || (fromSource && (!Number.isInteger(gatewayPort) || gatewayPort < 1 || gatewayPort > 65535))
 ) {
   throw new Error("桌面啟動握手無效");
 }
@@ -157,7 +160,9 @@ void (async () => {
   }
 })();
 
-const info = await file(resolve(assets, "../version.json")).json();
+const info = fromSource ? {
+  identifier: "local.coda.desktop.dev", version: process.env.appVersion, channel: "dev", hash: "dev", baseUrl: "", updateTrack: "tauri",
+} : await file(resolve(assets, "../version.json")).json();
 if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "string" || !info.version) {
   throw new Error("缺少桌面建置識別");
 }
@@ -165,7 +170,8 @@ const { createApp } = await import("@coda/server/app");
 const app = await createApp({
   dataDirectory: data, appVersion: info.version, pluginRevision: info.hash, webRoot: resolve(assets, "web"),
   toolsRoot: resolve(assets, "tools"), nodesRoot: resolve(assets, "nodes"), extRoot: resolve(assets, "ext"),
-  skillsRoot: resolve(assets, "skills"), agentsRoot: resolve(assets, "agents"), modulesRoot: resolve(assets, "modules"),
+  skillsRoot: fromSource ? resolve(install, "packages/skills") : resolve(assets, "skills"),
+  agentsRoot: resolve(assets, "agents"), modulesRoot: resolve(assets, "modules"),
 });
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
 const { browserRuntime } = await import("@coda/server/browser");
@@ -175,13 +181,18 @@ const navigate = (port: number, remote: boolean) => {
   reportingReady = false;
   send({ type: "navigate", port, remote, open: t`打开 Coda Bot`, quit: t`退出 Coda Bot` });
 };
-connection = await connect(app, data, resolve(assets, "mcp/stdio.js"), navigate, error => {
+// 开发中间件按运行时文件 URL 加载，发布 sidecar 不打包 Vite 或开发机路径。
+const frontendModule: typeof import("../../web/desktopDev") | undefined = fromSource
+  ? await import(pathToFileURL(resolve(install, "apps/desktop/web/desktopDev.ts")).href) : undefined;
+const frontend = await frontendModule?.createDesktopFrontend(gatewayPort);
+const mcpEntry = fromSource ? resolve(install, "packages/mcp/src/stdio.ts") : resolve(assets, "mcp/stdio.js");
+connection = await connect(app, data, mcpEntry, navigate, error => {
   console.error("設備連線切換失敗", error);
   process.exit(1);
-}, bindApplyResponse, internalAuthToken);
+}, bindApplyResponse, internalAuthToken, frontend?.middleware);
 cleanup = async () => {
   stopBotScheduler();
-  const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true)]);
+  const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true), frontend?.close()]);
   if (results.some(result => result.status === "rejected")) throw new Error("桌面服務未完成收尾");
 };
 if (closing) { await cleanup(); process.exit(); }
@@ -189,6 +200,8 @@ const runtime = {
   openUrl,
   updater: await updates.connect(info),
   activateWindow() { send({ type: "activate" }); },
+  selectSaveFile,
+  saveFile,
   readClipboardText: clipboard.readText,
   writeClipboardText: clipboard.writeText,
   async ready(failed = false) {

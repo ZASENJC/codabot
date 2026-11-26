@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { createApp } from "./app";
-import config from "../../../../electrobun.config";
+import { appVersion } from "../../../../appVersion";
 
 const startTime = Date.now();
 const port = Number(process.env.CODA_SERVER_PORT || 3000);
@@ -13,7 +13,7 @@ const app = await createApp({
   webRoot: resolve(appDirectory, "build/webWorkbench"),
   nodesRoot: resolve(appDirectory, "build/nodes"),
   extRoot: resolve(appDirectory, "build/ext"),
-  appVersion: config.app.version,
+  appVersion,
 }).catch(() => {
   console.error("云端服务启动失败");
   process.exit(1);

@@ -141,20 +141,22 @@ async function streams() {
 }
 
 try {
-  const configs = ["server", "mobile", "shell"].map(name => resolve(root, "apps/desktop", name, "tsconfig.json"));
+  const configs = ["server", "mobile"].map(name => resolve(root, "apps/desktop", name, "tsconfig.json"));
   const snapshot = await api.updateSnapshot({ openProjects: configs });
   const registrations = await mounts(snapshot.getProject(configs[0]!)!, snapshot.getProject(configs[1]!)!);
   const streamTypes = await streams();
-  // DesktopRuntime.updater.verifyPrepared is injected by the shell; its implementation is
-  // deliberately not a server import and therefore has no static call-graph edge.
-  const verifierFile = "apps/desktop/shell/src/update/macArchive.ts";
-  const verifier = (await snapshot.getProject(configs[2]!)!.program.getSourceFile(resolve(root, verifierFile)))!;
+  // The desktop IPC adapter forwards the helper's structured errors across the Rust boundary.
+  const updaterFile = "crates/codaCore/src/bin/codaUpdate.rs";
+  const helperStatuses = matches(await load(updaterFile), /=>\s*\((\d{3}),\s*(?:true|false)\)/g).map(Number);
+  if (!helperStatuses.length) throw new Error("無法辨識桌面更新助手的錯誤狀態");
   const routes: Route[] = [];
   for (const { handlers, project, ...route } of registrations) {
     const seen = new Set(handlers);
     for (const node of seen) for (const child of await targets(node, project)) seen.add(child);
     const evidence = [...seen].map(extract);
-    if (route.path === "/api/desktop/update/apply" || route.path === "/api/desktop/update/download") evidence.push(extract(verifier));
+    if (route.path === "/api/desktop/update/apply" || route.path === "/api/desktop/update/download") {
+      evidence.push({ status: helperStatuses, codes: [], dynamic: [] });
+    }
     const sendsOnlyNoContent = handlers.some(n => /(?:res|response)\.sendStatus\(204\)/.test(n.getText()))
       && !handlers.some(n => /\.(?:json|send|sendFile)\(/.test(n.getText()));
     const status = new Set([...(sendsOnlyNoContent ? [] : [200]), ...evidence.flatMap(e => e.status)]);
@@ -166,7 +168,7 @@ try {
   const fileTable = source.match(/const fileErrorStatus:[^{]+\{([^}]+)\}/)![1]!;
   const output = apiInventorySchema.parse({ version: 1, shared: {
     fileErrorStatus: Object.fromEntries([...fileTable.matchAll(/(\w+):\s*(\d+)/g)].map(m => [m[1], Number(m[2])])),
-    fallback: 500, sources: [response, server + "app.ts", server + "lib/desktop.ts", server + "lib/restrictedDevice.ts", server + "utils/mobileLink/index.ts", server + "remoteConnection.ts", mobile, "apps/desktop/shell/src/connection.ts", verifierFile],
+    fallback: 500, sources: [response, server + "app.ts", server + "lib/desktop.ts", server + "lib/restrictedDevice.ts", server + "utils/mobileLink/index.ts", server + "remoteConnection.ts", mobile, "apps/desktop/shell/src/connection.ts", "apps/desktop/shell/src/updater.ts", "apps/desktop/shell/src/update.rs", updaterFile],
     notes: ["status/errorCodes are static candidates, not unconditional outcomes. Shared middleware, filesystem/upstream errors and dynamicStatus also apply.",
       "app: verified client and route-specific middleware can reject before dispatch. JSON body parsing 400/413; desktop gate 403/404. Transport/relay may forward the original upstream status and data.code.",
       "Default Express HEAD for GET and automatic OPTIONS are implicit. SSE without event: uses message; comments are keepalives. NDJSON is not SSE."],

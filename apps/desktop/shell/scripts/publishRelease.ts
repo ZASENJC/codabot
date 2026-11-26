@@ -13,16 +13,15 @@ import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
-import bridgeAssets, { archiveRuntime } from "./bridgeAssets";
 import { reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
-  assertRemoteNotNewer, desktopRuntime, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir, publishConfig, releaseManifest,
+  assertRemoteNotNewer, buildEnvironment, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir, publishConfig, releaseArchive,
   remoteFileExists, sha256File, shouldBeLatest, targetNames, targets, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { source: { type: "string", default: "selfBuild" }, artifacts: { type: "string" }, commit: { type: "string" }, dryRun: { type: "string" }, previewKey: { type: "string" }, bridgeAssets: { type: "string" }, bridgeVersion: { type: "string" } },
+  options: { source: { type: "string", default: "selfBuild" }, artifacts: { type: "string" }, commit: { type: "string" }, dryRun: { type: "string" }, previewKey: { type: "string" } },
 });
 if (positionals.length < 1 || positionals.length > 2) throw new Error("用法：publishRelease.ts <版本> [平台,...] [--dryRun <新目錄> [--previewKey <測試私鑰>]]");
 const version = parseVersion(positionals[0]);
@@ -35,23 +34,8 @@ const complete = targetNames.every(name => selected.includes(name));
 
 // 預演一律停在新的本機目錄；不讀正式發布設定、不呼叫 gh/rclone，也不把測試簽名寫回原快照。
 const preview = values.dryRun === undefined ? undefined : resolve(values.dryRun);
-// 新舊客戶端的實機遷移與 GitHub latest 的橋接資產尚未簽收；不得先把正式清單切過去。
-if (!preview && desktopRuntime() !== "electrobun") throw new Error("橋接與 Tauri 發布尚未啟用；請使用 --dryRun 預演");
-if ((values.bridgeAssets !== undefined || values.bridgeVersion !== undefined) &&
-  (desktopRuntime() !== "tauri" || !values.bridgeAssets || !values.bridgeVersion)) throw new Error("只有 Tauri 可用 --bridgeAssets <平面目錄> 與 --bridgeVersion <最後橋接版>，兩項須同時傳入");
 if (values.previewKey !== undefined && !preview) throw new Error("--previewKey 只能用於 --dryRun");
 const dirOf = (target: TargetName) => values.artifacts ? resolve(values.artifacts, `coda-${version}-${target}`) : join(projectDir, "build/desktop/releases", target, version);
-// 不讀憑據先核對實物：從新終端遺漏 runtime 或只改清單檔名，均不能把橋接版當正式 Electrobun 發布。
-if (!preview) for (const target of selected) {
-  const manifest = targets[target].manifest;
-  if (!manifest) continue;
-  const dir = dirOf(target);
-  if (existsSync(join(dir, manifest.replace("-update.json", "-tauri-update.json")))) throw new Error("Tauri 候選快照禁止正式發布");
-  const name = JSON.parse(readFileSync(join(dir, manifest), "utf8")).artifact?.file;
-  const prefix = manifest.slice(0, -"update.json".length);
-  if (typeof name !== "string" || !name.startsWith(prefix) || !/^[\w.-]+\.tar\.zst$/.test(name) ||
-    await archiveRuntime(join(dir, name), manifest.split("-")[1]!) !== "electrobun") throw new Error("候選快照禁止正式發布；請用 --dryRun");
-}
 const config = preview ? undefined : publishConfig(commit);
 const repo = config?.repo;
 const signingEnv = (() => {
@@ -82,15 +66,13 @@ const platforms = selected.map(target => {
   for (const installer of installers) {
     if (!files.includes(installer)) throw new Error(`${targets[target].label} 缺少安装包 ${installer}：${dir}`);
   }
-  const legacy = targets[target].manifest;
-  const manifest = legacy && releaseManifest(legacy);
+  const manifest = targets[target].manifest;
   if (manifest && !files.includes(manifest)) throw new Error(`${targets[target].label} 缺少更新清单 ${manifest}：${dir}`);
   if (manifest) {
     const built = JSON.parse(readFileSync(join(dir, manifest), "utf8"));
     if (built.version !== version) throw new Error(`${manifest} 的版本是 ${built.version}，不是 ${version}`);
     const prefix = manifest.slice(0, -"update.json".length);
-    if (typeof built.artifact?.file !== "string" || !built.artifact.file.startsWith(prefix)
-      || !/^[\w.-]+\.tar\.zst$/.test(built.artifact.file) || !files.includes(built.artifact.file)) throw new Error(`${manifest} 的完整包無效`);
+    if (built.artifact?.file !== releaseArchive(manifest) || !files.includes(built.artifact.file)) throw new Error(`${manifest} 的完整包無效`);
     files = [...installers, manifest, built.artifact.file, ...files.filter(name =>
       name.startsWith(prefix) && /^[a-zA-Z0-9]{1,64}\.patch$/.test(name.slice(prefix.length)))];
   } else {
@@ -105,15 +87,12 @@ const platforms = selected.map(target => {
   return { target, dir, files, installers, manifest };
 });
 const manifests = platforms.flatMap(p => p.manifest ?? []);
-const frozen = values.bridgeAssets ? await bridgeAssets(resolve(values.bridgeAssets), join(preview ?? join(projectDir, "build/desktop/publish", version), "frozen"), parseVersion(values.bridgeVersion), version,
-  selected.flatMap(target => targets[target].manifest ?? []), signingEnv.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "") : [];
-if (!preview && desktopRuntime() === "tauri" && complete && !frozen.length) throw new Error("缺少已核對的最後橋接版，禁止切換備源 latest");
 if (!preview) await assertRemoteNotNewer(version, manifests);
 console.log(`发布 ${tag}（${source}）：${selected.join(", ")}${complete ? "" : "（部分平台）"}`);
 
 for (const p of platforms.filter(p => p.manifest)) {
   await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/signUpdate.ts")} ${p.dir}`
-    .env({ ...process.env, ...signingEnv });
+    .env({ ...buildEnvironment(), ...signingEnv });
   p.files.push(p.manifest!.replace(/\.json$/, ".sig.json"));
 }
 
@@ -124,7 +103,7 @@ const workbenchDir = join(preview ?? staging, "workbench");
 const workbenchFiles = !preview && await remoteFileExists(`${workbenchName}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(workbenchDir, `${workbenchName}${suffix}`));
 if (workbenchFiles.length) {
   await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packWorkbench.ts")} ${workbenchDir}`
-    .env({ ...process.env, ...signingEnv, appVersion: version });
+    .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
 } else {
   console.log(`线上已有 ${workbenchName}，本次不重新上传工作台。`);
 }
@@ -147,8 +126,8 @@ for (const path of installers) sums.set(basename(path), await sha256File(path));
 writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).join("\n") + "\n");
 
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
-const isManifest = (path: string) => path.endsWith("-update.json");
-const isSignature = (path: string) => path.endsWith("-update.sig.json");
+const isManifest = (path: string) => path.endsWith("-tauri-update.json");
+const isSignature = (path: string) => path.endsWith("-tauri-update.sig.json");
 const beforeManifest = [
   ...all.filter(path => !isManifest(path) && !isSignature(path)), ...workbenchFiles.filter(path => !path.endsWith(".sig.json")),
   ...workbenchFiles.filter(path => path.endsWith(".sig.json")), ...all.filter(isSignature),
@@ -157,7 +136,6 @@ if (preview) {
   const desktop = join(preview, "desktop");
   mkdirSync(desktop);
   for (const path of [...beforeManifest, ...all.filter(isManifest)]) copyFileSync(path, join(desktop, basename(path)), constants.COPYFILE_EXCL);
-  for (const path of frozen) copyFileSync(path, join(desktop, basename(path)), constants.COPYFILE_EXCL);
   for (const path of installers) copyFileSync(path, join(staging, basename(path)), constants.COPYFILE_EXCL);
   console.log(`本機預演完成：更新源 ${desktop}，安裝包及 SHA256SUMS 在 ${staging}；未發布。`);
   process.exit(0);
@@ -217,7 +195,7 @@ if (!mirrorRepo) {
 } else {
   const mirrorEnv = { ...process.env, GH_TOKEN: process.env.CODA_UPDATE_GITHUB_TOKEN! };
   const mirrorGh = (args: string[]) => execFileSync("gh", [...args, "--repo", mirrorRepo], { env: mirrorEnv, stdio: "inherit" });
-  mirrorGh(["release", "create", tag, ...all, ...frozen, "--title", `Coda Bot ${tag}`, "--notes-file", notesPath, "--draft"]);
+  mirrorGh(["release", "create", tag, ...all, "--title", `Coda Bot ${tag}`, "--notes-file", notesPath, "--draft"]);
   const mirrorLatest = withToken(mirrorEnv.GH_TOKEN, () => shouldBeLatest(mirrorRepo, version, true, { stableOnly: false }));
   mirrorGh(["release", "edit", tag, "--draft=false", `--latest=${mirrorLatest}`]);
   withToken(mirrorEnv.GH_TOKEN, () => keepLatestOnNewest(mirrorRepo));

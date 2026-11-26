@@ -34,12 +34,9 @@ export type desktopUpdateAttempt = {
   failure?: string;
 };
 
-// 更新签名声明 `<渠道>-<平台>-<架构>-update.sig.json`：payload 为 JSON 原文，signature 为 Ed25519 对其 UTF-8 字节签名的 Base64。
+// 签名文件在平台前缀后加 -update.sig.json，使用 Ed25519 签署 payload 的 UTF-8 原文。
 export type desktopReleaseSignature = { schemaVersion: 1; payload: string; signature: string };
-// 舊安裝程式永遠從原檔名取得最後一個 Electrobun 橋接版；橋接與 Tauri 在同一平台前綴下讀新版。
-export type DesktopUpdateTrack = "tauri";
-export const desktopUpdatePrefix = (channel: string, platform: string, arch: string, track?: DesktopUpdateTrack) =>
-  `${channel}-${platform}-${arch}${track === "tauri" ? "-tauri" : ""}`;
+export const desktopUpdatePrefix = (channel: string, platform: string, arch: string) => `${channel}-${platform}-${arch}-tauri`;
 export type desktopReleasePayload = {
   identifier: string;
   channel: string;
@@ -134,11 +131,10 @@ export interface DesktopRuntime {
   ready(failed?: boolean): Promise<void>;
   openDevTools(): void;
   updater: {
-    getLocalInfo(): Promise<{ identifier: string; version: string; channel: string; hash: string; baseUrl: string; updateTrack?: DesktopUpdateTrack }>;
-    updateInfo(): { version?: string; hash?: string; error?: string; installError?: string; updateAvailable?: boolean; updateReady?: boolean; updateProgress?: updateSnapshot["updateProgress"] } | undefined;
+    getLocalInfo(): Promise<{ identifier: string; version: string; channel: string; hash: string; baseUrl: string; updateTrack: "tauri" }>;
+    updateInfo(): { version?: string; hash?: string; error?: string; updateAvailable?: boolean; updateReady?: boolean } | undefined;
     checkForUpdate(): Promise<{ error?: string }>;
     onStatusChange?(callback: ((entry: { status: string; details?: { bytesDownloaded?: number; totalBytes?: number } }) => void) | null): void;
-    confirmStartup?(failed?: boolean): void | Promise<void>;
     downloadUpdate?(): Promise<void>;
     applyUpdate?(): Promise<void>;
     // 核对已下载的待安装包与签名声明的 tarSha256；不一致时丢弃该包并抛错。

@@ -9,6 +9,7 @@ import { file, write } from "@coda/file/bun";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { buildEnvironment, desktopTarget, releaseArchive, targets } from "./releaseShared";
 
 const startTimeoutMs = 120_000;
 const stayUpMs = 5_000;
@@ -22,25 +23,24 @@ const usage = "用法：smokeLaunch.ts <发布目录> | smokeLaunch.ts --install
 const workDir = mkdtempSync(join(tmpdir(), "codaSmoke-"));
 let appRoot: string;
 let version: string;
-if (values.installed) {
-  if (!values.version || positionals.length) throw new Error(usage);
-  appRoot = resolve(values.installed);
-  version = values.version;
-} else {
-  if (positionals.length !== 1) throw new Error(usage);
-  ({ appRoot, version } = await extract(resolve(positionals[0]!)));
-}
-
 try {
+  if (values.installed) {
+    if (!values.version || positionals.length) throw new Error(usage);
+    appRoot = resolve(values.installed);
+    version = values.version;
+  } else {
+    if (positionals.length !== 1) throw new Error(usage);
+    ({ appRoot, version } = await extract(resolve(positionals[0]!)));
+  }
   await launch();
 } finally {
   removeWorkDir();
 }
 
 async function extract(releaseDir: string) {
-  const manifests = readdirSync(releaseDir).filter(name => name.endsWith("-update.json"));
-  if (manifests.length !== 1) throw new Error(`${releaseDir} 须恰好包含一个 *-update.json`);
-  const manifest = JSON.parse(readFileSync(join(releaseDir, manifests[0]!), "utf8"));
+  const manifestName = targets[desktopTarget()].manifest!;
+  const manifest = JSON.parse(readFileSync(join(releaseDir, manifestName), "utf8"));
+  if (manifest.artifact?.file !== releaseArchive(manifestName)) throw new Error("Tauri 发布清单引用的归档名称无效");
   const tarPath = join(workDir, "app.tar");
   await write(tarPath, Bun.zstdDecompressSync(await file(join(releaseDir, manifest.artifact.file)).arrayBuffer()));
   const appDir = join(workDir, "app");
@@ -56,7 +56,7 @@ async function extract(releaseDir: string) {
 function layout() {
   if (process.platform === "darwin") {
     const resources = join(appRoot, "Contents/Resources");
-    return { launcher: join(appRoot, "Contents/MacOS", existsSync(join(resources, "app/sidecar.js")) ? "coda-desktop" : "launcher"), resources };
+    return { launcher: join(appRoot, "Contents/MacOS", "coda-desktop"), resources };
   }
   const exe = process.platform === "win32" ? "launcher.exe" : "launcher";
   return { launcher: join(appRoot, "bin", exe), resources: join(appRoot, "Resources") };
@@ -66,6 +66,7 @@ async function launch() {
   const { launcher, resources } = layout();
   if (!existsSync(launcher)) throw new Error(`找不到启动程序：${launcher}`);
   const built = JSON.parse(readFileSync(join(resources, "version.json"), "utf8"));
+  if (built.updateTrack !== "tauri" || !existsSync(join(resources, "app/sidecar.js"))) throw new Error("启动检查需要本次 Tauri 版应用");
   if (built.version !== version) throw new Error(`应用内版本 ${built.version} 与发布版本 ${version} 不一致`);
 
   const logs: string[] = [];
@@ -74,7 +75,7 @@ async function launch() {
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
     env: {
-      ...process.env,
+      ...buildEnvironment(),
       CODA_DATA_DIR: join(workDir, "data"),
       CODA_BOT_HOME: join(workDir, "bot"),
     },
@@ -89,7 +90,7 @@ async function launch() {
   };
 
   try {
-    const port = await waitForPort(() => logs.join(""), resources, () => exitCode);
+    const port = await waitForPort(() => logs.join(""), () => exitCode);
     if (port === undefined) {
       throw fail(exitCode === undefined ? `${startTimeoutMs / 1000} 秒内本机服务未就绪` : `应用已退出（退出码 ${exitCode}）`);
     }
@@ -103,21 +104,12 @@ async function launch() {
   }
 }
 
-// 端口来自启动日志；Windows 的 GUI 子进程可能不继承输出，再读外壳写下的 desktopRuntime.json。
-async function waitForPort(output: () => string, resources: string, exited: () => number | null | undefined) {
-  const runtimeFile = join(resources, "desktopRuntime.json");
+// Tauri 主进程在网关绑定并连接本代 sidecar 后输出供 WebView 使用的本机端口。
+async function waitForPort(output: () => string, exited: () => number | null | undefined) {
   const deadline = Date.now() + startTimeoutMs;
   while (Date.now() < deadline) {
     const match = /桌面服务：http:\/\/127\.0\.0\.1:(\d+)/.exec(output());
     if (match) return Number(match[1]);
-    if (existsSync(runtimeFile)) {
-      try {
-        const runtime = JSON.parse(readFileSync(runtimeFile, "utf8"));
-        if (Number.isInteger(runtime.port)) return runtime.port as number;
-      } catch {
-        // 外壳正在写入，下一轮再读。
-      }
-    }
     if (exited() !== undefined) return undefined;
     await Bun.sleep(500);
   }

@@ -41,7 +41,7 @@
 
 ## 部署相关文件
 
-- `../../../Dockerfile`（仓库根目录）：安装依赖并构建内置节点、扩展、`build:webWorkbench` 与 `build:liteServer`，生成暴露 `3000` 端口的 Web 工作台容器镜像。
+- `../Dockerfile`（`apps/lite/Dockerfile`，编排见 `apps/lite/compose.yaml`）：安装依赖并构建内置节点、扩展、`build:webWorkbench` 与 `build:liteServer`，生成暴露 `3000` 端口的 Web 工作台容器镜像。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 指定项目名的，迁移后继续传原项目名，以挂载原有 `codaData` 卷。
 
 ## 关键约定
 

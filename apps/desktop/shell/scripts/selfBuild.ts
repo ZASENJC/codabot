@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  assertRemoteNotNewer, buildEnvironment, compareVersions, desktopRuntime, git, parseTargets, parseVersion, projectDir, publishConfig, releaseManifest, targets, versionPattern, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, projectDir, publishConfig, targets, versionPattern, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -20,14 +20,12 @@ const { values, positionals } = parseArgs({
 });
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1]);
-if (!values.skipPublish && desktopRuntime() !== "electrobun") throw new Error("Tauri 與橋接的自構建尚未開放發布，請用 --skipPublish");
 const releaseMode = values.initial ? "--initial" : "--auto";
 // 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机 在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
 if (!bunVersion) throw new Error("根 package.json 的 packageManager 须写成 bun@X.Y.Z。");
 if (Bun.version !== bunVersion) throw new Error(`本机 bun 为 ${Bun.version}，与 packageManager 指定的 ${bunVersion} 不一致。`);
 const origins = {
-  CODA_DESKTOP_RUNTIME: desktopRuntime(),
   CODA_DESKTOP_ACCOUNT_ORIGIN: "https://auth.codabot.app",
   CODA_DESKTOP_GATEWAY_ORIGIN: "https://gateway.codabot.app",
   CODA_DESKTOP_WORKBENCH_ORIGIN: "https://web.codabot.app",
@@ -139,7 +137,7 @@ for (const target of selected) {
   if (existsSync(join(releasesRoot, target, version))) throw new Error(`${target} 已有 ${version} 的产物目录；版本号不能重复构建。`);
 }
 // 先挡住回退：线上清单已是更高版本时不必花时间构建。
-await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manifest ? [releaseManifest(targets[name].manifest!)] : []));
+if (!values.skipPublish) await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manifest ?? []));
 
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
 // 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
@@ -184,11 +182,14 @@ const bundle = join(workDir, "coda.bundle");
 git("bundle", "create", bundle, `v${version}`);
 
 async function buildMac() {
-  const env = { ...buildEnvironment(), ...origins, appVersion: version };
-  if (desktopRuntime() !== "tauri") {
-    await $`bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare`.cwd(projectDir).env(env);
-    if (!existsSync(join(projectDir, ".cottontail-tmp/macExtractor/extractor"))) await $`bun apps/desktop/shell/scripts/prepareMacExtractor.ts`.cwd(projectDir).env(env);
-  }
+  const env = {
+    ...buildEnvironment(), ...origins, appVersion: version,
+    // 既有发布环境可继续使用原证书与公证凭据，新构建工具只接收 Apple 的标准变量。
+    APPLE_SIGNING_IDENTITY: process.env.APPLE_SIGNING_IDENTITY || process.env.ELECTROBUN_DEVELOPER_ID,
+    APPLE_API_KEY: process.env.APPLE_API_KEY || process.env.ELECTROBUN_APPLEAPIKEY,
+    APPLE_API_ISSUER: process.env.APPLE_API_ISSUER || process.env.ELECTROBUN_APPLEAPIISSUER,
+    APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
+  };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
   await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
 }
@@ -227,16 +228,15 @@ async function buildWindows() {
     "Run git @('init', '-q')",
     `Run git @('fetch', '${winHome}\\coda.bundle', 'refs/tags/v${version}:refs/tags/v${version}', '--force')`,
     `Run git @('checkout', '--force', '--detach', '${commit}')`,
-    "Run git @('clean', '-fdq', '-e', 'node_modules', '-e', '.hutch', '-e', 'build/desktop/releases')",
+    "Run git @('clean', '-fdq', '-e', 'node_modules', '-e', 'build/desktop/releases')",
     // 远端产物只作中转：开工前清空，既不累积，也让同一版本在上次失败后能重跑。
     "if (Test-Path build\\desktop\\releases) { Remove-Item build\\desktop\\releases -Recurse -Force }",
     "Run bun @('install', '--frozen-lockfile')",
-    ...(desktopRuntime() === "tauri" ? [] : ["Run bun @('apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs', 'prepare')"]),
     "$env:CODA_WINDOWS_SIGNING_PFX_BASE64 = $signingPfx",
     "$env:CODA_WINDOWS_SIGNING_PASSWORD = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signingPassword))",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
     "Remove-Item Env:CODA_WINDOWS_SIGNING_PFX_BASE64, Env:CODA_WINDOWS_SIGNING_PASSWORD",
-    `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', 'build\\desktop\\releases\\${version}')`,
+    `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', 'build\\desktop\\releases\\windowsX64\\${version}')`,
   ].join("\r\n");
   const scriptPath = join(workDir, "winBuild.ps1");
   // PowerShell 5 按系统代码页读无 BOM 的脚本，中文提示会乱码，写入 UTF-8 BOM。
@@ -246,7 +246,7 @@ async function buildWindows() {
   await ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`, windowsSigningInput);
   const directory = join(releasesRoot, "windowsX64", version);
   mkdirSync(directory, { recursive: true });
-  await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/build/desktop/releases/${version}/*`, directory);
+  await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/build/desktop/releases/windowsX64/${version}/*`, directory);
 }
 
 // Linux：在 Linux 构建机 用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
@@ -265,9 +265,11 @@ async function buildLinux() {
     "git init -q",
     `git fetch /tmp/coda.bundle 'refs/tags/v${version}:refs/tags/v${version}' --force`,
     `git checkout --force --detach ${commit}`,
-    "git clean -fdq -e node_modules -e .hutch -e build/desktop/releases",
+    "git clean -fdq -e node_modules -e build/desktop/releases",
     "rm -rf build/desktop/releases",
-    `docker run --rm --name coda-linux ${env} -v ${linuxRepo}:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxRelease.sh ${version} ${releaseMode}`,
+    `test "$(uname -m)" = x86_64`,
+    `docker build --build-arg BUN_VERSION=${bunVersion} -t coda-linux-build:${bunVersion} - < apps/desktop/shell/scripts/linuxContainer.dockerfile`,
+    `docker run --rm --name coda-linux ${env} -v ${linuxRepo}:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app coda-linux-build:${bunVersion} ${version} ${releaseMode}`,
     `docker run --rm --name coda-linux-smoke -v ${linuxRepo}:/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
   ].join("\n"));
   const directory = join(releasesRoot, "linuxX64", version);
@@ -294,9 +296,8 @@ const jobs = [
 ];
 const results = await Promise.allSettled(jobs.map(job => job.run()));
 const failed = results.flatMap((result, index) => result.status === "rejected" ? [`${jobs[index]!.names.join("+")}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
-const candidate = desktopRuntime() !== "electrobun";
-const commandEnv = candidate ? `CODA_DESKTOP_RUNTIME=${desktopRuntime()} bun` : "bun --env-file ~/.<发布环境文件>";
-const publishCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}${candidate ? ` --dryRun ${JSON.stringify(join(tmpdir(), `codaPreview-${version}`))}` : ""}`;
+const commandEnv = "bun --env-file ~/.<发布环境文件>";
+const publishCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`;
 rmSync(workDir, { recursive: true, force: true });
 if (failed.length) {
   const retry = selected.filter(name => !passed.has(name));

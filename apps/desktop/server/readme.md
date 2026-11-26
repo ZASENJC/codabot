@@ -1,6 +1,6 @@
 # Coda Bot Server (`@coda/server`)
 
-`@coda/server` 是 Coda Bot 的本机 Express 后端服务，提供 `/api` 业务接口、`/mcp` 与 `/a2a` 路由、内置 Agent 与 Bot 宿主胶水、工作区与插件管理及设备互联能力。
+`@coda/server` 是 Tauri 桌面 sidecar 与 Android 复用的本机 Express 应用。宿主调用 `createApp()` 装配 `/api`、`/mcp` 与 `/a2a`，负责监听本机端口和管理应用生命周期。包内提供 Agent 与 Bot 宿主胶水、工作区、插件及设备互联能力。
 
 ## 目录结构
 
@@ -13,13 +13,12 @@
 | `src/routes/` | 按文件相对路径映射的 `/api` 路由文件，覆盖 `agent`、`agents`、`ai`、`assets`、`bot`、`browser`、`desktop`、`ext`、`ffmpeg`、`mcp`、`mobileLink`、`modules`、`nodes`、`plugins`、`settings`、`singleAgent`、`skills`、`tools`、`workspaces` |
 | `src/utils/` | 各业务域工具与宿主胶水（`ai`、`assets`、`bot`、`browser`、`conf`、`desktop`、`ffmpeg`、`mcp`、`media`、`mobileLink`、`modelCatalog`、`modules`、`music`、`plugins`、`singleAgent`、`skills`、`teams`、`workspace` 等） |
 | `src/app.ts` | `createApp()` 装配入口，初始化数据目录、内置插件、中间件与路由并返回 Express 实例 |
-| `src/index.ts` | 独立单进程监听入口，调用 `createApp()` 后启动 HTTP 监听及 Bot 调度、MCP 与设备互联附加服务 |
 | `src/core.ts` | 调用 `@coda/server-kit/routes` 扫描 `src/routes/` 并生成 `src/router.ts` |
 | `src/router.ts` | 自动生成的路由注册表 |
 | `src/remoteConnection.ts` | 远程设备互联客户端网关与请求转发 |
 | `src/utils.ts` | 汇总导出 `src/utils/` 与桥接模块，供路由与内部模块统一通过 `import u from "@/utils"` 访问 |
 
-其他目录：`scripts/` 包含 `build.ts`（服务端构建）、`buildStandalone.ts`（连同插件、前端与 MCP 的独立完整构建）与 `copyDocumentPackages.ts`（复制文档解析运行时依赖）。
+`scripts/copyDocumentPackages.ts` 为宿主打包文档读取依赖。桌面端使用对应平台的原生包及 WASM，移动端仅携带 WASM。
 
 圖片縮放供附件、Coda 頭像與 QQ 群圖共用。`copyImageRuntime.ts` 將 `imageWorker.cjs` 放在打包的服務入口旁，並複製 Photon 原包與 WASM；不能只攜帶主 JS 或依賴啟動目錄尋找 worker。舊附件的原圖、雜湊、快取格式與座標說明不變。
 
@@ -40,21 +39,19 @@ Coda、Work 内置 Harness、团队和临时对话通过 `src/agent/kernel/codac
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中會話的資源由宿主提供。
 - 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/hostTools.ts` 将 C3 工具接入宿主，`kernel/codacli/` 在会话注册时适配工具定义；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。
 
-- **调用方**：可由 `src/index.ts` 作为独立服务启动，也可通过 `package.json` 的 `exports`（`./app`、`./remoteConnection`、`./platform`、`./mcp`、`./modules`、`./mobileLink`、`./browser`、`./bot`）被 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 在进程内复用。
+- 桌面由 `apps/desktop/shell/src/sidecar.ts` 调用 `@coda/server/app`，Android 由 `apps/desktop/mobile/src/server.ts` 调用。两端按需通过包的公开子路径接入设备互联、MCP、Bot 调度和工作区能力。
+- Tauri 桌面的文件写入队列与工作区占用由 Rust 宿主仲裁。Android 的本机队列和占用记录留在移动端进程内。
 - **依赖的内部包**：`@coda/bot`、`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/mcp`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`、`@coda/teams-scaffold`、`@coda/tool-asset-operator`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。
 - **明确不做**：不直接导入 `apps/sso/server`、`apps/gateway` 或 `apps/lite/server` 的源码，跨核心只经 HTTP 交互；`createApp()` 只装配应用，不启动端口监听、cluster 或后台 worker；不持有上游站点 Key 或直连上游站点，在线模型调用统一经 SSO `/v1` 网关（离线模式自定义供应商由 `src/utils/desktop/providers.ts` 密封管理）。
 
-## 开发与构建命令
+## 开发命令
 
-在 `apps/desktop/server` 下执行（或使用 `bun run --cwd apps/desktop/server <script>`）：
+在仓库根目录执行 `bun run dev` 或 `bun run dev:desktop` 启动 Tauri 开发宿主。Android 由移动端宿主启动。
 
-- `bun run routes`：扫描 `src/routes/` 重新生成 `src/router.ts`
-- `bun run dev`：以 watch 模式运行 `src/index.ts`
-- `bun run build`：执行 `scripts/build.ts` 构建服务端到 `build/server`
-- `bun run start`：运行已构建的 `build/server/index.js`
-- `bun run typecheck`：运行 `tsc` 类型检查
+在 `apps/desktop/server` 目录可执行：
 
-仓库根目录对应脚本：`bun run dev:server`、`bun run build:server`、`bun run start:server`、`bun run dev`、`bun run build`、`bun run typecheck`。
+- `bun run routes` 扫描 `src/routes/` 并生成 `src/router.ts`。
+- `bun run typecheck` 检查本包的 TypeScript 类型。
 
 ## 关键约定
 

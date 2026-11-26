@@ -1,4 +1,4 @@
-// Tauri 外壳经父子私有控制通道代读写系统剪贴板（Rust `clipboard.rs`），Electrobun 仍用原生 Utils。
+// Tauri 外壳经父子私有控制通道代读写系统剪贴板（Rust `clipboard.rs`）。
 type Frame = { type?: string; id?: string; ok?: boolean; value?: unknown; message?: string };
 
 // 控制通道单行上限约 3 MB（coda_host::control::controlChannelMaxLineBytes），超长帧会被外壳丢弃，发送前先拦下。

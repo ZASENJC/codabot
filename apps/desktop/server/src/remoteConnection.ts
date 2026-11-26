@@ -421,7 +421,6 @@ export async function createRemoteConnection(directory: string, options: {
   validateTarget?: (url: string) => void;
   onChange?: (remote: boolean) => Promise<void>;
   restart?: () => void;
-  reload?: boolean;
   // 自动同步主工作区会切换连接并重启手机入口：宿主在本机仍有回复或媒体任务时拒绝预留（返回 false），
   // 预留期间拒绝新任务；请求结束时释放——已切换时 saveConnection 已改写 active，之后的接口都转发到远端，本机任务入口不再可达。
   // 手动连接与断开不经过这里。
@@ -584,7 +583,7 @@ export async function createRemoteConnection(directory: string, options: {
   let lastLanProbeFailedAt = 0;
   let activeLanProbe: { deviceId: string; promise: Promise<Awaited<ReturnType<typeof probeRelayLan>>> } | undefined;
   const lanProbeCooldownMs = 8_000;
-  const restart = options.restart ? "host" : options.reload ? "reload" : "mobile";
+  const restart = options.restart ? "host" : "mobile";
   let changing = false;
   let committing = false;
   let syncingPrimary = false;
@@ -1933,5 +1932,5 @@ function showConnectionError(response: express.Response, message: string, page =
   const disconnect = Bun.escapeHTML(translateMessage("断开并独立运行"));
   const failure = Bun.escapeHTML(translateMessage("切换失败，请重试"));
   // 错误页来自本机，远端离线时仍可主动独立运行。返回200避免原生HTTP错误遮住恢复按钮。
-  response.status(200).type("html").send(`<!doctype html><html lang="${locale}" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Coda Bot</title><style>body{font:16px system-ui;background:#fff;color:#303133;text-align:center;padding:8vh 24px}button{padding:12px 20px;margin:12px;border:1px solid #dcdfe6;border-radius:8px;background:#fff;color:#409eff;font:inherit}</style></head><body><h2>${title}</h2><p>${Bun.escapeHTML(message)}</p><button onclick="location.reload()">${retry}</button><button data-error="${failure}" onclick="this.disabled=true;fetch('/api/connection/disconnect',{method:'POST',headers:{'x-coda-workspace':'1','Accept-Language':'${locale}'}}).then(async r=>{if(!r.ok)throw Error();const d=await r.json();if(d.restart==='mobile')location.href='coda://restart';else if(d.restart==='reload')location.href='/'}).catch(()=>{this.disabled=false;alert(this.dataset.error)})">${disconnect}</button><script>if(new URLSearchParams(location.search).get("desktop")==="1"){if(window.top===window&&location.pathname==="/")Object.defineProperty(window,"__codaDesktopPage",{value:Object.freeze({id:crypto.randomUUID(),ready:"failed",leave:"",approved:false})});fetch("/api/desktop/ready",{method:"POST",headers:{"x-coda-desktop":"1","Content-Type":"application/json"},body:JSON.stringify({failed:true})}).catch(()=>{});}</script></body></html>`);
+  response.status(200).type("html").send(`<!doctype html><html lang="${locale}" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Coda Bot</title><style>body{font:16px system-ui;background:#fff;color:#303133;text-align:center;padding:8vh 24px}button{padding:12px 20px;margin:12px;border:1px solid #dcdfe6;border-radius:8px;background:#fff;color:#409eff;font:inherit}</style></head><body><h2>${title}</h2><p>${Bun.escapeHTML(message)}</p><button onclick="location.reload()">${retry}</button><button data-error="${failure}" onclick="this.disabled=true;fetch('/api/connection/disconnect',{method:'POST',headers:{'x-coda-workspace':'1','Accept-Language':'${locale}'}}).then(async r=>{if(!r.ok)throw Error();const d=await r.json();if(d.restart==='mobile')location.href='coda://restart'}).catch(()=>{this.disabled=false;alert(this.dataset.error)})">${disconnect}</button><script>if(new URLSearchParams(location.search).get("desktop")==="1"){if(window.top===window&&location.pathname==="/")Object.defineProperty(window,"__codaDesktopPage",{value:Object.freeze({id:crypto.randomUUID(),ready:"failed",leave:"",approved:false})});fetch("/api/desktop/ready",{method:"POST",headers:{"x-coda-desktop":"1","Content-Type":"application/json"},body:JSON.stringify({failed:true})}).catch(()=>{});}</script></body></html>`);
 }
