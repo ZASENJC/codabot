@@ -34,8 +34,9 @@ pub mod splash {
     use crate::layout::Layout;
     use tauri::AppHandle;
 
+    // 与 macOS 的 Splash 共用 `Splash::default()` 构造；写成空花括号结构体，避免 Clippy 把它当作单元结构体报错。
     #[derive(Default)]
-    pub struct Splash;
+    pub struct Splash {}
 
     impl Splash {
         pub fn start(&self, _app: &AppHandle, _layout: &Layout) {}
