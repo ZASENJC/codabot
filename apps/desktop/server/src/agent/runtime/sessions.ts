@@ -2,8 +2,8 @@ import { z } from "zod";
 import { basename, dirname, resolve } from "node:path";
 import { readFile, readdir } from "@coda/file";
 import type { HostAgentSession, HostHistory, HostHistoryEntry, HostHistoryRow } from "@coda/agent-kernel";
-import { createHistory, listHistories, memoryHistory, openHistory, readStoredRows, recoverHistoryBeforeWrite } from "@/agent/kernel/history";
-import { encodeHistoryRows, readHistoryRows } from "@/agent/kernel/historyRows";
+import { codacliHistoryBytes, createHistory, listHistories, memoryHistory, openHistory, readStoredRows, recoverHistoryBeforeWrite } from "@/agent/kernel/history";
+import { readHistoryRows } from "@/agent/kernel/historyRows";
 import { convertedBytes, readHistoryFile, replaceHistoryRows } from "@/agent/kernel/historyStorage";
 import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
@@ -241,7 +241,7 @@ export async function deleteAgentMessage(cwd: string, path: string, options: { e
         (entry.type === "custom" && entry.customType === "codaPermissionAnswer" && toolCallIds.has((entry.data as { toolCallId?: string })?.toolCallId ?? "")) ||
         (entry.type === "custom" && entry.customType === "codaTiming" && timingChanged) ||
         ((entry.type === "compaction" || entry.type === "branch_summary") && affectedIds.has(entry.id)) ||
-        (entry.type === "label" && removedIds.has(entry.targetId))
+        ((entry.type === "label" || entry.type === "context_edit") && removedIds.has(entry.targetId))
       ) {
         removedIds.add(entry.id);
       }
@@ -281,7 +281,7 @@ export async function createAgentConversation(cwd: string, child?: Omit<AgentSub
   if (model) history.appendModelChange("newApi", model.modelId);
   if (thinkingLevel) history.appendThinkingLevelChange(thinkingLevel);
   // ACT: 新历史在首条用户或助手消息时落盘；先保存会话头，让空对话也能被历史列表读取。
-  await writeWorkspaceFile(path, encodeHistoryRows(history.snapshot()), true);
+  await writeWorkspaceFile(path, codacliHistoryBytes(history), true);
   return getAgentSession(cwd, path);
 }
 

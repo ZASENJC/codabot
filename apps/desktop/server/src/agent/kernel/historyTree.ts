@@ -9,14 +9,6 @@ type Body<T> = T extends HostHistoryEntry ? Omit<T, "id" | "parentId" | "timesta
 export const newHeader = (cwd: string, parentSession?: string): HistoryHeader => ({ type: "session", version: 3,
   id: Bun.randomUUIDv7(), timestamp: new Date().toISOString(), cwd: resolve(cwd), parentSession });
 
-type Tree = { commit(entry: HostHistoryEntry): void; revision: number };
-const trees = new WeakMap<HostHistory, Tree>();
-export function historyTree(history: HostHistory): Tree {
-  const tree = trees.get(history);
-  if (!tree) throw new Error("会话历史没有绑定宿主");
-  return tree;
-}
-
 // 原生回灌保留产品持有的 history 引用。所有写入先提交，再发布新的索引和 leaf。
 export function bindTree(rows: HostHistoryRow[], path?: string, persist?: (entry: HostHistoryEntry) => void, existing?: HostHistory): HostHistory {
   const [header, ...entries] = rows;
@@ -32,17 +24,13 @@ export function bindTree(rows: HostHistoryRow[], path?: string, persist?: (entry
     index(entry);
   }
   let leaf = entries.at(-1)?.id ?? null;
-  const tree: Tree = { revision: 0, commit(entry) {
-    if (byId.has(entry.id) || entry.parentId !== null && !byId.has(entry.parentId)) throw new Error("会话条目或父分支无效");
-    persist?.(entry);
-    index(entry);
-    leaf = entry.id;
-    tree.revision++;
-  } };
   function append(body: Body<HostHistoryEntry>): string {
     let id = randomUUID().slice(0, 8);
     while (byId.has(id)) id = randomUUID();
-    tree.commit({ ...body, id, parentId: leaf, timestamp: new Date().toISOString() });
+    const entry = { ...body, id, parentId: leaf, timestamp: new Date().toISOString() };
+    persist?.(entry);
+    index(entry);
+    leaf = id;
     return id;
   }
   const view: HostHistory = {
@@ -72,7 +60,5 @@ export function bindTree(rows: HostHistoryRow[], path?: string, persist?: (entry
     appendThinkingLevelChange: thinkingLevel => append({ type: "thinking_level_change", thinkingLevel }),
     appendSessionInfo: name => append({ type: "session_info", name: name.replace(/[\r\n]+/g, " ").trim() }),
   };
-  const history = existing ? Object.assign(existing, view) : view;
-  trees.set(history, tree);
-  return history;
+  return existing ? Object.assign(existing, view) : view;
 }
