@@ -45,45 +45,13 @@ cd codabot
 bun install
 ```
 
-### Web 与业务 Server
+### 桌面开发
 
-```sh
-# 首次开发或修改插件后，构建工具、节点、扩展与团队并同步到 data/
-bun run dev:plugins
+首次开发或修改插件后，执行 `bun run dev:plugins`。从仓库根目录执行 `bun run dev` 打开 Tauri 窗口。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`。Rust 宿主监管从源码运行的 Bun sidecar，Vite 提供前端热更新。
 
-# 同时启动 Web 与业务 Server
-bun run dev
-```
+安装 Rust 工具链与平台依赖。Windows x64 需要 MSVC C++ 工具与 WebView2；macOS arm64 需要 Xcode 工具；Linux x64 需要 GTK 与 WebKitGTK 4.1。插件中的音频 WASM 需要 `wasm32-unknown-unknown` 和 wasm-bindgen-cli 0.2.105。账号服务与发布包的 Origin 配置见[开发指南](./docs/development.md)。
 
-打开 `http://localhost:5173`，若该端口被占用，以 Vite 终端输出为准。业务 Server 只监听本机 `127.0.0.1:3000`（`CODA_SERVER_HOST` 可改）；Vite 将 `/api`、`/a2a`、`/mcp` 代理到 `127.0.0.1:3000`。启动失败时先检查端口占用，不要重复启动同一服务。
-
-`dev` 只启动 Web 和 Server，**不会自动执行 `dev:plugins`，也不会启动桌面窗口**。日常开发按需选择：
-
-| 命令 | 用途 |
-| --- | --- |
-| `bun run dev:web` | 只启动 Vite；需要接口的功能仍依赖另行启动的业务 Server。 |
-| `bun run dev:server` | 只启动业务 Server，使用 Bun 监听源码变化。 |
-| `bun run dev:plugins` | 一次性构建工具、节点、扩展与团队并同步到 `data/`，不是持续监听命令。 |
-| `bun run dev:desktop` | 完成下方平台准备后，构建并启动桌面应用。 |
-
-更新服务与业务 Server 相互独立，普通开发无需启动。涉及更新功能时再按 [更新服务说明](./apps/desktop/updateServer/readme.md) 使用 `bun run dev:updateServer`。
-
-### 桌面开发（按需）
-
-桌面脚本支持 **Windows x64、macOS arm64 和 Linux x64/arm64**，需要在对应系统与架构上运行；Intel Mac（macOS x64）已不再支持。Linux 准备见 [开发与构建指南](./docs/development.md)。
-
-- **Windows x64**：使用 Electrobun 2.0.1。运行窗口需要 WebView2；构建脚本会调用 `%WINDIR%/Microsoft.NET/Framework64/v4.0.30319/csc.exe` 编译原生辅助程序。NSIS 是制作 Windows 安装包的要求，不是普通 Web 开发或桌面开发的前置条件。
-- **macOS**：先安装 Xcode Command Line Tools。仅支持 Apple Silicon（`arm64`），使用 Electrobun 2.0.1。
-
-完成对应平台准备后，启动桌面开发：
-
-```sh
-bun run dev:desktop
-```
-
-该命令会同步开发节点和工具、构建 Web 与 MCP，再启动桌面应用。桌面宿主复用业务 Server，并监听系统分配的本机端口，**不需要提前运行 `bun run dev`**。它使用构建后的 Web 页面，不是 Vite 热更新页面；修改 Web 后需重新构建再验证。
-
-目录选择、原生保存、协议唤起和更新等行为必须在桌面宿主中验证，浏览器验证不能替代。安装包、SDK 准备和平台限制详见 [开发与构建指南](./docs/development.md)。
+线上 Web 工作台单独使用 `bun run dev:webWorkbench` 与 `bun run dev:liteServer`。更新服务按需使用 `bun run dev:updateServer`。
 
 ## 定位代码与开发扩展
 
@@ -98,14 +66,13 @@ bun run dev:desktop
 | Agent 工具及其交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
 | 内部站点模型协议与技能 | `packages/providers/src/`、`packages/skills/` |
 
-修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。它会写入 `build/tools/`、`build/nodes/`、`build/ext/`、`build/agents/`，并**覆盖 `data/` 对应目录中的同名开发产物**；不要直接修改这些产物来代替源码改动。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
+修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。开发窗口读取 `build/` 下的构建产物。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
 
 `bun run build:tools`、`build:nodes`、`build:ext`、`build:teams` 只构建到 `build/`，不同步到 `data/`；前三者会先清空对应子目录。不要把生产构建当作开发插件同步。插件清单规则、宿主登记与验证清单见 [插件清单与运行规范](./docs/pluginSpecification.md)。
 
 ## 数据与工作区边界
 
-- Web/Server 开发默认使用仓库根目录的 `data/`，桌面开发脚本也显式使用该目录。这里包含设置、插件等本机数据，必须保持 Git 忽略；不要与日常使用的数据混用，也不要让多个服务进程同时写同一数据目录或工作区。
-- 验证配置或文件写入时，使用独立的临时数据目录和工作区。独立 Server 可在启动前设置 `CODA_DATA_DIR`；复用 `createApp` 时通过 `dataDirectory` 传入，且必须在动态加载路由前确定目录。先确认实际读写位置，再执行保存、覆盖或删除操作。
+- 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{tools,nodes,ext,agents,modules}/`，MCP 与技能从源码加载。
 - 前端工作区文件操作统一复用 `apps/desktop/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`，不要重复封装 Axios 或拼接文件接口。文件 `path`、`target` 使用工作区内相对路径，目录参数使用绝对路径。
 - 防抖、保存队列或跨 `await` 的多步操作先获取目录字符串快照，再使用固定目录实例，避免切换项目后写错目录。`readJson<T>` 不校验业务结构，调用方仍须检查文件标记与内容。
 - 全局设置继续使用设置接口及 `u.conf`，不重复创建配置实例；未经需求不要把完整覆盖保存改成部分合并。项目列表由 Pinia 持久化，移除列表项不等于删除工作区文件。写入失败必须向调用方反馈，不能吞掉异常后返回成功。
@@ -123,16 +90,6 @@ bun run dev:desktop
 
 根据改动选择已有命令和必要的手动验证，环境准备、类型检查和构建分别执行，不隐式绑定到其他命令。
 
-### 类型检查的桌面前置条件
-
-根目录 `bun run typecheck` 会检查各工作区，包括桌面端。Windows x64、Apple Silicon 或 Linux 在首次桌面构建前单独检查类型时，先准备 Electrobun SDK：
-
-```sh
-bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
-```
-
-类型检查本身不会安装依赖、生成适配文件或编译原生库。只改 Web 或 Server 时，可以先执行下面对应工作区的检查。
-
 ### 按改动选择命令
 
 以下命令均从仓库根目录执行：
@@ -144,12 +101,8 @@ bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
 | `bun run --cwd apps/desktop/server typecheck` | 检查业务 Server 类型。 |
 | `bun run typecheck` | 完成对应环境准备后，检查各工作区类型；适合共享接口或跨包改动。 |
 | `bun run --cwd apps/desktop/web build` | 验证 Web 构建，输出到 `build/web/`。 |
-| `bun run --cwd apps/desktop/server build` | 构建 Server、MCP，并输出技能与提供方文件；不代替路由生成。 |
-| `bun run build` | 构建节点、工具、扩展、Web 与 Server（含 MCP 与随包技能）；**不包含团队、桌面构建或类型检查**。 |
-| `bun run build:desktop` | 构建当前平台桌面应用及随包资源，包含节点、工具、Web 与 MCP 构建。 |
-| `bun run package:desktop` | 重新构建并制作当前平台安装包（Windows NSIS、macOS DMG、Linux DEB/RPM/Flatpak），需满足对应平台的打包要求；Android 见 [Android 说明](./apps/desktop/mobile/readme.md)。 |
-
-需要验证构建后的 Web 与独立 Server 时，首次仍先执行 `bun run dev:plugins`，再执行 `bun run build`、`bun run start:server`，访问 `http://localhost:3000`。独立 Server 不负责初始化节点；不能只复制 `build/` 就视作完整安装，也不要与开发 Server 同时占用 `3000`。
+| `bun run build`、`bun run build:desktop` | 组装当前平台的 Tauri 应用，macOS 同时生成 DMG。 |
+| `bun run package`、`bun run package:desktop` | 通过 `scripts/release.ts --packageOnly` 生成当前平台安装包。 |
 
 仅改文档时，检查内容、命令、链接和 Markdown 展示即可。代码改动按受影响范围进行类型检查、构建或实际操作验证，不要求每次都执行全部命令。
 

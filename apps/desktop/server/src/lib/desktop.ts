@@ -4,10 +4,8 @@ import { getRuntimePlatform } from "@/lib/platform";
 
 export default function desktopRequest(req: Request, res: Response, next: NextFunction) {
   const isAccountOrCloud = req.path.startsWith("/account/") || req.path.startsWith("/cloud/");
-  const platform = getRuntimePlatform();
-  const isServerDesktopRoute = isAccountOrCloud || req.path.startsWith("/relay/") || req.path.startsWith("/providers/");
-  const mobileAccount = platform.mobile && (isAccountOrCloud || req.path.startsWith("/providers/"));
-  if (!req.app.locals.desktop && !(isServerDesktopRoute && !platform.mobile) && !mobileAccount) {
+  const mobileAccount = getRuntimePlatform().mobile && (isAccountOrCloud || req.path.startsWith("/providers/"));
+  if (!req.app.locals.desktop && !mobileAccount) {
     return res.status(404).json(error("此接口仅在本机客户端中可用", null, 404));
   }
   if (req.method !== "POST") return next();

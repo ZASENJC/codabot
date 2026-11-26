@@ -1,5 +1,6 @@
 import { copyFile, cp, existsSync, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { buildMobileWeb, copyMobilePayload } from "./payload";
 
 const mobileRoot = resolve(import.meta.dir, "..");
 const projectRoot = resolve(mobileRoot, "../../..");
@@ -145,9 +146,7 @@ async function runCapture(command: string[], cwd: string, env: Record<string, st
   return { stdout, stderr, code };
 }
 
-if (process.env.CODA_SKIP_SERVER_BUILD !== "1") {
-  await run([process.execPath, "run", "build:server"], projectRoot);
-}
+if (process.env.CODA_SKIP_SERVER_BUILD !== "1") await buildMobileWeb();
 
 await mkdir(tauriBuildRoot, { recursive: true });
 if (existsSync(staging)) {
@@ -230,13 +229,7 @@ const buildResult = await Bun.build({
 });
 if (!buildResult.success) throw new AggregateError(buildResult.logs, "构建移动端服务失败");
 
-await cp(join(projectRoot, "build/web"), join(payloadDir, "web"), { recursive: true });
-await cp(join(projectRoot, "build/server/node_modules"), join(payloadDir, "node_modules"), { recursive: true });
-await cp(join(projectRoot, "build/server/imageWorker.cjs"), join(payloadDir, "imageWorker.cjs"));
-const documentPackages = join(payloadDir, "node_modules/@firecrawl");
-for (const entry of existsSync(documentPackages) ? await readdir(documentPackages) : []) {
-  if (entry.startsWith("anydoc-") && entry !== "anydoc-wasm") await rm(join(documentPackages, entry), { recursive: true });
-}
+await copyMobilePayload(payloadDir);
 
 const revision = new Bun.CryptoHasher("sha256");
 async function hashPayload(directory: string) {

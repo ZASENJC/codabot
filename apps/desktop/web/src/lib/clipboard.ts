@@ -1,6 +1,8 @@
 import axios from "axios";
 import { isDesktop } from "./platform";
 
+// 源码开发的原生管道只处理文本，媒体剪贴板沿用浏览器接口。
+const nativeMediaClipboard = isDesktop && !import.meta.env.DEV;
 const headers = { "x-coda-desktop": "1" };
 
 export async function readClipboardText(): Promise<string> {
@@ -11,7 +13,7 @@ export async function readClipboardText(): Promise<string> {
 }
 
 export async function readClipboardImage(): Promise<Blob | null> {
-  if (isDesktop) {
+  if (nativeMediaClipboard) {
     const { data } = await axios.post<{ code: number; data: { image: string | null }; message: string }>("/api/desktop/clipboard/read", { format: "image" }, { headers });
     if (data.code !== 200) throw new Error(data.message || "读取剪贴板图片失败");
     if (!data.data.image) return null;
@@ -33,7 +35,7 @@ function clipboardFile(type: string, base64: string, name: string) {
 }
 
 export async function readClipboardFiles(): Promise<File[]> {
-  if (isDesktop) {
+  if (nativeMediaClipboard) {
     const { data } = await axios.post<{ code: number; data: { files: { name: string; mimeType: string; data: string }[] }; message: string }>(
       "/api/desktop/clipboard/read",
       { format: "files" },
@@ -78,7 +80,7 @@ async function imagePngBlob(image: Blob) {
   }
 }
 export async function writeClipboardImage(image: Blob): Promise<void> {
-  if (isDesktop) {
+  if (nativeMediaClipboard) {
     const { data } = await axios.post<{ code: number; message: string }>("/api/desktop/clipboard/write", {
       format: "image",
       image: await blobBase64(image),

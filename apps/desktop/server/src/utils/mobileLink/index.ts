@@ -5,8 +5,8 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from "n
 import type { AddressInfo, Socket } from "node:net";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
-import { dirname, isAbsolute, posix, resolve } from "node:path";
-import { mkdir, realpath, stat } from "@coda/file";
+import { isAbsolute, posix } from "node:path";
+import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
 import { isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
@@ -143,7 +143,6 @@ export function assertMobileLinkControl(req: Request) {
 }
 
 const privateIpv4Pattern = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
-const ipv4LiteralPattern = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 export function getMobileLinkStatus(app: Application) {
   const runtime = getRuntime(app);
@@ -154,11 +153,6 @@ export function getMobileLinkStatus(app: Application) {
     runtime.pairing = undefined;
   }
   const tls = runtime.listener?.tls ?? runtime.tls;
-  const hostAddresses = (process.env.CODA_HOST_ADDRESS ?? "")
-    .split(",")
-    .map(item => item.trim())
-    .filter(item => ipv4LiteralPattern.test(item) && !item.startsWith("127."))
-    .map(address => `https://${address}:${config.port}`);
   const addresses = Object.values(networkInterfaces()).flatMap(entries => entries ?? [])
     .filter(entry => entry.family === "IPv4" && !entry.internal && privateIpv4Pattern.test(entry.address))
     .sort((left, right) => Number(right.address.startsWith("192.168.")) - Number(left.address.startsWith("192.168.")))
@@ -170,7 +164,7 @@ export function getMobileLinkStatus(app: Application) {
     pairingAvailable: enabled && Boolean(runtime.pairing),
     lastPairedDeviceId: runtime.lastPairedDeviceId,
     port: config.port,
-    addresses: [...new Set([...hostAddresses, ...addresses])],
+    addresses: [...new Set(addresses)],
     publicUrl: config.publicUrl,
     fingerprint: tls?.fingerprint256 ?? "",
     shortFingerprint: tls?.shortFingerprint ?? "",
@@ -334,40 +328,11 @@ export async function startMobileLinkRuntime(app: Application) {
     return undefined;
   });
   startCloudRelay(app, markCloudRelayRequest);
-  let config = getMobileLinkConfig();
-  if (process.env.CODA_REMOTE_SERVE === "1") {
-    const defaultWorkspace = resolve(dirname(conf.path), "workspaces");
-    await mkdir(defaultWorkspace, { recursive: true });
-    const resolvedWorkspace = await realpath(defaultWorkspace);
-    const envPort = Number(process.env.CODA_MOBILE_LINK_PORT || 0);
-    const port = Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : config.port;
-    const rawPublicUrl = (process.env.CODA_MOBILE_LINK_PUBLIC_URL ?? "").trim();
-    const parsedUrl = rawPublicUrl && URL.canParse(rawPublicUrl) ? new URL(rawPublicUrl) : null;
-    const publicUrl = parsedUrl && parsedUrl.protocol === "https:" && !parsedUrl.username && !parsedUrl.password && parsedUrl.pathname === "/" && !parsedUrl.search && !parsedUrl.hash
-      ? parsedUrl.origin
-      : config.publicUrl;
-    const directories = [...new Set([...config.directories, resolvedWorkspace])];
-    if (!config.enabled || config.port !== port || config.publicUrl !== publicUrl || directories.length !== config.directories.length) {
-      config = { ...config, enabled: true, port, publicUrl, directories };
-      conf.set("mobileLink", config);
-    }
-  }
+  const config = getMobileLinkConfig();
   if (config.enabled && !runtime.listener) {
     const listener = await listen(app, config.port);
     if (runtime.supported) runtime.listener = listener;
     else await closeListener(listener).catch(() => {});
-  }
-  if (process.env.CODA_REMOTE_SERVE === "1" && runtime.listener) {
-    const status = getMobileLinkStatus(app);
-    const source = status.publicUrl || status.addresses[0];
-    if (source && !runtime.pairing) {
-      const pairing = createMobilePairing(app, source);
-      console.log(`[远程连接就绪]: ${pairing.url}`);
-      console.log(`[12 位配对码]: ${pairing.manualCode}`);
-      if (pairing.shortFingerprint) {
-        console.log(`[证书核对码]: ${pairing.shortFingerprint} (${pairing.fingerprint})`);
-      }
-    }
   }
 }
 

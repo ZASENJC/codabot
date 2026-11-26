@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun scripts/build.ts dev",
-    "build": "bun scripts/build.ts build",
-    "package": "bun scripts/build.ts package",
-    "stage:tauri": "bun scripts/build.ts tauri",
+    "dev": "bun scripts/dev.ts",
+    "build": "bun scripts/packageTauri.ts",
+    "package": "bun scripts/release.ts --packageOnly",
+    "stage:tauri": "bun scripts/build.ts",
     "package:tauri": "bun scripts/packageTauri.ts",
-    "typecheck": "bun scripts/build.ts typecheck"
+    "typecheck": "tsc --project tsconfig.json"
   },
   "dependencies": {
     "@coda/contracts": "workspace:*",
@@ -21,7 +21,6 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2",
-    "@types/express": "^5.0.6",
-    "electrobun": "2.0.1"
+    "@types/express": "^5.0.6"
   }
 }

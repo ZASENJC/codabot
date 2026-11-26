@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { createApp } from "./app";
-import config from "../../../../electrobun.config";
+import { appVersion } from "../../../../appVersion";
 
 const startTime = Date.now();
 const port = Number(process.env.CODA_SSO_PORT || 3010);
@@ -10,7 +10,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const fromSource = import.meta.path.endsWith(".ts");
 const appDirectory = resolve(import.meta.dirname, fromSource ? "../../../.." : "../..");
 const app = await createApp({
-  appVersion: config.app.version,
+  appVersion,
   ssoWebRoot: resolve(appDirectory, "build/cloudSsoWeb"),
 }).catch((error: unknown) => {
   console.error("Cloud SSO 启动失败", (error as Error)?.message ?? error);

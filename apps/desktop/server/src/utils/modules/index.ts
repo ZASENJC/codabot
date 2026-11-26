@@ -15,7 +15,6 @@ import { resolveCustomTextModel } from "@/utils/desktop/providers";
 import { getMcpTools } from "@/utils/mcp/tools";
 import { skillResources } from "@/utils/mcp/resources";
 import { isLocalWorkspaceRequest } from "@/utils/workspace";
-import { getRuntimePlatform } from "@/lib/platform";
 
 const directory = join(dirname(conf.path), "modules");
 const namePattern = /^[a-z][a-zA-Z0-9]{0,63}$/;
@@ -150,7 +149,7 @@ async function load(name: string, app: Request["app"]) {
 }
 
 export function guard(request: Request, view = false) {
-  if ((!request.app.locals.desktop && !getRuntimePlatform().nativeDevelopment) || request.get("x-coda-local-client") === "0" || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "") || !["127.0.0.1", "localhost", "[::1]"].includes(request.hostname)) invalid("此功能仅在本机桌面客户端可用", 403);
+  if (!request.app.locals.desktop || request.get("x-coda-local-client") === "0" || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "") || !["127.0.0.1", "localhost", "[::1]"].includes(request.hostname)) invalid("此功能仅在本机桌面客户端可用", 403);
   if (!view) {
     if (!isLocalWorkspaceRequest(request)) invalid("仅允许本机页面管理模块", 403);
   } else {

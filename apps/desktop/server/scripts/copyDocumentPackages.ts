@@ -13,14 +13,14 @@ async function isLinuxMusl() {
   }
 }
 
-export default async function copyDocumentPackages(nodeModulesDirectory: string) {
+export default async function copyDocumentPackages(nodeModulesDirectory: string, includeNative = true) {
   const serverDirectory = resolve(import.meta.dir, "..");
   const nativeDirectory = dirname(await realpath(Bun.resolveSync("@firecrawl/anydoc", serverDirectory)));
   const metadata = JSON.parse(await readFile(resolve(nativeDirectory, "package.json"), "utf8")) as {
     optionalDependencies?: Record<string, string>;
   };
-  const optionalDependencies = metadata.optionalDependencies ?? {};
-  const musl = await isLinuxMusl();
+  const optionalDependencies = includeNative ? metadata.optionalDependencies ?? {} : {};
+  const musl = includeNative && await isLinuxMusl();
   const targetPrefix = `@firecrawl/anydoc-${process.platform}-${process.arch}`;
   // ACT: 只保留当前平台、架构与 C 标准库匹配的原生包（Linux 区分 gnu/musl），缺少目标平台二进制时由运行时回退到独立 WASM 包。
   for (const packageName of ["@firecrawl/anydoc", "@firecrawl/anydoc-wasm", ...Object.keys(optionalDependencies)]) {

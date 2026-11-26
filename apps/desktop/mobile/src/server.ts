@@ -7,7 +7,7 @@ import { mkdir, readFile, readdir, rm, writeAtomic } from "@coda/file";
 import { getMissingBrowserFeatures } from "@coda/web/browserCapabilities";
 import { languageRequest, translateError, translateMessage } from "@coda/server-kit/i18n";
 import { getRuntimePlatform, setRuntimeHost } from "@coda/server/platform";
-import config from "../../../../electrobun.config";
+import { appVersion } from "../../../../appVersion";
 
 const fromSource = import.meta.path.endsWith(".ts");
 const resources = fromSource ? resolve(import.meta.dirname, "../../../../build") : import.meta.dirname;
@@ -29,7 +29,7 @@ await mkdir(exportDirectory, { recursive: true });
 let countActivity = () => 1;
 let switching = false;
 const connection = await createRemoteConnection(directory, {
-  deviceName: process.env.CODA_MOBILE_DEVICE_NAME || "Coda Bot Android", appVersion: config.app.version,
+  deviceName: process.env.CODA_MOBILE_DEVICE_NAME || "Coda Bot Android", appVersion,
   reserveSwitch: () => !switching && countActivity() === 0 && (switching = true),
   releaseSwitch: () => { switching = false; },
 });
@@ -396,7 +396,7 @@ async function readPublicText(url: string): Promise<string | undefined> {
   return new TextDecoder().decode(Buffer.concat(chunks, size));
 }
 app.get("/api/mobile/update", async (_request, response) => {
-  const current = config.app.version;
+  const current = appVersion;
   let latest: { version?: unknown; size?: unknown; uploaded?: unknown } | undefined;
   try {
     latest = (JSON.parse(await readPublicText(latestReleaseUrl) ?? "{}") as { platforms?: { androidArm64?: typeof latest } }).platforms?.androidArm64;
@@ -442,7 +442,7 @@ app.use((request, response, next) => {
 const { createApp } = await import("@coda/server/app");
 const coda = await createApp({
   webRoot: resolve(resources, "web"),
-  appVersion: config.app.version,
+  appVersion,
   dataDirectory: directory,
   pluginRevision: fromSource ? undefined : (await readFile(resolve(resources, "revision.txt"), "utf8")).trim(),
 });

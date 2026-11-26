@@ -4,11 +4,6 @@ name: Debug build
 on:
   workflow_dispatch:
     inputs:
-      desktopRuntime:
-        description: 桌面外殼
-        type: choice
-        options: [electrobun, bridge, tauri]
-        default: electrobun
       target:
         description: 构建平台
         type: choice
@@ -30,9 +25,6 @@ on:
         default: false
   workflow_call:
     inputs:
-      desktopRuntime:
-        type: string
-        default: electrobun
       target:
         description: 平台名或英文逗号分隔的多个平台，all 为全部
         type: string
@@ -132,9 +124,9 @@ jobs:
         run: |
           bun -e '
           import { appendFileSync } from "node:fs";
-          import config from "./electrobun.config.ts";
+          import metadata from "./package.json";
           const targets = [
-            { target: "windowsX64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/desktop/releases" },
+            { target: "windowsX64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/desktop/releases/windowsX64" },
             { target: "macArm64", os: "macos-15", platform: "darwin", arch: "arm64", releaseFolder: "build/desktop/releases/macArm64" },
             { target: "linuxX64", os: "ubuntu-24.04", platform: "linux", arch: "x64", releaseFolder: "build/desktop/releases/linuxX64" },
             { target: "androidArm64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/mobile/releases" },
@@ -147,7 +139,7 @@ jobs:
           const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
           const rawRef = (process.env.buildRef ?? "").replace(/^v/, "");
           const refVersion = versionPattern.test(rawRef) ? rawRef : "";
-          const version = (process.env.buildVersion?.trim() || refVersion || config.app.version).replace(/^v/, "");
+          const version = (process.env.buildVersion?.trim() || refVersion || metadata.version).replace(/^v/, "");
           if (!versionPattern.test(version)) throw new Error("版本号必须为 X.Y.Z 或 X.Y.Z-(dev|alpha|beta|rc).N");
           const outputs = {
             version,
@@ -169,7 +161,6 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       appVersion: ${{ needs.prepare.outputs.version }}
-      CODA_DESKTOP_RUNTIME: ${{ inputs.desktopRuntime || 'electrobun' }}
       releaseMode: ${{ inputs.generatePatch && '--auto' || '--initial' }}
       macCodesign: ${{ matrix.target == 'macArm64' && secrets.MACOS_CERTIFICATE_BASE64 != '' && '1' || '0' }}
       windowsCodesign: ${{ matrix.target == 'windowsX64' && secrets.CODA_WINDOWS_SIGNING_PFX_BASE64 != '' && '1' || '0' }}
@@ -212,19 +203,16 @@ jobs:
           "JAVA_HOME=$env:JAVA_HOME_17_X64" >> $env:GITHUB_ENV
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
       - name: 准备 Rust WASM 工具链
+        if: matrix.target != 'linuxX64'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - name: 安装 wasm-bindgen CLI
+        if: matrix.target != 'linuxX64'
         run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
       - name: 安装依赖
+        if: matrix.target != 'linuxX64'
         run: bun install --frozen-lockfile
-      - name: 准备 Electrobun SDK
-        if: matrix.target != 'androidArm64' && env.CODA_DESKTOP_RUNTIME != 'tauri'
-        run: bun apps/desktop/shell/node_modules/electrobun/bin/electrobun.cjs prepare
-      - name: 准备 macOS ARM 安装器
-        if: matrix.target == 'macArm64' && env.CODA_DESKTOP_RUNTIME != 'tauri'
-        run: bun apps/desktop/shell/scripts/prepareMacExtractor.ts
       - name: 准备 NSIS
         if: matrix.target == 'windowsX64'
         shell: pwsh
@@ -245,14 +233,15 @@ jobs:
           CODA_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.CODA_WINDOWS_SIGNING_PFX_BASE64 }}
           CODA_WINDOWS_SIGNING_PASSWORD: ${{ secrets.CODA_WINDOWS_SIGNING_PASSWORD }}
         run: bun run release:desktop "$env:appVersion" "$env:releaseMode"
-      - name: 安装 Linux 桌面构建系统依赖
+      - name: 在原生 x64 容器内构建 Linux 安装包及更新文件
         if: matrix.target == 'linuxX64'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev dpkg-dev rpm flatpak zstd
-      - name: 构建 Linux 安装包及更新文件
-        if: matrix.target == 'linuxX64'
-        run: bun run release:desktop "$appVersion" "$releaseMode"
+          test "$(uname -m)" = x86_64
+          bunVersion="$(bun -e 'console.log(Bun.version)')"
+          docker build --build-arg "BUN_VERSION=$bunVersion" -t "coda-linux-build:$bunVersion" - < apps/desktop/shell/scripts/linuxContainer.dockerfile
+          docker run --rm -v "$PWD:/app" -e CODA_DESKTOP_ACCOUNT_ORIGIN -e CODA_DESKTOP_GATEWAY_ORIGIN \
+            -e CODA_DESKTOP_WORKBENCH_ORIGIN -e CODA_DESKTOP_UPDATE_URL -e CODA_DESKTOP_UPDATE_GITHUB_URL -e CODA_DESKTOP_UPDATE_PUBLIC_KEYS \
+            "coda-linux-build:$bunVersion" "$appVersion" "$releaseMode"
       - name: 启动检查（Windows）
         if: matrix.target == 'windowsX64'
         shell: pwsh
@@ -330,27 +319,13 @@ jobs:
           fi
           printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
           printf 'notarizationKeyPath=%s\n' "$notarizationKeyPath" >> "$GITHUB_OUTPUT"
-      - name: 为 Apple 公证票据网络错误启用有限重试
-        if: matrix.target == 'macArm64' && env.macCodesign == '1'
-        run: |
-          bun -e '
-          import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "@coda/file";
-          import { join } from "node:path";
-          const directory = join(process.env.RUNNER_TEMP, "codaMacTools");
-          mkdirSync(directory, { recursive: true });
-          const target = join(directory, "xcrun");
-          // ACT: 无扩展名入口保持 JavaScript 语法，并统一 LF，保证 macOS shebang 可执行。
-          writeFileSync(target, readFileSync("apps/desktop/shell/scripts/macXcrun.ts", "utf8").replace(/\r\n/g, "\n"));
-          chmodSync(target, 0o755);
-          writeFileSync(process.env.GITHUB_PATH, `${directory}\n`, { flag: "a" });
-          '
       - name: 构建 macOS 安装包及更新文件（ARM 自动公证）
         if: runner.os == 'macOS'
         env:
-          ELECTROBUN_DEVELOPER_ID: ${{ steps.signing.outputs.identity }}
-          ELECTROBUN_APPLEAPIKEY: ${{ matrix.target == 'macArm64' && env.macCodesign == '1' && secrets.MACOS_NOTARIZATION_KEY_ID || '' }}
-          ELECTROBUN_APPLEAPIISSUER: ${{ matrix.target == 'macArm64' && env.macCodesign == '1' && secrets.MACOS_NOTARIZATION_ISSUER_ID || '' }}
-          ELECTROBUN_APPLEAPIKEYPATH: ${{ steps.signing.outputs.notarizationKeyPath }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
+          APPLE_API_KEY: ${{ matrix.target == 'macArm64' && env.macCodesign == '1' && secrets.MACOS_NOTARIZATION_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.target == 'macArm64' && env.macCodesign == '1' && secrets.MACOS_NOTARIZATION_ISSUER_ID || '' }}
+          APPLE_API_KEY_PATH: ${{ steps.signing.outputs.notarizationKeyPath }}
         run: bun run release:desktop "$appVersion" "$releaseMode"
       - name: 清理 ARM 签名与公证凭据
         if: always() && matrix.target == 'macArm64' && env.macCodesign == '1'
@@ -387,15 +362,9 @@ jobs:
           '
           tar -xf "$inspectionDirectory/app.tar" -C "$inspectionDirectory"
           app="$inspectionDirectory/Coda Bot.app"
-          if [[ "$CODA_DESKTOP_RUNTIME" == tauri ]]; then
-            launcher=coda-desktop
-            test -s "$app/Contents/Resources/app/sidecar.js"
-            test -x "$app/Contents/Resources/bin/bun"
-          else
-            launcher=launcher
-            test -s "$app/Contents/Resources/app/bun/index.js"
-            test -x "$app/Contents/MacOS/bun"
-          fi
+          test -x "$app/Contents/MacOS/coda-desktop"
+          test -s "$app/Contents/Resources/app/sidecar.js"
+          test -x "$app/Contents/Resources/bin/bun"
           verifyMacArtifact "$app"
           mountDirectory="$inspectionDirectory/dmg"
           mkdir -p "$mountDirectory"
@@ -404,7 +373,7 @@ jobs:
             verifyMacArtifact "$dmg"
             hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountDirectory"
             trap 'hdiutil detach "$mountDirectory"' EXIT
-            test -x "$mountDirectory/Coda Bot.app/Contents/MacOS/$launcher"
+            test -x "$mountDirectory/Coda Bot.app/Contents/MacOS/coda-desktop"
             verifyMacArtifact "$mountDirectory/Coda Bot.app"
             hdiutil detach "$mountDirectory"
             trap - EXIT

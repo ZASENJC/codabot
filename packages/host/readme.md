@@ -30,7 +30,7 @@ TUN Fake-IP（`198.18.0.0/15`）只是代理映射，不是上游公網位址。
 
 開發端可用 `@coda/tools-scaffold/backend` 的 `bundleBackend(entry)` 取得一段 ESM，不寫入產品插件目錄。`@coda/host/sandbox` 的 `prepareBackend(code)` 在每次 `validate`、`describe` 或 `execute` 建立新的 QuickJS runtime；只有明確提供的可信 `openInvocation` 實例可以處理非同步宿主請求。外層信號結束後不再回送結果。`@coda/host/source` 的靜態檢查不能代替執行隔離。每個 runtime 限 32 MiB、512 KiB 堆疊、最多 1.5 秒求值預算；8 個 runtime 共用一個 WASM 模組，不是獨立作業系統程序，也不提供搶占式排程。不要用這個開發介面在產品接收未受信任插件。
 
-`bun run --cwd apps/desktop/server dev:supervised` 額外啟動 Rust 開發父程序，監管本工作樹內固定的 Bun Server 入口；普通 `dev`、工具安裝、Coda、對外 MCP 及內建 `webFetch` 均未切換。兩種開發宿主仍使用相同的 v1 工具。v2 的外部 MCP 驗證來自隔離的垂直試作，不代表已交付 v2 產品路徑。Coda 兩次頁面自動化均未進入對話，單次核准、未授權、內網、真 3xx 與取消未驗。D1b 垂直里程碑尚未完成。
+桌面開發從倉庫根目錄執行 `bun run dev`（`dev:server`、`dev:desktop` 共用此入口），由 Tauri Rust 宿主管理源碼 Bun sidecar，Vite 提供頁面熱更新。以下保留 D1b 當時的驗證範圍。v2 的外部 MCP 驗證來自隔離的垂直試作，不代表已交付 v2 產品路徑。Coda 兩次頁面自動化均未進入對話，單次核准、未授權、內網、真 3xx 與取消未驗。D1b 垂直里程碑尚未完成。
 
 ### 宿主必須強制的邊界（不是設定建議）
 

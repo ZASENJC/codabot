@@ -8,7 +8,7 @@ import {
   isFileQueueAuthorityExpected,
 } from "./fileQueueAuthority";
 
-// ACT: Electrobun、独立 Server 与移动端为单进程，沿用本机 Set；Tauri 桌面建置由 Rust WriteQueue 担任单一权威。
+// 移动端在本进程内串行写入。桌面写入统一由 Tauri 宿主的 Rust WriteQueue 仲裁。
 const busyFiles = new Set<string>();
 const busyKey = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
 

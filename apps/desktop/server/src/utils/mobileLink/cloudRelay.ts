@@ -87,21 +87,15 @@ export function runInCloudRelayContext<T>(identity: { userId: string; tenant: Te
 }
 
 const privateIpv4Pattern = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
-const ipv4LiteralPattern = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 function getLanAddresses(lanPort: number): string[] {
   if (!lanPort || lanPort < 1 || lanPort > 65535) return [];
-  const hostAddresses = (process.env.CODA_HOST_ADDRESS ?? "")
-    .split(",")
-    .map(item => item.trim())
-    .filter(item => ipv4LiteralPattern.test(item) && !item.startsWith("127."))
-    .map(address => `https://${address}:${lanPort}`);
   const addresses = Object.values(networkInterfaces())
     .flatMap(entries => entries ?? [])
     .filter(entry => entry.family === "IPv4" && !entry.internal && privateIpv4Pattern.test(entry.address))
     .sort((left, right) => Number(right.address.startsWith("192.168.")) - Number(left.address.startsWith("192.168.")))
     .map(entry => `https://${entry.address}:${lanPort}`);
-  return [...new Set([...hostAddresses, ...addresses])].slice(0, 16);
+  return [...new Set(addresses)].slice(0, 16);
 }
 
 const relayHeader = "x-coda-relay-secret";

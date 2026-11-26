@@ -60,7 +60,7 @@
 | 应用 | 职责 |
 | --- | --- |
 | [apps/desktop/server](../apps/desktop/server/readme.md) | 本机 Express 后端：`/api`、`/mcp`、`/a2a`、内置 Agent 与 Bot 宿主胶水 |
-| [apps/desktop/shell](../apps/desktop/shell/readme.md) | Electrobun 桌面外壳，装配并启动 server |
+| [apps/desktop/shell](../apps/desktop/shell/readme.md) | Tauri Rust 桌面外壳，监管 Bun 业务服务 |
 | [apps/desktop/web](../apps/desktop/web/readme.md) | Vue 3 前端，桌面、Android、设备互联与线上 Web 共用 |
 | [apps/desktop/mobile](../apps/desktop/mobile/readme.md) | Android 客户端 |
 | [apps/gateway](../apps/gateway/readme.md) | 独立进程的 `/v1` 模型与计费网关 |

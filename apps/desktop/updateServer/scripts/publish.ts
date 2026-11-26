@@ -11,7 +11,7 @@ if (manifests.length !== 1) throw new Error("产物目录必须恰好包含一�
 const manifestName = manifests[0]!;
 const manifest = JSON.parse(readFileSync(join(artifactDir, manifestName), "utf8"));
 const version = manifest.version;
-const manifestParts = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64|arm64))(?:-tauri)?-update\.json$/.exec(manifestName);
+const manifestParts = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)-(?:(win)-(x64)|(macos)-(arm64)|(linux)-(x64))-tauri-update\.json$/.exec(manifestName);
 const expectedPlatform = manifestParts?.[2] ?? manifestParts?.[4] ?? manifestParts?.[6];
 const expectedArch = manifestParts?.[3] ?? manifestParts?.[5] ?? manifestParts?.[7];
 if (!manifestParts || manifest.platform !== expectedPlatform || manifest.arch !== expectedArch) {
@@ -35,7 +35,7 @@ const publicDir = join(serverDir, "public");
 const releasesDir = manifest.platform === "macos"
   ? join(serverDir, "releases", "macArm64")
   : manifest.platform === "linux"
-    ? join(serverDir, "releases", manifest.arch === "arm64" ? "linuxArm64" : "linuxX64")
+    ? join(serverDir, "releases", "linuxX64")
     : join(serverDir, "releases");
 const releaseDir = join(releasesDir, version);
 mkdirSync(publicDir, { recursive: true });

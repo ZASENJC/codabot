@@ -37,7 +37,7 @@
 - `bun run preview`：执行 `vite preview` 预览构建产物
 - `bun run typecheck`：运行 `vue-tsc` 进行类型检查
 
-仓库根目录对应脚本：`bun run dev`、`bun run dev:web`、`bun run dev:webWorkbench`、`bun run build`、`bun run build:webWorkbench`、`bun run typecheck`。
+根 `bun run dev:web` 单独启动 Vite；开发完整桌面端使用 `bun run dev`，同时启动 Tauri、源码 Bun sidecar 与 Vite。只构建桌面前端用 `bun run --cwd apps/desktop/web build`。线上工作台沿用 `bun run dev:webWorkbench` 与 `bun run build:webWorkbench`。
 
 ## 关键约定
 
