@@ -1,0 +1,594 @@
+//! 持久回合属于宿主，页面只拥有一次订阅。准备、执行和收尾期间都可以停止。
+#![allow(non_snake_case)]
+mod input;
+mod paired;
+pub use paired::PairedRoots;
+pub mod single;
+
+use crate::{
+    dispatch::{RequestContext, RequestSource},
+    events::{self, EventWriter, StreamKind},
+};
+use async_trait::async_trait;
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+pub use input::TurnInput;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Bot,
+    Work,
+}
+
+#[derive(Clone, Debug)]
+pub struct TurnError {
+    pub status: StatusCode,
+    pub message: String,
+    pub code: Option<String>,
+}
+impl TurnError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            code: None,
+        }
+    }
+    pub(crate) fn bad(message: &str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+    pub(crate) fn forbidden(message: &str) -> Self {
+        Self::new(StatusCode::FORBIDDEN, message)
+    }
+    fn busy(message: &str) -> Self {
+        Self::new(StatusCode::CONFLICT, message)
+    }
+    fn ended() -> Self {
+        Self {
+            code: Some("ENDED".into()),
+            ..Self::busy("当前回复已结束，请重新发送")
+        }
+    }
+    pub(crate) fn response(self) -> Response {
+        let data = self.code.map(|code| json!({"code":code}));
+        (
+            self.status,
+            Json(json!({"code":self.status.as_u16(), "data":data, "message":self.message})),
+        )
+            .into_response()
+    }
+}
+
+pub struct TurnRequest {
+    pub entry: Entry,
+    pub context: RequestContext,
+    pub input: TurnInput,
+    /// Coda 内部追踪与收据使用该线程；向页面发布的 session.file 仍使用外部名字。
+    pub botThread: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct TurnSignals {
+    /// Work 画布 / Coda 工作台桥的寿命。
+    pub pageReleased: CancellationToken,
+    /// Coda 的答卡在断页后仍存活，停止或回合结束才释放。
+    pub questionsReleased: CancellationToken,
+    pub cancelled: CancellationToken,
+}
+impl TurnSignals {
+    fn detach(&self, entry: Entry) {
+        self.pageReleased.cancel();
+        if entry == Entry::Work {
+            self.stop();
+        }
+    }
+    fn stop(&self) {
+        self.cancelled.cancel();
+        self.releaseBridges();
+    }
+    fn releaseBridges(&self) {
+        self.pageReleased.cancel();
+        self.questionsReleased.cancel();
+    }
+}
+
+pub struct PreparedTurn {
+    /// 预检须返回已授权的规范化工作区和实际会话文件名，新建 Work 时由历史模块分配。
+    pub workspace: PathBuf,
+    pub file: String,
+    pub execution: Arc<dyn TurnExecution>,
+}
+
+#[async_trait]
+pub trait TurnHost: Send + Sync {
+    /// 返回连接被授予的规范化绝对根；宿主未装配共享目录时拒绝配对入口。
+    async fn pairedRoots(&self, _peer: &str) -> Result<PairedRoots, TurnError> {
+        Err(TurnError::forbidden("共享连接未获得工作区授权"))
+    }
+    /// 在发头前校验工作区/lease、配对设备目录和引用、附件/提及/画布结构与请求模型。
+    /// 显式追加只验证输入，不加载请求里选的模型。不得在此开始内核或追加历史。
+    async fn preflight(
+        &self,
+        request: &TurnRequest,
+        signals: &TurnSignals,
+    ) -> Result<PreparedTurn, TurnError>;
+}
+
+#[async_trait]
+pub trait TurnExecution: Send + Sync {
+    /// Coda 按来源建 profile；directTo 由宿主核对群成员并进入成员线程。Work 绑定工程与两座页面桥。
+    async fn run(
+        &self,
+        request: &TurnRequest,
+        signals: &TurnSignals,
+        output: &mut TurnOutput,
+    ) -> Result<(), TurnError>;
+    /// 仅在同一活跃回合内执行，内核未准备好或存在待答卡时拒绝。不得重新选择模型。
+    async fn append(&self, text: &str) -> Result<(), TurnError>;
+    /// 群里正在协作的成员须由宿主按成员线程投递，不能作为主持线程普通插话。
+    async fn appendToMember(&self, _member: &str, _text: &str) -> Result<(), TurnError> {
+        Err(TurnError {
+            code: Some("EBUSY".into()),
+            ..TurnError::busy("成员未在本轮协作中")
+        })
+    }
+    /// Work 主线程不能插话；持有父会话的子线程由历史适配器明确开启。
+    fn appendableChild(&self) -> bool {
+        false
+    }
+    fn pendingQuestion(&self) -> bool;
+    /// 由历史权威跟踪事件；收据须和首次 userMessage（含 id）或 accepted 一起记入实际线程。
+    async fn record(&self, event: &Value, receipt: Option<Uuid>) -> Result<(), TurnError>;
+}
+
+pub struct TurnOutput {
+    writer: EventWriter,
+    execution: Arc<dyn TurnExecution>,
+    receipt: Option<Uuid>,
+    publicBot: Option<String>,
+    signals: TurnSignals,
+    terminal: Option<Result<Value, TurnError>>,
+    ending: Option<CancellationToken>,
+}
+impl TurnOutput {
+    /// 先登记再推送，订阅已断开也会完成历史跟踪。终态只由入口产生。
+    pub async fn emit(&mut self, mut event: Value) -> Result<(), TurnError> {
+        if self.terminal.is_some() {
+            return Err(TurnError::bad("回合结束后收到事件"));
+        }
+        if matches!(event["type"].as_str(), Some("done" | "error")) {
+            if let Some(ending) = &self.ending {
+                ending.cancel();
+            }
+            self.terminal = Some(if event["type"] == "error" {
+                Err(TurnError {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    message: event["message"]
+                        .as_str()
+                        .unwrap_or("服务暂时不可用，请稍后再试")
+                        .into(),
+                    code: event["code"].as_str().map(str::to_owned),
+                })
+            } else {
+                Ok(event)
+            });
+            return Ok(());
+        }
+        let receipt = matches!(event["type"].as_str(), Some("userMessage" | "accepted"))
+            .then_some(self.receipt)
+            .flatten();
+        self.execution.record(&event, receipt).await?;
+        if receipt.is_some() {
+            self.receipt = None;
+        }
+        if event["type"] == "session"
+            && let Some(bot) = &self.publicBot
+        {
+            event["file"] = json!(bot);
+        }
+        tokio::select! { biased; _ = self.signals.pageReleased.cancelled() => {}, _ = self.writer.send(&event) => {} }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum Key {
+    Bot(String),
+    Work(PathBuf, String),
+}
+impl Key {
+    fn bot(file: &str) -> Self {
+        Self::Bot(sessionName(file))
+    }
+    fn work(cwd: PathBuf, file: String) -> Self {
+        Self::Work(
+            if cfg!(windows) {
+                PathBuf::from(cwd.to_string_lossy().to_lowercase())
+            } else {
+                cwd
+            },
+            sessionName(&file),
+        )
+    }
+}
+fn sessionName(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_owned()
+    }
+}
+
+struct Running {
+    source: RequestSource,
+    ending: CancellationToken,
+    admission: Arc<tokio::sync::Mutex<()>>,
+    failure: Mutex<Option<TurnError>>,
+    localOwner: bool,
+    signals: TurnSignals,
+    execution: Arc<dyn TurnExecution>,
+    settled: CancellationToken,
+}
+type Runs = Arc<Mutex<HashMap<Key, Arc<Running>>>>;
+struct Lease {
+    runs: Runs,
+    key: Key,
+    active: Arc<Running>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.active.signals.releaseBridges();
+        self.runs.lock().unwrap().remove(&self.key);
+        self.active.settled.cancel();
+    }
+}
+enum Slot {
+    New(Lease),
+    Existing(Arc<Running>),
+    Ended,
+}
+
+struct Pending {
+    key: Key,
+    source: RequestSource,
+    signals: TurnSignals,
+}
+type PendingRuns = Arc<Mutex<HashMap<Uuid, Pending>>>;
+struct Registration(PendingRuns, Uuid);
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
+#[derive(Clone)]
+pub struct Turns {
+    host: Arc<dyn TurnHost>,
+    runs: Runs,
+    pending: PendingRuns,
+}
+impl Turns {
+    pub fn new(host: Arc<dyn TurnHost>) -> Self {
+        Self {
+            host,
+            runs: Default::default(),
+            pending: Default::default(),
+        }
+    }
+    fn register(&self, key: Key, source: &RequestSource, signals: &TurnSignals) -> Registration {
+        let id = Uuid::new_v4();
+        self.pending.lock().unwrap().insert(
+            id,
+            Pending {
+                key,
+                source: source.clone(),
+                signals: signals.clone(),
+            },
+        );
+        Registration(self.pending.clone(), id)
+    }
+    fn reserve(
+        &self,
+        key: Key,
+        req: &TurnRequest,
+        signals: &TurnSignals,
+        execution: &Arc<dyn TurnExecution>,
+    ) -> Slot {
+        let mut runs = self.runs.lock().unwrap();
+        if let Some(run) = runs.get(&key) {
+            return Slot::Existing(run.clone());
+        }
+        if req.input.append {
+            return Slot::Ended;
+        }
+        let active = Arc::new(Running {
+            source: req.context.source.clone(),
+            ending: CancellationToken::new(),
+            admission: Default::default(),
+            failure: Default::default(),
+            localOwner: req.context.localOwner,
+            signals: signals.clone(),
+            execution: execution.clone(),
+            settled: CancellationToken::new(),
+        });
+        runs.insert(key.clone(), active.clone());
+        Slot::New(Lease {
+            runs: self.runs.clone(),
+            key,
+            active,
+        })
+    }
+    async fn stop(&self, key: &Key, context: &RequestContext) -> Response {
+        let active = {
+            let pending = self.pending.lock().unwrap();
+            let requests = pending.values().filter(|item| &item.key == key);
+            if matches!(context.source, RequestSource::Paired(_))
+                && requests.clone().any(|item| item.source != context.source)
+            {
+                return context.error(TurnError::forbidden("共享连接不能停止其他设备的对话"));
+            }
+            for item in requests {
+                item.signals.stop();
+            }
+            self.runs.lock().unwrap().get(key).cloned()
+        };
+        if let Some(active) = active {
+            if matches!(context.source, RequestSource::Paired(_)) && context.source != active.source
+            {
+                return context.error(TurnError::forbidden("共享连接不能停止其他设备的对话"));
+            }
+            active.signals.stop();
+            active.settled.cancelled().await;
+            if let Some(err) = active.failure.lock().unwrap().clone() {
+                return context.error(err);
+            }
+        }
+        Json(json!({"code":200,"data":null})).into_response()
+    }
+    pub async fn handle(&self, entry: Entry, context: RequestContext, body: Value) -> Response {
+        let input = match TurnInput::parse(entry, body) {
+            Ok(input) => input,
+            Err(err) => return context.error(err),
+        };
+        let paired = matches!(context.source, RequestSource::Paired(_));
+        if paired && input.directTo.is_some() {
+            return context.error(TurnError::forbidden("共享连接不能单独传话"));
+        }
+        if paired
+            && input
+                .mentions
+                .iter()
+                .flatten()
+                .any(|item| item["source"]["kind"] == "asset")
+        {
+            return context.error(TurnError::forbidden("共享连接不能引用未共享的全局素材库"));
+        }
+        let botThread = (entry == Entry::Bot)
+            .then_some(input.sessionFile.as_ref())
+            .flatten()
+            .map(|file| {
+                if paired {
+                    format!("devices/{file}")
+                } else {
+                    file.clone()
+                }
+            });
+        let botKey = botThread.as_deref().map(Key::bot);
+        if let Some(key) = &botKey
+            && input.stop
+        {
+            return self.stop(key, &context).await;
+        }
+        let request = TurnRequest {
+            entry,
+            context: context.clone(),
+            input,
+            botThread,
+        };
+        let signals = TurnSignals::default();
+        let pending = botKey.map(|key| self.register(key, &context.source, &signals));
+        let detach = signals.clone();
+        let (writer, response) =
+            events::channel(StreamKind::Persistent, move || detach.detach(entry));
+        let (head, ready) = oneshot::channel();
+        let turns = self.clone();
+        tokio::spawn(async move {
+            turns.serve(request, signals, pending, writer, head).await;
+        });
+        match ready.await {
+            Ok(Ok(())) => response,
+            Ok(Err(err)) => context.error(err),
+            Err(_) => context.error(TurnError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "服务暂时不可用，请稍后再试",
+            )),
+        }
+    }
+    async fn serve(
+        &self,
+        request: TurnRequest,
+        signals: TurnSignals,
+        pending: Option<Registration>,
+        writer: EventWriter,
+        head: oneshot::Sender<Result<(), TurnError>>,
+    ) {
+        let prepared = match self.host.preflight(&request, &signals).await {
+            Err(err) => {
+                let _ = head.send(Err(err));
+                return;
+            }
+            Ok(prepared) => prepared,
+        };
+        if let RequestSource::Paired(peer) = &request.context.source {
+            let allowed = self
+                .host
+                .pairedRoots(peer)
+                .await
+                .and_then(|roots| roots.authorize(&request, &prepared));
+            if let Err(err) = allowed {
+                let _ = head.send(Err(err));
+                return;
+            }
+        }
+        let key = request
+            .botThread
+            .as_deref()
+            .map(Key::bot)
+            .unwrap_or_else(|| Key::work(prepared.workspace, prepared.file));
+        let mut slot = self.reserve(key.clone(), &request, &signals, &prepared.execution);
+        let _ = head.send(Ok(()));
+        // 追加与终态落盘互斥；遇收尾，普通消息等释放后重新抢占，显式追加只属于原轮。
+        let mut admission = None;
+        while let Slot::Existing(active) = &slot {
+            let guard = active.admission.clone().lock_owned().await;
+            if signals.cancelled.is_cancelled()
+                || active.source != request.context.source
+                || active.localOwner != request.context.localOwner
+            {
+                break;
+            }
+            let ending = active.ending.is_cancelled() || active.signals.cancelled.is_cancelled();
+            if ending && request.input.append {
+                slot = Slot::Ended;
+                break;
+            }
+            if !ending {
+                if request.input.append
+                    || request.input.directTo.is_some()
+                    || !active.execution.pendingQuestion()
+                {
+                    admission = Some(guard);
+                    break;
+                }
+                active.signals.stop();
+            }
+            drop(guard);
+            tokio::select! { _ = signals.cancelled.cancelled() => break, _ = active.settled.cancelled() => {} }
+            slot = self.reserve(key.clone(), &request, &signals, &prepared.execution);
+        }
+        let execution = prepared.execution;
+        let mut output = TurnOutput {
+            writer: writer.clone(),
+            execution: execution.clone(),
+            receipt: request.input.clientRequestId,
+            publicBot: if request.botThread.is_some() {
+                request.input.sessionFile.clone()
+            } else {
+                None
+            },
+            signals: signals.clone(),
+            terminal: None,
+            ending: if let Slot::New(lease) = &slot {
+                Some(lease.active.ending.clone())
+            } else {
+                None
+            },
+        };
+        let outcome = if signals.cancelled.is_cancelled() {
+            Ok(())
+        } else if request.input.directTo.is_some()
+            && (request.input.hasReferences() || request.input.resendFrom.is_some())
+        {
+            Err(TurnError::bad("单独传话只能发文字"))
+        } else {
+            match &slot {
+                Slot::Ended => Err(TurnError::ended()),
+                Slot::Existing(active) => Self::append(active, &request, &mut output).await,
+                Slot::New(lease) => {
+                    lease
+                        .active
+                        .execution
+                        .run(&request, &signals, &mut output)
+                        .await
+                }
+            }
+        };
+        if let Slot::New(lease) = &slot {
+            lease.active.ending.cancel();
+            admission = Some(lease.active.admission.clone().lock_owned().await);
+        }
+        // 正常中止由执行器完成清理后返回 Ok；补写或落盘失败必须保留为 error。
+        let completion = outcome.and(
+            output
+                .terminal
+                .unwrap_or_else(|| Ok(json!({"type":"done"}))),
+        );
+        let mut terminal = match &completion {
+            Err(err) => errorEvent(request.entry, err),
+            Ok(_) if signals.cancelled.is_cancelled() => json!({"type":"done","cancelled":true}),
+            Ok(done) => done.clone(),
+        };
+        let mut failure = completion.err();
+        if let Err(err) = output.execution.record(&terminal, None).await {
+            terminal = errorEvent(request.entry, &err);
+            failure = Some(err);
+        }
+        if let Slot::New(lease) = &slot {
+            *lease.active.failure.lock().unwrap() = failure;
+        }
+        drop(admission);
+        drop(slot);
+        drop(pending);
+        signals.releaseBridges();
+        if terminal["type"] == "error"
+            && let Some(msg) = terminal["message"].as_str()
+        {
+            terminal["message"] = json!(request.context.translate(msg));
+        }
+        writer.send(&terminal).await;
+    }
+    async fn append(
+        active: &Running,
+        req: &TurnRequest,
+        output: &mut TurnOutput,
+    ) -> Result<(), TurnError> {
+        if active.source != req.context.source || active.localOwner != req.context.localOwner {
+            return Err(TurnError::busy("这轮对话由其他设备发起，请等本轮结束"));
+        }
+        if req.entry == Entry::Work && !active.execution.appendableChild() {
+            return Err(TurnError::busy("对话正在运行，请等待回复完成"));
+        }
+        if matches!(req.context.source, RequestSource::Paired(_)) {
+            return Err(TurnError::forbidden("只有本机主人能在回复中追加消息"));
+        }
+        if req.input.hasReferences() || req.input.resendFrom.is_some() {
+            return Err(TurnError::bad("回复进行中只能追加文字"));
+        }
+        if req.input.text().is_empty() {
+            return Err(TurnError::bad("请输入消息"));
+        }
+        let execution = active.execution.clone();
+        if execution.pendingQuestion() {
+            return Err(TurnError::busy("请先回答提问或授权，再追加消息"));
+        }
+        if let Some(member) = &req.input.directTo {
+            execution.appendToMember(member, req.input.text()).await?;
+        } else {
+            execution.append(req.input.text()).await?;
+        }
+        output.execution = execution;
+        output.emit(json!({"type":"accepted"})).await
+    }
+}
+
+fn errorEvent(entry: Entry, err: &TurnError) -> Value {
+    let mut event = json!({"type":"error","message":err.message});
+    if entry == Entry::Bot
+        && let Some(code) = &err.code
+    {
+        event["code"] = json!(code);
+    }
+    event
+}
