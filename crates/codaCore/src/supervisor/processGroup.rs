@@ -73,7 +73,17 @@ impl ShellChild {
         #[cfg(unix)]
         {
             // 群长仍由本次调用持有，PGID 不会复用。单次 SIGKILL 也不会让守护停在 SIGSTOP。
-            Group::signal(self.guard.id() as i32, libc::SIGKILL)?;
+            let signal = Group::signal(self.guard.id() as i32, libc::SIGKILL);
+            // Darwin 对仅剩僵尸的组回 EPERM。核实 Bash 和守护均已退出后，finish 仍只读探测整组。
+            #[cfg(target_os = "macos")]
+            if matches!(&signal, Err(error) if error.raw_os_error() == Some(libc::EPERM))
+                && let Some(status) = self.child.try_wait()?
+                && self.guard.try_wait()?.is_some()
+            {
+                self.reaped = true;
+                return Ok(status);
+            }
+            signal?;
         }
         #[cfg(windows)]
         self.job.terminate()?;

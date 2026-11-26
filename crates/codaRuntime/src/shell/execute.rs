@@ -181,17 +181,13 @@ pub fn runShell(
         let stopped = if cancelled() { Stop::Aborted } else { stopped };
         return Err(stoppedError(stopped, &output, request.mode));
     }
+    #[cfg(unix)]
     let code = status.code().unwrap_or_else(|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            128 + status.signal().unwrap_or(0)
-        }
-        #[cfg(windows)]
-        {
-            1
-        }
+        use std::os::unix::process::ExitStatusExt;
+        128 + status.signal().unwrap_or(0)
     });
+    #[cfg(windows)]
+    let code = status.code().unwrap_or(1);
     let (mut text, details) = output.snapshot(true, "(no output)");
     if code != 0 {
         text.push_str(&format!("\n\nCommand exited with code {code}"));
