@@ -118,7 +118,7 @@ export function createNodeConfig(config: NodeConfig, configUrl: string) {
         fileName: () => fileName,
       },
       rolldownOptions: {
-        external: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue-flow/core", "element-plus", "three", "@coda/model-icons", "@earendil-works/pi-agent-core", "@earendil-works/pi-ai", ...Object.keys(tiptapGlobals)],
+        external: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue-flow/core", "element-plus", "three", "@coda/model-icons", ...Object.keys(tiptapGlobals)],
         output: {
           exports: "default",
           globals: {
@@ -130,8 +130,6 @@ export function createNodeConfig(config: NodeConfig, configUrl: string) {
             "element-plus": "codaNodeHost.elementPlus",
             three: "codaNodeHost.three",
             "@coda/model-icons": "codaNodeHost.modelIcons",
-            "@earendil-works/pi-agent-core": "codaNodeHost.ai",
-            "@earendil-works/pi-ai": "codaNodeHost.ai",
           },
         },
       },

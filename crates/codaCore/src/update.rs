@@ -327,9 +327,9 @@ impl VerifiedWorkbench {
 pub fn verifyWorkbench(signature: &[u8], installedVersion: &str) -> Result<VerifiedWorkbench> {
     let bundle: Workbench = signed(signature)?;
     let files = bundle.files;
-    // WorkbenchHost v3 起 Work 首頁與獨立模塊頁也在工作台包內；與 @coda/contracts/desktop 的 workbenchHostVersion 同步。
+    // 与 @coda/contracts/desktop 的 workbenchHostVersion 同步，v4 移除了旧节点的 AI 接口。
     if bundle.kind != "workbench"
-        || bundle.hostVersion != 3
+        || bundle.hostVersion != 4
         || version(&bundle.version).is_none()
         || bundle.version != installedVersion
         || !(1..=32 * 1024 * 1024).contains(&files.js.size)
