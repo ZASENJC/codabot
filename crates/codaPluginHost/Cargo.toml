@@ -3,12 +3,15 @@ name = "coda-plugin-host"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+build = "../../packages/bot/buildPolicy.rs"
 
 [dependencies]
 base64 = "0.22"
 coda-contracts = { path = "../codaContracts" }
 coda-host = { path = "../codaHost" }
 encoding_rs = "0.8"
+flate2 = "1"
+url = "2"
 rquickjs = { version = "0.12", features = ["futures", "loader", "array-buffer"] }
 serde = "1"
 serde_json = "1"
