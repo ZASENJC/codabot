@@ -149,3 +149,71 @@ impl ProjectionHost for Project<'_> {
         }
     }
 }
+
+/// 内存成员没有可打开的子文件。只将需要页面处理的交互与对应工具块映入父流，
+/// 每个成员使用独立的显示 ID；真正用于答卡的随机 callId 及宿主来源绑定保持原样。
+pub(super) struct MemberEvents {
+    member: String,
+    tools: HashMap<String, Value>,
+    questions: HashMap<String, Value>,
+    visible: HashSet<String>,
+}
+impl MemberEvents {
+    pub(super) fn new(member: String) -> Self {
+        Self {
+            member,
+            tools: HashMap::new(),
+            questions: HashMap::new(),
+            visible: HashSet::new(),
+        }
+    }
+    pub(super) fn forward(&mut self, mut event: Value) -> Result<Vec<Value>> {
+        match event["type"].as_str() {
+            Some("question") => {
+                let raw = event["toolCallId"]
+                    .as_str()
+                    .context("成员提问缺少工具编号")?
+                    .to_owned();
+                let displayed = format!("{}/{}", self.member, raw);
+                event["toolCallId"] = json!(displayed);
+                if let Some(tool) = self.tools.get(&raw) {
+                    self.visible.insert(raw);
+                    Ok(vec![tool.clone(), event])
+                } else {
+                    self.questions.insert(raw, event);
+                    Ok(vec![])
+                }
+            }
+            Some("tool") => {
+                let raw = event["tool"]["id"]
+                    .as_str()
+                    .context("成员工具缺少编号")?
+                    .to_owned();
+                let displayed = format!("{}/{}", self.member, raw);
+                event["blockId"] = json!(displayed);
+                event["tool"]["id"] = json!(displayed);
+                let active = event["tool"]["status"] == "running";
+                if active {
+                    self.tools
+                        .entry(raw.clone())
+                        .or_insert_with(|| event.clone());
+                }
+                let mut out = Vec::new();
+                if let Some(question) = self.questions.remove(&raw) {
+                    self.visible.insert(raw.clone());
+                    out.push(event);
+                    out.push(question);
+                } else if self.visible.contains(&raw) {
+                    out.push(event);
+                }
+                if !active {
+                    self.visible.remove(&raw);
+                    self.tools.remove(&raw);
+                }
+                Ok(out)
+            }
+            Some("canvasCall" | "workbenchCall") => Ok(vec![event]),
+            _ => Ok(vec![]),
+        }
+    }
+}

@@ -257,6 +257,7 @@ impl Execution {
             tx,
         );
         tokio::pin!(run);
+        let mut interactions = output::MemberEvents::new(childExec.file.clone());
         let mut receive = |v: Value| -> Result<()> {
             if v["type"] == "text" {
                 if let Some(s) = v["delta"].as_str() {
@@ -271,6 +272,10 @@ impl Execution {
             }
             if persisted {
                 self.send(routing.event(v))?;
+            } else {
+                for event in interactions.forward(v)? {
+                    self.send(event)?;
+                }
             }
             Ok(())
         };
@@ -402,10 +407,14 @@ impl Execution {
         }
         let run = history.work()?;
         let groups = run.loadedToolGroups(history.leaf())?;
-        let words = req
-            .and_then(|r| r.background.as_ref())
-            .map(|bg| bg.intent.clone().into_iter().collect())
-            .unwrap_or_else(|| vec![text.clone()]);
+        // 任务正文和成员说明可由模型或团队包生成，不能充当已验主人的授权依据。
+        let words = req.map_or_else(Vec::new, |request| match &request.background {
+            Some(bg) => bg.intent.clone().into_iter().collect(),
+            None if resource.profile.ownerContext() && resource.profile.sender().owner => {
+                vec![request.input.text().to_owned()]
+            }
+            None => vec![],
+        });
         let collab = req
             .filter(|r| r.entry == Entry::Bot && resource.profile.ownerContext() && child.is_none())
             .map(|r| {
