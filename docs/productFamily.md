@@ -333,7 +333,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 M4 即 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的 N0，用户于 2026-11-26 同意并定下去 Bun 的目标为 N5。原先只能跑 pi 的 Electrobun、独立 Server 与 Docker 版在 N0 一并删除，因此不再保留 pi 回退版本：
 
 1. 默认启用 codacli，并在同一阶段删除 pi 适配器与桌面 Server 的 `@earendil-works/pi-*` 依赖（N0a）。
-2. 结束节点 UMD 的 `legacyNodeAi` 过渡期，线上 Work 的浏览器端 AI 改为自有实现（N0c）。
+2. N0c 已结束节点 UMD 的 `legacyNodeAi` 过渡期。宿主接口 v4 的 `ai.run` 在浏览器维护单轮 SSE 与节点私有工具循环，旧 UMD 须改用 `useNode().ai.generate()` 并重建。桌面 Server 与线上 Lite 分别通过现有 `/api/ai/generate` 处理单轮协议传输；线上账号凭据及网关 `/v1` 请求留在服务端。
 3. 没有 Rust 宿主的 Android 暂停本机对话，到 N1 恢复。
 4. 同步修改第 9 节列出的规范条目。
 

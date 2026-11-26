@@ -1,111 +1,101 @@
-import { runAgentLoop, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage, type AssistantMessage, type Context, type Message, type Model, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { AiAssistantMessage, AiHttpContext, AiToolCall, AiToolResultMessage } from "@coda/contracts/ai";
+import type { NodeAiHost, NodeAiResult, NodeAiRunInput } from "@coda/nodes-scaffold/nodeAi";
 import { EventSourceParserStream } from "eventsource-parser/stream";
-import type { NodeAiHost, NodeAiModel, NodeAiResult, NodeAiRunInput } from "@coda/nodes-scaffold/nodeAi";
 
-async function readResult<T>(response: Response): Promise<T> {
-  const result = await response.json().catch(() => null);
-  if (!response.ok || !result || result.code !== 200) throw new Error(result?.message || `AI 请求失败（HTTP ${response.status}）`);
-  return result.data;
+const maxTurns = 40;
+
+function readMessage(message: AiAssistantMessage): AiAssistantMessage {
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) throw new Error("AI 返回消息不完整，请确认服务端已更新");
+  if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage || "AI 请求失败");
+  if (!["stop", "toolUse", "length"].includes(message.stopReason)) throw new Error("AI 返回了未完成的任务");
+  for (const part of message.content) {
+    if (part?.type === "text" && typeof part.text === "string") continue;
+    if (part?.type === "thinking" && typeof part.thinking === "string") continue;
+    if (part?.type === "toolCall" && typeof part.id === "string" && part.id && typeof part.name === "string" && part.name) continue;
+    throw new Error("AI 返回了无效的消息内容");
+  }
+  // 原样保留协议字段（包括思考签名、响应 ID 和工具调用 ID），下一轮由同一后端转回上游协议。
+  return message;
 }
 
-async function requestModel(input: NodeAiRunInput, rawContext: Context | TranscriptContext, model: Model<NodeAiModel["protocol"]>, signal: AbortSignal) {
-  const { references, onEvent, target } = input;
-  const systemPrompt = ("systemPrompt" in rawContext && rawContext.systemPrompt) || getCurrentSystemPrompt(rawContext.messages) || undefined;
-  const tools = ("tools" in rawContext && rawContext.tools?.length ? rawContext.tools : getCurrentTools(rawContext.messages));
-  const context: Context = {
-    ...(systemPrompt ? { systemPrompt } : {}),
-    messages: withoutInitialSystemMessage(rawContext.messages).filter(message => message.role !== "system"),
-    ...(tools.length ? { tools } : {}),
-  };
-  const stream = createAssistantMessageEventStream();
-  try {
-    signal.throwIfAborted();
-    const response = await fetch("/api/ai/generate", {
-      method: "POST", headers: { "Content-Type": "application/json", "x-coda-desktop": "1", "x-coda-workspace": "1" },
-      body: JSON.stringify({ modelId: input.model.modelId, projectId: target.projectId, requestId: crypto.randomUUID(), context, directory: target.directory, references }), signal,
-    });
-    if (!response.ok) await readResult(response);
-    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("AI 未返回 SSE 数据流");
-    const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        signal.throwIfAborted();
-        if (done) throw new Error("AI 数据流提前结束，请重试");
-        const event = JSON.parse(value.data);
-        if (event.type === "error") throw new Error(event.message || "AI 生成失败");
-        if (event.type === "text" || event.type === "reasoning") onEvent?.(event);
-        if (event.type !== "done") continue;
-        const message = event.message as AssistantMessage;
-        if (message?.role !== "assistant" || !Array.isArray(message.content)) throw new Error("AI 返回消息不完整，请确认服务端已更新");
-        if (message.stopReason === "deferred" || message.stopReason === "pending") throw new Error("AI 返回了未完成的任务");
-        if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage || "AI 请求失败");
-        // ACT: 增量直接通知 UI；SDK 只消费完整单轮消息，避免每个 token 传输全量快照。
-        stream.push({ type: "start", partial: { ...message, content: [], stopReason: "pending" } });
-        stream.push({ type: "done", reason: message.stopReason, message });
-        break;
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-  } catch (error) {
-    const reason = signal.aborted ? "aborted" : "error";
-    stream.push({ type: "error", reason, error: {
-      role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
-      stopReason: reason, errorMessage: error instanceof Error ? error.message : "AI 请求失败",
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    } });
+async function requestModel(input: NodeAiRunInput, context: AiHttpContext, signal: AbortSignal): Promise<AiAssistantMessage> {
+  signal.throwIfAborted();
+  const response = await fetch("/api/ai/generate", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-coda-desktop": "1", "x-coda-workspace": "1" },
+    body: JSON.stringify({ modelId: input.model.modelId, projectId: input.target.projectId, requestId: crypto.randomUUID(),
+      context, directory: input.target.directory, references: input.references }), signal,
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(result?.message || `AI 请求失败（HTTP ${response.status}）`);
   }
-  return stream;
+  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("AI 未返回 SSE 数据流");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      if (done) throw new Error("AI 数据流提前结束，请重试");
+      const event = JSON.parse(value.data);
+      if (event.type === "error") throw new Error(event.message || "AI 生成失败");
+      if (event.type === "done") return readMessage(event.message);
+      if (event.type === "text" || event.type === "reasoning") {
+        if (typeof event.delta !== "string") throw new Error("AI 数据流格式错误");
+        input.onEvent?.({ type: event.type, delta: event.delta });
+      }
+    }
+  } finally {
+    // 断流时 cancel 会重复抛出流错误，保留读取处的原始异常。
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function runTool(input: NodeAiRunInput, call: AiToolCall, truncated: boolean, signal: AbortSignal): Promise<AiToolResultMessage> {
+  signal.throwIfAborted();
+  const { id, name } = call;
+  input.onEvent?.({ type: "toolStart", id, name, args: structuredClone(call.arguments) });
+  let text: string;
+  let isError = false;
+  try {
+    if (truncated) throw new Error("模型输出达到上限，工具参数可能不完整");
+    if (call.argumentsError) throw new Error(`工具参数解析失败：${call.argumentsError}`);
+    const tool = input.tools?.find(item => item.name === name);
+    if (!tool) throw new Error(`未提供工具 ${name}`);
+    const { parseNodeToolArguments } = await import("./nodeToolArguments");
+    const args = parseNodeToolArguments(name, tool.parameters, call.arguments);
+    signal.throwIfAborted();
+    text = JSON.stringify(await tool.execute(args, signal)) ?? "null";
+  } catch (error) {
+    isError = true;
+    text = error instanceof Error ? error.message : String(error);
+  }
+  signal.throwIfAborted();
+  input.onEvent?.({ type: "toolEnd", id, name, result: isError ? text : JSON.parse(text), isError });
+  return { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text }], isError, timestamp: Date.now() };
 }
 
 async function run(input: NodeAiRunInput, signal: AbortSignal): Promise<NodeAiResult> {
-  const { prompt, systemPrompt, onEvent, target } = input;
-  const definitions = input.tools ?? [];
-  const model: Model<NodeAiModel["protocol"]> = {
-    id: input.model.modelId, name: input.model.label, provider: "newApi", api: input.model.protocol, baseUrl: "",
-    reasoning: false, input: ["text", "image"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: input.model.contextWindow ?? 262144, maxTokens: input.model.maxOutputTokens ?? 32768,
+  const context: AiHttpContext = {
+    ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
+    messages: [{ role: "user", content: input.prompt, timestamp: Date.now() }],
+    ...(input.tools?.length ? { tools: input.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) } : {}),
   };
-  const tools: AgentTool[] = definitions.map(tool => ({
-    name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters,
-    async execute(_id, args, toolSignal) {
-      signal.throwIfAborted();
-      if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("工具参数必须是对象");
-      const result = await tool.execute(args as Record<string, unknown>, toolSignal) ?? null;
-      signal.throwIfAborted();
-      return { content: [{ type: "text", text: JSON.stringify(result) ?? "null" }], details: undefined };
-    },
-  }));
-  let turns = 0;
-  const initialMessages: Message[] = systemPrompt ? [{ role: "system", content: systemPrompt, timestamp: 0 }] : [];
-  const messages = await runAgentLoop([{ role: "user", content: prompt, timestamp: Date.now() }], {
-    messages: initialMessages, tools,
-  }, {
-    model, convertToLlm: messages => messages as Message[], toolExecution: "sequential",
-    finishTurn: ({ message }) => ++turns >= 40 || message.stopReason === "length" ? { action: "end" } : undefined,
-  }, event => {
+  for (let turn = 0; turn < maxTurns; turn++) {
+    const message = await requestModel(input, context, signal);
     signal.throwIfAborted();
-    if (event.type === "tool_execution_start") onEvent?.({ type: "toolStart", id: event.toolCallId, name: event.toolName, args: event.args });
-    if (event.type === "tool_execution_end" && onEvent) {
-      const text = (event.result as AgentToolResult<unknown>).content.filter(part => part.type === "text").map(part => part.text).join("\n");
-      onEvent({ type: "toolEnd", id: event.toolCallId, name: event.toolName, result: event.isError ? text : JSON.parse(text), isError: event.isError });
+    const calls = message.content.filter(part => part.type === "toolCall");
+    context.messages.push(message);
+    for (const call of calls) context.messages.push(await runTool(input, call, message.stopReason === "length", signal));
+    signal.throwIfAborted();
+    if (message.stopReason === "length" && (calls.length || input.tools?.length)) throw new Error("模型输出达到上限，请精简任务后重试");
+    if (!calls.length) {
+      const text = message.content.filter(part => part.type === "text").map(part => part.text).join("");
+      const reasoning = message.content.filter(part => part.type === "thinking").map(part => part.thinking).join("");
+      return { text, ...(reasoning ? { reasoning } : {}) };
     }
-  }, signal, (_model, context) => requestModel(input, context, model, signal));
-  signal.throwIfAborted();
-  const message = messages.findLast((message): message is AssistantMessage => message.role === "assistant");
-  if (!message) throw new Error("AI 未返回结果");
-  if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage || "AI 请求失败");
-  if (definitions.length && message.stopReason === "length") throw new Error("模型输出达到上限，请精简任务后重试");
-  if (message.content.some(part => part.type === "toolCall")) throw new Error("AI 已达到 40 轮调用上限，请缩小任务后重试");
-  const text = message.content.filter(part => part.type === "text").map(part => part.text).join("");
-  const reasoning = message.content.filter(part => part.type === "thinking").map(part => part.thinking).join("");
-  return { text, ...(reasoning ? { reasoning } : {}) };
+  }
+  throw new Error(`AI 已达到 ${maxTurns} 轮调用上限，请缩小任务后重试`);
 }
 
-// 舊節點 UMD 的固定 external namespace；新節點只經 NodeAiHost.run。
-export const legacyNodeAi = { runAgentLoop, createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, withoutInitialSystemMessage };
 export const workbenchAi: Pick<NodeAiHost, "run"> = { run };
