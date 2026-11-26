@@ -184,7 +184,7 @@ await ai.generate({
 - 组件卸载会中止浏览器请求；Bun 1.3.14 在部分静默 SSE 场景下不能及时感知断连，上游生成可能继续到结束。需要提前中止时传入 `signal: controller.signal`。HTTP 错误、流内错误和缺少完成事件的断流都会抛错，调用方负责显示错误；客户端不自动重试。
 - 文本节点保留上次输出，直到收到新文本；流中断时保留已生成部分。
 
-需要工具调用时向同一个入口传入 `tools: localTools`，类型为 `NodeAiTool[]`，从运行时入口导出。每个工具包含 `{ name, description, parameters, execute }`；`parameters` 是 JSON Schema，`execute(args, signal)` 在节点侧执行并校验参数。腳手架只經 `NodeAiHost.run` 呼叫宿主的高層 AI 能力；工具循環、SSE 與目前使用的 pi 實作位於宿主 `workbenchAi.ts`，本次上下文仍由瀏覽器維護。服务端按任务创建内部短期令牌并处理附件，不创建会话、不执行节点私有工具。私有工具不注册到 `nodeTools`，后者仅用于外部总 Agent 操作节点。
+需要工具调用时向同一个入口传入 `tools: localTools`，类型为 `NodeAiTool[]`，从运行时入口导出。每个工具包含 `{ name, description, parameters, execute }`；`parameters` 是 JSON Schema，`execute(args, signal)` 在节点侧执行并校验参数。脚手架经 `NodeAiHost.run` 调用 `WorkbenchHost.ai.run`。浏览器宿主 `workbenchAi.ts` 维护本次上下文，接收 SSE 并按声明的 JSON Schema 校验工具参数。显式 `type` 字段支持常见的标量转换、单项数组和可选空值。组合与引用按完整 schema 校验，节点应传符合声明的 JSON 值；校验失败时向模型返回工具错误，以便下一轮修正。单轮模型传输与附件处理属于桌面 Server 或线上 Lite，在线模型经网关 `/v1` 调用。私有工具不注册到 `nodeTools`，后者仅用于外部总 Agent 操作节点。
 
 带工具的调用最多请求模型 40 次，超过 10 分钟会发出取消信号；异步工具应响应传入的 `signal`，脚手架无法强制中断忽略信号的任意代码。需要原子提交的工具应只修改私有草稿；调用成功后由节点校验并保存，错误或取消时丢弃草稿。脚手架不能自动回滚工具已经产生的外部副作用。
 
@@ -560,7 +560,7 @@ const apiKey = computed(() => String(config.value.apiKey ?? ""));
 - `vue` 和 `@vue-flow/core` 是节点的 peer dependency，UMD 直接使用宿主提供的 `window.codaNodeHost.vue`、`.vueFlow`；节点内不创建 Vue app，`useVueFlow()` 继承所在工作台。
 - `element-plus` 同样声明为 peer dependency，复用 `window.codaNodeHost.elementPlus`。组件从根入口按需导入，例如 `import { ElButton } from "element-plus"`，模板使用 `<el-button>`；不要导入 `element-plus/es/...` 或其 CSS。宿主统一加载 Element Plus 组件与样式，节点产物不重复打包。
 - `three` 核心通过 external 复用 `window.codaNodeHost.three`，宿主提供完整 API。节点继续声明与宿主一致的 `three` 版本（当前 `0.184.0`），正常使用 `import { WebGLRenderer, Vector3 } from "three"`，无需直接访问全局对象。`three/addons/*`、`three/examples/jsm/*` 扩展仍按需打入节点，扩展内部的 `three` 引用同样复用宿主核心；不要从 `three/src/*` 深层导入核心。节点 UMD 与宿主需要使用配套版本。
-- 新節點文本 AI 使用 `ai.generate()`，腳手架不匯入 pi。已發布 UMD 的兩個 pi external/global 保留過渡相容：宿主 `window.codaNodeHost.ai` 仍提供 `runAgentLoop`、`createAssistantMessageEventStream`、`getCurrentSystemPrompt`、`getCurrentTools`、`withoutInitialSystemMessage` 五個舊匯出，不重複打包。節點 UMD、宿主與後端需要使用配套版本。
+- 宿主接口 v4 只通过 `useNode().ai.generate()` 或 `useNodeAi().generate()` 提供节点文本生成。使用旧 `window.codaNodeHost.ai` 的第三方节点会显示重建提示。维护者须将旧调用改用上述入口，再用新版脚手架构建并重新安装 UMD。
 - 第三方库直接引用 `@vue/runtime-core` 或 `@vue/runtime-dom` 时，也使用宿主的 Vue 导出。各节点的 Vue/VueFlow 版本必须与宿主兼容；不要引入自行内嵌 Vue 的库或直接导入 Vue 的 `dist` 产物。
 - 其它依赖随各节点独立打包；不同节点可以使用不同 UI 框架和第三方库版本，同一个库也可能重复出现在不同 UMD 中。
 - 其它 UI 库的组件优先局部 import，所需 CSS 也在节点源码中 import。Vite 的 UMD 模式配合 `cssCodeSplit: true` 将 CSS 注入同一个 JS。需要 provider 的组件库，在节点根组件内包裹它自己的 provider。
