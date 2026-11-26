@@ -41,7 +41,7 @@ import { mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValu
 import { leaveWorkspace } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
-import { legacyNodeAi, workbenchAi } from "@/lib/workbenchAi";
+import { workbenchAi } from "@/lib/workbenchAi";
 
 // Work 的前端（首页、独立模块页与工作台，@coda/workbench）只经这里接入：宿主把共享能力交给它，路由与设置只经 loadWorkbench() 取用它的公开入口。
 function createWorkbenchHost(): WorkbenchHost {
@@ -49,7 +49,7 @@ function createWorkbenchHost(): WorkbenchHost {
     useWorkspaceFiles,
     workspace: useWorkspaceStore(),
     settings, saveSettings, settingsStorage, generalSettings, modelChoices, effectiveCloudSite, prepareCloudProject,
-    ai: workbenchAi, legacyNodeAi, darkTheme, changeTheme,
+    ai: workbenchAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection, hasInsetTitlebar, localDirectorySupported,
     narrowScreen, touchInput, appMode, modeChosen, useMenuCommand, anonymousData,
     requireLogin, sessionUser, forgetLocalDirectory,

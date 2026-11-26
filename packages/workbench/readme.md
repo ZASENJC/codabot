@@ -18,7 +18,7 @@
 `src/host.ts` 的 `WorkbenchHost` 列出工作台对宿主的全部依赖，字段与宿主原导出同名，实现就是宿主那一份：
 
 - 文件与工程：`useWorkspaceFiles`、`workspace`（当前工程 Pinia store：当前工程、最近工程列表、清单与加载状态，新建、打开、重命名、移除工程，`loadRelayProjects`、`blankCanvas`）、`prepareCloudProject`。
-- 文本 AI：`ai.run(input, signal)` 提供高層生成與私有工具循環；`legacyNodeAi` 是只供已發布 UMD 過渡相容的不透明宿主物件。
+- 文本 AI：`ai.run(input, signal)` 提供文本生成、流式正文与思考，以及顺序执行的节点私有工具。
 - 设置与环境：`settings`、`saveSettings`、`settingsStorage`、`generalSettings`、`modelChoices`、`effectiveCloudSite`、主题、`hostCapabilities`、平台、接力与视口标记、`appMode`、`modeChosen`、菜单命令、匿名统计。
 - 账号与线上 Web：`requireLogin`、`sessionUser`、`forgetLocalDirectory`、`localDirectorySupported`；DSH 模块页用的 `peekDesktopAccount`、`readAccount`、`isStaleAccountError`、`selectedSite`、`selectSite`、`refreshAiModels`。
 - 剪贴板与下载：`readClipboardFiles`、`readClipboardText`、`writeClipboardImage`、`writeClipboardText`、`saveFile`。
@@ -29,7 +29,7 @@
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/home`、`/module/*`、`/workspace` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 
-`vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明；pi 與 SSE 實作留在宿主 `apps/desktop/web/src/lib/workbenchAi.ts`，本包不依賴 pi。節點的 `NodeAiHost.run` 接入 `ai.run`，既有 `codaNodeHost.ai` 則使用 `legacyNodeAi`。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）仍由本包在画布与文档面板中设置。此接口為 `workbenchHostVersion: 3`（v3 起首页与模块页也在本包内），TS 與 Rust 工作台驗签檢查同步。
+`vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明。节点的 `NodeAiHost.run` 接入宿主 `apps/desktop/web/src/lib/workbenchAi.ts`。宿主接口 v4 移除了旧节点 AI 命名空间；依赖它的 UMD 加载时会提示维护者更新调用并重建。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）由本包在画布与文档面板中设置。TS 与 Rust 按同一宿主接口版本核验签名包。
 
 ## 目录
 

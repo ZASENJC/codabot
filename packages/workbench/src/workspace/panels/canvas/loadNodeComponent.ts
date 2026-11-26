@@ -5,6 +5,13 @@ type NodeComponent = Exclude<NodeTypesObject[string], string>;
 
 const components = shallowReactive(new Map<string, NodeComponent>());
 const requests = new Map<string, Promise<NodeComponent>>();
+const obsoleteScripts = new WeakSet<Element>();
+const rebuildMessage = "节点使用了已移除的 AI 接口，请改用 useNode().ai.generate() 并用新版节点脚手架重新构建";
+
+export function rejectObsoleteNodeAi(): never {
+  if (document.currentScript) obsoleteScripts.add(document.currentScript);
+  throw new Error(rebuildMessage);
+}
 
 export function getNodeIcon(type?: string): Component | undefined {
   if (!type?.startsWith("remote-")) return;
@@ -34,6 +41,11 @@ export function loadNodeComponent(name: string, url: string, force = false): Pro
       script.src = scriptUrl;
       script.onload = () => {
         script.remove();
+        // 外部脚本求值抛错仍会触发 load，按实际读取旧接口的脚本给出重建提示。
+        if (obsoleteScripts.has(script)) {
+          reject(new Error(rebuildMessage));
+          return;
+        }
         const component = nodeWindow.codaNodes?.[name];
         if (!Object.hasOwn(nodeWindow.codaNodes ?? {}, name) || !component || (typeof component !== "object" && typeof component !== "function")) {
           reject(new Error(`节点脚本未导出 ${name} 组件`));

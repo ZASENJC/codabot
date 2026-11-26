@@ -161,7 +161,7 @@ import {
 import { Background } from "@vue-flow/background";
 import { useCanvasTools } from "./useCanvasTools";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
-import { loadNodeComponent } from "./loadNodeComponent";
+import { loadNodeComponent, rejectObsoleteNodeAi } from "./loadNodeComponent";
 import { useCanvasHistory } from "./useCanvasHistory";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
 import nodeMenu from "./components/nodeMenu.vue";
@@ -188,7 +188,7 @@ import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
 import { useHost, type TextSnapshot } from "../../../host";
 
-const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai, legacyNodeAi } = useHost();
+const { isMobile, isDesktop, touchInput, hostCapabilities, isWeb, readClipboardFiles, readClipboardText, writeClipboardImage, effectiveCloudSite, generalSettings, useWorkspaceFiles, prepareCloudProject, anonymousData, ai } = useHost();
 
 const props = withDefaults(defineProps<{
   active?: boolean;
@@ -1202,10 +1202,12 @@ onBeforeUnmount(() => {
 });
 
 const nodeWindow = window as typeof window & {
-  codaNodeHost?: { vue: typeof vueRuntime; vueFlow: typeof vueFlowRuntime; elementPlus: typeof elementPlusRuntime; three: typeof threeRuntime; modelIcons: typeof modelIconsRuntime; ai: object };
+  codaNodeHost?: { vue: typeof vueRuntime; vueFlow: typeof vueFlowRuntime; elementPlus: typeof elementPlusRuntime; three: typeof threeRuntime; modelIcons: typeof modelIconsRuntime };
   codaNodes?: NodeTypesObject;
 };
-nodeWindow.codaNodeHost = { vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons: modelIconsRuntime, ai: legacyNodeAi };
+nodeWindow.codaNodeHost = Object.defineProperty({
+  vue: vueRuntime, vueFlow: vueFlowRuntime, elementPlus: elementPlusRuntime, three: threeRuntime, modelIcons: modelIconsRuntime,
+}, "ai", { get: rejectObsoleteNodeAi });
 provide("nodeConfig", (nodeType: string) => nodeConfigs.value[nodeType] ?? {});
 const getWorkspaceFiles = () => {
   const directory = project.value?.directory;
