@@ -298,6 +298,8 @@ macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy
 
 **文件与终端工具。** 两个内核、插件 SDK 和对外 MCP 共用桌面 Server 的 `agent/kernel/hostTools.ts`。`agent/tools/` 持有 read、write、edit、ls、bash 的声明与执行。路径授权仍由工作区或素材提供的 operations 执行，Bot 命令沿用宿主逐调用审查和受监督 shell。read 的分页、图片块和 bash 的显示输出与程序化输出分别保留；MCP 的 `tools/list` 只声明输入 schema，`tools/call` 沿用协议库的结果校验。
 
+macOS 与 Windows 用同一提交 `b36474dd` 对照文件工具。五份模型声明一致，长终端输出对照归一化随机日志名和耗时，并核对日志字节。文本 read 的 `structuredContent` 为字符串，现有 MCP 协议要求对象，两套工具均返回 JSON-RPC `-32602`；图片成功时返回结构化图片对象。macOS 的 PNG 与 BMP 均成功，Windows 验证环境中两边均返回图片省略说明。Windows 冻结安装中断，全仓类型检查和桌面构建均缺依赖，未完成安装版验证。
+
 ### 7.4 M4：替换 pi
 
 文件工具已移出 pi 适配器。切默认前仍须整体验证移除 pi 包后的宿主运行路径。
