@@ -96,6 +96,27 @@ impl SessionFile {
         self.entries.truncate(length);
     }
 
+    /// 供宿主校验尚未挂到最终父节点的过渡日志行。引用关系在实际 append 时再核对。
+    pub fn isEntry(value: &Value) -> bool {
+        schema::entry(value)
+    }
+
+    /// 宿主在同一临界区追加后落盘，失败时回滚刚才追加的行与索引。
+    pub fn appendThen<T>(
+        &mut self,
+        line: &str,
+        commit: impl FnOnce(&Self) -> crate::kernel::Result<T>,
+    ) -> crate::kernel::Result<T> {
+        let length = self.entries.len();
+        self.append(line)
+            .map_err(|_| crate::KernelError("INVALID_ENTRY"))?;
+        let result = commit(self);
+        if result.is_err() {
+            self.truncate(length);
+        }
+        result
+    }
+
     fn writable(&self) -> io::Result<()> {
         if self.version == 1 {
             return Err(io::Error::new(
@@ -111,7 +132,7 @@ impl SessionFile {
         self.entries.iter().map(|e| e.line.as_str())
     }
 
-    pub(crate) fn selectedLeaf(&self, leaf: Option<&str>) -> io::Result<Option<String>> {
+    pub fn selectedLeaf(&self, leaf: Option<&str>) -> io::Result<Option<String>> {
         if let Some(id) = leaf {
             if !self.indices.contains_key(id) {
                 return Err(io::Error::other("unknown session leaf"));

@@ -27,7 +27,7 @@ rquickjs = "0.12"
 rusqlite = { version = "0.37", features = ["bundled"] }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 serde_yaml_ng = "0.10"
 sha2 = "0.10"
 similar = "2.7"
