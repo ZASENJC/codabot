@@ -73,7 +73,7 @@ export async function runSubAgent(options: SubAgentModel & {
     });
     signal.throwIfAborted();
     session = await createHostSession({ ...modelOptions, cwd, signal, history: sessionHistory, resources,
-      onFallback: onProgress, compaction: false, tools: activeTools.map(withToolRules), stopAfterTurn: inputRequired ? () => Boolean(inputRequired()) : undefined });
+      compaction: false, tools: activeTools.map(withToolRules), stopAfterTurn: inputRequired ? () => Boolean(inputRequired()) : undefined });
     signal.throwIfAborted();
     session.subscribe(event => {
       if (signal.aborted) return;

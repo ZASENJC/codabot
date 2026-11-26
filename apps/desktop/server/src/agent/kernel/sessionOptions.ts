@@ -4,7 +4,9 @@ import type { loadAgentSkills } from "@/agent/skills";
 export type SessionOptions = {
   clientId?: string;
   localOwner?: boolean;
+  promptHasImages?: boolean;
   question?: import("@coda/tools-scaffold/runtime").QuestionContext;
+  /** 兼容仍传入回退通知的临时对话调用方。 */
   onFallback?: (reason: string) => void;
   cwd: string;
   history: HostHistory;
@@ -13,7 +15,6 @@ export type SessionOptions = {
   resources: HostPromptContext & { skills?: () => ReturnType<typeof loadAgentSkills> };
   signal?: AbortSignal;
   compaction?: false;
-  steerAll?: boolean;
   stopAfterTurn?: () => boolean;
   requestActivity?: { begin(signal?: AbortSignal): Promise<void>; end(): void };
 };

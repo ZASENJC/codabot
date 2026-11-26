@@ -13,17 +13,37 @@ pub type Frames = mpsc::Sender<Value>;
 pub(super) enum Answer {
     Approved(bool),
     Decision(e::CompactionDecision),
-    ToolResultOverrides(Vec<ToolResultOverride>),
+    ModelOverrides(Vec<ModelOverride>),
     Partial(e::ToolResult),
     Result(e::ToolResult),
     Error,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ToolResultOverride {
-    call_id: String,
-    content: Vec<KernelContent>,
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(super) enum ModelOverride {
+    Tool {
+        call_id: String,
+        content: Vec<KernelContent>,
+    },
+    UserMedia {
+        user_text_hash: String,
+        occurrence: usize,
+        matches: usize,
+        images: Vec<UserImage>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(super) enum UserImage {
+    Attached {
+        image: KernelContent,
+        note: Option<String>,
+    },
+    Offloaded {
+        offloaded_path: String,
+    },
 }
 
 fn content(item: KernelContent) -> e::Content {
@@ -230,48 +250,134 @@ impl e::ToolHost for Host {
     }
 }
 
-// 仅修改此次出站的副本。按请求中的工具调用 ID 查找，拒绝缺失或有歧义的目标。
-fn projectToolResults(
+// 只接受按模型已有调用 ID 的工具正文，以及原生请求中精确匹配的用户消息追加图片。
+// 相同正文用出现次数与序号区分；自定义消息投影为 user 造成歧义时，总数不匹配即拒绝。
+fn projectModelRequest(
     request: &e::ModelRequest,
-    overrides: Vec<ToolResultOverride>,
+    overrides: Vec<ModelOverride>,
 ) -> Result<e::ModelRequest> {
     ensure!(
         overrides.len() <= 4000 && overrides.len() <= request.messages.len(),
-        "TOO_MANY_TOOL_RESULT_OVERRIDES"
+        "TOO_MANY_MODEL_OVERRIDES"
     );
-    let mut targets = HashMap::new();
+    let withImages = overrides
+        .iter()
+        .any(|item| matches!(item, ModelOverride::UserMedia { .. }));
+    let mut tools = HashMap::new();
+    let mut users = HashMap::<String, Vec<usize>>::new();
     for (index, message) in request.messages.iter().enumerate() {
-        if let e::Message::Tool { call_id, .. } = message {
-            ensure!(
-                targets.insert(call_id.as_str(), index).is_none(),
+        match message {
+            e::Message::Tool { call_id, .. } => ensure!(
+                tools.insert(call_id.as_str(), index).is_none(),
                 "AMBIGUOUS_TOOL_RESULT"
-            );
+            ),
+            e::Message::User { content } if withImages => {
+                if let [e::Content::Text { text }] = content.as_slice() {
+                    let hash = coda_core::lanTls::cert::sha256Hex(text.as_bytes());
+                    users.entry(hash).or_default().push(index);
+                }
+            }
+            _ => (),
         }
     }
     let mut projected = request.clone();
     let mut bytes = 0;
+    let mut seen = std::collections::HashSet::new();
     for item in overrides {
-        let index = targets
-            .remove(item.call_id.as_str())
-            .ok_or_else(|| anyhow!("UNKNOWN_OR_DUPLICATE_TOOL_RESULT"))?;
-        ensure!(item.content.len() <= 1024, "TOO_MANY_TOOL_RESULT_BLOCKS");
-        bytes += item.call_id.len()
-            + item
-                .content
-                .iter()
-                .map(|block| match block {
-                    KernelContent::Text { text } => text.len(),
-                    KernelContent::Image { data, mime_type } => data.len() + mime_type.len(),
-                })
-                .sum::<usize>();
+        match item {
+            ModelOverride::Tool {
+                call_id,
+                content: parts,
+            } => {
+                let index = tools
+                    .remove(call_id.as_str())
+                    .ok_or_else(|| anyhow!("UNKNOWN_OR_DUPLICATE_TOOL_RESULT"))?;
+                ensure!(parts.len() <= 1024, "TOO_MANY_TOOL_RESULT_BLOCKS");
+                let e::Message::Tool { result, .. } = &mut projected.messages[index] else {
+                    bail!("INVALID_TOOL_RESULT_TARGET")
+                };
+                bytes += call_id.len()
+                    + parts
+                        .iter()
+                        .map(|block| match block {
+                            KernelContent::Text { text } => text.len(),
+                            KernelContent::Image { data, mime_type } => {
+                                data.len() + mime_type.len()
+                            }
+                        })
+                        .sum::<usize>();
+                result.content = parts.into_iter().map(content).collect();
+            }
+            ModelOverride::UserMedia {
+                user_text_hash,
+                occurrence,
+                matches,
+                images,
+            } => {
+                let targets = users
+                    .get(&user_text_hash)
+                    .ok_or_else(|| anyhow!("UNKNOWN_USER_MEDIA_TARGET"))?;
+                ensure!(
+                    matches == targets.len() && occurrence < matches,
+                    "AMBIGUOUS_USER_MEDIA_TARGET"
+                );
+                let index = targets[occurrence];
+                ensure!(
+                    seen.insert(index) && !images.is_empty() && images.len() <= 20,
+                    "INVALID_USER_MEDIA"
+                );
+                let e::Message::User { content: parts } = &mut projected.messages[index] else {
+                    bail!("INVALID_USER_MEDIA_TARGET")
+                };
+                for (i, image) in images.into_iter().enumerate() {
+                    let marker = format!("{{{{ref {}}}}}", i + 1);
+                    bytes += marker.len();
+                    parts.push(e::Content::Text { text: marker });
+                    match image {
+                        UserImage::Attached {
+                            image: KernelContent::Image { data, mime_type },
+                            note,
+                        } => {
+                            bytes += data.len() + mime_type.len();
+                            parts.push(e::Content::Image {
+                                mime_type,
+                                data: data.into(),
+                            });
+                            if let Some(text) = note {
+                                ensure!(text.len() <= 2048, "INVALID_IMAGE_NOTE");
+                                bytes += text.len();
+                                parts.push(e::Content::Text { text });
+                            }
+                        }
+                        UserImage::Offloaded { offloaded_path } => {
+                            let file = offloaded_path
+                                .strip_prefix(".agent/attachments/")
+                                .and_then(|p| p.split_once('.'));
+                            ensure!(
+                                file.is_some_and(|(hash, ext)| hash.len() == 64
+                                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                                    && !ext.is_empty()
+                                    && ext.len() <= 128
+                                    && ext
+                                        .bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))),
+                                "INVALID_IMAGE_REFERENCE"
+                            );
+                            let text = format!(
+                                "图片已移出本次模型上下文，附件保留在 {offloaded_path}；需要查看时可用 read 重新读取。"
+                            );
+                            bytes += text.len();
+                            parts.push(e::Content::Text { text });
+                        }
+                        _ => bail!("INVALID_USER_IMAGE"),
+                    }
+                }
+            }
+        }
         ensure!(
             bytes <= coda_core::model::maxModelBodyBytes,
-            "TOOL_RESULT_OVERRIDES_TOO_LARGE"
+            "MODEL_OVERRIDES_TOO_LARGE"
         );
-        let e::Message::Tool { result, .. } = &mut projected.messages[index] else {
-            bail!("INVALID_TOOL_RESULT_TARGET")
-        };
-        result.content = item.content.into_iter().map(content).collect();
     }
     Ok(projected)
 }
@@ -345,8 +451,8 @@ impl e::ModelTransport for Host {
                     json!({"callback":"beforeModel","sessionId":request.session_id,"runId":id});
                 match action.callback(frame, None, cancel.clone()).await? {
                     Answer::Approved(true) => None,
-                    Answer::ToolResultOverrides(overrides) => {
-                        let projected = projectToolResults(request, overrides)?;
+                    Answer::ModelOverrides(overrides) => {
+                        let projected = projectModelRequest(request, overrides)?;
                         action.model.preflight(&projected)?;
                         Some(projected)
                     }

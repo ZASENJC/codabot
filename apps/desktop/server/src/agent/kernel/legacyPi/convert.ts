@@ -1,3 +1,4 @@
+import type { SessionEntry } from "@coda/contracts/sessionFile";
 import { readCodaSession, readRows } from "../sessionFile";
 import { convertPiEntry, convertPiHeader, restorePiEntry, restorePiHeader } from "./mapping";
 
@@ -18,6 +19,21 @@ function equalJson(left: unknown, right: unknown) {
   return true;
 }
 
+// readCodaSession 已核对引用存在。编辑还必须指向本分支的可编辑祖先，标签与分支摘要可以跨分支。
+export function checkContextEditTargets(entries: SessionEntry[]): void {
+  const edits = entries.filter(entry => entry.type === "contextEdit");
+  if (!edits.length) return;
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  for (const edit of edits) {
+    const target = byId.get(edit.targetId)!;
+    let ancestor = edit.parentId;
+    while (ancestor !== null && ancestor !== target.id) ancestor = byId.get(ancestor)!.parentId;
+    if (ancestor === null || !(target.type === "customMessage" || target.type === "toolResult" || target.type === "message" && target.role !== "system")) {
+      throw new Error("invalid_context_edit_target");
+    }
+  }
+}
+
 export function convertPiSession(input: Uint8Array): Uint8Array {
   const lines: string[] = [];
   readRows(input, (source, index) => {
@@ -26,18 +42,9 @@ export function convertPiSession(input: Uint8Array): Uint8Array {
   const output = new TextEncoder().encode(lines.join("\n") + "\n");
   // 由最終位元組重讀，先核對全樹（含非活動分支、引用與壓縮保留祖先），再對每列做無損反投影。
   const session = readCodaSession(output);
-  const byId = new Map(session.entries.map(entry => [entry.id, entry]));
+  checkContextEditTargets(session.entries);
   readRows(input, (source, index) => {
     const entry = session.entries[index - 1];
-    if (entry?.type === "contextEdit") {
-      // pi 只能改目前分支上先前的 message 或 custom_message；標籤與分支摘要則可以跨分支引用。
-      const target = byId.get(entry.targetId)!;
-      let ancestor = entry.parentId;
-      while (ancestor !== null && ancestor !== target.id) ancestor = byId.get(ancestor)!.parentId;
-      if (ancestor === null || !(target.type === "customMessage" || target.type === "toolResult" || target.type === "message" && target.role !== "system")) {
-        throw new Error("invalid_context_edit_target");
-      }
-    }
     const restored = entry ? restorePiEntry(entry) : restorePiHeader(session.header);
     if (!equalJson(source, restored)) throw new Error("lossy_projection");
   });

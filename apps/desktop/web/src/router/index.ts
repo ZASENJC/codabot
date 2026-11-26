@@ -23,9 +23,13 @@ const router = createRouter({
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadHomePage()),
     },
     {
+      path: "/module/piCodingAgent",
+      redirect: to => ({ path: "/module/builtinHarness", query: to.query, hash: to.hash }),
+    },
+    {
       path: "/module/:name?",
       beforeEnter: to => hostCapabilities.modules
-        || (hostCapabilities.agent && (to.params.name === "builtinHarness" || to.params.name === "piCodingAgent"))
+        || (hostCapabilities.agent && to.params.name === "builtinHarness")
         || { path: "/home", replace: true },
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadModulePage()),
     },

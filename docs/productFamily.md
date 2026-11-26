@@ -26,7 +26,7 @@ flowchart TB
     entry["一级入口<br/>Coda · Work · Harness"]
     codaUi["Coda 对话页"]
     host["宿主后端<br/>Bot 胶水 · 工具注册与审查 · MCP · 工作区文件<br/>页面控制 · 模块进程宿主 · 模块包下载验签"]
-    kernel["Agent 内核<br/>默认 pi，Tauri 可选 Coda CLI 内核"]
+    kernel["Agent 内核<br/>Tauri 桌面使用 Coda CLI 内核"]
   end
   work["Coda Work 前端包<br/>@coda/workbench"]
   harness["Coda Harness 前端包<br/>拆包后为 @coda/harness"]
@@ -110,13 +110,13 @@ flowchart TB
   - **两侧边界仍是 C3 v2**：`@coda/agent-kernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`。
   - **Rust 侧适配**：`crates/codaKernel` 改为适配层，保留 E1 的会话 codec 与 E2 的宿主接口（`ModelGateway` 预检、`ToolHost` 审查与执行、`abort` 语义），把 E2 自带的模型循环换成 codacli 的 `Engine`。
   - **Bun 侧适配**：新增 `apps/desktop/server/src/agent/kernel/codacli/` 实现产品使用的 `HostAgentSession`，经本机受信控制通道调用 Rust。通道沿用现有 `/_control/*` 的做法：只绑 `127.0.0.1`，每代一个随机令牌。工具执行回调到 Bun 的宿主工具注册。
-  - **独立 Server**：M3 使用 pi。受监管子进程复用同一适配是后续目标。
+  - **独立 Server**：M3 曾使用 pi；N0b 负责移除独立 Server。
   - **已完成的 codacli 前置能力**：
     - 可嵌入的库接口：模型传输、工具宿主回调（审查与执行）、会话存储都可以由宿主替换。
     - 在 Windows x64、macOS arm64、Linux x64、Android arm64 上能编译运行。
     - 在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
-  - Tauri 桌面可在开发者选项中选择 `pi` 或 `codacli`，默认 `pi`。两者共用宿主会话入口。codacli 在主进程运行，使用现有 Rust 网关/离线代理、Bun 工具审查和 Coda v2 JSONL。切换到 codacli 时在继续旧会话前尝试无损转换，也可从开发者选项批量转换。独立 Server 的受监管子进程留待后续实施，当前该环境、Electrobun 及无 Tauri 的开发服务器都使用 pi。
+  - Tauri 桌面统一使用 codacli，开发者设置显示内核状态并支持批量转换。旧会话在首次续写前校验并转换为 Coda v2，无法无损转换时只读。Android 本机对话在 N1 恢复前需连接电脑。
   - 2026-11-25 按 `apps`、`packages` 源码统计，适配器外由 39 个文件减至 3 个：节点 UMD 外部依赖映射、浏览器 Work 宿主和独立 Lite 协议驱动。路径及保留原因见 [`clientRefactorMap.md` 第 4 节](./clientRefactorMap.md#4-pi-解耦工作流-c)。
 - **目标**：接入后与 pi 双跑对比，再默认启用，最后移除 pi（第 7 节 M3、M4）。
 
@@ -128,7 +128,7 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立模块页在 `@coda/workbench` 的 `src/module/`：`index.vue` 用于 DSH 与其他本机模块，`piAgent.vue` 复用宿主的内置对话入口。`builtinHarness` 随宿主选择内核，`piCodingAgent` 旧地址仍可打开同一页面。harness 清单在 `src/codaWork.ts`，所选 harness 存在设置 `codaWork.harness`。
+  - 独立模块页在 `@coda/workbench` 的 `src/module/`：`index.vue` 用于 DSH 与其他本机模块，`piAgent.vue` 复用宿主的内置对话入口。`builtinHarness` 使用 codacli，`piCodingAgent` 旧地址跳转到该页。harness 清单在 `src/codaWork.ts`，所选 harness 存在设置 `codaWork.harness`。
   - DSH 适配由 `packages/dshHarness` 构建为 `deepseekHarness.module.js`，经 `/api/modules/*` 启用、停用与卸载，模块显示名仍是“Coda Bot Work”。
   - 工作区顶部「工作台 | 文件 | Work」中的「Work」覆盖层，实际打开的是 harness。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
@@ -146,7 +146,7 @@ flowchart TB
 | Coda Bot 本体与扩展 | `packages/{bot,tools,toolScaffold,teams,teamScaffold,skills,mcp,host}` | 人设与权限审查、工具插件、团队、技能、MCP、插件宿主契约 |
 | Coda Work | `packages/workbench`（前端包）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：`apps/desktop/server/src/utils/workbench`（下载与验签）、工作区文件接口、`utils/bot/workbench.ts`（Coda 操作工作台）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | 暂在 `packages/workbench` 的 `src/module/`、`src/harnessPicker.vue`、`src/codaWork.ts`（M2 拆到 `packages/harness`）；`packages/dshHarness` | 宿主中的常驻部分：`utils/modules` 与 `routes/modules/*`（模块进程宿主）、`/api/agent/*`（内置 Agent，Work 画布浮窗也用） |
-| Coda CLI | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（现为 pi 适配器，M3 新增 `codacli/`） |
+| Coda CLI | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（`codacli/` 为运行时适配，`legacyPi/` 负责旧格式） |
 | 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,billing,ssoData}` | 契约、文件、模型与媒体协议、身份与计费 |
 | 系列共用服务端 | `apps/{sso,gateway,lite,relay,site,telemetry,feedback}` | 不属于任何产品 |
 
@@ -155,7 +155,7 @@ flowchart TB
 ## 6. 命名与标识
 
 - **显示名**：产品全称为 Coda Bot、Coda CLI、Coda Work、Coda Harness；一级入口文案为 Coda、Work、Harness（品牌名不翻译）。
-- **产品 ID**：`bot`、`cli`、`work`、`harness`。新代码、设置键、路由与签名 `kind` 都用这组 ID；内核开关的取值为 `"pi" | "codacli"`。已经发布的 Work 标识保留：`@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`、路由 `/home` 与 `/workspace`。
+- **产品 ID**：`bot`、`cli`、`work`、`harness`。新代码、设置键、路由与签名 `kind` 都用这组 ID；旧内核设置 `"pi" | "codacli"` 只作读写兼容。已经发布的 Work 标识保留：`@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`、路由 `/home` 与 `/workspace`。
 - **旧标识冲突**：下表的旧标识改名之前，不得与 Coda Harness 混用。
 
 | 旧标识 | 实际指 | 处理 |
@@ -206,6 +206,8 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
    - 改动涉及打包脚本，须在 `Windows 构建机` 构建。
 
 ### 7.3 M3：codacli 融合接入
+
+本节记录 M3 双跑阶段的行为与实测；N0a 之后的现状见 §7.4。
 
 **宿主历史与压缩估算（2026-11-26）。** Coda 持有历史树、选中分支、模型和思考档位。旧格式的转换与审计在 `legacyPi/`。pi 适配器从宿主取得视图并写回新增条目，codacli 的磁盘与内存回灌直接更新宿主历史。压缩预留为 16,384 token，估算按消息分别向上取整，有效助手用量只沿用到当前分支的压缩或上下文编辑边界。主对话副本在原压缩点的宿主与 pi 1.5.0 结果均为 69,369。隔离 `/api/bot` 的两种内核各完成新建、续写、显式压缩和重开，共 12 次本机模拟模型请求。
 
@@ -310,7 +312,13 @@ macOS 与 Windows 用同一提交 `b36474dd` 对照文件工具。五份模型�
 
 ### 7.4 M4：替换 pi
 
-历史与压缩估算、文件与终端工具、模型协议驱动与官方模型目录都已移出 pi 适配器，由宿主自有实现。当前仍默认使用 pi；切默认前须在删除 pi 包的临时工作树里整体验证宿主运行路径。
+历史与压缩估算、文件与终端工具、模型协议驱动与官方模型目录都已移出 pi 适配器，由宿主自有实现。N0a 已删除桌面 Server 的 pi 适配器与三个直接依赖，桌面本机对话使用 codacli。开发者选项保留状态与转换入口。旧的内核设置继续随配置读写，`/module/piCodingAgent` 跳转到内置 Harness。
+
+**N0a 旧档审计（2026-11-26）。** 在隔离目录各运行一次产品一键转换。33 份当前会话均为 Coda v2，37 份单独测试的旧格式保留原件均可转换。两组的只读、冲突、失败数均为 0，两组不能相加作为独立对话数。副本只调整文件头的工作区路径；70 份源文件的 SHA-256 在审计前后一致，37 份转换备份与各自的输入逐字节一致。普通分段系统提示与工具声明保留在归档，续写使用当轮提示与可用工具。无法无损回放的旧用户图片记录、异常声明或未完成的助手状态会得到中文只读原因。
+
+**N0a 媒体与验收边界。** IMAGE/MASK 提及采用宿主校验后的工作区快照。图片只加到出站请求，在 Coda v2 里保存引用。重复的单段用户正文按摘要、出现序号和总数核对。模型必须明确声明图像输入；当前账号目录没有此字段，原生账号路由也只接受文字。视频没有 C3 内容块；含旧版用户图片记录的档案只读。内核固定了运行中的系统提示与会话上下文，变化时要求重新发起回合。
+
+macOS 全仓 64 项类型检查、桌面 Server 构建与离线 Cargo 检查通过。构建目录的 9 个 JavaScript 文件均无旧内核包或适配器引用。隔离产品入口已确认 Rust 内核可用，旧设置值 `pi` 不影响选核，新建会话直接写 Coda v2。转换 API 转换两份合成旧档，备份与输入字节一致。六轮真实模型验证在发包前被自动审批拦截，模型 POST 为 0；读文件、编辑、终端、错误交回模型、显式压缩、旧档续写均未取得本版本的实发证据。开发者面板的确认操作同样被拦截。
 
 **删 pi 演练与安装版实测（2026-11-26）。** 合并提交 `58bf414a` 后，桌面 Server 中 `agent/kernel/pi/` 之外不再有模块引用适配器，只剩 `agent/kernel/index.ts` 对 `./pi/session` 的动态导入。临时工作树删除 `agent/kernel/pi/` 与三个 `@earendil-works/pi-*` 直接依赖、回退处换成抛错桩后，桌面 Server 与外壳类型检查通过；把 Server 的 16 个导出入口以 `--external '@earendil-works/*'` 打包，产物不含任何 pi 引用。安装版（构建 `ffed808d`）经 Magpie `workbuddy/deepseek-v4.1-flash` 在两个新建临时对话分别实测 codacli 与 pi：读文件、编辑后磁盘内容改变、终端命令、读取不存在文件的报错交回模型后续答，codacli 另测轮前压缩；pi 另在已转换的 v2 对话续写并完成 pi 自身压缩，文件保持 v2。新工具记录不再含 `structuredContent`。两个临时对话测后删除，内核设置恢复为 codacli，设置文件与测试前一致，测试期间未写入新记忆。`Windows 构建机` 检出 `d14d61ee` 后，冻结安装、全仓 64 项类型检查与桌面 Server 构建均通过。尚未验证：Windows 桌面外壳打包与运行、Electrobun 与独立 Server、Android；压缩后记忆整理在 codacli 下未见写入，因测试内容没有可记事项，不能据此判断 Bun 侧驱动在该路径的表现。
 

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { rmSync, writeAtomicSync } from "@coda/file";
 import { z } from "zod";
 import { sessionEntrySchema, type SessionEntry } from "@coda/contracts/sessionFile";
-import { assertHistoryRevision, historyConflict, readHistoryFile } from "./historyStorage";
+import { assertHistoryRevision, convertedBytes, historyConflict, readHistoryFile } from "./historyStorage";
 import { readCodaSession, strictRow } from "./sessionFile";
 
 const journalSchema = z.strictObject({ version: z.literal(1), sessionId: z.string(), offset: z.int().positive(),
@@ -89,6 +89,7 @@ export function pendingView(cwd: string, source: Buffer, journal: Uint8Array): U
 export function recoverPending(cwd: string, path: string, journal: Uint8Array): void {
   const source = readHistoryFile(path);
   const merged = pendingView(cwd, source, journal);
+  convertedBytes(merged, cwd);
   assertHistoryRevision(path, source);
   assertHistoryRevision(journalPath(path), journal);
   if (source !== merged) writeAtomicSync(path, merged);

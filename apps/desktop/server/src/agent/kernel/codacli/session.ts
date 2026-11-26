@@ -10,7 +10,7 @@ import { beginCodacliTurn, codacliHistoryBytes, ensureCodacliHistory, finishCoda
 import type { SessionOptions } from "../sessionOptions";
 import { compactTokensBefore, exceedsCompactionThreshold, needsPromptCompaction } from "../historyEstimate";
 import { channelError, digestResult, kernelCommand, kernelErrorMessage, kernelFrames, kernelRequest, openResult, readReply, snapshotResult } from "./control";
-import { expandSkill, kernelContext, unsupported } from "./context";
+import { assertImageRoute, expandSkill, kernelContext, unsupported } from "./context";
 import { steeringQueue, decodeInput } from "./steering";
 import { hostEvents } from "./events";
 import { productTools, toolCallbacks, toolDescriptors } from "./tools";
@@ -36,6 +36,7 @@ export function assertRecoverableHistory(history: HostHistory) {
 
 export function createCodacliSession(options: SessionOptions): HostAgentSession {
   const { cwd, history, binding } = options;
+  assertRecoverableHistory(history);
   const parent = caller.getStore();
   const access = { cwd, localOwner: (options.localOwner ?? parent?.localOwner ?? false) && parent?.localOwner !== false,
     clientId: options.clientId ?? (parent?.cwd === cwd ? parent.clientId : undefined) };
@@ -144,6 +145,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     const runId = crypto.randomUUID();
     const grant = await route(op.controller.signal);
     op.controller.signal.throwIfAborted();
+    if (options.promptHasImages) assertImageRoute(grant);
     await ensureCodacliHistory(history, cwd);
     op.controller.signal.throwIfAborted();
     const command = parseKernelInput(kernelCommands.runOptions, { runId, model, systemPrompt: context.prepare(), content: [{ type: "text", text: content }],
@@ -200,7 +202,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
           if (!isDeepStrictEqual(grant, await route(signal))) throw new Error("本轮模型授权发生变化，请重新发送");
           await refresh(signal);
           context.check(true);
-          const overrides = await context.toolResultOverrides(history, toolDescriptors(tools, activeTools), grant, signal);
+          const overrides = await context.modelOverrides(history, toolDescriptors(tools, activeTools), grant, signal);
           signal.throwIfAborted();
           return overrides;
         },
