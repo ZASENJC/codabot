@@ -1,0 +1,308 @@
+use super::{
+    History, Result, Selection, WorkHistory, legacy, limit, now, pending, sha, snapshot, uid,
+};
+use chrono::DateTime;
+use coda_core::{
+    lease::Leases,
+    storage::{LockKind, PathKey, ScopedFiles, WriteGuard, WriteMode, WriteQueue},
+};
+use coda_kernel::KernelError;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// 绑定宿主已授权的工作区、客户端和会话子目录。工作区接管及确认仍由原有 lease 接口处理。
+#[derive(Clone)]
+pub struct HistoryDirectory {
+    pub(super) workspace: String,
+    directory: String,
+    path: PathBuf,
+    rootKey: PathKey,
+    lease: Leases,
+}
+
+pub(super) struct Disk {
+    pub(super) files: ScopedFiles,
+    pub(super) lease: Leases,
+    pub(super) guard: Arc<WriteGuard>,
+    pub(super) file: String,
+    revision: [u8; 32],
+    // 待转换原件只在首次实际写入时备份；读取列表和详情不触发迁移。
+    original: Option<Vec<u8>>,
+}
+
+pub(super) fn validFile(file: &str) -> bool {
+    file.strip_suffix(".jsonl").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
+}
+
+impl Disk {
+    pub(super) fn check(&self) -> Result<()> {
+        self.lease.renew()?;
+        if sha(&self.files.read(&self.file, limit)?) != self.revision {
+            return Err(KernelError("ESTALE"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn save(&mut self, bytes: &[u8]) -> Result<()> {
+        self.lease.renew()?;
+        if let Some(source) = &self.original {
+            self.check()?;
+            let backup = format!("{}.piOriginal", self.file);
+            match self
+                .files
+                .write(&backup, source, WriteMode::Exclusive, None)
+            {
+                Ok(()) => (),
+                Err(e) if e.code() == "EEXIST" => {
+                    if self.files.read(&backup, limit)? != *source {
+                        return Err(KernelError("ESTALE"));
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.files
+            .write(&self.file, bytes, WriteMode::Atomic, Some(&self.revision))?;
+        self.saved(bytes);
+        Ok(())
+    }
+
+    pub(super) fn prepare(&mut self, bytes: &[u8]) -> Result<()> {
+        if self.original.is_some() {
+            self.save(bytes)
+        } else {
+            self.check()
+        }
+    }
+
+    pub(super) fn saved(&mut self, bytes: &[u8]) {
+        self.revision = sha(bytes);
+        self.original = None;
+    }
+}
+
+impl HistoryDirectory {
+    pub fn open(workspace: &str, directory: &str, trustedClient: &str) -> Result<Self> {
+        let root = Path::new(workspace);
+        if !root.is_absolute()
+            || !(directory == ".agent/sessions" || directory.starts_with(".agent/sessions/"))
+            || directory
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(KernelError("INVALID_SESSION_DIRECTORY"));
+        }
+        let lease = Leases::open(root, trustedClient)?;
+        let rootKey = PathKey::resolve(root)?.joinParts(&directory.split('/').collect::<Vec<_>>());
+        let path = root.join(directory);
+        Ok(Self {
+            workspace: workspace.into(),
+            directory: directory.into(),
+            path,
+            rootKey,
+            lease,
+        })
+    }
+
+    fn locked(&self, file: &str, create: bool) -> Result<Disk> {
+        if !validFile(file) {
+            return Err(KernelError("INVALID_SESSION_FILE"));
+        }
+        // 不能隐式接管另一持有人，或让已撤销的客户端通过重新 claim 恢复自身权限。
+        self.lease.renew()?;
+        let scope = uid();
+        let files = match self.lease.scopeInQueue(&self.directory, Some(&scope)) {
+            Err(e) if create && e.code() == "ENOENT" => {
+                self.lease.scope("")?.mkdir(&self.directory, true)?;
+                self.lease.scopeInQueue(&self.directory, Some(&scope))?
+            }
+            other => other?,
+        };
+        let guard = WriteQueue::global().acquireLocal(
+            &[self.rootKey.joinParts(&[file])],
+            LockKind::Write,
+            true,
+            Some(&scope),
+            None,
+        )?;
+        self.lease.renew()?;
+        Ok(Disk {
+            files,
+            lease: self.lease.clone(),
+            guard: Arc::new(guard),
+            file: file.into(),
+            revision: [0; 32],
+            original: None,
+        })
+    }
+
+    /// 管理/运行写者的唯一入口。先恢复日志，随后才允许选择叶或开始下一轮。
+    pub fn take(&self, file: &str, selection: Selection<'_>) -> Result<History> {
+        let mut disk = self.locked(file, false)?;
+        let mut source = disk.files.read(file, limit)?;
+        if let Some(journal) = pending::load(&disk.files, file)? {
+            source = pending::recover(&disk.files, file, &self.workspace, &source, &journal)?;
+        }
+        if let Some(marker) = super::resend::Marker::load(&disk.files, file)? {
+            source = marker.recover(&disk.files, file, &source, &self.workspace)?;
+        }
+        let checked = legacy::inspect(&source, &self.workspace)?;
+        let tree = checked.tree.ok_or(KernelError("HISTORY_READONLY"))?;
+        disk.revision = sha(&source);
+        let bytes = if checked.backupSuffix.is_some() {
+            disk.original = Some(source);
+            snapshot(&tree)?
+        } else {
+            source
+        };
+        History::document(&self.workspace, tree, bytes, selection, Some(disk))
+    }
+
+    /// 独占发布包含全部初始配置的快照；重试遇同名文件返回 EEXIST。
+    pub fn create(
+        &self,
+        file: &str,
+        parentFile: Option<&str>,
+        initialHostRows: &[Value],
+    ) -> Result<History> {
+        let mut disk = self.locked(file, true)?;
+        if pending::load(&disk.files, file)?.is_some()
+            || super::resend::Marker::load(&disk.files, file)?.is_some()
+        {
+            return Err(KernelError("ESTALE"));
+        }
+        let mut history = History::newMemory(&self.workspace, parentFile)?;
+        for body in initialHostRows {
+            history.appendHost(body.clone())?;
+        }
+        disk.files
+            .write(file, &history.bytes, WriteMode::Exclusive, None)?;
+        disk.saved(&history.bytes);
+        history.disk = Some(disk);
+        Ok(history)
+    }
+
+    /// Work 的空对话也保存模型和思考设置。子会话的档名及运行状态由宿主写入。
+    pub fn createWork(
+        &self,
+        child: Option<&Value>,
+        model: Option<&str>,
+        thinking: Option<&str>,
+    ) -> Result<History> {
+        let file = format!("{}_{}.jsonl", now().replace([':', '.'], "-"), uid());
+        let mut rows = Vec::new();
+        let childText = |key: &str| child.and_then(|c| c[key].as_str());
+        let level = childText("thinkingLevel").or(thinking);
+        rows.push(
+            json!({"type":"custom","customType":"codaReasoning","data":{"thinkingLevel":level}}),
+        );
+        if let Some(child) = child {
+            if !childText("parentFile").is_some_and(validFile) {
+                return Err(KernelError("INVALID_PARENT_SESSION"));
+            }
+            rows.push(json!({"type":"session_info","name":childText("name").ok_or(KernelError("INVALID_SESSION_NAME"))?}));
+            let mut info = child.clone();
+            info["file"] = json!(file);
+            info["status"] = json!("running");
+            rows.push(json!({"type":"custom","customType":"codaSubAgentInfo","data":info}));
+            if let (Some(provider), Some(model)) = (childText("providerId"), childText("modelId")) {
+                rows.push(json!({"type":"model_change","provider":provider,"modelId":model}));
+            }
+        }
+        if let Some(model) = model {
+            rows.push(json!({"type":"model_change","provider":"newApi","modelId":model}));
+        }
+        if let Some(level) = level {
+            rows.push(json!({"type":"thinking_level_change","thinkingLevel":level}));
+        }
+        self.create(&file, childText("parentFile"), &rows)
+    }
+
+    /// 展示合并后的 pending 视图但不产生磁盘副作用。空 rows 表示损坏且无法投影。
+    pub fn read(&self, file: &str) -> Result<HistoryView> {
+        if !validFile(file) {
+            return Err(KernelError("INVALID_SESSION_FILE"));
+        }
+        let scope = uid();
+        let _guard = WriteQueue::global().acquireLocal(
+            &[self.rootKey.joinParts(&[file])],
+            LockKind::Read,
+            true,
+            Some(&scope),
+            None,
+        )?;
+        let files = self.lease.scopeInQueue(&self.directory, Some(&scope))?;
+        let source = files.read(file, limit)?;
+        let source = match pending::load(&files, file)? {
+            Some(journal) => pending::view(&self.workspace, &source, &journal)?,
+            None => source,
+        };
+        let source = match super::resend::Marker::load(&files, file)? {
+            Some(marker) => marker.view(&source, &self.workspace)?,
+            None => source,
+        };
+        let checked = legacy::inspect(&source, &self.workspace)?;
+        let work = match checked.tree {
+            Some(tree) => WorkHistory::fromCoda(&tree)?,
+            None => WorkHistory::fromHostRows(&checked.rows)?,
+        };
+        Ok(HistoryView {
+            work,
+            readonlyReason: checked.reason,
+        })
+    }
+
+    /// 活跃会话从调用者拥有的回合内存取摘要。目录枚举不等待某个长回合持有的子文件锁。
+    /// 枚举只提供候选名称；实际返回的非活跃项全部由同一 lease 派生的目录能力读取并校验。
+    pub fn list(&self, mut active: impl FnMut(&str) -> Option<WorkHistory>) -> Result<Vec<Value>> {
+        self.lease.scope(&self.directory)?;
+        let names = std::fs::read_dir(&self.path)
+            .map_err(|e| KernelError(coda_core::storage::StorageError::from(e).code()))?;
+        let mut items = Vec::new();
+        for entry in names {
+            let entry = entry.map_err(|_| KernelError("EIO"))?;
+            if !entry.file_type().map_err(|_| KernelError("EIO"))?.is_file() {
+                continue;
+            }
+            let Some(file) = entry
+                .file_name()
+                .to_str()
+                .filter(|f| validFile(f))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let work = match active(&file) {
+                Some(work) => work,
+                None => match self.read(&file) {
+                    Ok(v) => v.work,
+                    Err(e @ KernelError("EIO")) => return Err(e),
+                    Err(_) => continue,
+                },
+            };
+            if work.parentSession().is_none_or(str::is_empty) {
+                items.push(work.summary(&file));
+            }
+        }
+        let time = |v: &Value| {
+            v["modified"]
+                .as_str()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        };
+        items.sort_by_cached_key(|v| std::cmp::Reverse(time(v)));
+        Ok(items)
+    }
+}
+
+pub struct HistoryView {
+    pub work: WorkHistory,
+    pub readonlyReason: Option<String>,
+}

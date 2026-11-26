@@ -5,7 +5,10 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use coda_contracts::{CreateSession, CreateSessionStorage, ResumeSession, SessionHandle};
-use coda_core::storage::{ScopedFiles, StorageError, WriteMode};
+use coda_core::{
+    lease::Leases,
+    storage::{ScopedFiles, StorageError, WriteGuard, WriteMode},
+};
 use parking_lot::Mutex;
 use ring::digest::{SHA256, digest};
 use serde::Deserialize;
@@ -43,6 +46,8 @@ struct Disk {
     files: ScopedFiles,
     path: String,
     revision: [u8; 32],
+    // 原生接管时，最后一个存储引用释放前始终持有会话锁。
+    ownership: Option<(Leases, Arc<WriteGuard>)>,
 }
 pub(crate) struct Record {
     pub tree: SessionFile,
@@ -51,6 +56,14 @@ pub(crate) struct Record {
     disk: Option<Disk>,
 }
 impl Record {
+    fn snapshot(&self) -> Result<(Option<String>, Vec<u8>)> {
+        let mut bytes = Vec::with_capacity(self.bytes);
+        self.tree
+            .write(&mut bytes)
+            .map_err(|_| KernelError("SESSION_WRITE"))?;
+        Ok((self.leaf.clone(), bytes))
+    }
+
     pub fn revision(&self) -> &str {
         self.leaf.as_deref().unwrap_or("")
     }
@@ -87,6 +100,9 @@ impl Record {
                 self.tree
                     .write(&mut snapshot)
                     .map_err(|_| KernelError("SESSION_WRITE"))?;
+                if let Some((lease, _)) = &disk.ownership {
+                    lease.renew()?;
+                }
                 disk.files.write(
                     &disk.path,
                     &snapshot,
@@ -129,7 +145,7 @@ pub(crate) struct OpenSession {
 #[derive(Clone)]
 pub struct Kernel {
     workspace: Arc<str>,
-    files: ScopedFiles,
+    files: Option<ScopedFiles>,
     model: Arc<dyn ModelTransport>,
     tools: Arc<dyn ToolHost>,
     sessions: Arc<Mutex<HashMap<String, Arc<OpenSession>>>>,
@@ -142,12 +158,25 @@ impl Kernel {
         model: Arc<dyn ModelTransport>,
         tools: Arc<dyn ToolHost>,
     ) -> Result<Self> {
+        let mut kernel = Self::memoryOnly(workspace, model, tools)?;
+        kernel.files = Some(files);
+        Ok(kernel)
+    }
+    fn files(&self) -> Result<&ScopedFiles> {
+        self.files.as_ref().ok_or(KernelError("MEMORY_ONLY"))
+    }
+    /// 纯内存会话不持有任何目录写权限。
+    pub fn memoryOnly(
+        workspace: &str,
+        model: Arc<dyn ModelTransport>,
+        tools: Arc<dyn ToolHost>,
+    ) -> Result<Self> {
         if workspace.is_empty() || workspace.encode_utf16().count() > 1024 {
             return Err(KernelError("INVALID_WORKSPACE"));
         }
         Ok(Self {
             workspace: workspace.into(),
-            files,
+            files: None,
             model,
             tools,
             sessions: Default::default(),
@@ -212,12 +241,13 @@ impl Kernel {
             let mut bytes = Vec::new();
             tree.write(&mut bytes)
                 .map_err(|_| KernelError("SESSION_WRITE"))?;
-            self.files
+            self.files()?
                 .write(&path, &bytes, WriteMode::Exclusive, None)?;
             Some(Disk {
-                files: self.files.clone(),
+                files: self.files()?.clone(),
                 path,
                 revision: sha(&bytes),
+                ownership: None,
             })
         } else {
             None
@@ -242,11 +272,12 @@ impl Kernel {
         {
             return Err(KernelError("SESSION_BUSY"));
         }
-        let bytes = self.files.read(&input.file, fileLimit)?;
+        let bytes = self.files()?.read(&input.file, fileLimit)?;
         let disk = Disk {
-            files: self.files.clone(),
+            files: self.files()?.clone(),
             path: input.file.to_string(),
             revision: sha(&bytes),
+            ownership: None,
         };
         self.restore(
             &mut sessions,
@@ -254,6 +285,29 @@ impl Kernel {
             input.leaf_id.as_ref().map(|v| v.as_str()),
             Some(disk),
         )
+    }
+    /// 接管已校验的原始快照。写入时用同一份字节的摘要做 CAS，不重新读取并接受较新的文件。
+    pub fn resumeLocked(
+        &self,
+        file: &str,
+        bytes: &[u8],
+        leaf: Option<&str>,
+        lease: Leases,
+        guard: Arc<WriteGuard>,
+    ) -> Result<SessionHandle> {
+        Self::filename(file)?;
+        lease.renew()?;
+        let revision = sha(bytes);
+        if sha(&self.files()?.read(file, fileLimit)?) != revision {
+            return Err(KernelError("ESTALE"));
+        }
+        let disk = Disk {
+            files: self.files()?.clone(),
+            path: file.into(),
+            revision,
+            ownership: Some((lease, guard)),
+        };
+        self.restore(&mut self.sessions.lock(), bytes, leaf, Some(disk))
     }
     pub fn resumeMemory(
         &self,
@@ -384,6 +438,24 @@ impl Kernel {
         }
         session.record.lock().leaf = None;
         Ok(())
+    }
+    /// 回合仍在运行时，只读取同一把 record 锁下已经一起发布的树和叶。
+    pub fn historySnapshot(&self, sessionId: &str) -> Result<(Option<String>, Vec<u8>)> {
+        let session = self.opened(sessionId)?;
+        session.record.lock().snapshot()
+    }
+    /// 在同一 registry 临界区取末叶和全部原始行并关闭入口，防止收尾时再启动一轮。
+    pub fn closeHistory(&self, sessionId: &str) -> Result<(Option<String>, Vec<u8>)> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions
+            .get(sessionId)
+            .ok_or(KernelError("UNKNOWN_SESSION"))?;
+        if Arc::strong_count(session) != 1 {
+            return Err(KernelError("SESSION_BUSY"));
+        }
+        let snapshot = session.record.lock().snapshot()?;
+        sessions.remove(sessionId);
+        Ok(snapshot)
     }
     pub fn closeSession(&self, sessionId: &str) -> Result<()> {
         let mut sessions = self.sessions.lock();

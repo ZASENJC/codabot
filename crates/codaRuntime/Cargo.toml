@@ -5,3 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+coda-core = { path = "../codaCore", features = ["storage"] }
+coda-kernel = { path = "../codaKernel" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+uuid = { version = "1", features = ["v4"] }

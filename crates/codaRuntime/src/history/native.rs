@@ -1,0 +1,198 @@
+use super::{
+    History, Result, Selection, WorkHistory, conflict, invalid, legacy, limit, pending, readonly,
+    sha,
+};
+use coda_kernel::{
+    Kernel, KernelError, SessionFile,
+    embedded::{ModelTransport, ToolHost},
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+/// 内核运行期间只有原生 Store 写主文件。实时宿主行先写同目录的 pending，最终挂到原生末叶。
+/// 调用方先等待内核终态再调用 finish；失去最终快照的内存会话必须丢弃。
+pub struct NativeTurn<'a> {
+    doc: &'a mut History,
+    kernel: Kernel,
+    pending: Vec<Value>,
+    journal: Option<Vec<u8>>,
+    finished: bool,
+}
+
+impl History {
+    pub fn beginNative(
+        &mut self,
+        model: Arc<dyn ModelTransport>,
+        tools: Arc<dyn ToolHost>,
+    ) -> Result<NativeTurn<'_>> {
+        self.writable()?;
+        let leaf = self.leaf.as_deref();
+        let kernel = if let Some(disk) = &mut self.disk {
+            disk.prepare(&self.bytes)?;
+            let kernel = Kernel::new(&self.workspace, disk.files.clone(), model, tools)?;
+            kernel.resumeLocked(
+                &disk.file,
+                &self.bytes,
+                leaf,
+                disk.lease.clone(),
+                disk.guard.clone(),
+            )?;
+            kernel
+        } else {
+            let kernel = Kernel::memoryOnly(&self.workspace, model, tools)?;
+            kernel.resumeMemory(
+                &self.workspace,
+                std::str::from_utf8(&self.bytes).map_err(|_| invalid)?,
+                leaf,
+            )?;
+            kernel
+        };
+        if leaf.is_none() {
+            kernel.selectRoot(&self.id)?;
+        }
+        Ok(NativeTurn {
+            doc: self,
+            kernel,
+            pending: Vec::new(),
+            journal: None,
+            finished: false,
+        })
+    }
+}
+
+impl NativeTurn<'_> {
+    pub fn kernel(&self) -> &Kernel {
+        &self.kernel
+    }
+    pub fn sessionId(&self) -> &str {
+        &self.doc.id
+    }
+
+    pub fn appendHost(&mut self, body: Value) -> Result<String> {
+        let leaf = self
+            .pending
+            .last()
+            .and_then(|row| row["id"].as_str())
+            .or(self.doc.leaf());
+        let row = self.doc.hostEntry(body, leaf)?;
+        let id = row["id"].as_str().ok_or(invalid)?.to_owned();
+        if !SessionFile::isEntry(&row) {
+            return Err(KernelError("INVALID_ENTRY"));
+        }
+        self.pending.push(row);
+        let saved = (|| {
+            if let Some(disk) = &self.doc.disk {
+                disk.lease.renew()?;
+                self.journal = Some(pending::save(
+                    &disk.files,
+                    &disk.file,
+                    &self.doc.id,
+                    self.doc.leaf(),
+                    &self.doc.bytes,
+                    &self.pending,
+                    self.journal.as_deref(),
+                )?);
+            } else {
+                self.view()?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = saved {
+            self.pending.pop();
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    fn merged(&self, bytes: &[u8], leaf: Option<&str>) -> Result<(SessionFile, Option<String>)> {
+        if bytes.len() > limit || !bytes.starts_with(&self.doc.bytes) {
+            return Err(conflict);
+        }
+        let mut tree = SessionFile::read(bytes).map_err(|_| invalid)?;
+        let mut leaf = leaf.map(str::to_owned);
+        if let Some(id) = leaf.as_deref() {
+            tree.selectedLeaf(Some(id)).map_err(|_| conflict)?;
+        }
+        let mut size = bytes.len();
+        for row in &self.pending {
+            let mut next = row.clone();
+            next["parentId"] = serde_json::json!(leaf);
+            let line = next.to_string();
+            size = size.saturating_add(line.len() + 1);
+            if size > limit {
+                return Err(KernelError("EFBIG"));
+            }
+            tree.append(&line).map_err(|_| conflict)?;
+            leaf = Some(row["id"].as_str().ok_or(invalid)?.to_owned());
+        }
+        legacy::audit(&tree, &self.doc.workspace)?;
+        Ok((tree, leaf))
+    }
+
+    /// 运行中可给页面或上下文读取带 pending 的快照，内核仍持有唯一可写主树。
+    pub fn view(&self) -> Result<(WorkHistory, Option<String>)> {
+        let (leaf, bytes) = self.kernel.historySnapshot(&self.doc.id)?;
+        let (tree, leaf) = self.merged(&bytes, leaf.as_deref())?;
+        Ok((WorkHistory::fromCoda(&tree)?, leaf))
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        let (leaf, native) = self.kernel.closeHistory(&self.doc.id)?;
+        let revision = sha(&native);
+        let bytes = if let Some(disk) = &self.doc.disk {
+            disk.lease.renew()?;
+            if let Some(journal) = &self.journal {
+                let sealed = pending::seal(&disk.files, &disk.file, journal, revision)?;
+                let source = disk.files.read(&disk.file, limit)?;
+                if sha(&source) != revision {
+                    return Err(conflict);
+                }
+                pending::recover(
+                    &disk.files,
+                    &disk.file,
+                    &self.doc.workspace,
+                    &source,
+                    &sealed,
+                )?
+            } else {
+                if sha(&disk.files.read(&disk.file, limit)?) != revision {
+                    return Err(conflict);
+                }
+                native
+            }
+        } else {
+            let (tree, _) = self.merged(&native, leaf.as_deref())?;
+            super::snapshot(&tree)?
+        };
+        if !bytes.starts_with(&self.doc.bytes) {
+            return Err(conflict);
+        }
+        let tree = SessionFile::read(bytes.as_slice()).map_err(|_| readonly)?;
+        legacy::audit(&tree, &self.doc.workspace)?;
+        let selected = self
+            .pending
+            .last()
+            .and_then(|row| row["id"].as_str())
+            .or(leaf.as_deref());
+        let leaf = selected
+            .map_or(Selection::Root, Selection::Entry)
+            .resolve(&tree)?;
+        if let Some(disk) = &mut self.doc.disk {
+            disk.saved(&bytes);
+        }
+        self.doc.tree = tree;
+        self.doc.leaf = leaf;
+        self.doc.bytes = bytes;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for NativeTurn<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            // 未来的写者须从已提交的盘档和日志重新接管。内存没有第二份权威快照。
+            self.doc.unavailable = true;
+        }
+    }
+}
