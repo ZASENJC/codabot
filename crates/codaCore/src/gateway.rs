@@ -24,8 +24,16 @@ use tokio::{net::TcpListener, task::JoinSet};
 use zeroize::Zeroizing;
 
 mod dispatch;
+mod staticPage;
 use dispatch::Dispatch;
 pub use dispatch::{ExecutionDevice, NativeRoutes, PageOrigin};
+
+/// 将宿主已经授权的请求交给同进程路由；不监听端口，认证仍由被调用的 router 执行。
+pub async fn callLocal(router: Router, request: Request) -> Response {
+    hyper::service::Service::call(&TowerToHyperService::new(router), request)
+        .await
+        .unwrap_or_else(|never| match never {})
+}
 
 const internalAuthHeader: HeaderName = HeaderName::from_static("x-coda-internal-auth");
 const tauriWebviewOrigins: &[&str] = &[
@@ -88,6 +96,7 @@ pub struct Gateway {
     publicPort: u16,
     upstream: GatewayUpstream,
     dispatch: Option<Dispatch>,
+    staticPage: Option<staticPage::Page>,
 }
 
 impl Gateway {
@@ -121,6 +130,7 @@ impl Gateway {
             publicPort,
             upstream,
             dispatch: None,
+            staticPage: None,
         })
     }
 
@@ -133,6 +143,18 @@ impl Gateway {
         self.dispatch = Some(Dispatch {
             routes,
             device: Arc::new(device),
+        });
+        self
+    }
+
+    pub fn withStaticPage(
+        mut self,
+        root: std::path::PathBuf,
+        ready: impl Fn(bool) + Send + Sync + 'static,
+    ) -> Self {
+        self.staticPage = Some(staticPage::Page {
+            root,
+            ready: Arc::new(ready),
         });
         self
     }
@@ -153,6 +175,7 @@ impl Gateway {
             publicHost,
             upstream: self.upstream.target,
             dispatch: self.dispatch,
+            staticPage: self.staticPage,
             client: Client::builder(TokioExecutor::new())
                 .retry_canceled_requests(false)
                 .build_http(),
@@ -190,6 +213,7 @@ struct GatewayState {
     publicOrigin: String,
     upstream: Arc<RwLock<Option<UpstreamTarget>>>,
     dispatch: Option<Dispatch>,
+    staticPage: Option<staticPage::Page>,
     client: Client<HttpConnector, Body>,
 }
 
@@ -303,6 +327,8 @@ fn validateRequest(
         "x-coda-lan-tag-device",
         "x-coda-relay-secret",
         "x-coda-vault-proxy-token",
+        "x-coda-native-source",
+        "x-coda-native-scope",
     ] {
         headers.remove(name);
     }
@@ -360,6 +386,15 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
         Ok(value) => value,
         Err(status) => return statusResponse(status),
     };
+    if req
+        .uri()
+        .path()
+        .split('/')
+        .nth(1)
+        .is_some_and(|p| p.eq_ignore_ascii_case("_control"))
+    {
+        return statusResponse(StatusCode::FORBIDDEN);
+    }
     if let Some(dispatch) = &state.dispatch {
         let device = (dispatch.device)();
         if device == ExecutionDevice::Switching {
@@ -371,6 +406,30 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
                     .get(header::ACCEPT_LANGUAGE)
                     .and_then(|v| v.to_str().ok()),
             );
+        }
+        if upstream.is_none()
+            && device == ExecutionDevice::Local
+            && let Some(staticPage) = &state.staticPage
+        {
+            if validated.foreignReferer {
+                return statusResponse(StatusCode::FORBIDDEN);
+            }
+            if req.method() == Method::POST && req.uri().path() == "/api/desktop/ready" {
+                if validated.origin.is_none() && validated.refererSuffix.is_none()
+                    || req.headers().get("x-coda-desktop").is_none_or(|v| v != "1")
+                {
+                    return statusResponse(StatusCode::FORBIDDEN);
+                }
+                return staticPage.ready(req).await;
+            }
+            if let Some(file) = staticPage::asset(req.method(), req.uri().path()) {
+                return staticPage::serve(
+                    staticPage.root.clone(),
+                    file,
+                    req.method() == Method::HEAD,
+                )
+                .await;
+            }
         }
         if device.executesLocally(req.method(), req.uri().path())
             && dispatch.routes.owns(req.method(), req.uri().path())

@@ -1,4 +1,5 @@
 import u from "@/utils";
+import { embeddingModelId } from "@/utils/memoryVector";
 import { Router } from "express";
 import { z } from "zod";
 import { validateFields } from "@/lib/middleware";
@@ -30,6 +31,7 @@ export default router.put("/", validateFields({ settings: z.record(z.string(), z
   u.removeLegacySettings(settings);
   u.cleanNodeMenuSettings(settings);
   u.conf.set("settings", settings);
+  await u.memoryStore.configureMemory(u.personalization.isMemoryEnabled(), embeddingModelId());
   await u.mcpRuntime.reloadMcpRuntime();
   res.json(success({ nodeMenu: u.conf.get("settings.general.nodeMenu") ?? null }, "设置已保存"));
 });

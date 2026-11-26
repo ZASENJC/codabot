@@ -11,6 +11,24 @@ pub struct MemoryExtraction {
     candidates: Vec<Value>,
 }
 impl MemoryExtraction {
+    pub(crate) fn scopeMeanings(&self) -> Vec<crate::policy::ScopeMeaning> {
+        use crate::policy::{MemoryScope as Scope, ScopeMeaning};
+        self.context
+            .write
+            .iter()
+            .map(|(scope, _)| {
+                let (scope, meaning) = match scope {
+                    MemoryScope::Owner => (Scope::Owner, "主人的偏好与事实，所有 Coda 都能看到"),
+                    MemoryScope::Agent => (Scope::SelfMemory, "这个 Coda 自己长期负责的事"),
+                    MemoryScope::Room => (Scope::Room, "本群的决议与共同约定"),
+                };
+                ScopeMeaning {
+                    scope,
+                    meaning: meaning.into(),
+                }
+            })
+            .collect()
+    }
     /// 交给 QJS 的 buildMemoryExtraction；写回以私有 shown 再核验一次。
     pub fn candidates(&self) -> &[Value] {
         &self.candidates

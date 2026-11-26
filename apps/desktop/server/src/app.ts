@@ -24,6 +24,7 @@ export async function createApp({
   agentsRoot,
   modulesRoot,
   pluginRevision,
+  nativeRoutes,
 }: {
   webRoot: string;
   appVersion?: string;
@@ -35,6 +36,10 @@ export async function createApp({
   agentsRoot?: string;
   modulesRoot?: string;
   pluginRevision?: string;
+  nativeRoutes?: {
+    owns(method: string, path: string): Promise<boolean>;
+    handle(req: Request, res: Response, source: { kind: "local" } | { kind: "relay" | "paired"; scope: string }): Promise<void>;
+  };
 }) {
   // conf 由下方的路由动态加载，必须先确定整个进程共用的数据目录。
   if (dataDirectory) process.env.CODA_DATA_DIR = resolve(dataDirectory);
@@ -120,6 +125,15 @@ export async function createApp({
   });
   app.use("/api/desktop", desktopRequest);
 
+  if (nativeRoutes) {
+    const { nativeRequestSource } = await import("@/utils/mobileLink");
+    const { assertAppRequest } = await import("@/utils/mcp/control");
+    app.use(async (req, res, next) => {
+      if (!/^\/api\//i.test(req.path) || !await nativeRoutes.owns(req.method, req.path)) return next();
+      assertAppRequest(req);
+      await nativeRoutes.handle(req, res, nativeRequestSource(req));
+    });
+  }
   const router = await import("@/router");
   router.default(app);
   const [{ createMcpRouter }, { getMcpTools }, { authorizeMcp }, { skillResources }] = await Promise.all([

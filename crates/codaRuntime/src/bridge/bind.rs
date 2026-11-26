@@ -87,7 +87,8 @@ impl Generation {
         if binding["restricted"].as_bool() != Some(profile.restricted())
             || binding["localClient"].as_bool() != Some(profile.localClient())
             || binding["question"] == true
-                && (!profile.hasQuestion() || interactions.question.is_none())
+                && (!profile.hasQuestion()
+                    || (interactions.question.is_none() && interactions.singleQuestion.is_none()))
             || !binding["canvas"].is_null()
                 && (!profile.hasCanvas() || interactions.canvas.is_none())
             || binding["documents"] == true
@@ -98,6 +99,7 @@ impl Generation {
             return Err(unavailable());
         }
         binding["runId"] = json!(target.runId);
+        binding["workspaceAvailable"] = json!(profile.hasWorkspace());
         let contextId = Uuid::new_v4().to_string();
         let context = BoundContext {
             generation: self.clone(),
@@ -138,6 +140,57 @@ impl Generation {
             context: Some(context),
             tools,
         })
+    }
+    /// Rust 已核实的临时会话身份。使用与绑定相同的代、应答和超时，避免 HTTP 伪造归属。
+    pub(crate) async fn temporaryOwner(
+        &self,
+        id: Uuid,
+        body: Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), BridgeError> {
+        self.exchange(Kind::TemporaryOwner, &id.to_string(), 1, body, cancel)
+            .await
+            .map(|_| ())
+    }
+    /// 代际内的团队资料/传输调用。release 用于取消长轮询，返回时保留远端确认的状态。
+    pub(crate) async fn team(
+        &self,
+        request: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, BridgeError> {
+        self.teamStream(request, cancel, None).await
+    }
+    pub(crate) async fn teamStream(
+        &self,
+        request: Value,
+        cancel: &CancellationToken,
+        events: Option<mpsc::Sender<Value>>,
+    ) -> Result<Value, BridgeError> {
+        if cancel.is_cancelled() {
+            return Err(BridgeError::Cancelled);
+        }
+        let id = Uuid::new_v4().to_string();
+        if let Some(events) = events {
+            self.state.lock().teamEvents.insert(id.clone(), events);
+        }
+
+        let (reply, mut answer) = oneshot::channel();
+        self.state.lock().binds.insert(id.clone(), reply);
+        let mut guard = BindGuard {
+            generation: self,
+            contextId: Some(&id),
+            requestId: &id,
+        };
+        let frame = Envelope {
+            requestId: id.clone(),
+            ..Envelope::new(Kind::Team, &self.id, request)
+        };
+        self.write(&frame).await?;
+        let result = tokio::select! { result=&mut answer=>result, _=cancel.cancelled()=>{self.release(&id); tokio::time::timeout(Duration::from_secs(18),answer).await.map_err(|_|BridgeError::Unknown("团队取消未获确认".into()))?} };
+        guard.contextId.take();
+        result
+            .map_err(|_| BridgeError::Unknown("团队传输通道已关闭".into()))?
+            .and_then(|v| v.get("value").cloned().ok_or_else(unavailable))
     }
     async fn exchange(
         &self,
@@ -181,6 +234,7 @@ impl Drop for BindGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.generation.state.lock();
         state.binds.remove(self.requestId);
+        state.teamEvents.remove(self.requestId);
         if let Some(chunks) = state.chunks.remove(&(self.requestId.to_owned(), 1)) {
             state.buffered -= chunks.bytes.len();
         }

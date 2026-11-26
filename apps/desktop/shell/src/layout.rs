@@ -7,7 +7,7 @@ use std::{
 pub struct Layout {
     pub root: PathBuf,
     pub assets: PathBuf,
-    pub bun: PathBuf,
+    pub bun: Option<PathBuf>,
     pub install: PathBuf,
 }
 
@@ -29,7 +29,7 @@ fn env_absolute_path(key: &str) -> io::Result<Option<PathBuf>> {
     }
 }
 
-fn user_home_dir() -> io::Result<PathBuf> {
+pub(crate) fn user_home_dir() -> io::Result<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(profile) = env_absolute_path("USERPROFILE")? {
@@ -80,8 +80,7 @@ impl Layout {
             let repo = shell.join("../../..").canonicalize()?;
             let bun = env::var_os("CODA_DEV_BUN")
                 .map(PathBuf::from)
-                .filter(|path| path.is_absolute() && path.is_file())
-                .ok_or_else(|| io::Error::other("請用 bun run dev 啟動桌面開發環境"))?;
+                .filter(|path| path.is_absolute());
             Ok(Self {
                 bun,
                 assets: shell.join("src"),
@@ -107,7 +106,7 @@ impl Layout {
             Ok(Self {
                 root,
                 assets,
-                bun,
+                bun: Some(bun),
                 install,
             })
         }

@@ -48,6 +48,7 @@ export interface ProviderVaultSaveInput {
 }
 
 export interface ProviderVaultAuthority {
+  memory<T>(command: object): Promise<T>;
   list(): Promise<ProviderVaultView[]>;
   save(input: ProviderVaultSaveInput): Promise<ProviderVaultView>;
   remove(id: string): Promise<{ removed: boolean }>;
@@ -155,6 +156,7 @@ export function attachProviderVaultAuthority(config: { proxyUrl: string; proxyTo
   }
 
   const generation: ProviderVaultAuthority = {
+    memory: <T>(command: object) => controlRequest<T>("POST", "/_control/memory", command),
     async list() {
       const value = await controlRequest<ProviderVaultView[]>("GET", "/_control/providers");
       if (!Array.isArray(value)) throw unavailable("PROVIDER_VAULT_INVALID");

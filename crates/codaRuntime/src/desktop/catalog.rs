@@ -1,0 +1,459 @@
+//! 从宿主授权的实际实例创建当前运行的工具目录。
+#![allow(non_snake_case)]
+mod active;
+mod discovery;
+mod state;
+use crate::{
+    approval::{ApprovalHost, ApprovalOptions, ApprovedCall, Asker, TurnApproval},
+    bridge::{BoundContext, Candidates, PageInteractions, ToolBridge, UpdateSink},
+    delegation::Delegation,
+    driver::{
+        ApprovedExecutor, BridgeExecutor, DriverFilePolicy, DriverHandles, DriverTools,
+        FileExecutor, MemoryExecutor, ShellExecutor,
+    },
+    files::{FileGrant, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    memory::{MemoryContext, MemoryStore},
+    model::BoundModel,
+    policy::BotPolicy,
+    profile::Profile,
+    shell::{self, ShellMode},
+    tools::{
+        Bindings, PluginState, Registration, RunTarget, RunTools, SingleReference, Source,
+        ToolCatalog, ToolChange, ToolSnapshot,
+    },
+};
+use active::Live;
+use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
+use coda_contracts::{KernelToolResult, ToolDescriptor};
+use coda_kernel::embedded::CancellationToken;
+use coda_plugin_host::Cancellation;
+use parking_lot::RwLock;
+use serde_json::{Value, json};
+use state::{Claims, Roots};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak},
+    time::Duration,
+};
+type Executors = BTreeMap<String, Arc<dyn ApprovedExecutor>>;
+type Clients = BTreeMap<String, (Value, Arc<dyn ApprovedExecutor>)>;
+pub(crate) struct CatalogInput {
+    pub data: PathBuf,
+    pub bots: PathBuf,
+    pub file: Option<String>,
+    pub bundleTools: Option<PathBuf>,
+    pub protectedRoots: Vec<PathBuf>,
+    pub openDocuments: Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync>,
+    pub bridge: Arc<ToolBridge>,
+    pub profile: Profile,
+    pub target: RunTarget,
+    pub fileGrant: FileGrant,
+    pub memory: Option<(Arc<MemoryStore>, MemoryContext)>,
+    pub model: Arc<BoundModel>,
+    pub policy: Arc<BotPolicy>,
+    pub pages: Arc<PageInteractions>,
+    pub canvas: Option<Value>,
+    pub connectionId: Option<String>,
+    pub ownerWords: Vec<String>,
+    pub loadedGroups: Vec<String>,
+    pub delegation: Option<Arc<Delegation>>,
+    pub allowedTools: Option<Vec<String>>,
+    pub collab: Option<Value>,
+}
+pub(crate) struct OpenedCatalog {
+    pub tools: Arc<DriverTools>,
+    pub approval: Arc<TurnApproval>,
+    pub descriptors: Vec<Value>,
+    live: Arc<Live>,
+}
+impl OpenedCatalog {
+    pub fn attach(&self, handles: DriverHandles) -> Result<()> {
+        self.live
+            .handles
+            .set(handles.downgrade())
+            .map_err(|_| anyhow::anyhow!("目录已绑定运行"))
+    }
+}
+struct Selection<'a> {
+    refs: &'a [SingleReference],
+    clients: Clients,
+    asker: Option<Arc<dyn Asker>>,
+}
+pub(crate) async fn open(input: CatalogInput, cancel: &CancellationToken) -> Result<OpenedCatalog> {
+    assemble(input, None, cancel).await
+}
+pub(crate) async fn single(
+    input: CatalogInput,
+    refs: &[SingleReference],
+    clients: Clients,
+    asker: Option<Arc<dyn Asker>>,
+    cancel: &CancellationToken,
+) -> Result<OpenedCatalog> {
+    assemble(
+        input,
+        Some(Selection {
+            refs,
+            clients,
+            asker,
+        }),
+        cancel,
+    )
+    .await
+}
+fn native(
+    catalog: &mut ToolCatalog,
+    source: Source,
+    descriptors: Vec<Value>,
+    executor: Arc<dyn ApprovedExecutor>,
+    execs: &mut Executors,
+    metadata: &mut BTreeMap<String, Value>,
+) -> Result<()> {
+    for raw in descriptors {
+        let reg = registration(source.clone(), &raw)?;
+        ensure!(
+            execs.insert(reg.name().into(), executor.clone()).is_none(),
+            "重复的原生工具"
+        );
+        metadata.insert(reg.name().into(), raw);
+        catalog.tools.push(reg);
+    }
+    Ok(())
+}
+fn registration(source: Source, raw: &Value) -> Result<Registration> {
+    Ok(Registration {
+        source,
+        descriptor: serde_json::from_value(
+            json!({"name":raw["name"],"description":raw["description"],"parameters":raw["parameters"]}),
+        )?,
+        guidelines: raw
+            .get("promptGuidelines")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?
+            .unwrap_or_default(),
+    })
+}
+async fn assemble(
+    input: CatalogInput,
+    single: Option<Selection<'_>>,
+    cancel: &CancellationToken,
+) -> Result<OpenedCatalog> {
+    ensure!(!cancel.is_cancelled(), "运行已取消");
+    let roots = Roots {
+        data: input.data,
+        bots: input.bots,
+        bundle: input.bundleTools,
+        protected: input.protectedRoots,
+    };
+    let grant = input.fileGrant;
+    ensure!(
+        grant.restricted == input.profile.restricted()
+            && grant.botStoreId.is_some() == input.file.is_some()
+            && input.file.is_some() == input.profile.channel().is_some(),
+        "文件授权与入口不符"
+    );
+    let home = grant
+        .userHome
+        .clone()
+        .or_else(std::env::home_dir)
+        .context("缺少用户主目录")?;
+    let workspace = grant.workspace.clone();
+    let store = grant.botStoreId.clone();
+    let bound = grant.boundWorkspace.clone();
+    let files = Arc::new(WorkspaceFiles::open(grant).map_err(anyhow::Error::msg)?);
+    let cwd = files.cwd();
+    let review = roots.review(&home, &cwd, store.is_some())?;
+    let claims = roots.claims(input.file.as_deref())?;
+    if let Some(file) = input.file.as_deref() {
+        ensure!(
+            store.as_deref() == Some(crate::desktop::reads::storeId(file).as_str())
+                && dunce::canonicalize(&workspace)? == dunce::canonicalize(&roots.bots)?,
+            "Bot 文件授权与登记身份不符"
+        );
+    }
+    if let Some(bound) = &bound {
+        let registered = claims
+            .workspace
+            .as_deref()
+            .context("Bot 的目录绑定已撤销")?;
+        ensure!(
+            dunce::canonicalize(registered)? == dunce::canonicalize(bound)?,
+            "Bot 的目录绑定已变更"
+        );
+    }
+    let conf = roots.conf()?;
+    let mode = roots.mode(&conf)?;
+    let mut binding = json!({"cwd":workspace,"protectedPaths":review.protectedPluginPaths,"botStoreId":store,"botWorkspace":bound,"restricted":input.profile.restricted(),"localClient":input.profile.localClient(),"includeMcp":single.is_none()&&!input.profile.restricted(),"question":input.profile.hasQuestion()&&(input.pages.question.is_some()||input.pages.singleQuestion.is_some()),"canvas":input.canvas,"documents":input.profile.hasWorkbenchBridge()&&input.pages.workbench.is_some(),"sessionId":input.target.sessionId,"runId":input.target.runId,"modelId":input.model.description().modelId});
+    let member = input.delegation.as_ref().and_then(|d| d.teamMember());
+    if let Some((team, member)) = member {
+        binding["team"] = json!({"name":team,"member":member});
+    }
+    if let Some(collab) = input.collab {
+        ensure!(
+            single.is_none()
+                && input.allowedTools.is_none()
+                && member.is_none()
+                && input.profile.channel().is_some()
+                && input.profile.ownerContext()
+                && !input.profile.chatOnly()
+                && collab["file"].as_str() == input.file.as_deref()
+                && collab["depth"].as_u64().is_some(),
+            "协作上下文与本轮身份不符"
+        );
+        binding["collab"] = collab;
+    }
+    let isMember = member.is_some();
+    let memberSelection = input
+        .delegation
+        .as_ref()
+        .and_then(|d| d.memberSelection())
+        .map(<[String]>::to_vec);
+    if let Some(id) = input.connectionId {
+        binding["connectionId"] = json!(id);
+    }
+    let probe = discovery::Discovery {
+        roots: roots.clone(),
+        bridge: input.bridge,
+        profile: input.profile.clone(),
+        target: input.target.clone(),
+        pages: input.pages.clone(),
+        binding,
+    };
+    let mut discovered = probe.get(cancel).await?;
+    let mut executors = Executors::new();
+    let mut allowedTools = input.allowedTools;
+    let mut metadata = BTreeMap::new();
+    if let Some(c) = discovered.candidates.as_ref() {
+        for t in c.tools() {
+            metadata.insert(t.descriptor.name.to_string(), json!({"label":t.label}));
+        }
+    }
+    let filePolicy = {
+        let roots = roots.clone();
+        let home = home.clone();
+        let cwd = cwd.clone();
+        let bot = input.file.is_some();
+        let docs = input.openDocuments;
+        let workspaceAvailable = input.profile.hasWorkspace();
+        Arc::new(move || {
+            ensure!(
+                workspaceAvailable,
+                "此对话未提供工作目录，无法使用文件或媒体操作"
+            );
+            let r = roots.review(&home, &cwd, bot)?;
+            Ok(DriverFilePolicy {
+                mode: roots.mode(&roots.conf()?)?,
+                protectedPaths: r
+                    .protectedPluginPaths
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+                openDocuments: docs()?,
+                builtinSkills: r
+                    .builtinNames
+                    .get(&crate::policy::BuiltinKind::Skill)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect(),
+            })
+        })
+    };
+    native(
+        &mut discovered.catalog,
+        Source::Plugin("workspace".into()),
+        mode.descriptors(),
+        Arc::new(FileExecutor {
+            files,
+            policy: filePolicy,
+            image: ImageOptions {
+                vision: input.model.description().vision,
+                ..Default::default()
+            },
+        }),
+        &mut executors,
+        &mut metadata,
+    )?;
+    if !input.profile.restricted() && input.file.is_some() {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            shell::descriptor(ShellMode::Coda).into_iter().collect(),
+            Arc::new(ShellExecutor {
+                cwd: cwd.clone(),
+                shellPath: None,
+                mode: ShellMode::Coda,
+            }),
+            &mut executors,
+            &mut metadata,
+        )?;
+    }
+    if let Some((store, context)) = input.memory
+        && conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false))
+    {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            vec![context.descriptor()],
+            Arc::new(MemoryExecutor {
+                embedder: input.model.embedding(&store).await?,
+                store,
+                context,
+            }),
+            &mut executors,
+            &mut metadata,
+        )?;
+    }
+    if let Some(d) = input.delegation.as_ref() {
+        native(
+            &mut discovered.catalog,
+            if isMember { Source::Team } else { Source::Host },
+            d.descriptors(),
+            d.clone(),
+            &mut executors,
+            &mut metadata,
+        )?;
+    }
+    let (run, mut snapshot, asker) = if let Some(selection) = single {
+        let tools = crate::tools::singleAgentTools(
+            &input.profile,
+            &discovered.catalog,
+            selection.refs,
+            &input.policy,
+            Cancellation::new(),
+        )?;
+        for (name, (raw, executor)) in selection.clients {
+            ensure!(
+                tools
+                    .iter()
+                    .any(|r| r.name() == name && r.source == Source::Client),
+                "未授权的页面工具"
+            );
+            metadata.insert(name.clone(), raw);
+            ensure!(executors.insert(name, executor).is_none(), "页面工具冲突");
+        }
+        (
+            None,
+            ToolSnapshot {
+                tools,
+                revision: 1,
+                groups: vec![],
+                loaded: vec![],
+            },
+            selection.asker,
+        )
+    } else if isMember {
+        let allowed = allowedTools.as_mut().context("成员缺少宿主工具白名单")?;
+        let private = discovered
+            .catalog
+            .tools
+            .iter()
+            .filter(|t| matches!(t.source, Source::TeamPlugin(_)))
+            .cloned()
+            .collect::<Vec<_>>();
+        if memberSelection.is_none() {
+            for t in &private {
+                if !allowed.iter().any(|n| n == t.name()) {
+                    allowed.push(t.name().into());
+                }
+            }
+        }
+        let support = discovered
+            .catalog
+            .tools
+            .iter()
+            .filter(|t| t.source == Source::Team)
+            .cloned()
+            .collect::<Vec<_>>();
+        let selection = allowed
+            .iter()
+            .filter(|n| !support.iter().any(|t| t.name() == n.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let tools = crate::tools::teamTools(
+            &input.profile,
+            &discovered.catalog,
+            &claims.bindings(),
+            crate::tools::TeamMember {
+                selection: memberSelection.as_deref().or(Some(&selection)),
+                privateTools: &private,
+                supportTools: &support,
+                fromSubAgent: allowed.iter().any(|n| n == "memory"),
+                canDelegate: support.iter().any(|t| t.name() == "delegate"),
+                coordinatorInput: support.iter().any(|t| t.name() == "requestInput"),
+            },
+            &input.policy,
+            Cancellation::new(),
+        )?;
+        (
+            None,
+            ToolSnapshot {
+                revision: 1,
+                tools,
+                groups: vec![],
+                loaded: vec![],
+            },
+            input.pages.question.clone().map(|q| q as Arc<dyn Asker>),
+        )
+    } else {
+        let run = RunTools::open(
+            input.target.clone(),
+            input.profile.clone(),
+            &discovered.catalog,
+            claims.bindings(),
+            &input.loadedGroups,
+            &input.policy,
+            Cancellation::new(),
+        )?;
+        let snapshot = run.current()?.clone();
+        (
+            Some(run),
+            snapshot,
+            input.pages.question.clone().map(|q| q as Arc<dyn Asker>),
+        )
+    };
+    filterAllowed(&mut snapshot, allowedTools.as_deref());
+    let live = Arc::new(Live::new(
+        probe,
+        run,
+        discovered.catalog,
+        executors,
+        claims,
+        input.file,
+        cwd,
+        home,
+        input.model,
+        input.policy.clone(),
+        discovered.plugins,
+        input.delegation,
+        allowedTools,
+        metadata,
+    ));
+    let (tools, active) = live.bind(&snapshot, discovered.candidates, cancel).await?;
+    *live.active.write() = Some(active);
+    let approval = Arc::new(TurnApproval::new(ApprovalOptions {
+        target: input.target,
+        host: live.clone(),
+        policy: input.policy,
+        question: asker,
+        ownerWords: input.ownerWords,
+        profile: input.profile,
+    }));
+    live.approval.set(Arc::downgrade(&approval)).ok();
+    Ok(OpenedCatalog {
+        descriptors: tools.descriptors(),
+        tools,
+        approval,
+        live,
+    })
+}
+pub(crate) use discovery::{SingleProbe, singleDescriptors};
+
+fn filterAllowed(snapshot: &mut ToolSnapshot, allowed: Option<&[String]>) {
+    if let Some(names) = allowed {
+        snapshot
+            .tools
+            .retain(|tool| names.iter().any(|n| n == tool.name()));
+    }
+}

@@ -1,12 +1,10 @@
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::{group::Group, layout::Layout, window};
+use crate::{group::Group, layout::Layout, native::Native, window};
 use coda_core::{
-    desktopAccount::{
-        DesktopAccountAuthority, DesktopAccountConfig, RelayAgent, proxy as accountProxy,
-    },
+    desktopAccount::{RelayAgent, proxy as accountProxy},
     lanTls::{self as lanTls, LanTlsManager},
     lease::{LeaseOutcome, Leases},
-    offlineProviders::{OfflineProviderProxy, ProxyConfig},
+    offlineProviders::OfflineProviderProxy,
     storage::StorageError,
     storageProxy,
     supervisor::{
@@ -35,16 +33,8 @@ use tauri::{AppHandle, Manager};
 
 const controlWriterQueueCapacity: usize = 256;
 const controlLineRetainBytes: usize = 64 * 1024;
-const defaultAccountOrigin: &str = "https://auth.codabot.app";
-const defaultGatewayOrigin: &str = "https://gateway.codabot.app";
-const defaultWorkbenchOrigin: &str = "https://web.codabot.app";
 
 type StdinSender = tauri::async_runtime::Sender<Vec<u8>>;
-
-/// N1-D 工具桥只在开发构建且显式设置 `CODA_N1_TOOL_BRIDGE=1` 时启用；G 切流前产品默认路径不经此通道。
-fn legacyToolBridgeEnabled() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("CODA_N1_TOOL_BRIDGE").is_some_and(|v| v == "1")
-}
 
 fn encodeFrame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let mut payload = serde_json::to_vec(message)?;
@@ -164,26 +154,6 @@ fn handleWorkspaceLease(frame: &Value) -> Option<Value> {
     Some(answer)
 }
 
-fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
-    if let Ok(runtimeVal) = std::env::var(envName) {
-        let trimmed = runtimeVal.trim();
-        return if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        };
-    }
-    if let Some(bakedVal) = baked {
-        let trimmed = bakedVal.trim();
-        return if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        };
-    }
-    Some(fallback.to_owned())
-}
-
 struct SupervisorControl {
     state: SupervisorState,
     generationId: u64,
@@ -219,6 +189,7 @@ pub struct Backend {
     resources: Mutex<GenerationResources>,
     kernel: Mutex<Option<crate::kernel::Generation>>,
     pub(crate) toolBridge: Arc<coda_runtime::bridge::ToolBridge>,
+    native: Mutex<Option<Native>>,
     gateway: Mutex<GatewayHost>,
     activePid: AtomicU32,
 }
@@ -236,6 +207,7 @@ impl Backend {
             resources: Mutex::new(GenerationResources::default()),
             kernel: Mutex::new(None),
             toolBridge: coda_runtime::bridge::ToolBridge::new(),
+            native: Mutex::default(),
             gateway: Mutex::new(GatewayHost::new()),
             activePid: AtomicU32::new(0),
         }
@@ -250,7 +222,54 @@ impl Backend {
             sup.restartTracker.reset();
             sup.layout = Some(cloneLayout(&layout));
         }
-        self.spawnGeneration(app, &layout)
+        let native = Native::start(
+            app,
+            &layout,
+            self.toolBridge.clone(),
+            &mut self.gateway.lock().unwrap(),
+        )?;
+        *self.native.lock().unwrap() = Some(native);
+        if let Err(error) = self.spawnGeneration(app, &layout) {
+            let updater = app.state::<crate::update::Updater>();
+            if updater.has_transaction() || updater.is_recovering() {
+                return Err(error);
+            }
+            eprintln!("桌面兼容服务无法启动：{error}");
+            self.showDetached(app)?;
+            let id = self.supervisor.lock().unwrap().generationId;
+            self.handleRestartSpawnFailure(app, id);
+        }
+        Ok(())
+    }
+
+    fn showDetached(&self, app: &AppHandle) -> io::Result<()> {
+        if app.state::<window::Navigation>().port() != 0 {
+            return Ok(());
+        }
+        let port = self
+            .gateway
+            .lock()
+            .unwrap()
+            .port()
+            .ok_or_else(|| io::Error::other("桌面入口未启动"))?;
+        let remote = self
+            .native
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|n| *n.device.read() != coda_core::gateway::ExecutionDevice::Local);
+        window::event(
+            app,
+            window::Event::Navigate {
+                port,
+                remote,
+                open: "打开 Coda Bot".into(),
+                quit: "退出 Coda Bot".into(),
+            },
+        )
+        .map_err(io::Error::other)?;
+        app.state::<window::splash::Splash>().finish(app);
+        Ok(())
     }
 
     fn spawnGeneration(&self, app: &AppHandle, layout: &Layout) -> io::Result<()> {
@@ -258,45 +277,30 @@ impl Backend {
         if generation.is_some() {
             return Err(io::Error::other("先前的桌面服務尚未退出"));
         }
+        let bun = layout
+            .bun
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "缺少桌面兼容服务"))?;
         let rtHandle = tauri::async_runtime::handle();
         let tokioHandle = rtHandle.inner();
-        let publicPort = self.gateway.lock().unwrap().ensureStarted(tokioHandle)?;
-
+        let publicPort = self
+            .gateway
+            .lock()
+            .unwrap()
+            .port()
+            .ok_or_else(|| io::Error::other("桌面入口未启动"))?;
+        let native = self
+            .native
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
         let internalAuthToken = generateInternalAuthToken()?;
         let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
-        let ssoOrigin = resolveServiceOrigin(
-            "CODA_DESKTOP_ACCOUNT_ORIGIN",
-            option_env!("CODA_DESKTOP_ACCOUNT_ORIGIN"),
-            defaultAccountOrigin,
-        );
-        let gatewayOrigin = resolveServiceOrigin(
-            "CODA_DESKTOP_GATEWAY_ORIGIN",
-            option_env!("CODA_DESKTOP_GATEWAY_ORIGIN"),
-            defaultGatewayOrigin,
-        );
-        let workbenchOrigin = resolveServiceOrigin(
-            "CODA_DESKTOP_WORKBENCH_ORIGIN",
-            option_env!("CODA_DESKTOP_WORKBENCH_ORIGIN"),
-            defaultWorkbenchOrigin,
-        );
-
-        let accountBundle = match ssoOrigin {
-            Some(sso) => {
-                let authority = DesktopAccountAuthority::new(DesktopAccountConfig {
-                    dataDir: roots.data.clone(),
-                    isolatedDataDir: isolatedVaultProfile,
-                    ssoOrigin: sso,
-                    gatewayOrigin,
-                    workbenchOrigin,
-                })
-                .map_err(|err| {
-                    io::Error::other(format!("無法初始化桌面帳號權威：{}", err.code()))
-                })?;
-                let relayAgent = RelayAgent::new(Arc::clone(&authority));
-                Some((authority, relayAgent))
-            }
-            None => None,
-        };
+        let accountBundle = native.account.clone().map(|a| {
+            let relay = RelayAgent::new(a.clone());
+            (a, relay)
+        });
         let accountEnabled = accountBundle.is_some();
 
         let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
@@ -309,11 +313,11 @@ impl Backend {
         let kernel = crate::kernel::Generation::default();
         let mountKernel = kernel.clone();
         let mountLanTls = Arc::clone(&lanTlsManager);
-        let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithExtensions(
-            ProxyConfig {
-                dataDir: roots.data.clone(),
-                isolatedProfile: isolatedVaultProfile,
-            },
+        let legacyTool = self.toolBridge.open();
+        let bridge = self.toolBridge.clone();
+        let id = legacyTool.id().to_owned();
+        let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithStore(
+            native.providers.clone(),
             move |proxyToken, router| {
                 let router = router
                     .merge(storageProxy::router(
@@ -330,11 +334,22 @@ impl Backend {
                 } else {
                     router
                 };
+                let privateRoutes = native.privateRouter(proxyToken.clone(), bridge, id);
+                let memoryRoutes = coda_runtime::desktop::memory::router(
+                    native.memory.clone(),
+                    proxyToken.as_str().to_owned(),
+                );
                 let kernelRoutes = mountKernel.router(router.clone(), proxyToken);
-                router.merge(kernelRoutes)
+                router
+                    .merge(privateRoutes)
+                    .merge(memoryRoutes)
+                    .merge(kernelRoutes)
             },
         ))
-        .map_err(|err| io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code())))?;
+        .map_err(|err| {
+            legacyTool.revoke();
+            io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code()))
+        })?;
 
         let proxyUrl = proxy.baseUrl();
         let proxyToken = proxy.proxyToken().to_owned();
@@ -350,7 +365,7 @@ impl Backend {
             lanTlsManager,
         );
 
-        let mut command = Command::new(&layout.bun);
+        let mut command = Command::new(bun);
         #[cfg(debug_assertions)]
         command
             .env("HOME", roots.data.join("devHome"))
@@ -369,6 +384,7 @@ impl Backend {
             .arg(&layout.install)
             .current_dir(&layout.root)
             .env_remove("CODA_UPDATE_TRANSACTION")
+            .env("CODA_RUST_MEMORY", "1")
             .env("CODA_DATA_DIR", &roots.data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -381,7 +397,8 @@ impl Backend {
         let (mut child, group) = match Group::spawn(&mut command) {
             Ok(pair) => pair,
             Err(err) => {
-                genResources.shutdown(tokioHandle);
+                legacyTool.revoke();
+                genResources.shutdownSidecar(tokioHandle);
                 return Err(err);
             }
         };
@@ -405,8 +422,7 @@ impl Backend {
 
         let key = uuid::Uuid::new_v4().to_string();
         // 每代 Bun 一个工具桥代标识，经 boot 私下交付；新开一代即撤销上一代的桥接项。
-        let legacyTool = legacyToolBridgeEnabled().then(|| self.toolBridge.open());
-        let mut boot = json!({
+        let boot = json!({
             "type": "boot",
             "key": key,
             "pluginHost": 1,
@@ -420,11 +436,10 @@ impl Backend {
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
             "gatewayPort": publicPort,
+            "legacyTool": legacyTool.id(),
         });
-        if let Some(generation) = &legacyTool {
-            boot["legacyTool"] = json!(generation.id());
-        }
         if let Err(error) = encodeFrame(&boot).and_then(|payload| writeRaw(&mut stdin, &payload)) {
+            legacyTool.revoke();
             drop(stdin);
             self.cleanupDeadGeneration(pid);
             return Err(error);
@@ -437,9 +452,7 @@ impl Backend {
         let reply = Arc::downgrade(&input);
         let bridgeReply = Arc::downgrade(&input);
         let heartbeatReply = Arc::downgrade(&input);
-        if let Some(generation) = &legacyTool {
-            generation.connect(Arc::downgrade(&input));
-        }
+        legacyTool.connect(Arc::downgrade(&input));
         *self.input.lock().unwrap() = Some(input);
 
         thread::spawn(move || {
@@ -494,9 +507,7 @@ impl Backend {
                     if let Some(frame) = line.strip_prefix(prefix.as_bytes()) {
                         let frame: Value = serde_json::from_slice(frame)?;
                         if frame.get("type").and_then(Value::as_str) == Some("legacyTool") {
-                            if let Some(generation) = &legacyTool {
-                                generation.receive(frame);
-                            }
+                            legacyTool.receive(frame);
                             continue;
                         }
                         if coda_host::control::Supervisor::isBridgeFrame(&frame) {
@@ -547,10 +558,10 @@ impl Backend {
                         }
                         let mut event: window::Event = serde_json::from_value(frame)?;
                         match &mut event {
-                            window::Event::Navigate { port, .. } if *port != 0 => {
+                            window::Event::Navigate { port, remote, .. } if *port != 0 => {
                                 let publicPort = handle
                                     .state::<Backend>()
-                                    .attachGatewayUpstream(genId, *port)?;
+                                    .attachGatewayUpstream(genId, *port, *remote)?;
                                 *port = publicPort;
                             }
                             window::Event::Update {
@@ -568,9 +579,7 @@ impl Backend {
                 Ok(())
             })();
             // Bun 的输出已关闭：该代在途的桥接调用报结果未知，不重放。
-            if let Some(generation) = &legacyTool {
-                generation.revoke();
-            }
+            legacyTool.revoke();
             let backend = handle.state::<Backend>();
             backend.clearGenerationInput(&reply);
             drop(supervisor);
@@ -676,7 +685,7 @@ impl Backend {
         sup.pendingApplyId = Some(id.to_owned());
     }
 
-    fn attachGatewayUpstream(&self, genId: u64, bunPort: u16) -> io::Result<u16> {
+    fn attachGatewayUpstream(&self, genId: u64, bunPort: u16, remote: bool) -> io::Result<u16> {
         let token = {
             let mut sup = self.supervisor.lock().unwrap();
             if sup.generationId != genId || sup.manualStop || sup.state == SupervisorState::Stopping
@@ -688,7 +697,19 @@ impl Backend {
             }
             sup.internalAuthToken.clone()
         };
-        self.gateway.lock().unwrap().attachUpstream(bunPort, token)
+        let port = self
+            .gateway
+            .lock()
+            .unwrap()
+            .attachUpstream(bunPort, token)?;
+        if let Some(n) = self.native.lock().unwrap().as_ref() {
+            *n.device.write() = if remote {
+                coda_core::gateway::ExecutionDevice::Remote
+            } else {
+                coda_core::gateway::ExecutionDevice::Local
+            };
+        }
+        Ok(port)
     }
 
     fn terminateUnhealthyGeneration(&self, genId: u64) {
@@ -762,6 +783,9 @@ impl Backend {
         self.cleanupDeadGeneration(pid);
 
         if let Some((backoff, Some(layout))) = decision {
+            if let Err(error) = self.showDetached(app) {
+                eprintln!("无法打开原生入口：{error}");
+            }
             eprintln!(
                 "桌面服務異常退出，將在 {}ms 後自動重啟",
                 backoff.as_millis()
@@ -770,9 +794,7 @@ impl Backend {
             return;
         }
 
-        self.shutdownGateway();
-        updater.confirm(false);
-        updater.backend_failed(app);
+        self.onSidecarFailure(app, &updater);
     }
 
     fn scheduleRestart(&self, app: &AppHandle, genId: u64, backoff: Duration, layout: Layout) {
@@ -833,9 +855,19 @@ impl Backend {
             self.scheduleRestart(app, genId, backoff, layout);
             return;
         }
-        self.shutdownAllResources();
-        updater.confirm(false);
-        updater.backend_failed(app);
+        self.onSidecarFailure(app, &updater);
+    }
+
+    fn onSidecarFailure(&self, app: &AppHandle, updater: &crate::update::Updater) {
+        if updater.has_transaction()
+            || updater.is_recovering()
+            || self.supervisor.lock().unwrap().updateHandoffActive
+        {
+            updater.confirm(false);
+            updater.backend_failed(app);
+        } else if let Err(error) = self.showDetached(app) {
+            eprintln!("无法打开原生入口：{error}");
+        }
     }
 
     pub fn send(&self, message: Value) -> io::Result<()> {
@@ -894,7 +926,7 @@ impl Backend {
                 sup.state = SupervisorState::Stopped;
             }
             drop(generation);
-            self.shutdownAllResources();
+            self.shutdownAllResources()?;
             return Ok(false);
         };
         self.drainKernel();
@@ -914,7 +946,7 @@ impl Backend {
             {
                 generation.take();
                 drop(generation);
-                self.shutdownAllResources();
+                self.shutdownAllResources()?;
                 self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
                 return Ok(status.success());
             }
@@ -925,7 +957,7 @@ impl Backend {
         }
         if let Err(err) = group.terminate() {
             drop(generation);
-            self.shutdownAllResources();
+            self.shutdownAllResources()?;
             self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
             return Err(err);
         }
@@ -937,7 +969,7 @@ impl Backend {
                 Ok(None) => false,
                 Err(err) => {
                     drop(generation);
-                    self.shutdownAllResources();
+                    self.shutdownAllResources()?;
                     self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
                     return Err(err);
                 }
@@ -947,7 +979,7 @@ impl Backend {
                     Ok(false) => {
                         generation.take();
                         drop(generation);
-                        self.shutdownAllResources();
+                        self.shutdownAllResources()?;
                         self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
                         return Ok(false);
                     }
@@ -957,7 +989,7 @@ impl Backend {
             }
             if Instant::now() >= deadline {
                 drop(generation);
-                self.shutdownAllResources();
+                self.shutdownAllResources()?;
                 self.supervisor.lock().unwrap().state = SupervisorState::Stopped;
                 return Err(
                     lastActiveErr.unwrap_or_else(|| io::Error::other("未能確認受管程序已全部退出"))
@@ -981,7 +1013,7 @@ impl Backend {
         if let Some(kernel) = self.kernel.lock().unwrap().take() {
             rtHandle.inner().block_on(kernel.shutdown());
         }
-        resources.shutdown(rtHandle.inner());
+        resources.shutdownSidecar(rtHandle.inner());
     }
 
     fn shutdownGateway(&self) {
@@ -989,9 +1021,19 @@ impl Backend {
         self.gateway.lock().unwrap().shutdown(rtHandle.inner());
     }
 
-    fn shutdownAllResources(&self) {
-        self.shutdownGenerationResources();
+    fn shutdownAllResources(&self) -> io::Result<()> {
         self.shutdownGateway();
+        self.shutdownGenerationResources();
+        let mut slot = self.native.lock().unwrap();
+        if let Some(native) = slot.as_ref() {
+            tauri::async_runtime::handle()
+                .inner()
+                .block_on(native.routes.shutdown())
+                .map_err(|e| io::Error::other(e.message))?;
+        }
+        slot.take();
+        Leases::releaseAll();
+        Ok(())
     }
 
     pub fn resume_live(&self) -> bool {

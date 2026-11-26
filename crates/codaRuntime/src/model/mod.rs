@@ -1,6 +1,9 @@
 //! 一次产品回合共享一个绑定。宿主提供可信设备来源和经项目契约验证的清单，
 //! 模型权威自己读取权益、供应商或本机桥接，密钥不参与可序列化的模型描述。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod embedding;
+#[path = "../desktop/reads/models.rs"]
+mod list;
 mod routes;
 
 use anyhow::{Result, ensure};
@@ -71,6 +74,10 @@ pub struct ProviderCatalog {
 pub trait ModelInputs: Send + Sync {
     /// 从当前执行设备、工作区、经完整契约校验的清单和当前会话读取，不能接受请求体声明的主人身份。
     fn current(&self) -> BoxFuture<'_, Result<ModelSelection>>;
+    /// 账号接力仅可使用受信连接所绑定的桌面账号；重新登录后原请求直接撤销。
+    fn relayIdentity(&self) -> Option<(Tenant, String)> {
+        None
+    }
     fn official(&self, upstream: &str) -> CatalogDefaults;
     fn providerCatalog(
         &self,
@@ -192,6 +199,12 @@ pub struct BoundModel {
 }
 
 impl BoundModel {
+    pub fn selectedModel(&self) -> coda_kernel::embedded::Model {
+        coda_kernel::embedded::Model {
+            id: self.description.modelId.clone(),
+            provider: self.selection.customProviderId.clone(),
+        }
+    }
     pub fn description(&self) -> &ModelDescription {
         &self.description
     }

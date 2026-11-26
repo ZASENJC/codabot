@@ -23,12 +23,14 @@ pub enum StreamKind {
 }
 
 #[derive(Clone)]
-pub struct EventWriter(mpsc::Sender<Bytes>);
+pub struct EventWriter(mpsc::Sender<Bytes>, tokio_util::sync::CancellationToken);
 
 impl EventWriter {
     /// 活跃连接有背压。先取得槽位再编码，页面已断开时直接返回。
     pub async fn send(&self, event: &Value) {
-        if let Ok(slot) = self.0.reserve().await {
+        let slot =
+            tokio::select! { biased; _=self.1.cancelled()=>return, slot=self.0.reserve()=>slot };
+        if let Ok(slot) = slot {
             let mut line = event.to_string().into_bytes();
             line.push(b'\n');
             slot.send(Bytes::from(line));
@@ -50,6 +52,14 @@ impl<F: FnOnce()> Drop for OnDrop<F> {
 /// 守卫从创建起就归响应体所有，首次 poll 前被丢弃或在 Pending 时被丢弃均可通知。
 pub fn channel(
     kind: StreamKind,
+    onDrop: impl FnOnce() + Send + 'static,
+) -> (EventWriter, Response) {
+    channelUntil(kind, tokio_util::sync::CancellationToken::new(), onDrop)
+}
+
+pub(crate) fn channelUntil(
+    kind: StreamKind,
+    stop: tokio_util::sync::CancellationToken,
     onDrop: impl FnOnce() + Send + 'static,
 ) -> (EventWriter, Response) {
     let (period, cache) = match kind {
@@ -77,7 +87,7 @@ pub fn channel(
         ("x-accel-buffering", "no"),
     ];
     (
-        EventWriter(writer),
+        EventWriter(writer, stop),
         (headers, Body::from_stream(frames)).into_response(),
     )
 }

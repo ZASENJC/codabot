@@ -22,8 +22,12 @@ pub enum Tag {
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Catalog,
+    Documents,
     Bind,
     Select,
+    TemporaryOwner,
+    Team,
+    TeamEvent,
     Bound,
     Execute,
     Update,

@@ -28,9 +28,9 @@ pub(super) struct Running {
 pub struct SingleRun(pub(super) Arc<Running>);
 
 // 动作 future 被工具分支取消或 panic 时也释放计数；正常路径等待状态帧写出。
-struct ActionGuard(Option<SingleRun>);
+pub struct SingleAction(Option<SingleRun>);
 
-impl Drop for ActionGuard {
+impl Drop for SingleAction {
     fn drop(&mut self) {
         if let Some(run) = self.0.take() {
             tokio::spawn(async move { run.endAction(None).await });
@@ -160,6 +160,17 @@ impl SingleRun {
         F: Future<Output = SingleResult<T>> + Send,
         T: Send,
     {
+        let mut guard = self.enterAction().await?;
+        let result = tokio::select! {
+            biased;
+            _ = self.0.cancel.cancelled() => Err(SingleError::stopped()),
+            result = work => result,
+        };
+        self.endAction(Some(&mut guard)).await;
+        result
+    }
+
+    pub async fn enterAction(&self) -> SingleResult<SingleAction> {
         let mut paused = self.0.paused.subscribe();
         loop {
             {
@@ -177,17 +188,10 @@ impl SingleRun {
                 change = paused.changed() => change.map_err(|_| SingleError::stopped())?,
             }
         }
-        let mut guard = ActionGuard(Some(self.clone()));
-        let result = tokio::select! {
-            biased;
-            _ = self.0.cancel.cancelled() => Err(SingleError::stopped()),
-            result = work => result,
-        };
-        self.endAction(Some(&mut guard)).await;
-        result
+        Ok(SingleAction(Some(self.clone())))
     }
 
-    async fn endAction(&self, guard: Option<&mut ActionGuard>) {
+    async fn endAction(&self, guard: Option<&mut SingleAction>) {
         let mut flow = self.0.flow.lock().await;
         // 领取计数后立刻解除 Drop，避免状态帧背压期间 future 被丢弃而释放两次。
         if let Some(guard) = guard {

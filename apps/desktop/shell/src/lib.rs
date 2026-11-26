@@ -16,6 +16,8 @@ mod kernel;
 #[cfg(desktop)]
 mod layout;
 #[cfg(desktop)]
+mod native;
+#[cfg(desktop)]
 mod page;
 #[cfg(desktop)]
 mod update;

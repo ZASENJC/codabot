@@ -2,6 +2,7 @@ import { t, translateMessage } from "@/lib/i18n";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "@coda/file";
 import { dirname, join } from "node:path";
+import { usesNativeMemory, memoryDocument, memoryNickname } from "./memoryStore";
 import conf from "@/utils/conf";
 import { resolveWorkspacePath, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
 
@@ -54,8 +55,9 @@ function documentError(action: "read" | "save", document: PersonalizationDocumen
   return Object.assign(new Error(action === "read" ? t`读取${label}失败：${message}` : t`保存${label}失败：${message}`, { cause }), { status: err?.status, code: err?.code });
 }
 
-export async function readDocument(document: PersonalizationDocument) {
+export async function readDocument(document: PersonalizationDocument, admin = true) {
   try {
+    if (document === "memory" && usesNativeMemory()) return await memoryDocument(admin);
     return result(await readContent(await documentPath(document)));
   } catch (err) { throw documentError("read", document, err); }
 }
@@ -65,15 +67,17 @@ const nicknameLine = /^\s*称呼\s*[:：]/;
 
 // 替换或清除称呼行，其余记忆原样保留；读取后内容被改动时由 saveDocument 返回 409。
 export async function saveNickname(nickname: string) {
+  if (usesNativeMemory()) return memoryNickname(nickname);
   const current = await readDocument("memory");
   const rest = current.content.split("\n").filter(line => !nicknameLine.test(line)).join("\n").replace(/^(?:[ \t]*\r?\n)+/, "");
   return saveDocument("memory", [nickname && `称呼：${nickname}`, rest].filter(Boolean).join("\n"), current.revision);
 }
 
-export async function saveDocument(document: PersonalizationDocument, content: string, revision: string) {
+export async function saveDocument(document: PersonalizationDocument, content: string, revision: string, admin = true) {
   try {
     content = content.replace(/^\uFEFF/, "");
     if (content.length > maxDocumentLength) throw Object.assign(new Error(t`个性化文档不能超过 ${maxDocumentLength} 个字符`), { status: 413 });
+    if (document === "memory" && usesNativeMemory()) return await memoryDocument(admin, content, revision);
     const path = await documentPath(document);
     return await withWorkspaceFileLock([path], async () => {
       const current = result(await readContent(path));
