@@ -29,6 +29,7 @@
     "apps/desktop/server": {
       "name": "@coda/server",
       "dependencies": {
+        "@anthropic-ai/sdk": "0.129.0",
         "@breezystack/lamejs": "^1.2.7",
         "@coda/agent-kernel": "workspace:*",
         "@coda/bot": "workspace:*",
@@ -63,6 +64,7 @@
         "fflate": "^0.8.3",
         "ignore": "7.0.8",
         "morgan": "^1.12.1",
+        "openai": "7.19.0",
         "selfsigned": "5.5.0",
         "wavefile": "^11.0.0",
         "yaml": "2.9.0",

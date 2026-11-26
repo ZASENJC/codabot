@@ -2,7 +2,7 @@ import { createAssistantMessageEventStream, InMemoryCredentialStore, type Assist
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { HostModelBinding, HostModelDescription } from "@coda/agent-kernel";
 import { sdkThinkingLevel } from "@coda/contracts/modelReasoning";
-import { openAiCompat, openAiResponsesCompat } from "./http";
+import { openAiCompat, openAiResponsesCompat } from "@/utils/ai/modelCompat";
 
 type Protocol = HostModelDescription["protocol"];
 

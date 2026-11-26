@@ -3,7 +3,8 @@ import type { AiAssistantMessage } from "@coda/contracts/ai";
 import { createAiEventStream } from "@coda/server-kit/ai";
 
 export { lookupOfficialModel, preferredOpenAiProtocol, sessionThinkingLevel } from "@/utils/ai/modelCatalog";
-export { normalizeModelContext, streamAi, streamAnthropicAi, streamCompletionsAi, streamResponsesAi } from "./pi/http";
+export { normalizeModelContext } from "@/utils/ai/driverContext";
+export { streamAi, streamAnthropicAi, streamCompletionsAi, streamResponsesAi } from "@/utils/ai/modelDrivers";
 
 // 桌面宿主的 SSE 只传 text/reasoning/error/done；最终消息保留供应商签名、用量与工具调用。
 export function readModelResponse(
