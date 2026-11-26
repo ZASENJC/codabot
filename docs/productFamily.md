@@ -209,6 +209,10 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 **宿主历史与压缩估算（2026-11-26）。** Coda 持有历史树、选中分支、模型和思考档位。旧格式的转换与审计在 `legacyPi/`。pi 适配器从宿主取得视图并写回新增条目，codacli 的磁盘与内存回灌直接更新宿主历史。压缩预留为 16,384 token，估算按消息分别向上取整，有效助手用量只沿用到当前分支的压缩或上下文编辑边界。主对话副本在原压缩点的宿主与 pi 1.5.0 结果均为 69,369。隔离 `/api/bot` 的两种内核各完成新建、续写、显式压缩和重开，共 12 次本机模拟模型请求。
 
+桌面 Bun 的模型调用经 `agent/kernel/modelTransport.ts` 和 `utils/ai/modelDrivers.ts` 接入 Chat Completions、Responses、Messages。pi 会话通过 `binding.stream` 使用同一入口，压缩、记忆整理和工作台继续使用既有宿主路由、预算、重试与用量回调。Tauri 内核自身生成仍由 Rust 传输执行。
+
+协议客户端为先前锁定的 `openai@7.19.0`（Apache-2.0）和 `@anthropic-ai/sdk@0.129.0`（MIT），现由桌面 Server 直接依赖。SDK 使用宿主注入的 fetch、原有超时和零次 SDK 重试，拒绝重定向。Messages 使用 OAuth 时以 Coda 身份发送；旧驱动附加的官方 CLI 身份、专用 beta、系统提示与工具名称是目前已知的请求差异。
+
 **前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
 
 **Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `b64bbbcc75ae1fdf660b02f26086570f9628a26e`。该提交提供回合内插话、逐请求工具声明和生成预检前的压缩决策。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
@@ -306,8 +310,23 @@ macOS 与 Windows 用同一提交 `b36474dd` 对照文件工具。五份模型�
 
 ### 7.4 M4：替换 pi
 
-历史、旧格式转换及压缩估算已解除对 pi 包的依赖。当前仍默认使用 pi，模型和文件工具的依赖清理、整合后的移包验证分别验收。
-文件工具已移出 pi 适配器。切默认前仍须整体验证移除 pi 包后的宿主运行路径。
+历史与压缩估算、文件与终端工具、模型协议驱动与官方模型目录都已移出 pi 适配器，由宿主自有实现。当前仍默认使用 pi；切默认前须在删除 pi 包的临时工作树里整体验证宿主运行路径。
+
+桌面宿主的官方聊天模型目录在 `utils/ai/modelData.ts`。数据取自 pi-ai 1.5.0 的 `dist/providers/*.models.js` 中 openai、openai-codex、anthropic、google、deepseek、xai、mistral、moonshotai、zai、minimax、xiaomi、qwen-token-plan 聊天表。按原顺序去重，仅保留可被查询的 160 个精确 ID、上下文窗口、最大输出、有效思考档位和原协议偏好。更新时保留旧 ID，按精确声明添加。未知 ID 的协议探测顺序沿用原实现。
+
+<details><summary>模型目录摘录许可（MIT）</summary>
+
+Copyright (c) 2025 Mario Zechner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+[上游 v1.5.0 许可](https://github.com/earendil-works/pi/blob/v1.5.0/LICENSE)
+
+</details>
 
 1. 默认启用 codacli，pi 适配器保留一个版本作为回退。
 2. 下一个版本删除 pi 适配器与 `@earendil-works/pi-*` 依赖，同时结束节点 UMD 的 `legacyNodeAi` 过渡期。

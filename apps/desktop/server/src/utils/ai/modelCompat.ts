@@ -1,0 +1,43 @@
+import type { AiOpenAiCompletionsCompat, AiOpenAiResponsesCompat } from "@coda/contracts/ai";
+
+export const openAiCompat: AiOpenAiCompletionsCompat = {
+  supportsStore: false,
+  supportsDeveloperRole: true,
+  supportsReasoningEffort: false,
+  supportsUsageInStreaming: true,
+  supportsFinishReason: true,
+  maxTokensField: "max_tokens",
+  requiresToolResultName: false,
+  requiresAssistantAfterToolResult: false,
+  requiresThinkingAsText: false,
+  requiresReasoningContentOnAssistantMessages: false,
+  thinkingFormat: "openai",
+  openRouterRouting: {},
+  vercelGatewayRouting: {},
+  chatTemplateKwargs: {},
+  chatTemplateArgs: {},
+  zaiToolStream: false,
+  supportsThinkingTokenBudget: false,
+  thinkingTokenBudgetField: undefined,
+  supportsStrictMode: false,
+  supportsOpenAIGrammarTools: false,
+  cacheControlFormat: undefined,
+  sendSessionAffinityHeaders: false,
+  sessionAffinityFormat: "openai",
+  supportsLongCacheRetention: false,
+  vllmPriority: undefined,
+};
+
+export const openAiResponsesCompat: AiOpenAiResponsesCompat = {
+  supportsDeveloperRole: true,
+  supportsMidConvoSystemMessages: false,
+  sessionAffinityFormat: "openai",
+  supportsLongCacheRetention: false,
+  supportsStrictMode: false,
+  supportsOpenAIGrammarTools: false,
+  supportsAdditionalTools: false,
+  supportsToolSearch: false,
+  supportsExplicitPromptCacheMode: false,
+  supportsMidConvoEffort: false,
+  supportsMaxOutputTokens: true,
+};

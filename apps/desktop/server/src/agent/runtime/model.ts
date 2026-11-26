@@ -1,5 +1,5 @@
 import type { HostModelBinding, HostModelDescription, HostKernelRoute } from "@coda/agent-kernel";
-import { sessionThinkingLevel } from "@/agent/kernel/modelTransport";
+import { sessionThinkingLevel } from "@/utils/ai/modelCatalog";
 import type { ModelRetryUpdate } from "@/utils/ai";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { magpieProviderId, resolveMagpieTextModel } from "@/utils/desktop/magpieBridge";
