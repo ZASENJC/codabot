@@ -80,7 +80,7 @@ pub fn parseAnswerBody(body: &Value) -> Result<(String, String, AnswerInput), Tu
 }
 
 /// zod 的 uuid 格式：8-4-4-4-12 位十六进制，版本 1–8、RFC 变体，另接受全 0 与全 f。
-fn validUuid(text: &str) -> bool {
+pub(crate) fn validUuid(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() != 36 {
         return false;
@@ -110,7 +110,7 @@ fn jsText(value: &Value) -> String {
 }
 
 /// 按发问时的原始声明校验回答，对应 answerQuestion 的授权卡、模型选择卡、表单与自由回答四支。
-pub(super) fn resolveAnswer(card: &Value, input: &AnswerInput) -> Result<Value, TurnError> {
+pub(crate) fn resolveAnswer(card: &Value, input: &AnswerInput) -> Result<Value, TurnError> {
     let options: Vec<&str> = card
         .get("options")
         .and_then(Value::as_array)

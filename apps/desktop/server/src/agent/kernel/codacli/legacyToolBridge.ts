@@ -3,8 +3,11 @@ import { isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { HostToolDefinition, HostToolExecutionContext, HostToolResult } from "@coda/agent-kernel";
+import { registerTemporaryOwner, closeTemporaryOwner } from "@/utils/browser/temporaryOwners";
+import { onOpenDocuments } from "@/utils/mcp/control";
 import { bindWorkDocuments, checkedCanvasArgs } from "./pageBinding";
 import type { CanvasContext, CanvasInfo, QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
+import { addCollabTools, collabSchema, addPrivateTeamTools, runTeamControl, teamControl } from "@/utils/bot/teamControl";
 import { createAgentTools } from "@/agent/tools";
 import { canvasInfoSchema } from "@/agent/bridge/canvas";
 import { getToolLifecycleSignal, listTools } from "@/utils/plugins/tools";
@@ -31,14 +34,21 @@ const envelopeSchema = z.strictObject({
 type Envelope = z.output<typeof envelopeSchema>;
 const nonEmpty = ident.min(1);
 const bindingSchema = z.strictObject({
+  collab: collabSchema.optional(),
+  team: z.strictObject({name: nonEmpty, member: nonEmpty}).optional(),
   cwd: z.string().min(1).max(4096).refine(isAbsolute, "工作目录必须是绝对路径"),
   protectedPaths: z.array(z.string().min(1).max(4096)).max(1024),
   botStoreId: nonEmpty.nullable(), botWorkspace: z.string().min(1).max(4096).nullable(),
-  restricted: z.boolean(), localClient: z.boolean(), includeMcp: z.boolean(), question: z.boolean(),
+  workspaceAvailable: z.boolean().optional(), restricted: z.boolean(), localClient: z.boolean(), includeMcp: z.boolean(), question: z.boolean(),
   connectionId: z.uuid().optional(), canvas: canvasInfoSchema.nullable(), documents: z.boolean(), sessionId: nonEmpty, runId: nonEmpty, modelId: nonEmpty.nullable(),
 });
 type Binding = z.output<typeof bindingSchema>;
 const bodySchemas = {
+  team: teamControl,
+  temporaryOwner: z.discriminatedUnion("action", [
+    z.strictObject({action:z.literal("open"),sessionId:z.uuid(),historyId:z.uuid(),directory:z.string().min(1).max(4096).refine(isAbsolute),source:z.string().min(1).max(4096),lease:z.string().nullable(),localOwner:z.boolean()}),
+    z.strictObject({action:z.literal("close"),sessionId:z.uuid()}),
+  ]),
   bind: z.strictObject({ contextId: nonEmpty, binding: bindingSchema, catalogRevision: z.int().positive() }),
   select: z.strictObject({contextId:nonEmpty, catalogRevision:z.int().positive(), names:z.array(nonEmpty)}),
   execute: z.strictObject({ contextId: nonEmpty, catalogRevision: z.int().positive(), toolName: nonEmpty,
@@ -67,7 +77,9 @@ const legacyFailure = (code: string, message: string, outcome: "notStarted" | "u
 
 export function attachLegacyToolBridge(send: (message: object) => void, generation: string) {
   const contexts = new Map<string, Context>();
+  const temporaryOwners = new Set<string>();
   const inflight = new Map<string, Inflight>();
+  const teamCalls = new Map<string, AbortController>();
   let lastExecute = 0;
   const interactions = new Map<string, Interaction>();
   const assemblies = new Map<string, Assembly>();
@@ -157,6 +169,7 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       if (contexts.get(contextId) === slot) { contexts.delete(contextId); slot.released = true; reject("bindTimeout", "工具绑定超时"); }
     }, 15_000);
     let tools: Map<string, HostToolDefinition & { pluginName?: string }>;
+    const teamOrigins = new Map<string, string>();
     try {
       if (await refreshCatalog() !== body.catalogRevision) throw new Error("插件目录已变更");
       const canvas: CanvasContext | undefined = binding.canvas ? {
@@ -177,13 +190,15 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       const bindDocuments = !binding.botStoreId ? bindWorkDocuments(binding.connectionId, binding.cwd) : undefined;
       const list = await createAgentTools(binding.cwd, canvas, question, binding.includeMcp, binding.protectedPaths,
         binding.botStoreId ?? undefined, {
-          restricted: binding.restricted, localClient: binding.localClient, botWorkspace: binding.botWorkspace ?? undefined,
+          workspaceAvailable: binding.workspaceAvailable, restricted: binding.restricted, localClient: binding.localClient, botWorkspace: binding.botWorkspace ?? undefined,
           modelId: binding.modelId ?? undefined, connectionId: binding.connectionId,
           onPluginInstalled: async item => { if (item.kind === "tool") await refreshCatalog(); },
           ...(binding.documents ? { callDocument: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
             interact("workbench", contextId, { directory, name, args }, signal) } : {}),
         });
       tools = new Map(list.filter(tool => !bridgeExcluded.has(tool.name)).flatMap(tool => bindDocuments ? bindDocuments(tool) : [tool]).map(tool => [tool.name, tool]));
+      if (binding.collab) await addCollabTools(binding, question, tools);
+      if (binding.team) await addPrivateTeamTools(binding, canvas, tools, teamOrigins);
       if (await refreshCatalog() !== body.catalogRevision) throw new Error("插件目录已变更");
     } catch (cause) {
       if (contexts.get(contextId) === slot) contexts.delete(contextId);
@@ -199,7 +214,7 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       const plain = toolDescriptors(tools, new Set(tools.keys()));
       descriptors = plain.map(item => {
         const tool = tools.get(item.name)!;
-        const origin = tool.pluginName ? `plugin:${tool.pluginName}` : item.name.startsWith("mcp_") ? "externalMcp" : "host";
+        const origin = teamOrigins.has(item.name) ? `teamPlugin:${teamOrigins.get(item.name)}` : tool.pluginName ? `plugin:${tool.pluginName}` : item.name.startsWith("mcp_") ? "externalMcp" : "host";
         const rules = [...new Set((tool.promptGuidelines ?? []).map(rule => rule.trim()).filter(Boolean))];
         return { ...item, label: tool.label, origin, rules };
       });
@@ -349,16 +364,40 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       lastExecute = serial;
     } else if (kind === "cancel" || kind === "answer") {
       if (!entry || !sameIds(entry.ids, frame) || (kind === "cancel" && frame.seq !== Number.MAX_SAFE_INTEGER)) return;
-    } else if (frame.seq !== 0 || frame.toolCallId || frame.runId || frame.sessionId || (kind === "bind" || kind === "select") !== Boolean(frame.requestId)) return;
+    } else if (frame.seq !== 0 || frame.toolCallId || frame.runId || frame.sessionId || (kind === "team" || kind === "bind" || kind === "select" || kind === "temporaryOwner") !== Boolean(frame.requestId)) return;
     const raw = assemble(frame);
     const parsed = raw instanceof Error ? undefined : bodySchemas[kind].safeParse(raw);
-    const startable = kind === "bind" || kind === "select" || kind === "execute";
+    const startable = kind === "team" || kind === "bind" || kind === "select" || kind === "temporaryOwner" || kind === "execute";
     if (!parsed?.success) {
       const message = raw instanceof Error ? raw.message : "工具桥帧内容无效";
       if (startable && frame.requestId && !inflight.has(frame.requestId)) {
         try { emit("error", idsOf(frame), 1, legacyFailure("protocolError", message, "notStarted")); }
         catch (cause) { console.error("工具桥错误发送失败", cause); }
       } else console.error("工具桥丢弃无效帧", kind, message);
+      return;
+    }
+    if (kind === "team") {
+      if (teamCalls.has(frame.requestId)) return;
+      const controller = new AbortController();
+      teamCalls.set(frame.requestId, controller);
+      void runTeamControl(parsed.data as z.output<typeof teamControl>, controller.signal, event => emit("teamEvent", idsOf(frame), 0, event))
+        .then(value => emit("bound", idsOf(frame), 1, { value }))
+        .catch(error => emit("error", idsOf(frame), 1, legacyFailure("team", error instanceof Error ? error.message : "团队调用失败", "unknown")))
+        .finally(() => teamCalls.delete(frame.requestId));
+      return;
+    }
+    if (kind === "temporaryOwner") {
+      const owner = parsed.data as z.output<typeof bodySchemas.temporaryOwner>;
+      void (async () => {
+        if (owner.action === "open") {
+          registerTemporaryOwner(owner);
+          temporaryOwners.add(owner.sessionId);
+        } else if (temporaryOwners.has(owner.sessionId)) {
+          await closeTemporaryOwner(owner.sessionId);
+          temporaryOwners.delete(owner.sessionId);
+        }
+        emit("bound", idsOf(frame), 1, {contextId:owner.sessionId, revision:1});
+      })().catch(() => emit("error", idsOf(frame), 1, legacyFailure("browserOwner", "临时浏览器归属更新失败", "unknown")));
       return;
     }
     if (kind === "execute") {
@@ -386,6 +425,7 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
     }
     if (kind === "release") {
       const { contextId } = parsed.data as z.output<typeof bodySchemas.release>;
+      teamCalls.get(contextId)?.abort();
       const context = contexts.get(contextId);
       if (context && "pending" in context) context.released = true;
       contexts.delete(contextId);
@@ -398,6 +438,7 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
     interaction.settle("error" in answer ? new Error(answer.error || "交互失败") : { value: answer.value });
   }
 
+  const stopDocuments = onOpenDocuments(paths => emit("documents", { sessionId: "", runId: "", requestId: "", toolCallId: "" }, 0, { paths }));
   void refreshCatalog().catch(cause => console.error("工具桥目录发送失败", cause));
 
   return {
@@ -413,9 +454,14 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
     close() {
       if (closed) return;
       closed = true;
+      stopDocuments();
       for (const entry of inflight.values()) cancelEntry(entry, "工具桥已关闭");
       for (const context of contexts.values()) if ("pending" in context) context.released = true;
       contexts.clear();
+      for (const call of teamCalls.values()) call.abort();
+      teamCalls.clear();
+      for (const id of temporaryOwners) void closeTemporaryOwner(id).catch(cause => console.error("临时浏览器关闭失败", cause));
+      temporaryOwners.clear();
       for (const assembly of assemblies.values()) clearTimeout(assembly.timer);
       assemblies.clear();
     },

@@ -94,7 +94,7 @@ impl MemoryStore {
         Ok(self.lock()?.db()?.query_row("select count(*), sum(case when embeddingModel = ? then 1 else 0 end) from memories where invalidAt is null", [model], |r| Ok(EmbeddingStats {total:r.get(0)?, indexed:r.get(1)?}))?)
     }
 
-    fn pending(&self, model: &str) -> MemoryResult<(u64, Vec<Pending>)> {
+    pub(super) fn pending(&self, model: &str) -> MemoryResult<(u64, Vec<Pending>)> {
         let state = self.lock()?;
         let generation = state.settings.generation;
         if !state.settings.enabled

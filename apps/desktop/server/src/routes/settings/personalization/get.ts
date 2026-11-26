@@ -13,5 +13,5 @@ export default router.get("/", validateFields({ document: z.enum(u.personalizati
   const document = req.query.document as PersonalizationDocument;
   const content = await u.personalization.readDocument(document);
   // 记忆另带记忆库里的有效条目数，删除本地记忆时据此判断是否还有内容。
-  res.json(success(document === "memory" ? { ...content, entries: u.memoryStore.countMemories() } : content));
+  res.json(success(document === "memory" ? { ...content, entries: await u.memoryStore.countMemories() } : content));
 });

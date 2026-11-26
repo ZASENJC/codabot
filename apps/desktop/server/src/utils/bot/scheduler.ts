@@ -2,6 +2,7 @@ import { join, resolve } from "node:path";
 import { readFile, realpath, stat } from "@coda/file";
 import { readHistoryRows } from "@/agent/kernel/historyRows";
 import { memoryHistory } from "@/agent/kernel/history";
+import { backgroundRequestId } from "./backgroundTurn";
 import { stripThinkingChain, type BotSender } from "@coda/bot";
 import { modelThinkingLevels, type ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { isWithin, normalizeWorkspacePath, resolveWorkspacePath } from "@coda/server-kit/files";
@@ -517,6 +518,7 @@ function registerQqOfficialInboundBridge() {
             // QQ 消息不是本机页面发起的：主人的消息也不算本机请求，修改型应用管理操作会被拒绝，这里保存的例行任务同样记为非本机。
             localClient: false,
             sessionFileOverride: qqSessionFile,
+            backgroundRequestId: backgroundRequestId(["connector", targetBot.file, qqSessionFile, item.messageId]),
             externalConnector: true,
             ...(item.chatType === "group"
               ? { qqGroup: { pluginName, groupId: item.targetId, groupName: item.groupName } }
@@ -697,6 +699,7 @@ async function fire(file: string, id: string) {
   try {
     const run = () => runBotTurn(home, file, { kind: "timer", name: timer.title, content: timer.prompt, monitor: timer.schedule.kind === "interval" }, {
       modelId: timer.modelId, localClient: timer.localClient,
+      backgroundRequestId: backgroundRequestId(["timer", file, id, lastRunAt]),
       // 旧任务缺少 restricted 记录时按来源判定：非本机创建的任务按受限设备处理，不能借例行任务升级为完整工具。
       restricted: timer.restricted ?? !timer.localClient,
       // ACT: 后台没有请求上下文，只按真实路径解析；打开 Work 的目标仍须在最近项目中（见 harness）。

@@ -95,6 +95,7 @@ pub enum InteractionKind {
 pub type AuthorizeDirectory = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 #[derive(Default)]
 pub struct PageInteractions {
+    pub singleQuestion: Option<Arc<dyn crate::approval::Asker>>,
     pub question: Option<Arc<QuestionChannel>>,
     pub canvas: Option<Arc<PageChannel>>,
     /// G 核实请求有权操作最近工程并返回规范目录。
@@ -121,8 +122,11 @@ impl PageInteractions {
         };
         match kind {
             InteractionKind::Question => {
-                let question = self.question.as_ref().ok_or("此对话没有提问通道")?;
                 let request = body.remove("request").ok_or("无效的提问")?;
+                if let Some(single) = &self.singleQuestion {
+                    return single.ask(permit.toolCallId(), request, cancel).await;
+                }
+                let question = self.question.as_ref().ok_or("此对话没有提问通道")?;
                 if ownerQuestion {
                     let (answer, proof) = question
                         .askOwner(permit.toolCallId(), request, cancel)
@@ -225,6 +229,7 @@ impl CallSlot {
 
 #[derive(Default)]
 struct State {
+    teamEvents: HashMap<String, mpsc::Sender<Value>>,
     calls: HashMap<String, CallSlot>,
     binds: HashMap<String, oneshot::Sender<Result<Value, BridgeError>>>,
     catalog: Option<Catalog>,
@@ -236,6 +241,7 @@ struct State {
 #[derive(Default)]
 pub struct ToolBridge {
     current: Mutex<Option<Arc<Generation>>>,
+    documents: Arc<Mutex<Vec<std::path::PathBuf>>>,
 }
 
 impl ToolBridge {
@@ -244,10 +250,15 @@ impl ToolBridge {
     }
 
     /// 生成新的代标识（写进 boot 帧）并撤销上一代的全部桥接项。
+    pub fn openDocuments(&self) -> Vec<std::path::PathBuf> {
+        self.documents.lock().clone()
+    }
+
     pub fn open(&self) -> Arc<Generation> {
         let generation = Arc::new(Generation {
             id: Uuid::new_v4().to_string(),
             writer: Mutex::default(),
+            documents: self.documents.clone(),
             serial: tokio::sync::Mutex::new(0),
             revoked: CancellationToken::new(),
             state: Mutex::default(),
@@ -269,6 +280,7 @@ impl ToolBridge {
 }
 
 pub struct Generation {
+    documents: Arc<Mutex<Vec<std::path::PathBuf>>>,
     id: String,
     serial: tokio::sync::Mutex<u64>,
     writer: Mutex<Option<Weak<Writer>>>,
@@ -284,6 +296,9 @@ fn nowMs() -> u64 {
 
 fn bridgeOrigin(reg: &crate::tools::Registration) -> Option<String> {
     let name = reg.name();
+    if matches!(name, "messageBot" | "postToGroup" | "waitGroup") {
+        return (reg.source == crate::tools::Source::Host).then(|| "host".to_owned());
+    }
     if matches!(
         name,
         "read"
@@ -306,6 +321,7 @@ fn bridgeOrigin(reg: &crate::tools::Registration) -> Option<String> {
         return None;
     }
     Some(match &reg.source {
+        crate::tools::Source::TeamPlugin(name) => format!("teamPlugin:{name}"),
         Source::Plugin(id) => format!("plugin:{id}"),
         Source::Host => "host".into(),
         Source::ExternalMcp { enabled: true, .. } => "externalMcp".into(),
@@ -402,6 +418,22 @@ impl Generation {
             return;
         }
         let mut state = self.state.lock();
+        if frame.kind == Kind::TeamEvent
+            && frame.seq == 0
+            && frame.sessionId.is_empty()
+            && frame.runId.is_empty()
+            && frame.toolCallId.is_empty()
+        {
+            if let Some(tx) = state.teamEvents.get(&frame.requestId)
+                && tx.try_send(frame.body).is_err()
+            {
+                if let Some(reply) = state.binds.remove(&frame.requestId) {
+                    let _ = reply.send(Err(BridgeError::Unknown("团队事件传输失败".into())));
+                }
+                self.release(&frame.requestId);
+            }
+            return;
+        }
         if let Some(slot) = state.calls.get(&frame.requestId) {
             if slot.terminal.is_none()
                 || frame.sessionId != slot.sessionId
@@ -417,7 +449,9 @@ impl Generation {
             || !frame.runId.is_empty()
             || !frame.toolCallId.is_empty()
             || !(state.binds.contains_key(&frame.requestId) && frame.seq == 1
-                || frame.requestId.is_empty() && frame.seq == 0 && frame.kind == Kind::Catalog)
+                || frame.requestId.is_empty()
+                    && frame.seq == 0
+                    && matches!(frame.kind, Kind::Catalog | Kind::Documents))
         {
             return;
         }
@@ -467,6 +501,24 @@ impl Generation {
             return;
         }
         match frame.kind {
+            Kind::Documents => {
+                if let Some(values) = frame.body["paths"].as_array()
+                    && values.len() <= 16384
+                {
+                    let paths: Option<Vec<_>> = values
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .filter(|p| p.len() <= 32768)
+                                .map(std::path::PathBuf::from)
+                                .filter(|p| p.is_absolute())
+                        })
+                        .collect();
+                    if let Some(paths) = paths {
+                        *self.documents.lock() = paths;
+                    }
+                }
+            }
             Kind::Catalog => {
                 if let (Some(revision), Some(plugins)) = (
                     frame.body["revision"].as_u64(),

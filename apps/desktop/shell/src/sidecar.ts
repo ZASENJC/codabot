@@ -13,6 +13,7 @@ import { attachPluginHostBridges } from "@coda/server/pluginHostBridges";
 import { attachProviderVaultAuthority } from "@coda/server/providerVault";
 import { attachWorkspaceLeaseControl } from "@coda/server/workspaceLease";
 import { t } from "@coda/server-kit/i18n";
+import { nativeRoutes } from "./nativeRoutes";
 import { clipboardPipe } from "./clipboard";
 import { parseProtocolUrl } from "./protocol";
 import saveFile, { selectSaveFile } from "./saveFile";
@@ -64,13 +65,14 @@ const {
   gatewayPort,
   legacyTool,
 } = JSON.parse(boot.value);
-// N1-D 工具桥只在 Rust 为本代下发 UUID 时挂接；其他取值一律视为未启用。
+// 桌面外壳在私有启动握手中交付本代工具桥标识。
 const legacyToolGeneration = typeof legacyTool === "string"
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(legacyTool) ? legacyTool : undefined;
 if (
   type !== "boot"
   || typeof key !== "string"
   || !/^[0-9a-f-]{36}$/.test(key)
+  || !legacyToolGeneration
   || workspaceLease !== 1
   || fileQueue !== 1
   || providerVault !== 1
@@ -177,6 +179,7 @@ if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "stri
 }
 const { createApp } = await import("@coda/server/app");
 const app = await createApp({
+  nativeRoutes: nativeRoutes(providerProxyUrl, providerProxyToken),
   dataDirectory: data, appVersion: info.version, pluginRevision: info.hash, webRoot: resolve(assets, "web"),
   toolsRoot: resolve(assets, "tools"), nodesRoot: resolve(assets, "nodes"), extRoot: resolve(assets, "ext"),
   skillsRoot: fromSource ? resolve(install, "packages/skills") : resolve(assets, "skills"),
@@ -203,7 +206,12 @@ const mcpEntry = fromSource ? resolve(install, "packages/mcp/src/stdio.ts") : re
 connection = await connect(app, data, mcpEntry, navigate, error => {
   console.error("設備連線切換失敗", error);
   process.exit(1);
-}, bindApplyResponse, internalAuthToken, frontend?.middleware);
+}, bindApplyResponse, internalAuthToken, frontend?.middleware, async () => {
+  const reply = await fetch(`${providerProxyUrl}/_control/native/switching`, {
+    method: "POST", headers: { "x-coda-vault-proxy-token": providerProxyToken }, redirect: "error",
+  });
+  if (!reply.ok) throw new Error("桌面连接切换失败");
+});
 cleanup = async () => {
   stopBotScheduler();
   const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true), frontend?.close()]);

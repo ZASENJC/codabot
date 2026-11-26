@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
+import { resolve, isAbsolute } from "node:path";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { isMobileLinkRequest } from "@/utils/mobileLink";
@@ -67,6 +68,26 @@ export function assertControlRequest(req: Request) {
   if (!authorizeMcp(req)) throw Object.assign(new Error("MCP 未开启或访问凭证无效"), { status: 403 });
 }
 
+// 原生文件工具复用页面当前打开的文档保护。仅上报文件名，不传页面正文或工具参数。
+const documentListeners = new Set<() => void>();
+export function onOpenDocuments(listener: (paths: string[]) => void) {
+  const notify = () => {
+    const paths = new Set<string>();
+    for (const { state } of connections.values()) {
+      if (!state.directory || !isAbsolute(state.directory)) continue;
+      const doc = state.document as { selection?: { filePath?: unknown; canvasPath?: unknown } } | undefined;
+      for (const path of [state.canvasId, doc?.selection?.filePath, doc?.selection?.canvasPath]) {
+        if (typeof path === "string" && path && path.length <= 4096) paths.add(resolve(state.directory, path));
+      }
+    }
+    listener([...paths]);
+  };
+  documentListeners.add(notify);
+  notify();
+  return () => documentListeners.delete(notify);
+}
+function publishDocuments() { for (const notify of documentListeners) notify(); }
+
 export function listConnections() {
   return [...connections.values()].map(({ id, state }) => ({ id, state }));
 }
@@ -95,7 +116,7 @@ export function connectControl(id: string, response: Response) {
     clearInterval(heartbeat);
     response.off("close", close);
     socket?.off("close", close);
-    if (connections.get(id) === connection) connections.delete(id);
+    if (connections.get(id) === connection) { connections.delete(id); publishDocuments(); }
     connection.pending?.finish({ error: "Coda Bot 页面已断开，操作已取消" });
   };
   response.once("close", close);
@@ -107,6 +128,7 @@ export function updateControlState(id: string, revision: number, state: ControlS
   if (revision <= connection.revision) return;
   connection.revision = revision;
   connection.state = state;
+  publishDocuments();
 }
 
 export function finishControlCall(connectionId: string, callId: string, result: ControlResult) {
@@ -148,4 +170,5 @@ for (const key of ["settings.mcp.enabled", "settings.mcp.token"] as const) conf.
     connection.response.end();
   }
   connections.clear();
+  publishDocuments();
 });

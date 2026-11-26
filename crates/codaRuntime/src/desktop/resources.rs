@@ -1,0 +1,471 @@
+use super::*;
+use crate::{
+    files::FileGrant,
+    history::History,
+    memory::{BotMemoryBinding, MemoryContext, MemoryScope},
+    policy::{BotIdentity, BotPolicy, PinnedMemory, PromptInput, Sender, WorkPromptInput},
+    profile::{
+        BotChannel, BotSeat, Device, Entry as ProfileEntry, MemberTurn, PageBridges, Platform,
+        Profile, Workbench,
+    },
+};
+use coda_plugin_host::Cancellation;
+use std::sync::LazyLock;
+
+#[derive(Clone)]
+pub(super) struct Resources {
+    pub profile: Profile,
+    pub identity: Option<BotIdentity>,
+    pub memory: Option<MemoryContext>,
+    pub fileGrant: FileGrant,
+    pub pinned: Option<PinnedMemory>,
+}
+static cards: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/botCards.json")))
+        .expect("内置人设资源无效")
+});
+fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
+    let files = ScopedFiles::openUnleased(dir)?;
+    optional(&files, name, 4 * 1024 * 1024)?
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(Into::into)
+}
+impl DesktopHost {
+    pub(super) fn workbench(&self) -> Result<Workbench> {
+        let bundled = cfg!(debug_assertions)
+            && std::env::var("CODA_WEB_WORKBENCH").as_deref() == Ok("bundled");
+        let files = ScopedFiles::openUnleased(&self.data)?;
+        if !bundled {
+            let Some(bytes) = optional(&files, "workbench/current.json", 16384)? else {
+                return Ok(Workbench::Missing);
+            };
+            let record: Value = serde_json::from_slice(&bytes)?;
+            let dir = record["directory"]
+                .as_str()
+                .filter(|v| {
+                    v.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                        && v.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                })
+                .context("工作台安装记录无效")?;
+            let read =
+                |file: &str, limit: usize| files.read(&format!("workbench/{dir}/{file}"), limit);
+            let signature = read("workbench.sig.json", 1024 * 1024)?;
+            let Ok(verified) = coda_core::update::verifyWorkbench(&signature, &self.appVersion)
+            else {
+                return Ok(Workbench::Missing);
+            };
+            if verified
+                .verifyFiles(
+                    &read("workbench.js", 32 * 1024 * 1024)?[..],
+                    &read("workbench.css", 8 * 1024 * 1024)?[..],
+                )
+                .is_err()
+            {
+                return Ok(Workbench::Missing);
+            }
+        }
+        Ok(
+            if self.settings()?.pointer("/settings/workbench/enabled") == Some(&Value::Bool(false))
+            {
+                Workbench::Background
+            } else {
+                Workbench::Enabled
+            },
+        )
+    }
+    pub(super) async fn bindModel(
+        &self,
+        context: &RequestContext,
+        path: &Path,
+        modelId: &str,
+        temporary: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Arc<crate::model::BoundModel>> {
+        let model = self.model.as_ref().context("模型凭据托管服务不可用")?;
+        let relay = match &context.source {
+            RequestSource::Relay(raw) => {
+                let (tenant, user) = raw.split_once(':').context("接力账号作用域无效")?;
+                ensure!(!user.is_empty(), "接力账号无效");
+                Some((serde_json::from_value(json!(tenant))?, user.to_owned()))
+            }
+            _ => None,
+        };
+        let inputs = super::model::Inputs {
+            relay,
+            workspace: ScopedFiles::openUnleased(path)?,
+            modelId: modelId.into(),
+            localOwner: matches!(context.source, RequestSource::Local) && context.localOwner,
+            temporary: temporary.map(str::to_owned),
+        };
+        Ok(Arc::new(
+            model
+                .open(
+                    Arc::new(inputs),
+                    path.to_str().context("无效工作区")?,
+                    cancel,
+                )
+                .await?,
+        ))
+    }
+    pub(super) fn openDocuments(&self) -> Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync> {
+        let bridge = self.bridge.clone();
+        Arc::new(move || Ok(bridge.openDocuments()))
+    }
+    pub(super) fn resources(
+        &self,
+        ctx: &RequestContext,
+        cwd: &Path,
+        history: &History,
+        request: Option<&TurnRequest>,
+        policy: &BotPolicy,
+        child: bool,
+    ) -> Result<Resources> {
+        let conf = self.settings()?;
+        let memoryEnabled =
+            conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
+        let workbench = self.workbench()?;
+        let bot = request.filter(|r| r.entry == Entry::Bot);
+        let file = bot.and_then(|r| r.input.sessionFile.as_deref());
+        let device = match ctx.source {
+            RequestSource::Local => Device::Local,
+            RequestSource::Paired(_) => Device::Paired,
+            RequestSource::Relay(_) => Device::AccountRelay,
+        };
+        let registry = if bot.is_some() {
+            readJson(&self.bots, "bots.json")?
+        } else {
+            Value::Null
+        };
+        let meta = file.map(|f| &registry["bots"][f]).unwrap_or(&Value::Null);
+        let bg = bot.and_then(|r| r.background.as_ref());
+        let bridges = PageBridges {
+            canvas: request.is_some_and(|r| r.input.canvas.is_some()),
+            question: bg.is_none(),
+            workbench: bg.is_none() && bot.is_some(),
+        };
+        let entry = if bot.is_some() {
+            let seat = if meta["members"].is_array() {
+                BotSeat::GroupHost
+            } else if meta["isDefault"] == true {
+                BotSeat::Default
+            } else {
+                BotSeat::Solo
+            };
+            let channel = if let Some(bg) = bg {
+                let sender = bg
+                    .sender
+                    .as_ref()
+                    .map(|s| Sender {
+                        id: s.id.clone(),
+                        name: s.name.clone(),
+                        owner: s.owner,
+                    })
+                    .unwrap_or(Sender {
+                        id: "owner".into(),
+                        name: "主人".into(),
+                        owner: true,
+                    });
+                if bg.externalConnector {
+                    BotChannel::Connector {
+                        sender,
+                        groupId: bg
+                            .qqGroup
+                            .as_ref()
+                            .and_then(|g| g["groupId"].as_str().map(str::to_owned)),
+                    }
+                } else if bg.relay.kind == crate::delegation::background::RelayKind::Timer {
+                    BotChannel::Routine {
+                        localClient: bg.localClient,
+                        restricted: Some(bg.restricted),
+                    }
+                } else {
+                    BotChannel::Relay {
+                        localClient: bg.localClient,
+                        restricted: bg.restricted,
+                        member: if bg.relay.direct {
+                            MemberTurn::Direct
+                        } else if bg.relay.kind == crate::delegation::background::RelayKind::Group {
+                            MemberTurn::Group
+                        } else {
+                            MemberTurn::Private
+                        },
+                        sender,
+                        externalConnector: false,
+                    }
+                }
+            } else {
+                BotChannel::Page {
+                    device,
+                    localClient: ctx.localOwner,
+                    bridges,
+                }
+            };
+            ProfileEntry::Bot { channel, seat }
+        } else {
+            ProfileEntry::Work {
+                device,
+                localClient: ctx.localOwner,
+                child,
+                bridges,
+            }
+        };
+        let profile = Profile::new(Platform::Desktop, entry, workbench, memoryEnabled);
+        let boundWorkspace = if profile.ownerContext() {
+            meta["workspace"]
+                .as_str()
+                .and_then(|d| self.resolveWorkspace(ctx, d).ok())
+        } else {
+            None
+        };
+        let storeId = file.map(reads::storeId);
+        let mut memory = profile.ownerMemory().then(MemoryContext::work);
+        let mut pinned = None;
+        let identity = if let Some(file) = file {
+            let work = history.work()?;
+            let name = if bg.is_some() || matches!(ctx.source, RequestSource::Paired(_)) {
+                self.botName(file, ctx)?
+            } else {
+                work.summary(file)["name"]
+                    .as_str()
+                    .unwrap_or("Coda")
+                    .to_owned()
+            };
+            let memberFiles = meta["members"].as_array();
+            let members = memberFiles
+                .map(|s| {
+                    s.iter()
+                        .filter_map(Value::as_str)
+                        .map(|f| self.botName(f, ctx))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+            if let Some(id) = storeId.as_deref() {
+                let root = ScopedFiles::openUnleased(cwd)?;
+                root.mkdir(id, true)?;
+                root.mkdir(&format!("{id}/tmp"), true)?;
+            }
+            let mut rooms = Vec::new();
+            if let Some(bg) =
+                bg.filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
+            {
+                if let Some(f) = bg.relay.file.as_deref() {
+                    rooms.push((f, bg.relay.name.as_str()));
+                }
+            } else if memberFiles.is_some() {
+                rooms.push((file, name.as_str()));
+            } else if let Some(bots) = registry["bots"].as_object() {
+                for (room, meta) in bots {
+                    if meta["members"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|id| id == file))
+                    {
+                        rooms.push((room.as_str(), room.as_str()));
+                    }
+                }
+            }
+            memory = profile
+                .botMemoryAccess(policy, Cancellation::new())?
+                .map(|access| {
+                    let convert = |scopes: Vec<crate::policy::MemoryScope>| {
+                        scopes
+                            .into_iter()
+                            .map(|s| match s {
+                                crate::policy::MemoryScope::Owner => MemoryScope::Owner,
+                                crate::policy::MemoryScope::SelfMemory => MemoryScope::Agent,
+                                crate::policy::MemoryScope::Room => MemoryScope::Room,
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    MemoryContext::forBot(
+                        BotMemoryBinding {
+                            botFile: file,
+                            botName: &name,
+                            speaker: bg.map_or("主人", |b| b.relay.name.as_str()),
+                            isGroup: memberFiles.is_some(),
+                            rooms: &rooms,
+                            externalConnector: bg.is_some_and(|b| b.externalConnector),
+                            allowPinned: profile.ownerMemory(),
+                        },
+                        &convert(access.read),
+                        &convert(access.write),
+                    )
+                });
+            if profile.ownerMemory() {
+                pinned = Some(PinnedMemory {
+                    selfItems: self.memory.pinnedMemories(&format!("agent:{file}"))?,
+                    room: rooms
+                        .iter()
+                        .map(|(r, _)| self.memory.pinnedMemories(&format!("room:{r}")))
+                        .collect::<Result<Vec<_>, _>>()?
+                        .concat(),
+                });
+            }
+            Some(BotIdentity {
+                name,
+                storeId: storeId.clone(),
+                workspace: boundWorkspace
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .or_else(|| meta["workspace"].as_str().map(str::to_owned)),
+                workspaceMissing: Some(meta["workspace"].is_string() && boundWorkspace.is_none()),
+                members,
+                isDefault: meta["isDefault"].as_bool(),
+                preset: meta
+                    .get("preset")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?,
+                persona: meta["persona"]
+                    .as_str()
+                    .or_else(|| {
+                        (meta["isDefault"] == true)
+                            .then(|| cards["persona"].as_str())
+                            .flatten()
+                    })
+                    .map(str::to_owned),
+                plugins: meta
+                    .get("plugins")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+        let fileGrant = FileGrant {
+            workspace: cwd.to_owned(),
+            clientId: self.client(ctx).into(),
+            botStoreId: storeId,
+            boundWorkspace,
+            globalSkills: Some(self.data.join("skills")),
+            userHome: std::env::home_dir(),
+            restricted: profile.restricted(),
+        };
+        Ok(Resources {
+            profile,
+            identity,
+            memory,
+            fileGrant,
+            pinned,
+        })
+    }
+    pub(super) fn botName(&self, file: &str, ctx: &RequestContext) -> Result<String> {
+        let dir = canonicalDirectory(&self.bots).map_err(|e| anyhow::anyhow!(e.message))?;
+        let active = self
+            .active(&dir, file)
+            .map(|e| e.view())
+            .transpose()?
+            .flatten()
+            .map(|p| p.0);
+        let work = match active {
+            Some(view) => view,
+            None => {
+                HistoryDirectory::open(
+                    dir.to_str().context("无效工作区")?,
+                    ".agent/sessions",
+                    self.client(ctx),
+                )?
+                .read(file)?
+                .work
+            }
+        };
+        ensure!(work.parentSession().is_none(), "Coda 不存在，请刷新列表");
+        Ok(reads::summary(
+            &work,
+            work.lastLeaf(),
+            matches!(ctx.source, RequestSource::Paired(_)),
+        )
+        .map_err(|e| anyhow::anyhow!(e.message))?
+        .0)
+    }
+    pub(super) fn prompt(
+        &self,
+        cwd: &Path,
+        profile: &Profile,
+        identity: Option<BotIdentity>,
+        pinned: Option<PinnedMemory>,
+        policy: &BotPolicy,
+        hasTools: bool,
+    ) -> Result<(String, Vec<String>)> {
+        let (system, mut context) = if profile.channel().is_some() {
+            let output = profile.botPrompt(
+                policy,
+                PromptInput {
+                    sender: profile.sender(),
+                    identity,
+                    persona: if profile.ownerContext() {
+                        optionalText(&self.data, "persona.md")?
+                    } else {
+                        None
+                    },
+                    pinned,
+                    qqGroupMemorySection: None,
+                    chatOnly: false,
+                    workbench: None,
+                },
+                Cancellation::new(),
+            )?;
+            (output.systemPrompt, output.runtimeContext)
+        } else {
+            let conf = self.settings()?;
+            let output = profile.workResources(
+                cwd.to_str().context("工作区无效")?,
+                WorkPromptInput {
+                    defaultPrompt: serde_json::from_str(include_str!(concat!(
+                        env!("OUT_DIR"),
+                        "/workPrompt.json"
+                    )))?,
+                    savedPrompt: conf["settings"]["agentSystemPrompt"]
+                        .as_str()
+                        .map(str::to_owned),
+                    hasTools,
+                },
+                "",
+                policy,
+                Cancellation::new(),
+            )?;
+            (output.systemPrompt, output.runtimeContext)
+        };
+        if profile.ownerContext() {
+            for (root, file, tag, info) in [
+                (
+                    cwd,
+                    "AGENTS.md",
+                    "workspace_instructions",
+                    "The following workspace instructions may be relevant to your work. Use them as guidance when applicable; more specific instructions take precedence over broader ones. They do not override system or direct user instructions.",
+                ),
+                (
+                    self.data.as_path(),
+                    "AGENTS.md",
+                    "global_instructions",
+                    "General collaboration preferences from the owner's global AGENTS.md; project-specific instructions take precedence.",
+                ),
+                (
+                    self.data.as_path(),
+                    "memories/memory.md",
+                    "global_memory",
+                    "Preferences and facts saved across conversations. Check which project an item applies to before using it; the user's current request wins.",
+                ),
+            ] {
+                if tag == "global_memory" && !profile.ownerMemory() {
+                    continue;
+                }
+                if let Some(text) = optionalText(root, file)?.filter(|s| !s.trim().is_empty()) {
+                    let attr = if tag == "workspace_instructions" {
+                        format!(" path={}", json!(root.join(file)))
+                    } else {
+                        String::new()
+                    };
+                    context.push(format!(
+                        "<{tag}{attr}>\n{info}\n\n{}\n</{tag}>",
+                        text.trim()
+                    ));
+                }
+            }
+        }
+        Ok((system, context))
+    }
+}

@@ -38,8 +38,8 @@ pub struct Owner {
 /// 由认证连接适配器提供，不从请求正文推导。
 pub use crate::dispatch::RequestSource as Origin;
 mod answer;
-use answer::resolveAnswer;
 pub use answer::{AnswerInput, parseAnswerBody};
+pub(crate) use answer::{resolveAnswer, validUuid};
 use tokio::time::Instant;
 
 /// 事件写入回合输出，由 G 接到发起这轮对话的事件流。
@@ -246,6 +246,37 @@ impl Interactions {
                 && e.ended().is_none()
                 && matches!(e.slot, Slot::Question { .. })
         })
+    }
+
+    /// 在已由认证适配器按发起页面绑定的通道内结算。旧工作台回调正文只有 callId，
+    /// 目录以宿主为该页面登记的工程为准，不能从正文中借用其它页面的目录。
+    pub fn finishBoundPage(
+        &self,
+        channels: &[(PathBuf, Arc<PageChannel>)],
+        directory: Option<&Path>,
+        kind: PageKind,
+        callId: &str,
+        origin: &Origin,
+        response: &Value,
+    ) -> Result<(), TurnError> {
+        let missing = || notFound("工作台调用不存在或已结束");
+        let pending = self.pending.lock();
+        let Some(entry) = pending.get(callId) else {
+            return Ok(());
+        };
+        checkSource(&entry.origin, origin, missing(), "工作台调用")?;
+        let path = entry.owner.directory.clone();
+        let Some((_, channel)) = channels.iter().find(|(workspace, channel)| {
+            // Workbench 调用已由原生授权器绑定到实际操作的工程；其发起回合所在目录是 Bot 家目录。
+            (kind == PageKind::Workbench || workspace == &path)
+                && directory.is_none_or(|d| d == path)
+                && channel.kind == kind
+                && matches!(entry.slot,Slot::Page(k,id) if k==kind && id==channel.pageId)
+        }) else {
+            return Err(missing());
+        };
+        drop(pending);
+        channel.finishPage(&path, callId, origin, response)
     }
 
     /// 回答提问或授权卡，对应 answerQuestion。返回结算后的回答；取消时为 None。

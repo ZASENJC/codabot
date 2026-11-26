@@ -113,7 +113,7 @@ impl MemoryStore {
         }
         let args = Args::parse(args)?;
         let details = match args.action {
-            Action::Read => self.readDocument()?,
+            Action::Read => self.readDocument(false)?,
             Action::Save | Action::Nickname => {
                 context.key(Some(MemoryScope::Owner)).map_err(|_| {
                     MemoryError::new(
@@ -131,7 +131,7 @@ impl MemoryStore {
                     let (Some(content), Some(revision)) = (args.content, args.revision) else {
                         return Err(bad("保存记忆需要提供 content 和最近读取的 revision"));
                     };
-                    self.saveDocument(&content, &revision, true)?
+                    self.saveDocument(&content, &revision, true, false)?
                 }
             }
             Action::Search => {

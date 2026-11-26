@@ -62,10 +62,12 @@ fn read(files: &ScopedFiles) -> MemoryResult<Document> {
 }
 
 impl MemoryStore {
-    pub(super) fn readDocument(&self) -> MemoryResult<Value> {
+    pub(super) fn readDocument(&self, admin: bool) -> MemoryResult<Value> {
         let state = self.lock()?;
         state.db()?;
-        state.settings.requireEnabled()?;
+        if !admin {
+            state.settings.requireEnabled()?;
+        }
         Ok(read(&self.documents)?.view())
     }
 
@@ -74,10 +76,13 @@ impl MemoryStore {
         next: &str,
         expected: &str,
         checkPinned: bool,
+        admin: bool,
     ) -> MemoryResult<Value> {
         let state = self.lock()?;
         state.db()?;
-        state.settings.requireEnabled()?;
+        if !admin {
+            state.settings.requireEnabled()?;
+        }
         let old = read(&self.documents)?;
         if checkPinned && jsLength(next) > 1500 && jsLength(next) > jsLength(&old.content) {
             return Err(MemoryError::new(
@@ -111,7 +116,7 @@ impl MemoryStore {
     }
 
     pub(super) fn saveNickname(&self, nickname: &str) -> MemoryResult<Value> {
-        let old = self.readDocument()?;
+        let old = self.readDocument(false)?;
         let content = old["content"].as_str().unwrap_or_default();
         let lines: Vec<_> = content
             .split('\n')
@@ -143,6 +148,11 @@ impl MemoryStore {
         .flatten()
         .collect::<Vec<_>>()
         .join("\n");
-        self.saveDocument(&next, old["revision"].as_str().unwrap_or_default(), false)
+        self.saveDocument(
+            &next,
+            old["revision"].as_str().unwrap_or_default(),
+            false,
+            false,
+        )
     }
 }

@@ -1,0 +1,116 @@
+use super::*;
+use crate::interactions::{PageChannel, PageKind};
+
+#[async_trait]
+impl ManagementHost for DesktopHost {
+    fn interactions(&self) -> &Arc<Interactions> {
+        &self.interactions
+    }
+    fn pageChannels(
+        &self,
+        context: &RequestContext,
+        kind: PageKind,
+    ) -> Vec<(PathBuf, Arc<PageChannel>)> {
+        self.runs
+            .lock()
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter_map(|e| e.page(context, kind))
+            .collect()
+    }
+    async fn resolveHistory(
+        &self,
+        context: &RequestContext,
+        directory: &str,
+        action: WorkAction,
+        file: Option<&str>,
+    ) -> Result<HistoryTarget, TurnError> {
+        let workspace = self.resolveWorkspace(context, directory)?;
+        let isHome = dunce::canonicalize(&self.bots).ok().as_ref() == Some(&workspace);
+        let paired = matches!(context.source, RequestSource::Paired(_));
+        let mut subdir = ".agent/sessions";
+        if paired
+            && !isHome
+            && dunce::canonicalize(&self.bots)
+                .ok()
+                .is_some_and(|h| workspace.starts_with(h))
+        {
+            return Err(TurnError::forbidden("共享连接不能访问 Coda 内部目录"));
+        }
+        if isHome && !matches!(context.source, RequestSource::Local) {
+            if matches!(action, WorkAction::Get) {
+                let file = file.ok_or_else(|| TurnError::bad("缺少会话文件"))?;
+                self.botName(file, context).map_err(turnError)?;
+                if paired {
+                    subdir = ".agent/sessions/devices";
+                }
+            } else if paired {
+                return Err(TurnError::forbidden("共享连接不能修改 Coda 内部会话"));
+            }
+        }
+        let dir = if matches!(
+            action,
+            WorkAction::Get | WorkAction::List | WorkAction::Answer | WorkAction::CanvasResult
+        ) {
+            HistoryDirectory::open(
+                workspace
+                    .to_str()
+                    .ok_or_else(|| TurnError::bad("无效工作区"))?,
+                subdir,
+                self.client(context),
+            )
+            .map_err(turnError)?
+        } else {
+            self.history(&workspace, subdir, context)?
+        };
+        Ok(HistoryTarget {
+            workspace,
+            directory: dir,
+            file: file.map(str::to_owned),
+        })
+    }
+    fn activeHistory(
+        &self,
+        target: &HistoryTarget,
+        file: &str,
+    ) -> Result<Option<ActiveHistory>, TurnError> {
+        let rel = target.directory.threadName(file);
+        let Some(exec) = self.active(&target.workspace, &rel) else {
+            return Ok(None);
+        };
+        Ok(exec
+            .view()
+            .map_err(turnError)?
+            .map(|(work, leaf)| ActiveHistory {
+                work,
+                leaf,
+                messages: exec.liveMessages(),
+            }))
+    }
+    fn renameActive(
+        &self,
+        target: &HistoryTarget,
+        file: &str,
+        name: &str,
+    ) -> Result<Option<String>, TurnError> {
+        let rel = target.directory.threadName(file);
+        let Some(writer) = self
+            .active(&target.workspace, &rel)
+            .and_then(|e| e.writer())
+        else {
+            return Ok(None);
+        };
+        writer
+            .append(json!({"type":"session_info","name":name}))
+            .map_err(turnError)?;
+        Ok(Some(name.into()))
+    }
+    fn activeChildren(&self, target: &HistoryTarget) -> HashSet<String> {
+        self.runs
+            .lock()
+            .iter()
+            .filter(|((dir, _), e)| dir == &target.workspace && e.strong_count() > 0)
+            .map(|((_, file), _)| file.clone())
+            .collect()
+    }
+}

@@ -62,7 +62,7 @@ export function createMemoryTool(context: MemoryContext = workContext): HostTool
       signal?.throwIfAborted();
       if (!isMemoryEnabled()) throw new Error("本地记忆已关闭，请遵循用户的设置，不再读取或保存记忆");
       const args = parameters.parse(params);
-      if (args.action === "read") return result(await readDocument("memory"));
+      if (args.action === "read") return result(await readDocument("memory", false));
       if (args.action === "save" || args.action === "nickname") {
         if (!context.write.owner) throw new Error("这一轮不能改主人的置顶记忆；需要时在回复里说明，等主人在对话里让你记");
         if (args.action === "nickname") {
@@ -71,11 +71,11 @@ export function createMemoryTool(context: MemoryContext = workContext): HostTool
         }
         if (args.content === undefined || args.revision === undefined) throw new Error("保存记忆需要提供 content 和最近读取的 revision");
         // 置顶会进每次对话的提示词：变长时不能超过上限，变短（合并、删除）总是允许。
-        const current = await readDocument("memory");
+        const current = await readDocument("memory", false);
         if (args.content.length > pinnedDocumentLength && args.content.length > current.content.length) {
           throw new Error(`置顶记忆最多 ${pinnedDocumentLength} 字，请合并精简，或把不常用的条目用 add 改存进记忆库`);
         }
-        return result(await saveDocument("memory", args.content, args.revision));
+        return result(await saveDocument("memory", args.content, args.revision, false));
       }
       if (args.action === "search") {
         const found = await searchMemoriesHybrid(readable(args.scope), args.query ?? "", signal);
@@ -88,21 +88,21 @@ export function createMemoryTool(context: MemoryContext = workContext): HostTool
         if (!scope) throw new Error(`这一轮只能写这些作用域：${canWrite}`);
         if (!args.content) throw new Error("add 需要提供 content");
         if (args.pinned && args.scope === "owner") throw new Error("主人的置顶记忆在 memory.md 里，用 read 与 save 维护");
-        const added = addMemory({ ...write, scope, content: args.content, pinned: args.pinned });
+        const added = await addMemory({ ...write, scope, content: args.content, pinned: args.pinned });
         indexMemories();
         // 一并返回同作用域里相近的旧条目，方便发现重复或矛盾后用 update / invalidate 处理。
-        const similar = searchMemories([scope], args.content).filter(item => item.id !== added.id).slice(0, 3);
+        const similar = (await searchMemories([scope], args.content)).filter(item => item.id !== added.id).slice(0, 3);
         return result({ added: show(added), similar: similar.map(show) });
       }
       if (!args.id) throw new Error(`${args.action} 需要提供 id，请先 search`);
       if (args.action === "update") {
         if (!args.content) throw new Error("update 需要提供新的 content");
-        const updated = updateMemory(args.id, writable, { ...write, content: args.content });
+        const updated = await updateMemory(args.id, writable, { ...write, content: args.content });
         indexMemories();
         return result({ updated: show(updated) });
       }
       if (!args.reason) throw new Error("invalidate 需要说明 reason");
-      invalidateMemory(args.id, writable, args.reason);
+      await invalidateMemory(args.id, writable, args.reason);
       return result({ invalidated: args.id });
     },
   };
