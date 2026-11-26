@@ -7,8 +7,11 @@
 pub mod context;
 pub mod dispatch;
 pub mod events;
+pub mod files;
+pub mod memory;
 pub mod model;
 pub mod policy;
 pub mod profile;
+pub mod shell;
 pub mod tools;
 pub mod turn;
