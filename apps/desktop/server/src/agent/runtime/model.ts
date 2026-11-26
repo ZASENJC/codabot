@@ -65,7 +65,8 @@ export async function createAgentModel(cwd: string, providerId: string, modelId:
       }
       signal.throwIfAborted();
       return { modelId, protocol: current.protocol, streaming: current.streaming, toolCalls: current.toolCalls,
-        vision: !!custom && "vision" in current && current.vision === true,
+        // ACT: 账号目录没有图像输入声明，沿用 pi 的做法照常发送图片，由上游判断；目录补上声明后改为按声明。
+        vision: custom ? "vision" in current && current.vision === true : true,
         reasoningLevels: modelThinkingLevels(current.reasoningLevels), contextWindow: current.contextWindow, maxOutputTokens: current.maxOutputTokens,
         target: custom ? { kind: "custom", providerId: custom.providerId, deviceAccess: isCloudRelayActive() ? "remote" : "localOwner" }
           : { kind: "online", tenant: account!.tenant, epoch: String(account!.accountEpoch) } };

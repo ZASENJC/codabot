@@ -31,9 +31,7 @@ const requestBudget = 32 * 1024 * 1024;
 const offloadRecord = z.object({ images: z.array(z.string()), thinking: z.array(z.string()) });
 
 export function assertImageRoute(route: ImageRoute) {
-  if (route.target.kind === "online" || !route.vision) throw Object.assign(new Error(route.target.kind === "online"
-    ? "账号模型目录未提供图像输入声明，当前原生账号路由仅接受文字。请移除图片，或在本机选择已声明图像输入的模型。"
-    : "所选模型未声明图像输入能力，请选择支持图片的模型或移除图片。"), { status: 422 });
+  if (!route.vision) throw Object.assign(new Error("所选模型未声明图像输入能力，请选择支持图片的模型或移除图片。"), { status: 422 });
 }
 
 function toolProjections(original: HostHistoryMessage[], projected: HostHistoryMessage[]): ToolProjection[] {
