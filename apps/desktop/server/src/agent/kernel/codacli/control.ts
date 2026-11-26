@@ -27,7 +27,6 @@ export const snapshotResult = z.strictObject({ jsonl: z.string().min(1) });
 const maxFrameBytes = 64 * 1024 * 1024;
 
 export function kernelErrorMessage(code: string, fallback: string): string {
-  if (code === "MODEL_ACCOUNT_VISION") return "账号模型目录尚未声明图像输入能力。请选择已声明支持图像的本机模型，或移除本轮图片。";
   if (code === "COMPACTION_MODEL" || code === "COMPACTION_SUMMARY") return "回合内压缩未能生成摘要，本轮已停止。";
   if (code === "COMPACTION_PREFLIGHT") return "回合内摘要未通过模型预检，请使用更大窗口或手动压缩后继续。";
   if (code === "C3_INVALID_JSON") return "内核收到无法解析的 JSON 数据。";

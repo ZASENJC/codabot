@@ -410,10 +410,6 @@ impl DesktopModelTransport {
             }
             Content::Image { mime_type, data } => {
                 ensure!(
-                    !matches!(self.grant.target, Target::Online { .. }),
-                    crate::KernelError("MODEL_ACCOUNT_VISION")
-                );
-                ensure!(
                     self.grant.vision,
                     crate::KernelError("MODEL_VISION_UNSUPPORTED")
                 );
