@@ -1,9 +1,8 @@
 import { t } from "@coda/server-kit/i18n";
 import { execFile } from "node:child_process";
 import { writeAtomic } from "@coda/file";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
-import { PATHS } from "electrobun/main";
 
 const execFileAsync = promisify(execFile);
 // ACT: 同一桌面进程只显示一个保存对话框；后续若支持多窗口，可按窗口分别加锁。
@@ -28,6 +27,19 @@ on run argv
 end run
 `;
 
+// Windows 的 -STA 对话框和 macOS/Linux 一样，只把用户选定的路径返回给本机 sidecar。
+const windowsDialog = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.SaveFileDialog
+$dialog.FileName = $env:CODA_SAVE_SUGGESTED_NAME
+$dialog.OverwritePrompt = $true
+try {
+  if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.FileName) }
+} finally { $dialog.Dispose() }
+`;
+
 export async function selectSaveFile(fileName: string): Promise<string | null> {
   if (!fileName.trim() || fileName === "." || fileName === ".." || /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/.test(fileName)) {
     throw new Error(t`保存文件名无效，不能包含路径或控制字符`);
@@ -37,7 +49,8 @@ export async function selectSaveFile(fileName: string): Promise<string | null> {
   dialogOpen = true;
   try {
     const { stdout } = process.platform === "win32"
-      ? await execFileAsync(join(PATHS.RESOURCES_FOLDER, "app/saveFileDialog.exe"), [fileName], {
+      ? await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", windowsDialog], {
+        env: { ...process.env, CODA_SAVE_SUGGESTED_NAME: fileName },
         windowsHide: true,
         encoding: "utf8",
       })

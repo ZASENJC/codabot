@@ -116,7 +116,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
 
 `setup` 显式下载固定版本 ARM64 Android Bun 和 Gradle 9.6.0，校验 SHA256 后分别缓存到 `build/mobile/runtime`、`build/mobile/gradle`；随后由 AGP 9.4.0 自动安装所需 SDK，并准备构建依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK 或缓存时先重新执行 `setup`。
 
-`build` 复用根目录的 `build:server` 准备共用前端和服务依赖，再构建手机聊天宿主。APK payload 只保留 `server.js`、共享代码块、`web` 与文档读取所需依赖，不再复制节点、可执行工具、扩展、技能或 MCP stdio；构建机上的 anydoc 原生平台包（如 `anydoc-darwin-arm64`）在 Android 上无法加载，打包时删除，只保留 `anydoc-wasm` 回退。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
+`build` 准备音频 WASM、共用前端和移动端所需服务依赖，再构建手机聊天宿主。APK payload 只保留 `server.js`、共享代码块、`web` 与文档读取所需依赖，不再复制节点、可执行工具、扩展、技能或 MCP stdio；构建机上的 anydoc 原生平台包（如 `anydoc-darwin-arm64`）在 Android 上无法加载，打包时删除，只保留 `anydoc-wasm` 回退。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 
@@ -155,7 +155,7 @@ macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，�
   生成后**必须将密钥文件与口令离线安全备份**，严禁提交到代码仓库、写入镜像或打印到日志。Android 覆盖升级要求新旧 APK 的签名证书一致，一旦丢失私有发布密钥，已安装用户将无法直接覆盖升级。
 - **旧版默认签名包升级说明**：此前已安装由仓库默认调试密钥（`defaultSigning.keystore`）签名的旧版本 APK 的设备，在升级到私有发布密钥签名的公测/正式包时，Android 会因签名证书不同拒绝直接覆盖安装（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。升级前请先在应用内导出需要保留的文件，**卸载旧包后再安装新包**；切换为固定私有发布密钥后，后续版本即可正常覆盖安装并保留应用数据。
 
-版本默认沿用 `electrobun.config.ts` 的 `app.version`，可通过 `appVersion` 指定 `X.Y.Z`（或 `X.Y.Z-(dev|alpha|beta|rc).N`）。
+版本默认沿用 根 `appVersion.ts` 解析的版本，可通过 `appVersion` 指定 `X.Y.Z`（或 `X.Y.Z-(dev|alpha|beta|rc).N`）。
 
 ## GitHub Actions
 
@@ -193,7 +193,7 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 & $adb -s <设备序列号> shell am force-stop com.coda.mobile
 ```
 
-本机开发先执行 `bun run build:server` 准备真实前端和插件，再运行 `bun run --cwd apps/desktop/mobile dev`，打开终端打印的完整 URL。开发数据单独保存在 `build/mobile/data`。
+本机开发先执行 `bun run build:musicAudio` 和 `bun run --cwd apps/desktop/web build` 准备前端资源，再运行 `bun run --cwd apps/desktop/mobile dev`，打开终端打印的完整 URL。开发数据单独保存在 `build/mobile/data`。
 
 ## 当前范围
 

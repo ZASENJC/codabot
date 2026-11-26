@@ -10,6 +10,8 @@ import { assertAppRequest, getAppOrigin } from "@/utils/mcp/control";
 import { getRuntimePlatform } from "@/lib/platform";
 import { isWithin } from "@coda/server-kit/files";
 
+export { selectSystemDirectory } from "./selectDirectory";
+
 async function boundBotWorkspaces(botHome: string | null): Promise<string[]> {
   if (!botHome) return [];
   const raw = await readFile(join(botHome, "bots.json"), "utf8").catch(() => "");

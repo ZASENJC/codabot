@@ -111,6 +111,7 @@ pub fn activate(app: &AppHandle) {
     }
 }
 
+#[cfg(not(debug_assertions))]
 pub fn protocol(app: &AppHandle, url: String) {
     if url.len() > 8192 || !url.starts_with("coda://") {
         return;
@@ -171,6 +172,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 let opener = app.clone();
                 let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                     .title("Coda Bot")
+                    .incognito(cfg!(debug_assertions))
                     .on_page_load(|window, payload| {
                         if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                             window.state::<Navigation>().policy.mark_loading();
@@ -207,12 +209,17 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 #[cfg(windows)]
                 {
                     use tauri::window::{Effect, EffectsBuilder};
-                    let install = crate::layout::Layout::load()?.install;
+                    let layout = crate::layout::Layout::load()?;
+                    let profile = if cfg!(debug_assertions) {
+                        layout.resolve_data_roots()?.0.data
+                    } else {
+                        layout.install
+                    };
                     builder = builder
                         .decorations(false)
                         .transparent(true)
                         .initialization_script(include_str!("winChrome.js"))
-                        .data_directory(install.join("WebView2"))
+                        .data_directory(profile.join("WebView2"))
                         .effects(EffectsBuilder::new().effect(Effect::Mica).build());
                 }
                 if let Some(monitor) = app.primary_monitor()? {

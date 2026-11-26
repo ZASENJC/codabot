@@ -2,7 +2,7 @@
 //   GET /                        → 按 Cookie / Accept-Language 分流中文首页或 302 到 /en/（爬虫保持 200 中文页）
 //   GET /api/latest              → 各平台最新安装包的版本、大小与下载地址
 //   GET /download/<平台>          → 302 到 dl.codabot.app 上该平台的最新安装包
-// 版本来源与 apps/desktop/shell/scripts/releaseShared.ts 的平台表一致：桌面平台读 stable-*-update.json，
+// 版本来源与 apps/desktop/shell/scripts/releaseShared.ts 的平台表一致：桌面平台读 stable-*-tauri-update.json，
 // Android 没有更新清单，按 coda-<版本>-android-arm64.apk 的文件名取最高版本。
 
 // ACT: 只声明用到的 R2 与 Assets 接口，避免为一个文件引入 600 KB 的生成类型；用到更多接口时改用 `wrangler types`。
@@ -29,9 +29,9 @@ const langCookieMaxAge = 60 * 60 * 24 * 365;
 const crawlerPattern = /bot|crawl|spider|slurp|mediapartners|facebookexternalhit|twitterbot|discordbot|slackbot|telegrambot|whatsapp|linkedinbot|applebot|bingpreview/i;
 const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
 const platforms: Record<PlatformId, { manifest?: string; installer: (version: string) => string }> = {
-  macArm64: { manifest: "stable-macos-arm64-update.json", installer: () => "macos-arm64-CodaBot.dmg" },
-  windowsX64: { manifest: "stable-win-x64-update.json", installer: v => `coda-${v}-Setup.exe` },
-  linuxX64: { manifest: "stable-linux-x64-update.json", installer: v => `coda-${v}-linux-x64.deb` },
+  macArm64: { manifest: "stable-macos-arm64-tauri-update.json", installer: () => "macos-arm64-CodaBot.dmg" },
+  windowsX64: { manifest: "stable-win-x64-tauri-update.json", installer: v => `coda-${v}-Setup.exe` },
+  linuxX64: { manifest: "stable-linux-x64-tauri-update.json", installer: v => `coda-${v}-linux-x64.deb` },
   androidArm64: { installer: v => `coda-${v}-android-arm64.apk` },
 };
 const androidPattern = /^desktop\/coda-(.+)-android-arm64\.apk$/;

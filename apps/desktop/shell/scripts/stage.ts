@@ -1,9 +1,8 @@
 import { access, constants, cp, lstat, mkdir, realpath, rm, writeAtomic } from "@coda/file";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { $ } from "bun";
-import config from "../../../../electrobun.config";
+import config from "./desktopConfig";
 
-// 尚在橋接期，側載程式與 Electrobun 共用相同的建置期 Origin、工作台模式及公鑰。
 export default async function stage(repo: string) {
   const root = resolve(repo, "build/tauri");
   const assets = resolve(root, "app");
@@ -20,7 +19,7 @@ export default async function stage(repo: string) {
   await mkdir(assets, { recursive: true });
   {
     const suffix = process.platform === "win32" ? ".exe" : "";
-    const target = resolve(repo, "target");
+    const target = process.env.CARGO_TARGET_DIR || resolve(repo, "target");
     await $`cargo build --release --locked -p coda-desktop --features forwarder --bin coda-job`.cwd(repo).env({
       ...process.env, CARGO_TARGET_DIR: target, TAURI_CONFIG: JSON.stringify({ version: config.app.version }),
     });

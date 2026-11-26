@@ -253,7 +253,7 @@ impl Backend {
         }
         let rtHandle = tauri::async_runtime::handle();
         let tokioHandle = rtHandle.inner();
-        self.gateway.lock().unwrap().ensureStarted(tokioHandle)?;
+        let publicPort = self.gateway.lock().unwrap().ensureStarted(tokioHandle)?;
 
         let internalAuthToken = generateInternalAuthToken()?;
         let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
@@ -344,8 +344,21 @@ impl Backend {
         );
 
         let mut command = Command::new(&layout.bun);
+        #[cfg(debug_assertions)]
         command
-            .arg(layout.assets.join("sidecar.js"))
+            .env("HOME", roots.data.join("devHome"))
+            .env("USERPROFILE", roots.data.join("devHome"))
+            .env(
+                "CODA_SHELL_JOB",
+                std::env::current_exe()?
+                    .with_file_name(format!("coda-job{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .arg("--tsconfig-override")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tsconfig.json"))
+            .arg(layout.assets.join("sidecar.ts"));
+        #[cfg(not(debug_assertions))]
+        command.arg(layout.assets.join("sidecar.js"));
+        command
             .arg(&layout.install)
             .current_dir(&layout.root)
             .env_remove("CODA_UPDATE_TRANSACTION")
@@ -397,6 +410,7 @@ impl Backend {
             "providerProxyUrl": proxyUrl,
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
+            "gatewayPort": publicPort,
         }))
         .and_then(|payload| writeRaw(&mut stdin, &payload))
         {

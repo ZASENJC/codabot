@@ -8,7 +8,7 @@
 
 ## 构建
 
-当前构建环境为 Windows、仓库已安装的 Bun 依赖及 DevEco Studio 26。生成工程的最低 API 为 12、目标 API 为 26，设备类型为 phone/tablet。版本沿用根目录 `electrobun.config.ts`，也可设置 `appVersion=X.Y.Z`。
+当前构建环境为 Windows、仓库已安装的 Bun 依赖及 DevEco Studio 26。生成工程的最低 API 为 12、目标 API 为 26，设备类型为 phone/tablet。版本沿用根目录 `appVersion.ts`，也可设置 `appVersion=X.Y.Z`。
 
 在仓库根目录执行：
 
@@ -19,7 +19,7 @@ bun run --cwd compat/ohos typecheck
 bun run --cwd compat/ohos build
 ```
 
-`setup` 下载并校验 Node 共享库与头文件，然后用 DevEco 自带 OHPM 链接项目自己的 NAPI 类型声明。`build` 复用 `build:server` 构建前后端及插件，再为 OHOS 生成 Node 服务包、标准 Hvigor 工程、原生桥和 ArkTS，打包 HAP。SDK 强制要求的 `build-profile.json5`、`CMakeLists.txt` 等文件只生成到 `build/ohos/project`。构建不会隐式运行 `setup`。
+`setup` 下载并校验 Node 共享库与头文件，然后用 DevEco 自带 OHPM 链接项目自己的 NAPI 类型声明。`build` 构建所需插件与统一前端，再为 OHOS 生成 Node 服务包、标准 Hvigor 工程、原生桥和 ArkTS，打包 HAP。SDK 强制要求的 `build-profile.json5`、`CMakeLists.txt` 等文件只生成到 `build/ohos/project`。构建不会隐式运行 `setup`。
 
 默认产物为 `build/ohos/coda-2.0.0-ohos-arm64-v8a-unsigned.hap`，文件名随项目版本变化。程序资源在 `build/ohos/payload`；可用 DevEco Studio 打开 `build/ohos/project` 调试和配置签名。
 

@@ -114,7 +114,7 @@ function sourceError(url: string, error: unknown) {
 }
 
 async function withUpdateSource<T>(updater: DesktopRuntime["updater"], updateBaseUrl: string, run: () => Promise<T>) {
-  // ACT: 两版 Mac SDK 和 Windows 更新器均返回缓存对象；只在互斥的更新操作期间覆盖地址。
+  // Tauri 管道从安装信息读取更新源，只在本次互斥操作期间覆盖地址。
   const info = await updater.getLocalInfo();
   const baseUrl = info.baseUrl;
   info.baseUrl = updateBaseUrl;
@@ -134,13 +134,13 @@ async function assertUpdateVersion(updater: DesktopRuntime["updater"], state: De
   throw Object.assign(new Error(`更新源版本 ${version} 早于当前版本 ${local.version}，已阻止降级`), { status: 409 });
 }
 
-// 检查一个源：SDK 读取清单后，有更新时还必须取得同一版本的有效签名。
+// Rust 检查清单后，由 HTTP 层再次核对目标版本的签名。
 async function checkSource(updater: DesktopRuntime["updater"], state: DesktopState, url: string) {
   const result = await withUpdateSource(updater, url, () => updater.checkForUpdate());
-  if (result.error) throw classifySdkError(result.error);
+  if (result.error) throw Object.assign(new Error(result.error), { status: 503 });
   await assertUpdateVersion(updater, state);
   const update = updater.updateInfo();
-  if (update?.error) throw classifySdkError(update.error);
+  if (update?.error) throw Object.assign(new Error(update.error), { status: 503 });
   return update?.updateAvailable ? fetchVerifiedRelease(url, await updater.getLocalInfo(), update) : undefined;
 }
 
@@ -159,23 +159,6 @@ async function verifyPreparedRelease(updater: DesktopRuntime["updater"], state: 
 }
 
 const localFileErrorCodes = new Set(["ENOENT", "ENOTDIR", "EEXIST", "ENOTEMPTY", "EACCES", "EPERM", "EISDIR", "ENOSPC", "EROFS"]);
-const sdkLocalErrorPattern = /\b(?:ENOENT|ENOTDIR|EEXIST|ENOTEMPTY|EACCES|EPERM|EISDIR|ENOSPC|EROFS)\b|(?:zig-zstd|bspatch) executable is missing|Failed to write update file|Refusing to replace (?:unsafe update state|an existing patch output)|桌面安装标识无效|更新缓存目录/i;
-const sdkConflictPattern = /早于当前版本|已阻止降级|不匹配当前应用|Invalid update manifest/i;
-const sdkCorruptPattern = /update\.json is not valid JSON|Decompressed update archive is empty|Truncated update archive|Invalid TAR|Decompressed update archive is missing/i;
-
-function classifySdkError(message: string): Error {
-  if (sdkLocalErrorPattern.test(message)) {
-    return Object.assign(new Error(message), { status: 409, localFailure: true });
-  }
-  if (sdkConflictPattern.test(message)) {
-    return Object.assign(new Error(message), { status: 409 });
-  }
-  if (sdkCorruptPattern.test(message)) {
-    return Object.assign(new Error(message), { status: 502 });
-  }
-  return Object.assign(new Error(message), { status: 503 });
-}
-
 function isImmediateUpdateFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError || error instanceof RangeError) {
@@ -240,7 +223,7 @@ export async function getDesktopUpdate(req: Request): Promise<updateSnapshot> {
   const installFailure = getInstallFailure(local, applyError);
   if (applyError) state.applyingUpdate = false;
   // ACT: 安装失败跨重启保留，不被切换更新源或普通联网错误覆盖。
-  const error = installFailure?.message || (state.lastSource === source.key ? state.updateError || (validUpdate ? update?.error || "" : "") : "") || update?.installError || "";
+  const error = installFailure?.message || (state.lastSource === source.key ? state.updateError || (validUpdate ? update?.error || "" : "") : "");
   return {
     version, channel, hash,
     latestVersion: validUpdate ? update?.version || "" : "",
@@ -253,7 +236,7 @@ export async function getDesktopUpdate(req: Request): Promise<updateSnapshot> {
     canUpdate,
     manualUpdate,
     ...(downloadUrl ? { downloadUrl } : {}),
-    updateProgress: state.downloadingUpdate && validUpdate ? update?.updateProgress ?? state.updateProgress : undefined,
+    updateProgress: state.downloadingUpdate && validUpdate ? state.updateProgress : undefined,
   };
 }
 
@@ -316,43 +299,33 @@ export async function downloadDesktopUpdate(req: Request): Promise<void> {
           received: typeof received === "number" && Number.isSafeInteger(received) && received >= 0 ? received : 0,
           total: typeof total === "number" && Number.isSafeInteger(total) && total > 0 ? total : undefined,
         };
-      } else if (["download-starting", "fetching-patch", "downloading-patch", "downloading-full-bundle"].includes(entry.status)) {
+      } else if (["downloading-patch", "downloading-full-bundle"].includes(entry.status)) {
         state.updateProgress = { phase: "downloading", received: 0 };
-      } else if (["applying-patch", "extracting-version", "patch-chain-complete", "decompressing", "download-complete"].includes(entry.status)) {
+      } else if (["applying-patch", "decompressing"].includes(entry.status)) {
         state.updateProgress = { ...state.updateProgress, phase: "preparing", received: state.updateProgress?.received ?? 0 };
       }
     });
-    // ACT: SDK 每次操作只认一个目录；换源时重新检查并整次重新下载，不混用不同源的文件。
+    // 换源时重新核对整份签名目标，再从同一个源下载。
     const urls = [target.baseUrl, ...source.urls.filter(url => url !== target.baseUrl)];
     const failures: { message: string; cause: unknown }[] = [];
     for (const url of urls) {
       try {
-        // 首次归档校验不一致并成功清理坏缓存后，在同源锁定同一目标版本自动重下一次（绕过可能失配的补丁链改走完整包）。
-        for (let attempt = 0; attempt < 2; attempt++) {
-          if (url !== target.baseUrl || attempt > 0) {
-            const release = await checkSource(updater, state, url);
-            if (release?.version !== target.version || release.hash !== target.hash || release.tarSha256 !== target.tarSha256) {
-              throw Object.assign(new Error(url === target.baseUrl ? "更新源版本已变化，请重新检查更新" : "该源的更新与已检查的版本不一致"), { status: 409 });
-            }
-            state.release = release;
+        if (url !== target.baseUrl) {
+          const release = await checkSource(updater, state, url);
+          if (release?.version !== target.version || release.hash !== target.hash || release.tarSha256 !== target.tarSha256) {
+            throw Object.assign(new Error("该源的更新与已检查的版本不一致"), { status: 409 });
           }
-          await withUpdateSource(updater, url, () => updater.downloadUpdate!());
-          const update = updater.updateInfo();
-          if (update?.error || !update?.updateReady) {
-            throw classifySdkError(update?.error || "更新包尚未准备完成，请重试。");
-          }
-          await assertUpdateVersion(updater, state);
-          try {
-            await verifyPreparedRelease(updater, state, state.release!);
-            state.checkedSource = source.key;
-            return;
-          } catch (verifyError) {
-            if (attempt === 0 && (verifyError as { code?: string })?.code === "UPDATE_ARCHIVE_MISMATCH") {
-              continue;
-            }
-            throw verifyError;
-          }
+          state.release = release;
         }
+        await withUpdateSource(updater, url, () => updater.downloadUpdate!());
+        const update = updater.updateInfo();
+        if (update?.error || !update?.updateReady) {
+          throw Object.assign(new Error(update?.error || "更新包尚未准备完成，请重试。"), { status: 503 });
+        }
+        await assertUpdateVersion(updater, state);
+        await verifyPreparedRelease(updater, state, state.release!);
+        state.checkedSource = source.key;
+        return;
       } catch (error) {
         if (isImmediateUpdateFailure(error)) {
           state.checkedSource = undefined;
@@ -365,7 +338,7 @@ export async function downloadDesktopUpdate(req: Request): Promise<void> {
         });
       }
     }
-    // 尝试过其他源后，SDK 状态已不对应最初检查的源，需重新检查。
+    // 尝试过其他源后，宿主记录的目标可能已经改变。
     state.checkedSource = undefined;
     state.updateError = failures.map(item => item.message).join("；");
     throw buildAggregatedUpdateError(failures);
@@ -406,7 +379,7 @@ export async function applyDesktopUpdate(req: Request): Promise<void> {
       throw Object.assign(new Error("更新包缺少目标版本或构建号，请重新下载。"), { status: 409 });
     }
     attempt = { attemptId: crypto.randomUUID(), runtimeId: updateRuntimeId, channel: local.channel, targetVersion: target.version, targetHash: target.hash };
-    // ACT: SDK 可能直接退出进程，必须在交接前写入 app 外的数据目录。
+    // 交接后宿主会退出，必须先在应用目录外记录安装目标。
     conf.set("desktopUpdateAttempt", attempt);
     await withUpdateSource(updater, release.baseUrl, () => updater.applyUpdate!());
     const error = updater.updateInfo()?.error;

@@ -1,6 +1,7 @@
 import { copyFile, cp, existsSync, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import config from "../../../../electrobun.config";
+import { appVersion } from "../../../../appVersion";
+import { buildMobileWeb, copyMobilePayload } from "./payload";
 
 const mobileRoot = resolve(import.meta.dir, "..");
 const projectRoot = resolve(mobileRoot, "../../..");
@@ -9,7 +10,7 @@ const staging = join(buildRoot, "staging");
 const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
 const javaRoot = process.env.JAVA_HOME;
 const abis = ["arm64-v8a"];
-const version = config.app.version;
+const version = appVersion;
 const release = process.env.androidRelease === "1";
 
 const versionMatch = /^(\d+)\.(\d+)\.(\d+)(?:-(dev|alpha|beta|rc)\.([1-9]\d*))?$/.exec(version);
@@ -100,7 +101,7 @@ async function run(command: string[], cwd = staging, env: Record<string, string 
   if (await result.exited !== 0) throw new Error(`命令执行失败：${command[0]}`);
 }
 
-await run([process.execPath, "run", "build:server"], projectRoot);
+await buildMobileWeb();
 await mkdir(buildRoot, { recursive: true });
 if (existsSync(staging)) {
   const path = relative(await realpath(buildRoot), await realpath(staging));
@@ -123,15 +124,7 @@ const result = await Bun.build({
   },
 });
 if (!result.success) throw new AggregateError(result.logs, "构建移动端服务失败");
-await cp(join(projectRoot, "build/web"), join(payload, "web"), { recursive: true });
-// ACT: Photon 与 anydoc 按自身目录读取 WASM，沿用 server 的 external 包布局；
-// 构建机上的 anydoc 原生平台包（如 anydoc-darwin-arm64）在 Android 上无法加载，只保留 WASM 回退包。
-await cp(join(projectRoot, "build/server/node_modules"), join(payload, "node_modules"), { recursive: true });
-await cp(join(projectRoot, "build/server/imageWorker.cjs"), join(payload, "imageWorker.cjs"));
-const documentPackages = join(payload, "node_modules/@firecrawl");
-for (const entry of existsSync(documentPackages) ? await readdir(documentPackages) : []) {
-  if (entry.startsWith("anydoc-") && entry !== "anydoc-wasm") await rm(join(documentPackages, entry), { recursive: true });
-}
+await copyMobilePayload(payload);
 const revision = new Bun.CryptoHasher("sha256");
 async function hashPayload(directory: string) {
   const entries = await readdir(directory, { withFileTypes: true });

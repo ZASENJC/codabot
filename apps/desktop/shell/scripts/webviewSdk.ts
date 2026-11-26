@@ -1,7 +1,5 @@
 import { $ } from "bun";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "@coda/file";
-import { file } from "@coda/file/bun";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 export default async function prepareWebviewSdk(projectDir: string) {
@@ -10,15 +8,16 @@ export default async function prepareWebviewSdk(projectDir: string) {
   const sdkDir = join(nsisDir, `webViewSdk${sdkVersion}`);
   const webViewDir = join(nsisDir, "webview2");
   const sdkCore = join(sdkDir, "lib/net462/Microsoft.Web.WebView2.Core.dll");
+  const sdkLoader = join(sdkDir, "build/native/x64/WebView2Loader.dll");
   const sdkLicense = join(sdkDir, "LICENSE.txt");
   const sdkNotice = join(sdkDir, "NOTICE.txt");
   mkdirSync(webViewDir, { recursive: true });
-  if (![sdkCore, sdkLicense, sdkNotice].every(existsSync)) {
+  if (![sdkCore, sdkLoader, sdkLicense, sdkNotice].every(existsSync)) {
     mkdirSync(sdkDir, { recursive: true });
     const archive = join(sdkDir, "webViewSdk.nupkg");
     try {
       await $`curl.exe --fail --location --max-time 120 --output ${archive} https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${sdkVersion}/microsoft.web.webview2.${sdkVersion}.nupkg`;
-      await $`tar.exe -xf ${archive} -C ${sdkDir} lib/net462/Microsoft.Web.WebView2.Core.dll LICENSE.txt NOTICE.txt`;
+      await $`tar.exe -xf ${archive} -C ${sdkDir} lib/net462/Microsoft.Web.WebView2.Core.dll build/native/x64/WebView2Loader.dll LICENSE.txt NOTICE.txt`;
     } catch (error) {
       rmSync(sdkCore, { force: true });
       throw error;
@@ -26,11 +25,9 @@ export default async function prepareWebviewSdk(projectDir: string) {
       rmSync(archive, { force: true });
     }
   }
-  const dependencies = await file(resolve(projectDir, ".hutch/dependencies.lock")).json();
-  const electrobun = dependencies.objects.find((item: { type: string; platform: string }) => item.type === "electrobun" && item.platform === "windows-x64");
   const loader = join(webViewDir, "WebView2Loader.dll");
   const core = join(webViewDir, "Microsoft.Web.WebView2.Core.dll");
-  copyFileSync(join(process.env.HUTCH_HOME ?? join(homedir(), ".hutch"), electrobun.relativeRoot, "WebView2Loader.dll"), loader);
+  copyFileSync(sdkLoader, loader);
   copyFileSync(sdkCore, core);
   copyFileSync(sdkLicense, join(webViewDir, "webView2SdkLicense.txt"));
   copyFileSync(sdkNotice, join(webViewDir, "webView2SdkNotice.txt"));

@@ -2,13 +2,13 @@ import { $ } from "bun";
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from "@coda/file";
 import { join, resolve } from "node:path";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
-import { versionPattern } from "./releaseShared";
+import desktopConfig from "./desktopConfig";
+import { buildEnvironment, versionPattern } from "./releaseShared";
 
 const shell = resolve(import.meta.dir, "..");
 const repo = resolve(shell, "../../..");
-const version = process.env.appVersion;
-const hash = process.env.CODA_DESKTOP_BUILD_HASH;
-if (!process.env.CODA_DESKTOP_UPDATE_HELPER) throw new Error("package:tauri 須提供 I 編譯完成的 CODA_DESKTOP_UPDATE_HELPER");
+const version = desktopConfig.app.version;
+const hash = process.env.CODA_DESKTOP_BUILD_HASH ?? crypto.randomUUID().replaceAll("-", "");
 if (!version || !versionPattern.test(version) || !hash || !/^[a-zA-Z0-9]{1,64}$/.test(hash)) {
   throw new Error("package:tauri 須提供合法的 appVersion 和本次唯一的 CODA_DESKTOP_BUILD_HASH");
 }
@@ -17,9 +17,9 @@ const win = process.platform === "win32" && process.arch === "x64";
 const linux = process.platform === "linux" && process.arch === "x64";
 if (!mac && !win && !linux) throw new Error("Tauri 正式打包只支援 macOS ARM64、Windows x64、Linux x64");
 const stage = join(repo, "build/tauri");
-const target = join(repo, "target");
+const target = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
 const output = join(repo, "build/desktop/tauri", mac ? "macArm64" : win ? "windowsX64" : "linuxX64");
-const env: NodeJS.ProcessEnv = { ...process.env, CARGO_TARGET_DIR: target, CODA_WEB_WORKBENCH: "installed" };
+const env: NodeJS.ProcessEnv = { ...buildEnvironment(), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash, CARGO_TARGET_DIR: target, CODA_WEB_WORKBENCH: "installed" };
 async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } | undefined> {
   const output = await $`security find-identity -v -p codesigning`.nothrow().text();
   const identities = output
@@ -36,10 +36,7 @@ async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } 
 let identity = "-";
 if (mac) {
   if (env.macCodesign === "1") {
-    identity = (env.ELECTROBUN_DEVELOPER_ID || env.APPLE_SIGNING_IDENTITY || "").trim();
-    env.APPLE_API_KEY ??= env.ELECTROBUN_APPLEAPIKEY;
-    env.APPLE_API_ISSUER ??= env.ELECTROBUN_APPLEAPIISSUER;
-    env.APPLE_API_KEY_PATH ??= env.ELECTROBUN_APPLEAPIKEYPATH;
+    identity = (env.APPLE_SIGNING_IDENTITY || "").trim();
     // 正式發佈走 API Key 公證，移除殘留 Apple ID 變數避免 tauri-bundler 優先誤走 Apple ID 路徑。
     for (const key of ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"]) {
       delete env[key];
@@ -62,7 +59,7 @@ if (mac) {
     ]) {
       delete env[key];
     }
-    const explicit = (env.APPLE_SIGNING_IDENTITY || env.ELECTROBUN_DEVELOPER_ID || "").trim();
+    const explicit = (env.APPLE_SIGNING_IDENTITY || "").trim();
     const isCi = env.CI === "true" || env.CI === "1";
     if (env.macCodesign !== "0" && !isCi && explicit !== "-") {
       // 本機建置預設改用固定證書簽名（Developer ID 優先，其次 Apple Development），維持穩定的 Team ID 與 designated requirement，
@@ -82,6 +79,10 @@ if (mac) {
     }
   }
   env.APPLE_SIGNING_IDENTITY = identity;
+}
+if (!env.CODA_DESKTOP_UPDATE_HELPER) {
+  await $`cargo build --locked --release -p coda-core --bin codaUpdate`.cwd(repo).env(env);
+  env.CODA_DESKTOP_UPDATE_HELPER = join(target, "release", win ? "codaUpdate.exe" : "codaUpdate");
 }
 await $`${process.execPath} run stage:tauri`.cwd(shell).env(env);
 await mkdir(resolve(output, ".."), { recursive: true });
@@ -110,7 +111,15 @@ try {
     await $`codesign --verify --deep --strict ${join(work, "Coda Bot.app")}`;
     const names = (await readdir(join(bundle, "dmg"))).filter(name => name.endsWith(`_${version}_aarch64.dmg`));
     if (names.length !== 1) throw new Error("未找到本次 Coda Bot DMG");
-    await cp(join(bundle, "dmg", names[0]!), join(work, "macos-arm64-CodaBot.dmg"));
+    const dmg = join(work, "macos-arm64-CodaBot.dmg");
+    await cp(join(bundle, "dmg", names[0]!), dmg);
+    if (env.macCodesign === "1") {
+      // Tauri 给 .app 提交公证，作为下载入口的最终 DMG 需单独取得票据。
+      const ticket = await $`xcrun notarytool submit ${dmg} --key ${env.APPLE_API_KEY_PATH!} --key-id ${env.APPLE_API_KEY!} --issuer ${env.APPLE_API_ISSUER!} --wait --output-format json`.quiet().json();
+      if (ticket.status !== "Accepted") throw new Error(`DMG 公证未通过：${ticket.status}（${ticket.id}）`);
+      await $`xcrun stapler staple ${dmg}`;
+      await $`xcrun stapler validate ${dmg}`;
+    }
   } else {
     env.TAURI_CONFIG = JSON.stringify({ version });
     await $`cargo build --release --locked -p coda-desktop --bin coda-desktop`.cwd(repo).env(env);
@@ -126,8 +135,7 @@ try {
         await cp(join(target, "release/coda-forward.exe"), join(resources, `app/${name}.exe`));
       }
       await cp(join(shell, "assets/icon.ico"), join(resources, "app.ico"));
-      // Tauri 複製未修改 PE 的 Bun，不能沿用舊 Electrobun 對遞迴 bun.exe 的例外。
-      signWindowsFiles([app, join(app, "bin/bun.exe")]);
+      signWindowsFiles([app]);
       if (windowsSigningConfigured()) {
         for (const name of ["bin/launcher.exe", "bin/bun.exe", "Resources/app/codaUpdate.exe"]) assertWindowsSigned(join(app, name));
       }

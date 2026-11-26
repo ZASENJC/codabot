@@ -4,7 +4,7 @@ import { isWorkspaceLeaseAuthorityExpected, requireWorkspaceLeaseAuthority } fro
 
 // 单端占用：同一工程同一时刻只在一个客户端（本机桌面、线上 Web 接力或设备互联）中打开编辑。
 // Tauri 桌面通过父子私有控制通道由 Rust coda_core::lease 担任唯一权威；通道故障直接报错，绝不静默降级回本机 Map。
-// 仅在确定无 Rust 权威的运行形态（Electrobun、独立 Server、Android）沿用进程内 Map。
+// 移动端由本进程记录占用。
 const leaseMs = 90_000;
 const leases = new Map<string, { clientId: string; label: string; expiresAt: number }>();
 // 失去占用的客户端在重新领取前不能写入；接管方离开后也不解除，否则旧页面排队的快照还能盖掉接管方保存的内容。

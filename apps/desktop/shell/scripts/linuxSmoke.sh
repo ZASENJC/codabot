@@ -8,6 +8,6 @@ deb="/app/build/desktop/releases/linuxX64/$version/coda-$version-linux-x64.deb"
 test -f "$deb"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends xvfb xauth "$deb" > /dev/null
+apt-get install -y -qq --no-install-recommends dbus-daemon xvfb xauth "$deb" > /dev/null
 cd /app
-xvfb-run -a bun apps/desktop/shell/scripts/smokeLaunch.ts --installed /opt/codaBot --version "$version"
+runuser -u bun -- dbus-run-session -- xvfb-run -a bun apps/desktop/shell/scripts/smokeLaunch.ts --installed /opt/codaBot --version "$version"

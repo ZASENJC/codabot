@@ -1,6 +1,7 @@
 import { copyFile, cp, existsSync, mkdir, readFile, readdir, realpath, rm, writeAtomic } from "@coda/file";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import config from "../../electrobun.config";
+import { appVersion } from "../../appVersion";
+import { copyMobilePayload } from "../../apps/desktop/mobile/scripts/payload";
 import nodeBuildPlugin from "./nodeBuildPlugin";
 import { installBrowserCompatibility } from "./browserCompatibility";
 
@@ -17,7 +18,7 @@ const setup = process.argv[2] === "setup";
 const runtimePath = resolve(process.env.ohosNodePath || join(buildRoot, "runtime/libnode.so"));
 const nodeHeaders = resolve(process.env.ohosNodeHeaders || join(buildRoot, "nodeHeaders/node-v24.2.0/include/node"));
 const abi = process.env.ohosArch || "arm64-v8a";
-const version = config.app.version;
+const version = appVersion;
 if (process.argv.length > (setup ? 3 : 2)) throw new Error("用法：bun compat/ohos/build.ts [setup]");
 if (process.platform !== "win32") throw new Error("当前 OHOS 打包使用 Windows DevEco Studio SDK。");
 if (!["arm64-v8a", "x86_64"].includes(abi)) throw new Error("ohosArch 必须为 arm64-v8a 或 x86_64。");
@@ -146,7 +147,10 @@ if (setup) {
   process.exit(0);
 }
 if (!existsSync(join(staging, "entry/oh_modules/libcodaRuntime.so"))) throw new Error("请先显式执行 bun run --cwd compat/ohos setup 准备 NAPI 类型。");
-await run([process.execPath, "run", "build:server"], projectRoot);
+for (const script of ["build:nodes", "build:tools", "build:ext"]) {
+  await run([process.execPath, "run", script], projectRoot);
+}
+await run([process.execPath, "run", "build"], join(projectRoot, "apps/desktop/web"));
 
 const payload = join(buildRoot, "payload");
 if (existsSync(payload)) {
@@ -178,11 +182,11 @@ const bootstrap = await Bun.build({
   } }],
 });
 if (!bootstrap.success) throw new AggregateError(bootstrap.logs, "构建 OHOS 服务引导失败");
-for (const directory of ["web", "nodes", "tools", "ext", "skills"]) {
+await copyMobilePayload(payload);
+for (const directory of ["nodes", "tools", "ext"]) {
   await cp(join(projectRoot, "build", directory), join(payload, directory), { recursive: true });
 }
-await cp(join(projectRoot, "build/server/node_modules"), join(payload, "node_modules"), { recursive: true });
-await cp(join(projectRoot, "build/server/imageWorker.cjs"), join(payload, "imageWorker.cjs"));
+await cp(join(projectRoot, "packages/skills"), join(payload, "skills"), { recursive: true });
 const revision = new Bun.CryptoHasher("sha256").update(runtime);
 async function hashPayload(directory: string) {
   const entries = await readdir(directory, { withFileTypes: true });

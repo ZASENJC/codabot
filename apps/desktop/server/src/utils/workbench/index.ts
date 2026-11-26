@@ -7,8 +7,7 @@ import { getRuntimePlatform } from "@/lib/platform";
 import { readSignature, verifySignedPayload } from "@/utils/desktop/updateRelease";
 import { getKnownProjects } from "@/utils/workspace/projects";
 
-// Work 工作台的来源：桌面客户端构建（electrobun.config.ts 写入 codaWorkbenchSource）不随包带工作台，按需从更新源下载签名包；
-// 线上 Web、独立 Server 与开发模式的页面直接打包工作台；手机没有 Work。
+// Tauri 安装版按需从更新源下载签名工作台，桌面开发模式随页面打包，手机没有 Work。
 // 安装目录 <数据目录>/workbench/<版本>-<uuid>/，current.json 指向当前版本，切换只改这一个文件；removed 表示主人删除过，不再自动下载。
 export type WorkbenchState = {
   source: "bundled" | "installed" | "unavailable";

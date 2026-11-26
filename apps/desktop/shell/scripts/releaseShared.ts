@@ -14,18 +14,14 @@ export function buildEnvironment(): NodeJS.ProcessEnv {
     "AWS_SESSION_TOKEN", "DEEPSEEK_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"]) env[name] = "";
   return env;
 }
-export function desktopRuntime() {
-  const value = process.env.CODA_DESKTOP_RUNTIME ?? "electrobun";
-  if (value !== "electrobun" && value !== "bridge" && value !== "tauri") throw new Error("CODA_DESKTOP_RUNTIME 只接受 electrobun、bridge 或 tauri");
-  return value;
+export function desktopTarget() {
+  if (process.platform === "darwin" && process.arch === "arm64") return "macArm64";
+  if (process.platform === "win32" && process.arch === "x64") return "windowsX64";
+  if (process.platform === "linux" && process.arch === "x64") return "linuxX64";
+  throw new Error("Tauri 只支持 macOS ARM64、Windows x64 与 Linux x64 发布目标");
 }
-export const releaseManifest = (legacy: string) => desktopRuntime() === "tauri" ? legacy.replace(/-update\.json$/, "-tauri-update.json") : legacy;
-export function tauriStage() {
-  const target = process.platform === "darwin" && process.arch === "arm64" ? "macArm64"
-    : process.platform === "win32" && process.arch === "x64" ? "windowsX64" : process.platform === "linux" && process.arch === "x64" ? "linuxX64" : undefined;
-  if (!target) throw new Error("Tauri 只支援 macOS arm64、Windows x64 與 Linux x64 正式目標");
-  return resolve(projectDir, "build/desktop/tauri", target);
-}
+export const tauriStage = () => resolve(projectDir, "build/desktop/tauri", desktopTarget());
+export const releaseArchive = (manifest: string) => manifest.replace(/update\.json$/, manifest.includes("-macos-") ? "CodaBot.app.tar.zst" : "CodaBot.tar.zst");
 export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
 
 export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"] as const;
@@ -36,9 +32,9 @@ export const linuxInstallers = (version: string, architecture = "x64") =>
   linuxPackageFormats.map(format => `coda-${version}-linux-${architecture}.${format}`);
 
 export const targets: Record<TargetName, { label: string; installers: (version: string) => string[]; isInstaller: (name: string) => boolean; manifest?: string }> = {
-  windowsX64: { label: "Windows x64", installers: version => [`coda-${version}-Setup.exe`], isInstaller: name => name.endsWith("-Setup.exe"), manifest: "stable-win-x64-update.json" },
-  macArm64: { label: "macOS ARM64", installers: () => ["macos-arm64-CodaBot.dmg"], isInstaller: name => name.endsWith(".dmg"), manifest: "stable-macos-arm64-update.json" },
-  linuxX64: { label: "Linux x64", installers: linuxInstallers, isInstaller: name => name.endsWith(".deb"), manifest: "stable-linux-x64-update.json" },
+  windowsX64: { label: "Windows x64", installers: version => [`coda-${version}-Setup.exe`], isInstaller: name => name.endsWith("-Setup.exe"), manifest: "stable-win-x64-tauri-update.json" },
+  macArm64: { label: "macOS ARM64", installers: () => ["macos-arm64-CodaBot.dmg"], isInstaller: name => name.endsWith(".dmg"), manifest: "stable-macos-arm64-tauri-update.json" },
+  linuxX64: { label: "Linux x64", installers: linuxInstallers, isInstaller: name => name.endsWith(".deb"), manifest: "stable-linux-x64-tauri-update.json" },
   androidArm64: { label: "Android ARM64", installers: version => [`coda-${version}-android-arm64.apk`], isInstaller: name => name.endsWith(".apk") },
 };
 

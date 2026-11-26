@@ -1,6 +1,9 @@
+name: coda
 services:
   coda:
-    build: .
+    build:
+      context: ../..
+      dockerfile: apps/lite/Dockerfile
     init: true
     restart: unless-stopped
     ports:

@@ -2,19 +2,19 @@ import { $ } from "bun";
 import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
 import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
-import desktopConfig from "../../../../electrobun.config";
-import { desktopRuntime, linuxInstallers, parseVersion, releaseManifest, tauriStage } from "./releaseShared";
+import desktopConfig from "./desktopConfig";
+import { linuxInstallers, parseVersion, targets, tauriStage } from "./releaseShared";
 
-if (process.platform !== "linux" || (process.arch !== "x64" && process.arch !== "arm64")) {
-  throw new Error("Linux 桌面打包需要 Linux x64 或 arm64 环境。");
+if (process.platform !== "linux" || process.arch !== "x64") {
+  throw new Error("Linux 桌面打包需要 Linux x64 环境。");
 }
 
 const projectDir = realpathSync(resolve(import.meta.dirname, "../../../.."));
 process.chdir(projectDir);
 
-const artifactDir = desktopRuntime() === "tauri" ? join(tauriStage(), "artifacts") : resolve(desktopConfig.build.artifactFolder);
+const artifactDir = join(tauriStage(), "artifacts");
 const version = parseVersion(desktopConfig.app.version);
-const packageArch = process.arch === "arm64" ? "aarch64" : "x86_64";
+const packageArch = "x86_64";
 const workRoot = resolve("build/desktop/linuxPackages");
 for (const command of ["dpkg-deb", "rpmbuild", "flatpak", "ldconfig"]) {
   if (!Bun.which(command)) throw new Error(`Linux 打包缺少命令：${command}，请先按 docs/development.md 准备打包依赖。`);
@@ -24,7 +24,7 @@ const stagingDir = mkdtempSync(join(workRoot, "pkg-"));
 const outputFiles = linuxInstallers(version, process.arch);
 
 try {
-  const manifestName = releaseManifest(`stable-linux-${process.arch}-update.json`);
+  const manifestName = targets.linuxX64.manifest!;
   const manifest = await file(join(artifactDir, manifestName)).json();
   if (manifest.version !== desktopConfig.app.version) {
     throw new Error("构建产物版本不一致，请重新构建。");
@@ -84,15 +84,15 @@ try {
 
   cpSync(nativeRoot, debRoot, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
   mkdirSync(debianDir, { recursive: true });
-  const debArch = process.arch === "arm64" ? "arm64" : "amd64";
+  const debArch = "amd64";
   const controlContent = [
     "Package: coda-bot",
     `Version: ${version}`,
     "Section: utils",
     "Priority: optional",
     `Architecture: ${debArch}`,
-    // ACT: 托盘与图标渲染库是 Electrobun 原生层的硬依赖，缺任一项应用启动即退出（干净 Debian 容器实测）。
-    `Depends: libgtk-3-0, ${desktopRuntime() === "tauri" ? "libwebkit2gtk-4.1-0" : "libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37"}, libayatana-appindicator3-1, librsvg2-2, xdg-utils`,
+    // ACT: 托盘与图标渲染库是 桌面原生层的硬依赖，缺任一项应用启动即退出（干净 Debian 容器实测）。
+    `Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1, librsvg2-2, xdg-utils`,
     "Recommends: ffmpeg, zenity",
     "Maintainer: Coda Bot <support@codabot.app>",
     "Description: Coda Bot AI 创作助手桌面客户端",
@@ -199,7 +199,7 @@ async function packageFlatpak(sourceAppDir: string, desktopEntry: string, output
   mkdirSync(join(flatpakDir, "var"), { recursive: true });
   cpSync(sourceAppDir, join(filesDir, "codaBot"), { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
   const libraryCache = (await $`ldconfig -p`.text()).split("\n");
-  const libraryArchitecture = process.arch === "arm64" ? "aarch64-linux-gnu" : "x86_64-linux-gnu";
+  const libraryArchitecture = "x86_64-linux-gnu";
   for (const library of [
     "libayatana-appindicator3.so.1", "libayatana-indicator3.so.7", "libayatana-ido3-0.4.so.0",
     "libdbusmenu-gtk3.so.4", "libdbusmenu-glib.so.4",

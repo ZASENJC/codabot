@@ -1,5 +1,6 @@
 use crate::{child, layout, update, window};
 use tauri::{Manager, RunEvent};
+#[cfg(not(debug_assertions))]
 use tauri_plugin_deep_link::DeepLinkExt;
 
 pub(crate) fn run() {
@@ -11,15 +12,21 @@ pub(crate) fn run() {
         std::env::remove_var("CODA_UPDATE_TRANSACTION");
     }
     let layout = layout::Layout::load().expect("無法辨識桌面安裝位置");
-    let app = tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    if cfg!(debug_assertions) {
+        context.config_mut().identifier.push_str(".dev");
+    }
+    let builder = tauri::Builder::default()
         .manage(child::Backend::new())
         .manage(window::Navigation::default())
         .manage(window::splash::Splash::default())
         .manage(update::Updater::new(&layout, transaction))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::activate(app)
-        }))
-        .plugin(tauri_plugin_deep_link::init())
+        }));
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -30,15 +37,18 @@ pub(crate) fn run() {
             let handle = app.handle();
             #[cfg(target_os = "macos")]
             window::menu::install(handle)?;
-            let opened = handle.clone();
-            app.deep_link().on_open_url(move |event| {
-                for url in event.urls() {
-                    window::protocol(&opened, url.into());
-                }
-            });
-            if let Some(urls) = app.deep_link().get_current()? {
-                for url in urls {
-                    window::protocol(handle, url.into());
+            #[cfg(not(debug_assertions))]
+            {
+                let opened = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        window::protocol(&opened, url.into());
+                    }
+                });
+                if let Some(urls) = app.deep_link().get_current()? {
+                    for url in urls {
+                        window::protocol(handle, url.into());
+                    }
                 }
             }
             handle
@@ -55,7 +65,7 @@ pub(crate) fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("無法初始化 Coda Bot");
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]

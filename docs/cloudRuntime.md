@@ -6,7 +6,7 @@
 
 ## 启动与配置
 
-先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:webWorkbench` 与 `bun run build:liteServer`。路由变更后先在 `apps/lite/server` 执行 `bun run routes`；构建不会隐式生成路由。完整部署还需要 `build/nodes` 与 `build/ext`，Linux 按根目录 `Dockerfile` 逐包构建，容器镜像的运行时版本由各 Dockerfile 独立固定。
+先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:webWorkbench` 与 `bun run build:liteServer`。路由变更后先在 `apps/lite/server` 执行 `bun run routes`；构建不会隐式生成路由。完整部署还需要 `build/nodes` 与 `build/ext`，Linux 按 `apps/lite/Dockerfile`（编排见 `apps/lite/compose.yaml`）逐包构建，容器镜像的运行时版本由各 Dockerfile 独立固定。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 指定项目名的，迁移后继续传原项目名，以挂载原有 `codaData` 卷。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -68,7 +68,7 @@ CODA_S3_REGION=auto \
 bun run --cwd apps/lite/server start
 ```
 
-上面是 Web 工作台 + R2 的启动变量示例：`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN`、`CODA_WORKBENCH_CLIENT_SECRET`、`CODA_CLOUD_SECRET` 和四个必填 `CODA_S3_*` 缺一不可；`CODA_GATEWAY_ORIGIN` 未设置时与 SSO 同源。`CODA_SITE_A_ORIGIN` 与 `CODA_SITE_B_ORIGIN` 只在 SSO / 网关配置，不再传给工作台。这里不读取已废弃的 `CODA_ACCOUNT_ORIGIN`，也不使用 `CODA_SERVER_MODE` 或单机 Server 的 `start:server`。
+上面是 Web 工作台 + R2 的启动变量示例：`CODA_CLOUD_ORIGIN`、`CODA_SSO_ORIGIN`、`CODA_WORKBENCH_CLIENT_SECRET`、`CODA_CLOUD_SECRET` 和四个必填 `CODA_S3_*` 缺一不可；`CODA_GATEWAY_ORIGIN` 未设置时与 SSO 同源。`CODA_SITE_A_ORIGIN` 与 `CODA_SITE_B_ORIGIN` 只在 SSO / 网关配置，不再传给工作台。这里不读取已废弃的 `CODA_ACCOUNT_ORIGIN`，也不使用 `CODA_SERVER_MODE` 或已移除的 `start:server`。
 
 `CODA_CLOUD_ORIGIN` 的取值随入口变化：**开发模式**使用 `dev:webWorkbench` 的 Vite 实际地址（默认 `http://localhost:5173`，端口占用时以输出为准）；**构建后由 Lite Server 提供 Web 工作台**时使用其对外 Origin，本机默认可以是 `http://127.0.0.1:3000`。Origin 必须与实际访问地址完全一致。
 
@@ -116,7 +116,7 @@ bun run --cwd apps/lite/server start
 - 上传只经工具服务端，浏览器不直传 S3，因此**无需为上传开放 CORS**。预览 `302` 是浏览器直接 GET 签名地址，只需该地址对终端网络可达，不需要 CORS 配置。
 - 建议为 Bucket 配置约 1 天的 `AbortIncompleteMultipartUpload` 生命周期规则，兜底清理异常中断的残留分片。S3 写入按对象大小选择传输方式：小对象走单次 PUT，达到客户端阈值的对象由 Bun 自动分片，因此中断可能留下未完成的分片上传，需由该规则清理。正常失败路径仍由服务端删除对象，该规则属于 Bucket 侧保险，不是应用逻辑。
 
-配置完成后按上方命令启动 `apps/lite/server`。该进程始终初始化多用户工作台，不再使用 `CODA_SERVER_MODE=cloud` 或 `dev:server` / `start:server`；单机桌面 Server 不是云端部署入口。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
+配置完成后按上方命令启动 `apps/lite/server`。该进程始终初始化多用户工作台，不再使用 `CODA_SERVER_MODE=cloud` 或 `dev:server` / `start:server`；`dev:server` 是本地 Tauri 桌面开发的别名。系统配置由服务端持有，用户设置不允许修改站点地址、供应商代码、磁盘路径或服务端密钥。
 
 ### 反向代理要求
 
