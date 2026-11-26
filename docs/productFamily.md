@@ -300,9 +300,14 @@ M3 第三轮审查发现的 Rust 断连 P1 已修复。Bun 的私有回调流断
 
 macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 `Windows 构建机` 的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。该轮 macOS 另以全新 Git 缓存从 `Waitforw1nd/NoHumanCode` 按完整 SHA 获取成功。切换到 fork 的 Coda 提交 `a778d1a6` 在 `Windows 构建机` 重新通过冻结安装、SDK 准备和全仓类型检查；系统 Git 能读到 fork 分支头 `dd90bc8f`，但传输对象包时返回 `curl 18`、`early EOF`，`cargo build --locked` 以 101 退出，未进入 Rust 编译。本轮 macOS 冷缓存同样在获取 fork 对象包时遇到 `curl 18` 和 `early EOF`，已停止自动重试。远端分支头和 GitHub 源码树已核对，直接从 fork 完成 Cargo 解析与原生编译仍待验证。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
 
+**文件与终端工具。** 两个内核、插件 SDK 和对外 MCP 共用桌面 Server 的 `agent/kernel/hostTools.ts`。`agent/tools/` 持有 read、write、edit、ls、bash 的声明与执行。路径授权仍由工作区或素材提供的 operations 执行，Bot 命令沿用宿主逐调用审查和受监督 shell。read 的分页、图片块和 bash 的显示输出与程序化输出分别保留；MCP 的 `tools/list` 只声明输入 schema，`tools/call` 沿用协议库的结果校验。
+
+macOS 与 Windows 用同一提交 `b36474dd` 对照文件工具。五份模型声明一致，长终端输出对照归一化随机日志名和耗时，并核对日志字节。文本 read 的 `structuredContent` 为字符串，现有 MCP 协议要求对象，两套工具均返回 JSON-RPC `-32602`；图片成功时返回结构化图片对象。macOS 的 PNG 与 BMP 均成功，Windows 验证环境中两边均返回图片省略说明。Windows 冻结安装中断，全仓类型检查和桌面构建均缺依赖，未完成安装版验证。
+
 ### 7.4 M4：替换 pi
 
 历史、旧格式转换及压缩估算已解除对 pi 包的依赖。当前仍默认使用 pi，模型和文件工具的依赖清理、整合后的移包验证分别验收。
+文件工具已移出 pi 适配器。切默认前仍须整体验证移除 pi 包后的宿主运行路径。
 
 1. 默认启用 codacli，pi 适配器保留一个版本作为回退。
 2. 下一个版本删除 pi 适配器与 `@earendil-works/pi-*` 依赖，同时结束节点 UMD 的 `legacyNodeAi` 过渡期。
