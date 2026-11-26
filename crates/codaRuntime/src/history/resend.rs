@@ -86,14 +86,8 @@ impl Record {
 }
 
 impl Marker {
-    pub(super) fn create(
-        files: &ScopedFiles,
-        file: &str,
-        source: &[u8],
-        id: &str,
-        old: &str,
-        parent: Option<&str>,
-    ) -> Result<Self> {
+    /// 只在内存中核对。主档须同时容下回滚锚点，放不下时直接拒绝，不写日志也不转换旧档。
+    pub(super) fn new(source: &[u8], id: &str, old: &str, parent: Option<&str>) -> Result<Self> {
         let record = Record {
             version: 1,
             sessionId: id.into(),
@@ -106,13 +100,34 @@ impl Marker {
         };
         let (tree, owner) = record.base(source)?;
         legacy::audit(&tree, &owner).map_err(|_| conflict)?;
-        let bytes = record.encode()?;
-        checkFile(files, file, limit, record.prefixSha256)?;
-        files.write(&path(file), &bytes, WriteMode::Exclusive, None)?;
-        Ok(Self {
+        let marker = Self {
+            revision: sha(&record.encode()?),
             record,
-            revision: sha(&bytes),
-        })
+        };
+        if source.len().saturating_add(marker.reserve()) > limit {
+            return Err(KernelError("EFBIG"));
+        }
+        Ok(marker)
+    }
+
+    pub(super) fn publish(&self, files: &ScopedFiles, file: &str) -> Result<()> {
+        checkFile(files, file, limit, self.record.prefixSha256)?;
+        files.write(
+            &path(file),
+            &self.record.encode()?,
+            WriteMode::Exclusive,
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// 日志未清时，主档的每次写入都要给这一行留位，恢复因此不会遇到满档。
+    pub(super) fn reserve(&self) -> usize {
+        self.anchorLine().len() + 1
+    }
+
+    pub(super) fn anchorLine(&self) -> String {
+        self.record.anchor().to_string()
     }
 
     pub(super) fn load(files: &ScopedFiles, file: &str) -> Result<Option<Self>> {
@@ -179,7 +194,8 @@ impl Marker {
             && !restored
             && tree.selectedLeaf(None).map_err(|_| conflict)?.as_deref() != Some(&record.oldLeaf)
         {
-            let line = record.anchor().to_string();
+            let line = self.anchorLine();
+            // 经本模块的写入都已为锚点留位；只有绕过它的写入（如旧版本）会走到这里，原件保持不动。
             if source.len() + line.len() + 1 > limit {
                 return Err(KernelError("EFBIG"));
             }
