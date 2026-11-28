@@ -227,10 +227,11 @@ impl Native {
             generation,
         };
         let mcpControl = self.mcp.as_ref().map(|mcp| {
-            mcp.controlRouter().layer(middleware::from_fn_with_state(
-                token.clone(),
-                crate::kernel::authorize,
-            ))
+            mcp.controlRouter(state.bridge.clone(), state.generation.clone())
+                .layer(middleware::from_fn_with_state(
+                    token.clone(),
+                    crate::kernel::authorize,
+                ))
         });
         let router = Router::new()
             .route("/_control/native/owns", post(owns))

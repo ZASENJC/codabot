@@ -10,7 +10,7 @@ mod session;
 mod source;
 pub use source::{CallContext, SourceFuture, ToolSource};
 
-use crate::dispatch::LocaleService;
+use crate::{bridge::ToolBridge, dispatch::LocaleService};
 use access::Access;
 use axum::{
     Json, Router,
@@ -50,7 +50,7 @@ impl Drop for McpHost {
     fn drop(&mut self) {
         self.server.ct.cancel();
         if let Some(active) = self.server.listening.lock().active.take() {
-            listener::removeRuntime(&active.file);
+            listener::removeRuntime(&self.server.data, &active.file);
         }
     }
 }
@@ -105,28 +105,55 @@ impl McpHost {
         })
     }
 
-    /// 只挂在外壳的私有代理上，调用方须先核验该代代理令牌。
-    pub fn controlRouter(&self) -> Router {
+    /// 只挂在外壳某一代的私有代理上，调用方须先核验该代代理令牌；`generation` 是该代工具桥的代标识，
+    /// 该代不再是当前代时两个端点都答 503。
+    pub fn controlRouter(&self, bridge: Arc<ToolBridge>, generation: String) -> Router {
         Router::new()
             .route("/_control/mcpServer/attach", post(attach))
             .route("/_control/mcpServer/reload", post(reload))
-            .with_state(self.server.clone())
+            .with_state(Control {
+                server: self.server.clone(),
+                bridge,
+                generation,
+            })
     }
 }
 
-async fn attach(
-    State(server): State<Arc<McpServer>>,
-    Json(endpoint): Json<Endpoint>,
-) -> StatusCode {
-    if server.bun.attach(endpoint) {
+#[derive(Clone)]
+struct Control {
+    server: Arc<McpServer>,
+    bridge: Arc<ToolBridge>,
+    generation: String,
+}
+
+async fn attach(State(control): State<Control>, Json(endpoint): Json<Endpoint>) -> StatusCode {
+    if !control
+        .bridge
+        .current()
+        .is_some_and(|g| g.id() == control.generation)
+    {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    if control
+        .server
+        .bun
+        .attach(endpoint, control.bridge, control.generation)
+    {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::BAD_REQUEST
     }
 }
 
-async fn reload(State(server): State<Arc<McpServer>>) -> Json<listener::Status> {
-    Json(server.reconcile().await)
+async fn reload(State(control): State<Control>) -> Result<Json<listener::Status>, StatusCode> {
+    if !control
+        .bridge
+        .current()
+        .is_some_and(|g| g.id() == control.generation)
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(Json(control.server.reconcile().await))
 }
 
 struct McpRoutes {
