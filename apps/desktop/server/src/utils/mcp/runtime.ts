@@ -11,6 +11,13 @@ import { closeMcpServers } from "@/utils/mcp/servers";
 
 let runtime: { app: Express; appOrigin: string; requestHeaders: Record<string, string>; server?: Server; sockets?: Set<Socket>; url?: string; port?: number; preferredPort?: number; file?: string; command: string; entry: string; error?: string } | undefined;
 let reloadQueue = Promise.resolve();
+export type NativeMcpStatus = { endpoint: string | null; preferredPort: number; port: number | null; error: string | null; file: string | null };
+// 开发期开关打开时监听与运行信息文件归 Rust 宿主，这里只转发重载并缓存其状态。
+let native: { reload: () => Promise<NativeMcpStatus>; status?: NativeMcpStatus } | undefined;
+
+export function useNativeMcpListener(reload: () => Promise<NativeMcpStatus>) {
+  native = { reload };
+}
 
 function removeRuntime(file?: string) {
   if (!file) return;
@@ -59,6 +66,10 @@ export function reloadMcpRuntime() {
   reloadQueue = reloadQueue.catch(() => {}).then(async () => {
     const current = runtime;
     if (!current) return;
+    if (native) {
+      native.status = await native.reload();
+      return;
+    }
     const preferredPort = getMcpSettings().port;
     if (current.server && current.preferredPort === preferredPort && !current.error) return;
     const server = createServer((req, res) => {
@@ -110,6 +121,13 @@ export function reloadMcpRuntime() {
 }
 
 export function getMcpRuntime() {
+  if (native) {
+    const { endpoint = null, preferredPort = getMcpSettings().port, port = null, error = null, file = null } = native.status ?? {};
+    return {
+      appOrigin: runtime?.appOrigin, endpoint, preferredPort, port, error,
+      stdio: runtime && file && existsSync(runtime.entry) ? { command: runtime.command, args: [runtime.entry, "--runtime", file] } : null,
+    };
+  }
   const preferredPort = getMcpSettings().port;
   return {
     appOrigin: runtime?.appOrigin,

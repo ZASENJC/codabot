@@ -17,6 +17,7 @@ use coda_core::{desktopAccount::DesktopAccountConfig, supervisor::runtime::Gatew
 use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
+    mcpServer::McpHost,
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -56,6 +57,7 @@ pub struct Native {
     pub memory: Arc<coda_runtime::memory::MemoryStore>,
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Arc<OfflineProviderStore>,
+    mcp: Option<Arc<McpHost>>,
 }
 
 // A persisted remote target has to be honored even if there is no Bun process to connect to it.
@@ -169,8 +171,26 @@ impl Native {
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
             &roots.data,
         )));
+        // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`。
+        let nativeMcp = cfg!(debug_assertions)
+            && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
+        let mcp = if nativeMcp {
+            let selected = device.clone();
+            let host = McpHost::start(
+                tauri::async_runtime::handle().inner(),
+                roots.data.clone(),
+                move || *selected.read() == ExecutionDevice::Local,
+            )
+            .map_err(io::Error::other)?;
+            Some(Arc::new(host))
+        } else {
+            None
+        };
         let selected = device.clone();
-        let publicRoutes = routes.clone();
+        let publicRoutes: Arc<dyn NativeRoutes> = match &mcp {
+            Some(mcp) => mcp.routes(routes.clone()),
+            None => routes.clone(),
+        };
         let readyApp = app.clone();
         gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
             g.withNativeRoutes(publicRoutes, move || *selected.read())
@@ -187,6 +207,7 @@ impl Native {
             account,
             providers,
             memory,
+            mcp,
         })
     }
 
@@ -197,11 +218,21 @@ impl Native {
         generation: String,
     ) -> Router {
         let state = Private {
-            native: self.clone(),
+            // 私有路由随代际异步释放，不持有 MCP 句柄，停服时外壳丢弃 Native 即可同步清理。
+            native: Self {
+                mcp: None,
+                ..self.clone()
+            },
             bridge,
             generation,
         };
-        Router::new()
+        let mcpControl = self.mcp.as_ref().map(|mcp| {
+            mcp.controlRouter().layer(middleware::from_fn_with_state(
+                token.clone(),
+                crate::kernel::authorize,
+            ))
+        });
+        let router = Router::new()
             .route("/_control/native/owns", post(owns))
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
@@ -211,7 +242,11 @@ impl Native {
                 token,
                 crate::kernel::authorize,
             ))
-            .with_state(state)
+            .with_state(state);
+        match mcpControl {
+            Some(control) => router.merge(control),
+            None => router,
+        }
     }
 }
 async fn live(State(s): State<Private>, request: Request, next: middleware::Next) -> Response {

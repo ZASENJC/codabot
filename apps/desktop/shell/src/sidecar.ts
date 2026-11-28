@@ -193,6 +193,10 @@ if (legacyToolGeneration && !closing) {
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
 const { browserRuntime } = await import("@coda/server/browser");
 browserRuntime.useManagedProcesses();
+// 开发期开关：对外 MCP 改由 Rust 宿主提供，外壳按同一环境变量装配；须在连接层启动 MCP 之前登记。
+const nativeMcp = fromSource && process.env.CODA_N3_NATIVE_MCP === "1"
+  ? await (await import("@coda/server/nativeMcp")).attachNativeMcp({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
+  : undefined;
 const { default: connect } = await import("./connection");
 const navigate = (port: number, remote: boolean) => {
   reportingReady = false;
@@ -214,6 +218,7 @@ connection = await connect(app, data, mcpEntry, navigate, error => {
 });
 cleanup = async () => {
   stopBotScheduler();
+  nativeMcp?.close();
   const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true), frontend?.close()]);
   if (results.some(result => result.status === "rejected")) throw new Error("桌面服務未完成收尾");
 };
