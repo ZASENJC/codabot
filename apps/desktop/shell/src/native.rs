@@ -166,6 +166,7 @@ impl Native {
             PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
+                    productBundle: Some(assets.join("tools")),
                     builtinDir: Some(assets.join("toolsV2")),
                     dataRoot: roots.data.clone(),
                 },

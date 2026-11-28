@@ -84,12 +84,11 @@ impl Discovery {
         if self.profile.chatOnly() {
             return Ok(result);
         }
-        let mut owned = std::collections::HashSet::new();
+        let mut owned = std::collections::BTreeSet::new();
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
                 owned.insert(item.id.clone());
                 let state = match item.state {
-                    NativeState::Disabled => PluginState::Disabled,
                     NativeState::Failed(message) => PluginState::Failed(message),
                     NativeState::Ready(plugin) => {
                         let state = PluginState::Ready {
@@ -139,17 +138,21 @@ impl Discovery {
             };
             result.catalog.plugins.insert(name.into(), state);
         }
-        let mut candidates = generation
+        // Bun 按 binding 自行装配插件，须在这里告知已接管的名单，避免它再 createTools 一次。
+        let mut binding = self.binding.clone();
+        if !owned.is_empty() {
+            binding["nativePlugins"] = json!(owned);
+        }
+        let candidates = generation
             .discover(
                 self.target.clone(),
                 &self.profile,
                 self.pages.clone(),
                 &listing,
-                self.binding.clone(),
+                binding,
                 cancel,
             )
             .await?;
-        candidates.exclude(&owned);
         for item in candidates.tools() {
             if matches!(
                 item.descriptor.name.as_str(),

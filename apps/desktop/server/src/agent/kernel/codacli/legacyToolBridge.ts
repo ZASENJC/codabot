@@ -40,6 +40,8 @@ const bindingSchema = z.strictObject({
   protectedPaths: z.array(z.string().min(1).max(4096)).max(1024),
   botStoreId: nonEmpty.nullable(), botWorkspace: z.string().min(1).max(4096).nullable(),
   workspaceAvailable: z.boolean().optional(), restricted: z.boolean(), localClient: z.boolean(), includeMcp: z.boolean(), question: z.boolean(),
+  // 原生宿主已接管的插件：Bun 不得再装配（装配本身可能有副作用）。
+  nativePlugins: z.array(nonEmpty).max(64).optional(),
   connectionId: z.uuid().optional(), canvas: canvasInfoSchema.nullable(), documents: z.boolean(), sessionId: nonEmpty, runId: nonEmpty, modelId: nonEmpty.nullable(),
 });
 type Binding = z.output<typeof bindingSchema>;
@@ -191,7 +193,7 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       const list = await createAgentTools(binding.cwd, canvas, question, binding.includeMcp, binding.protectedPaths,
         binding.botStoreId ?? undefined, {
           workspaceAvailable: binding.workspaceAvailable, restricted: binding.restricted, localClient: binding.localClient, botWorkspace: binding.botWorkspace ?? undefined,
-          modelId: binding.modelId ?? undefined, connectionId: binding.connectionId,
+          modelId: binding.modelId ?? undefined, connectionId: binding.connectionId, nativePlugins: binding.nativePlugins,
           onPluginInstalled: async item => { if (item.kind === "tool") await refreshCatalog(); },
           ...(binding.documents ? { callDocument: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
             interact("workbench", contextId, { directory, name, args }, signal) } : {}),

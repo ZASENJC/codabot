@@ -1,8 +1,9 @@
 //! N2-A：v2 工具插件在 Rust 宿主内的实例装配与注册（设计见 `docs/bunFreeDesign.md` N2）。
 //!
 //! 外壳创建一个进程级 `PluginRuntime`，其下是 `coda_plugin_host::PluginHost`（QuickJS，每实例一个
-//! worker）。磁盘是唯一事实：`snapshot` 每次对账安装目录中的 `*.tool.js` 与 `<id>.disabled` 标记，
-//! 文件变更、停用或删除都会先撤销旧实例并等待回收，再按需重新加载；旧代的迟到结果与事件丢弃。
+//! worker）。是否接管只看产品的安装状态（`installed`：`<data>/tools`），`installDir` 只提供 v2 字节。
+//! `snapshot` 每次对账两处：停用、卸载、覆盖或 v2 文件变更都会先撤销旧实例并等待回收，
+//! 再按需重新加载；旧代的迟到结果与事件丢弃。
 //!
 //! 工具执行时 N1 消费授权得到 `ApprovedCall`，`PluginExecutor` 用 `TrustedContext` 现场构造
 //! `Invocation`，经 `handle.attachSession` 挂上撤销与事件通道。能力由 `grant` 决定，清单只是申请。
@@ -14,10 +15,12 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod executor;
 mod grant;
+mod installed;
 mod manifest;
 mod services;
 
 pub use executor::PluginExecutor;
+pub(crate) use installed::installedTool;
 pub use services::{InvocationExtension, PluginServices};
 
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
@@ -31,7 +34,7 @@ use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::Arc,
 };
@@ -42,11 +45,13 @@ const maxPluginFileBytes: usize = 20 * 1024 * 1024;
 const nativeFileTools: &str = "workspace";
 
 pub struct PluginRuntimeConfig {
-    /// 已安装的 v2 工具包目录：`<id>.tool.js` 与 `<id>.disabled` 标记。
+    /// v2 字节的来源目录（`<id>.tool.js`）。安装、停用与卸载状态不看这里。
     pub installDir: PathBuf,
+    /// 产品随包 v1 工具目录，用来核对 `<dataRoot>/tools` 里的安装文件是否仍是发行原件。
+    pub productBundle: Option<PathBuf>,
     /// 随发行包的同名文件所在目录；字节完全相同才取得内置身份。
     pub builtinDir: Option<PathBuf>,
-    /// 宿主数据根，`pluginData` 挂载在 `<dataRoot>/toolData/<id>`。
+    /// 宿主数据根：安装状态取自 `tools/`，`pluginData` 挂载在 `toolData/<id>`。
     pub dataRoot: PathBuf,
 }
 
@@ -79,6 +84,9 @@ struct Stamp {
     modifiedMs: u64,
 }
 
+/// `installedTool` 的结果：产品安装文件的哈希与发行身份。任一变化都撤销原生实例。
+type Installed = (String, bool);
+
 pub(crate) struct Loaded {
     id: String,
     instanceId: String,
@@ -86,6 +94,7 @@ pub(crate) struct Loaded {
     revision: String,
     builtin: bool,
     stamp: Stamp,
+    product: Installed,
     pub(crate) handle: PluginHandle,
     described: parking_lot::Mutex<Option<Described>>,
 }
@@ -97,13 +106,17 @@ struct Described {
 }
 
 enum SlotState {
+    /// v2 包与产品安装文件的发行身份不一致，不接管。
+    Skipped,
     Failed(String),
     Ready(Arc<Loaded>),
 }
 
 struct Slot {
     id: String,
+    account: Option<String>,
     stamp: Stamp,
+    product: Installed,
     state: SlotState,
 }
 
@@ -122,7 +135,6 @@ pub struct ReadyPlugin {
 
 #[derive(Clone)]
 pub enum NativeState {
-    Disabled,
     Failed(String),
     Ready(Box<ReadyPlugin>),
 }
@@ -178,7 +190,7 @@ impl PluginRuntime {
         })
     }
 
-    /// 对账磁盘并返回该账号下每个 v2 包的状态与当前描述。
+    /// 对账磁盘并返回该账号下已接管插件的状态与当前描述。未列出的插件仍归 Bun 工具桥。
     /// `conf` 是 `settings.json`，配置取自 `toolConfigs.<id>`。
     pub async fn snapshot(&self, conf: &Value, account: Option<&str>) -> Vec<NativePlugin> {
         let mut slots = self.slots.lock().await;
@@ -186,11 +198,16 @@ impl PluginRuntime {
             self.unloadAll(&mut slots).await;
             return vec![];
         };
-        let (wanted, disabled) = scan(&files);
+        let wanted = scan(&files);
+        // 读取失败按未安装处理：撤销原生实例，由桥目录一侧报告原因。
+        let installed: BTreeMap<&String, Installed> = wanted
+            .keys()
+            .filter_map(|id| Some((id, self.installed(id)?)))
+            .collect();
         let stale: Vec<String> = slots
             .iter()
             .filter(|(_, s)| {
-                disabled.contains(&s.id) || wanted.get(&s.id).is_none_or(|stamp| *stamp != s.stamp)
+                wanted.get(&s.id) != Some(&s.stamp) || installed.get(&s.id) != Some(&s.product)
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -198,20 +215,21 @@ impl PluginRuntime {
             self.unloadSlot(&mut slots, &key).await;
         }
         let mut out = Vec::new();
-        for (id, stamp) in &wanted {
-            if disabled.contains(id) {
-                out.push(NativePlugin {
-                    id: id.clone(),
-                    state: NativeState::Disabled,
-                });
-                continue;
-            }
+        for (id, product) in installed {
             let key = instanceKey(id, account);
             if !slots.contains_key(&key) {
-                let slot = self.load(&files, id, &key, *stamp).await;
+                let stamp = wanted[id];
+                let slot = Slot {
+                    id: id.clone(),
+                    account: account.map(str::to_owned),
+                    stamp,
+                    product: product.clone(),
+                    state: self.load(&files, id, &key, stamp, product).await,
+                };
                 slots.insert(key.clone(), slot);
             }
             let state = match &slots[&key].state {
+                SlotState::Skipped => continue,
                 SlotState::Failed(message) => NativeState::Failed(message.clone()),
                 SlotState::Ready(loaded) => {
                     self.describe(loaded, conf.pointer(&format!("/toolConfigs/{id}")))
@@ -226,11 +244,33 @@ impl PluginRuntime {
         out
     }
 
-    async fn load(&self, files: &ScopedFiles, id: &str, key: &str, stamp: Stamp) -> Slot {
+    fn installed(&self, id: &str) -> Option<Installed> {
+        installedTool(
+            &self.config.dataRoot,
+            self.config.productBundle.as_deref(),
+            id,
+        )
+        .ok()
+        .flatten()
+    }
+
+    async fn load(
+        &self,
+        files: &ScopedFiles,
+        id: &str,
+        key: &str,
+        stamp: Stamp,
+        product: Installed,
+    ) -> SlotState {
         let result = async {
             let bytes = files
                 .read(&format!("{id}.tool.js"), maxPluginFileBytes)
                 .map_err(|e| format!("插件文件无法读取（{}）", e.code()))?;
+            let builtin = self.isBuiltin(id, &bytes);
+            // 用户覆盖过内置包时不能继续用随包 v2 顶替；反向同理。
+            if builtin != product.1 {
+                return Ok(None);
+            }
             let parsed = manifest::parse(id, &bytes)?;
             let handle = self
                 .host
@@ -248,22 +288,20 @@ impl PluginRuntime {
                 instanceId: key.to_owned(),
                 manifest: parsed.manifest,
                 revision: format!("{:x}", Sha256::digest(&bytes)),
-                builtin: self.isBuiltin(id, &bytes),
+                builtin,
                 stamp,
+                product,
                 handle,
                 described: Default::default(),
             });
             self.live.write().insert(key.to_owned(), loaded.clone());
-            Ok::<_, String>(loaded)
+            Ok::<_, String>(Some(loaded))
         }
         .await;
-        Slot {
-            id: id.to_owned(),
-            stamp,
-            state: match result {
-                Ok(loaded) => SlotState::Ready(loaded),
-                Err(message) => SlotState::Failed(message),
-            },
+        match result {
+            Ok(Some(loaded)) => SlotState::Ready(loaded),
+            Ok(None) => SlotState::Skipped,
+            Err(message) => SlotState::Failed(message),
         }
     }
 
@@ -351,9 +389,8 @@ impl PluginRuntime {
             .ok_or("插件已停用、替换或卸载")?;
         let files =
             ScopedFiles::openUnleased(&self.config.installDir).map_err(|_| "插件目录不可用")?;
-        let (wanted, disabled) = scan(&files);
-        let current =
-            wanted.get(&loaded.id) == Some(&loaded.stamp) && !disabled.contains(&loaded.id);
+        let current = scan(&files).get(&loaded.id) == Some(&loaded.stamp)
+            && self.installed(&loaded.id).as_ref() == Some(&loaded.product);
         current
             .then_some(())
             .ok_or_else(|| "插件已停用、替换或卸载".into())
@@ -375,11 +412,10 @@ impl PluginRuntime {
     /// 账号退出：撤销该账号名下的全部实例。
     pub async fn unloadAccount(&self, account: &str) {
         let mut slots = self.slots.lock().await;
-        let suffix = format!("@{account}");
         let keys: Vec<String> = slots
-            .keys()
-            .filter(|k| k.ends_with(&suffix))
-            .cloned()
+            .iter()
+            .filter(|(_, s)| s.account.as_deref() == Some(account))
+            .map(|(k, _)| k.clone())
             .collect();
         for key in keys {
             self.unloadSlot(&mut slots, &key).await;
@@ -531,27 +567,21 @@ impl PluginRuntime {
     }
 }
 
-fn scan(files: &ScopedFiles) -> (BTreeMap<String, Stamp>, HashSet<String>) {
-    let mut wanted = BTreeMap::new();
-    let mut disabled = HashSet::new();
-    for entry in files.list("").unwrap_or_default() {
-        if entry.kind != FileKind::File {
-            continue;
-        }
-        if let Some(id) = entry.name.strip_suffix(".tool.js")
-            && validId(id)
-            && id != nativeFileTools
-        {
-            wanted.insert(
-                id.to_owned(),
-                Stamp {
+fn scan(files: &ScopedFiles) -> BTreeMap<String, Stamp> {
+    files
+        .list("")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.kind == FileKind::File)
+        .filter_map(|entry| {
+            let id = entry.name.strip_suffix(".tool.js")?;
+            (validId(id) && id != nativeFileTools).then(|| {
+                let stamp = Stamp {
                     size: entry.size,
                     modifiedMs: entry.modifiedMs,
-                },
-            );
-        } else if let Some(id) = entry.name.strip_suffix(".disabled") {
-            disabled.insert(id.to_owned());
-        }
-    }
-    (wanted, disabled)
+                };
+                (id.to_owned(), stamp)
+            })
+        })
+        .collect()
 }
