@@ -131,9 +131,13 @@ impl HistoryDirectory {
             }
             other => other?,
         };
+        // 整轮持有的是单写者占有：排斥 Bun 与其他 scope 对本文件（及其祖先目录删除、移动）的写，
+        // 不排斥读。会话文件只经临时文件加 rename 整份发布，读者拿到的永远是完整快照；
+        // 若用 Write，回合内 Bun 对祖先目录的 mkdir、对 sessions 的 readdir 都会排到回合结束，
+        // 而回合又在等 Bun 绑定工具，两边互等直到 bindTimeout。
         let guard = WriteQueue::global().acquireLocal(
             &[self.rootKey.joinParts(&[file])],
-            LockKind::Write,
+            LockKind::Owner,
             true,
             Some(&scope),
             None,
