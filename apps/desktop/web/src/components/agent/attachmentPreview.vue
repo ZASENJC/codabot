@@ -27,6 +27,9 @@
       <video v-if="thumbnailUrl" :src="thumbnailUrl" preload="metadata" muted playsinline aria-hidden="true" />
       <icon-video class="videoIcon" :size="16" />
     </button>
+    <button v-else-if="attachment.mimeType.startsWith('audio/')" class="thumbnailButton" type="button" :title="attachment.name" :aria-label="`播放 ${attachment.name}`" :disabled="!thumbnailUrl" @click="audioPreviewVisible = true">
+      <icon-music :size="18" aria-hidden="true" />
+    </button>
     <div v-else class="fileAttachmentCard" :title="attachment.name"><icon-file-text :size="18" /><span>{{ attachment.name }}</span></div>
     <actionButton v-if="removable" class="removeAttachment" variant="secondary" iconOnly compactTouch :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" aria-hidden="true" /></actionButton>
     <modalDialog v-model="videoPreviewVisible" width="600px" alignCenter destroyOnClose>
@@ -35,6 +38,13 @@
         <span :id="titleId" :class="titleClass">{{ attachment.name }}</span>
       </template>
       <video v-if="videoPreviewVisible" class="videoPreview" :src="thumbnailUrl" controls playsinline preload="metadata" />
+    </modalDialog>
+    <modalDialog v-model="audioPreviewVisible" width="420px" alignCenter destroyOnClose>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="info"><icon-music /></span>
+        <span :id="titleId" :class="titleClass">{{ attachment.name }}</span>
+      </template>
+      <audio v-if="audioPreviewVisible" class="audioPreview" :src="thumbnailUrl" :aria-label="attachment.name" controls preload="metadata" />
     </modalDialog>
     <modalDialog v-model="textPreviewVisible" width="520px" alignCenter destroyOnClose>
       <template #header="{ titleId, titleClass }">
@@ -50,7 +60,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { IconFileText, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
+import { IconFileText, IconMusic, IconPhoto, IconVideo, IconX } from "@tabler/icons-vue";
 import { fileDataset, joinNativePath, type ResolvedDialogFile } from "@/lib/codaFiles";
 import actionButton from "@/components/ui/actionButton.vue";
 import imagePreview from "@/components/ui/imagePreview.vue";
@@ -71,25 +81,28 @@ const attachmentFile = computed<ResolvedDialogFile | undefined>(() =>
     : undefined,
 );
 const isText = computed(() => props.attachment.mimeType === "text/plain");
-const isMedia = computed(() => /^(image|video)\//.test(props.attachment.mimeType));
+const isMedia = computed(() => /^(image|video|audio)\//.test(props.attachment.mimeType));
 const textPreviewVisible = ref(false);
 const textContent = ref("");
 const textLoading = ref(false);
 const textError = ref("");
 const imageRef = ref<InstanceType<typeof imagePreview>>();
 const videoPreviewVisible = ref(false);
+const audioPreviewVisible = ref(false);
 const thumbnailUrl = ref("");
 const route = useRoute();
 watch(() => route.fullPath, () => {
   imageRef.value?.closePreview();
   videoPreviewVisible.value = false;
+  audioPreviewVisible.value = false;
   textPreviewVisible.value = false;
 });
 
 watch(() => [props.directory, props.attachment.file, props.attachment.path, props.attachment.mimeType] as const, async ([directory, file, path, mimeType], _previous, onCleanup) => {
   videoPreviewVisible.value = false;
+  audioPreviewVisible.value = false;
   thumbnailUrl.value = "";
-  if (!/^(image|video)\//.test(mimeType)) return;
+  if (!/^(image|video|audio)\//.test(mimeType)) return;
   let cancelled = false;
   let release = () => {};
   onCleanup(() => { cancelled = true; release(); });
@@ -228,6 +241,11 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
   width: 100%;
   max-height: 60vh;
   border-radius: var(--uiRadiusMd);
+}
+
+.audioPreview {
+  display: block;
+  width: 100%;
 }
 
 .textPreview {

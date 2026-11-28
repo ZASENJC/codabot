@@ -30,12 +30,15 @@
       </template>
     </div>
   </div>
+  <!-- 结果里的音视频与资源引用不随折叠隐藏：沿用对话里的工作区链接，音视频可播放，其他文件显示为链接。 -->
+  <messageMarkdown v-if="mediaMarkdown" class="toolMedia" :content="mediaMarkdown" :directory="directory" />
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
+import { toolMediaMarkdown } from "@coda/contracts/agent/toolCalls";
 import { botTools, harnessTools, hostTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -108,6 +111,7 @@ const toolStatusLabels = { running: "调用中…", success: "已完成", error:
 const toolCodeOptions = { maxHeight: 240, lineNumbers: false };
 const args = computed(() => formatToolData(tool.args));
 const result = computed(() => formatToolData(tool.result));
+const mediaMarkdown = computed(() => tool.media ? toolMediaMarkdown(tool.media) : "");
 
 function formatToolData(value: unknown) {
   if (value === undefined) return;
@@ -126,6 +130,11 @@ function formatToolData(value: unknown) {
   color: var(--uiDangerText);
   font-size: var(--uiFontBody);
   line-height: var(--uiLineBody);
+}
+
+.toolMedia {
+  min-width: 0;
+  margin-top: 4px;
 }
 
 .toolCall {
