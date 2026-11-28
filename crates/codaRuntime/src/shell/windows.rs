@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) fn resumeShell(pid: u32) -> io::Result<()> {
+pub(crate) fn resumeShell(pid: u32) -> io::Result<()> {
     // SAFETY: 快照和线程句柄只在此处拥有。目标是刚以 CREATE_SUSPENDED 创建、尚未运行且仍持有进程句柄的子进程。
     unsafe {
         let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);

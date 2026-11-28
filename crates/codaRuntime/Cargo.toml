@@ -33,11 +33,18 @@ serde_yaml_ng = "0.10"
 sha2 = "0.10"
 similar = "2.7"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
+# 外部 MCP 客户端（N3-A）。TLS 用 ring 加系统证书库，避免引入需要额外工具链的 aws-lc。
+crc32fast = "1"
+flate2 = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+rmcp = { version = "3.12", default-features = false, features = ["client", "reqwest-tls-no-provider", "transport-async-rw", "transport-streamable-http-client-reqwest"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["supervisor"] }
