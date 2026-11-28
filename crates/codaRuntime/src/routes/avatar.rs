@@ -205,7 +205,11 @@ async fn currentKey(control: &Control) -> Result<Option<String>, Fail> {
         .currentAccount()
         .await
         .map_err(super::account::fail)?;
-    Ok(current.snapshot.as_ref().map(accountKey))
+    Ok(current
+        .snapshot
+        .as_ref()
+        .filter(|_| current.signedIn)
+        .map(accountKey))
 }
 
 pub(super) async fn read(control: &Control) -> Reply {
