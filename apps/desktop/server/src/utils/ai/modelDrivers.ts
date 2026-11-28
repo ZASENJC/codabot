@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { MessageCreateParamsStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses";
@@ -45,11 +46,12 @@ async function exchange(request: AiDriverRequest, model: DriverModel, message: A
     await messagesEvents(messagesFrames(response, signal), message, events, request);
     return;
   }
-  const session = model.api === "openai-responses" && request.sessionId;
+  // 会话请求沿用会话 ID，单次请求补随机 ID，满足要求会话跟踪的上游；session_id 带下划线，经 Nginx 等入口会被丢弃，另带 X-Session-ID。
+  const session = model.api === "openai-responses" ? request.sessionId?.trim() || `coda-oneshot-${randomUUID().slice(0, 16)}` : undefined;
   const { default: OpenAI } = await import("openai");
   const client = new OpenAI({ baseURL: model.baseUrl, apiKey, ...transport,
-    ...(session ? { defaultHeaders: { session_id: session, "x-client-request-id": session } } : {}) });
-  const body = model.api === "openai-responses" ? responsesPayload(request, model, context) : chatPayload(request, model, context);
+    ...(session ? { defaultHeaders: { "x-session-id": session, session_id: session, "x-client-request-id": session } } : {}) });
+  const body = model.api === "openai-responses" ? responsesPayload({ ...request, sessionId: session }, model, context) : chatPayload(request, model, context);
   const changed = await request.onPayload?.(body, model);
   const params = changed === undefined ? body : changed;
   if (model.api === "openai-completions") {

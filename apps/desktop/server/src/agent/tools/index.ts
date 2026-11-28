@@ -416,6 +416,17 @@ export type AgentToolsOptions = {
   onPluginInstalled?: (installed: { kind: "tool" | "skill"; name: string; skillScope?: PluginBuilderSkillScope }) => Promise<void>;
 };
 
+// 并行子任务、群聊成员与对外 MCP 会同时装配插件工具；文件锁占用时直接报 EBUSY，同一进程内先按工具文件排队。
+// 卸载、修改工具文件仍走原文件锁，装配期间照常拒绝。
+const pendingToolLoads = new Map<string, Promise<void>>();
+function withToolLoadLock<T>(path: string, action: () => Promise<T>): Promise<T> {
+  const run = (pendingToolLoads.get(path) ?? Promise.resolve()).then(() => withWorkspaceFileLock([path], action));
+  const tail = run.then(() => {}, () => {});
+  pendingToolLoads.set(path, tail);
+  void tail.then(() => { if (pendingToolLoads.get(path) === tail) pendingToolLoads.delete(path); });
+  return run;
+}
+
 export async function createAgentTools(
   cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true, protectedPaths: string[] = [], botStoreId?: string,
   agentOptions: AgentToolsOptions = {},
@@ -438,7 +449,7 @@ export async function createAgentTools(
   for (const item of await listTools()) {
     if (!item.enabled || (restricted && isRestrictedToolPlugin(item.name))) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);
-    await withWorkspaceFileLock([resolve(toolsDirectory, `${item.name}.tool.js`)], async () => {
+    await withToolLoadLock(resolve(toolsDirectory, `${item.name}.tool.js`), async () => {
       const disabled = await lstat(resolve(toolsDirectory, `${item.name}.disabled`)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
         throw error;
