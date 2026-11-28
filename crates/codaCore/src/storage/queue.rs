@@ -161,6 +161,25 @@ impl PathKey {
 pub enum LockKind {
     Read,
     Write,
+    /// 对原子替换文件的长期单写者占有（如整轮持有会话文件）。排斥重叠路径上的 `Write` 与 `Owner`，
+    /// 但不排斥 `Read`：写者只经临时文件加 rename 发布整份快照，读者永远看到完整版本。
+    /// 只供进程内的受信写者使用，控制代理不暴露这一种。
+    Owner,
+}
+
+impl LockKind {
+    /// 重叠路径上两种占有能否同时存在。
+    fn conflicts(self, other: Self) -> bool {
+        !matches!(
+            (self, other),
+            (Self::Read, Self::Read) | (Self::Read, Self::Owner) | (Self::Owner, Self::Read)
+        )
+    }
+
+    /// 同一 scope 内，持有者是否覆盖后代路径上的重入请求。
+    fn writes(self) -> bool {
+        self != Self::Read
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -266,13 +285,12 @@ impl QueueState {
                 }
                 for held in &hold.items {
                     if held.path.isPrefixOf(&item.path) {
-                        match held.kind {
-                            LockKind::Write => coveredByWrite = true,
-                            LockKind::Read => coveredByRead = true,
+                        if held.kind.writes() {
+                            coveredByWrite = true;
+                        } else {
+                            coveredByRead = true;
                         }
-                    } else if held.path.overlaps(&item.path)
-                        && (held.kind == LockKind::Write || item.kind == LockKind::Write)
-                    {
+                    } else if held.path.overlaps(&item.path) && held.kind.conflicts(item.kind) {
                         selfConflict = true;
                     }
                 }
@@ -282,7 +300,7 @@ impl QueueState {
                 continue;
             }
             if coveredByRead {
-                if item.kind == LockKind::Write {
+                if item.kind.writes() {
                     return Err(StorageError::Busy);
                 }
                 continue;
@@ -315,19 +333,17 @@ impl QueueState {
                     if !held.path.overlaps(&req.path) {
                         continue;
                     }
-                    if held.kind == LockKind::Write || req.kind == LockKind::Write {
-                        if sameScope
-                            && held.kind == LockKind::Write
-                            && held.path.isPrefixOf(&req.path)
-                        {
+                    if held.kind.conflicts(req.kind) {
+                        if sameScope && held.kind.writes() && held.path.isPrefixOf(&req.path) {
                             continue;
                         }
                         return Ok(false);
                     }
-                    // Both Read
-                    overlappingReaders += 1;
-                    if overlappingReaders >= maxConcurrentReaders {
-                        return Ok(false);
+                    if held.kind == LockKind::Read && req.kind == LockKind::Read {
+                        overlappingReaders += 1;
+                        if overlappingReaders >= maxConcurrentReaders {
+                            return Ok(false);
+                        }
                     }
                 }
             }
@@ -337,9 +353,7 @@ impl QueueState {
         for waiter in self.waiters.iter().take(earlierWaiters) {
             for req in &uncovered {
                 for wItem in &waiter.items {
-                    if (wItem.kind == LockKind::Write || req.kind == LockKind::Write)
-                        && wItem.path.overlaps(&req.path)
-                    {
+                    if wItem.kind.conflicts(req.kind) && wItem.path.overlaps(&req.path) {
                         return Ok(false);
                     }
                 }
@@ -441,7 +455,8 @@ fn normalizeMixed(entries: &[(PathKey, LockKind)]) -> Result<Vec<LockItem>, Stor
             // Write before Read on identical path so Write takes precedence
             let rank = |k: LockKind| match k {
                 LockKind::Write => 0u8,
-                LockKind::Read => 1u8,
+                LockKind::Owner => 1u8,
+                LockKind::Read => 2u8,
             };
             rank(a.1).cmp(&rank(b.1))
         })
@@ -689,7 +704,8 @@ impl WriteQueue {
             for hold in &state.active {
                 let sameScope = scopeId.is_some() && hold.scopeId.as_deref() == scopeId;
                 for held in &hold.items {
-                    if held.kind == LockKind::Write && held.path.overlaps(target) {
+                    // Owner 同 Write：祖先或后代目录被删除、移动时仍要挡住。
+                    if held.kind.writes() && held.path.overlaps(target) {
                         if sameScope && held.path.isPrefixOf(target) {
                             continue;
                         }

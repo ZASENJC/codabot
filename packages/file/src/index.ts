@@ -47,8 +47,12 @@ export const copyFile: typeof promises.copyFile = (source, target, mode) =>
   withFileAccess([source, target], "write", () => promises.copyFile(source, target, mode));
 export const cp: typeof promises.cp = (source, target, options) =>
   withFileAccess([source, target], "write", () => promises.cp(source, target, options));
-export const mkdir: typeof promises.mkdir = ((path: native.PathLike, options: any) =>
-  withFileAccess([path], "write", () => promises.mkdir(path, options))) as typeof promises.mkdir;
+// ACT: 递归创建时目录已存在就是空操作，不申请写队列。写锁会与其后代文件（如整轮被原生回合占有的会话文件）冲突，
+// 让只想确保目录存在的调用白白排到回合结束；真正需要创建时仍在写锁内重新走一遍。
+export const mkdir: typeof promises.mkdir = (async (path: native.PathLike, options: any) => {
+  if (options?.recursive && await promises.stat(path).then(info => info.isDirectory(), () => false)) return undefined;
+  return withFileAccess([path], "write", () => promises.mkdir(path, options));
+}) as typeof promises.mkdir;
 export const rm: typeof promises.rm = (path, options) => withFileAccess([path], "write", () =>
   promises.rm(path, { maxRetries: 5, retryDelay: 100, ...options }));
 export const rmdir: typeof promises.rmdir = path => withFileAccess([path], "write", () => promises.rmdir(path));
