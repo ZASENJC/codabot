@@ -297,6 +297,7 @@ impl Backend {
         let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
         let accountBundle = native.account.clone().map(|a| {
             let relay = RelayAgent::new(a.clone());
+            *native.relayAgent.lock() = Some(relay.clone());
             (a, relay)
         });
         let accountEnabled = accountBundle.is_some();

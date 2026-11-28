@@ -41,6 +41,7 @@ coda-runtime = { path = "../../../crates/codaRuntime" }
 coda-contracts = { path = "../../../crates/codaContracts" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["json"] }
+async-trait = "0.1"
 parking_lot = "0.12"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }

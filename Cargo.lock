@@ -803,6 +803,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "async-trait",
  "axum",
  "block2",
  "coda-contracts",

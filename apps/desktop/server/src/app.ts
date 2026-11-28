@@ -134,6 +134,10 @@ export async function createApp({
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
     });
   }
+  if (nativeRoutes) {
+    const { default: nativeRelayControl } = await import("@/utils/mobileLink/nativeRelayControl");
+    app.use("/_control/native/relay", nativeRelayControl);
+  }
   const router = await import("@/router");
   router.default(app);
   const [{ createMcpRouter }, { getMcpTools }, { authorizeMcp }, { skillResources }] = await Promise.all([

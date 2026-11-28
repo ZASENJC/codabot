@@ -1412,3 +1412,168 @@ impl OfflineProviderStore {
         Ok((record, secret))
     }
 }
+
+#[derive(Debug, Clone, Default)]
+pub struct FetchModelsRequest {
+    pub id: Option<String>,
+    pub protocol: Option<OfflineProviderProtocol>,
+    pub baseUrl: Option<String>,
+    pub apiKey: Option<String>,
+    pub clearApiKey: bool,
+}
+
+/// 上游模型列表原文与实际生效的协议；原文不含任何凭据。
+pub struct FetchedModels {
+    pub body: String,
+    pub protocol: Option<OfflineProviderProtocol>,
+}
+
+const maxModelsBodyBytes: usize = 2 * 1024 * 1024;
+const modelsTimeout: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl OfflineProviderStore {
+    /// 用已保存的 Key（同一 Base URL 时）或本次明文 Key 请求 `/models`。钥匙串解封与出站都在本函数内，
+    /// 明文 Key 不返回给调用方。
+    pub async fn fetchModelsPayload(
+        &self,
+        request: FetchModelsRequest,
+    ) -> Result<FetchedModels, OfflineProviderError> {
+        let stored = match request
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => self.list().await?.into_iter().find(|item| item.id == id),
+            None => None,
+        };
+        let rawBase = request
+            .baseUrl
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| stored.as_ref().map(|s| s.baseUrl.clone()))
+            .unwrap_or_default();
+        if rawBase.is_empty() {
+            return Err(OfflineProviderError::badRequest("请先填写供应商 Base URL"));
+        }
+        let normalized = normalizeProviderBaseUrl(&rawBase)?;
+        let explicit = Zeroizing::new(request.apiKey.as_deref().unwrap_or("").trim().to_owned());
+        let sameBase = match &stored {
+            Some(item) => normalizeProviderBaseUrl(&item.baseUrl)? == normalized,
+            None => false,
+        };
+        let key: Option<Zeroizing<String>> = if request.clearApiKey {
+            None
+        } else if !explicit.is_empty() {
+            Some(explicit)
+        } else if sameBase {
+            let id = stored.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+            let (_, secret) = self.resolveForProxy(&id, None).await?;
+            match secret {
+                Some(bytes) => Some(Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(
+                    |_| {
+                        OfflineProviderError::unavailable(
+                            "KEY_ENCODING",
+                            "服务暂时不可用，请稍后再试",
+                        )
+                    },
+                )?)),
+                None => None,
+            }
+        } else if stored.as_ref().is_some_and(|s| s.hasApiKey) {
+            return Err(OfflineProviderError::badRequest(
+                "已修改供应商 Base URL，请重新输入对应的 API Key 后再获取模型",
+            ));
+        } else {
+            None
+        };
+        let protocol = request
+            .protocol
+            .or_else(|| stored.as_ref().map(|s| s.protocol));
+        let anthropic = protocol == Some(OfflineProviderProtocol::Anthropic);
+        let v1Base = toOpenAiV1BaseUrl(&normalized)?;
+        let mut candidates = Vec::new();
+        if anthropic {
+            candidates.push(format!("{}/v1/models", stripTrailingV1(&normalized)));
+        } else {
+            candidates.push(format!("{v1Base}/models"));
+            if v1Base != normalized {
+                candidates.push(format!("{normalized}/models"));
+            }
+        }
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(modelsTimeout)
+            .build()
+            .map_err(|_| {
+                OfflineProviderError::unavailable("HTTP_CLIENT_INIT", "服务暂时不可用，请稍后再试")
+            })?;
+        let mut lastStatus = 0;
+        for (index, url) in candidates.iter().enumerate() {
+            let mut call = client.get(url).header("accept", "application/json");
+            if anthropic {
+                call = call.header("anthropic-version", "2023-06-01");
+            }
+            if let Some(key) = &key {
+                let name = if anthropic {
+                    "x-api-key"
+                } else {
+                    "authorization"
+                };
+                let text = if anthropic {
+                    key.to_string()
+                } else {
+                    format!("Bearer {}", key.as_str())
+                };
+                let mut value = reqwest::header::HeaderValue::from_str(&text)
+                    .map_err(|_| OfflineProviderError::badRequest("API Key 包含非法控制字符"))?;
+                value.set_sensitive(true);
+                call = call.header(name, value);
+            }
+            let mut response = call.send().await.map_err(|_| {
+                OfflineProviderError::unavailable(
+                    "UPSTREAM_UNREACHABLE",
+                    "无法连接供应商地址，请检查 Base URL 与网络状态",
+                )
+            })?;
+            let status = response.status();
+            lastStatus = status.as_u16();
+            if status.is_redirection() {
+                return Err(OfflineProviderError::unavailable(
+                    "UPSTREAM_UNREACHABLE",
+                    "无法连接供应商地址，请检查 Base URL 与网络状态",
+                ));
+            }
+            if status.as_u16() == 404 && index + 1 < candidates.len() {
+                continue;
+            }
+            if !status.is_success() {
+                return Err(OfflineProviderError::badGateway(format!(
+                    "获取上游模型列表失败（HTTP {}）",
+                    status.as_u16()
+                )));
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| OfflineProviderError::badGateway("获取上游模型列表失败"))?
+            {
+                if body.len() + chunk.len() > maxModelsBodyBytes {
+                    return Err(OfflineProviderError::badGateway("上游模型列表响应过大"));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            return Ok(FetchedModels {
+                body: String::from_utf8_lossy(&body).into_owned(),
+                protocol,
+            });
+        }
+        Err(OfflineProviderError::badGateway(format!(
+            "获取上游模型列表失败（HTTP {lastStatus}）"
+        )))
+    }
+}
