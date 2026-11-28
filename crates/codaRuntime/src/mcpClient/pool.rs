@@ -220,19 +220,30 @@ async fn connect(server: &Server, home: &Path) -> Result<Connection, String> {
 
 struct Entry {
     server: Server,
-    connection: OnceCell<Arc<Connection>>,
+    /// 连接结果（含失败）只算一次：并发等待者拿到同一个错误，不各自重连再各等 15 秒。
+    connection: OnceCell<Result<Arc<Connection>, String>>,
     closed: CancellationToken,
 }
 
 impl Entry {
+    fn connected(&self) -> Option<&Arc<Connection>> {
+        self.connection
+            .get()
+            .and_then(|result| result.as_ref().ok())
+    }
+
+    /// 已失败的条目不再复用；新调用建新条目重连。
     fn usable(&self, server: &Server) -> bool {
         self.server.sameConnection(server)
-            && self.connection.get().is_none_or(|current| current.alive())
+            && match self.connection.get() {
+                None => true,
+                Some(result) => result.as_ref().is_ok_and(|current| current.alive()),
+            }
     }
 
     async fn close(&self) {
         self.closed.cancel();
-        if let Some(connection) = self.connection.get() {
+        if let Some(connection) = self.connected() {
             connection.close().await;
         }
     }
@@ -302,14 +313,14 @@ impl McpClients {
         self.watch();
         let result = entry
             .connection
-            .get_or_try_init(|| async {
+            .get_or_init(|| async {
                 tokio::select! {
                     _ = entry.closed.cancelled() => Err(changed.to_owned()),
                     result = connect(&entry.server, &self.home) => result.map(Arc::new),
                 }
             })
             .await
-            .cloned();
+            .clone();
         let current = self
             .entries
             .lock()
@@ -365,7 +376,7 @@ impl McpClients {
                 let same = enabled(id)
                     .and_then(|saved| saved.server.as_ref().ok())
                     .is_some_and(|server| entry.server.sameConnection(server));
-                let dead = entry.connection.get().is_some_and(|c| !c.alive());
+                let dead = entry.connected().is_some_and(|c| !c.alive());
                 if same && !dead {
                     return true;
                 }

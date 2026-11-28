@@ -157,9 +157,11 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
-        let mcp = std::env::var(coda_runtime::mcpClient::switchVariable)
-            .is_ok_and(|value| value == "1")
-            .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
+        // 只在开发构建读开关，正式安装版的环境变量不能把外部 MCP 切到未验收的路径。
+        let mcp = (cfg!(debug_assertions)
+            && std::env::var(coda_runtime::mcpClient::switchVariable)
+                .is_ok_and(|value| value == "1"))
+        .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
         let routes = coda_runtime::desktop::routes(
             roots.data.clone(),
             roots.bots,
