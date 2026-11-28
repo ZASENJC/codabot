@@ -3,7 +3,7 @@ import { assertLease } from "@/utils/workspace/lease";
 import { isDeepStrictEqual } from "node:util";
 import { currentFileAccessScope } from "@coda/file";
 import type { HostAgentSession, HostHistory, HostSessionEvent } from "@coda/agent-kernel";
-import { kernelCommands, parseKernelInput } from "@coda/contracts/kernelEvent";
+import { kernelCommands, parseKernelInput, type KernelMediaContent } from "@coda/contracts/kernelEvent";
 import { parseCustomModelKey } from "@coda/contracts/customModel";
 import { checkpointFormat, compactionSystemPrompt } from "@/agent/runtime/codaExtension";
 import { beginCodacliTurn, codacliHistoryBytes, ensureCodacliHistory, finishCodacliTurn, invalidateCodacliMemory, refreshCodacliHistory } from "../history";
@@ -140,7 +140,7 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     return grant;
   }
 
-  async function runOnce(op: Operation, content: string) {
+  async function runOnce(op: Operation, content: string, media: readonly KernelMediaContent[] = []) {
     op.controller.signal.throwIfAborted();
     const runId = crypto.randomUUID();
     const grant = await route(op.controller.signal);
@@ -148,7 +148,9 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
     if (options.promptHasImages) assertImageRoute(grant);
     await ensureCodacliHistory(history, cwd);
     op.controller.signal.throwIfAborted();
-    const command = parseKernelInput(kernelCommands.runOptions, { runId, model, systemPrompt: context.prepare(), content: [{ type: "text", text: content }],
+    // 只有媒体附件、没有文字时不发空文字块。
+    const parts = [...(content || !media.length ? [{ type: "text", text: content }] : []), ...media];
+    const command = parseKernelInput(kernelCommands.runOptions, { runId, model, systemPrompt: context.prepare(), content: parts,
       thinkingLevel: binding.requestedThinkingLevel, contextWindow: binding.model.contextWindow, maxOutputTokens: binding.model.maxOutputTokens });
     return withHandle(op, runId, async (handle, signal) => {
       const initialTools = activeTools;
@@ -308,16 +310,16 @@ export function createCodacliSession(options: SessionOptions): HostAgentSession 
       throw Object.assign(error, { stopHostRun: true });
     }
   }
-  function prompt(text: string, input?: { expandPromptTemplates?: boolean }) {
+  function prompt(text: string, input?: { expandPromptTemplates?: boolean; media?: readonly KernelMediaContent[] }) {
     return operate(true, async op => {
       const content = await expandSkill(text, options, input?.expandPromptTemplates !== false, op.controller.signal);
       const enabled = options.compaction !== false;
       if (enabled && needsPromptCompaction(history, binding.model, liveSystem)) await compactPhase(op, "threshold");
-      const overflow = await runOnce(op, content);
+      const overflow = await runOnce(op, content, input?.media);
       if (!overflow) return;
       if (!enabled) throw overflow;
       await compactPhase(op, "overflow");
-      const failed = await runOnce(op, content);
+      const failed = await runOnce(op, content, input?.media);
       if (failed) throw failed;
     });
   }

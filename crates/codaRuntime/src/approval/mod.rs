@@ -686,7 +686,11 @@ impl ApprovedCall {
                     .iter()
                     .filter_map(|part| match part {
                         KernelContent::Text { text } => Some(text.as_str()),
-                        KernelContent::Image { .. } => None,
+                        // 失败说明只取文字；图片与媒体引用不是错误信息。
+                        KernelContent::Image { .. }
+                        | KernelContent::Audio { .. }
+                        | KernelContent::Video { .. }
+                        | KernelContent::Resource { .. } => None,
                     })
                     .collect::<Vec<_>>()
                     .join("\n");

@@ -320,12 +320,17 @@ impl DesktopModelTransport {
         };
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
+        // 在线网关按 x-coda-session-id 自己补缓存键；离线自定义供应商直连上游，由这里补齐。
+        let offlineResponses = responses && !matches!(self.grant.target, Target::Online { .. });
         if responses {
             ensure!(
                 output >= 16,
                 crate::KernelError("MODEL_RESPONSES_MIN_OUTPUT")
             );
             payload["max_output_tokens"] = json!(output);
+            if offlineResponses {
+                payload["prompt_cache_key"] = json!(promptCacheKey(&req.session_id));
+            }
         } else {
             payload["max_tokens"] = json!(output);
         }
@@ -363,6 +368,10 @@ impl DesktopModelTransport {
             .header("x-coda-model-request-id", &id)
             .header("idempotency-key", id)
             .header("x-coda-session-id", &req.session_id);
+        if offlineResponses {
+            // 带下划线的 session_id 会被 Nginx 等入口丢弃，要求会话跟踪的上游读 X-Session-ID。
+            builder = builder.header("x-session-id", &req.session_id);
+        }
         if req.purpose == coda::embedded::RequestPurpose::Compaction {
             builder = builder.header("x-coda-compact", "1");
         }
@@ -406,13 +415,11 @@ impl DesktopModelTransport {
     }
     fn part(&self, part: &Content, imageBytes: &mut usize) -> Result<Value> {
         match part {
-            Content::Text { text } => {
-                let kind = if self.grant.protocol == ModelProtocol::OpenAiResponses {
-                    "input_text"
-                } else {
-                    "text"
-                };
-                Ok(json!({"type":kind, "text":self.scrub(text)}))
+            Content::Text { text } => Ok(self.textPart(text)),
+            // ACT: 目录只声明 vision，本仓库也没有现成的音视频上游格式，媒体一律投影为占位文本。
+            // 目录声明对应输入能力、协议有确定格式后，再按授权原生发送。
+            Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+                Ok(self.textPart(&mediaText(part)?))
             }
             Content::Image { mime_type, data } => {
                 ensure!(
@@ -446,6 +453,14 @@ impl DesktopModelTransport {
                 }
             }
         }
+    }
+    fn textPart(&self, text: &str) -> Value {
+        let kind = if self.grant.protocol == ModelProtocol::OpenAiResponses {
+            "input_text"
+        } else {
+            "text"
+        };
+        json!({"type":kind, "text":self.scrub(text)})
     }
     fn parts(&self, content: &[Content], imageBytes: &mut usize) -> Result<Vec<Value>> {
         ensure!(content.len() <= 1024, "消息内容过多");
@@ -507,6 +522,9 @@ impl DesktopModelTransport {
                                 hasImage = true;
                                 toolImages.push(self.part(part, &mut imageBytes)?);
                             }
+                            Content::Audio { .. }
+                            | Content::Video { .. }
+                            | Content::Resource { .. } => texts.push(self.scrub(&mediaText(part)?)),
                         }
                     }
                     let text = texts.join("\n");
@@ -597,6 +615,18 @@ impl DesktopModelTransport {
                 }
                 Block::Thinking { .. } => (),
                 Block::Image { .. } => return Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
+                // 助手历史里的媒体引用同样只发占位文本，与正文分行。
+                Block::Audio { .. } | Block::Video { .. } | Block::Resource { .. } => {
+                    let t = self.scrub(&blockText(block)?);
+                    if self.anthropic() {
+                        parts.push(json!({"type":"text","text":t}));
+                    } else {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&t);
+                    }
+                }
             }
         }
         if self.anthropic() {
@@ -616,10 +646,33 @@ impl DesktopModelTransport {
     }
 }
 
-fn textContent(content: &Content) -> Result<&str> {
+/// 与网关 `promptCacheKeyFor` 相同：不超过 64 个 UTF-16 单元原样使用，过长取 SHA-256 十六进制摘要，
+/// 同一会话始终得到同一个键。
+fn promptCacheKey(session: &str) -> String {
+    if session.encode_utf16().count() <= 64 {
+        return session.to_owned();
+    }
+    ring::digest::digest(&ring::digest::SHA256, session.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(super) fn mediaText(part: &Content) -> Result<String> {
+    coda::embedded::format_media_placeholder(part).ok_or_else(|| anyhow!("媒体块无效"))
+}
+pub(super) fn blockText(block: &Block) -> Result<String> {
+    coda::embedded::format_block_media_placeholder(block).ok_or_else(|| anyhow!("媒体块无效"))
+}
+
+fn textContent(content: &Content) -> Result<std::borrow::Cow<'_, str>> {
     match content {
-        Content::Text { text } => Ok(text),
+        Content::Text { text } => Ok(text.into()),
         Content::Image { .. } => Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
+        Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+            Ok(mediaText(content)?.into())
+        }
     }
 }
 

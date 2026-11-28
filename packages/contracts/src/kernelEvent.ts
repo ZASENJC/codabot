@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { kernelId as id, kernelKey, kernelText, kernelJsonSchema, kernelRecordSchema, parseKernelInput, prepareKernelWriteText } from "./kernelScalar.ts";
+import { kernelId as id, kernelKey, kernelPath, kernelText, kernelJsonSchema, kernelRecordSchema, parseKernelInput, prepareKernelWriteText } from "./kernelScalar.ts";
 import { thinkingLevels } from "./modelReasoning.ts";
 export { kernelJsonSchema, parseKernelInput, prepareKernelWriteText } from "./kernelScalar.ts";
 
@@ -7,10 +7,21 @@ const obj = z.strictObject;
 export const kernelVersion = 2 as const;
 export const kernelVersionSchema = z.literal(kernelVersion);
 export const kernelModelSchema = obj({ modelId: id, customProviderId: id.optional() }).meta({ id: "KernelModel" });
+// Audio, video and resource carry a workspace path only, never inline bytes (codaKernel/1.1).
+const mediaFields = { path: kernelPath, bytes: z.int().nonnegative().optional(), sha256: id.optional(), name: kernelText.optional() };
+export const kernelAudioBlockSchema = obj({ type: z.literal("audio"), ...mediaFields, mimeType: kernelKey.min(1), durationMs: z.int().nonnegative().optional() });
+export const kernelVideoBlockSchema = obj({ type: z.literal("video"), ...mediaFields, mimeType: kernelKey.min(1), durationMs: z.int().nonnegative().optional() });
+export const kernelResourceBlockSchema = obj({ type: z.literal("resource"), ...mediaFields, mimeType: kernelKey.min(1).optional() });
 export const kernelContentSchema = z.discriminatedUnion("type", [
   obj({ type: z.literal("text"), text: kernelText }),
   obj({ type: z.literal("image"), data: z.base64(), mimeType: kernelKey }),
+  kernelAudioBlockSchema,
+  kernelVideoBlockSchema,
+  kernelResourceBlockSchema,
 ]).meta({ id: "KernelContent" });
+export type KernelMediaContent = z.infer<typeof kernelAudioBlockSchema | typeof kernelVideoBlockSchema | typeof kernelResourceBlockSchema>;
+export const isKernelMediaContent = (part: { type: string }): part is KernelMediaContent =>
+  part.type === "audio" || part.type === "video" || part.type === "resource";
 export const kernelToolResultSchema = obj({
   content: z.array(kernelContentSchema), details: kernelJsonSchema, isError: z.boolean().optional(),
 }).meta({ id: "KernelToolResult" });

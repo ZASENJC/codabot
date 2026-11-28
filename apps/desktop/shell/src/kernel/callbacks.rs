@@ -46,22 +46,21 @@ pub(super) enum UserImage {
     },
 }
 
-fn content(item: KernelContent) -> e::Content {
-    match item {
-        KernelContent::Text { text } => e::Content::Text { text },
-        KernelContent::Image { data, mime_type } => e::Content::Image {
-            data: data.into(),
-            mime_type,
-        },
-    }
+/// 与内核同一映射。工具结果里的媒体路径由内核的 `CheckedTools` 按工作区核对。
+fn content(item: KernelContent) -> Result<e::Content> {
+    Ok(coda_kernel::media::content(item)?)
 }
 
-pub fn result(input: KernelToolResult) -> e::ToolResult {
-    e::ToolResult {
-        content: input.content.into_iter().map(content).collect(),
+pub fn result(input: KernelToolResult) -> Result<e::ToolResult> {
+    Ok(e::ToolResult {
+        content: input
+            .content
+            .into_iter()
+            .map(content)
+            .collect::<Result<_>>()?,
         details: input.details.0,
         is_error: input.is_error.unwrap_or(false),
-    }
+    })
 }
 
 pub struct Action {
@@ -195,12 +194,19 @@ impl Action {
     }
 }
 
-#[derive(Default)]
 pub struct Host {
     pub active: Mutex<Option<Arc<Action>>>,
+    /// 与内核同一工作区根，媒体引用路径按它核对。
+    workspace: Arc<str>,
 }
 
 impl Host {
+    pub fn new(workspace: &str) -> Self {
+        Self {
+            active: Mutex::default(),
+            workspace: workspace.into(),
+        }
+    }
     pub fn action(&self, id: Option<&str>) -> Result<Arc<Action>> {
         self.active
             .lock()
@@ -255,6 +261,7 @@ impl e::ToolHost for Host {
 fn projectModelRequest(
     request: &e::ModelRequest,
     overrides: Vec<ModelOverride>,
+    workspace: &str,
 ) -> Result<e::ModelRequest> {
     ensure!(
         overrides.len() <= 4000 && overrides.len() <= request.messages.len(),
@@ -304,9 +311,17 @@ fn projectModelRequest(
                             KernelContent::Image { data, mime_type } => {
                                 data.len() + mime_type.len()
                             }
+                            // 上游收到的是占位文本。
+                            KernelContent::Audio { .. }
+                            | KernelContent::Video { .. }
+                            | KernelContent::Resource { .. } => {
+                                coda_kernel::media::placeholder(block).map_or(0, |t| t.len())
+                            }
                         })
                         .sum::<usize>();
-                result.content = parts.into_iter().map(content).collect();
+                // Bun 的逐请求覆盖替换本次请求的工具结果正文，媒体路径同样按工作区边界核对。
+                result.content = parts.into_iter().map(content).collect::<Result<_>>()?;
+                coda_kernel::media::checkContent(workspace, &result.content)?;
             }
             ModelOverride::UserMedia {
                 user_text_hash,
@@ -413,6 +428,11 @@ impl e::ModelTransport for Host {
                         .map(|p| match p {
                             e::Content::Text { text } => text.encode_utf16().count(),
                             e::Content::Image { .. } => 4800,
+                            e::Content::Audio { .. }
+                            | e::Content::Video { .. }
+                            | e::Content::Resource { .. } => {
+                                coda_kernel::media::estimatedChars(p).unwrap_or_default()
+                            }
                         })
                         .sum::<usize>()
                         .div_ceil(4)
@@ -452,7 +472,7 @@ impl e::ModelTransport for Host {
                 match action.callback(frame, None, cancel.clone()).await? {
                     Answer::Approved(true) => None,
                     Answer::ModelOverrides(overrides) => {
-                        let projected = projectModelRequest(request, overrides)?;
+                        let projected = projectModelRequest(request, overrides, &self.workspace)?;
                         action.model.preflight(&projected)?;
                         Some(projected)
                     }

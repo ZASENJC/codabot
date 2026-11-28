@@ -1,6 +1,7 @@
 use crate::{
     SessionFile,
     embedded::{EmbeddedEngine, ModelTransport, ToolHost},
+    media::CheckedTools,
     store::Store,
 };
 use chrono::{DateTime, Utc};
@@ -147,7 +148,7 @@ pub(crate) struct OpenSession {
 /// 同一工作区/客户端复用一个 Kernel。每个会话的所有调用共用同一嵌入引擎。
 #[derive(Clone)]
 pub struct Kernel {
-    workspace: Arc<str>,
+    pub(crate) workspace: Arc<str>,
     files: Option<ScopedFiles>,
     model: Arc<dyn ModelTransport>,
     tools: Arc<dyn ToolHost>,
@@ -164,6 +165,10 @@ impl Kernel {
         let mut kernel = Self::memoryOnly(workspace, model, tools)?;
         kernel.files = Some(files);
         Ok(kernel)
+    }
+    /// 媒体引用路径相对于这个目录核对。
+    pub fn workspaceRoot(&self) -> &str {
+        &self.workspace
     }
     fn files(&self) -> Result<&ScopedFiles> {
         self.files.as_ref().ok_or(KernelError("MEMORY_ONLY"))
@@ -393,11 +398,16 @@ impl Kernel {
         let operation = Arc::new(Mutex::new(Operation::Idle));
         let store = Arc::new(Store::new(
             id,
+            self.workspace.clone(),
             record.clone(),
             self.model.clone(),
             operation.clone(),
         ));
-        let engine = EmbeddedEngine::new(store.clone(), self.tools.clone(), store);
+        let tools = Arc::new(CheckedTools {
+            inner: self.tools.clone(),
+            workspace: self.workspace.clone(),
+        });
+        let engine = EmbeddedEngine::new(store.clone(), tools, store);
         Arc::new(OpenSession {
             record,
             file,

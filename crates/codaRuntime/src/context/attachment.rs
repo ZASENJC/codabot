@@ -164,13 +164,7 @@ pub(super) fn imageMentions(data: &Value) -> Result<Vec<&Value>> {
         data.get("imageSnapshots").is_none_or(Value::is_array),
         "用户图片快照记录无效"
     );
-    ensure!(
-        !attachments.iter().any(|a| a["mimeType"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("video/")))
-            && !mentions.iter().any(|m| m["dataType"] == "VIDEO"),
-        super::MediaRejection::Video
-    );
+    super::checkMediaTypes(attachments, mentions)?;
     Ok(mentions
         .iter()
         .filter(|m| matches!(m["dataType"].as_str(), Some("IMAGE" | "MASK")))

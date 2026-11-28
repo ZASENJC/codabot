@@ -36,7 +36,8 @@ export async function packFinalToolResult(cwd: string, value: HostToolResult, si
   const images: SavedImage[] = [];
   const observation = randomUUID();
   for (const [index, part] of value.content.entries()) {
-    if (part.type === "text") { content.push(part); continue; }
+    // 只有图片要存为附件；文字与 codaKernel/1.1 媒体引用（只含工作区路径）原样交给内核核对。
+    if (part.type !== "image") { content.push(part); continue; }
     const saved = await saveAgentImage(cwd, part, `tool:${observation}:${index}`, signal);
     content.push({ type: "text", text: saved.text });
     images.push({ index, reference: saved.codaImage });

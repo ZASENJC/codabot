@@ -7,7 +7,7 @@ import type { QuestionContext } from "@coda/tools-scaffold/runtime";
 import { createAgentToolContext } from "@/agent/tools";
 import { createAgentModel } from "@/agent/runtime/model";
 import { withToolRules } from "@/agent/runtime/prompt";
-import { getToolResultText } from "@/agent/runtime/sessions";
+import { getToolResultMedia, getToolResultText } from "@/agent/runtime/sessions";
 import { createQuestionContext, answerQuestion } from "@/agent/bridge/question";
 import { listTools, loadTool, validateToolConfig } from "@/utils/plugins/tools";
 import { browserRuntime } from "@/utils/browser";
@@ -254,7 +254,7 @@ export async function run(options: {
         const result = event.type === "tool_execution_end" ? event.result : event.type === "tool_execution_update" ? event.partialResult : undefined;
         send({ type: "tool", blockId: toolBlocks.get(event.toolCallId) ?? event.toolCallId, tool: {
           id: event.toolCallId, name: event.toolName, status: event.type === "tool_execution_end" ? active.controller.signal.aborted ? "interrupted" : event.isError ? "error" : "success" : "running",
-          ...(event.type === "tool_execution_start" ? { args: event.args } : { result: getToolResultText(result!.content) }),
+          ...(event.type === "tool_execution_start" ? { args: event.args } : { result: getToolResultText(result!.content), media: getToolResultMedia(result!.content) }),
         } });
         if (event.type === "tool_execution_end") {
           const result = { id: event.toolCallId, name: event.toolName, result: event.isError ? event.result : imageToolResults.get(event.toolCallId) ?? event.result };

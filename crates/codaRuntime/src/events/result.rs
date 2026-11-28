@@ -5,9 +5,16 @@ pub(super) fn resultText(result: &KernelToolResult) -> String {
     result
         .content
         .iter()
-        .map(|part| match part {
-            KernelContent::Text { text } => text.as_str(),
-            KernelContent::Image { .. } => "[image]",
+        .map(|part| -> std::borrow::Cow<'_, str> {
+            match part {
+                KernelContent::Text { text } => text.as_str().into(),
+                KernelContent::Image { .. } => "[image]".into(),
+                KernelContent::Audio { .. }
+                | KernelContent::Video { .. }
+                | KernelContent::Resource { .. } => coda_kernel::media::placeholder(part)
+                    .unwrap_or_default()
+                    .into(),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

@@ -1,14 +1,13 @@
 use crate::{
     embedded,
     kernel::{Kernel, KernelError, Operation, Result},
+    media,
 };
 use coda_contracts::{
-    CompactSession, CompactionResult, KernelContent, KernelEvent, KernelEventReason,
-    KernelEventUsage, KernelJson, KernelModel, KernelRecord, KernelToolResult, RunOptions,
+    CompactSession, CompactionResult, KernelEvent, KernelEventReason, KernelEventUsage, KernelJson,
+    KernelModel, KernelRecord, KernelToolResult, RunOptions,
 };
-use coda_protocol::embedded::{
-    Content, DoneReason, Event, Model, ModelSettings, ToolResult, Usage,
-};
+use coda_protocol::embedded::{DoneReason, Event, Model, ModelSettings, ToolResult, Usage};
 use parking_lot::Mutex;
 use std::{num::NonZeroU16, sync::Arc};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
@@ -55,15 +54,6 @@ pub(crate) fn c3Model(model: &Model) -> Result<KernelModel> {
         custom_provider_id: model.provider.clone().map(id).transpose()?,
     })
 }
-pub(crate) fn content(part: KernelContent) -> Content {
-    match part {
-        KernelContent::Text { text } => Content::Text { text },
-        KernelContent::Image { mime_type, data } => Content::Image {
-            mime_type,
-            data: data.into(),
-        },
-    }
-}
 pub(crate) fn usage(u: Usage) -> Result<KernelEventUsage> {
     let count = |n| {
         if n <= 9_007_199_254_740_991 {
@@ -83,17 +73,7 @@ fn result(r: ToolResult) -> Result<KernelToolResult> {
     let parts = r
         .content
         .into_iter()
-        .map(|p| {
-            Ok(match p {
-                Content::Text { text } => KernelContent::Text { text },
-                Content::Image { data, mime_type } => KernelContent::Image {
-                    data: data
-                        .try_into()
-                        .map_err(|_| KernelError("INVALID_TOOL_IMAGE"))?,
-                    mime_type,
-                },
-            })
-        })
+        .map(media::kernelContent)
         .collect::<Result<_>>()?;
     Ok(KernelToolResult {
         content: parts,
@@ -199,12 +179,19 @@ impl Kernel {
         {
             return Err(KernelError("INVALID_RUN_OPTIONS"));
         }
+        // 来源一：用户输入。媒体路径在交给引擎前核对。
+        let content = input
+            .content
+            .into_iter()
+            .map(media::content)
+            .collect::<Result<Vec<_>>>()?;
+        media::checkContent(&self.workspace, &content)?;
         let options = embedded::RunOptions {
             session_id: sessionId.to_owned(),
             run_id: input.run_id.to_string(),
             model: modelKey(&input.model)?,
             system_prompt: input.system_prompt,
-            content: input.content.into_iter().map(content).collect(),
+            content,
             max_requests: maxRequests.get() as usize,
             settings: ModelSettings {
                 thinking_level: input.thinking_level.map(|v| v.to_string()),
@@ -264,6 +251,7 @@ impl Kernel {
                             "MODEL_IMAGE_FORMAT" => "该格式不能作为模型图片输入，请改用 PNG、JPEG、WebP 或 GIF。",
                             "MODEL_IMAGES_TOO_LARGE" => "本轮图片超过请求大小上限，请减少图片或新建对话。",
                             "MODEL_IMAGE_ROLE" => "仅支持用户消息或工具结果中的图片。",
+                            "INVALID_MEDIA_PATH" => "会话中的媒体引用路径无效或越出工作区，已拒绝读取。请保留原会话并新建对话。",
                             _ => error.0,
                         }.to_owned();
                     }
