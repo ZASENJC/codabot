@@ -4,8 +4,8 @@ use axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header},
-    response::{IntoResponse, Response},
+    http::{HeaderValue, Method, StatusCode, Uri, header},
+    response::Response,
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -24,9 +24,12 @@ use tokio::{net::TcpListener, task::JoinSet};
 use zeroize::Zeroizing;
 
 mod dispatch;
+mod guard;
 mod staticPage;
 use dispatch::Dispatch;
 pub use dispatch::{ExecutionDevice, NativeRoutes, PageOrigin};
+pub use guard::{ValidatedRequest, mapResponse, validateRequest};
+use guard::{internalAuthHeader, statusResponse, unavailableResponse};
 
 /// 将宿主已经授权的请求交给同进程路由；不监听端口，认证仍由被调用的 router 执行。
 pub async fn callLocal(router: Router, request: Request) -> Response {
@@ -34,13 +37,6 @@ pub async fn callLocal(router: Router, request: Request) -> Response {
         .await
         .unwrap_or_else(|never| match never {})
 }
-
-const internalAuthHeader: HeaderName = HeaderName::from_static("x-coda-internal-auth");
-const tauriWebviewOrigins: &[&str] = &[
-    "tauri://localhost",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-];
 
 #[derive(Clone)]
 struct UpstreamTarget {
@@ -84,6 +80,16 @@ impl GatewayUpstream {
 
     pub fn clearUpstream(&self) {
         *self.target.write().unwrap() = None;
+    }
+
+    /// 当前 Bun 上游的回环端口与内部认证令牌，只给宿主进程内的受信适配器使用。
+    pub fn endpoint(&self) -> Option<(u16, Option<String>)> {
+        self.target.read().unwrap().as_ref().map(|u| {
+            (
+                u.bunPort,
+                u.internalAuthToken.as_ref().map(|t| t.to_string()),
+            )
+        })
     }
 
     pub fn currentPort(&self) -> Option<u16> {
@@ -217,124 +223,6 @@ struct GatewayState {
     client: Client<HttpConnector, Body>,
 }
 
-const hopHeaders: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-
-fn unavailableResponse() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-        r#"{"code":503,"data":null,"message":"服务暂时不可用，请稍后再试"}"#,
-    )
-        .into_response()
-}
-
-fn stripHopHeaders(headers: &mut HeaderMap, request: bool) -> Result<(), StatusCode> {
-    let mut nominated = Vec::new();
-    for value in headers.get_all(header::CONNECTION) {
-        for token in value
-            .to_str()
-            .map_err(|_| StatusCode::BAD_REQUEST)?
-            .split(',')
-        {
-            let token = token.trim();
-            if token.is_empty() || token.eq_ignore_ascii_case("close") {
-                continue;
-            }
-            let name =
-                HeaderName::from_bytes(token.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
-            // A sender must not turn an end-to-end identity/authorization field into a hop header.
-            if request && !hopHeaders.contains(&name.as_str()) {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-            nominated.push(name);
-        }
-    }
-    for name in nominated {
-        headers.remove(name);
-    }
-    for &name in hopHeaders {
-        headers.remove(name);
-    }
-    Ok(())
-}
-
-fn singleHeader(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, StatusCode> {
-    let mut values = headers.get_all(name).iter();
-    let first = values
-        .next()
-        .map(HeaderValue::to_str)
-        .transpose()
-        .map_err(|_| StatusCode::FORBIDDEN)?;
-    if values.next().is_some() {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    Ok(first)
-}
-
-struct ValidatedRequest {
-    origin: Option<String>,
-    refererSuffix: Option<String>,
-    foreignReferer: bool,
-}
-
-fn validateRequest(
-    state: &GatewayState,
-    req: &mut Request,
-) -> Result<ValidatedRequest, StatusCode> {
-    if req.method() == Method::CONNECT
-        || req.uri().authority().is_some()
-        || !req.uri().path().starts_with('/')
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let headers = req.headers_mut();
-    if singleHeader(headers, header::HOST)? != Some(&state.publicHost) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let origin = singleHeader(headers, header::ORIGIN)?;
-    if origin.is_some_and(|s| s != state.publicOrigin && !tauriWebviewOrigins.contains(&s)) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let referer = singleHeader(headers, header::REFERER)?;
-    let suffix = referer
-        .and_then(|s| s.strip_prefix(&state.publicOrigin))
-        .filter(|s| s.starts_with('/'));
-    let validated = ValidatedRequest {
-        origin: origin.map(String::from),
-        refererSuffix: suffix.map(String::from),
-        foreignReferer: referer.is_some() && suffix.is_none(),
-    };
-    // No C4 route requires a WebSocket upgrade. Do not open a general-purpose tunnel.
-    if headers.contains_key(header::UPGRADE) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    stripHopHeaders(headers, true)?;
-    // Always strip any caller-supplied internal auth header before injecting the host token.
-    headers.remove(internalAuthHeader);
-    for name in [
-        "x-coda-lan-proxy-secret",
-        "x-coda-lan-conn-id",
-        "x-coda-lan-tag-device",
-        "x-coda-relay-secret",
-        "x-coda-vault-proxy-token",
-        "x-coda-native-source",
-        "x-coda-native-scope",
-    ] {
-        headers.remove(name);
-    }
-    Ok(validated)
-}
-
 fn routeUpstream(
     req: &mut Request,
     upstream: &UpstreamTarget,
@@ -373,16 +261,12 @@ fn routeUpstream(
     Ok(())
 }
 
-fn statusResponse(status: StatusCode) -> Response {
-    (status, status.canonical_reason().unwrap_or("")).into_response()
-}
-
 async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Response {
     let upstream = state.upstream.read().unwrap().clone();
     if state.dispatch.is_none() && upstream.is_none() {
         return unavailableResponse();
     }
-    let validated = match validateRequest(&state, &mut req) {
+    let validated = match validateRequest(&state.publicHost, &state.publicOrigin, &mut req) {
         Ok(value) => value,
         Err(status) => return statusResponse(status),
     };
@@ -464,36 +348,4 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
         &upstream.bunOrigin,
         validated.origin.as_deref(),
     )
-}
-
-fn mapResponse(
-    mut response: Response,
-    publicOrigin: &str,
-    servingOrigin: &str,
-    matchedOrigin: Option<&str>,
-) -> Response {
-    let headers = response.headers_mut();
-    if stripHopHeaders(headers, false).is_err() {
-        return StatusCode::BAD_GATEWAY.into_response();
-    }
-    headers.remove(internalAuthHeader);
-    if let Some(location) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
-        && let Some(suffix) = location.strip_prefix(servingOrigin)
-        && (suffix.is_empty() || suffix.starts_with(['/', '?', '#']))
-    {
-        headers.insert(
-            header::LOCATION,
-            format!("{publicOrigin}{suffix}").parse().unwrap(),
-        );
-    }
-    if headers
-        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-        .is_some_and(|v| v == servingOrigin)
-    {
-        let restored = matchedOrigin.unwrap_or(publicOrigin);
-        if let Ok(value) = restored.parse() {
-            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
-        }
-    }
-    response
 }

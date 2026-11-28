@@ -27,3 +27,5 @@ pub mod tools;
 pub mod turn;
 pub mod media;
 pub mod mcpClient;
+pub(crate) mod loopback;
+pub mod routes;
