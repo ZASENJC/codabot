@@ -12,7 +12,7 @@ use coda_core::{
             HealthPolicy, HeartbeatOutcome, HeartbeatTracker, RestartTracker, StartupPolicy,
             SupervisorState,
         },
-        runtime::{GatewayHost, GenerationResources, generateInternalAuthToken},
+        runtime::{GatewayHost, GenerationResources, SidecarLeases, generateInternalAuthToken},
     },
 };
 use serde::Serialize;
@@ -93,7 +93,8 @@ fn leaseOutcome(id: &str, outcome: LeaseOutcome) -> Value {
     }
 }
 
-fn handleWorkspaceLease(frame: &Value) -> Option<Value> {
+// 认领与释放经本代登记表，Bun 退出时只撤销本代认领的租约。
+fn handleWorkspaceLease(frame: &Value, sidecar: &SidecarLeases) -> Option<Value> {
     let id = frame.get("id").and_then(Value::as_str)?;
     let op = frame.get("op").and_then(Value::as_str);
     let directory = frame.get("directory").and_then(Value::as_str);
@@ -108,8 +109,8 @@ fn handleWorkspaceLease(frame: &Value) -> Option<Value> {
             let force = frame.get("force").and_then(Value::as_bool);
             match (clientId, label, force) {
                 (Some(clientId), Some(label), Some(force)) => {
-                    match Leases::openWithLabel(path, clientId, label) {
-                        Ok(lease) => leaseOutcome(id, lease.claimDetailed(force)),
+                    match sidecar.claim(path, clientId, label, force) {
+                        Ok(outcome) => leaseOutcome(id, outcome),
                         Err(err) => leaseError(id, &err),
                     }
                 }
@@ -135,16 +136,13 @@ fn handleWorkspaceLease(frame: &Value) -> Option<Value> {
             }
         }
         "release" => match frame.get("clientId").and_then(Value::as_str) {
-            Some(clientId) => match Leases::open(path, clientId) {
-                Ok(lease) => {
-                    lease.release();
-                    json!({
-                        "type": "workspaceLease",
-                        "id": id,
-                        "ok": true,
-                        "value": { "released": true },
-                    })
-                }
+            Some(clientId) => match sidecar.release(path, clientId) {
+                Ok(()) => json!({
+                    "type": "workspaceLease",
+                    "id": id,
+                    "ok": true,
+                    "value": { "released": true },
+                }),
                 Err(err) => leaseError(id, &err),
             },
             None => leaseError(id, &StorageError::Invalid),
@@ -364,6 +362,7 @@ impl Backend {
             relayAgent,
             lanTlsManager,
         );
+        let sidecarLeases = genResources.sidecarLeases();
 
         let mut command = Command::new(bun);
         #[cfg(debug_assertions)]
@@ -533,7 +532,7 @@ impl Backend {
                                 continue;
                             }
                             Some("workspaceLease") => {
-                                if let Some(answer) = handleWorkspaceLease(&frame)
+                                if let Some(answer) = handleWorkspaceLease(&frame, &sidecarLeases)
                                     && let Some(sender) = reply.upgrade()
                                 {
                                     let payload = encodeFrame(&answer)?;
