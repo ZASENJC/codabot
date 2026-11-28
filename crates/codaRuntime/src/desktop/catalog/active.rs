@@ -9,6 +9,11 @@ pub(super) struct Active {
     snapshot: ToolSnapshot,
     bridge: Option<Arc<BoundContext>>,
 }
+/// N2-A：原生宿主接管的插件。每次授权与展开都核对实例仍是同一代。
+pub(super) struct NativeGate {
+    pub runtime: Arc<PluginRuntime>,
+    pub plugins: BTreeMap<String, (String, u64)>,
+}
 pub(super) struct Live {
     probe: discovery::Discovery,
     run: Mutex<Option<RunTools>>,
@@ -21,6 +26,7 @@ pub(super) struct Live {
     model: Arc<BoundModel>,
     policy: Arc<BotPolicy>,
     plugins: BTreeMap<String, String>,
+    native: Option<NativeGate>,
     delegation: Option<Arc<Delegation>>,
     allowed: Option<Vec<String>>,
     metadata: BTreeMap<String, Value>,
@@ -42,6 +48,7 @@ impl Live {
         model: Arc<BoundModel>,
         policy: Arc<BotPolicy>,
         plugins: BTreeMap<String, String>,
+        native: Option<NativeGate>,
         delegation: Option<Arc<Delegation>>,
         allowed: Option<Vec<String>>,
         metadata: BTreeMap<String, Value>,
@@ -58,6 +65,7 @@ impl Live {
             model,
             policy,
             plugins,
+            native,
             delegation,
             allowed,
             metadata,
@@ -150,7 +158,16 @@ impl Live {
                 active.bridge.clone(),
             )
         };
-        if let Source::Plugin(ref id) = source {
+        if let Source::Plugin(ref id) = source
+            && let Some((gate, (instance, generation))) = self
+                .native
+                .as_ref()
+                .and_then(|gate| gate.plugins.get(id).map(|entry| (gate, entry)))
+        {
+            gate.runtime
+                .verify(instance, *generation)
+                .map_err(anyhow::Error::msg)?;
+        } else if let Source::Plugin(ref id) = source {
             let (digest, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
             if let Some(expected) = self.plugins.get(id) {
                 ensure!(&digest == expected, "插件已替换");
@@ -233,7 +250,11 @@ impl Live {
         *self.active.write() = None;
         let discovered = self.probe.get(cancel).await?;
         ensure!(
-            self.plugins == discovered.plugins,
+            self.plugins == discovered.plugins
+                && self
+                    .native
+                    .as_ref()
+                    .is_none_or(|gate| gate.plugins == discovered.gates()),
             "已安装的工具在展开期间变更"
         );
         let (tools, active) = self.bind(&next, discovered.candidates, cancel).await?;

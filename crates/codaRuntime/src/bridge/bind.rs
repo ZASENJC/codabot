@@ -16,6 +16,15 @@ impl Candidates {
     pub fn tools(&self) -> &[Candidate] {
         &self.tools
     }
+    /// 原生宿主已接管的插件不再从 Bun 的候选里取工具，避免同名重复注册。
+    pub fn exclude(&mut self, plugins: &std::collections::HashSet<String>) {
+        self.tools.retain(|candidate| {
+            candidate
+                .origin
+                .strip_prefix("plugin:")
+                .is_none_or(|id| !plugins.contains(id))
+        });
+    }
     pub async fn select(
         mut self,
         snapshot: &ToolSnapshot,
