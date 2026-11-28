@@ -7,6 +7,7 @@
     "./remoteConnection": "./src/remoteConnection.ts",
     "./platform": "./src/lib/platform.ts",
     "./mcp": "./src/utils/mcp/runtime.ts",
+    "./nativeMcp": "./src/utils/mcp/nativeSource.ts",
     "./modules": "./src/utils/modules/index.ts",
     "./mobileLink": "./src/utils/mobileLink/index.ts",
     "./browser": "./src/utils/browser/index.ts",
