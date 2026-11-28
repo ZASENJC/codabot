@@ -26,3 +26,4 @@ pub mod steering;
 pub mod tools;
 pub mod turn;
 pub mod media;
+pub mod mcpClient;

@@ -5,9 +5,9 @@ import { getRuntimePlatform } from "@/lib/platform";
 
 const router = Router();
 
-export default router.get("/", (req, res) => {
+export default router.get("/", async (req, res) => {
   const canManage = u.workspace.isLocalWorkspaceRequest(req);
-  const servers = u.mcpServers.listMcpServers();
+  const servers = await u.mcpServers.listMcpServers();
   res.json(success({
     servers: canManage ? servers : servers.map(({ id, name, transport, enabled, codaEnabled, status, toolCount }) => ({ id, name, transport, enabled, codaEnabled, status, toolCount })),
     canManage,

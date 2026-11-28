@@ -11,7 +11,7 @@ mod output;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod process;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use execute::runShell;
