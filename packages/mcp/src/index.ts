@@ -45,6 +45,44 @@ function toToolResult(value: unknown): CallToolResult {
   };
 }
 
+type McpText = {
+  translate(message: string | MessageDescriptor): string;
+  translateError(error: unknown): string;
+};
+
+export function listMcpTools(tools: McpTool[]) {
+  return tools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: { ...tool.inputSchema, type: "object" as const } }));
+}
+
+// 参数校验与执行失败返回 isError；工具不存在或已停用是协议错误。
+export async function callMcpTool(
+  tools: McpTool[], name: string, args: Record<string, unknown> | undefined,
+  signal: AbortSignal, sessionId: string | undefined, text: McpText,
+): Promise<CallToolResult> {
+  const tool = tools.find(item => item.name === name);
+  if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, text.translate(msg`工具不存在或已停用：${name}`));
+  try {
+    const parsed = await fromJsonSchema<Record<string, unknown>>(tool.inputSchema)["~standard"].validate(args ?? {});
+    if (parsed.issues) throw new Error(parsed.issues.map(issue => issue.message).join("；"));
+    return toToolResult(await tool.execute(parsed.value, signal, sessionId));
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: text.translateError(error) }] };
+  }
+}
+
+export async function readMcpResource(
+  resources: NonNullable<McpOptions["resources"]>, uri: string, signal: AbortSignal, text: McpText,
+): Promise<ReadResourceResult> {
+  try { return await resources.read(uri, signal); }
+  catch (error) {
+    const failure = error as { status?: number; code?: string } | null;
+    const message = text.translateError(error);
+    if (failure?.status === 404 || failure?.code === "ENOENT") throw new ProtocolError(ProtocolErrorCode.ResourceNotFound, message);
+    if (failure?.status === 400 || error instanceof URIError) throw new ProtocolError(ProtocolErrorCode.InvalidParams, message);
+    throw error;
+  }
+}
+
 export function createMcpRouter(options: McpOptions) {
   const translateMessage = options.translate ?? ((message: string | MessageDescriptor) => translate(message, undefined,
     detectLocale([Intl.DateTimeFormat().resolvedOptions().locale])));
@@ -58,32 +96,15 @@ export function createMcpRouter(options: McpOptions) {
     });
     if (resources) {
       server.server.setRequestHandler("resources/list", async (_request, context) => ({ resources: await resources.list(context.mcpReq.signal) }));
-      server.server.setRequestHandler("resources/read", async (request, context) => {
-        try { return await resources.read(request.params.uri, context.mcpReq.signal); }
-        catch (error) {
-          const failure = error as { status?: number; code?: string } | null;
-          const message = translateError(error);
-          if (failure?.status === 404 || failure?.code === "ENOENT") throw new ProtocolError(ProtocolErrorCode.ResourceNotFound, message);
-          if (failure?.status === 400 || error instanceof URIError) throw new ProtocolError(ProtocolErrorCode.InvalidParams, message);
-          throw error;
-        }
-      });
+      server.server.setRequestHandler("resources/read", (request, context) =>
+        readMcpResource(resources, request.params.uri, context.mcpReq.signal, { translate: translateMessage, translateError }));
       server.server.setRequestHandler("resources/templates/list", async () => ({ resourceTemplates: [] }));
     }
-    server.server.setRequestHandler("tools/list", async () => ({
-      tools: (await options.getTools()).map(tool => ({ name: tool.name, description: tool.description, inputSchema: { ...tool.inputSchema, type: "object" as const } })),
-    }));
-    server.server.setRequestHandler("tools/call", async (request, context) => {
-      const tool = (await options.getTools()).find(item => item.name === request.params.name);
-      if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, translateMessage(msg`工具不存在或已停用：${request.params.name}`));
-      try {
-        const parsed = await fromJsonSchema<Record<string, unknown>>(tool.inputSchema)["~standard"].validate(request.params.arguments ?? {});
-        if (parsed.issues) throw new Error(parsed.issues.map(issue => issue.message).join("；"));
-        return toToolResult(await tool.execute(parsed.value, context.mcpReq.signal, getSessionId?.()));
-      } catch (error) {
-        return { isError: true, content: [{ type: "text", text: translateError(error) }] };
-      }
-    });
+    server.server.setRequestHandler("tools/list", async () => ({ tools: listMcpTools(await options.getTools()) }));
+    server.server.setRequestHandler("tools/call", async (request, context) => callMcpTool(
+      await options.getTools(), request.params.name, request.params.arguments, context.mcpReq.signal, getSessionId?.(),
+      { translate: translateMessage, translateError },
+    ));
     return server;
   };
   // ACT: 使用支持取消通知的 Streamable HTTP 会话；单进程宿主不持久化 MCP 会话。
