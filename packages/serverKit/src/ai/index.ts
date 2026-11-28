@@ -483,10 +483,17 @@ function streamAnthropicAiWithDriver(
   options: StreamAiOptions = {},
 ) {
   const reasoning = anthropicThinkingLevel(configured.model.reasoning);
+  // 与另两种协议一致：需要文件接口的上游（DeepSeek 的 /anthropic 入口）先上传图片，再按文件 ID 引用。
+  const files = createFileTransport({ ...configured.provider, protocol: "anthropic-messages", apiUrl: configured.baseUrl },
+    { signal, fetch: trackedFetch(configured.provider.apiKey, options, true) });
   return drivers.anthropicMessages({
     configured, context: contextWithReferences(context, references), signal,
-    apiKey: configured.provider.apiKey || keylessApiKey, reasoning,
-    onPayload: options.onPayload, fetch: trackedFetch(configured.provider.apiKey, options, true),
+    apiKey: configured.provider.apiKey || keylessApiKey, reasoning, fetch: files.fetch,
+    onPayload: async (payload, requestModel) => {
+      const body = await options.onPayload?.(payload, requestModel) ?? payload;
+      await files.prepare(body);
+      return body;
+    },
   });
 }
 
