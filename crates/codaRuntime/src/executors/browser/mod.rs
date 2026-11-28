@@ -1,0 +1,348 @@
+//! `BrowserBridge` 的原生实现：本机 Chromium + CDP，每个 ownerSession 独立进程与临时 profile。
+//! 工具调用、人工输入与画面流共用同一个会话。
+mod actions;
+mod cdp;
+mod keys;
+mod launch;
+mod policy;
+mod session;
+
+use super::{failure, forbidden, invalid};
+use coda_contracts::{HostBrowserInput, HostBrowserInputAction, HostFailure};
+use coda_host::{
+    BoxFuture, BrowserBridge, BrowserContext, defaultBrowserTimeout, maxPendingBrowserCalls,
+};
+use policy::Policy;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use session::Session;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::Ordering},
+};
+use tokio::sync::{Semaphore, watch};
+
+/// 同时存活的浏览器上限。
+// ACT: 每个会话独占一个浏览器进程；上限之外返回 429，需要时改为闲置回收。
+const maxSessions: usize = 8;
+
+#[derive(Clone, Debug, Default)]
+pub struct BrowserSettings {
+    pub executablePath: Option<PathBuf>,
+    pub allowPrivateNetwork: bool,
+}
+
+/// 宿主读取插件设置；插件参数里的同名字段在 `codaHost` 已被拒绝。
+pub trait BrowserSettingsProvider: Send + Sync {
+    fn settings(&self, pluginId: &str) -> BrowserSettings;
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSessionState {
+    pub browserSessionId: String,
+    pub tabId: String,
+    pub url: String,
+    pub title: String,
+    pub canGoBack: bool,
+    pub canGoForward: bool,
+    pub status: &'static str,
+    /// 最近一次被拦截的原因，供画面订阅方提示。
+    #[serde(skip)]
+    pub error: Option<String>,
+}
+
+/// 一帧 JPEG（base64）。
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub sessionId: String,
+    pub tabId: String,
+    pub data: Arc<str>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 浏览器归属；与工具调用的 `BrowserContext` 对应。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BrowserOwner {
+    pub workspaceId: Option<String>,
+    pub ownerSessionId: String,
+}
+
+type Slot = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;
+
+/// 画面订阅。丢弃即退订；最后一个订阅离开时停流并释放按住的输入。
+pub struct Subscription {
+    pub state: watch::Receiver<BrowserSessionState>,
+    pub frames: watch::Receiver<Option<Frame>>,
+    session: Arc<Session>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let last = self.session.subscribers.fetch_sub(1, Ordering::AcqRel) == 1;
+        let session = self.session.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _turn = session.actions.lock().await;
+                if last {
+                    let tabs: Vec<String> = session
+                        .lock()
+                        .tabs
+                        .iter()
+                        .map(|tab| tab.id.clone())
+                        .collect();
+                    for tab in tabs {
+                        session.releaseInput(&tab).await;
+                    }
+                }
+                session.stream().await;
+            });
+        }
+    }
+}
+
+/// 动作中途被取消或超时：关闭会话，避免操作继续执行。
+struct CloseOnCancel(Option<Arc<Session>>);
+
+impl Drop for CloseOnCancel {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            session.close();
+        }
+    }
+}
+
+pub struct NativeBrowserBridge {
+    settings: Arc<dyn BrowserSettingsProvider>,
+    policy: Arc<Policy>,
+    sessions: Mutex<HashMap<BrowserOwner, Slot>>,
+    calls: Semaphore,
+}
+
+impl NativeBrowserBridge {
+    pub fn new(settings: Arc<dyn BrowserSettingsProvider>) -> Self {
+        Self {
+            settings,
+            policy: Arc::default(),
+            sessions: Mutex::default(),
+            calls: Semaphore::new(maxPendingBrowserCalls),
+        }
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<BrowserOwner, Slot>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn slot(&self, owner: &BrowserOwner) -> Result<Slot, HostFailure> {
+        let mut slots = self.slots();
+        // 清掉已关闭且没有人持有的槽位。
+        slots.retain(|_, slot| {
+            Arc::strong_count(slot) > 1
+                || slot
+                    .try_lock()
+                    .map_or(true, |s| s.as_ref().is_some_and(|s| !s.isClosed()))
+        });
+        if !slots.contains_key(owner) && slots.len() >= maxSessions {
+            return Err(failure(429, "BUSY", "打开的浏览器过多，请先关闭不用的会话"));
+        }
+        Ok(slots.entry(owner.clone()).or_default().clone())
+    }
+
+    /// 只返回属于该归属者且仍在运行的会话。
+    async fn existing(
+        &self,
+        owner: &BrowserOwner,
+        browserSessionId: &str,
+    ) -> Result<Arc<Session>, HostFailure> {
+        let slot = self.slots().get(owner).cloned();
+        let session = match slot {
+            Some(slot) => slot.lock().await.clone(),
+            None => None,
+        };
+        session
+            .filter(|s| s.id == browserSessionId && !s.isClosed())
+            .ok_or_else(|| {
+                failure(
+                    404,
+                    "NOT_FOUND",
+                    "浏览器会话不存在，或不属于当前 Agent 对话",
+                )
+            })
+    }
+
+    async fn run(
+        &self,
+        context: &BrowserContext,
+        input: HostBrowserInput,
+    ) -> Result<Value, HostFailure> {
+        let owner = BrowserOwner {
+            workspaceId: context.workspaceId.clone(),
+            ownerSessionId: context.ownerSessionId.clone(),
+        };
+        let action = input.action;
+        let mut args: Map<String, Value> = input
+            .args
+            .into_iter()
+            .map(|(key, value)| (key, value.0))
+            .collect();
+        let requested = args
+            .remove("browserSessionId")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .or_else(|| input.session.map(|id| id.to_string()));
+        let settings = self.settings.settings(&context.pluginId);
+        let session = match requested {
+            Some(id) => self.existing(&owner, &id).await?,
+            None => {
+                let slot = self.slot(&owner)?;
+                let mut held = slot.lock().await;
+                match held.as_ref().filter(|s| !s.isClosed()) {
+                    Some(session) => session.clone(),
+                    None if action == HostBrowserInputAction::Open => {
+                        // 创建途中被取消时 Session 随 future 丢弃，进程与 profile 一起回收。
+                        let session = Session::open(
+                            settings.executablePath.as_deref(),
+                            settings.allowPrivateNetwork,
+                            self.policy.clone(),
+                        )
+                        .await?;
+                        *held = Some(session.clone());
+                        session
+                    }
+                    None => return Err(invalid("请先调用 open 打开浏览器")),
+                }
+            }
+        };
+        let _turn = session.actions.lock().await;
+        session
+            .allowPrivate
+            .store(settings.allowPrivateNetwork, Ordering::Relaxed);
+        let mut guard = CloseOnCancel(Some(session.clone()));
+        let result = actions::perform(&session, &self.policy, action, &args).await;
+        if !matches!(&result, Err(error) if error.status == 504) {
+            guard.0 = None;
+        }
+        result
+    }
+
+    pub async fn subscribe(
+        &self,
+        owner: &BrowserOwner,
+        browserSessionId: &str,
+    ) -> Result<Subscription, HostFailure> {
+        let session = self.existing(owner, browserSessionId).await?;
+        session.subscribers.fetch_add(1, Ordering::AcqRel);
+        let subscription = Subscription {
+            state: session.published.subscribe(),
+            frames: session.frames.subscribe(),
+            session: session.clone(),
+        };
+        let _turn = session.actions.lock().await;
+        session.stream().await;
+        Ok(subscription)
+    }
+
+    /// 页面画面上的人工操作；页面或输入状态在排队期间变化时返回 409。
+    pub async fn input(
+        &self,
+        owner: &BrowserOwner,
+        browserSessionId: &str,
+        tabId: &str,
+        input: Value,
+    ) -> Result<BrowserSessionState, HostFailure> {
+        let session = self.existing(owner, browserSessionId).await?;
+        let release = input["type"] == "release";
+        let before = {
+            let mut state = session.lock();
+            state.tab(tabId).map(|tab| {
+                if release {
+                    tab.input += 1;
+                }
+                (tab.navigation, tab.input)
+            })
+        };
+        let _turn = session.actions.lock().await;
+        if release {
+            session.releaseInput(tabId).await;
+            return Ok(session.published.borrow().clone());
+        }
+        let changed = || {
+            failure(
+                409,
+                "PAGE_CHANGED",
+                "页面或输入状态已变化，请等待新画面后重试",
+            )
+        };
+        let tab = session.current()?;
+        if tab.id != tabId || before != Some((tab.navigation, tab.input)) {
+            return Err(changed());
+        }
+        let mut guard = CloseOnCancel(Some(session.clone()));
+        let result = tokio::time::timeout(
+            defaultBrowserTimeout,
+            actions::manual(&session, &self.policy, &tab, &input),
+        )
+        .await
+        .map_err(|_| failure(504, "TIMEOUT", "浏览器输入超时，已关闭当前浏览器会话"))?;
+        guard.0 = None;
+        if let Err(error) = result {
+            if let Some(tab) = session.lock().tab(tabId) {
+                tab.input += 1;
+            }
+            session.releaseInput(tabId).await;
+            return Err(error);
+        }
+        Ok(session.refresh().await)
+    }
+
+    async fn closeSlot(slot: Slot) {
+        if let Some(session) = slot.lock().await.take() {
+            session.close();
+        }
+    }
+
+    pub async fn closeOwner(&self, owner: &BrowserOwner) {
+        let slot = self.slots().remove(owner);
+        if let Some(slot) = slot {
+            Self::closeSlot(slot).await;
+        }
+    }
+
+    pub async fn closeAll(&self) {
+        let slots: Vec<Slot> = self.slots().drain().map(|(_, slot)| slot).collect();
+        for slot in slots {
+            Self::closeSlot(slot).await;
+        }
+    }
+}
+
+impl BrowserBridge for NativeBrowserBridge {
+    fn call<'a>(
+        &'a self,
+        context: &'a BrowserContext,
+        input: HostBrowserInput,
+    ) -> BoxFuture<'a, Result<Value, HostFailure>> {
+        Box::pin(async move {
+            if context.restricted || context.mobile {
+                return Err(forbidden("当前环境不允许调用本地浏览器"));
+            }
+            if context.ownerSessionId.trim().is_empty() {
+                return Err(invalid("浏览器操作缺少 Agent 会话身份"));
+            }
+            let _slot = self
+                .calls
+                .try_acquire()
+                .map_err(|_| failure(429, "BUSY", "浏览器并发调用过多"))?;
+            tokio::time::timeout(defaultBrowserTimeout, self.run(context, input))
+                .await
+                .map_err(|_| {
+                    failure(
+                        504,
+                        "TIMEOUT",
+                        "浏览器操作超时，已关闭当前浏览器会话，避免操作继续执行",
+                    )
+                })?
+        })
+    }
+}
