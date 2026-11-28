@@ -8,16 +8,17 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, post},
 };
+use coda_core::{desktopAccount::DesktopAccountConfig, supervisor::runtime::GatewayHost};
 use coda_core::{
-    desktopAccount::DesktopAccountAuthority,
+    desktopAccount::{DesktopAccountAuthority, RelayAgent},
     gateway::{ExecutionDevice, NativeRoutes},
     offlineProviders::OfflineProviderStore,
 };
-use coda_core::{desktopAccount::DesktopAccountConfig, supervisor::runtime::GatewayHost};
 use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
+    routes::{BunRelay, Control, ControlRoutes, Shell},
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -53,11 +54,32 @@ fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> O
 #[derive(Clone)]
 pub struct Native {
     pub routes: Arc<NativeDispatch>,
+    /// 账号、供应商、接力控制与工作区占用的原生入口，包在对话分派外面。
+    pub control: Arc<ControlRoutes>,
+    /// 当前代 Bun 的接力代理；账号变化时由原生路由通知它重新核验。
+    pub relayAgent: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
     pub device: Arc<RwLock<ExecutionDevice>>,
     pub memory: Arc<coda_runtime::memory::MemoryStore>,
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Arc<OfflineProviderStore>,
     mcp: Option<Arc<McpHost>>,
+}
+
+struct NativeShell {
+    app: AppHandle,
+    relay: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
+}
+#[async_trait::async_trait]
+impl Shell for NativeShell {
+    fn activateWindow(&self) {
+        window::activate(&self.app);
+    }
+    async fn accountChanged(&self) {
+        let agent = self.relay.lock().clone();
+        if let Some(agent) = agent {
+            agent.notifyAccountChange().await;
+        }
+    }
 }
 
 // A persisted remote target has to be honored even if there is no Bun process to connect to it.
@@ -159,7 +181,7 @@ impl Native {
         }
         let routes = coda_runtime::desktop::routes(
             roots.data.clone(),
-            roots.bots,
+            roots.bots.clone(),
             model,
             toolBridge,
             Some(assets.join("tools")),
@@ -187,12 +209,31 @@ impl Native {
             None
         };
         let selected = device.clone();
-        let publicRoutes: Arc<dyn NativeRoutes> = match &mcp {
+        let inner: Arc<dyn NativeRoutes> = match &mcp {
             Some(mcp) => mcp.routes(routes.clone()),
             None => routes.clone(),
         };
+        let relayAgent = Arc::new(parking_lot::Mutex::new(None));
+        let upstream = Arc::new(std::sync::OnceLock::new());
+        let control = ControlRoutes::new(
+            Control::new(
+                roots.data.clone(),
+                roots.bots.clone(),
+                account.clone(),
+                providers.clone(),
+                Arc::new(NativeShell {
+                    app: app.clone(),
+                    relay: relayAgent.clone(),
+                }),
+                Arc::new(BunRelay::new(upstream.clone())),
+            ),
+            routes.clone(),
+            inner,
+        );
+        let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
         let readyApp = app.clone();
         gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
+            let _ = upstream.set(g.upstream());
             g.withNativeRoutes(publicRoutes, move || *selected.read())
                 .withStaticPage(assets.join("web"), move |failed| {
                     let updater = readyApp.state::<crate::update::Updater>();
@@ -203,6 +244,8 @@ impl Native {
         })?;
         Ok(Self {
             routes,
+            control,
+            relayAgent,
             device,
             account,
             providers,
@@ -259,7 +302,7 @@ async fn live(State(s): State<Private>, request: Request, next: middleware::Next
 async fn owns(State(s): State<Private>, Json(query): Json<Lookup>) -> Json<bool> {
     Json(
         Method::from_bytes(query.method.as_bytes())
-            .is_ok_and(|m| s.native.routes.owns(&m, &query.path)),
+            .is_ok_and(|m| s.native.control.ownsForBun(&m, &query.path)),
     )
 }
 async fn switching(State(s): State<Private>) -> StatusCode {
@@ -289,7 +332,7 @@ async fn execute(State(s): State<Private>, mut request: Request) -> Response {
     let Ok(uri) = target.parse::<Uri>() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if !s.native.routes.owns(request.method(), uri.path()) {
+    if !s.native.control.ownsForBun(request.method(), uri.path()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     *request.uri_mut() = uri;
@@ -306,5 +349,5 @@ async fn execute(State(s): State<Private>, mut request: Request) -> Response {
         }
     };
     request.headers_mut().remove("x-coda-vault-proxy-token");
-    s.native.routes.handleVerified(request, source, true).await
+    s.native.control.handleVerified(request, source, true).await
 }
