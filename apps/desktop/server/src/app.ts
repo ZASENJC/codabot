@@ -125,6 +125,8 @@ export async function createApp({
   });
   app.use("/api/desktop", desktopRequest);
 
+  // ACT: 桌面上账号、供应商、接力控制与工作区占用路由已由原生接管（下面的中间件排在 router 前，同名的 Bun 处理器到不了）；
+  // routes/desktop/{account,providers,relay}、routes/workspaces/lease 及其独占代码只为不传 nativeRoutes 的 Android 保留，N1-H/N5-C 删除。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest } = await import("@/utils/mcp/control");
