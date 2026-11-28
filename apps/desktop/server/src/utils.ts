@@ -34,7 +34,6 @@ import * as personalization from "@/utils/personalization";
 import * as memoryStore from "@/utils/memoryStore";
 import * as mentionFiles from "@/agent/mentionFiles";
 import * as desktopAccount from "@/utils/desktop/account";
-import * as desktopAccountAvatar from "@/utils/desktop/accountAvatar";
 import * as desktopAi from "@/utils/desktop/ai";
 import * as desktopMusic from "@/utils/desktop/music";
 import * as desktopProviders from "@/utils/desktop/providers";
@@ -87,7 +86,6 @@ export default {
   memoryStore,
   mentionFiles,
   desktopAccount,
-  desktopAccountAvatar,
   desktopAi,
   desktopMusic,
   desktopProviders,
