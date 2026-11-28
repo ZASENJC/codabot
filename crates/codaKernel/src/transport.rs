@@ -320,12 +320,17 @@ impl DesktopModelTransport {
         };
         let output = window.saturating_sub(budget::promptTokens(req)?).min(max);
         ensure!(output > 0, crate::KernelError("MODEL_CONTEXT_LIMIT"));
+        // 在线网关按 x-coda-session-id 自己补缓存键；离线自定义供应商直连上游，由这里补齐。
+        let offlineResponses = responses && !matches!(self.grant.target, Target::Online { .. });
         if responses {
             ensure!(
                 output >= 16,
                 crate::KernelError("MODEL_RESPONSES_MIN_OUTPUT")
             );
             payload["max_output_tokens"] = json!(output);
+            if offlineResponses {
+                payload["prompt_cache_key"] = json!(promptCacheKey(&req.session_id));
+            }
         } else {
             payload["max_tokens"] = json!(output);
         }
@@ -363,6 +368,10 @@ impl DesktopModelTransport {
             .header("x-coda-model-request-id", &id)
             .header("idempotency-key", id)
             .header("x-coda-session-id", &req.session_id);
+        if offlineResponses {
+            // 带下划线的 session_id 会被 Nginx 等入口丢弃，要求会话跟踪的上游读 X-Session-ID。
+            builder = builder.header("x-session-id", &req.session_id);
+        }
         if req.purpose == coda::embedded::RequestPurpose::Compaction {
             builder = builder.header("x-coda-compact", "1");
         }
@@ -635,6 +644,19 @@ impl DesktopModelTransport {
         }
         Ok(msg)
     }
+}
+
+/// 与网关 `promptCacheKeyFor` 相同：不超过 64 个 UTF-16 单元原样使用，过长取 SHA-256 十六进制摘要，
+/// 同一会话始终得到同一个键。
+fn promptCacheKey(session: &str) -> String {
+    if session.encode_utf16().count() <= 64 {
+        return session.to_owned();
+    }
+    ring::digest::digest(&ring::digest::SHA256, session.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub(super) fn mediaText(part: &Content) -> Result<String> {
