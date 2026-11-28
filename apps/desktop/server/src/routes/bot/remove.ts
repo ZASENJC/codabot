@@ -26,7 +26,7 @@ export default Router().delete("/", validateFields(inputSchema.shape), async (re
     await unlink(path);
     await rm(botDir, { recursive: true, force: true });
     // 它自己名下与群聊里的记忆一并删除；主人的记忆保留。
-    u.memoryStore.removeMemoryScopes([`agent:${file}`, `room:${file}`]);
+    await u.memoryStore.removeMemoryScopes([`agent:${file}`, `room:${file}`]);
     const hasRemainingFish = await u.bot.updateBotRegistry(
       home,
       registry => {

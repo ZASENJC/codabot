@@ -1,3 +1,5 @@
+import { sendBackgroundPost } from "./backgroundTurn";
+import { isAccountVaultAuthorityExpected } from "@/utils/desktop/accountVaultAuthority";
 import { resolve } from "node:path";
 import { appOwner, formatGroupPost } from "@coda/bot";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
@@ -23,6 +25,8 @@ type Slot = GroupMember & {
   inbox: GroupPost[]; posts: number; waits: number; wake?: (reason: WaitEnd) => void;
   ownerWords: string[]; onOwnerWords?: (text: string) => void;
   retry?: ReturnType<typeof setTimeout>;
+  sending?: boolean;
+  queued?: boolean;
 };
 const inboxRetryMs = 500;
 type Room = { home: string; group: string; slots: Map<string, Slot>; publish: (speaker: GroupMember, content: string) => void };
@@ -59,6 +63,7 @@ function activeSessionOf(room: Room, slot: Slot) {
 
 // 已作为插话排队、还没送到模型的群消息：pi 要等当前这批工具执行完才送达，等待前要先放行，否则会被 waitGroup 挡住。
 function hasQueuedPost(room: Room, slot: Slot) {
+  if (slot.queued) { slot.queued = false; return true; }
   return activeSessionOf(room, slot)?.session?.hasQueuedCustomMessage(groupPostType) ?? false;
 }
 
@@ -69,6 +74,21 @@ async function flushInbox(room: Room, slot: Slot) {
   if (!slot.inbox.length || room.slots.get(slot.file) !== slot) return;
   if (slot.wake) {
     slot.wake("message");
+    return;
+  }
+  if (isAccountVaultAuthorityExpected()) {
+    if (slot.sending) return;
+    slot.sending = true;
+    try {
+      while (slot.inbox.length && room.slots.get(slot.file) === slot) {
+        const post = slot.inbox.shift()!;
+        // 409 表示尚未入队，留给收件箱或下一次投递；连接中断后结果不确定，不能自动重发。
+        const delivered = await sendBackgroundPost(`groups/${room.group.replace(/\.jsonl$/, "")}/${slot.file}`, formatGroupPost(post), post);
+        if (!delivered) {slot.inbox.unshift(post);slot.retry ??= setTimeout(() => {slot.retry=undefined;void flushInbox(room,slot).catch(error=>console.error("群消息补送失败",error));},inboxRetryMs);break;}
+        slot.queued = true;
+        room.slots.get(slot.file)?.wake?.("queued");
+      }
+    } finally { slot.sending = false; }
     return;
   }
   const active = activeSessionOf(room, slot);

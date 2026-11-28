@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 /// G 绑定同一会话的历史权威。补写按稳定条目 ID 幂等，写入结果不确定时可用同一 ID 重试。
 pub trait SteeringHistory: Send + Sync {
+    fn settled(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn appendOnce(&self, id: Uuid, message: &SteeringMessage) -> anyhow::Result<()>;
     /// 刷新分支，只返回游标之后的已保存 userMessage（含真实 id）及可见 report。
     /// 空游标从本轮开始前的历史位置读取；成功时推进至已扫描位置。
@@ -78,16 +81,55 @@ impl Steering {
         }
     }
     pub async fn accept(&self, original: &str, content: String) -> Result<(), TurnError> {
+        if original.trim().is_empty() {
+            return Err(TurnError::bad("请输入消息"));
+        }
+        self.enqueue(
+            SteeringMessage::User {
+                content: vec![Content::Text { text: content }],
+            },
+            Some(original),
+        )
+        .await
+    }
+    pub(crate) async fn groupPost(&self, text: String, details: Value) -> Result<(), TurnError> {
+        let owner = details.get("owner") == Some(&Value::Bool(true));
+        let words = details["content"]
+            .as_str()
+            .filter(|_| owner)
+            .map(str::to_owned);
+        self.enqueue(
+            SteeringMessage::Custom(coda_kernel::embedded::CustomMessage {
+                custom_type: "codaGroupPost".into(),
+                content: vec![Content::Text { text }],
+                display: false,
+                details: Some(details),
+            }),
+            words.as_deref(),
+        )
+        .await
+    }
+    pub(crate) async fn report(&self, content: String, details: Value) -> Result<(), TurnError> {
+        self.enqueue(
+            SteeringMessage::Custom(coda_kernel::embedded::CustomMessage {
+                custom_type: "subAgentReport".into(),
+                content: vec![Content::Text { text: content }],
+                display: true,
+                details: Some(details),
+            }),
+            None,
+        )
+        .await
+    }
+    async fn enqueue(
+        &self,
+        message: SteeringMessage,
+        original: Option<&str>,
+    ) -> Result<(), TurnError> {
         let mut state = self.state.lock().await;
         if state.ended {
             return Err(TurnError::ended());
         }
-        if original.trim().is_empty() {
-            return Err(TurnError::bad("请输入消息"));
-        }
-        let message = SteeringMessage::User {
-            content: vec![Content::Text { text: content }],
-        };
         if let Some(bound) = &state.bound {
             if !state.local.is_empty() {
                 return Err(full());
@@ -101,7 +143,7 @@ impl Steering {
         } else {
             return Err(full());
         }
-        if let Some(owner) = &self.owner {
+        if let (Some(owner), Some(original)) = (&self.owner, original) {
             owner.pushOwnerWords(original);
         }
         Ok(())
@@ -204,7 +246,7 @@ impl Steering {
             state.appendId = None;
             state.local.pop_front();
         }
-        Ok(())
+        self.history.settled().map_err(unavailable)
     }
     pub async fn updateTools<R>(
         &self,

@@ -1,0 +1,231 @@
+use super::*;
+use crate::{
+    approval::{ApprovedCall, ToolCall, redactResult},
+    bridge::UpdateSink,
+};
+use coda_contracts::{KernelContent, KernelToolResult};
+
+#[async_trait]
+pub trait ApprovedExecutor: Send + Sync {
+    async fn execute(
+        &self,
+        approved: ApprovedCall,
+        cancel: CancellationToken,
+        update: UpdateSink,
+    ) -> Result<KernelToolResult>;
+}
+struct Entry {
+    descriptor: Value,
+    definition: e::ToolDefinition,
+    executor: Arc<dyn ApprovedExecutor>,
+}
+pub struct DriverTools {
+    pub revision: u64,
+    entries: Vec<Entry>,
+}
+impl DriverTools {
+    pub fn new(revision: u64) -> Self {
+        Self {
+            revision,
+            entries: Vec::new(),
+        }
+    }
+    pub fn insert(&mut self, descriptor: Value, executor: Arc<dyn ApprovedExecutor>) -> Result<()> {
+        let definition: e::ToolDefinition = serde_json::from_value(descriptor.clone())?;
+        ensure!(
+            !definition.name.trim().is_empty()
+                && !self
+                    .entries
+                    .iter()
+                    .any(|e| e.definition.name == definition.name),
+            "INVALID_TOOL_REGISTRATION"
+        );
+        self.entries.push(Entry {
+            descriptor,
+            definition,
+            executor,
+        });
+        Ok(())
+    }
+    pub fn descriptors(&self) -> Vec<Value> {
+        self.entries.iter().map(|e| e.descriptor.clone()).collect()
+    }
+}
+
+pub fn toolResult(mut value: Value) -> Result<KernelToolResult> {
+    ensure!(value.is_object(), "INVALID_TOOL_RESULT");
+    let mut details = value
+        .get_mut("details")
+        .map(Value::take)
+        .unwrap_or_default();
+    if value.get("usage").is_some() || details.get("codaHostToolResult").is_some() {
+        details = json!({"codaHostToolResult":1,"details":details});
+        if let Some(usage) = value.get("usage") {
+            details["usage"] = usage.clone();
+        }
+    }
+    let mut wire = json!({"content":value["content"],"details":details});
+    if let Some(flag) = value.get("isError") {
+        wire["isError"] = flag.clone();
+    }
+    Ok(serde_json::from_value(wire)?)
+}
+fn embedded(result: KernelToolResult) -> e::ToolResult {
+    e::ToolResult {
+        content: result
+            .content
+            .into_iter()
+            .map(|part| match part {
+                KernelContent::Text { text } => e::Content::Text { text },
+                KernelContent::Image { mime_type, data } => e::Content::Image {
+                    mime_type,
+                    data: data.into(),
+                },
+            })
+            .collect(),
+        details: result.details.0,
+        is_error: result.is_error.unwrap_or(false),
+    }
+}
+pub(super) struct Callbacks {
+    pub(super) history: std::sync::OnceLock<history::WeakHistory>,
+    pub(super) single: bool,
+    pub(super) toolFailure: parking_lot::Mutex<Option<String>>,
+    pub(super) singleImages: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
+    pub(super) session: String,
+    pub(super) run: String,
+    pub(super) approval: Arc<TurnApproval>,
+    pub(super) tools: parking_lot::RwLock<Arc<DriverTools>>,
+    pub(super) host: Arc<dyn DriverHost>,
+    pub(super) cancel: CancellationToken,
+}
+impl Callbacks {
+    fn current(&self, session: &str, run: &str) -> Result<Arc<DriverTools>> {
+        ensure!(
+            session == self.session && run == self.run && !self.cancel.is_cancelled(),
+            "STALE_RUN"
+        );
+        Ok(self.tools.read().clone())
+    }
+    fn lookup(&self, call: &e::Invocation) -> Result<(ToolCall, Arc<dyn ApprovedExecutor>)> {
+        let tools = self.current(&call.session_id, &call.run_id)?;
+        let tool = tools
+            .entries
+            .iter()
+            .find(|entry| entry.definition.name == call.call.name)
+            .ok_or_else(|| anyhow!("TOOL_NOT_ACTIVE"))?;
+        Ok((
+            ToolCall {
+                toolCallId: call.call.id.clone(),
+                name: call.call.name.clone(),
+                label: tool.descriptor["label"].as_str().map(String::from),
+                params: Value::Object(call.call.args.clone()),
+                revision: tools.revision,
+            },
+            tool.executor.clone(),
+        ))
+    }
+}
+impl e::ToolHost for Callbacks {
+    fn definitions(&self, session: &str, run: &str) -> Result<Vec<e::ToolDefinition>> {
+        Ok(self
+            .current(session, run)?
+            .entries
+            .iter()
+            .map(|t| t.definition.clone())
+            .collect())
+    }
+    fn review<'a>(
+        &'a self,
+        call: &'a e::Invocation,
+        cancel: CancellationToken,
+    ) -> e::BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let (call, _) = self.lookup(call)?;
+            self.host.beforeAction(&cancel).await?;
+            let reviewed = self.approval.review(&call, &cancel).await;
+            ensure!(!cancel.is_cancelled(), "ABORTED");
+            if let Err(denied) = reviewed {
+                *self.toolFailure.lock() = Some(denied.to_string());
+                return Ok(false);
+            }
+            Ok(true)
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        call: &'a e::Invocation,
+        update: &'a (dyn Fn(e::ToolResult) -> Result<()> + Send + Sync),
+        cancel: CancellationToken,
+    ) -> e::BoxFuture<'a, Result<e::ToolResult>> {
+        Box::pin(async move {
+            let (call, executor) = self.lookup(call)?;
+            let guard = self.host.enterAction(&cancel).await?;
+            self.host.beforeAction(&cancel).await?;
+            let approved = self.approval.take(&call)?;
+            approved.checkActive()?;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let child = cancel.child_token();
+            let execute = executor.execute(
+                approved,
+                child.clone(),
+                Arc::new(move |result| {
+                    let _ = tx.send(result);
+                }),
+            );
+            tokio::pin!(execute);
+            let mut failed = None;
+            let mut updates = true;
+            let mut deliver = |result| {
+                if failed.is_none()
+                    && let Err(error) = update(embedded(redactResult(result)))
+                {
+                    child.cancel();
+                    failed = Some(error);
+                }
+            };
+            let result = loop {
+                tokio::select! {biased;
+                    result=&mut execute=>break result,
+                    part=rx.recv(),if updates=>if let Some(part)=part {deliver(part)}else{updates=false;},
+                }
+            };
+            while let Ok(part) = rx.try_recv() {
+                deliver(part);
+            }
+            drop(guard);
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            let result = redactResult(result.inspect_err(|error| {
+                if let Some(bridge) = error.downcast_ref::<crate::bridge::BridgeError>() {
+                    *self.toolFailure.lock() = Some(bridge.to_string());
+                }
+            })?);
+            if !result
+                .content
+                .iter()
+                .any(|p| matches!(p, KernelContent::Image { .. }))
+            {
+                return Ok(embedded(result));
+            }
+            let history = self
+                .history
+                .get()
+                .and_then(|h| h.upgrade())
+                .ok_or_else(|| anyhow!("SESSION_CLOSED"))?;
+            let host = self.host.clone();
+            let scope = child.clone();
+            let raw = self.single.then(|| json!(&result));
+            let saved = tokio::task::spawn_blocking(move || {
+                let (_, projection) = host.projection(history)?;
+                images::pack(result, projection.files(), &scope)
+            })
+            .await??;
+            if let Some(raw) = raw {
+                self.singleImages.lock().insert(call.toolCallId, raw);
+            }
+            Ok(embedded(saved))
+        })
+    }
+}

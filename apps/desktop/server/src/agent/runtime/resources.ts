@@ -59,7 +59,7 @@ export async function createAgentResources(cwd: string, tools: HostToolDefinitio
   const empty = { content: "" };
   const [globalAgents, memory] = await Promise.all([
     ownerContext ? readDocument("agents") : empty,
-    ownerContext && ownerMemory && isMemoryEnabled() ? readDocument("memory") : empty,
+    ownerContext && ownerMemory && isMemoryEnabled() ? readDocument("memory", false) : empty,
   ]);
   const currentSkills = () => {
     const loaded = getRuntimePlatform().mobile ? { skills: [], diagnostics: [] } : loadAgentSkills(cwd, ownerContext ? undefined : "workspace");

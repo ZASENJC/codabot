@@ -1,0 +1,274 @@
+#![allow(non_snake_case, non_upper_case_globals)]
+use crate::{layout::Layout, window};
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{Method, StatusCode, Uri},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{any, post},
+};
+use coda_core::{
+    desktopAccount::DesktopAccountAuthority,
+    gateway::{ExecutionDevice, NativeRoutes},
+    offlineProviders::OfflineProviderStore,
+};
+use coda_core::{desktopAccount::DesktopAccountConfig, supervisor::runtime::GatewayHost};
+use coda_runtime::{
+    bridge::ToolBridge,
+    dispatch::{NativeDispatch, RequestSource},
+};
+use parking_lot::RwLock;
+use serde::Deserialize;
+use std::io;
+use std::{path::Path, sync::Arc};
+use tauri::{AppHandle, Manager};
+use zeroize::Zeroizing;
+
+const defaultAccountOrigin: &str = "https://auth.codabot.app";
+const defaultGatewayOrigin: &str = "https://gateway.codabot.app";
+const defaultWorkbenchOrigin: &str = "https://web.codabot.app";
+
+fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
+    if let Ok(runtimeVal) = std::env::var(envName) {
+        let trimmed = runtimeVal.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    if let Some(bakedVal) = baked {
+        let trimmed = bakedVal.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    Some(fallback.to_owned())
+}
+
+#[derive(Clone)]
+pub struct Native {
+    pub routes: Arc<NativeDispatch>,
+    pub device: Arc<RwLock<ExecutionDevice>>,
+    pub memory: Arc<coda_runtime::memory::MemoryStore>,
+    pub account: Option<Arc<DesktopAccountAuthority>>,
+    pub providers: Arc<OfflineProviderStore>,
+}
+
+// A persisted remote target has to be honored even if there is no Bun process to connect to it.
+pub fn savedDevice(data: &Path) -> ExecutionDevice {
+    let path = data.join("mobileConnection.json");
+    match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ExecutionDevice::Local,
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) if value["mode"] == "local" => ExecutionDevice::Local,
+            Ok(value) if value.is_object() => ExecutionDevice::Remote,
+            _ => ExecutionDevice::Unknown,
+        },
+        _ => ExecutionDevice::Unknown,
+    }
+}
+
+#[derive(Clone)]
+struct Private {
+    native: Native,
+    bridge: Arc<ToolBridge>,
+    generation: String,
+}
+
+#[derive(Deserialize)]
+struct Lookup {
+    method: String,
+    path: String,
+}
+impl Native {
+    pub fn start(
+        app: &AppHandle,
+        layout: &Layout,
+        toolBridge: Arc<ToolBridge>,
+        gateway: &mut GatewayHost,
+    ) -> io::Result<Self> {
+        let (roots, _, isolatedVaultProfile) = layout.resolve_data_roots()?;
+        std::fs::create_dir_all(&roots.data)?;
+        let ssoOrigin = resolveServiceOrigin(
+            "CODA_DESKTOP_ACCOUNT_ORIGIN",
+            option_env!("CODA_DESKTOP_ACCOUNT_ORIGIN"),
+            defaultAccountOrigin,
+        );
+        let gatewayOrigin = resolveServiceOrigin(
+            "CODA_DESKTOP_GATEWAY_ORIGIN",
+            option_env!("CODA_DESKTOP_GATEWAY_ORIGIN"),
+            defaultGatewayOrigin,
+        );
+        let workbenchOrigin = resolveServiceOrigin(
+            "CODA_DESKTOP_WORKBENCH_ORIGIN",
+            option_env!("CODA_DESKTOP_WORKBENCH_ORIGIN"),
+            defaultWorkbenchOrigin,
+        );
+
+        let account = match ssoOrigin {
+            Some(sso) => {
+                let authority = DesktopAccountAuthority::new(DesktopAccountConfig {
+                    dataDir: roots.data.clone(),
+                    isolatedDataDir: isolatedVaultProfile,
+                    ssoOrigin: sso,
+                    gatewayOrigin,
+                    workbenchOrigin,
+                })
+                .map_err(|err| {
+                    io::Error::other(format!("無法初始化桌面帳號權威：{}", err.code()))
+                })?;
+                Some(authority)
+            }
+            None => None,
+        };
+        let providers = OfflineProviderStore::open(&roots.data, isolatedVaultProfile)
+            .map_err(io::Error::other)?;
+        let assets = if cfg!(debug_assertions) {
+            layout.install.join("build")
+        } else {
+            layout.assets.clone()
+        };
+        let appVersion = app.package_info().version.to_string();
+        let home = if cfg!(debug_assertions) {
+            roots.data.join("devHome")
+        } else {
+            crate::layout::user_home_dir()?
+        };
+        let mut homes = vec![roots.bots.clone()];
+        if home.join(".coda") != roots.bots {
+            homes.push(home.join(".coda"));
+        }
+        let model = account.as_ref().map(|a| {
+            coda_runtime::model::ModelAuthority::new(
+                a.clone(),
+                providers.clone(),
+                homes,
+                appVersion.clone(),
+            )
+        });
+        let memory = coda_runtime::desktop::memory::open(&roots.data).map_err(io::Error::other)?;
+        let mut protected = vec![assets.clone()];
+        if cfg!(debug_assertions) {
+            protected.push(layout.install.join("packages"));
+        }
+        let routes = coda_runtime::desktop::routes(
+            roots.data.clone(),
+            roots.bots,
+            model,
+            toolBridge,
+            Some(assets.join("tools")),
+            protected,
+            appVersion,
+            memory.clone(),
+        )
+        .map_err(io::Error::other)?;
+        let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
+            &roots.data,
+        )));
+        let selected = device.clone();
+        let publicRoutes = routes.clone();
+        let readyApp = app.clone();
+        gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
+            g.withNativeRoutes(publicRoutes, move || *selected.read())
+                .withStaticPage(assets.join("web"), move |failed| {
+                    let updater = readyApp.state::<crate::update::Updater>();
+                    if !updater.has_transaction() && !updater.is_recovering() {
+                        let _ = window::event(&readyApp, window::Event::Ready { failed });
+                    }
+                })
+        })?;
+        Ok(Self {
+            routes,
+            device,
+            account,
+            providers,
+            memory,
+        })
+    }
+
+    pub fn privateRouter(
+        &self,
+        token: Arc<Zeroizing<String>>,
+        bridge: Arc<ToolBridge>,
+        generation: String,
+    ) -> Router {
+        let state = Private {
+            native: self.clone(),
+            bridge,
+            generation,
+        };
+        Router::new()
+            .route("/_control/native/owns", post(owns))
+            .route("/_control/native/switching", post(switching))
+            .route("/_control/native/execute/{*path}", any(execute))
+            .route("/_control/turn/bot", post(background))
+            .layer(middleware::from_fn_with_state(state.clone(), live))
+            .layer(middleware::from_fn_with_state(
+                token,
+                crate::kernel::authorize,
+            ))
+            .with_state(state)
+    }
+}
+async fn live(State(s): State<Private>, request: Request, next: middleware::Next) -> Response {
+    if !s.bridge.current().is_some_and(|g| g.id() == s.generation) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    next.run(request).await
+}
+async fn owns(State(s): State<Private>, Json(query): Json<Lookup>) -> Json<bool> {
+    Json(
+        Method::from_bytes(query.method.as_bytes())
+            .is_ok_and(|m| s.native.routes.owns(&m, &query.path)),
+    )
+}
+async fn switching(State(s): State<Private>) -> StatusCode {
+    *s.native.device.write() = ExecutionDevice::Switching;
+    StatusCode::NO_CONTENT
+}
+async fn background(
+    State(s): State<Private>,
+    Json(input): Json<coda_runtime::delegation::background::BackgroundRequest>,
+) -> Response {
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    s.native.routes.background(input).await
+}
+async fn execute(State(s): State<Private>, mut request: Request) -> Response {
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let Some(target) = request
+        .uri()
+        .path_and_query()
+        .and_then(|v| v.as_str().strip_prefix("/_control/native/execute"))
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(uri) = target.parse::<Uri>() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !s.native.routes.owns(request.method(), uri.path()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    *request.uri_mut() = uri;
+    let source = {
+        let read = |key: &str| request.headers().get(key).and_then(|v| v.to_str().ok());
+        let scope = read("x-coda-native-scope").filter(|s| !s.is_empty() && s.len() <= 256);
+        match (read("x-coda-native-source"), scope) {
+            (Some("local"), None) => RequestSource::Local,
+            (Some("paired"), Some(s)) if uuid::Uuid::parse_str(s).is_ok() => {
+                RequestSource::Paired(s.to_owned())
+            }
+            (Some("relay"), Some(s)) => RequestSource::Relay(s.to_owned()),
+            _ => return StatusCode::FORBIDDEN.into_response(),
+        }
+    };
+    request.headers_mut().remove("x-coda-vault-proxy-token");
+    s.native.routes.handleVerified(request, source, true).await
+}

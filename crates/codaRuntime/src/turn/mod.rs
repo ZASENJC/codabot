@@ -1,5 +1,8 @@
 //! 持久回合属于宿主，页面只拥有一次订阅。准备、执行和收尾期间都可以停止。
 #![allow(non_snake_case)]
+mod background;
+pub(crate) mod shutdown;
+use shutdown::Shutdown;
 mod input;
 mod paired;
 pub use paired::PairedRoots;
@@ -72,6 +75,7 @@ impl TurnError {
 }
 
 pub struct TurnRequest {
+    pub background: Option<crate::delegation::background::BackgroundTurn>,
     pub entry: Entry,
     pub context: RequestContext,
     pub input: TurnInput,
@@ -151,7 +155,12 @@ pub trait TurnExecution: Send + Sync {
         false
     }
     /// 群里正在协作的成员须由宿主按成员线程投递，不能作为主持线程普通插话。
-    async fn appendToMember(&self, _member: &str, _text: &str) -> Result<(), TurnError> {
+    async fn appendToMember(
+        &self,
+        _member: &str,
+        _text: &str,
+        _context: &RequestContext,
+    ) -> Result<(), TurnError> {
         Err(TurnError {
             code: Some("EBUSY".into()),
             ..TurnError::busy("成员未在本轮协作中")
@@ -160,6 +169,9 @@ pub trait TurnExecution: Send + Sync {
     /// Work 主线程不能插话；持有父会话的子线程由历史适配器明确开启。
     fn appendableChild(&self) -> bool {
         false
+    }
+    fn groupStatus(&self, _session: &str, _run: &str, _data: &Value) -> Result<(), TurnError> {
+        Err(TurnError::ended())
     }
     fn pendingQuestion(&self) -> bool;
     /// 由历史权威跟踪事件；收据须和首次 userMessage（含 id）或 accepted 一起记入实际线程。
@@ -280,6 +292,7 @@ fn sessionName(name: &str) -> String {
 }
 
 struct Running {
+    backgroundId: Option<Uuid>,
     source: RequestSource,
     ending: CancellationToken,
     admission: Arc<tokio::sync::Mutex<()>>,
@@ -326,6 +339,7 @@ impl Drop for Registration {
 
 #[derive(Clone)]
 pub struct Turns {
+    pub(crate) shutdown: Shutdown,
     host: Arc<dyn TurnHost>,
     runs: Runs,
     pending: PendingRuns,
@@ -336,7 +350,32 @@ impl Turns {
             host,
             runs: Default::default(),
             pending: Default::default(),
+            shutdown: Default::default(),
         }
+    }
+    pub(crate) fn signals(&self) -> TurnSignals {
+        let cancelled = self.shutdown.stopped.child_token();
+        TurnSignals {
+            pageReleased: cancelled.child_token(),
+            questionsReleased: cancelled.child_token(),
+            cancelled,
+        }
+    }
+    pub(crate) async fn settleRepairs(&self) -> Result<(), TurnError> {
+        let runs: Vec<_> = self
+            .runs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let mut error = None;
+        for (key, run) in runs {
+            if let Err(e) = self.repair(&key, &run).await {
+                error = Some(e);
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
     fn register(&self, key: Key, source: &RequestSource, signals: &TurnSignals) -> Registration {
         let id = Uuid::new_v4();
@@ -365,6 +404,7 @@ impl Turns {
             return Slot::Ended;
         }
         let active = Arc::new(Running {
+            backgroundId: req.background.as_ref().map(|b| b.requestId),
             source: req.context.source.clone(),
             ending: CancellationToken::new(),
             admission: Default::default(),
@@ -473,19 +513,46 @@ impl Turns {
             None
         };
         let request = TurnRequest {
+            background: None,
             entry,
             context: context.clone(),
             input,
             botThread,
         };
-        let signals = TurnSignals::default();
+        let signals = self.signals();
         let pending = botKey.map(|key| self.register(key, &context.source, &signals));
+        self.start(request, signals, pending, appendTarget).await
+    }
+    async fn start(
+        &self,
+        request: TurnRequest,
+        signals: TurnSignals,
+        pending: Option<Registration>,
+        appendTarget: Option<Arc<Running>>,
+    ) -> Response {
+        let entry = request.entry;
+        let background = request.background.is_some();
+        let context = request.context.clone();
+        let worker = match self.shutdown.enter() {
+            Ok(guard) => guard,
+            Err(err) => return context.error(err),
+        };
         let detach = signals.clone();
-        let (writer, response) =
-            events::channel(StreamKind::Persistent, move || detach.detach(entry));
+        let (writer, response) = events::channelUntil(
+            StreamKind::Persistent,
+            self.shutdown.stopped.clone(),
+            move || {
+                if background {
+                    detach.stop()
+                } else {
+                    detach.detach(entry)
+                }
+            },
+        );
         let (head, ready) = oneshot::channel();
         let turns = self.clone();
         tokio::spawn(async move {
+            let _worker = worker;
             turns
                 .serve(request, signals, pending, appendTarget, writer, head)
                 .await;
@@ -548,7 +615,7 @@ impl Turns {
             {
                 break;
             }
-            if prepared.execution.relayedMessage() {
+            if request.background.is_some() || prepared.execution.relayedMessage() {
                 break;
             }
             let ending = active.ending.is_cancelled() || active.signals.cancelled.is_cancelled();
@@ -611,7 +678,7 @@ impl Turns {
         } else {
             match &slot {
                 Slot::Ended => Err(TurnError::ended()),
-                Slot::Existing(_) if execution.relayedMessage() => {
+                Slot::Existing(_) if request.background.is_some() || execution.relayedMessage() => {
                     Err(crate::steering::relayBusy())
                 }
                 Slot::Existing(active) => Self::append(active, &request, &mut output).await,
@@ -703,7 +770,9 @@ impl Turns {
             return Err(TurnError::busy("请先回答提问或授权，再追加消息"));
         }
         if let Some(member) = &req.input.directTo {
-            execution.appendToMember(member, req.input.text()).await?;
+            execution
+                .appendToMember(member, req.input.text(), &req.context)
+                .await?;
         } else {
             execution.append(req.input.text()).await?;
         }

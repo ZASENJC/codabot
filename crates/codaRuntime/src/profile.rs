@@ -139,6 +139,15 @@ impl Profile {
         }
     }
 
+    /// Work 子文件沿用父页面、设备、工作区与记忆授权，只增加向父回合上报的身份。
+    pub(crate) fn workChild(&self) -> Self {
+        let mut child = self.clone();
+        if let Entry::Work { child: flag, .. } = &mut child.entry {
+            *flag = true;
+        }
+        child
+    }
+
     pub fn entry(&self) -> &Entry {
         &self.entry
     }

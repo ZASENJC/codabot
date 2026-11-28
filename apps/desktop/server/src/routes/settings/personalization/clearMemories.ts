@@ -12,7 +12,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   u.mcpControl.assertAppRequest(req);
   const { revision } = inputSchema.parse(req.body);
   const document = await u.personalization.saveDocument("memory", "", revision);
-  u.memoryStore.clearMemories();
+  await u.memoryStore.clearMemories();
   res.set("Cache-Control", "no-store");
-  res.json(success({ ...document, entries: u.memoryStore.countMemories() }, "已删除"));
+  res.json(success({ ...document, entries: await u.memoryStore.countMemories() }, "已删除"));
 });

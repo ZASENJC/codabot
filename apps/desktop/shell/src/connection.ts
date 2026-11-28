@@ -13,7 +13,7 @@ import { languageRequest, translateError, translateMessage } from "@coda/server-
 
 export default async function createDesktopConnection(app: express.Express, directory: string, mcpEntry: string,
   onNavigate: (port: number, remote: boolean) => void, onError: (error: unknown) => void, onLocalApply?: express.RequestHandler,
-  internalAuthToken?: string, devFrontend?: express.RequestHandler) {
+  internalAuthToken?: string, devFrontend?: express.RequestHandler, beginSwitch?: () => Promise<void>) {
   let current: { connection: Awaited<ReturnType<typeof createRemoteConnection>>; server: Server; sockets: Set<Socket>; port: number };
   let switching = false;
   let closed = false;
@@ -38,6 +38,7 @@ export default async function createDesktopConnection(app: express.Express, dire
         }
       },
       async onChange() {
+        await beginSwitch?.();
         switching = true;
         suspendMobileLinkRuntime(app);
         await Promise.all([stopMcpRuntime(), closeModules()]);

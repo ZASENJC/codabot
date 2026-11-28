@@ -4,6 +4,7 @@ import { browserInputSchema } from "@coda/tool-browser/protocol";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 import u from "@/utils";
+import { temporaryBrowserScope } from "@/utils/browser/temporaryOwners";
 import { getRuntimePlatform } from "@/lib/platform";
 
 const inputSchema = z.strictObject({
@@ -16,9 +17,10 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   if (!req.app.locals.desktop && getRuntimePlatform().mobile) throw Object.assign(new Error("浏览器操作仅在桌面客户端中可用"), { status: 404 });
   const input = inputSchema.parse(req.body);
   if (input.toolSessionId && u.mobileLink.isPairedDeviceRequest(req)) throw Object.assign(new Error("共享连接不能访问本机管理接口"), { status: 403 });
+  const nativeScope = temporaryBrowserScope(req, input.toolSessionId, input.sessionId);
   if (!input.toolSessionId) u.singleAgent.assertWorkspaceBrowserAccess(input.sessionId);
   const cwd = input.toolSessionId
-    ? u.singleAgent.getBrowserScope(input.toolSessionId, input.sessionId)
+    ? nativeScope ?? u.singleAgent.getBrowserScope(input.toolSessionId, input.sessionId)
     : await u.workspace.resolveWorkspace(req, input.directory!);
   const controller = new AbortController();
   const close = () => controller.abort();

@@ -9,7 +9,7 @@ import { isAbsolute, posix } from "node:path";
 import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
-import { isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
+import { currentCloudRelayIdentity, isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
 import { getUniqueDeviceId, isValidDeviceUuid } from "./deviceIdentity";
 import {
   certificatePairingBinding,
@@ -128,6 +128,18 @@ export function isCloudRelayRequest(req: Request) {
 // 同账号接力已由接力入口逐请求核验本人同一登录账号，等同电脑本机，共享桌面主会话记录。
 export function isPairedDeviceRequest(req: Request) {
   return isMobileLinkRequest(req) && !Boolean(req.res && Reflect.get(req.res.locals, relayKey));
+}
+
+export function nativeRequestSource(req: Request) {
+  const relay = currentCloudRelayIdentity();
+  if (relay) return { kind: "relay" as const, scope: `${relay.tenant}:${relay.userId}` };
+  const paired = req.res && Reflect.get(req.res.locals, deviceKey);
+  if (isValidDeviceUuid(paired)) return { kind: "paired" as const, scope: paired };
+  const loopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
+  if (isMobileLinkRequest(req) || !loopback || !["localhost", "127.0.0.1", "[::1]"].includes(req.hostname)) {
+    throw Object.assign(new Error("设备身份不可用"), { status: 403 });
+  }
+  return { kind: "local" as const };
 }
 
 export function assertMobileLinkControl(req: Request) {

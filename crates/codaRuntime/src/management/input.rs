@@ -1,0 +1,92 @@
+use super::{TurnError, Value, WorkAction};
+
+pub(super) struct Input {
+    pub directory: String,
+    pub file: Option<String>,
+    pub leaf: Option<String>,
+    pub name: Option<String>,
+    pub ids: Option<Vec<String>>,
+    pub reply: Option<String>,
+}
+fn invalid() -> TurnError {
+    TurnError::bad("参数错误")
+}
+fn text(v: &Value, max: usize) -> Result<&str, TurnError> {
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.encode_utf16().count() <= max)
+        .ok_or_else(invalid)
+}
+impl Input {
+    pub(super) fn parse(action: WorkAction, v: &Value) -> Result<Self, TurnError> {
+        let directory = text(&v["directory"], 4096)?.into();
+        let file = if matches!(
+            action,
+            WorkAction::Get | WorkAction::Rename | WorkAction::Message
+        ) {
+            let s = v["sessionFile"]
+                .as_str()
+                .filter(|s| {
+                    s.strip_suffix(".jsonl").is_some_and(|stem| {
+                        !stem.is_empty()
+                            && stem
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                    })
+                })
+                .ok_or_else(invalid)?;
+            Some(s.into())
+        } else {
+            None
+        };
+        let mut request = Self {
+            directory,
+            file,
+            leaf: None,
+            name: None,
+            ids: None,
+            reply: None,
+        };
+        match action {
+            WorkAction::Get => {
+                request.leaf = v
+                    .get("leafId")
+                    .map(|s| text(s, 1024).map(str::to_owned))
+                    .transpose()?
+            }
+            WorkAction::Rename => {
+                let name = v["name"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .trim_matches(|c: char| {
+                        c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+                    });
+                if name.is_empty() || name.encode_utf16().count() > 80 {
+                    return Err(invalid());
+                }
+                request.name = Some(name.into());
+            }
+            WorkAction::Message => {
+                request.ids = v
+                    .get("entryIds")
+                    .map(|list| {
+                        list.as_array()
+                            .filter(|ids| (1..=1000).contains(&ids.len()))
+                            .ok_or_else(invalid)?
+                            .iter()
+                            .map(|s| text(s, 128).map(str::to_owned))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?;
+                request.reply = v
+                    .get("replyTo")
+                    .map(|s| text(s, 128).map(str::to_owned))
+                    .transpose()?;
+                if request.ids.is_some() == request.reply.is_some() {
+                    return Err(TurnError::bad("请选择要删除的消息"));
+                }
+            }
+            _ => {}
+        }
+        Ok(request)
+    }
+}

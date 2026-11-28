@@ -402,6 +402,7 @@ export function createAgentToolContext(
 export type AgentToolDefinition = HostToolDefinition & { pluginName?: string };
 
 export type AgentToolsOptions = {
+  workspaceAvailable?: boolean;
   mainMailbox?: ToolContext["mainMailbox"];
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
@@ -423,7 +424,7 @@ export async function createAgentTools(
   const restricted = agentOptions.restricted === true;
   const localClient = restricted ? false : agentOptions.localClient ?? true;
   const context = createAgentToolContext(
-    cwd, {}, canvas, question, true, protectedPaths, botStoreId, agentOptions.botWorkspace, restricted, localClient, agentOptions.onPluginInstalled,
+    cwd, {}, canvas, question, agentOptions.workspaceAvailable ?? true, protectedPaths, botStoreId, agentOptions.botWorkspace, restricted, localClient, agentOptions.onPluginInstalled,
   );
   const tools: AgentToolDefinition[] = [];
   const names = new Set<string>();

@@ -1,0 +1,246 @@
+use super::*;
+use crate::{history::WorkHistory, steering::SteeringHistory};
+use std::sync::mpsc::{self, Sender};
+use uuid::Uuid;
+
+enum Command {
+    Abandon,
+    View(Sender<Result<(WorkHistory, Option<String>)>>),
+    Append(Option<Uuid>, Value, Sender<Result<String>>),
+    Close(Sender<Result<History>>),
+}
+
+/// 独占 B 会话及其可变借用；磁盘 I/O 在所属线程串行，内核回调不持工作区锁等待自己。
+#[derive(Clone)]
+pub struct DriverHistory(Arc<Channel>);
+struct Channel {
+    sender: Sender<Command>,
+    delivered: parking_lot::Mutex<std::collections::HashSet<String>>,
+    closed: AtomicBool,
+    repairing: AtomicBool,
+}
+pub(super) struct WeakHistory(std::sync::Weak<Channel>);
+impl WeakHistory {
+    pub(super) fn upgrade(&self) -> Option<DriverHistory> {
+        self.0.upgrade().map(DriverHistory)
+    }
+}
+impl DriverHistory {
+    pub(super) fn downgrade(&self) -> WeakHistory {
+        WeakHistory(Arc::downgrade(&self.0))
+    }
+    pub(super) fn abandon(&self) {
+        if !self.0.repairing.load(Ordering::Acquire) {
+            let _ = self.0.sender.send(Command::Abandon);
+        }
+    }
+    pub(super) fn open(
+        mut doc: History,
+        model: Arc<dyn e::ModelTransport>,
+        tools: Arc<dyn e::ToolHost>,
+    ) -> Result<(Self, Kernel)> {
+        let initial = doc.work()?;
+        let delivered = initial
+            .branch(doc.leaf())?
+            .into_iter()
+            .filter_map(|r| r["id"].as_str().map(String::from))
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        let (ready, kernel) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("codaHistory".into())
+            .spawn(move || {
+                let mut native = match doc.beginNative(model, tools) {
+                    Ok(native) => native,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                if ready.send(Ok(native.kernel().clone())).is_err() {
+                    return;
+                }
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        Command::Abandon => return,
+                        Command::View(reply) => {
+                            let _ = reply.send(native.view().map_err(Into::into));
+                        }
+                        Command::Append(id, body, reply) => {
+                            let result = match id {
+                                Some(id) => (|| {
+                                    let (view, _) = native.view()?;
+                                    let mut body = body;
+                                    if let Some(id) = marked(&view, id, &mut body)? {
+                                        return Ok(id);
+                                    }
+                                    native.appendHost(body)
+                                })(),
+                                None => native.appendHost(body),
+                            };
+                            let _ = reply.send(result.map_err(Into::into));
+                        }
+                        Command::Close(reply) => {
+                            let result = native.finish().map(|_| doc).map_err(Into::into);
+                            let _ = reply.send(result);
+                            return;
+                        }
+                    }
+                }
+            })?;
+        Ok((
+            Self(Arc::new(Channel {
+                sender: tx,
+                delivered: parking_lot::Mutex::new(delivered),
+                closed: AtomicBool::new(false),
+                repairing: AtomicBool::new(false),
+            })),
+            kernel.recv()??,
+        ))
+    }
+    fn call<T>(&self, command: impl FnOnce(Sender<Result<T>>) -> Command) -> Result<T> {
+        let (tx, rx) = mpsc::channel();
+        self.0
+            .sender
+            .send(command(tx))
+            .map_err(|_| anyhow!("SESSION_CLOSED"))?;
+        rx.recv()?
+    }
+    pub fn view(&self) -> Result<(WorkHistory, Option<String>)> {
+        self.call(Command::View)
+    }
+    pub fn append(&self, body: Value) -> Result<String> {
+        self.call(|reply| Command::Append(None, body, reply))
+    }
+    pub(super) fn prepareRepair(&self) {
+        self.0.repairing.store(true, Ordering::Release);
+    }
+    pub(super) fn finish(&self) -> Result<History> {
+        let history = self.call(Command::Close)?;
+        self.0.closed.store(true, Ordering::Release);
+        Ok(history)
+    }
+}
+
+fn marked(
+    view: &WorkHistory,
+    id: Uuid,
+    body: &mut Value,
+) -> crate::history::Result<Option<String>> {
+    let key = id.to_string();
+    if let Some(row) = view.rows().iter().find(|r| r["codaSteeringId"] == key) {
+        return row["id"]
+            .as_str()
+            .map(|s| Some(s.into()))
+            .ok_or(KernelError("INVALID_ENTRY"));
+    }
+    body["codaSteeringId"] = json!(key);
+    Ok(None)
+}
+/// Turns 的 repair 可能在驱动返回后重试；内核、输入批次和 B 的唯一锁保持配对到修复确认。
+pub(super) struct SteeringLog {
+    pub(super) history: DriverHistory,
+}
+impl std::ops::Deref for SteeringLog {
+    type Target = DriverHistory;
+    fn deref(&self) -> &Self::Target {
+        &self.history
+    }
+}
+impl Drop for SteeringLog {
+    fn drop(&mut self) {
+        if self.history.0.repairing.load(Ordering::Acquire) {
+            let _ = self.history.0.sender.send(Command::Abandon);
+        }
+    }
+}
+impl SteeringHistory for SteeringLog {
+    fn settled(&self) -> Result<()> {
+        if self.history.0.repairing.load(Ordering::Acquire)
+            && !self.history.0.closed.load(Ordering::Acquire)
+        {
+            self.history.finish()?;
+        }
+        Ok(())
+    }
+    fn appendOnce(&self, id: Uuid, input: &e::SteeringMessage) -> Result<()> {
+        let parts = |content: &[e::Content]| {
+            content
+                .iter()
+                .map(|part| match part {
+                    e::Content::Text { text } => json!({"type":"text","text":text}),
+                    e::Content::Image { mime_type, data } => {
+                        json!({"type":"image","mimeType":mime_type,"data":data})
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let body = match input {
+            e::SteeringMessage::User { content } => {
+                json!({"type":"message","message":{"role":"user","content":parts(content)}})
+            }
+            e::SteeringMessage::Custom(custom) => {
+                json!({"type":"custom_message","customType":custom.custom_type,"display":custom.display,"details":custom.details,"content":parts(&custom.content)})
+            }
+        };
+        self.call(|reply| Command::Append(Some(id), body, reply))
+            .map(|_| ())
+    }
+    fn deliveredSince(&self, cursor: &mut Option<String>) -> Result<Vec<Value>> {
+        if self.history.0.closed.load(Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
+        let mut delivered = self.history.0.delivered.lock();
+        let (view, leaf) = self.view()?;
+        let rows = view.branch(leaf.as_deref())?;
+        let mut events = Vec::new();
+        for row in &rows {
+            let id = row["id"].as_str().ok_or(KernelError("INVALID_ENTRY"))?;
+            if delivered.contains(id) {
+                continue;
+            }
+            let text = |parts: &Value| {
+                parts.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    parts
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+            };
+            if row["type"] == "message" && row["message"]["role"] == "user" {
+                let mut event = json!({"type":"userMessage","id":row["id"],"content":text(&row["message"]["content"])});
+                if let Some(original) = rows.iter().rev().find(|r| {
+                    r["customType"] == "codaUserMessage" && r["data"]["messageId"] == row["id"]
+                }) {
+                    for key in ["content", "attachments", "mentions"] {
+                        if let Some(v) = original["data"].get(key) {
+                            event[key] = v.clone();
+                        }
+                    }
+                }
+                delivered.insert(id.into());
+                events.push(event);
+            } else if row["type"] == "custom_message"
+                && matches!(
+                    row["customType"].as_str(),
+                    Some("subAgentReport" | "codaGroupReport")
+                )
+                && row["display"] == true
+            {
+                let mut event = row["details"].as_object().cloned().unwrap_or_default();
+                event.insert("type".into(), json!("report"));
+                event
+                    .entry("content")
+                    .or_insert_with(|| json!(text(&row["content"])));
+                delivered.insert(id.into());
+                events.push(Value::Object(event));
+            }
+        }
+        *cursor = leaf;
+        Ok(events)
+    }
+}

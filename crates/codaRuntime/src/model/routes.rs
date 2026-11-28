@@ -75,6 +75,12 @@ impl ModelAuthority {
                     && project.siteId == Some(snap.tenant)),
             ModelError::Conflict
         );
+        if let Some((tenant, userId)) = inputs.relayIdentity() {
+            ensure!(
+                tenant == snap.tenant && userId == snap.userId,
+                ModelError::Denied
+            );
+        }
         let id = &pick.modelId;
         ensure!(
             current.modelIds.contains(id) && !isEmbedding(id),
@@ -269,7 +275,7 @@ struct TextSpec {
     #[serde(default)]
     reasoningLevels: Vec<RunOptionsThinkingLevel>,
 }
-fn isEmbedding(id: &str) -> bool {
+pub(super) fn isEmbedding(id: &str) -> bool {
     let id = id.trim().to_ascii_lowercase();
     !id.contains("rerank")
         && (id.contains("embed")

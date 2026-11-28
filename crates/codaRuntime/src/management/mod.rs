@@ -1,0 +1,262 @@
+//! 工作台历史 HTTP 管理面。目录、配对设备映射和活动历史由唯一的回合宿主授权。
+#![allow(non_snake_case)]
+
+mod callbacks;
+mod input;
+pub mod single;
+use crate::interactions::{Interactions, PageChannel, PageKind};
+use crate::{
+    dispatch::RequestContext,
+    history::{DeleteTarget, HistoryDirectory, Selection, WorkHistory},
+    turn::TurnError,
+};
+use async_trait::async_trait;
+use axum::http::{Method, StatusCode};
+use coda_kernel::KernelError;
+use serde_json::{Value, json};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkAction {
+    List,
+    Get,
+    Create,
+    Rename,
+    Message,
+    Answer,
+    CanvasResult,
+    WorkbenchResult,
+}
+impl WorkAction {
+    pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchResult") {
+            return Some(Self::WorkbenchResult);
+        }
+        let (parent, action) = path.rsplit_once('/')?;
+        if !parent.eq_ignore_ascii_case("/api/agent") {
+            return None;
+        }
+        [
+            (Method::POST, "answer", Self::Answer),
+            (Method::POST, "canvasResult", Self::CanvasResult),
+            (Method::GET, "list", Self::List),
+            (Method::GET, "get", Self::Get),
+            (Method::POST, "create", Self::Create),
+            (Method::PATCH, "rename", Self::Rename),
+            (Method::DELETE, "message", Self::Message),
+        ]
+        .into_iter()
+        .find(|(m, p, _)| m == method && p.eq_ignore_ascii_case(action))
+        .map(|(_, _, a)| a)
+    }
+}
+
+pub struct HistoryTarget {
+    pub workspace: PathBuf,
+    pub directory: HistoryDirectory,
+    pub file: Option<String>,
+}
+pub struct ActiveHistory {
+    pub work: WorkHistory,
+    pub leaf: Option<String>,
+    pub messages: Vec<Value>,
+}
+#[async_trait]
+pub trait ManagementHost: Send + Sync + 'static {
+    fn interactions(&self) -> &Arc<Interactions>;
+    fn pageChannels(
+        &self,
+        context: &RequestContext,
+        kind: PageKind,
+    ) -> Vec<(PathBuf, Arc<PageChannel>)>;
+    /// 核对 workspace lease、共享根及 bot 登记，将已授权设备线程映射到独立的会话目录。
+    async fn resolveHistory(
+        &self,
+        context: &RequestContext,
+        directory: &str,
+        action: WorkAction,
+        file: Option<&str>,
+    ) -> Result<HistoryTarget, TurnError>;
+    /// 同一规范目录及物理会话，不能只按 basename 查询全局活动状态。
+    fn activeHistory(
+        &self,
+        target: &HistoryTarget,
+        file: &str,
+    ) -> Result<Option<ActiveHistory>, TurnError>;
+    fn renameActive(
+        &self,
+        target: &HistoryTarget,
+        file: &str,
+        name: &str,
+    ) -> Result<Option<String>, TurnError>;
+    fn activeChildren(&self, target: &HistoryTarget) -> HashSet<String>;
+}
+
+pub fn historyError(err: KernelError) -> TurnError {
+    let (status, message) = match err.0 {
+        "ENOENT" => (404, "会话不存在"),
+        "UNKNOWN_LEAF" => (404, "所选会话分支不存在"),
+        "INVALID_DELETE_TARGET" => (400, "消息不在当前对话中，请重新打开对话"),
+        "EINVAL" | "INVALID_SESSION_DIRECTORY" | "INVALID_SESSION_FILE" | "ENOTDIR" => {
+            (400, "会话文件无效")
+        }
+        "INVALID_SESSION_NAME" => (400, "会话名称无效"),
+        "EACCES" => (403, "没有访问此会话的权限"),
+        "HISTORY_READONLY" => (409, "历史记录只读，无法修改"),
+        "leaseLost" | "leaseHeld" => (409, "工作区占用已变化，请重新打开工程"),
+        "ESTALE" | "EBUSY" | "EEXIST" | "SESSION_BUSY" => {
+            (409, "会话正在使用或已变化，请重新打开对话")
+        }
+        "EFBIG" => (413, "会话文件过大"),
+        "TOO_MANY_LOCKS" => (429, "请求过于频繁"),
+        _ => (500, "服务暂时不可用，请稍后再试"),
+    };
+    let mut error = TurnError::new(StatusCode::from_u16(status).unwrap(), message);
+    if status != 500 {
+        error.code = Some(err.0.into());
+    }
+    error
+}
+
+pub(crate) async fn handle(
+    host: Arc<dyn ManagementHost>,
+    action: WorkAction,
+    context: &RequestContext,
+    body: Value,
+) -> Result<Value, TurnError> {
+    if matches!(
+        action,
+        WorkAction::Answer | WorkAction::CanvasResult | WorkAction::WorkbenchResult
+    ) {
+        return callbacks::handle(host.as_ref(), action, context, &body).await;
+    }
+    let request = input::Input::parse(action, &body)?;
+    let target = host
+        .resolveHistory(context, &request.directory, action, request.file.as_deref())
+        .await?;
+    tokio::task::spawn_blocking(move || execute(host.as_ref(), action, &target, request))
+        .await
+        .map_err(|_| {
+            TurnError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "服务暂时不可用，请稍后再试",
+            )
+        })?
+}
+
+fn execute(
+    host: &dyn ManagementHost,
+    action: WorkAction,
+    target: &HistoryTarget,
+    request: input::Input,
+) -> Result<Value, TurnError> {
+    let dir = &target.directory;
+    if action == WorkAction::List {
+        let mut failure = None;
+        let items = dir.list(|file| match host.activeHistory(target, file) {
+            Ok(active) => active.map(|v| v.work),
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        return match items {
+            Ok(items) => Ok(Value::Array(items)),
+            Err(KernelError("ENOENT")) => Ok(json!([])),
+            Err(e) => Err(historyError(e)),
+        };
+    }
+    let children = host.activeChildren(target);
+    if action == WorkAction::Create {
+        let history = dir.createWork(None, None, None).map_err(historyError)?;
+        let file = history
+            .file()
+            .ok_or_else(|| historyError(KernelError("EIO")))?;
+        return detail(
+            &history.work().map_err(historyError)?,
+            file,
+            history.leaf(),
+            false,
+            &children,
+        );
+    }
+    let file = target
+        .file
+        .as_deref()
+        .ok_or_else(|| TurnError::bad("会话文件无效"))?;
+    match action {
+        WorkAction::Get => {
+            if let Some(active) = host.activeHistory(target, file)? {
+                let leaf = request.leaf.as_deref().or(active.leaf.as_deref());
+                let running = leaf == active.leaf.as_deref();
+                let mut value = detail(&active.work, file, leaf, running, &children)?;
+                if running && let Some(messages) = value["messages"].as_array_mut() {
+                    messages.extend(active.messages);
+                }
+                return Ok(value);
+            }
+            let stored = dir.read(file).map_err(historyError)?;
+            detail(
+                &stored.work,
+                file,
+                request.leaf.as_deref().or_else(|| stored.work.lastLeaf()),
+                false,
+                &children,
+            )
+        }
+        WorkAction::Rename => {
+            let name = request
+                .name
+                .as_deref()
+                .ok_or_else(|| TurnError::bad("会话名称无效"))?;
+            if let Some(name) = host.renameActive(target, file, name)? {
+                return Ok(json!({"name":name}));
+            }
+            let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            history.rename(name).map_err(historyError)?;
+            Ok(json!({"name":history.work().map_err(historyError)?.summary(file)["name"]}))
+        }
+        WorkAction::Message => {
+            let delete = match (&request.ids, &request.reply) {
+                (Some(ids), None) => DeleteTarget::EntryIds(ids),
+                (None, Some(reply)) => DeleteTarget::ReplyTo(reply),
+                _ => return Err(TurnError::bad("请选择要删除的消息")),
+            };
+            let mut history = dir.take(file, Selection::Last).map_err(historyError)?;
+            history.deleteMessages(delete).map_err(historyError)?;
+            detail(
+                &history.work().map_err(historyError)?,
+                file,
+                history.leaf(),
+                false,
+                &children,
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn detail(
+    work: &WorkHistory,
+    file: &str,
+    leaf: Option<&str>,
+    running: bool,
+    children: &HashSet<String>,
+) -> Result<Value, TurnError> {
+    let mut value = work
+        .detailWithActivity(file, leaf, running, children)
+        .map_err(historyError)?;
+    let branch = work
+        .branch(leaf)
+        .map_err(historyError)?
+        .into_iter()
+        .cloned()
+        .collect();
+    let tokens = crate::context::contextTokens(crate::driver::snapshot(branch).view());
+    let window = 262144;
+    value["contextUsage"] = json!({"tokens":tokens,"contextWindow":window,"percent":tokens as f64*100.0/f64::from(window)});
+    Ok(value)
+}

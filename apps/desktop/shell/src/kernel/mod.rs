@@ -105,7 +105,7 @@ impl Generation {
     }
 }
 
-async fn authorize(
+pub(crate) async fn authorize(
     State(token): State<Arc<Zeroizing<String>>>,
     headers: HeaderMap,
     req: Request,

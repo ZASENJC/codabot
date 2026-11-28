@@ -90,6 +90,11 @@ impl Disk {
 }
 
 impl HistoryDirectory {
+    /// 活动注册表使用相对 sessions 的线程名，不能让设备线程命中主人同名会话。
+    pub(crate) fn threadName(&self, file: &str) -> String {
+        self.directory.strip_prefix(".agent/sessions/").map_or_else(|| file.to_owned(), |dir| format!("{dir}/{file}"))
+    }
+
     pub fn open(workspace: &str, directory: &str, trustedClient: &str) -> Result<Self> {
         let root = Path::new(workspace);
         if !root.is_absolute()
