@@ -56,6 +56,8 @@ pub struct Native {
     pub memory: Arc<coda_runtime::memory::MemoryStore>,
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Arc<OfflineProviderStore>,
+    /// 仅开发期开关 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
+    pub mcp: Option<Arc<coda_runtime::mcpClient::McpClients>>,
 }
 
 // A persisted remote target has to be honored even if there is no Bun process to connect to it.
@@ -155,6 +157,9 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
+        let mcp = std::env::var(coda_runtime::mcpClient::switchVariable)
+            .is_ok_and(|value| value == "1")
+            .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
         let routes = coda_runtime::desktop::routes(
             roots.data.clone(),
             roots.bots,
@@ -164,6 +169,7 @@ impl Native {
             protected,
             appVersion,
             memory.clone(),
+            mcp.clone(),
         )
         .map_err(io::Error::other)?;
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
@@ -187,6 +193,7 @@ impl Native {
             account,
             providers,
             memory,
+            mcp,
         })
     }
 
