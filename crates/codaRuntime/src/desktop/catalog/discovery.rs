@@ -6,17 +6,65 @@ pub(super) struct Discovery {
     pub target: RunTarget,
     pub pages: Arc<PageInteractions>,
     pub binding: Value,
+    pub plugins: Option<Arc<PluginRuntime>>,
 }
 pub(super) struct Discovered {
     pub catalog: ToolCatalog,
     pub candidates: Option<Candidates>,
     pub plugins: BTreeMap<String, String>,
+    /// 原生宿主已加载并启用的 v2 插件；其工具已并入 `catalog.tools`。
+    pub native: Vec<ReadyPlugin>,
+}
+impl Discovered {
+    /// 实例标识与代号，供逐次授权时核对该代实例仍然有效。
+    pub fn gates(&self) -> BTreeMap<String, (String, u64)> {
+        self.native
+            .iter()
+            .map(|p| (p.id.clone(), (p.instanceId.clone(), p.generation)))
+            .collect()
+    }
+}
+/// 原生插件的工具按插件名并入 Bun 登记的顺序（插件在前、宿主工具在后）。
+fn mergeNative(result: &mut Discovered) {
+    let mut pending: std::collections::VecDeque<_> = result
+        .native
+        .iter()
+        .map(|p| {
+            let tools: Vec<_> = p
+                .tools
+                .iter()
+                .map(|descriptor| Registration {
+                    source: Source::Plugin(p.id.clone()),
+                    descriptor: descriptor.clone(),
+                    guidelines: vec![],
+                })
+                .collect();
+            (p.id.clone(), tools)
+        })
+        .collect();
+    let mut merged = Vec::new();
+    for tool in std::mem::take(&mut result.catalog.tools) {
+        let key = match &tool.source {
+            Source::Plugin(id) => Some(id.as_str()),
+            _ => None,
+        };
+        while pending
+            .front()
+            .is_some_and(|(id, _)| key.is_none_or(|k| id.as_str() < k))
+        {
+            merged.extend(pending.pop_front().into_iter().flat_map(|(_, t)| t));
+        }
+        merged.push(tool);
+    }
+    merged.extend(pending.into_iter().flat_map(|(_, t)| t));
+    result.catalog.tools = merged;
 }
 impl Discovery {
     pub async fn get(&self, cancel: &CancellationToken) -> Result<Discovered> {
         let mut catalog = ToolCatalog::default();
         let mut plugins = BTreeMap::new();
-        let mode = self.roots.mode(&self.roots.conf()?)?;
+        let conf = self.roots.conf()?;
+        let mode = self.roots.mode(&conf)?;
         if mode != WorkspaceMode::Unavailable {
             catalog.plugins.insert(
                 "workspace".into(),
@@ -31,19 +79,44 @@ impl Discovery {
             catalog,
             candidates: None,
             plugins: BTreeMap::new(),
+            native: Vec::new(),
         };
         if self.profile.chatOnly() {
             return Ok(result);
+        }
+        let mut owned = std::collections::HashSet::new();
+        if let Some(runtime) = &self.plugins {
+            for item in runtime.snapshot(&conf, None).await {
+                owned.insert(item.id.clone());
+                let state = match item.state {
+                    NativeState::Disabled => PluginState::Disabled,
+                    NativeState::Failed(message) => PluginState::Failed(message),
+                    NativeState::Ready(plugin) => {
+                        let state = PluginState::Ready {
+                            prompt: plugin.prompt.clone(),
+                            readOnly: false,
+                            builtin: plugin.builtin,
+                        };
+                        result.native.push(*plugin);
+                        state
+                    }
+                };
+                result.catalog.plugins.insert(item.id, state);
+            }
         }
         let Some((generation, listing)) = self
             .bridge
             .current()
             .and_then(|g| g.catalog().map(|c| (g, c)))
         else {
+            mergeNative(&mut result);
             return Ok(result);
         };
         for raw in listing.plugins.iter() {
             let name = raw["name"].as_str().context("工具桥目录缺少名称")?;
+            if owned.contains(name) {
+                continue;
+            }
             let enabled = raw["enabled"].as_bool().context("工具桥启用状态无效")?;
             let state = if !enabled {
                 PluginState::Disabled
@@ -66,7 +139,7 @@ impl Discovery {
             };
             result.catalog.plugins.insert(name.into(), state);
         }
-        let candidates = generation
+        let mut candidates = generation
             .discover(
                 self.target.clone(),
                 &self.profile,
@@ -76,6 +149,7 @@ impl Discovery {
                 cancel,
             )
             .await?;
+        candidates.exclude(&owned);
         for item in candidates.tools() {
             if matches!(
                 item.descriptor.name.as_str(),
@@ -124,6 +198,7 @@ impl Discovery {
         }
         result.candidates = Some(candidates);
         result.plugins = plugins;
+        mergeNative(&mut result);
         Ok(result)
     }
 }
@@ -137,6 +212,7 @@ pub(crate) struct SingleProbe {
     pub policy: Arc<BotPolicy>,
     pub workspace: PathBuf,
     pub target: RunTarget,
+    pub plugins: Option<Arc<PluginRuntime>>,
 }
 pub(crate) async fn singleDescriptors(
     probe: SingleProbe,
@@ -168,6 +244,7 @@ pub(crate) async fn singleDescriptors(
             workbench: None,
         }),
         binding,
+        plugins: probe.plugins,
     };
     let mut catalog = d.get(cancel).await?.catalog;
     for raw in mode.descriptors() {

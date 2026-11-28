@@ -3,6 +3,7 @@
 mod active;
 mod discovery;
 mod state;
+use crate::plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext};
 use crate::{
     approval::{ApprovalHost, ApprovalOptions, ApprovedCall, Asker, TurnApproval},
     bridge::{BoundContext, Candidates, PageInteractions, ToolBridge, UpdateSink},
@@ -22,7 +23,7 @@ use crate::{
         ToolCatalog, ToolChange, ToolSnapshot,
     },
 };
-use active::Live;
+use active::{Live, NativeGate};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use coda_contracts::{KernelToolResult, ToolDescriptor};
@@ -61,6 +62,8 @@ pub(crate) struct CatalogInput {
     pub delegation: Option<Arc<Delegation>>,
     pub allowedTools: Option<Vec<String>>,
     pub collab: Option<Value>,
+    /// N2-A：原生插件宿主。None 时所有插件仍由 Bun 工具桥提供。
+    pub plugins: Option<Arc<PluginRuntime>>,
 }
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
@@ -147,6 +150,7 @@ async fn assemble(
         protected: input.protectedRoots,
     };
     let grant = input.fileGrant;
+    let leaseClient = grant.clientId.clone();
     ensure!(
         grant.restricted == input.profile.restricted()
             && grant.botStoreId.is_some() == input.file.is_some()
@@ -219,9 +223,37 @@ async fn assemble(
         target: input.target.clone(),
         pages: input.pages.clone(),
         binding,
+        plugins: input.plugins.clone(),
     };
     let mut discovered = probe.get(cancel).await?;
+    let gates = discovered.gates();
     let mut executors = Executors::new();
+    if let Some(runtime) = &input.plugins {
+        // 授权后的调用身份只来自本轮已验证的入口，插件与页面都不能改写。
+        let hasWorkspace = input.profile.hasWorkspace();
+        let context = Arc::new(TrustedContext {
+            sessionId: input.target.sessionId.clone(),
+            workspace: hasWorkspace.then(|| workspace.clone()),
+            workspaceId: hasWorkspace.then(|| workspace.to_string_lossy().into_owned()),
+            codaId: input.file.clone(),
+            leaseClient: Some(leaseClient),
+            isOwner: !input.profile.restricted() && input.profile.sender().owner,
+            restricted: input.profile.restricted(),
+            mobile: false,
+            accountScope: None,
+        });
+        for plugin in &discovered.native {
+            let executor: Arc<dyn ApprovedExecutor> = runtime.executor(plugin, context.clone());
+            for tool in &plugin.tools {
+                ensure!(
+                    executors
+                        .insert(tool.name.to_string(), executor.clone())
+                        .is_none(),
+                    "重复的原生工具"
+                );
+            }
+        }
+    }
     let mut allowedTools = input.allowedTools;
     let mut metadata = BTreeMap::new();
     if let Some(c) = discovered.candidates.as_ref() {
@@ -426,6 +458,10 @@ async fn assemble(
         input.model,
         input.policy.clone(),
         discovered.plugins,
+        input.plugins.map(|runtime| NativeGate {
+            runtime,
+            plugins: gates,
+        }),
         input.delegation,
         allowedTools,
         metadata,

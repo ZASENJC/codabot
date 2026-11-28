@@ -939,6 +939,7 @@ dependencies = [
  "chrono",
  "coda-contracts",
  "coda-core",
+ "coda-host",
  "coda-kernel",
  "coda-plugin-host",
  "dunce",
