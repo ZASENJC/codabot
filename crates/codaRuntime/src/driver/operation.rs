@@ -130,10 +130,20 @@ impl Operation {
             }
             let done = match &frame {
                 RunFrame::Event(KernelEvent::Error { code, message }) => {
-                    error = Some(if code.as_str() == "MODEL_CONTEXT_LIMIT" {
-                        KernelError("MODEL_CONTEXT_LIMIT").into()
-                    } else {
-                        anyhow!("{}: {message}", code.as_str())
+                    error = Some(match code.as_str() {
+                        "MODEL_CONTEXT_LIMIT" => KernelError("MODEL_CONTEXT_LIMIT").into(),
+                        "TOOL_DENIED" => ToolStopped {
+                            code: "TOOL_DENIED",
+                            message: message.clone(),
+                        }
+                        .into(),
+                        // 授权环节本身出错（工具已变更、回合正在停止等）：本轮已不能继续，但不是服务故障。
+                        "TOOL_REVIEW" => ToolStopped {
+                            code: "TOOL_REVIEW",
+                            message: "工具授权未能完成，本次回复已停止，请重新发送".into(),
+                        }
+                        .into(),
+                        other => anyhow!("{other}: {message}"),
                     });
                     None
                 }

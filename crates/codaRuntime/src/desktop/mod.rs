@@ -104,8 +104,16 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     let code = error
         .downcast_ref::<KernelError>()
         .map(|e| e.0)
-        .or_else(|| error.downcast_ref::<StorageError>().map(StorageError::code));
+        .or_else(|| error.downcast_ref::<StorageError>().map(StorageError::code))
+        .or_else(|| {
+            error
+                .downcast_ref::<crate::driver::ToolStopped>()
+                .map(|e| e.code)
+        });
     let status = match code {
+        // 授权被拒是对主人的答复，原因随消息返回；授权环节失败则是本轮状态已变化。
+        Some("TOOL_DENIED") => 403,
+        Some("TOOL_REVIEW") => 409,
         Some("ENOENT") => 404,
         Some(
             "EEXIST"

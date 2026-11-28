@@ -296,7 +296,7 @@ fn nowMs() -> u64 {
 
 fn bridgeOrigin(reg: &crate::tools::Registration) -> Option<String> {
     let name = reg.name();
-    if matches!(name, "messageBot" | "postToGroup" | "waitGroup") {
+    if crate::tools::collabBridgeTool(name) {
         return (reg.source == crate::tools::Source::Host).then(|| "host".to_owned());
     }
     if matches!(
@@ -314,8 +314,6 @@ fn bridgeOrigin(reg: &crate::tools::Registration) -> Option<String> {
             | "runTeam"
             | "runAgent"
             | "delegate"
-            | "messageBot"
-            | "postToGroup"
             | "loadTools"
     ) {
         return None;

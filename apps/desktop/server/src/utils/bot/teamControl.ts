@@ -1,5 +1,5 @@
 import { realpath } from "@coda/file";
-import { stripThinkingChain } from "@coda/bot";
+import { botTools, stripThinkingChain } from "@coda/bot";
 import { publishGroupStatus } from "./backgroundTurn";
 import { join } from "node:path";
 import type { HostToolDefinition } from "@coda/agent-kernel";
@@ -93,7 +93,9 @@ export async function addPrivateTeamTools(binding: TeamBinding, canvas: CanvasCo
   }
 }
 
-export const collabSchema = z.strictObject({
+// 须与 crates/codaRuntime/src/tools.rs 的 collabBridgeTool 保持一致。
+const collabBridgeNames: ReadonlySet<string> = new Set(Object.values(botTools));
+export const collabSchema =z.strictObject({
   file: z.string().regex(/^[\w-]+\.jsonl$/), depth: z.int().nonnegative(), room: z.strictObject({ file: z.string().regex(/^[\w-]+\.jsonl$/), name: z.string().min(1), direct: z.boolean().optional() }).optional(),
   cloudRelay: z.strictObject({ tenant: z.enum(["coda","siteA","siteB"]), userId: z.string().min(1) }).optional(),
 });
@@ -122,7 +124,9 @@ export async function addCollabTools(binding: { sessionId:string; runId:string; 
       return runInCloudRelayContext(collab.cloudRelay,run);
     },
   });
-  for (const tool of offered.filter(tool => ["messageBot","postToGroup","waitGroup"].includes(tool.name))) {
+  // 与旧路径的 createCollabTools 全量对齐；本轮是否开放某个工具由 Rust 的发送者与入口判定（toolsForSender），这里只负责提供实现。
+  // onPluginsChange/onPersonaChange/onWorkspaceChange/onMembersChange 不传：设置照常保存，新的工具、提示词与工作目录从下一轮生效。
+  for (const tool of offered.filter(tool => collabBridgeNames.has(tool.name))) {
     if (tools.has(tool.name)) throw new Error("协作工具名称重复");
     tools.set(tool.name,tool);
   }
