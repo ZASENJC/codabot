@@ -1,0 +1,155 @@
+//! N3-C 之前的过渡来源：现有 Bun 工具注册在回环地址上提供列表与调用。
+//! 地址与令牌只经该代 Bun 的私有代理登记，Bun 退出后调用直接失败，不重试、不补发。
+//! ACT: 工具与技能资源暂借 Bun；N3-C 注册原生工具、技能目录迁出后换掉本来源，连同开发开关删除。
+use super::source::{CallContext, SourceFuture, ToolSource};
+use parking_lot::RwLock;
+use rmcp::{
+    ErrorData,
+    model::{
+        CallToolResult, ContentBlock, ErrorCode, JsonObject, ListResourcesResult, ListToolsResult,
+        ReadResourceResult,
+    },
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+pub(super) struct Endpoint {
+    url: String,
+    token: Zeroizing<String>,
+}
+
+enum Failure {
+    /// 请求没有送达，工具确定未执行。
+    Unavailable,
+    /// 已发出但没有拿到完整应答。
+    Unknown,
+    Protocol(ErrorData),
+}
+
+#[derive(Default)]
+pub(super) struct BunSource {
+    endpoint: RwLock<Option<Arc<Endpoint>>>,
+    client: reqwest::Client,
+}
+
+impl BunSource {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self {
+            endpoint: RwLock::default(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_max_idle_per_host(0)
+                .build()?,
+        })
+    }
+
+    /// 只接受回环根地址。
+    pub fn attach(&self, endpoint: Endpoint) -> bool {
+        let valid = url::Url::parse(&endpoint.url).is_ok_and(|url| {
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port().is_some()
+                && url.path() == "/"
+        }) && endpoint.token.len() >= 32;
+        if valid {
+            *self.endpoint.write() = Some(Arc::new(endpoint));
+        }
+        valid
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        action: &str,
+        body: Value,
+        context: &CallContext,
+    ) -> Result<T, Failure> {
+        let endpoint = self.endpoint.read().clone().ok_or(Failure::Unavailable)?;
+        let reply = self
+            .client
+            .post(format!("{}{action}", endpoint.url))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.token.as_str()),
+            )
+            .header("content-type", "application/json")
+            .header("accept-language", &context.locale)
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_connect() {
+                    Failure::Unavailable
+                } else {
+                    Failure::Unknown
+                }
+            })?;
+        if !reply.status().is_success() {
+            return Err(Failure::Unknown);
+        }
+        let bytes = reply.bytes().await.map_err(|_| Failure::Unknown)?;
+        let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unknown)?;
+        if let Some(error) = value.get("error") {
+            let code = error["code"].as_i64().and_then(|c| i32::try_from(c).ok());
+            return Err(Failure::Protocol(ErrorData::new(
+                ErrorCode(code.ok_or(Failure::Unknown)?),
+                error["message"].as_str().unwrap_or_default().to_owned(),
+                None,
+            )));
+        }
+        serde_json::from_value(value["result"].take()).map_err(|_| Failure::Unknown)
+    }
+
+    async fn read<T: DeserializeOwned>(
+        &self,
+        action: &str,
+        body: Value,
+        context: CallContext,
+    ) -> Result<T, ErrorData> {
+        self.send(action, body, &context)
+            .await
+            .map_err(|failure| match failure {
+                Failure::Protocol(error) => error,
+                _ => ErrorData::internal_error("桌面服务未连接", None),
+            })
+    }
+}
+
+impl ToolSource for BunSource {
+    fn listTools(&self, context: CallContext) -> SourceFuture<'_, ListToolsResult> {
+        Box::pin(self.read("tools", json!({}), context))
+    }
+
+    fn callTool(
+        &self,
+        name: String,
+        arguments: JsonObject,
+        context: CallContext,
+    ) -> SourceFuture<'_, CallToolResult> {
+        Box::pin(async move {
+            let body = json!({"name":name,"arguments":arguments,"sessionId":context.sessionId});
+            let failed = |text| Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
+            match self.send("call", body, &context).await {
+                Ok(result) => Ok(result),
+                Err(Failure::Protocol(error)) => Err(error),
+                Err(Failure::Unavailable) => failed("桌面服务未连接"),
+                Err(Failure::Unknown) => failed("工具执行结果未知，不要自动重试，先向主人确认"),
+            }
+        })
+    }
+
+    fn listResources(&self, context: CallContext) -> SourceFuture<'_, ListResourcesResult> {
+        Box::pin(self.read("resources", json!({}), context))
+    }
+
+    fn readResource(
+        &self,
+        uri: String,
+        context: CallContext,
+    ) -> SourceFuture<'_, ReadResourceResult> {
+        Box::pin(self.read("read", json!({"uri":uri}), context))
+    }
+}
