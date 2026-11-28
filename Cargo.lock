@@ -731,10 +731,11 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 [[package]]
 name = "coda"
 version = "0.2.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=b64bbbcc75ae1fdf660b02f26086570f9628a26e#b64bbbcc75ae1fdf660b02f26086570f9628a26e"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"
 dependencies = [
  "anyhow",
  "coda-protocol",
+ "codacli-core",
  "futures-util",
  "serde_json",
  "tokio",
@@ -920,7 +921,7 @@ dependencies = [
 [[package]]
 name = "coda-protocol"
 version = "0.1.0"
-source = "git+https://github.com/ZASENJC/NoHumanCode?rev=b64bbbcc75ae1fdf660b02f26086570f9628a26e#b64bbbcc75ae1fdf660b02f26086570f9628a26e"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"
 dependencies = [
  "serde",
  "serde_json",
@@ -964,6 +965,32 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "codacli-core"
+version = "0.1.0"
+source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "coda-protocol",
+ "futures-util",
+ "http",
+ "httparse",
+ "httpdate",
+ "reqwest 0.12.28",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "url",
+ "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -4174,6 +4201,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -4193,12 +4221,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams 0.4.2",
  "web-sys",
  "webpki-roots 1.0.12",
 ]
@@ -4233,7 +4263,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
+ "wasm-streams 0.5.0",
  "web-sys",
 ]
 
@@ -6245,6 +6275,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

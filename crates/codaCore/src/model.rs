@@ -640,6 +640,11 @@ fn payload(model: &str, request: &ModelRequest) -> Result<Vec<u8>, ModelError> {
                                 },
                             }
                         }
+                        // ACT: 这条通用 Chat 载荷没有调用方发送媒体引用，也无法读取工作区文件；
+                        // 收到 codaKernel/1.1 媒体块时拒绝，不猜测上游格式。需要时改走内核传输的占位投影。
+                        KernelContent::Audio { .. }
+                        | KernelContent::Video { .. }
+                        | KernelContent::Resource { .. } => return Err(ModelError::Invalid),
                     });
                 }
                 Chat::User { content }

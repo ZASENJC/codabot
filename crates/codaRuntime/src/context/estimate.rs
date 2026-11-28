@@ -66,6 +66,16 @@ fn blocks(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
+/// 与 Bun `historyEstimate.ts` 及内核传输相同（s6 estimate_message_tokens）：音频 1600、视频 3200、资源 128 + 路径。
+fn mediaChars(block: &Value) -> Option<u64> {
+    match block["type"].as_str()? {
+        "audio" => Some(1_600),
+        "video" => Some(3_200),
+        "resource" => Some(128 + stringChars(&block["path"])),
+        _ => None,
+    }
+}
+
 fn textOrImages(content: &Value) -> u64 {
     if let Some(text) = content.as_str() {
         return utf16(text);
@@ -76,7 +86,7 @@ fn textOrImages(content: &Value) -> u64 {
             if block["type"] == "text" {
                 stringChars(&block["text"])
             } else {
-                imageChars
+                mediaChars(block).unwrap_or(imageChars)
             }
         })
         .sum()
@@ -92,7 +102,7 @@ fn messageTokens(message: &Value) -> u64 {
             .map(|b| match b["type"].as_str() {
                 Some("thinking") => stringChars(&b["thinking"]),
                 Some("toolCall") => stringChars(&b["name"]) + utf16(&jsJson(&b["arguments"])),
-                _ => stringChars(&b["text"]),
+                _ => mediaChars(b).unwrap_or_else(|| stringChars(&b["text"])),
             })
             .sum(),
         Some("system") => {

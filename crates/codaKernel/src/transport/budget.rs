@@ -26,6 +26,10 @@ pub(super) fn promptTokens(request: &ModelRequest) -> Result<usize> {
                 .map(|part| match part {
                     Content::Text { text } => chars(text),
                     Content::Image { .. } => 4800,
+                    // 与 s6 estimate_message_tokens 相同的保守估算，高于占位文本的实际长度。
+                    Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+                        crate::media::estimatedChars(part).unwrap_or_default()
+                    }
                 })
                 .sum(),
             Message::Assistant { blocks }
@@ -40,6 +44,9 @@ pub(super) fn promptTokens(request: &ModelRequest) -> Result<usize> {
                             chars(&call.name) + chars(&serde_json::to_string(&call.args)?)
                         }
                         Block::Image { .. } => 4800,
+                        Block::Audio { .. } | Block::Video { .. } | Block::Resource { .. } => {
+                            crate::media::blockChars(block).unwrap_or_default()
+                        }
                     };
                 }
                 length

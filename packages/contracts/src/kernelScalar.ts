@@ -7,6 +7,13 @@ const scalar = (text: string) => text.isWellFormed();
 export const kernelKey = z.string().refine(scalar, "C3_INVALID_IDENTIFIER").meta({ not: nonScalar });
 export const kernelId = kernelKey.min(1).max(1024);
 export const kernelText = z.string().refine(scalar, "C3_INVALID_CONTENT").meta({ not: nonScalar });
+// codaKernel/1.1 media references: workspace-relative, no control characters, drive letters or "..".
+// Hosts still check the resolved path against the workspace root (symlinks included).
+const workspaceRelative = (path: string) => path.trim().length > 0
+  && !/[\x00-\x1f\x7f]/.test(path)
+  && !/^(?:[\\/]|[a-zA-Z]:)/.test(path)
+  && !path.split(/[\\/]/).includes("..");
+export const kernelPath = kernelKey.min(1).max(4096).refine(workspaceRelative, "C3_INVALID_PATH");
 
 /** Only the trusted producer of new prose may repair it. Never use when reading wire or history. */
 export function prepareKernelWriteText(text: string): string {

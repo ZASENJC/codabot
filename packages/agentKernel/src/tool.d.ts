@@ -1,7 +1,9 @@
 import type { AiImageContent, AiJson, AiModel, AiTextContent, AiUsage } from "@coda/contracts/ai";
+import type { KernelMediaContent } from "@coda/contracts/kernelEvent";
 
 export interface HostToolResult<TDetails = unknown> {
-  content: (AiTextContent | AiImageContent)[];
+  /** 工具可返回 codaKernel/1.1 音视频与资源引用（工作区相对路径），与内核契约一致。 */
+  content: (AiTextContent | AiImageContent | KernelMediaContent)[];
   details: TDetails;
   structuredContent?: AiJson;
   usage?: AiUsage;
