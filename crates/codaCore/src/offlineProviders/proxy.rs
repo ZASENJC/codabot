@@ -88,6 +88,19 @@ impl OfflineProviderProxy {
         F: FnOnce(Arc<Zeroizing<String>>, Router) -> Router,
     {
         let store = OfflineProviderStore::open(&config.dataDir, config.isolatedProfile)?;
+        Self::startWithStore(store, extend).await
+    }
+
+    /// Same as `startWithExtensions`, but serves the host's single process-wide store so native
+    /// turns and every Bun generation read and write one vault state. Each call still mints a
+    /// fresh per-generation proxy token; the store never hands plaintext keys to callers.
+    pub async fn startWithStore<F>(
+        store: Arc<OfflineProviderStore>,
+        extend: F,
+    ) -> Result<Self, OfflineProviderError>
+    where
+        F: FnOnce(Arc<Zeroizing<String>>, Router) -> Router,
+    {
         let profile = store.profile().to_owned();
         let mut tokenBytes = [0u8; 32];
         SystemRandom::new().fill(&mut tokenBytes).map_err(|_| {
