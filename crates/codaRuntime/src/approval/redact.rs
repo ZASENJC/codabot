@@ -138,7 +138,11 @@ pub fn redactResult(result: KernelToolResult) -> KernelToolResult {
                 KernelContent::Text { text } => KernelContent::Text {
                     text: redactString(&text),
                 },
-                image => image,
+                // 图片字节与媒体引用（工作区路径和元数据）不是工具输出的正文，原样保留。
+                part @ (KernelContent::Image { .. }
+                | KernelContent::Audio { .. }
+                | KernelContent::Video { .. }
+                | KernelContent::Resource { .. }) => part,
             })
             .collect(),
         details: KernelJson(redactSecrets(&result.details.0)),

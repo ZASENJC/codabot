@@ -143,6 +143,16 @@ pub(super) struct Content {
     pub model: String,
     pub attachments: Vec<Value>,
     pub mentions: Vec<Value>,
+    /// 音频、视频附件的 codaKernel/1.1 路径引用块，随用户消息发给内核，内核再按工作区边界核对。
+    pub media: Vec<Value>,
+}
+impl Content {
+    /// 只有媒体附件、没有文字时不发空文字块。
+    pub fn runContent(&self) -> Vec<Value> {
+        let text = (!self.model.is_empty() || self.media.is_empty())
+            .then(|| json!({"type":"text","text":self.model}));
+        text.into_iter().chain(self.media.iter().cloned()).collect()
+    }
 }
 pub(super) fn content(
     data: &Path,
@@ -153,21 +163,26 @@ pub(super) fn content(
 ) -> Result<Content> {
     let attachments = input.attachments.clone().unwrap_or_default();
     let mut mentions = input.mentions.clone().unwrap_or_default();
-    ensure!(
-        !mentions.iter().any(|m| m["dataType"] == "VIDEO")
-            && !attachments.iter().any(|a| a["mimeType"]
-                .as_str()
-                .is_some_and(|v| v.starts_with("video/"))),
-        crate::context::projection::MediaRejection::Video
-    );
-    let mut details = attachments.clone();
-    for a in &mut details {
+    crate::context::projection::checkMediaTypes(&attachments, &mentions)?;
+    let mut details = Vec::new();
+    let mut media = Vec::new();
+    for a in &attachments {
         let path = a["path"].as_str().context("附件路径无效")?;
         let stat = files.stat(path)?;
         ensure!(
             stat.kind == FileKind::File && (1..=100 * 1024 * 1024).contains(&stat.size),
             "附件必须是工作区内非空且不超过 100 MB 的文件"
         );
+        if let Some(kind) = crate::context::projection::mediaAttachmentKind(a) {
+            let path = path
+                .split(['/', '\\'])
+                .filter(|p| !p.is_empty() && *p != ".")
+                .collect::<Vec<_>>()
+                .join("/");
+            media.push(json!({"type":kind,"path":path,"mimeType":a["mimeType"],"bytes":stat.size,"name":a["name"]}));
+            continue;
+        }
+        let mut a = a.clone();
         if a["mimeType"] == "text/plain" {
             let bytes = files.read(path, 400000)?;
             let text = String::from_utf8(bytes)?;
@@ -177,6 +192,7 @@ pub(super) fn content(
             );
             a["content"] = json!(text.trim_start_matches('\u{feff}'));
         }
+        details.push(a);
     }
     let mut prompt = input.text().to_owned();
     for m in &mut mentions {
@@ -237,6 +253,7 @@ pub(super) fn content(
         model: prompt,
         attachments,
         mentions,
+        media,
     })
 }
 pub(super) fn snapshotImage(

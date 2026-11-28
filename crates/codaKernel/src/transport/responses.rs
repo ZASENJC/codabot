@@ -1,5 +1,5 @@
 //! 无状态 Responses：每次发送分支历史，同一工具续轮携回签名思考项。
-use super::{DesktopModelTransport, Emit, plain};
+use super::{DesktopModelTransport, Emit, blockText, plain};
 use anyhow::{Result, anyhow, bail, ensure};
 use coda::embedded::{
     Block, Content, Message, ModelDelta, ModelReply, ModelRequest, ToolCall, Usage,
@@ -48,6 +48,9 @@ impl DesktopModelTransport {
                     items.push(f);
                 }
                 Block::Image { .. } => return Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
+                Block::Audio { .. } | Block::Video { .. } | Block::Resource { .. } => {
+                    items.push(json!({"role":"assistant","content":self.scrub(&blockText(block)?)}))
+                }
             }
         }
         if let Some(signed) = signed {

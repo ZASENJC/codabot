@@ -18,6 +18,7 @@ struct Channel {
     delivered: parking_lot::Mutex<std::collections::HashSet<String>>,
     closed: AtomicBool,
     repairing: AtomicBool,
+    workspace: Arc<str>,
 }
 pub(super) struct WeakHistory(std::sync::Weak<Channel>);
 impl WeakHistory {
@@ -88,14 +89,16 @@ impl DriverHistory {
                     }
                 }
             })?;
+        let kernel = kernel.recv()??;
         Ok((
             Self(Arc::new(Channel {
                 sender: tx,
                 delivered: parking_lot::Mutex::new(delivered),
                 closed: AtomicBool::new(false),
                 repairing: AtomicBool::new(false),
+                workspace: kernel.workspaceRoot().into(),
             })),
-            kernel.recv()??,
+            kernel,
         ))
     }
     fn call<T>(&self, command: impl FnOnce(Sender<Result<T>>) -> Command) -> Result<T> {
@@ -164,23 +167,32 @@ impl SteeringHistory for SteeringLog {
         Ok(())
     }
     fn appendOnce(&self, id: Uuid, input: &e::SteeringMessage) -> Result<()> {
-        let parts = |content: &[e::Content]| {
+        // 内核未确认的插话由宿主补写，媒体路径与内核提交时同样核对。
+        let parts = |content: &[e::Content]| -> Result<Vec<Value>> {
+            coda_kernel::media::checkContent(&self.0.workspace, content)?;
             content
                 .iter()
-                .map(|part| match part {
-                    e::Content::Text { text } => json!({"type":"text","text":text}),
-                    e::Content::Image { mime_type, data } => {
-                        json!({"type":"image","mimeType":mime_type,"data":data})
-                    }
+                .map(|part| {
+                    Ok(match part {
+                        e::Content::Text { text } => json!({"type":"text","text":text}),
+                        e::Content::Image { mime_type, data } => {
+                            json!({"type":"image","mimeType":mime_type,"data":data})
+                        }
+                        e::Content::Audio { .. }
+                        | e::Content::Video { .. }
+                        | e::Content::Resource { .. } => {
+                            coda_kernel::media::row(part).ok_or_else(|| anyhow!("INVALID_MEDIA"))?
+                        }
+                    })
                 })
-                .collect::<Vec<_>>()
+                .collect()
         };
         let body = match input {
             e::SteeringMessage::User { content } => {
-                json!({"type":"message","message":{"role":"user","content":parts(content)}})
+                json!({"type":"message","message":{"role":"user","content":parts(content)?}})
             }
             e::SteeringMessage::Custom(custom) => {
-                json!({"type":"custom_message","customType":custom.custom_type,"display":custom.display,"details":custom.details,"content":parts(&custom.content)})
+                json!({"type":"custom_message","customType":custom.custom_type,"display":custom.display,"details":custom.details,"content":parts(&custom.content)?})
             }
         };
         self.call(|reply| Command::Append(Some(id), body, reply))

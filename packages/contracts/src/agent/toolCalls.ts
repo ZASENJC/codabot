@@ -1,4 +1,6 @@
 // 工具调用与提问的共享类型。工具脚手架从这里重新导出，contracts 不依赖任何插件实现包。
+import type { KernelMediaContent } from "../kernelEvent.ts";
+
 export interface CanvasToolCall {
   name: string;
   args: Record<string, unknown>;
@@ -45,18 +47,32 @@ export interface QuestionAnswer {
   skipped?: boolean;
 }
 
+/** 工具结果里的 codaKernel/1.1 音视频与资源引用；path 为工作区相对路径，页面按路径读取。 */
+export type ToolMedia = { type: "audio" | "video" | "resource"; path: string; mimeType?: string; name?: string };
+
+/** 每个引用写成一条工作区相对的 Markdown 链接：对话按扩展名播放音视频，其他文件显示为链接。
+ *  路径逐段编码（含括号、?、#），名称转义 Markdown 符号。 */
+export function toolMediaMarkdown(media: readonly ToolMedia[]) {
+  return media.map(item => {
+    const label = (item.name || item.path.split(/[\\/]/).pop() || item.path).replace(/[\\`*_[\]<>]/g, "\\$&");
+    const href = item.path.split(/[\\/]/).map(part => encodeURIComponent(part).replace(/[()]/g, c => c === "(" ? "%28" : "%29")).join("/");
+    return `[${label}](${href})`;
+  }).join("\n\n");
+}
+
 export type ToolCall = {
   id: string;
   name: string;
   args?: Record<string, unknown>;
   status: "running" | "success" | "error" | "interrupted";
   result?: string;
+  media?: ToolMedia[];
   question?: QuestionRequest & { callId: string };
 };
 
 // 与 Pi 工具执行结果的结构一致；只列出跨前后端传输的字段。
 export type ToolResult = {
-  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string } | KernelMediaContent)[];
   details: unknown;
   isError?: boolean;
 };

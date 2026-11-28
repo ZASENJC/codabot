@@ -26,23 +26,55 @@ const imageBudget: usize = 20 * 1024 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub enum MediaRejection {
     LegacyUserImage,
+    /// 视频提及。视频附件作为 codaKernel/1.1 路径引用块随消息发送。
     Video,
+    /// 用户图片按单段文字的消息逐请求重放，带音视频块的消息不能同时带图片提及。
+    MixedMedia,
 }
 
 impl MediaRejection {
     pub fn status(self) -> u16 {
         match self {
             Self::LegacyUserImage => 409,
-            Self::Video => 422,
+            Self::Video | Self::MixedMedia => 422,
         }
     }
+}
+
+/// 音频、视频附件随用户消息作为路径引用块发送，返回对应的块类型。
+pub fn mediaAttachmentKind(attachment: &Value) -> Option<&'static str> {
+    let mime = attachment["mimeType"].as_str()?;
+    if mime.starts_with("audio/") {
+        Some("audio")
+    } else if mime.starts_with("video/") {
+        Some("video")
+    } else {
+        None
+    }
+}
+
+/// 与 Bun `checkMediaTypes` 相同：拒绝视频提及，以及图片提及与音视频附件同条发送。
+pub fn checkMediaTypes(attachments: &[Value], mentions: &[Value]) -> Result<(), MediaRejection> {
+    let kind = |m: &Value| m["dataType"].as_str().map(str::to_owned);
+    if mentions.iter().any(|m| kind(m).as_deref() == Some("VIDEO")) {
+        return Err(MediaRejection::Video);
+    }
+    if attachments.iter().any(|a| mediaAttachmentKind(a).is_some())
+        && mentions
+            .iter()
+            .any(|m| matches!(kind(m).as_deref(), Some("IMAGE" | "MASK")))
+    {
+        return Err(MediaRejection::MixedMedia);
+    }
+    Ok(())
 }
 
 impl std::fmt::Display for MediaRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::LegacyUserImage => "此分支含有旧版用户图片附件记录。原生内核无法重放该记录，已保留原会话；请在新会话重新提及图片。",
-            Self::Video => "当前对话内核只接受文字和图片内容块，无法发送视频引用。请移除视频，或提供需要分析的画面截图。",
+            Self::Video => "视频提及暂不随消息发送。请改为添加视频附件，或提供需要分析的画面截图。",
+            Self::MixedMedia => "图片提及与音频、视频附件请分两条消息发送。",
         })
     }
 }
@@ -414,6 +446,14 @@ fn plainBlock(part: &Value) -> Result<Content> {
                 data: data.into(),
             })
         }
+        // 存档中的媒体引用已在内核读入或提交时核对过工作区边界，这里按契约解码并复核路径形式。
+        Some("audio" | "video" | "resource") => {
+            let part: coda_contracts::KernelContent =
+                serde_json::from_value(part.clone()).map_err(|_| anyhow!("工具媒体块无效"))?;
+            let content = coda_kernel::media::content(part)?;
+            coda_kernel::media::checkForm(&content)?;
+            Ok(content)
+        }
         _ => bail!("工具结果正文无效"),
     }
 }
@@ -452,6 +492,10 @@ fn contentBytes(parts: &[Content]) -> usize {
         .map(|p| match p {
             Content::Text { text } => text.len(),
             Content::Image { mime_type, data } => mime_type.len() + data.len(),
+            // 上游收到的是占位文本。
+            Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+                coda_kernel::embedded::format_media_placeholder(p).map_or(0, |t| t.len())
+            }
         })
         .sum()
 }

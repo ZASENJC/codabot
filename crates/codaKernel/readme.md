@@ -2,7 +2,15 @@
 
 Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主负责模型选择、权限、存储和向 Bun 转发回合事件。
 
-当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 取得，固定于 `b64bbbcc75ae1fdf660b02f26086570f9628a26e`（提供回合输入队列、逐请求工具声明及生成预检前的压缩决策）。上游合并后，将两个依赖一起改回 `Waitforw1nd/NoHumanCode` 并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
+当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得，固定于 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`：上游 s6 集成线 `d8227c60`，加上嵌入线的 5 个提交（回合输入队列、逐请求工具声明、生成预检前的压缩决策、中止持久化与工具参数校验），再加上 `coda::media` 媒体引擎导出和 codaKernel/1.1 媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)仍是旧线 `b64bbbcc`，合并后，将两个依赖一起改回 `Waitforw1nd/NoHumanCode` 并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。
+
+## 媒体引用块（codaKernel/1.1）
+
+内核的 `Content`/`Block` 有 `Audio`、`Video`、`Resource` 三种块，只带工作区相对路径与元数据，不内联字节。契约 `KernelContent` 增加同名的 `audio`、`video`、`resource`（`path`、`mimeType` 等），会话存档写 codaKernel/1.1 形状。protocol 与 core 两侧的 JSON 形状不同（protocol 是外部标签与蛇形字段，core 是 `type` 标签与 `mimeType`、`durationMs`），映射集中在 `media.rs`，存档行经内核的 `core_content`/`core_block` 生成。
+
+- **发给上游**：目录只声明 `vision`，本仓库也没有音视频的上游格式，所以三种块一律用 `format_media_placeholder` 投影成占位文本，例如 `[audio: clips/a.wav (audio/wav, 1500ms, intro)]`。预算按 s6 估算：音频 1600 字符、视频 3200、资源 128 + 路径长度。
+- **路径校验**：进程内嵌入时内核不核对路径，宿主在五个来源核对。先用 `validate_media_path` 检查形式，再按工作区边界检查：已存在的部分取真实路径比较，挡住经符号链接越界，悬空链接直接拒绝。五个来源分别是：用户输入（`Kernel::run`）、插话与其余待提交消息（`Store::append`，宿主补写插话时也核对）、工具结果（`CheckedTools` 包住所有工具宿主，进度与终态都核对）、模型回复的助手块（`Store::complete`）、读回的会话历史（`Store::load`）。外壳的逐请求覆盖替换工具正文时同样核对。非法时返回 `INVALID_MEDIA_PATH`，不修正。
+- **离线 Responses**：直连自定义供应商时，请求体补 `prompt_cache_key`（不超过 64 字符原样使用，过长取 SHA-256 摘要，同一会话同一个键），并带 `X-Session-ID`。在线网关按 `x-coda-session-id` 自己补，这里不重复补。
 
 ## C3 v2 文件
 

@@ -216,7 +216,7 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 **前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
 
-**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 取得 `coda` 和 `coda-protocol`，两者均锁定 `b64bbbcc75ae1fdf660b02f26086570f9628a26e`。该提交提供回合内插话、逐请求工具声明和生成预检前的压缩决策。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)
+**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得 `coda` 和 `coda-protocol`，两者均锁定 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`。这一提交基于上游 s6 集成线 `d8227c60`，带嵌入线的 5 个提交（回合内插话、逐请求工具声明、生成预检前的压缩决策等），并导出 `coda::media` 与媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)仍是旧线 `b64bbbcc`。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。
 
 **前置 B 已完成。** NoHumanCode 提供只编入内核的 `EmbeddedEngine`，由宿主注入模型传输、工具审查与执行、会话存储。Windows x64、macOS arm64、Linux x64 和 Android arm64 均已构建，Android 尚无真机运行记录。
 

@@ -2,6 +2,7 @@ use crate::{
     embedded::{BoxFuture, CancellationToken, ModelTransport, SessionStore},
     history,
     kernel::{KernelError, Operation, Record, Result},
+    media,
     run::{c3Model, usage},
 };
 use coda_contracts::KernelModel;
@@ -25,6 +26,7 @@ struct RequestAudit {
 }
 pub(crate) struct Store {
     id: String,
+    workspace: Arc<str>,
     record: Arc<Mutex<Record>>,
     model: Arc<dyn ModelTransport>,
     audit: Mutex<Option<RequestAudit>>,
@@ -33,12 +35,14 @@ pub(crate) struct Store {
 impl Store {
     pub fn new(
         id: &str,
+        workspace: Arc<str>,
         record: Arc<Mutex<Record>>,
         model: Arc<dyn ModelTransport>,
         operation: Arc<Mutex<Operation>>,
     ) -> Self {
         Self {
             id: id.to_owned(),
+            workspace,
             record,
             model,
             audit: Mutex::new(None),
@@ -120,6 +124,8 @@ impl ModelTransport for Store {
     ) -> BoxFuture<'a, anyhow::Result<ModelReply>> {
         Box::pin(async move {
             let reply = self.model.complete(request, emit, cancel).await?;
+            // 来源四：模型回复的助手块。
+            media::checkBlocks(&self.workspace, &reply.blocks)?;
             let audit = self.audit.lock();
             let audit = audit.as_ref().ok_or(KernelError("MISSING_MODEL_AUDIT"))?;
             for block in &reply.blocks {
@@ -142,17 +148,24 @@ impl SessionStore for Store {
         Box::pin(async move {
             self.checkSession(id)?;
             let record = self.record.clone();
+            let workspace = self.workspace.clone();
             let compact = matches!(*self.operation.lock(), Operation::Compact(_));
             let snapshot = tokio::task::spawn_blocking(move || -> Result<Snapshot> {
                 let rec = record.lock();
+                let messages = history::messages(&rec, compact)?;
+                // 来源五：读回的会话历史。
+                for message in &messages {
+                    media::checkMessage(&workspace, message)?;
+                }
                 Ok(Snapshot {
                     revision: rec.revision().to_owned(),
-                    messages: history::messages(&rec, compact)?,
+                    messages,
                 })
             })
             .await?;
             // EmbeddedEngine 的运行流只回 SESSION_LOAD。沿用当轮的错误槽保留这项可操作诊断。
-            if let Err(error @ KernelError("UNSUPPORTED_SYSTEM_HISTORY")) = &snapshot
+            if let Err(error @ (KernelError("UNSUPPORTED_SYSTEM_HISTORY") | media::invalidPath)) =
+                &snapshot
                 && let Operation::Run { inputError, .. } = &mut *self.operation.lock()
             {
                 *inputError = Some(*error);
@@ -168,6 +181,12 @@ impl SessionStore for Store {
     ) -> BoxFuture<'a, anyhow::Result<String>> {
         Box::pin(async move {
             self.checkSession(id)?;
+            // 来源二：插话与本轮其余待提交消息。引擎在发出模型请求前提交，失败时整批不落盘也不发送。
+            for entry in entries {
+                if let Entry::Message(message) = entry {
+                    media::checkMessage(&self.workspace, message)?;
+                }
+            }
             let audit = self
                 .audit
                 .lock()
@@ -185,6 +204,10 @@ fn contentRow(p: &Content) -> Value {
         Content::Image { mime_type, data } => {
             json!({"type":"image","mimeType":mime_type,"data":data})
         }
+        // codaKernel/1.1 形状；缺省的可选字段不写出。SessionFile 再按契约整行校验。
+        Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+            media::row(p).unwrap_or(Value::Null)
+        }
     }
 }
 fn blockRow(b: &Block) -> Value {
@@ -196,6 +219,9 @@ fn blockRow(b: &Block) -> Value {
         }
         Block::ToolCall { call } => {
             json!({"type":"toolCall","callId":call.id,"name":call.name,"args":call.args})
+        }
+        Block::Audio { .. } | Block::Video { .. } | Block::Resource { .. } => {
+            media::blockRow(b).unwrap_or(Value::Null)
         }
     }
 }

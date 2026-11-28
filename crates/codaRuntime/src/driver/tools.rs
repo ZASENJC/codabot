@@ -70,22 +70,17 @@ pub fn toolResult(mut value: Value) -> Result<KernelToolResult> {
     }
     Ok(serde_json::from_value(wire)?)
 }
-fn embedded(result: KernelToolResult) -> e::ToolResult {
-    e::ToolResult {
+/// 契约块经内核的同一映射转换；媒体路径随后由内核的 `CheckedTools` 核对。
+fn embedded(result: KernelToolResult) -> Result<e::ToolResult> {
+    Ok(e::ToolResult {
         content: result
             .content
             .into_iter()
-            .map(|part| match part {
-                KernelContent::Text { text } => e::Content::Text { text },
-                KernelContent::Image { mime_type, data } => e::Content::Image {
-                    mime_type,
-                    data: data.into(),
-                },
-            })
-            .collect(),
+            .map(coda_kernel::media::content)
+            .collect::<std::result::Result<_, _>>()?,
         details: result.details.0,
         is_error: result.is_error.unwrap_or(false),
-    }
+    })
 }
 pub(super) struct Callbacks {
     pub(super) history: std::sync::OnceLock<history::WeakHistory>,
@@ -178,7 +173,7 @@ impl e::ToolHost for Callbacks {
             let mut updates = true;
             let mut deliver = |result| {
                 if failed.is_none()
-                    && let Err(error) = update(embedded(redactResult(result)))
+                    && let Err(error) = embedded(redactResult(result)).and_then(update)
                 {
                     child.cancel();
                     failed = Some(error);
@@ -207,7 +202,7 @@ impl e::ToolHost for Callbacks {
                 .iter()
                 .any(|p| matches!(p, KernelContent::Image { .. }))
             {
-                return Ok(embedded(result));
+                return embedded(result);
             }
             let history = self
                 .history
@@ -225,7 +220,7 @@ impl e::ToolHost for Callbacks {
             if let Some(raw) = raw {
                 self.singleImages.lock().insert(call.toolCallId, raw);
             }
-            Ok(embedded(saved))
+            embedded(saved)
         })
     }
 }

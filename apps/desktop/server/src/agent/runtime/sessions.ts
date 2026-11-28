@@ -6,6 +6,8 @@ import { codacliHistoryBytes, createHistory, listHistories, memoryHistory, openH
 import { readHistoryRows } from "@/agent/kernel/historyRows";
 import { convertedBytes, readHistoryFile, replaceHistoryRows } from "@/agent/kernel/historyStorage";
 import type { AgentEvent, AgentMention, AgentSubAgent, AgentToolCall } from "@coda/contracts/agent/types";
+import { toolMediaMarkdown, type ToolMedia } from "@coda/contracts/agent/toolCalls";
+import { isKernelMediaContent } from "@coda/contracts/kernelEvent";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
 import { isQuestionPending } from "@/agent/bridge/question";
 import conf from "@/utils/conf";
@@ -19,7 +21,7 @@ export const agentAttachmentsSchema = z
       name: z.string().min(1).max(255),
       path: z.string().min(1).max(4096),
       mimeType: z.string().min(1).max(128),
-    }).refine(attachment => /^(?:(image|video)\/[a-zA-Z0-9.+-]+|text\/plain)$/.test(attachment.mimeType)
+    }).refine(attachment => /^(?:(image|video|audio)\/[a-zA-Z0-9.+-]+|text\/plain)$/.test(attachment.mimeType)
       || !!getReadableFileMimeType(attachment.path, attachment.mimeType), "不支持此附件格式")
       .transform(attachment => ({ ...attachment, mimeType: getReadableFileMimeType(attachment.path, attachment.mimeType) ?? attachment.mimeType }))
   )
@@ -467,6 +469,9 @@ export async function getAgentSession(cwd: string, path: string, leafId?: string
             .map((part, index) => {
               const id = `${messageIndices.get(entry.id) ?? entry.id}:${index}`;
               if (part.type === "text") return dropExtractedText ? undefined : { id, type: "text" as const, content: part.text };
+              // 助手块里的 codaKernel/1.1 媒体引用显示为工作区链接，音视频可播放。
+              const media = getToolResultMedia([part]);
+              if (media) return { id, type: "text" as const, content: toolMediaMarkdown(media) };
               if (part.type === "thinking") return { id, type: "thinking" as const, content: part.thinking, collapsed: true };
               if (part.type === "toolCall") {
                 const result = toolResults.get(part.id);
@@ -484,6 +489,7 @@ export async function getAgentSession(cwd: string, path: string, leafId?: string
                     question: permissions.get(part.id),
                     status: result ? (result.isError ? "error" as const : "success" as const) : "interrupted" as const,
                     result: result ? getToolResultText(result.content) : undefined,
+                    media: result ? getToolResultMedia(result.content) : undefined,
                   },
                 };
               }
@@ -598,6 +604,12 @@ export async function getAgentSession(cwd: string, path: string, leafId?: string
 
 export function getToolResultText(content: { type: string; text?: string }[]) {
   return content.map((part) => (part.type === "text" ? part.text : `[${part.type}]`)).join("\n");
+}
+
+/** 结果里的音视频与资源引用交给页面播放或显示为文件链接；块形状已由内核契约校验。 */
+export function getToolResultMedia(content: readonly { type: string }[]): ToolMedia[] | undefined {
+  const media = content.filter(isKernelMediaContent).map(({ type, path, mimeType, name }) => ({ type, path, ...(mimeType ? { mimeType } : {}), ...(name ? { name } : {}) }));
+  return media.length ? media : undefined;
 }
 
 export function getAgentStats(history: HostHistory, timing?: { outputTokens: number; decodeMs: number }) {
