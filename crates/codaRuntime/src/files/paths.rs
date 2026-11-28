@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 /// 这些目录、客户端和 Coda 身份只从宿主的本次调用上下文取得。
+#[derive(Clone)]
 pub struct FileGrant {
     pub workspace: PathBuf,
     pub clientId: String,

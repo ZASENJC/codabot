@@ -1,5 +1,7 @@
 //! 对话端点按方法和路径接管。只有入口认证器能提供来源，正文只包含业务参数。
 #![allow(non_snake_case, non_upper_case_globals)]
+use crate::desktop::{DesktopHost, reads};
+use crate::management::{self, ManagementHost, WorkAction};
 use crate::turn::{Entry, TurnError, Turns, single::SingleSessions};
 use axum::{
     body::to_bytes,
@@ -47,15 +49,23 @@ impl RequestContext {
 }
 
 enum Route {
+    Read(reads::Route),
+    Management(WorkAction),
     Persistent(Entry),
     Single(&'static str),
 }
 impl Route {
-    fn lookup(method: &Method, path: &str) -> Option<Self> {
+    fn lookup(method: &Method, path: &str, management: bool, reads: bool) -> Option<Self> {
+        if reads && let Some(route) = reads::Route::lookup(method, path) {
+            return Some(Self::Read(route));
+        }
+        let path = path.strip_suffix('/').unwrap_or(path);
+        if management && let Some(action) = WorkAction::lookup(method, path) {
+            return Some(Self::Management(action));
+        }
         if method != Method::POST {
             return None;
         }
-        let path = path.strip_suffix('/').unwrap_or(path);
         if path.eq_ignore_ascii_case("/api/bot") {
             return Some(Self::Persistent(Entry::Bot));
         }
@@ -76,15 +86,36 @@ impl Route {
 pub struct NativeDispatch {
     turns: Turns,
     single: SingleSessions,
+    management: Option<Arc<dyn ManagementHost>>,
+    reads: Option<Arc<DesktopHost>>,
     locale: Arc<dyn LocaleService>,
 }
 impl NativeDispatch {
-    pub fn new(turns: Turns, single: SingleSessions, locale: Arc<dyn LocaleService>) -> Self {
+    pub fn new(turns: Turns, mut single: SingleSessions, locale: Arc<dyn LocaleService>) -> Self {
+        single.shutdown = turns.shutdown.clone();
         Self {
             turns,
             single,
+            management: None,
+            reads: None,
             locale,
         }
+    }
+
+    pub async fn shutdown(&self) -> Result<(), TurnError> {
+        self.turns.shutdown.drain().await;
+        let (history, single) =
+            tokio::join!(self.turns.settleRepairs(), self.single.shutdownSessions());
+        history.and(single.map_err(|e| TurnError::new(e.status, e.message)))
+    }
+    pub fn withReads(mut self, host: Arc<DesktopHost>) -> Self {
+        self.reads = Some(host);
+        self
+    }
+
+    pub fn withManagement(mut self, host: Arc<dyn ManagementHost>) -> Self {
+        self.management = Some(host);
+        self
     }
 
     /// 仅供已认证设备适配器调用；此方法不读取 HTTP 中的身份、设备或转发来源标记。
@@ -94,6 +125,10 @@ impl NativeDispatch {
         source: RequestSource,
         appPage: bool,
     ) -> Response {
+        let _entry = match self.turns.shutdown.enter() {
+            Ok(guard) => guard,
+            Err(err) => return err.response(),
+        };
         let headers = request.headers();
         let read = |key| headers.get(key).and_then(|v| v.to_str().ok());
         let language = self.locale.resolve(read("accept-language"));
@@ -111,25 +146,67 @@ impl NativeDispatch {
             language: Some(language.clone()),
             locale: self.locale.clone(),
         };
-        let route = Route::lookup(request.method(), request.uri().path());
-        let mut response =
-            if matches!(context.source, RequestSource::Local) && !(appPage && workspacePage) {
-                context.error(TurnError::forbidden("只允许 Coda Bot 页面访问控制连接"))
-            } else if matches!(route, Some(Route::Single(_)))
-                && matches!(context.source, RequestSource::Paired(_))
+        let route = Route::lookup(
+            request.method(),
+            request.uri().path(),
+            self.management.is_some(),
+            self.reads.is_some(),
+        );
+        let mut response = if matches!(context.source, RequestSource::Local)
+            && !(appPage && workspacePage)
+        {
+            context.error(TurnError::forbidden("只允许 Coda Bot 页面访问控制连接"))
+        } else if matches!(route, Some(Route::Read(reads::Route::Models)))
+            && matches!(context.source, RequestSource::Local)
+            && (!context.localOwner || read("x-coda-desktop") != Some("1"))
+        {
+            context.error(TurnError::forbidden("仅允许本机客户端管理账号"))
+        } else if let Some(Route::Read(action)) = route {
+            match action
+                .handle(
+                    self.reads.as_deref().expect("只读端点已装配"),
+                    &context,
+                    request.uri(),
+                )
+                .await
             {
-                context.error(TurnError::forbidden("共享连接不能访问本机管理接口"))
-            } else if let Some(route) = route {
-                match jsonInput(request).await {
-                    Ok(body) => match route {
-                        Route::Persistent(entry) => self.turns.handle(entry, context, body).await,
-                        Route::Single(action) => self.single.handle(action, &context, body).await,
-                    },
-                    Err(err) => context.error(err),
-                }
+                Ok(view) => view,
+                Err(error) => context.error(error),
+            }
+        } else if matches!(route, Some(Route::Single(_)))
+            && matches!(context.source, RequestSource::Paired(_))
+        {
+            context.error(TurnError::forbidden("共享连接不能访问本机管理接口"))
+        } else if let Some(route) = route {
+            let input = if request.method() == Method::GET {
+                queryInput(request.uri().query())
             } else {
-                context.error(TurnError::new(StatusCode::NOT_FOUND, "接口不存在"))
+                tokio::select! {biased; _=self.turns.shutdown.stopped.cancelled()=>Err(crate::turn::shutdown::Shutdown::error()), result=jsonInput(request)=>result}
             };
+            match input {
+                Ok(body) => match route {
+                    Route::Read(_) => unreachable!(),
+                    Route::Management(action) => match management::handle(
+                        self.management.as_ref().expect("管理面已装配").clone(),
+                        action,
+                        &context,
+                        body,
+                    )
+                    .await
+                    {
+                        Ok(data) => axum::response::IntoResponse::into_response(axum::Json(
+                            serde_json::json!({"code":200,"data":data,"message":context.translate("成功")}),
+                        )),
+                        Err(error) => context.error(error),
+                    },
+                    Route::Persistent(entry) => self.turns.handle(entry, context, body).await,
+                    Route::Single(action) => self.single.handle(action, &context, body).await,
+                },
+                Err(err) => context.error(err),
+            }
+        } else {
+            context.error(TurnError::new(StatusCode::NOT_FOUND, "接口不存在"))
+        };
         let headers = response.headers_mut();
         headers
             .entry(header::CACHE_CONTROL)
@@ -169,7 +246,13 @@ impl NativeRoutes for NativeDispatch {
         )
     }
     fn owns(&self, method: &Method, path: &str) -> bool {
-        Route::lookup(method, path).is_some()
+        Route::lookup(
+            method,
+            path,
+            self.management.is_some(),
+            self.reads.is_some(),
+        )
+        .is_some()
     }
     fn handle(
         &self,
@@ -224,4 +307,38 @@ async fn jsonInput(request: Request) -> Result<Value, TurnError> {
             }
         })?;
     serde_json::from_slice(&bytes).map_err(|_| TurnError::bad("参数错误"))
+}
+
+fn queryInput(query: Option<&str>) -> Result<Value, TurnError> {
+    let mut values = serde_json::Map::new();
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        if values
+            .insert(key.into_owned(), Value::String(value.into_owned()))
+            .is_some()
+        {
+            return Err(TurnError::bad("参数错误"));
+        }
+    }
+    Ok(Value::Object(values))
+}
+
+impl NativeDispatch {
+    /// 只由当前代已认证的 vault 路由调用，不接收页面请求。
+    pub async fn background(
+        &self,
+        request: crate::delegation::background::BackgroundRequest,
+    ) -> Response {
+        let _entry = match self.turns.shutdown.enter() {
+            Ok(guard) => guard,
+            Err(err) => return err.response(),
+        };
+        let context = RequestContext {
+            source: RequestSource::Local,
+            localOwner: false,
+            lease: None,
+            language: None,
+            locale: self.locale.clone(),
+        };
+        self.turns.background(context, request).await
+    }
 }

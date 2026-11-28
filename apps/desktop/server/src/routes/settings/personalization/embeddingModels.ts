@@ -12,7 +12,7 @@ export default Router().get("/", async (req, res) => {
   res.on("close", () => controller.abort());
   const { models, gatewayError } = await u.desktopAi.listDesktopEmbeddingModels(controller.signal);
   const selected = embeddingModelId();
-  const stats = selected ? u.memoryStore.embeddingStats(selected) : undefined;
+  const stats = selected ? await u.memoryStore.embeddingStats(selected) : undefined;
   res.set("Cache-Control", "no-store");
   res.json(success({ models, selected: selected ?? null, ...(stats ? { indexed: stats.indexed ?? 0, total: stats.total } : {}), ...(gatewayError ? { gatewayError } : {}) }));
 });

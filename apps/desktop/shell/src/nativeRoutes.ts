@@ -1,0 +1,44 @@
+import type { createApp } from "@coda/server/app";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+type Routes = NonNullable<Parameters<typeof createApp>[0]["nativeRoutes"]>;
+
+export function nativeRoutes(base: string, token: string): Routes {
+  const auth = { "x-coda-vault-proxy-token": token };
+  const failure = () => Object.assign(new Error("桌面原生服务暂时不可用"), { status: 503 });
+  return {
+    async owns(method, path) {
+      const reply = await fetch(`${base}/_control/native/owns`, {
+        method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ method, path }), redirect: "error",
+      }).catch(() => { throw failure(); });
+      if (!reply.ok) throw failure();
+      const owns = await reply.json();
+      if (typeof owns !== "boolean") throw failure();
+      return owns;
+    },
+    async handle(req, res, source) {
+      const headers = new Headers(auth);
+      headers.set("x-coda-native-source", source.kind);
+      if (source.kind !== "local") headers.set("x-coda-native-scope", source.scope);
+      for (const key of ["content-type", "accept-language", "x-coda-workspace", "x-coda-desktop", "x-coda-local-client", "x-coda-lease"]) {
+        const value = req.get(key);
+        if (value !== undefined) headers.set(key, value);
+      }
+      const abort = new AbortController();
+      res.once("close", () => abort.abort());
+      const reply = await fetch(`${base}/_control/native/execute${req.originalUrl}`, {
+        method: req.method, headers, redirect: "error", signal: abort.signal,
+        body: ["GET", "HEAD"].includes(req.method) ? undefined : JSON.stringify(req.body),
+      }).catch(() => { throw failure(); });
+      res.status(reply.status);
+      for (const key of ["content-type", "cache-control", "content-language", "vary",
+        "x-coda-magpie-generation", "x-coda-magpie-default-model", "x-coda-gateway-models"]) {
+        const value = reply.headers.get(key);
+        if (value) res.set(key, value);
+      }
+      if (reply.body) await pipeline(Readable.from(reply.body), res);
+      else res.end();
+    },
+  };
+}

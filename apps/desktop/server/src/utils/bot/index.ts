@@ -23,7 +23,9 @@ import conf from "@/utils/conf";
 import { isWorkbenchAvailable, isWorkbenchInstalled } from "@/utils/workbench";
 import { findDesktopAiModel, listDesktopAiModels, readDesktopProject } from "@/utils/desktop/ai";
 import * as desktopProviders from "@/utils/desktop/providers";
-import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
+import { runBackgroundTurn, backgroundRequestId } from "./backgroundTurn";
+import { isAccountVaultAuthorityExpected } from "@/utils/desktop/accountVaultAuthority";
+import { currentCloudRelayIdentity, isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { isMagpieModelId, readMagpieBridge, resolveEffectiveDefaultBotModel } from "@/utils/desktop/magpieBridge";
 import { createHarnessTools, type HarnessToolOptions } from "@/utils/bot/harness";
 import { callWorkbench, createWorkbenchTool, type WorkbenchBridge } from "@/utils/bot/workbench";
@@ -71,6 +73,7 @@ export { runDirectTalk } from "@/utils/bot/directTalk";
 // restricted 表示请求来自设备互联或 Web 接力的受限设备：这一轮只能聊天（见 createRestrictedProfile），不能由客户端参数指定。
 export type BotRunOptions = HarnessToolOptions & {
   mainMailboxRequest?: boolean;
+  backgroundRequestId?: string;
   modelId: string; thinkingLevel?: ThinkingLevel; contextWindow?: number; maxOutputTokens?: number;
   question?: QuestionContext; workbench?: WorkbenchBridge; depth?: number; intent?: string;
   room?: { file: string; name: string; direct?: boolean }; relay?: Pick<AgentRelay, "kind" | "name">; localClient: boolean; restricted?: boolean;
@@ -372,7 +375,7 @@ export async function createBotProfile(home: string, file: string, options: BotR
   const memory = botMemory(bot, bots, options);
   // 置顶的条目进提示词：自己的（群聊主持没有）与这一轮所在群的；记忆关闭时与 QQ 群里都不加载。
   const pinned = isMemoryEnabled() && !inQqGroup ? {
-    self: memory.read.self?.flatMap(pinnedMemories), room: memory.write.room ? pinnedMemories(memory.write.room) : undefined,
+    self: memory.read.self ? (await Promise.all(memory.read.self.map(pinnedMemories))).flat() : undefined, room: memory.write.room ? await pinnedMemories(memory.write.room) : undefined,
   } : undefined;
   // 在 QQ 群里带上这个群的共享记忆；在应用内或主人的 QQ 私聊里，问到某个群时按需带上被问到的群。
   const qqGroupMemorySection = isMemoryEnabled()
@@ -689,16 +692,20 @@ export async function runBotTurn(
   const sessionFile = options.restricted
     ? await ensureRestrictedThread(home, file)
     : options.sessionFileOverride ?? (room ? await ensureGroupThread(home, room, file) : file);
-  const profile = await createBotProfile(home, file, {
-    ...options, ...modelConfig, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
-  });
-  const reply = await runAgentForReply({
-    prompt: formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct, connector: options.externalConnector === true }, source.content), relay: source, profile,
-    cwd: home, providerId: "newApi", modelId: modelConfig.modelId, thinkingLevel: modelConfig.thinkingLevel,
-    contextWindow: modelConfig.contextWindow, maxOutputTokens: modelConfig.maxOutputTokens,
-    sessionFile, localClient: options.localClient,
-    restricted: options.restricted === true, signal: options.signal,
-  }, onEvent);
+  const prompt = formatRelayMessage({ kind: source.kind, name: source.name, monitor, direct, connector: options.externalConnector === true }, source.content);
+  const reply = isAccountVaultAuthorityExpected()
+    ? await runBackgroundTurn({
+      requestId: options.backgroundRequestId ?? backgroundRequestId(), file, thread: sessionFile, relay, prompt,
+      ...modelConfig, localClient: options.localClient, restricted: options.restricted === true,
+      externalConnector: options.externalConnector === true, sender: options.sender, qqGroup: options.qqGroup,
+      depth: options.depth, intent: options.intent, queryText: options.queryText, cloudRelay: currentCloudRelayIdentity(),
+    }, options.signal, onEvent)
+    : await runAgentForReply({
+      prompt, relay: source, profile: await createBotProfile(home, file, {
+        ...options, ...modelConfig, room, relay: { kind: source.kind, name: source.name }, intent: source.kind === "timer" ? source.content : options.intent,
+      }), cwd: home, providerId: "newApi", ...modelConfig, sessionFile, localClient: options.localClient,
+      restricted: options.restricted === true, signal: options.signal,
+    }, onEvent);
   if (options.signal?.aborted) throw new Error("已中断");
   if (room && !options.externalConnector && !options.restricted) reportGroupTurn(home, file, { group: room.name, groupFile: room.file, request: source.content, reply: reply.text });
   return reply;

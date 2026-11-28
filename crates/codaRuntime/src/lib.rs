@@ -7,7 +7,11 @@
 pub mod approval;
 pub mod bridge;
 pub mod context;
+pub mod delegation;
+pub mod desktop;
 pub mod dispatch;
+pub mod driver;
+pub mod management;
 pub mod events;
 pub mod files;
 pub mod history;

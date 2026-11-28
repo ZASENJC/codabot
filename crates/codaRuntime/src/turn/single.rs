@@ -4,10 +4,11 @@
 mod calls;
 mod input;
 mod run;
-pub use run::SingleRun;
+pub use run::{SingleAction, SingleRun};
 
+use super::shutdown::Shutdown;
 use crate::dispatch::{RequestContext, RequestSource};
-use crate::events::{StreamKind, channel};
+use crate::events::{StreamKind, channelUntil};
 use async_trait::async_trait;
 use axum::{
     body::Body,
@@ -142,6 +143,7 @@ type Sessions = Arc<Mutex<HashMap<Uuid, Arc<Session>>>>;
 
 #[derive(Clone)]
 pub struct SingleSessions {
+    pub(crate) shutdown: Shutdown,
     host: Arc<dyn SingleHost>,
     sessions: Sessions,
 }
@@ -151,6 +153,7 @@ impl SingleSessions {
         Self {
             host,
             sessions: Default::default(),
+            shutdown: Default::default(),
         }
     }
 
@@ -244,38 +247,54 @@ impl SingleSessions {
             .flatten()
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
             .collect();
-        let cancel = CancellationToken::new();
+        let cancel = self.shutdown.stopped.child_token();
         let guard = cancel.clone().drop_guard();
         let (offer, take) = oneshot::channel();
-        let (accept, accepted) = oneshot::channel::<()>();
+        let (accept, mut accepted) = oneshot::channel::<()>();
         // 即便 HTTP 创建 future 中途被丢弃，仍等宿主清理；领取资源与登记会话之间没有 await。
+        let worker = self
+            .shutdown
+            .enter()
+            .map_err(|e| SingleError::new(e.status, e.message))?;
+        let stop = self.shutdown.stopped.clone();
+        let manager = self.clone();
         tokio::spawn(async move {
-            let result = host.create(&hostContext, id, input, cancel).await;
-            let resource = result.as_ref().ok().cloned();
+            let _worker = worker;
+            let result = host
+                .create(&hostContext, id, input, cancel)
+                .await
+                .map(|resource| {
+                    Arc::new(Session {
+                        source,
+                        lease,
+                        localOwner: hostContext.localOwner,
+                        clients: Arc::new(clients),
+                        resource,
+                        state: Mutex::default(),
+                    })
+                });
+            let session = result.as_ref().ok().cloned();
             let _ = offer.send(result);
-            if accepted.await.is_err()
-                && let Some(resource) = resource
-                && let Err(error) = resource.close().await
-            {
-                eprintln!("释放未领取的临时会话失败（HTTP {}）", error.status);
+            let claimed = tokio::select! {biased; result=&mut accepted=>result.is_ok(),_=stop.cancelled()=>{accepted.close();accepted.try_recv().is_ok()}};
+            if !claimed && let Some(session) = session {
+                // 未领取的会话不可运行；清理失败时保留关闭状态，正式停服仍能重试。
+                lock(&session.state).closed = true;
+                lock(&manager.sessions).insert(id, session.clone());
+                if let Err(error) = manager.release(id, session).await {
+                    eprintln!("释放未领取的临时会话失败（HTTP {}）", error.status);
+                }
             }
         });
-        let resource = take.await.map_err(|_| SingleError::internal())??;
-        let session = Arc::new(Session {
-            source,
-            lease,
-            localOwner: context.localOwner,
-            clients: Arc::new(clients),
-            resource,
-            state: Mutex::default(),
-        });
+        let session = take.await.map_err(|_| SingleError::internal())??;
         let sessions = self.sessions.clone();
         let payload = json!({"code":200, "message":context.translate("成功"), "data":{"sessionId":id.to_string()}}).to_string();
         // 等 HTTP 消费到完整 JSON 的 EOF 才移交。首帧之后、EOF 之前断线仍由创建任务清理。
         let claim = move || {
-            lock(&sessions).insert(id, session);
-            let _ = accept.send(());
-            let _ = guard.disarm();
+            let mut sessions = lock(&sessions);
+            if accept.send(()).is_ok() {
+                sessions.insert(id, session);
+                let _ = guard.disarm();
+            }
         };
         let body = Body::from_stream(stream::unfold(
             (Some(payload), claim),
@@ -304,9 +323,13 @@ impl SingleSessions {
         session: Arc<Session>,
         prompt: SinglePrompt,
     ) -> SingleResult<Response> {
-        let cancel = CancellationToken::new();
+        let cancel = self.shutdown.stopped.child_token();
         let disconnected = cancel.clone();
-        let (writer, response) = channel(StreamKind::Single, move || disconnected.cancel());
+        let (writer, response) = channelUntil(
+            StreamKind::Single,
+            self.shutdown.stopped.clone(),
+            move || disconnected.cancel(),
+        );
         writer
             .send(&json!({"type":"status", "status":"running"}))
             .await;
@@ -360,6 +383,20 @@ impl SingleSessions {
         id: Uuid,
         session: Arc<Session>,
     ) -> SingleResult<Response> {
+        self.release(id, session).await?;
+        Ok(idle(context))
+    }
+    pub(crate) async fn shutdownSessions(&self) -> SingleResult<()> {
+        let sessions: Vec<_> = lock(&self.sessions)
+            .iter()
+            .map(|(id, s)| (*id, s.clone()))
+            .collect();
+        let results =
+            futures_util::future::join_all(sessions.into_iter().map(|(id, s)| self.release(id, s)))
+                .await;
+        results.into_iter().collect()
+    }
+    async fn release(&self, id: Uuid, session: Arc<Session>) -> SingleResult<()> {
         let mut completion = {
             let mut state = lock(&session.state);
             if let Some(existing) = &state.closing {
@@ -397,8 +434,7 @@ impl SingleSessions {
             .wait_for(Option::is_some)
             .await
             .map_err(|_| SingleError::internal())?;
-        result.as_ref().ok_or_else(SingleError::internal)?.clone()?;
-        Ok(idle(context))
+        result.as_ref().ok_or_else(SingleError::internal)?.clone()
     }
 }
 

@@ -122,10 +122,10 @@ export function indexMemories() {
     do {
       indexAgain = false;
       for (let round = 0; round < indexRounds; round++) {
-        const rows = pendingEmbeddings(model, indexBatch);
+        const { rows, generation } = await pendingEmbeddings(model, indexBatch);
         if (!rows.length || embeddingModelId() !== model) break;
         const vectors = await embedTexts(model, rows.map(row => row.content), AbortSignal.timeout(indexTimeoutMs));
-        saveEmbeddings(model, rows.map((row, index) => ({ id: row.id, vector: vectors[index]! })));
+        await saveEmbeddings(model, rows.map((row, index) => ({ id: row.id, vector: vectors[index]! })), generation);
       }
     } while (indexAgain && embeddingModelId() === model);
   })().catch(error => {
@@ -137,15 +137,15 @@ export function indexMemories() {
 // 检索：有查询词且选了向量模型时关键词与向量融合，否则只用关键词；向量检索失败时退回关键词并说明原因。
 export async function searchMemoriesHybrid(scopes: string[], query: string, signal?: AbortSignal) {
   const model = embeddingModelId();
-  if (!query.trim() || !model || !scopes.length) return { memories: searchMemories(scopes, query), retrieval: "keyword" as const };
+  if (!query.trim() || !model || !scopes.length) return { memories: await searchMemories(scopes, query), retrieval: "keyword" as const };
   indexMemories();
   try {
     const timeout = AbortSignal.timeout(queryTimeoutMs);
     const [vector] = await embedTexts(model, [query.trim()], signal ? AbortSignal.any([signal, timeout]) : timeout);
-    return { memories: hybridSearch(scopes, query, model, vector!), retrieval: "hybrid" as const };
+    return { memories: await hybridSearch(scopes, query, model, vector!), retrieval: "hybrid" as const };
   } catch (error) {
     if (signal?.aborted) throw error;
     const reason = error instanceof Error ? error.message : String(error);
-    return { memories: searchMemories(scopes, query), retrieval: "keyword" as const, degraded: `向量检索暂不可用（${reason}），已改用关键词检索` };
+    return { memories: await searchMemories(scopes, query), retrieval: "keyword" as const, degraded: `向量检索暂不可用（${reason}），已改用关键词检索` };
   }
 }

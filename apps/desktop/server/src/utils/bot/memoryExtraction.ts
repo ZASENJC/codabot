@@ -20,23 +20,23 @@ export async function extractMemories(home: string, modelId: string, summary: st
   if (!writable.length) return;
   const keys = writable.map(([, key]) => key);
   const scopeOf = new Map(writable.map(([scope, key]) => [key, scope]));
-  const existing = new Map([...searchMemories(keys, summary), ...searchMemories(keys)].map(item => [item.id, { id: item.id, scope: scopeOf.get(item.scope)!, content: item.content }]));
+  const startedAt = await memoryGeneration();
+  const existing = new Map((await Promise.all([searchMemories(keys, summary), searchMemories(keys)])).flat().map(item => [item.id, { id: item.id, scope: scopeOf.get(item.scope)!, content: item.content }]));
   const { systemPrompt, prompt } = buildMemoryExtraction(summary, Object.fromEntries(writable.map(([scope]) => [scope, meanings[scope]])), [...existing.values()]);
-  const startedAt = memoryGeneration();
   const message = await runDesktopHelperAi(home, modelId, {
     systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
   }, { signal: AbortSignal.timeout(timeout), maxTokens: 1200 });
   if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage || "整理记忆的模型请求失败");
-  // 等回复期间主人关了记忆、清空了记忆或删了这个 Coda：放弃这次整理。下面的写入都是同步的，检查之后不会再被插队。
-  if (!isMemoryEnabled() || memoryGeneration() !== startedAt) return;
+  // 等回复期间主人关了记忆、清空了记忆或删了这个 Coda：放弃这次整理。每次写入在数据库事务内再次核对代数。
+  if (!isMemoryEnabled() || await memoryGeneration() !== startedAt) return;
   const write ={ writer: `${context.writer}（压缩时整理）`, speaker: context.speaker, source: context.source };
   for (const operation of parseMemoryExtraction(stripThinkingChain(getToolResultText(message.content.filter(part => part.type === "text"))))) {
     if (operation.op === "add") {
       const key = context.write[operation.scope as MemoryScope];
-      if (key) addMemory({ ...write, scope: key, content: operation.content });
+      if (key) await addMemory({ ...write, scope: key, content: operation.content }, startedAt);
     } else if (existing.has(operation.id)) {
-      if (operation.op === "update") updateMemory(operation.id, keys, { ...write, content: operation.content });
-      else invalidateMemory(operation.id, keys, operation.reason);
+      if (operation.op === "update") await updateMemory(operation.id, keys, { ...write, content: operation.content }, startedAt);
+      else await invalidateMemory(operation.id, keys, operation.reason, startedAt);
     }
   }
   indexMemories();
