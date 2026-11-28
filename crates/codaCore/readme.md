@@ -4,9 +4,9 @@
 
 ## 桌面外殼接線
 
-1. 外殼 `apps/desktop/shell/src/child.rs` 經 `supervisor::runtime::GatewayHost::ensureStarted` 以 `Gateway::bindDetached()` 長駐一個入口，作為 WebView 唯一公開入口，頁面一直導向這個 `http://127.0.0.1:<公開埠>`。
+1. 外殼 `apps/desktop/shell/src/native.rs` 經 `supervisor::runtime::GatewayHost::ensureStartedWith(handle, |g| g.withNativeRoutes(..).withStaticPage(..))` 以 `Gateway::bindDetached()` 長駐一個入口，作為 WebView 唯一公開入口，頁面一直導向這個 `http://127.0.0.1:<公開埠>`。原生路由與靜態頁只在開始服務前注入一次；入口已在服務時呼叫會報錯，不沿用舊路由。
 2. 每代 Bun 啟動後，外殼從受信父子通道取得該代 Bun 的回環埠，連同每代隨機產生的 `x-coda-internal-auth` 權杖以 `attachUpstream` 接上；不從頁面、HTTP 標頭、URL 或啟動日誌取得目標。
-3. Bun 退出、主動停服或更新交接時以 `detachUpstream` 卸下上游，公開埠不變；沒有上游時入口回 503。Bun 的啟停、身分和埠生命週期由外殼負責。`Gateway::bind`／`bindWithAuth` 是固定上游的單次入口，外殼不用。
+3. Bun 退出、主動停服或更新交接時以 `detachUpstream` 卸下上游，公開埠不變；沒有上游時，已接管的原生路由照常服務，其餘路由回 503。Bun 單獨退出時外殼呼叫 `GenerationResources::shutdownSidecar`，只撤銷該代的 `WriteQueue` owner 與經其控制通道（`SidecarLeases`）認領的租約，原生回合租約保留；宿主退出或更新交接再由外殼 `Leases::releaseAll()` 全部釋放。每代 `OfflineProviderProxy::startWithStore` 共用宿主唯一的 `OfflineProviderStore`。Bun 的啟停、身分和埠生命週期由外殼負責。`Gateway::bind`／`bindWithAuth` 是固定上游的單次入口，外殼不用。
 
 入口只有一個固定的數字回環目標，不使用系統代理、不跟隨重新導向、不合成身分憑證。它核對 socket、Host 及非空 Origin，只替同源的 Origin／Referer 映射兩個埠；缺少的標頭仍缺少。外來 Referer 保留為不可能同源的 `about:invalid`，不能拿內部埠冒充同源，也不會因標頭被刪除而放行。桌面閘道拒絕此外來來源，Android 照舊由 Cookie 與各路由判定。請求與回應直接串流，不解壓、不解析 JSON、不重試。C4 的狀態、錯誤與 SSE／NDJSON 分隔符仍出自 Bun。Bun 的同源絕對 `Location` 會映回公開入口，不跳轉到內部埠。沒有 C4 入站 WebSocket；此入口不接受 CONNECT 或 Upgrade，桌面的對外接力 WebSocket 由 Rust `RelayAgent` 持有，本機請求交給 Bun 轉發。
 
