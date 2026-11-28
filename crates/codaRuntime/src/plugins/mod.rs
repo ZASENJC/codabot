@@ -1,0 +1,587 @@
+//! N2-A：v2 工具插件在 Rust 宿主内的实例装配与注册（设计见 `docs/bunFreeDesign.md` N2）。
+//!
+//! 外壳创建一个进程级 `PluginRuntime`，其下是 `coda_plugin_host::PluginHost`（QuickJS，每实例一个
+//! worker）。是否接管只看产品的安装状态（`installed`：`<data>/tools`），`installDir` 只提供 v2 字节。
+//! `snapshot` 每次对账两处：停用、卸载、覆盖或 v2 文件变更都会先撤销旧实例并等待回收，
+//! 再按需重新加载；旧代的迟到结果与事件丢弃。
+//!
+//! 工具执行时 N1 消费授权得到 `ApprovedCall`，`PluginExecutor` 用 `TrustedContext` 现场构造
+//! `Invocation`，经 `handle.attachSession` 挂上撤销与事件通道。能力由 `grant` 决定，清单只是申请。
+//! 配置校验、描述与执行之外的 manage、入站事件、后台任务必须自带 `TrustedContext` 与 `CallKind`
+//! 调用 `invocation`，不能借用上一轮 owner 的 `Invocation`。
+//!
+//! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
+//! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
+#![allow(non_snake_case, non_upper_case_globals)]
+mod executor;
+mod grant;
+mod installed;
+mod manifest;
+mod services;
+
+pub use executor::PluginExecutor;
+pub(crate) use installed::installedTool;
+pub use services::{InvocationExtension, PluginServices};
+
+use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
+use coda_core::{
+    lease::Leases,
+    storage::{FileKind, ScopedFiles, StorageError},
+};
+use coda_host::{AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceContext};
+use coda_plugin_host::{Cancellation, PluginHandle, PluginHost, PluginSession};
+use parking_lot::RwLock;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Arc,
+};
+use tokio::sync::Mutex;
+
+const maxPluginFileBytes: usize = 20 * 1024 * 1024;
+/// ACT: `workspace` 的文件工具由 N1-F 原生注册；v2 的 workspace 包在 N2-D 与其共用后端后再切换。
+const nativeFileTools: &str = "workspace";
+
+pub struct PluginRuntimeConfig {
+    /// v2 字节的来源目录（`<id>.tool.js`）。安装、停用与卸载状态不看这里。
+    pub installDir: PathBuf,
+    /// 产品随包 v1 工具目录，用来核对 `<dataRoot>/tools` 里的安装文件是否仍是发行原件。
+    pub productBundle: Option<PathBuf>,
+    /// 随发行包的同名文件所在目录；字节完全相同才取得内置身份。
+    pub builtinDir: Option<PathBuf>,
+    /// 宿主数据根：安装状态取自 `tools/`，`pluginData` 挂载在 `toolData/<id>`。
+    pub dataRoot: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallKind {
+    Tool,
+    Manage,
+    Inbound,
+    Background,
+}
+
+/// 宿主为本次调用确认的身份与授权。只能由宿主构造，永远不来自插件、页面或工具参数。
+#[derive(Clone, Debug)]
+pub struct TrustedContext {
+    pub sessionId: String,
+    pub workspace: Option<PathBuf>,
+    pub workspaceId: Option<String>,
+    pub codaId: Option<String>,
+    /// 工作区租约的受信 client；与 `workspace` 同时存在才挂载 workspace 根。
+    pub leaseClient: Option<String>,
+    pub isOwner: bool,
+    pub restricted: bool,
+    pub mobile: bool,
+    pub accountScope: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modifiedMs: u64,
+}
+
+/// `installedTool` 的结果：产品安装文件的哈希与发行身份。任一变化都撤销原生实例。
+type Installed = (String, bool);
+
+pub(crate) struct Loaded {
+    id: String,
+    instanceId: String,
+    manifest: coda_contracts::PluginManifestV2,
+    revision: String,
+    builtin: bool,
+    stamp: Stamp,
+    product: Installed,
+    pub(crate) handle: PluginHandle,
+    described: parking_lot::Mutex<Option<Described>>,
+}
+
+struct Described {
+    raw: String,
+    config: Arc<Map<String, Value>>,
+    tools: Vec<ToolDescriptor>,
+}
+
+enum SlotState {
+    /// v2 包与产品安装文件的发行身份不一致，不接管。
+    Skipped,
+    Failed(String),
+    Ready(Arc<Loaded>),
+}
+
+struct Slot {
+    id: String,
+    account: Option<String>,
+    stamp: Stamp,
+    product: Installed,
+    state: SlotState,
+}
+
+#[derive(Clone)]
+pub struct ReadyPlugin {
+    pub id: String,
+    pub instanceId: String,
+    pub prompt: String,
+    pub builtin: bool,
+    pub revision: String,
+    pub generation: u64,
+    pub tools: Vec<ToolDescriptor>,
+    config: Arc<Map<String, Value>>,
+    loaded: Arc<Loaded>,
+}
+
+#[derive(Clone)]
+pub enum NativeState {
+    Failed(String),
+    Ready(Box<ReadyPlugin>),
+}
+
+#[derive(Clone)]
+pub struct NativePlugin {
+    pub id: String,
+    pub state: NativeState,
+}
+
+pub struct PluginRuntime {
+    config: PluginRuntimeConfig,
+    host: PluginHost,
+    services: PluginServices,
+    slots: Mutex<BTreeMap<String, Slot>>,
+    live: RwLock<HashMap<String, Arc<Loaded>>>,
+}
+
+fn validId(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// 账号实例的实例标识；全局实例就是插件标识。
+fn instanceKey(id: &str, account: Option<&str>) -> String {
+    account.map_or_else(|| id.to_owned(), |a| format!("{id}@{a}"))
+}
+
+fn hostFailure(status: i64, code: &str, message: &str) -> HostFailure {
+    HostFailure {
+        status,
+        code: HostId::try_from(code).expect("static host code"),
+        message: message.into(),
+    }
+}
+
+fn storageFailure(error: StorageError) -> HostFailure {
+    hostFailure(
+        i64::from(error.status()),
+        error.code(),
+        "宿主文件服务不可用",
+    )
+}
+
+impl PluginRuntime {
+    pub fn new(config: PluginRuntimeConfig, services: PluginServices) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            host: PluginHost::new(),
+            services,
+            slots: Mutex::default(),
+            live: RwLock::default(),
+        })
+    }
+
+    /// 对账磁盘并返回该账号下已接管插件的状态与当前描述。未列出的插件仍归 Bun 工具桥。
+    /// `conf` 是 `settings.json`，配置取自 `toolConfigs.<id>`。
+    pub async fn snapshot(&self, conf: &Value, account: Option<&str>) -> Vec<NativePlugin> {
+        let mut slots = self.slots.lock().await;
+        let Ok(files) = ScopedFiles::openUnleased(&self.config.installDir) else {
+            self.unloadAll(&mut slots).await;
+            return vec![];
+        };
+        let wanted = scan(&files);
+        // 读取失败按未安装处理：撤销原生实例，由桥目录一侧报告原因。
+        let installed: BTreeMap<&String, Installed> = wanted
+            .keys()
+            .filter_map(|id| Some((id, self.installed(id)?)))
+            .collect();
+        let stale: Vec<String> = slots
+            .iter()
+            .filter(|(_, s)| {
+                wanted.get(&s.id) != Some(&s.stamp) || installed.get(&s.id) != Some(&s.product)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            self.unloadSlot(&mut slots, &key).await;
+        }
+        let mut out = Vec::new();
+        for (id, product) in installed {
+            let key = instanceKey(id, account);
+            if !slots.contains_key(&key) {
+                let stamp = wanted[id];
+                let slot = Slot {
+                    id: id.clone(),
+                    account: account.map(str::to_owned),
+                    stamp,
+                    product: product.clone(),
+                    state: self.load(&files, id, &key, stamp, product).await,
+                };
+                slots.insert(key.clone(), slot);
+            }
+            let state = match &slots[&key].state {
+                SlotState::Skipped => continue,
+                SlotState::Failed(message) => NativeState::Failed(message.clone()),
+                SlotState::Ready(loaded) => {
+                    self.describe(loaded, conf.pointer(&format!("/toolConfigs/{id}")))
+                        .await
+                }
+            };
+            out.push(NativePlugin {
+                id: id.clone(),
+                state,
+            });
+        }
+        out
+    }
+
+    fn installed(&self, id: &str) -> Option<Installed> {
+        installedTool(
+            &self.config.dataRoot,
+            self.config.productBundle.as_deref(),
+            id,
+        )
+        .ok()
+        .flatten()
+    }
+
+    async fn load(
+        &self,
+        files: &ScopedFiles,
+        id: &str,
+        key: &str,
+        stamp: Stamp,
+        product: Installed,
+    ) -> SlotState {
+        let result = async {
+            let bytes = files
+                .read(&format!("{id}.tool.js"), maxPluginFileBytes)
+                .map_err(|e| format!("插件文件无法读取（{}）", e.code()))?;
+            let builtin = self.isBuiltin(id, &bytes);
+            // 用户覆盖过内置包时不能继续用随包 v2 顶替；反向同理。
+            if builtin != product.1 {
+                return Ok(None);
+            }
+            let parsed = manifest::parse(id, &bytes)?;
+            let handle = self
+                .host
+                .load(
+                    PluginSession {
+                        instanceId: key.to_owned(),
+                        pluginId: id.to_owned(),
+                    },
+                    parsed.source,
+                )
+                .await
+                .map_err(|e| e.message)?;
+            let loaded = Arc::new(Loaded {
+                id: id.to_owned(),
+                instanceId: key.to_owned(),
+                manifest: parsed.manifest,
+                revision: format!("{:x}", Sha256::digest(&bytes)),
+                builtin,
+                stamp,
+                product,
+                handle,
+                described: Default::default(),
+            });
+            self.live.write().insert(key.to_owned(), loaded.clone());
+            Ok::<_, String>(Some(loaded))
+        }
+        .await;
+        match result {
+            Ok(Some(loaded)) => SlotState::Ready(loaded),
+            Ok(None) => SlotState::Skipped,
+            Err(message) => SlotState::Failed(message),
+        }
+    }
+
+    /// 发行身份只来自随包目录里字节完全相同的同名文件；该目录不能位于可写的安装目录内。
+    fn isBuiltin(&self, id: &str, bytes: &[u8]) -> bool {
+        let Some(root) = &self.config.builtinDir else {
+            return false;
+        };
+        let (Ok(root), Ok(install)) = (
+            dunce::canonicalize(root),
+            dunce::canonicalize(&self.config.installDir),
+        ) else {
+            return false;
+        };
+        if root.starts_with(&install) {
+            return false;
+        }
+        ScopedFiles::openUnleased(&root)
+            .and_then(|f| f.read(&format!("{id}.tool.js"), maxPluginFileBytes))
+            .is_ok_and(|original| original == bytes)
+    }
+
+    async fn describe(&self, loaded: &Arc<Loaded>, saved: Option<&Value>) -> NativeState {
+        let config = manifest::config(&loaded.manifest, saved);
+        let raw = serde_json::to_string(&config).unwrap_or_default();
+        let cached = loaded
+            .described
+            .lock()
+            .as_ref()
+            .filter(|d| d.raw == raw)
+            .map(|d| (d.config.clone(), d.tools.clone()));
+        let (validated, tools) = match cached {
+            Some(hit) => hit,
+            None => {
+                let fresh = async {
+                    let validated = loaded
+                        .handle
+                        .validateConfig(config, Cancellation::new())
+                        .await?;
+                    let tools = loaded
+                        .handle
+                        .describe(validated.clone(), Cancellation::new())
+                        .await?;
+                    Ok::<_, coda_plugin_host::PluginError>((Arc::new(validated), tools))
+                }
+                .await;
+                match fresh {
+                    Ok((validated, tools)) => {
+                        *loaded.described.lock() = Some(Described {
+                            raw,
+                            config: validated.clone(),
+                            tools: tools.clone(),
+                        });
+                        (validated, tools)
+                    }
+                    Err(error) => return NativeState::Failed(error.message),
+                }
+            }
+        };
+        NativeState::Ready(Box::new(ReadyPlugin {
+            id: loaded.id.clone(),
+            instanceId: loaded.instanceId.clone(),
+            prompt: loaded
+                .manifest
+                .prompt
+                .as_ref()
+                .map_or_else(String::new, |p| p.to_string()),
+            builtin: loaded.builtin,
+            revision: loaded.revision.clone(),
+            generation: loaded.handle.generation(),
+            tools,
+            config: validated,
+            loaded: loaded.clone(),
+        }))
+    }
+
+    /// 同步核对某一代实例仍是磁盘上当前启用的那一份。每次工具授权与执行前调用。
+    pub fn verify(&self, instanceId: &str, generation: u64) -> Result<(), String> {
+        let loaded = self
+            .live
+            .read()
+            .get(instanceId)
+            .cloned()
+            .filter(|l| l.handle.generation() == generation && !l.handle.session().isRevoked())
+            .ok_or("插件已停用、替换或卸载")?;
+        let files =
+            ScopedFiles::openUnleased(&self.config.installDir).map_err(|_| "插件目录不可用")?;
+        let current = scan(&files).get(&loaded.id) == Some(&loaded.stamp)
+            && self.installed(&loaded.id).as_ref() == Some(&loaded.product);
+        current
+            .then_some(())
+            .ok_or_else(|| "插件已停用、替换或卸载".into())
+    }
+
+    /// 立即撤销并等待回收。磁盘仍要求启用时，下一次 `snapshot` 会重新加载。
+    pub async fn unload(&self, id: &str) {
+        let mut slots = self.slots.lock().await;
+        let keys: Vec<String> = slots
+            .iter()
+            .filter(|(_, s)| s.id == id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            self.unloadSlot(&mut slots, &key).await;
+        }
+    }
+
+    /// 账号退出：撤销该账号名下的全部实例。
+    pub async fn unloadAccount(&self, account: &str) {
+        let mut slots = self.slots.lock().await;
+        let keys: Vec<String> = slots
+            .iter()
+            .filter(|(_, s)| s.account.as_deref() == Some(account))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            self.unloadSlot(&mut slots, &key).await;
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let mut slots = self.slots.lock().await;
+        self.unloadAll(&mut slots).await;
+        self.host.shutdown().await;
+    }
+
+    async fn unloadAll(&self, slots: &mut BTreeMap<String, Slot>) {
+        let keys: Vec<String> = slots.keys().cloned().collect();
+        for key in keys {
+            self.unloadSlot(slots, &key).await;
+        }
+    }
+
+    async fn unloadSlot(&self, slots: &mut BTreeMap<String, Slot>, key: &str) {
+        self.live.write().remove(key);
+        self.host.unload(key).await;
+        slots.remove(key);
+    }
+
+    pub fn executor(
+        self: &Arc<Self>,
+        plugin: &ReadyPlugin,
+        context: Arc<TrustedContext>,
+    ) -> Arc<PluginExecutor> {
+        Arc::new(PluginExecutor::new(self.clone(), plugin.clone(), context))
+    }
+
+    /// 为一次具名调用构造 `Invocation`。能力 = 清单申请 ∩ 宿主授予；
+    /// 未接入的桥返回 503，不回落到 Bun。
+    pub(crate) fn invocation(
+        &self,
+        plugin: &ReadyPlugin,
+        context: &TrustedContext,
+        callId: &str,
+        kind: CallKind,
+    ) -> Result<Invocation, HostFailure> {
+        let loaded = &plugin.loaded;
+        let declared = &loaded.manifest.capabilities;
+        let granted = grant::granted(declared, loaded.builtin);
+        let mut invocation = Invocation::new(declared, &granted);
+        if !declared.fs.is_empty() {
+            let mounts = self.mounts(declared, &loaded.id, context)?;
+            invocation = invocation.attachFs(declared, &granted, mounts, context.restricted);
+        }
+        if !declared.services.is_empty() {
+            invocation = invocation.attachServices(
+                declared,
+                &granted,
+                ServiceContext {
+                    instanceId: loaded.instanceId.clone(),
+                    pluginId: loaded.id.clone(),
+                    callId: callId.to_owned(),
+                    workspaceId: context.workspaceId.clone(),
+                    codaId: context.codaId.clone(),
+                    isOwner: context.isOwner,
+                    restricted: context.restricted,
+                    accountScope: context.accountScope.clone(),
+                },
+                self.services.service.clone(),
+            );
+        }
+        if !declared.browser.is_empty() {
+            invocation = invocation.attachBrowser(
+                declared,
+                &granted,
+                BrowserContext {
+                    instanceId: loaded.instanceId.clone(),
+                    pluginId: loaded.id.clone(),
+                    callId: callId.to_owned(),
+                    workspaceId: context.workspaceId.clone(),
+                    ownerSessionId: context.sessionId.clone(),
+                    isOwner: context.isOwner,
+                    restricted: context.restricted,
+                    mobile: context.mobile,
+                },
+                self.services.browser.clone(),
+            );
+        }
+        if declared.ffmpeg == Some(true) {
+            invocation = invocation.attachFfmpeg(
+                declared,
+                &granted,
+                FfmpegContext {
+                    instanceId: loaded.instanceId.clone(),
+                    pluginId: loaded.id.clone(),
+                    callId: callId.to_owned(),
+                    workspaceId: context.workspaceId.clone(),
+                    isOwner: context.isOwner,
+                    restricted: context.restricted,
+                },
+                self.services.ffmpeg.clone(),
+            );
+        }
+        if declared.asr == Some(true) {
+            invocation = invocation.attachAsr(
+                declared,
+                &granted,
+                AsrContext {
+                    instanceId: loaded.instanceId.clone(),
+                    pluginId: loaded.id.clone(),
+                    callId: callId.to_owned(),
+                    workspaceId: context.workspaceId.clone(),
+                    isOwner: context.isOwner,
+                    restricted: context.restricted,
+                },
+                self.services.asr.clone(),
+            );
+        }
+        if let Some(extension) = &self.services.extension {
+            invocation = extension.extend(invocation, context, kind, declared, &granted)?;
+        }
+        Ok(loaded.handle.attachSession(invocation))
+    }
+
+    /// ACT: 只挂 workspace 与 pluginData；bot、shared、assets、skills、temporary 根待 N2-B/N2-D
+    /// 按各自业务给出目录后加入，缺失的根对插件表现为不可用。
+    fn mounts(
+        &self,
+        declared: &coda_contracts::HostCapabilities,
+        id: &str,
+        context: &TrustedContext,
+    ) -> Result<FsMounts, HostFailure> {
+        let wants = |root: FileRoot| declared.fs.iter().any(|item| item.root == root);
+        let mut mounts = FsMounts::new();
+        if context.restricted {
+            return Ok(mounts);
+        }
+        if let (true, Some(dir), Some(client)) = (
+            wants(FileRoot::Workspace),
+            &context.workspace,
+            &context.leaseClient,
+        ) {
+            let lease = Leases::open(dir, client).map_err(storageFailure)?;
+            mounts.insertLeased(FileRoot::Workspace, &lease, "")?;
+        }
+        if wants(FileRoot::PluginData) {
+            let dir = self.config.dataRoot.join("toolData").join(id);
+            std::fs::create_dir_all(&dir)
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "插件数据目录不可用"))?;
+            mounts.insertUnleased(FileRoot::PluginData, &dir)?;
+        }
+        Ok(mounts)
+    }
+}
+
+fn scan(files: &ScopedFiles) -> BTreeMap<String, Stamp> {
+    files
+        .list("")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.kind == FileKind::File)
+        .filter_map(|entry| {
+            let id = entry.name.strip_suffix(".tool.js")?;
+            (validId(id) && id != nativeFileTools).then(|| {
+                let stamp = Stamp {
+                    size: entry.size,
+                    modifiedMs: entry.modifiedMs,
+                };
+                (id.to_owned(), stamp)
+            })
+        })
+        .collect()
+}

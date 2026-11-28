@@ -462,6 +462,7 @@ impl Execution {
                 allowedTools: child.as_ref().map(|c| c.tools.clone()),
                 collab,
                 mcp: self.host.mcp.clone(),
+                plugins: self.host.plugins.clone(),
             },
             &signals.cancelled,
         )

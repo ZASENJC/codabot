@@ -19,6 +19,7 @@ use coda_runtime::{
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
     routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
+    plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -65,6 +66,7 @@ pub struct Native {
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Arc<OfflineProviderStore>,
     mcp: Option<Arc<McpHost>>,
+    pub plugins: Option<Arc<PluginRuntime>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
 }
@@ -188,6 +190,20 @@ impl Native {
             && std::env::var(coda_runtime::mcpClient::switchVariable)
                 .is_ok_and(|value| value == "1"))
         .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
+        // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
+        let nativePlugins = cfg!(debug_assertions)
+            && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
+        let plugins = nativePlugins.then(|| {
+            PluginRuntime::new(
+                PluginRuntimeConfig {
+                    installDir: roots.data.join("toolsV2"),
+                    productBundle: Some(assets.join("tools")),
+                    builtinDir: Some(assets.join("toolsV2")),
+                    dataRoot: roots.data.clone(),
+                },
+                PluginServices::unavailable(),
+            )
+        });
         let routes = coda_runtime::desktop::routes(
             roots.data.clone(),
             roots.bots.clone(),
@@ -198,6 +214,7 @@ impl Native {
             appVersion,
             memory.clone(),
             mcpClients.clone(),
+            plugins.clone(),
         )
         .map_err(io::Error::other)?;
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
@@ -267,6 +284,7 @@ impl Native {
             memory,
             mcp,
             mcpClients,
+            plugins,
         })
     }
 

@@ -147,6 +147,7 @@ impl TemporaryDriver for DesktopHost {
                     sessionId: s.historyId.clone(),
                     runId: s.id.to_string(),
                 },
+                plugins: self.plugins.clone(),
             },
             &s.references,
             cancel,
@@ -236,6 +237,7 @@ impl TemporaryDriver for DesktopHost {
             mcp: None,
             allowedTools: None,
             collab: None,
+            plugins: self.plugins.clone(),
         };
         let clients = s
             .declarations

@@ -13,6 +13,7 @@ bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 coda-contracts = { path = "../codaContracts" }
 coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "offlineProviders", "storage"] }
+coda-host = { path = "../codaHost" }
 coda-kernel = { path = "../codaKernel" }
 coda-plugin-host = { path = "../codaPluginHost" }
 dunce = "1"
