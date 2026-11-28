@@ -29,3 +29,4 @@ pub mod media;
 pub mod mcpClient;
 pub(crate) mod loopback;
 pub mod routes;
+pub mod plugins;

@@ -58,6 +58,7 @@ pub struct DesktopHost {
     appVersion: String,
     memory: Arc<crate::memory::MemoryStore>,
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
+    plugins: Option<Arc<crate::plugins::PluginRuntime>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,6 +72,7 @@ pub fn routes(
     appVersion: String,
     memory: Arc<crate::memory::MemoryStore>,
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
+    plugins: Option<Arc<crate::plugins::PluginRuntime>>,
 ) -> Result<Arc<NativeDispatch>> {
     ensure!(
         data.is_absolute() && bots.is_absolute(),
@@ -86,6 +88,7 @@ pub fn routes(
         appVersion,
         memory,
         mcp,
+        plugins,
         interactions: Interactions::new(),
         runs: Default::default(),
         sessionClient: Uuid::new_v4().to_string(),

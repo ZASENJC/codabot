@@ -1050,6 +1050,12 @@ impl Backend {
                     .inner()
                     .block_on(mcp.shutdown());
             }
+            if let Some(plugins) = &native.plugins {
+                // 撤销全部插件实例并等待 QuickJS worker 回收。
+                tauri::async_runtime::handle()
+                    .inner()
+                    .block_on(plugins.shutdown());
+            }
         }
         slot.take();
         Leases::releaseAll();

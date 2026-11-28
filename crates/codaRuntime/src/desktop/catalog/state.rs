@@ -1,7 +1,6 @@
 use super::*;
 use crate::policy::{BuiltinKind, PermissionMode, TrustedReviewContext};
 use coda_core::storage::{FileKind, ScopedFiles, StorageError};
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
 
 fn optional<T>(value: Result<T, StorageError>) -> Result<Option<T>> {
@@ -101,35 +100,8 @@ impl Roots {
             WorkspaceMode::ReadWrite
         })
     }
-    /// 安装文件必须是普通文件；内置身份额外核对独立的发行副本。bundled.json 只增加保护，不能授予身份。
     pub fn plugin(&self, id: &str) -> Result<Option<(String, bool)>> {
-        ensure!(
-            id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                && id.bytes().all(|b| b.is_ascii_alphanumeric()),
-            "插件标识无效"
-        );
-        let data = ScopedFiles::openUnleased(&self.data)?;
-        if optional(data.stat(&format!("tools/{id}.disabled")))?.is_some() {
-            return Ok(None);
-        }
-        let name = format!("{id}.tool.js");
-        let Some(bytes) = optional(data.read(&format!("tools/{name}"), 20 * 1024 * 1024))? else {
-            return Ok(None);
-        };
-        let builtin = match &self.bundle {
-            Some(root) => {
-                let root = dunce::canonicalize(root)?;
-                ensure!(
-                    !root.starts_with(dunce::canonicalize(&self.data)?),
-                    "发行目录与用户数据重叠"
-                );
-                let source = ScopedFiles::openUnleased(&root)?;
-                optional(source.read(&name, 20 * 1024 * 1024))?
-                    .is_some_and(|original| original == bytes)
-            }
-            None => false,
-        };
-        Ok(Some((format!("{:x}", Sha256::digest(bytes)), builtin)))
+        crate::plugins::installedTool(&self.data, self.bundle.as_deref(), id)
     }
     pub fn review(&self, home: &Path, cwd: &Path, bot: bool) -> Result<TrustedReviewContext> {
         let conf = self.conf()?;
