@@ -2,6 +2,7 @@
 //! 地址与令牌只经该代 Bun 的私有代理登记，Bun 退出后调用直接失败，不重试、不补发。
 //! ACT: 工具与技能资源暂借 Bun；N3-C 注册原生工具、技能目录迁出后换掉本来源，连同开发开关删除。
 use super::source::{CallContext, SourceFuture, ToolSource};
+use crate::bridge::ToolBridge;
 use parking_lot::RwLock;
 use rmcp::{
     ErrorData,
@@ -21,6 +22,21 @@ pub(super) struct Endpoint {
     token: Zeroizing<String>,
 }
 
+/// 端点随该代 Bun 的工具桥代标识绑定；那一代被撤销或被新一代取代后，端点即失效。
+struct Attached {
+    endpoint: Endpoint,
+    bridge: Arc<ToolBridge>,
+    generation: String,
+}
+
+impl Attached {
+    fn live(&self) -> bool {
+        self.bridge
+            .current()
+            .is_some_and(|g| g.id() == self.generation)
+    }
+}
+
 enum Failure {
     /// 请求没有送达，工具确定未执行。
     Unavailable,
@@ -31,7 +47,7 @@ enum Failure {
 
 #[derive(Default)]
 pub(super) struct BunSource {
-    endpoint: RwLock<Option<Arc<Endpoint>>>,
+    endpoint: RwLock<Option<Arc<Attached>>>,
     client: reqwest::Client,
 }
 
@@ -47,18 +63,39 @@ impl BunSource {
         })
     }
 
-    /// 只接受回环根地址。
-    pub fn attach(&self, endpoint: Endpoint) -> bool {
+    /// 只接受回环根地址，且只接受仍是当前代的登记：晚到的旧代请求不会覆盖新一代。
+    pub fn attach(&self, endpoint: Endpoint, bridge: Arc<ToolBridge>, generation: String) -> bool {
         let valid = url::Url::parse(&endpoint.url).is_ok_and(|url| {
             url.scheme() == "http"
                 && url.host_str() == Some("127.0.0.1")
                 && url.port().is_some()
                 && url.path() == "/"
         }) && endpoint.token.len() >= 32;
-        if valid {
-            *self.endpoint.write() = Some(Arc::new(endpoint));
+        let attached = Attached {
+            endpoint,
+            bridge,
+            generation,
+        };
+        // 在写锁内核对当前代：新一代开出后，旧代的登记不再生效。
+        let mut slot = self.endpoint.write();
+        let accepted = valid && attached.live();
+        if accepted {
+            *slot = Some(Arc::new(attached));
         }
-        valid
+        accepted
+    }
+
+    /// 取当前可用端点；该代已退出或被取代时清掉，不再向旧地址发送令牌与参数。
+    fn current(&self) -> Option<Arc<Attached>> {
+        let attached = self.endpoint.read().clone()?;
+        if attached.live() {
+            return Some(attached);
+        }
+        let mut slot = self.endpoint.write();
+        if slot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &attached)) {
+            *slot = None;
+        }
+        None
     }
 
     async fn send<T: DeserializeOwned>(
@@ -67,7 +104,8 @@ impl BunSource {
         body: Value,
         context: &CallContext,
     ) -> Result<T, Failure> {
-        let endpoint = self.endpoint.read().clone().ok_or(Failure::Unavailable)?;
+        let attached = self.current().ok_or(Failure::Unavailable)?;
+        let endpoint = &attached.endpoint;
         let reply = self
             .client
             .post(format!("{}{action}", endpoint.url))

@@ -374,6 +374,8 @@ async fn post(
             (session, id)
         }
     };
+    // ACT: 响应流只收本批请求的应答（每批至多 100 条），且未声明 listChanged/订阅，不会有服务端推送，
+    // 实际有界；若以后加入推送，改为有界通道并按客户端读取速度背压。
     let (sender, receiver) = mpsc::unbounded_channel();
     let mut waiting = false;
     {
@@ -420,6 +422,7 @@ fn stream(headers: &HeaderMap, current: Current) -> Response {
             "Conflict: Only one SSE stream is allowed per session",
         );
     }
+    // ACT: 独立流只在服务端主动推送时才有数据，目前没有推送源，实际为空；理由同 `post`。
     let (sender, receiver) = mpsc::unbounded_channel();
     streams.standalone = Some(sender);
     events(receiver, &id, session.ct.clone())
