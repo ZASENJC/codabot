@@ -5,9 +5,11 @@ use crate::turn::TurnError;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use coda_core::gateway::GatewayUpstream;
+use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
@@ -26,17 +28,23 @@ pub trait RelayBackend: Send + Sync {
     async fn call(&self, op: &str, body: Value, language: &str) -> Result<Value, BackendError>;
 }
 
-/// ACT: 经 Bun 的私有回环入口（`/_control/native/relay/*`，只接受网关内部认证头）读写接力状态。
+/// 当前代 Bun 接力控制入口的专用令牌，外壳每代重新生成并经启动握手交给该代 Bun。
+pub type RelayControlToken = Arc<RwLock<Option<Zeroizing<String>>>>;
+
+/// ACT: 经 Bun 的私有回环入口（`/_control/native/relay/*`）读写接力状态。配对与接力请求同样从回环进入 Bun，
+/// 回环地址不能作为凭据，该入口只认本代专用令牌；网关内部认证头只用于通过 Bun 的连接层。
 /// N4-I 把 RelayAgent 与局域网状态收进 Rust 后删除本适配器。
 pub struct BunRelay {
     upstream: Arc<OnceLock<GatewayUpstream>>,
+    control: RelayControlToken,
     client: reqwest::Client,
 }
 
 impl BunRelay {
-    pub fn new(upstream: Arc<OnceLock<GatewayUpstream>>) -> Self {
+    pub fn new(upstream: Arc<OnceLock<GatewayUpstream>>, control: RelayControlToken) -> Self {
         Self {
             upstream,
+            control,
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -63,6 +71,7 @@ impl RelayBackend for BunRelay {
             .get()
             .and_then(GatewayUpstream::endpoint)
             .ok_or_else(unavailable)?;
+        let control = self.control.read().clone().ok_or_else(unavailable)?;
         let mut request = self
             .client
             .post(format!(
@@ -70,6 +79,7 @@ impl RelayBackend for BunRelay {
             ))
             .header("content-type", "application/json")
             .header("accept-language", language)
+            .header("x-coda-relay-control", control.as_str())
             .body(serde_json::to_vec(&body).map_err(|_| unavailable())?);
         if let Some(token) = token {
             request = request.header("x-coda-internal-auth", token);

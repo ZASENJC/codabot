@@ -18,7 +18,7 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    routes::{BunRelay, Control, ControlRoutes, Shell},
+    routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -58,6 +58,8 @@ pub struct Native {
     pub control: Arc<ControlRoutes>,
     /// 当前代 Bun 的接力代理；账号变化时由原生路由通知它重新核验。
     pub relayAgent: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
+    /// 当前代 Bun 接力控制入口的专用令牌。
+    pub relayControl: RelayControlToken,
     pub device: Arc<RwLock<ExecutionDevice>>,
     pub memory: Arc<coda_runtime::memory::MemoryStore>,
     pub account: Option<Arc<DesktopAccountAuthority>>,
@@ -215,6 +217,7 @@ impl Native {
         };
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
         let upstream = Arc::new(std::sync::OnceLock::new());
+        let relayControl = RelayControlToken::default();
         let control = ControlRoutes::new(
             Control::new(
                 roots.data.clone(),
@@ -225,7 +228,7 @@ impl Native {
                     app: app.clone(),
                     relay: relayAgent.clone(),
                 }),
-                Arc::new(BunRelay::new(upstream.clone())),
+                Arc::new(BunRelay::new(upstream.clone(), relayControl.clone())),
             ),
             routes.clone(),
             inner,
@@ -246,6 +249,7 @@ impl Native {
             routes,
             control,
             relayAgent,
+            relayControl,
             device,
             account,
             providers,

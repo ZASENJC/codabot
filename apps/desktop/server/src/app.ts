@@ -37,6 +37,7 @@ export async function createApp({
   modulesRoot?: string;
   pluginRevision?: string;
   nativeRoutes?: {
+    relayControlToken: string;
     owns(method: string, path: string): Promise<boolean>;
     handle(req: Request, res: Response, source: { kind: "local" } | { kind: "relay" | "paired"; scope: string }): Promise<void>;
   };
@@ -138,7 +139,7 @@ export async function createApp({
   }
   if (nativeRoutes) {
     const { default: nativeRelayControl } = await import("@/utils/mobileLink/nativeRelayControl");
-    app.use("/_control/native/relay", nativeRelayControl);
+    app.use("/_control/native/relay", nativeRelayControl(nativeRoutes.relayControlToken));
   }
   const router = await import("@/router");
   router.default(app);

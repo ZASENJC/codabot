@@ -34,7 +34,7 @@ use coda_core::{
     offlineProviders::OfflineProviderStore,
 };
 pub use guard::{devicePolicy, normalizedPath};
-pub use relay::{BackendError, BunRelay, RelayBackend};
+pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
 use serde_json::{Map, Value, json};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use workspace::resolveWorkspace;
