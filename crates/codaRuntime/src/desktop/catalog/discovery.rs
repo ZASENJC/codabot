@@ -77,10 +77,7 @@ impl Discovery {
             )
             .await?;
         for item in candidates.tools() {
-            if matches!(
-                item.descriptor.name.as_str(),
-                "messageBot" | "postToGroup" | "waitGroup"
-            ) {
+            if crate::tools::collabBridgeTool(item.descriptor.name.as_str()) {
                 ensure!(
                     item.origin == "host" && self.binding["collab"].is_object(),
                     "协作工具未绑定到本轮主人上下文"
