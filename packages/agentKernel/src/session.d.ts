@@ -1,5 +1,6 @@
 import type { AiAssistantMessage, AiAssistantMessageEvent, AiUsage } from "@coda/contracts/ai";
 import type { ToolResult } from "@coda/contracts/agent/toolCalls";
+import type { KernelMediaContent } from "@coda/contracts/kernelEvent";
 import type { HostHistory, HostHistoryMessage } from "./history";
 
 /** 当前宿主在流式回合中使用的通知。与持久文件格式、C3 线协议分别演进。 */
@@ -27,7 +28,8 @@ export interface HostAgentSession {
   readonly lastAssistant?: AiAssistantMessage;
   readonly streamingMessage?: HostHistoryMessage;
   subscribe(listener: (event: HostSessionEvent) => void): () => void;
-  prompt(text: string, options?: { expandPromptTemplates?: boolean }): Promise<void>;
+  /** `media`：随这条用户消息发送的 codaKernel/1.1 音视频与资源引用（工作区相对路径）。 */
+  prompt(text: string, options?: { expandPromptTemplates?: boolean; media?: readonly KernelMediaContent[] }): Promise<void>;
   steer(text: string): Promise<void>;
   hasQueuedCustomMessage(type: string): boolean | Promise<boolean>;
   sendCustomMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options: { deliverAs: "steer" }): Promise<void>;

@@ -11,10 +11,16 @@ import { readReference } from "@/utils/media/storage";
 import type { projectedEntries } from "../historyProjection";
 
 const mediaRecord = z.object({ messageId: z.string(), attachments: agentAttachmentsSchema, mentions: agentMentionsSchema.optional(), imageSnapshots: z.array(z.unknown()).optional() });
-const videoUnsupported = () => Object.assign(new Error("当前对话内核只接受文字和图片内容块，无法发送视频引用。请移除视频，或提供需要分析的画面截图。"), { status: 422 });
+const videoMentionUnsupported = () => Object.assign(new Error("视频提及暂不随消息发送。请改为添加视频附件，或提供需要分析的画面截图。"), { status: 422 });
+const mixedMedia = () => Object.assign(new Error("图片提及与音频、视频附件请分两条消息发送。"), { status: 422 });
+
+/** 音频、视频附件随用户消息作为工作区路径引用块发送，模型收到占位文字。 */
+export const isMediaAttachment = (file: { mimeType: string }) => /^(audio|video)\//.test(file.mimeType);
 
 export function checkMediaTypes(mentions: AgentMention[], attachments: { mimeType: string }[]) {
-  if (attachments.some(file => file.mimeType.startsWith("video/")) || mentions.some(item => item.dataType === "VIDEO")) throw videoUnsupported();
+  if (mentions.some(item => item.dataType === "VIDEO")) throw videoMentionUnsupported();
+  // ACT: 用户图片按“单段文字的用户消息”逐请求重放，带音视频块的消息不是单段文字。需要同条混发时再让重放匹配多块消息。
+  if (attachments.some(isMediaAttachment) && mentions.some(item => item.dataType === "IMAGE" || item.dataType === "MASK")) throw mixedMedia();
 }
 
 export async function snapshotUserImages(cwd: string, mentions: AgentMention[], signal?: AbortSignal) {
