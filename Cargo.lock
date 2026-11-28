@@ -966,6 +966,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.26.2",
  "tokio-util",
  "unicode-normalization",
  "url",

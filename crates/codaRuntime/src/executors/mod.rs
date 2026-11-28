@@ -5,6 +5,7 @@
 //! 丢弃调用的 future（超时、取消、实例撤销）即终止子进程并清理临时文件。
 #![allow(non_snake_case, non_upper_case_globals)]
 pub mod asr;
+pub mod browser;
 pub mod ffmpeg;
 mod process;
 
