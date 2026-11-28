@@ -18,8 +18,9 @@ const connections = new Map<string, { revision: string; pending: Promise<Connect
 const serverStates = new Map<string, ServerState>();
 
 export async function listMcpServers() {
+  // 控制通道不通时只显示配置，不让设置页整体 503。
   const states = usesNativeMcp()
-    ? new Map(Object.entries(await nativeMcp<Record<string, ServerState>>("status")))
+    ? new Map(Object.entries(await nativeMcp<Record<string, ServerState>>("status").catch(() => ({}))))
     : serverStates;
   return conf.get("mcpServers", []).map(server => ({
     ...server,
