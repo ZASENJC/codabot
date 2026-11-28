@@ -294,6 +294,8 @@ impl Backend {
             .clone()
             .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
         let internalAuthToken = generateInternalAuthToken()?;
+        let relayControlToken = generateInternalAuthToken()?;
+        *native.relayControl.write() = Some(zeroize::Zeroizing::new(relayControlToken.clone()));
         let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
         let accountBundle = native.account.clone().map(|a| {
             let relay = RelayAgent::new(a.clone());
@@ -435,6 +437,7 @@ impl Backend {
             "providerProxyUrl": proxyUrl,
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
+            "relayControlToken": relayControlToken,
             "gatewayPort": publicPort,
             "legacyTool": legacyTool.id(),
         });

@@ -4,10 +4,11 @@ import { pipeline } from "node:stream/promises";
 
 type Routes = NonNullable<Parameters<typeof createApp>[0]["nativeRoutes"]>;
 
-export function nativeRoutes(base: string, token: string): Routes {
+export function nativeRoutes(base: string, token: string, relayControlToken: string): Routes {
   const auth = { "x-coda-vault-proxy-token": token };
   const failure = () => Object.assign(new Error("桌面原生服务暂时不可用"), { status: 503 });
   return {
+    relayControlToken,
     async owns(method, path) {
       const reply = await fetch(`${base}/_control/native/owns`, {
         method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ method, path }), redirect: "error",

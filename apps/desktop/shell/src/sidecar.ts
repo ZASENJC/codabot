@@ -62,6 +62,7 @@ const {
   providerProxyUrl,
   providerProxyToken,
   internalAuthToken,
+  relayControlToken,
   gatewayPort,
   legacyTool,
 } = JSON.parse(boot.value);
@@ -82,6 +83,7 @@ if (
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
   || typeof internalAuthToken !== "string" || internalAuthToken.length < 32
+  || typeof relayControlToken !== "string" || relayControlToken.length < 32
   || (fromSource && (!Number.isInteger(gatewayPort) || gatewayPort < 1 || gatewayPort > 65535))
 ) {
   throw new Error("桌面啟動握手無效");
@@ -179,7 +181,7 @@ if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "stri
 }
 const { createApp } = await import("@coda/server/app");
 const app = await createApp({
-  nativeRoutes: nativeRoutes(providerProxyUrl, providerProxyToken),
+  nativeRoutes: nativeRoutes(providerProxyUrl, providerProxyToken, relayControlToken),
   dataDirectory: data, appVersion: info.version, pluginRevision: info.hash, webRoot: resolve(assets, "web"),
   toolsRoot: resolve(assets, "tools"), nodesRoot: resolve(assets, "nodes"), extRoot: resolve(assets, "ext"),
   skillsRoot: fromSource ? resolve(install, "packages/skills") : resolve(assets, "skills"),
