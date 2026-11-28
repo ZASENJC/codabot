@@ -1,7 +1,6 @@
 use crate::{
     kernel::{KernelError, Record, Result},
-    run::content,
-    schema,
+    media, schema,
 };
 use coda_contracts::{KernelContent, SessionBlock};
 use coda_protocol::embedded::{Block, Content, Message, ToolCall, ToolResult};
@@ -50,10 +49,10 @@ fn decode<T: DeserializeOwned>(raw: Option<&RawValue>) -> Result<T> {
     serde_json::from_str(raw.ok_or(invalid)?.get()).map_err(|_| invalid)
 }
 fn contents(raw: Option<&RawValue>) -> Result<Vec<Content>> {
-    Ok(decode::<Vec<KernelContent>>(raw)?
+    decode::<Vec<KernelContent>>(raw)?
         .into_iter()
-        .map(content)
-        .collect())
+        .map(media::content)
+        .collect()
 }
 fn blocks(raw: Option<&RawValue>) -> Result<Vec<Block>> {
     let values: Vec<&RawValue> =
@@ -78,11 +77,8 @@ fn blocks(raw: Option<&RawValue>) -> Result<Vec<Block>> {
                 });
             }
             Ok(match decode::<SessionBlock>(Some(value))? {
-                SessionBlock::Variant0(KernelContent::Text { text }) => Block::Text { text },
-                SessionBlock::Variant0(KernelContent::Image { mime_type, data }) => Block::Image {
-                    mime_type,
-                    data: data.into(),
-                },
+                // 文字、图片与 codaKernel/1.1 媒体引用共用契约块。
+                SessionBlock::Variant0(part) => media::block(part)?,
                 SessionBlock::Variant1 { type_, text } if type_ == "thinking" => {
                     Block::Thinking { text }
                 }

@@ -298,6 +298,11 @@ pub fn pendingTokens(messages: &[e::Message]) -> u64 {
                 .map(|part| match part {
                     e::Content::Text { text } => text.encode_utf16().count() as u64,
                     e::Content::Image { .. } => imageChars,
+                    e::Content::Audio { .. }
+                    | e::Content::Video { .. }
+                    | e::Content::Resource { .. } => {
+                        coda_kernel::media::estimatedChars(part).unwrap_or_default() as u64
+                    }
                 })
                 .sum::<u64>()
                 .div_ceil(4)

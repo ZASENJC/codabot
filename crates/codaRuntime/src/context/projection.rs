@@ -414,6 +414,14 @@ fn plainBlock(part: &Value) -> Result<Content> {
                 data: data.into(),
             })
         }
+        // 存档中的媒体引用已在内核读入或提交时核对过工作区边界，这里按契约解码并复核路径形式。
+        Some("audio" | "video" | "resource") => {
+            let part: coda_contracts::KernelContent =
+                serde_json::from_value(part.clone()).map_err(|_| anyhow!("工具媒体块无效"))?;
+            let content = coda_kernel::media::content(part)?;
+            coda_kernel::media::checkForm(&content)?;
+            Ok(content)
+        }
         _ => bail!("工具结果正文无效"),
     }
 }
@@ -452,6 +460,10 @@ fn contentBytes(parts: &[Content]) -> usize {
         .map(|p| match p {
             Content::Text { text } => text.len(),
             Content::Image { mime_type, data } => mime_type.len() + data.len(),
+            // 上游收到的是占位文本。
+            Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+                coda_kernel::embedded::format_media_placeholder(p).map_or(0, |t| t.len())
+            }
         })
         .sum()
 }

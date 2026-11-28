@@ -406,13 +406,11 @@ impl DesktopModelTransport {
     }
     fn part(&self, part: &Content, imageBytes: &mut usize) -> Result<Value> {
         match part {
-            Content::Text { text } => {
-                let kind = if self.grant.protocol == ModelProtocol::OpenAiResponses {
-                    "input_text"
-                } else {
-                    "text"
-                };
-                Ok(json!({"type":kind, "text":self.scrub(text)}))
+            Content::Text { text } => Ok(self.textPart(text)),
+            // ACT: 目录只声明 vision，本仓库也没有现成的音视频上游格式，媒体一律投影为占位文本。
+            // 目录声明对应输入能力、协议有确定格式后，再按授权原生发送。
+            Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+                Ok(self.textPart(&mediaText(part)?))
             }
             Content::Image { mime_type, data } => {
                 ensure!(
@@ -446,6 +444,14 @@ impl DesktopModelTransport {
                 }
             }
         }
+    }
+    fn textPart(&self, text: &str) -> Value {
+        let kind = if self.grant.protocol == ModelProtocol::OpenAiResponses {
+            "input_text"
+        } else {
+            "text"
+        };
+        json!({"type":kind, "text":self.scrub(text)})
     }
     fn parts(&self, content: &[Content], imageBytes: &mut usize) -> Result<Vec<Value>> {
         ensure!(content.len() <= 1024, "消息内容过多");
@@ -507,6 +513,9 @@ impl DesktopModelTransport {
                                 hasImage = true;
                                 toolImages.push(self.part(part, &mut imageBytes)?);
                             }
+                            Content::Audio { .. }
+                            | Content::Video { .. }
+                            | Content::Resource { .. } => texts.push(self.scrub(&mediaText(part)?)),
                         }
                     }
                     let text = texts.join("\n");
@@ -597,6 +606,18 @@ impl DesktopModelTransport {
                 }
                 Block::Thinking { .. } => (),
                 Block::Image { .. } => return Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
+                // 助手历史里的媒体引用同样只发占位文本，与正文分行。
+                Block::Audio { .. } | Block::Video { .. } | Block::Resource { .. } => {
+                    let t = self.scrub(&blockText(block)?);
+                    if self.anthropic() {
+                        parts.push(json!({"type":"text","text":t}));
+                    } else {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&t);
+                    }
+                }
             }
         }
         if self.anthropic() {
@@ -616,10 +637,20 @@ impl DesktopModelTransport {
     }
 }
 
-fn textContent(content: &Content) -> Result<&str> {
+pub(super) fn mediaText(part: &Content) -> Result<String> {
+    coda::embedded::format_media_placeholder(part).ok_or_else(|| anyhow!("媒体块无效"))
+}
+pub(super) fn blockText(block: &Block) -> Result<String> {
+    coda::embedded::format_block_media_placeholder(block).ok_or_else(|| anyhow!("媒体块无效"))
+}
+
+fn textContent(content: &Content) -> Result<std::borrow::Cow<'_, str>> {
     match content {
-        Content::Text { text } => Ok(text),
+        Content::Text { text } => Ok(text.into()),
         Content::Image { .. } => Err(crate::KernelError("MODEL_IMAGE_ROLE").into()),
+        Content::Audio { .. } | Content::Video { .. } | Content::Resource { .. } => {
+            Ok(mediaText(content)?.into())
+        }
     }
 }
 

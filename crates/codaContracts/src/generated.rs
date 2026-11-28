@@ -3189,6 +3189,55 @@ pub enum KernelContent {
         #[serde(rename = "mimeType")]
         mime_type: ::std::string::String,
     },
+    #[serde(rename = "audio")]
+    Audio {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        bytes: ::std::option::Option<i64>,
+        #[serde(
+            rename = "durationMs",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        duration_ms: ::std::option::Option<i64>,
+        #[serde(rename = "mimeType")]
+        mime_type: KernelContentMimeType,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        name: ::std::option::Option<::std::string::String>,
+        path: KernelContentPath,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        sha256: ::std::option::Option<KernelContentSha256>,
+    },
+    #[serde(rename = "video")]
+    Video {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        bytes: ::std::option::Option<i64>,
+        #[serde(
+            rename = "durationMs",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        duration_ms: ::std::option::Option<i64>,
+        #[serde(rename = "mimeType")]
+        mime_type: KernelContentMimeType,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        name: ::std::option::Option<::std::string::String>,
+        path: KernelContentPath,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        sha256: ::std::option::Option<KernelContentSha256>,
+    },
+    #[serde(rename = "resource")]
+    Resource {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        bytes: ::std::option::Option<i64>,
+        #[serde(
+            rename = "mimeType",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        mime_type: ::std::option::Option<KernelContentMimeType>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        name: ::std::option::Option<::std::string::String>,
+        path: KernelContentPath,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        sha256: ::std::option::Option<KernelContentSha256>,
+    },
 }
 #[doc = "`KernelContentData`"]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -3237,6 +3286,159 @@ impl ::std::convert::TryFrom<::std::string::String> for KernelContentData {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for KernelContentData {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`KernelContentMimeType`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct KernelContentMimeType(::std::string::String);
+impl ::std::ops::Deref for KernelContentMimeType {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<KernelContentMimeType> for ::std::string::String {
+    fn from(value: KernelContentMimeType) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for KernelContentMimeType {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for KernelContentMimeType {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for KernelContentMimeType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for KernelContentMimeType {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`KernelContentPath`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct KernelContentPath(::std::string::String);
+impl ::std::ops::Deref for KernelContentPath {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<KernelContentPath> for ::std::string::String {
+    fn from(value: KernelContentPath) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for KernelContentPath {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for KernelContentPath {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 4096usize {
+            return Err("longer than 4096 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for KernelContentPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for KernelContentPath {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`KernelContentSha256`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct KernelContentSha256(::std::string::String);
+impl ::std::ops::Deref for KernelContentSha256 {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<KernelContentSha256> for ::std::string::String {
+    fn from(value: KernelContentSha256) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for KernelContentSha256 {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for KernelContentSha256 {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for KernelContentSha256 {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for KernelContentSha256 {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,

@@ -247,7 +247,7 @@ fn openSession(input: Open) -> ResponseResult<Session> {
         if memory { "" } else { &input.directory },
         input.scope_id.as_deref(),
     )?;
-    let host = Arc::new(Host::default());
+    let host = Arc::new(Host::new(&input.workspace));
     let kernel = Kernel::new(&input.workspace, files, host.clone(), host.clone())?;
     let handle = match (input.storage, input.file, input.jsonl) {
         (Storage::Memory, None, Some(jsonl)) => {

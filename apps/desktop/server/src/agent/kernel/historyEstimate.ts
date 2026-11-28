@@ -1,5 +1,6 @@
 import type { HostHistory, HostHistoryEntry, HostHistoryMessage } from "@coda/agent-kernel";
 import type { AiSystemMessage, AiTool } from "@coda/contracts/ai";
+import { isKernelMediaContent } from "@coda/contracts/kernelEvent";
 import { calculateContextTokens } from "@/agent/runtime/context";
 import { projectedMessages } from "./historyProjection";
 
@@ -9,6 +10,12 @@ const imageChars = 4_800;
 type ModelWindow = { contextWindow: number; modelId: string };
 type LiveSystem = () => { content: string; toolChars: number };
 
+// 与 Rust 内核传输的估算相同（s6 estimate_message_tokens）：音频 1600、视频 3200、资源 128 + 路径长度。
+function mediaChars(block: { type: string }) {
+  if (!isKernelMediaContent(block)) return;
+  return block.type === "audio" ? 1_600 : block.type === "video" ? 3_200 : 128 + block.path.length;
+}
+
 function messageChars(message: HostHistoryMessage): number {
   switch (message.role) {
     case "branchSummary": case "compactionSummary": return message.summary.length;
@@ -16,11 +23,11 @@ function messageChars(message: HostHistoryMessage): number {
     case "assistant": return message.content.reduce((sum, block) => {
       if (block.type === "thinking") return sum + block.thinking.length;
       if (block.type === "toolCall") return sum + block.name.length + JSON.stringify(block.arguments).length;
-      return sum + block.text.length;
+      return sum + (mediaChars(block) ?? block.text.length);
     }, 0);
     default: {
       const content = typeof message.content === "string" ? message.content.length
-        : message.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : imageChars), 0);
+        : message.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : mediaChars(block) ?? imageChars), 0);
       if (message.role !== "system") return content;
       return content + Object.values(message.sections ?? {}).reduce((sum, text) => sum + (text?.length ?? 0), 0)
         + (message.toolsAdded ? JSON.stringify(message.toolsAdded).length : 0);

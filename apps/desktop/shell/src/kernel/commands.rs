@@ -165,8 +165,12 @@ pub(super) async fn reply(
     ) {
         (None, Some(true), Some(overrides), None, None, None) => Answer::ModelOverrides(overrides),
         (None, Some(value), None, None, None, None) => Answer::Approved(value),
-        (None, None, None, Some(value), None, None) => Answer::Result(result(value)),
-        (None, None, None, None, Some(value), None) => Answer::Partial(result(value)),
+        (None, None, None, Some(value), None, None) => {
+            Answer::Result(result(value).map_err(|_| invalid())?)
+        }
+        (None, None, None, None, Some(value), None) => {
+            Answer::Partial(result(value).map_err(|_| invalid())?)
+        }
         (None, None, None, None, None, Some(true)) => Answer::Error,
         (Some(Decision::Continue), None, None, None, None, None) => {
             Answer::Decision(coda_kernel::embedded::CompactionDecision::Continue)
