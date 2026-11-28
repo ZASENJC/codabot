@@ -334,6 +334,7 @@ impl Execution {
                 model: text.clone(),
                 attachments: vec![],
                 mentions: vec![],
+                media: vec![],
             }
         };
         let target = RunTarget {
@@ -544,7 +545,7 @@ impl Execution {
             modelOption = json!({"modelId":id,"customProviderId":p});
         }
         let opts: RunOptions = serde_json::from_value(
-            json!({"model":modelOption,"content":[{"type":"text","text":attachments.model}],"runId":target.runId,"systemPrompt":system,"thinkingLevel":thinking.map(|v|if v=="ultra"{"xhigh"}else{v}),"contextWindow":opt.and_then(|v|v.contextWindow),"maxOutputTokens":opt.and_then(|v|v.maxOutputTokens)}),
+            json!({"model":modelOption,"content":attachments.runContent(),"runId":target.runId,"systemPrompt":system,"thinkingLevel":thinking.map(|v|if v=="ultra"{"xhigh"}else{v}),"contextWindow":opt.and_then(|v|v.contextWindow),"maxOutputTokens":opt.and_then(|v|v.maxOutputTokens)}),
         )?;
         let driver = Driver::open(
             history,
