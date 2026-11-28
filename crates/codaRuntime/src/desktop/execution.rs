@@ -461,6 +461,7 @@ impl Execution {
                 delegation: Some(Arc::new(delegated.clone())),
                 allowedTools: child.as_ref().map(|c| c.tools.clone()),
                 collab,
+                mcp: self.host.mcp.clone(),
             },
             &signals.cancelled,
         )
