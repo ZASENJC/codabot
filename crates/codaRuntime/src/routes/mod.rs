@@ -1,0 +1,436 @@
+//! N4-A：账号、供应商、接力控制与工作区占用的原生入口（设计见 `docs/bunFreeDesign.md` N4）。
+//!
+//! 公开入口先由 `coda_core::gateway::validateRequest` 完成 Host/Origin/Referer 核验与内部头清理，
+//! 并按 `ExecutionDevice::executesLocally` 确认请求留在本机；本模块只处理已确定在本机执行的请求。
+//! 来源只取已认证入口给出的 `RequestSource`，请求头不能声明主人、本机或接力身份。
+//! 后续批次新增原生路由时：加一行路由表、复用 `guard` 与 `workspace`，不另写守卫。
+#![allow(non_snake_case, non_upper_case_globals)]
+mod account;
+mod avatar;
+mod compat;
+mod fetchModels;
+mod guard;
+mod lease;
+mod providers;
+mod relay;
+mod workspace;
+
+use crate::{
+    desktop::Language,
+    dispatch::{LocaleService, NativeDispatch, RequestSource},
+    turn::TurnError,
+};
+use async_trait::async_trait;
+use axum::{
+    Json,
+    body::{Body, to_bytes},
+    extract::Request,
+    http::{HeaderValue, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use coda_core::{
+    desktopAccount::DesktopAccountAuthority,
+    gateway::{NativeRoutes, PageOrigin},
+    offlineProviders::OfflineProviderStore,
+};
+pub use guard::{devicePolicy, normalizedPath};
+pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
+use serde_json::{Map, Value, json};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+pub use workspace::resolveWorkspace;
+
+const maxJsonBytes: usize = 100 * 1024 * 1024;
+
+/// 外壳提供的窗口与账号变更通知。
+#[async_trait]
+pub trait Shell: Send + Sync {
+    fn activateWindow(&self);
+    /// 登录完成或退出后通知接力代理重新核验账号。
+    async fn accountChanged(&self);
+}
+
+/// 已认证入口给出的来源，加上页面头核验结果。
+#[derive(Clone)]
+pub struct Caller {
+    pub source: RequestSource,
+    pub localOwner: bool,
+    pub appPage: bool,
+    pub workspacePage: bool,
+    pub desktop: bool,
+    pub language: String,
+}
+
+pub(crate) struct Shared<'a> {
+    pub context: &'a Caller,
+}
+
+/// 校验失败或业务失败；校验失败带逐字段说明（HTTP 400，`data` 为说明列表）。
+pub(crate) struct Fail {
+    error: TurnError,
+    issues: Option<Vec<String>>,
+}
+impl From<TurnError> for Fail {
+    fn from(error: TurnError) -> Self {
+        Self {
+            error,
+            issues: None,
+        }
+    }
+}
+
+pub(crate) type Reply = Result<(Value, &'static str), Fail>;
+
+pub(crate) fn invalidField(field: &str) -> Fail {
+    Fail {
+        error: TurnError::bad("参数错误"),
+        issues: Some(vec![format!("字段 {field} 参数无效")]),
+    }
+}
+pub(crate) fn unavailable() -> Fail {
+    TurnError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "服务暂时不可用，请稍后再试",
+    )
+    .into()
+}
+pub(crate) fn strictObject(map: &Map<String, Value>, allowed: &[&str]) -> Result<(), Fail> {
+    match map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(key) => Err(invalidField(key)),
+        None => Ok(()),
+    }
+}
+fn bounded<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+    trim: bool,
+) -> Result<&'a str, Fail> {
+    let Some(Value::String(raw)) = map.get(key) else {
+        return Err(invalidField(key));
+    };
+    let text = if trim { raw.trim() } else { raw.as_str() };
+    let units = text.encode_utf16().count();
+    (min..=max)
+        .contains(&units)
+        .then_some(text)
+        .ok_or_else(|| invalidField(key))
+}
+pub(crate) fn text<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+) -> Result<&'a str, Fail> {
+    bounded(map, key, min, max, false)
+}
+pub(crate) fn trimmed<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+) -> Result<&'a str, Fail> {
+    bounded(map, key, min, max, true)
+}
+
+/// 路由共用的宿主服务，由组合根在启动时装配一次。
+pub struct Control {
+    data: PathBuf,
+    bots: PathBuf,
+    account: Option<Arc<DesktopAccountAuthority>>,
+    providers: Arc<OfflineProviderStore>,
+    shell: Arc<dyn Shell>,
+    relay: Arc<dyn RelayBackend>,
+    avatarQueue: tokio::sync::Mutex<()>,
+}
+impl Control {
+    pub fn new(
+        data: PathBuf,
+        bots: PathBuf,
+        account: Option<Arc<DesktopAccountAuthority>>,
+        providers: Arc<OfflineProviderStore>,
+        shell: Arc<dyn Shell>,
+        relay: Arc<dyn RelayBackend>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            data,
+            bots,
+            account,
+            providers,
+            shell,
+            relay,
+            avatarQueue: Default::default(),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Account(account::Op),
+    AvatarRead,
+    AvatarSave,
+    Provider(providers::Op),
+    FetchModels,
+    Relay(relay::Op),
+    Lease(lease::Op),
+}
+impl Route {
+    fn lookup(method: &Method, path: &str) -> Option<Self> {
+        let get = matches!(*method, Method::GET | Method::HEAD);
+        let post = *method == Method::POST;
+        let path = path.strip_suffix('/').unwrap_or(path).to_ascii_lowercase();
+        use account::Op as A;
+        Some(match path.as_str() {
+            "/api/desktop/account/status" if get => Self::Account(A::Status),
+            "/api/desktop/account/me" if get => Self::Account(A::Me),
+            "/api/desktop/account/entitlement" if get => Self::Account(A::Entitlement),
+            "/api/desktop/account/start" if post => Self::Account(A::Start),
+            "/api/desktop/account/poll" if post => Self::Account(A::Poll),
+            "/api/desktop/account/logout" if post => Self::Account(A::Logout),
+            "/api/desktop/account/avatar" if get => Self::AvatarRead,
+            "/api/desktop/account/avatar/save" if post => Self::AvatarSave,
+            "/api/desktop/providers/list" if get => Self::Provider(providers::Op::List),
+            "/api/desktop/providers/save" if post => Self::Provider(providers::Op::Save),
+            "/api/desktop/providers/remove" if post => Self::Provider(providers::Op::Remove),
+            "/api/desktop/providers/fetchmodels" if post => Self::FetchModels,
+            "/api/desktop/relay/config" if post => Self::Relay(relay::Op::Config),
+            "/api/desktop/relay/status" if get => Self::Relay(relay::Op::Status),
+            "/api/workspaces/lease/claim" if post => Self::Lease(lease::Op::Claim),
+            "/api/workspaces/lease/heartbeat" if post => Self::Lease(lease::Op::Heartbeat),
+            "/api/workspaces/lease/release" if post => Self::Lease(lease::Op::Release),
+            _ => return None,
+        })
+    }
+    fn isDesktop(self) -> bool {
+        !matches!(self, Self::Lease(_))
+    }
+    fn noStore(self) -> bool {
+        matches!(
+            self,
+            Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
+        )
+    }
+}
+
+/// 在已有原生路由前面接管 N4-A 的路径；其余请求原样交给内层。
+pub struct ControlRoutes {
+    control: Arc<Control>,
+    dispatch: Arc<NativeDispatch>,
+    inner: Arc<dyn NativeRoutes>,
+    locale: Arc<dyn LocaleService>,
+}
+
+impl ControlRoutes {
+    pub fn new(
+        control: Arc<Control>,
+        dispatch: Arc<NativeDispatch>,
+        inner: Arc<dyn NativeRoutes>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            control,
+            dispatch,
+            inner,
+            locale: Arc::new(Language),
+        })
+    }
+
+    /// 经 Bun 转交已认证来源时，判断是否由原生处理。
+    pub fn ownsForBun(&self, method: &Method, path: &str) -> bool {
+        Route::lookup(method, path).is_some() || self.dispatch.owns(method, path)
+    }
+
+    /// 来源由已认证的连接适配器给出；未接管的路径交给对话分派。
+    pub async fn handleVerified(
+        &self,
+        request: Request,
+        source: RequestSource,
+        appPage: bool,
+    ) -> Response {
+        match Route::lookup(request.method(), request.uri().path()) {
+            Some(route) => self.serve(route, request, source, appPage).await,
+            None => self.dispatch.handleVerified(request, source, appPage).await,
+        }
+    }
+
+    async fn serve(
+        &self,
+        route: Route,
+        request: Request,
+        source: RequestSource,
+        appPage: bool,
+    ) -> Response {
+        let (parts, body) = request.into_parts();
+        let read = |key: &str| parts.headers.get(key).and_then(|v| v.to_str().ok());
+        let language = self.locale.resolve(read("accept-language"));
+        let workspacePage = read("x-coda-workspace") == Some("1");
+        let localOwner = workspacePage
+            && match &source {
+                RequestSource::Local => appPage && read("x-coda-local-client") != Some("0"),
+                RequestSource::Relay(_) => true,
+                RequestSource::Paired(_) => false,
+            };
+        let caller = Caller {
+            desktop: read("x-coda-desktop") == Some("1"),
+            source,
+            localOwner,
+            appPage,
+            workspacePage,
+            language: language.clone(),
+        };
+        let outcome = self.run(route, &parts, body, &caller).await;
+        let mut response = match outcome {
+            Ok((data, message)) => Json(json!({
+                "code": 200,
+                "data": data,
+                "message": self.locale.translate(&language, message),
+            }))
+            .into_response(),
+            Err(fail) => self.failure(fail, &language),
+        };
+        let headers = response.headers_mut();
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        if route.noStore() && response.status() == StatusCode::OK {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("Accept-Language"));
+        if let Ok(value) = HeaderValue::from_str(&language) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LANGUAGE, value);
+        }
+        response
+    }
+
+    fn failure(&self, fail: Fail, language: &str) -> Response {
+        let Fail { mut error, issues } = fail;
+        error.message = self.locale.translate(language, &error.message);
+        match issues {
+            Some(list) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code": 400, "data": list, "message": error.message})),
+            )
+                .into_response(),
+            None => error.response(),
+        }
+    }
+
+    async fn run(
+        &self,
+        route: Route,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Reply {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        if route.isDesktop() {
+            if parts.method == Method::POST && !(caller.appPage && caller.desktop) {
+                return Err(TurnError::forbidden("仅允许本机客户端页面发起操作。").into());
+            }
+            guard::localClient(caller)?;
+        }
+        let input = input(parts, body).await?;
+        let shared = Shared { context: caller };
+        let control = &*self.control;
+        match route {
+            Route::Account(op) => account::handle(op, control, &shared, &input).await,
+            Route::AvatarRead => avatar::read(control).await,
+            Route::AvatarSave => avatar::save(control, &input).await,
+            Route::Provider(op) => providers::handle(op, control, &input).await,
+            Route::FetchModels => fetchModels::handle(control, &input).await,
+            Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
+            Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
+        }
+    }
+}
+
+/// GET 读取查询串（重复键成数组，交由各自校验拒绝）；其余方法读取 JSON 对象，非 JSON 内容类型按空对象处理。
+async fn input(parts: &axum::http::request::Parts, body: Body) -> Result<Map<String, Value>, Fail> {
+    if matches!(parts.method, Method::GET | Method::HEAD) {
+        let mut values = Map::new();
+        for (key, value) in
+            url::form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+        {
+            let value = Value::String(value.into_owned());
+            match values.get_mut(key.as_ref()) {
+                Some(Value::Array(list)) => list.push(value),
+                Some(existing) => *existing = Value::Array(vec![existing.take(), value]),
+                None => {
+                    values.insert(key.into_owned(), value);
+                }
+            }
+        }
+        return Ok(values);
+    }
+    let json = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        });
+    if !json {
+        return Ok(Map::new());
+    }
+    let length = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let tooLarge =
+        || -> Fail { TurnError::new(StatusCode::PAYLOAD_TOO_LARGE, "请求正文过大").into() };
+    if length.is_some_and(|n| n > maxJsonBytes as u64) {
+        return Err(tooLarge());
+    }
+    let bytes = to_bytes(body, maxJsonBytes).await.map_err(|error| {
+        if std::error::Error::source(&error)
+            .is_some_and(|e| e.is::<http_body_util::LengthLimitError>())
+        {
+            tooLarge()
+        } else {
+            TurnError::bad("读取请求正文失败").into()
+        }
+    })?;
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(TurnError::bad("参数错误").into()),
+    }
+}
+
+impl NativeRoutes for ControlRoutes {
+    fn switching(&self, acceptLanguage: Option<&str>) -> Response {
+        self.inner.switching(acceptLanguage)
+    }
+    fn owns(&self, method: &Method, path: &str) -> bool {
+        Route::lookup(method, path).is_some() || self.inner.owns(method, path)
+    }
+    fn handle(
+        &self,
+        request: Request,
+        origin: PageOrigin,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
+        match Route::lookup(request.method(), request.uri().path()) {
+            Some(route) => {
+                Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
+            }
+            None => self.inner.handle(request, origin),
+        }
+    }
+}

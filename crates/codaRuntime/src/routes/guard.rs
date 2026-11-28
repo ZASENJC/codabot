@@ -1,0 +1,173 @@
+//! 原生路由共用的来源守卫。后续批次（N4-B/C/D 等）的路由先过这里，再进入各自的业务。
+//!
+//! 来源只取已认证入口给出的 `RequestSource` 与 `RequestContext`；请求头不能声明主人或本机。
+use super::Caller;
+use crate::{dispatch::RequestSource, turn::TurnError};
+use axum::http::Method;
+
+const sharedDenied: &str = "共享连接不能访问本机管理接口";
+const relayDenied: &str = "请在电脑本机上完成此操作";
+
+// 同账号接力等同电脑本机主人，只拦必须在电脑本机完成或会切断接力本身的操作。
+const relayLocalOnly: &[&str] = &[
+    "/mcp",
+    "/a2a",
+    "/api/desktop",
+    "/api/mobilelink",
+    "/api/connection",
+    "/api/workspaces/selectdirectory",
+    "/api/workspaces/files/open",
+    "/api/workspaces/files/reveal",
+];
+// 本地配对设备未核验账号身份，按此清单限权。
+const pairedLocalOnly: &[&str] = &[
+    "/mcp",
+    "/a2a",
+    "/api/mcp",
+    "/api/desktop",
+    "/api/mobilelink",
+    "/api/connection",
+    "/api/settings/personalization",
+    "/api/settings/systemprompt",
+    "/api/singleagent",
+    "/api/modules",
+    "/api/plugins",
+    "/api/assets",
+    "/api/skills",
+    "/api/agents/a2a",
+    "/api/audiotranscription/config",
+    "/api/ffmpeg/download",
+    "/api/ffmpeg/cancel",
+    "/api/ffmpeg/execute",
+    "/api/workspaces/selectdirectory",
+    "/api/workspaces/projects/save",
+    "/api/workspaces/files/open",
+    "/api/workspaces/files/reveal",
+    "/api/usage",
+];
+const pluginPrefixes: &[&str] = &[
+    "/api/agents",
+    "/api/skills",
+    "/api/tools",
+    "/api/nodes",
+    "/api/ext",
+    "/api/workbench",
+];
+// ACT: TS 清单里这些前缀带大写字母，与已转小写的路径比较永远不匹配；此处统一小写，等于把原本想拦的拦住。
+const botConfig: &[&str] = &[
+    "/api/bot/avatar",
+    "/api/bot/create",
+    "/api/bot/dock",
+    "/api/bot/folder",
+    "/api/bot/intro",
+    "/api/bot/members",
+    "/api/bot/persona",
+    "/api/bot/remove",
+    "/api/bot/timer",
+    "/api/bot/workbenchresult",
+    "/api/bot/workspace",
+    "/api/bot/model",
+];
+const readonlyPaths: &[&str] = &[
+    "/api/desktop/account/status",
+    "/api/desktop/account/me",
+    "/api/desktop/account/entitlement",
+    "/api/desktop/account/avatar",
+    "/api/mobilelink/heartbeat",
+];
+
+fn matches(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn percentDecode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// 与 TS `normalizedPath` 等价：解码一次、反斜杠转斜杠、折叠 `.` `..` `//`、转小写、去掉末尾斜杠。
+pub fn normalizedPath(path: &str) -> Option<String> {
+    let decoded = percentDecode(path)?.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(format!("/{}", parts.join("/")).to_lowercase())
+}
+
+/// 设备限权：配对设备与同账号接力能走哪些路径。本机来源不受限。
+pub fn devicePolicy(
+    source: &RequestSource,
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+) -> Result<(), TurnError> {
+    if matches!(source, RequestSource::Local) {
+        return Ok(());
+    }
+    let denied = |message| TurnError::forbidden(message);
+    let Some(path) = normalizedPath(path) else {
+        return Err(denied(sharedDenied));
+    };
+    if method == Method::GET && readonlyPaths.contains(&path.as_str()) {
+        return Ok(());
+    }
+    if matches!(source, RequestSource::Relay(_)) {
+        return if relayLocalOnly.iter().any(|p| matches(&path, p)) {
+            Err(denied(relayDenied))
+        } else {
+            Ok(())
+        };
+    }
+    let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        && pluginPrefixes.iter().any(|p| matches(&path, p));
+    let globalAsset = path == "/api/agent/mentionsource"
+        && url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+            .any(|(k, v)| k == "operation" && matches!(&*v, "assets" | "selectAsset"));
+    if write
+        || globalAsset
+        || botConfig.iter().any(|p| matches(&path, p))
+        || pairedLocalOnly.iter().any(|p| matches(&path, p))
+    {
+        return Err(denied(sharedDenied));
+    }
+    Ok(())
+}
+
+/// 账号、供应商、接力控制只给本机主人的 Coda Bot 页面；同账号接力与配对设备已由各自入口核验，
+/// 能走到这里说明设备限权已放行。
+pub fn localClient(caller: &Caller) -> Result<(), TurnError> {
+    if matches!(caller.source, RequestSource::Local) && !(caller.localOwner && caller.desktop) {
+        return Err(TurnError::forbidden("仅允许本机客户端管理账号"));
+    }
+    Ok(())
+}
+
+/// 工作区接口只接受本应用页面（Origin/Referer 同源且带工作区头）。
+pub fn appRequest(caller: &Caller) -> Result<(), TurnError> {
+    if matches!(caller.source, RequestSource::Local) && !(caller.appPage && caller.workspacePage) {
+        return Err(TurnError::forbidden("只允许 Coda Bot 页面访问控制连接"));
+    }
+    Ok(())
+}

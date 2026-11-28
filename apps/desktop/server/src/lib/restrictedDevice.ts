@@ -48,6 +48,10 @@ export default function restrictedDevice(req: Request, res: Response, next: Next
   let path: string;
   try { path = normalizedPath(req.path); }
   catch { return res.status(403).json(error("共享连接不能访问本机管理接口", null, 403)); }
+  // 宿主私有控制入口：配对与接力请求同样从回环进入本进程，一律拒绝（入口另以本代专用令牌把守）。
+  if (matchesPrefix(path, "/_control") || /^\/_control(\/|$)/i.test(req.path)) {
+    return res.status(403).json(error("共享连接不能访问本机管理接口", null, 403));
+  }
   if (req.method === "GET" && readonlyPaths.includes(path)) return next();
   if (isCloudRelayRequest(req)) {
     return relayLocalOnlyPrefixes.some(prefix => matchesPrefix(path, prefix))

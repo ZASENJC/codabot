@@ -52,20 +52,9 @@ pub(super) struct BunSource {
 
 impl BunSource {
     pub fn new() -> anyhow::Result<Self> {
-        // 工作区的 reqwest 用 rustls-no-provider，不显式给出密码套件时建客户端会 panic。
-        // 回调只走回环明文 HTTP，这里给一个不信任任何根证书的配置，HTTPS 一律失败。
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
         Ok(Self {
             endpoint: RwLock::default(),
-            client: reqwest::Client::builder()
-                .tls_backend_preconfigured(tls)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
+            client: crate::loopback::clientBuilder()?
                 .pool_max_idle_per_host(0)
                 .build()?,
         })

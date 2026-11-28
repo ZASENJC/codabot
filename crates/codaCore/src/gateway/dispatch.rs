@@ -12,7 +12,7 @@ pub enum ExecutionDevice {
 }
 
 impl ExecutionDevice {
-    pub(super) fn executesLocally(self, method: &Method, path: &str) -> bool {
+    pub fn executesLocally(self, method: &Method, path: &str) -> bool {
         match self {
             Self::Local => true,
             Self::Remote => localWhenConnected(method, path),
