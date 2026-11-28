@@ -18,6 +18,7 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
+    plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -58,6 +59,7 @@ pub struct Native {
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Arc<OfflineProviderStore>,
     mcp: Option<Arc<McpHost>>,
+    pub plugins: Option<Arc<PluginRuntime>>,
 }
 
 // A persisted remote target has to be honored even if there is no Bun process to connect to it.
@@ -157,6 +159,19 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
+        // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
+        let nativePlugins = cfg!(debug_assertions)
+            && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
+        let plugins = nativePlugins.then(|| {
+            PluginRuntime::new(
+                PluginRuntimeConfig {
+                    installDir: roots.data.join("toolsV2"),
+                    builtinDir: Some(assets.join("toolsV2")),
+                    dataRoot: roots.data.clone(),
+                },
+                PluginServices::unavailable(),
+            )
+        });
         let routes = coda_runtime::desktop::routes(
             roots.data.clone(),
             roots.bots,
@@ -166,6 +181,7 @@ impl Native {
             protected,
             appVersion,
             memory.clone(),
+            plugins.clone(),
         )
         .map_err(io::Error::other)?;
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
@@ -208,6 +224,7 @@ impl Native {
             providers,
             memory,
             mcp,
+            plugins,
         })
     }
 
