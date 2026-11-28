@@ -12,6 +12,7 @@ pub mod desktop;
 pub mod dispatch;
 pub mod driver;
 pub mod management;
+pub mod mcpServer;
 pub mod events;
 pub mod files;
 pub mod history;

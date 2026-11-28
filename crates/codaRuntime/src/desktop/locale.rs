@@ -2,7 +2,7 @@ use crate::dispatch::LocaleService;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub(super) struct Language;
+pub(crate) struct Language;
 static dictionaries: LazyLock<[Value; 5]> = LazyLock::new(|| {
     [
         include_str!("../../../../packages/i18n/src/locales/zhTw.json"),
