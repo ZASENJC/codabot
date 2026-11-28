@@ -7,6 +7,7 @@ mod execution;
 mod history;
 mod inputs;
 mod locale;
+pub(crate) use locale::Language;
 pub mod memory;
 pub(crate) mod model;
 pub(crate) mod reads;
@@ -155,7 +156,7 @@ fn optional(files: &ScopedFiles, name: &str, max: usize) -> Result<Option<Vec<u8
         Err(e) => Err(e.into()),
     }
 }
-fn readJson(dir: &Path, name: &str) -> Result<Value> {
+pub(crate) fn readJson(dir: &Path, name: &str) -> Result<Value> {
     let files = ScopedFiles::openUnleased(dir)?;
     optional(&files, name, 16 * 1024 * 1024)?
         .map(|v| serde_json::from_slice(&v))
