@@ -233,6 +233,7 @@ impl TemporaryDriver for DesktopHost {
             ownerWords: vec![],
             loadedGroups: vec![],
             delegation: None,
+            mcp: None,
             allowedTools: None,
             collab: None,
         };

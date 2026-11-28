@@ -12,6 +12,7 @@ use crate::{
         FileExecutor, MemoryExecutor, ShellExecutor,
     },
     files::{FileGrant, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    mcpClient::McpClients,
     memory::{MemoryContext, MemoryStore},
     model::BoundModel,
     policy::BotPolicy,
@@ -61,6 +62,8 @@ pub(crate) struct CatalogInput {
     pub delegation: Option<Arc<Delegation>>,
     pub allowedTools: Option<Vec<String>>,
     pub collab: Option<Value>,
+    /// 开发期开关启用时由原生客户端提供外部 MCP 工具，Bun 不再送入。
+    pub mcp: Option<Arc<McpClients>>,
 }
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
@@ -184,7 +187,7 @@ async fn assemble(
     }
     let conf = roots.conf()?;
     let mode = roots.mode(&conf)?;
-    let mut binding = json!({"cwd":workspace,"protectedPaths":review.protectedPluginPaths,"botStoreId":store,"botWorkspace":bound,"restricted":input.profile.restricted(),"localClient":input.profile.localClient(),"includeMcp":single.is_none()&&!input.profile.restricted(),"question":input.profile.hasQuestion()&&(input.pages.question.is_some()||input.pages.singleQuestion.is_some()),"canvas":input.canvas,"documents":input.profile.hasWorkbenchBridge()&&input.pages.workbench.is_some(),"sessionId":input.target.sessionId,"runId":input.target.runId,"modelId":input.model.description().modelId});
+    let mut binding = json!({"cwd":workspace,"protectedPaths":review.protectedPluginPaths,"botStoreId":store,"botWorkspace":bound,"restricted":input.profile.restricted(),"localClient":input.profile.localClient(),"includeMcp":single.is_none()&&!input.profile.restricted()&&input.mcp.is_none(),"question":input.profile.hasQuestion()&&(input.pages.question.is_some()||input.pages.singleQuestion.is_some()),"canvas":input.canvas,"documents":input.profile.hasWorkbenchBridge()&&input.pages.workbench.is_some(),"sessionId":input.target.sessionId,"runId":input.target.runId,"modelId":input.model.description().modelId});
     let member = input.delegation.as_ref().and_then(|d| d.teamMember());
     if let Some((team, member)) = member {
         binding["team"] = json!({"name":team,"member":member});
@@ -314,6 +317,25 @@ async fn assemble(
             &mut executors,
             &mut metadata,
         )?;
+    }
+    if let Some(mcp) = input.mcp.as_ref()
+        && single.is_none()
+        && !input.profile.restricted()
+        && !input.profile.chatOnly()
+    {
+        for tool in mcp.tools(input.file.is_some(), cancel).await? {
+            let source = Source::ExternalMcp {
+                enabled: true,
+                codaEnabled: tool.codaEnabled,
+            };
+            let reg = registration(source, &tool.descriptor)?;
+            metadata.insert(reg.name().into(), json!({"label":tool.label}));
+            ensure!(
+                executors.insert(reg.name().into(), tool.executor).is_none(),
+                "外部 MCP 工具名称冲突"
+            );
+            discovered.catalog.tools.push(reg);
+        }
     }
     let (run, mut snapshot, asker) = if let Some(selection) = single {
         let tools = crate::tools::singleAgentTools(

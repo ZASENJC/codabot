@@ -293,6 +293,7 @@ impl Backend {
             .unwrap()
             .clone()
             .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
+        let mcpSwitched = native.mcp.is_some();
         let internalAuthToken = generateInternalAuthToken()?;
         let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
         let accountBundle = native.account.clone().map(|a| {
@@ -337,6 +338,13 @@ impl Backend {
                     native.memory.clone(),
                     proxyToken.as_str().to_owned(),
                 );
+                let router = match native.mcp.clone() {
+                    Some(mcp) => router.merge(coda_runtime::mcpClient::control::router(
+                        mcp,
+                        proxyToken.as_str().to_owned(),
+                    )),
+                    None => router,
+                };
                 let kernelRoutes = mountKernel.router(router.clone(), proxyToken);
                 router
                     .merge(privateRoutes)
@@ -384,6 +392,10 @@ impl Backend {
             .current_dir(&layout.root)
             .env_remove("CODA_UPDATE_TRANSACTION")
             .env("CODA_RUST_MEMORY", "1")
+            .env(
+                coda_runtime::mcpClient::switchVariable,
+                if mcpSwitched { "1" } else { "0" },
+            )
             .env("CODA_DATA_DIR", &roots.data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1029,6 +1041,11 @@ impl Backend {
                 .inner()
                 .block_on(native.routes.shutdown())
                 .map_err(|e| io::Error::other(e.message))?;
+            if let Some(mcp) = &native.mcp {
+                tauri::async_runtime::handle()
+                    .inner()
+                    .block_on(mcp.shutdown());
+            }
         }
         slot.take();
         Leases::releaseAll();
