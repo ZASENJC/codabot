@@ -20,9 +20,6 @@ use super::{Caller, Control, Fail, Out, guard};
 use axum::http::Method;
 use serde_json::{Map, Value};
 
-/// 开发期开关环境变量名（`cfg!(debug_assertions)` 门控，正式版忽略）。
-pub const switchVariable: &str = "CODA_N4_NATIVE_BOT";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     AvatarSave,

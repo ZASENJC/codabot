@@ -86,7 +86,7 @@ pub struct Native {
     /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
     pub nativeMedia: bool,
     pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
-    /// N4-G2 开发期开关：设 `CODA_N4_NATIVE_BOT=1` 时整体启用 Bot 管理路由、单一注册表写者与原生例行任务调度器。
+    /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
     pub nativeBot: bool,
     pub botScheduler: Option<Arc<BotScheduler>>,
 }
@@ -595,11 +595,8 @@ impl Native {
         let nativeMedia = cfg!(debug_assertions)
             && std::env::var(coda_runtime::routes::ai::switchVariable)
                 .is_ok_and(|value| value == "1");
-        // N4-G2 开发期开关：设 `CODA_N4_NATIVE_BOT=1` 时整体启用 Bot 管理路由、单一注册表写者与原生例行任务调度器；
-        // 正式版忽略该环境变量。
-        let nativeBot = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::bot::switchVariable)
-                .is_ok_and(|value| value == "1");
+        // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
+        let nativeBot = true;
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
