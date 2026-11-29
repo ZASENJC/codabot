@@ -274,7 +274,19 @@ impl BackgroundPlugins {
             if pluginId == "fishPet" && action == "status" {
                 return Ok(json!({ "running": false, "enabled": false }));
             }
-            return Err(fail(403, "FORBIDDEN", "工具已禁用"));
+            if pluginId == "fishPet" && matches!(action, "open" | "openOverlay" | "toggle") {
+                crate::plugins::setToolEnabled(
+                    &self.runtime.config().dataRoot,
+                    Some(&self.runtime),
+                    "fishPet",
+                    true,
+                    false,
+                )
+                .await
+                .map_err(|e| fail(e.status, "STORAGE_UNAVAILABLE", e.message))?;
+            } else {
+                return Err(fail(403, "FORBIDDEN", "工具已禁用"));
+            }
         }
         match pluginId {
             "mailbox" => self.mailbox.manage(action, &input).await,
@@ -314,12 +326,6 @@ impl BackgroundPlugins {
     }
 
     async fn manageFishPet(&self, action: &str) -> Result<Value, HostFailure> {
-        let toolAction = match action {
-            "status" => "status",
-            "open" | "openOverlay" => "openOverlay",
-            "close" | "closeOverlay" => "closeOverlay",
-            _ => return Err(fail(400, "INVALID_INPUT", "未知的大肥鱼桌宠管理动作")),
-        };
         let conf = Value::Object(
             self.settings
                 .read()
@@ -337,6 +343,34 @@ impl BackgroundPlugins {
             mobile: false,
             accountScope,
         };
+        let toolAction = if action == "toggle" {
+            let mut probe = Map::new();
+            probe.insert("action".into(), json!("status"));
+            let res = self
+                .runtime
+                .executeToolDirect(
+                    "fishPet",
+                    "fishPet",
+                    probe,
+                    &conf,
+                    &ctx,
+                    CallKind::Manage,
+                    self.cancel.clone(),
+                )
+                .await?;
+            if res.details.0.get("overlayRunning").and_then(Value::as_bool) == Some(true) {
+                "closeOverlay"
+            } else {
+                "openOverlay"
+            }
+        } else {
+            match action {
+                "status" => "status",
+                "open" | "openOverlay" => "openOverlay",
+                "close" | "closeOverlay" => "closeOverlay",
+                _ => return Err(fail(400, "INVALID_INPUT", "未知的大肥鱼桌宠管理动作")),
+            }
+        };
         let mut args = Map::new();
         args.insert("action".into(), json!(toolAction));
         let res = self
@@ -351,7 +385,20 @@ impl BackgroundPlugins {
                 self.cancel.clone(),
             )
             .await?;
-        Ok(res.details.0)
+        let details = &res.details.0;
+        let running = details
+            .get("overlayRunning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut out = json!({ "running": running });
+        if let Some(url) = details
+            .get("state")
+            .and_then(|s| s.get("overlayUrl"))
+            .and_then(Value::as_str)
+        {
+            out["url"] = json!(url);
+        }
+        Ok(out)
     }
 
     pub async fn shutdown(&self) {

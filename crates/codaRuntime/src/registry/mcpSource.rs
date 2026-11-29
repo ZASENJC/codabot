@@ -711,8 +711,11 @@ impl NativeMcpSource {
         let sessionId = format!("mcp:{}", context.sessionId);
         let runId = Uuid::new_v4().to_string();
         let clientId = leaseClient.unwrap_or_else(|| format!("mcp-{}", Uuid::new_v4()));
-        let accountScope =
-            crate::plugins::currentAccountScope(self.desktop.account().map(Arc::as_ref)).await;
+        let accountScope = if self.plugins.is_some() {
+            crate::plugins::currentAccountScope(self.desktop.account().map(Arc::as_ref)).await
+        } else {
+            None
+        };
         let trusted = Arc::new(TrustedContext {
             sessionId: sessionId.clone(),
             workspace: Some(directory.to_path_buf()),

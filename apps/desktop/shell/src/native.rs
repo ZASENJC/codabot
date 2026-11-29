@@ -797,7 +797,7 @@ impl Native {
         }
         let backgroundPlugins = plugins.as_ref().map(|pluginRuntime| {
             let devForBg = device.clone();
-            BackgroundPlugins::start(
+            let bg = BackgroundPlugins::start(
                 tauri::async_runtime::handle().inner(),
                 roots.data.clone(),
                 vaultProfile,
@@ -807,7 +807,9 @@ impl Native {
                 settings.clone(),
                 account.clone(),
                 Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
-            )
+            );
+            control.control().setBackgroundPlugins(bg.clone());
+            bg
         });
         let botScheduler = nativeBot.then(|| {
             let devForSched = device.clone();
@@ -874,6 +876,7 @@ impl Native {
             .route("/_control/native/execute/{*path}", any(execute))
             .route("/_control/native/media", post(nativeMediaCall))
             .route("/_control/native/bot", post(nativeBotCall))
+            .route("/_control/native/plugin/manage", post(nativePluginManageCall))
             .route("/_control/settings/mutate", post(mutateSettings))
             .route("/_control/turn/bot", post(background))
             .layer(middleware::from_fn_with_state(state.clone(), live))
@@ -1014,6 +1017,46 @@ struct NativeBotInput {
 
 /// Bun 侧过渡工具在原生 Bot 启用时经此私有通道向 Rust 唯一写者读写 `bots.json` 与头像，
 /// 保证桌面端绝不双写 `bots.json` 或 `assets/avatars/*`。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativePluginManageInput {
+    name: String,
+    action: String,
+    #[serde(default)]
+    input: serde_json::Map<String, serde_json::Value>,
+}
+
+async fn nativePluginManageCall(
+    State(s): State<Private>,
+    Json(req): Json<NativePluginManageInput>,
+) -> Response {
+    let Some(bg) = s.native.backgroundPlugins.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    if !matches!(req.name.as_str(), "mailbox" | "qqOfficial" | "fishPet") {
+        return Json(serde_json::json!({
+            "ok": false,
+            "status": 400,
+            "code": "INVALID_INPUT",
+            "message": "仅支持后台插件管理转发",
+        }))
+        .into_response();
+    }
+    match bg.manage(&req.name, &req.action, req.input).await {
+        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
+        Err(err) => Json(serde_json::json!({
+            "ok": false,
+            "status": err.status,
+            "code": err.code.as_str(),
+            "message": err.message,
+        }))
+        .into_response(),
+    }
+}
+
 async fn nativeBotCall(State(s): State<Private>, Json(input): Json<NativeBotInput>) -> Response {
     if !s.native.nativeBot {
         return StatusCode::NOT_FOUND.into_response();
