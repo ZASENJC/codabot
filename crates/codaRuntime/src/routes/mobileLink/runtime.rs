@@ -1348,7 +1348,7 @@ impl NativeLink {
                 .retain(|_, c| now.saturating_sub(c.lastSeenAt) <= relayClientOnlineWindowMs);
             let mut list: Vec<RelayConnectedClient> =
                 st.connectedClients.values().cloned().collect();
-            list.sort_by(|a, b| b.lastSeenAt.cmp(&a.lastSeenAt));
+            list.sort_by_key(|a| std::cmp::Reverse(a.lastSeenAt));
             (st.relayRunning, st.relayEnabled, st.relayError.clone(), list)
         };
 
