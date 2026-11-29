@@ -132,20 +132,7 @@ impl NativeMcpSource {
     }
 
     fn workspaceMode(&self, conf: &Value) -> Result<WorkspaceMode> {
-        let Some((_, true)) =
-            crate::plugins::installedTool(&self.data, self.bundleTools.as_deref(), "workspace")?
-        else {
-            return Ok(WorkspaceMode::Unavailable);
-        };
-        let ro = conf
-            .pointer("/toolConfigs/workspace/readOnly")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        Ok(if ro {
-            WorkspaceMode::ReadOnly
-        } else {
-            WorkspaceMode::ReadWrite
-        })
+        resolveWorkspaceMode(&self.data, self.bundleTools.as_deref(), conf)
     }
 
     /// 组装对外 MCP 的权威工具清单：与 Coda/Work 共用 `ToolCatalog` 与 `tools::mcpTools`。
@@ -758,17 +745,7 @@ impl NativeMcpSource {
             let dir = directory.to_path_buf();
             let policyFn = Arc::new(move || {
                 let conf = crate::desktop::readJson(&data, "settings.json")?;
-                let mode = if crate::plugins::installedTool(&data, bundleTools.as_deref(), "workspace")?
-                    .is_some_and(|(_, builtin)| builtin)
-                {
-                    if conf.pointer("/toolConfigs/workspace/readOnly") == Some(&Value::Bool(true)) {
-                        WorkspaceMode::ReadOnly
-                    } else {
-                        WorkspaceMode::ReadWrite
-                    }
-                } else {
-                    WorkspaceMode::Unavailable
-                };
+                let mode = resolveWorkspaceMode(&data, bundleTools.as_deref(), &conf)?;
                 let home = std::env::home_dir().context("缺少用户主目录")?;
                 let review = crate::desktop::catalog::reviewContext(
                     &data,
@@ -1271,6 +1248,30 @@ impl ApprovalHost for McpApprovalHost {
     ) -> Result<String> {
         bail!("MCP 不经意图模型复核")
     }
+}
+
+fn resolveWorkspaceMode(
+    data: &Path,
+    bundleTools: Option<&Path>,
+    conf: &Value,
+) -> Result<WorkspaceMode> {
+    let Some((_, true)) = crate::plugins::installedTool(data, bundleTools, "workspace")? else {
+        return Ok(WorkspaceMode::Unavailable);
+    };
+    let cfg = conf.pointer("/toolConfigs/workspace");
+    if let Some(value) = cfg {
+        anyhow::ensure!(value.is_object(), "工作区配置无效");
+    }
+    let ro = cfg
+        .and_then(|v| v.get("readOnly"))
+        .map(|v| v.as_bool().context("工作区只读配置无效"))
+        .transpose()?
+        .unwrap_or(false);
+    Ok(if ro {
+        WorkspaceMode::ReadOnly
+    } else {
+        WorkspaceMode::ReadWrite
+    })
 }
 
 async fn makeMcpApprovedCall(
