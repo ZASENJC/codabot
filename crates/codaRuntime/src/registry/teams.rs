@@ -276,10 +276,28 @@ fn decodeUtf8(bytes: &[u8]) -> Result<String, TeamError> {
     })
 }
 
+struct CommonManifest {
+    schemaVersion: i64,
+    apiVersion: i64,
+    displayName: String,
+    description: String,
+    version: String,
+    author: String,
+    repository: String,
+    license: String,
+}
+
+struct TeamSnapshot {
+    manifest: TeamManifest,
+    files: BTreeMap<String, Vec<u8>>,
+    readme: String,
+    enabled: bool,
+}
+
 fn parseCommonManifest(
     obj: &Map<String, Value>,
     expectedType: &str,
-) -> Result<(i64, i64, String, String, String, String, String, String), TeamError> {
+) -> Result<CommonManifest, TeamError> {
     let parsePosInt = |field: &str| -> Result<i64, TeamError> {
         let Some(v) = obj.get(field).and_then(Value::as_i64) else {
             return Err(TeamError::bad(format!("插件清单的 {field} 必须是正整数")));
@@ -359,16 +377,16 @@ fn parseCommonManifest(
     if obj.contains_key("environments") {
         return Err(TeamError::bad("工具与团队不声明 environments，只在桌面后端运行"));
     }
-    Ok((
+    Ok(CommonManifest {
         schemaVersion,
         apiVersion,
         displayName,
         description,
-        versionRaw.to_owned(),
+        version: versionRaw.to_owned(),
         author,
         repository,
         license,
-    ))
+    })
 }
 
 fn parseNamesList(value: Option<&Value>, field: &str) -> Result<Option<Vec<String>>, TeamError> {
@@ -410,9 +428,8 @@ pub fn parseTeamManifest(raw: &[u8]) -> Result<TeamManifest, TeamError> {
     let Some(obj) = parsed.as_object() else {
         return Err(TeamError::bad("team.json 无效：必须是 JSON 对象"));
     };
-    let (schemaVersion, apiVersion, displayName, description, version, author, repository, license) =
-        parseCommonManifest(obj, "team")?;
-    if displayName.is_empty() || description.is_empty() {
+    let common = parseCommonManifest(obj, "team")?;
+    if common.displayName.is_empty() || common.description.is_empty() {
         return Err(TeamError::bad("团队清单的 displayName 与 description 不能为空"));
     }
 
@@ -611,16 +628,16 @@ pub fn parseTeamManifest(raw: &[u8]) -> Result<TeamManifest, TeamError> {
     };
 
     Ok(TeamManifest {
-        schemaVersion,
+        schemaVersion: common.schemaVersion,
         kind: "team".into(),
-        apiVersion,
+        apiVersion: common.apiVersion,
         name,
-        displayName,
-        description,
-        version,
-        author,
-        repository,
-        license,
+        displayName: common.displayName,
+        description: common.description,
+        version: common.version,
+        author: common.author,
+        repository: common.repository,
+        license: common.license,
         entry,
         members,
         tools,
@@ -644,8 +661,8 @@ fn validatePrivateTool(source: &str, expectedName: &str, path: &str) -> Result<(
     let Some(headerObj) = headerVal.as_object() else {
         return Err(TeamError::bad("插件文件头元数据必须是对象"));
     };
-    let (_, _, _, description, _, _, _, _) = parseCommonManifest(headerObj, "tool")?;
-    if description.is_empty() {
+    let common = parseCommonManifest(headerObj, "tool")?;
+    if common.description.is_empty() {
         return Err(TeamError::bad("工具清单缺少 description"));
     }
     for key in headerObj.keys() {
@@ -982,7 +999,7 @@ fn readSnapshotScoped(
     agentsDir: &Path,
     name: &str,
     scope: &str,
-) -> Result<(TeamManifest, BTreeMap<String, Vec<u8>>, String, bool), TeamError> {
+) -> Result<TeamSnapshot, TeamError> {
     let files = readTeamFilesScoped(agentsDir, name, scope)?;
     let manifest = validateFiles(name, &files)?;
     let readme = files
@@ -992,7 +1009,12 @@ fn readSnapshotScoped(
         .transpose()?
         .unwrap_or_default();
     let enabled = !isDisabled(agentsDir, name)?;
-    Ok((manifest, files, readme, enabled))
+    Ok(TeamSnapshot {
+        manifest,
+        files,
+        readme,
+        enabled,
+    })
 }
 
 fn buildTeam(manifest: &TeamManifest, files: &BTreeMap<String, Vec<u8>>) -> Result<Team, TeamError> {
@@ -1098,17 +1120,17 @@ pub fn listEnabledTeams(data: &Path) -> Vec<Value> {
                 if !validTeamName(&name) {
                     continue;
                 }
-                let Ok((manifest, _, _, enabled)) = readSnapshotScoped(&agentsDir, &name, scope) else {
+                let Ok(snap) = readSnapshotScoped(&agentsDir, &name, scope) else {
                     continue;
                 };
-                if !enabled {
+                if !snap.enabled {
                     continue;
                 }
                 items.push((
-                    manifest.name.clone(),
+                    snap.manifest.name.clone(),
                     json!({
-                        "name": manifest.name,
-                        "description": manifest.description,
+                        "name": snap.manifest.name,
+                        "description": snap.manifest.description,
                         "kind": "local"
                     }),
                 ));
@@ -1147,11 +1169,11 @@ pub fn openLocalTeam(data: &Path, name: &str) -> Result<Option<Team>> {
     }
     let agentsDir = data.join("agents");
     let team = withTeamFiles(data, |scope| {
-        let (manifest, files, _, enabled) = readSnapshotScoped(&agentsDir, name, scope)?;
-        if !enabled {
+        let snap = readSnapshotScoped(&agentsDir, name, scope)?;
+        if !snap.enabled {
             return Err(TeamError::bad(format!("团队 {name} 已禁用")));
         }
-        buildTeam(&manifest, &files)
+        buildTeam(&snap.manifest, &snap.files)
     })?;
     Ok(Some(team))
 }
@@ -1169,11 +1191,12 @@ pub fn executeTeamResources(
     let action = args["action"].as_str().context("无效资料操作")?;
     let agentsDir = data.join("agents");
     let result = withTeamFiles(data, |scope| {
-        let (manifest, files, _, enabled) = readSnapshotScoped(&agentsDir, teamName, scope)?;
-        if !enabled {
+        let snap = readSnapshotScoped(&agentsDir, teamName, scope)?;
+        if !snap.enabled {
             return Err(TeamError::bad("团队已禁用"));
         }
-        let team = buildTeam(&manifest, &files)?;
+        let team = buildTeam(&snap.manifest, &snap.files)?;
+        let files = snap.files;
         let member = team
             .members
             .get(memberName)
@@ -1285,7 +1308,8 @@ pub fn listTeams(
             };
             let builtin = isBuiltinTeam(&name, bundleTools, protectedRoots);
             match readSnapshotScoped(&agentsDir, &name, scope) {
-                Ok((manifest, _, readme, enabled)) => {
+                Ok(snap) => {
+                    let manifest = snap.manifest;
                     let mut row = json!({
                         "name": manifest.name,
                         "displayName": manifest.displayName,
@@ -1294,13 +1318,13 @@ pub fn listTeams(
                         "author": manifest.author,
                         "repository": manifest.repository,
                         "license": manifest.license,
-                        "readme": readme,
-                        "enabled": enabled,
+                        "readme": snap.readme,
+                        "enabled": snap.enabled,
                         "loadError": "",
                         "kind": "local",
                         "builtin": builtin,
                     });
-                    if enabled && a2aEnabled {
+                    if snap.enabled && a2aEnabled {
                         row["cardUrl"] = json!(format!(
                             "{a2aBaseUrl}/{}/.well-known/agent-card.json",
                             manifest.name
@@ -1363,8 +1387,9 @@ pub fn readEditableTeam(data: &Path, name: &str) -> Result<Value, TeamError> {
     checkTeamName(name)?;
     let agentsDir = data.join("agents");
     withTeamFiles(data, |scope| {
-        let (manifest, files, readme, _) = readSnapshotScoped(&agentsDir, name, scope)?;
-        let mut editable: Vec<(String, String)> = files
+        let snap = readSnapshotScoped(&agentsDir, name, scope)?;
+        let mut editable: Vec<(String, String)> = snap
+            .files
             .into_iter()
             .filter(|(path, bytes)| editablePath(path) && !bytes.contains(&0))
             .filter_map(|(path, bytes)| String::from_utf8(bytes).ok().map(|content| (path, content)))
@@ -1383,8 +1408,8 @@ pub fn readEditableTeam(data: &Path, name: &str) -> Result<Value, TeamError> {
             .map(|(path, content)| json!({ "path": path, "content": content }))
             .collect();
         Ok(json!({
-            "manifest": manifest,
-            "readme": readme,
+            "manifest": snap.manifest,
+            "readme": snap.readme,
             "files": fileList,
         }))
     })

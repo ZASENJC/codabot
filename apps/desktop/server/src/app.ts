@@ -143,6 +143,8 @@ export async function createApp({
   // （routes/workspaces/audio/{capabilities,transcribe}）8 条路由已由原生接管，同名 Bun 处理器为 Android 保留，N1-H/N5-C 删除。
   // N4-E1：开发构建设置 CODA_N4_NATIVE_MEDIA=1 时，10 条 routes/ai/{generate,models,media/*} 与 routes/usage/daily
   // 由 Rust 原生接管并与插件 MediaTasks 共用同一份媒体任务引擎，同名 Bun 路由为缺省路径与 Android 保留。
+  // N4-G3：开发构建设置 CODA_N4_NATIVE_TEAMS=1 时，19 条 routes/{agents,skills}/* 由 Rust 原生接管，
+  // 团队与技能文件读写及 A2A 凭据收归 Rust 单一写者，同名 Bun 路由为缺省路径与 Android 保留。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest, getAppOrigin } = await import("@/utils/mcp/control");
@@ -150,17 +152,18 @@ export async function createApp({
     app.use(async (req, res, next) => {
       if (!/^\/api\//i.test(req.path) || !await nativeRoutes.owns(req.method, req.path)) return next();
       // 与旧处理器一致：素材只核对页面来源（上面的 assertAssetRequest）；日文歌词词典为静态公开包，不要求工作区头；
-      // 设备连接的工作区读写、音频转写、音乐与 AI/媒体路由凭设备凭据（原生侧另按来源执行配对保护与本机工作区校验），图片等标签带不了自定义头；
+      // 设备连接的工作区读写、音频转写、音乐、AI/媒体与团队/技能路由凭设备凭据（原生侧另按来源执行配对保护与本机工作区校验），图片等标签带不了自定义头；
       // 工作台脚本与状态读接口同理（<script>/<link> 带不了自定义头）；FFmpeg 事件流（EventSource）只核对同源 Origin/Referer。导入图片、克隆与价格估算仍要求应用页面。
       const sharedWorkspace = isMobileLinkRequest(req) && /^\/api\/workspaces\/(check|list|projects\/|audio\/|files\/(?!importimage))/i.test(req.path);
       const publicMusicLyrics = /^\/api\/ai\/music\/lyrics\//i.test(req.path);
       const sharedMusic = isMobileLinkRequest(req) && /^\/api\/ai\/music\//i.test(req.path);
       const sharedAiMedia = isMobileLinkRequest(req) && /^\/api\/ai\/(generate|models|media\/(models|generate|tasks\/(list|status|recover|cancel)))$/i.test(req.path);
+      const sharedTeamsSkills = isMobileLinkRequest(req) && /^\/api\/(agents|skills)\//i.test(req.path);
       const workbenchRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/workbench\/(files|state)$/i.test(req.path);
       const ffmpegEvents = ["GET", "HEAD"].includes(req.method) && /^\/api\/ffmpeg\/events\/?$/i.test(req.path);
       if (ffmpegEvents) {
         getAppOrigin(req);
-      } else if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !sharedAiMedia && !workbenchRead) {
+      } else if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !sharedAiMedia && !sharedTeamsSkills && !workbenchRead) {
         assertAppRequest(req);
       }
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
