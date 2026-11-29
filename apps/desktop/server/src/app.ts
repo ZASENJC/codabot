@@ -143,6 +143,9 @@ export async function createApp({
   // （routes/workspaces/audio/{capabilities,transcribe}）8 条路由已由原生接管，同名 Bun 处理器为 Android 保留，N1-H/N5-C 删除。
   // N4-E1：开发构建设置 CODA_N4_NATIVE_MEDIA=1 时，10 条 routes/ai/{generate,models,media/*} 与 routes/usage/daily
   // 由 Rust 原生接管并与插件 MediaTasks 共用同一份媒体任务引擎，同名 Bun 路由为缺省路径与 Android 保留。
+  // N4-G2：开发构建设置 CODA_N4_NATIVE_BOT=1（或切为桌面缺省）时，14 条 routes/bot/{avatar,create,dock,folder,intro,members,model,persona,remove,timer,workspace}
+  // 与既有 N1 4 条（/api/bot、state、list、workbenchResult）整体由 Rust 原生接管，bots.json 与例行任务调度收敛为 Rust 单一写者与单一时钟，
+  // 同名 Bun 路由与本地写路径为缺省回退与 Android 保留。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest, getAppOrigin } = await import("@/utils/mcp/control");

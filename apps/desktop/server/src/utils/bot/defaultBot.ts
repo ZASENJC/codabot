@@ -3,6 +3,7 @@ import { mkdir, stat } from "@coda/file";
 import { botStoreId, defaultCodaName } from "@coda/bot";
 import { createAgentConversation, renameAgentSession } from "@/agent";
 import { forgetBot, pruneUnusedBotAvatars, readBotRegistry, updateBotRegistry, type BotRegistry } from "@/utils/bot/registry";
+import { callNativeBot, isNativeBotManaged } from "@/utils/bot/botAuthority";
 
 const sessionPath = (home: string, file: string) => join(home, ".agent", "sessions", file);
 const defaultFile = (registry: BotRegistry) => Object.entries(registry.bots).find(([, meta]) => meta.isDefault)?.[0];
@@ -15,6 +16,7 @@ const exists = (path: string) => stat(path).then(() => true, (error: NodeJS.Errn
 // 登记里带 isDefault 标记；会话文件被外部删掉时按固定名称与默认设定重建，原登记与分组位置一并清除。
 // 常规路径只读登记并查一次会话文件，不写盘；列表每 4 秒轮询一次，不能每次都改写 bots.json。
 export async function ensureDefaultBot(home: string) {
+  if (isNativeBotManaged()) return callNativeBot<string>("ensureDefaultBot");
   const known = defaultFile(await readBotRegistry(home));
   if (known && await exists(sessionPath(home, known))) {
     await mkdir(join(home, botStoreId(known)), { recursive: true });
