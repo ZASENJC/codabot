@@ -51,7 +51,7 @@ fn canonicalIp(ip: IpAddr) -> IpAddr {
     }
 }
 
-pub(super) fn remoteAddress(value: &str, httpsOnly: bool) -> Result<Url, Fail> {
+pub(in crate::routes) fn remoteAddress(value: &str, httpsOnly: bool) -> Result<Url, Fail> {
     let invalid = || badRequest("下载地址无效，请使用完整的 HTTP/HTTPS 地址");
     let mut url = Url::parse(value).map_err(|_| invalid())?;
     let allowed = url.scheme() == "https" || (!httpsOnly && url.scheme() == "http");
@@ -153,7 +153,7 @@ pub(in crate::routes) async fn addresses(host: &str, port: u16) -> Result<Vec<So
 }
 
 /// `label` 用于面向用户的提示；整体期限由调用方控制。
-pub(super) async fn download(
+pub(in crate::routes) async fn download(
     mut url: Url,
     maxBytes: usize,
     label: &str,

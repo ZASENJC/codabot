@@ -376,8 +376,13 @@ impl ScopedFiles {
     pub fn list(&self, relative: &str) -> Result<Vec<FileEntry>, StorageError> {
         let parts = components(relative)?;
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Read,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         let dir = if parts.is_empty() {
             self.dir.try_clone()?
         } else {
@@ -426,8 +431,13 @@ impl ScopedFiles {
     ) -> Result<Vec<String>, StorageError> {
         let parts = components(relative)?;
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Read,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         let dir = if parts.is_empty() {
             self.dir.try_clone()?
         } else {
@@ -525,8 +535,13 @@ impl ScopedFiles {
             return Err(StorageError::Invalid);
         }
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Write,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         self.allowWrite()?;
 
         if !recursive {
@@ -581,7 +596,7 @@ impl ScopedFiles {
             &[fromKey, toKey],
             LockKind::Write,
             false,
-            None,
+            self.sessionQueueScope.as_deref(),
             None,
         )?;
         self.allowWrite()?;
@@ -638,7 +653,7 @@ impl ScopedFiles {
         let _guard = WriteQueue::global().acquireLocalMixed(
             &[(fromKey, LockKind::Read), (toKey, LockKind::Write)],
             false,
-            None,
+            self.sessionQueueScope.as_deref(),
             None,
         )?;
         self.allowWrite()?;
@@ -725,8 +740,13 @@ impl ScopedFiles {
             return Err(StorageError::Invalid);
         }
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Write, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Write,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         self.allowWrite()?;
 
         let (name, parents) = parts.split_last().expect("non-empty parts");

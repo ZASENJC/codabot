@@ -205,6 +205,82 @@ impl Vault {
             scope: scopeId(&["plugin", profile, principal, instance, account])?,
         })
     }
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
+    pub fn a2a(profile: &str, name: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["a2a", profile, name])?,
+        })
+    }
+    /// 写入 A2A 服务或远端团队凭据（透明分片，永不对外返回明文）。
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
+    pub fn bindA2aSecret(
+        &self,
+        binding: &str,
+        secret: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        self.bindRecordChunked(binding, secret)
+    }
+    /// 检查指定 A2A 凭据句柄是否存在且绑定一致，不返回明文。
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
+    pub fn hasA2aSecret(
+        &self,
+        handle: &CredentialHandle,
+        binding: &str,
+    ) -> Result<bool, VaultError> {
+        match self.authorizeRecordChunked(handle, binding) {
+            Ok(()) => Ok(true),
+            Err(VaultError::Missing) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+    /// 恒定时间比对入站 A2A Bearer 令牌，不向外暴露明文。
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
+    pub fn verifyA2aSecret(
+        &self,
+        handle: &CredentialHandle,
+        binding: &str,
+        candidate: &str,
+    ) -> Result<bool, VaultError> {
+        match self.loadChunked(handle, binding) {
+            Ok(stored) => {
+                let expected = digest::digest(&SHA256, &stored);
+                let actual = digest::digest(&SHA256, candidate.as_bytes());
+                let diff = expected
+                    .as_ref()
+                    .iter()
+                    .zip(actual.as_ref().iter())
+                    .fold(0u8, |acc, (&a, &b)| acc | (a ^ b));
+                Ok(diff == 0 && stored.len() == candidate.len())
+            }
+            Err(VaultError::Missing | VaultError::Forbidden) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+    /// 删除 A2A 凭据句柄及其分片。
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
+    pub fn removeA2aSecret(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        self.removeChunked(handle)
+    }
     fn entry(&self, handle: &CredentialHandle) -> Result<Entry, VaultError> {
         let mut hash = Context::new(&SHA256);
         hash.update(&self.scope);

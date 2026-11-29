@@ -19,7 +19,7 @@ pub(crate) mod grant;
 mod installed;
 pub mod installer;
 mod manifest;
-mod services;
+pub(crate) mod services;
 
 pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
 pub use executor::PluginExecutor;
