@@ -694,10 +694,18 @@ impl Backend {
         }
     }
 
-    fn markUpdateHandoff(&self, id: &str) {
+    pub(crate) fn markUpdateHandoff(&self, id: &str) {
         let mut sup = self.supervisor.lock().unwrap();
         sup.updateHandoffActive = true;
         sup.pendingApplyId = Some(id.to_owned());
+    }
+
+    pub(crate) fn clearUpdateHandoff(&self, id: &str) {
+        let mut sup = self.supervisor.lock().unwrap();
+        if sup.pendingApplyId.is_none() || sup.pendingApplyId.as_deref() == Some(id) {
+            sup.updateHandoffActive = false;
+            sup.pendingApplyId = None;
+        }
     }
 
     fn attachGatewayUpstream(&self, genId: u64, bunPort: u16, remote: bool) -> io::Result<u16> {

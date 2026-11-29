@@ -18,14 +18,21 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
     plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
+    routes::{
+        BunRelay, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, RelayControlToken,
+        Shell, UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+    },
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
 use std::io;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
 use zeroize::Zeroizing;
 
 const defaultAccountOrigin: &str = "https://auth.codabot.app";
@@ -71,9 +78,123 @@ pub struct Native {
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
 }
 
+const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
+
+fn linuxInstallerUrl() -> String {
+    if cfg!(target_arch = "x86_64") {
+        let format = std::env::var("CODA_LINUX_PACKAGE_FORMAT").unwrap_or_default();
+        let flatpak = std::env::var("FLATPAK_ID").as_deref() == Ok("app.codabot.Coda");
+        let suffix = if flatpak || format == "flatpak" {
+            "?format=flatpak"
+        } else if format == "rpm" {
+            "?format=rpm"
+        } else {
+            ""
+        };
+        format!("https://codabot.app/download/linuxX64{suffix}")
+    } else {
+        "https://github.com/ZASENJC/codabot/releases".to_owned()
+    }
+}
+
+fn loadLocalUpdateInfo(app: &AppHandle, layout: &Layout, appVersion: &str) -> LocalUpdateInfo {
+    let officialUrl = if cfg!(debug_assertions) {
+        std::env::var("CODA_DESKTOP_UPDATE_URL")
+            .ok()
+            .or_else(|| option_env!("CODA_DESKTOP_UPDATE_URL").map(str::to_owned))
+            .unwrap_or_else(|| defaultUpdateUrl.to_owned())
+    } else {
+        option_env!("CODA_DESKTOP_UPDATE_URL")
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let githubUrl = if cfg!(debug_assertions) {
+        std::env::var("CODA_DESKTOP_UPDATE_GITHUB_URL")
+            .ok()
+            .or_else(|| option_env!("CODA_DESKTOP_UPDATE_GITHUB_URL").map(str::to_owned))
+            .unwrap_or_default()
+    } else {
+        option_env!("CODA_DESKTOP_UPDATE_GITHUB_URL")
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    if cfg!(debug_assertions) {
+        let version = std::env::var("appVersion")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| appVersion.to_owned());
+        return LocalUpdateInfo {
+            identifier: "local.coda.desktop.dev".to_owned(),
+            version,
+            channel: "dev".to_owned(),
+            hash: "dev".to_owned(),
+            officialUrl,
+            githubUrl,
+            manualUpdate: true,
+            unavailable: true,
+            downloadUrl: None,
+        };
+    }
+    let versionPath = layout
+        .assets
+        .parent()
+        .map(|p| p.join("version.json"))
+        .unwrap_or_else(|| layout.assets.join("../version.json"));
+    let json = std::fs::read(&versionPath)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let readStr = |key: &str, fallback: &str| {
+        json.as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+            .to_owned()
+    };
+    let identifier = readStr("identifier", "local.coda.desktop");
+    let version = readStr("version", appVersion);
+    let channel = readStr("channel", "stable");
+    let hash = readStr("hash", "");
+    let baseFromFile = readStr("baseUrl", "");
+    let resolvedOfficial = if !officialUrl.trim().is_empty() {
+        officialUrl
+    } else if !baseFromFile.is_empty() {
+        baseFromFile
+    } else {
+        defaultUpdateUrl.to_owned()
+    };
+    let (modeManual, unavailable) = app.state::<crate::update::Updater>().mode();
+    let manualUpdate = modeManual || channel == "dev";
+    let downloadUrl = (manualUpdate && cfg!(target_os = "linux")).then(linuxInstallerUrl);
+    LocalUpdateInfo {
+        identifier,
+        version,
+        channel,
+        hash,
+        officialUrl: resolvedOfficial,
+        githubUrl,
+        manualUpdate,
+        unavailable,
+        downloadUrl,
+    }
+}
+
+fn resolveWorkbenchSource() -> WorkbenchSource {
+    if option_env!("CODA_WEB_WORKBENCH") == Some("bundled")
+        || (cfg!(debug_assertions)
+            && std::env::var("CODA_WEB_WORKBENCH").as_deref() == Ok("bundled"))
+    {
+        WorkbenchSource::Bundled
+    } else {
+        WorkbenchSource::Installed
+    }
+}
+
 struct NativeShell {
     app: AppHandle,
     relay: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
+    updateInfo: LocalUpdateInfo,
+    workbenchSource: WorkbenchSource,
 }
 #[async_trait::async_trait]
 impl Shell for NativeShell {
@@ -85,6 +206,130 @@ impl Shell for NativeShell {
         if let Some(agent) = agent {
             agent.notifyAccountChange().await;
         }
+    }
+    async fn pageReady(&self, failed: bool) -> Result<(), String> {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || window::pageReady(&app, failed))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+    fn openDevTools(&self) -> Result<(), String> {
+        window::openDevTools(&self.app)
+    }
+    fn dispatchProtocol(&self, action: &str, detail: serde_json::Value) -> Result<(), String> {
+        window::dispatchProtocol(&self.app, action, detail)
+    }
+    async fn readClipboardText(&self) -> Result<Option<String>, String> {
+        tokio::task::spawn_blocking(crate::clipboard::readText)
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    async fn writeClipboardText(&self, text: String) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || crate::clipboard::writeText(&text))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    async fn readClipboardImage(&self) -> Result<Option<Vec<u8>>, String> {
+        // ACT: Tauri 外壳暂未启用 arboard 的 image-data，与 clipboard.rs 保持一致。
+        Ok(None)
+    }
+    async fn writeClipboardImage(&self, _png: Vec<u8>) -> Result<(), String> {
+        // ACT: Tauri 外壳暂未启用 arboard 的 image-data，与 clipboard.rs 保持一致。
+        Err("当前版本不支持写入图片到系统剪贴板".to_owned())
+    }
+    async fn selectDirectory(&self) -> Result<Option<PathBuf>, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.app
+            .dialog()
+            .file()
+            .set_title("选择工作目录")
+            .pick_folder(move |folder| {
+                let _ = tx.send(folder);
+            });
+        let Some(selected) = rx.await.map_err(|_| "目录选择对话框已取消".to_owned())? else {
+            return Ok(None);
+        };
+        selected
+            .into_path()
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+    async fn selectSaveFile(&self, fileName: String) -> Result<Option<PathBuf>, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.app
+            .dialog()
+            .file()
+            .set_title("另存为")
+            .set_file_name(&fileName)
+            .save_file(move |file| {
+                let _ = tx.send(file);
+            });
+        let Some(selected) = rx.await.map_err(|_| "保存文件对话框已取消".to_owned())? else {
+            return Ok(None);
+        };
+        selected
+            .into_path()
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+    fn subscribeMusicPulse(&self) -> Option<tokio::sync::broadcast::Receiver<MusicPulseFrame>> {
+        // ACT: Tauri 外壳尚未接入系统混音抓取，前端收到 409 后自动停用定位条律动。
+        None
+    }
+    fn updateInfo(&self) -> LocalUpdateInfo {
+        self.updateInfo.clone()
+    }
+    async fn updateCheck(&self, baseUrl: String) -> Result<UpdateTarget, UpdateFault> {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || app.state::<crate::update::Updater>().check(&app, &baseUrl))
+            .await
+            .map_err(|_| UpdateFault::local("更新检查任务异常结束"))?
+    }
+    async fn updateDownload(
+        &self,
+        baseUrl: String,
+        onProgress: Arc<dyn Fn(UpdateProgressEvent) + Send + Sync>,
+    ) -> Result<UpdateTarget, UpdateFault> {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || {
+            app.state::<crate::update::Updater>()
+                .download(&app, &baseUrl, onProgress)
+        })
+        .await
+        .map_err(|_| UpdateFault::local("更新下载任务异常结束"))?
+    }
+    async fn updateVerify(
+        &self,
+        baseUrl: String,
+        tarSha256: String,
+    ) -> Result<UpdateTarget, UpdateFault> {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || {
+            app.state::<crate::update::Updater>()
+                .verify(&app, &baseUrl, &tarSha256)
+        })
+        .await
+        .map_err(|_| UpdateFault::local("更新校验任务异常结束"))?
+    }
+    async fn updateApply(
+        &self,
+        baseUrl: String,
+        onHandoffFailed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<String, UpdateFault> {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || {
+            app.state::<crate::update::Updater>()
+                .apply(&app, &baseUrl, onHandoffFailed)
+        })
+        .await
+        .map_err(|_| UpdateFault::local("更新交接任务异常结束"))?
+    }
+    fn finishUpdateApply(&self, handoffId: String, ok: bool) {
+        crate::update::Updater::finish_apply(&self.app, handoffId, ok);
+    }
+    fn workbenchSource(&self) -> WorkbenchSource {
+        self.workbenchSource
     }
 }
 
@@ -204,6 +449,8 @@ impl Native {
                 PluginServices::unavailable(),
             )
         });
+        let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
+        let workbenchSource = resolveWorkbenchSource();
         let routes = coda_runtime::desktop::routes(
             roots.data.clone(),
             roots.bots.clone(),
@@ -251,6 +498,8 @@ impl Native {
             Arc::new(NativeShell {
                 app: app.clone(),
                 relay: relayAgent.clone(),
+                updateInfo,
+                workbenchSource,
             }),
             Arc::new(
                 BunRelay::new(upstream.clone(), relayControl.clone())
@@ -279,7 +528,7 @@ impl Native {
                 .withStaticPage(assets.join("web"), move |failed| {
                     let updater = readyApp.state::<crate::update::Updater>();
                     if !updater.has_transaction() && !updater.is_recovering() {
-                        let _ = window::event(&readyApp, window::Event::Ready { failed });
+                        let _ = window::pageReady(&readyApp, failed);
                     }
                 })
         })?;

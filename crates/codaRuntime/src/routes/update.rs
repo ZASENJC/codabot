@@ -1,0 +1,1005 @@
+//! N4-C：桌面更新状态查询、检查、下载与交接（4 条路由）。
+//! 复用外壳 `Updater` 与 `coda_core::update` 验签，不另建信任根，不放宽签名、布局或版本校验。
+use super::{
+    Caller, Control, Fail, Out,
+    guard, invalidField, queryMap,
+    shell::{LocalUpdateInfo, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget},
+};
+use crate::turn::TurnError;
+use axum::{
+    body::{Body, Bytes},
+    http::{HeaderValue, StatusCode, header, request::Parts},
+    response::Response,
+};
+use coda_core::update::compareVersions;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    cmp::Ordering,
+    collections::HashSet,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use url::Url;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Op {
+    Snapshot,
+    Check,
+    Download,
+    Apply,
+}
+
+impl Op {
+    pub(super) fn lookup(method: &axum::http::Method, path: &str) -> Option<Self> {
+        let get = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+        let post = *method == axum::http::Method::POST;
+        Some(match path {
+            "/api/desktop/update" if get => Self::Snapshot,
+            "/api/desktop/update/check" if post => Self::Check,
+            "/api/desktop/update/download" if post => Self::Download,
+            "/api/desktop/update/apply" if post => Self::Apply,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAttempt {
+    attemptId: String,
+    runtimeId: String,
+    channel: String,
+    targetVersion: String,
+    targetHash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct VerifiedTarget {
+    baseUrl: String,
+    version: String,
+    hash: String,
+    tarSha256: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressSnapshot {
+    phase: &'static str,
+    received: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+}
+
+struct State {
+    runtimeId: String,
+    checkingUpdate: bool,
+    downloadingUpdate: bool,
+    applyingUpdate: bool,
+    updateHandoffComplete: bool,
+    updateError: String,
+    applyError: String,
+    updateProgress: Option<ProgressSnapshot>,
+    checkedSource: Option<String>,
+    lastSource: Option<String>,
+    target: Option<UpdateTarget>,
+    release: Option<VerifiedTarget>,
+    cancelledUpdateAttempt: Option<String>,
+}
+
+pub(super) struct UpdateManager {
+    state: Mutex<State>,
+}
+
+impl Default for UpdateManager {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State {
+                runtimeId: Uuid::new_v4().to_string(),
+                checkingUpdate: false,
+                downloadingUpdate: false,
+                applyingUpdate: false,
+                updateHandoffComplete: false,
+                updateError: String::new(),
+                applyError: String::new(),
+                updateProgress: None,
+                checkedSource: None,
+                lastSource: None,
+                target: None,
+                release: None,
+                cancelledUpdateAttempt: None,
+            }),
+        }
+    }
+}
+
+pub(super) fn isValidUpdateUrl(value: &str) -> bool {
+    if value.is_empty() || value.encode_utf16().count() > 2048 || value.trim() != value {
+        return false;
+    }
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn configuredUrl(value: &str) -> String {
+    let trimmed = value.trim();
+    if isValidUpdateUrl(trimmed) {
+        trimmed.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn readSettingsJson(data: &Path) -> Value {
+    let path = data.join("settings.json");
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+struct UpdateSource {
+    key: String,
+    urls: Vec<String>,
+}
+
+fn getUpdateSource(data: &Path, local: &LocalUpdateInfo) -> UpdateSource {
+    let root = readSettingsJson(data);
+    let settings = root.get("settings").and_then(Value::as_object);
+    let source = settings
+        .and_then(|s| s.get("desktopUpdateSource"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    let custom = settings
+        .and_then(|s| s.get("desktopUpdateCustomUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let official = configuredUrl(&local.officialUrl);
+    let github = configuredUrl(&local.githubUrl);
+
+    if source == "custom" && isValidUpdateUrl(custom) {
+        return UpdateSource {
+            key: format!("custom:{custom}"),
+            urls: vec![custom.to_owned()],
+        };
+    }
+    if source == "official" {
+        return UpdateSource {
+            key: "official".into(),
+            urls: if official.is_empty() {
+                Vec::new()
+            } else {
+                vec![official]
+            },
+        };
+    }
+    if source == "github" {
+        return UpdateSource {
+            key: "github".into(),
+            urls: if github.is_empty() {
+                Vec::new()
+            } else {
+                vec![github]
+            },
+        };
+    }
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    for url in [official, github] {
+        if !url.is_empty() && seen.insert(url.clone()) {
+            urls.push(url);
+        }
+    }
+    UpdateSource {
+        key: "auto".into(),
+        urls,
+    }
+}
+
+/// 工作台包只发布到主源与自定义源；GitHub 备源只同步安装包，不含工作台。
+pub(super) fn workbenchSourceUrls(data: &Path, local: &LocalUpdateInfo) -> Vec<String> {
+    let github = configuredUrl(&local.githubUrl);
+    getUpdateSource(data, local)
+        .urls
+        .into_iter()
+        .filter(|url| url != &github)
+        .collect()
+}
+
+fn downloadPageUrl(local: &LocalUpdateInfo) -> String {
+    let github = configuredUrl(&local.githubUrl);
+    if github.is_empty() {
+        return "https://codabot.app/#download".into();
+    }
+    let trimmed = github.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/releases/latest/download") {
+        return format!("{prefix}/releases/latest");
+    }
+    github
+}
+
+fn sourceError(url: &str, message: &str) -> String {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| url.to_owned());
+    format!("{host}：{message}")
+}
+
+fn validAttemptField(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?;
+    let units = text.encode_utf16().count();
+    (1..=512).contains(&units).then(|| text.to_owned())
+}
+
+fn parseAttempt(raw: &Value) -> Option<UpdateAttempt> {
+    let map = raw.as_object()?;
+    let failure = match map.get("failure") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return None,
+    };
+    Some(UpdateAttempt {
+        attemptId: validAttemptField(map.get("attemptId"))?,
+        runtimeId: validAttemptField(map.get("runtimeId"))?,
+        channel: validAttemptField(map.get("channel"))?,
+        targetVersion: validAttemptField(map.get("targetVersion"))?,
+        targetHash: validAttemptField(map.get("targetHash"))?,
+        failure,
+    })
+}
+
+async fn writeAttempt(
+    control: &Control,
+    language: &str,
+    payload: Value,
+) -> Result<(), super::BackendError> {
+    control
+        .relay
+        .call("updateAttempt", payload, language)
+        .await
+        .map(|_| ())
+}
+
+async fn resolveInstallFailure(
+    control: &Control,
+    local: &LocalUpdateInfo,
+    runtimeId: &str,
+    cancelledAttempt: Option<&str>,
+    applyError: Option<&str>,
+    language: &str,
+) -> Option<Value> {
+    if local.channel == "dev" {
+        return None;
+    }
+    let root = readSettingsJson(&control.data);
+    let raw = root.get("desktopUpdateAttempt")?;
+    if raw.is_null() {
+        return None;
+    }
+    let Some(attempt) = parseAttempt(raw) else {
+        let _ = writeAttempt(control, language, json!({ "action": "delete" })).await;
+        return None;
+    };
+    if cancelledAttempt.is_some_and(|id| id == attempt.attemptId) {
+        let _ = writeAttempt(
+            control,
+            language,
+            json!({ "action": "delete", "attemptId": attempt.attemptId }),
+        )
+        .await;
+        return None;
+    }
+    // ACT: 页面刷新不算重启；由进程内标识区分交接中与下一次实际启动。
+    if attempt.runtimeId == runtimeId && attempt.failure.is_none() && applyError.is_none() {
+        return None;
+    }
+    if compareVersions(&attempt.targetVersion, &attempt.targetVersion).is_none() {
+        let _ = writeAttempt(control, language, json!({ "action": "delete" })).await;
+        return None;
+    }
+    let installedNewer =
+        compareVersions(&local.version, &attempt.targetVersion) == Some(Ordering::Greater);
+    if local.channel == attempt.channel
+        && ((local.version == attempt.targetVersion && local.hash == attempt.targetHash)
+            || installedNewer)
+    {
+        let _ = writeAttempt(
+            control,
+            language,
+            json!({ "action": "delete", "attemptId": attempt.attemptId }),
+        )
+        .await;
+        return None;
+    }
+    let message = attempt
+        .failure
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| applyError.filter(|s| !s.is_empty()).map(str::to_owned))
+        .unwrap_or_else(|| {
+            "更新重启后的版本或构建号与目标不一致，请下载完整安装包重新安装。".into()
+        });
+    if attempt.failure.is_none() {
+        let mut updated = attempt.clone();
+        updated.failure = Some(message.clone());
+        let _ = writeAttempt(
+            control,
+            language,
+            json!({ "action": "set", "attempt": updated }),
+        )
+        .await;
+    }
+    Some(json!({
+        "attemptId": attempt.attemptId,
+        "targetVersion": attempt.targetVersion,
+        "targetHash": attempt.targetHash,
+        "currentVersion": local.version,
+        "currentHash": local.hash,
+        "message": message,
+        "downloadUrl": downloadPageUrl(local),
+    }))
+}
+
+async fn snapshot(control: &Control, language: &str) -> Value {
+    let local = control.shell.updateInfo();
+    let source = getUpdateSource(&control.data, &local);
+    let canUpdate = !local.manualUpdate && !local.unavailable && local.channel != "dev";
+    let manualUpdate = !canUpdate;
+    let downloadUrl = if manualUpdate {
+        Some(
+            local
+                .downloadUrl
+                .clone()
+                .unwrap_or_else(|| downloadPageUrl(&local)),
+        )
+    } else {
+        None
+    };
+
+    let (runtimeId, cancelled, applyError) = {
+        let st = control.update.state.lock();
+        let ae = if st.applyingUpdate && st.updateHandoffComplete && !st.applyError.is_empty() {
+            Some(st.applyError.clone())
+        } else {
+            None
+        };
+        (
+            st.runtimeId.clone(),
+            st.cancelledUpdateAttempt.clone(),
+            ae,
+        )
+    };
+
+    let installFailure = resolveInstallFailure(
+        control,
+        &local,
+        &runtimeId,
+        cancelled.as_deref(),
+        applyError.as_deref(),
+        language,
+    )
+    .await;
+
+    let mut st = control.update.state.lock();
+    if applyError.is_some() {
+        st.applyingUpdate = false;
+    }
+    let validUpdate = st.checkedSource.as_deref() == Some(source.key.as_str());
+    let target = st.target.as_ref();
+    let fallbackError = if st.lastSource.as_deref() == Some(source.key.as_str()) {
+        if !st.updateError.is_empty() {
+            st.updateError.clone()
+        } else if validUpdate && !st.applyError.is_empty() {
+            st.applyError.clone()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let error = installFailure
+        .as_ref()
+        .and_then(|f| f.get("message").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or(fallbackError);
+    let hasInstallFailure = installFailure.is_some();
+
+    let mut out = json!({
+        "version": local.version,
+        "channel": local.channel,
+        "hash": local.hash,
+        "latestVersion": if validUpdate { target.map_or("", |t| t.version.as_str()) } else { "" },
+        "latestHash": if validUpdate { target.map_or("", |t| t.hash.as_str()) } else { "" },
+        "error": error,
+        "updateAvailable": !hasInstallFailure && validUpdate && target.is_some_and(|t| t.updateAvailable),
+        "updateReady": !hasInstallFailure && canUpdate && validUpdate && target.is_some_and(|t| t.updateReady),
+        "updating": st.downloadingUpdate || st.applyingUpdate,
+        "canUpdate": canUpdate,
+        "manualUpdate": manualUpdate,
+    });
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(failure) = installFailure {
+            obj.insert("installFailure".into(), failure);
+        }
+        if let Some(url) = downloadUrl {
+            obj.insert("downloadUrl".into(), Value::String(url));
+        }
+        if st.downloadingUpdate && validUpdate
+            && let Some(progress) = &st.updateProgress
+            && let Ok(val) = serde_json::to_value(progress)
+        {
+            obj.insert("updateProgress".into(), val);
+        }
+    }
+    out
+}
+
+fn assertNotDowngrade(local: &LocalUpdateInfo, version: &str) -> Result<(), UpdateFault> {
+    if version.is_empty() {
+        return Ok(());
+    }
+    if compareVersions(version, &local.version) == Some(Ordering::Less) {
+        return Err(UpdateFault {
+            message: format!(
+                "更新源版本 {version} 早于当前版本 {}，已阻止降级",
+                local.version
+            ),
+            status: 409,
+            localFailure: false,
+        });
+    }
+    Ok(())
+}
+
+fn faultToFail(fault: UpdateFault) -> Fail {
+    let status = StatusCode::from_u16(fault.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    let message = if status.is_server_error() {
+        "服务暂时不可用，请稍后再试".into()
+    } else {
+        fault.message
+    };
+    TurnError::new(status, message).into()
+}
+
+fn aggregateFailures(failures: &[(String, UpdateFault)]) -> Fail {
+    let statuses: Vec<u16> = failures.iter().map(|(_, f)| f.status).collect();
+    let status = if !statuses.is_empty() && statuses.iter().all(|&s| s == 400) {
+        400
+    } else if statuses.contains(&409) {
+        409
+    } else if statuses.contains(&502) {
+        502
+    } else {
+        503
+    };
+    let message = if status >= 500 {
+        "服务暂时不可用，请稍后再试".to_owned()
+    } else {
+        failures
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .collect::<Vec<_>>()
+            .join("；")
+    };
+    TurnError::new(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+        message,
+    )
+    .into()
+}
+
+/// 在 HTTP 200 响应体完全发送后再触发外壳更新交接；连接中断未写完则取消交接。
+struct ApplyGuard {
+    sentAll: bool,
+    handoffId: Option<String>,
+    shell: Arc<dyn Shell>,
+}
+
+impl Drop for ApplyGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.handoffId.take() {
+            self.shell.finishUpdateApply(id, self.sentAll);
+        }
+    }
+}
+
+fn applyResponseBody(payload: Vec<u8>, handoffId: String, shell: Arc<dyn Shell>) -> Body {
+    let guard = ApplyGuard {
+        sentAll: false,
+        handoffId: Some(handoffId),
+        shell,
+    };
+    let stream = futures_util::stream::unfold(
+        (Some(Bytes::from(payload)), guard),
+        |(chunk, mut guard)| async move {
+            if let Some(bytes) = chunk {
+                Some((Ok::<Bytes, std::convert::Infallible>(bytes), (None, guard)))
+            } else {
+                guard.sentAll = true;
+                drop(guard);
+                None
+            }
+        },
+    );
+    Body::from_stream(stream)
+}
+
+/// 防止客户端中途断连取消 future 时更新互斥位永久卡住。
+struct BusyGuard {
+    manager: Arc<UpdateManager>,
+    kind: BusyKind,
+    active: bool,
+}
+
+#[derive(Clone, Copy)]
+enum BusyKind {
+    Checking,
+    Downloading,
+    Applying,
+}
+
+impl BusyGuard {
+    fn new(manager: Arc<UpdateManager>, kind: BusyKind) -> Self {
+        Self {
+            manager,
+            kind,
+            active: true,
+        }
+    }
+    fn defuse(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut st = self.manager.state.lock();
+        match self.kind {
+            BusyKind::Checking => st.checkingUpdate = false,
+            BusyKind::Downloading => {
+                st.downloadingUpdate = false;
+                st.updateProgress = None;
+            }
+            BusyKind::Applying => st.applyingUpdate = false,
+        }
+    }
+}
+
+async fn handleCheck(control: &Control, parts: &Parts, language: &str) -> Result<Out, Fail> {
+    let query = queryMap(parts);
+    let silent = match query.get("silent") {
+        None => false,
+        Some(Value::String(s)) if s == "1" => true,
+        Some(_) => return Err(invalidField("silent")),
+    };
+    let local = control.shell.updateInfo();
+    let source = getUpdateSource(&control.data, &local);
+    {
+        let mut st = control.update.state.lock();
+        if st.checkingUpdate || st.downloadingUpdate || st.applyingUpdate {
+            return Err(
+                TurnError::new(StatusCode::CONFLICT, "更新操作正在执行，请稍后再试。").into(),
+            );
+        }
+        st.checkingUpdate = true;
+        if !silent {
+            st.updateError.clear();
+        }
+        st.checkedSource = None;
+        st.target = None;
+        st.release = None;
+        st.applyError.clear();
+        st.lastSource = Some(source.key.clone());
+    }
+    let _busy = BusyGuard::new(control.update.clone(), BusyKind::Checking);
+
+    let finishError = |message: String| {
+        let mut st = control.update.state.lock();
+        if !silent {
+            st.updateError = message;
+        }
+        st.checkingUpdate = false;
+    };
+
+    if local.unavailable || local.channel == "dev" {
+        finishError("此驗證版未啟用更新".into());
+        return Ok(Out::Data(snapshot(control, language).await));
+    }
+    if source.urls.is_empty() {
+        finishError("此客户端未配置所选更新源，请切换更新源或下载完整安装包。".into());
+        return Ok(Out::Data(snapshot(control, language).await));
+    }
+
+    let mut errors = Vec::new();
+    // ACT: 自动选择按主源、GitHub 顺序取第一个可用的源，不比较各源版本高低。
+    for url in &source.urls {
+        match control.shell.updateCheck(url.clone()).await {
+            Ok(target) => match assertNotDowngrade(&local, &target.version) {
+                Ok(()) => {
+                    let release = target.updateAvailable.then(|| VerifiedTarget {
+                        baseUrl: url.clone(),
+                        version: target.version.clone(),
+                        hash: target.hash.clone(),
+                        tarSha256: target.tarSha256.clone(),
+                    });
+                    {
+                        let mut st = control.update.state.lock();
+                        st.target = Some(target);
+                        st.release = release;
+                        st.checkedSource = Some(source.key.clone());
+                        st.updateError.clear();
+                        st.checkingUpdate = false;
+                    }
+                    return Ok(Out::Data(snapshot(control, language).await));
+                }
+                Err(fault) => {
+                    errors.push(if source.urls.len() > 1 {
+                        sourceError(url, &fault.message)
+                    } else {
+                        fault.message
+                    });
+                }
+            },
+            Err(fault) => {
+                errors.push(if source.urls.len() > 1 {
+                    sourceError(url, &fault.message)
+                } else {
+                    fault.message
+                });
+            }
+        }
+    }
+    finishError(errors.join("；"));
+    Ok(Out::Data(snapshot(control, language).await))
+}
+
+async fn handleDownload(control: &Control, language: &str) -> Result<Out, Fail> {
+    let local = control.shell.updateInfo();
+    let canUpdate = !local.manualUpdate && !local.unavailable && local.channel != "dev";
+    if !canUpdate {
+        return Err(TurnError::bad("当前客户端不支持应用内更新，请下载安装包。").into());
+    }
+    let source = getUpdateSource(&control.data, &local);
+    let targetRelease = {
+        let mut st = control.update.state.lock();
+        if st.checkingUpdate || st.downloadingUpdate || st.applyingUpdate {
+            return Err(
+                TurnError::new(StatusCode::CONFLICT, "更新操作正在执行，请稍后再试。").into(),
+            );
+        }
+        if st.checkedSource.as_deref() != Some(source.key.as_str()) {
+            return Err(TurnError::bad("更新源已切换，请重新检查更新。").into());
+        }
+        let Some(release) = st.release.clone() else {
+            return Err(TurnError::bad("请先检查并确认有可用更新。").into());
+        };
+        if !st.target.as_ref().is_some_and(|t| t.updateAvailable) {
+            return Err(TurnError::bad("请先检查并确认有可用更新。").into());
+        }
+        st.downloadingUpdate = true;
+        st.updateError.clear();
+        st.updateProgress = Some(ProgressSnapshot {
+            phase: "downloading",
+            received: 0,
+            total: None,
+        });
+        release
+    };
+    let _busy = BusyGuard::new(control.update.clone(), BusyKind::Downloading);
+
+    let mut urls = vec![targetRelease.baseUrl.clone()];
+    for url in &source.urls {
+        if url != &targetRelease.baseUrl {
+            urls.push(url.clone());
+        }
+    }
+
+    let manager = control.update.clone();
+    let onProgress: Arc<dyn Fn(UpdateProgressEvent) + Send + Sync> = Arc::new(move |event| {
+        let mut st = manager.state.lock();
+        match event {
+            UpdateProgressEvent::Downloading { received, total } => {
+                st.updateProgress = Some(ProgressSnapshot {
+                    phase: "downloading",
+                    received,
+                    total: total.filter(|&n| n > 0),
+                });
+            }
+            UpdateProgressEvent::Preparing => {
+                let received = st.updateProgress.as_ref().map_or(0, |p| p.received);
+                let total = st.updateProgress.as_ref().and_then(|p| p.total);
+                st.updateProgress = Some(ProgressSnapshot {
+                    phase: "preparing",
+                    received,
+                    total,
+                });
+            }
+        }
+    });
+
+    let mut failures: Vec<(String, UpdateFault)> = Vec::new();
+    let mut currentRelease = targetRelease.clone();
+
+    for url in &urls {
+        let step = async {
+            if url != &targetRelease.baseUrl {
+                let checked = control.shell.updateCheck(url.clone()).await?;
+                assertNotDowngrade(&local, &checked.version)?;
+                if !checked.updateAvailable
+                    || checked.version != targetRelease.version
+                    || checked.hash != targetRelease.hash
+                    || checked.tarSha256 != targetRelease.tarSha256
+                {
+                    return Err(UpdateFault {
+                        message: "该源的更新与已检查的版本不一致".into(),
+                        status: 409,
+                        localFailure: false,
+                    });
+                }
+                currentRelease = VerifiedTarget {
+                    baseUrl: url.clone(),
+                    version: checked.version,
+                    hash: checked.hash,
+                    tarSha256: checked.tarSha256,
+                };
+            }
+            let downloaded = control
+                .shell
+                .updateDownload(url.clone(), onProgress.clone())
+                .await?;
+            if !downloaded.updateReady {
+                return Err(UpdateFault {
+                    message: "更新包尚未准备完成，请重试。".into(),
+                    status: 503,
+                    localFailure: false,
+                });
+            }
+            assertNotDowngrade(&local, &downloaded.version)?;
+            if downloaded.version != currentRelease.version
+                || downloaded.hash != currentRelease.hash
+            {
+                return Err(UpdateFault {
+                    message: "更新包与已验证的签名不一致，请重新检查更新。".into(),
+                    status: 409,
+                    localFailure: false,
+                });
+            }
+            let verified = control
+                .shell
+                .updateVerify(url.clone(), currentRelease.tarSha256.clone())
+                .await?;
+            Ok::<UpdateTarget, UpdateFault>(verified)
+        }
+        .await;
+
+        match step {
+            Ok(verified) => {
+                {
+                    let mut st = control.update.state.lock();
+                    st.target = Some(verified);
+                    st.release = Some(currentRelease);
+                    st.checkedSource = Some(source.key.clone());
+                    st.downloadingUpdate = false;
+                    st.updateProgress = None;
+                }
+                return Ok(Out::Data(snapshot(control, language).await));
+            }
+            Err(fault) => {
+                if fault.localFailure {
+                    let mut st = control.update.state.lock();
+                    st.checkedSource = None;
+                    st.updateError = fault.message.clone();
+                    st.downloadingUpdate = false;
+                    st.updateProgress = None;
+                    return Err(faultToFail(fault));
+                }
+                let formatted = if urls.len() > 1 {
+                    sourceError(url, &fault.message)
+                } else {
+                    fault.message.clone()
+                };
+                failures.push((formatted, fault));
+            }
+        }
+    }
+
+    {
+        let mut st = control.update.state.lock();
+        st.checkedSource = None;
+        st.updateError = failures
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .collect::<Vec<_>>()
+            .join("；");
+        st.downloadingUpdate = false;
+        st.updateProgress = None;
+    }
+    Err(aggregateFailures(&failures))
+}
+
+async fn handleApply(control: &Control, language: &str) -> Result<Out, Fail> {
+    let local = control.shell.updateInfo();
+    let canUpdate = !local.manualUpdate && !local.unavailable && local.channel != "dev";
+    if !canUpdate {
+        return Err(TurnError::bad("当前客户端不支持应用内更新，请下载安装包。").into());
+    }
+    let source = getUpdateSource(&control.data, &local);
+    let (release, runtimeId) = {
+        let mut st = control.update.state.lock();
+        if st.checkingUpdate || st.downloadingUpdate || st.applyingUpdate {
+            return Err(
+                TurnError::new(StatusCode::CONFLICT, "更新操作正在执行，请稍后再试。").into(),
+            );
+        }
+        if st.checkedSource.as_deref() != Some(source.key.as_str()) {
+            return Err(TurnError::bad("更新源已切换，请重新检查更新。").into());
+        }
+        let Some(release) = st.release.clone() else {
+            return Err(TurnError::bad("请先下载更新。").into());
+        };
+        if !st.target.as_ref().is_some_and(|t| t.updateReady) {
+            return Err(TurnError::bad("请先下载更新。").into());
+        }
+        st.applyingUpdate = true;
+        st.updateHandoffComplete = false;
+        st.updateError.clear();
+        st.applyError.clear();
+        (release, st.runtimeId.clone())
+    };
+    let mut busy = BusyGuard::new(control.update.clone(), BusyKind::Applying);
+
+    let attemptId = Uuid::new_v4().to_string();
+    let mut attemptRecorded = false;
+    let applyResult = async {
+        assertNotDowngrade(&local, &release.version).map_err(faultToFail)?;
+        let verified = control
+            .shell
+            .updateVerify(release.baseUrl.clone(), release.tarSha256.clone())
+            .await
+            .map_err(|fault| {
+                control.update.state.lock().checkedSource = None;
+                faultToFail(fault)
+            })?;
+        if verified.version.is_empty() || verified.hash.is_empty() {
+            return Err(TurnError::new(
+                StatusCode::CONFLICT,
+                "更新包缺少目标版本或构建号，请重新下载。",
+            )
+            .into());
+        }
+        let attempt = UpdateAttempt {
+            attemptId: attemptId.clone(),
+            runtimeId,
+            channel: local.channel.clone(),
+            targetVersion: verified.version,
+            targetHash: verified.hash,
+            failure: None,
+        };
+        // 交接后宿主会退出，必须先在应用目录外记录安装目标。
+        writeAttempt(
+            control,
+            language,
+            json!({ "action": "set", "attempt": attempt }),
+        )
+        .await
+        .map_err(|e| -> Fail {
+            TurnError {
+                status: StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                message: e.message,
+                code: e.code,
+            }
+            .into()
+        })?;
+        attemptRecorded = true;
+
+        let manager = control.update.clone();
+        let onHandoffFailed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let mut st = manager.state.lock();
+            // 与旧处理器一致：保留 applyingUpdate，由下一次 snapshot 记录失败原因并复位。
+            st.applyError = "更新交接取消，未退出外殼".into();
+        });
+
+        let handoffId = control
+            .shell
+            .updateApply(release.baseUrl.clone(), onHandoffFailed)
+            .await
+            .map_err(faultToFail)?;
+        Ok::<String, Fail>(handoffId)
+    }
+    .await;
+
+    match applyResult {
+        Ok(handoffId) => {
+            // ACT: 成功后宿主即将退出，保持互斥直到进程结束。
+            busy.defuse();
+            control.update.state.lock().updateHandoffComplete = true;
+            let data = snapshot(control, language).await;
+            let message =
+                crate::dispatch::LocaleService::translate(&crate::desktop::Language, language, "成功");
+            let payload = serde_json::to_vec(&json!({
+                "code": 200,
+                "data": data,
+                "message": message,
+            }))
+            .map_err(|_| super::unavailable())?;
+            let len = payload.len();
+            let body = applyResponseBody(payload, handoffId, control.shell.clone());
+            let mut response = Response::new(body);
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+            Ok(Out::Raw(response))
+        }
+        Err(fail) => {
+            {
+                let mut st = control.update.state.lock();
+                st.updateError = fail.error.message.clone();
+                if attemptRecorded {
+                    st.cancelledUpdateAttempt = Some(attemptId.clone());
+                }
+                st.applyingUpdate = false;
+            }
+            if attemptRecorded {
+                // ACT: 短暂写锁仅重试一次，后续查询可补清理；退出前仍不可写时无法跨进程确认取消。
+                for retry in 0..2 {
+                    if writeAttempt(
+                        control,
+                        language,
+                        json!({ "action": "delete", "attemptId": attemptId }),
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        break;
+                    }
+                    if retry == 0 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+            Err(fail)
+        }
+    }
+}
+
+pub(super) async fn handle(
+    op: Op,
+    control: &Control,
+    caller: &Caller,
+    parts: &Parts,
+) -> Result<Out, Fail> {
+    match op {
+        Op::Snapshot => Ok(Out::Data(snapshot(control, &caller.language).await)),
+        Op::Check => {
+            guard::desktopPost(caller)?;
+            handleCheck(control, parts, &caller.language).await
+        }
+        Op::Download => {
+            guard::desktopPost(caller)?;
+            handleDownload(control, &caller.language).await
+        }
+        Op::Apply => {
+            guard::desktopPost(caller)?;
+            handleApply(control, &caller.language).await
+        }
+    }
+}
