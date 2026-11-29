@@ -312,12 +312,13 @@ async fn assemble(
             mobile: false,
             accountScope: None,
         });
-        let workspaceAccess =
-            (hasWorkspace && !input.profile.restricted()).then(|| WorkspaceAccess {
-                files: files.clone(),
-                policy: filePolicy.clone(),
-                vision: input.model.description().vision,
-            });
+        // 受限会话对内置 workspace 仍须放行只读文件工具（WorkspaceFiles 自身按 FileGrant.restricted 约束边界）；
+        // 服务桥（assets / pluginBuilder 等）在 coda_host 与 TurnService 两处均按 restricted 拒绝。
+        let workspaceAccess = hasWorkspace.then(|| WorkspaceAccess {
+            files: files.clone(),
+            policy: filePolicy.clone(),
+            vision: input.model.description().vision,
+        });
         for plugin in &discovered.native {
             let executor: Arc<dyn ApprovedExecutor> = runtime.executor(
                 plugin,
