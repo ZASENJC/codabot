@@ -61,6 +61,7 @@ const {
   relayAgent,
   lanTls,
   nativeLink,
+  nativeMedia,
   providerProxyUrl,
   providerProxyToken,
   internalAuthToken,
@@ -83,6 +84,7 @@ if (
   || (relayAgent !== undefined && relayAgent !== 0 && relayAgent !== 1)
   || (lanTls !== 0 && lanTls !== 1)
   || (nativeLink !== undefined && nativeLink !== 0 && nativeLink !== 1)
+  || (nativeMedia !== undefined && nativeMedia !== 0 && nativeMedia !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
   || typeof internalAuthToken !== "string" || internalAuthToken.length < 32
@@ -95,6 +97,7 @@ const accountVaultEnabled = accountVault === 1;
 const relayAgentEnabled = relayAgent === 1;
 const lanTlsEnabled = lanTls === 1;
 const nativeLinkEnabled = nativeLink === 1;
+const nativeMediaEnabled = nativeMedia === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
@@ -189,6 +192,10 @@ const { createApp } = await import("@coda/server/app");
 if (nativeLinkEnabled) {
   const { setNativeLinkManaged } = await import("@coda/server/mobileLink");
   setNativeLinkManaged(true);
+}
+if (nativeMediaEnabled) {
+  const { attachNativeMediaAuthority } = await import("@coda/server/mediaAuthority");
+  attachNativeMediaAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 }
 const app = await createApp({
   nativeRoutes: nativeRoutes(providerProxyUrl, providerProxyToken, relayControlToken),
