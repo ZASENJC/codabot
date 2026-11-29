@@ -36,9 +36,7 @@ use crate::{
 };
 use axum::http::{Method, StatusCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use coda_core::storage::{
-    FileKind, LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue, renameExclusivePath,
-};
+use coda_core::storage::{FileKind, LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -670,14 +668,17 @@ async fn handleMove(control: &Control, caller: &Caller, input: &Map<String, Valu
             if isMain {
                 return Err(badRequest("不能移动主文件"));
             }
-            let (dstDir, dstRel) = resolveNewFileRel(&data, &resolved, &targetPath, scope)?;
-            let srcAbs = srcDir.join(&srcRel);
-            let dstAbs = dstDir.join(&dstRel);
-            renameExclusivePath(&srcAbs, &dstAbs).map_err(|err| {
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
+            let (_dstDir, dstRel) = resolveNewFileRel(&data, &resolved, &targetPath, scope)?;
+            let scoped = ScopedFiles::openUnleasedScoped(&srcDir, scope)
+                .map_err(|e| fail(StatusCode::from_u16(e.status()).unwrap_or(StatusCode::FORBIDDEN), e.to_string()))?;
+            scoped.moveEntry(&srcRel, &dstRel, true).map_err(|e| {
+                if e.code() == "EEXIST" {
                     fail(StatusCode::CONFLICT, "已存在同名文件或目录")
                 } else {
-                    fail(StatusCode::INTERNAL_SERVER_ERROR, format!("移动文件失败：{err}"))
+                    fail(
+                        StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        e.to_string(),
+                    )
                 }
             })?;
             Ok(())
