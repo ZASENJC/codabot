@@ -491,7 +491,8 @@ impl Native {
         let nativeRegistry = cfg!(debug_assertions)
             && std::env::var(coda_runtime::registry::switchVariable)
                 .is_ok_and(|value| value == "1");
-        let pageControl = nativeRegistry.then(coda_runtime::registry::control::PageControl::new);
+        let pageControl =
+            (nativeRegistry || nativeMcpAdmin).then(coda_runtime::registry::control::PageControl::new);
         let (routes, desktopHost) = coda_runtime::desktop::routesWithRegistry(
             roots.data.clone(),
             roots.bots.clone(),
@@ -503,16 +504,31 @@ impl Native {
             memory.clone(),
             mcpClients.clone(),
             plugins.clone(),
-            pageControl.clone(),
+            nativeRegistry.then(|| pageControl.clone()).flatten(),
         )
         .map_err(io::Error::other)?;
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
             &roots.data,
         )));
+        let stdioCommand = layout
+            .bun
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "bun".into());
+        let stdioEntry = Some((
+            stdioCommand,
+            if cfg!(debug_assertions) {
+                layout.install.join("packages/mcp/src/stdio.ts")
+            } else {
+                assets.join("mcp/stdio.js")
+            },
+        ));
         // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`；N3-C 开启时直接用原生注册取代 `BunSource`。
         let nativeMcp = cfg!(debug_assertions)
             && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
-        let mcp = if let Some(control) = pageControl {
+        let mcp = if nativeRegistry
+            && let Some(control) = pageControl.clone()
+        {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
                 roots.bots.clone(),
@@ -523,19 +539,6 @@ impl Native {
                 plugins.clone(),
                 desktopHost,
             );
-            let stdioCommand = layout
-                .bun
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "bun".into());
-            let stdioEntry = Some((
-                stdioCommand,
-                if cfg!(debug_assertions) {
-                    layout.install.join("packages/mcp/src/stdio.ts")
-                } else {
-                    assets.join("mcp/stdio.js")
-                },
-            ));
             let selected = device.clone();
             let host = McpHost::startWithSource(
                 tauri::async_runtime::handle().inner(),
@@ -549,9 +552,11 @@ impl Native {
             Some(Arc::new(host))
         } else if nativeMcp {
             let selected = device.clone();
-            let host = McpHost::start(
+            let host = McpHost::startWithControl(
                 tauri::async_runtime::handle().inner(),
                 roots.data.clone(),
+                pageControl.clone(),
+                stdioEntry,
                 move || *selected.read() == ExecutionDevice::Local,
             )
             .map_err(io::Error::other)?;
@@ -648,6 +653,9 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
+        if let Some(control) = pageControl {
+            controlCore.setMcpControl(control);
+        }
         if nativeMcpAdmin {
             controlCore.setNativeMcpAdmin(true);
         }

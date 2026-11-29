@@ -68,6 +68,10 @@ impl Op {
 pub trait SettingsBackend: Send + Sync {
     async fn reloadMcp(&self, language: &str) -> Result<(), BackendError>;
     async fn indexMemories(&self, language: &str) -> Result<(), BackendError>;
+    /// N4-H2 仅开开关而未启用原生 `McpHost` 时，读取 Bun 侧独立 MCP 监听状态；Bun 不在时返回 `None`。
+    async fn mcpRuntime(&self) -> Option<Value> {
+        None
+    }
 }
 
 /// ACT: 经 Bun 的私有回环入口（`/_control/native/settings/*`）重载 Bun 侧 MCP 服务并触发后台记忆向量补齐。
@@ -93,9 +97,9 @@ impl BunSettings {
         })
     }
 
-    async fn call(&self, op: &str, language: &str) -> Result<(), BackendError> {
+    async fn callValue(&self, op: &str, language: &str) -> Result<Option<Value>, BackendError> {
         let Some((port, token)) = self.upstream.get().and_then(GatewayUpstream::endpoint) else {
-            return Ok(());
+            return Ok(None);
         };
         let unavailable = || BackendError {
             status: 503,
@@ -122,7 +126,7 @@ impl BunSettings {
         let bytes = response.bytes().await.map_err(|_| unavailable())?;
         let envelope: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
         if envelope["ok"] == Value::Bool(true) {
-            return Ok(());
+            return Ok(Some(envelope["value"].clone()));
         }
         Err(BackendError {
             status: envelope["status"].as_u64().map_or(503, |s| s as u16),
@@ -133,6 +137,10 @@ impl BunSettings {
             code: envelope["code"].as_str().map(str::to_owned),
         })
     }
+
+    async fn call(&self, op: &str, language: &str) -> Result<(), BackendError> {
+        self.callValue(op, language).await.map(|_| ())
+    }
 }
 
 #[async_trait]
@@ -142,6 +150,9 @@ impl SettingsBackend for BunSettings {
     }
     async fn indexMemories(&self, language: &str) -> Result<(), BackendError> {
         self.call("indexMemories", language).await
+    }
+    async fn mcpRuntime(&self) -> Option<Value> {
+        self.callValue("mcpRuntime", "zh-CN").await.ok().flatten()
     }
 }
 
@@ -299,9 +310,11 @@ async fn saveSettings(
     .map_err(|_| super::unavailable())?
     .map_err(storeFail)?;
 
-    // 写成功后按旧时点对账：原生 mcpServer / mcpClients（若开关开启）+ Bun MCP 运行时。
+    // 写成功后按旧时点对账：原生 mcpServer / mcpAccess / mcpClients（若开关开启）+ Bun MCP 运行时。
     if let Some(mcpServer) = &control.mcpServer {
         mcpServer.reconcile().await;
+    } else if let Some(access) = control.mcpAccess.get() {
+        access.current();
     }
     if let Some(mcpClients) = &control.mcpClients {
         mcpClients.reconcile().await.map_err(|err| -> Fail {
