@@ -309,6 +309,21 @@ impl ToolCatalog {
                 return Err(PluginError::new(500, "PLUGIN_LOAD_FAILED", error));
             }
         }
+        // 非发行身份的包（含被改写的内置包）不能提供保留工具名。保护不变，但只让这一个插件不可用，
+        // 其余工具照常装配；整个目录出错会让该轮所有对话以 503 结束，且日志没有任何线索。
+        let mut rejected = HashSet::new();
+        for item in &self.tools {
+            if let Source::Plugin(plugin) = &item.source
+                && let Some(PluginState::Ready { builtin, .. }) = self.plugins.get(plugin)
+                && checkSource(item.name(), builtin.then_some(plugin.as_str()), rules).is_err()
+                && rejected.insert(plugin)
+            {
+                eprintln!(
+                    "插件「{plugin}」不是受信发行身份却提供了保留工具名「{}」（内置插件被改写？），本插件暂不可用",
+                    item.name()
+                );
+            }
+        }
         let mut tools = Vec::new();
         let mut firstPlugin = HashSet::new();
         for item in &self.tools {
@@ -316,6 +331,9 @@ impl ToolCatalog {
             let mut prompt = None;
             let visible = match &item.source {
                 Source::Plugin(plugin) => {
+                    if rejected.contains(plugin) {
+                        continue;
+                    }
                     let Some(PluginState::Ready {
                         prompt: text,
                         readOnly,
