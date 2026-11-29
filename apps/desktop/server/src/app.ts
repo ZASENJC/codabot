@@ -149,6 +149,10 @@ export async function createApp({
   // bots.json 与例行任务调度收敛为 Rust 单一写者与单一时钟；同名 Bun 路由与本地写路径仅保留给 Android，N1-H/N5-C 删除。
   // N4-H2：开发构建设置 CODA_N4_NATIVE_MCP_ADMIN=1 时，13 条 routes/mcp/*（管理、状态/技能、页面控制）与 2 条 routes/browser/{input,stream}
   // 由 Rust 原生接管（同时启用 N3-A McpClients 与 SettingsStore 单一写者；页面控制与 status 另需 CODA_N3_NATIVE_REGISTRY=1，浏览器另需 CODA_N2_NATIVE_PLUGINS=1），同名 Bun 路由为缺省路径与 Android 保留。
+  // N4-G1：桌面端缺省由 Rust 原生接管全部 16 条 Work 回合与 singleAgent 路由：13 条由 N1 NativeDispatch 接管（routes/agent.ts、
+  // routes/agent/{answer,canvasResult,create,get,list,message,rename}.ts、routes/singleAgent/{answer,control,create,run,toolResult}.ts），
+  // 3 条由 ControlRoutes::Agent 接管（routes/agent/{mentionSource,skills}.ts、routes/desktop/convertHistories.ts）；
+  // 同名 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest, getAppOrigin } = await import("@/utils/mcp/control");
