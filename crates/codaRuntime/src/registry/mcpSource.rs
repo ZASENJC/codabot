@@ -610,7 +610,7 @@ impl NativeMcpSource {
                     Ok(redactSecrets(&result))
                 } else {
                     let parsed: KernelToolResult =
-                        serde_json::from_value(result).map_err(|e| e.to_string())?;
+                        crate::driver::toolResult(result).map_err(|e| e.to_string())?;
                     serde_json::to_value(redactResult(parsed)).map_err(|e| e.to_string())
                 }
             }
@@ -735,9 +735,11 @@ impl NativeMcpSource {
             mobile: false,
             accountScope: None,
         });
-        // 为内置 workspace 插件（含 read/write/edit/ls/glob/grep/downloadImage）挂上与本次 MCP
-        // 已解析目录、租约、打开文档和受保护路径一致的 WorkspaceAccess；其余插件的页面通道留给 N2-E/N3-D。
-        let workspaceAccess = if plugin.builtin && plugin.id == "workspace" {
+        // 为内置 workspace / pluginBuilder 插件挂上与本次 MCP 已解析目录、租约、打开文档和受保护路径一致的
+        // WorkspaceAccess；对外 MCP 没有主人提问通道，pluginBuilder 带非空能力的安装仍会被 CapabilityConfirmer 拒绝。
+        let workspaceAccess = if plugin.builtin
+            && matches!(plugin.id.as_str(), "workspace" | "pluginBuilder")
+        {
             let grant = FileGrant {
                 workspace: directory.to_path_buf(),
                 clientId,
@@ -811,9 +813,10 @@ impl NativeMcpSource {
             .reviewContextFor(directory)
             .map_err(|e| e.to_string())?;
         let policy = self.policy().map_err(|e| e.to_string())?;
-        let approved = makeMcpApprovedCall(policy, review, sessionId, runId, name, args, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (_approval, approved) =
+            makeMcpApprovedCall(policy, review, sessionId, runId, name, args, cancel)
+                .await
+                .map_err(|e| e.to_string())?;
         let out = executor
             .execute(approved, cancel.clone(), Arc::new(|_| {}))
             .await
@@ -944,7 +947,7 @@ impl NativeMcpSource {
             .await
             .map_err(|e| e.to_string())?;
         let policy = self.policy().map_err(|e| e.to_string())?;
-        let approved = makeMcpApprovedCall(
+        let (_approval, approved) = makeMcpApprovedCall(
             policy,
             review,
             runTarget.sessionId,
@@ -1278,7 +1281,7 @@ async fn makeMcpApprovedCall(
     name: &str,
     params: Value,
     cancel: &CancellationToken,
-) -> Result<ApprovedCall> {
+) -> Result<(TurnApproval, ApprovedCall)> {
     let target = RunTarget { sessionId, runId };
     let approval = TurnApproval::new(ApprovalOptions {
         target,
@@ -1299,5 +1302,6 @@ async fn makeMcpApprovedCall(
         .review(&call, cancel)
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    approval.take(&call).map_err(|e| anyhow!(e.to_string()))
+    let approved = approval.take(&call).map_err(|e| anyhow!(e.to_string()))?;
+    Ok((approval, approved))
 }
