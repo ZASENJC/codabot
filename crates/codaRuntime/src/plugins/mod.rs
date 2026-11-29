@@ -49,8 +49,6 @@ use std::{
 use tokio::sync::{Mutex, Semaphore};
 
 const maxPluginFileBytes: usize = 20 * 1024 * 1024;
-/// ACT: `workspace` 的文件工具由 N1-F 原生注册；v2 的 workspace 包在 N2-D 与其共用后端后再切换。
-const nativeFileTools: &str = "workspace";
 
 pub struct PluginRuntimeConfig {
     /// v2 字节的来源目录（`<id>.tool.js`）。安装、停用与卸载状态不看这里。
@@ -134,6 +132,7 @@ pub struct ReadyPlugin {
     pub instanceId: String,
     pub prompt: String,
     pub builtin: bool,
+    pub readOnly: bool,
     pub revision: String,
     pub generation: u64,
     pub tools: Vec<ToolDescriptor>,
@@ -378,6 +377,11 @@ impl PluginRuntime {
                 }
             }
         };
+        let readOnly = loaded.id == "workspace"
+            && validated
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         NativeState::Ready(Box::new(ReadyPlugin {
             id: loaded.id.clone(),
             instanceId: loaded.instanceId.clone(),
@@ -387,6 +391,7 @@ impl PluginRuntime {
                 .as_ref()
                 .map_or_else(String::new, |p| p.to_string()),
             builtin: loaded.builtin,
+            readOnly,
             revision: loaded.revision.clone(),
             generation: loaded.handle.generation(),
             tools,
@@ -639,7 +644,7 @@ fn scan(files: &ScopedFiles) -> BTreeMap<String, Stamp> {
         .filter(|entry| entry.kind == FileKind::File)
         .filter_map(|entry| {
             let id = entry.name.strip_suffix(".tool.js")?;
-            (validId(id) && id != nativeFileTools).then(|| {
+            validId(id).then(|| {
                 let stamp = Stamp {
                     size: entry.size,
                     modifiedMs: entry.modifiedMs,

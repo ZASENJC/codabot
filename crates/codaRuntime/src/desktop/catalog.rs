@@ -342,21 +342,23 @@ async fn assemble(
             metadata.insert(t.descriptor.name.to_string(), json!({"label":t.label}));
         }
     }
-    native(
-        &mut discovered.catalog,
-        Source::Plugin("workspace".into()),
-        mode.descriptors(),
-        Arc::new(FileExecutor {
-            files: files.clone(),
-            policy: filePolicy.clone(),
-            image: ImageOptions {
-                vision: input.model.description().vision,
-                ..Default::default()
-            },
-        }),
-        &mut executors,
-        &mut metadata,
-    )?;
+    if !discovered.nativeWorkspace {
+        native(
+            &mut discovered.catalog,
+            Source::Plugin("workspace".into()),
+            mode.descriptors(),
+            Arc::new(FileExecutor {
+                files: files.clone(),
+                policy: filePolicy.clone(),
+                image: ImageOptions {
+                    vision: input.model.description().vision,
+                    ..Default::default()
+                },
+            }),
+            &mut executors,
+            &mut metadata,
+        )?;
+    }
     if nativeRegistry && single.is_none() && !input.profile.chatOnly() {
         native(
             &mut discovered.catalog,
