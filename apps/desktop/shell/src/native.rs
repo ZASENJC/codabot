@@ -243,24 +243,34 @@ impl Native {
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
         let upstream = Arc::new(std::sync::OnceLock::new());
         let relayControl = RelayControlToken::default();
-        let control = ControlRoutes::new(
-            Control::new(
-                roots.data.clone(),
-                roots.bots.clone(),
-                account.clone(),
-                providers.clone(),
-                Arc::new(NativeShell {
-                    app: app.clone(),
-                    relay: relayAgent.clone(),
-                }),
-                Arc::new(
-                    BunRelay::new(upstream.clone(), relayControl.clone())
-                        .map_err(io::Error::other)?,
-                ),
+        let controlCore = Control::new(
+            roots.data.clone(),
+            roots.bots.clone(),
+            account.clone(),
+            providers.clone(),
+            Arc::new(NativeShell {
+                app: app.clone(),
+                relay: relayAgent.clone(),
+            }),
+            Arc::new(
+                BunRelay::new(upstream.clone(), relayControl.clone())
+                    .map_err(io::Error::other)?,
             ),
-            routes.clone(),
-            inner,
         );
+        let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                if cfg!(debug_assertions) {
+                    layout.install.join("packages/music/assets/lyrics")
+                } else {
+                    assets.join("lyrics")
+                }
+            });
+        controlCore.setLyricsRoot(lyricsRoot);
+        let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
         let readyApp = app.clone();
         gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
