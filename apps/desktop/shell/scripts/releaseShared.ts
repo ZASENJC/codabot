@@ -22,7 +22,20 @@ export function desktopTarget() {
 }
 export const tauriStage = () => resolve(projectDir, "build/desktop/tauri", desktopTarget());
 export const releaseArchive = (manifest: string) => manifest.replace(/update\.json$/, manifest.includes("-macos-") ? "CodaBot.app.tar.zst" : "CodaBot.tar.zst");
-export const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
+
+// 更新包布局版本，写在随包 version.json 的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
+export const bunLayout = 1;
+export const nativeLayout = 2;
+// ACT: 与 crates/codaCore/src/updateLayout.rs 的必需文件表一一对应，改一处须同步另一处；这里只验存在，类型、非空与执行位由客户端核对。
+export function layoutFiles(layoutVersion: unknown, platform: "macos" | "win" | "linux") {
+  const resources = platform === "macos" ? "Contents/Resources" : "Resources";
+  const helper = platform === "win" ? "codaUpdate.exe" : "codaUpdate";
+  if (layoutVersion === undefined || layoutVersion === bunLayout) return [`${resources}/app/sidecar.js`, `${resources}/app/${helper}`];
+  if (layoutVersion !== nativeLayout) throw new Error(`未知的更新包布局版本：${String(layoutVersion)}`);
+  const host = platform === "macos" ? "Contents/MacOS/coda-desktop" : platform === "win" ? "bin/launcher.exe" : "bin/launcher";
+  return [host, `${resources}/app/${helper}`, `${resources}/app/web/index.html`, ...(platform === "macos" ? ["Contents/Info.plist"] : [])];
+}
+export const versionPattern =/^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
 
 export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"] as const;
 export type TargetName = typeof targetNames[number];

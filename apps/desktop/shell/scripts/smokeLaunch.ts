@@ -9,7 +9,7 @@ import { file, write } from "@coda/file/bun";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { buildEnvironment, desktopTarget, releaseArchive, targets } from "./releaseShared";
+import { buildEnvironment, desktopTarget, layoutFiles, releaseArchive, targets } from "./releaseShared";
 
 const startTimeoutMs = 120_000;
 const stayUpMs = 5_000;
@@ -66,7 +66,8 @@ async function launch() {
   const { launcher, resources } = layout();
   if (!existsSync(launcher)) throw new Error(`找不到启动程序：${launcher}`);
   const built = JSON.parse(readFileSync(join(resources, "version.json"), "utf8"));
-  if (built.updateTrack !== "tauri" || !existsSync(join(resources, "app/sidecar.js"))) throw new Error("启动检查需要本次 Tauri 版应用");
+  const platform = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "win" : "linux";
+  if (built.updateTrack !== "tauri" || layoutFiles(built.layoutVersion, platform).some(path => !existsSync(join(appRoot, path)))) throw new Error("启动检查需要本次 Tauri 版应用");
   if (built.version !== version) throw new Error(`应用内版本 ${built.version} 与发布版本 ${version} 不一致`);
 
   const logs: string[] = [];

@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { createZstdDecompress } from "node:zlib";
 import type { desktopReleasePayload } from "@coda/contracts/desktop";
 import desktopConfig from "./desktopConfig";
-import { releaseArchive, targets, versionPattern } from "./releaseShared";
+import { layoutFiles, releaseArchive, targets, versionPattern } from "./releaseShared";
 import { loadSigningKey, signPayload } from "./updateSigning";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { generate: { type: "boolean" } } });
@@ -45,11 +45,10 @@ async function tarSha256(path: string, manifest: Omit<desktopReleasePayload, "ta
         callback(null, chunk);
       },
     }), createWriteStream(tar, { flags: "wx", mode: 0o600 }));
-    const resources = manifest.platform === "macos" ? "Coda Bot.app/Contents/Resources" : "CodaBot/Resources";
-    const helper = manifest.platform === "win" ? "codaUpdate.exe" : "codaUpdate";
+    const top = manifest.platform === "macos" ? "Coda Bot.app" : "CodaBot";
     const tool = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32/tar.exe") : "tar";
-    execFileSync(tool, ["-tf", "app.tar", `${resources}/app/sidecar.js`, `${resources}/app/${helper}`], { cwd: scratch });
-    const built = JSON.parse(execFileSync(tool, ["-xOf", "app.tar", `${resources}/version.json`], { cwd: scratch, encoding: "utf8", maxBuffer: 65536 }));
+    const built = JSON.parse(execFileSync(tool, ["-xOf", "app.tar", `${top}/${manifest.platform === "macos" ? "Contents/" : ""}Resources/version.json`], { cwd: scratch, encoding: "utf8", maxBuffer: 65536 }));
+    execFileSync(tool, ["-tf", "app.tar", ...layoutFiles(built.layoutVersion, manifest.platform).map(path => `${top}/${path}`)], { cwd: scratch });
     if (built.updateTrack !== "tauri" || built.identifier !== manifest.identifier || built.channel !== manifest.channel ||
         built.version !== manifest.version || built.hash !== manifest.hash) throw new Error("归档内 Tauri 版本信息与发布清单不一致");
     return digest.digest("hex");
