@@ -139,6 +139,8 @@ export async function createApp({
   // 桌面上 settings.json 的写入以 Rust 为主，本进程的 conf 变更持有同一把跨进程锁（见 utils/conf）。
   // N4-I：开发构建设置 CODA_N4_NATIVE_LINK=1 时，6 条 routes/mobileLink/* 与三路入站转发整体由 Rust NativeLink 接管，
   // 同名 Bun 路由与 utils/mobileLink 运行时为缺省路径与 Android 保留，N1-H/N5-C 清理。
+  // N4-E1：开发构建设置 CODA_N4_NATIVE_MEDIA=1 时，10 条 routes/ai/{generate,models,media/*} 与 routes/usage/daily
+  // 由 Rust 原生接管并与插件 MediaTasks 共用同一份媒体任务引擎，同名 Bun 路由为缺省路径与 Android 保留。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest } = await import("@/utils/mcp/control");
@@ -146,13 +148,14 @@ export async function createApp({
     app.use(async (req, res, next) => {
       if (!/^\/api\//i.test(req.path) || !await nativeRoutes.owns(req.method, req.path)) return next();
       // 与旧处理器一致：素材只核对页面来源（上面的 assertAssetRequest）；日文歌词词典为静态公开包，不要求工作区头；
-      // 设备连接的工作区读写与音乐路由凭设备凭据（原生侧另按来源执行配对保护与本机工作区校验），图片等标签带不了自定义头；
-      // 工作台脚本与状态读接口同理（<script>/<link> 带不了自定义头）。导入图片与克隆仍要求应用页面。
+      // 设备连接的工作区读写、音乐与 AI/媒体路由凭设备凭据（原生侧另按来源执行配对保护与本机工作区校验），图片等标签带不了自定义头；
+      // 工作台脚本与状态读接口同理（<script>/<link> 带不了自定义头）。导入图片、克隆与价格估算仍要求应用页面。
       const sharedWorkspace = isMobileLinkRequest(req) && /^\/api\/workspaces\/(check|list|projects\/|files\/(?!importimage))/i.test(req.path);
       const publicMusicLyrics = /^\/api\/ai\/music\/lyrics\//i.test(req.path);
       const sharedMusic = isMobileLinkRequest(req) && /^\/api\/ai\/music\//i.test(req.path);
+      const sharedAiMedia = isMobileLinkRequest(req) && /^\/api\/ai\/(generate|models|media\/(models|generate|tasks\/(list|status|recover|cancel)))$/i.test(req.path);
       const workbenchRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/workbench\/(files|state)$/i.test(req.path);
-      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !workbenchRead) assertAppRequest(req);
+      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !sharedAiMedia && !workbenchRead) assertAppRequest(req);
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
     });
   }
