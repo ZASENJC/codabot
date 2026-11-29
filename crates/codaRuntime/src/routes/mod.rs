@@ -9,7 +9,7 @@ mod account;
 mod avatar;
 mod compat;
 mod fetchModels;
-mod files;
+pub(crate) mod files;
 mod guard;
 mod lease;
 mod providers;
@@ -69,6 +69,11 @@ pub(crate) struct Shared<'a> {
 pub(crate) struct Fail {
     error: TurnError,
     issues: Option<Vec<String>>,
+}
+impl Fail {
+    pub(crate) fn turnError(&self) -> &TurnError {
+        &self.error
+    }
 }
 impl From<TurnError> for Fail {
     fn from(error: TurnError) -> Self {

@@ -1,5 +1,5 @@
 //! 授权后的插件工具执行器：构造受信 `Invocation`，驱动 QuickJS 实例，回收旧代结果。
-use super::services::CallScope;
+use super::services::{CallScope, WorkspaceAccess};
 use super::{CallKind, PluginRuntime, ReadyPlugin, TrustedContext};
 use crate::{
     approval::ApprovedCall,
@@ -22,6 +22,7 @@ pub struct PluginExecutor {
     plugin: ReadyPlugin,
     context: Arc<TrustedContext>,
     pages: Arc<PageInteractions>,
+    workspaceAccess: Option<WorkspaceAccess>,
 }
 
 impl PluginExecutor {
@@ -30,12 +31,14 @@ impl PluginExecutor {
         plugin: ReadyPlugin,
         context: Arc<TrustedContext>,
         pages: Arc<PageInteractions>,
+        workspaceAccess: Option<WorkspaceAccess>,
     ) -> Self {
         Self {
             runtime,
             plugin,
             context,
             pages,
+            workspaceAccess,
         }
     }
 }
@@ -80,6 +83,7 @@ impl ApprovedExecutor for PluginExecutor {
                     pages: self.pages.clone(),
                     workspace: self.context.workspace.clone(),
                     leaseClient: self.context.leaseClient.clone(),
+                    workspaceAccess: self.workspaceAccess.clone(),
                     cancel: serviceCancel.clone(),
                     ownerAsk: self.plugin.builtin
                         && self.plugin.id == "askUser"

@@ -1,6 +1,6 @@
 //! N4-B：工作区文件、素材与工程目录的原生入口（21 条）。旧实现见 Bun 的 `routes/{assets,workspaces}`。
 //! 配对设备的内部文件保护（`restrictedDeviceWorkspace`）仍在 Bun 转交前执行：配对与接力请求只经 Bun 进入。
-mod assets;
+pub(crate) mod assets;
 mod audio;
 mod clone;
 mod directories;
