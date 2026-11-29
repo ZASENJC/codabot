@@ -691,7 +691,7 @@ pub(crate) async fn handleControlRoute(
         .path()
         .strip_suffix('/')
         .unwrap_or(request.uri().path())
-        .to_owned();
+        .to_ascii_lowercase();
     let method = request.method().clone();
     let workspaceHeader = readHeader(&request, "x-coda-workspace") == Some("1");
 
@@ -713,7 +713,7 @@ pub(crate) async fn handleControlRoute(
         resp.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         resp
-    } else if access.authorize(request.headers(), true).is_none() {
+    } else if access.authorize(request.headers(), false).is_none() {
         jsonEnvelope(
             StatusCode::FORBIDDEN,
             403,

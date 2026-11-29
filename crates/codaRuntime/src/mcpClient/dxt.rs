@@ -18,7 +18,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const packageLimit: usize = 50 * 1024 * 1024;
+pub(crate) const packageLimit: usize = 50 * 1024 * 1024;
 const unpackedLimit: usize = 200 * 1024 * 1024;
 const entryLimit: usize = 20_000;
 const manifestLimit: usize = 1024 * 1024;
@@ -523,7 +523,7 @@ fn resolve(launch: &LaunchConfig, variables: &Variables) -> Result<Resolved, Mcp
 }
 
 /// 预览只检查模板与声明，不启动包内代码，也不要求此时已填写必填项。
-pub(super) fn inspect(home: &Path, fileName: &str, content: &str) -> Result<Value, McpError> {
+pub(crate) fn inspect(home: &Path, fileName: &str, content: &str) -> Result<Value, McpError> {
     let package = read(home, fileName, content)?;
     let mut variables = systemVariables(home);
     variables.insert("__dirname".into(), Variable::One(String::new()));
@@ -688,7 +688,7 @@ fn bundleRoot(data: &Path, create: bool) -> Result<Option<PathBuf>, McpError> {
     Ok(Some(root))
 }
 
-pub(super) fn remove(data: &Path, bundleId: &str) -> Result<(), McpError> {
+pub(crate) fn remove(data: &Path, bundleId: &str) -> Result<(), McpError> {
     if bundleId.len() != 36 || Uuid::parse_str(bundleId).is_err() {
         return Err(McpError::new(403, "MCP 包目录标识无效"));
     }
@@ -734,7 +734,7 @@ fn extract(directory: &Path, files: &[File]) -> io::Result<()> {
 }
 
 /// 解包到新的包目录，返回待保存的服务配置与包编号。
-pub(super) fn import(
+pub(crate) fn import(
     data: &Path,
     home: &Path,
     fileName: &str,
@@ -802,7 +802,7 @@ pub(super) fn import(
     #[cfg(not(unix))]
     let _ = executable;
     if let Err(error) = written {
-        remove(data, &bundleId)?;
+        let _ = remove(data, &bundleId);
         return Err(failed(error));
     }
     Ok(json!({"server":server.toValue(),"bundleId":bundleId}))

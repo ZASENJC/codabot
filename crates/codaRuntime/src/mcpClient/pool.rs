@@ -256,9 +256,9 @@ pub(super) struct State {
 }
 
 pub struct McpClients {
-    pub(super) data: PathBuf,
+    pub(crate) data: PathBuf,
     /// 子进程主目录与 DXT 目录变量的来源。
-    pub(super) home: PathBuf,
+    pub(crate) home: PathBuf,
     entries: Mutex<HashMap<String, Arc<Entry>>>,
     states: Mutex<HashMap<String, State>>,
     watching: AtomicBool,

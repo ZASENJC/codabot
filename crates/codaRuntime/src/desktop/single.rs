@@ -308,6 +308,18 @@ impl TemporaryDriver for DesktopHost {
         })
     }
     async fn close(&self, s: &TemporarySession) -> SingleResult<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(browser) = self.browser.get() {
+            let workspaceId = s
+                .workspaceAvailable
+                .then(|| s.cwd.to_string_lossy().into_owned());
+            browser
+                .closeOwner(&crate::executors::browser::BrowserOwner {
+                    workspaceId,
+                    ownerSessionId: s.historyId.clone(),
+                })
+                .await;
+        }
         let owner = s.browserGeneration.lock().clone();
         if let Some(owner) = owner
             && let Some(g) = self.bridge.current().filter(|g| g.id() == owner)
