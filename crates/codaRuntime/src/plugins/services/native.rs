@@ -74,7 +74,9 @@ impl NativeServices {
                 emptyArguments(&args)?;
                 catalog::list(self.model.as_ref(), self.providers.as_deref()).await
             }
-            HostServiceInputService::CompanionWindow => self.companion(&action, args).await,
+            HostServiceInputService::CompanionWindow => {
+                self.companion(context, &action, args).await
+            }
             HostServiceInputService::Media => {
                 let Some(workspace) = context.workspaceId.as_deref().map(Path::new) else {
                     return Err(forbidden("当前宿主回合未开放媒体服务"));
@@ -114,24 +116,31 @@ impl NativeServices {
 
     async fn companion(
         &self,
+        context: &ServiceContext,
         action: &str,
         args: serde_json::Map<String, Value>,
     ) -> Result<Value, HostFailure> {
+        let pluginId = &context.pluginId;
+        let instanceId = &context.instanceId;
         match action {
             "loadState" => {
                 emptyArguments(&args)?;
-                self.companion.loadState().await
+                self.companion.loadState(pluginId, instanceId).await
             }
-            "saveState" => self.companion.saveState(&stateArgument(args)?).await,
-            "open" => self.companion.open(args).await,
+            "saveState" => {
+                self.companion
+                    .saveState(pluginId, instanceId, &stateArgument(args)?)
+                    .await
+            }
+            "open" => self.companion.open(instanceId, args).await,
             "close" => {
                 emptyArguments(&args)?;
-                self.companion.close().await
+                self.companion.close(instanceId).await
             }
-            "sync" => self.companion.sync(stateArgument(args)?).await,
+            "sync" => self.companion.sync(instanceId, stateArgument(args)?).await,
             "status" => {
                 emptyArguments(&args)?;
-                self.companion.status().await
+                self.companion.status(instanceId).await
             }
             _ => Err(badRequest("无效的服务动作")),
         }
@@ -149,12 +158,10 @@ impl ServiceBridge for NativeServices {
 }
 
 impl InstanceLifecycle for NativeServices {
-    /// 桌宠插件被停用、覆盖、卸载或宿主关闭时收起悬浮页与窗口。
-    fn unloaded<'a>(&'a self, pluginId: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+    /// 任意持有悬浮页或悬浮窗口的插件实例在停用、覆盖、卸载、账号退出或宿主关闭时按实例隔离回收。
+    fn unloaded<'a>(&'a self, _: &'a str, instanceId: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if pluginId == "fishPet" {
-                let _ = self.companion.close().await;
-            }
+            let _ = self.companion.close(instanceId).await;
         })
     }
 }
