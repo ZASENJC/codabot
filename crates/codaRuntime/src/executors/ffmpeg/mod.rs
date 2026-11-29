@@ -19,8 +19,8 @@ use coda_core::{
     },
 };
 use coda_host::{
-    BoxFuture, FfmpegBridge, FfmpegContext, defaultFfmpegProbeTimeout, defaultFfmpegRunTimeout,
-    maxPendingFfmpegCalls, validateProbeArgs,
+    BoxFuture, FfmpegBridge, FfmpegContext, defaultFfmpegProbeTimeout, maxPendingFfmpegCalls,
+    validateProbeArgs,
 };
 use regex::Regex;
 use serde::Serialize;
@@ -424,7 +424,7 @@ async fn screenshots(
         let target = folder.join(name).to_string_lossy().into_owned();
         chain.addOutput(target);
         chain.frames("1");
-        chain.mapLabel(stream);
+        chain.map(stream);
         if index > 0 {
             chain.seekOutput(&(seconds[index] - seconds[0]).to_string());
         }
@@ -528,7 +528,6 @@ impl NativeFfmpegBridge {
         &self,
         context: &FfmpegContext,
         input: &HostFfmpegInput,
-        timeout: Duration,
     ) -> Result<Value, HostFailure> {
         let options = |key: &str| input.options.get(key).map(|value| &value.0);
         let steps = options("steps")
@@ -543,12 +542,13 @@ impl NativeFfmpegBridge {
         };
         if method.starts_with("available") || method.starts_with("getAvailable") {
             let programs = self.programs.programs().ok_or_else(missingFfmpeg)?;
-            return queries::capabilities(&programs.ffmpeg, &method, timeout).await;
+            return queries::capabilities(&programs.ffmpeg, &method, defaultFfmpegProbeTimeout)
+                .await;
         }
 
         let scope = self.scope(context, input)?;
         let programs = self.programs.programs().ok_or_else(missingFfmpeg)?;
-        let mut timeout = timeout;
+        let mut runTimeout = None;
         let mut source = None;
         let mut cwd = scope.root.path().to_owned();
         if let Some(settings) = options("ffmpegOptions").and_then(Value::as_object) {
@@ -558,11 +558,7 @@ impl NativeFfmpegBridge {
             if let Some(value) = settings.get("cwd").and_then(Value::as_str) {
                 cwd = scope.directory(&normalize(value, true)?)?;
             }
-            if let Some(seconds) = settings.get("timeout").and_then(Value::as_f64)
-                && seconds > 0.0
-            {
-                timeout = timeout.min(Duration::from_secs_f64(seconds.min(3600.0)));
-            }
+            runTimeout = explicitTimeout(settings.get("timeout").and_then(Value::as_f64));
         }
         let mut chain = Chain::new(source);
         for (method, args) in &steps {
@@ -593,7 +589,7 @@ impl NativeFfmpegBridge {
                 &flags,
                 Path::new(&item.source),
                 Some(&cwd),
-                timeout,
+                defaultFfmpegProbeTimeout,
             )
             .await;
         }
@@ -617,7 +613,7 @@ impl NativeFfmpegBridge {
                     &[],
                     Path::new(&first.source),
                     Some(&cwd),
-                    timeout,
+                    defaultFfmpegProbeTimeout,
                 )
                 .await?;
                 let has = |kind: &str| {
@@ -631,8 +627,16 @@ impl NativeFfmpegBridge {
                 chain.complexFilter(&[spec], None)?;
             }
             "takeScreenshots" | "thumbnail" | "thumbnails" | "screenshot" | "screenshots" => {
-                filenames =
-                    Some(screenshots(&mut chain, &scope, &args, &programs.ffprobe, timeout).await?);
+                filenames = Some(
+                    screenshots(
+                        &mut chain,
+                        &scope,
+                        &args,
+                        &programs.ffprobe,
+                        defaultFfmpegProbeTimeout,
+                    )
+                    .await?,
+                );
             }
             _ => return Err(invalid("不支持的 FFmpeg 执行方法")),
         }
@@ -657,7 +661,7 @@ impl NativeFfmpegBridge {
 
         let mut command = Command::new(&programs.ffmpeg);
         command.args(&arguments).current_dir(&cwd);
-        let output = process::run(command, 64 * 1024, timeout).await?;
+        let output = process::run(command, 64 * 1024, runTimeout).await?;
         if !output.status.success() {
             return Err(failure(
                 500,
@@ -695,19 +699,19 @@ impl FfmpegBridge for NativeFfmpegBridge {
                 .slots
                 .try_acquire()
                 .map_err(|_| failure(429, "BUSY", "FFmpeg 并发调用过多"))?;
-            let limit = match input.operation {
-                HostFfmpegInputOperation::Probe => defaultFfmpegProbeTimeout,
-                HostFfmpegInputOperation::Run => defaultFfmpegRunTimeout,
-            };
-            let work = async {
-                match input.operation {
-                    HostFfmpegInputOperation::Probe => self.probe(context, &input, limit).await,
-                    HostFfmpegInputOperation::Run => self.execute(context, &input, limit).await,
+            match input.operation {
+                HostFfmpegInputOperation::Probe => {
+                    tokio::time::timeout(
+                        defaultFfmpegProbeTimeout,
+                        self.probe(context, &input, defaultFfmpegProbeTimeout),
+                    )
+                    .await
+                    .map_err(|_| failure(504, "TIMEOUT", "FFmpeg 调用超时"))?
                 }
-            };
-            tokio::time::timeout(limit, work)
-                .await
-                .map_err(|_| failure(504, "TIMEOUT", "FFmpeg 调用超时"))?
+                // 与旧 fluent-ffmpeg 一致：运行类任务未传 timeout 或为 0 时不设外层期限，
+                // 仅保留显式 timeout、取消与丢弃回收；查询类子调用仍沿用 30 秒短期限。
+                HostFfmpegInputOperation::Run => self.execute(context, &input).await,
+            }
         })
     }
 }
@@ -731,7 +735,12 @@ pub(crate) struct RemoteEvent {
     pub args: Vec<Value>,
 }
 
-const maxExecuteTimeoutSecs: f64 = 3600.0;
+/// 与 fluent-ffmpeg 一致：未传或 0 表示不限时，显式正值按原值执行、不封顶。
+fn explicitTimeout(seconds: Option<f64>) -> Option<Duration> {
+    seconds
+        .filter(|&s| s.is_finite() && s > 0.0)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+}
 
 fn hasProtocolPrefix(raw: &str) -> bool {
     static proto: LazyLock<Regex> =
@@ -1097,18 +1106,8 @@ impl NativeFfmpegBridge {
             ))));
         }
 
-        let queryTimeout = match request.timeout {
-            Some(seconds) if seconds > 0.0 => {
-                Duration::from_secs_f64(seconds.min(maxExecuteTimeoutSecs))
-            }
-            _ => defaultFfmpegProbeTimeout,
-        };
-        let runTimeout = match request.timeout {
-            Some(seconds) if seconds > 0.0 => {
-                Duration::from_secs_f64(seconds.min(maxExecuteTimeoutSecs))
-            }
-            _ => defaultFfmpegRunTimeout,
-        };
+        let queryTimeout = defaultFfmpegProbeTimeout;
+        let runTimeout = explicitTimeout(request.timeout);
 
         if opMethod.starts_with("available") || opMethod.starts_with("getAvailable") {
             let data = tokio::select! {

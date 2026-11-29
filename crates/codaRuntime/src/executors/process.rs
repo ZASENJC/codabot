@@ -109,12 +109,13 @@ fn collect(
     receiver
 }
 
-/// 运行到退出。超过 `timeout` 返回 504；丢弃返回的 future 同样终止进程树。
+/// 运行到退出。指定 `timeout` 且超时返回 504；为 `None` 时不设运行期限，仅由退出或丢弃终止进程树。
 pub(crate) async fn run(
     mut command: Command,
     stdoutLimit: usize,
-    timeout: Duration,
+    timeout: impl Into<Option<Duration>>,
 ) -> Result<Output, HostFailure> {
+    let timeout = timeout.into();
     let spawnFailed = |_| internal("无法启动本机程序");
     let (stdoutReader, stdoutWriter) = io::pipe().map_err(spawnFailed)?;
     let (stderrReader, stderrWriter) = io::pipe().map_err(spawnFailed)?;
@@ -124,7 +125,7 @@ pub(crate) async fn run(
     let stderr = collect(stderrReader, stderrWindow);
     let started = Instant::now();
     while !child.exited().map_err(|_| internal("无法读取子进程状态"))? {
-        if started.elapsed() >= timeout {
+        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
             return Err(failure(504, "TIMEOUT", "本机程序执行超时"));
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
@@ -202,10 +203,11 @@ fn collectLines(
 }
 
 /// 流式运行子进程：实时按 `\r`/`\n` 分行回传 stderr，支持显式取消并保证退出后才返回。
+/// `timeout` 为 `None` 时不设运行期限，仅由退出、取消或断开回收。
 pub(crate) async fn runStreaming(
     mut command: Command,
     stdoutLimit: usize,
-    timeout: Duration,
+    timeout: Option<Duration>,
     cancel: CancellationToken,
     stderrLines: mpsc::UnboundedSender<String>,
 ) -> Result<Output, StreamError> {
@@ -231,7 +233,7 @@ pub(crate) async fn runStreaming(
         {
             break;
         }
-        if started.elapsed() >= timeout {
+        if timeout.is_some_and(|limit| started.elapsed() >= limit) {
             let _ = tokio::task::spawn_blocking(move || drop(child)).await;
             return Err(StreamError::Timeout);
         }
