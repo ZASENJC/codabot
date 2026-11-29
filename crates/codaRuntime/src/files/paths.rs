@@ -220,39 +220,6 @@ impl WorkspaceFiles {
         Err("路径超出已授权目录".into())
     }
 
-    /// 严格限定在当前授予工作区根内的相对路径（拒绝绝对路径、上级越界与根目录本身），
-    /// 供 `assets` 服务的 `sourcePath` 读取与 `import` 写入使用。
-    pub(super) fn resolveStrictWorkspace(&self, input: &str) -> FileResult<Target<'_>> {
-        if input.is_empty()
-            || input.encode_utf16().count() > 4096
-            || input.starts_with('/')
-            || (cfg!(windows) && input.starts_with('\\'))
-            || Path::new(input).is_absolute()
-            || input
-                .split(['/', '\\'])
-                .any(|part| part == ".." || part.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c)))
-        {
-            return Err("文件路径无效".into());
-        }
-        let parts: Vec<&str> = input
-            .split(['/', '\\'])
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect();
-        if parts.is_empty() {
-            return Err("不能修改工作区根目录".into());
-        }
-        let relative = parts.join("/");
-        let mut absolute = self.workspace.path.clone();
-        for part in parts {
-            absolute.push(part);
-        }
-        Ok(Target {
-            scope: &self.workspace.scope,
-            relative,
-            absolute,
-        })
-    }
-
     pub(super) fn resolve(&self, input: &str, write: bool, sdk: bool) -> FileResult<Target<'_>> {
         if input.encode_utf16().count() > 4096 || input.contains('\0') {
             return Err("文件路径无效".into());
