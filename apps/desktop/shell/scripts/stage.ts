@@ -2,6 +2,7 @@ import { access, constants, cp, lstat, mkdir, realpath, rm, writeAtomic } from "
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { $ } from "bun";
 import config from "./desktopConfig";
+import { bunLayout } from "./releaseShared";
 
 export default async function stage(repo: string) {
   const root = resolve(repo, "build/tauri");
@@ -46,6 +47,6 @@ export default async function stage(repo: string) {
   if (!/^[a-zA-Z0-9]{1,64}$/.test(hash)) throw new Error("桌面建置識別無效");
   await writeAtomic(resolve(root, "version.json"), JSON.stringify({
     identifier: config.app.identifier, channel: process.env.CODA_DESKTOP_BUILD_HASH ? "stable" : "dev",
-    version: config.app.version, hash, name: "CodaBot", updateTrack: "tauri", baseUrl: config.release.baseUrl,
+    version: config.app.version, hash, name: "CodaBot", updateTrack: "tauri", layoutVersion: bunLayout, baseUrl: config.release.baseUrl,
   }));
 }
