@@ -80,10 +80,6 @@ impl NativeServices {
         self.companion.setActionHandler(handler);
     }
 
-    pub(crate) fn routes(&self) -> &Arc<LoopbackRouteManager> {
-        &self.routes
-    }
-
     async fn dispatch(
         &self,
         context: &ServiceContext,

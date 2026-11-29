@@ -46,6 +46,7 @@ pub use service::{
 pub use session::{
     EmitOutcome, InstanceEventEmitter, InstanceRegistry, InstanceSession, InstanceSubscription,
 };
+pub use ws::connectTlsWss;
 
 use coda_contracts::{
     HostBrowserInputAction, HostCall, HostCapabilities, HostCapabilitiesNetworkCredentialsItem,

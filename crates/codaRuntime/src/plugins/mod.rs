@@ -13,6 +13,7 @@
 //! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
 //! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
 #![allow(non_snake_case, non_upper_case_globals)]
+pub mod background;
 mod compiler;
 mod executor;
 pub(crate) mod grant;
@@ -22,6 +23,7 @@ mod manifest;
 pub mod routes;
 pub(crate) mod services;
 
+pub use background::BackgroundPlugins;
 pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
 pub use executor::PluginExecutor;
 pub use grant::{GrantRecord, OwnerApproval};
