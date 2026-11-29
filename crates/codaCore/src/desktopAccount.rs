@@ -3707,6 +3707,206 @@ impl DesktopAccountAuthority {
             DesktopAccountError::unavailable("RELAY_TOGGLE_INVALID", serviceUnavailableMessage)
         })
     }
+
+    /// 经账号工作台受信代发受限音乐云端 JSON 动作；令牌不出本模块，路径由动作枚举固定。
+    pub async fn workbenchCloudJson(
+        &self,
+        tenant: Tenant,
+        action: WorkbenchCloudAction,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, DesktopAccountError> {
+        let payload = serde_json::to_vec(&body).map_err(|_| {
+            DesktopAccountError::unavailable("SERIALIZE_ERROR", serviceUnavailableMessage)
+        })?;
+        self.workbenchCloudRequest(
+            tenant,
+            reqwest::Method::POST,
+            action.path(),
+            &[],
+            "application/json",
+            payload,
+            Duration::from_secs(30),
+        )
+        .await
+    }
+
+    /// 经账号工作台受信代发 `PUT /api/cloud/assets/upload`；令牌不出本模块。
+    /// ACT: `coda-core` 的 reqwest 0.12 未开 `stream`，与 `handleWorkbenchProxy` 一样按 200 MiB 上限内存缓冲，
+    /// 后续统一 reqwest 特性后可改为流式上传。
+    pub async fn workbenchCloudUpload(
+        &self,
+        tenant: Tenant,
+        query: &[(&str, &str)],
+        bytes: Vec<u8>,
+    ) -> Result<serde_json::Value, DesktopAccountError> {
+        const maxUploadBytes: usize = 200 * 1024 * 1024;
+        if bytes.is_empty() || bytes.len() > maxUploadBytes {
+            return Err(DesktopAccountError::withStatus(
+                413,
+                "PAYLOAD_TOO_LARGE",
+                "文件大小超出上传限制",
+            ));
+        }
+        self.workbenchCloudRequest(
+            tenant,
+            reqwest::Method::PUT,
+            "/api/cloud/assets/upload",
+            query,
+            "application/octet-stream",
+            bytes,
+            Duration::from_secs(600),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn workbenchCloudRequest(
+        &self,
+        tenant: Tenant,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        contentType: &str,
+        payload: Vec<u8>,
+        requestTimeout: Duration,
+    ) -> Result<serde_json::Value, DesktopAccountError> {
+        let (token, _snapshot, user) = self
+            .internalAccessToken(DesktopAudience::CodaWorkbench, Some(tenant))
+            .await?;
+        let origin = self.workbenchOrigin();
+        let mut url = Url::parse(&format!("{origin}{path}")).map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_WORKBENCH_URL", serviceUnavailableMessage)
+        })?;
+        if url.origin().ascii_serialization() != origin {
+            return Err(DesktopAccountError::unavailable(
+                "INVALID_WORKBENCH_URL",
+                serviceUnavailableMessage,
+            ));
+        }
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        let deadline = tokio::time::Instant::now() + requestTimeout;
+        let dest = tokio::time::timeout_at(deadline, connectOrigin(&url))
+            .await
+            .map_err(|_| {
+                DesktopAccountError::unavailable("CLOUD_TIMEOUT", serviceUnavailableMessage)
+            })??;
+        let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+        let len = payload.len();
+        let mut req = dest
+            .client
+            .request(method, url)
+            .header(AUTHORIZATION, authHeader.as_str())
+            .header(ORIGIN, origin)
+            .header("x-coda-user", user.id.as_str())
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, contentType);
+        if contentType == "application/octet-stream" {
+            req = req.header(reqwest::header::CONTENT_LENGTH, len.to_string());
+        }
+        let resp = tokio::time::timeout_at(deadline, req.body(payload).send())
+            .await
+            .map_err(|_| {
+                DesktopAccountError::unavailable("CLOUD_TIMEOUT", serviceUnavailableMessage)
+            })?
+            .map_err(|_| {
+                DesktopAccountError::unavailable("CLOUD_FAILED", serviceUnavailableMessage)
+            })?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(DesktopAccountError::withStatus(
+                503,
+                "upstream_redirect_rejected",
+                serviceUnavailableMessage,
+            ));
+        }
+        let bytes = tokio::time::timeout_at(deadline, readResponseBytesLimited(resp, defaultBodyLimit))
+            .await
+            .map_err(|_| {
+                DesktopAccountError::unavailable("CLOUD_TIMEOUT", serviceUnavailableMessage)
+            })?
+            .map_err(|err| {
+                if err.code() == "RESPONSE_TOO_LARGE" {
+                    DesktopAccountError::withStatus(
+                        503,
+                        "upstream_response_too_large",
+                        serviceUnavailableMessage,
+                    )
+                } else {
+                    err
+                }
+            })?;
+
+        if status == 401 {
+            let hash = sha256Hex(token.as_bytes());
+            let _ = self
+                .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
+                .await;
+        }
+
+        #[derive(Deserialize)]
+        struct CloudEnvelope {
+            #[serde(default)]
+            code: Option<u16>,
+            #[serde(default)]
+            data: Option<serde_json::Value>,
+            #[serde(default)]
+            message: Option<String>,
+        }
+        let parsed = serde_json::from_slice::<CloudEnvelope>(&bytes).ok();
+        if !(200..300).contains(&status) || parsed.as_ref().and_then(|p| p.code) != Some(200) {
+            if status >= 500 {
+                return Err(DesktopAccountError::withStatus(
+                    status,
+                    "CLOUD_UPSTREAM",
+                    serviceUnavailableMessage,
+                ));
+            }
+            if (200..300).contains(&status) {
+                return Err(DesktopAccountError::badGateway(serviceUnavailableMessage));
+            }
+            let msg = parsed
+                .and_then(|p| p.message)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "云端请求未完成".to_owned());
+            return Err(DesktopAccountError::withStatus(status, "CLOUD_ERROR", msg));
+        }
+        Ok(parsed
+            .and_then(|p| p.data)
+            .unwrap_or(serde_json::Value::Null))
+    }
+}
+
+/// 受限的账号工作台云端音乐动作清单；路径固定，调用方不能传入任意 URL。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkbenchCloudAction {
+    MusicConnectionStart,
+    MusicConnectionDisconnect,
+    MusicUploadCreate,
+    MusicUploadContent,
+    MusicUploadStatus,
+    MusicUploadRemove,
+    MusicBilibiliResolve,
+    MusicBilibiliExtract,
+}
+
+impl WorkbenchCloudAction {
+    fn path(self) -> &'static str {
+        match self {
+            Self::MusicConnectionStart => "/api/cloud/music/connection/start",
+            Self::MusicConnectionDisconnect => "/api/cloud/music/connection/disconnect",
+            Self::MusicUploadCreate => "/api/cloud/music/uploads/create",
+            Self::MusicUploadContent => "/api/cloud/music/uploads/content",
+            Self::MusicUploadStatus => "/api/cloud/music/uploads/status",
+            Self::MusicUploadRemove => "/api/cloud/music/uploads/remove",
+            Self::MusicBilibiliResolve => "/api/cloud/music/bilibili/resolve",
+            Self::MusicBilibiliExtract => "/api/cloud/music/bilibili/extract",
+        }
+    }
 }
 
 #[derive(Deserialize)]

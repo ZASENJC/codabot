@@ -4,12 +4,12 @@ mod assets;
 mod audio;
 mod clone;
 mod directories;
-mod fsPath;
+pub(super) mod fsPath;
 mod importImage;
 mod openFile;
-mod outbound;
-mod pairedGuard;
-mod sendFile;
+pub(super) mod outbound;
+pub(super) mod pairedGuard;
+pub(super) mod sendFile;
 mod textSnapshot;
 mod workspaceFiles;
 
