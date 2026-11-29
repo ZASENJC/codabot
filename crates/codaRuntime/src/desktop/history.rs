@@ -42,6 +42,15 @@ impl ManagementHost for DesktopHost {
                 let file = file.ok_or_else(|| TurnError::bad("缺少会话文件"))?;
                 self.botName(file, context).map_err(turnError)?;
                 if paired {
+                    // 对齐旧 routes/agent/get.ts：配对设备首次查看未开聊 Bot 时先建立受限线程再读取。
+                    let host = self.clone();
+                    let home = workspace.clone();
+                    let sessionFile = file.to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        host.ensureRestrictedThreadSync(&home, &sessionFile)
+                    })
+                    .await
+                    .map_err(turnError)??;
                     subdir = ".agent/sessions/devices";
                 }
             } else if paired {
