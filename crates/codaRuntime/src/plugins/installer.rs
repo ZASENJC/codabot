@@ -991,6 +991,18 @@ pub async fn installToolV2(
             .map_err(InstallerError::forbidden)?;
         grant::validateUserCapabilities(&request.approvedCapabilities)
             .map_err(InstallerError::forbidden)?;
+        if !grant::isEmptyCapabilities(&dry.manifest.capabilities) {
+            let effective = grant::intersectCapabilities(
+                &dry.manifest.capabilities,
+                &request.approvedCapabilities,
+            );
+            if !request.ownerApproval.isConfirmed() || !request.ownerApproval.permits(&effective) {
+                let labels = grant::summarizeCapabilities(&dry.manifest.capabilities).join("、");
+                return Err(InstallerError::forbidden(format!(
+                    "插件“{name}”申请了宿主能力（{labels}），必须经主人逐次确认后才能安装；请通过对话内插件构建器授权确认"
+                )));
+            }
+        }
     }
 
     if cancel.is_cancelled() {
@@ -1333,7 +1345,7 @@ pub async fn installRemoteToolV2(
     .await
 }
 
-/// 卸载 v2 工具插件：卸载运行中实例、移除安装产物与授权记录，保留 `toolData/<id>` 与用户配置。
+/// 卸载工具插件（统一清理 `toolsV2` 与 `tools` 两侧产物、停用标记、授权记录与 `toolConfigs`）。
 pub async fn uninstallToolV2(
     dataRoot: &Path,
     productBundle: Option<&Path>,
@@ -1352,6 +1364,7 @@ pub async fn uninstallToolV2(
         )));
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
+    let legacyDir = dataRoot.join("tools");
     fs::create_dir_all(&toolsV2Dir)
         .map_err(|e| InstallerError::gateway(500, format!("无法访问工具目录：{e}")))?;
     let canonicalDir = dunce::canonicalize(&toolsV2Dir)
@@ -1362,39 +1375,69 @@ pub async fn uninstallToolV2(
     let pkgKey = PathKey::resolve(&canonicalDir)
         .map_err(|e| InstallerError::gateway(500, e.to_string()))?
         .joinParts(&["packages", name]);
+    let mut keys = vec![publishedKey, pkgKey];
+    if legacyDir.is_dir()
+        && let Ok(canonLegacy) = dunce::canonicalize(&legacyDir)
+        && let Ok(baseKey) = PathKey::resolve(&canonLegacy)
+    {
+        keys.push(baseKey.joinParts(&[&format!("{name}.tool.js")]));
+    }
     let scope = Uuid::new_v4().to_string();
     let _lock = WriteQueue::global()
-        .acquireLocal(
-            &[publishedKey, pkgKey],
-            LockKind::Write,
-            false,
-            Some(&scope),
-            Some(lockWait),
-        )
+        .acquireLocal(&keys, LockKind::Write, false, Some(&scope), Some(lockWait))
         .map_err(|e| InstallerError::conflict(format!("工具目录正被占用：{e}")))?;
+
+    let publishedPath = toolsV2Dir.join(format!("{name}.tool.js"));
+    let legacyPath = legacyDir.join(format!("{name}.tool.js"));
+    let v2Meta = fs::symlink_metadata(&publishedPath).ok();
+    let legacyMeta = fs::symlink_metadata(&legacyPath).ok();
+    if v2Meta.is_none() && legacyMeta.is_none() {
+        return Err(InstallerError::gateway(404, "工具不存在"));
+    }
+    if v2Meta.as_ref().is_some_and(|m| !m.is_file())
+        || legacyMeta.as_ref().is_some_and(|m| !m.is_file())
+    {
+        return Err(InstallerError::bad("工具文件无效"));
+    }
 
     if let Some(rt) = runtime {
         rt.unload(name).await;
     }
 
-    let publishedPath = toolsV2Dir.join(format!("{name}.tool.js"));
-    if publishedPath.exists() {
+    if v2Meta.is_some() {
         let _ = fs::remove_file(&publishedPath);
     }
     let pkgDir = toolsV2Dir.join("packages").join(name);
     if pkgDir.exists() {
         let _ = fs::remove_dir_all(&pkgDir);
     }
+    if legacyMeta.is_some() {
+        let _ = fs::remove_file(&legacyPath);
+    }
     let _ = fs::remove_file(toolsV2Dir.join(format!("{name}.disabled")));
+    let _ = fs::remove_file(legacyDir.join(format!("{name}.disabled")));
     let _ = grant::removeGrant(dataRoot, name);
 
     if builtin {
         let _ = writeAtomicFile(&toolsV2Dir.join(format!("{name}.removed")), b"");
+        if legacyDir.is_dir() {
+            let _ = writeAtomicFile(&legacyDir.join(format!("{name}.removed")), b"");
+        }
+    }
+    if let Ok(store) = SettingsStore::open(dataRoot) {
+        let nameOwned = name.to_owned();
+        let _ = store.updateIf(|map| {
+            let changed = map
+                .get_mut("toolConfigs")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|configs| configs.remove(&nameOwned).is_some());
+            Ok(((), changed))
+        });
     }
     Ok(())
 }
 
-/// 启用或停用工具插件；停用时立即卸载活跃实例。
+/// 启用或停用工具插件；启用时经 `PluginRuntime` 校验配置并启动实例，停用时立即撤销活跃实例。
 pub async fn setToolEnabled(
     dataRoot: &Path,
     runtime: Option<&Arc<PluginRuntime>>,
@@ -1416,15 +1459,75 @@ pub async fn setToolEnabled(
         )));
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
+    let legacyDir = dataRoot.join("tools");
     fs::create_dir_all(&toolsV2Dir)
         .map_err(|e| InstallerError::gateway(500, format!("无法访问工具目录：{e}")))?;
+    let v2Tool = toolsV2Dir.join(format!("{name}.tool.js"));
+    let legacyTool = legacyDir.join(format!("{name}.tool.js"));
+    let v2Meta = fs::symlink_metadata(&v2Tool).ok();
+    let legacyMeta = fs::symlink_metadata(&legacyTool).ok();
+    if v2Meta.is_none() && legacyMeta.is_none() {
+        return Err(InstallerError::gateway(404, "工具不存在"));
+    }
+    if v2Meta.as_ref().is_some_and(|m| !m.is_file())
+        || legacyMeta.as_ref().is_some_and(|m| !m.is_file())
+    {
+        return Err(InstallerError::bad("工具文件无效"));
+    }
+
     let disabledV2 = toolsV2Dir.join(format!("{name}.disabled"));
-    let legacyTool = dataRoot.join("tools").join(format!("{name}.tool.js"));
-    let disabledLegacy = dataRoot.join("tools").join(format!("{name}.disabled"));
+    let disabledLegacy = legacyDir.join(format!("{name}.disabled"));
+    if fs::symlink_metadata(&disabledV2)
+        .ok()
+        .is_some_and(|m| !m.is_file())
+        || fs::symlink_metadata(&disabledLegacy)
+            .ok()
+            .is_some_and(|m| !m.is_file())
+    {
+        return Err(InstallerError::conflict("工具状态文件无效"));
+    }
+
     if enabled {
+        let confValue = SettingsStore::open(dataRoot)
+            .ok()
+            .and_then(|s| s.read().ok())
+            .map(Value::Object)
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        if let Some(rt) = runtime
+            && v2Meta.is_some()
+        {
+            let saved = confValue
+                .pointer(&format!("/toolConfigs/{name}"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            rt.validateToolConfig(name, saved)
+                .await
+                .map_err(|(status, msg)| InstallerError {
+                    status: i64::from(status),
+                    message: msg,
+                })?;
+        }
+        let hadV2Disabled = disabledV2.exists();
+        let hadLegacyDisabled = disabledLegacy.exists();
         let _ = fs::remove_file(&disabledV2);
-        if legacyTool.exists() {
+        if legacyMeta.is_some() {
             let _ = fs::remove_file(&disabledLegacy);
+        }
+        if let Some(rt) = runtime
+            && v2Meta.is_some()
+            && let Err((status, msg)) = rt.ensureLoaded(name, &confValue).await
+        {
+            if hadV2Disabled {
+                let _ = writeAtomicFile(&disabledV2, b"");
+            }
+            if hadLegacyDisabled && legacyMeta.is_some() {
+                let _ = writeAtomicFile(&disabledLegacy, b"");
+            }
+            return Err(InstallerError {
+                status: i64::from(status),
+                message: msg,
+            });
         }
     } else {
         if let Some(rt) = runtime {
@@ -1432,7 +1535,7 @@ pub async fn setToolEnabled(
         }
         writeAtomicFile(&disabledV2, b"")
             .map_err(|e| InstallerError::gateway(500, format!("写入停用标记失败：{e}")))?;
-        if legacyTool.exists() {
+        if legacyMeta.is_some() {
             let _ = writeAtomicFile(&disabledLegacy, b"");
         }
     }

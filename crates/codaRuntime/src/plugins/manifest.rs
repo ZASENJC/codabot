@@ -5,13 +5,13 @@ use serde_json::{Map, Value};
 const headerPrefix: &str = "/*! codaTool:";
 const clientPrefix: &str = "/*! codaToolClient:";
 
-pub(super) struct Parsed {
+pub(crate) struct Parsed {
     pub manifest: PluginManifestV2,
     /// 送入 QuickJS 的源码：保留首行清单注释，界面组件行替换为空行以保持行号。
     pub source: String,
 }
 
-pub(super) fn parse(id: &str, bytes: &[u8]) -> Result<Parsed, String> {
+pub(crate) fn parse(id: &str, bytes: &[u8]) -> Result<Parsed, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "插件文件不是 UTF-8")?;
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
     let first = first.trim_end_matches('\r');
@@ -43,7 +43,7 @@ pub(super) fn parse(id: &str, bytes: &[u8]) -> Result<Parsed, String> {
 }
 
 /// 与 v1 `getToolConfig` 相同：清单默认值被已保存的配置逐字段覆盖。
-pub(super) fn config(manifest: &PluginManifestV2, saved: Option<&Value>) -> Map<String, Value> {
+pub(crate) fn config(manifest: &PluginManifestV2, saved: Option<&Value>) -> Map<String, Value> {
     let mut config: Map<String, Value> = manifest
         .config_rules
         .iter()

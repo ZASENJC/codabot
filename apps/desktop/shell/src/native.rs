@@ -731,6 +731,23 @@ impl Native {
         if nativeMcpAdmin {
             controlCore.setNativeMcpAdmin(true);
         }
+        // N4-H1 开发期开关：设 `CODA_N4_NATIVE_PLUGIN_ADMIN=1` 且 `CODA_N2_NATIVE_PLUGINS=1` 同时生效时
+        // 整组接管 22 条插件/节点/扩展管理路由并锁定 `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者；正式版忽略。
+        let nativePluginAdmin = nativePlugins
+            && cfg!(debug_assertions)
+            && std::env::var(coda_runtime::routes::plugins::switchVariable)
+                .is_ok_and(|value| value == "1");
+        if nativePluginAdmin {
+            settings.setPluginAdminOwned(true);
+            controlCore.setPluginAdminConfig(coda_runtime::routes::PluginAdminConfig {
+                enabled: true,
+                runtime: plugins.clone(),
+                productToolsDir: Some(assets.join("tools")),
+                v2BuiltinDir: Some(assets.join("toolsV2")),
+                nodesDir: Some(assets.join("nodes")),
+                extDir: Some(assets.join("ext")),
+            });
+        }
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
