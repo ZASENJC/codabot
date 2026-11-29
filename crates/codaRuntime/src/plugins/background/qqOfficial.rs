@@ -9,7 +9,7 @@ use crate::{
     desktop::DesktopHost,
     dispatch::NativeDispatch,
     history::HistoryDirectory,
-    plugins::{PluginRuntime, currentAccountScope},
+    plugins::{PluginRuntime, currentAccountScope, openPluginKv},
     routes::SettingsStore,
 };
 use axum::body::to_bytes;
@@ -22,7 +22,6 @@ use coda_core::{
 };
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
-use ring::digest::{Context, SHA256};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -134,36 +133,6 @@ fn nowMs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn kvScopeDir(dataRoot: &Path, profile: &str, accountScope: Option<&str>) -> PathBuf {
-    let instance = match accountScope {
-        Some(scope) => format!("qqOfficial@{scope}"),
-        None => "qqOfficial".to_owned(),
-    };
-    let mut ctx = Context::new(&SHA256);
-    for part in ["kv", profile, "qqOfficial", &instance] {
-        ctx.update(&(part.len() as u32).to_be_bytes());
-        ctx.update(part.as_bytes());
-    }
-    let mut hex = String::with_capacity(64);
-    for b in ctx.finish().as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    dataRoot.join("pluginKv").join(hex)
-}
-
-fn kvKeyFile(key: &str) -> String {
-    let mut ctx = Context::new(&SHA256);
-    ctx.update(b"key\0");
-    ctx.update(key.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for b in ctx.finish().as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    format!("{hex}.json")
 }
 
 fn deterministicUuid(parts: &[&str]) -> Uuid {
@@ -354,11 +323,21 @@ impl QqOfficialBackground {
         Ok(())
     }
 
-    /// 同步 `qqOfficial.state` 到插件实例 KV（仅非机密元数据与不透明凭据句柄）。
-    fn syncKvState(&self, meta: &QqMeta, connected: bool, phase: &str, accountScope: Option<&str>) {
-        let dir = kvScopeDir(&self.dataRoot, &self.profile, accountScope);
-        let _ = std::fs::create_dir_all(&dir);
-        let Ok(files) = ScopedFiles::openUnleased(&dir) else {
+    /// 同步 `qqOfficial.state` 到插件实例 KV（复用 `coda_host::KvStore`，仅非机密元数据与不透明凭据句柄）。
+    async fn syncKvState(
+        &self,
+        meta: &QqMeta,
+        connected: bool,
+        phase: &str,
+        accountScope: Option<&str>,
+    ) {
+        let Ok(kv) = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "qqOfficial",
+            "qqOfficial",
+            accountScope,
+        ) else {
             return;
         };
         let payload = json!({
@@ -369,13 +348,11 @@ impl QqOfficialBackground {
             "phase": phase,
             "updatedAt": nowMs(),
         });
-        if let Ok(bytes) = serde_json::to_vec(&payload) {
-            let _ = files.write(&kvKeyFile("qqOfficial.state"), &bytes, WriteMode::Atomic, None);
-        }
+        let _ = kv.setValue("qqOfficial.state", payload).await;
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn recordInboundMessage(
+    async fn recordInboundMessage(
         &self,
         accountScope: Option<&str>,
         chatType: &str,
@@ -385,16 +362,20 @@ impl QqOfficialBackground {
         messageId: &str,
         text: &str,
     ) {
-        let dir = kvScopeDir(&self.dataRoot, &self.profile, accountScope);
-        let _ = std::fs::create_dir_all(&dir);
-        let Ok(files) = ScopedFiles::openUnleased(&dir) else {
+        let Ok(kv) = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "qqOfficial",
+            "qqOfficial",
+            accountScope,
+        ) else {
             return;
         };
-        let msgFile = kvKeyFile("qqOfficial.messages");
-        let mut store = files
-            .read(&msgFile, 256 * 1024)
+        let mut store = kv
+            .getValue("qqOfficial.messages")
+            .await
             .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .flatten()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({ "items": [] }));
         let mut items = store["items"].as_array().cloned().unwrap_or_default();
@@ -413,14 +394,13 @@ impl QqOfficialBackground {
             items.drain(0..drainCount);
         }
         store["items"] = Value::Array(items);
-        if let Ok(bytes) = serde_json::to_vec(&store) {
-            let _ = files.write(&msgFile, &bytes, WriteMode::Atomic, None);
-        }
-        let contactFile = kvKeyFile("qqOfficial.contacts");
-        let mut contacts = files
-            .read(&contactFile, 128 * 1024)
+        let _ = kv.setValue("qqOfficial.messages", store).await;
+
+        let mut contacts = kv
+            .getValue("qqOfficial.contacts")
+            .await
             .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .flatten()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
         contacts[format!("{chatType}:{targetId}")] = json!({
@@ -429,9 +409,7 @@ impl QqOfficialBackground {
             "lastSender": senderName,
             "updatedAt": nowMs(),
         });
-        if let Ok(bytes) = serde_json::to_vec(&contacts) {
-            let _ = files.write(&contactFile, &bytes, WriteMode::Atomic, None);
-        }
+        let _ = kv.setValue("qqOfficial.contacts", contacts).await;
     }
 
     /// 旧版 `credentials.json` 与 `toolConfigs.qqOfficial` 迁移到 OS 钥匙串，严格核对原 `appId` 绑定。
@@ -501,7 +479,8 @@ impl QqOfficialBackground {
             lastSeq: None,
         };
         self.saveMeta(&meta)?;
-        self.syncKvState(&meta, false, "disconnected", accountScope);
+        self.syncKvState(&meta, false, "disconnected", accountScope)
+            .await;
         Ok(Some(meta))
     }
 
@@ -558,7 +537,8 @@ impl QqOfficialBackground {
                 if let Some(mut meta) = self.readMeta() {
                     meta.explicitlyStopped = true;
                     let _ = self.saveMeta(&meta);
-                    self.syncKvState(&meta, false, "disconnected", accountScope.as_deref());
+                    self.syncKvState(&meta, false, "disconnected", accountScope.as_deref())
+                        .await;
                 }
                 Ok(json!({ "connected": false, "phase": "disconnected" }))
             }
@@ -652,7 +632,8 @@ impl QqOfficialBackground {
                         st.phase = "reconnecting".into();
                         st.lastError = Some(err.message.clone());
                     }
-                    self.syncKvState(&meta, false, "reconnecting", accountScope.as_deref());
+                    self.syncKvState(&meta, false, "reconnecting", accountScope.as_deref())
+                        .await;
                 }
             }
             if cancel.is_cancelled() {
@@ -664,10 +645,13 @@ impl QqOfficialBackground {
             }
             backoffSecs = (backoffSecs * 2).min(60);
         }
-        let mut st = self.status.lock();
-        st.connected = false;
-        st.phase = "disconnected".into();
-        self.syncKvState(&meta, false, "disconnected", accountScope.as_deref());
+        {
+            let mut st = self.status.lock();
+            st.connected = false;
+            st.phase = "disconnected".into();
+        }
+        self.syncKvState(&meta, false, "disconnected", accountScope.as_deref())
+            .await;
     }
 
     async fn runOneGatewaySession(
@@ -825,7 +809,8 @@ impl QqOfficialBackground {
                                     st.phase = "connected".into();
                                     st.lastError = None;
                                 }
-                                self.syncKvState(meta, true, "connected", accountScope);
+                                self.syncKvState(meta, true, "connected", accountScope)
+                                    .await;
                             } else if eventType == "RESUMED" {
                                 {
                                     let mut st = self.status.lock();
@@ -833,7 +818,8 @@ impl QqOfficialBackground {
                                     st.phase = "connected".into();
                                     st.lastError = None;
                                 }
-                                self.syncKvState(meta, true, "connected", accountScope);
+                                self.syncKvState(meta, true, "connected", accountScope)
+                                    .await;
                             } else {
                                 let this = self.clone();
                                 let evName = eventType.to_owned();
@@ -938,7 +924,8 @@ impl QqOfficialBackground {
             senderName,
             messageId,
             text,
-        );
+        )
+        .await;
 
         let cfg = self.readConfig();
         let effectiveOwner = if !cfg.ownerOpenid.is_empty() {

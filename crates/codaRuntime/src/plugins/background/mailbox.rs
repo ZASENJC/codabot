@@ -5,7 +5,7 @@
 use crate::{
     desktop::DesktopHost,
     plugins::{
-        PluginRuntime, currentAccountScope,
+        PluginRuntime, currentAccountScope, openPluginKv,
         routes::{HostOauthCallback, LoopbackRouteManager},
         services::{
             mailbox::{DeliveryRequest, deliverToMainCoda},
@@ -25,7 +25,6 @@ use coda_core::{
 use parking_lot::Mutex;
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
-    digest::{Context, SHA256},
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
@@ -294,36 +293,6 @@ fn extractEmailFromHeader(from: &str) -> String {
     from.trim().to_owned()
 }
 
-fn kvScopeDir(dataRoot: &std::path::Path, profile: &str, accountScope: Option<&str>) -> PathBuf {
-    let instance = match accountScope {
-        Some(scope) => format!("mailbox@{scope}"),
-        None => "mailbox".to_owned(),
-    };
-    let mut ctx = Context::new(&SHA256);
-    for part in ["kv", profile, "mailbox", &instance] {
-        ctx.update(&(part.len() as u32).to_be_bytes());
-        ctx.update(part.as_bytes());
-    }
-    let mut hex = String::with_capacity(64);
-    for b in ctx.finish().as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    dataRoot.join("pluginKv").join(hex)
-}
-
-fn kvKeyFile(key: &str) -> String {
-    let mut ctx = Context::new(&SHA256);
-    ctx.update(b"key\0");
-    ctx.update(key.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for b in ctx.finish().as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    format!("{hex}.json")
-}
-
 impl MailboxBackground {
     pub(crate) fn new(
         dataRoot: PathBuf,
@@ -393,15 +362,18 @@ impl MailboxBackground {
         }
     }
 
-    /// 同步 `mailbox.account` 与 `mailbox.rule` 到插件实例 KV，使 v2 工具的 `search`/`read`/`setRule` 共享同一状态。
-    fn syncPluginKv(&self, meta: Option<&MailboxMeta>, accountScope: Option<&str>) {
-        let dir = kvScopeDir(&self.dataRoot, &self.profile, accountScope);
-        let _ = std::fs::create_dir_all(&dir);
-        let Ok(files) = ScopedFiles::openUnleased(&dir) else {
+    /// 同步 `mailbox.account` 与 `mailbox.rule` 到插件实例 KV（复用 `coda_host::KvStore`），
+    /// 使 v2 工具的 `search`/`read`/`setRule` 与后台轮询共享同一份键值。
+    async fn syncPluginKv(&self, meta: Option<&MailboxMeta>, accountScope: Option<&str>) {
+        let Ok(kv) = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "mailbox",
+            "mailbox",
+            accountScope,
+        ) else {
             return;
         };
-        let accountFile = kvKeyFile("mailbox.account");
-        let ruleFile = kvKeyFile("mailbox.rule");
         match meta {
             Some(m) => {
                 if let Some(ref handle) = m.accessHandle {
@@ -410,27 +382,31 @@ impl MailboxBackground {
                         "address": m.address,
                         "accountHandle": handle,
                     });
-                    if let Ok(bytes) = serde_json::to_vec(&payload) {
-                        let _ = files.write(&accountFile, &bytes, WriteMode::Atomic, None);
-                    }
+                    let _ = kv.setValue("mailbox.account", payload).await;
                 }
-                if let Ok(bytes) = serde_json::to_vec(&m.rule) {
-                    let _ = files.write(&ruleFile, &bytes, WriteMode::Atomic, None);
+                if let Ok(ruleVal) = serde_json::to_value(&m.rule) {
+                    let _ = kv.setValue("mailbox.rule", ruleVal).await;
                 }
             }
             None => {
-                let _ = files.remove(&accountFile, false);
-                let _ = files.remove(&ruleFile, false);
+                let _ = kv.removeValue("mailbox.account").await;
+                let _ = kv.removeValue("mailbox.rule").await;
             }
         }
     }
 
-    /// 从 KV 同步用户通过 `mailbox` v2 工具 `setRule` 更新的最新通知规则。
-    fn readRuleOverride(&self, accountScope: Option<&str>) -> Option<MailRule> {
-        let dir = kvScopeDir(&self.dataRoot, &self.profile, accountScope);
-        let files = ScopedFiles::openUnleased(&dir).ok()?;
-        let bytes = files.read(&kvKeyFile("mailbox.rule"), 16 * 1024).ok()?;
-        serde_json::from_slice::<MailRule>(&bytes).ok()
+    /// 从插件实例 `KvStore` 读取用户通过 `mailbox` v2 工具 `setRule` 更新的最新通知规则。
+    async fn readRuleOverride(&self, accountScope: Option<&str>) -> Option<MailRule> {
+        let kv = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "mailbox",
+            "mailbox",
+            accountScope,
+        )
+        .ok()?;
+        let val = kv.getValue("mailbox.rule").await.ok().flatten()?;
+        serde_json::from_value::<MailRule>(val).ok()
     }
 
     /// 旧版 Bun 加密状态（`mailboxKey` + `mailboxState`）无损迁移到 OS 钥匙串：
@@ -496,7 +472,7 @@ impl MailboxBackground {
             expired: legacy.expired.unwrap_or(false),
         };
         self.saveMeta(&meta)?;
-        self.syncPluginKv(Some(&meta), accountScope);
+        self.syncPluginKv(Some(&meta), accountScope).await;
         Ok(Some(meta))
     }
 
@@ -577,7 +553,7 @@ impl MailboxBackground {
                     }
                 }
                 self.removeMeta();
-                self.syncPluginKv(None, accountScope.as_deref());
+                self.syncPluginKv(None, accountScope.as_deref()).await;
                 Ok(json!({ "ok": true }))
             }
             "connect" => {
@@ -838,7 +814,7 @@ impl MailboxBackground {
             expired: false,
         };
         self.saveMeta(&meta)?;
-        self.syncPluginKv(Some(&meta), accountScope);
+        self.syncPluginKv(Some(&meta), accountScope).await;
         Ok(())
     }
 
@@ -1058,7 +1034,7 @@ impl MailboxBackground {
         {
             return Ok(());
         }
-        if let Some(updatedRule) = self.readRuleOverride(accountScope) {
+        if let Some(updatedRule) = self.readRuleOverride(accountScope).await {
             meta.rule = updatedRule;
         }
         let (clientId, clientSecret) = meta.provider.clientConfig();
@@ -1098,7 +1074,7 @@ impl MailboxBackground {
         }
         meta.accessHandle = Some(accessHandle.toWire());
         self.saveMeta(&meta)?;
-        self.syncPluginKv(Some(&meta), accountScope);
+        self.syncPluginKv(Some(&meta), accountScope).await;
 
         for _ in 0..4 {
             let fetched = match meta.provider {
