@@ -104,6 +104,10 @@ fn signed<T: DeserializeOwned>(document: &[u8]) -> Result<T> {
 }
 
 // 與 releaseShared.compareVersions 一致：dev < alpha < beta < rc < 正式版。
+pub fn compareVersions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    Some(version(left)?.cmp(&version(right)?))
+}
+
 fn version(value: &str) -> Option<(u64, u64, u64, u8, u64)> {
     fn number(s: &str) -> Option<u64> {
         if s.is_empty()
@@ -319,10 +323,30 @@ struct WorkbenchFile {
 }
 
 pub struct VerifiedWorkbench {
+    version: String,
+    hostVersion: u32,
     files: WorkbenchFiles,
 }
 
 impl VerifiedWorkbench {
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+    pub fn hostVersion(&self) -> u32 {
+        self.hostVersion
+    }
+    pub fn jsSize(&self) -> u64 {
+        self.files.js.size
+    }
+    pub fn cssSize(&self) -> u64 {
+        self.files.css.size
+    }
+    pub fn jsSha256(&self) -> &str {
+        &self.files.js.sha256
+    }
+    pub fn cssSha256(&self) -> &str {
+        &self.files.css.sha256
+    }
     /// 檢查兩個檔案都符合宣告後宿主才可切換 current.json。
     pub fn verifyFiles(&self, js: impl Read, css: impl Read) -> Result<()> {
         verifyBytes(js, &self.files.js.sha256, Some(self.files.js.size))?;
@@ -345,5 +369,9 @@ pub fn verifyWorkbench(signature: &[u8], installedVersion: &str) -> Result<Verif
     {
         return Err(Error::Conflict("工作台簽名與版本或檔案規格不符"));
     }
-    Ok(VerifiedWorkbench { files })
+    Ok(VerifiedWorkbench {
+        version: bundle.version,
+        hostVersion: bundle.hostVersion,
+        files,
+    })
 }

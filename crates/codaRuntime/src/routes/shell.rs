@@ -1,0 +1,137 @@
+//! 桌面外壳能力抽象（N4-A/C）。由 Tauri 外壳的 `NativeShell` 直接实现，不经 Bun。
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::broadcast;
+
+/// 桌面更新的本地构建与通道信息。
+#[derive(Clone, Debug)]
+pub struct LocalUpdateInfo {
+    pub identifier: String,
+    pub version: String,
+    pub channel: String,
+    pub hash: String,
+    pub officialUrl: String,
+    pub githubUrl: String,
+    pub manualUpdate: bool,
+    pub unavailable: bool,
+    pub downloadUrl: Option<String>,
+}
+
+/// 外壳更新助手返回的目标版本信息。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTarget {
+    pub version: String,
+    pub hash: String,
+    pub tarSha256: String,
+    pub updateAvailable: bool,
+    pub updateReady: bool,
+}
+
+/// 更新下载进度事件。
+#[derive(Clone, Debug)]
+pub enum UpdateProgressEvent {
+    Downloading { received: u64, total: Option<u64> },
+    Preparing,
+}
+
+/// 更新调用错误（保留 status 与 localFailure 语义，供多源回退判定）。
+#[derive(Clone, Debug)]
+pub struct UpdateFault {
+    pub message: String,
+    pub status: u16,
+    pub localFailure: bool,
+}
+
+impl UpdateFault {
+    pub fn local(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: 409,
+            localFailure: true,
+        }
+    }
+}
+
+/// 音乐律动帧（对应 `@coda/contracts/desktop` 的 `MusicPulseFrame`）。
+#[derive(Clone, Debug, Serialize)]
+pub struct MusicPulseFrame {
+    pub bands: Vec<f32>,
+    pub beat: bool,
+    pub playing: bool,
+}
+
+/// 外壳工作台来源模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkbenchSource {
+    Bundled,
+    Installed,
+    Unavailable,
+}
+
+impl WorkbenchSource {
+    pub fn asStr(self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::Installed => "installed",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// 外壳提供的窗口、剪贴板、对话框、更新与账号变更通知。
+#[async_trait]
+pub trait Shell: Send + Sync {
+    fn activateWindow(&self);
+    /// 登录完成或退出后通知接力代理重新核验账号。
+    async fn accountChanged(&self);
+    /// 通知外壳页面已就绪（或启动失败）；负责关闭启动字标、标记就绪、确认更新交易、派发排队协议链接。
+    async fn pageReady(&self, failed: bool) -> Result<(), String>;
+    /// 打开开发者工具（仅在原有条件如开发构建下可用）。
+    fn openDevTools(&self) -> Result<(), String>;
+    /// 派发已校验的 `coda://` 协议请求（页面未就绪时入队等待 ready）。
+    fn dispatchProtocol(&self, action: &str, detail: Value) -> Result<(), String>;
+    /// 读取系统剪贴板文本。
+    async fn readClipboardText(&self) -> Result<Option<String>, String>;
+    /// 写入系统剪贴板文本。
+    async fn writeClipboardText(&self, text: String) -> Result<(), String>;
+    /// 读取系统剪贴板图片（PNG 字节）；当前 Tauri 尚未接入时返回 `Ok(None)`。
+    async fn readClipboardImage(&self) -> Result<Option<Vec<u8>>, String>;
+    /// 写入系统剪贴板图片（PNG 字节）。
+    async fn writeClipboardImage(&self, png: Vec<u8>) -> Result<(), String>;
+    /// 弹出系统目录选择对话框；用户取消返回 `Ok(None)`。
+    async fn selectDirectory(&self) -> Result<Option<PathBuf>, String>;
+    /// 弹出系统另存为对话框；用户取消返回 `Ok(None)`。
+    async fn selectSaveFile(&self, fileName: String) -> Result<Option<PathBuf>, String>;
+    /// 订阅系统混音音乐律动；当前系统不支持时返回 `None`。
+    fn subscribeMusicPulse(&self) -> Option<broadcast::Receiver<MusicPulseFrame>>;
+    /// 返回桌面构建与更新模式信息。
+    fn updateInfo(&self) -> LocalUpdateInfo;
+    /// 检查指定更新源。
+    async fn updateCheck(&self, baseUrl: String) -> Result<UpdateTarget, UpdateFault>;
+    /// 从指定更新源下载更新，通过 `onProgress` 推送下载与准备进度。
+    async fn updateDownload(
+        &self,
+        baseUrl: String,
+        onProgress: Arc<dyn Fn(UpdateProgressEvent) + Send + Sync>,
+    ) -> Result<UpdateTarget, UpdateFault>;
+    /// 核对待安装包与声明的 `tarSha256`。
+    async fn updateVerify(
+        &self,
+        baseUrl: String,
+        tarSha256: String,
+    ) -> Result<UpdateTarget, UpdateFault>;
+    /// 发起更新交接（页面离开批准 + arm + 启动交易助手等待 ready）；返回交接 ID。
+    /// `onHandoffFailed` 在后续提交阶段取消并恢复原服务时回调。
+    async fn updateApply(
+        &self,
+        baseUrl: String,
+        onHandoffFailed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<String, UpdateFault>;
+    /// HTTP 200 响应发送结束后通知外壳进入停服与提交阶段（`ok = false` 则取消交接）。
+    fn finishUpdateApply(&self, handoffId: String, ok: bool);
+    /// 工作台来源模式（开发模式 `Bundled`，正式桌面安装版 `Installed`）。
+    fn workbenchSource(&self) -> WorkbenchSource;
+}

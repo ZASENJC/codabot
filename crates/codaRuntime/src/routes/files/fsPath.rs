@@ -280,12 +280,22 @@ pub(super) fn assertLease(directory: &Path, client: Option<&str>) -> Result<(), 
 
 /// 临时文件加改名整份发布；`exclusive` 时已有同名条目返回 `EEXIST`。调用方须持有目标写锁。
 pub(in crate::routes) fn writeAtomic(path: &Path, bytes: &[u8], exclusive: bool) -> Result<(), Fail> {
+    writeAtomicMode(path, bytes, exclusive, 0o600)
+}
+
+/// 临时文件加改名整份发布（自定义 Unix 权限位）。调用方须持有目标写锁。
+pub(in crate::routes) fn writeAtomicMode(
+    path: &Path,
+    bytes: &[u8],
+    exclusive: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+) -> Result<(), Fail> {
     let parent = path.parent().ok_or_else(|| badRequest("文件路径无效"))?;
     let temporary = parent.join(format!(".write-{}.tmp", Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
     let mut file = options.open(&temporary).map_err(ioFail)?;
     let written = file.write_all(bytes);
     drop(file);

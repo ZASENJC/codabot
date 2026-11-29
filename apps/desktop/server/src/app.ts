@@ -132,6 +132,9 @@ export async function createApp({
   // 这些 Bun 处理器也只为 Android 保留，N1-H/N5-C 删除。
   // N4-F 音乐目录、伙伴连接、上传、网易云取词与歌词静态资源（routes/ai/music 全部 14 条）同样由原生接管，
   // 同名 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
+  // 外壳交互、更新与工作台路由（routes/desktop/{activate,clipboard,devtools,musicPulse,openUrl,ready,saveFile,selectDirectory,selectSaveFile,update}、
+  // routes/workbench/{files,install,remove,state}、routes/workspaces/selectDirectory）同样由原生接管，
+  // 这些 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest } = await import("@/utils/mcp/control");
@@ -139,11 +142,13 @@ export async function createApp({
     app.use(async (req, res, next) => {
       if (!/^\/api\//i.test(req.path) || !await nativeRoutes.owns(req.method, req.path)) return next();
       // 与旧处理器一致：素材只核对页面来源（上面的 assertAssetRequest）；日文歌词词典为静态公开包，不要求工作区头；
-      // 设备连接的工作区读写与音乐路由凭设备凭据（原生侧另按来源执行配对保护与本机工作区校验）。导入图片与克隆仍要求应用页面。
+      // 设备连接的工作区读写与音乐路由凭设备凭据（原生侧另按来源执行配对保护与本机工作区校验），图片等标签带不了自定义头；
+      // 工作台脚本与状态读接口同理（<script>/<link> 带不了自定义头）。导入图片与克隆仍要求应用页面。
       const sharedWorkspace = isMobileLinkRequest(req) && /^\/api\/workspaces\/(check|list|projects\/|files\/(?!importimage))/i.test(req.path);
       const publicMusicLyrics = /^\/api\/ai\/music\/lyrics\//i.test(req.path);
       const sharedMusic = isMobileLinkRequest(req) && /^\/api\/ai\/music\//i.test(req.path);
-      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic) assertAppRequest(req);
+      const workbenchRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/workbench\/(files|state)$/i.test(req.path);
+      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !workbenchRead) assertAppRequest(req);
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
     });
   }

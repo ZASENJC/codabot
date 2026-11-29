@@ -8,6 +8,7 @@
 mod account;
 mod avatar;
 mod compat;
+mod desktop;
 mod fetchModels;
 mod files;
 mod guard;
@@ -15,6 +16,9 @@ mod lease;
 mod music;
 mod providers;
 mod relay;
+mod shell;
+mod update;
+mod workbench;
 mod workspace;
 
 use crate::{
@@ -22,7 +26,6 @@ use crate::{
     dispatch::{LocaleService, NativeDispatch, RequestSource},
     turn::TurnError,
 };
-use async_trait::async_trait;
 use axum::{
     Json,
     body::{Body, to_bytes},
@@ -35,20 +38,23 @@ use coda_core::{
     gateway::{NativeRoutes, PageOrigin},
     offlineProviders::OfflineProviderStore,
 };
+pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
 pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
 use serde_json::{Map, Value, json};
+pub use shell::{
+    LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
+    WorkbenchSource,
+};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use workspace::resolveWorkspace;
 
 const maxJsonBytes: usize = 100 * 1024 * 1024;
 
-/// 外壳提供的窗口与账号变更通知。
-#[async_trait]
-pub trait Shell: Send + Sync {
-    fn activateWindow(&self);
-    /// 登录完成或退出后通知接力代理重新核验账号。
-    async fn accountChanged(&self);
+/// 通用路由输出：`Data` 套统一响应壳；`Raw` 是流式内容、204 或自定义响应体。
+pub(crate) enum Out {
+    Data(Value),
+    Raw(Response),
 }
 
 /// 已认证入口给出的来源，加上页面头核验结果。
@@ -56,6 +62,7 @@ pub trait Shell: Send + Sync {
 pub struct Caller {
     pub source: RequestSource,
     pub localOwner: bool,
+    pub localClient: bool,
     pub appPage: bool,
     pub workspacePage: bool,
     pub desktop: bool,
@@ -146,6 +153,9 @@ pub struct Control {
     avatarQueue: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
+    saveDialog: Arc<desktop::SaveDialog>,
+    update: Arc<update::UpdateManager>,
+    workbench: Arc<workbench::WorkbenchManager>,
 }
 impl Control {
     pub fn new(
@@ -166,6 +176,9 @@ impl Control {
             avatarQueue: Default::default(),
             lyrics: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
+            saveDialog: Default::default(),
+            update: Default::default(),
+            workbench: Default::default(),
         })
     }
 
@@ -199,6 +212,12 @@ enum Route {
     Files(files::Op),
     /// N4-F：音乐目录、伙伴连接、上传、网易云取词与歌词静态资源。
     Music(music::Op),
+    /// N4-C：外壳交互与目录选择。
+    Desktop(desktop::Op),
+    /// N4-C：桌面更新。
+    Update(update::Op),
+    /// N4-C：Work 工作台安装与文件分发。
+    Workbench(workbench::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -227,6 +246,12 @@ impl Route {
             other => {
                 if let Some(op) = files::Op::lookup(method, other) {
                     Self::Files(op)
+                } else if let Some(op) = desktop::Op::lookup(method, other) {
+                    Self::Desktop(op)
+                } else if let Some(op) = update::Op::lookup(method, other) {
+                    Self::Update(op)
+                } else if let Some(op) = workbench::Op::lookup(method, other) {
+                    Self::Workbench(op)
                 } else {
                     Self::Music(music::Op::lookup(method, other)?)
                 }
@@ -234,12 +259,23 @@ impl Route {
         })
     }
     fn isDesktop(self) -> bool {
-        !matches!(self, Self::Lease(_) | Self::Files(_) | Self::Music(_))
+        !matches!(
+            self,
+            Self::Lease(_)
+                | Self::Files(_)
+                | Self::Music(_)
+                | Self::Desktop(_)
+                | Self::Update(_)
+                | Self::Workbench(_)
+        )
     }
     fn noStore(self) -> bool {
         match self {
             Self::Files(op) => op.noStore(),
             Self::Music(op) => op.noStore(),
+            Self::Desktop(op) => op.noStore(),
+            Self::Update(_) => true,
+            Self::Workbench(_) => false,
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -299,9 +335,10 @@ impl ControlRoutes {
         let read = |key: &str| parts.headers.get(key).and_then(|v| v.to_str().ok());
         let language = self.locale.resolve(read("accept-language"));
         let workspacePage = read("x-coda-workspace") == Some("1");
+        let localClient = read("x-coda-local-client") != Some("0");
         let localOwner = workspacePage
             && match &source {
-                RequestSource::Local => appPage && read("x-coda-local-client") != Some("0"),
+                RequestSource::Local => appPage && localClient,
                 RequestSource::Relay(_) => true,
                 RequestSource::Paired(_) => false,
             };
@@ -309,6 +346,7 @@ impl ControlRoutes {
             desktop: read("x-coda-desktop") == Some("1"),
             source,
             localOwner,
+            localClient,
             appPage,
             workspacePage,
             language: language.clone(),
@@ -320,6 +358,10 @@ impl ControlRoutes {
                 "message": self.locale.translate(&language, message),
             }))
             .into_response()
+        };
+        let renderOut = |out: Out| match out {
+            Out::Data(data) => success(data, "成功"),
+            Out::Raw(response) => response,
         };
         let outcome = match route {
             Route::Files(op) => self
@@ -336,6 +378,15 @@ impl ControlRoutes {
                     music::Out::Data(data) => success(data, "成功"),
                     music::Out::Raw(response) => response,
                 }),
+            Route::Desktop(op) => self
+                .desktopRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
+            Route::Workbench(op) => self
+                .workbenchRoute(op, &parts, &caller)
+                .await
+                .map(renderOut),
             _ => self
                 .run(route, &parts, body, &caller)
                 .await
@@ -408,6 +459,52 @@ impl ControlRoutes {
         music::handle(op, &self.control, caller, parts, body).await
     }
 
+    async fn desktopRoute(
+        &self,
+        op: desktop::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        desktop::handle(op, &self.control, caller, parts, body).await
+    }
+
+    async fn updateRoute(
+        &self,
+        op: update::Op,
+        parts: &axum::http::request::Parts,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        update::handle(op, &self.control, caller, parts).await
+    }
+
+    async fn workbenchRoute(
+        &self,
+        op: workbench::Op,
+        parts: &axum::http::request::Parts,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        workbench::handle(op, &self.control, caller, parts).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -438,7 +535,11 @@ impl ControlRoutes {
             Route::FetchModels => fetchModels::handle(control, &input).await,
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
-            Route::Files(_) | Route::Music(_) => Err(unavailable()),
+            Route::Files(_)
+            | Route::Music(_)
+            | Route::Desktop(_)
+            | Route::Update(_)
+            | Route::Workbench(_) => Err(unavailable()),
         }
     }
 }
