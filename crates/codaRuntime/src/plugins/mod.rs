@@ -23,6 +23,9 @@ pub use executor::PluginExecutor;
 pub(crate) use installed::installedTool;
 pub use services::{InvocationExtension, PluginServices};
 
+use services::{CallScope, TurnService, maxPendingServiceCalls};
+
+use crate::bridge::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
 use coda_core::{
     lease::Leases,
@@ -38,7 +41,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 const maxPluginFileBytes: usize = 20 * 1024 * 1024;
 /// ACT: `workspace` 的文件工具由 N1-F 原生注册；v2 的 workspace 包在 N2-D 与其共用后端后再切换。
@@ -149,6 +152,8 @@ pub struct PluginRuntime {
     config: PluginRuntimeConfig,
     host: PluginHost,
     services: PluginServices,
+    /// 业务服务的进程级在途上限。
+    servicePermits: Arc<Semaphore>,
     slots: Mutex<BTreeMap<String, Slot>>,
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
@@ -185,6 +190,7 @@ impl PluginRuntime {
             config,
             host: PluginHost::new(),
             services,
+            servicePermits: Arc::new(Semaphore::new(maxPendingServiceCalls)),
             slots: Mutex::default(),
             live: RwLock::default(),
         })
@@ -445,8 +451,14 @@ impl PluginRuntime {
         self: &Arc<Self>,
         plugin: &ReadyPlugin,
         context: Arc<TrustedContext>,
+        pages: Arc<PageInteractions>,
     ) -> Arc<PluginExecutor> {
-        Arc::new(PluginExecutor::new(self.clone(), plugin.clone(), context))
+        Arc::new(PluginExecutor::new(
+            self.clone(),
+            plugin.clone(),
+            context,
+            pages,
+        ))
     }
 
     /// 为一次具名调用构造 `Invocation`。能力 = 清单申请 ∩ 宿主授予；
@@ -457,6 +469,7 @@ impl PluginRuntime {
         context: &TrustedContext,
         callId: &str,
         kind: CallKind,
+        scope: Option<CallScope>,
     ) -> Result<Invocation, HostFailure> {
         let loaded = &plugin.loaded;
         let declared = &loaded.manifest.capabilities;
@@ -467,6 +480,15 @@ impl PluginRuntime {
             invocation = invocation.attachFs(declared, &granted, mounts, context.restricted);
         }
         if !declared.services.is_empty() {
+            // 只有带已授权回合的调用才能用页面通道；后台调用落到进程级实现。
+            let bridge = match scope {
+                Some(scope) => Arc::new(TurnService {
+                    scope,
+                    permits: self.servicePermits.clone(),
+                    fallback: self.services.service.clone(),
+                }),
+                None => self.services.service.clone(),
+            };
             invocation = invocation.attachServices(
                 declared,
                 &granted,
@@ -480,7 +502,7 @@ impl PluginRuntime {
                     restricted: context.restricted,
                     accountScope: context.accountScope.clone(),
                 },
-                self.services.service.clone(),
+                bridge,
             );
         }
         if !declared.browser.is_empty() {

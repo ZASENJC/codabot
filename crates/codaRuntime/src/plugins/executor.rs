@@ -1,8 +1,9 @@
 //! 授权后的插件工具执行器：构造受信 `Invocation`，驱动 QuickJS 实例，回收旧代结果。
+use super::services::CallScope;
 use super::{CallKind, PluginRuntime, ReadyPlugin, TrustedContext};
 use crate::{
     approval::ApprovedCall,
-    bridge::UpdateSink,
+    bridge::{PageInteractions, UpdateSink},
     driver::{ApprovedExecutor, toolResult},
 };
 use anyhow::{Result, anyhow, bail};
@@ -20,6 +21,7 @@ pub struct PluginExecutor {
     runtime: Arc<PluginRuntime>,
     plugin: ReadyPlugin,
     context: Arc<TrustedContext>,
+    pages: Arc<PageInteractions>,
 }
 
 impl PluginExecutor {
@@ -27,11 +29,13 @@ impl PluginExecutor {
         runtime: Arc<PluginRuntime>,
         plugin: ReadyPlugin,
         context: Arc<TrustedContext>,
+        pages: Arc<PageInteractions>,
     ) -> Self {
         Self {
             runtime,
             plugin,
             context,
+            pages,
         }
     }
 }
@@ -67,6 +71,12 @@ impl ApprovedExecutor for PluginExecutor {
                 &self.context,
                 approved.toolCallId(),
                 CallKind::Tool,
+                Some(CallScope {
+                    toolCallId: approved.toolCallId().to_owned(),
+                    toolName: approved.name().to_owned(),
+                    params: approved.params().clone(),
+                    pages: self.pages.clone(),
+                }),
             )
             .map_err(|e| anyhow!("{} ({})", e.message, e.code.as_str()))?;
         // 调用结束或被取消后不再向当前 toolCallId 转发进度。
