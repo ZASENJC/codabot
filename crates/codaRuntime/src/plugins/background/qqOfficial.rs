@@ -802,9 +802,7 @@ impl QqOfficialBackground {
                             && gw.secretHandle == meta.secretHandle
                     })
                 };
-                if !sameRunning && !meta.explicitlyStopped && (self.isLocal)() {
-                    let _ = self.startGateway(meta, accountScope).await;
-                } else if sandboxChanged && !meta.explicitlyStopped && (self.isLocal)() {
+                if (!sameRunning || sandboxChanged) && !meta.explicitlyStopped && (self.isLocal)() {
                     let _ = self.startGateway(meta, accountScope).await;
                 }
                 let st = self.status.lock().clone();
