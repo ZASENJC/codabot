@@ -14,11 +14,11 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(super) fn fail(status: StatusCode, message: impl Into<String>) -> Fail {
+pub(in crate::routes) fn fail(status: StatusCode, message: impl Into<String>) -> Fail {
     TurnError::new(status, message).into()
 }
 
-pub(super) fn coded(status: StatusCode, message: impl Into<String>, code: &str) -> Fail {
+pub(in crate::routes) fn coded(status: StatusCode, message: impl Into<String>, code: &str) -> Fail {
     TurnError {
         status,
         message: message.into(),
@@ -27,11 +27,11 @@ pub(super) fn coded(status: StatusCode, message: impl Into<String>, code: &str) 
     .into()
 }
 
-pub(super) fn badRequest(message: &str) -> Fail {
+pub(in crate::routes) fn badRequest(message: &str) -> Fail {
     fail(StatusCode::BAD_REQUEST, message)
 }
 
-pub(super) fn forbidden(message: &str) -> Fail {
+pub(in crate::routes) fn forbidden(message: &str) -> Fail {
     fail(StatusCode::FORBIDDEN, message)
 }
 
@@ -55,7 +55,7 @@ fn errorCode(error: &io::Error) -> &'static str {
 }
 
 /// 与 `errorFromCause(cause, { fileErrors: true })` 一致的状态码、提示与 `data.code`。
-pub(super) fn ioFail(error: io::Error) -> Fail {
+pub(in crate::routes) fn ioFail(error: io::Error) -> Fail {
     let code = errorCode(&error);
     let (status, message) = match code {
         "ENOENT" => (
@@ -93,7 +93,7 @@ pub(super) fn ioFail(error: io::Error) -> Fail {
 }
 
 /// 不存在返回 `None`，其他错误照常上抛；不跟随软链接。
-pub(super) fn lstat(path: &Path) -> Result<Option<fs::Metadata>, Fail> {
+pub(in crate::routes) fn lstat(path: &Path) -> Result<Option<fs::Metadata>, Fail> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -101,12 +101,12 @@ pub(super) fn lstat(path: &Path) -> Result<Option<fs::Metadata>, Fail> {
     }
 }
 
-pub(super) fn canonical(path: &Path) -> Result<PathBuf, Fail> {
+pub(in crate::routes) fn canonical(path: &Path) -> Result<PathBuf, Fail> {
     dunce::canonicalize(path).map_err(ioFail)
 }
 
 /// Windows 上忽略大小写比较，其他平台逐段比较，对应 node `path.relative` 的判定。
-pub(super) fn isWithin(root: &Path, path: &Path) -> bool {
+pub(in crate::routes) fn isWithin(root: &Path, path: &Path) -> bool {
     if cfg!(windows) {
         let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
         fold(path).starts_with(fold(root))
@@ -168,7 +168,7 @@ fn linkDenied() -> Fail {
 
 /// 解析工作区内的路径：目标与最近的父目录不能是软链接，真实路径必须仍在 `root` 内。
 /// `root` 须是规范化后的目录。
-pub(super) fn resolve(root: &Path, path: &str, allowMissingParents: bool) -> Result<PathBuf, Fail> {
+pub(in crate::routes) fn resolve(root: &Path, path: &str, allowMissingParents: bool) -> Result<PathBuf, Fail> {
     let mut target = root.to_path_buf();
     target.extend(normalize(path)?);
     let info = lstat(&target)?;
@@ -220,7 +220,7 @@ pub(super) fn protectRoot(directory: &Path, path: &Path) -> Result<(), Fail> {
 }
 
 /// 工作区接口的目录授权：先确认来自本应用页面或已认证的设备连接，再按来源限定可达目录。
-pub(super) fn workspaceRoot(
+pub(in crate::routes) fn workspaceRoot(
     data: &Path,
     bots: &Path,
     caller: &super::super::Caller,
@@ -247,14 +247,14 @@ fn keys(paths: &[&Path]) -> Result<Vec<PathKey>, Fail> {
 
 /// 写锁不等待：与重叠路径上的写者或原生回合的 `Owner` 占有冲突时立即返回 409 `EBUSY`。
 /// 持锁期间只用 `std::fs` 操作，不再经 `ScopedFiles` 重复申请。
-pub(super) fn writeLock(paths: &[&Path]) -> Result<WriteGuard, Fail> {
+pub(in crate::routes) fn writeLock(paths: &[&Path]) -> Result<WriteGuard, Fail> {
     WriteQueue::global()
         .acquireLocal(&keys(paths)?, LockKind::Write, true, None, None)
         .map_err(|_| busy())
 }
 
 /// 读锁排队等待；与 `Owner` 占有兼容。
-pub(super) fn readLock(path: &Path) -> Result<WriteGuard, Fail> {
+pub(in crate::routes) fn readLock(path: &Path) -> Result<WriteGuard, Fail> {
     WriteQueue::global()
         .acquireLocal(&keys(&[path])?, LockKind::Read, false, None, None)
         .map_err(|_| busy())
@@ -279,7 +279,7 @@ pub(super) fn assertLease(directory: &Path, client: Option<&str>) -> Result<(), 
 }
 
 /// 临时文件加改名整份发布；`exclusive` 时已有同名条目返回 `EEXIST`。调用方须持有目标写锁。
-pub(super) fn writeAtomic(path: &Path, bytes: &[u8], exclusive: bool) -> Result<(), Fail> {
+pub(in crate::routes) fn writeAtomic(path: &Path, bytes: &[u8], exclusive: bool) -> Result<(), Fail> {
     let parent = path.parent().ok_or_else(|| badRequest("文件路径无效"))?;
     let temporary = parent.join(format!(".write-{}.tmp", Uuid::new_v4()));
     let mut options = OpenOptions::new();

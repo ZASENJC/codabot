@@ -18,7 +18,7 @@ use url::{Host, Url};
 
 const redirectLimit: usize = 5;
 
-pub(super) enum DownloadError {
+pub(in crate::routes) enum DownloadError {
     /// 带明确状态码与提示的拒绝。
     Rejected(Fail),
     /// 连接、TLS 或传输中断。
@@ -78,7 +78,7 @@ pub(super) fn remoteAddress(value: &str, httpsOnly: bool) -> Result<Url, Fail> {
     Ok(url)
 }
 
-fn client(resolved: Option<(&str, &[SocketAddr])>) -> Result<Client, DownloadError> {
+pub(in crate::routes) fn client(resolved: Option<(&str, &[SocketAddr])>) -> Result<Client, DownloadError> {
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -131,7 +131,7 @@ async fn overHttps(host: &str) -> Result<Vec<IpAddr>, DownloadError> {
         .collect())
 }
 
-async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, DownloadError> {
+pub(in crate::routes) async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, DownloadError> {
     let mut found: Vec<IpAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| DownloadError::Network)?
