@@ -33,6 +33,7 @@ mod skills;
 pub mod teams;
 pub mod mcp;
 mod browser;
+pub mod plugins;
 
 use crate::{
     desktop::{DesktopHost, Language},
@@ -61,6 +62,7 @@ pub use bot::{BotRegistryStore, BotScheduler};
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
 pub use mobileLink::{NativeLink, NativeLinkConfig};
+pub use plugins::PluginAdminConfig;
 pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
 pub use settings::{BunSettings, MutateOp, SettingsBackend, SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -211,6 +213,7 @@ pub struct Control {
     mcpAccess: std::sync::OnceLock<Arc<Access>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
+    pluginAdmin: std::sync::OnceLock<PluginAdminConfig>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -273,6 +276,7 @@ impl Control {
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
+            pluginAdmin: std::sync::OnceLock::new(),
         })
     }
 
@@ -360,6 +364,41 @@ impl Control {
         let _ = self.lyrics.set(root);
     }
 
+    /// 注入 N4-H1 插件、节点与扩展管理原生路由配置；开启时要求 `PluginRuntime` 已就绪（禁止半切）。
+    pub fn setPluginAdminConfig(&self, config: PluginAdminConfig) {
+        let _ = self.pluginAdmin.set(config);
+    }
+
+    pub(crate) fn nativePluginAdminEnabled(&self) -> bool {
+        self.pluginAdmin
+            .get()
+            .is_some_and(|c| c.enabled && c.runtime.is_some())
+    }
+
+    pub(crate) fn pluginRuntime(&self) -> Option<&Arc<crate::plugins::PluginRuntime>> {
+        self.pluginAdmin.get().and_then(|c| c.runtime.as_ref())
+    }
+
+    pub(crate) fn pluginProductBundle(&self) -> Option<&std::path::Path> {
+        self.pluginAdmin
+            .get()
+            .and_then(|c| c.productToolsDir.as_deref())
+    }
+
+    pub(crate) fn pluginV2BuiltinDir(&self) -> Option<&std::path::Path> {
+        self.pluginAdmin
+            .get()
+            .and_then(|c| c.v2BuiltinDir.as_deref())
+    }
+
+    pub(crate) fn pluginNodesBundle(&self) -> Option<&std::path::Path> {
+        self.pluginAdmin.get().and_then(|c| c.nodesDir.as_deref())
+    }
+
+    pub(crate) fn pluginExtBundle(&self) -> Option<&std::path::Path> {
+        self.pluginAdmin.get().and_then(|c| c.extDir.as_deref())
+    }
+
     pub(crate) fn lyricsRoot(&self) -> Option<PathBuf> {
         if let Some(root) = self.lyrics.get() {
             return Some(root.clone());
@@ -413,6 +452,8 @@ enum Route {
     Mcp(mcp::Op),
     /// N4-H2：浏览器画面流与人工输入（与 MCP 管理同开关）。
     Browser(browser::Op),
+    /// N4-H1：插件、节点与扩展管理路由（仅 `CODA_N4_NATIVE_PLUGIN_ADMIN=1` 且 `CODA_N2_NATIVE_PLUGINS=1` 时启用）。
+    Plugins(plugins::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -491,7 +532,10 @@ impl Route {
                     if let Some(op) = mcp::Op::lookup(method, other) {
                         return Some(Self::Mcp(op));
                     }
-                    Self::Browser(browser::Op::lookup(method, other)?)
+                    if let Some(op) = browser::Op::lookup(method, other) {
+                        return Some(Self::Browser(op));
+                    }
+                    Self::Plugins(plugins::Op::lookup(method, other)?)
                 }
             }
         })
@@ -517,6 +561,7 @@ impl Route {
                 | Self::Bot(_)
                 | Self::Mcp(_)
                 | Self::Browser(_)
+                | Self::Plugins(_)
         )
     }
     fn noStore(self) -> bool {
@@ -538,6 +583,7 @@ impl Route {
             Self::Bot(op) => op.noStore(),
             Self::Mcp(op) => op.noStore(),
             Self::Browser(op) => op.noStore(),
+            Self::Plugins(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -593,6 +639,9 @@ impl ControlRoutes {
             }
         }
         if matches!(route, Route::Browser(_)) && !self.control.nativeBrowserEnabled() {
+            return None;
+        }
+        if matches!(route, Route::Plugins(_)) && !self.control.nativePluginAdminEnabled() {
             return None;
         }
         Some(route)
@@ -703,6 +752,10 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Browser(op) => self
                 .browserRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Plugins(op) => self
+                .pluginsRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -916,6 +969,22 @@ impl ControlRoutes {
         browser::handle(op, &self.control, &self.dispatch, caller, parts, body).await
     }
 
+    async fn pluginsRoute(
+        &self,
+        op: plugins::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        plugins::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -966,7 +1035,8 @@ impl ControlRoutes {
             | Route::Workbench(_)
             | Route::Ai(_)
             | Route::Bot(_)
-            | Route::Browser(_) => Err(unavailable()),
+            | Route::Browser(_)
+            | Route::Plugins(_) => Err(unavailable()),
         }
     }
 }

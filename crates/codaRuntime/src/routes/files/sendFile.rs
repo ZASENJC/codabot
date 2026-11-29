@@ -84,7 +84,7 @@ fn percentEncode(text: &str) -> String {
 }
 
 /// 与 `content-disposition` 库一致：非 ASCII 文件名另带 `filename*`。
-pub(super) fn attachment(name: &str) -> Option<HeaderValue> {
+pub(in crate::routes) fn attachment(name: &str) -> Option<HeaderValue> {
     let printable = |c: char| (' '..='~').contains(&c);
     let fallback: String = name
         .chars()
