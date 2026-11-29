@@ -882,6 +882,23 @@ fn renameExclusive(fromDir: &Dir, fromName: &str, toDir: &Dir, toName: &str) -> 
     Ok(())
 }
 
+/// 把已写好的临时文件发布到 `to`，已有同名条目时失败而不覆盖。供自行持有写队列锁的进程内受信写者使用。
+pub fn renameExclusivePath(from: &Path, to: &Path) -> io::Result<()> {
+    let split = |path: &Path| -> io::Result<(Dir, String)> {
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok((
+            Dir::open_ambient_dir(parent, ambient_authority())?,
+            name.to_owned(),
+        ))
+    };
+    let ((fromDir, fromName), (toDir, toName)) = (split(from)?, split(to)?);
+    renameExclusive(&fromDir, &fromName, &toDir, &toName)
+}
+
 fn options() -> OpenOptions {
     let mut o = OpenOptions::new();
     o.follow(FollowSymlinks::No);
