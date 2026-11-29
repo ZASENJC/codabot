@@ -548,7 +548,7 @@ pub(super) async fn handleUninstall(
     let nameOwned = name.clone();
 
     tokio::task::spawn_blocking(move || -> Result<(), Fail> {
-        let (_guard, scope, canonDir) = lockNodeFile(&dataRoot, &nameOwned)?;
+        let (guard, scope, canonDir) = lockNodeFile(&dataRoot, &nameOwned)?;
         let filePath = canonDir.join(format!("{nameOwned}.umd.js"));
         let fileMeta = match fs::symlink_metadata(&filePath) {
             Ok(m) => m,
@@ -577,6 +577,8 @@ pub(super) async fn handleUninstall(
             return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()));
         }
         let _ = fs::remove_file(&markerPath);
+        // 释放节点文件写锁后再触发 CleanNodeMenu（其内部经独立 scope 列出 nodes 目录）。
+        drop(guard);
 
         // 节点菜单清理经 N4-D SettingsStore::mutate(MutateOp::CleanNodeMenu)，不另写 settings.json。
         settings.mutate(MutateOp::CleanNodeMenu).map_err(|e| {
