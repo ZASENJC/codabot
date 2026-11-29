@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use uuid::Uuid;
@@ -22,6 +23,8 @@ const lockWait: Duration = Duration::from_secs(10);
 const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
 /// N4-G3 开关（`CODA_N4_NATIVE_TEAMS=1`）开启后同样收归 Rust 单一写者独占的顶层键。
 const nativeTeamsOwnedKeys: &[&str] = &["disabledSkills", "a2a", "remoteConnections"];
+/// N4-H2 开关开启时，额外由 Rust 原生路由独占的 MCP 顶层键，确保同一时刻只有一个写者、不允许半切。
+const mcpAdminKeys: &[&str] = &["mcpServers", "mcpBundles"];
 
 #[derive(Debug)]
 pub struct StoreError {
@@ -82,7 +85,7 @@ fn forbiddenSegment(segment: &str) -> bool {
         )
 }
 
-fn validateKeyPath(key: &str, ownTeams: bool) -> Result<Vec<&str>, StoreError> {
+fn validateKeyPath(key: &str, ownTeams: bool, mcpAdminOwned: bool) -> Result<Vec<&str>, StoreError> {
     if key.is_empty() || key.len() > 256 {
         return Err(StoreError::bad("设置键无效"));
     }
@@ -92,6 +95,7 @@ fn validateKeyPath(key: &str, ownTeams: bool) -> Result<Vec<&str>, StoreError> {
     }
     if nativeOwnedKeys.contains(&parts[0])
         || (ownTeams && nativeTeamsOwnedKeys.contains(&parts[0]))
+        || (mcpAdminOwned && mcpAdminKeys.contains(&parts[0]))
     {
         return Err(StoreError::forbidden(
             "该设置键由宿主独占，不能经过渡写通道修改",
@@ -169,6 +173,7 @@ pub struct SettingsStore {
     data: PathBuf,
     key: PathKey,
     nativeTeams: std::sync::atomic::AtomicBool,
+    mcpAdminOwned: AtomicBool,
 }
 
 impl SettingsStore {
@@ -178,6 +183,7 @@ impl SettingsStore {
             key: PathKey::resolve(&canonical)?.joinParts(&[fileName]),
             data: canonical,
             nativeTeams: std::sync::atomic::AtomicBool::new(false),
+            mcpAdminOwned: AtomicBool::new(false),
         })
     }
 
@@ -189,6 +195,11 @@ impl SettingsStore {
 
     fn ownsTeams(&self) -> bool {
         self.nativeTeams.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// N4-H2 开关开启时标记 `mcpServers` 与 `mcpBundles` 由原生管理路由独占写入，禁止 Bun 经过渡写通道修改。
+    pub fn setMcpAdminOwned(&self, owned: bool) {
+        self.mcpAdminOwned.store(owned, Ordering::Release);
     }
 
     pub fn dataDir(&self) -> &Path {
@@ -291,23 +302,24 @@ impl SettingsStore {
     /// 供 `/_control/settings/mutate` 调用：Bun 过渡期写入其他顶层键时全部经由此处。
     pub fn mutate(&self, op: MutateOp) -> Result<(), StoreError> {
         let ownTeams = self.ownsTeams();
+        let mcpOwned = self.mcpAdminOwned.load(Ordering::Acquire);
         match op {
             MutateOp::Set { entries } => {
                 for key in entries.keys() {
-                    validateKeyPath(key, ownTeams)?;
+                    validateKeyPath(key, ownTeams, mcpOwned)?;
                 }
                 self.update(|map| {
                     for (key, value) in entries {
-                        let parts = validateKeyPath(&key, ownTeams)?;
+                        let parts = validateKeyPath(&key, ownTeams, mcpOwned)?;
                         setPath(map, &parts, value);
                     }
                     Ok(())
                 })
             }
             MutateOp::Delete { key } => {
-                validateKeyPath(&key, ownTeams)?;
+                validateKeyPath(&key, ownTeams, mcpOwned)?;
                 self.update(|map| {
-                    let parts = validateKeyPath(&key, ownTeams)?;
+                    let parts = validateKeyPath(&key, ownTeams, mcpOwned)?;
                     deletePath(map, &parts);
                     Ok(())
                 })
@@ -318,6 +330,7 @@ impl SettingsStore {
                     k == "__internal__"
                         || nativeOwnedKeys.contains(&k.as_str())
                         || (ownTeams && nativeTeamsOwnedKeys.contains(&k.as_str()))
+                        || (mcpOwned && mcpAdminKeys.contains(&k.as_str()))
                 });
                 Ok(())
             }),

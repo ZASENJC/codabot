@@ -31,15 +31,18 @@ mod settings;
 mod workspace;
 mod skills;
 pub mod teams;
+pub mod mcp;
+mod browser;
 
 use crate::{
     desktop::{DesktopHost, Language},
     dispatch::{LocaleService, NativeDispatch, RequestSource},
     mcpClient::McpClients,
-    mcpServer::McpReconciler,
+    mcpServer::{McpReconciler, access::Access},
     media::MediaTaskEngine,
     memory::MemoryStore,
     model::ModelAuthority,
+    registry::control::PageControl,
     turn::TurnError,
 };
 use axum::{
@@ -203,6 +206,11 @@ pub struct Control {
     desktopHost: Arc<DesktopHost>,
     botRegistry: Arc<BotRegistryStore>,
     nativeBot: bool,
+    nativeMcpAdmin: std::sync::atomic::AtomicBool,
+    pageControl: std::sync::OnceLock<Arc<PageControl>>,
+    mcpAccess: std::sync::OnceLock<Arc<Access>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -260,6 +268,11 @@ impl Control {
             desktopHost,
             botRegistry,
             nativeBot,
+            nativeMcpAdmin: std::sync::atomic::AtomicBool::new(false),
+            pageControl: std::sync::OnceLock::new(),
+            mcpAccess: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            browser: std::sync::OnceLock::new(),
         })
     }
 
@@ -288,6 +301,58 @@ impl Control {
         self.teamsConfig
             .get()
             .map_or("coda", |c| c.vaultProfile.as_str())
+    }
+
+    /// 注入共享的原生浏览器执行器，供 `/api/browser/{stream,input}` 与插件 `BrowserBridge` 共用同一份会话表。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
+        let _ = self.browser.set(browser);
+    }
+
+    /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
+    pub fn setNativeMcpAdmin(&self, enabled: bool) {
+        self.nativeMcpAdmin.store(
+            enabled && self.mcpClients.is_some(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// 注入共享的原生页面控制表，并与 `McpHost` 共用同一份 `Access`（若已装配）。
+    pub fn setMcpControl(&self, pageControl: Arc<PageControl>) {
+        let access = self
+            .mcpServer
+            .as_ref()
+            .and_then(McpReconciler::access)
+            .unwrap_or_else(|| {
+                Arc::new(Access::withPageControl(
+                    self.data.clone(),
+                    Some(pageControl.clone()),
+                ))
+            });
+        let _ = self.pageControl.set(pageControl);
+        let _ = self.mcpAccess.set(access);
+    }
+
+    pub(crate) fn nativeMcpAdminEnabled(&self) -> bool {
+        self.nativeMcpAdmin
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self.mcpClients.is_some()
+    }
+
+    /// 浏览器路由只在开关打开且原生插件侧已装配 `NativeBrowserBridge`（`CODA_N2_NATIVE_PLUGINS=1`）时生效，
+    /// 避免插件浏览器仍在 Bun 时原生 `stream`/`input` 恒返回 404。
+    pub(crate) fn nativeBrowserEnabled(&self) -> bool {
+        if !self.nativeMcpAdminEnabled() {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            self.browser.get().is_some()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            true
+        }
     }
 
     /// 配置日文歌词静态词典目录（由桌面外壳在启动时注入；未注入时回退 `CODA_LYRICS_ROOT` 环境变量）。
@@ -344,6 +409,10 @@ enum Route {
     Skills(skills::Op),
     /// N4-G2：Bot 本体管理路由（14 条，另 4 条由 N1 原生接管并共享注册表）。
     Bot(bot::Op),
+    /// N4-H2：MCP 管理、状态/技能与页面控制（仅 `CODA_N4_NATIVE_MCP_ADMIN=1` 开启时启用）。
+    Mcp(mcp::Op),
+    /// N4-H2：浏览器画面流与人工输入（与 MCP 管理同开关）。
+    Browser(browser::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -416,7 +485,13 @@ impl Route {
                     if let Some(op) = teams::Op::lookup(method, other) {
                         return Some(Self::Teams(op));
                     }
-                    Self::Skills(skills::Op::lookup(method, other)?)
+                    if let Some(op) = skills::Op::lookup(method, other) {
+                        return Some(Self::Skills(op));
+                    }
+                    if let Some(op) = mcp::Op::lookup(method, other) {
+                        return Some(Self::Mcp(op));
+                    }
+                    Self::Browser(browser::Op::lookup(method, other)?)
                 }
             }
         })
@@ -440,6 +515,8 @@ impl Route {
                 | Self::Teams(_)
                 | Self::Skills(_)
                 | Self::Bot(_)
+                | Self::Mcp(_)
+                | Self::Browser(_)
         )
     }
     fn noStore(self) -> bool {
@@ -459,6 +536,8 @@ impl Route {
             Self::Teams(op) => op.noStore(),
             Self::Skills(op) => op.noStore(),
             Self::Bot(op) => op.noStore(),
+            Self::Mcp(op) => op.noStore(),
+            Self::Browser(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -503,6 +582,17 @@ impl ControlRoutes {
             return None;
         }
         if matches!(route, Route::Bot(_)) && !self.control.nativeBot {
+            return None;
+        }
+        if let Route::Mcp(op) = route {
+            if !self.control.nativeMcpAdminEnabled() {
+                return None;
+            }
+            if op.requiresPageControl() && self.control.pageControl.get().is_none() {
+                return None;
+            }
+        }
+        if matches!(route, Route::Browser(_)) && !self.control.nativeBrowserEnabled() {
             return None;
         }
         Some(route)
@@ -607,6 +697,14 @@ impl ControlRoutes {
                 .botRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
+            Route::Mcp(op) if op.isRaw() => self
+                .mcpRawRoute(op, parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Browser(op) => self
+                .browserRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
             _ => self
                 .run(route, &parts, body, &caller)
                 .await
@@ -623,9 +721,20 @@ impl ControlRoutes {
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
-        response
-            .headers_mut()
-            .append(header::VARY, HeaderValue::from_static("Accept-Language"));
+        let hasVaryLanguage = response
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| {
+                v.split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("accept-language"))
+            });
+        if !hasVaryLanguage {
+            response
+                .headers_mut()
+                .append(header::VARY, HeaderValue::from_static("Accept-Language"));
+        }
         if let Ok(value) = HeaderValue::from_str(&language) {
             response
                 .headers_mut()
@@ -775,6 +884,38 @@ impl ControlRoutes {
         bot::handle(op, &self.control, caller, &map).await
     }
 
+    async fn mcpRawRoute(
+        &self,
+        op: mcp::Op,
+        parts: axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        mcp::handleRaw(op, &self.control, caller, &*self.locale, parts, body).await
+    }
+
+    async fn browserRoute(
+        &self,
+        op: browser::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        browser::handle(op, &self.control, &self.dispatch, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -815,6 +956,7 @@ impl ControlRoutes {
             Route::Audio(op) => audio::handle(op, control, caller, &input).await,
             Route::Teams(op) => teams::handle(op, control, caller, &parts.headers, &input).await,
             Route::Skills(op) => skills::handle(op, control, caller, &input).await,
+            Route::Mcp(op) => mcp::handleServer(op, control, caller, &input).await,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(_) => Err(unavailable()),
             Route::Files(_)
@@ -823,7 +965,8 @@ impl ControlRoutes {
             | Route::Update(_)
             | Route::Workbench(_)
             | Route::Ai(_)
-            | Route::Bot(_) => Err(unavailable()),
+            | Route::Bot(_)
+            | Route::Browser(_) => Err(unavailable()),
         }
     }
 }

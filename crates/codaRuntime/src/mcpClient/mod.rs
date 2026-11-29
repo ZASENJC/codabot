@@ -8,11 +8,11 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub(crate) mod archive;
-mod config;
+pub(crate) mod config;
 pub mod control;
-mod dxt;
+pub(crate) mod dxt;
 mod http;
-mod import;
+pub(crate) mod import;
 mod pool;
 mod redaction;
 mod sse;

@@ -299,9 +299,11 @@ async fn saveSettings(
     .map_err(|_| super::unavailable())?
     .map_err(storeFail)?;
 
-    // 写成功后按旧时点对账：原生 mcpServer / mcpClients（若开关开启）+ Bun MCP 运行时。
+    // 写成功后按旧时点对账：原生 mcpServer / mcpAccess / mcpClients（若开关开启）+ Bun MCP 运行时。
     if let Some(mcpServer) = &control.mcpServer {
         mcpServer.reconcile().await;
+    } else if let Some(access) = control.mcpAccess.get() {
+        access.current();
     }
     if let Some(mcpClients) = &control.mcpClients {
         mcpClients.reconcile().await.map_err(|err| -> Fail {

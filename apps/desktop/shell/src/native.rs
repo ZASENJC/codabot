@@ -89,6 +89,42 @@ pub struct Native {
     /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
     pub nativeBot: bool,
     pub botScheduler: Option<Arc<BotScheduler>>,
+    /// N2-C / N4-H2 共享的原生浏览器执行器（`CODA_N2_NATIVE_PLUGINS=1` 时装配）。
+    pub browser: Option<Arc<coda_runtime::executors::browser::NativeBrowserBridge>>,
+}
+
+struct SettingsBrowserConfig {
+    settings: Arc<SettingsStore>,
+}
+
+impl coda_runtime::executors::browser::BrowserSettingsProvider for SettingsBrowserConfig {
+    fn settings(&self, pluginId: &str) -> coda_runtime::executors::browser::BrowserSettings {
+        let Ok(root) = self.settings.read() else {
+            return coda_runtime::executors::browser::BrowserSettings::default();
+        };
+        let Some(cfg) = root
+            .get("toolConfigs")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|configs| configs.get(pluginId))
+            .and_then(serde_json::Value::as_object)
+        else {
+            return coda_runtime::executors::browser::BrowserSettings::default();
+        };
+        let executablePath = cfg
+            .get("executablePath")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let allowPrivateNetwork = cfg
+            .get("allowPrivateNetwork")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        coda_runtime::executors::browser::BrowserSettings {
+            executablePath,
+            allowPrivateNetwork,
+        }
+    }
 }
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
@@ -449,15 +485,46 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
+        // N4-H2 开发期开关：设 `CODA_N4_NATIVE_MCP_ADMIN=1` 时启用 MCP 管理与技能路由，页面控制与 status 另需 `CODA_N3_NATIVE_REGISTRY=1`，浏览器路由另需 `CODA_N2_NATIVE_PLUGINS=1`；
+        // 正式安装版忽略该环境变量；开关打开时强制同时启用 N3-A 原生客户端并锁定 MCP 配置单一写者，不允许半切。
+        let nativeMcpAdmin = cfg!(debug_assertions)
+            && std::env::var(coda_runtime::routes::mcp::switchVariable)
+                .is_ok_and(|value| value == "1");
+        if nativeMcpAdmin {
+            settings.setMcpAdminOwned(true);
+        }
         // 只在开发构建读开关，正式安装版的环境变量不能把外部 MCP 切到未验收的路径。
-        let mcpClients = (cfg!(debug_assertions)
-            && std::env::var(coda_runtime::mcpClient::switchVariable)
-                .is_ok_and(|value| value == "1"))
+        let mcpClients = (nativeMcpAdmin
+            || (cfg!(debug_assertions)
+                && std::env::var(coda_runtime::mcpClient::switchVariable)
+                    .is_ok_and(|value| value == "1")))
         .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
         // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
         let nativePlugins = cfg!(debug_assertions)
             && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
+        let browser = nativePlugins.then(|| {
+            Arc::new(coda_runtime::executors::browser::NativeBrowserBridge::new(
+                Arc::new(SettingsBrowserConfig {
+                    settings: settings.clone(),
+                }),
+            ))
+        });
         let plugins = nativePlugins.then(|| {
+            let mut services = PluginServices::native(NativeServicesConfig {
+                dataRoot: roots.data.clone(),
+                account: account.clone(),
+                providers: Some(providers.clone()),
+                model: model.clone(),
+                overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
+                profile: if cfg!(debug_assertions) {
+                    format!("coda.dev:{}", roots.data.display())
+                } else {
+                    "coda".into()
+                },
+            });
+            if let Some(ref b) = browser {
+                services = services.withBrowser(b.clone());
+            }
             PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
@@ -465,18 +532,7 @@ impl Native {
                     builtinDir: Some(assets.join("toolsV2")),
                     dataRoot: roots.data.clone(),
                 },
-                PluginServices::native(NativeServicesConfig {
-                    dataRoot: roots.data.clone(),
-                    account: account.clone(),
-                    providers: Some(providers.clone()),
-                    model: model.clone(),
-                    overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
-                    profile: if cfg!(debug_assertions) {
-                        format!("coda.dev:{}", roots.data.display())
-                    } else {
-                        "coda".into()
-                    },
-                }),
+                services,
             )
         });
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
@@ -500,13 +556,29 @@ impl Native {
             pageControl.clone(),
         )
         .map_err(io::Error::other)?;
+        if let Some(ref b) = browser {
+            desktopHost.setBrowser(b.clone());
+        }
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
             &roots.data,
         )));
+        let stdioCommand = layout
+            .bun
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "bun".into());
+        let stdioEntry = Some((
+            stdioCommand,
+            if cfg!(debug_assertions) {
+                layout.install.join("packages/mcp/src/stdio.ts")
+            } else {
+                assets.join("mcp/stdio.js")
+            },
+        ));
         // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`；N3-C 开启时直接用原生注册取代 `BunSource`。
         let nativeMcp = cfg!(debug_assertions)
             && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
-        let mcp = if let Some(control) = pageControl {
+        let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
                 roots.bots.clone(),
@@ -517,19 +589,6 @@ impl Native {
                 plugins.clone(),
                 desktopHost.clone(),
             );
-            let stdioCommand = layout
-                .bun
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "bun".into());
-            let stdioEntry = Some((
-                stdioCommand,
-                if cfg!(debug_assertions) {
-                    layout.install.join("packages/mcp/src/stdio.ts")
-                } else {
-                    assets.join("mcp/stdio.js")
-                },
-            ));
             let selected = device.clone();
             let host = McpHost::startWithSource(
                 tauri::async_runtime::handle().inner(),
@@ -663,6 +722,15 @@ impl Native {
                 "coda".into()
             },
         });
+        if let Some(control) = pageControl {
+            controlCore.setMcpControl(control);
+        }
+        if let Some(ref b) = browser {
+            controlCore.setBrowser(b.clone());
+        }
+        if nativeMcpAdmin {
+            controlCore.setNativeMcpAdmin(true);
+        }
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
@@ -717,6 +785,7 @@ impl Native {
             mediaService,
             nativeBot,
             botScheduler,
+            browser,
         })
     }
 

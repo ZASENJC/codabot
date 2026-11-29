@@ -34,12 +34,12 @@ pub(super) enum Endpoint {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Server {
+pub(crate) struct Server {
     pub id: Option<String>,
     pub name: String,
     pub enabled: bool,
     pub codaEnabled: bool,
-    pub endpoint: Endpoint,
+    pub(super) endpoint: Endpoint,
 }
 
 impl Server {
@@ -201,7 +201,7 @@ fn optional<T>(
 }
 
 /// 校验一份配置。失败时返回出错字段名；多余字段与结构错误返回「配置」。
-pub(super) fn parse(value: &Value) -> Result<Server, &'static str> {
+pub(crate) fn parse(value: &Value) -> Result<Server, &'static str> {
     let map = value.as_object().ok_or("配置")?;
     let transport = map
         .get("transport")

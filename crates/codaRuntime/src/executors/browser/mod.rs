@@ -243,6 +243,24 @@ impl NativeBrowserBridge {
             })
     }
 
+    /// 按 `browserSessionId` 查找仍在运行的会话归属（供工作区 HTTP 路由校验后构造 `BrowserViewer`）。
+    pub async fn ownerOf(&self, browserSessionId: &str) -> Option<BrowserOwner> {
+        let pairs: Vec<(BrowserOwner, Slot)> = self
+            .slots()
+            .iter()
+            .map(|(owner, held)| (owner.clone(), held.slot.clone()))
+            .collect();
+        for (owner, slot) in pairs {
+            if let Some(session) = slot.lock().await.as_ref()
+                && session.id == browserSessionId
+                && !session.isClosed()
+            {
+                return Some(owner);
+            }
+        }
+        None
+    }
+
     async fn run(
         &self,
         context: &BrowserContext,
