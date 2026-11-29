@@ -246,7 +246,8 @@ async fn assemble(
             accountScope: None,
         });
         for plugin in &discovered.native {
-            let executor: Arc<dyn ApprovedExecutor> = runtime.executor(plugin, context.clone());
+            let executor: Arc<dyn ApprovedExecutor> =
+                runtime.executor(plugin, context.clone(), input.pages.clone());
             for tool in &plugin.tools {
                 ensure!(
                     executors
