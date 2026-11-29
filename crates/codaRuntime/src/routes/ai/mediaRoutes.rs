@@ -123,6 +123,7 @@ async fn checkPairedMedia(
 }
 
 fn resolveDir(control: &Control, caller: &Caller, raw: &str) -> Result<PathBuf, Fail> {
+    super::super::workspace::avatarDirectoryGuard(&control.bots, caller, raw)?;
     Ok(resolveWorkspace(&control.data, &control.bots, caller, raw)?)
 }
 
