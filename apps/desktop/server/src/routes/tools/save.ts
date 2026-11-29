@@ -35,37 +35,37 @@ function canHotApplyQqConfig(
 export default router.put("/", validateFields({ name: u.plugins.toolNameSchema, config: z.record(z.string(), z.json()) }), async (req, res) => {
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机管理工具", null, 403));
   const { name, config } = req.body as { name: string; config: Record<string, unknown> };
-  await u.workspaceFile.withWorkspaceFileLock([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)], async () => {
-    if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
-      // N2-B2 单一 owner：开关打开时，三个后台插件不在 Bun 侧 loadTool/disposeTool/manage，
-      // 校验、密钥绑定（钥匙串）与应用配置全部经私有控制通道交由 Rust 宿主完成。
-      if (name === "mailbox") {
-        const validated = await callNativePluginManage<Record<string, unknown>>("mailbox", "validateConfig", { config });
-        return res.json(success(validated, "邮箱连接设置已生效"));
-      }
-      if (name === "qqOfficial") {
-        const rawSecret = typeof config.appSecret === "string" ? config.appSecret.trim() : "";
-        const sanitizedInput = { ...config, appSecret: "" };
-        const validated = await callNativePluginManage<Record<string, unknown>>("qqOfficial", "validateConfig", { config: sanitizedInput });
-        if (rawSecret) {
-          // 新密钥先经 Rust 写入钥匙串，失败直接报错（503），不保存配置、不明文落盘。
-          await callNativePluginManage("qqOfficial", "bindSecret", {
-            appId: typeof validated.appId === "string" ? validated.appId : "",
-            appSecret: rawSecret,
-            sandbox: validated.sandbox === true,
-            ownerOpenid: typeof validated.ownerOpenid === "string" ? validated.ownerOpenid : "",
-          });
-        }
-        const toStore = { ...validated, appSecret: "" };
-        u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), qqOfficial: toStore });
-        await callNativePluginManage("qqOfficial", "applyConfig", {});
-        return res.json(success(toStore, "工具配置已保存"));
-      }
-      const validated = await callNativePluginManage<Record<string, unknown>>("fishPet", "validateConfig", { config });
-      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), fishPet: validated });
-      await callNativePluginManage("fishPet", "applyConfig", {});
-      return res.json(success(validated, "工具配置已保存"));
+  if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
+    // N2-B2 单一 owner：开关打开时，三个后台插件不在 Bun 侧 loadTool/disposeTool/manage，
+    // 且不持 tools/<name>.tool.js 的 WriteQueue 锁跨进程调用 Rust，避免与 Rust 读安装态互等。
+    if (name === "mailbox") {
+      const validated = await callNativePluginManage<Record<string, unknown>>("mailbox", "validateConfig", { config });
+      return res.json(success(validated, "邮箱连接设置已生效"));
     }
+    if (name === "qqOfficial") {
+      const rawSecret = typeof config.appSecret === "string" ? config.appSecret.trim() : "";
+      const sanitizedInput = { ...config, appSecret: "" };
+      const validated = await callNativePluginManage<Record<string, unknown>>("qqOfficial", "validateConfig", { config: sanitizedInput });
+      if (rawSecret) {
+        // 新密钥先经 Rust 写入钥匙串，失败直接报错（503），不保存配置、不明文落盘。
+        await callNativePluginManage("qqOfficial", "bindSecret", {
+          appId: typeof validated.appId === "string" ? validated.appId : "",
+          appSecret: rawSecret,
+          sandbox: validated.sandbox === true,
+          ownerOpenid: typeof validated.ownerOpenid === "string" ? validated.ownerOpenid : "",
+        });
+      }
+      const toStore = { ...validated, appSecret: "" };
+      u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), qqOfficial: toStore });
+      await callNativePluginManage("qqOfficial", "applyConfig", {});
+      return res.json(success(toStore, "工具配置已保存"));
+    }
+    const validated = await callNativePluginManage<Record<string, unknown>>("fishPet", "validateConfig", { config });
+    u.conf.set("toolConfigs", { ...u.conf.get("toolConfigs", {}), fishPet: validated });
+    await callNativePluginManage("fishPet", "applyConfig", {});
+    return res.json(success(validated, "工具配置已保存"));
+  }
+  await u.workspaceFile.withWorkspaceFileLock([resolve(u.plugins.toolsDirectory, `${name}.tool.js`)], async () => {
 
     const { plugin, metadata } = await u.plugins.loadTool(name);
     const existingConfigs = u.conf.get("toolConfigs", {}) as Record<string, Record<string, unknown>>;

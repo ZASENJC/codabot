@@ -8,7 +8,7 @@ import * as zod from "zod";
 import { parseToolMetadata, toolNameSchema, type ToolMetadata, type ToolPlugin } from "@coda/tools-scaffold/runtime";
 import conf from "@/utils/conf";
 import { assertAgentCanToggleCoreTool, optionalBundledTools, retiredBundledTools } from "@/utils/plugins/builtins";
-import { callNativePluginManage, isNativeBackgroundPlugin, isNativePluginsManaged } from "@/utils/bot/botAuthority";
+import { isNativeBackgroundPlugin, isNativePluginsManaged } from "@/utils/bot/botAuthority";
 
 export { optionalBundledTools, retiredBundledTools } from "@/utils/plugins/builtins";
 
@@ -205,10 +205,8 @@ export async function setToolEnabled(name: string, enabled: boolean) {
   if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
     if (enabled) {
       if (marker) await unlink(markerPath);
-      await callNativePluginManage(name, "applyConfig", {}).catch(() => {});
-    } else {
-      if (!marker) await writeFile(markerPath, "", { flag: "wx" });
-      await callNativePluginManage(name, "unload", {}).catch(() => {});
+    } else if (!marker) {
+      await writeFile(markerPath, "", { flag: "wx" });
     }
     return { name, enabled };
   }

@@ -199,9 +199,8 @@ export async function installTool(
       }
       requireNewerVersion(version, metadata.version, `工具“${name}”`);
     }
-    if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
-      await callNativePluginManage(name, "unload", {}).catch(() => {});
-    } else {
+    const nativeBg = isNativePluginsManaged() && isNativeBackgroundPlugin(name);
+    if (!nativeBg) {
       await disposeTool(name);
     }
     await writeWorkspaceFile(path, source, !current);
@@ -209,6 +208,9 @@ export async function installTool(
     // ACT: Bun 按文件路径缓存模块，URL query 不会使已加载的工具失效。
     delete require.cache[path];
   });
+  if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
+    await callNativePluginManage(name, "unload", {}).catch(() => {});
+  }
   return { name };
 }
 
