@@ -1,20 +1,17 @@
 //! `media` 服务（17 个动作）：
-//! - 原生实现（2 个只读且自包含的动作）：
-//!   - `listModels`：读工作区 `.coda.json`、查询账号网关 `modelSpec` 并计算 `supportsPrice` 与分类排序，
-//!     再加上本机已启用的自定义媒体供应商；音乐模型按直连模式关闭 `sources.upload/work`。
-//!   - `musicConnectionStatus`：核对工作区 `.coda.json` 与 `siteId`，返回 `{ configured: false, connected: false }`
-//!     （与 `apps/desktop/server/src/utils/desktop/music.ts` 一致）。
-//! - 其余 15 个动作依赖持久化媒体任务（`.coda/tasks.json`、`.coda/musicUploads/`）、上游任务轮询或伙伴云接口：
-//!   `getStatus`、`generateImage`、`generateVideo`、`generateAudio`、`generateMusic`、`getMusicStatus`、
-//!   `recoverMusic`、`stopMusic`、`musicWorks`、`musicUploadCreate`、`musicUploadContent`、
-//!   `musicUploadStatus`、`musicUploadRemove`、`musicBilibiliResolve`、`musicBilibiliExtract`。
-//!
-//! ACT: 其余 15 个动作全部归属 N4-E（媒体任务）。N4-E 实现 `MediaTasks` 后用 `NativeServices::withMedia` 注入，
-//! 同一组方法同时供 `/api/ai/media/*` 路由与本服务复用。另外自定义媒体供应商里的视频渠道适配器矩阵与音乐档案
-//! （`videoChannelRegistry`、`musicProfiles`）在 N4-E 移植前按通用能力缺省返回。
+//! - 只读动作（2）：`listModels`、`musicConnectionStatus`；
+//! - 持久化/上游任务动作（15）：`getStatus`、`generateImage`、`generateVideo`、`generateAudio`、
+//!   `generateMusic`、`getMusicStatus`、`recoverMusic`、`stopMusic`、`musicWorks`、`musicUploadCreate`、
+//!   `musicUploadContent`、`musicUploadStatus`、`musicUploadRemove`、`musicBilibiliResolve`、`musicBilibiliExtract`。
+//!   由 N4-E1 的 `crate::media::NativeMediaTasks` 通过 `setDefaultTasks`（或 `NativeServices::withMedia`）注入，
+//!   与 `/api/ai/media/*`、`/api/ai/music/*` 共用同一份媒体任务引擎。
 use super::{
     common::{badRequest, byStatus, forbidden, unavailable},
     schema::{Shape, int, optional, parse, required, text},
+};
+use crate::media::{
+    musicCatalog::validateMusicDraft,
+    validation::{buildCustomMediaModelEntry, validateMediaGenerationRequest},
 };
 use coda_contracts::HostFailure;
 use coda_core::{
@@ -40,16 +37,19 @@ pub trait MediaTasks: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, HostFailure>>;
 }
 
-/// 缺省：持久化媒体任务尚未原生接入。
+/// 缺省处理器：已注入共享 `MediaTasks` 时直接转交，未注入时返回 503。
 pub(super) struct Pending;
 
 impl MediaTasks for Pending {
     fn call<'a>(
         &'a self,
-        _: &'a ServiceContext,
-        _: &'a str,
-        _: Map<String, Value>,
+        context: &'a ServiceContext,
+        action: &'a str,
+        args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<Value, HostFailure>> {
+        if let Some(tasks) = crate::media::service::defaultMediaTasks() {
+            return Box::pin(async move { tasks.call(context, action, args).await });
+        }
         Box::pin(async { Err(unavailable("媒体任务尚未原生接入（归属 N4-E）")) })
     }
 }
@@ -62,8 +62,48 @@ fn requestId() -> Shape {
 
 pub(super) fn validate(
     action: &str,
-    args: Map<String, Value>,
+    mut args: Map<String, Value>,
 ) -> Result<Map<String, Value>, HostFailure> {
+    match action {
+        "generateImage" | "generateVideo" | "generateAudio" => {
+            let reqId = args.remove("requestId");
+            if let Some(ref val) = reqId {
+                let valid = val
+                    .as_str()
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok());
+                if !valid {
+                    return Err(badRequest("服务参数无效：requestId"));
+                }
+            }
+            let mediaType = match action {
+                "generateImage" => "image",
+                "generateVideo" => "video",
+                _ => "audio",
+            };
+            let mut normalized = validateMediaGenerationRequest(mediaType, &args, false, false)
+                .map_err(badRequest)?;
+            if let Some(val) = reqId {
+                normalized.insert("requestId".into(), val);
+            }
+            return Ok(normalized);
+        }
+        "generateMusic" => {
+            if args.len() != 2 || !args.contains_key("requestId") || !args.contains_key("input") {
+                return Err(badRequest("服务参数无效"));
+            }
+            let validId = args
+                .get("requestId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| Uuid::parse_str(id).is_ok());
+            if !validId {
+                return Err(badRequest("服务参数无效：requestId"));
+            }
+            let inputVal = args.get("input").ok_or_else(|| badRequest("缺少音乐输入参数"))?;
+            validateMusicDraft(inputVal).map_err(badRequest)?;
+            return Ok(args);
+        }
+        _ => {}
+    }
     let fields = match action {
         "listModels" | "musicWorks" => vec![],
         "getStatus" | "getMusicStatus" | "recoverMusic" | "stopMusic" | "musicUploadContent"
@@ -80,7 +120,6 @@ pub(super) fn validate(
             required("id", text(1, 256)),
             required("page", int(1, i64::MAX)),
         ],
-        // 生成类完整参数表随 N4-E 一起移植；这里先核对任务编号形状。
         _ => return checkRequestId(args),
     };
     let parsed = parse(fields, args).map_err(badRequest)?;
@@ -397,51 +436,15 @@ async fn customMediaModels(store: Option<&OfflineProviderStore>) -> Vec<Value> {
         .filter(|p| p.enabled && p.protocol != OfflineProviderProtocol::Anthropic)
     {
         for m in p.models {
-            let modelId = format!("custom:{}:{}", p.id, m.id);
-            let label = if m.label.is_empty() {
-                m.id.clone()
-            } else {
-                m.label.clone()
+            let kind = match m.modelType {
+                OfflineModelType::Image => "image",
+                OfflineModelType::Video => "video",
+                OfflineModelType::Audio => "audio",
+                OfflineModelType::Text | OfflineModelType::Embedding => continue,
             };
-            match m.modelType {
-                OfflineModelType::Image => out.push(json!({
-                    "providerLabel": p.name,
-                    "customProviderId": p.id,
-                    "category": p.name,
-                    "modelId": modelId,
-                    "label": label,
-                    "type": "image",
-                    "protocol": "openaiImages",
-                    "vendor": "openaiImages",
-                    "endpointStyle": "auto",
-                    "mode": ["text", "singleImage", "multiReference"],
-                    "imageSizes": ["1024x1024", "1536x1024", "1024x1536"],
-                    "imageRatios": ["1:1", "3:2", "2:3"],
-                })),
-                OfflineModelType::Video => out.push(json!({
-                    "providerLabel": p.name,
-                    "customProviderId": p.id,
-                    "category": p.name,
-                    "modelId": modelId,
-                    "label": label,
-                    "type": "video",
-                    "protocol": "newApiVideoAsync",
-                    "endpointStyle": "auto",
-                    "mode": ["text", "singleImage", "startFrameOptional", "startEndRequired", "endFrameOptional"],
-                    "durationResolutionMap": [{"duration": [5, 10], "resolution": ["768p", "1080p", "2K"]}],
-                })),
-                OfflineModelType::Audio => out.push(json!({
-                    "providerLabel": p.name,
-                    "customProviderId": p.id,
-                    "category": p.name,
-                    "modelId": modelId,
-                    "label": label,
-                    "type": "audio",
-                    "protocol": "openaiSpeech",
-                    "endpointStyle": "auto",
-                })),
-                OfflineModelType::Text | OfflineModelType::Embedding => {}
-            }
+            out.push(buildCustomMediaModelEntry(
+                &p.id, &p.name, &m.id, &m.label, kind,
+            ));
         }
     }
     out
