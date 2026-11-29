@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import desktopConfig, { updatePublicKeys } from "./desktopConfig";
-import { buildEnvironment, compareVersions, desktopTarget, parseVersion, projectDir, releaseArchive, targets, tauriStage, versionPattern } from "./releaseShared";
+import { buildEnvironment, bunLayout, compareVersions, desktopTarget, layoutFiles, parseVersion, projectDir, releaseArchive, targets, tauriStage, versionPattern } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -54,8 +54,8 @@ const name = isMac ? "Coda Bot.app" : "CodaBot";
 const resources = join(stage, name, isMac ? "Contents/Resources" : "Resources");
 const built = await file(join(resources, "version.json")).json();
 if (built.updateTrack !== "tauri" || built.identifier !== desktopConfig.app.identifier || built.channel !== "stable" || built.hash !== hash || built.version !== version ||
-    !existsSync(join(resources, "app/sidecar.js")) || !existsSync(join(resources, "app", isWin ? "codaUpdate.exe" : "codaUpdate"))) {
-  throw new Error("Tauri 产物缺少更新助手、sidecar，或内嵌版本信息不符");
+    built.layoutVersion !== bunLayout || layoutFiles(built.layoutVersion, platform).some(path => !existsSync(join(stage, name, path)))) {
+  throw new Error("Tauri 产物缺少更新助手、sidecar，或内嵌版本信息与布局版本不符");
 }
 mkdirSync(artifactDir, { recursive: true });
 const scratch = mkdtempSync(join(stage, "archive"));

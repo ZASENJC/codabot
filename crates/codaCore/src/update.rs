@@ -10,6 +10,12 @@ use std::io::{self, Read};
 #[path = "download.rs"]
 mod download;
 pub use download::{Feed, Prepared, archiveLimit, writePatch};
+#[path = "updateLayout.rs"]
+mod layout;
+pub use layout::{
+    Archive, Layout, Required, bunLayout, checkTree, infoPath, inspectArchive, nativeLayout,
+    required, topDir,
+};
 
 const identifier: &str = "local.coda.desktop";
 const officialUrl: &str = "https://dl.codabot.app/desktop";
