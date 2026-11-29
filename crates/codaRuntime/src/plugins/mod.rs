@@ -15,7 +15,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod compiler;
 mod executor;
-mod grant;
+pub(crate) mod grant;
 mod installed;
 pub mod installer;
 mod manifest;
