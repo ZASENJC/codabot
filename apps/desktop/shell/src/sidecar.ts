@@ -7,6 +7,7 @@ import { file } from "@coda/file/bun";
 import { attachHostControl } from "@coda/host/control";
 import { attachAccountVaultAuthority } from "@coda/server/desktopAccountVault";
 import { attachFileQueueAuthority } from "@coda/server/fileQueue";
+import { attachSettingsAuthority } from "@coda/server/settingsAuthority";
 import { attachLanTlsAuthority } from "@coda/server/lanTls";
 import { setRuntimeHost } from "@coda/server/platform";
 import { attachPluginHostBridges } from "@coda/server/pluginHostBridges";
@@ -96,6 +97,7 @@ const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
 const leaseControl = attachWorkspaceLeaseControl(send);
 const fileQueueControl = attachFileQueueAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
+const settingsControl = attachSettingsAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const providerVaultControl = attachProviderVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const accountVaultControl = accountVaultEnabled
   ? attachAccountVaultAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken, relayAgent: relayAgentEnabled })
@@ -162,6 +164,7 @@ void (async () => {
     control?.close();
     leaseControl.close();
     fileQueueControl.close();
+    settingsControl.close();
     providerVaultControl.close();
     accountVaultControl?.close();
     lanTlsControl?.close();
