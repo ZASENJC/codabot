@@ -578,6 +578,7 @@ function registerQqOfficialInboundBridge() {
 let qqOfficialAutoConnectTask: Promise<void> | undefined;
 
 export function startQqOfficialAutoConnect() {
+  if (isNativePluginsManaged()) return Promise.resolve();
   if (qqOfficialAutoConnectTask) return qqOfficialAutoConnectTask;
   const task = (async () => {
     try {

@@ -4,6 +4,7 @@ import { Router } from "express";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { error, success } from "@/lib/responseFormat";
+import { callNativePluginManage, isNativeBackgroundPlugin, isNativePluginsManaged } from "@/utils/bot/botAuthority";
 
 const router = Router();
 
@@ -14,7 +15,11 @@ export default router.delete("/", validateFields({ name: u.plugins.toolNameSchem
   const path = resolve(u.plugins.toolsDirectory, `${name}.tool.js`);
   await u.workspaceFile.withWorkspaceFileLock([path], async () => {
     if (!(await lstat(path)).isFile()) return res.status(400).json(error("工具文件无效", null, 400));
-    await u.plugins.disposeTool(name);
+    if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
+      await callNativePluginManage(name, "unload", {}).catch(() => {});
+    } else {
+      await u.plugins.disposeTool(name);
+    }
     await writeFile(resolve(u.plugins.toolsDirectory, `${name}.removed`), "", { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== "EEXIST") throw err;
     });

@@ -6,6 +6,7 @@ import { getRuntimePlatform } from "@/lib/platform";
 import { assertToolActive, getToolLifecycleSignal, loadTool, toolDataDirectory, toolsDirectory } from "@/utils/plugins/tools";
 import { withWorkspaceFileLock } from "@/utils/workspace/files";
 import { readBotRegistry } from "./registry";
+import { isNativePluginsManaged } from "./botAuthority";
 
 async function syncMailbox(home: string, file: string, abort: AbortSignal) {
   const meta = (await readBotRegistry(home)).bots[file];
@@ -37,6 +38,7 @@ async function syncMailbox(home: string, file: string, abort: AbortSignal) {
 let nextPoll = 0;
 let polling: AbortController | undefined;
 export function pollMailbox(home: string, file?: string) {
+  if (isNativePluginsManaged()) return;
   if (!file || !getRuntimePlatform().local || polling || Date.now() < nextPoll) return;
   nextPoll = Date.now() + 5 * 60000;
   if (!existsSync(join(toolsDirectory, "mailbox.tool.js")) || existsSync(join(toolsDirectory, "mailbox.disabled"))) return;

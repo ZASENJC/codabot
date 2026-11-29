@@ -6,7 +6,7 @@ import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { getRuntimePlatform } from "@/lib/platform";
 import { error, success } from "@/lib/responseFormat";
-import { callNativePluginManage, isNativePluginsManaged } from "@/utils/bot/botAuthority";
+import { callNativePluginManage, isNativeBackgroundPlugin, isNativePluginsManaged } from "@/utils/bot/botAuthority";
 
 export default Router().post("/", validateFields({
   name: u.plugins.toolNameSchema,
@@ -22,7 +22,7 @@ export default Router().post("/", validateFields({
     if (!valid || !valid.success) return res.status(400).json(error("邮箱管理操作或参数无效", null, 400));
     res.set("Cache-Control", "no-store");
   }
-  if (isNativePluginsManaged() && (name === "mailbox" || name === "qqOfficial" || name === "fishPet")) {
+  if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
     // N2-B2 单一 owner：开关打开时三个后台插件的管理动作全部经私有通道转交 Rust，不在 Bun 建连、轮询或操作悬浮窗。
     const result = await callNativePluginManage(name, action, input ?? {});
     return res.json(success(result));

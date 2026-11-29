@@ -22,8 +22,14 @@ export function isNativePluginsManaged(): boolean {
   return pluginBridge !== undefined;
 }
 
+export type NativeBackgroundPlugin = "mailbox" | "qqOfficial" | "fishPet";
+
+export function isNativeBackgroundPlugin(name: string): name is NativeBackgroundPlugin {
+  return name === "mailbox" || name === "qqOfficial" || name === "fishPet";
+}
+
 export async function callNativePluginManage<T>(
-  name: "mailbox" | "qqOfficial" | "fishPet",
+  name: NativeBackgroundPlugin,
   action: string,
   input: Record<string, unknown> = {},
 ): Promise<T> {
