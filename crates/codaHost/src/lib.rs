@@ -21,11 +21,14 @@ pub use asr::{
 };
 pub use browser::{
     BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
-    maxBrowserScreenshotWireBytes,
+    defaultBrowserTimeout, maxBrowserScreenshotWireBytes, maxPendingBrowserCalls,
 };
+pub use fetch::{publicIp, publicName};
 pub use ffmpeg::{
     BunFfmpegBridge, FfmpegAttachment, FfmpegBridge, FfmpegContext, FfmpegWireIn, FfmpegWireOut,
-    defaultFfmpegProbeTimeout, defaultFfmpegRunTimeout, maxPendingFfmpegCalls,
+    defaultFfmpegProbeTimeout, defaultFfmpegRunTimeout, filterAllowedOptions,
+    filterOptionBaseNames, forbiddenInputExtensions, inputFormats, maxPendingFfmpegCalls,
+    optionFlags, optionValues, outputFormats, validateProbeArgs,
 };
 pub use fs::{FsLimits, FsMounts};
 pub use kv::{KvScope, KvStore};
