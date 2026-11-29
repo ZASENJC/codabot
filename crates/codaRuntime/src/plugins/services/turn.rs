@@ -1,17 +1,24 @@
-//! 依赖当前回合页面通道的服务：`question` 与 `canvas`。
-//! 每次已授权的工具调用单独构造，权限只来自本回合实际打开的通道；其余服务交给进程级实现。
-use super::{canvas, question};
-use crate::{approval::Asker, bridge::PageInteractions, interactions::pageCallTimeout};
-use coda_contracts::{HostFailure, HostId, HostServiceInput, HostServiceInputService};
+//! 依赖当前回合的服务：`question`、`canvas`、`skills`。
+//! 每次已授权的工具调用单独构造，权限只来自本回合实际打开的通道与工作区；
+//! 其余服务交给进程级实现。后台调用没有 `CallScope`，这三个服务对它们不可用。
+use super::{
+    canvas,
+    common::{arguments, badRequest, forbidden, upstream},
+    question,
+    schema::{Shape, optional, parse, required, text, trimmed},
+    skills::{Scope, SkillCall, SkillService},
+};
+use crate::{
+    approval::Asker,
+    bridge::PageInteractions,
+    interactions::{CommittedAnswer, pageCallTimeout},
+};
+use coda_contracts::{HostFailure, HostServiceInput, HostServiceInputService};
 use coda_host::{BoxFuture, ServiceBridge, ServiceContext};
 use coda_kernel::embedded::CancellationToken;
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
-use std::{sync::Arc, time::Duration};
-use tokio::sync::Semaphore;
-
-/// 与旧 `BunServiceBridge` 一致的在途上限与单次超时。
-pub(crate) const maxPendingServiceCalls: usize = 64;
-const serviceTimeout: Duration = Duration::from_secs(110);
+use std::{path::PathBuf, sync::Arc};
 
 /// 本次已授权的工具调用。只能由执行器从 `ApprovedCall` 构造。
 pub(crate) struct CallScope {
@@ -19,48 +26,44 @@ pub(crate) struct CallScope {
     pub toolName: String,
     pub params: Value,
     pub pages: Arc<PageInteractions>,
+    pub workspace: Option<PathBuf>,
+    pub leaseClient: Option<String>,
+    pub cancel: CancellationToken,
+    /// 只有发行身份的内置 askUser 才能把主人的回答记作本轮原话。
+    pub ownerAsk: bool,
+    pub proofs: Arc<Mutex<Vec<CommittedAnswer>>>,
 }
 
 pub(crate) struct TurnService {
     pub scope: CallScope,
-    pub permits: Arc<Semaphore>,
+    pub skills: Arc<SkillService>,
     pub fallback: Arc<dyn ServiceBridge>,
-}
-
-fn failure(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
-    HostFailure {
-        status,
-        code: HostId::try_from(code).expect("static host code"),
-        message: message.into(),
-    }
-}
-
-fn forbidden(message: &str) -> HostFailure {
-    failure(403, "FORBIDDEN", message)
-}
-
-fn badRequest(message: String) -> HostFailure {
-    failure(400, "INVALID_INPUT", message)
-}
-
-fn upstream(message: String) -> HostFailure {
-    failure(500, "UPSTREAM_ERROR", message)
 }
 
 impl TurnService {
     async fn ask(&self, args: Map<String, Value>) -> Result<Value, HostFailure> {
         let pages = &self.scope.pages;
-        let asker: &dyn Asker = match (&pages.singleQuestion, &pages.question) {
-            (Some(single), _) => single.as_ref(),
-            (None, Some(channel)) => channel.as_ref(),
-            (None, None) => return Err(forbidden("当前宿主回合未开放提问服务")),
+        let request = || question::arguments(args.clone()).map_err(badRequest);
+        let id = &self.scope.toolCallId;
+        let cancel = &self.scope.cancel;
+        if let Some(single) = &pages.singleQuestion {
+            return single.ask(id, request()?, cancel).await.map_err(upstream);
+        }
+        let Some(channel) = &pages.question else {
+            return Err(forbidden("当前宿主回合未开放提问服务"));
         };
-        let request = question::arguments(args).map_err(badRequest)?;
-        // 只取回答正文，不给插件主人意图凭据。调用方丢弃 future 时登记项随之撤销。
-        asker
-            .ask(&self.scope.toolCallId, request, &CancellationToken::new())
-            .await
-            .map_err(upstream)
+        if self.scope.ownerAsk {
+            let (answer, proof) = channel
+                .askOwner(id, request()?, cancel)
+                .await
+                .map_err(upstream)?;
+            if let Some(proof) = proof {
+                self.scope.proofs.lock().push(proof);
+            }
+            return Ok(answer);
+        }
+        // 其他插件只取回答正文，不获得主人意图凭据。
+        channel.ask(id, request()?, cancel).await.map_err(upstream)
     }
 
     async fn canvas(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
@@ -79,9 +82,58 @@ impl TurnService {
             ("args".to_owned(), parsed),
         ]);
         channel
-            .call(fields, Some(pageCallTimeout), &CancellationToken::new())
+            .call(fields, Some(pageCallTimeout), &self.scope.cancel)
             .await
             .map_err(upstream)
+    }
+
+    async fn skills(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+        let Some(workspace) = self.scope.workspace.clone() else {
+            return Err(forbidden("当前宿主回合未开放技能服务"));
+        };
+        let location = || {
+            vec![
+                required("name", trimmed(1, 128)),
+                optional("scope", Shape::Choice(&["workspace", "global"])),
+                optional("path", text(1, 4096)),
+            ]
+        };
+        let fields = match action {
+            "list" => vec![optional("scope", Shape::Choice(&["workspace", "global"]))],
+            "read" => location(),
+            _ => {
+                let mut fields = location();
+                fields.push(required("content", text(0, 200_000)));
+                fields
+            }
+        };
+        let parsed = parse(fields, args).map_err(badRequest)?;
+        let scope = parsed.get("scope").and_then(Scope::parse);
+        let field = |key: &str| parsed.get(key).and_then(Value::as_str).map(str::to_owned);
+        let (name, path, content) = (field("name"), field("path"), field("content"));
+        let (service, action) = (self.skills.clone(), action.to_owned());
+        let lease = self.scope.leaseClient.clone();
+        tokio::task::spawn_blocking(move || {
+            let call = SkillCall {
+                workspace: &workspace,
+                leaseClient: lease.as_deref(),
+            };
+            let name = name.unwrap_or_default();
+            match action.as_str() {
+                "list" => Ok(service.list(&call, scope)),
+                "read" => service.read(&call, &name, scope, path.as_deref()),
+                other => service.write(
+                    &call,
+                    &name,
+                    scope,
+                    path.as_deref(),
+                    &content.unwrap_or_default(),
+                    other == "create",
+                ),
+            }
+        })
+        .await
+        .map_err(|_| upstream("技能服务被中断"))?
     }
 }
 
@@ -92,33 +144,18 @@ impl ServiceBridge for TurnService {
         input: HostServiceInput,
     ) -> BoxFuture<'a, Result<Value, HostFailure>> {
         Box::pin(async move {
-            if context.restricted {
-                return Err(forbidden("受限回合不能使用业务服务"));
-            }
-            let _permit = self
-                .permits
-                .try_acquire()
-                .map_err(|_| failure(429, "BUSY", "Too many concurrent service calls"))?;
-            let run = async {
-                match input.service {
-                    HostServiceInputService::Question | HostServiceInputService::Canvas => {
-                        let args = input
-                            .args
-                            .into_iter()
-                            .map(|(key, value)| (key, value.0))
-                            .collect();
-                        if input.service == HostServiceInputService::Question {
-                            self.ask(args).await
-                        } else {
-                            self.canvas(input.action.as_str(), args).await
-                        }
-                    }
-                    _ => self.fallback.call(context, input).await,
+            match input.service {
+                HostServiceInputService::Question => self.ask(arguments(input)).await,
+                HostServiceInputService::Canvas => {
+                    let action = input.action.as_str().to_owned();
+                    self.canvas(&action, arguments(input)).await
                 }
-            };
-            tokio::time::timeout(serviceTimeout, run)
-                .await
-                .unwrap_or_else(|_| Err(failure(504, "TIMEOUT", "Service call timed out")))
+                HostServiceInputService::Skills => {
+                    let action = input.action.as_str().to_owned();
+                    self.skills(&action, arguments(input)).await
+                }
+                _ => self.fallback.call(context, input).await,
+            }
         })
     }
 }

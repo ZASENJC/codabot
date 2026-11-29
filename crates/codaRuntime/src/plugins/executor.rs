@@ -64,6 +64,8 @@ impl ApprovedExecutor for PluginExecutor {
         let Value::Object(args) = approved.params().clone() else {
             bail!("工具参数必须是对象");
         };
+        let serviceCancel = CancellationToken::new();
+        let proofs = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let invocation = self
             .runtime
             .invocation(
@@ -76,6 +78,13 @@ impl ApprovedExecutor for PluginExecutor {
                     toolName: approved.name().to_owned(),
                     params: approved.params().clone(),
                     pages: self.pages.clone(),
+                    workspace: self.context.workspace.clone(),
+                    leaseClient: self.context.leaseClient.clone(),
+                    cancel: serviceCancel.clone(),
+                    ownerAsk: self.plugin.builtin
+                        && self.plugin.id == "askUser"
+                        && approved.name() == "askUser",
+                    proofs: proofs.clone(),
                 }),
             )
             .map_err(|e| anyhow!("{} ({})", e.message, e.code.as_str()))?;
@@ -104,11 +113,18 @@ impl ApprovedExecutor for PluginExecutor {
         let outcome = loop {
             tokio::select! {
                 result = &mut run => break result,
-                _ = cancel.cancelled(), if !stopped => { stop.cancel(); stopped = true; }
-                _ = approved.cancelled(), if !stopped => { stop.cancel(); stopped = true; }
+                _ = cancel.cancelled(), if !stopped => { stop.cancel(); serviceCancel.cancel(); stopped = true; }
+                _ = approved.cancelled(), if !stopped => { stop.cancel(); serviceCancel.cancel(); stopped = true; }
             }
         };
         live.store(false, Ordering::Release);
+        // 内置 askUser 收到的主人回答记作本轮原话，其他插件拿不到凭据。
+        let answers: Vec<_> = proofs.lock().drain(..).collect();
+        for answer in answers {
+            approved
+                .recordAnswer(answer)
+                .map_err(|error| anyhow!("{error}"))?;
+        }
         match outcome {
             Ok(result) => Ok(approved.finish(result, false)),
             Err(_) if stopped => bail!("工具调用已取消"),
