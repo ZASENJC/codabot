@@ -957,6 +957,17 @@ pub(super) async fn handle(
     };
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+    let (evTx, mut evRx) = mpsc::unbounded_channel::<Bytes>();
+    let pumpCancel = cancel.clone();
+    tokio::spawn(async move {
+        while let Some(frame) = evRx.recv().await {
+            if tx.send(Ok(frame)).await.is_err() {
+                pumpCancel.cancel();
+                break;
+            }
+        }
+    });
+
     let streamCancel = cancel.clone();
     let dataDir = control.data.clone();
     let apiName = protocolApiName(desc.protocol);
@@ -967,7 +978,7 @@ pub(super) async fn handle(
 
     tokio::spawn(async move {
         let filter = Arc::new(parking_lot::Mutex::new(StreamThoughtFilter::new()));
-        let emitTx = tx.clone();
+        let emitTx = evTx.clone();
         let emitFilter = Arc::clone(&filter);
         let emit = move |delta: ModelDelta| -> anyhow::Result<()> {
             let events = {
@@ -978,8 +989,8 @@ pub(super) async fn handle(
                 }
             };
             for ev in events {
-                if emitTx.try_send(Ok(sseLine(&ev))).is_err() {
-                    let _ = emitTx.blocking_send(Ok(sseLine(&ev)));
+                if emitTx.send(sseLine(&ev)).is_err() {
+                    return Err(anyhow::anyhow!("STREAM_CLOSED"));
                 }
             }
             Ok(())
@@ -993,7 +1004,7 @@ pub(super) async fn handle(
             Ok(reply) => {
                 let tailEvents = filter.lock().finish();
                 for ev in tailEvents {
-                    if tx.send(Ok(sseLine(&ev))).await.is_err() {
+                    if evTx.send(sseLine(&ev)).is_err() {
                         return;
                     }
                 }
@@ -1063,9 +1074,7 @@ pub(super) async fn handle(
                         "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
                     }
                 });
-                let _ = tx
-                    .send(Ok(sseLine(&json!({ "type": "done", "message": assistantMsg }))))
-                    .await;
+                let _ = evTx.send(sseLine(&json!({ "type": "done", "message": assistantMsg })));
             }
             Err(err) => {
                 if !streamCancel.is_cancelled() {
@@ -1075,9 +1084,7 @@ pub(super) async fn handle(
                     } else {
                         msg
                     };
-                    let _ = tx
-                        .send(Ok(sseLine(&json!({ "type": "error", "message": safe }))))
-                        .await;
+                    let _ = evTx.send(sseLine(&json!({ "type": "error", "message": safe })));
                 }
             }
         }
