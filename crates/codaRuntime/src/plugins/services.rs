@@ -7,6 +7,7 @@
 //!
 //! 未接入的桥统一返回 503 `SERVICE_UNAVAILABLE`，不回落到 Bun。
 mod assets;
+mod builder;
 mod canvas;
 mod catalog;
 mod common;

@@ -333,6 +333,8 @@ impl ApprovedExecutor for PluginExecutor {
                     workspace: self.context.workspace.clone(),
                     leaseClient: self.context.leaseClient.clone(),
                     workspaceAccess: self.workspaceAccess.clone(),
+                    isOwner: self.context.isOwner,
+                    runtime: self.runtime.clone(),
                     cancel: serviceCancel.clone(),
                     ownerAsk: self.plugin.builtin
                         && self.plugin.id == "askUser"
