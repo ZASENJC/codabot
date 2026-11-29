@@ -109,6 +109,10 @@ enum WorkerRequest {
         scriptBody: String,
         label: String,
     },
+    VerifyJsSyntax {
+        source: String,
+        label: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,6 +179,10 @@ fn executeWorkerStdin() -> Result<Option<String>, CompilerError> {
                 workerValidateJsSyntax(&client, "codaToolClient")?;
             }
             workerScanOutputEsm(&scriptBody, &label)?;
+            Ok(None)
+        }
+        WorkerRequest::VerifyJsSyntax { source, label } => {
+            workerValidateJsSyntax(&source, &label)?;
             Ok(None)
         }
     }
@@ -296,6 +304,23 @@ pub(crate) async fn verifyV2Bundle(
     let request = WorkerRequest::VerifyBundle {
         clientCode: clientCode.map(str::to_owned),
         scriptBody: scriptBody.to_owned(),
+        label: label.to_owned(),
+    };
+    let _ = runWorkerSubprocess(request, cancel).await?;
+    Ok(())
+}
+
+/// 在独立子进程中校验任意前端 UMD 脚本（节点、文件扩展等）的 JS 语法，宿主进程内不直接调 oxc。
+pub(crate) async fn verifyJsSyntax(
+    source: &str,
+    label: &str,
+    cancel: &CancellationToken,
+) -> Result<(), CompilerError> {
+    if source.len() > 20 * 1024 * 1024 {
+        return Err(CompilerError::tooLarge(format!("{label} 超过 20 MB 上限")));
+    }
+    let request = WorkerRequest::VerifyJsSyntax {
+        source: source.to_owned(),
         label: label.to_owned(),
     };
     let _ = runWorkerSubprocess(request, cancel).await?;

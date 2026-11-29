@@ -360,6 +360,34 @@ pub const bootstrapScript: &str = r#"
     })();
   };
 
+  driver.manage = (configJson, configRevision, action, inputJson, callId) => {
+    const runToken = ++activeRun;
+    hostAllowed = true;
+    seq = 0;
+    activeCalls = 0;
+    activeEvents = 0;
+    waiting = ObjectCreate(null);
+    const execSignal = new AbortSignal(runToken);
+    return (async () => {
+      try {
+        if (typeof pluginRef.manage !== "function") {
+          return JSONStringify({ ok: false, status: 400, code: "MANAGE_UNSUPPORTED", error: "工具不支持管理操作" });
+        }
+        const config = JSONParse(configJson);
+        const input = JSONParse(inputJson);
+        const value = await pluginRef.manage(action, input, execSignal, { config, configRevision, callId });
+        const normalized = value === undefined ? null : value;
+        const payload = JSONStringify({ ok: true, value: normalized });
+        if (payload === undefined) {
+          return JSONStringify({ ok: false, status: 400, code: "INVALID_INPUT", error: "Manage result is not JSON" });
+        }
+        return payload;
+      } catch (e) {
+        return formatError(e);
+      }
+    })();
+  };
+
   driver.deliver = (id, ok, payloadJson) => {
     const task = waiting[id];
     if (!task) return;

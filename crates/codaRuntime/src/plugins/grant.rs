@@ -57,6 +57,11 @@ impl OwnerApproval {
         }
         self.ownerConfirmed && capabilitiesSubset(requested, &self.approved)
     }
+
+    /// 是否经过主人显式确认（用于拒绝零能力凭据静默降权安装非空能力插件）。
+    pub(crate) fn isConfirmed(&self) -> bool {
+        self.ownerConfirmed
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

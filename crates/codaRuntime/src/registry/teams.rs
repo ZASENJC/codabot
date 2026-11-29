@@ -882,6 +882,13 @@ pub fn withTeamFiles<T>(
     op(&scope)
 }
 
+/// 读取指定团队目录的全部文件字节（供 `GET /api/plugins/export?type=agent` 打包导出）。
+pub fn exportTeamFiles(data: &Path, name: &str) -> Result<BTreeMap<String, Vec<u8>>, TeamError> {
+    withTeamFiles(data, |scope| {
+        readTeamFilesScoped(&data.join("agents"), name, scope)
+    })
+}
+
 fn readTeamFilesScoped(
     agentsDir: &Path,
     name: &str,

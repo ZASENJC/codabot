@@ -1,5 +1,5 @@
 use crate::{
-    ExecuteRequest, PluginSession,
+    ExecuteRequest, ManageRequest, PluginSession,
     cancel::Cancellation,
     cpuBudgetMs,
     error::{PluginError, Result},
@@ -74,6 +74,11 @@ pub(crate) enum WorkerCommand {
         request: ExecuteRequest,
         deadline: Instant,
         reply: oneshot::Sender<Result<KernelToolResult>>,
+    },
+    Manage {
+        request: ManageRequest,
+        deadline: Instant,
+        reply: oneshot::Sender<Result<Value>>,
     },
 }
 
@@ -979,6 +984,43 @@ impl LiveVm {
         parseToolResult(&serialized)
     }
 
+    async fn manage(&self, request: ManageRequest, wallDeadline: Instant) -> Result<Value> {
+        if request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        if Instant::now() >= wallDeadline {
+            return Err(PluginError::timeout());
+        }
+        let configJson = toJsonBounded(&Value::Object(request.config))?;
+        let inputJson = toJsonBounded(&Value::Object(request.input))?;
+        let configRevision = request.configRevision;
+        let action = request.action;
+        let callId = request.callId;
+        let raw = self
+            .drivePromise(
+                Some(request.invocation),
+                None,
+                request.cancel,
+                wallDeadline,
+                move |ctx, drv| {
+                    let func: Function = mapQjsResult(ctx, drv.get("manage"))?;
+                    mapQjsResult(
+                        ctx,
+                        func.call::<_, Promise>((
+                            configJson,
+                            configRevision,
+                            action,
+                            inputJson,
+                            callId,
+                        )),
+                    )
+                },
+            )
+            .await?;
+        let envelope = parseJsonBounded(&raw)?;
+        unwrapDriverEnvelope(envelope)
+    }
+
     async fn drivePromise<F>(
         &self,
         invocation: Option<Arc<Invocation>>,
@@ -1632,6 +1674,33 @@ pub(crate) async fn spawnWorker(
                             }
                             let _ = reply.send(res);
                         }
+                        WorkerCommand::Manage {
+                            request,
+                            deadline,
+                            reply,
+                        } => {
+                            let permit = tokio::select! {
+                                _ = workerShutdown.cancelled() => Err(PluginError::cancelled()),
+                                _ = request.cancel.cancelled() => Err(PluginError::cancelled()),
+                                _ = sleep_until(tokio::time::Instant::from_std(deadline)) => Err(PluginError::timeout()),
+                                acquired = executionSlots.acquire() => acquired.map_err(|_| PluginError::cancelled()),
+                            };
+                            let permit = match permit {
+                                Ok(p) => p,
+                                Err(err) => {
+                                    let _ = reply.send(Err(err));
+                                    continue;
+                                }
+                            };
+                            let res = vm.as_ref().unwrap().manage(request, deadline).await;
+                            drop(permit);
+                            if res.as_ref().is_err_and(|e| e.fatal)
+                                || vm.as_ref().unwrap().hasPendingJobs().await
+                            {
+                                vm = None;
+                            }
+                            let _ = reply.send(res);
+                        }
                     }
                 }
 
@@ -1674,6 +1743,9 @@ fn rejectCommand(cmd: WorkerCommand, err: PluginError) {
             let _ = reply.send(Err(err));
         }
         WorkerCommand::Execute { reply, .. } => {
+            let _ = reply.send(Err(err));
+        }
+        WorkerCommand::Manage { reply, .. } => {
             let _ = reply.send(Err(err));
         }
     }

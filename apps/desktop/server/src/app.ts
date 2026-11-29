@@ -149,6 +149,8 @@ export async function createApp({
   // bots.json 与例行任务调度收敛为 Rust 单一写者与单一时钟；同名 Bun 路由与本地写路径仅保留给 Android，N1-H/N5-C 删除。
   // N4-H2：开发构建设置 CODA_N4_NATIVE_MCP_ADMIN=1 时，13 条 routes/mcp/*（管理、状态/技能、页面控制）与 2 条 routes/browser/{input,stream}
   // 由 Rust 原生接管（同时启用 N3-A McpClients 与 SettingsStore 单一写者；页面控制与 status 另需 CODA_N3_NATIVE_REGISTRY=1，浏览器另需 CODA_N2_NATIVE_PLUGINS=1），同名 Bun 路由为缺省路径与 Android 保留。
+  // N4-H1：开发构建同时设置 CODA_N2_NATIVE_PLUGINS=1 与 CODA_N4_NATIVE_PLUGIN_ADMIN=1 时，22 条 routes/{tools,nodes,ext}/*、routes/plugins/export
+  // 与 routes/desktop/plugins/install 由 Rust 原生接管并锁定 toolConfigs/nodeConfigs/extConfigs 单一写者，同名 Bun 路由为缺省路径与 Android 保留。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest, getAppOrigin } = await import("@/utils/mcp/control");
@@ -164,11 +166,13 @@ export async function createApp({
       const sharedAiMedia = isMobileLinkRequest(req) && /^\/api\/ai\/(generate|models|media\/(models|generate|tasks\/(list|status|recover|cancel)))$/i.test(req.path);
       const sharedTeamsSkills = isMobileLinkRequest(req) && /^\/api\/(agents|skills)\//i.test(req.path);
       const sharedBrowser = isMobileLinkRequest(req) && /^\/api\/browser\//i.test(req.path);
+      const sharedPlugins = isMobileLinkRequest(req) && /^\/api\/(tools|nodes|ext|plugins)\//i.test(req.path);
+      const pluginScriptRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/(tools\/(client|renderers)|nodes\/files|ext\/read)$/i.test(req.path);
       const workbenchRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/workbench\/(files|state)$/i.test(req.path);
       const ffmpegEvents = ["GET", "HEAD"].includes(req.method) && /^\/api\/ffmpeg\/events\/?$/i.test(req.path);
       if (ffmpegEvents) {
         getAppOrigin(req);
-      } else if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !sharedAiMedia && !sharedTeamsSkills && !sharedBrowser && !workbenchRead) {
+      } else if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !publicMusicLyrics && !sharedMusic && !sharedAiMedia && !sharedTeamsSkills && !sharedBrowser && !sharedPlugins && !pluginScriptRead && !workbenchRead) {
         assertAppRequest(req);
       }
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
