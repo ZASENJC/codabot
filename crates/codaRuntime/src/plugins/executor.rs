@@ -244,10 +244,12 @@ impl PluginExecutor {
         approved: ApprovedCall,
         cancel: CancellationToken,
     ) -> Result<KernelToolResult> {
-        let access = self
-            .workspaceAccess
-            .as_ref()
-            .ok_or_else(|| anyhow!("此对话未提供工作目录，无法使用文件或媒体操作"))?;
+        let Some(access) = self.workspaceAccess.as_ref() else {
+            return Ok(approved.finish(
+                toolError("此对话未提供工作目录，无法使用文件或媒体操作")?,
+                false,
+            ));
+        };
         match approved.name() {
             "read" | "write" | "edit" | "ls" | "glob" | "grep" => {
                 let files = access.files.clone();
