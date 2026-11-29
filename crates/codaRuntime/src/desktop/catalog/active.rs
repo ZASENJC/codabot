@@ -183,6 +183,12 @@ impl Live {
             gate.runtime
                 .verify(instance, *generation)
                 .map_err(anyhow::Error::msg)?;
+            if id == "workspace" && matches!(name, "write" | "edit" | "downloadImage") {
+                ensure!(
+                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
+                    "工作区已只读"
+                );
+            }
         } else if let Source::Plugin(ref id) = source {
             let (digest, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
             if let Some(expected) = self.plugins.get(id) {

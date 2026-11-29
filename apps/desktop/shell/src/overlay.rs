@@ -1,10 +1,9 @@
-//! 桌宠悬浮窗口：由 Tauri 管理，只加载宿主刚在 127.0.0.1 上起的悬浮页。
+//! 桌宠悬浮窗口：由 Tauri 按实例标签隔离管理，只加载宿主刚在 127.0.0.1 上起的悬浮页。
 //! 窗口没有任何 IPC 权限，导航被限制在同一个源内。
 #![allow(non_upper_case_globals)] // 沿用项目的小驼峰命名。
 use coda_runtime::plugins::OverlayWindows;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
-const label: &str = "fishPetOverlay";
 const width: f64 = 280.0;
 const height: f64 = 376.0;
 const margin: f64 = 24.0;
@@ -32,7 +31,7 @@ impl TauriOverlay {
 }
 
 impl OverlayWindows for TauriOverlay {
-    fn open(&self, url: &str, title: &str) -> Result<(), String> {
+    fn open(&self, label: &str, url: &str, title: &str) -> Result<(), String> {
         let target: Url = url.parse().map_err(|_| "悬浮页地址无效".to_owned())?;
         if let Some(window) = self.app.get_webview_window(label) {
             window.set_title(title).map_err(|e| e.to_string())?;
@@ -61,7 +60,7 @@ impl OverlayWindows for TauriOverlay {
         builder.build().map(|_| ()).map_err(|e| e.to_string())
     }
 
-    fn close(&self) -> Result<(), String> {
+    fn close(&self, label: &str) -> Result<(), String> {
         match self.app.get_webview_window(label) {
             Some(window) => window.destroy().map_err(|e| e.to_string()),
             None => Ok(()),
