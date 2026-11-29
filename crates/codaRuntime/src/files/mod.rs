@@ -18,6 +18,19 @@ use unicode_normalization::UnicodeNormalization;
 
 pub type FileResult<T> = Result<T, String>;
 
+pub(crate) fn readImageSnapshot(bytes: &[u8], options: ImageOptions) -> FileResult<Option<Value>> {
+    image::read(bytes, &options)
+}
+
+pub(crate) fn pageTextSnapshot(
+    bytes: &[u8],
+    path: &str,
+    offset: usize,
+    limit: usize,
+) -> FileResult<Value> {
+    output::page(bytes, path, offset, limit)
+}
+
 /// 未安装、未启用、加载失败或已交给 v2 的实例均传 Unavailable。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceMode {
@@ -176,6 +189,26 @@ impl WorkspaceFiles {
         }
     }
 
+    /// 供 `assets` 服务的 `sourcePath` 读取当前授予工作区内的普通文件，继承既有读边界。
+    pub(crate) fn readWorkspaceFile(&self, path: &str, maxBytes: usize) -> FileResult<Vec<u8>> {
+        let target = self.resolve(path, false, true)?;
+        let meta = target.scope.stat(&target.relative).map_err(error)?;
+        if meta.kind != FileKind::File {
+            return Err("来源必须是当前工作区内的普通文件".into());
+        }
+        if meta.size > maxBytes as u64 {
+            return Err("素材文件不能超过 100 MB".into());
+        }
+        let bytes = target
+            .scope
+            .read(&target.relative, maxBytes)
+            .map_err(error)?;
+        if bytes.len() > maxBytes {
+            return Err("素材文件不能超过 100 MB".into());
+        }
+        Ok(bytes)
+    }
+
     /// 单独授权只新建的宿主操作时，目标一旦存在就由 OS 原子返回 EEXIST。
     pub fn createExclusive(
         &self,
@@ -183,18 +216,20 @@ impl WorkspaceFiles {
         content: &[u8],
         policy: &FilePolicy,
         signal: &CancellationToken,
-    ) -> FileResult<()> {
+    ) -> FileResult<String> {
         if !policy.mode.permits("write") {
             return Err("当前配置不允许写文件".into());
         }
+        let target = self.resolve(path, true, true)?;
         self.save(
-            &self.resolve(path, true, true)?,
+            &target,
             content,
             policy,
             WriteMode::Exclusive,
             None,
             signal,
-        )
+        )?;
+        Ok(target.relative)
     }
 
     fn save(

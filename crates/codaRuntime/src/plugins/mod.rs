@@ -21,14 +21,22 @@ mod services;
 
 pub use executor::PluginExecutor;
 pub(crate) use installed::installedTool;
-pub use services::{InvocationExtension, PluginServices};
+pub use services::{
+    InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks, NativeServices,
+    NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
+};
 
+use services::{CallScope, Limited, SkillService, TurnService, maxPendingServiceCalls};
+
+use crate::bridge::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
 use coda_core::{
     lease::Leases,
     storage::{FileKind, ScopedFiles, StorageError},
 };
-use coda_host::{AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceContext};
+use coda_host::{
+    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceBridge, ServiceContext,
+};
 use coda_plugin_host::{Cancellation, PluginHandle, PluginHost, PluginSession};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
@@ -38,7 +46,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 const maxPluginFileBytes: usize = 20 * 1024 * 1024;
 /// ACT: `workspace` 的文件工具由 N1-F 原生注册；v2 的 workspace 包在 N2-D 与其共用后端后再切换。
@@ -149,6 +157,9 @@ pub struct PluginRuntime {
     config: PluginRuntimeConfig,
     host: PluginHost,
     services: PluginServices,
+    /// 业务服务的进程级在途上限。
+    servicePermits: Arc<Semaphore>,
+    skills: Arc<SkillService>,
     slots: Mutex<BTreeMap<String, Slot>>,
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
@@ -181,10 +192,16 @@ fn storageFailure(error: StorageError) -> HostFailure {
 
 impl PluginRuntime {
     pub fn new(config: PluginRuntimeConfig, services: PluginServices) -> Arc<Self> {
+        let skills = Arc::new(SkillService::new(
+            config.dataRoot.clone(),
+            config.productBundle.as_deref(),
+        ));
         Arc::new(Self {
             config,
             host: PluginHost::new(),
             services,
+            servicePermits: Arc::new(Semaphore::new(maxPendingServiceCalls)),
+            skills,
             slots: Mutex::default(),
             live: RwLock::default(),
         })
@@ -438,15 +455,25 @@ impl PluginRuntime {
     async fn unloadSlot(&self, slots: &mut BTreeMap<String, Slot>, key: &str) {
         self.live.write().remove(key);
         self.host.unload(key).await;
-        slots.remove(key);
+        if let (Some(slot), Some(lifecycle)) = (slots.remove(key), &self.services.lifecycle) {
+            lifecycle.unloaded(&slot.id, key).await;
+        }
     }
 
     pub fn executor(
         self: &Arc<Self>,
         plugin: &ReadyPlugin,
         context: Arc<TrustedContext>,
+        pages: Arc<PageInteractions>,
+        workspaceAccess: Option<WorkspaceAccess>,
     ) -> Arc<PluginExecutor> {
-        Arc::new(PluginExecutor::new(self.clone(), plugin.clone(), context))
+        Arc::new(PluginExecutor::new(
+            self.clone(),
+            plugin.clone(),
+            context,
+            pages,
+            workspaceAccess,
+        ))
     }
 
     /// 为一次具名调用构造 `Invocation`。能力 = 清单申请 ∩ 宿主授予；
@@ -457,6 +484,7 @@ impl PluginRuntime {
         context: &TrustedContext,
         callId: &str,
         kind: CallKind,
+        scope: Option<CallScope>,
     ) -> Result<Invocation, HostFailure> {
         let loaded = &plugin.loaded;
         let declared = &loaded.manifest.capabilities;
@@ -467,6 +495,20 @@ impl PluginRuntime {
             invocation = invocation.attachFs(declared, &granted, mounts, context.restricted);
         }
         if !declared.services.is_empty() {
+            // 只有带已授权回合的调用才能用页面通道；后台调用落到进程级实现。
+            let inner: Arc<dyn ServiceBridge> = match scope {
+                Some(scope) => Arc::new(TurnService {
+                    scope,
+                    dataRoot: self.config.dataRoot.clone(),
+                    skills: self.skills.clone(),
+                    fallback: self.services.service.clone(),
+                }),
+                None => self.services.service.clone(),
+            };
+            let bridge = Arc::new(Limited {
+                inner,
+                permits: self.servicePermits.clone(),
+            });
             invocation = invocation.attachServices(
                 declared,
                 &granted,
@@ -480,7 +522,7 @@ impl PluginRuntime {
                     restricted: context.restricted,
                     accountScope: context.accountScope.clone(),
                 },
-                self.services.service.clone(),
+                bridge,
             );
         }
         if !declared.browser.is_empty() {
@@ -531,12 +573,22 @@ impl PluginRuntime {
             );
         }
         if let Some(extension) = &self.services.extension {
-            invocation = extension.extend(invocation, context, kind, declared, &granted)?;
+            invocation = extension.extend(
+                invocation,
+                context,
+                kind,
+                declared,
+                &granted,
+                &InstanceTarget {
+                    pluginId: &loaded.id,
+                    instanceId: &loaded.instanceId,
+                },
+            )?;
         }
         Ok(loaded.handle.attachSession(invocation))
     }
 
-    /// ACT: 只挂 workspace 与 pluginData；bot、shared、assets、skills、temporary 根待 N2-B/N2-D
+    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待 N2-D/N2-B2
     /// 按各自业务给出目录后加入，缺失的根对插件表现为不可用。
     fn mounts(
         &self,
@@ -562,6 +614,18 @@ impl PluginRuntime {
             std::fs::create_dir_all(&dir)
                 .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "插件数据目录不可用"))?;
             mounts.insertUnleased(FileRoot::PluginData, &dir)?;
+        }
+        if wants(FileRoot::Assets) {
+            let dir = self.config.dataRoot.join("assets");
+            std::fs::create_dir_all(&dir)
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "全局素材目录不可用"))?;
+            mounts.insertUnleased(FileRoot::Assets, &dir)?;
+        }
+        if wants(FileRoot::Skills) {
+            let dir = self.config.dataRoot.join("skills");
+            std::fs::create_dir_all(&dir)
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "全局技能目录不可用"))?;
+            mounts.insertUnleased(FileRoot::Skills, &dir)?;
         }
         Ok(mounts)
     }

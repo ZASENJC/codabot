@@ -1,8 +1,9 @@
 //! 授权后的插件工具执行器：构造受信 `Invocation`，驱动 QuickJS 实例，回收旧代结果。
+use super::services::{CallScope, WorkspaceAccess};
 use super::{CallKind, PluginRuntime, ReadyPlugin, TrustedContext};
 use crate::{
     approval::ApprovedCall,
-    bridge::UpdateSink,
+    bridge::{PageInteractions, UpdateSink},
     driver::{ApprovedExecutor, toolResult},
 };
 use anyhow::{Result, anyhow, bail};
@@ -20,6 +21,8 @@ pub struct PluginExecutor {
     runtime: Arc<PluginRuntime>,
     plugin: ReadyPlugin,
     context: Arc<TrustedContext>,
+    pages: Arc<PageInteractions>,
+    workspaceAccess: Option<WorkspaceAccess>,
 }
 
 impl PluginExecutor {
@@ -27,11 +30,15 @@ impl PluginExecutor {
         runtime: Arc<PluginRuntime>,
         plugin: ReadyPlugin,
         context: Arc<TrustedContext>,
+        pages: Arc<PageInteractions>,
+        workspaceAccess: Option<WorkspaceAccess>,
     ) -> Self {
         Self {
             runtime,
             plugin,
             context,
+            pages,
+            workspaceAccess,
         }
     }
 }
@@ -60,6 +67,8 @@ impl ApprovedExecutor for PluginExecutor {
         let Value::Object(args) = approved.params().clone() else {
             bail!("工具参数必须是对象");
         };
+        let serviceCancel = CancellationToken::new();
+        let proofs = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let invocation = self
             .runtime
             .invocation(
@@ -67,6 +76,20 @@ impl ApprovedExecutor for PluginExecutor {
                 &self.context,
                 approved.toolCallId(),
                 CallKind::Tool,
+                Some(CallScope {
+                    toolCallId: approved.toolCallId().to_owned(),
+                    toolName: approved.name().to_owned(),
+                    params: approved.params().clone(),
+                    pages: self.pages.clone(),
+                    workspace: self.context.workspace.clone(),
+                    leaseClient: self.context.leaseClient.clone(),
+                    workspaceAccess: self.workspaceAccess.clone(),
+                    cancel: serviceCancel.clone(),
+                    ownerAsk: self.plugin.builtin
+                        && self.plugin.id == "askUser"
+                        && approved.name() == "askUser",
+                    proofs: proofs.clone(),
+                }),
             )
             .map_err(|e| anyhow!("{} ({})", e.message, e.code.as_str()))?;
         // 调用结束或被取消后不再向当前 toolCallId 转发进度。
@@ -94,13 +117,22 @@ impl ApprovedExecutor for PluginExecutor {
         let outcome = loop {
             tokio::select! {
                 result = &mut run => break result,
-                _ = cancel.cancelled(), if !stopped => { stop.cancel(); stopped = true; }
-                _ = approved.cancelled(), if !stopped => { stop.cancel(); stopped = true; }
+                _ = cancel.cancelled(), if !stopped => { stop.cancel(); serviceCancel.cancel(); stopped = true; }
+                _ = approved.cancelled(), if !stopped => { stop.cancel(); serviceCancel.cancel(); stopped = true; }
             }
         };
         live.store(false, Ordering::Release);
         match outcome {
-            Ok(result) => Ok(approved.finish(result, false)),
+            Ok(result) => {
+                // 内置 askUser 收到的主人回答记作本轮原话，其他插件拿不到凭据。
+                let answers: Vec<_> = proofs.lock().drain(..).collect();
+                for answer in answers {
+                    approved
+                        .recordAnswer(answer)
+                        .map_err(|error| anyhow!("{error}"))?;
+                }
+                Ok(approved.finish(result, false))
+            }
             Err(_) if stopped => bail!("工具调用已取消"),
             Err(error) if error.code == "CANCELLED" => bail!("工具调用已取消"),
             Err(error) => Ok(approved.finish(failure(&error)?, false)),

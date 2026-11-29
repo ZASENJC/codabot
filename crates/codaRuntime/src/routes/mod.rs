@@ -10,7 +10,7 @@ mod avatar;
 mod compat;
 mod desktop;
 mod fetchModels;
-mod files;
+pub(crate) mod files;
 mod guard;
 mod lease;
 mod music;
@@ -82,6 +82,11 @@ pub(crate) struct Shared<'a> {
 pub(crate) struct Fail {
     error: TurnError,
     data: Option<Box<Value>>,
+}
+impl Fail {
+    pub(crate) fn turnError(&self) -> &TurnError {
+        &self.error
+    }
 }
 impl From<TurnError> for Fail {
     fn from(error: TurnError) -> Self {

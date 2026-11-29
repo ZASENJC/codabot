@@ -1,11 +1,36 @@
 //! 插件宿主能力的注入点。
 //!
 //! `PluginServices` 把四类受信桥交给每次调用的 `Invocation`：
-//! - `service`（10 个业务服务、60 个动作）由 N2-B 实现，权威表在 `coda_host::service`；
+//! - `service`（10 个业务服务、60 个动作）由 N2-B 实现（落点见 `native`），权威表在 `coda_host::service`；
 //! - `browser`、`ffmpeg`、`asr` 由 N2-C 实现（`executors` 模块），协议见 `coda_host` 同名模块；
 //! - `extension` 是留给 N2-B 的钩子，用于挂 secretStore、KV、工作区租约与回环路由等实例级能力。
 //!
 //! 未接入的桥统一返回 503 `SERVICE_UNAVAILABLE`，不回落到 Bun。
+mod assets;
+mod canvas;
+mod catalog;
+mod common;
+mod companion;
+mod media;
+mod native;
+mod outbound;
+mod question;
+mod schema;
+mod search;
+mod skills;
+mod storage;
+mod turn;
+
+pub use assets::WorkspaceAccess;
+pub use companion::OverlayWindows;
+pub use media::MediaTasks;
+pub use native::{NativeServices, NativeServicesConfig};
+pub(crate) use skills::SkillService;
+pub(crate) use turn::{CallScope, TurnService};
+
+use std::time::Duration;
+use tokio::sync::Semaphore;
+
 use super::{CallKind, TrustedContext};
 use coda_contracts::{HostBrowserInput, HostCapabilities, HostFailure, HostId, HostServiceInput};
 use coda_host::{
@@ -24,7 +49,58 @@ pub trait InvocationExtension: Send + Sync {
         kind: CallKind,
         declared: &HostCapabilities,
         granted: &HostCapabilities,
+        target: &InstanceTarget<'_>,
     ) -> Result<Invocation, HostFailure>;
+}
+
+/// 本次调用所属的插件实例，由宿主按已加载的实例填写。
+pub struct InstanceTarget<'a> {
+    pub pluginId: &'a str,
+    pub instanceId: &'a str,
+}
+
+/// 实例被撤销（停用、覆盖、卸载、账号退出、关闭）后的清理钩子，在旧实例回收之后调用。
+pub trait InstanceLifecycle: Send + Sync {
+    fn unloaded<'a>(
+        &'a self,
+        pluginId: &'a str,
+        instanceId: &'a str,
+    ) -> coda_host::BoxFuture<'a, ()>;
+}
+
+/// 与旧 `BunServiceBridge` 一致的在途上限与单次超时。
+pub(crate) const maxPendingServiceCalls: usize = 64;
+const serviceTimeout: Duration = Duration::from_secs(110);
+
+/// 在任意服务桥外套上在途上限与超时。调用被丢弃时，内部等待随之取消。
+pub(crate) struct Limited {
+    pub inner: Arc<dyn ServiceBridge>,
+    pub permits: Arc<Semaphore>,
+}
+
+impl ServiceBridge for Limited {
+    fn call<'a>(
+        &'a self,
+        context: &'a ServiceContext,
+        input: HostServiceInput,
+    ) -> BoxFuture<'a, Result<Value, HostFailure>> {
+        Box::pin(async move {
+            let _permit = self.permits.try_acquire().map_err(|_| HostFailure {
+                status: 429,
+                code: HostId::try_from("BUSY").expect("static host code"),
+                message: "Too many concurrent service calls".into(),
+            })?;
+            tokio::time::timeout(serviceTimeout, self.inner.call(context, input))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(HostFailure {
+                        status: 504,
+                        code: HostId::try_from("TIMEOUT").expect("static host code"),
+                        message: "Service call timed out".into(),
+                    })
+                })
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -34,6 +110,7 @@ pub struct PluginServices {
     pub ffmpeg: Arc<dyn FfmpegBridge>,
     pub asr: Arc<dyn AsrBridge>,
     pub extension: Option<Arc<dyn InvocationExtension>>,
+    pub lifecycle: Option<Arc<dyn InstanceLifecycle>>,
 }
 
 impl PluginServices {
@@ -46,7 +123,21 @@ impl PluginServices {
             ffmpeg: none.clone(),
             asr: none,
             extension: None,
+            lifecycle: None,
         }
+    }
+
+    /// 原生业务服务加实例级存储与清理（N2-B）。浏览器、ffmpeg、ASR 仍由 N2-C 的桥接入。
+    pub fn native(config: NativeServicesConfig) -> Self {
+        let native = NativeServices::new(&config);
+        let storage = Arc::new(storage::InstanceStorage {
+            root: config.dataRoot.join("pluginKv"),
+            profile: config.profile,
+        });
+        let mut services = Self::unavailable().withService(native.clone());
+        services.extension = Some(storage);
+        services.lifecycle = Some(native);
+        services
     }
 
     pub fn withService(mut self, bridge: Arc<dyn ServiceBridge>) -> Self {
