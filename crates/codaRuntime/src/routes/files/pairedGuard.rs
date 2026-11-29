@@ -1,0 +1,156 @@
+//! 配对设备的内部文件保护，对照 `lib/restrictedDevice.ts` 的 `restrictedDeviceWorkspace` 与 `assertDeviceBotFile`。
+//! 配对设备没有核验账号身份，不能经文件接口读写 Coda 家目录里的登记、会话、清单、共用技能与未共享目录；
+//! 同账号接力与本机来源不受此限。所有比较按真实路径、忽略大小写，覆盖符号链接与相对路径。
+//! 参数取自处理器实际使用的同一份映射，保证检查的与执行的是同一组值。
+use super::{
+    super::Fail,
+    Op, Scope,
+    fsPath::{self, forbidden, ioFail},
+};
+use crate::dispatch::RequestSource;
+use serde_json::{Map, Value};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+const avatarDenied: &str = "头像只能在电脑本机或登录同一账号的接力设备上更换";
+const internalDenied: &str = "共享连接不能访问 Coda 内部文件或未共享目录";
+const treeDenied: &str = "共享连接不能整体复制、移动或删除 Coda 文件夹，请逐个操作普通文件";
+const internalNames: &[&str] = &[".agent", ".coda.json", "bots.json", "skill"];
+
+fn folded(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+/// `cd-<uuid>`：39 个字符，后 36 个只含十六进制与连字符。
+fn botFolder(name: &str) -> bool {
+    name.strip_prefix("cd-").is_some_and(|rest| {
+        rest.chars().count() == 36 && rest.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    })
+}
+
+/// `root` 是已转小写的家目录真实路径，`target` 同样已转小写。家目录本身与其上级目录一律拒绝。
+fn deviceBotFile(root: &Path, target: &Path) -> Result<(), Fail> {
+    let denied = || forbidden(internalDenied);
+    match target.strip_prefix(root) {
+        Ok(rest) => {
+            let parts: Vec<String> = rest
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let shared = parts
+                .first()
+                .is_some_and(|top| top == "shared" || top == "assets" || botFolder(top));
+            if !shared
+                || parts
+                    .iter()
+                    .any(|part| internalNames.contains(&part.as_str()))
+            {
+                return Err(denied());
+            }
+            Ok(())
+        }
+        Err(_) if root.starts_with(target) => Err(denied()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn strings<'a>(input: &'a Map<String, Value>, keys: &[&str]) -> Vec<&'a str> {
+    keys.iter()
+        .filter_map(|key| input.get(*key).and_then(Value::as_str))
+        .collect()
+}
+
+pub(super) fn check(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result<(), Fail> {
+    if !matches!(scope.caller.source, RequestSource::Paired(_)) {
+        return Ok(());
+    }
+    // 非字符串的工作目录由各处理器自己的校验以 400 拒绝。
+    let Some(Value::String(requested)) = input.get("directory") else {
+        return Ok(());
+    };
+    let home = match dunce::canonicalize(&scope.bots) {
+        Ok(home) => home,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ioFail(error)),
+    };
+    let root = folded(&home);
+    let avatars = root.join("assets").join("avatars");
+
+    // 头像目录作为工作目录时只放行读文件与列目录；工作目录在别处时，另按下面的写入目标判断。
+    if Path::new(requested).is_absolute() && !matches!(op, Op::FileRead | Op::FileList) {
+        match dunce::canonicalize(requested) {
+            Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(ioFail(error)),
+        }
+    }
+    let files = matches!(
+        op,
+        Op::Clone
+            | Op::FileCopy
+            | Op::FileImportImage
+            | Op::FileList
+            | Op::FileMkdir
+            | Op::FileOpen
+            | Op::FileRead
+            | Op::FileRemove
+            | Op::FileRename
+            | Op::FileReveal
+            | Op::FileWrite
+    );
+    if !files {
+        return Ok(());
+    }
+
+    let directory = scope.root(requested)?;
+    let requestedPaths = match op {
+        Op::Clone => vec![""],
+        // 聊天图片固定写入 assets/chatImages；用实际写入目标判断。
+        Op::FileImportImage => vec!["assets/chatImages"],
+        _ => strings(input, &["path", "target"]),
+    };
+    let targets = if requestedPaths.is_empty() {
+        vec![""]
+    } else {
+        requestedPaths
+    };
+    // 目录整体复制、移动、删除会连带内部文件；Coda 目录只开放普通文件的这些操作。
+    let changesTree = matches!(
+        op,
+        Op::Clone | Op::FileCopy | Op::FileRename | Op::FileRemove
+    );
+    for item in targets {
+        let target = folded(&fsPath::resolve(&directory, item, true)?);
+        deviceBotFile(&root, &target)?;
+        if changesTree && target.starts_with(&root) {
+            match std::fs::metadata(&target) {
+                Ok(info) if info.is_dir() => return Err(forbidden(treeDenied)),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ioFail(error)),
+            }
+        }
+    }
+
+    // 配对设备也不能把文件写入、删除、移入移出头像目录，或把它作为复制目标。
+    let written = match op {
+        Op::FileCopy => strings(input, &["target"]),
+        Op::FileWrite | Op::FileRemove | Op::FileMkdir | Op::FileRename => {
+            strings(input, &["path", "target"])
+        }
+        _ => Vec::new(),
+    };
+    for item in written {
+        if folded(&fsPath::resolve(&directory, item, true)?).starts_with(&avatars) {
+            return Err(forbidden(avatarDenied));
+        }
+    }
+    Ok(())
+}
