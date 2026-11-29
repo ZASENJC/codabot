@@ -1,5 +1,6 @@
 use super::{
-    Error, Result, VerifiedRelease, identifier, json, platformArch, verifyRelease, version,
+    Error, Result, VerifiedRelease, identifier, inspectArchive, json, platformArch, verifyRelease,
+    version,
 };
 use serde::Deserialize;
 use std::{
@@ -378,39 +379,16 @@ struct ArchiveInfo {
 }
 
 fn archiveInfo(tar: impl Read) -> Result<ArchiveInfo> {
-    let metadata = if cfg!(target_os = "macos") {
-        "Coda Bot.app/Contents/Resources/version.json"
+    // 布局版本與該布局的必需檔案（現行布局的 sidecar.js、原生布局的宿主與靜態資源）由 inspectArchive 核對。
+    let archive = inspectArchive(tar, std::env::consts::OS)?;
+    let info: ArchiveInfo = json(&archive.info, 65536)?;
+    if info.updateTrack == "tauri"
+        && info.identifier == identifier
+        && validHash(&info.hash)
+        && version(&info.version).is_some()
+    {
+        Ok(info)
     } else {
-        "CodaBot/Resources/version.json"
-    };
-    let sidecar = Path::new(metadata).with_file_name("app").join("sidecar.js");
-    let mut hasSidecar = false;
-    let mut info = None;
-    for entry in tar::Archive::new(tar).entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?;
-        if path.as_ref() == sidecar && entry.header().entry_type().is_file() && entry.size() > 0 {
-            hasSidecar = true;
-            continue;
-        }
-        if path.as_ref() != Path::new(metadata) {
-            continue;
-        }
-        if info.is_some() || !entry.header().entry_type().is_file() || entry.size() > 65536 {
-            return Err(Error::InvalidDocument("安裝資訊重複或無效"));
-        }
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data)?;
-        info = Some(json::<ArchiveInfo>(&data, 65536)?);
+        Err(Error::Conflict("Tauri 更新歸檔的安裝資訊不正確"))
     }
-    info.filter(|i| {
-        hasSidecar
-            && i.updateTrack == "tauri"
-            && i.identifier == identifier
-            && validHash(&i.hash)
-            && version(&i.version).is_some()
-    })
-    .ok_or(Error::Conflict(
-        "Tauri 更新歸檔缺少 sidecar 或正確的安裝資訊",
-    ))
 }
