@@ -4,12 +4,12 @@ mod assets;
 mod audio;
 mod clone;
 mod directories;
-mod fsPath;
+pub(in crate::routes) mod fsPath;
 mod importImage;
 mod openFile;
 mod outbound;
 mod pairedGuard;
-mod sendFile;
+pub(in crate::routes) mod sendFile;
 mod textSnapshot;
 mod workspaceFiles;
 

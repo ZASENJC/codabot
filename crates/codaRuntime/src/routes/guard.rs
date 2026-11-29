@@ -164,6 +164,16 @@ pub fn localClient(caller: &Caller) -> Result<(), TurnError> {
     Ok(())
 }
 
+/// 桌面外壳 POST 操作（对应 `lib/desktop.ts` 的 `desktopRequest`）：只允许本机客户端页面，不要求工作区头。
+pub fn desktopPost(caller: &Caller) -> Result<(), TurnError> {
+    if !matches!(caller.source, RequestSource::Local)
+        || !(caller.appPage && caller.desktop && caller.localClient)
+    {
+        return Err(TurnError::forbidden("仅允许本机客户端页面发起操作。"));
+    }
+    Ok(())
+}
+
 /// 全局素材接口只核对页面来源（图片、音视频标签带不了自定义头）；设备连接已凭设备凭据鉴权。
 pub fn pageRequest(caller: &Caller) -> Result<(), TurnError> {
     if matches!(caller.source, RequestSource::Local) && !caller.appPage {

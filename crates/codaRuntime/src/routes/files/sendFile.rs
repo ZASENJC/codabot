@@ -147,7 +147,7 @@ fn parseDate(value: &str) -> Option<i64> {
 }
 
 /// `path` 须是调用方已解析并确认是普通文件的路径。
-pub(super) async fn send(
+pub(in crate::routes) async fn send(
     path: std::path::PathBuf,
     method: &Method,
     request: &HeaderMap,
