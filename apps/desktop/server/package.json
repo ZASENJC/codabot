@@ -15,6 +15,7 @@
     "./activity": "./src/utils/backgroundActivity.ts",
     "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts",
     "./fileQueue": "./src/utils/workspace/fileQueueAuthority.ts",
+    "./settingsAuthority": "./src/utils/conf/settingsAuthority.ts",
     "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
     "./desktopAccountVault": "./src/utils/desktop/accountVaultAuthority.ts",
     "./lanTls": "./src/utils/mobileLink/lanTlsAuthority.ts",

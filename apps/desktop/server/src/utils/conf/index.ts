@@ -7,6 +7,7 @@ import type { desktopUpdateAttempt } from "@coda/contracts/desktop";
 import type { MobileLinkConfig } from "@/utils/mobileLink";
 import { normalizeNodeMenu, serializeNodeMenu } from "@coda/contracts/nodeMenu";
 import type { SavedMcpServer } from "@coda/mcp/client";
+import { isSettingsAuthorityExpected, mutateSettingsSync } from "./settingsAuthority";
 
 const dataDirectory = process.env.CODA_DATA_DIR ?? resolve(import.meta.dirname, "../../../../../../data");
 mkdirSync(dataDirectory, { recursive: true });
@@ -19,6 +20,66 @@ const config = new conf<{ settings: Record<string, unknown>; disabledSkills: str
   configFileMode: 0o600,
   watch: true,
 });
+
+// Tauri 桌面构建上 `settings.json` 的唯一写者是 Rust `SettingsStore`（在 `WriteQueue` 内原子读改写）。
+// `conf` 本身不缓存整份存储（每次 `get` 都读盘），因此读继续直接读最新原子落盘的快照；
+// 所有写操作（`set`/`delete`/`clear`/`store=`）均经由 `settingsAuthority` 同步转发给 Rust，
+// 写成功后触发本地 `change` 事件以保持 `onDidChange` 监听语义，故障直接报错绝不降级回本地直写。
+// Android（不调用 `attachSettingsAuthority`）保持原有本机 `conf` 行为不变。
+if (isSettingsAuthorityExpected()) {
+  const forbiddenTypes = new Set(["function", "symbol"]);
+  const checkKeyValue = (key: string, value: unknown) => {
+    if (value === undefined) throw new TypeError("Use `delete()` to clear values");
+    if (forbiddenTypes.has(typeof value)) {
+      throw new TypeError(`Setting a value of type \`${typeof value}\` for key \`${key}\` is not allowed as it's not supported by JSON`);
+    }
+  };
+  const notify = () => { config.events.dispatchEvent(new Event("change")); };
+
+  Reflect.set(config, "set", (key: string | Record<string, unknown>, value?: unknown) => {
+    if (typeof key !== "string" && (typeof key !== "object" || key === null)) {
+      throw new TypeError(`Expected \`key\` to be of type \`string\` or \`object\`, got ${typeof key}`);
+    }
+    const entries: Record<string, unknown> = {};
+    if (typeof key === "object") {
+      for (const [entryKey, entryValue] of Object.entries(key)) {
+        checkKeyValue(entryKey, entryValue);
+        entries[entryKey] = entryValue;
+      }
+    } else {
+      checkKeyValue(key, value);
+      entries[key] = value;
+    }
+    mutateSettingsSync({ op: "set", entries });
+    notify();
+  });
+
+  Reflect.set(config, "delete", (key: string) => {
+    mutateSettingsSync({ op: "delete", key });
+    notify();
+  });
+
+  Reflect.set(config, "clear", () => {
+    mutateSettingsSync({ op: "clear" });
+    notify();
+  });
+
+  const storeDescriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(config), "store");
+  if (storeDescriptor?.get) {
+    Object.defineProperty(config, "store", {
+      configurable: true,
+      enumerable: storeDescriptor.enumerable,
+      get: storeDescriptor.get,
+      set(value: Record<string, unknown>) {
+        mutateSettingsSync({ op: "clear" });
+        if (value && typeof value === "object" && Object.keys(value).length) {
+          mutateSettingsSync({ op: "set", entries: value });
+        }
+        notify();
+      },
+    });
+  }
+}
 
 export function removeLegacySettings(settings: Record<string, unknown>) {
   let changed = false;
