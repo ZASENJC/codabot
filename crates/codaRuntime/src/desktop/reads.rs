@@ -19,7 +19,8 @@ use std::path::PathBuf;
 use uuid::Uuid;
 mod bots;
 mod settings;
-pub(super) use bots::{storeId, summary};
+pub(crate) use bots::{listBotSummaries, readBotSummary, storeId};
+pub(super) use bots::summary;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -142,7 +143,7 @@ fn modelQuery(uri: &Uri) -> Result<(Option<Tenant>, bool), TurnError> {
     Ok((site, probe))
 }
 impl DesktopHost {
-    pub(super) fn ensureBotHome(&self) -> Result<PathBuf, TurnError> {
+    pub(crate) fn ensureBotHome(&self) -> Result<PathBuf, TurnError> {
         if std::env::var_os("CODA_BOT_HOME").is_none()
             && let Some(user) = std::env::home_dir()
             && self.bots == user.join(".coda")
