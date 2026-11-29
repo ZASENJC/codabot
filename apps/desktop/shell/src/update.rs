@@ -1,4 +1,5 @@
 use crate::{child::Backend, handoff::Handoff, layout::Layout, page};
+use coda_runtime::routes::{UpdateFault, UpdateProgressEvent, UpdateTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -6,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -14,6 +15,21 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+type HandoffFailedCallback = Arc<dyn Fn() + Send + Sync>;
+type ProgressCallback = Arc<dyn Fn(UpdateProgressEvent) + Send + Sync>;
+
+#[derive(Default)]
+struct PerformHooks {
+    on_progress: Option<ProgressCallback>,
+    on_failed: Option<HandoffFailedCallback>,
+}
+
+struct ActiveHandoff {
+    id: String,
+    handoff: Handoff,
+    on_failed: Option<HandoffFailedCallback>,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +44,13 @@ impl Fault {
             message: message.into(),
             status: 409,
             local_failure: true,
+        }
+    }
+    pub fn into_route_fault(self) -> UpdateFault {
+        UpdateFault {
+            message: self.message,
+            status: self.status,
+            localFailure: self.local_failure,
         }
     }
 }
@@ -59,6 +82,18 @@ struct Target {
     tar_sha256: String,
     update_available: bool,
     update_ready: bool,
+}
+
+impl From<Target> for UpdateTarget {
+    fn from(value: Target) -> Self {
+        Self {
+            version: value.version,
+            hash: value.hash,
+            tarSha256: value.tar_sha256,
+            updateAvailable: value.update_available,
+            updateReady: value.update_ready,
+        }
+    }
 }
 
 pub fn helper_name() -> &'static str {
@@ -99,7 +134,7 @@ pub struct Updater {
     helper: PathBuf,
     transaction: Mutex<Option<String>>,
     selected: Mutex<Option<(String, Target)>>,
-    handoff: Mutex<Option<(String, Handoff)>>,
+    handoff: Mutex<Option<ActiveHandoff>>,
     reserved: AtomicBool,
     exit_ready: AtomicBool,
     unconfirmed: AtomicBool,
@@ -191,8 +226,8 @@ impl Updater {
     pub fn backend_failed(&self, app: &AppHandle) {
         app.state::<crate::window::splash::Splash>().cancel_now(app);
         let mut active = self.handoff.lock().unwrap();
-        if let Some((_, handoff)) = active.as_mut()
-            && !self.cancel(app, handoff)
+        if let Some(entry) = active.as_mut()
+            && !self.cancel(app, &mut entry.handoff)
         {
             return;
         }
@@ -228,13 +263,109 @@ impl Updater {
             }
         });
     }
-    fn perform(
+    pub fn mode(&self) -> (bool, bool) {
+        let available = !cfg!(debug_assertions) && self.helper.is_file();
+        if !available {
+            return (true, true);
+        }
+        let Ok(bytes) = output(&self.helper, &["mode"]) else {
+            return (true, true);
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return (true, true);
+        };
+        let manual = value
+            .get("manualUpdate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let unavailable = value
+            .get("unavailable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        (manual, unavailable)
+    }
+
+    pub fn check(&self, app: &AppHandle, base: &str) -> Result<UpdateTarget, UpdateFault> {
+        let value = self
+            .perform_with(app, "", Op::Check, base, "", PerformHooks::default())
+            .map_err(Fault::into_route_fault)?;
+        serde_json::from_value::<Target>(value)
+            .map(Into::into)
+            .map_err(|e| UpdateFault::local(e.to_string()))
+    }
+
+    pub fn download(
+        &self,
+        app: &AppHandle,
+        base: &str,
+        on_progress: ProgressCallback,
+    ) -> Result<UpdateTarget, UpdateFault> {
+        let hooks = PerformHooks {
+            on_progress: Some(on_progress),
+            on_failed: None,
+        };
+        let value = self
+            .perform_with(app, "", Op::Download, base, "", hooks)
+            .map_err(Fault::into_route_fault)?;
+        serde_json::from_value::<Target>(value)
+            .map(Into::into)
+            .map_err(|e| UpdateFault::local(e.to_string()))
+    }
+
+    pub fn verify(
+        &self,
+        app: &AppHandle,
+        base: &str,
+        sha: &str,
+    ) -> Result<UpdateTarget, UpdateFault> {
+        let value = self
+            .perform_with(app, "", Op::Verify, base, sha, PerformHooks::default())
+            .map_err(Fault::into_route_fault)?;
+        serde_json::from_value::<Target>(value)
+            .map(Into::into)
+            .map_err(|e| UpdateFault::local(e.to_string()))
+    }
+
+    pub fn apply(
+        &self,
+        app: &AppHandle,
+        base: &str,
+        on_failed: HandoffFailedCallback,
+    ) -> Result<String, UpdateFault> {
+        let id = uuid::Uuid::new_v4().to_string();
+        app.state::<Backend>().markUpdateHandoff(&id);
+        let hooks = PerformHooks {
+            on_progress: None,
+            on_failed: Some(on_failed),
+        };
+        match self.perform_with(app, &id, Op::Apply, base, "", hooks) {
+            Ok(_) => Ok(id),
+            Err(fault) => {
+                app.state::<Backend>().clearUpdateHandoff(&id);
+                Err(fault.into_route_fault())
+            }
+        }
+    }
+
+    pub fn finish_apply(app: &AppHandle, id: String, ok: bool) {
+        let app = app.clone();
+        thread::spawn(move || {
+            if ok {
+                // 等待 HTTP 200 最后一个字节落入内核缓冲后再停服，避免竞态断连。
+                thread::sleep(Duration::from_millis(30));
+            }
+            Updater::responded(&app, &id, ok);
+        });
+    }
+
+    fn perform_with(
         &self,
         app: &AppHandle,
         id: &str,
         op: Op,
         base: &str,
         sha: &str,
+        hooks: PerformHooks,
     ) -> Result<Value, Fault> {
         let available = !cfg!(debug_assertions) && self.helper.is_file();
         if matches!(op, Op::Mode) {
@@ -291,9 +422,15 @@ impl Updater {
                 let stdout = child.stdout.take().unwrap();
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                        let _ = app
-                            .state::<Backend>()
-                            .send(json!({"type":"progress","event":event}));
+                        if let Some(ref progress) = hooks.on_progress {
+                            if let Some(parsed) = parse_progress(&event) {
+                                progress(parsed);
+                            }
+                        } else {
+                            let _ = app
+                                .state::<Backend>()
+                                .send(json!({"type":"progress","event":event}));
+                        }
                     }
                 }
                 let status = child.wait()?;
@@ -325,7 +462,11 @@ impl Updater {
                     })();
                     let handoff =
                         armed.inspect_err(|_| self.reserved.store(false, Ordering::SeqCst))?;
-                    *self.handoff.lock().unwrap() = Some((id.to_owned(), handoff));
+                    *self.handoff.lock().unwrap() = Some(ActiveHandoff {
+                        id: id.to_owned(),
+                        handoff,
+                        on_failed: hooks.on_failed,
+                    });
                     let app = app.clone();
                     let id = id.to_owned();
                     thread::spawn(move || {
@@ -341,7 +482,9 @@ impl Updater {
     pub fn request(app: &AppHandle, id: String, op: Op, base: String, sha: String) {
         let app = app.clone();
         thread::spawn(move || {
-            let result = app.state::<Self>().perform(&app, &id, op, &base, &sha);
+            let result = app
+                .state::<Self>()
+                .perform_with(&app, &id, op, &base, &sha, PerformHooks::default());
             let frame = match result {
                 Ok(value) => json!({"type":"reply","id":id,"value":value}),
                 Err(error) => json!({"type":"reply","id":id,"error":error}),
@@ -352,13 +495,13 @@ impl Updater {
     pub fn responded(app: &AppHandle, id: &str, ok: bool) {
         let state = app.state::<Self>();
         let mut active = state.handoff.lock().unwrap();
-        let Some((reserved, handoff)) = active.as_mut() else {
+        let Some(entry) = active.as_mut() else {
             return;
         };
-        if reserved != id {
+        if entry.id != id {
             return;
         }
-        if ok && handoff.can_exit(app).is_ok() {
+        if ok && entry.handoff.can_exit(app).is_ok() {
             // HTTP 已 flush；Bun 必須成功收妥 scheduler、connection/MCP 及瀏覽器並退出。
             // 這一步前不送 commit：即使主程序此刻崩潰，worker 收到 EOF 也不能交換。
             let backend = app.state::<Backend>();
@@ -367,20 +510,24 @@ impl Updater {
             let result = stopped
                 .and_then(|normal| {
                     if normal {
-                        handoff.can_exit(app)
+                        entry.handoff.can_exit(app)
                     } else {
                         Err(io::Error::other("Bun 未正常退出"))
                     }
                 })
-                .and_then(|_| handoff.commit())
-                .and_then(|_| handoff.can_exit(app));
+                .and_then(|_| entry.handoff.commit())
+                .and_then(|_| entry.handoff.can_exit(app));
             if let Err(error) = result {
-                if !state.cancel(app, handoff) {
+                if !state.cancel(app, &mut entry.handoff) {
                     return;
                 }
-                active.take();
+                let failed = active.take().and_then(|item| item.on_failed);
                 eprintln!("取消更新：{error}");
                 drop(active);
+                backend.clearUpdateHandoff(id);
+                if let Some(cb) = failed {
+                    cb();
+                }
                 if !drained && backend.resume_live() {
                     // 終端群未清空時尚未關閉 Bun stdin，也未停閘道等服務；只需恢復接單。
                     let _ = backend.send(json!({"type":"handoffFailed"}));
@@ -409,17 +556,47 @@ impl Updater {
                 return;
             }
             // 收到 armed 後繼續持有 worker 私有 stdin，直到原 GUI 程序退出。
-            reserved.clear();
+            entry.id.clear();
             state.reserved.store(false, Ordering::SeqCst);
             drop(active);
             app.exit(0);
         } else {
-            if !state.cancel(app, handoff) {
+            if !state.cancel(app, &mut entry.handoff) {
                 return;
             }
-            active.take();
+            let failed = active.take().and_then(|item| item.on_failed);
             state.reserved.store(false, Ordering::SeqCst);
-            let _ = app.state::<Backend>().send(json!({"type":"handoffFailed"}));
+            drop(active);
+            let backend = app.state::<Backend>();
+            backend.clearUpdateHandoff(id);
+            if let Some(cb) = failed {
+                cb();
+            }
+            let _ = backend.send(json!({"type":"handoffFailed"}));
         }
+    }
+}
+
+fn parse_progress(event: &Value) -> Option<UpdateProgressEvent> {
+    let status = event.get("status").and_then(Value::as_str)?;
+    match status {
+        "download-progress" => {
+            let details = event.get("details");
+            let received = details
+                .and_then(|d| d.get("bytesDownloaded"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let total = details
+                .and_then(|d| d.get("totalBytes"))
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0);
+            Some(UpdateProgressEvent::Downloading { received, total })
+        }
+        "downloading-patch" | "downloading-full-bundle" => Some(UpdateProgressEvent::Downloading {
+            received: 0,
+            total: None,
+        }),
+        "applying-patch" | "decompressing" => Some(UpdateProgressEvent::Preparing),
+        _ => None,
     }
 }

@@ -27,18 +27,31 @@ fn withClipboard(
     result.map_err(|err| err.to_string())
 }
 
+pub fn readText() -> Result<Option<String>, String> {
+    let value = withClipboard(true, |clipboard| match clipboard.get_text() {
+        Ok(text) => Ok(Value::String(text)),
+        Err(Error::ContentNotAvailable) => Ok(Value::Null),
+        Err(err) => Err(err),
+    })?;
+    Ok(value.as_str().map(str::to_owned))
+}
+
+pub fn writeText(text: &str) -> Result<(), String> {
+    withClipboard(false, |clipboard| {
+        clipboard.set_text(text).map(|()| Value::Null)
+    })?;
+    Ok(())
+}
+
 pub fn handle(frame: &Value) -> Option<Value> {
     let id = frame.get("id").and_then(Value::as_str)?;
     let result = match frame.get("op").and_then(Value::as_str) {
-        Some("readText") => withClipboard(true, |clipboard| match clipboard.get_text() {
-            Ok(text) => Ok(Value::String(text)),
-            Err(Error::ContentNotAvailable) => Ok(Value::Null),
-            Err(err) => Err(err),
+        Some("readText") => readText().map(|text| match text {
+            Some(s) => Value::String(s),
+            None => Value::Null,
         }),
         Some("writeText") => match frame.get("text").and_then(Value::as_str) {
-            Some(text) => withClipboard(false, |clipboard| {
-                clipboard.set_text(text).map(|()| Value::Null)
-            }),
+            Some(text) => writeText(text).map(|()| Value::Null),
             None => Err("缺少剪贴板内容".to_string()),
         },
         _ => Err("不支持的剪贴板操作".to_string()),
