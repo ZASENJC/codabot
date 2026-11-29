@@ -5,7 +5,31 @@ use crate::plugins::{CallKind, TrustedContext};
 use coda_contracts::{HostCapabilities, HostFailure};
 use coda_core::desktopAccount::DesktopAccountAuthority;
 use coda_host::{Invocation, KvScope, KvStore, VaultContext};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// 打开与插件工具 `kv.*` 完全同路径、同锁、同作用域的 `KvStore` 实例。
+pub(crate) fn openPluginKv(
+    kvRoot: &Path,
+    profile: &str,
+    pluginId: &str,
+    instanceId: &str,
+    accountScope: Option<&str>,
+) -> Result<KvStore, HostFailure> {
+    let kvInstance = match accountScope {
+        Some(scope) if !instanceId.ends_with(&format!("@{scope}")) => {
+            format!("{instanceId}@{scope}")
+        }
+        _ => instanceId.to_owned(),
+    };
+    KvStore::open(
+        kvRoot.to_path_buf(),
+        KvScope {
+            profile: profile.to_owned(),
+            principal: pluginId.to_owned(),
+            instance: kvInstance,
+        },
+    )
+}
 
 /// 从桌面账号权威解析当前已登录账号的隔离范围（`<tenant>:<userId>`）；未登录返回 `None`。
 pub(crate) async fn currentAccountScope(
@@ -52,19 +76,12 @@ impl InvocationExtension for InstanceStorage {
             .clone()
             .unwrap_or_else(|| "local".into());
         if declared.kv == Some(true) {
-            let kvInstance = match &context.accountScope {
-                Some(scope) if !target.instanceId.ends_with(&format!("@{scope}")) => {
-                    format!("{}@{scope}", target.instanceId)
-                }
-                _ => target.instanceId.to_owned(),
-            };
-            let kv = KvStore::open(
-                self.root.clone(),
-                KvScope {
-                    profile: self.profile.clone(),
-                    principal: target.pluginId.to_owned(),
-                    instance: kvInstance,
-                },
+            let kv = openPluginKv(
+                &self.root,
+                &self.profile,
+                target.pluginId,
+                target.instanceId,
+                context.accountScope.as_deref(),
             )?;
             invocation = invocation.attachKv(declared, granted, kv);
         }

@@ -28,7 +28,7 @@ pub use companion::{CompanionActionHandler, OverlayWindows};
 pub use media::MediaTasks;
 pub use native::{NativeServices, NativeServicesConfig};
 pub(crate) use skills::SkillService;
-pub(crate) use storage::currentAccountScope;
+pub(crate) use storage::{currentAccountScope, openPluginKv};
 pub(crate) use turn::{CallScope, TurnService};
 
 use std::time::Duration;

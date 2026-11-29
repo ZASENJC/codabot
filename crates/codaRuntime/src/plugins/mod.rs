@@ -36,7 +36,7 @@ pub use installer::{
 };
 pub use modules::{ModuleRuntime, ModuleRuntimeConfig};
 pub use routes::LoopbackRouteManager;
-pub(crate) use services::currentAccountScope;
+pub(crate) use services::{currentAccountScope, openPluginKv};
 pub use services::{
     CompanionActionHandler, InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks,
     NativeServices, NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
