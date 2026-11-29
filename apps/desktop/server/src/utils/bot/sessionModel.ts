@@ -8,6 +8,7 @@ import { thinkingLevels } from "@coda/contracts/modelReasoning";
 import { getActiveAgentSession } from "@/agent/runtime/sessions";
 import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 import { botFileSchema } from "./registry";
+import { callNativeBot, isNativeBotManaged } from "./botAuthority";
 
 export const botModelConfigSchema = z.object({
   modelId: z.string().trim().min(1).max(1024),
@@ -95,6 +96,9 @@ export async function readBotSessionModel(home: string, file: string): Promise<P
 export async function saveBotSessionModel(home: string, file: string, input: MemberModelConfig): Promise<MemberModelConfig> {
   botFileSchema.parse(file);
   const config = botModelConfigSchema.parse(input);
+  if (isNativeBotManaged()) {
+    return callNativeBot<MemberModelConfig>("saveSessionModel", { file, ...config });
+  }
   const { path } = await resolveWorkspacePath(home, `.agent/sessions/${file}`);
   if (getActiveAgentSession(path)) throw Object.assign(new Error("请等当前回复结束后再切换模型"), { status: 409 });
   return await withWorkspaceFileLock([path], async () => {
