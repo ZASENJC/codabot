@@ -103,14 +103,16 @@ impl Discovery {
                 result.catalog.plugins.insert(item.id, state);
             }
         }
-        let Some((generation, listing)) = self
-            .bridge
-            .current()
-            .and_then(|g| g.catalog().map(|c| (g, c)))
-        else {
+        // 尚未收到过目录的一代视为未连接，不等握手。
+        let Some(generation) = self.bridge.current().filter(|g| g.catalog().is_some()) else {
             mergeNative(&mut result);
             return Ok(result);
         };
+        // 缓存目录可能早于界面的停用、卸载、覆盖或配置改动；核对与绑定都用这次重读的结果。
+        let listing = generation
+            .refreshCatalog(cancel)
+            .await?
+            .context("工具桥目录缺失")?;
         for raw in listing.plugins.iter() {
             let name = raw["name"].as_str().context("工具桥目录缺少名称")?;
             if owned.contains(name) {

@@ -22,6 +22,7 @@ pub enum Tag {
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Catalog,
+    Refresh,
     Documents,
     Bind,
     Select,

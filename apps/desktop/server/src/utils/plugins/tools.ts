@@ -24,7 +24,7 @@ Bun.plugin({
 });
 
 export const toolsDirectory = resolve(dirname(conf.path), "tools");
-const loadedTools = new Map<string, ToolPlugin>();
+const loadedTools = new Map<string, { plugin: ToolPlugin; revision: string }>();
 const toolLifecycles = new Map<string, AbortController>();
 const require = createRequire(import.meta.url);
 
@@ -42,7 +42,7 @@ export async function disposeTool(name: string) {
     lifecycle.abort(new Error(t`工具「${name}」已停用或卸载`));
   }
   const path = resolve(toolsDirectory, `${name}.tool.js`);
-  const plugin = loadedTools.get(path);
+  const plugin = loadedTools.get(path)?.plugin;
   if (plugin?.dispose) await plugin.dispose();
   loadedTools.delete(path);
   delete require.cache[path];
@@ -128,7 +128,10 @@ export async function listTools() {
       const name = file.name.slice(0, -8);
       const enabled = !files.some(entry => entry.name === `${name}.disabled`);
       try {
-        const { metadata, revision } = await readTool(name);
+        const { path, metadata, revision } = await readTool(name);
+        // 安装文件可能绕过安装器被换掉；模块缓存仍是旧代码，须在交出新修订前丢弃。
+        const loaded = loadedTools.get(path);
+        if (loaded && loaded.revision !== revision) await disposeTool(name);
         return { ...metadata, installed: true as const, enabled, config: getToolConfig(metadata), revision, loadError: "" };
       } catch (err) {
         const loadError = translateMessage(err instanceof Error ? err.message : "工具文件无法读取");
@@ -163,14 +166,14 @@ export async function loadTool(name: string, directory = toolsDirectory) {
   if (retiredBundledTools.has(name)) {
     throw Object.assign(new Error(t`工具「${name}」已下线移除`), { status: 404 });
   }
-  const { path, metadata } = await readTool(name, directory);
+  const { path, metadata, revision } = await readTool(name, directory);
   // ACT: 工具是可信的服务端代码，不是沙箱；安装成功后由安装器清除模块缓存。
   const { default: plugin } = await import(pathToFileURL(path).href) as { default: ToolPlugin };
   if (typeof plugin?.createTools !== "function" || typeof plugin.validateConfig !== "function") {
     throw Object.assign(new Error(t`${metadata.displayName} 未导出有效的工具插件`), { status: 400 });
   }
   if (directory === toolsDirectory) {
-    loadedTools.set(path, plugin);
+    loadedTools.set(path, { plugin, revision });
     getToolLifecycleSignal(name);
   }
   return { plugin, metadata };
