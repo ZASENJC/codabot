@@ -76,13 +76,13 @@ pub(crate) struct AssetPage {
 }
 
 /// 对应 `localeCompare(b, "zh-CN", { numeric: true })`。
-pub(super) fn compareNames(a: &str, b: &str) -> Ordering {
+pub(in crate::routes) fn compareNames(a: &str, b: &str) -> Ordering {
     collator
         .as_ref()
         .map_or_else(|| a.cmp(b), |c| c.compare(a, b))
 }
 
-fn assetsRoot(data: &Path) -> Result<PathBuf, Fail> {
+pub(in crate::routes) fn assetsRoot(data: &Path) -> Result<PathBuf, Fail> {
     let directory = data.join("assets");
     if !directory.exists() {
         fs::create_dir_all(&directory).map_err(ioFail)?;
@@ -157,11 +157,35 @@ pub(crate) fn documentMimeType(path: &str) -> Option<&'static str> {
 }
 
 fn textMimeType(path: &str) -> Option<&'static str> {
-    let ext = Path::new(path)
+    let filename = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    if matches!(
+        filename.as_str(),
+        "readme" | "license" | "licence" | "notice" | "changelog" | "authors" | "copying"
+    ) {
+        return Some("text/plain");
+    }
+    if matches!(
+        filename.as_str(),
+        "dockerfile"
+            | "makefile"
+            | "gemfile"
+            | ".gitignore"
+            | ".gitattributes"
+            | ".editorconfig"
+            | ".npmrc"
+            | ".env"
+    ) || filename.starts_with(".env.")
+    {
+        return Some("text/x-config");
+    }
+    let ext = Path::new(&filename)
         .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)?;
-    Some(match ext.as_str() {
+        .and_then(|s| s.to_str())?;
+    Some(match ext {
         "txt" | "text" => "text/plain",
         "log" => "text/x-log",
         "html" | "htm" => "text/html",
