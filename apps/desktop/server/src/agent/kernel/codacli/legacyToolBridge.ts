@@ -46,6 +46,7 @@ const bindingSchema = z.strictObject({
 });
 type Binding = z.output<typeof bindingSchema>;
 const bodySchemas = {
+  refresh: z.strictObject({}),
   team: teamControl,
   temporaryOwner: z.discriminatedUnion("action", [
     z.strictObject({action:z.literal("open"),sessionId:z.uuid(),historyId:z.uuid(),directory:z.string().min(1).max(4096).refine(isAbsolute),source:z.string().min(1).max(4096),lease:z.string().nullable(),localOwner:z.boolean()}),
@@ -366,16 +367,28 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       lastExecute = serial;
     } else if (kind === "cancel" || kind === "answer") {
       if (!entry || !sameIds(entry.ids, frame) || (kind === "cancel" && frame.seq !== Number.MAX_SAFE_INTEGER)) return;
-    } else if (frame.seq !== 0 || frame.toolCallId || frame.runId || frame.sessionId || (kind === "team" || kind === "bind" || kind === "select" || kind === "temporaryOwner") !== Boolean(frame.requestId)) return;
+    } else if (frame.seq !== 0 || frame.toolCallId || frame.runId || frame.sessionId || (kind === "refresh" || kind === "team" || kind === "bind" || kind === "select" || kind === "temporaryOwner") !== Boolean(frame.requestId)) return;
     const raw = assemble(frame);
     const parsed = raw instanceof Error ? undefined : bodySchemas[kind].safeParse(raw);
-    const startable = kind === "team" || kind === "bind" || kind === "select" || kind === "temporaryOwner" || kind === "execute";
+    const startable = kind === "refresh" || kind === "team" || kind === "bind" || kind === "select" || kind === "temporaryOwner" || kind === "execute";
     if (!parsed?.success) {
       const message = raw instanceof Error ? raw.message : "工具桥帧内容无效";
       if (startable && frame.requestId && !inflight.has(frame.requestId)) {
         try { emit("error", idsOf(frame), 1, legacyFailure("protocolError", message, "notStarted")); }
         catch (cause) { console.error("工具桥错误发送失败", cause); }
       } else console.error("工具桥丢弃无效帧", kind, message);
+      return;
+    }
+    if (kind === "refresh") {
+      void (async () => {
+        // 进行中的那次可能早于本次改动开始读盘，等它结束后重读。
+        await refreshing?.catch(() => {});
+        const revision = await refreshCatalog();
+        emit("bound", idsOf(frame), 1, { revision });
+      })().catch(cause => {
+        console.error("工具桥目录刷新失败", cause);
+        emit("error", idsOf(frame), 1, legacyFailure("catalog", "插件目录读取失败", "notStarted"));
+      });
       return;
     }
     if (kind === "team") {

@@ -201,28 +201,56 @@ impl Generation {
         cancel: &CancellationToken,
     ) -> Result<Value, BridgeError> {
         let requestId = Uuid::new_v4().to_string();
-        let (reply, answer) = oneshot::channel();
-        self.state.lock().binds.insert(requestId.clone(), reply);
         let mut guard = BindGuard {
             generation: self,
             contextId: Some(contextId),
             requestId: &requestId,
         };
-        let frame = Envelope {
-            requestId: requestId.clone(),
-            ..Envelope::new(kind, &self.id, body)
-        };
-        let body = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(BridgeError::Cancelled),
-            _ = tokio::time::sleep(bindTimeout) => return Err(unavailable()),
-            outcome = async { self.write(&frame).await?; answer.await.unwrap_or_else(|_| Err(unavailable())) } => outcome?,
-        };
+        let body = self.request(kind, &requestId, body, cancel).await?;
         if body["contextId"] != contextId || body["revision"].as_u64() != Some(revision) {
             return Err(unavailable());
         }
         guard.contextId.take();
         Ok(body)
+    }
+
+    /// 请 Bun 按当前磁盘重读一次插件目录。目录帧先于应答发出、同一控制线按序处理，
+    /// 返回时 `catalog()` 即本次结果。插件安装状态的写入方不必逐个通知工具桥。
+    pub(crate) async fn refreshCatalog(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Catalog>, BridgeError> {
+        let requestId = Uuid::new_v4().to_string();
+        let _guard = BindGuard {
+            generation: self,
+            contextId: None,
+            requestId: &requestId,
+        };
+        self.request(Kind::Refresh, &requestId, json!({}), cancel)
+            .await?;
+        Ok(self.catalog())
+    }
+
+    /// 发一帧并等唯一应答；调用方持有 `BindGuard` 负责清理等待项。
+    async fn request(
+        &self,
+        kind: Kind,
+        requestId: &str,
+        body: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, BridgeError> {
+        let (reply, answer) = oneshot::channel();
+        self.state.lock().binds.insert(requestId.to_owned(), reply);
+        let frame = Envelope {
+            requestId: requestId.to_owned(),
+            ..Envelope::new(kind, &self.id, body)
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(BridgeError::Cancelled),
+            _ = tokio::time::sleep(bindTimeout) => Err(unavailable()),
+            outcome = async { self.write(&frame).await?; answer.await.unwrap_or_else(|_| Err(unavailable())) } => outcome,
+        }
     }
 }
 struct BindGuard<'a> {
