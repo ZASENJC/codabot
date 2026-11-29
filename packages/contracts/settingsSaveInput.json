@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "settings": {
+      "allOf": [
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/__schema0"
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "agentSystemPrompt": {
+              "type": "string",
+              "maxLength": 50000
+            },
+            "desktopUpdateSource": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "official",
+                "github",
+                "custom"
+              ]
+            },
+            "desktopUpdateCustomUrl": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "mcp": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "token": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            },
+            "workbench": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "agent": {
+              "type": "object",
+              "properties": {
+                "kernel": {
+                  "type": "string",
+                  "enum": [
+                    "pi",
+                    "codacli"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "settings"
+  ],
+  "definitions": {
+    "__schema0": {}
+  },
+  "title": "SettingsSaveInput"
+}

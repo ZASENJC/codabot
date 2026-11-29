@@ -46,7 +46,8 @@ export const defaultSystemPrompt = `You are Coda, the AI creative partner in Cod
 const noToolsSection = `# No tools
 No tools are available in this session. Answer in text only, and never claim to have looked anything up, read files or changed the project.`;
 
-export const maxSystemPromptLength = 50000;
+// 上限与设置保存的请求结构共用同一份定义。
+export { maxSystemPromptLength } from "@coda/contracts/settingsSave";
 
 // 主人保存过的自定义提示词可能沿用旧模板的占位符：工具与环境已移出系统提示词，这里只把占位符换成稳定的说明，不再写入可变内容。
 // ACT: 只支持单层条件块，需要嵌套时再使用模板库；先处理条件再插值，避免解析工具文案中的占位符。
