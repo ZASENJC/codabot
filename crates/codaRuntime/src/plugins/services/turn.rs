@@ -10,7 +10,7 @@ use super::{
     skills::{Scope, SkillCall, SkillService},
 };
 use crate::{
-    approval::Asker,
+    approval::{Asker, CapabilityConfirmer},
     bridge::PageInteractions,
     interactions::{CommittedAnswer, pageCallTimeout},
     plugins::PluginRuntime,
@@ -32,6 +32,8 @@ pub(crate) struct CallScope {
     pub leaseClient: Option<String>,
     pub workspaceAccess: Option<WorkspaceAccess>,
     pub isOwner: bool,
+    pub restricted: bool,
+    pub capabilityConfirmer: CapabilityConfirmer,
     pub runtime: Arc<PluginRuntime>,
     pub cancel: CancellationToken,
     /// 只有发行身份的内置 askUser 才能把主人的回答记作本轮原话。
@@ -143,6 +145,9 @@ impl TurnService {
     }
 
     async fn assets(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+        if self.scope.restricted {
+            return Err(forbidden("受限回合未开放全局资产服务"));
+        }
         let Some(workspace) = self.scope.workspaceAccess.clone() else {
             return Err(forbidden("当前宿主回合未开放全局资产服务"));
         };

@@ -9,8 +9,7 @@ use super::{
 use crate::{
     files::{FilePolicy, WorkspaceFiles},
     plugins::{
-        compiler,
-        grant::{self, OwnerApproval},
+        compiler, grant,
         installer::{
             self, ExportedToolInfo, InstallToolRequest, InstallerError, builtinSkillNames,
             builtinToolNames, containsRedactedPlaceholder, isBuiltinSkill, isBuiltinTool,
@@ -1434,9 +1433,14 @@ async fn buildAction(
 
         let mut installOutcome = None;
         if installFlag {
-            if !scope.isOwner {
+            if !scope.isOwner || scope.restricted {
                 return Err(forbidden("只有主人可以在本机安装工具插件"));
             }
+            let ownerApproval = scope
+                .capabilityConfirmer
+                .confirm(&name, &capabilities, &scope.cancel)
+                .await
+                .map_err(forbidden)?;
             let outcome = installer::installToolV2(
                 &cfg.dataRoot,
                 cfg.productBundle.as_deref(),
@@ -1449,7 +1453,7 @@ async fn buildAction(
                     guardBuiltin: true,
                     initialConfig: initialConfig.clone(),
                     approvedCapabilities: capabilities.clone(),
-                    ownerApproval: OwnerApproval::Confirmed,
+                    ownerApproval,
                     sourceLabel: "pluginBuilder".to_owned(),
                 },
                 &scope.cancel,
@@ -1675,7 +1679,7 @@ async fn installAction(
     let sourceDir = format!("plugins/{name}");
 
     if kind == "tool" {
-        if !scope.isOwner {
+        if !scope.isOwner || scope.restricted {
             return Err(forbidden("只有主人可以在本机安装工具插件"));
         }
         if !validToolId(&name) {
@@ -1705,13 +1709,20 @@ async fn installAction(
         let source = String::from_utf8(bytes)
             .map_err(|_| badRequest("工作区工具产物不是有效的 UTF-8 文本"))?;
         let parsed = manifest::parse(&name, source.as_bytes()).map_err(badRequest)?;
-        let approvedCapabilities: HostCapabilities = match args.get("capabilities") {
+        let requestedCapabilities: HostCapabilities = match args.get("capabilities") {
             Some(val) => serde_json::from_value(val.clone())
                 .map_err(|_| badRequest("capabilities 不是有效的 v2 HostCapabilities 结构"))?,
             None => parsed.manifest.capabilities.clone(),
         };
         grant::validateUserCapabilities(&parsed.manifest.capabilities).map_err(forbidden)?;
-        grant::validateUserCapabilities(&approvedCapabilities).map_err(forbidden)?;
+        grant::validateUserCapabilities(&requestedCapabilities).map_err(forbidden)?;
+        let effectiveCapabilities =
+            grant::intersectCapabilities(&parsed.manifest.capabilities, &requestedCapabilities);
+        let ownerApproval = scope
+            .capabilityConfirmer
+            .confirm(&name, &effectiveCapabilities, &scope.cancel)
+            .await
+            .map_err(forbidden)?;
         let initialConfig = match args.get("config") {
             Some(Value::Object(map)) => Some(map.clone()),
             Some(_) => return Err(badRequest("config 必须是对象")),
@@ -1728,8 +1739,8 @@ async fn installAction(
                 force,
                 guardBuiltin: true,
                 initialConfig,
-                approvedCapabilities,
-                ownerApproval: OwnerApproval::Confirmed,
+                approvedCapabilities: effectiveCapabilities,
+                ownerApproval,
                 sourceLabel: format!("workspace:{artifactPath}"),
             },
             &scope.cancel,
@@ -1896,6 +1907,9 @@ pub(super) async fn execute(
     action: &str,
     args: Map<String, Value>,
 ) -> Result<Value, HostFailure> {
+    if scope.restricted {
+        return Err(forbidden("受限回合未开放插件构建器服务"));
+    }
     if scope.cancel.is_cancelled() {
         return Err(failure(409, "CANCELLED", "服务调用已取消"));
     }
