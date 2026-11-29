@@ -164,6 +164,14 @@ pub fn localClient(caller: &Caller) -> Result<(), TurnError> {
     Ok(())
 }
 
+/// 全局素材接口只核对页面来源（图片、音视频标签带不了自定义头）；设备连接已凭设备凭据鉴权。
+pub fn pageRequest(caller: &Caller) -> Result<(), TurnError> {
+    if matches!(caller.source, RequestSource::Local) && !caller.appPage {
+        return Err(TurnError::forbidden("只允许 Coda Bot 页面访问控制连接"));
+    }
+    Ok(())
+}
+
 /// 工作区接口只接受本应用页面（Origin/Referer 同源且带工作区头）。
 pub fn appRequest(caller: &Caller) -> Result<(), TurnError> {
     if matches!(caller.source, RequestSource::Local) && !(caller.appPage && caller.workspacePage) {
