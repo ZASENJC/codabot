@@ -19,10 +19,10 @@ use crate::{
     approval::{ApprovedCall, ApprovalHost, ApprovalOptions, ToolCall, TurnApproval, redactResult, redactSecrets},
     bridge::{Execution as BridgeExecution, PageInteractions, ToolBridge},
     desktop::DesktopHost,
-    driver::ApprovedExecutor,
+    driver::{ApprovedExecutor, DriverFilePolicy},
     files::{FileGrant, FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
     mcpServer::{CallContext, SourceFuture, ToolSource},
-    plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext},
+    plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess},
     policy::{BotPolicy, BuiltinKind, PermissionMode, TrustedReviewContext},
     profile::{Entry, Platform, Profile, Workbench},
     tools::{PluginState, Registration, RunTarget, Source, ToolCatalog, ToolSnapshot},
@@ -174,37 +174,22 @@ impl NativeMcpSource {
                 .push(registrationFromRaw(Source::Mcp, &raw)?);
         }
 
-        // 2. 原生文件工具与原生宿主工具（`runtimeInfo`、`workspaceFiles`、`runTeam`）。
-        for raw in mode.descriptors() {
-            catalog
-                .tools
-                .push(registrationFromRaw(Source::Plugin("workspace".into()), &raw)?);
-        }
-        catalog
-            .tools
-            .push(registrationFromRaw(Source::Host, &runtimeInfoDescriptor())?);
-        catalog.tools.push(registrationFromRaw(
-            Source::Host,
-            &workspaceFilesDescriptor(),
-        )?);
-        let teams = listEnabledTeams(&self.data);
-        let runTeamDesc = runTeamMcpDescriptor(&teams);
-        catalog
-            .tools
-            .push(registrationFromRaw(Source::Host, &runTeamDesc)?);
-
-        // 3. N2-A 原生插件（如已启用）。
+        // 2. N2 原生插件（如已启用）。先对账原生插件，避免 `workspace` v2 与 N1-F 静态文件工具重复登记。
         let mut owned = BTreeSet::new();
         let mut nativePlugins = BTreeMap::<String, ReadyPlugin>::new();
+        let mut nativeWorkspace = false;
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
+                if item.id == "workspace" {
+                    nativeWorkspace = true;
+                }
                 owned.insert(item.id.clone());
                 let state = match item.state {
                     NativeState::Failed(message) => PluginState::Failed(message),
                     NativeState::Ready(plugin) => {
                         let state = PluginState::Ready {
                             prompt: plugin.prompt.clone(),
-                            readOnly: false,
+                            readOnly: plugin.readOnly,
                             builtin: plugin.builtin,
                         };
                         for desc in &plugin.tools {
@@ -221,6 +206,27 @@ impl NativeMcpSource {
                 catalog.plugins.insert(item.id, state);
             }
         }
+
+        // 3. 原生文件工具（仅在 workspace 未被 v2 插件接管时登记）与原生宿主工具（`runtimeInfo`、`workspaceFiles`、`runTeam`）。
+        if !nativeWorkspace {
+            for raw in mode.descriptors() {
+                catalog
+                    .tools
+                    .push(registrationFromRaw(Source::Plugin("workspace".into()), &raw)?);
+            }
+        }
+        catalog
+            .tools
+            .push(registrationFromRaw(Source::Host, &runtimeInfoDescriptor())?);
+        catalog.tools.push(registrationFromRaw(
+            Source::Host,
+            &workspaceFilesDescriptor(),
+        )?);
+        let teams = listEnabledTeams(&self.data);
+        let runTeamDesc = runTeamMcpDescriptor(&teams);
+        catalog
+            .tools
+            .push(registrationFromRaw(Source::Host, &runTeamDesc)?);
 
         // 4. 仍在 Bun 的未迁移插件（N2-E/N3-D 之前），经工具桥按 `includeMcp = false` 探测。
         // 若插件损坏或加载失败，记录 `pluginError` 并保留独立工具。
@@ -686,8 +692,13 @@ impl NativeMcpSource {
                 {
                     let resolved = self.resolveTarget(&target, true)?;
                     let dir = resolved.directory.expect("requireDirectory");
-                    Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
-                        .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    let workspaceReadOnly = plugin.builtin
+                        && plugin.id == "workspace"
+                        && matches!(name, "read" | "ls" | "glob" | "grep");
+                    if !workspaceReadOnly {
+                        Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
+                            .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    }
                     return self
                         .executeNativePlugin(runtime, plugin, name, &dir, resolved.leaseClient, args, &context, &cancel)
                         .await;
@@ -712,24 +723,89 @@ impl NativeMcpSource {
     ) -> Result<Value, String> {
         let sessionId = format!("mcp:{}", context.sessionId);
         let runId = Uuid::new_v4().to_string();
+        let clientId = leaseClient.unwrap_or_else(|| format!("mcp-{}", Uuid::new_v4()));
         let trusted = Arc::new(TrustedContext {
             sessionId: sessionId.clone(),
             workspace: Some(directory.to_path_buf()),
             workspaceId: Some(directory.to_string_lossy().into_owned()),
             codaId: None,
-            leaseClient: Some(leaseClient.unwrap_or_else(|| format!("mcp-{}", Uuid::new_v4()))),
+            leaseClient: Some(clientId.clone()),
             isOwner: true,
             restricted: false,
             mobile: false,
             accountScope: None,
         });
-        // ACT: 对外 MCP 调原生插件时不挂页面通道与工作区访问，question/canvas/assets 服务一律拒绝；
-        // 接上 PageControl 画布与工作区访问留给 N2-E/N3-D 切流。
+        // 为内置 workspace 插件（含 read/write/edit/ls/glob/grep/downloadImage）挂上与本次 MCP
+        // 已解析目录、租约、打开文档和受保护路径一致的 WorkspaceAccess；其余插件的页面通道留给 N2-E/N3-D。
+        let workspaceAccess = if plugin.builtin && plugin.id == "workspace" {
+            let grant = FileGrant {
+                workspace: directory.to_path_buf(),
+                clientId,
+                botStoreId: None,
+                boundWorkspace: None,
+                globalSkills: Some(self.data.join("skills")),
+                userHome: std::env::home_dir(),
+                restricted: false,
+            };
+            let files = Arc::new(WorkspaceFiles::open(grant)?);
+            let data = self.data.clone();
+            let bots = self.bots.clone();
+            let bundleTools = self.bundleTools.clone();
+            let protectedRoots = self.protectedRoots.clone();
+            let pageControl = self.pageControl.clone();
+            let dir = directory.to_path_buf();
+            let policyFn = Arc::new(move || {
+                let conf = crate::desktop::readJson(&data, "settings.json")?;
+                let mode = if crate::plugins::installedTool(&data, bundleTools.as_deref(), "workspace")?
+                    .is_some_and(|(_, builtin)| builtin)
+                {
+                    if conf.pointer("/toolConfigs/workspace/readOnly") == Some(&Value::Bool(true)) {
+                        WorkspaceMode::ReadOnly
+                    } else {
+                        WorkspaceMode::ReadWrite
+                    }
+                } else {
+                    WorkspaceMode::Unavailable
+                };
+                let home = std::env::home_dir().context("缺少用户主目录")?;
+                let review = crate::desktop::catalog::reviewContext(
+                    &data,
+                    &bots,
+                    bundleTools.as_deref(),
+                    &protectedRoots,
+                    &home,
+                    &dir,
+                )?;
+                Ok(DriverFilePolicy {
+                    mode,
+                    protectedPaths: review
+                        .protectedPluginPaths
+                        .into_iter()
+                        .map(PathBuf::from)
+                        .collect(),
+                    openDocuments: pageControl.openDocuments(),
+                    builtinSkills: review
+                        .builtinNames
+                        .get(&BuiltinKind::Skill)
+                        .into_iter()
+                        .flatten()
+                        .cloned()
+                        .collect(),
+                })
+            });
+            Some(WorkspaceAccess {
+                files,
+                policy: policyFn,
+                vision: false,
+            })
+        } else {
+            None
+        };
         let executor = runtime.executor(
             plugin,
             trusted,
             Arc::new(PageInteractions::default()),
-            None,
+            workspaceAccess,
         );
         let review = self
             .reviewContextFor(directory)
