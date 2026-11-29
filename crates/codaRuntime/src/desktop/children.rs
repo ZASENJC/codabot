@@ -78,6 +78,14 @@ impl DelegationHost for Children {
         Ok(())
     }
     async fn team(&self, name: &str, cancel: &CancellationToken) -> Result<Option<Team>> {
+        if self.exec.host.pageControl.is_some() {
+            let data = self.exec.host.data.clone();
+            let teamName = name.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                crate::registry::teams::openLocalTeam(&data, &teamName)
+            })
+            .await?;
+        }
         let value = self
             .transport(json!({"action":"open","name":name}), cancel)
             .await?;
@@ -90,6 +98,25 @@ impl DelegationHost for Children {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
+        if self.exec.host.pageControl.is_some() {
+            let data = self.exec.host.data.clone();
+            let bundleTools = self.exec.host.bundleTools.clone();
+            let protectedRoots = self.exec.host.protectedRoots.clone();
+            let teamName = team.to_owned();
+            let memberName = member.to_owned();
+            let args = args.clone();
+            return tokio::task::spawn_blocking(move || {
+                crate::registry::teams::executeTeamResources(
+                    &data,
+                    bundleTools.as_deref(),
+                    &protectedRoots,
+                    &teamName,
+                    &memberName,
+                    &args,
+                )
+            })
+            .await?;
+        }
         self.transport(
             json!({"action":"resources","name":team,"member":member,"args":args}),
             cancel,

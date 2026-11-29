@@ -21,7 +21,7 @@ pub enum BuiltinKind {
 }
 
 /// 宿主逐调用从当前设置、工作区与受信登记表装配；未取得任何一项都须中止审查。
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustedReviewContext {
     pub mode: PermissionMode,

@@ -34,6 +34,24 @@ fn main() {
     let cards = Command::new("bun").current_dir(&root).args(["-e", "import {defaultCodaIntroFor,defaultCodaPersona,botPresets} from './packages/bot/src/index.ts'; process.stdout.write(JSON.stringify({intro:defaultCodaIntroFor(true),introWithoutWork:defaultCodaIntroFor(false),persona:defaultCodaPersona,presets:botPresets}))"]).output().expect("需要 Bun 构建随包资料");
     assert!(cards.status.success(), "读取随包人设失败");
     fs::write(out.join("botCards.json"), cards.stdout).expect("写入随包人设失败");
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("packages/tools/canvas/src/runtime.ts").display()
+    );
+    let canvas = Command::new("bun")
+        .current_dir(root.join("packages/tools/canvas"))
+        .args([
+            "-e",
+            "import { z } from 'zod'; import { canvasOperations } from './src/runtime.ts'; process.stdout.write(JSON.stringify(canvasOperations.map(item => ({ name: item.name, label: item.label, description: item.description, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
+        ])
+        .output()
+        .expect("需要 Bun 构建工作台操作声明");
+    assert!(
+        canvas.status.success(),
+        "读取工作台操作声明失败：{}",
+        String::from_utf8_lossy(&canvas.stderr)
+    );
+    fs::write(out.join("canvasOperations.json"), canvas.stdout).expect("写入工作台操作声明失败");
     for (path, output) in [
         (manifest, "manifest.js"),
         ("packages/contracts/src/nodeMenu.ts", "nodeMenu.js"),

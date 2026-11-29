@@ -30,6 +30,8 @@ pub(super) struct Live {
     delegation: Option<Arc<Delegation>>,
     allowed: Option<Vec<String>>,
     metadata: BTreeMap<String, Value>,
+    pageControl: Option<Arc<PageControl>>,
+    checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     pub active: RwLock<Option<Active>>,
     pub approval: OnceLock<Weak<TurnApproval>>,
     pub handles: OnceLock<crate::driver::WeakDriverHandles>,
@@ -52,6 +54,8 @@ impl Live {
         delegation: Option<Arc<Delegation>>,
         allowed: Option<Vec<String>>,
         metadata: BTreeMap<String, Value>,
+        pageControl: Option<Arc<PageControl>>,
+        checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     ) -> Self {
         Self {
             probe,
@@ -69,6 +73,8 @@ impl Live {
             delegation,
             allowed,
             metadata,
+            pageControl,
+            checkWorkbench,
             active: RwLock::new(None),
             approval: OnceLock::new(),
             handles: OnceLock::new(),
@@ -114,10 +120,20 @@ impl Live {
                         .any(|t| t.descriptor.name == reg.descriptor.name),
                     "工具未绑定到当前上下文"
                 );
-                Arc::new(BridgeExecutor {
+                let bridgeExec: Arc<dyn ApprovedExecutor> = Arc::new(BridgeExecutor {
                     context: b.clone(),
                     deadline: Duration::from_secs(600),
-                })
+                });
+                if reg.name() == "appOperation"
+                    && let Some(pageControl) = &self.pageControl
+                {
+                    Arc::new(AppOperationBridgeExecutor {
+                        inner: bridgeExec,
+                        pageControl: pageControl.clone(),
+                    })
+                } else {
+                    bridgeExec
+                }
             };
             let mut descriptor = serde_json::to_value(&reg.descriptor)?;
             if let Some(raw) = self.metadata.get(reg.name()) {
@@ -194,6 +210,21 @@ impl Live {
                     != Some(&Value::Bool(false)),
                 "记忆已停用"
             );
+        }
+        if let Some(check) = &self.checkWorkbench {
+            if name == "openInHarness" {
+                ensure!(check()? == Workbench::Enabled, "工作台已关闭或尚未下载");
+            } else if matches!(
+                name,
+                "listProjects"
+                    | "workbench"
+                    | "switchPanel"
+                    | "getDocument"
+                    | "openDocument"
+                    | "writeDocument"
+            ) {
+                ensure!(check()? != Workbench::Missing, "工作台尚未下载或已删除");
+            }
         }
         if let Some(b) = bridge
             && b.tools().iter().any(|t| t.descriptor.name.as_str() == name)
