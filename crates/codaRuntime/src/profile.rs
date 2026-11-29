@@ -197,6 +197,7 @@ impl Profile {
                 ..
             }
             | Entry::Work { localClient, .. } => *localClient,
+            Entry::Mcp => true,
             _ => false,
         }
     }

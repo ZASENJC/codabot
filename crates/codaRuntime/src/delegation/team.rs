@@ -6,11 +6,15 @@ use tokio::sync::Mutex;
 #[derive(Clone, serde::Deserialize)]
 pub struct Team {
     pub name: String,
+    #[serde(default)]
+    pub displayName: String,
     pub entry: String,
     pub members: HashMap<String, Member>,
 }
 #[derive(Clone, serde::Deserialize)]
 pub struct Member {
+    #[serde(default)]
+    pub description: String,
     pub instructions: String,
     pub tools: Option<Vec<String>>,
     pub delegates: Vec<String>,

@@ -12,8 +12,21 @@ fn object(props: Value, required: &[&str]) -> Value {
 fn text(max: usize) -> Value {
     json!({"type":"string","minLength":1,"maxLength":max})
 }
-fn descriptor(name: &str, description: &str, parameters: Value) -> Value {
-    json!({"name":name,"description":description,"parameters":parameters})
+fn descriptor(
+    name: &str,
+    label: &str,
+    description: &str,
+    parameters: Value,
+    guidelines: Vec<String>,
+) -> Value {
+    json!({
+        "name": name,
+        "label": label,
+        "description": description,
+        "parameters": parameters,
+        "promptGuidelines": guidelines,
+        "executionMode": "sequential",
+    })
 }
 fn content(value: Value) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}],"details":{}})
@@ -28,50 +41,146 @@ fn field<'a>(v: &'a Value, key: &str, max: usize) -> Result<&'a str> {
 impl Delegation {
     pub fn descriptors(&self) -> Vec<Value> {
         if let Some(member) = &self.member {
+            let current = &member.team.members[&member.name];
             let mut items = vec![descriptor(
                 "teamResources",
-                "访问当前团队成员授权范围内的资料",
+                "团队资料",
+                "Read or maintain the private resources this member is allowed to use. list returns paths, read returns content, write creates or fully rewrites a text file. Content belongs to this team only and is never registered as a global skill. Changes to member instructions take effect from the next team task. New lessons must be real and general, with no private project content.",
                 object(
-                    json!({"action":{"enum":["list","read","write"]},"path":text(1024),"content":{"type":"string"}}),
+                    json!({
+                        "action": {"enum": ["list", "read", "write"]},
+                        "path": text(1024),
+                        "content": {"type": "string", "maxLength": 200000}
+                    }),
                     &["action"],
                 ),
+                vec![format!(
+                    "This member's private resource scope: {}. On the first task, list first, then read the relevant SKILL.md and references as needed. Never claim to use a skill from its path alone.",
+                    json!(current.resources)
+                )],
             )];
-            if !member.team.members[&member.name].delegates.is_empty() {
-                items.push(descriptor("delegate","将任务并行委派给清单允许的团队成员",object(json!({"tasks":{"type":"array","minItems":1,"items":object(json!({"member":{"enum":member.team.members[&member.name].delegates},"task":text(24000)}),&["member","task"])}}),&["tasks"])));
+            if !current.delegates.is_empty() {
+                let delegateSummary: Vec<Value> = current
+                    .delegates
+                    .iter()
+                    .filter_map(|name| {
+                        member.team.members.get(name).map(|m| {
+                            json!({"name": name, "description": m.description})
+                        })
+                    })
+                    .collect();
+                items.push(descriptor(
+                    "delegate",
+                    "团队委派",
+                    &format!(
+                        "Hand independent tasks to permitted members. Available members: {}. Parallel tasks must not modify the same file or workbench; verify and consolidate the results yourself.",
+                        json!(delegateSummary)
+                    ),
+                    object(
+                        json!({
+                            "tasks": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": object(
+                                    json!({
+                                        "member": {"type": "string", "minLength": 1, "enum": current.delegates},
+                                        "task": text(24000)
+                                    }),
+                                    &["member", "task"]
+                                )
+                            }
+                        }),
+                        &["tasks"],
+                    ),
+                    vec![],
+                ));
             }
             if member.question.is_some() {
                 items.push(descriptor(
                     "requestInput",
-                    "请调用方补充信息并暂停此任务",
-                    object(json!({"question":text(8000)}), &["question"]),
+                    "等待补充",
+                    "Ask the caller a question when you need more information or explicit authorization. The task pauses until the caller continues the current A2A task. Never treat no answer or silence as consent.",
+                    object(json!({"question": text(8000)}), &["question"]),
+                    vec![],
                 ));
             }
             return items;
         }
-        let props = json!({"name":text(80),"task":text(24000),"team":text(128),"taskId":text(512),"contextId":text(512)});
-        let tasks =
-            |keys: &[&str]| json!({"type":"array","minItems":1,"items":object(props.clone(),keys)});
-        let mut run = props.clone();
-        run["tasks"] = tasks(&["team", "task"]);
-        run["modelId"] = text(512);
-        run["thinkingLevel"] = text(64);
+        let teamsJson = serde_json::to_string(&self.teams).unwrap_or_else(|_| "[]".into());
+        let teamName = json!({"type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,95}$"});
+        let subTaskProps = json!({
+            "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Task name"},
+            "task": {"type": "string", "minLength": 1, "maxLength": 24000, "description": "Full task, needed context, relative paths, granted authorizations and expected deliverables; the main conversation history is not inherited"},
+            "team": {"type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,95}$", "description": "Installed team or remote A2A connection name; omit to create a temporary sub-agent"},
+            "taskId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A task awaiting input"},
+            "contextId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A conversation"}
+        });
+        let runTaskProps = json!({
+            "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Task name; defaults to the team name"},
+            "team": teamName,
+            "task": {"type": "string", "minLength": 1, "maxLength": 24000, "description": "Full task, needed context, relative paths, granted authorizations and expected deliverables; the main conversation history is not inherited"},
+            "taskId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A task awaiting input"},
+            "contextId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Pass back unchanged to continue a remote A2A conversation"}
+        });
+        let runProps = json!({
+            "team": {"type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,95}$", "description": "For a single team task: installed local team or remote A2A team name"},
+            "task": {"type": "string", "minLength": 1, "maxLength": 24000, "description": "For a single team task: full task description"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Single team task name; defaults to the team name"},
+            "taskId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "taskId to pass back when continuing a single remote A2A task"},
+            "contextId": {"type": "string", "minLength": 1, "maxLength": 512, "description": "contextId to pass back when continuing a single remote A2A conversation"},
+            "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Multiple team tasks to run in parallel; use either this or top-level team/task",
+                "items": object(runTaskProps, &["team", "task"])
+            },
+            "modelId": {"type": "string", "minLength": 1, "description": "Text model ID for local teams; defaults to the current conversation model"},
+            "thinkingLevel": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "ultra"], "description": "Thinking level for local teams"}
+        });
+        let mut hostNames = self.tools.clone();
+        if !hostNames.iter().any(|n| n == "subAgent") {
+            hostNames.push("subAgent".into());
+        }
         let mut items = vec![
             descriptor(
                 "subAgent",
-                "并行执行独立的工作台子任务；指定 team 可调用已安装的团队",
-                object(json!({"tasks":tasks(&["name","task"])}), &["tasks"]),
+                "子任务与团队",
+                &format!(
+                    "Run delegated independent tasks in parallel. Omit team to create a sub-agent that can continue the conversation and inherits the host tools, including asking questions, further delegation and report; set team to call an installed team or external A2A. Host tools: {}. Teams: {}. Local teams split work per their manifest. No fixed limit on task count, concurrency, turns or total duration; the user can stop them.",
+                    hostNames.join(", "),
+                    teamsJson
+                ),
+                object(
+                    json!({"tasks": {"type": "array", "minItems": 1, "items": object(subTaskProps, &["name", "task"])}}),
+                    &["tasks"],
+                ),
+                vec![
+                    "Do simple tasks yourself. Delegate only independent work, with the needed context and the actual authorizations granted. Parallel tasks must not modify the same file or workbench; run dependent tasks in separate calls.".into(),
+                    "Delegation never widens permissions or compute-spending authorization. Remote teams receive the task text: send only what the task needs and what may be shared. They cannot access local tools or unsent files.".into(),
+                    "Check results and status. inputRequired means more input is needed: confirm with the user, then continue that remote team with the original taskId/contextId. Errors, cancellation and hitting limits do not mean done; never auto-retry a task that may already have had side effects.".into(),
+                ],
             ),
             descriptor(
                 "runTeam",
-                "通过 team/task 或 tasks 调用团队。仅远端团队可传回 taskId/contextId",
-                object(run, &[]),
+                "调用团队",
+                &format!(
+                    "Run a task with an installed multi-member team or a remote A2A team. Available teams: {}. Pass team and task for one task, or tasks to run several in parallel.",
+                    teamsJson
+                ),
+                object(runProps, &[]),
+                vec![
+                    "Give full context, relative paths and expected deliverables. Parallel tasks must not modify the same file or workbench. Remote teams receive only the task text and cannot access local tools or unsent files.".into(),
+                    "Check the returned status. inputRequired means the remote team needs more input: confirm with the user, then call again with the original taskId/contextId.".into(),
+                ],
             ),
         ];
         if self.child.is_some() {
             items.push(descriptor(
                 "report",
-                "将本轮进度或结论上报给父会话",
-                object(json!({"content":text(16000)}), &["content"]),
+                "向父会话上报",
+                "Report progress or conclusions from this turn to the parent conversation.",
+                object(json!({"content": text(16000)}), &["content"]),
+                vec![],
             ));
         }
         items
