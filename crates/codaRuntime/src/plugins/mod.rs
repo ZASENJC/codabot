@@ -256,6 +256,31 @@ impl PluginRuntime {
         validId(id) && self.installed(id).is_some()
     }
 
+    /// 在 QuickJS 内校验插件配置对象（供管理保存路径调用，不在 Bun 侧 `loadTool`）。
+    pub async fn validateToolConfig(
+        &self,
+        pluginId: &str,
+        rawConfig: Map<String, Value>,
+        conf: &Value,
+    ) -> Result<Map<String, Value>, HostFailure> {
+        let plugins = self.snapshot(conf, None).await;
+        let Some(entry) = plugins.into_iter().find(|p| p.id == pluginId) else {
+            return Err(hostFailure(404, "NOT_FOUND", "插件未安装或已停用"));
+        };
+        let ready = match entry.state {
+            NativeState::Ready(plugin) => *plugin,
+            NativeState::Failed(msg) => {
+                return Err(hostFailure(503, "PLUGIN_UNAVAILABLE", &msg));
+            }
+        };
+        ready
+            .loaded
+            .handle
+            .validateConfig(rawConfig, Cancellation::new())
+            .await
+            .map_err(|err| hostFailure(err.status, &err.code, &err.message))
+    }
+
     /// 账号切换或退出时撤销全部账号隔离实例。
     pub async fn unloadAllAccountInstances(&self) {
         let mut slots = self.slots.lock().await;

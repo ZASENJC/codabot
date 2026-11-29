@@ -350,6 +350,29 @@ impl Vault {
         }
         self.load(handle, origin).map(drop)
     }
+
+    /// Compares a candidate secret against the keyring entry in constant time without returning plaintext.
+    pub fn verifySecret(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+        candidate: &str,
+    ) -> Result<bool, VaultError> {
+        if !origin::publicOrigin(origin) || candidate.is_empty() {
+            return Err(VaultError::Invalid);
+        }
+        let stored = self.load(handle, origin)?;
+        let a = stored.as_slice();
+        let b = candidate.as_bytes();
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        Ok(diff == 0)
+    }
     /// For a *trusted, approved* plugin-account GET/HEAD endpoint only. No caller
     /// headers, redirects, raw response headers, SSO token, or custom HTTP client.
     pub async fn fetch(

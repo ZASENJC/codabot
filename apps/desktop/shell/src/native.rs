@@ -513,6 +513,9 @@ impl Native {
         // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
         let nativePlugins = cfg!(debug_assertions)
             && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
+        if nativePlugins {
+            settings.setNativePluginsOwned(true);
+        }
         let browser = nativePlugins.then(|| {
             Arc::new(coda_runtime::executors::browser::NativeBrowserBridge::new(
                 Arc::new(SettingsBrowserConfig {
