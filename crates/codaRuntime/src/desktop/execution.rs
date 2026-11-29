@@ -503,10 +503,11 @@ impl Execution {
             Arc::new(move || host.workbench())
                 as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
         };
-        let accountScope = crate::plugins::currentAccountScope(
-            self.host.account().map(Arc::as_ref),
-        )
-        .await;
+        let accountScope = if self.host.plugins.is_some() {
+            crate::plugins::currentAccountScope(self.host.account().map(Arc::as_ref)).await
+        } else {
+            None
+        };
         let catalog = catalog::open(
             catalog::CatalogInput {
                 data: self.host.data.clone(),

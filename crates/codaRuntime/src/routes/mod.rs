@@ -213,6 +213,7 @@ pub struct Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
     modules: std::sync::OnceLock<Arc<crate::plugins::ModuleRuntime>>,
+    backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -276,6 +277,7 @@ impl Control {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             modules: std::sync::OnceLock::new(),
+            backgroundPlugins: std::sync::OnceLock::new(),
         })
     }
 
@@ -315,6 +317,15 @@ impl Control {
     /// 注入 N2-B2 受限 v2 独立模块运行时（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
     pub fn setModules(&self, modules: Arc<crate::plugins::ModuleRuntime>) {
         let _ = self.modules.set(modules);
+    }
+
+    /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
+    pub fn setBackgroundPlugins(&self, bg: Arc<crate::plugins::BackgroundPlugins>) {
+        let _ = self.backgroundPlugins.set(bg);
+    }
+
+    pub fn backgroundPlugins(&self) -> Option<&Arc<crate::plugins::BackgroundPlugins>> {
+        self.backgroundPlugins.get()
     }
 
     /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。

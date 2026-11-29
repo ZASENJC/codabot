@@ -204,12 +204,12 @@ if (nativeMediaEnabled) {
   attachNativeMediaAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 }
 if (nativeBotEnabled || nativePluginsEnabled) {
-  const { attachNativeBotAuthority, setNativePluginsManaged } = await import("@coda/server/botAuthority");
+  const { attachNativeBotAuthority, attachNativePluginsAuthority } = await import("@coda/server/botAuthority");
   if (nativeBotEnabled) {
     attachNativeBotAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
   }
   if (nativePluginsEnabled) {
-    setNativePluginsManaged(true);
+    attachNativePluginsAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
   }
 }
 const app = await createApp({
