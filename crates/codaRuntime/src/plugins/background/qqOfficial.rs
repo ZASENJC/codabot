@@ -374,6 +374,7 @@ impl QqOfficialBackground {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recordInboundMessage(
         &self,
         accountScope: Option<&str>,

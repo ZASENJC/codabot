@@ -33,6 +33,7 @@ mod skills;
 pub mod teams;
 pub mod mcp;
 mod browser;
+pub mod modules;
 
 use crate::{
     desktop::{DesktopHost, Language},
@@ -211,6 +212,7 @@ pub struct Control {
     mcpAccess: std::sync::OnceLock<Arc<Access>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
+    modules: std::sync::OnceLock<Arc<crate::plugins::ModuleRuntime>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -273,6 +275,7 @@ impl Control {
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
+            modules: std::sync::OnceLock::new(),
         })
     }
 
@@ -307,6 +310,11 @@ impl Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
+    }
+
+    /// 注入 N2-B2 受限 v2 独立模块运行时（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    pub fn setModules(&self, modules: Arc<crate::plugins::ModuleRuntime>) {
+        let _ = self.modules.set(modules);
     }
 
     /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
@@ -413,6 +421,8 @@ enum Route {
     Mcp(mcp::Op),
     /// N4-H2：浏览器画面流与人工输入（与 MCP 管理同开关）。
     Browser(browser::Op),
+    /// N2-B2 / N4-H：受限 v2 独立模块路由（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    Modules(modules::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -491,7 +501,10 @@ impl Route {
                     if let Some(op) = mcp::Op::lookup(method, other) {
                         return Some(Self::Mcp(op));
                     }
-                    Self::Browser(browser::Op::lookup(method, other)?)
+                    if let Some(op) = browser::Op::lookup(method, other) {
+                        return Some(Self::Browser(op));
+                    }
+                    Self::Modules(modules::Op::lookup(method, other)?)
                 }
             }
         })
@@ -517,6 +530,7 @@ impl Route {
                 | Self::Bot(_)
                 | Self::Mcp(_)
                 | Self::Browser(_)
+                | Self::Modules(_)
         )
     }
     fn noStore(self) -> bool {
@@ -538,6 +552,7 @@ impl Route {
             Self::Bot(op) => op.noStore(),
             Self::Mcp(op) => op.noStore(),
             Self::Browser(op) => op.noStore(),
+            Self::Modules(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -593,6 +608,9 @@ impl ControlRoutes {
             }
         }
         if matches!(route, Route::Browser(_)) && !self.control.nativeBrowserEnabled() {
+            return None;
+        }
+        if matches!(route, Route::Modules(_)) && self.control.modules().is_none() {
             return None;
         }
         Some(route)
@@ -703,6 +721,10 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Browser(op) => self
                 .browserRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Modules(op) => self
+                .modulesRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -966,7 +988,8 @@ impl ControlRoutes {
             | Route::Workbench(_)
             | Route::Ai(_)
             | Route::Bot(_)
-            | Route::Browser(_) => Err(unavailable()),
+            | Route::Browser(_)
+            | Route::Modules(_) => Err(unavailable()),
         }
     }
 }

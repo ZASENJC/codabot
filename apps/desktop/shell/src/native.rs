@@ -20,7 +20,8 @@ use coda_runtime::{
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
     plugins::{
-        BackgroundPlugins, NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices,
+        BackgroundPlugins, ModuleRuntime, ModuleRuntimeConfig, NativeServicesConfig,
+        PluginRuntime, PluginRuntimeConfig, PluginServices,
     },
     routes::{
         BotScheduler, BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo,
@@ -81,6 +82,8 @@ pub struct Native {
     pub plugins: Option<Arc<PluginRuntime>>,
     /// N2-B2：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，仅 `CODA_N2_NATIVE_PLUGINS=1` 时存在）。
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
+    /// N2-B2 / N4-H：受限 v2 独立模块运行时（须同时设 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    pub modules: Option<Arc<ModuleRuntime>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
@@ -740,6 +743,34 @@ impl Native {
         if nativeMcpAdmin {
             controlCore.setNativeMcpAdmin(true);
         }
+        // N2-B2 / N4-H 模块路由开发期开关：仅开发构建同时打开 CODA_N2_NATIVE_PLUGINS=1 与 CODA_N2_NATIVE_MODULES=1 时启用。
+        let vaultProfile = if cfg!(debug_assertions) {
+            format!("coda.dev:{}", roots.data.display())
+        } else {
+            "coda".into()
+        };
+        let nativeModules = cfg!(debug_assertions)
+            && nativePlugins
+            && std::env::var(coda_runtime::routes::modules::switchVariable)
+                .is_ok_and(|value| value == "1");
+        let modules = if nativeModules
+            && let Some(pluginRuntime) = &plugins
+        {
+            let rt = ModuleRuntime::start(
+                tauri::async_runtime::handle().inner(),
+                ModuleRuntimeConfig {
+                    dataRoot: roots.data.clone(),
+                    builtinDir: Some(assets.join("modulesV2")),
+                    profile: vaultProfile.clone(),
+                    account: account.clone(),
+                },
+                pluginRuntime.clone(),
+            );
+            controlCore.setModules(rt.clone());
+            Some(rt)
+        } else {
+            None
+        };
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
@@ -764,11 +795,6 @@ impl Native {
                 link.startRuntime().await;
             });
         }
-        let vaultProfile = if cfg!(debug_assertions) {
-            format!("coda.dev:{}", roots.data.display())
-        } else {
-            "coda".into()
-        };
         let backgroundPlugins = plugins.as_ref().map(|pluginRuntime| {
             let devForBg = device.clone();
             BackgroundPlugins::start(
@@ -809,6 +835,7 @@ impl Native {
             mcpClients,
             plugins,
             backgroundPlugins,
+            modules,
             mobileLink,
             nativeRegistry,
             nativeMedia,

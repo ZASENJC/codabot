@@ -1109,6 +1109,11 @@ impl Backend {
                     .inner()
                     .block_on(browser.closeAll());
             }
+            if let Some(modules) = &native.modules {
+                tauri::async_runtime::handle()
+                    .inner()
+                    .block_on(modules.shutdown());
+            }
             if let Some(bg) = &native.backgroundPlugins {
                 tauri::async_runtime::handle()
                     .inner()

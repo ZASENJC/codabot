@@ -20,6 +20,7 @@ pub(crate) mod grant;
 mod installed;
 pub mod installer;
 mod manifest;
+pub mod modules;
 pub mod routes;
 pub(crate) mod services;
 
@@ -33,6 +34,7 @@ pub use installer::{
     installGlobalSkill, installOfflineToolV2, installRemoteToolV2, installToolV2,
     recoverInterrupted, setToolEnabled, syncBundledV2, uninstallToolV2,
 };
+pub use modules::{ModuleRuntime, ModuleRuntimeConfig};
 pub use routes::LoopbackRouteManager;
 pub(crate) use services::currentAccountScope;
 pub use services::{
