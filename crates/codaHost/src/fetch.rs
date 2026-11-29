@@ -67,7 +67,7 @@ static fetchSlots: Semaphore = Semaphore::const_new(8);
 static streamSlots: Semaphore = Semaphore::const_new(16);
 
 // Fail closed on special-purpose, deprecated transition, mapped and non-global networks.
-pub(crate) fn publicIp(ip: IpAddr) -> bool {
+pub fn publicIp(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, c, _] = v4.octets();
@@ -99,7 +99,7 @@ pub(crate) fn publicIp(ip: IpAddr) -> bool {
     }
 }
 
-pub(crate) fn publicName(host: &str) -> bool {
+pub fn publicName(host: &str) -> bool {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return publicIp(ip);
     }

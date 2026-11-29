@@ -30,3 +30,5 @@ pub mod mcpClient;
 pub(crate) mod loopback;
 pub mod routes;
 pub mod plugins;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod executors;

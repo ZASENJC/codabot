@@ -35,7 +35,7 @@ const maxFfmpegSteps: usize = 128;
 const maxProbeArgs: usize = 256;
 const maxRelativePathChars: usize = 4096;
 
-const forbiddenInputExtensions: &[&str] = &[
+pub const forbiddenInputExtensions: &[&str] = &[
     "avs", "vpy", "ffconcat", "m3u", "m3u8", "mpd", "sdp", "asx", "smil",
 ];
 
@@ -237,7 +237,7 @@ const pureQueryMethods: &[&str] = &[
     "getAvailableFormats",
 ];
 
-const inputFormats: &[&str] = &[
+pub const inputFormats: &[&str] = &[
     "mov",
     "mp4",
     "m4a",
@@ -293,7 +293,7 @@ const inputFormats: &[&str] = &[
     "webvtt",
 ];
 
-const outputFormats: &[&str] = &[
+pub const outputFormats: &[&str] = &[
     "mp4",
     "mov",
     "ipod",
@@ -343,7 +343,7 @@ const outputFormats: &[&str] = &[
 ];
 
 // 精確對齊 packages/ffmpeg/src/arguments.ts 的無值旗標與帶值選項白名單。
-const optionFlags: &[&str] = &[
+pub const optionFlags: &[&str] = &[
     "y",
     "n",
     "an",
@@ -364,7 +364,7 @@ const optionFlags: &[&str] = &[
     "noautorotate",
 ];
 
-const optionValues: &[&str] = &[
+pub const optionValues: &[&str] = &[
     "c",
     "codec",
     "vcodec",
@@ -445,7 +445,7 @@ const optionValues: &[&str] = &[
     "segment_time_delta",
 ];
 
-const filterOptionBaseNames: &[&str] = &["vf", "af", "filter", "filter_complex", "lavfi"];
+pub const filterOptionBaseNames: &[&str] = &["vf", "af", "filter", "filter_complex", "lavfi"];
 
 const dangerousProtocols: &[&str] = &[
     "file", "http", "https", "pipe", "concat", "concatf", "tcp", "udp", "rtmp", "rtmps", "rtmpt",
@@ -934,7 +934,7 @@ fn normalizeRelativePath(raw: &str, allowEmpty: bool) -> Result<String, HostFail
     Ok(normalized)
 }
 
-fn validateProbeArgs(args: &[String]) -> Result<(), HostFailure> {
+pub fn validateProbeArgs(args: &[String]) -> Result<(), HostFailure> {
     if args.len() > maxProbeArgs {
         return Err(invalidInput("Too many FFprobe options"));
     }
@@ -1151,7 +1151,7 @@ fn isFilterMethod(method: &str) -> bool {
 }
 
 // 精確鏡像 packages/ffmpeg/src/filters.ts 的白名單濾鏡與其參數。
-fn filterAllowedOptions(name: &str) -> Option<&'static [&'static str]> {
+pub fn filterAllowedOptions(name: &str) -> Option<&'static [&'static str]> {
     let list: &'static [&'static str] = match name {
         "scale" => &[
             "w",
