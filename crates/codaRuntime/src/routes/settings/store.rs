@@ -20,6 +20,8 @@ const lockWait: Duration = Duration::from_secs(10);
 /// 由 Rust 原生路由独占的顶层键：Bun 经 `/_control/settings/mutate` 不得直接 `set`/`delete`/`clear`，
 /// 避免绕过原生校验、设备保护或产生无锁读改写覆盖。
 const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
+/// N4-G3 开关（`CODA_N4_NATIVE_TEAMS=1`）开启后同样收归 Rust 单一写者独占的顶层键。
+const nativeTeamsOwnedKeys: &[&str] = &["disabledSkills", "a2a", "remoteConnections"];
 
 #[derive(Debug)]
 pub struct StoreError {
@@ -80,7 +82,7 @@ fn forbiddenSegment(segment: &str) -> bool {
         )
 }
 
-fn validateKeyPath(key: &str) -> Result<Vec<&str>, StoreError> {
+fn validateKeyPath(key: &str, ownTeams: bool) -> Result<Vec<&str>, StoreError> {
     if key.is_empty() || key.len() > 256 {
         return Err(StoreError::bad("设置键无效"));
     }
@@ -88,7 +90,9 @@ fn validateKeyPath(key: &str) -> Result<Vec<&str>, StoreError> {
     if parts.iter().any(|part| forbiddenSegment(part)) {
         return Err(StoreError::bad("设置键无效"));
     }
-    if nativeOwnedKeys.contains(&parts[0]) {
+    if nativeOwnedKeys.contains(&parts[0])
+        || (ownTeams && nativeTeamsOwnedKeys.contains(&parts[0]))
+    {
         return Err(StoreError::forbidden(
             "该设置键由宿主独占，不能经过渡写通道修改",
         ));
@@ -164,6 +168,7 @@ pub(super) fn removeLegacyProvidersDir(data: &Path) -> Result<(), StoreError> {
 pub struct SettingsStore {
     data: PathBuf,
     key: PathKey,
+    nativeTeams: std::sync::atomic::AtomicBool,
 }
 
 impl SettingsStore {
@@ -172,7 +177,18 @@ impl SettingsStore {
         Ok(Self {
             key: PathKey::resolve(&canonical)?.joinParts(&[fileName]),
             data: canonical,
+            nativeTeams: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// 启用 N4-G3 团队/A2A/技能开关后，将 `disabledSkills`/`a2a`/`remoteConnections` 纳入 Rust 单一写者独占键。
+    pub fn enableNativeTeams(&self) {
+        self.nativeTeams
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn ownsTeams(&self) -> bool {
+        self.nativeTeams.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn dataDir(&self) -> &Path {
@@ -274,30 +290,35 @@ impl SettingsStore {
 
     /// 供 `/_control/settings/mutate` 调用：Bun 过渡期写入其他顶层键时全部经由此处。
     pub fn mutate(&self, op: MutateOp) -> Result<(), StoreError> {
+        let ownTeams = self.ownsTeams();
         match op {
             MutateOp::Set { entries } => {
                 for key in entries.keys() {
-                    validateKeyPath(key)?;
+                    validateKeyPath(key, ownTeams)?;
                 }
                 self.update(|map| {
                     for (key, value) in entries {
-                        let parts = validateKeyPath(&key)?;
+                        let parts = validateKeyPath(&key, ownTeams)?;
                         setPath(map, &parts, value);
                     }
                     Ok(())
                 })
             }
             MutateOp::Delete { key } => {
-                validateKeyPath(&key)?;
+                validateKeyPath(&key, ownTeams)?;
                 self.update(|map| {
-                    let parts = validateKeyPath(&key)?;
+                    let parts = validateKeyPath(&key, ownTeams)?;
                     deletePath(map, &parts);
                     Ok(())
                 })
             }
             MutateOp::Clear => self.update(|map| {
                 // `clear` 不得清除内部键或 Rust 原生路由独占的顶层键。
-                map.retain(|k, _| k == "__internal__" || nativeOwnedKeys.contains(&k.as_str()));
+                map.retain(|k, _| {
+                    k == "__internal__"
+                        || nativeOwnedKeys.contains(&k.as_str())
+                        || (ownTeams && nativeTeamsOwnedKeys.contains(&k.as_str()))
+                });
                 Ok(())
             }),
             MutateOp::CleanNodeMenu => {

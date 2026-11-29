@@ -508,7 +508,7 @@ impl Native {
                 roots.data.clone(),
                 roots.bots.clone(),
                 Some(assets.join("tools")),
-                protected,
+                protected.clone(),
                 control.clone(),
                 toolBridge,
                 plugins.clone(),
@@ -639,6 +639,23 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
+        // N4-G3 开发期开关：设 `CODA_N4_NATIVE_TEAMS=1` 时整体接管 19 条团队、A2A 与技能路由；正式版忽略。
+        let nativeTeams = cfg!(debug_assertions)
+            && std::env::var(coda_runtime::routes::teams::switchVariable)
+                .is_ok_and(|value| value == "1");
+        if nativeTeams {
+            settings.enableNativeTeams();
+        }
+        controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
+            enabled: nativeTeams,
+            bundleTools: Some(assets.join("tools")),
+            protectedRoots: protected,
+            vaultProfile: if cfg!(debug_assertions) {
+                format!("coda.dev:{}", roots.data.display())
+            } else {
+                "coda".into()
+            },
+        });
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
