@@ -2,28 +2,18 @@ use super::*;
 use crate::{
     history::{HistoryDirectory, WorkHistory},
     profile::Workbench,
+    routes::bot::registry::{
+        BotRegistry, cardsJson, defaultCodaName, isValidBotFile, registryToValue,
+    },
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use coda_core::storage::FileKind;
-use parking_lot::Mutex;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::LazyLock,
 };
 
-static cards: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/botCards.json")))
-        .expect("内置 Coda 卡牌资料无效")
-});
-static initialize: Mutex<()> = Mutex::new(());
 fn valid(file: &str) -> bool {
-    file.strip_suffix(".jsonl").is_some_and(|s| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    })
+    isValidBotFile(file)
 }
 pub(crate) fn storeId(file: &str) -> String {
     if let Some(stem) = file.strip_suffix(".jsonl")
@@ -52,12 +42,6 @@ pub(crate) fn storeId(file: &str) -> String {
         &hex[20..]
     )
 }
-fn invalid() -> TurnError {
-    TurnError::new(
-        StatusCode::CONFLICT,
-        "Coda 登记文件 bots.json 结构无效，请检查后重试",
-    )
-}
 fn strings(v: &Value) -> impl Iterator<Item = &str> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str)
 }
@@ -82,143 +66,11 @@ fn layout(reg: &Value, names: &HashSet<&str>) -> (Vec<Value>, Vec<String>) {
         .collect();
     (folders, dock)
 }
-fn validMeta(meta: &Value) -> bool {
-    let Some(obj) = meta.as_object() else {
-        return false;
-    };
-    obj.iter().all(|(key, value)| match key.as_str() {
-        "isDefault" => value.as_bool() == Some(true),
-        "preset" | "persona" | "avatar" | "workspace" => value.is_string(),
-        "intro" => value.as_object().is_some_and(|m| {
-            m.len() == 2
-                && value["greeting"].is_string()
-                && value["suggestions"]
-                    .as_array()
-                    .is_some_and(|s| s.iter().all(Value::is_string))
-        }),
-        "members" => value
-            .as_array()
-            .is_some_and(|v| v.iter().all(|f| f.as_str().is_some_and(valid))),
-        "timers" => value
-            .as_array()
-            .is_some_and(|v| v.iter().all(Value::is_object)),
-        "plugins" => value.is_object(),
-        _ => false,
-    })
-}
-fn validFolders(value: &Value) -> bool {
-    value.as_array().is_some_and(|v| {
-        v.iter().all(|f| {
-            f.as_object().is_some_and(|m| m.len() == 3)
-                && f["name"].is_string()
-                && f["id"].as_str().is_some_and(|s| {
-                    !s.is_empty()
-                        && s.len() <= 64
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                })
-                && f["items"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().all(|i| i.as_str().is_some_and(valid)))
-        })
-    })
-}
-fn registry(
-    host: &DesktopHost,
-    ctx: &RequestContext,
-    home: &Path,
-    files: &ScopedFiles,
-) -> Result<Value, TurnError> {
-    let _guard = initialize.lock();
-    let raw = optional(files, "bots.json", 32 * 1024 * 1024).map_err(turnError)?;
-    let mut reg: Value = match &raw {
-        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| invalid())?,
-        None => json!({"formatVersion":1,"bots":{},"folders":[],"dockOrder":[]}),
-    };
-    if reg["formatVersion"] != 1
-        || !reg["bots"]
-            .as_object()
-            .is_some_and(|m| m.iter().all(|(k, v)| valid(k) && validMeta(v)))
-        || reg.get("folders").is_some_and(|v| !validFolders(v))
-        || reg
-            .get("dockOrder")
-            .is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
-    {
-        return Err(invalid());
-    }
-    let old = reg["bots"]
-        .as_object()
-        .and_then(|bots| bots.iter().find(|(_, v)| v["isDefault"] == true))
-        .map(|(k, _)| k.clone());
-    if let Some(file) = &old {
-        let exists = if host.active(home, file).is_some() {
-            true
-        } else {
-            match files.stat(&format!(".agent/sessions/{file}")) {
-                Ok(m) if m.kind == FileKind::File => true,
-                Ok(_) => return Err(invalid()),
-                Err(e) if e.code() == "ENOENT" => false,
-                Err(e) => return Err(turnError(e)),
-            }
-        };
-        if exists {
-            files.mkdir(&storeId(file), true).map_err(turnError)?;
-            return Ok(reg);
-        }
-    }
-    let sessions = host.history(home, ".agent/sessions", ctx)?;
-    let file = format!("{}.jsonl", Uuid::new_v4());
-    let folder = storeId(&file);
-    if let Some(old) = old {
-        reg["bots"]
-            .as_object_mut()
-            .ok_or_else(invalid)?
-            .remove(&old);
-        if let Some(folders) = reg["folders"].as_array_mut() {
-            folders.retain_mut(|f| {
-                if let Some(items) = f["items"].as_array_mut() {
-                    items.retain(|item| item != &old);
-                    !items.is_empty()
-                } else {
-                    false
-                }
-            });
-        }
-        let folderKeys = reg["folders"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f["id"].as_str())
-            .map(|id| format!("folder:{id}"))
-            .collect::<HashSet<_>>();
-        if let Some(order) = reg["dockOrder"].as_array_mut() {
-            order.retain(|i| {
-                i.as_str().is_some_and(|s| {
-                    s != old && (!s.starts_with("folder:") || folderKeys.contains(s))
-                })
-            });
-        }
-    }
-    reg["bots"][&file] = json!({"isDefault":true,"timers":[]});
-    // 先独占登记；中断时后续读取按丢失的默认会话重建，不留下无登记的新卡。
-    let rev = raw.as_ref().map(|s| <[u8; 32]>::from(Sha256::digest(s)));
-    files
-        .write(
-            "bots.json",
-            reg.to_string().as_bytes(),
-            if rev.is_some() {
-                WriteMode::Atomic
-            } else {
-                WriteMode::Exclusive
-            },
-            rev.as_ref(),
-        )
-        .map_err(turnError)?;
-    sessions
-        .create(&file, None, &[json!({"type":"session_info","name":"Coda"})])
-        .map_err(turnError)?;
-    files.mkdir(&folder, true).map_err(turnError)?;
-    Ok(reg)
+fn ensureRegistry(host: &DesktopHost) -> Result<Value, TurnError> {
+    let (_, reg) = host
+        .botRegistry()
+        .ensureDefaultBot(|home| host.createBotSessionSync(home, defaultCodaName(), None))?;
+    Ok(registryToValue(&reg))
 }
 fn truncate(s: &str, n: usize) -> String {
     String::from_utf16_lossy(&s.encode_utf16().take(n).collect::<Vec<_>>())
@@ -292,6 +144,7 @@ pub(crate) fn summary(
     ))
 }
 fn metadata(card: &mut Value, meta: &Value, paired: bool, workbench: bool, names: &HashSet<&str>) {
+    let cards = cardsJson();
     let preset = cards["presets"]
         .as_array()
         .into_iter()
@@ -346,39 +199,58 @@ fn metadata(card: &mut Value, meta: &Value, paired: bool, workbench: bool, names
         card["timers"] = t.clone();
     }
 }
-pub(super) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, TurnError> {
-    let home = host.ensureBotHome()?;
-    let files = ScopedFiles::openUnleased(&home).map_err(turnError)?;
-    let reg = registry(host, ctx, &home, &files)?;
-    let paired = matches!(ctx.source, RequestSource::Paired(_));
+
+fn statModified(files: &ScopedFiles, rel: &str) -> Result<Option<String>, TurnError> {
+    match files.stat(rel) {
+        Ok(v) => Ok(DateTime::<Utc>::from_timestamp_millis(v.modifiedMs as i64)
+            .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))),
+        Err(e) if e.code() == "ENOENT" => Ok(None),
+        Err(e) => Err(turnError(e)),
+    }
+}
+
+fn buildListCards(
+    host: &DesktopHost,
+    home: &Path,
+    client: &str,
+    reg: &Value,
+    paired: bool,
+) -> Result<Vec<Value>, TurnError> {
+    let files = ScopedFiles::openUnleased(home).map_err(turnError)?;
     let workbench = matches!(host.workbench().map_err(turnError)?, Workbench::Enabled);
     let dir = HistoryDirectory::open(
         home.to_str()
             .ok_or_else(|| TurnError::bad("工作目录无效"))?,
         ".agent/sessions",
-        host.client(ctx),
+        client,
     )
     .map_err(turnError)?;
     // 与 HistoryDirectory::list 一致，仅枚举候选名，实际历史按授权能力读取；目录读锁会等待所有活跃子文件。
     let mut entries = Vec::new();
-    for item in std::fs::read_dir(home.join(".agent/sessions")).map_err(turnError)? {
-        let item = item.map_err(turnError)?;
-        let Some(file) = item
-            .file_name()
-            .to_str()
-            .filter(|s| valid(s))
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        if item.file_type().map_err(turnError)?.is_file() {
-            entries.push(file);
+    match std::fs::read_dir(home.join(".agent/sessions")) {
+        Ok(readDir) => {
+            for item in readDir {
+                let item = item.map_err(turnError)?;
+                let Some(file) = item
+                    .file_name()
+                    .to_str()
+                    .filter(|s| valid(s))
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                if item.file_type().map_err(turnError)?.is_file() {
+                    entries.push(file);
+                }
+            }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(turnError(e)),
     }
     let names = entries.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut bots = Vec::new();
     for file in &entries {
-        let active = host.active(&home, file);
+        let active = host.active(home, file);
         let view = active
             .as_ref()
             .map(|run| run.view())
@@ -405,27 +277,26 @@ pub(super) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, Tu
         } else {
             file.clone()
         };
-        let running = host.active(&home, &thread).is_some();
+        let running = host.active(home, &thread).is_some();
         let modified = if running {
             if paired {
-                host.active(&home, &thread)
+                host.active(home, &thread)
                     .map(|r| r.view())
                     .transpose()
                     .map_err(turnError)?
                     .flatten()
-                    .map(|(v, _)| v.summary(file)["modified"].clone())
-                    .unwrap_or(Value::Null)
+                    .and_then(|(v, _)| v.summary(file)["modified"].as_str().map(str::to_owned))
             } else {
-                work.summary(file)["modified"].clone()
+                work.summary(file)["modified"].as_str().map(str::to_owned)
             }
         } else {
-            match files.stat(&format!(".agent/sessions/{thread}")) {
-                Ok(v) => json!(
-                    DateTime::<Utc>::from_timestamp_millis(v.modifiedMs as i64)
-                        .map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true))
-                ),
-                Err(e) if e.code() == "ENOENT" => Value::Null,
-                Err(e) => return Err(turnError(e)),
+            let primary = statModified(&files, &format!(".agent/sessions/{thread}"))?;
+            if primary.is_some() {
+                primary
+            } else if paired {
+                statModified(&files, &format!(".agent/sessions/{file}"))?
+            } else {
+                None
             }
         };
         let groupRunning = !paired
@@ -438,16 +309,110 @@ pub(super) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, Tu
                     strings(&meta["members"]).any(|m| m == file)
                         && host
                             .active(
-                                &home,
+                                home,
                                 &format!("groups/{}/{file}", group.trim_end_matches(".jsonl")),
                             )
                             .is_some()
                 });
-        let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_str().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
+        let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
         metadata(&mut card, &reg["bots"][file], paired, workbench, &names);
         bots.push(card);
     }
     bots.sort_by(|a, b| b["modified"].as_str().cmp(&a["modified"].as_str()));
+    Ok(bots)
+}
+
+pub(crate) fn listBotSummaries(
+    host: &DesktopHost,
+    home: &Path,
+    paired: bool,
+) -> Result<Vec<Value>, TurnError> {
+    let reg = registryToValue(&host.botRegistry().read()?);
+    buildListCards(host, home, host.internalClient(), &reg, paired)
+}
+
+pub(crate) fn readBotSummary(
+    host: &DesktopHost,
+    home: &Path,
+    file: &str,
+    registry: Option<&BotRegistry>,
+) -> Result<Option<Value>, TurnError> {
+    if !valid(file) {
+        return Ok(None);
+    }
+    let regVal = match registry {
+        Some(r) => registryToValue(r),
+        None => registryToValue(&host.botRegistry().read()?),
+    };
+    let files = ScopedFiles::openUnleased(home).map_err(turnError)?;
+    let workbench = matches!(host.workbench().map_err(turnError)?, Workbench::Enabled);
+    let dir = HistoryDirectory::open(
+        home.to_str()
+            .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+        ".agent/sessions",
+        host.internalClient(),
+    )
+    .map_err(turnError)?;
+    let active = host.active(home, file);
+    let view = active
+        .as_ref()
+        .map(|run| run.view())
+        .transpose()
+        .map_err(turnError)?
+        .flatten();
+    let (work, leaf) = match view {
+        Some(v) => v,
+        None => match dir.read(file) {
+            Ok(v) => {
+                let leaf = v.work.lastLeaf().map(str::to_owned);
+                (v.work, leaf)
+            }
+            Err(e) if e.0 == "ENOENT" => return Ok(None),
+            Err(e) if e.0 == "EIO" => return Err(turnError(e)),
+            Err(_) => return Ok(None),
+        },
+    };
+    if work.parentSession().is_some() {
+        return Ok(None);
+    }
+    let (name, preview) = summary(&work, leaf.as_deref(), false)?;
+    let running = active.is_some();
+    let modified = if running {
+        work.summary(file)["modified"].as_str().map(str::to_owned)
+    } else {
+        statModified(&files, &format!(".agent/sessions/{file}"))?
+    };
+    let meta = &regVal["bots"][file];
+    let mut existingMembers = HashSet::new();
+    for m in strings(&meta["members"]) {
+        if files.stat(&format!(".agent/sessions/{m}")).is_ok() {
+            existingMembers.insert(m);
+        }
+    }
+    let groupRunning = !meta["members"].is_array()
+        && regVal["bots"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(group, gmeta)| {
+                strings(&gmeta["members"]).any(|m| m == file)
+                    && host
+                        .active(
+                            home,
+                            &format!("groups/{}/{file}", group.trim_end_matches(".jsonl")),
+                        )
+                        .is_some()
+            });
+    let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
+    metadata(&mut card, meta, false, workbench, &existingMembers);
+    Ok(Some(card))
+}
+
+pub(super) fn list(host: &DesktopHost, ctx: &RequestContext) -> Result<Value, TurnError> {
+    let home = host.ensureBotHome()?;
+    let reg = ensureRegistry(host)?;
+    let paired = matches!(ctx.source, RequestSource::Paired(_));
+    let bots = buildListCards(host, &home, host.client(ctx), &reg, paired)?;
     let visible = bots.iter().filter_map(|b| b["file"].as_str()).collect();
     let (folders, dock) = layout(&reg, &visible);
     Ok(json!({"bots":bots,"folders":folders,"dockOrder":dock}))

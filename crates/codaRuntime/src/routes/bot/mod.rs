@@ -1,0 +1,97 @@
+//! N4-G2：Bot 本体管理路由、单一注册表写者与例行任务调度器。
+//!
+//! 覆盖 14 条管理路由（另 4 条 `POST /api/bot`、`GET /api/bot/{list,state}`、
+//! `POST /api/bot/workbenchResult` 已由 N1 `NativeDispatch` 原生接管并复用同一 `BotRegistryStore`）：
+//! - `POST /api/bot/{avatar/save,create,dock/order,folder/move,folder/save,intro,members/save,model/save,persona/save,timer/save,workspace/save}`
+//! - `DELETE /api/bot/{folder/remove,remove,timer/remove}`
+#![allow(non_snake_case, non_upper_case_globals)]
+
+pub(crate) mod avatar;
+pub(crate) mod crud;
+mod intro;
+pub mod registry;
+pub mod scheduler;
+
+pub use crud::handlePrivateControl;
+pub use registry::{BotRegistry, BotRegistryStore};
+pub use scheduler::BotScheduler;
+
+use super::{Caller, Control, Fail, Out, guard};
+use axum::http::Method;
+use serde_json::{Map, Value};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Op {
+    AvatarSave,
+    Create,
+    DockOrder,
+    FolderMove,
+    FolderRemove,
+    FolderSave,
+    Intro,
+    MembersSave,
+    ModelSave,
+    PersonaSave,
+    Remove,
+    TimerRemove,
+    TimerSave,
+    WorkspaceSave,
+}
+
+impl Op {
+    /// `path` 已去掉末尾斜杠并转小写。
+    pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        let post = *method == Method::POST;
+        let delete = *method == Method::DELETE;
+        Some(match path {
+            "/api/bot/avatar/save" if post => Self::AvatarSave,
+            "/api/bot/create" if post => Self::Create,
+            "/api/bot/dock/order" if post => Self::DockOrder,
+            "/api/bot/folder/move" if post => Self::FolderMove,
+            "/api/bot/folder/remove" if delete => Self::FolderRemove,
+            "/api/bot/folder/save" if post => Self::FolderSave,
+            "/api/bot/intro" if post => Self::Intro,
+            "/api/bot/members/save" if post => Self::MembersSave,
+            "/api/bot/model/save" if post => Self::ModelSave,
+            "/api/bot/persona/save" if post => Self::PersonaSave,
+            "/api/bot/remove" if delete => Self::Remove,
+            "/api/bot/timer/remove" if delete => Self::TimerRemove,
+            "/api/bot/timer/save" if post => Self::TimerSave,
+            "/api/bot/workspace/save" if post => Self::WorkspaceSave,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn noStore(self) -> bool {
+        false
+    }
+}
+
+pub(super) async fn handle(
+    op: Op,
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Result<Out, Fail> {
+    guard::appRequest(caller)?;
+    if op == Op::Intro {
+        return intro::handle(control, caller, input).await;
+    }
+    let data = match op {
+        Op::AvatarSave => crud::avatarSave(control, input).await?,
+        Op::Create => crud::create(control, caller, input).await?,
+        Op::DockOrder => crud::dockOrder(control, input).await?,
+        Op::FolderMove => crud::folderMove(control, input).await?,
+        Op::FolderRemove => crud::folderRemove(control, input).await?,
+        Op::FolderSave => crud::folderSave(control, input).await?,
+        Op::MembersSave => crud::membersSave(control, input).await?,
+        Op::ModelSave => crud::modelSave(control, caller, input).await?,
+        Op::PersonaSave => crud::personaSave(control, input).await?,
+        Op::Remove => crud::remove(control, input).await?,
+        Op::TimerRemove => crud::timerRemove(control, input).await?,
+        Op::TimerSave => crud::timerSave(control, caller, input).await?,
+        Op::WorkspaceSave => crud::workspaceSave(control, caller, input).await?,
+        Op::Intro => unreachable!(),
+    };
+    Ok(Out::Data(data))
+}

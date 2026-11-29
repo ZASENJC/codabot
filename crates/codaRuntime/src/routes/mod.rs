@@ -10,6 +10,7 @@ pub mod ai;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod audio;
 mod avatar;
+pub mod bot;
 mod compat;
 mod desktop;
 mod fetchModels;
@@ -32,7 +33,7 @@ mod skills;
 pub mod teams;
 
 use crate::{
-    desktop::Language,
+    desktop::{DesktopHost, Language},
     dispatch::{LocaleService, NativeDispatch, RequestSource},
     mcpClient::McpClients,
     mcpServer::McpReconciler,
@@ -53,6 +54,7 @@ use coda_core::{
     gateway::{NativeRoutes, PageOrigin},
     offlineProviders::OfflineProviderStore,
 };
+pub use bot::{BotRegistryStore, BotScheduler};
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
 pub use mobileLink::{NativeLink, NativeLinkConfig};
@@ -198,6 +200,9 @@ pub struct Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     audio: Arc<audio::AudioManager>,
     teamsConfig: std::sync::OnceLock<TeamsConfig>,
+    desktopHost: Arc<DesktopHost>,
+    botRegistry: Arc<BotRegistryStore>,
+    nativeBot: bool,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -217,11 +222,14 @@ impl Control {
         mcpServer: Option<McpReconciler>,
         mcpClients: Option<Arc<McpClients>>,
         mobileLink: Option<Arc<mobileLink::NativeLink>>,
+        desktopHost: Arc<DesktopHost>,
+        nativeBot: bool,
     ) -> Arc<Self> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let ffmpeg = ffmpeg::FfmpegManager::new(data.clone(), settings.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let audio = audio::AudioManager::new(data.clone(), settings.clone(), ffmpeg.clone(), None);
+        let botRegistry = desktopHost.botRegistry().clone();
         Arc::new(Self {
             data,
             bots,
@@ -249,6 +257,9 @@ impl Control {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             audio,
             teamsConfig: std::sync::OnceLock::new(),
+            desktopHost,
+            botRegistry,
+            nativeBot,
         })
     }
 
@@ -331,6 +342,8 @@ enum Route {
     Teams(teams::Op),
     /// N4-G3：技能目录与文件管理路由（10 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
     Skills(skills::Op),
+    /// N4-G2：Bot 本体管理路由（14 条，另 4 条由 N1 原生接管并共享注册表）。
+    Bot(bot::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -386,6 +399,8 @@ impl Route {
                     Self::MobileLink(op)
                 } else if let Some(op) = ai::Op::lookup(method, other) {
                     Self::Ai(op)
+                } else if let Some(op) = bot::Op::lookup(method, other) {
+                    Self::Bot(op)
                 } else {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     if let Some(op) = ffmpeg::Op::lookup(method, other) {
@@ -424,6 +439,7 @@ impl Route {
                 | Self::Ai(_)
                 | Self::Teams(_)
                 | Self::Skills(_)
+                | Self::Bot(_)
         )
     }
     fn noStore(self) -> bool {
@@ -442,6 +458,7 @@ impl Route {
             Self::Ai(op) => op.noStore(),
             Self::Teams(op) => op.noStore(),
             Self::Skills(op) => op.noStore(),
+            Self::Bot(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -485,7 +502,14 @@ impl ControlRoutes {
         {
             return None;
         }
+        if matches!(route, Route::Bot(_)) && !self.control.nativeBot {
+            return None;
+        }
         Some(route)
+    }
+
+    pub fn control(&self) -> &Arc<Control> {
+        &self.control
     }
 
     /// 经 Bun 转交已认证来源时，判断是否由原生处理。
@@ -577,6 +601,10 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Ai(op) => self
                 .aiRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Bot(op) => self
+                .botRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -730,6 +758,23 @@ impl ControlRoutes {
         ai::handle(op, &self.control, caller, parts, body).await
     }
 
+    async fn botRoute(
+        &self,
+        op: bot::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        let map = input(parts, body).await?;
+        bot::handle(op, &self.control, caller, &map).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -777,7 +822,8 @@ impl ControlRoutes {
             | Route::Desktop(_)
             | Route::Update(_)
             | Route::Workbench(_)
-            | Route::Ai(_) => Err(unavailable()),
+            | Route::Ai(_)
+            | Route::Bot(_) => Err(unavailable()),
         }
     }
 }

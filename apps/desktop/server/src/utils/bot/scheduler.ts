@@ -39,6 +39,7 @@ import {
 } from "@/utils/bot";
 import u from "@/utils";
 import { pollMailbox, stopMailboxPolling } from "./mailbox";
+import { isNativeBotManaged } from "./botAuthority";
 
 // 例行任务调度：由启动入口在数据目录就绪后调用，不在 createApp() 中启动。
 // ACT: 30 秒检查一次、串行执行，同一时刻只跑一个例行任务；需要并发时再按 bot 分队列。
@@ -642,6 +643,13 @@ async function check() {
   checking = true;
   try {
     const home = botHomeDirectory();
+    if (isNativeBotManaged()) {
+      // ACT: N4-G2 原生调度器已接管例行任务定时与 24h tmp 清理（单一时钟、单一写者）；
+      // Bun 侧仅保留尚未迁入 N2-B2 的邮箱插件只读轮询，不写 bots.json、不触发例行任务。
+      const registry = await readBotRegistry(home);
+      if (handle) pollMailbox(home, Object.entries(registry.bots).find(([, meta]) => meta.isDefault)?.[0]);
+      return;
+    }
     if (Date.now() - lastTmpCleanAt >= tmpCleanInterval) {
       lastTmpCleanAt = Date.now();
       await cleanExpiredBotTmp(home).catch(error => console.error("清理过期 tmp 缓存失败：", error));
