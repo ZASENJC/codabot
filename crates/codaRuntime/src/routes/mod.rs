@@ -28,6 +28,8 @@ mod usage;
 mod workbench;
 mod settings;
 mod workspace;
+mod skills;
+pub mod teams;
 
 use crate::{
     desktop::Language,
@@ -81,6 +83,7 @@ pub struct Caller {
     pub appPage: bool,
     pub workspacePage: bool,
     pub desktop: bool,
+    pub agentOperation: bool,
     pub language: String,
 }
 
@@ -159,6 +162,14 @@ pub(crate) fn trimmed<'a>(
     bounded(map, key, min, max, true)
 }
 
+/// N4-G3 团队与技能路由运行配置（由桌面外壳注入；正式构建 `enabled` 恒为 `false`）。
+pub struct TeamsConfig {
+    pub enabled: bool,
+    pub bundleTools: Option<PathBuf>,
+    pub protectedRoots: Vec<PathBuf>,
+    pub vaultProfile: String,
+}
+
 /// 路由共用的宿主服务，由组合根在启动时装配一次。
 pub struct Control {
     data: PathBuf,
@@ -186,6 +197,7 @@ pub struct Control {
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     audio: Arc<audio::AudioManager>,
+    teamsConfig: std::sync::OnceLock<TeamsConfig>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -236,7 +248,35 @@ impl Control {
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             audio,
+            teamsConfig: std::sync::OnceLock::new(),
         })
+    }
+
+    /// 注入团队、A2A 与技能原生路由运行配置（开关门控、内置资源路径与安全存储 profile）。
+    pub fn setTeamsConfig(&self, config: TeamsConfig) {
+        let _ = self.teamsConfig.set(config);
+    }
+
+    pub(crate) fn nativeTeamsEnabled(&self) -> bool {
+        self.teamsConfig.get().is_some_and(|c| c.enabled)
+    }
+
+    pub(crate) fn bundleTools(&self) -> Option<&std::path::Path> {
+        self.teamsConfig
+            .get()
+            .and_then(|c| c.bundleTools.as_deref())
+    }
+
+    pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
+        self.teamsConfig
+            .get()
+            .map_or(&[], |c| c.protectedRoots.as_slice())
+    }
+
+    pub(crate) fn vaultProfile(&self) -> &str {
+        self.teamsConfig
+            .get()
+            .map_or("coda", |c| c.vaultProfile.as_str())
     }
 
     /// 配置日文歌词静态词典目录（由桌面外壳在启动时注入；未注入时回退 `CODA_LYRICS_ROOT` 环境变量）。
@@ -287,6 +327,10 @@ enum Route {
     Audio(audio::Op),
     /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
     Ai(ai::Op),
+    /// N4-G3：团队与 A2A 配置路由（9 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
+    Teams(teams::Op),
+    /// N4-G3：技能目录与文件管理路由（10 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
+    Skills(skills::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -351,7 +395,13 @@ impl Route {
                     if let Some(op) = audio::Op::lookup(method, other) {
                         return Some(Self::Audio(op));
                     }
-                    Self::Music(music::Op::lookup(method, other)?)
+                    if let Some(op) = music::Op::lookup(method, other) {
+                        return Some(Self::Music(op));
+                    }
+                    if let Some(op) = teams::Op::lookup(method, other) {
+                        return Some(Self::Teams(op));
+                    }
+                    Self::Skills(skills::Op::lookup(method, other)?)
                 }
             }
         })
@@ -372,6 +422,8 @@ impl Route {
                 | Self::Workbench(_)
                 | Self::MobileLink(_)
                 | Self::Ai(_)
+                | Self::Teams(_)
+                | Self::Skills(_)
         )
     }
     fn noStore(self) -> bool {
@@ -388,6 +440,8 @@ impl Route {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Audio(op) => op.noStore(),
             Self::Ai(op) => op.noStore(),
+            Self::Teams(op) => op.noStore(),
+            Self::Skills(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -424,6 +478,11 @@ impl ControlRoutes {
             return None;
         }
         if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
+            return None;
+        }
+        if matches!(route, Route::Teams(_) | Route::Skills(_))
+            && !self.control.nativeTeamsEnabled()
+        {
             return None;
         }
         Some(route)
@@ -467,6 +526,7 @@ impl ControlRoutes {
             };
         let caller = Caller {
             desktop: read("x-coda-desktop") == Some("1"),
+            agentOperation: read("x-coda-agent-operation") == Some("1"),
             source,
             localOwner,
             localClient,
@@ -708,6 +768,8 @@ impl ControlRoutes {
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Audio(op) => audio::handle(op, control, caller, &input).await,
+            Route::Teams(op) => teams::handle(op, control, caller, &parts.headers, &input).await,
+            Route::Skills(op) => skills::handle(op, control, caller, &input).await,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(_) => Err(unavailable()),
             Route::Files(_)

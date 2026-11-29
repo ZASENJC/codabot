@@ -22,7 +22,7 @@ export function nativeRoutes(base: string, token: string, relayControlToken: str
       const headers = new Headers(auth);
       headers.set("x-coda-native-source", source.kind);
       if (source.kind !== "local") headers.set("x-coda-native-scope", source.scope);
-      for (const key of ["content-type", "accept-language", "x-coda-workspace", "x-coda-desktop", "x-coda-local-client", "x-coda-lease",
+      for (const key of ["content-type", "accept-language", "x-coda-workspace", "x-coda-desktop", "x-coda-local-client", "x-coda-agent-operation", "x-coda-lease",
         "range", "if-range", "if-none-match", "if-modified-since", "cache-control"]) {
         const value = req.get(key);
         if (value !== undefined) headers.set(key, value);
