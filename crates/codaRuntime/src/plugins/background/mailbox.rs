@@ -364,24 +364,31 @@ impl MailboxBackground {
     }
 
     fn hasLegacyMigratedMarker(&self) -> bool {
-        ScopedFiles::openUnleased(&self.toolDataDir())
-            .and_then(|files| files.stat(legacyMigratedMarker))
-            .is_ok()
+        let files = match ScopedFiles::openUnleased(&self.toolDataDir()) {
+            Ok(files) => files,
+            Err(err) => return err.code() != "ENOENT",
+        };
+        match files.stat(legacyMigratedMarker) {
+            Ok(_) => true,
+            Err(err) => err.code() != "ENOENT",
+        }
     }
 
-    fn markLegacyMigrated(&self) {
+    fn markLegacyMigrated(&self) -> Result<(), HostFailure> {
         let dir = self.toolDataDir();
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        if let Ok(files) = ScopedFiles::openUnleased(&dir) {
-            let _ = files.write(
+        std::fs::create_dir_all(&dir)
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法创建邮箱数据目录"))?;
+        let files = ScopedFiles::openUnleased(&dir)
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法访问邮箱数据目录"))?;
+        files
+            .write(
                 legacyMigratedMarker,
                 br#"{"migrated":true}"#,
                 WriteMode::Atomic,
                 None,
-            );
-        }
+            )
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法写入邮箱迁移标记"))?;
+        Ok(())
     }
 
     /// 同步 `mailbox.account` 与 `mailbox.rule` 到插件实例 KV（复用 `coda_host::KvStore`），
@@ -498,7 +505,7 @@ impl MailboxBackground {
             expired: legacy.expired.unwrap_or(false),
         };
         self.saveMeta(&meta)?;
-        self.markLegacyMigrated();
+        self.markLegacyMigrated()?;
         self.syncPluginKv(Some(&meta), accountScope).await;
         Ok(Some(meta))
     }
@@ -567,6 +574,8 @@ impl MailboxBackground {
             }
             "disconnect" => {
                 self.stop().await;
+                // 先落盘防复活标记并向上传播写入失败，确认成功后再删凭据句柄与 meta，避免失败时旧备份复活。
+                self.markLegacyMigrated()?;
                 if let Some(meta) = self.readMeta()
                     && let Ok(vault) = self.openVault(meta.accountScope.as_deref())
                 {
@@ -580,8 +589,6 @@ impl MailboxBackground {
                     }
                 }
                 self.removeMeta();
-                // 保留已迁移标记（若尚未迁移也落盘标记），防止旧 mailboxState 备份在断开后重新复活。
-                self.markLegacyMigrated();
                 self.syncPluginKv(None, accountScope.as_deref()).await;
                 Ok(json!({ "ok": true }))
             }
