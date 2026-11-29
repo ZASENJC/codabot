@@ -284,14 +284,21 @@ impl LoopbackRouteManager {
             .count()
     }
 
-    /// 供宿主原生 OAuth 流程（如 `mailbox`）复用同一套 127.0.0.1 回环监听、每代令牌与即时撤销机制。
+    /// 供宿主原生 OAuth 流程（如 `mailbox`）复用同一套 127.0.0.1 回环监听与即时撤销机制。
+    /// OAuth 回调不把令牌放进路径，主机名与路径与上游应用注册保持一致（如 Outlook 为 `localhost:{port}/mailbox`，
+    /// Gmail 为 `127.0.0.1:{port}`），仅绑 IPv4 `127.0.0.1:0`（对齐旧 `authorization.ts`），
+    /// 安全由一次性 256-bit `state` + PKCE + 单次回调关闭 + 5 分钟 TTL 保证。
     pub(crate) async fn openOauthCallback(
         &self,
         instanceId: &str,
+        hostName: &str,
         routePath: &str,
         onCallback: OauthCallbackHandler,
     ) -> Result<HostOauthCallback, HostFailure> {
-        if instanceId.is_empty() || !routePath.starts_with('/') {
+        if instanceId.is_empty()
+            || !matches!(hostName, "127.0.0.1" | "localhost")
+            || !routePath.starts_with('/')
+        {
             return Err(fail(400, "INVALID_INPUT", "无效的 OAuth 回调路由"));
         }
         let (instanceCount, totalCount) = {
@@ -305,7 +312,6 @@ impl LoopbackRouteManager {
         if instanceCount >= maxRegistrationsPerInstance || totalCount >= maxTotalRegistrations {
             return Err(fail(429, "BUSY", "已达到本地回环路由数量上限"));
         }
-        let token = generateToken()?;
         let socket = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法绑定本地 OAuth 回调端口"))?;
@@ -314,17 +320,16 @@ impl LoopbackRouteManager {
             .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取本地 OAuth 回调端口"))?
             .port();
         let registrationId = format!("rt-{}", Uuid::new_v4().simple());
-        let baseUrl = format!("http://127.0.0.1:{port}/_r/{}", token.as_str());
+        let expectedOrigin = format!("http://{hostName}:{port}");
         let callbackUrl = if routePath == "/" {
-            baseUrl.clone()
+            expectedOrigin.clone()
         } else {
-            format!("{baseUrl}{routePath}")
+            format!("{expectedOrigin}{routePath}")
         };
         let stop = CancellationToken::new();
         let state = Arc::new(HostOauthState {
-            port,
-            origin: format!("http://127.0.0.1:{port}"),
-            token,
+            expectedHost: format!("{hostName}:{port}"),
+            origin: expectedOrigin,
             routePath: routePath.to_owned(),
             onCallback,
         });
@@ -381,9 +386,8 @@ impl HostOauthCallback {
 }
 
 struct HostOauthState {
-    port: u16,
+    expectedHost: String,
     origin: String,
-    token: Zeroizing<String>,
     routePath: String,
     onCallback: OauthCallbackHandler,
 }
@@ -416,7 +420,6 @@ fn verifyAndStripRoutePath<'a>(
 
 async fn handleHostOauth(State(state): State<Arc<HostOauthState>>, request: Request) -> Response {
     let headers = request.headers();
-    let expectedHost = format!("127.0.0.1:{}", state.port);
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -424,26 +427,20 @@ async fn handleHostOauth(State(state): State<Arc<HostOauthState>>, request: Requ
     let originOk = headers
         .get(header::ORIGIN)
         .is_none_or(|v| v.to_str().ok() == Some(state.origin.as_str()));
-    if host != expectedHost || !originOk {
+    if host != state.expectedHost || !originOk {
         return plainResponse(StatusCode::FORBIDDEN, "Forbidden");
     }
     if *request.method() != Method::GET {
         return plainResponse(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
     }
-    let headerToken = headers
-        .get(routeTokenHeader)
-        .and_then(|v| v.to_str().ok());
     let rawPath = request.uri().path();
-    let Some(stripped) = verifyAndStripRoutePath(rawPath, headerToken, &state.token) else {
-        return plainResponse(StatusCode::FORBIDDEN, "Forbidden");
-    };
-    let normalized = if stripped.len() > 1 {
-        stripped.trim_end_matches('/')
+    let normalized = if rawPath.len() > 1 {
+        rawPath.trim_end_matches('/')
     } else {
-        stripped
+        rawPath
     };
     if normalized != state.routePath {
-        return plainResponse(StatusCode::NOT_FOUND, "Not Found");
+        return plainResponse(StatusCode::BAD_REQUEST, "无效的邮箱授权回调");
     }
     let query: HashMap<String, String> = request
         .uri()
@@ -535,25 +532,37 @@ async fn handlePluginRoute(
         return plainResponse(StatusCode::SERVICE_UNAVAILABLE, "Route closed");
     }
     let headers = request.headers();
-    let expectedHost = format!("127.0.0.1:{}", state.port);
+    let expectedIpHost = format!("127.0.0.1:{}", state.port);
+    let expectedLocalHost = format!("localhost:{}", state.port);
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    let originOk = headers
-        .get(header::ORIGIN)
-        .is_none_or(|v| v.to_str().ok() == Some(state.origin.as_str()));
-    if host != expectedHost || !originOk {
+    let isOauth = state.mode == HostRoutesRegisterInputMode::OauthCallback;
+    let hostOk = if isOauth {
+        host == expectedIpHost || host == expectedLocalHost
+    } else {
+        host == expectedIpHost
+    };
+    let originOk = headers.get(header::ORIGIN).is_none_or(|v| {
+        let val = v.to_str().ok();
+        val == Some(state.origin.as_str())
+            || (isOauth && val == Some(format!("http://{expectedLocalHost}").as_str()))
+    });
+    if !hostOk || !originOk {
         return plainResponse(StatusCode::FORBIDDEN, "Forbidden");
     }
-    let headerToken = headers
-        .get(routeTokenHeader)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
     let rawPath = request.uri().path().to_owned();
-    let Some(stripped) = verifyAndStripRoutePath(&rawPath, headerToken.as_deref(), &state.token)
-    else {
-        return plainResponse(StatusCode::FORBIDDEN, "Forbidden");
+    let stripped = if isOauth {
+        rawPath.as_str()
+    } else {
+        let headerToken = headers
+            .get(routeTokenHeader)
+            .and_then(|v| v.to_str().ok());
+        let Some(s) = verifyAndStripRoutePath(&rawPath, headerToken, &state.token) else {
+            return plainResponse(StatusCode::FORBIDDEN, "Forbidden");
+        };
+        s
     };
     let normalized = if stripped.len() > 1 {
         stripped.trim_end_matches('/')
@@ -836,7 +845,11 @@ impl RouteBridge for LoopbackRouteManager {
             let regStr = format!("rt-{}", Uuid::new_v4().simple());
             let registration = HostId::try_from(regStr.as_str())
                 .map_err(|_| fail(500, "INTERNAL", "无效的路由注册标识"))?;
-            let baseUrl = format!("http://127.0.0.1:{port}/_r/{}", token.as_str());
+            let baseUrl = if input.mode == HostRoutesRegisterInputMode::OauthCallback {
+                format!("http://127.0.0.1:{port}")
+            } else {
+                format!("http://127.0.0.1:{port}/_r/{}", token.as_str())
+            };
             let routes: HashSet<(HttpMethod, String)> = input
                 .routes
                 .into_iter()

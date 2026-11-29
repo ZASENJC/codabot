@@ -58,6 +58,7 @@ const gmailScope: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const gmailApiOrigin: &str = "https://gmail.googleapis.com";
 const outlookFields: &str = "id,subject,from,receivedDateTime,isRead";
 const metaFileName: &str = "nativeMailboxMeta.json";
+const legacyMigratedMarker: &str = "legacyMigrated.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -362,6 +363,27 @@ impl MailboxBackground {
         }
     }
 
+    fn hasLegacyMigratedMarker(&self) -> bool {
+        ScopedFiles::openUnleased(&self.toolDataDir())
+            .and_then(|files| files.stat(legacyMigratedMarker))
+            .is_ok()
+    }
+
+    fn markLegacyMigrated(&self) {
+        let dir = self.toolDataDir();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if let Ok(files) = ScopedFiles::openUnleased(&dir) {
+            let _ = files.write(
+                legacyMigratedMarker,
+                br#"{"migrated":true}"#,
+                WriteMode::Atomic,
+                None,
+            );
+        }
+    }
+
     /// 同步 `mailbox.account` 与 `mailbox.rule` 到插件实例 KV（复用 `coda_host::KvStore`），
     /// 使 v2 工具的 `search`/`read`/`setRule` 与后台轮询共享同一份键值。
     async fn syncPluginKv(&self, meta: Option<&MailboxMeta>, accountScope: Option<&str>) {
@@ -410,7 +432,8 @@ impl MailboxBackground {
     }
 
     /// 旧版 Bun 加密状态（`mailboxKey` + `mailboxState`）无损迁移到 OS 钥匙串：
-    /// 严格核对原主 Coda 会话绑定（`legacy.file == defaultMainCodaFile`），不跨会话或跨账号迁移；旧文件保留为备份。
+    /// 严格核对原主 Coda 会话绑定（`legacy.file == defaultMainCodaFile`），不跨会话或跨账号迁移；
+    /// 迁移后写入 `legacyMigrated.json` 标记，断开邮箱时保留该标记，避免旧备份重新复活。
     async fn migrateLegacyIfNeeded(
         &self,
         defaultFile: &str,
@@ -418,6 +441,9 @@ impl MailboxBackground {
     ) -> Result<Option<MailboxMeta>, HostFailure> {
         if let Some(meta) = self.readMeta() {
             return Ok(Some(meta));
+        }
+        if self.hasLegacyMigratedMarker() {
+            return Ok(None);
         }
         let dir = self.toolDataDir();
         let Ok(files) = ScopedFiles::openUnleased(&dir) else {
@@ -472,6 +498,7 @@ impl MailboxBackground {
             expired: legacy.expired.unwrap_or(false),
         };
         self.saveMeta(&meta)?;
+        self.markLegacyMigrated();
         self.syncPluginKv(Some(&meta), accountScope).await;
         Ok(Some(meta))
     }
@@ -539,7 +566,7 @@ impl MailboxBackground {
                 Ok(json!({ "ok": true }))
             }
             "disconnect" => {
-                self.cancelPendingOauth().await;
+                self.stop().await;
                 if let Some(meta) = self.readMeta()
                     && let Ok(vault) = self.openVault(meta.accountScope.as_deref())
                 {
@@ -553,6 +580,8 @@ impl MailboxBackground {
                     }
                 }
                 self.removeMeta();
+                // 保留已迁移标记（若尚未迁移也落盘标记），防止旧 mailboxState 备份在断开后重新复活。
+                self.markLegacyMigrated();
                 self.syncPluginKv(None, accountScope.as_deref()).await;
                 Ok(json!({ "ok": true }))
             }
@@ -591,9 +620,9 @@ impl MailboxBackground {
         let stateToken = randomBase64Url(32)?;
         let verifier = randomBase64Url(48)?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let routePath = match provider {
-            MailProvider::Gmail => "/",
-            MailProvider::Outlook => "/mailbox",
+        let (hostName, routePath) = match provider {
+            MailProvider::Gmail => ("127.0.0.1", "/"),
+            MailProvider::Outlook => ("localhost", "/mailbox"),
         };
         let flowCancel = CancellationToken::new();
         let claimed = Arc::new(Mutex::new(false));
@@ -686,7 +715,7 @@ impl MailboxBackground {
 
         let callback = Arc::new(
             self.routes
-                .openOauthCallback("mailbox", routePath, onCallback)
+                .openOauthCallback("mailbox", hostName, routePath, onCallback)
                 .await?,
         );
         *callbackSlot.lock() = Some(callback.clone());
@@ -1059,21 +1088,26 @@ impl MailboxBackground {
             self.saveMeta(&meta)?;
             return Err(fail(401, "UNAUTHORIZED", "邮箱授权已失效，请重新连接"));
         }
+        let oldRefresh = refreshed.rotatedRefreshHandle.as_ref().map(|_| refreshHandle);
         if let Some(rotated) = refreshed.rotatedRefreshHandle {
-            let old = refreshHandle;
             meta.refreshHandle = rotated.toWire();
-            let _ = vault.remove(&old);
         }
         let Some(accessHandle) = refreshed.accessHandle else {
             return Err(fail(502, "UPSTREAM_ERROR", "邮箱令牌刷新失败"));
         };
-        if let Some(ref oldAccess) = meta.accessHandle
-            && let Ok(oldHandle) = CredentialHandle::fromWire(oldAccess)
-        {
-            let _ = vault.remove(&oldHandle);
-        }
+        let oldAccess = meta
+            .accessHandle
+            .as_deref()
+            .and_then(|raw| CredentialHandle::fromWire(raw).ok());
         meta.accessHandle = Some(accessHandle.toWire());
+        // 先原子落盘新 meta，确认持久化成功后再删除旧钥匙串句柄，避免写盘失败丢失刷新令牌。
         self.saveMeta(&meta)?;
+        if let Some(old) = oldRefresh {
+            let _ = vault.remove(&old);
+        }
+        if let Some(old) = oldAccess {
+            let _ = vault.remove(&old);
+        }
         self.syncPluginKv(Some(&meta), accountScope).await;
 
         for _ in 0..4 {
