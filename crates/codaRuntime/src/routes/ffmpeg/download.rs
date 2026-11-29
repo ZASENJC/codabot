@@ -542,154 +542,168 @@ async fn installFfmpeg(
     let urlPrefix = source
         .urlPrefix
         .ok_or_else(|| "此下载源暂不可用，请选择其他下载源".to_owned())?;
-    let work = async {
-        if cancel.is_cancelled() {
-            return Err("已取消".to_owned());
-        }
-        let (root, destination, temporary) = tokio::task::spawn_blocking(move || {
-            let parent = directory
-                .parent()
-                .ok_or_else(|| format!("安装目录无效：{}", directory.display()))?;
-            checkDirectory(parent)?;
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let root = dunce::canonicalize(parent).map_err(|e| e.to_string())?;
-            let name = directory
-                .file_name()
-                .ok_or_else(|| format!("安装目录无效：{}", directory.display()))?;
-            let destination = root.join(name);
-            checkDirectory(&destination)?;
-            let temporary = tempfile::Builder::new()
-                .prefix(".install-")
-                .tempdir_in(&root)
-                .map_err(|e| e.to_string())?
-                .keep();
-            Ok::<_, String>((root, destination, temporary))
-        })
-        .await
-        .map_err(|_| "安装目录准备失败".to_owned())??;
+    if cancel.is_cancelled() {
+        return Err("已取消".to_owned());
+    }
+    let (root, destination, temporary) = tokio::task::spawn_blocking(move || {
+        let parent = directory
+            .parent()
+            .ok_or_else(|| format!("安装目录无效：{}", directory.display()))?;
+        checkDirectory(parent)?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let root = dunce::canonicalize(parent).map_err(|e| e.to_string())?;
+        let name = directory
+            .file_name()
+            .ok_or_else(|| format!("安装目录无效：{}", directory.display()))?;
+        let destination = root.join(name);
+        checkDirectory(&destination)?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".install-")
+            .tempdir_in(&root)
+            .map_err(|e| e.to_string())?
+            .keep();
+        Ok::<_, String>((root, destination, temporary))
+    })
+    .await
+    .map_err(|_| "安装目录准备失败".to_owned())??;
 
-        let staged = temporary.join("bin");
-        let previous = temporary.join("previous");
-        let mut preserveBackup = false;
+    let staged = temporary.join("bin");
+    let previous = temporary.join("previous");
+    let mut preserveBackup = false;
 
-        let outcome: Result<(), String> = async {
-            fs::create_dir(&staged).map_err(|e| e.to_string())?;
-            let client = downloadClient()?;
-            let tools: [(&'static str, &'static AssetSpec); 2] =
-                [("ffmpeg", &build.ffmpeg), ("ffprobe", &build.ffprobe)];
-            for (name, asset) in tools {
-                if cancel.is_cancelled() {
-                    return Err("已取消".to_owned());
-                }
-                report(DownloadState {
-                    phase: "downloading",
-                    file: Some(name),
-                    received: 0,
-                    total: None,
-                    error: None,
-                });
-                let url = format!("{urlPrefix}{}", asset.fileName);
-                let mut response = tokio::select! {
+    let downloadWork = async {
+        fs::create_dir(&staged).map_err(|e| e.to_string())?;
+        let client = downloadClient()?;
+        let tools: [(&'static str, &'static AssetSpec); 2] =
+            [("ffmpeg", &build.ffmpeg), ("ffprobe", &build.ffprobe)];
+        for (name, asset) in tools {
+            if cancel.is_cancelled() {
+                return Err("已取消".to_owned());
+            }
+            report(DownloadState {
+                phase: "downloading",
+                file: Some(name),
+                received: 0,
+                total: None,
+                error: None,
+            });
+            let url = format!("{urlPrefix}{}", asset.fileName);
+            let mut response = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err("已取消".to_owned()),
+                res = client.get(&url).send() => res.map_err(|e| format!("{name} 下载失败：{e}"))?,
+            };
+            if !response.status().is_success() {
+                return Err(format!(
+                    "{name} 下载失败（HTTP {}）",
+                    response.status().as_u16()
+                ));
+            }
+            let total = response.content_length().filter(|&n| n > 0);
+            let compressed = temporary.join(asset.fileName);
+            let mut outFile = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&compressed)
+                .map_err(|e| e.to_string())?;
+            let mut hasher = Sha256::new();
+            let mut received: u64 = 0;
+            loop {
+                let next = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err("已取消".to_owned()),
-                    res = client.get(&url).send() => res.map_err(|e| format!("{name} 下载失败：{e}"))?,
+                    chunk = response.chunk() => chunk.map_err(|e| format!("{name} 下载失败：{e}"))?,
                 };
-                if !response.status().is_success() {
-                    return Err(format!("{name} 下载失败（HTTP {}）", response.status().as_u16()));
+                let Some(chunk) = next else { break };
+                received = received.saturating_add(chunk.len() as u64);
+                if received > maxDownloadBytes {
+                    return Err("下载文件超过允许大小".to_owned());
                 }
-                let total = response.content_length().filter(|&n| n > 0);
-                let compressed = temporary.join(asset.fileName);
-                let mut outFile = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&compressed)
-                    .map_err(|e| e.to_string())?;
-                let mut hasher = Sha256::new();
-                let mut received: u64 = 0;
-                loop {
-                    let next = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return Err("已取消".to_owned()),
-                        chunk = response.chunk() => chunk.map_err(|e| format!("{name} 下载失败：{e}"))?,
-                    };
-                    let Some(chunk) = next else { break };
-                    received = received.saturating_add(chunk.len() as u64);
-                    if received > maxDownloadBytes {
-                        return Err("下载文件超过允许大小".to_owned());
-                    }
-                    hasher.update(&chunk);
-                    outFile.write_all(&chunk).map_err(|e| e.to_string())?;
-                    report(DownloadState {
-                        phase: "downloading",
-                        file: Some(name),
-                        received,
-                        total,
-                        error: None,
-                    });
-                }
-                drop(outFile);
+                hasher.update(&chunk);
+                outFile.write_all(&chunk).map_err(|e| e.to_string())?;
                 report(DownloadState {
-                    phase: "verifying",
+                    phase: "downloading",
                     file: Some(name),
                     received,
                     total,
                     error: None,
                 });
-                let actualHex = format!("{:x}", hasher.finalize());
-                if actualHex != asset.sha256 {
-                    return Err(format!("{name} 文件校验失败，请换源重试"));
-                }
+            }
+            drop(outFile);
+            report(DownloadState {
+                phase: "verifying",
+                file: Some(name),
+                received,
+                total,
+                error: None,
+            });
+            let actualHex = format!("{:x}", hasher.finalize());
+            if actualHex != asset.sha256 {
+                return Err(format!("{name} 文件校验失败，请换源重试"));
+            }
 
-                let binary = staged.join(executableName(name));
-                let compressedClone = compressed.clone();
-                let binaryClone = binary.clone();
-                let cancelClone = cancel.clone();
-                tokio::task::spawn_blocking(move || -> Result<(), String> {
-                    let input = File::open(&compressedClone).map_err(|e| e.to_string())?;
-                    let mut decoder = GzDecoder::new(input);
-                    let mut output = OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&binaryClone)
+            let binary = staged.join(executableName(name));
+            let compressedClone = compressed.clone();
+            let binaryClone = binary.clone();
+            let cancelClone = cancel.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let input = File::open(&compressedClone).map_err(|e| e.to_string())?;
+                let mut decoder = GzDecoder::new(input);
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&binaryClone)
+                    .map_err(|e| e.to_string())?;
+                let mut buffer = [0u8; 64 * 1024];
+                let mut extracted: u64 = 0;
+                loop {
+                    if cancelClone.is_cancelled() {
+                        return Err("已取消".to_owned());
+                    }
+                    let read = decoder.read(&mut buffer).map_err(|e| e.to_string())?;
+                    if read == 0 {
+                        break;
+                    }
+                    extracted = extracted.saturating_add(read as u64);
+                    if extracted > maxExtractedBytes {
+                        return Err("解压文件超过允许大小".to_owned());
+                    }
+                    output
+                        .write_all(&buffer[..read])
                         .map_err(|e| e.to_string())?;
-                    let mut buffer = [0u8; 64 * 1024];
-                    let mut extracted: u64 = 0;
-                    loop {
-                        if cancelClone.is_cancelled() {
-                            return Err("已取消".to_owned());
-                        }
-                        let read = decoder.read(&mut buffer).map_err(|e| e.to_string())?;
-                        if read == 0 {
-                            break;
-                        }
-                        extracted = extracted.saturating_add(read as u64);
-                        if extracted > maxExtractedBytes {
-                            return Err("解压文件超过允许大小".to_owned());
-                        }
-                        output.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
-                    }
-                    drop(output);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        fs::set_permissions(&binaryClone, fs::Permissions::from_mode(0o755))
-                            .map_err(|e| e.to_string())?;
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|_| "解压任务失败".to_owned())??;
-
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err("已取消".to_owned()),
-                    ver = readVersion(&binary, name) => { ver?; }
                 }
-            }
+                drop(output);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&binaryClone, fs::Permissions::from_mode(0o755))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| "解压任务失败".to_owned())??;
 
-            if cancel.is_cancelled() {
-                return Err("已取消".to_owned());
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err("已取消".to_owned()),
+                ver = readVersion(&binary, name) => { ver?; }
             }
+        }
+        Ok::<(), String>(())
+    };
+
+    // 下载/校验/解压阶段受 15 分钟超时保护；超时、取消或失败都不会触碰旧版本目录，
+    // 清理放在外层确保 `.install-*` 在任何终态下都被回收。
+    let mut outcome = match tokio::time::timeout(downloadTimeout, downloadWork).await {
+        Ok(res) => res,
+        Err(_) => Err("下载超时".to_owned()),
+    };
+
+    if outcome.is_ok() {
+        if cancel.is_cancelled() {
+            outcome = Err("已取消".to_owned());
+        } else {
             // ACT: 两个程序验证完毕再整体替换；提交开始后不响应取消，避免留下半套程序。
             report(DownloadState {
                 phase: "installing",
@@ -721,37 +735,34 @@ async fn installFfmpeg(
                 Ok(())
             })
             .await
-            .map_err(|_| "安装替换任务失败".to_owned())?;
-            if let Err((message, keepBackup)) = swap {
-                preserveBackup = keepBackup;
-                return Err(message);
+            .map_err(|_| ("安装替换任务失败".to_owned(), false));
+            match swap {
+                Ok(Ok(())) => {}
+                Ok(Err((message, keepBackup))) | Err((message, keepBackup)) => {
+                    preserveBackup = keepBackup;
+                    outcome = Err(message);
+                }
             }
-            Ok(())
         }
-        .await;
+    }
 
-        if !preserveBackup && temporary.parent() == Some(root.as_path()) {
-            let tempToClean = temporary.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                for attempt in 0..5 {
-                    match fs::remove_dir_all(&tempToClean) {
-                        Ok(()) => break,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-                        Err(_) if attempt < 4 => std::thread::sleep(Duration::from_millis(200)),
-                        Err(e) => {
-                            eprintln!("FFmpeg 临时目录清理失败：{} ({e})", tempToClean.display());
-                        }
+    if !preserveBackup && temporary.parent() == Some(root.as_path()) {
+        let tempToClean = temporary.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for attempt in 0..5 {
+                match fs::remove_dir_all(&tempToClean) {
+                    Ok(()) => break,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(_) if attempt < 4 => std::thread::sleep(Duration::from_millis(200)),
+                    Err(e) => {
+                        eprintln!("FFmpeg 临时目录清理失败：{} ({e})", tempToClean.display());
                     }
                 }
-            })
-            .await;
-        }
-        outcome
-    };
-
-    tokio::time::timeout(downloadTimeout, work)
-        .await
-        .map_err(|_| "下载超时".to_owned())?
+            }
+        })
+        .await;
+    }
+    outcome
 }
 
 /// 供 `audio` 与其他模块复用的可执行文件检测（与 `catalog::isExecutable` 一致）。

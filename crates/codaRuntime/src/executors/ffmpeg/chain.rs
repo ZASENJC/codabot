@@ -400,10 +400,6 @@ impl Chain {
     }
 
     pub fn map(&mut self, spec: &str) {
-        push(&mut self.output().options, &["-map", spec]);
-    }
-
-    pub fn mapLabel(&mut self, spec: &str) {
         let spec = label(spec);
         push(&mut self.output().options, &["-map", &spec]);
     }
