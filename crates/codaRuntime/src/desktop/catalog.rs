@@ -17,7 +17,16 @@ use crate::{
     memory::{MemoryContext, MemoryStore},
     model::BoundModel,
     policy::BotPolicy,
-    profile::Profile,
+    profile::{Profile, Workbench},
+    registry::{
+        control::PageControl,
+        tools::{
+            AppOperationBridgeExecutor, DocumentExecutor, DocumentTarget, HarnessExecutor,
+            ResolveDirectory, RuntimeInfoExecutor, WorkbenchExecutor, WorkspaceFilesExecutor,
+            documentDescriptors, harnessDescriptors, runtimeInfoDescriptor, workbenchDescriptor,
+            workspaceFilesDescriptor,
+        },
+    },
     shell::{self, ShellMode},
     tools::{
         Bindings, PluginState, Registration, RunTarget, RunTools, SingleReference, Source,
@@ -67,6 +76,29 @@ pub(crate) struct CatalogInput {
     pub mcp: Option<Arc<McpClients>>,
     /// N2-A：原生插件宿主。None 时所有插件仍由 Bun 工具桥提供。
     pub plugins: Option<Arc<PluginRuntime>>,
+    /// N3-C：原生页面控制与原生宿主工具注册开关。None 时沿用旧路径。
+    pub pageControl: Option<Arc<PageControl>>,
+    pub resolveDirectory: Option<ResolveDirectory>,
+    pub checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
+    pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
+}
+
+/// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
+pub(crate) fn reviewContext(
+    data: &std::path::Path,
+    bots: &std::path::Path,
+    bundleTools: Option<&std::path::Path>,
+    protectedRoots: &[PathBuf],
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<crate::policy::TrustedReviewContext> {
+    let roots = Roots {
+        data: data.to_path_buf(),
+        bots: bots.to_path_buf(),
+        bundle: bundleTools.map(std::path::Path::to_path_buf),
+        protected: protectedRoots.to_vec(),
+    };
+    roots.review(home, cwd, false)
 }
 pub(crate) struct OpenedCatalog {
     pub tools: Arc<DriverTools>,
@@ -192,6 +224,10 @@ async fn assemble(
     let conf = roots.conf()?;
     let mode = roots.mode(&conf)?;
     let mut binding = json!({"cwd":workspace,"protectedPaths":review.protectedPluginPaths,"botStoreId":store,"botWorkspace":bound,"restricted":input.profile.restricted(),"localClient":input.profile.localClient(),"includeMcp":single.is_none()&&!input.profile.restricted()&&input.mcp.is_none(),"question":input.profile.hasQuestion()&&(input.pages.question.is_some()||input.pages.singleQuestion.is_some()),"canvas":input.canvas,"documents":input.profile.hasWorkbenchBridge()&&input.pages.workbench.is_some(),"sessionId":input.target.sessionId,"runId":input.target.runId,"modelId":input.model.description().modelId});
+    let nativeRegistry = input.pageControl.is_some();
+    if nativeRegistry {
+        binding["nativeRegistry"] = json!(true);
+    }
     let member = input.delegation.as_ref().and_then(|d| d.teamMember());
     if let Some((team, member)) = member {
         binding["team"] = json!({"name":team,"member":member});
@@ -270,7 +306,7 @@ async fn assemble(
             workspace: hasWorkspace.then(|| workspace.clone()),
             workspaceId: hasWorkspace.then(|| workspace.to_string_lossy().into_owned()),
             codaId: input.file.clone(),
-            leaseClient: Some(leaseClient),
+            leaseClient: Some(leaseClient.clone()),
             isOwner: !input.profile.restricted() && input.profile.sender().owner,
             restricted: input.profile.restricted(),
             mobile: false,
@@ -311,8 +347,8 @@ async fn assemble(
         Source::Plugin("workspace".into()),
         mode.descriptors(),
         Arc::new(FileExecutor {
-            files,
-            policy: filePolicy,
+            files: files.clone(),
+            policy: filePolicy.clone(),
             image: ImageOptions {
                 vision: input.model.description().vision,
                 ..Default::default()
@@ -321,6 +357,104 @@ async fn assemble(
         &mut executors,
         &mut metadata,
     )?;
+    if nativeRegistry && single.is_none() && !input.profile.chatOnly() {
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            vec![runtimeInfoDescriptor()],
+            Arc::new(RuntimeInfoExecutor),
+            &mut executors,
+            &mut metadata,
+        )?;
+        native(
+            &mut discovered.catalog,
+            Source::Host,
+            vec![workspaceFilesDescriptor()],
+            Arc::new(WorkspaceFilesExecutor {
+                files: files.clone(),
+                policy: filePolicy.clone(),
+            }),
+            &mut executors,
+            &mut metadata,
+        )?;
+        let wb = input.profile.workbench();
+        let checkWorkbench = input
+            .checkWorkbench
+            .clone()
+            .unwrap_or_else(|| Arc::new(move || Ok(wb)));
+        if input.profile.channel().is_some() {
+            if wb != Workbench::Missing
+                && let Some(resolveDirectory) = input.resolveDirectory.clone()
+            {
+                native(
+                    &mut discovered.catalog,
+                    Source::Host,
+                    harnessDescriptors(wb == Workbench::Enabled),
+                    Arc::new(HarnessExecutor {
+                        data: roots.data.clone(),
+                        resolveDirectory,
+                        checkWorkbench: checkWorkbench.clone(),
+                    }),
+                    &mut executors,
+                    &mut metadata,
+                )?;
+            }
+            if input.profile.hasWorkbenchBridge()
+                && let Some((channel, authorize)) = input.pages.workbench.clone()
+            {
+                native(
+                    &mut discovered.catalog,
+                    Source::Host,
+                    vec![workbenchDescriptor()],
+                    Arc::new(WorkbenchExecutor {
+                        channel: channel.clone(),
+                        authorize: authorize.clone(),
+                        checkWorkbench: checkWorkbench.clone(),
+                    }),
+                    &mut executors,
+                    &mut metadata,
+                )?;
+                native(
+                    &mut discovered.catalog,
+                    Source::Host,
+                    documentDescriptors(true),
+                    Arc::new(DocumentExecutor {
+                        target: DocumentTarget::Coda { channel, authorize },
+                        checkWorkbench: checkWorkbench.clone(),
+                    }),
+                    &mut executors,
+                    &mut metadata,
+                )?;
+            }
+        } else if wb != Workbench::Missing
+            && let Some(pageControl) = input.pageControl.clone()
+        {
+            let cwdStr = cwd.to_string_lossy().into_owned();
+            let pinned = input.pinnedWorkPage.or_else(|| {
+                pageControl
+                    .findForWork(&cwdStr, Some(&leaseClient))
+                    .map(|c| (c.id, c.instanceId))
+            });
+            if pinned.is_some() {
+                native(
+                    &mut discovered.catalog,
+                    Source::Host,
+                    documentDescriptors(false),
+                    Arc::new(DocumentExecutor {
+                        target: DocumentTarget::Work {
+                            pageControl,
+                            cwd: cwd.clone(),
+                            leaseClient: Some(leaseClient.clone()),
+                            pinned,
+                        },
+                        checkWorkbench: checkWorkbench.clone(),
+                    }),
+                    &mut executors,
+                    &mut metadata,
+                )?;
+            }
+        }
+    }
     if !input.profile.restricted() && input.file.is_some() {
         native(
             &mut discovered.catalog,
@@ -498,6 +632,8 @@ async fn assemble(
         input.delegation,
         allowedTools,
         metadata,
+        input.pageControl,
+        input.checkWorkbench,
     ));
     let (tools, active) = live.bind(&snapshot, discovered.candidates, cancel).await?;
     *live.active.write() = Some(active);

@@ -1,14 +1,15 @@
-//! 开关、Bearer 与 Host/Origin 校验。设置仍由 Bun 写 `settings.json`，这里每次读取最新值。
+//! 开关、Bearer 与 Host/Origin 校验。设置仍由宿主写 `settings.json`，这里每次读取最新值。
+use crate::registry::control::PageControl;
 use axum::http::{HeaderMap, header};
 use parking_lot::Mutex;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 const defaultPort: u16 = 10588;
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Settings {
+pub(crate) struct Settings {
     pub enabled: bool,
     pub token: String,
     pub port: u16,
@@ -20,17 +21,19 @@ impl Settings {
     }
 }
 
-pub(super) struct Access {
+pub(crate) struct Access {
     data: PathBuf,
     /// 凭据代次：开关或凭证变化时取消旧代次，在途工具调用随之中止。
     epoch: Mutex<(bool, String, CancellationToken)>,
+    pageControl: Option<Arc<PageControl>>,
 }
 
 impl Access {
-    pub fn new(data: PathBuf) -> Self {
+    pub fn withPageControl(data: PathBuf, pageControl: Option<Arc<PageControl>>) -> Self {
         let access = Self {
             data,
             epoch: Mutex::default(),
+            pageControl,
         };
         access.current();
         access
@@ -53,16 +56,24 @@ impl Access {
     /// 读不到或内容损坏时返回 `None`：调用方拒绝本次操作，但不当作凭据变化去中止在途调用。
     pub fn current(&self) -> Option<(Settings, CancellationToken)> {
         let settings = self.read()?;
-        let mut epoch = self.epoch.lock();
-        if epoch.0 != settings.enabled || epoch.1 != settings.token {
-            epoch.2.cancel();
-            *epoch = (
-                settings.enabled,
-                settings.token.clone(),
-                CancellationToken::new(),
-            );
+        let mut changed = false;
+        let token = {
+            let mut epoch = self.epoch.lock();
+            if epoch.0 != settings.enabled || epoch.1 != settings.token {
+                epoch.2.cancel();
+                *epoch = (
+                    settings.enabled,
+                    settings.token.clone(),
+                    CancellationToken::new(),
+                );
+                changed = true;
+            }
+            epoch.2.clone()
+        };
+        if changed && let Some(control) = &self.pageControl {
+            control.resetAll("MCP 设置已修改，控制命令已取消");
         }
-        Some((settings, epoch.2.clone()))
+        Some((settings, token))
     }
 
     /// 通过时返回本次凭据代次。`originVerified` 表示公开回环入口已核验过浏览器来源。

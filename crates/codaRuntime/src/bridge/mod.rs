@@ -91,6 +91,34 @@ pub enum InteractionKind {
     Workbench,
 }
 
+/// 画布回调抽象：Work 回合走页面通道 `PageChannel`，对外 MCP 走页面控制 `PageControl`。
+#[async_trait::async_trait]
+pub trait CanvasCaller: Send + Sync {
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+        timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String>;
+}
+
+#[async_trait::async_trait]
+impl CanvasCaller for PageChannel {
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+        timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        let mut fields = Map::new();
+        fields.insert("name".into(), json!(name));
+        fields.insert("args".into(), args);
+        PageChannel::call(self, fields, timeout, cancel).await
+    }
+}
+
 /// 按绑定时登记的页面通道处理交互：提问卡、Work 画布与 Coda 工作台。没有对应通道的一律拒绝。
 pub type AuthorizeDirectory = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 #[derive(Default)]
@@ -98,11 +126,17 @@ pub struct PageInteractions {
     pub singleQuestion: Option<Arc<dyn crate::approval::Asker>>,
     pub question: Option<Arc<QuestionChannel>>,
     pub canvas: Option<Arc<PageChannel>>,
+    /// 对外 MCP 等无页面流通道的画布调用方（例如经 `PageControl` 执行）。
+    pub canvasCaller: Option<Arc<dyn CanvasCaller>>,
     /// G 核实请求有权操作最近工程并返回规范目录。
     pub workbench: Option<(Arc<PageChannel>, AuthorizeDirectory)>,
 }
 
 impl PageInteractions {
+    pub(crate) fn hasCanvas(&self) -> bool {
+        self.canvas.is_some() || self.canvasCaller.is_some()
+    }
+
     async fn handle(
         &self,
         kind: InteractionKind,
@@ -145,13 +179,23 @@ impl PageInteractions {
                 {
                     return Err("画布操作与许可不一致".into());
                 }
-                let canvas = self.canvas.as_ref().ok_or("此对话没有打开的工作台")?;
                 // ACT: 音频按实际时长播放，转写由浏览器检测停滞与收尾超时，仍接受本轮取消。
-                let timeout = (body.get("name") != Some(&json!("transcribeAudio")))
-                    .then_some(pageCallTimeout);
-                canvas
-                    .call(take(&mut body, &["name", "args"]), timeout, cancel)
-                    .await
+                let name = body
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let timeout = (name != "transcribeAudio").then_some(pageCallTimeout);
+                if let Some(canvas) = &self.canvas {
+                    canvas
+                        .call(take(&mut body, &["name", "args"]), timeout, cancel)
+                        .await
+                } else if let Some(caller) = &self.canvasCaller {
+                    let args = body.remove("args").unwrap_or_else(|| json!({}));
+                    caller.call(&name, args, timeout, cancel).await
+                } else {
+                    Err("此对话没有打开的工作台".into())
+                }
             }
             InteractionKind::Workbench => {
                 let (workbench, authorize) =

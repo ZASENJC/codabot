@@ -232,6 +232,152 @@ impl WorkspaceFiles {
         Ok(target.relative)
     }
 
+    /// 原生执行 `workspaceFiles`（列目录、新建目录、重命名、删除、读写 20 MB 以内二进制文件）。
+    /// 与旧 TS `executeWorkspaceFiles` 保持相同的权限、打开文档保护与只读校验。
+    pub fn executeWorkspaceFiles(
+        &self,
+        args: &Value,
+        policy: &FilePolicy,
+        signal: &CancellationToken,
+    ) -> FileResult<Value> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        active(signal)?;
+        if policy.mode == WorkspaceMode::Unavailable {
+            return Err("工作区文件工具未启用或加载失败".into());
+        }
+        let Some(obj) = args.as_object() else {
+            return Err("工具参数须为对象".into());
+        };
+        for key in obj.keys() {
+            if !matches!(
+                key.as_str(),
+                "action" | "path" | "target" | "recursive" | "base64" | "exclusive"
+            ) {
+                return Err(format!("未知参数：{key}"));
+            }
+        }
+        let action = obj
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or("action 无效")?;
+        if !matches!(
+            action,
+            "list" | "mkdir" | "rename" | "remove" | "readBinary" | "writeBinary"
+        ) {
+            return Err("action 无效".into());
+        }
+        let readOnly = matches!(action, "list" | "readBinary");
+        if !readOnly && policy.mode == WorkspaceMode::ReadOnly {
+            return Err("当前工作区文件工具为只读模式".into());
+        }
+        let path = match obj.get("path") {
+            None => "",
+            Some(Value::String(s)) if s.encode_utf16().count() <= 4096 => s.as_str(),
+            _ => return Err("path 无效".into()),
+        };
+        let recursive = match obj.get("recursive") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            _ => return Err("recursive 须为布尔值".into()),
+        };
+        let exclusive = match obj.get("exclusive") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            _ => return Err("exclusive 须为布尔值".into()),
+        };
+        active(signal)?;
+        let source = self.resolve(path, !readOnly, false)?;
+        match action {
+            "list" => {
+                let entries = source.scope.list(&source.relative).map_err(error)?;
+                let list: Vec<Value> = entries
+                    .into_iter()
+                    .map(|item| {
+                        json!({
+                            "name": item.name,
+                            "type": if item.kind == FileKind::Directory { "directory" } else { "file" }
+                        })
+                    })
+                    .collect();
+                Ok(Value::Array(list))
+            }
+            "readBinary" => {
+                let meta = source.scope.stat(&source.relative).map_err(error)?;
+                if meta.kind != FileKind::File || meta.size > 20 * 1024 * 1024 {
+                    return Err("文件必须是不超过20MB的普通文件".into());
+                }
+                let bytes = source
+                    .scope
+                    .read(&source.relative, 20 * 1024 * 1024)
+                    .map_err(error)?;
+                Ok(json!({ "path": path, "base64": STANDARD.encode(&bytes) }))
+            }
+            "writeBinary" => {
+                let encoded = match obj.get("base64") {
+                    Some(Value::String(s)) if s.len() <= 28_000_000 => s.as_str(),
+                    None => return Err("写入二进制文件需要 base64".into()),
+                    _ => return Err("base64 无效或超出上限".into()),
+                };
+                let bytes = STANDARD
+                    .decode(encoded)
+                    .map_err(|_| "base64 编码无效".to_owned())?;
+                if bytes.len() > 20 * 1024 * 1024 {
+                    return Err("文件不能超过20MB".into());
+                }
+                let mode = if exclusive {
+                    WriteMode::Exclusive
+                } else {
+                    WriteMode::Atomic
+                };
+                self.save(&source, &bytes, policy, mode, None, signal)?;
+                Ok(json!({ "success": true }))
+            }
+            "mkdir" => {
+                self.writable(&source, policy, None)?;
+                active(signal)?;
+                if recursive && source.scope.directoryExists(&source.relative).map_err(error)? {
+                    return Ok(json!({ "success": true }));
+                }
+                source
+                    .scope
+                    .mkdir(&source.relative, recursive)
+                    .map_err(error)?;
+                Ok(json!({ "success": true }))
+            }
+            "rename" => {
+                let targetPath = match obj.get("target") {
+                    Some(Value::String(s)) if !s.is_empty() && s.encode_utf16().count() <= 4096 => {
+                        s.as_str()
+                    }
+                    None => return Err("重命名需要提供 args.target".into()),
+                    _ => return Err("target 无效".into()),
+                };
+                self.writable(&source, policy, None)?;
+                let destination = self.resolve(targetPath, true, false)?;
+                self.writable(&destination, policy, None)?;
+                if !std::ptr::eq(source.scope, destination.scope) {
+                    return Err("不能跨工作区根重命名文件".into());
+                }
+                active(signal)?;
+                source
+                    .scope
+                    .moveEntry(&source.relative, &destination.relative, true)
+                    .map_err(error)?;
+                Ok(json!({ "success": true }))
+            }
+            "remove" => {
+                self.writable(&source, policy, None)?;
+                active(signal)?;
+                source
+                    .scope
+                    .remove(&source.relative, recursive)
+                    .map_err(error)?;
+                Ok(json!({ "success": true }))
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn save(
         &self,
         target: &Target,

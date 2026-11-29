@@ -156,6 +156,11 @@ impl Discovery {
             )
             .await?;
         for item in candidates.tools() {
+            if self.binding["nativeRegistry"] == true
+                && crate::registry::tools::isNativeOwnedHostTool(item.descriptor.name.as_str())
+            {
+                continue;
+            }
             if crate::tools::collabBridgeTool(item.descriptor.name.as_str()) {
                 ensure!(
                     item.origin == "host" && self.binding["collab"].is_object(),
@@ -244,6 +249,7 @@ pub(crate) async fn singleDescriptors(
             singleQuestion: Some(Arc::new(crate::desktop::single::ProbeQuestion)),
             question: None,
             workbench: None,
+            ..Default::default()
         }),
         binding,
         plugins: probe.plugins,

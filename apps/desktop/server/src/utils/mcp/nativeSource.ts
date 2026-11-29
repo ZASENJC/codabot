@@ -33,6 +33,18 @@ async function run(action: string | undefined, req: IncomingMessage, signal: Abo
   throw new Error("接口不存在");
 }
 
+export function attachNativeMcpListenerOnly({ proxyUrl, proxyToken }: { proxyUrl: string; proxyToken: string }) {
+  useNativeMcpListener(async () => {
+    const reply = await fetch(`${proxyUrl}/_control/mcpServer/reload`, {
+      method: "POST", redirect: "error",
+      headers: { "x-coda-vault-proxy-token": proxyToken },
+    });
+    if (!reply.ok) throw new Error("原生 MCP 服务暂时不可用");
+    return await reply.json() as NativeMcpStatus;
+  });
+  return { close() {} };
+}
+
 export async function attachNativeMcp({ proxyUrl, proxyToken }: { proxyUrl: string; proxyToken: string }) {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);

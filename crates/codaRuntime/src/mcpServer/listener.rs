@@ -27,11 +27,11 @@ const portAttempts: u16 = 32;
 
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Status {
-    endpoint: Option<String>,
-    preferredPort: u16,
-    port: Option<u16>,
-    error: Option<String>,
-    file: Option<PathBuf>,
+    pub endpoint: Option<String>,
+    pub preferredPort: u16,
+    pub port: Option<u16>,
+    pub error: Option<String>,
+    pub file: Option<PathBuf>,
 }
 
 pub(super) struct Active {
@@ -96,6 +96,22 @@ fn saveRuntime(data: &Path, file: &Path, port: u16, settings: &Settings) -> Resu
 }
 
 impl McpServer {
+    pub(super) fn statusSnapshot(&self) -> Status {
+        let settings = self.access.current().map(|(s, _)| s);
+        let listening = self.listening.lock();
+        let active = listening.active.as_ref();
+        Status {
+            endpoint: active.map(|a| format!("http://127.0.0.1:{}/mcp", a.port)),
+            preferredPort: settings
+                .map(|s| s.port)
+                .or(active.map(|a| a.preferred))
+                .unwrap_or_default(),
+            port: active.map(|a| a.port),
+            error: listening.error.clone(),
+            file: active.map(|a| a.file.clone()),
+        }
+    }
+
     /// 设置保存、凭证变化与设备切换共用的串行对账。
     pub(super) async fn reconcile(self: &Arc<Self>) -> Status {
         let _serial = self.reconciling.lock().await;
