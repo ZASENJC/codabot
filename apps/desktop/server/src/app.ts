@@ -128,12 +128,18 @@ export async function createApp({
 
   // ACT: 桌面上账号、供应商、接力控制与工作区占用路由已由原生接管（下面的中间件排在 router 前，同名的 Bun 处理器到不了）；
   // routes/desktop/{account,providers,relay}、routes/workspaces/lease 及其独占代码只为不传 nativeRoutes 的 Android 保留，N1-H/N5-C 删除。
+  // 全局素材、工作区文件与工程目录（routes/assets、routes/workspaces/{check,clone,list,files,projects}）同样由原生接管，
+  // 这些 Bun 处理器也只为 Android 保留，N1-H/N5-C 删除。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest } = await import("@/utils/mcp/control");
+    const { isMobileLinkRequest } = await import("@/utils/mobileLink");
     app.use(async (req, res, next) => {
       if (!/^\/api\//i.test(req.path) || !await nativeRoutes.owns(req.method, req.path)) return next();
-      assertAppRequest(req);
+      // 与旧处理器一致：素材只核对页面来源（上面的 assertAssetRequest）；设备连接的工作区读写凭设备凭据，
+      // 图片等标签带不了自定义头。导入图片与克隆仍要求应用页面。
+      const sharedWorkspace = isMobileLinkRequest(req) && /^\/api\/workspaces\/(check|list|projects\/|files\/(?!importimage))/i.test(req.path);
+      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace) assertAppRequest(req);
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
     });
   }

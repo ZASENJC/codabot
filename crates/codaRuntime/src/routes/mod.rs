@@ -9,6 +9,7 @@ mod account;
 mod avatar;
 mod compat;
 mod fetchModels;
+mod files;
 mod guard;
 mod lease;
 mod providers;
@@ -173,6 +174,8 @@ enum Route {
     FetchModels,
     Relay(relay::Op),
     Lease(lease::Op),
+    /// N4-B：工作区、素材与工程目录。
+    Files(files::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -198,17 +201,20 @@ impl Route {
             "/api/workspaces/lease/claim" if post => Self::Lease(lease::Op::Claim),
             "/api/workspaces/lease/heartbeat" if post => Self::Lease(lease::Op::Heartbeat),
             "/api/workspaces/lease/release" if post => Self::Lease(lease::Op::Release),
-            _ => return None,
+            other => Self::Files(files::Op::lookup(method, other)?),
         })
     }
     fn isDesktop(self) -> bool {
-        !matches!(self, Self::Lease(_))
+        !matches!(self, Self::Lease(_) | Self::Files(_))
     }
     fn noStore(self) -> bool {
-        matches!(
-            self,
-            Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
-        )
+        match self {
+            Self::Files(op) => op.noStore(),
+            _ => matches!(
+                self,
+                Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
+            ),
+        }
     }
 }
 
@@ -277,16 +283,28 @@ impl ControlRoutes {
             workspacePage,
             language: language.clone(),
         };
-        let outcome = self.run(route, &parts, body, &caller).await;
-        let mut response = match outcome {
-            Ok((data, message)) => Json(json!({
+        let success = |data: Value, message: &str| {
+            Json(json!({
                 "code": 200,
                 "data": data,
                 "message": self.locale.translate(&language, message),
             }))
-            .into_response(),
-            Err(fail) => self.failure(fail, &language),
+            .into_response()
         };
+        let outcome = match route {
+            Route::Files(op) => self
+                .files(op, &parts, body, &caller)
+                .await
+                .map(|out| match out {
+                    files::Out::Data(data) => success(data, "成功"),
+                    files::Out::Raw(response) => response,
+                }),
+            _ => self
+                .run(route, &parts, body, &caller)
+                .await
+                .map(|(data, message)| success(data, message)),
+        };
+        let mut response = outcome.unwrap_or_else(|fail| self.failure(fail, &language));
         let headers = response.headers_mut();
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -321,6 +339,22 @@ impl ControlRoutes {
         }
     }
 
+    async fn files(
+        &self,
+        op: files::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<files::Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        files::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -351,27 +385,33 @@ impl ControlRoutes {
             Route::FetchModels => fetchModels::handle(control, &input).await,
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
+            Route::Files(_) => Err(unavailable()),
         }
     }
+}
+
+/// 查询串；重复键成数组，交由各自校验拒绝。
+pub(crate) fn queryMap(parts: &axum::http::request::Parts) -> Map<String, Value> {
+    let mut values = Map::new();
+    for (key, value) in
+        url::form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+    {
+        let value = Value::String(value.into_owned());
+        match values.get_mut(key.as_ref()) {
+            Some(Value::Array(list)) => list.push(value),
+            Some(existing) => *existing = Value::Array(vec![existing.take(), value]),
+            None => {
+                values.insert(key.into_owned(), value);
+            }
+        }
+    }
+    values
 }
 
 /// GET 读取查询串（重复键成数组，交由各自校验拒绝）；其余方法读取 JSON 对象，非 JSON 内容类型按空对象处理。
 async fn input(parts: &axum::http::request::Parts, body: Body) -> Result<Map<String, Value>, Fail> {
     if matches!(parts.method, Method::GET | Method::HEAD) {
-        let mut values = Map::new();
-        for (key, value) in
-            url::form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
-        {
-            let value = Value::String(value.into_owned());
-            match values.get_mut(key.as_ref()) {
-                Some(Value::Array(list)) => list.push(value),
-                Some(existing) => *existing = Value::Array(vec![existing.take(), value]),
-                None => {
-                    values.insert(key.into_owned(), value);
-                }
-            }
-        }
-        return Ok(values);
+        return Ok(queryMap(parts));
     }
     let json = parts
         .headers
