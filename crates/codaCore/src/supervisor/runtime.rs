@@ -86,14 +86,14 @@ impl GenerationResources {
         fileQueueOwner: String,
         accountAuthority: Option<Arc<DesktopAccountAuthority>>,
         relayAgent: Option<Arc<RelayAgent>>,
-        lanTlsManager: Arc<LanTlsManager>,
+        lanTlsManager: Option<Arc<LanTlsManager>>,
     ) -> Self {
         Self {
             providerProxy: Some(providerProxy),
             fileQueueOwner: Some(fileQueueOwner),
             accountAuthority,
             relayAgent,
-            lanTlsManager: Some(lanTlsManager),
+            lanTlsManager,
             sidecarLeases: SidecarLeases::default(),
             active: true,
         }
