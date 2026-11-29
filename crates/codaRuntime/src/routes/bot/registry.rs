@@ -654,9 +654,18 @@ impl BotRegistryStore {
         Ok(())
     }
 
-    /// 读当前 `bots.json` 快照（文件不存在时返回空登记）。须在阻塞线程调用。
+    /// 读当前 `bots.json` 快照（目录或文件不存在时返回空登记，不创建目录）。须在阻塞线程调用。
     pub fn read(&self) -> Result<BotRegistry, TurnError> {
-        let home = self.canonicalHome()?;
+        let home = match dunce::canonicalize(&self.bots) {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BotRegistry::default()),
+            Err(e) => {
+                return Err(TurnError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("无法解析 Coda 目录：{e}"),
+                ));
+            }
+        };
         let files = ScopedFiles::openUnleased(&home).map_err(storageErr)?;
         Self::load(&files)
     }
