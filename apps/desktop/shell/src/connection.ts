@@ -6,8 +6,18 @@ import { posix } from "node:path";
 import type { AddressInfo, Socket } from "node:net";
 import type { Server } from "node:http";
 import { createRemoteConnection } from "@coda/server/remoteConnection";
-import { getMobileLinkConfig, getMobileLinkStatus, startMobileLinkRuntime, stopMobileLinkRuntime, suspendMobileLinkRuntime } from "@coda/server/mobileLink";
+import {
+  getMobileLinkStatus,
+  isValidDeviceUuid,
+  markCloudRelayRequest,
+  markPairedDeviceRequest,
+  runInCloudRelayContext,
+  startMobileLinkRuntime,
+  stopMobileLinkRuntime,
+  suspendMobileLinkRuntime,
+} from "@coda/server/mobileLink";
 import { initializeMcpRuntime, stopMcpRuntime } from "@coda/server/mcp";
+import type { TenantId } from "@coda/contracts/projectManifest";
 import { closeModules } from "@coda/server/modules";
 import { languageRequest, translateError, translateMessage } from "@coda/server-kit/i18n";
 
@@ -18,6 +28,17 @@ export default async function createDesktopConnection(app: express.Express, dire
   let switching = false;
   let closed = false;
   const expectedInternalAuth = internalAuthToken ? Buffer.from(internalAuthToken, "utf8") : undefined;
+  const trustedDeviceFlag = Symbol("trustedDevice");
+  const parseRelayScope = (raw: string): { tenant: TenantId; userId: string } | null => {
+    const colon = raw.indexOf(":");
+    if (colon <= 0) return null;
+    const tenant = raw.slice(0, colon);
+    const userId = raw.slice(colon + 1);
+    if ((tenant !== "coda" && tenant !== "siteA" && tenant !== "siteB") || !userId || userId.length > 256) {
+      return null;
+    }
+    return { tenant, userId };
+  };
   const nativePosts = new Set([
     "/api/desktop/ready", "/api/desktop/devtools", "/api/desktop/clipboard/read", "/api/desktop/clipboard/write",
     "/api/desktop/selectSaveFile", "/api/desktop/saveFile",
@@ -59,6 +80,12 @@ export default async function createDesktopConnection(app: express.Express, dire
     gateway.use(languageRequest);
     let origin = "";
     gateway.use((req, res, next) => {
+      const rawTrustedSource = req.headers["x-coda-trusted-source"];
+      const rawTrustedScope = req.headers["x-coda-trusted-scope"];
+      delete req.headers["x-coda-trusted-source"];
+      delete req.headers["x-coda-trusted-scope"];
+      let trustedSource: string | undefined;
+      let trustedScope: string | undefined;
       if (expectedInternalAuth) {
         const rawAuth = req.headers["x-coda-internal-auth"];
         if (typeof rawAuth !== "string") return void res.sendStatus(403);
@@ -67,6 +94,8 @@ export default async function createDesktopConnection(app: express.Express, dire
           return void res.sendStatus(403);
         }
         delete req.headers["x-coda-internal-auth"];
+        if (typeof rawTrustedSource === "string") trustedSource = rawTrustedSource;
+        if (typeof rawTrustedScope === "string") trustedScope = rawTrustedScope;
       }
       const localSocket = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
       const source = req.get("origin");
@@ -77,6 +106,24 @@ export default async function createDesktopConnection(app: express.Express, dire
       }
       if (switching || closed) return void res.status(409).json({ message: translateMessage("正在切换设备连接，请稍候") });
       res.set("Cache-Control", "no-store");
+      if (trustedSource !== undefined) {
+        if (connection.remote) {
+          return void res.status(503).json({ code: 503, data: null, message: translateMessage("当前设备已连接其他电脑，暂不可提供共享访问") });
+        }
+        Object.defineProperty(res.locals, trustedDeviceFlag, { value: true });
+        if (trustedSource === "paired") {
+          if (!trustedScope || !isValidDeviceUuid(trustedScope)) return void res.sendStatus(403);
+          markPairedDeviceRequest(res, trustedScope.trim().toLowerCase());
+          return void next();
+        }
+        if (trustedSource === "relay") {
+          const identity = trustedScope ? parseRelayScope(trustedScope) : null;
+          if (!identity) return void res.sendStatus(403);
+          markCloudRelayRequest(res);
+          return void runInCloudRelayContext(identity, () => next());
+        }
+        return void res.sendStatus(403);
+      }
       if (req.method === "GET" && req.path === "/") {
         const target = new URL(req.originalUrl, origin);
         target.searchParams.set("desktop", "1");
@@ -93,7 +140,12 @@ export default async function createDesktopConnection(app: express.Express, dire
         devFrontend(req, res, next);
       });
     }
-    gateway.use("/api/connection", connection.router);
+    gateway.use("/api/connection", (req, res, next) => {
+      if (Reflect.get(res.locals, trustedDeviceFlag)) {
+        return void res.status(403).json({ code: 403, data: null, message: translateMessage("共享连接不能访问本机管理接口") });
+      }
+      next();
+    }, connection.router);
     if (!connection.remote && onLocalApply) gateway.post("/api/desktop/update/apply", onLocalApply);
     gateway.use((req, res, next) => {
       if (!connection.remote) return app(req, res, next);
