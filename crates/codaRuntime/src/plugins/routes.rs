@@ -352,8 +352,6 @@ impl LoopbackRouteManager {
         );
         Ok(HostOauthCallback {
             registrationId,
-            port,
-            baseUrl,
             callbackUrl,
             manager: self.clone(),
         })
@@ -372,8 +370,6 @@ impl LoopbackRouteManager {
 
 pub(crate) struct HostOauthCallback {
     pub registrationId: String,
-    pub port: u16,
-    pub baseUrl: String,
     pub callbackUrl: String,
     manager: LoopbackRouteManager,
 }

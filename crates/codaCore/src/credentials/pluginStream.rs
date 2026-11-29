@@ -577,7 +577,7 @@ impl Vault {
                 .client
                 .request(reqMethod, url)
                 .header("accept-encoding", "identity")
-                .header(AUTHORIZATION, bearer(&secret)?);
+                .header(AUTHORIZATION, super::pluginAuthHeader(&secret)?);
             for (name, value) in safeExtraHeaders {
                 request = request.header(name, value);
             }

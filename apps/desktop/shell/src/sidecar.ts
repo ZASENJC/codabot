@@ -63,6 +63,7 @@ const {
   nativeLink,
   nativeMedia,
   nativeBot,
+  nativePlugins,
   providerProxyUrl,
   providerProxyToken,
   internalAuthToken,
@@ -87,6 +88,7 @@ if (
   || (nativeLink !== undefined && nativeLink !== 0 && nativeLink !== 1)
   || (nativeMedia !== undefined && nativeMedia !== 0 && nativeMedia !== 1)
   || (nativeBot !== undefined && nativeBot !== 0 && nativeBot !== 1)
+  || (nativePlugins !== undefined && nativePlugins !== 0 && nativePlugins !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
   || typeof internalAuthToken !== "string" || internalAuthToken.length < 32
@@ -101,6 +103,7 @@ const lanTlsEnabled = lanTls === 1;
 const nativeLinkEnabled = nativeLink === 1;
 const nativeMediaEnabled = nativeMedia === 1;
 const nativeBotEnabled = nativeBot === 1;
+const nativePluginsEnabled = nativePlugins === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
@@ -200,9 +203,14 @@ if (nativeMediaEnabled) {
   const { attachNativeMediaAuthority } = await import("@coda/server/mediaAuthority");
   attachNativeMediaAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 }
-if (nativeBotEnabled) {
-  const { attachNativeBotAuthority } = await import("@coda/server/botAuthority");
-  attachNativeBotAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
+if (nativeBotEnabled || nativePluginsEnabled) {
+  const { attachNativeBotAuthority, setNativePluginsManaged } = await import("@coda/server/botAuthority");
+  if (nativeBotEnabled) {
+    attachNativeBotAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
+  }
+  if (nativePluginsEnabled) {
+    setNativePluginsManaged(true);
+  }
 }
 const app = await createApp({
   nativeRoutes: nativeRoutes(providerProxyUrl, providerProxyToken, relayControlToken),

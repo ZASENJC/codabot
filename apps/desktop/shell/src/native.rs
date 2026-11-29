@@ -19,7 +19,9 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
+    plugins::{
+        BackgroundPlugins, NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices,
+    },
     routes::{
         BotScheduler, BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo,
         MusicPulseFrame, MutateOp, NativeLink, NativeLinkConfig, RelayControlToken, SettingsStore,
@@ -77,6 +79,8 @@ pub struct Native {
     pub providers: Arc<OfflineProviderStore>,
     mcp: Option<Arc<McpHost>>,
     pub plugins: Option<Arc<PluginRuntime>>,
+    /// N2-B2：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，仅 `CODA_N2_NATIVE_PLUGINS=1` 时存在）。
+    pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
@@ -242,6 +246,7 @@ fn resolveWorkbenchSource() -> WorkbenchSource {
 struct NativeShell {
     app: AppHandle,
     relay: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
+    plugins: Option<Arc<PluginRuntime>>,
     updateInfo: LocalUpdateInfo,
     workbenchSource: WorkbenchSource,
 }
@@ -254,6 +259,9 @@ impl Shell for NativeShell {
         let agent = self.relay.lock().clone();
         if let Some(agent) = agent {
             agent.notifyAccountChange().await;
+        }
+        if let Some(plugins) = &self.plugins {
+            plugins.unloadAllAccountInstances().await;
         }
     }
     async fn pageReady(&self, failed: bool) -> Result<(), String> {
@@ -673,6 +681,7 @@ impl Native {
             Arc::new(NativeShell {
                 app: app.clone(),
                 relay: relayAgent.clone(),
+                plugins: plugins.clone(),
                 updateInfo,
                 workbenchSource,
             }),
@@ -755,14 +764,34 @@ impl Native {
                 link.startRuntime().await;
             });
         }
+        let vaultProfile = if cfg!(debug_assertions) {
+            format!("coda.dev:{}", roots.data.display())
+        } else {
+            "coda".into()
+        };
+        let backgroundPlugins = plugins.as_ref().map(|pluginRuntime| {
+            let devForBg = device.clone();
+            BackgroundPlugins::start(
+                tauri::async_runtime::handle().inner(),
+                roots.data.clone(),
+                vaultProfile,
+                pluginRuntime.clone(),
+                desktopHost.clone(),
+                routes.clone(),
+                settings.clone(),
+                account.clone(),
+                Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
+            )
+        });
         let botScheduler = nativeBot.then(|| {
             let devForSched = device.clone();
-            Arc::new(BotScheduler::start(
+            Arc::new(BotScheduler::startWithBackground(
                 tauri::async_runtime::handle().inner(),
                 desktopHost.botRegistry().clone(),
                 desktopHost.clone(),
                 routes.clone(),
                 account.clone(),
+                backgroundPlugins.clone(),
                 Arc::new(move || *devForSched.read() == ExecutionDevice::Local),
             ))
         });
@@ -779,6 +808,7 @@ impl Native {
             mcp,
             mcpClients,
             plugins,
+            backgroundPlugins,
             mobileLink,
             nativeRegistry,
             nativeMedia,

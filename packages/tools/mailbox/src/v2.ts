@@ -322,6 +322,53 @@ const mailboxParameters: JsonObject = {
 
 const plugin: ToolPluginV2 = {
   validateConfig,
+  async manage(action, input, signal) {
+    signal.throwIfAborted();
+    if (action === "status") {
+      const accountRes = await call("kv.get", { key: "mailbox.account" }, signal);
+      const ruleRes = await call("kv.get", { key: "mailbox.rule" }, signal);
+      const meta = accountRes.state === "found" && accountRes.value && typeof accountRes.value === "object" && !Array.isArray(accountRes.value)
+        ? (accountRes.value as Record<string, unknown>)
+        : undefined;
+      return {
+        connected: Boolean(meta?.address),
+        address: typeof meta?.address === "string" ? meta.address : undefined,
+        provider: typeof meta?.provider === "string" ? meta.provider : undefined,
+        rule: ruleRes.state === "found" ? ruleRes.value : { kind: "all" },
+      };
+    }
+    if (action === "registerOauthCallback") {
+      const routePath = input.provider === "gmail" ? "/" : "/mailbox";
+      const reg = await call("routes.register", {
+        mode: "oauthCallback",
+        routes: [{ method: "GET", path: routePath }],
+      }, signal);
+      const stateBytes = await call("random", { length: 32 }, signal);
+      return {
+        registration: reg.registration,
+        baseUrl: reg.baseUrl,
+        routePath,
+        stateNonceBytes: stateBytes.length > 0,
+      };
+    }
+    if (action === "removeOauthCallback") {
+      const registration = typeof input.registration === "string" ? input.registration.trim() : "";
+      if (!registration) throw new Error("缺少 registration 参数");
+      await call("routes.remove", { registration }, signal);
+      return { removed: true };
+    }
+    if (action === "deliverNotice") {
+      const dedupeKey = typeof input.dedupeKey === "string" ? input.dedupeKey.trim() : "";
+      const label = typeof input.label === "string" ? input.label.trim() : "";
+      const subject = typeof input.subject === "string" ? input.subject.trim() : "";
+      return call("service", {
+        service: "mailboxDelivery",
+        action: "deliver",
+        args: { dedupeKey, label, subject },
+      }, signal);
+    }
+    throw new Error(`未知的邮箱管理动作：${action}`);
+  },
   createTools({ config }) {
     validateConfig(config);
     return [{

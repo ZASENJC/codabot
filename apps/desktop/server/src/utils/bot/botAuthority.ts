@@ -4,6 +4,7 @@ type NativeBotBridgeConfig = {
 };
 
 let bridge: NativeBotBridgeConfig | undefined;
+let nativePluginsManaged = false;
 
 export function attachNativeBotAuthority(config: NativeBotBridgeConfig): void {
   bridge = config;
@@ -11,6 +12,14 @@ export function attachNativeBotAuthority(config: NativeBotBridgeConfig): void {
 
 export function isNativeBotManaged(): boolean {
   return bridge !== undefined;
+}
+
+export function setNativePluginsManaged(enabled: boolean): void {
+  nativePluginsManaged = enabled;
+}
+
+export function isNativePluginsManaged(): boolean {
+  return nativePluginsManaged;
 }
 
 export async function callNativeBot<T>(
