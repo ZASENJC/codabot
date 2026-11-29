@@ -21,9 +21,12 @@ mod services;
 
 pub use executor::PluginExecutor;
 pub(crate) use installed::installedTool;
-pub use services::{InvocationExtension, PluginServices};
+pub use services::{
+    InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks, NativeServices,
+    NativeServicesConfig, OverlayWindows, PluginServices,
+};
 
-use services::{CallScope, TurnService, maxPendingServiceCalls};
+use services::{CallScope, Limited, SkillService, TurnService, maxPendingServiceCalls};
 
 use crate::bridge::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
@@ -31,7 +34,9 @@ use coda_core::{
     lease::Leases,
     storage::{FileKind, ScopedFiles, StorageError},
 };
-use coda_host::{AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceContext};
+use coda_host::{
+    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceBridge, ServiceContext,
+};
 use coda_plugin_host::{Cancellation, PluginHandle, PluginHost, PluginSession};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
@@ -154,6 +159,7 @@ pub struct PluginRuntime {
     services: PluginServices,
     /// 业务服务的进程级在途上限。
     servicePermits: Arc<Semaphore>,
+    skills: Arc<SkillService>,
     slots: Mutex<BTreeMap<String, Slot>>,
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
@@ -186,11 +192,16 @@ fn storageFailure(error: StorageError) -> HostFailure {
 
 impl PluginRuntime {
     pub fn new(config: PluginRuntimeConfig, services: PluginServices) -> Arc<Self> {
+        let skills = Arc::new(SkillService::new(
+            config.dataRoot.clone(),
+            config.productBundle.as_deref(),
+        ));
         Arc::new(Self {
             config,
             host: PluginHost::new(),
             services,
             servicePermits: Arc::new(Semaphore::new(maxPendingServiceCalls)),
+            skills,
             slots: Mutex::default(),
             live: RwLock::default(),
         })
@@ -444,7 +455,9 @@ impl PluginRuntime {
     async fn unloadSlot(&self, slots: &mut BTreeMap<String, Slot>, key: &str) {
         self.live.write().remove(key);
         self.host.unload(key).await;
-        slots.remove(key);
+        if let (Some(slot), Some(lifecycle)) = (slots.remove(key), &self.services.lifecycle) {
+            lifecycle.unloaded(&slot.id, key).await;
+        }
     }
 
     pub fn executor(
@@ -481,14 +494,18 @@ impl PluginRuntime {
         }
         if !declared.services.is_empty() {
             // 只有带已授权回合的调用才能用页面通道；后台调用落到进程级实现。
-            let bridge = match scope {
+            let inner: Arc<dyn ServiceBridge> = match scope {
                 Some(scope) => Arc::new(TurnService {
                     scope,
-                    permits: self.servicePermits.clone(),
+                    skills: self.skills.clone(),
                     fallback: self.services.service.clone(),
                 }),
                 None => self.services.service.clone(),
             };
+            let bridge = Arc::new(Limited {
+                inner,
+                permits: self.servicePermits.clone(),
+            });
             invocation = invocation.attachServices(
                 declared,
                 &granted,
@@ -553,7 +570,17 @@ impl PluginRuntime {
             );
         }
         if let Some(extension) = &self.services.extension {
-            invocation = extension.extend(invocation, context, kind, declared, &granted)?;
+            invocation = extension.extend(
+                invocation,
+                context,
+                kind,
+                declared,
+                &granted,
+                &InstanceTarget {
+                    pluginId: &loaded.id,
+                    instanceId: &loaded.instanceId,
+                },
+            )?;
         }
         Ok(loaded.handle.attachSession(invocation))
     }

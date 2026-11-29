@@ -15,6 +15,10 @@ pub(super) enum Shape {
         max: i64,
     },
     Number,
+    Float {
+        min: f64,
+        max: f64,
+    },
     Flag,
     Choice(&'static [&'static str]),
     List {
@@ -124,6 +128,11 @@ fn check(shape: &Shape, value: Value, path: &str) -> Result<Value, String> {
                 .ok_or_else(fail)
         }
         (Shape::Number, value @ Value::Number(_)) => Ok(value),
+        (Shape::Float { min, max }, Value::Number(raw)) => raw
+            .as_f64()
+            .filter(|n| n.is_finite() && n >= min && n <= max)
+            .map(|_| Value::Number(raw))
+            .ok_or_else(fail),
         (Shape::Flag, value @ Value::Bool(_)) => Ok(value),
         (Shape::Choice(options), Value::String(raw)) => options
             .contains(&raw.as_str())

@@ -19,7 +19,7 @@ use coda_runtime::{
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
     routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
-    plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
+    plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -201,7 +201,16 @@ impl Native {
                     builtinDir: Some(assets.join("toolsV2")),
                     dataRoot: roots.data.clone(),
                 },
-                PluginServices::unavailable(),
+                PluginServices::native(NativeServicesConfig {
+                    dataRoot: roots.data.clone(),
+                    account: account.clone(),
+                    overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
+                    profile: if cfg!(debug_assertions) {
+                        format!("coda.dev:{}", roots.data.display())
+                    } else {
+                        "coda".into()
+                    },
+                }),
             )
         });
         let routes = coda_runtime::desktop::routes(
