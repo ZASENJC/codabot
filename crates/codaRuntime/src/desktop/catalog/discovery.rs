@@ -14,6 +14,8 @@ pub(super) struct Discovered {
     pub plugins: BTreeMap<String, String>,
     /// 原生宿主已加载并启用的 v2 插件；其工具已并入 `catalog.tools`。
     pub native: Vec<ReadyPlugin>,
+    /// `workspace` 已由原生 v2 插件宿主接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
+    pub nativeWorkspace: bool,
 }
 impl Discovered {
     /// 实例标识与代号，供逐次授权时核对该代实例仍然有效。
@@ -80,6 +82,7 @@ impl Discovery {
             candidates: None,
             plugins: BTreeMap::new(),
             native: Vec::new(),
+            nativeWorkspace: false,
         };
         if self.profile.chatOnly() {
             return Ok(result);
@@ -87,13 +90,16 @@ impl Discovery {
         let mut owned = std::collections::BTreeSet::new();
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
+                if item.id == "workspace" {
+                    result.nativeWorkspace = true;
+                }
                 owned.insert(item.id.clone());
                 let state = match item.state {
                     NativeState::Failed(message) => PluginState::Failed(message),
                     NativeState::Ready(plugin) => {
                         let state = PluginState::Ready {
                             prompt: plugin.prompt.clone(),
-                            readOnly: false,
+                            readOnly: plugin.readOnly,
                             builtin: plugin.builtin,
                         };
                         result.native.push(*plugin);
@@ -254,11 +260,14 @@ pub(crate) async fn singleDescriptors(
         binding,
         plugins: probe.plugins,
     };
-    let mut catalog = d.get(cancel).await?.catalog;
-    for raw in mode.descriptors() {
-        catalog
-            .tools
-            .push(registration(Source::Plugin("workspace".into()), &raw)?);
+    let discovered = d.get(cancel).await?;
+    let mut catalog = discovered.catalog;
+    if !discovered.nativeWorkspace {
+        for raw in mode.descriptors() {
+            catalog
+                .tools
+                .push(registration(Source::Plugin("workspace".into()), &raw)?);
+        }
     }
     Ok(crate::tools::singleAgentTools(
         &probe.profile,

@@ -13,7 +13,7 @@ mod common;
 mod companion;
 mod media;
 mod native;
-mod outbound;
+pub(super) mod outbound;
 mod question;
 mod schema;
 mod search;
