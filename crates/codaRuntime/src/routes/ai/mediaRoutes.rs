@@ -270,9 +270,10 @@ pub(super) async fn handleGenerate(
         };
     }
 
-    // 同步等待（不带 taskId）：每 20 秒发 `\n` 保活并保留 JSON 契约，客户端断开即取消。
+    // 同步等待（不带 taskId）：每 20 秒发 `\n` 保活并保留 JSON 契约，客户端断开即取消上游任务。
     let engine = Arc::clone(&control.media);
     let mediaTypeOwned = mediaType.to_owned();
+    let syncTaskId = uuid::Uuid::new_v4().to_string();
     let cancel = CancellationToken::new();
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     let streamCancel = cancel.clone();
@@ -285,7 +286,7 @@ pub(super) async fn handleGenerate(
             &cwd,
             &mediaTypeOwned,
             validated,
-            None,
+            Some(syncTaskId.clone()),
             allowCustom,
             &streamCancel,
         );
@@ -293,7 +294,10 @@ pub(super) async fn handleGenerate(
         loop {
             tokio::select! {
                 biased;
-                _ = streamCancel.cancelled() => break,
+                _ = streamCancel.cancelled() => {
+                    let _ = engine.cancelMedia(&cwd, std::slice::from_ref(&syncTaskId)).await;
+                    break;
+                }
                 res = &mut genFut => {
                     let payload = match res {
                         Ok(files) => json!({ "code": 200, "data": files, "message": "成功" }),
@@ -307,6 +311,7 @@ pub(super) async fn handleGenerate(
                 _ = heartbeat.tick() => {
                     if tx.send(Ok(Bytes::from_static(b"\n"))).await.is_err() {
                         streamCancel.cancel();
+                        let _ = engine.cancelMedia(&cwd, std::slice::from_ref(&syncTaskId)).await;
                         break;
                     }
                 }

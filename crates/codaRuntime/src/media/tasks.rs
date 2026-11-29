@@ -163,6 +163,47 @@ struct ActiveTask {
     id: u64,
 }
 
+/// RAII 任务预留守卫：在异步 future 被提前丢弃、提前返回或后台任务异常结束时自动释放 `activeTasks`，防止永久占用。
+struct ActiveReservation {
+    engine: Arc<MediaTaskEngine>,
+    dir: PathBuf,
+    requestId: String,
+    id: u64,
+    token: CancellationToken,
+    armed: bool,
+}
+
+impl ActiveReservation {
+    fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ActiveReservation {
+    fn drop(&mut self) {
+        if self.armed {
+            self.engine
+                .releaseActive(&self.dir, &self.requestId, self.id);
+        }
+    }
+}
+
+/// RAII 音乐提交占位守卫：future 被丢弃或提前返回时自动移除 `pendingMusic`。
+struct PendingMusicGuard {
+    engine: Arc<MediaTaskEngine>,
+    key: (PathBuf, String),
+}
+
+impl Drop for PendingMusicGuard {
+    fn drop(&mut self) {
+        self.engine.pendingMusic.lock().remove(&self.key);
+    }
+}
+
 type WorkspaceTaskMap = Arc<AsyncMutex<HashMap<String, LocalDesktopTask>>>;
 
 pub struct MediaTaskEngine {
@@ -1071,14 +1112,22 @@ impl MediaTaskEngine {
         Ok((model, None, Some(session)))
     }
 
-    fn reserveActive(&self, dir: &Path, requestId: &str) -> Result<(u64, CancellationToken), MediaFailure> {
+    fn reserveActive(
+        self: &Arc<Self>,
+        dir: &Path,
+        requestId: &str,
+        parentCancel: Option<&CancellationToken>,
+    ) -> Result<ActiveReservation, MediaFailure> {
         let key = (dir.to_path_buf(), requestId.to_owned());
         let mut guard = self.activeTasks.lock();
         if guard.contains_key(&key) {
             return Err(MediaFailure::conflict("任务正在处理中，请稍后再查询"));
         }
         let id = self.nextTaskSeq.fetch_add(1, Ordering::AcqRel);
-        let token = CancellationToken::new();
+        let token = match parentCancel {
+            Some(parent) => parent.child_token(),
+            None => CancellationToken::new(),
+        };
         guard.insert(
             key,
             ActiveTask {
@@ -1086,7 +1135,30 @@ impl MediaTaskEngine {
                 id,
             },
         );
-        Ok((id, token))
+        Ok(ActiveReservation {
+            engine: Arc::clone(self),
+            dir: dir.to_path_buf(),
+            requestId: requestId.to_owned(),
+            id,
+            token,
+            armed: true,
+        })
+    }
+
+    /// 若预留最初未链接父取消令牌，或需要独立取消令牌（例如复用既有任务），按需替换 `activeTasks` 中的令牌。
+    fn relinkActiveToken(
+        &self,
+        reservation: &mut ActiveReservation,
+        newToken: CancellationToken,
+    ) {
+        let key = (reservation.dir.clone(), reservation.requestId.clone());
+        let mut guard = self.activeTasks.lock();
+        if let Some(entry) = guard.get_mut(&key)
+            && entry.id == reservation.id
+        {
+            entry.token = newToken.clone();
+            reservation.token = newToken;
+        }
     }
 
     fn releaseActive(&self, dir: &Path, requestId: &str, expectedId: u64) {
@@ -1097,7 +1169,6 @@ impl MediaTaskEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn spawnTaskExecution(
         self: &Arc<Self>,
         directory: PathBuf,
@@ -1105,11 +1176,22 @@ impl MediaTaskEngine {
         requestId: String,
         recovery: bool,
         allowCustom: bool,
-        reservationId: u64,
-        cancel: CancellationToken,
+        mut reservation: ActiveReservation,
     ) {
         let engine = Arc::clone(self);
+        let cancel = reservation.token();
+        // 把预留所有权移入后台任务：后台任务结束或被 abort 时由 Drop 自动释放。
+        let bgReservation = ActiveReservation {
+            engine: Arc::clone(self),
+            dir: reservation.dir.clone(),
+            requestId: reservation.requestId.clone(),
+            id: reservation.id,
+            token: cancel.clone(),
+            armed: true,
+        };
+        reservation.disarm();
         tokio::spawn(async move {
+            let _reservationGuard = bgReservation;
             let bgGuard = engine.background.enter().await;
             let outcome = engine
                 .runLocalTask(&directory, &project, &requestId, recovery, allowCustom, &cancel)
@@ -1117,7 +1199,6 @@ impl MediaTaskEngine {
             let _ = engine
                 .finalizeTaskOutcome(&directory, &requestId, outcome, &cancel)
                 .await;
-            engine.releaseActive(&directory, &requestId, reservationId);
             drop(bgGuard);
         });
     }
@@ -1715,6 +1796,29 @@ impl MediaTaskEngine {
         allowCustom: bool,
         callerCancel: &CancellationToken,
     ) -> Result<(String, bool), MediaFailure> {
+        self.submitMediaInner(
+            directory,
+            requestId,
+            mediaType,
+            request,
+            allowCustom,
+            callerCancel,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn submitMediaInner(
+        self: &Arc<Self>,
+        directory: &Path,
+        requestId: &str,
+        mediaType: &str,
+        request: Map<String, Value>,
+        allowCustom: bool,
+        callerCancel: &CancellationToken,
+        linkCancelOnCreate: bool,
+    ) -> Result<(String, bool), MediaFailure> {
         if callerCancel.is_cancelled() {
             return Err(MediaFailure::new(499, "任务已取消"));
         }
@@ -1722,193 +1826,186 @@ impl MediaTaskEngine {
             return Err(MediaFailure::bad("无效的任务标识"));
         }
         let dir = canonicalDir(directory)?;
-        let (resId, taskToken) = self.reserveActive(&dir, requestId).map_err(|_| {
+        let mut reservation = self.reserveActive(&dir, requestId, None).map_err(|_| {
             MediaFailure::conflict("请求标识正在用于媒体任务，请查询原任务")
         })?;
-        let mut started = false;
-        let outcome = async {
-            let dirForProj = dir.clone();
-            let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
-                .await
-                .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-            let mapArc = self.workspaceMap(&dir).await?;
-            if self.pendingMusic.lock().contains(&(dir.clone(), requestId.to_owned())) {
-                return Err(MediaFailure::conflict("请求标识正在用于音乐任务"));
-            }
-            let reqVal = Value::Object(request.clone());
-            let existing = mapArc.lock().await.get(requestId).cloned();
-            if let Some(ex) = existing {
-                if ex.projectId != project.projectId
-                    || (project.origin == "cloud" && ex.siteId != project.siteId.asStr())
-                    || ex.mediaType != mediaType
-                    || ex.kind.as_deref() == Some("music")
-                    || ex.request.as_ref() != Some(&reqVal)
-                {
-                    return Err(MediaFailure::conflict("请求标识已用于其他媒体任务"));
-                }
-                let canRecover = ex.state == "unknown"
-                    && ex.request.is_some()
-                    && ex.model.is_some()
-                    && ((ex.mediaType == "video"
-                        && (ex.customProviderId.is_none() || ex.upstreamTaskId.is_some()))
-                        || (ex.mediaType == "audio" && ex.upstreamTaskId.is_some()));
-                if canRecover {
-                    {
-                        let mut map = mapArc.lock().await;
-                        if let Some(t) = map.get_mut(requestId) {
-                            t.state = "running".into();
-                            t.result = None;
-                            t.updatedAt = nowMillis();
-                        }
-                    }
-                    self.saveWorkspace(&dir).await?;
-                    self.spawnTaskExecution(
-                        dir.clone(),
-                        project,
-                        requestId.to_owned(),
-                        true,
-                        allowCustom,
-                        resId,
-                        taskToken.clone(),
-                    );
-                    started = true;
-                }
-                return Ok((requestId.to_owned(), false));
-            }
-            let dirMusicCheck = dir.clone();
-            let reqIdCheck = requestId.to_owned();
-            let hasMusicRec = tokio::task::spawn_blocking(move || -> Result<bool, MediaFailure> {
-                let p = musicRecordPathSync(&dirMusicCheck, &reqIdCheck, false)?;
-                Ok(readMusicRecordSync(&p, &reqIdCheck)?.is_some())
-            })
+        let taskToken = reservation.token();
+        let dirForProj = dir.clone();
+        let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
             .await
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-            if hasMusicRec {
-                return Err(MediaFailure::conflict("请求标识已有音乐任务，请查询原任务"));
+        let mapArc = self.workspaceMap(&dir).await?;
+        if self.pendingMusic.lock().contains(&(dir.clone(), requestId.to_owned())) {
+            return Err(MediaFailure::conflict("请求标识正在用于音乐任务"));
+        }
+        let reqVal = Value::Object(request.clone());
+        let existing = mapArc.lock().await.get(requestId).cloned();
+        if let Some(ex) = existing {
+            if ex.projectId != project.projectId
+                || (project.origin == "cloud" && ex.siteId != project.siteId.asStr())
+                || ex.mediaType != mediaType
+                || ex.kind.as_deref() == Some("music")
+                || ex.request.as_ref() != Some(&reqVal)
+            {
+                return Err(MediaFailure::conflict("请求标识已用于其他媒体任务"));
             }
-
-            let modelId = request["modelId"].as_str().unwrap_or_default().to_owned();
-            let prompt = request["prompt"].as_str().map(str::to_owned);
-            let selected = async {
-                let sel = self
-                    .selectMediaModel(&project, &modelId, mediaType, allowCustom)
-                    .await?;
-                let upModelId = sel.0["modelId"].as_str().unwrap_or(&modelId).to_owned();
-                let upReq = upstreamRequest(reqVal.clone(), &upModelId);
-                validateMediaRequestCompat(&sel.0, mediaType, &upReq)?;
-                if callerCancel.is_cancelled() || taskToken.is_cancelled() {
-                    return Err(MediaFailure::new(499, "任务已取消"));
-                }
-                Ok(sel)
-            }
-            .await;
-
-            let (model, customProviderId, session) = match selected {
-                Ok(v) => v,
-                Err(cause) => {
-                    let now = nowMillis();
-                    let rejected = LocalDesktopTask {
-                        id: Uuid::new_v4().to_string(),
-                        requestId: requestId.to_owned(),
-                        projectId: project.projectId.clone(),
-                        siteId: project.siteId.asStr().to_owned(),
-                        userId: None,
-                        directory: dir.to_string_lossy().into_owned(),
-                        mediaType: mediaType.to_owned(),
-                        kind: None,
-                        modelId,
-                        customProviderId: None,
-                        prompt,
-                        request: Some(reqVal),
-                        model: None,
-                        upstreamTaskId: None,
-                        state: "failed".into(),
-                        result: Some(envelopeError(cause.status, cause.clientMessage())),
-                        createdAt: now,
-                        updatedAt: now,
-                    };
-                    mapArc.lock().await.insert(requestId.to_owned(), rejected);
-                    if let Err(saveErr) = self.saveWorkspace(&dir).await {
-                        mapArc.lock().await.remove(requestId);
-                        return Err(saveErr);
-                    }
-                    let mut err = MediaFailure::new(cause.status, cause.clientMessage());
-                    err.taskNotCreated = Some(requestId.to_owned());
-                    return Err(err);
-                }
-            };
-
-            let now = nowMillis();
-            let task = LocalDesktopTask {
-                id: Uuid::new_v4().to_string(),
-                requestId: requestId.to_owned(),
-                projectId: project.projectId.clone(),
-                siteId: session
-                    .as_ref()
-                    .map(|s| s.tenant.asStr())
-                    .unwrap_or(project.siteId.asStr())
-                    .to_owned(),
-                userId: session
-                    .as_ref()
-                    .filter(|_| customProviderId.is_none())
-                    .map(|s| s.userId.clone()),
-                directory: dir.to_string_lossy().into_owned(),
-                mediaType: mediaType.to_owned(),
-                kind: None,
-                modelId,
-                customProviderId,
-                prompt,
-                request: Some(reqVal),
-                model: Some(model),
-                upstreamTaskId: None,
-                state: "queued".into(),
-                result: None,
-                createdAt: now,
-                updatedAt: now,
-            };
-            mapArc.lock().await.insert(requestId.to_owned(), task);
-            if let Err(err) = self.saveWorkspace(&dir).await {
-                mapArc.lock().await.remove(requestId);
-                return Err(err);
-            }
-            if callerCancel.is_cancelled() || taskToken.is_cancelled() {
+            let canRecover = ex.state == "unknown"
+                && ex.request.is_some()
+                && ex.model.is_some()
+                && ((ex.mediaType == "video"
+                    && (ex.customProviderId.is_none() || ex.upstreamTaskId.is_some()))
+                    || (ex.mediaType == "audio" && ex.upstreamTaskId.is_some()));
+            if canRecover {
                 {
                     let mut map = mapArc.lock().await;
-                    if let Some(t) = map.get_mut(requestId)
-                        && t.state == "queued"
-                    {
-                        t.state = "cancelled".into();
-                        t.result = Some(envelopeError(499, "任务已取消"));
+                    if let Some(t) = map.get_mut(requestId) {
+                        t.state = "running".into();
+                        t.result = None;
                         t.updatedAt = nowMillis();
                     }
                 }
-                let _ = self.saveWorkspace(&dir).await;
+                self.saveWorkspace(&dir).await?;
+                self.spawnTaskExecution(
+                    dir.clone(),
+                    project,
+                    requestId.to_owned(),
+                    true,
+                    allowCustom,
+                    reservation,
+                );
+            }
+            return Ok((requestId.to_owned(), false));
+        }
+        let dirMusicCheck = dir.clone();
+        let reqIdCheck = requestId.to_owned();
+        let hasMusicRec = tokio::task::spawn_blocking(move || -> Result<bool, MediaFailure> {
+            let p = musicRecordPathSync(&dirMusicCheck, &reqIdCheck, false)?;
+            Ok(readMusicRecordSync(&p, &reqIdCheck)?.is_some())
+        })
+        .await
+        .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
+        if hasMusicRec {
+            return Err(MediaFailure::conflict("请求标识已有音乐任务，请查询原任务"));
+        }
+
+        let modelId = request["modelId"].as_str().unwrap_or_default().to_owned();
+        let prompt = request["prompt"].as_str().map(str::to_owned);
+        let selected = async {
+            let sel = self
+                .selectMediaModel(&project, &modelId, mediaType, allowCustom)
+                .await?;
+            let upModelId = sel.0["modelId"].as_str().unwrap_or(&modelId).to_owned();
+            let upReq = upstreamRequest(reqVal.clone(), &upModelId);
+            validateMediaRequestCompat(&sel.0, mediaType, &upReq)?;
+            if callerCancel.is_cancelled() || taskToken.is_cancelled() {
                 return Err(MediaFailure::new(499, "任务已取消"));
             }
+            Ok(sel)
+        }
+        .await;
+
+        let (model, customProviderId, session) = match selected {
+            Ok(v) => v,
+            Err(cause) => {
+                let now = nowMillis();
+                let rejected = LocalDesktopTask {
+                    id: Uuid::new_v4().to_string(),
+                    requestId: requestId.to_owned(),
+                    projectId: project.projectId.clone(),
+                    siteId: project.siteId.asStr().to_owned(),
+                    userId: None,
+                    directory: dir.to_string_lossy().into_owned(),
+                    mediaType: mediaType.to_owned(),
+                    kind: None,
+                    modelId,
+                    customProviderId: None,
+                    prompt,
+                    request: Some(reqVal),
+                    model: None,
+                    upstreamTaskId: None,
+                    state: "failed".into(),
+                    result: Some(envelopeError(cause.status, cause.clientMessage())),
+                    createdAt: now,
+                    updatedAt: now,
+                };
+                mapArc.lock().await.insert(requestId.to_owned(), rejected);
+                if let Err(saveErr) = self.saveWorkspace(&dir).await {
+                    mapArc.lock().await.remove(requestId);
+                    return Err(saveErr);
+                }
+                let mut err = MediaFailure::new(cause.status, cause.clientMessage());
+                err.taskNotCreated = Some(requestId.to_owned());
+                return Err(err);
+            }
+        };
+
+        let now = nowMillis();
+        let task = LocalDesktopTask {
+            id: Uuid::new_v4().to_string(),
+            requestId: requestId.to_owned(),
+            projectId: project.projectId.clone(),
+            siteId: session
+                .as_ref()
+                .map(|s| s.tenant.asStr())
+                .unwrap_or(project.siteId.asStr())
+                .to_owned(),
+            userId: session
+                .as_ref()
+                .filter(|_| customProviderId.is_none())
+                .map(|s| s.userId.clone()),
+            directory: dir.to_string_lossy().into_owned(),
+            mediaType: mediaType.to_owned(),
+            kind: None,
+            modelId,
+            customProviderId,
+            prompt,
+            request: Some(reqVal),
+            model: Some(model),
+            upstreamTaskId: None,
+            state: "queued".into(),
+            result: None,
+            createdAt: now,
+            updatedAt: now,
+        };
+        mapArc.lock().await.insert(requestId.to_owned(), task);
+        if let Err(err) = self.saveWorkspace(&dir).await {
+            mapArc.lock().await.remove(requestId);
+            return Err(err);
+        }
+        if callerCancel.is_cancelled() || taskToken.is_cancelled() {
             {
                 let mut map = mapArc.lock().await;
-                if let Some(t) = map.get_mut(requestId) {
-                    t.state = "running".into();
+                if let Some(t) = map.get_mut(requestId)
+                    && t.state == "queued"
+                {
+                    t.state = "cancelled".into();
+                    t.result = Some(envelopeError(499, "任务已取消"));
                     t.updatedAt = nowMillis();
                 }
             }
-            self.spawnTaskExecution(
-                dir.clone(),
-                project,
-                requestId.to_owned(),
-                false,
-                allowCustom,
-                resId,
-                taskToken.clone(),
-            );
-            started = true;
-            Ok((requestId.to_owned(), true))
+            let _ = self.saveWorkspace(&dir).await;
+            return Err(MediaFailure::new(499, "任务已取消"));
         }
-        .await;
-        if !started {
-            self.releaseActive(&dir, requestId, resId);
+        if linkCancelOnCreate {
+            // 同步等待路径：请求取消令牌与后台任务取消令牌级联绑定，客户端断开或插件超时即时中止上游。
+            self.relinkActiveToken(&mut reservation, callerCancel.child_token());
         }
-        outcome
+        {
+            let mut map = mapArc.lock().await;
+            if let Some(t) = map.get_mut(requestId) {
+                t.state = "running".into();
+                t.updatedAt = nowMillis();
+            }
+        }
+        self.spawnTaskExecution(
+            dir.clone(),
+            project,
+            requestId.to_owned(),
+            false,
+            allowCustom,
+            reservation,
+        );
+        Ok((requestId.to_owned(), true))
     }
 
     /// 对应 `submitDesktopMusic`。
@@ -1938,207 +2035,201 @@ impl MediaTaskEngine {
         {
             return Err(MediaFailure::conflict("请求标识已有媒体任务，请查询原任务"));
         }
-        let (resId, taskToken) = self.reserveActive(&dir, requestId).map_err(|_| {
+        let reservation = self.reserveActive(&dir, requestId, None).map_err(|_| {
             MediaFailure::conflict("请求标识已有媒体任务，请查询原任务")
         })?;
+        let taskToken = reservation.token();
         self.pendingMusic.lock().insert(pendingKey.clone());
-        let mut started = false;
-        let outcome = async {
-            let op = musicInput["op"].as_str().unwrap_or_default().to_owned();
-            if !matches!(op.as_str(), "lyrics" | "boost_style") {
-                let dirProbe = dir.clone();
-                tokio::task::spawn_blocking(move || probeWritableMusicDirs(&dirProbe))
-                    .await
-                    .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-            }
-            if callerCancel.is_cancelled() || taskToken.is_cancelled() {
-                return Err(MediaFailure::new(499, "任务已取消"));
-            }
-            let dirRec = dir.clone();
-            let reqIdRec = requestId.to_owned();
-            let inputRec = musicInput.clone();
-            tokio::task::spawn_blocking(move || {
-                persistMusicSubmissionSync(&dirRec, &reqIdRec, &inputRec)
-            })
-            .await
-            .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-
-            let modelId = musicInput["modelId"].as_str().unwrap_or_default().to_owned();
-            let selected = match self
-                .selectMediaModel(&project, &modelId, "audio", allowCustom)
+        let _pendingGuard = PendingMusicGuard {
+            engine: Arc::clone(self),
+            key: pendingKey,
+        };
+        let op = musicInput["op"].as_str().unwrap_or_default().to_owned();
+        if !matches!(op.as_str(), "lyrics" | "boost_style") {
+            let dirProbe = dir.clone();
+            tokio::task::spawn_blocking(move || probeWritableMusicDirs(&dirProbe))
                 .await
-            {
-                Ok(v) => v,
-                Err(cause) => {
-                    let dirFail = dir.clone();
-                    let ridFail = requestId.to_owned();
-                    let code = cause.status.clamp(400, 599);
-                    let msg = cause.clientMessage().to_owned();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        updateMusicRecordSync(&dirFail, &ridFail, "failed", Some((code, msg)))
-                    })
-                    .await;
-                    let mut err = MediaFailure::new(code, cause.clientMessage());
-                    err.taskNotCreated = Some(requestId.to_owned());
-                    return Err(err);
-                }
-            };
-            let (model, customProviderId, session) = selected;
-            if !model["music"].is_object() {
-                let dirFail = dir.clone();
-                let ridFail = requestId.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    updateMusicRecordSync(
-                        &dirFail,
-                        &ridFail,
-                        "failed",
-                        Some((400, "所选模型不是音乐模型".into())),
-                    )
-                })
-                .await;
-                let mut err = MediaFailure::bad("所选模型不是音乐模型");
-                err.taskNotCreated = Some(requestId.to_owned());
-                return Err(err);
-            }
-            let upModelId = model["modelId"].as_str().unwrap_or(&modelId).to_owned();
-            let reqEnvelope = json!({ "kind": "music", "requestId": requestId, "input": musicInput });
-            let upReq = upstreamRequest(reqEnvelope.clone(), &upModelId);
-            if let Err(valErr) = validateMediaRequestCompat(&model, "audio", &upReq).and_then(|()| {
-                resolveMusicVariant(&model["music"], musicInput["variantId"].as_str())
-                    .map(|_| ())
-                    .map_err(MediaFailure::bad)
-            }) {
-                let dirFail = dir.clone();
-                let ridFail = requestId.to_owned();
-                let msg = valErr.clientMessage().to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    updateMusicRecordSync(&dirFail, &ridFail, "failed", Some((400, msg)))
-                })
-                .await;
-                let mut err = MediaFailure::bad(valErr.clientMessage());
-                err.taskNotCreated = Some(requestId.to_owned());
-                return Err(err);
-            }
+                .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
+        }
+        if callerCancel.is_cancelled() || taskToken.is_cancelled() {
+            return Err(MediaFailure::new(499, "任务已取消"));
+        }
+        let dirRec = dir.clone();
+        let reqIdRec = requestId.to_owned();
+        let inputRec = musicInput.clone();
+        tokio::task::spawn_blocking(move || {
+            persistMusicSubmissionSync(&dirRec, &reqIdRec, &inputRec)
+        })
+        .await
+        .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
 
-            let mut normalizedInput = musicInput.clone();
-            let variantId = normalizedInput["variantId"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| model["music"]["defaultVariantId"].as_str().map(str::to_owned))
-                .or_else(|| {
-                    model["music"]["variants"]
-                        .as_array()
-                        .and_then(|arr| arr.first())
-                        .and_then(|v| v["id"].as_str())
-                        .map(str::to_owned)
-                });
-            if let (Some(vid), Some(obj)) = (variantId, normalizedInput.as_object_mut()) {
-                obj.insert("variantId".into(), json!(vid));
-            }
-            let normalizedReq = json!({
-                "kind": "music",
-                "requestId": requestId,
-                "input": normalizedInput,
-            });
-            if callerCancel.is_cancelled() || taskToken.is_cancelled() {
+        let modelId = musicInput["modelId"].as_str().unwrap_or_default().to_owned();
+        let selected = match self
+            .selectMediaModel(&project, &modelId, "audio", allowCustom)
+            .await
+        {
+            Ok(v) => v,
+            Err(cause) => {
                 let dirFail = dir.clone();
                 let ridFail = requestId.to_owned();
+                let code = cause.status.clamp(400, 599);
+                let msg = cause.clientMessage().to_owned();
                 let _ = tokio::task::spawn_blocking(move || {
-                    updateMusicRecordSync(
-                        &dirFail,
-                        &ridFail,
-                        "failed",
-                        Some((499, "任务在提交前取消".into())),
-                    )
+                    updateMusicRecordSync(&dirFail, &ridFail, "failed", Some((code, msg)))
                 })
                 .await;
-                let mut err = MediaFailure::new(499, "任务在提交前取消");
+                let mut err = MediaFailure::new(code, cause.clientMessage());
                 err.taskNotCreated = Some(requestId.to_owned());
                 return Err(err);
             }
-            if mapArc.lock().await.contains_key(requestId) {
-                let mut err = MediaFailure::conflict("请求标识已有媒体任务，请查询原任务");
-                err.taskNotCreated = Some(requestId.to_owned());
-                return Err(err);
-            }
-            let promptLabel = normalizedInput["title"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| normalizedInput["prompt"].as_str().filter(|s| !s.is_empty()))
-                .or_else(|| normalizedInput["lyrics"].as_str().filter(|s| !s.is_empty()))
-                .or(Some(op.as_str()))
-                .map(str::to_owned);
-            let now = nowMillis();
-            let task = LocalDesktopTask {
-                id: Uuid::new_v4().to_string(),
-                requestId: requestId.to_owned(),
-                projectId: project.projectId.clone(),
-                siteId: session
-                    .as_ref()
-                    .map(|s| s.tenant.asStr())
-                    .unwrap_or(project.siteId.asStr())
-                    .to_owned(),
-                userId: session
-                    .as_ref()
-                    .filter(|_| customProviderId.is_none())
-                    .map(|s| s.userId.clone()),
-                directory: dir.to_string_lossy().into_owned(),
-                mediaType: "audio".into(),
-                kind: Some("music".into()),
-                modelId,
-                customProviderId,
-                prompt: promptLabel,
-                request: Some(normalizedReq),
-                model: Some(model),
-                upstreamTaskId: None,
-                state: "queued".into(),
-                result: None,
-                createdAt: now,
-                updatedAt: now,
-            };
-            mapArc.lock().await.insert(requestId.to_owned(), task);
-            if let Err(err) = self.saveWorkspace(&dir).await {
-                let mut map = mapArc.lock().await;
-                if let Some(t) = map.get_mut(requestId) {
-                    t.state = "unknown".into();
-                    t.result = Some(envelopeError(503, "任务记录保存失败，请查询原请求，勿重复提交"));
-                }
-                return Err(err);
-            }
-            let dirRun = dir.clone();
-            let ridRun = requestId.to_owned();
+        };
+        let (model, customProviderId, session) = selected;
+        if !model["music"].is_object() {
+            let dirFail = dir.clone();
+            let ridFail = requestId.to_owned();
             let _ = tokio::task::spawn_blocking(move || {
-                updateMusicRecordSync(&dirRun, &ridRun, "running", None)
+                updateMusicRecordSync(
+                    &dirFail,
+                    &ridFail,
+                    "failed",
+                    Some((400, "所选模型不是音乐模型".into())),
+                )
             })
             .await;
-            {
-                let mut map = mapArc.lock().await;
-                if let Some(t) = map.get_mut(requestId) {
-                    t.state = "running".into();
-                    t.updatedAt = nowMillis();
-                }
+            let mut err = MediaFailure::bad("所选模型不是音乐模型");
+            err.taskNotCreated = Some(requestId.to_owned());
+            return Err(err);
+        }
+        let upModelId = model["modelId"].as_str().unwrap_or(&modelId).to_owned();
+        let reqEnvelope = json!({ "kind": "music", "requestId": requestId, "input": musicInput });
+        let upReq = upstreamRequest(reqEnvelope.clone(), &upModelId);
+        if let Err(valErr) = validateMediaRequestCompat(&model, "audio", &upReq).and_then(|()| {
+            resolveMusicVariant(&model["music"], musicInput["variantId"].as_str())
+                .map(|_| ())
+                .map_err(MediaFailure::bad)
+        }) {
+            let dirFail = dir.clone();
+            let ridFail = requestId.to_owned();
+            let msg = valErr.clientMessage().to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                updateMusicRecordSync(&dirFail, &ridFail, "failed", Some((400, msg)))
+            })
+            .await;
+            let mut err = MediaFailure::bad(valErr.clientMessage());
+            err.taskNotCreated = Some(requestId.to_owned());
+            return Err(err);
+        }
+
+        let mut normalizedInput = musicInput.clone();
+        let variantId = normalizedInput["variantId"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| model["music"]["defaultVariantId"].as_str().map(str::to_owned))
+            .or_else(|| {
+                model["music"]["variants"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v["id"].as_str())
+                    .map(str::to_owned)
+            });
+        if let (Some(vid), Some(obj)) = (variantId, normalizedInput.as_object_mut()) {
+            obj.insert("variantId".into(), json!(vid));
+        }
+        let normalizedReq = json!({
+            "kind": "music",
+            "requestId": requestId,
+            "input": normalizedInput,
+        });
+        if callerCancel.is_cancelled() || taskToken.is_cancelled() {
+            let dirFail = dir.clone();
+            let ridFail = requestId.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                updateMusicRecordSync(
+                    &dirFail,
+                    &ridFail,
+                    "failed",
+                    Some((499, "任务在提交前取消".into())),
+                )
+            })
+            .await;
+            let mut err = MediaFailure::new(499, "任务在提交前取消");
+            err.taskNotCreated = Some(requestId.to_owned());
+            return Err(err);
+        }
+        if mapArc.lock().await.contains_key(requestId) {
+            let mut err = MediaFailure::conflict("请求标识已有媒体任务，请查询原任务");
+            err.taskNotCreated = Some(requestId.to_owned());
+            return Err(err);
+        }
+        let promptLabel = normalizedInput["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| normalizedInput["prompt"].as_str().filter(|s| !s.is_empty()))
+            .or_else(|| normalizedInput["lyrics"].as_str().filter(|s| !s.is_empty()))
+            .or(Some(op.as_str()))
+            .map(str::to_owned);
+        let now = nowMillis();
+        let task = LocalDesktopTask {
+            id: Uuid::new_v4().to_string(),
+            requestId: requestId.to_owned(),
+            projectId: project.projectId.clone(),
+            siteId: session
+                .as_ref()
+                .map(|s| s.tenant.asStr())
+                .unwrap_or(project.siteId.asStr())
+                .to_owned(),
+            userId: session
+                .as_ref()
+                .filter(|_| customProviderId.is_none())
+                .map(|s| s.userId.clone()),
+            directory: dir.to_string_lossy().into_owned(),
+            mediaType: "audio".into(),
+            kind: Some("music".into()),
+            modelId,
+            customProviderId,
+            prompt: promptLabel,
+            request: Some(normalizedReq),
+            model: Some(model),
+            upstreamTaskId: None,
+            state: "queued".into(),
+            result: None,
+            createdAt: now,
+            updatedAt: now,
+        };
+        mapArc.lock().await.insert(requestId.to_owned(), task);
+        if let Err(err) = self.saveWorkspace(&dir).await {
+            let mut map = mapArc.lock().await;
+            if let Some(t) = map.get_mut(requestId) {
+                t.state = "unknown".into();
+                t.result = Some(envelopeError(503, "任务记录保存失败，请查询原请求，勿重复提交"));
             }
-            self.spawnTaskExecution(
-                dir.clone(),
-                project,
-                requestId.to_owned(),
-                false,
-                allowCustom,
-                resId,
-                taskToken.clone(),
-            );
-            started = true;
-            Ok(json!({ "taskId": requestId }))
+            return Err(err);
         }
+        let dirRun = dir.clone();
+        let ridRun = requestId.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            updateMusicRecordSync(&dirRun, &ridRun, "running", None)
+        })
         .await;
-        self.pendingMusic.lock().remove(&pendingKey);
-        if !started {
-            self.releaseActive(&dir, requestId, resId);
+        {
+            let mut map = mapArc.lock().await;
+            if let Some(t) = map.get_mut(requestId) {
+                t.state = "running".into();
+                t.updatedAt = nowMillis();
+            }
         }
-        outcome
+        self.spawnTaskExecution(
+            dir.clone(),
+            project,
+            requestId.to_owned(),
+            false,
+            allowCustom,
+            reservation,
+        );
+        Ok(json!({ "taskId": requestId }))
     }
 
-    /// 对应 `generateDesktopMedia`（同步等待结果，断开时自动取消本次新建任务）。
+    /// 对应 `generateDesktopMedia`（同步等待结果，断开或取消时立即级联取消本次新建任务）。
     pub async fn generateMedia(
         self: &Arc<Self>,
         directory: &Path,
@@ -2150,7 +2241,7 @@ impl MediaTaskEngine {
     ) -> Result<Value, MediaFailure> {
         let id = requestId.unwrap_or_else(|| Uuid::new_v4().to_string());
         let (taskId, created) = self
-            .submitMedia(directory, &id, mediaType, request, allowCustom, cancel)
+            .submitMediaInner(directory, &id, mediaType, request, allowCustom, cancel, true)
             .await?;
         let pollResult: Result<Value, MediaFailure> = async {
             loop {
@@ -2268,7 +2359,7 @@ impl MediaTaskEngine {
                 if !cooledDown {
                     continue;
                 }
-                let Ok((resId, token)) = self.reserveActive(&dir, reqId) else {
+                let Ok(reservation) = self.reserveActive(&dir, reqId, None) else {
                     continue;
                 };
                 {
@@ -2286,11 +2377,8 @@ impl MediaTaskEngine {
                         reqId.clone(),
                         true,
                         allowCustom,
-                        resId,
-                        token,
+                        reservation,
                     );
-                } else {
-                    self.releaseActive(&dir, reqId, resId);
                 }
             }
         }
@@ -2424,22 +2512,17 @@ impl MediaTaskEngine {
             if !validForRecover {
                 return Err(MediaFailure::conflict("结果待确认，请查询原请求；勿重复提交"));
             }
-            let (resId, token) = self.reserveActive(&dir, requestId)?;
+            let reservation = self.reserveActive(&dir, requestId, None)?;
             let prevState = task.state.clone();
             let prevResult = task.result.clone();
             let prevUpdated = task.updatedAt;
             let dirRec = dir.clone();
             let ridRec = requestId.to_owned();
-            if let Err(err) = tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 updateMusicRecordSync(&dirRec, &ridRec, "recovering", None)
             })
             .await
-            .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))
-            .and_then(|r| r)
-            {
-                self.releaseActive(&dir, requestId, resId);
-                return Err(err);
-            }
+            .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
             {
                 let mut map = mapArc.lock().await;
                 if let Some(t) = map.get_mut(requestId) {
@@ -2468,7 +2551,6 @@ impl MediaTaskEngine {
                     updateMusicRecordSync(&dirBack, &ridBack, backState, None)
                 })
                 .await;
-                self.releaseActive(&dir, requestId, resId);
                 return Err(err);
             }
             self.spawnTaskExecution(
@@ -2477,8 +2559,7 @@ impl MediaTaskEngine {
                 requestId.to_owned(),
                 true,
                 allowCustom,
-                resId,
-                token,
+                reservation,
             );
             return Ok(json!({ "taskId": requestId }));
         }
