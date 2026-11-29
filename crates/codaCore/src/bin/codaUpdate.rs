@@ -1,6 +1,6 @@
 //! 已安裝外殼的私有更新助手。從自己的位置推導安裝根，頁面不能指定路徑或信任金鑰。
 #![allow(non_snake_case)]
-use coda_core::update::{Feed, verifyRelease};
+use coda_core::update::{Feed, Layout as ArchiveLayout, checkTree, verifyRelease};
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -32,6 +32,7 @@ struct Local {
     version: String,
     hash: String,
     updateTrack: Option<String>,
+    layoutVersion: Option<u32>,
 }
 #[derive(Serialize, Deserialize)]
 struct Proof {
@@ -459,11 +460,15 @@ fn worker(ownerPid: &str) -> Result<()> {
         || newInfo.channel != layout.local.channel
         || newInfo.hash != plan.hash
         || newInfo.version != plan.version
-        || plainFile(&newApp.join(sub).join("app/sidecar.js")).is_err()
-        || plainFile(&newApp.join(sub).join("app").join(helperName())).is_err()
     {
-        return Err("新版程式、sidecar 或更新助手不完整".into());
+        return Err("新版程式與已確認的更新目標不符".into());
     }
+    // 現行布局驗 sidecar.js 與助手；原生布局驗真實宿主、助手與靜態資源。未知的布局版本直接拒絕。
+    checkTree(
+        ArchiveLayout::parse(newInfo.layoutVersion)?,
+        env::consts::OS,
+        &newApp,
+    )?;
     if cfg!(target_os = "macos")
         && !Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict"])
