@@ -29,6 +29,7 @@ mod workbench;
 mod settings;
 mod workspace;
 pub mod mcp;
+mod browser;
 
 use crate::{
     desktop::Language,
@@ -191,6 +192,8 @@ pub struct Control {
     nativeMcpAdmin: std::sync::atomic::AtomicBool,
     pageControl: std::sync::OnceLock<Arc<PageControl>>,
     mcpAccess: std::sync::OnceLock<Arc<Access>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -244,7 +247,15 @@ impl Control {
             nativeMcpAdmin: std::sync::atomic::AtomicBool::new(false),
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            browser: std::sync::OnceLock::new(),
         })
+    }
+
+    /// 注入共享的原生浏览器执行器，供 `/api/browser/{stream,input}` 与插件 `BrowserBridge` 共用同一份会话表。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
+        let _ = self.browser.set(browser);
     }
 
     /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
@@ -327,6 +338,8 @@ enum Route {
     Ai(ai::Op),
     /// N4-H2：MCP 管理、状态/技能与页面控制（仅 `CODA_N4_NATIVE_MCP_ADMIN=1` 开启时启用）。
     Mcp(mcp::Op),
+    /// N4-H2：浏览器画面流与人工输入（与 MCP 管理同开关）。
+    Browser(browser::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -393,8 +406,10 @@ impl Route {
                     }
                     if let Some(op) = music::Op::lookup(method, other) {
                         Self::Music(op)
+                    } else if let Some(op) = mcp::Op::lookup(method, other) {
+                        Self::Mcp(op)
                     } else {
-                        Self::Mcp(mcp::Op::lookup(method, other)?)
+                        Self::Browser(browser::Op::lookup(method, other)?)
                     }
                 }
             }
@@ -417,6 +432,7 @@ impl Route {
                 | Self::MobileLink(_)
                 | Self::Ai(_)
                 | Self::Mcp(_)
+                | Self::Browser(_)
         )
     }
     fn noStore(self) -> bool {
@@ -434,6 +450,7 @@ impl Route {
             Self::Audio(op) => op.noStore(),
             Self::Ai(op) => op.noStore(),
             Self::Mcp(op) => op.noStore(),
+            Self::Browser(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -472,7 +489,9 @@ impl ControlRoutes {
         if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
             return None;
         }
-        if matches!(route, Route::Mcp(_)) && !self.control.nativeMcpAdminEnabled() {
+        if matches!(route, Route::Mcp(_) | Route::Browser(_))
+            && !self.control.nativeMcpAdminEnabled()
+        {
             return None;
         }
         Some(route)
@@ -570,6 +589,10 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Mcp(op) if op.isRaw() => self
                 .mcpRawRoute(op, parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Browser(op) => self
+                .browserRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -750,6 +773,22 @@ impl ControlRoutes {
         mcp::handleRaw(op, &self.control, caller, &*self.locale, parts, body).await
     }
 
+    async fn browserRoute(
+        &self,
+        op: browser::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        browser::handle(op, &self.control, &self.dispatch, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -796,7 +835,8 @@ impl ControlRoutes {
             | Route::Desktop(_)
             | Route::Update(_)
             | Route::Workbench(_)
-            | Route::Ai(_) => Err(unavailable()),
+            | Route::Ai(_)
+            | Route::Browser(_) => Err(unavailable()),
         }
     }
 }

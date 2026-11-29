@@ -120,6 +120,11 @@ pub trait SingleResource: Send + Sync + 'static {
 
     /// 释放本会话的浏览器、内存历史和私有临时目录；用户指定的工作区始终归用户。
     async fn close(&self) -> SingleResult<()>;
+
+    /// 临时会话对应的浏览器归属 `(workspaceId, ownerSessionId)`，供浏览器画面流与输入路由校验。
+    fn browserOwner(&self) -> Option<(Option<String>, String)> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -155,6 +160,48 @@ impl SingleSessions {
             sessions: Default::default(),
             shutdown: Default::default(),
         }
+    }
+
+    /// 校验调用方是否拥有该临时对话，并返回其浏览器归属 `(workspaceId, ownerSessionId)`。
+    pub fn browserOwnerFor(
+        &self,
+        sessionId: Uuid,
+        source: &RequestSource,
+        lease: Option<&str>,
+        localOwner: bool,
+    ) -> Option<(Option<String>, String)> {
+        let session = lock(&self.sessions).get(&sessionId).cloned()?;
+        if &session.source != source
+            || session.lease.as_deref() != lease
+            || session.localOwner != localOwner
+        {
+            return None;
+        }
+        session.resource.browserOwner()
+    }
+
+    /// 判断给定浏览器归属是否属于某个活跃临时对话（禁止经工作区目录越权访问）。
+    pub fn isTemporaryBrowserOwner(
+        &self,
+        workspaceId: Option<&str>,
+        ownerSessionId: &str,
+    ) -> bool {
+        let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        sessions.into_iter().any(|session| {
+            session
+                .resource
+                .browserOwner()
+                .is_some_and(|(ws, historyId)| {
+                    historyId == ownerSessionId
+                        && match (ws.as_deref(), workspaceId) {
+                            (None, None) => true,
+                            (Some(a), Some(b)) => {
+                                crate::registry::control::sameDirectory(Some(a), b)
+                            }
+                            _ => false,
+                        }
+                })
+        })
     }
 
     /// 主分派已完成 app 请求校验、来源确认与受限设备拦截。action 为五个路由末段之一。

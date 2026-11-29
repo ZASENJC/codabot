@@ -61,6 +61,16 @@ pub struct DesktopHost {
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
+}
+
+impl DesktopHost {
+    /// 注入共享的原生浏览器执行器，以便临时对话关闭时同步回收对应浏览器会话。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
+        let _ = self.browser.set(browser);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -123,6 +133,8 @@ pub fn routesWithRegistry(
         mcp,
         plugins,
         pageControl,
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),
         runs: Default::default(),
         sessionClient: Uuid::new_v4().to_string(),
