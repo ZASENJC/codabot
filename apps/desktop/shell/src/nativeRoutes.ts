@@ -43,7 +43,7 @@ export function nativeRoutes(base: string, token: string, relayControlToken: str
         body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : JSON.stringify(req.body),
       }).catch(() => { throw failure(); });
       res.status(reply.status);
-      for (const key of ["content-type", "cache-control", "content-language", "vary",
+      for (const key of ["content-type", "cache-control", "content-language", "vary", "x-accel-buffering",
         "content-length", "content-disposition", "content-range", "accept-ranges", "content-security-policy",
         "x-content-type-options", "last-modified", "etag",
         "x-coda-magpie-generation", "x-coda-magpie-default-model", "x-coda-gateway-models"]) {

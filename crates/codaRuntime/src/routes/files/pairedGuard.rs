@@ -212,3 +212,14 @@ pub(in crate::routes) fn checkMusic(
     }
     Ok(())
 }
+
+/// 音频转写路由的配对设备保护，对照 `lib/restrictedDevice.ts`：
+/// 禁止把头像目录当作工作目录，也禁止借 `/api/workspaces/audio/transcribe` 读取 Coda 内部文件或未共享目录。
+pub(in crate::routes) fn checkAudioTranscribe(
+    bots: &Path,
+    data: &Path,
+    caller: &super::super::Caller,
+    input: &Map<String, Value>,
+) -> Result<(), Fail> {
+    checkMusic(bots, data, caller, input, true)
+}
