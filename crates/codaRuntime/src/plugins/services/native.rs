@@ -1,13 +1,14 @@
 //! 进程级业务服务分派。`isAllowedServiceAction` 与参数校验在 `coda_host` 的 `Invocation` 里已做过一遍；
-//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`assets` 由
-//! `turn::TurnService` 处理，后台调用没有回合通道，对这四个服务一律 403。
+//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`assets`、`pluginBuilder`
+//! 由 `turn::TurnService` 处理，后台调用没有回合通道，对这五个服务一律 403。
 //!
 //! 60 个动作的落点：
-//! - 已原生（41）：`question`(1)、`canvas`(18)、`skills`(4)、`assets`(8，复用 `routes::files::assets`)、
-//!   `search`(1)、`modelCatalog`(1)、`companionWindow`(6，互动三项见 `companion.rs` 的 ACT)、
+//! - 已原生（44）：`question`(1)、`canvas`(18)、`skills`(4)、`assets`(8，复用 `routes::files::assets`)、
+//!   `pluginBuilder`(3，原生 v2 编译、安装与工作区源码同步)、`search`(1)、`modelCatalog`(1)、
+//!   `companionWindow`(6，按插件实例隔离，互动三项见 `companion.rs` 的 ACT)、
 //!   `media` 只读两项（`listModels`、`musicConnectionStatus`）；
-//! - 返回 503（19）：`media` 持久化/上游任务 15 项（归属 N4-E，边界见 `media.rs`）、
-//!   `pluginBuilder`(3，归属 N2-D)、`mailboxDelivery`(1，归属 N2-B2 的后台入口)。
+//! - 返回 503（16）：`media` 持久化/上游任务 15 项（归属 N4-E，边界见 `media.rs`）、
+//!   `mailboxDelivery`(1，归属 N2-B2 的后台入口)。
 use super::{
     InstanceLifecycle, catalog,
     common::{arguments, badRequest, forbidden, unavailable},
@@ -74,7 +75,9 @@ impl NativeServices {
                 emptyArguments(&args)?;
                 catalog::list(self.model.as_ref(), self.providers.as_deref()).await
             }
-            HostServiceInputService::CompanionWindow => self.companion(&action, args).await,
+            HostServiceInputService::CompanionWindow => {
+                self.companion(context, &action, args).await
+            }
             HostServiceInputService::Media => {
                 let Some(workspace) = context.workspaceId.as_deref().map(Path::new) else {
                     return Err(forbidden("当前宿主回合未开放媒体服务"));
@@ -102,36 +105,41 @@ impl NativeServices {
             HostServiceInputService::MailboxDelivery => {
                 Err(unavailable("后台能力尚未原生接入（归属 N2-B2）"))
             }
-            HostServiceInputService::PluginBuilder => {
-                Err(unavailable("插件构建器尚未原生接入（归属 N2-D）"))
-            }
             HostServiceInputService::Question
             | HostServiceInputService::Canvas
             | HostServiceInputService::Skills
-            | HostServiceInputService::Assets => Err(forbidden("当前调用没有回合通道")),
+            | HostServiceInputService::Assets
+            | HostServiceInputService::PluginBuilder => Err(forbidden("当前调用没有回合通道")),
         }
     }
 
     async fn companion(
         &self,
+        context: &ServiceContext,
         action: &str,
         args: serde_json::Map<String, Value>,
     ) -> Result<Value, HostFailure> {
+        let pluginId = &context.pluginId;
+        let instanceId = &context.instanceId;
         match action {
             "loadState" => {
                 emptyArguments(&args)?;
-                self.companion.loadState().await
+                self.companion.loadState(pluginId, instanceId).await
             }
-            "saveState" => self.companion.saveState(&stateArgument(args)?).await,
-            "open" => self.companion.open(args).await,
+            "saveState" => {
+                self.companion
+                    .saveState(pluginId, instanceId, &stateArgument(args)?)
+                    .await
+            }
+            "open" => self.companion.open(instanceId, args).await,
             "close" => {
                 emptyArguments(&args)?;
-                self.companion.close().await
+                self.companion.close(instanceId).await
             }
-            "sync" => self.companion.sync(stateArgument(args)?).await,
+            "sync" => self.companion.sync(instanceId, stateArgument(args)?).await,
             "status" => {
                 emptyArguments(&args)?;
-                self.companion.status().await
+                self.companion.status(instanceId).await
             }
             _ => Err(badRequest("无效的服务动作")),
         }
@@ -149,12 +157,10 @@ impl ServiceBridge for NativeServices {
 }
 
 impl InstanceLifecycle for NativeServices {
-    /// 桌宠插件被停用、覆盖、卸载或宿主关闭时收起悬浮页与窗口。
-    fn unloaded<'a>(&'a self, pluginId: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+    /// 任意持有悬浮页或悬浮窗口的插件实例在停用、覆盖、卸载、账号退出或宿主关闭时按实例隔离回收。
+    fn unloaded<'a>(&'a self, _: &'a str, instanceId: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if pluginId == "fishPet" {
-                let _ = self.companion.close().await;
-            }
+            let _ = self.companion.close(instanceId).await;
         })
     }
 }

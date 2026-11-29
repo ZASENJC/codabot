@@ -1027,7 +1027,86 @@ function extractCommandCandidates(name: string, args: ToolArgs & Record<string, 
   return candidates;
 }
 
+function summarizePluginCapabilities(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw !== "object" || Array.isArray(raw)) return ["未知宿主能力"];
+  const caps = raw as Record<string, unknown>;
+  const labels: string[] = [];
+  const known = new Set([
+    "fs", "network", "lease", "kv", "sqlite", "ffmpeg", "asr",
+    "process", "browser", "routes", "services", "log", "events",
+    "secretStore", "random",
+  ]);
+  if (Array.isArray(caps.fs)) {
+    for (const item of caps.fs) {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const entry = item as Record<string, unknown>;
+        const root = String(entry.root ?? "unknown");
+        const access = Array.isArray(entry.access) ? entry.access.map(String).join("/") : "";
+        labels.push(`文件(${root}${access ? `:${access}` : ""})`);
+      } else {
+        labels.push("文件(未知)");
+      }
+    }
+  }
+  if (caps.network && typeof caps.network === "object" && !Array.isArray(caps.network)) {
+    const net = caps.network as Record<string, unknown>;
+    if (Array.isArray(net.origins) && net.origins.length) {
+      labels.push(`网络(${net.origins.map(String).join(", ")})`);
+    }
+    if (net.requestOrigin === true) labels.push("网络(动态来源)");
+    if (net.websocket === true) labels.push("网络(WebSocket)");
+    if (Array.isArray(net.credentials) && net.credentials.length) {
+      labels.push(`网络凭据(${net.credentials.map(String).join(", ")})`);
+    }
+  }
+  if (caps.kv === true) labels.push("键值存储(kv)");
+  if (caps.secretStore === true) labels.push("凭据库(secretStore)");
+  if (caps.sqlite === true) labels.push("SQLite 存储(sqlite)");
+  if (caps.lease === true) labels.push("工作区租约(lease)");
+  if (caps.ffmpeg === true) labels.push("音视频处理(ffmpeg)");
+  if (caps.asr === true) labels.push("语音转写(asr)");
+  if (Array.isArray(caps.browser) && caps.browser.length) {
+    labels.push(`浏览器(${caps.browser.map(String).join(", ")})`);
+  }
+  if (Array.isArray(caps.services) && caps.services.length) {
+    labels.push(`宿主服务(${caps.services.map(String).join(", ")})`);
+  }
+  if (Array.isArray(caps.process) && caps.process.length) {
+    labels.push(`外部程序(${caps.process.map(String).join(", ")})`);
+  }
+  if (Array.isArray(caps.routes) && caps.routes.length) {
+    labels.push(`本地路由(${caps.routes.map(String).join(", ")})`);
+  }
+  if (caps.log === true) labels.push("日志(log)");
+  if (caps.events === true) labels.push("事件(events)");
+  if (caps.random === true) labels.push("随机数(random)");
+  for (const [key, value] of Object.entries(caps)) {
+    if (!known.has(key) && value !== undefined && value !== false && value !== null) {
+      labels.push(`未知能力(${key})`);
+    }
+  }
+  return labels;
+}
+
+function reviewPluginBuilderCapabilityGrant(args: Record<string, unknown>): ToolReview | null {
+  const action = String(args.action ?? "");
+  const kind = String(args.kind ?? "");
+  const installsTool = kind === "tool" && (action === "install" || (action === "build" && args.install === true));
+  if (!installsTool) return null;
+  const caps = summarizePluginCapabilities(args.capabilities);
+  if (!caps.length) return null;
+  const pluginName = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "未命名插件";
+  return {
+    allow: false,
+    reason: `会安装并授予工具插件「${pluginName}」以下宿主能力：${caps.join("、")}`,
+    requireConfirmation: true,
+  };
+}
+
 function reviewPluginBuilder(args: Record<string, unknown>): ToolReview {
+  const capReview = reviewPluginBuilderCapabilityGrant(args);
+  if (capReview) return capReview;
   const action = String(args.action ?? "");
   if (action === "inspect") return { allow: true };
   if (action === "build" && args.install !== true) return { allow: true };
@@ -1134,6 +1213,10 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
   for (const candidate of candidates) {
     const deletion = reviewShellDeletion(candidate, options?.home, options?.workspace);
     if (!deletion.allow) return { ...deletion, requireConfirmation: true };
+  }
+  if (name === "pluginBuilder") {
+    const capReview = reviewPluginBuilderCapabilityGrant(args);
+    if (capReview) return capReview;
   }
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);

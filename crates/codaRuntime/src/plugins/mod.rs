@@ -13,14 +13,23 @@
 //! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
 //! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
 #![allow(non_snake_case, non_upper_case_globals)]
+mod compiler;
 mod executor;
-mod grant;
+pub(crate) mod grant;
 mod installed;
+pub mod installer;
 mod manifest;
 mod services;
 
+pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
 pub use executor::PluginExecutor;
+pub use grant::{GrantRecord, OwnerApproval};
 pub(crate) use installed::installedTool;
+pub use installer::{
+    ExportedToolInfo, InstallSkillOutcome, InstallToolOutcome, InstallToolRequest, InstallerError,
+    installGlobalSkill, installOfflineToolV2, installRemoteToolV2, installToolV2,
+    recoverInterrupted, setToolEnabled, syncBundledV2, uninstallToolV2,
+};
 pub use services::{
     InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks, NativeServices,
     NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
@@ -49,8 +58,6 @@ use std::{
 use tokio::sync::{Mutex, Semaphore};
 
 const maxPluginFileBytes: usize = 20 * 1024 * 1024;
-/// ACT: `workspace` 的文件工具由 N1-F 原生注册；v2 的 workspace 包在 N2-D 与其共用后端后再切换。
-const nativeFileTools: &str = "workspace";
 
 pub struct PluginRuntimeConfig {
     /// v2 字节的来源目录（`<id>.tool.js`）。安装、停用与卸载状态不看这里。
@@ -92,8 +99,13 @@ struct Stamp {
     modifiedMs: u64,
 }
 
-/// `installedTool` 的结果：产品安装文件的哈希与发行身份。任一变化都撤销原生实例。
-type Installed = (String, bool);
+/// 产品安装状态：兼容 `<data>/tools` 的既有插件与纯原生安装于 `<data>/toolsV2` 的非内置用户插件。
+/// 任一哈希、禁用标记或发行身份变化都会撤销原生实例。
+#[derive(Clone, PartialEq, Eq)]
+enum Installed {
+    Legacy { sha256: String, builtin: bool },
+    V2Only { sha256: String },
+}
 
 pub(crate) struct Loaded {
     id: String,
@@ -134,6 +146,7 @@ pub struct ReadyPlugin {
     pub instanceId: String,
     pub prompt: String,
     pub builtin: bool,
+    pub readOnly: bool,
     pub revision: String,
     pub generation: u64,
     pub tools: Vec<ToolDescriptor>,
@@ -192,6 +205,9 @@ fn storageFailure(error: StorageError) -> HostFailure {
 
 impl PluginRuntime {
     pub fn new(config: PluginRuntimeConfig, services: PluginServices) -> Arc<Self> {
+        // 启动先恢复未提交的升级/安装事务，再同步未改动的随包内置 v2 插件。
+        installer::recoverInterrupted(&config.dataRoot);
+        installer::syncBundledV2(&config.installDir, config.builtinDir.as_deref());
         let skills = Arc::new(SkillService::new(
             config.dataRoot.clone(),
             config.productBundle.as_deref(),
@@ -205,6 +221,10 @@ impl PluginRuntime {
             slots: Mutex::default(),
             live: RwLock::default(),
         })
+    }
+
+    pub(crate) fn config(&self) -> &PluginRuntimeConfig {
+        &self.config
     }
 
     /// 对账磁盘并返回该账号下已接管插件的状态与当前描述。未列出的插件仍归 Bun 工具桥。
@@ -262,13 +282,43 @@ impl PluginRuntime {
     }
 
     fn installed(&self, id: &str) -> Option<Installed> {
-        installedTool(
+        let v2Files = ScopedFiles::openUnleased(&self.config.installDir).ok()?;
+        if v2Files.stat(&format!("{id}.disabled")).is_ok() {
+            return None;
+        }
+        if let Some((sha256, builtin)) = installedTool(
             &self.config.dataRoot,
             self.config.productBundle.as_deref(),
             id,
         )
         .ok()
         .flatten()
+        {
+            return Some(Installed::Legacy { sha256, builtin });
+        }
+        let dataFiles = ScopedFiles::openUnleased(&self.config.dataRoot).ok()?;
+        if dataFiles.stat(&format!("tools/{id}.disabled")).is_ok()
+            || dataFiles.stat(&format!("tools/{id}.tool.js")).is_ok()
+            || dataFiles.stat(&format!("tools/{id}.removed")).is_ok()
+            || v2Files.stat(&format!("{id}.removed")).is_ok()
+        {
+            return None;
+        }
+        // 内置插件的启停与卸载仍只认 `<data>/tools`，不因 `toolsV2` 残留绕过卸载。
+        if installer::isBuiltinTool(
+            &self.config.dataRoot,
+            self.config.productBundle.as_deref(),
+            self.config.builtinDir.as_deref(),
+            id,
+        ) {
+            return None;
+        }
+        let bytes = v2Files
+            .read(&format!("{id}.tool.js"), maxPluginFileBytes)
+            .ok()?;
+        Some(Installed::V2Only {
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+        })
     }
 
     async fn load(
@@ -284,9 +334,14 @@ impl PluginRuntime {
                 .read(&format!("{id}.tool.js"), maxPluginFileBytes)
                 .map_err(|e| format!("插件文件无法读取（{}）", e.code()))?;
             let builtin = self.isBuiltin(id, &bytes);
-            // 用户覆盖过内置包时不能继续用随包 v2 顶替；反向同理。
-            if builtin != product.1 {
-                return Ok(None);
+            match &product {
+                // 用户覆盖过内置包时不能继续用随包 v2 顶替；反向同理。
+                Installed::Legacy {
+                    builtin: legacyBuiltin,
+                    ..
+                } if builtin != *legacyBuiltin => return Ok(None),
+                Installed::V2Only { .. } if builtin => return Ok(None),
+                _ => {}
             }
             let parsed = manifest::parse(id, &bytes)?;
             let handle = self
@@ -378,6 +433,11 @@ impl PluginRuntime {
                 }
             }
         };
+        let readOnly = loaded.id == "workspace"
+            && validated
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         NativeState::Ready(Box::new(ReadyPlugin {
             id: loaded.id.clone(),
             instanceId: loaded.instanceId.clone(),
@@ -387,6 +447,7 @@ impl PluginRuntime {
                 .as_ref()
                 .map_or_else(String::new, |p| p.to_string()),
             builtin: loaded.builtin,
+            readOnly,
             revision: loaded.revision.clone(),
             generation: loaded.handle.generation(),
             tools,
@@ -488,7 +549,14 @@ impl PluginRuntime {
     ) -> Result<Invocation, HostFailure> {
         let loaded = &plugin.loaded;
         let declared = &loaded.manifest.capabilities;
-        let granted = grant::granted(declared, loaded.builtin);
+        let granted = grant::granted(
+            &self.config.dataRoot,
+            &loaded.id,
+            &loaded.revision,
+            loaded.manifest.version.as_str(),
+            declared,
+            loaded.builtin,
+        );
         let mut invocation = Invocation::new(declared, &granted);
         if !declared.fs.is_empty() {
             let mounts = self.mounts(declared, &loaded.id, context)?;
@@ -639,7 +707,7 @@ fn scan(files: &ScopedFiles) -> BTreeMap<String, Stamp> {
         .filter(|entry| entry.kind == FileKind::File)
         .filter_map(|entry| {
             let id = entry.name.strip_suffix(".tool.js")?;
-            (validId(id) && id != nativeFileTools).then(|| {
+            validId(id).then(|| {
                 let stamp = Stamp {
                     size: entry.size,
                     modifiedMs: entry.modifiedMs,

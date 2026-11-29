@@ -3,16 +3,17 @@
 //! 其余服务交给进程级实现。后台调用没有 `CallScope`，这四个服务对它们不可用。
 use super::{
     assets::{self, WorkspaceAccess},
-    canvas,
+    builder, canvas,
     common::{arguments, badRequest, forbidden, upstream},
     question,
     schema::{Shape, optional, parse, required, text, trimmed},
     skills::{Scope, SkillCall, SkillService},
 };
 use crate::{
-    approval::Asker,
+    approval::{Asker, CapabilityConfirmer},
     bridge::PageInteractions,
     interactions::{CommittedAnswer, pageCallTimeout},
+    plugins::PluginRuntime,
 };
 use coda_contracts::{HostFailure, HostServiceInput, HostServiceInputService};
 use coda_host::{BoxFuture, ServiceBridge, ServiceContext};
@@ -30,6 +31,10 @@ pub(crate) struct CallScope {
     pub workspace: Option<PathBuf>,
     pub leaseClient: Option<String>,
     pub workspaceAccess: Option<WorkspaceAccess>,
+    pub isOwner: bool,
+    pub restricted: bool,
+    pub capabilityConfirmer: CapabilityConfirmer,
+    pub runtime: Arc<PluginRuntime>,
     pub cancel: CancellationToken,
     /// 只有发行身份的内置 askUser 才能把主人的回答记作本轮原话。
     pub ownerAsk: bool,
@@ -140,6 +145,9 @@ impl TurnService {
     }
 
     async fn assets(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+        if self.scope.restricted {
+            return Err(forbidden("受限回合未开放全局资产服务"));
+        }
         let Some(workspace) = self.scope.workspaceAccess.clone() else {
             return Err(forbidden("当前宿主回合未开放全局资产服务"));
         };
@@ -174,6 +182,10 @@ impl ServiceBridge for TurnService {
                 HostServiceInputService::Assets => {
                     let action = input.action.as_str().to_owned();
                     self.assets(&action, arguments(input)).await
+                }
+                HostServiceInputService::PluginBuilder => {
+                    let action = input.action.as_str().to_owned();
+                    builder::execute(&self.scope, &action, arguments(input)).await
                 }
                 _ => self.fallback.call(context, input).await,
             }

@@ -115,6 +115,8 @@ struct Granted {
     params: Value,
     revision: u64,
     finish: Finish,
+    /// 本次调用是否实际经 `askPermission` 授权卡由主人显式点选「允许这次」确认。
+    ownerConfirmed: bool,
 }
 
 #[derive(Default)]
@@ -144,6 +146,7 @@ pub struct TurnApproval {
     policy: Arc<BotPolicy>,
     question: Option<Arc<dyn Asker>>,
     intent: bool,
+    ownerAccess: bool,
     ownerWordsOnly: bool,
     chatOnly: bool,
     end: CancellationToken,
@@ -249,12 +252,14 @@ impl TurnApproval {
         } else {
             Vec::new()
         };
+        let ownerAccess = !profile.restricted() && profile.ownerContext() && !profile.chatOnly();
         Self {
             target: options.target,
             host: options.host,
             policy: options.policy,
             question: options.question.filter(|_| profile.hasQuestion()),
             intent,
+            ownerAccess,
             ownerWordsOnly: profile.ownerWordsOnly(),
             chatOnly: profile.chatOnly(),
             end: CancellationToken::new(),
@@ -360,6 +365,7 @@ impl TurnApproval {
         call: &ToolCall,
         params: Value,
         finish: Finish,
+        ownerConfirmed: bool,
         cancel: &CancellationToken,
     ) -> Result<(), Denied> {
         let mut state = self.liveState(call, cancel)?;
@@ -372,6 +378,7 @@ impl TurnApproval {
                 params,
                 revision: call.revision,
                 finish,
+                ownerConfirmed,
             },
         );
         Ok(())
@@ -479,7 +486,7 @@ impl TurnApproval {
         if !matches!(decision, ReviewDecision::RequireConfirmation { .. })
             && let Some((actual, finish)) = self.chooseModel(call, cancel).await?
         {
-            return self.grant(call, actual, finish, cancel);
+            return self.grant(call, actual, finish, false, cancel);
         }
         let (reason, confirm) = match decision {
             ReviewDecision::Blocked { .. } => unreachable!("硬拦截已返回"),
@@ -496,12 +503,13 @@ impl TurnApproval {
                         )));
                     }
                 }
-                return self.grant(call, call.params.clone(), Finish::Plain, cancel);
+                return self.grant(call, call.params.clone(), Finish::Plain, false, cancel);
             }
             ReviewDecision::Ask { reason } => (reason, false),
             ReviewDecision::RequireConfirmation { reason } => (reason, true),
         };
         let key = format!("{}\n{reason}", call.name);
+        let mut ownerConfirmed = false;
         if confirm || !self.state.lock().allowed.contains(&key) {
             let intent = IntentCall {
                 tool: call.name.clone(),
@@ -515,9 +523,10 @@ impl TurnApproval {
             if !confirmed {
                 self.askPermission(call, label, &reason, confirm, &key, cancel)
                     .await?;
+                ownerConfirmed = confirm;
             }
         }
-        self.grant(call, call.params.clone(), Finish::Plain, cancel)
+        self.grant(call, call.params.clone(), Finish::Plain, ownerConfirmed, cancel)
     }
 
     async fn askPermission(
@@ -581,6 +590,8 @@ impl TurnApproval {
             target: self.target.clone(),
             question: self.question.clone(),
             ownerIntent: self.intent,
+            ownerAccess: self.ownerAccess,
+            ownerConfirmed: granted.ownerConfirmed,
             end: self.end.clone(),
             cancel: granted.cancel,
             host: self.host.clone(),
@@ -600,9 +611,82 @@ impl Drop for TurnApproval {
     }
 }
 
+/// 只能由 `ApprovedCall::capabilityConfirmer` 构造的插件能力确认通道。
+/// 负责核对并签发不可伪造的 `OwnerApproval`：
+/// - 零能力直接签发 `OwnerApproval::zeroCapabilitiesOnly()`；
+/// - 非空能力若已在本轮 `TurnApproval::prepare` 的 `RequireConfirmation` 授权卡上由主人确认，直接签发；
+/// - 否则（如从工作区预埋 `.tool.js` 清单读取到未在入参声明的能力）通过本回合的 `Asker` 现场弹出
+///   含具体能力清单的主人授权卡，无提问通道或主人拒绝一律报错不签发。
+#[derive(Clone)]
+pub(crate) struct CapabilityConfirmer {
+    toolCallId: String,
+    ownerAccess: bool,
+    preConfirmed: Option<coda_contracts::HostCapabilities>,
+    question: Option<Arc<dyn Asker>>,
+    end: CancellationToken,
+}
+
+impl CapabilityConfirmer {
+    pub(crate) async fn confirm(
+        &self,
+        pluginName: &str,
+        requested: &coda_contracts::HostCapabilities,
+        cancel: &CancellationToken,
+    ) -> Result<crate::plugins::OwnerApproval, String> {
+        if crate::plugins::grant::isEmptyCapabilities(requested) {
+            return Ok(crate::plugins::OwnerApproval::zeroCapabilitiesOnly());
+        }
+        if !self.ownerAccess {
+            return Err("安装带宿主能力的插件仅限本机主人执行".into());
+        }
+        if let Some(pre) = &self.preConfirmed
+            && crate::plugins::grant::capabilitiesSubset(requested, pre)
+        {
+            return Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
+                requested.clone(),
+            ));
+        }
+        if self.end.is_cancelled() || cancel.is_cancelled() {
+            return Err("安装已取消".into());
+        }
+        let Some(question) = &self.question else {
+            return Err(
+                "安装带宿主能力的插件必须经主人在对话中逐次确认；当前无主人提问通道（如对外 MCP 或无页面回合），仅允许零能力安装"
+                    .into(),
+            );
+        };
+        let summary = crate::plugins::grant::summarizeCapabilities(requested);
+        let list = if summary.is_empty() {
+            "未知宿主能力".to_owned()
+        } else {
+            summary.join("、")
+        };
+        let request = json!({
+            "title": "需要你授权",
+            "question": format!("「pluginBuilder」会安装并授予工具插件「{pluginName}」以下宿主能力：{list}，允许执行吗？"),
+            "options": [allowChoice, denyChoice],
+            "permission": true,
+        });
+        let answer = question
+            .ask(&format!("{}:cap", self.toolCallId), request, cancel)
+            .await
+            .map_err(|err| err.to_string())?;
+        let skipped = answer.get("skipped").is_some_and(redact::truthy);
+        let choice = answer.get("answer").and_then(Value::as_str);
+        if skipped || choice != Some(allowChoice) {
+            return Err("主人拒绝了该插件的能力授权，已取消安装".into());
+        }
+        Ok(crate::plugins::OwnerApproval::fromOwnerConfirmation(
+            requested.clone(),
+        ))
+    }
+}
+
 /// 一次已审定的调用。只能由 `TurnApproval::take` 产生，执行器只拿到这里的实际参数。
 pub struct ApprovedCall {
     ownerIntent: bool,
+    ownerAccess: bool,
+    ownerConfirmed: bool,
     question: Option<Arc<dyn Asker>>,
     target: RunTarget,
     end: CancellationToken,
@@ -617,6 +701,19 @@ pub struct ApprovedCall {
 }
 
 impl ApprovedCall {
+    pub(crate) fn capabilityConfirmer(&self) -> CapabilityConfirmer {
+        let preConfirmed = (self.ownerConfirmed && self.name == "pluginBuilder")
+            .then(|| self.params.get("capabilities"))
+            .flatten()
+            .and_then(|v| serde_json::from_value::<coda_contracts::HostCapabilities>(v.clone()).ok());
+        CapabilityConfirmer {
+            toolCallId: self.toolCallId.clone(),
+            ownerAccess: self.ownerAccess,
+            preConfirmed,
+            question: self.question.clone(),
+            end: self.end.clone(),
+        }
+    }
     pub fn sessionId(&self) -> &str {
         &self.target.sessionId
     }

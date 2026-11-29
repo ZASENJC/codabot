@@ -173,8 +173,8 @@ function validateConfig(config: Record<string, unknown>) {
 const readParameters: JsonObject = {
   type: "object",
   properties: {
-    path: { type: "string", minLength: 1, maxLength: 4096, description: "Workspace-relative file path to read." },
-    offset: { type: "integer", minimum: 1, description: "1-based start line for text files." },
+    path: { type: "string", minLength: 1, maxLength: 4096, description: "Path to the file to read (relative or absolute)." },
+    offset: { type: "integer", minimum: 1, description: "Line number to start reading from (1-indexed)." },
     limit: { type: "integer", minimum: 1, maximum: 5000, description: "Maximum number of lines to read." },
   },
   required: ["path"],
@@ -184,8 +184,8 @@ const readParameters: JsonObject = {
 const lsParameters: JsonObject = {
   type: "object",
   properties: {
-    path: { type: "string", maxLength: 4096, description: "Workspace-relative directory path (defaults to workspace root)." },
-    limit: { type: "integer", minimum: 1, maximum: 1000, description: "Maximum number of entries to return (default 500)." },
+    path: { type: "string", maxLength: 4096, description: "Directory to list (default: current directory)." },
+    limit: { type: "integer", minimum: 1, maximum: 1000, description: "Maximum number of entries to return (default: 500)." },
   },
   additionalProperties: false,
 };
@@ -193,8 +193,8 @@ const lsParameters: JsonObject = {
 const writeParameters: JsonObject = {
   type: "object",
   properties: {
-    path: { type: "string", minLength: 1, maxLength: 4096, description: "Workspace-relative file path to write." },
-    content: { type: "string", description: "Full UTF-8 text content to write." },
+    path: { type: "string", minLength: 1, maxLength: 4096, description: "Path to the file to write (relative or absolute)." },
+    content: { type: "string", description: "Content to write to the file." },
   },
   required: ["path", "content"],
   additionalProperties: false,
@@ -203,19 +203,36 @@ const writeParameters: JsonObject = {
 const editParameters: JsonObject = {
   type: "object",
   properties: {
-    path: { type: "string", minLength: 1, maxLength: 4096, description: "Workspace-relative file path to edit." },
-    oldText: { type: "string", minLength: 1, description: "Exact text to replace; must match uniquely." },
-    newText: { type: "string", description: "Replacement text." },
+    path: { type: "string", minLength: 1, maxLength: 4096, description: "Path to the file to edit (relative or absolute)." },
+    edits: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["oldText", "newText"],
+        properties: {
+          oldText: {
+            type: "string",
+            description: "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
+          },
+          newText: {
+            type: "string",
+            description: "Replacement text for this targeted edit.",
+          },
+        },
+        additionalProperties: false,
+      },
+      description: "One or more targeted replacements. Each edit is matched against the original file, not incrementally.",
+    },
   },
-  required: ["path", "oldText", "newText"],
+  required: ["path", "edits"],
   additionalProperties: false,
 };
 
 const globParameters: JsonObject = {
   type: "object",
   properties: {
-    pattern: { type: "string", minLength: 1, maxLength: 1000, description: "Glob pattern, e.g. **/*.ts or *.md." },
-    path: { type: "string", minLength: 1, maxLength: 4096, description: "Optional workspace-relative directory to search within." },
+    pattern: { type: "string", minLength: 1, maxLength: 1000, description: "Glob pattern such as \"**/*.md\" or \"assets/*.png\". A pattern without \"/\" matches file names at any depth." },
+    path: { type: "string", minLength: 1, maxLength: 4096, description: "Directory to search, relative to the workspace. Defaults to the workspace root." },
   },
   required: ["pattern"],
   additionalProperties: false,
@@ -224,10 +241,10 @@ const globParameters: JsonObject = {
 const grepParameters: JsonObject = {
   type: "object",
   properties: {
-    pattern: { type: "string", minLength: 1, maxLength: 1000, description: "Regular expression pattern to search for." },
-    path: { type: "string", minLength: 1, maxLength: 4096, description: "Optional workspace-relative directory to search within." },
-    include: { type: "string", minLength: 1, maxLength: 1000, description: "Optional glob filter, e.g. **/*.ts." },
-    ignoreCase: { type: "boolean", description: "Case-insensitive matching." },
+    pattern: { type: "string", minLength: 1, maxLength: 1000, description: "JavaScript regular expression to search for." },
+    path: { type: "string", minLength: 1, maxLength: 4096, description: "File or directory to search, relative to the workspace. Defaults to the workspace root." },
+    include: { type: "string", minLength: 1, maxLength: 1000, description: "One glob filter for files to search, such as \"*.md\" or \"scripts/**/*.txt\"." },
+    ignoreCase: { type: "boolean", description: "Case-insensitive search. Defaults to false." },
   },
   required: ["pattern"],
   additionalProperties: false,
@@ -236,7 +253,7 @@ const grepParameters: JsonObject = {
 const downloadImageParameters: JsonObject = {
   type: "object",
   properties: {
-    url: { type: "string", minLength: 1, maxLength: 8192, description: "Public HTTPS direct image URL." },
+    url: { type: "string", minLength: 1, maxLength: 8192, description: "Public HTTP(S) direct image URL." },
   },
   required: ["url"],
   additionalProperties: false,
@@ -245,7 +262,7 @@ const downloadImageParameters: JsonObject = {
 const readKeys = new Set(["path", "offset", "limit"]);
 const lsKeys = new Set(["path", "limit"]);
 const writeKeys = new Set(["path", "content"]);
-const editKeys = new Set(["path", "oldText", "newText"]);
+const editKeys = new Set(["path", "edits", "oldText", "newText"]);
 const globKeys = new Set(["pattern", "path"]);
 const grepKeys = new Set(["pattern", "path", "include", "ignoreCase"]);
 const downloadImageKeys = new Set(["url"]);
@@ -495,32 +512,58 @@ const plugin: ToolPluginV2 = {
         },
       }, {
         name: "edit",
-        description: "Edit a file in the current workspace by replacing an exact unique text match.",
+        description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file.",
         parameters: editParameters,
         async execute(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
           signal.throwIfAborted();
           assertOnlyKeys(args, editKeys, "edit");
           const relative = normalizeWorkspacePath(args.path);
-          if (typeof args.oldText !== "string" || !args.oldText) throw new Error("oldText 必须是非空字符串");
-          if (typeof args.newText !== "string") throw new Error("newText 必须是字符串");
-          if (args.oldText === args.newText) throw new Error("newText 与 oldText 相同，未作修改");
+          const replacements: { oldText: string; newText: string }[] = [];
+          if (Array.isArray(args.edits)) {
+            for (const item of args.edits) {
+              if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("edits 项必须是对象");
+              const entry = item as Record<string, unknown>;
+              if (typeof entry.oldText !== "string" || !entry.oldText) throw new Error("edits[].oldText 必须是非空字符串");
+              if (typeof entry.newText !== "string") throw new Error("edits[].newText 必须是字符串");
+              replacements.push({ oldText: entry.oldText, newText: entry.newText });
+            }
+          } else if (typeof args.oldText === "string" && typeof args.newText === "string") {
+            if (!args.oldText) throw new Error("oldText 必须是非空字符串");
+            replacements.push({ oldText: args.oldText, newText: args.newText });
+          }
+          if (!replacements.length) throw new Error("edits 至少需要包含一条替换");
 
           const base64 = await call("fs.read", { path: scoped(relative) }, signal);
           const bytes = Uint8Array.fromBase64(base64);
           if (looksBinary(bytes)) throw new Error(`不支持编辑二进制文件：${relative}`);
           const current = new TextDecoder("utf-8").decode(bytes);
 
-          const first = current.indexOf(args.oldText);
-          if (first === -1) throw new Error(`在 ${relative} 中未找到要替换的 oldText`);
-          if (current.indexOf(args.oldText, first + 1) !== -1) {
-            throw new Error(`在 ${relative} 中找到多处匹配的 oldText，请补充更多上下文使其唯一`);
+          const spans: { start: number; end: number; newText: string }[] = [];
+          for (const item of replacements) {
+            const first = current.indexOf(item.oldText);
+            if (first === -1) throw new Error(`在 ${relative} 中未找到要替换的 oldText`);
+            if (current.indexOf(item.oldText, first + 1) !== -1) {
+              throw new Error(`在 ${relative} 中找到多处匹配的 oldText，请补充更多上下文使其唯一`);
+            }
+            spans.push({ start: first, end: first + item.oldText.length, newText: item.newText });
           }
-          const updated = `${current.slice(0, first)}${args.newText}${current.slice(first + args.oldText.length)}`;
+          spans.sort((a, b) => a.start - b.start);
+          for (let i = 1; i < spans.length; i++) {
+            if (spans[i]!.start < spans[i - 1]!.end) {
+              throw new Error(`在 ${relative} 中存在重叠的编辑区域`);
+            }
+          }
+          let updated = current;
+          for (let i = spans.length - 1; i >= 0; i--) {
+            const span = spans[i]!;
+            updated = `${updated.slice(0, span.start)}${span.newText}${updated.slice(span.end)}`;
+          }
+          if (updated === current) throw new Error("替换后文件内容无变化");
           await call("fs.write", { path: scoped(relative), body: utf8ToBase64(updated), mode: "atomic" }, signal);
           signal.throwIfAborted();
           return {
             content: [{ type: "text" as const, text: `Successfully replaced text in ${relative}.` }],
-            details: { path: relative, replacedAt: first },
+            details: { path: relative, editCount: spans.length },
           };
         },
       });

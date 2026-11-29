@@ -12,7 +12,7 @@ pub(super) fn failure(status: i64, code: &str, message: impl Into<String>) -> Ho
     }
 }
 
-pub(super) fn forbidden(message: &str) -> HostFailure {
+pub(super) fn forbidden(message: impl Into<String>) -> HostFailure {
     failure(403, "FORBIDDEN", message)
 }
 

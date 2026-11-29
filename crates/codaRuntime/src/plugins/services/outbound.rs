@@ -33,7 +33,7 @@ pub(super) fn trusted() -> Result<Client, HostFailure> {
 }
 
 /// 用户配置的域名：只允许解析到公网地址，不走代理。
-pub(super) async fn checked(host: &str, port: u16) -> Result<Client, HostFailure> {
+pub(in crate::plugins) async fn checked(host: &str, port: u16) -> Result<Client, HostFailure> {
     if !publicName(host) {
         return Err(failure(403, "FORBIDDEN", "目标地址不是公开地址"));
     }
@@ -52,7 +52,10 @@ pub(super) async fn checked(host: &str, port: u16) -> Result<Client, HostFailure
 }
 
 /// 读完响应体；超过上限直接失败。
-pub(super) async fn body(mut response: Response, limit: usize) -> Result<Vec<u8>, HostFailure> {
+pub(in crate::plugins) async fn body(
+    mut response: Response,
+    limit: usize,
+) -> Result<Vec<u8>, HostFailure> {
     let mut out = Vec::new();
     while let Some(chunk) = response
         .chunk()

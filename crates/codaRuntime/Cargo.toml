@@ -56,6 +56,9 @@ icu_collator = "2"
 icu_locale_core = "2"
 # 设置保存的 Draft-7 input JSON Schema 校验（N4-D），复用锁文件中已有版本。
 jsonschema = { version = "0.62", default-features = false }
+# N2-D：v2 插件构建器（解析、AST 扫描、去类型、代码生成）与严格 SemVer 比较。
+oxc = { version = "0.160", default-features = false, features = ["ast_visit", "codegen", "semantic", "transformer"] }
+semver = "1"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["supervisor"] }
