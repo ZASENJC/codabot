@@ -13,11 +13,11 @@ export default router.delete("/", validateFields({ name: u.plugins.toolNameSchem
   const { name } = req.body as { name: string };
   await u.builtinPlugins.assertAgentCanMutatePlugin("tool", name, "卸载");
   const path = resolve(u.plugins.toolsDirectory, `${name}.tool.js`);
+  const nativeBg = isNativePluginsManaged() && isNativeBackgroundPlugin(name);
+  let uninstalled = false;
   await u.workspaceFile.withWorkspaceFileLock([path], async () => {
     if (!(await lstat(path)).isFile()) return res.status(400).json(error("工具文件无效", null, 400));
-    if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
-      await callNativePluginManage(name, "unload", {}).catch(() => {});
-    } else {
+    if (!nativeBg) {
       await u.plugins.disposeTool(name);
     }
     await writeFile(resolve(u.plugins.toolsDirectory, `${name}.removed`), "", { flag: "wx" }).catch((err: NodeJS.ErrnoException) => {
@@ -30,6 +30,12 @@ export default router.delete("/", validateFields({ name: u.plugins.toolNameSchem
     const configs = u.conf.get("toolConfigs", {});
     delete configs[name];
     u.conf.set("toolConfigs", configs);
-    res.json(success(null, "工具已卸载"));
+    uninstalled = true;
   });
+  if (uninstalled) {
+    if (nativeBg && isNativeBackgroundPlugin(name)) {
+      await callNativePluginManage(name, "unload", {}).catch(() => {});
+    }
+    res.json(success(null, "工具已卸载"));
+  }
 });
