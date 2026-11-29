@@ -13,12 +13,12 @@
 //! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
 //! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
 #![allow(non_snake_case, non_upper_case_globals)]
-mod compiler;
+pub(crate) mod compiler;
 mod executor;
 pub(crate) mod grant;
 mod installed;
 pub mod installer;
-mod manifest;
+pub(crate) mod manifest;
 pub(crate) mod services;
 
 pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
@@ -46,7 +46,8 @@ use coda_core::{
 use coda_host::{
     AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceBridge, ServiceContext,
 };
-use coda_plugin_host::{Cancellation, PluginHandle, PluginHost, PluginSession};
+use coda_kernel::embedded::CancellationToken;
+use coda_plugin_host::{Cancellation, ManageRequest, PluginHandle, PluginHost, PluginSession};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -485,6 +486,159 @@ impl PluginRuntime {
         for key in keys {
             self.unloadSlot(&mut slots, &key).await;
         }
+    }
+
+    /// 对账并确保指定插件的全局实例已加载就绪（供启用与管理调用复用，不另建宿主）。
+    pub async fn ensureLoaded(&self, id: &str, conf: &Value) -> Result<ReadyPlugin, (u16, String)> {
+        if !validId(id) {
+            return Err((400, "工具名称无效".into()));
+        }
+        let mut slots = self.slots.lock().await;
+        let files = ScopedFiles::openUnleased(&self.config.installDir)
+            .map_err(|_| (503, "插件目录不可用".into()))?;
+        let wanted = scan(&files);
+        let Some(&stamp) = wanted.get(id) else {
+            return Err((404, "工具不存在".into()));
+        };
+        let Some(product) = self.installed(id) else {
+            return Err((403, "工具已禁用或未安装".into()));
+        };
+        let key = instanceKey(id, None);
+        let stale = slots
+            .get(&key)
+            .is_some_and(|s| s.stamp != stamp || s.product != product);
+        if stale {
+            self.unloadSlot(&mut slots, &key).await;
+        }
+        if !slots.contains_key(&key) {
+            let slot = Slot {
+                id: id.to_owned(),
+                account: None,
+                stamp,
+                product: product.clone(),
+                state: self.load(&files, id, &key, stamp, product).await,
+            };
+            slots.insert(key.clone(), slot);
+        }
+        let loaded = match &slots[&key].state {
+            SlotState::Ready(loaded) => loaded.clone(),
+            SlotState::Failed(message) => return Err((400, message.clone())),
+            SlotState::Skipped => return Err((400, "工具发行身份不匹配，无法在原生宿主启动".into())),
+        };
+        drop(slots);
+        match self
+            .describe(&loaded, conf.pointer(&format!("/toolConfigs/{id}")))
+            .await
+        {
+            NativeState::Ready(ready) => Ok(*ready),
+            NativeState::Failed(message) => Err((400, message)),
+        }
+    }
+
+    /// 校验 v2 插件配置：运行中实例复用现有 QuickJS 句柄；未启用插件在隔离临时宿主内校验并立即回收。
+    pub async fn validateToolConfig(
+        &self,
+        id: &str,
+        config: Map<String, Value>,
+    ) -> Result<Map<String, Value>, (u16, String)> {
+        if !validId(id) {
+            return Err((400, "工具名称无效".into()));
+        }
+        let files = ScopedFiles::openUnleased(&self.config.installDir)
+            .map_err(|_| (404, "工具不存在".into()))?;
+        let bytes = files
+            .read(&format!("{id}.tool.js"), maxPluginFileBytes)
+            .map_err(|e| {
+                if e.code() == "ENOENT" {
+                    (404, "工具不存在".into())
+                } else {
+                    (400, format!("工具文件无法读取（{}）", e.code()))
+                }
+            })?;
+        let parsed = manifest::parse(id, &bytes).map_err(|m| (400, m))?;
+        let merged = manifest::config(&parsed.manifest, Some(&Value::Object(config)));
+
+        // 若全局实例已就绪且磁盘字节未变，直接复用现有句柄。
+        let revision = format!("{:x}", Sha256::digest(&bytes));
+        let liveHandle = self
+            .live
+            .read()
+            .get(&instanceKey(id, None))
+            .filter(|loaded| loaded.revision == revision && !loaded.handle.session().isRevoked())
+            .map(|loaded| loaded.handle.clone());
+        if let Some(handle) = liveHandle {
+            return handle
+                .validateConfig(merged, Cancellation::new())
+                .await
+                .map_err(|e| (400, e.message));
+        }
+
+        let host = PluginHost::new();
+        let instanceId = format!("validate-{id}-{}", uuid::Uuid::new_v4());
+        let handle = host
+            .load(
+                PluginSession {
+                    instanceId: instanceId.clone(),
+                    pluginId: id.to_owned(),
+                },
+                parsed.source,
+            )
+            .await
+            .map_err(|e| (400, e.message))?;
+        let outcome = handle
+            .validateConfig(merged, Cancellation::new())
+            .await
+            .map_err(|e| (400, e.message));
+        host.unload(&instanceId).await;
+        host.shutdown().await;
+        outcome
+    }
+
+    /// 宿主驱动的管理调用（`POST /api/tools/action`）：带宿主构造的受信上下文与配置修订号，
+    /// 不借用任何回合的 `Invocation`。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn manage(
+        &self,
+        id: &str,
+        conf: &Value,
+        configRevision: String,
+        action: &str,
+        input: Map<String, Value>,
+        context: TrustedContext,
+        cancel: CancellationToken,
+    ) -> Result<Value, (u16, String)> {
+        let ready = self.ensureLoaded(id, conf).await?;
+        self.verify(&ready.instanceId, ready.generation)
+            .map_err(|msg| (409, msg))?;
+        let callId = format!("manage-{}", uuid::Uuid::new_v4());
+        let invocation = self
+            .invocation(&ready, &context, &callId, CallKind::Manage, None)
+            .map_err(|e| (u16::try_from(e.status).unwrap_or(500), e.message))?;
+        let stop = Cancellation::new();
+        let run = ready.loaded.handle.manage(ManageRequest {
+            invocation: Arc::new(invocation),
+            config: (*ready.config).clone(),
+            configRevision,
+            action: action.to_owned(),
+            input,
+            callId,
+            cancel: stop.clone(),
+        });
+        tokio::pin!(run);
+        let mut stopped = false;
+        let outcome = loop {
+            tokio::select! {
+                res = &mut run => break res,
+                _ = cancel.cancelled(), if !stopped => {
+                    stop.cancel();
+                    stopped = true;
+                }
+            }
+        };
+        outcome.map_err(|e| {
+            let status = u16::try_from(e.status).unwrap_or(500);
+            (status, e.message)
+        })
     }
 
     /// 账号退出：撤销该账号名下的全部实例。

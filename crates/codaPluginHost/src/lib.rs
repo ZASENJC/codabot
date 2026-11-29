@@ -69,6 +69,17 @@ pub struct ExecuteRequest {
     pub onUpdate: Option<UpdateCallback>,
 }
 
+/// Per-call management inputs for `plugin.manage(action, input, signal, { config, configRevision })`.
+pub struct ManageRequest {
+    pub invocation: Arc<Invocation>,
+    pub config: Map<String, Value>,
+    pub configRevision: String,
+    pub action: String,
+    pub input: Map<String, Value>,
+    pub callId: String,
+    pub cancel: Cancellation,
+}
+
 #[derive(Clone)]
 pub struct PluginHandle {
     identity: PluginSession,
@@ -158,6 +169,21 @@ impl PluginHandle {
         let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
         let (tx, rx) = oneshot::channel();
         self.enqueue(WorkerCommand::Execute {
+            request,
+            deadline,
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    pub async fn manage(&self, request: ManageRequest) -> Result<Value> {
+        if self.worker.shutdown.isCancelled() || request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let cancel = request.cancel.clone();
+        let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::Manage {
             request,
             deadline,
             reply: tx,
