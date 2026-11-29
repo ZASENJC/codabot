@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use uuid::Uuid;
@@ -20,6 +21,8 @@ const lockWait: Duration = Duration::from_secs(10);
 /// 由 Rust 原生路由独占的顶层键：Bun 经 `/_control/settings/mutate` 不得直接 `set`/`delete`/`clear`，
 /// 避免绕过原生校验、设备保护或产生无锁读改写覆盖。
 const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
+/// N4-H2 开关开启时，额外由 Rust 原生路由独占的 MCP 顶层键，确保同一时刻只有一个写者、不允许半切。
+const mcpAdminKeys: &[&str] = &["mcpServers", "mcpBundles"];
 
 #[derive(Debug)]
 pub struct StoreError {
@@ -80,7 +83,7 @@ fn forbiddenSegment(segment: &str) -> bool {
         )
 }
 
-fn validateKeyPath(key: &str) -> Result<Vec<&str>, StoreError> {
+fn validateKeyPath(key: &str, mcpAdminOwned: bool) -> Result<Vec<&str>, StoreError> {
     if key.is_empty() || key.len() > 256 {
         return Err(StoreError::bad("设置键无效"));
     }
@@ -88,7 +91,9 @@ fn validateKeyPath(key: &str) -> Result<Vec<&str>, StoreError> {
     if parts.iter().any(|part| forbiddenSegment(part)) {
         return Err(StoreError::bad("设置键无效"));
     }
-    if nativeOwnedKeys.contains(&parts[0]) {
+    if nativeOwnedKeys.contains(&parts[0])
+        || (mcpAdminOwned && mcpAdminKeys.contains(&parts[0]))
+    {
         return Err(StoreError::forbidden(
             "该设置键由宿主独占，不能经过渡写通道修改",
         ));
@@ -164,6 +169,7 @@ pub(super) fn removeLegacyProvidersDir(data: &Path) -> Result<(), StoreError> {
 pub struct SettingsStore {
     data: PathBuf,
     key: PathKey,
+    mcpAdminOwned: AtomicBool,
 }
 
 impl SettingsStore {
@@ -172,7 +178,13 @@ impl SettingsStore {
         Ok(Self {
             key: PathKey::resolve(&canonical)?.joinParts(&[fileName]),
             data: canonical,
+            mcpAdminOwned: AtomicBool::new(false),
         })
+    }
+
+    /// N4-H2 开关开启时标记 `mcpServers` 与 `mcpBundles` 由原生管理路由独占写入，禁止 Bun 经过渡写通道修改。
+    pub fn setMcpAdminOwned(&self, owned: bool) {
+        self.mcpAdminOwned.store(owned, Ordering::Release);
     }
 
     pub fn dataDir(&self) -> &Path {
@@ -274,30 +286,35 @@ impl SettingsStore {
 
     /// 供 `/_control/settings/mutate` 调用：Bun 过渡期写入其他顶层键时全部经由此处。
     pub fn mutate(&self, op: MutateOp) -> Result<(), StoreError> {
+        let mcpOwned = self.mcpAdminOwned.load(Ordering::Acquire);
         match op {
             MutateOp::Set { entries } => {
                 for key in entries.keys() {
-                    validateKeyPath(key)?;
+                    validateKeyPath(key, mcpOwned)?;
                 }
                 self.update(|map| {
                     for (key, value) in entries {
-                        let parts = validateKeyPath(&key)?;
+                        let parts = validateKeyPath(&key, mcpOwned)?;
                         setPath(map, &parts, value);
                     }
                     Ok(())
                 })
             }
             MutateOp::Delete { key } => {
-                validateKeyPath(&key)?;
+                validateKeyPath(&key, mcpOwned)?;
                 self.update(|map| {
-                    let parts = validateKeyPath(&key)?;
+                    let parts = validateKeyPath(&key, mcpOwned)?;
                     deletePath(map, &parts);
                     Ok(())
                 })
             }
             MutateOp::Clear => self.update(|map| {
                 // `clear` 不得清除内部键或 Rust 原生路由独占的顶层键。
-                map.retain(|k, _| k == "__internal__" || nativeOwnedKeys.contains(&k.as_str()));
+                map.retain(|k, _| {
+                    k == "__internal__"
+                        || nativeOwnedKeys.contains(&k.as_str())
+                        || (mcpOwned && mcpAdminKeys.contains(&k.as_str()))
+                });
                 Ok(())
             }),
             MutateOp::CleanNodeMenu => {
