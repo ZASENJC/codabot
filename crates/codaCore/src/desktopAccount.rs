@@ -42,7 +42,10 @@ use zeroize::Zeroizing;
 pub use migration::deriveVaultProfile;
 pub(crate) use oidcAuthority::connectOrigin;
 pub use oidcAuthority::validateRootOrigin;
-pub use relayAgent::{RelayAgent, RelayAgentStatus, RelayConfigUpdate, RelayStartConfig};
+pub use relayAgent::{
+    RelayAgent, RelayAgentStatus, RelayConfigUpdate, RelayDirectConfig, RelayEvent, RelayHandler,
+    RelayStartConfig,
+};
 
 pub const clientId: &str = "codaDesktop";
 pub const serviceUnavailableMessage: &str = "服务暂时不可用，请稍后再试";

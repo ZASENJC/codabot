@@ -6,7 +6,23 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-pub(crate) const internalAuthHeader: HeaderName = HeaderName::from_static("x-coda-internal-auth");
+pub const internalAuthHeader: HeaderName = HeaderName::from_static("x-coda-internal-auth");
+pub const trustedSourceHeader: HeaderName = HeaderName::from_static("x-coda-trusted-source");
+pub const trustedScopeHeader: HeaderName = HeaderName::from_static("x-coda-trusted-scope");
+
+const internalIdentityHeaders: &[&str] = &[
+    "x-coda-lan-proxy-secret",
+    "x-coda-lan-conn-id",
+    "x-coda-lan-tag-device",
+    "x-coda-relay-secret",
+    "x-coda-relay-event",
+    "x-coda-relay-control",
+    "x-coda-vault-proxy-token",
+    "x-coda-native-source",
+    "x-coda-native-scope",
+    "x-coda-trusted-source",
+    "x-coda-trusted-scope",
+];
 const tauriWebviewOrigins: &[&str] = &[
     "tauri://localhost",
     "http://tauri.localhost",
@@ -119,20 +135,33 @@ pub fn validateRequest(
         return Err(StatusCode::BAD_REQUEST);
     }
     stripHopHeaders(headers, true)?;
-    // Always strip any caller-supplied internal auth header before injecting the host token.
+    stripInternalHeaders(headers);
+    Ok(validated)
+}
+
+fn stripInternalHeaders(headers: &mut HeaderMap) {
     headers.remove(internalAuthHeader);
-    for name in [
-        "x-coda-lan-proxy-secret",
-        "x-coda-lan-conn-id",
-        "x-coda-lan-tag-device",
-        "x-coda-relay-secret",
-        "x-coda-vault-proxy-token",
-        "x-coda-native-source",
-        "x-coda-native-scope",
-    ] {
+    for &name in internalIdentityHeaders {
         headers.remove(name);
     }
-    Ok(validated)
+}
+
+/// 已认证设备入站（直连配对 / 可信 LAN HTTPS / 云端接力）的公共请求清洗：
+/// 与公开回环入口共用同一套请求行校验、禁隧道、hop 头与内部身份头清理，确保外来头不能自行声明主人或本机身份。
+pub fn sanitizeDeviceRequest(req: &mut Request) -> Result<(), StatusCode> {
+    if req.method() == Method::CONNECT
+        || req.uri().authority().is_some()
+        || !req.uri().path().starts_with('/')
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let headers = req.headers_mut();
+    if headers.contains_key(header::UPGRADE) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    stripHopHeaders(headers, true)?;
+    stripInternalHeaders(headers);
+    Ok(())
 }
 
 pub(crate) fn statusResponse(status: StatusCode) -> Response {
@@ -150,7 +179,8 @@ pub fn mapResponse(
         return StatusCode::BAD_GATEWAY.into_response();
     }
     headers.remove(internalAuthHeader);
-    if let Some(location) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
+    if !servingOrigin.is_empty()
+        && let Some(location) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
         && let Some(suffix) = location.strip_prefix(servingOrigin)
         && (suffix.is_empty() || suffix.starts_with(['/', '?', '#']))
     {
@@ -159,9 +189,10 @@ pub fn mapResponse(
             format!("{publicOrigin}{suffix}").parse().unwrap(),
         );
     }
-    if headers
-        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-        .is_some_and(|v| v == servingOrigin)
+    if !servingOrigin.is_empty()
+        && headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_some_and(|v| v == servingOrigin)
     {
         let restored = matchedOrigin.unwrap_or(publicOrigin);
         if let Ok(value) = restored.parse() {

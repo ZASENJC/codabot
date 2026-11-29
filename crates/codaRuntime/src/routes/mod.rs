@@ -13,6 +13,7 @@ mod fetchModels;
 pub(crate) mod files;
 mod guard;
 mod lease;
+pub mod mobileLink;
 mod music;
 mod providers;
 mod relay;
@@ -44,6 +45,7 @@ use coda_core::{
 };
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
+pub use mobileLink::{NativeLink, NativeLinkConfig};
 pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
 pub use settings::{BunSettings, MutateOp, SettingsBackend, SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -162,6 +164,7 @@ pub struct Control {
     settingsBackend: Arc<dyn SettingsBackend>,
     mcpServer: Option<McpReconciler>,
     mcpClients: Option<Arc<McpClients>>,
+    mobileLink: Option<Arc<mobileLink::NativeLink>>,
     avatarQueue: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
@@ -183,6 +186,7 @@ impl Control {
         settingsBackend: Arc<dyn SettingsBackend>,
         mcpServer: Option<McpReconciler>,
         mcpClients: Option<Arc<McpClients>>,
+        mobileLink: Option<Arc<mobileLink::NativeLink>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             data,
@@ -196,6 +200,7 @@ impl Control {
             settingsBackend,
             mcpServer,
             mcpClients,
+            mobileLink,
             avatarQueue: Default::default(),
             lyrics: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
@@ -243,6 +248,8 @@ enum Route {
     Workbench(workbench::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
+    /// N4-I：配对、同账号接力与设备互联配置（仅 `CODA_N4_NATIVE_LINK=1` 开启时启用）。
+    MobileLink(mobileLink::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -294,6 +301,8 @@ impl Route {
                     Self::Update(op)
                 } else if let Some(op) = workbench::Op::lookup(method, other) {
                     Self::Workbench(op)
+                } else if let Some(op) = mobileLink::Op::lookup(method, other) {
+                    Self::MobileLink(op)
                 } else {
                     Self::Music(music::Op::lookup(method, other)?)
                 }
@@ -310,6 +319,7 @@ impl Route {
                 | Self::Desktop(_)
                 | Self::Update(_)
                 | Self::Workbench(_)
+                | Self::MobileLink(_)
         )
     }
     fn noStore(self) -> bool {
@@ -320,6 +330,7 @@ impl Route {
             Self::Update(_) => true,
             Self::Workbench(_) => false,
             Self::Settings(op) => op.noStore(),
+            Self::MobileLink(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -350,9 +361,17 @@ impl ControlRoutes {
         })
     }
 
+    fn lookup(&self, method: &Method, path: &str) -> Option<Route> {
+        let route = Route::lookup(method, path)?;
+        if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
+            return None;
+        }
+        Some(route)
+    }
+
     /// 经 Bun 转交已认证来源时，判断是否由原生处理。
     pub fn ownsForBun(&self, method: &Method, path: &str) -> bool {
-        Route::lookup(method, path).is_some() || self.dispatch.owns(method, path)
+        self.lookup(method, path).is_some() || self.dispatch.owns(method, path)
     }
 
     /// 来源由已认证的连接适配器给出；未接管的路径交给对话分派。
@@ -362,7 +381,7 @@ impl ControlRoutes {
         source: RequestSource,
         appPage: bool,
     ) -> Response {
-        match Route::lookup(request.method(), request.uri().path()) {
+        match self.lookup(request.method(), request.uri().path()) {
             Some(route) => self.serve(route, request, source, appPage).await,
             None => self.dispatch.handleVerified(request, source, appPage).await,
         }
@@ -582,6 +601,9 @@ impl ControlRoutes {
             Route::Settings(op) => {
                 settings::handle(op, control, caller, &*self.locale, &input).await
             }
+            Route::MobileLink(op) => {
+                mobileLink::handle(op, control, caller, &parts.headers, &input).await
+            }
             Route::Files(_)
             | Route::Music(_)
             | Route::Desktop(_)
@@ -660,14 +682,14 @@ impl NativeRoutes for ControlRoutes {
         self.inner.switching(acceptLanguage)
     }
     fn owns(&self, method: &Method, path: &str) -> bool {
-        Route::lookup(method, path).is_some() || self.inner.owns(method, path)
+        self.lookup(method, path).is_some() || self.inner.owns(method, path)
     }
     fn handle(
         &self,
         request: Request,
         origin: PageOrigin,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
-        match Route::lookup(request.method(), request.uri().path()) {
+        match self.lookup(request.method(), request.uri().path()) {
             Some(route) => {
                 Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
             }

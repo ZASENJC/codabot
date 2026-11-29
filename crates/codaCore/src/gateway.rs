@@ -28,8 +28,21 @@ mod guard;
 mod staticPage;
 use dispatch::Dispatch;
 pub use dispatch::{ExecutionDevice, NativeRoutes, PageOrigin};
-pub use guard::{ValidatedRequest, mapResponse, validateRequest};
-use guard::{internalAuthHeader, statusResponse, unavailableResponse};
+pub use guard::{
+    ValidatedRequest, internalAuthHeader, mapResponse, sanitizeDeviceRequest, trustedScopeHeader,
+    trustedSourceHeader, validateRequest,
+};
+use guard::{statusResponse, unavailableResponse};
+
+/// 断 Bun 期间为已认证入站提供随包静态资源（与公开回环网关共用白名单）。
+pub async fn serveStaticAsset(
+    root: std::path::PathBuf,
+    method: &Method,
+    path: &str,
+) -> Option<Response> {
+    let file = staticPage::asset(method, path)?;
+    Some(staticPage::serve(root, file, *method == Method::HEAD).await)
+}
 
 /// 将宿主已经授权的请求交给同进程路由；不监听端口，认证仍由被调用的 router 执行。
 pub async fn callLocal(router: Router, request: Request) -> Response {
