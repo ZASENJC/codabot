@@ -87,7 +87,7 @@ fn server(index: usize, key: Option<&str>, value: &Value) -> Result<Server, McpE
 }
 
 /// 接受 `mcpServers` 对象、配置数组或单个配置。返回的配置不带编号。
-pub(super) fn parse(source: &str) -> Result<Vec<Value>, McpError> {
+pub(crate) fn parse(source: &str) -> Result<Vec<Value>, McpError> {
     let parsed: Value = serde_json::from_str(source)
         .map_err(|_| McpError::invalid("请输入有效的 MCP JSON 配置"))?;
     let entries: Vec<(Option<&str>, &Value)> = match &parsed {

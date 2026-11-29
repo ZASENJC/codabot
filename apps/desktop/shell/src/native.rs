@@ -446,10 +446,19 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
+        // N4-H2 开发期开关：设 `CODA_N4_NATIVE_MCP_ADMIN=1` 时整组启用 MCP 管理、状态/技能、页面控制与浏览器路由；
+        // 正式安装版忽略该环境变量；开关打开时强制同时启用 N3-A 原生客户端并锁定 MCP 配置单一写者，不允许半切。
+        let nativeMcpAdmin = cfg!(debug_assertions)
+            && std::env::var(coda_runtime::routes::mcp::switchVariable)
+                .is_ok_and(|value| value == "1");
+        if nativeMcpAdmin {
+            settings.setMcpAdminOwned(true);
+        }
         // 只在开发构建读开关，正式安装版的环境变量不能把外部 MCP 切到未验收的路径。
-        let mcpClients = (cfg!(debug_assertions)
-            && std::env::var(coda_runtime::mcpClient::switchVariable)
-                .is_ok_and(|value| value == "1"))
+        let mcpClients = (nativeMcpAdmin
+            || (cfg!(debug_assertions)
+                && std::env::var(coda_runtime::mcpClient::switchVariable)
+                    .is_ok_and(|value| value == "1")))
         .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
         // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
         let nativePlugins = cfg!(debug_assertions)
@@ -639,6 +648,9 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
+        if nativeMcpAdmin {
+            controlCore.setNativeMcpAdmin(true);
+        }
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);

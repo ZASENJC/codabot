@@ -28,6 +28,7 @@ mod usage;
 mod workbench;
 mod settings;
 mod workspace;
+pub mod mcp;
 
 use crate::{
     desktop::Language,
@@ -186,6 +187,7 @@ pub struct Control {
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     audio: Arc<audio::AudioManager>,
+    nativeMcpAdmin: std::sync::atomic::AtomicBool,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -236,7 +238,22 @@ impl Control {
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             audio,
+            nativeMcpAdmin: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
+    pub fn setNativeMcpAdmin(&self, enabled: bool) {
+        self.nativeMcpAdmin.store(
+            enabled && self.mcpClients.is_some(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    pub(crate) fn nativeMcpAdminEnabled(&self) -> bool {
+        self.nativeMcpAdmin
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self.mcpClients.is_some()
     }
 
     /// 配置日文歌词静态词典目录（由桌面外壳在启动时注入；未注入时回退 `CODA_LYRICS_ROOT` 环境变量）。
@@ -287,6 +304,8 @@ enum Route {
     Audio(audio::Op),
     /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
     Ai(ai::Op),
+    /// N4-H2：MCP 管理、状态/技能与页面控制（仅 `CODA_N4_NATIVE_MCP_ADMIN=1` 开启时启用）。
+    Mcp(mcp::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -351,7 +370,11 @@ impl Route {
                     if let Some(op) = audio::Op::lookup(method, other) {
                         return Some(Self::Audio(op));
                     }
-                    Self::Music(music::Op::lookup(method, other)?)
+                    if let Some(op) = music::Op::lookup(method, other) {
+                        Self::Music(op)
+                    } else {
+                        Self::Mcp(mcp::Op::lookup(method, other)?)
+                    }
                 }
             }
         })
@@ -372,6 +395,7 @@ impl Route {
                 | Self::Workbench(_)
                 | Self::MobileLink(_)
                 | Self::Ai(_)
+                | Self::Mcp(_)
         )
     }
     fn noStore(self) -> bool {
@@ -388,6 +412,7 @@ impl Route {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Audio(op) => op.noStore(),
             Self::Ai(op) => op.noStore(),
+            Self::Mcp(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -424,6 +449,9 @@ impl ControlRoutes {
             return None;
         }
         if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
+            return None;
+        }
+        if matches!(route, Route::Mcp(_)) && !self.control.nativeMcpAdminEnabled() {
             return None;
         }
         Some(route)
@@ -708,6 +736,7 @@ impl ControlRoutes {
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Audio(op) => audio::handle(op, control, caller, &input).await,
+            Route::Mcp(op) => mcp::handleServer(op, control, caller, &input).await,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(_) => Err(unavailable()),
             Route::Files(_)
