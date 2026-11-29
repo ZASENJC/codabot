@@ -42,7 +42,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use coda_contracts::HostCapabilities;
-use coda_core::storage::{FileKind, LockKind, PathKey, ScopedFiles, WriteGuard, WriteQueue};
+use coda_core::storage::{FileKind, ScopedFiles};
 use coda_kernel::embedded::CancellationToken;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -55,7 +55,6 @@ use std::{
 };
 use uuid::Uuid;
 
-const lockWait: Duration = Duration::from_secs(10);
 const maxBase64SourceBytes: usize = maxArtifactBytes.div_ceil(3) * 4 + 16;
 const v1RetiredHint: &str = "此插件使用 v1，已停用；请用插件构建器重建为 v2";
 
@@ -75,34 +74,6 @@ fn requireToolName(input: &Map<String, Value>) -> Result<String, Fail> {
         return Err(invalidField("name"));
     }
     Ok(name.to_owned())
-}
-
-fn lockToolPaths(dataRoot: &Path, name: &str) -> Result<WriteGuard, Fail> {
-    let mut keys = Vec::new();
-    for folder in ["toolsV2", "tools"] {
-        let dir = dataRoot.join(folder);
-        if dir.is_dir()
-            && let Ok(canon) = dunce::canonicalize(&dir)
-            && let Ok(base) = PathKey::resolve(&canon)
-        {
-            keys.push(base.joinParts(&[&format!("{name}.tool.js")]));
-        }
-    }
-    if keys.is_empty() {
-        let dir = dataRoot.join("toolsV2");
-        fs::create_dir_all(&dir).map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "无法访问工具目录"))?;
-        let canon = dunce::canonicalize(&dir)
-            .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "无法解析工具目录"))?;
-        keys.push(
-            PathKey::resolve(&canon)
-                .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-                .joinParts(&[&format!("{name}.tool.js")]),
-        );
-    }
-    let scope = Uuid::new_v4().to_string();
-    WriteQueue::global()
-        .acquireLocal(&keys, LockKind::Write, false, Some(&scope), Some(lockWait))
-        .map_err(|e| fail(StatusCode::CONFLICT, format!("工具正被占用：{e}")))
 }
 
 fn toolIsDisabled(dataRoot: &Path, name: &str) -> Result<bool, Fail> {
@@ -611,7 +582,6 @@ pub(super) async fn handleAction(
     }
 
     let runtime = pluginRuntime(control)?;
-    let _lock = lockToolPaths(&control.data, &name)?;
 
     if toolIsDisabled(&control.data, &name)? {
         if name == "fishPet" && action == "status" {
@@ -858,7 +828,6 @@ pub(super) async fn handleSave(
     }
 
     let runtime = pluginRuntime(control)?;
-    let _lock = lockToolPaths(&control.data, &name)?;
 
     let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
         return Err(notFound("工具不存在"));
@@ -1013,7 +982,6 @@ pub(super) async fn handleSetEnabled(
     requireLocal(caller, "请在桌面端或服务器本机管理工具")?;
 
     let runtime = pluginRuntime(control)?;
-    let _lock = lockToolPaths(&control.data, &name)?;
 
     // 旧 v1 非内置插件拒绝启用。
     if *enabled
