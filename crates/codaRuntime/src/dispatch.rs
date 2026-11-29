@@ -38,6 +38,15 @@ pub struct RequestContext {
     locale: Arc<dyn LocaleService>,
 }
 impl RequestContext {
+    pub(crate) fn local(lease: Option<String>, locale: Arc<dyn LocaleService>) -> Self {
+        Self {
+            source: RequestSource::Local,
+            localOwner: true,
+            lease,
+            language: None,
+            locale,
+        }
+    }
     pub fn translate(&self, text: &str) -> String {
         self.locale
             .translate(self.language.as_deref().unwrap_or_default(), text)

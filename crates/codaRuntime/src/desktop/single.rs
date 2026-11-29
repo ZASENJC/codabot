@@ -238,6 +238,10 @@ impl TemporaryDriver for DesktopHost {
             allowedTools: None,
             collab: None,
             plugins: self.plugins.clone(),
+            pageControl: None,
+            resolveDirectory: None,
+            checkWorkbench: None,
+            pinnedWorkPage: None,
         };
         let clients = s
             .declarations

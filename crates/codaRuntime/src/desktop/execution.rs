@@ -43,11 +43,19 @@ impl CardSink for Emitter {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct McpCanvasBinding {
+    pub info: Value,
+    pub caller: Arc<dyn crate::bridge::CanvasCaller>,
+    pub pinned: (String, Uuid),
+}
+
 pub(super) struct Execution {
     pub(super) host: DesktopHost,
     pub(super) workspace: PathBuf,
     pub(super) file: String,
     pub(super) directHistory: Mutex<Option<Arc<Mutex<History>>>>,
+    pub(super) mcpCanvas: Mutex<Option<McpCanvasBinding>>,
     recorded: Arc<Mutex<Option<Uuid>>>,
     inherited: OnceLock<(super::resources::Resources, Option<String>)>,
     own: Weak<Self>,
@@ -66,6 +74,7 @@ impl Execution {
             workspace,
             file,
             directHistory: Default::default(),
+            mcpCanvas: Default::default(),
             recorded: Default::default(),
             inherited: OnceLock::new(),
             own: w.clone(),
@@ -77,6 +86,12 @@ impl Execution {
             childFile: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
         })
+    }
+    pub(super) fn setSink(&self, tx: mpsc::Sender<Value>) {
+        let _ = self.sink.set(tx);
+    }
+    pub(super) fn setInherited(&self, resources: super::resources::Resources) {
+        let _ = self.inherited.set((resources, None));
     }
     pub(super) fn sameSource(&self, source: &RequestSource) -> bool {
         self.pages
@@ -190,6 +205,11 @@ impl Execution {
             Leases::assertWrite(&cwd, context.lease.as_deref()).map_err(|e| e.to_string())?;
             Ok(cwd.to_string_lossy().into_owned())
         });
+        let mcpCaller = self
+            .mcpCanvas
+            .lock()
+            .as_ref()
+            .map(|b| b.caller.clone());
         let channels = Arc::new(PageInteractions {
             question: profile.hasQuestion().then(|| {
                 Arc::new(QuestionChannel::new(
@@ -201,7 +221,8 @@ impl Execution {
                     signals.cancelled.clone(),
                 ))
             }),
-            canvas: profile.hasCanvas().then(|| page(PageKind::Canvas)),
+            canvas: (profile.hasCanvas() && mcpCaller.is_none()).then(|| page(PageKind::Canvas)),
+            canvasCaller: profile.hasCanvas().then_some(mcpCaller).flatten(),
             workbench: profile
                 .hasWorkbenchBridge()
                 .then(|| (page(PageKind::Workbench), authorize)),
@@ -228,6 +249,7 @@ impl Execution {
             .map(str::to_owned)
             .unwrap_or_else(|| history.id().to_owned());
         let childExec = Self::new(self.host.clone(), self.workspace.clone(), file);
+        *childExec.mcpCanvas.lock() = self.mcpCanvas.lock().clone();
         let inherited = self.inherited.get().context("委派缺少父权限")?.clone();
         let mut inherited = inherited;
         if inherited.1.is_none() {
@@ -299,7 +321,7 @@ impl Execution {
         ))
     }
     #[allow(clippy::too_many_arguments)]
-    async fn drive(
+    pub(super) async fn drive(
         &self,
         ctx: &RequestContext,
         signals: TurnSignals,
@@ -347,9 +369,33 @@ impl Execution {
         let (resource, botFile) = if let Some(inherited) = self.inherited.get() {
             inherited.clone()
         } else {
-            let r = self
+            let mut r = self
                 .host
                 .resources(ctx, &self.workspace, &history, req, &policy, isChild)?;
+            if req.is_none()
+                && self.mcpCanvas.lock().is_some()
+                && r.profile.workbench() != crate::profile::Workbench::Missing
+                && let crate::profile::Entry::Work {
+                    device,
+                    localClient,
+                    child,
+                    mut bridges,
+                } = r.profile.entry().clone()
+            {
+                bridges.canvas = true;
+                bridges.question = false;
+                r.profile = crate::profile::Profile::new(
+                    crate::profile::Platform::Desktop,
+                    crate::profile::Entry::Work {
+                        device,
+                        localClient,
+                        child,
+                        bridges,
+                    },
+                    r.profile.workbench(),
+                    r.profile.ownerMemory(),
+                );
+            }
             let f = req
                 .filter(|r| r.entry == Entry::Bot)
                 .and_then(|r| r.input.sessionFile.clone());
@@ -364,7 +410,7 @@ impl Execution {
             modelId.into(),
             thinking.map(str::to_owned),
         ));
-        let base = Delegation::work(
+        let mut base = Delegation::work(
             self.workspace.to_string_lossy().into_owned(),
             directory,
             self.file.clone(),
@@ -372,6 +418,9 @@ impl Execution {
             vec![],
             children.clone(),
         );
+        if self.host.pageControl.is_some() {
+            base = base.withTeams(crate::registry::teams::listEnabledTeams(&self.host.data));
+        }
         let delegated = if let Some(c) = &child {
             c.routing.clone().withHost(children)
         } else if isChild {
@@ -435,6 +484,25 @@ impl Execution {
                 }
                 value
             });
+        let (mcpCanvasInfo, mcpPinned) = self
+            .mcpCanvas
+            .lock()
+            .as_ref()
+            .map(|b| (Some(b.info.clone()), Some(b.pinned.clone())))
+            .unwrap_or((None, None));
+        let resolveDirectory = {
+            let host = self.host.clone();
+            let context = ctx.clone();
+            Arc::new(move |dir: &str| {
+                host.resolveWorkspace(&context, dir)
+                    .map_err(|e| e.message)
+            }) as Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>
+        };
+        let checkWorkbench = {
+            let host = self.host.clone();
+            Arc::new(move || host.workbench())
+                as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
+        };
         let catalog = catalog::open(
             catalog::CatalogInput {
                 data: self.host.data.clone(),
@@ -454,8 +522,10 @@ impl Execution {
                 model: model.clone(),
                 policy: policy.clone(),
                 pages,
-                canvas: req.and_then(|r| r.input.canvas.clone()),
-                connectionId: None,
+                canvas: req
+                    .and_then(|r| r.input.canvas.clone())
+                    .or(mcpCanvasInfo),
+                connectionId: mcpPinned.as_ref().map(|(id, _)| id.clone()),
                 ownerWords: words,
                 loadedGroups: groups,
                 delegation: Some(Arc::new(delegated.clone())),
@@ -463,6 +533,10 @@ impl Execution {
                 collab,
                 mcp: self.host.mcp.clone(),
                 plugins: self.host.plugins.clone(),
+                pageControl: self.host.pageControl.clone(),
+                resolveDirectory: Some(resolveDirectory),
+                checkWorkbench: Some(checkWorkbench),
+                pinnedWorkPage: mcpPinned,
             },
             &signals.cancelled,
         )

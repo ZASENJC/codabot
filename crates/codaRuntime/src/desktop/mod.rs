@@ -1,6 +1,6 @@
 //! 桌面组合根。公开入口、私有后台投递与回合查询共享同一个宿主注册表。
 #![allow(non_snake_case, non_upper_case_globals)]
-mod catalog;
+pub(crate) mod catalog;
 mod children;
 mod direct;
 mod execution;
@@ -8,6 +8,7 @@ mod history;
 mod inputs;
 mod locale;
 pub(crate) use locale::Language;
+mod mcpRun;
 pub mod memory;
 pub(crate) mod model;
 pub(crate) mod reads;
@@ -59,6 +60,7 @@ pub struct DesktopHost {
     memory: Arc<crate::memory::MemoryStore>,
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
+    pageControl: Option<Arc<crate::registry::control::PageControl>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,6 +76,37 @@ pub fn routes(
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
 ) -> Result<Arc<NativeDispatch>> {
+    let (dispatch, _) = routesWithRegistry(
+        data,
+        bots,
+        model,
+        bridge,
+        bundleTools,
+        protectedRoots,
+        appVersion,
+        memory,
+        mcp,
+        plugins,
+        None,
+    )?;
+    Ok(dispatch)
+}
+
+/// N3-C：装配桌面组合根并返回共享的 `DesktopHost`，供原生对外 `/mcp` 复用同一套回合与工具注册。
+#[allow(clippy::too_many_arguments)]
+pub fn routesWithRegistry(
+    data: PathBuf,
+    bots: PathBuf,
+    model: Option<ModelAuthority>,
+    bridge: Arc<ToolBridge>,
+    bundleTools: Option<PathBuf>,
+    protectedRoots: Vec<PathBuf>,
+    appVersion: String,
+    memory: Arc<crate::memory::MemoryStore>,
+    mcp: Option<Arc<crate::mcpClient::McpClients>>,
+    plugins: Option<Arc<crate::plugins::PluginRuntime>>,
+    pageControl: Option<Arc<crate::registry::control::PageControl>>,
+) -> Result<(Arc<NativeDispatch>, Arc<DesktopHost>)> {
     ensure!(
         data.is_absolute() && bots.is_absolute(),
         "宿主数据根必须是绝对目录"
@@ -89,6 +122,7 @@ pub fn routes(
         memory,
         mcp,
         plugins,
+        pageControl,
         interactions: Interactions::new(),
         runs: Default::default(),
         sessionClient: Uuid::new_v4().to_string(),
@@ -98,11 +132,12 @@ pub fn routes(
         data,
         host.clone(),
     )));
-    Ok(Arc::new(
+    let dispatch = Arc::new(
         NativeDispatch::new(turns, single, Arc::new(locale::Language))
             .withManagement(host.clone())
-            .withReads(host),
-    ))
+            .withReads(host.clone()),
+    );
+    Ok((dispatch, host))
 }
 
 fn turnError(error: impl Into<anyhow::Error>) -> TurnError {

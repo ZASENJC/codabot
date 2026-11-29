@@ -81,6 +81,8 @@ pub struct Native {
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
     pub mobileLink: Option<Arc<NativeLink>>,
+    /// N3-C 开发期开关：设 `CODA_N3_NATIVE_REGISTRY=1` 时启用原生工具注册、页面控制与对外 MCP 原生来源。
+    pub nativeRegistry: bool,
 }
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
@@ -473,26 +475,67 @@ impl Native {
         });
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
         let workbenchSource = resolveWorkbenchSource();
-        let routes = coda_runtime::desktop::routes(
+        // N3-C 开发期开关：缺省仍走原有路径，正式安装版忽略该环境变量。
+        let nativeRegistry = cfg!(debug_assertions)
+            && std::env::var(coda_runtime::registry::switchVariable)
+                .is_ok_and(|value| value == "1");
+        let pageControl = nativeRegistry.then(coda_runtime::registry::control::PageControl::new);
+        let (routes, desktopHost) = coda_runtime::desktop::routesWithRegistry(
             roots.data.clone(),
             roots.bots.clone(),
             model,
-            toolBridge,
+            toolBridge.clone(),
             Some(assets.join("tools")),
-            protected,
+            protected.clone(),
             appVersion.clone(),
             memory.clone(),
             mcpClients.clone(),
             plugins.clone(),
+            pageControl.clone(),
         )
         .map_err(io::Error::other)?;
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
             &roots.data,
         )));
-        // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`。
+        // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`；N3-C 开启时直接用原生注册取代 `BunSource`。
         let nativeMcp = cfg!(debug_assertions)
             && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
-        let mcp = if nativeMcp {
+        let mcp = if let Some(control) = pageControl {
+            let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
+                roots.data.clone(),
+                roots.bots.clone(),
+                Some(assets.join("tools")),
+                protected,
+                control.clone(),
+                toolBridge,
+                plugins.clone(),
+                desktopHost,
+            );
+            let stdioCommand = layout
+                .bun
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "bun".into());
+            let stdioEntry = Some((
+                stdioCommand,
+                if cfg!(debug_assertions) {
+                    layout.install.join("packages/mcp/src/stdio.ts")
+                } else {
+                    assets.join("mcp/stdio.js")
+                },
+            ));
+            let selected = device.clone();
+            let host = McpHost::startWithSource(
+                tauri::async_runtime::handle().inner(),
+                roots.data.clone(),
+                source,
+                control,
+                stdioEntry,
+                move || *selected.read() == ExecutionDevice::Local,
+            )
+            .map_err(io::Error::other)?;
+            Some(Arc::new(host))
+        } else if nativeMcp {
             let selected = device.clone();
             let host = McpHost::start(
                 tauri::async_runtime::handle().inner(),
@@ -617,6 +660,7 @@ impl Native {
             mcpClients,
             plugins,
             mobileLink,
+            nativeRegistry,
         })
     }
 

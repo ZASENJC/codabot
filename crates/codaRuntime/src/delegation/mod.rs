@@ -24,6 +24,7 @@ pub struct Delegation {
     file: String,
     pub model: Value,
     tools: Vec<String>,
+    teams: Vec<Value>,
     host: Arc<dyn DelegationHost>,
     child: Option<WorkChild>,
     member: Option<MemberRoute>,
@@ -70,6 +71,12 @@ impl Delegation {
             ..self.clone()
         }
     }
+    pub fn withTeams(&self, teams: Vec<Value>) -> Self {
+        Self {
+            teams,
+            ..self.clone()
+        }
+    }
     pub fn withHost(&self, host: Arc<dyn DelegationHost>) -> Self {
         Self {
             host,
@@ -90,6 +97,7 @@ impl Delegation {
             file,
             model,
             tools,
+            teams: vec![],
             host,
             child: None,
             member: None,

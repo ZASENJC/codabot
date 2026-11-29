@@ -90,7 +90,7 @@ impl Generation {
                 && (!profile.hasQuestion()
                     || (interactions.question.is_none() && interactions.singleQuestion.is_none()))
             || !binding["canvas"].is_null()
-                && (!profile.hasCanvas() || interactions.canvas.is_none())
+                && (!profile.hasCanvas() || !interactions.hasCanvas())
             || binding["documents"] == true
                 && (!profile.hasWorkbenchBridge() || interactions.workbench.is_none())
             || profile.chatOnly()
