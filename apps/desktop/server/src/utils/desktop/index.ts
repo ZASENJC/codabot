@@ -2,6 +2,7 @@ import type { Request } from "express";
 import conf from "@/utils/conf";
 import type { DesktopRuntime, desktopUpdateAttempt, updateSnapshot } from "@coda/contracts/desktop";
 import { fetchVerifiedRelease, type verifiedRelease } from "./updateRelease";
+import { isValidUpdateUrl } from "@coda/contracts/settingsSave";
 
 const updateRuntimeId = crypto.randomUUID();
 const compareVersions = (left: string, right: string) => Bun.semver.order(left.replace("-dev.", "-0."), right.replace("-dev.", "-0."));
@@ -71,11 +72,8 @@ interface DesktopState {
   release?: verifiedRelease;
 }
 
-export function isValidUpdateUrl(value: unknown): value is string {
-  if (typeof value !== "string" || !value || value.length > 2048 || value.trim() !== value || !URL.canParse(value)) return false;
-  const url = new URL(value);
-  return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password && !url.search && !url.hash;
-}
+// 与设置保存的请求结构共用同一份判定。
+export { isValidUpdateUrl };
 
 function configuredUrl(value: string | undefined) {
   const url = value?.trim();
