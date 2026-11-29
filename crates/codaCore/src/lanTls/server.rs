@@ -4,7 +4,7 @@
 
 use super::{LanTlsError, LanTlsProfile, LanTlsPublicCert};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response, StatusCode, Uri,
     body::Incoming,
@@ -22,8 +22,11 @@ use rustls::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    fmt, io,
+    fmt,
+    future::Future,
+    io,
     net::{Ipv4Addr, SocketAddr},
+    pin::Pin,
     sync::{
         Arc, Mutex as StdMutex, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -52,7 +55,7 @@ const headerRelaySecret: &str = "x-coda-relay-secret";
 const headerRelayEvent: &str = "x-coda-relay-event";
 const headerLanTagDevice: &str = "x-coda-lan-tag-device";
 
-type ProxyBody = BoxBody<Bytes, io::Error>;
+type ProxyBody = UnsyncBoxBody<Bytes, io::Error>;
 
 pub(crate) struct DynamicCertResolver {
     key: RwLock<Arc<CertifiedKey>>,
@@ -123,19 +126,55 @@ impl Drop for ConnectionCleanupGuard {
     }
 }
 
+/// 允许进程内处理器为当前 TLS 连接打上设备标签，用于撤销设备或重配对时立即中止在途连接。
+#[derive(Clone)]
+pub struct ConnectionTagHandle {
+    tags: Arc<StdMutex<HashSet<String>>>,
+}
+
+impl ConnectionTagHandle {
+    pub fn tag(&self, raw: &str) {
+        let trimmed = raw.trim();
+        if !isValidDeviceTag(trimmed) {
+            return;
+        }
+        if let Ok(mut set) = self.tags.lock()
+            && (set.contains(trimmed) || set.len() < maxTagsPerConnection)
+        {
+            set.insert(trimmed.to_owned());
+        }
+    }
+}
+
+/// Rust 进程内终结 TLS 后的入站处理器（替代反代给 Bun 的 loopback 链路）。
+pub trait LanInboundHandler: Send + Sync {
+    fn handle(
+        &self,
+        request: axum::extract::Request,
+        connTags: ConnectionTagHandle,
+    ) -> Pin<Box<dyn Future<Output = axum::response::Response> + Send + '_>>;
+}
+
+pub(crate) enum ListenerTarget {
+    UpstreamProxy {
+        upstreamPort: u16,
+        lanProxySecret: Zeroizing<String>,
+    },
+    InProcess(Arc<dyn LanInboundHandler>),
+}
+
 pub(crate) struct ListenerStartConfig {
     pub profile: LanTlsProfile,
     pub preferredPort: u16,
     pub allowFallbackPort: bool,
-    pub upstreamPort: u16,
-    pub lanProxySecret: Zeroizing<String>,
+    pub target: ListenerTarget,
     pub publicCert: LanTlsPublicCert,
     pub certifiedKey: Arc<CertifiedKey>,
 }
 
 pub(crate) struct RunningListener {
     pub port: u16,
-    pub upstreamPort: u16,
+    pub upstreamPort: Option<u16>,
     pub cert: LanTlsPublicCert,
     resolver: Arc<DynamicCertResolver>,
     acceptAbort: AbortHandle,
@@ -193,15 +232,24 @@ impl RunningListener {
 pub(crate) async fn startListener(
     config: ListenerStartConfig,
 ) -> Result<RunningListener, LanTlsError> {
-    if config.upstreamPort == 0 {
-        return Err(LanTlsError::badRequest("上游本地端口无效"));
-    }
-    if config.lanProxySecret.is_empty()
-        || config.lanProxySecret.len() > 256
-        || !config.lanProxySecret.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err(LanTlsError::badRequest("局域网代理密钥格式无效"));
-    }
+    let upstreamPort = match &config.target {
+        ListenerTarget::UpstreamProxy {
+            upstreamPort,
+            lanProxySecret,
+        } => {
+            if *upstreamPort == 0 {
+                return Err(LanTlsError::badRequest("上游本地端口无效"));
+            }
+            if lanProxySecret.is_empty()
+                || lanProxySecret.len() > 256
+                || !lanProxySecret.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return Err(LanTlsError::badRequest("局域网代理密钥格式无效"));
+            }
+            Some(*upstreamPort)
+        }
+        ListenerTarget::InProcess(_) => None,
+    };
     if matches!(config.profile, LanTlsProfile::Direct) && config.preferredPort == 0 {
         return Err(LanTlsError::badRequest("直连模式必须指定固定监听端口"));
     }
@@ -229,8 +277,7 @@ pub(crate) async fn startListener(
     let semaphore = Arc::new(Semaphore::new(maxActiveConnections));
     let connections: Arc<StdMutex<HashMap<String, ActiveConnection>>> =
         Arc::new(StdMutex::new(HashMap::new()));
-    let proxySecret = Arc::new(config.lanProxySecret);
-    let upstreamPort = config.upstreamPort;
+    let sharedTarget = Arc::new(config.target);
 
     let connectionsForAccept = Arc::clone(&connections);
     let acceptTask = tokio::spawn(async move {
@@ -251,7 +298,7 @@ pub(crate) async fn startListener(
 
             let acceptor = acceptor.clone();
             let connections = Arc::clone(&connectionsForAccept);
-            let proxySecret = Arc::clone(&proxySecret);
+            let sharedTarget = Arc::clone(&sharedTarget);
             let connId = Uuid::new_v4().to_string();
             let closed = Arc::new(AtomicBool::new(false));
             let tags = Arc::new(StdMutex::new(HashSet::<String>::new()));
@@ -281,21 +328,30 @@ pub(crate) async fn startListener(
                 let io = TokioIo::new(tlsStream);
                 let service = service_fn(move |req: Request<Incoming>| {
                     let connId = connIdTask.clone();
-                    let proxySecret = Arc::clone(&proxySecret);
+                    let target = Arc::clone(&sharedTarget);
                     let tags = Arc::clone(&tagsTask);
                     let upstreamDrivers = Arc::clone(&driversTask);
                     async move {
-                        Ok::<Response<ProxyBody>, std::convert::Infallible>(
-                            proxyInboundRequest(
-                                req,
+                        let resp = match target.as_ref() {
+                            ListenerTarget::UpstreamProxy {
                                 upstreamPort,
-                                &proxySecret,
-                                &connId,
-                                tags,
-                                upstreamDrivers,
-                            )
-                            .await,
-                        )
+                                lanProxySecret,
+                            } => {
+                                proxyInboundRequest(
+                                    req,
+                                    *upstreamPort,
+                                    lanProxySecret,
+                                    &connId,
+                                    tags,
+                                    upstreamDrivers,
+                                )
+                                .await
+                            }
+                            ListenerTarget::InProcess(handler) => {
+                                serveInProcessRequest(req, handler.as_ref(), tags).await
+                            }
+                        };
+                        Ok::<Response<ProxyBody>, std::convert::Infallible>(resp)
                     }
                 });
 
@@ -360,7 +416,7 @@ fn staticResponse(status: StatusCode, body: &'static str) -> Response<ProxyBody>
     let mut resp = Response::new(
         Full::new(Bytes::from_static(body.as_bytes()))
             .map_err(|never| match never {})
-            .boxed(),
+            .boxed_unsync(),
     );
     *resp.status_mut() = status;
     resp.headers_mut().insert(
@@ -426,11 +482,7 @@ fn isValidDeviceTag(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-fn sanitizeInboundHeaders(
-    headers: &mut hyper::HeaderMap,
-    proxySecret: &str,
-    connId: &str,
-) -> Result<(), ()> {
+fn stripExternalControlHeaders(headers: &mut hyper::HeaderMap) {
     headers.remove(headerLanProxySecret);
     headers.remove(headerLanConnId);
     headers.remove(headerRelaySecret);
@@ -458,12 +510,46 @@ fn sanitizeInboundHeaders(
             headers.insert(header::CONNECTION, val);
         }
     }
+}
+
+fn sanitizeInboundHeaders(
+    headers: &mut hyper::HeaderMap,
+    proxySecret: &str,
+    connId: &str,
+) -> Result<(), ()> {
+    stripExternalControlHeaders(headers);
 
     let secretVal = HeaderValue::from_str(proxySecret).map_err(|_| ())?;
     let connVal = HeaderValue::from_str(connId).map_err(|_| ())?;
     headers.insert(HeaderName::from_static(headerLanProxySecret), secretVal);
     headers.insert(HeaderName::from_static(headerLanConnId), connVal);
     Ok(())
+}
+
+async fn serveInProcessRequest(
+    mut req: Request<Incoming>,
+    handler: &dyn LanInboundHandler,
+    tags: Arc<StdMutex<HashSet<String>>>,
+) -> Response<ProxyBody> {
+    if isBlockedInternalPath(req.uri().path()) {
+        return staticResponse(StatusCode::NOT_FOUND, "Not Found");
+    }
+
+    stripExternalControlHeaders(req.headers_mut());
+
+    let pathAndQuery = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let Ok(normalizedUri) = pathAndQuery.parse::<Uri>() else {
+        return staticResponse(StatusCode::BAD_REQUEST, "Invalid Request URI");
+    };
+    *req.uri_mut() = normalizedUri;
+
+    let axumReq = req.map(axum::body::Body::new);
+    let resp = handler.handle(axumReq, ConnectionTagHandle { tags }).await;
+    resp.map(|body| body.map_err(io::Error::other).boxed_unsync())
 }
 
 async fn proxyInboundRequest(
@@ -545,5 +631,5 @@ async fn proxyInboundRequest(
         }
     }
 
-    upstreamResp.map(|body| body.map_err(io::Error::other).boxed())
+    upstreamResp.map(|body| body.map_err(io::Error::other).boxed_unsync())
 }

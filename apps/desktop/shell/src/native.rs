@@ -12,6 +12,7 @@ use coda_core::{desktopAccount::DesktopAccountConfig, supervisor::runtime::Gatew
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, RelayAgent},
     gateway::{ExecutionDevice, NativeRoutes},
+    lanTls::{self as lanTls, LanTlsManager},
     offlineProviders::OfflineProviderStore,
 };
 use coda_runtime::{
@@ -21,8 +22,8 @@ use coda_runtime::{
     plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
         BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, MutateOp,
-        RelayControlToken, SettingsStore, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
-        WorkbenchSource,
+        NativeLink, NativeLinkConfig, RelayControlToken, SettingsStore, Shell, UpdateFault,
+        UpdateProgressEvent, UpdateTarget, WorkbenchSource,
     },
 };
 use parking_lot::RwLock;
@@ -78,6 +79,8 @@ pub struct Native {
     pub plugins: Option<Arc<PluginRuntime>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
+    /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
+    pub mobileLink: Option<Arc<NativeLink>>,
 }
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
@@ -466,7 +469,7 @@ impl Native {
             toolBridge,
             Some(assets.join("tools")),
             protected,
-            appVersion,
+            appVersion.clone(),
             memory.clone(),
             mcpClients.clone(),
             plugins.clone(),
@@ -498,6 +501,35 @@ impl Native {
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
         let upstream = Arc::new(std::sync::OnceLock::new());
         let relayControl = RelayControlToken::default();
+        // N4-I 开发期开关：缺省配对、接力与 LAN TLS 数据面仍走现行路径，正式版忽略该环境变量。
+        let nativeLinkEnabled = cfg!(debug_assertions)
+            && std::env::var(coda_runtime::routes::mobileLink::switchVariable)
+                .is_ok_and(|value| value == "1");
+        let mobileLink = if nativeLinkEnabled {
+            let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
+                .map_err(|err| {
+                    io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code()))
+                })?;
+            let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
+            let hostRelayAgent = account.clone().map(|a| {
+                let agent = RelayAgent::new(a);
+                *relayAgent.lock() = Some(agent.clone());
+                agent
+            });
+            Some(NativeLink::new(NativeLinkConfig {
+                dataDir: roots.data.clone(),
+                appVersion,
+                settings: settings.clone(),
+                account: account.clone(),
+                lanTls: lanTlsManager,
+                relayAgent: hostRelayAgent,
+                upstream: upstream.clone(),
+                device: device.clone(),
+                staticRoot: assets.join("web"),
+            }))
+        } else {
+            None
+        };
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -521,6 +553,7 @@ impl Native {
             ),
             mcp.as_ref().map(|host| host.reconciler()),
             mcpClients.clone(),
+            mobileLink.clone(),
         );
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
             .ok()
@@ -536,6 +569,9 @@ impl Native {
             });
         controlCore.setLyricsRoot(lyricsRoot);
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
+        if let Some(ref link) = mobileLink {
+            link.attachControlRoutes(&control);
+        }
         let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
         let readyApp = app.clone();
         gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
@@ -548,6 +584,14 @@ impl Native {
                     }
                 })
         })?;
+        if let Some(ref link) = mobileLink
+            && *device.read() != ExecutionDevice::Remote
+        {
+            let link = link.clone();
+            tauri::async_runtime::spawn(async move {
+                link.startRuntime().await;
+            });
+        }
         Ok(Self {
             routes,
             control,
@@ -561,6 +605,7 @@ impl Native {
             mcp,
             mcpClients,
             plugins,
+            mobileLink,
         })
     }
 
@@ -618,6 +663,9 @@ async fn owns(State(s): State<Private>, Json(query): Json<Lookup>) -> Json<bool>
 }
 async fn switching(State(s): State<Private>) -> StatusCode {
     *s.native.device.write() = ExecutionDevice::Switching;
+    if let Some(ref link) = s.native.mobileLink {
+        link.suspendRuntime().await;
+    }
     StatusCode::NO_CONTENT
 }
 async fn background(

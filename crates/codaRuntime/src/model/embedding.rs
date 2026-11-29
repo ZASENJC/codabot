@@ -7,7 +7,7 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use coda_core::desktopAccount::{RelayAgent, proxy};
+use coda_core::desktopAccount::proxy;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -71,12 +71,8 @@ impl BoundModel {
             return Ok(Some(Arc::new(Unavailable(403, "账号与工程绑定不一致"))));
         }
         let token = Uuid::new_v4().to_string();
-        // 此 router 只在进程内发送下方固定请求；RelayAgent 不启动连接。
-        let router = proxy::router(
-            account.clone(),
-            RelayAgent::new(account.clone()),
-            Arc::new(token.clone().into()),
-        );
+        // 此 router 只在进程内发送下方固定请求，不挂载中继控制面。
+        let router = proxy::router(account.clone(), None, Arc::new(token.clone().into()));
         Ok(Some(Arc::new(AccountEmbedding {
             turn: self.clone(),
             modelId,

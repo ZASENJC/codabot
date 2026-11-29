@@ -972,6 +972,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.10.9",
  "similar",
+ "subtle",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.26.2",

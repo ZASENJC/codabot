@@ -88,16 +88,17 @@ struct RegisteredLanTarget {
 #[derive(Clone)]
 struct AccountProxyState {
     authority: Arc<DesktopAccountAuthority>,
-    relayAgent: Arc<RelayAgent>,
+    relayAgent: Option<Arc<RelayAgent>>,
     proxyToken: Arc<Zeroizing<String>>,
     lanTargets: Arc<Mutex<HashMap<String, RegisteredLanTarget>>>,
 }
 
-/// Build the `desktopAccount` + `relayAgent` control and proxy `Router` to be `.merge(...)`d
+/// Build the `desktopAccount` + optional `relayAgent` control and proxy `Router` to be `.merge(...)`d
 /// into the shared `OfflineProviderProxy` loopback server.
+/// When `relayAgent` is `None` (e.g. `CODA_N4_NATIVE_LINK=1`), `/_control/relay/*` routes are not exposed to Bun.
 pub fn router(
     authority: Arc<DesktopAccountAuthority>,
-    relayAgent: Arc<RelayAgent>,
+    relayAgent: Option<Arc<RelayAgent>>,
     proxyToken: Arc<Zeroizing<String>>,
 ) -> Router {
     let modelRoutes =
@@ -106,6 +107,7 @@ pub fn router(
     let modelRoutes = modelRoutes.merge(crate::modelProxy::cancelRouter(
         proxyToken.as_str().to_owned(),
     ));
+    let exposeRelayControl = relayAgent.is_some();
     let state = AccountProxyState {
         authority,
         relayAgent,
@@ -113,7 +115,7 @@ pub fn router(
         lanTargets: Arc::new(Mutex::new(HashMap::new())),
     };
 
-    Router::new()
+    let mut router = Router::new()
         // Private control plane: desktop account
         .route("/_control/account/status", get(handleAccountStatus))
         .route("/_control/account/start", post(handleAccountStart))
@@ -156,19 +158,23 @@ pub fn router(
         .route(
             "/_control/account/registerLanTarget",
             post(handleRegisterLanTarget),
-        )
+        );
+    if exposeRelayControl {
         // Private control plane: Rust RelayAgent
-        .route("/_control/relay/start", post(handleRelayStart))
-        .route("/_control/relay/stop", post(handleRelayStop))
-        .route(
-            "/_control/relay/updateConfig",
-            post(handleRelayUpdateConfig),
-        )
-        .route("/_control/relay/status", get(handleRelayStatus))
-        .route(
-            "/_control/relay/notifyAccountChange",
-            post(handleRelayNotifyAccountChange),
-        )
+        router = router
+            .route("/_control/relay/start", post(handleRelayStart))
+            .route("/_control/relay/stop", post(handleRelayStop))
+            .route(
+                "/_control/relay/updateConfig",
+                post(handleRelayUpdateConfig),
+            )
+            .route("/_control/relay/status", get(handleRelayStatus))
+            .route(
+                "/_control/relay/notifyAccountChange",
+                post(handleRelayNotifyAccountChange),
+            );
+    }
+    router
         // Trusted credentialed outbound proxies
         .route("/a/gateway/{mode}/{*tail}", any(handleGatewayProxy))
         .route("/a/workbench/{*tail}", any(handleWorkbenchProxy))
@@ -355,7 +361,9 @@ async fn handleAccountLogout(
     }
     let result = state.authority.logout().await;
     state.lanTargets.lock().await.clear();
-    state.relayAgent.notifyAccountChange().await;
+    if let Some(ref agent) = state.relayAgent {
+        agent.notifyAccountChange().await;
+    }
     match result {
         Ok(v) => okResponse(v),
         Err(err) => errorResponse(err),
@@ -725,11 +733,14 @@ async fn handleRelayStart(State(state): State<AccountProxyState>, req: Request) 
     if !verifyControlAuth(req.headers(), &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Some(ref agent) = state.relayAgent else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     let input: RelayStartConfig = match readControlJson(req).await {
         Ok(v) => v,
         Err(err) => return errorResponse(err),
     };
-    match state.relayAgent.start(input).await {
+    match agent.start(input).await {
         Ok(status) => okResponse(status),
         Err(err) => errorResponse(err),
     }
@@ -739,26 +750,35 @@ async fn handleRelayStop(State(state): State<AccountProxyState>, headers: Header
     if !verifyControlAuth(&headers, &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    state.relayAgent.stop().await;
-    okResponse(state.relayAgent.status().await)
+    let Some(ref agent) = state.relayAgent else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    agent.stop().await;
+    okResponse(agent.status().await)
 }
 
 async fn handleRelayUpdateConfig(State(state): State<AccountProxyState>, req: Request) -> Response {
     if !verifyControlAuth(req.headers(), &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Some(ref agent) = state.relayAgent else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     let input: RelayConfigUpdate = match readControlJson(req).await {
         Ok(v) => v,
         Err(err) => return errorResponse(err),
     };
-    okResponse(state.relayAgent.updateConfig(input).await)
+    okResponse(agent.updateConfig(input).await)
 }
 
 async fn handleRelayStatus(State(state): State<AccountProxyState>, headers: HeaderMap) -> Response {
     if !verifyControlAuth(&headers, &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    okResponse(state.relayAgent.status().await)
+    let Some(ref agent) = state.relayAgent else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    okResponse(agent.status().await)
 }
 
 async fn handleRelayNotifyAccountChange(
@@ -768,7 +788,10 @@ async fn handleRelayNotifyAccountChange(
     if !verifyControlAuth(&headers, &state.proxyToken) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    state.relayAgent.notifyAccountChange().await;
+    let Some(ref agent) = state.relayAgent else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    agent.notifyAccountChange().await;
     okResponse(json!({ "notified": true }))
 }
 

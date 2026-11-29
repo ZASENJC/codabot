@@ -131,6 +131,22 @@ pub(super) async fn handle(
             ("config", Value::Object(input.clone()))
         }
     };
+    if let Some(ref link) = control.mobileLink {
+        let value = match op {
+            Op::Status => link.cloudRelayStatus().await?,
+            Op::Config => {
+                let autoStart = input.get("autoStart").and_then(Value::as_bool);
+                let primaryWorkspace = input.get("primaryWorkspace").and_then(Value::as_bool);
+                let primaryDirectory = input
+                    .get("primaryDirectory")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                link.updateCloudRelayConfig(autoStart, primaryWorkspace, primaryDirectory)
+                    .await?
+            }
+        };
+        return Ok((value, "成功"));
+    }
     let value = control
         .relay
         .call(name, body, language)
