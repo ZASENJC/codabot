@@ -13,7 +13,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 
 const errorPage: &str = "chrome-error://chromewebdata/";
 const maxTabs: usize = 32;
@@ -219,10 +222,10 @@ impl Session {
         .map_err(|_| failure(504, "TIMEOUT", "等待页面超时"))?
     }
 
-    /// 结束进程树并删除 profile；可重复调用。
-    pub fn close(&self) {
+    /// 结束进程树并删除 profile（在阻塞线程上进行）；可重复调用。
+    pub fn close(&self) -> Option<JoinHandle<()>> {
         if self.isClosed() {
-            return;
+            return None;
         }
         self.published.send_modify(|state| state.status = "closed");
         self.lock().clearRefs();
@@ -233,7 +236,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        drop(process);
+        process?.reap()
     }
 
     pub fn current(&self) -> Result<Tab, HostFailure> {
@@ -541,7 +544,9 @@ impl Session {
                             let _ = session.activate(&next).await;
                         });
                     }
-                    Some(None) => self.close(),
+                    Some(None) => {
+                        self.close();
+                    }
                     None => {}
                 }
             }

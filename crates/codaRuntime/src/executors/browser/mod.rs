@@ -20,11 +20,12 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
+    time::Instant,
 };
 use tokio::sync::{Semaphore, watch};
 
 /// 同时存活的浏览器上限。
-// ACT: 每个会话独占一个浏览器进程；上限之外返回 429，需要时改为闲置回收。
+// ACT: 每个会话独占一个浏览器进程；满额时回收最久没用的空闲会话，没有闲置超时。
 const maxSessions: usize = 8;
 
 #[derive(Clone, Debug, Default)]
@@ -72,6 +73,54 @@ pub struct BrowserOwner {
 
 type Slot = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;
 
+struct Held {
+    slot: Slot,
+    used: Instant,
+}
+
+/// 画面订阅与人工输入的调用方；受限标记与工具调用的 `BrowserContext` 同义。
+#[derive(Clone, Debug)]
+pub struct BrowserViewer {
+    pub owner: BrowserOwner,
+    pub restricted: bool,
+    pub mobile: bool,
+}
+
+/// 工具调用、画面订阅与人工输入共用的准入检查。
+fn admit(restricted: bool, mobile: bool, ownerSessionId: &str) -> Result<(), HostFailure> {
+    if restricted || mobile {
+        return Err(forbidden("当前环境不允许调用本地浏览器"));
+    }
+    if ownerSessionId.trim().is_empty() {
+        return Err(invalid("浏览器操作缺少 Agent 会话身份"));
+    }
+    Ok(())
+}
+
+/// 关闭最久没用的空闲会话，优先选没有画面订阅的；正在启动或执行动作的不动。
+fn evictIdle(slots: &mut HashMap<BrowserOwner, Held>) -> bool {
+    let victim = slots
+        .iter()
+        .filter_map(|(owner, held)| {
+            let slot = held.slot.try_lock().ok()?;
+            let session = slot.as_ref()?;
+            let _idle = session.actions.try_lock().ok()?;
+            let watched = session.subscribers.load(Ordering::Acquire) > 0;
+            Some(((watched, held.used), owner.clone()))
+        })
+        .min_by_key(|(order, _)| *order)
+        .map(|(_, owner)| owner);
+    let Some(held) = victim.and_then(|owner| slots.remove(&owner)) else {
+        return false;
+    };
+    if let Ok(mut slot) = held.slot.try_lock()
+        && let Some(session) = slot.take()
+    {
+        session.close();
+    }
+    true
+}
+
 /// 画面订阅。丢弃即退订；最后一个订阅离开时停流并释放按住的输入。
 pub struct Subscription {
     pub state: watch::Receiver<BrowserSessionState>,
@@ -117,7 +166,7 @@ impl Drop for CloseOnCancel {
 pub struct NativeBrowserBridge {
     settings: Arc<dyn BrowserSettingsProvider>,
     policy: Arc<Policy>,
-    sessions: Mutex<HashMap<BrowserOwner, Slot>>,
+    sessions: Mutex<HashMap<BrowserOwner, Held>>,
     calls: Semaphore,
 }
 
@@ -131,23 +180,46 @@ impl NativeBrowserBridge {
         }
     }
 
-    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<BrowserOwner, Slot>> {
+    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<BrowserOwner, Held>> {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn slot(&self, owner: &BrowserOwner) -> Result<Slot, HostFailure> {
+    /// 取出归属者的槽位并记录使用时间。
+    fn used(&self, owner: &BrowserOwner) -> Option<Slot> {
+        self.slots().get_mut(owner).map(|held| {
+            held.used = Instant::now();
+            held.slot.clone()
+        })
+    }
+
+    /// 只有 `open` 能新建槽位，其他动作不会因此挤掉别人的会话。
+    fn slot(&self, owner: &BrowserOwner, opening: bool) -> Result<Slot, HostFailure> {
         let mut slots = self.slots();
         // 清掉已关闭且没有人持有的槽位。
-        slots.retain(|_, slot| {
-            Arc::strong_count(slot) > 1
-                || slot
+        slots.retain(|_, held| {
+            Arc::strong_count(&held.slot) > 1
+                || held
+                    .slot
                     .try_lock()
                     .map_or(true, |s| s.as_ref().is_some_and(|s| !s.isClosed()))
         });
-        if !slots.contains_key(owner) && slots.len() >= maxSessions {
-            return Err(failure(429, "BUSY", "打开的浏览器过多，请先关闭不用的会话"));
+        if let Some(held) = slots.get_mut(owner) {
+            held.used = Instant::now();
+            return Ok(held.slot.clone());
         }
-        Ok(slots.entry(owner.clone()).or_default().clone())
+        if !opening {
+            return Err(invalid("请先调用 open 打开浏览器"));
+        }
+        if slots.len() >= maxSessions && !evictIdle(&mut slots) {
+            return Err(failure(429, "BUSY", "打开的浏览器都在使用中，请稍后再试"));
+        }
+        let held = Held {
+            slot: Slot::default(),
+            used: Instant::now(),
+        };
+        let slot = held.slot.clone();
+        slots.insert(owner.clone(), held);
+        Ok(slot)
     }
 
     /// 只返回属于该归属者且仍在运行的会话。
@@ -156,8 +228,7 @@ impl NativeBrowserBridge {
         owner: &BrowserOwner,
         browserSessionId: &str,
     ) -> Result<Arc<Session>, HostFailure> {
-        let slot = self.slots().get(owner).cloned();
-        let session = match slot {
+        let session = match self.used(owner) {
             Some(slot) => slot.lock().await.clone(),
             None => None,
         };
@@ -195,7 +266,7 @@ impl NativeBrowserBridge {
         let session = match requested {
             Some(id) => self.existing(&owner, &id).await?,
             None => {
-                let slot = self.slot(&owner)?;
+                let slot = self.slot(&owner, action == HostBrowserInputAction::Open)?;
                 let mut held = slot.lock().await;
                 match held.as_ref().filter(|s| !s.isClosed()) {
                     Some(session) => session.clone(),
@@ -228,9 +299,11 @@ impl NativeBrowserBridge {
 
     pub async fn subscribe(
         &self,
-        owner: &BrowserOwner,
+        viewer: &BrowserViewer,
         browserSessionId: &str,
     ) -> Result<Subscription, HostFailure> {
+        let owner = &viewer.owner;
+        admit(viewer.restricted, viewer.mobile, &owner.ownerSessionId)?;
         let session = self.existing(owner, browserSessionId).await?;
         session.subscribers.fetch_add(1, Ordering::AcqRel);
         let subscription = Subscription {
@@ -246,11 +319,13 @@ impl NativeBrowserBridge {
     /// 页面画面上的人工操作；页面或输入状态在排队期间变化时返回 409。
     pub async fn input(
         &self,
-        owner: &BrowserOwner,
+        viewer: &BrowserViewer,
         browserSessionId: &str,
         tabId: &str,
         input: Value,
     ) -> Result<BrowserSessionState, HostFailure> {
+        let owner = &viewer.owner;
+        admit(viewer.restricted, viewer.mobile, &owner.ownerSessionId)?;
         let session = self.existing(owner, browserSessionId).await?;
         let release = input["type"] == "release";
         let before = {
@@ -297,20 +372,22 @@ impl NativeBrowserBridge {
     }
 
     async fn closeSlot(slot: Slot) {
-        if let Some(session) = slot.lock().await.take() {
-            session.close();
+        if let Some(session) = slot.lock().await.take()
+            && let Some(reaped) = session.close()
+        {
+            let _ = reaped.await;
         }
     }
 
     pub async fn closeOwner(&self, owner: &BrowserOwner) {
-        let slot = self.slots().remove(owner);
-        if let Some(slot) = slot {
-            Self::closeSlot(slot).await;
+        let held = self.slots().remove(owner);
+        if let Some(held) = held {
+            Self::closeSlot(held.slot).await;
         }
     }
 
     pub async fn closeAll(&self) {
-        let slots: Vec<Slot> = self.slots().drain().map(|(_, slot)| slot).collect();
+        let slots: Vec<Slot> = self.slots().drain().map(|(_, held)| held.slot).collect();
         for slot in slots {
             Self::closeSlot(slot).await;
         }
@@ -324,12 +401,7 @@ impl BrowserBridge for NativeBrowserBridge {
         input: HostBrowserInput,
     ) -> BoxFuture<'a, Result<Value, HostFailure>> {
         Box::pin(async move {
-            if context.restricted || context.mobile {
-                return Err(forbidden("当前环境不允许调用本地浏览器"));
-            }
-            if context.ownerSessionId.trim().is_empty() {
-                return Err(invalid("浏览器操作缺少 Agent 会话身份"));
-            }
+            admit(context.restricted, context.mobile, &context.ownerSessionId)?;
             let _slot = self
                 .calls
                 .try_acquire()

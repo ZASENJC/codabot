@@ -7,12 +7,29 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
-/// 字段顺序即释放顺序：先结束进程树，再删除临时 profile。
-pub(super) struct Process {
-    _child: Owned,
-    _profile: tempfile::TempDir,
+/// 浏览器进程与临时 profile。元组顺序即释放顺序：先结束进程树，再删除 profile。
+pub(super) struct Process(Option<(Owned, tempfile::TempDir)>);
+
+impl Process {
+    /// 等待子进程与删除 profile 都会阻塞，交给阻塞线程；返回值可用来等回收完成。
+    pub fn reap(&mut self) -> Option<JoinHandle<()>> {
+        let parts = self.0.take()?;
+        match Handle::try_current() {
+            Ok(runtime) => Some(runtime.spawn_blocking(move || drop(parts))),
+            Err(_) => {
+                drop(parts);
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.reap();
+    }
 }
 
 fn usable(path: &Path) -> bool {
@@ -140,10 +157,7 @@ pub(super) async fn start(configured: Option<&Path>) -> Result<(Process, String)
     }
     command.arg("about:blank");
     let child = Owned::spawn(command).map_err(|_| internal("无法启动浏览器"))?;
-    let process = Process {
-        _child: child,
-        _profile: profile,
-    };
+    let process = Process(Some((child, profile)));
     let (sender, receiver) = oneshot::channel();
     std::thread::spawn(move || {
         let mut sender = Some(sender);

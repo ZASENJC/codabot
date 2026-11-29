@@ -128,7 +128,12 @@ pub(crate) async fn run(
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    let status = child.finish().map_err(|_| internal("无法回收子进程"))?;
+    // finish 会轮询等待后代退出，放到阻塞线程。超时与取消路径仍在 drop 时同步终止，
+    // 保证调用方清理半成品时进程已经结束。
+    let status = tokio::task::spawn_blocking(move || child.finish())
+        .await
+        .map_err(|_| internal("无法回收子进程"))?
+        .map_err(|_| internal("无法回收子进程"))?;
     let lost = |_| internal("无法读取子进程输出");
     let (stdout, _, stdoutTruncated) = stdout.await.map_err(lost)?;
     let (stderrHead, stderrTail, _) = stderr.await.map_err(lost)?;
