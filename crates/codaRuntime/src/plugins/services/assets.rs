@@ -297,13 +297,7 @@ pub(super) fn execute(
             };
             let workspacePath = workspace
                 .files
-                .writeWorkspaceExclusive(
-                    &destination,
-                    &file.bytes,
-                    target.is_none(),
-                    &policy,
-                    cancel,
-                )
+                .createExclusive(&destination, &file.bytes, &policy, cancel)
                 .map_err(upstream)?;
             let (mimeType, dataType) = mentionAssetType(&file.path);
             let details = json!({

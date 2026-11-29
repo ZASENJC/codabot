@@ -189,9 +189,9 @@ impl WorkspaceFiles {
         }
     }
 
-    /// 供 `assets` 服务的 `sourcePath` 读取当前授予工作区内的普通文件。
+    /// 供 `assets` 服务的 `sourcePath` 读取当前授予工作区内的普通文件，继承既有读边界。
     pub(crate) fn readWorkspaceFile(&self, path: &str, maxBytes: usize) -> FileResult<Vec<u8>> {
-        let target = self.resolveStrictWorkspace(path)?;
+        let target = self.resolve(path, false, true)?;
         let meta = target.scope.stat(&target.relative).map_err(error)?;
         if meta.kind != FileKind::File {
             return Err("来源必须是当前工作区内的普通文件".into());
@@ -209,33 +209,6 @@ impl WorkspaceFiles {
         Ok(bytes)
     }
 
-    /// 供 `assets` 服务的 `import` 独占写入当前授予工作区，复用同一份受保护路径与打开文档校验。
-    pub(crate) fn writeWorkspaceExclusive(
-        &self,
-        path: &str,
-        bytes: &[u8],
-        allowCreateParents: bool,
-        policy: &FilePolicy,
-        signal: &CancellationToken,
-    ) -> FileResult<String> {
-        let target = self.resolveStrictWorkspace(path)?;
-        self.writable(&target, policy, Some(bytes))?;
-        active(signal)?;
-        if let Some((parent, _)) = target.relative.rsplit_once('/') {
-            match target.scope.directoryExists(parent).map_err(error)? {
-                true => (),
-                false if allowCreateParents => target.scope.mkdir(parent, true).map_err(error)?,
-                false => return Err("目标父目录不存在".into()),
-            }
-        }
-        active(signal)?;
-        target
-            .scope
-            .write(&target.relative, bytes, WriteMode::Exclusive, None)
-            .map_err(error)?;
-        Ok(target.relative)
-    }
-
     /// 单独授权只新建的宿主操作时，目标一旦存在就由 OS 原子返回 EEXIST。
     pub fn createExclusive(
         &self,
@@ -243,18 +216,20 @@ impl WorkspaceFiles {
         content: &[u8],
         policy: &FilePolicy,
         signal: &CancellationToken,
-    ) -> FileResult<()> {
+    ) -> FileResult<String> {
         if !policy.mode.permits("write") {
             return Err("当前配置不允许写文件".into());
         }
+        let target = self.resolve(path, true, true)?;
         self.save(
-            &self.resolve(path, true, true)?,
+            &target,
             content,
             policy,
             WriteMode::Exclusive,
             None,
             signal,
-        )
+        )?;
+        Ok(target.relative)
     }
 
     fn save(
