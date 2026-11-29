@@ -8,7 +8,7 @@ use std::{
     io::Read,
 };
 
-pub(super) struct File {
+pub(crate) struct File {
     pub path: String,
     pub bytes: Vec<u8>,
     /// Unix 权限位（低 9 位）。
@@ -135,7 +135,7 @@ struct Entry {
     mode: u32,
 }
 
-pub(super) fn unzip(
+pub(crate) fn unzip(
     data: &[u8],
     byteLimit: usize,
     entryLimit: usize,

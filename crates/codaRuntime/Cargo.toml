@@ -50,6 +50,8 @@ crc32fast = "1"
 flate2 = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
+icu_collator = "2"
+icu_locale_core = "2"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["supervisor"] }

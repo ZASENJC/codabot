@@ -115,9 +115,9 @@ pub fn avatarDirectoryGuard(
         return Ok(());
     };
     let avatars = home.join("assets").join("avatars");
-    let folded = |p: &Path| p.to_string_lossy().to_lowercase();
+    let folded = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     match dunce::canonicalize(directory) {
-        Ok(dir) if folded(&dir).starts_with(&folded(&avatars)) => Err(TurnError::forbidden(
+        Ok(dir) if folded(&dir).starts_with(folded(&avatars)) => Err(TurnError::forbidden(
             "头像只能在电脑本机或登录同一账号的接力设备上更换",
         )),
         _ => Ok(()),

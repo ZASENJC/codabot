@@ -7,7 +7,7 @@
 //! 产品默认仍走 Bun 的客户端。仅当宿主环境带 `CODA_RUST_MCP=1` 时由外壳装配 [`McpClients`]。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-mod archive;
+pub(crate) mod archive;
 mod config;
 pub mod control;
 mod dxt;
