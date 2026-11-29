@@ -598,11 +598,18 @@ pub(crate) async fn dryRunV2Tool(
     if source.len() > maxArtifactBytes {
         return Err(InstallerError::tooLarge("工具文件不能超过 20 MB"));
     }
-    let parsed = manifest::parse(name, source.as_bytes()).map_err(InstallerError::bad)?;
-    parseStrictSemver(parsed.manifest.version.as_str())?;
-    validateOptionalClientLine(source, &parsed.manifest)?;
-    let scriptBody = extractScriptBody(source)?;
-    compiler::scanOutputEsm(scriptBody, &format!("{name}.tool.js"))?;
+    let nameOwned = name.to_owned();
+    let sourceOwned = source.to_owned();
+    let parsed = tokio::task::spawn_blocking(move || -> Result<manifest::Parsed, InstallerError> {
+        let parsed = manifest::parse(&nameOwned, sourceOwned.as_bytes()).map_err(InstallerError::bad)?;
+        parseStrictSemver(parsed.manifest.version.as_str())?;
+        validateOptionalClientLine(&sourceOwned, &parsed.manifest)?;
+        let scriptBody = extractScriptBody(&sourceOwned)?;
+        compiler::scanOutputEsm(scriptBody, &format!("{nameOwned}.tool.js"))?;
+        Ok(parsed)
+    })
+    .await
+    .map_err(|_| InstallerError::gateway(500, "插件静态校验任务被中断"))??;
 
     if let Some(cfg) = initialConfig
         && containsRedactedPlaceholder(&Value::Object(cfg.clone()))
