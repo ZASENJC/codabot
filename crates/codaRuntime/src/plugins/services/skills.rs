@@ -20,7 +20,7 @@ const maxFileBytes: usize = 20 * 1024 * 1024;
 const staticBuiltin: &[&str] = &["canvas", "episodeWorkflow", "workflow"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Scope {
+pub(crate) enum Scope {
     Workspace,
     Global,
 }
@@ -59,14 +59,14 @@ pub(super) struct SkillCall<'a> {
     pub leaseClient: Option<&'a str>,
 }
 
-struct Skill {
-    name: String,
-    description: String,
-    scope: Scope,
+pub(crate) struct Skill {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) scope: Scope,
     /// 相对所属根目录（工作区或数据根）的路径，用 `/` 分隔。
-    fileRel: String,
-    baseRel: String,
-    disableModelInvocation: bool,
+    pub(crate) fileRel: String,
+    pub(crate) baseRel: String,
+    pub(crate) disableModelInvocation: bool,
 }
 
 struct Located {
@@ -77,7 +77,7 @@ struct Located {
     manifest: bool,
 }
 
-fn frontmatter(content: &str) -> Result<Map<String, Value>, String> {
+pub(crate) fn frontmatter(content: &str) -> Result<Map<String, Value>, String> {
     let text = content
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
@@ -224,7 +224,7 @@ impl SkillService {
         Self { data, builtinRoots }
     }
 
-    fn builtin(&self) -> BTreeSet<String> {
+    pub(crate) fn builtin(&self) -> BTreeSet<String> {
         let mut names: BTreeSet<String> = staticBuiltin.iter().map(|n| (*n).to_owned()).collect();
         for root in &self.builtinRoots {
             if let Ok(files) = ScopedFiles::openUnleased(root)
@@ -241,7 +241,7 @@ impl SkillService {
         names
     }
 
-    fn isBuiltin(&self, name: &str) -> bool {
+    pub(crate) fn isBuiltin(&self, name: &str) -> bool {
         self.builtin().iter().any(|b| b.eq_ignore_ascii_case(name))
     }
 
@@ -346,7 +346,7 @@ impl SkillService {
         }
     }
 
-    fn scan(&self, files: &ScopedFiles, scope: Scope) -> Vec<Skill> {
+    pub(crate) fn scan(&self, files: &ScopedFiles, scope: Scope) -> Vec<Skill> {
         let mut out = Vec::new();
         Self::walk(
             files,

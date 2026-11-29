@@ -18,7 +18,7 @@ pub(super) mod outbound;
 mod question;
 mod schema;
 mod search;
-mod skills;
+pub(crate) mod skills;
 mod storage;
 mod turn;
 
