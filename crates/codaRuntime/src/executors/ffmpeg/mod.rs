@@ -5,6 +5,7 @@ pub(super) mod queries;
 
 use super::{
     Caller, Root, RootResolver, failure, forbidden, internal, invalid, normalize, process,
+    reservedOnWindows,
 };
 use chain::{Chain, Paths};
 use coda_contracts::{
@@ -156,6 +157,32 @@ impl Drop for Cleanup {
     }
 }
 
+/// 本次要占用的具体文件。序列输出占用现有匹配项与模式名本身（哨兵键），不占用目录：
+/// 目录是原生回合会话文件的祖先，占用它会与整轮持有的会话锁互斥，也会挡住其他写入。
+// ACT: 序列新生成的文件不单独占用；需要时按预期帧数预先列出文件名。
+fn lockTargets(outputs: &[String]) -> Result<Vec<PathBuf>, HostFailure> {
+    let mut targets = Vec::new();
+    for output in outputs {
+        let path = PathBuf::from(output);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        if let (Some(parent), Some(name)) = (path.parent(), name)
+            && name.contains('%')
+        {
+            let matcher = argv::sequenceMatcher(&name)?;
+            targets.extend(
+                entries(parent)
+                    .filter(|entry| matcher.is_match(entry))
+                    .map(|entry| parent.join(entry)),
+            );
+        }
+        targets.push(path);
+    }
+    if targets.iter().any(|target| target.is_dir()) {
+        return Err(invalid("输出目标不能是目录"));
+    }
+    Ok(targets)
+}
+
 async fn lock(paths: Vec<PathBuf>) -> Result<WriteGuard, HostFailure> {
     tokio::task::spawn_blocking(move || {
         let keys = paths
@@ -226,7 +253,7 @@ async fn screenshots(
     args: &[Value],
     ffprobe: &Path,
     timeout: Duration,
-) -> Result<(PathBuf, Vec<String>), HostFailure> {
+) -> Result<Vec<String>, HostFailure> {
     let config = match args.first() {
         Some(Value::Object(config)) => config.clone(),
         Some(value @ Value::Number(_)) => Map::from_iter([("count".to_owned(), value.clone())]),
@@ -351,7 +378,10 @@ async fn screenshots(
             let token = format!("%{}i", "0".repeat(width));
             name = name.replace(&token, &format!("{:0>1$}", index + 1, width + 1));
         }
-        if name.contains(['/', '\\', ':', '%']) || name.contains("..") {
+        if name.contains(['/', '\\', ':', '%'])
+            || name.contains("..")
+            || (cfg!(windows) && reservedOnWindows(&name))
+        {
             return Err(invalid("截图 filename 必须是安全纯文件名"));
         }
         names.push(name);
@@ -388,7 +418,7 @@ async fn screenshots(
         }
     }
     chain.complexFilter(&filters, None)?;
-    Ok((folder, names))
+    Ok(names)
 }
 
 impl NativeFfmpegBridge {
@@ -556,24 +586,6 @@ impl NativeFfmpegBridge {
             .await;
         }
 
-        // 声明过的输出先整体占用，覆盖配方内部才确定的文件名。
-        let mut locks = Vec::new();
-        for relative in &scope.outputs {
-            let (path, found) = scope.root.walk(relative)?;
-            let sequence = relative.rsplit('/').next().is_some_and(|n| n.contains('%'));
-            let target = match (sequence, found) {
-                (true, _) => path.parent().map(Path::to_owned).unwrap_or(path),
-                _ => path,
-            };
-            locks.push(target);
-        }
-        if locks.is_empty() {
-            return Err(invalid("写入型 FFmpeg 操作必须至少包含一个输出目标"));
-        }
-        // 声明顺序决定释放顺序：先清理半成品，再放开占用。
-        let _guard = lock(locks).await?;
-        let mut cleanup = Cleanup::default();
-
         let mut filenames = None;
         match method.as_str() {
             "run" => {}
@@ -607,12 +619,8 @@ impl NativeFfmpegBridge {
                 chain.complexFilter(&[spec], None)?;
             }
             "takeScreenshots" | "thumbnail" | "thumbnails" | "screenshot" | "screenshots" => {
-                let (folder, names) =
-                    screenshots(&mut chain, &scope, &args, &programs.ffprobe, timeout).await?;
-                for name in &names {
-                    cleanup.watch(&folder.join(name))?;
-                }
-                filenames = Some(names);
+                filenames =
+                    Some(screenshots(&mut chain, &scope, &args, &programs.ffprobe, timeout).await?);
             }
             _ => return Err(invalid("不支持的 FFmpeg 执行方法")),
         }
@@ -627,10 +635,11 @@ impl NativeFfmpegBridge {
             return Err(invalid("FFmpeg 没有指定输出"));
         }
         let arguments = argv::validate(&chain.arguments()?, &inputs, &outputs, &scope.root, &cwd)?;
-        if filenames.is_none() {
-            for output in &outputs {
-                cleanup.watch(Path::new(output))?;
-            }
+        // 复核通过（含符号链接）后才占用。声明顺序决定释放顺序：先清理半成品，再放开占用。
+        let _guard = lock(lockTargets(&outputs)?).await?;
+        let mut cleanup = Cleanup::default();
+        for output in &outputs {
+            cleanup.watch(Path::new(output))?;
         }
         cleanup.armed = true;
 
