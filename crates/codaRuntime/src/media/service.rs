@@ -47,6 +47,55 @@ impl NativeMediaTasks {
     pub fn new(engine: Arc<MediaTaskEngine>) -> Arc<Self> {
         Arc::new(Self { engine })
     }
+
+    /// 供桌面外壳 `/_control/native/media` 私有控制入口调用：当 `CODA_N4_NATIVE_MEDIA=1` 开启时，
+    /// Bun 侧 Coda/Work 媒体工具通过此入口统一进入 Rust 唯一的 `MediaTaskEngine`，确保 `.coda/tasks.json` 单一写者。
+    pub async fn callFromBun(
+        &self,
+        directory: &str,
+        restricted: bool,
+        isOwner: bool,
+        action: &str,
+        args: Map<String, Value>,
+    ) -> Result<Value, HostFailure> {
+        let workspace = PathBuf::from(directory);
+        let allowCustom = !restricted && isOwner;
+        match action {
+            "listModels" => {
+                let dirClone = workspace.clone();
+                let project = tokio::task::spawn_blocking(move || {
+                    readProjectManifestAllowOffline(&dirClone)
+                })
+                .await
+                .map_err(|_| hostFail(503, "SERVICE_UNAVAILABLE", "服务暂时不可用，请稍后再试"))?
+                .map_err(|e| mapMediaError(e, None))?;
+                let models = self
+                    .engine
+                    .listMediaModels(Some(&project), None, allowCustom, false)
+                    .await;
+                return Ok(Value::Array(models));
+            }
+            "musicConnectionStatus" => {
+                let requested = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
+                let _ = readProject(&workspace, requested, self.engine.account())
+                    .await
+                    .map_err(mapRouteFail)?;
+                return Ok(json!({ "configured": false, "connected": false }));
+            }
+            _ => {}
+        }
+        let context = ServiceContext {
+            instanceId: "bunToolBridge".into(),
+            pluginId: "mediaGeneration".into(),
+            callId: uuid::Uuid::new_v4().to_string(),
+            workspaceId: Some(directory.to_owned()),
+            codaId: None,
+            isOwner,
+            restricted,
+            accountScope: None,
+        };
+        self.execute(&context, action, args).await
+    }
 }
 
 fn hostFail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {

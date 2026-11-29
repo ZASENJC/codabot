@@ -16,6 +16,7 @@
     "./workspaceLease": "./src/utils/workspace/leaseAuthority.ts",
     "./fileQueue": "./src/utils/workspace/fileQueueAuthority.ts",
     "./settingsAuthority": "./src/utils/conf/settingsAuthority.ts",
+    "./mediaAuthority": "./src/utils/desktop/mediaAuthority.ts",
     "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
     "./desktopAccountVault": "./src/utils/desktop/accountVaultAuthority.ts",
     "./lanTls": "./src/utils/mobileLink/lanTlsAuthority.ts",

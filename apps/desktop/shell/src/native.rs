@@ -83,6 +83,9 @@ pub struct Native {
     pub mobileLink: Option<Arc<NativeLink>>,
     /// N3-C 开发期开关：设 `CODA_N3_NATIVE_REGISTRY=1` 时启用原生工具注册、页面控制与对外 MCP 原生来源。
     pub nativeRegistry: bool,
+    /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
+    pub nativeMedia: bool,
+    pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
 }
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
@@ -591,10 +594,9 @@ impl Native {
                 .is_ok_and(|value| value == "1");
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
+        let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
         if nativeMedia {
-            coda_runtime::media::service::installDefaultMediaTasks(
-                coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone()),
-            );
+            coda_runtime::media::service::installDefaultMediaTasks(mediaService.clone());
         }
         let controlCore = Control::new(
             roots.data.clone(),
@@ -676,6 +678,8 @@ impl Native {
             plugins,
             mobileLink,
             nativeRegistry,
+            nativeMedia,
+            mediaService,
         })
     }
 
@@ -705,6 +709,7 @@ impl Native {
             .route("/_control/native/owns", post(owns))
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
+            .route("/_control/native/media", post(nativeMediaCall))
             .route("/_control/settings/mutate", post(mutateSettings))
             .route("/_control/turn/bot", post(background))
             .layer(middleware::from_fn_with_state(state.clone(), live))
@@ -779,6 +784,61 @@ async fn execute(State(s): State<Private>, mut request: Request) -> Response {
     };
     request.headers_mut().remove("x-coda-vault-proxy-token");
     s.native.control.handleVerified(request, source, true).await
+}
+
+#[derive(Deserialize)]
+struct NativeMediaInput {
+    directory: String,
+    action: String,
+    #[serde(default)]
+    restricted: bool,
+    #[serde(default)]
+    isOwner: bool,
+    #[serde(default)]
+    args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Bun 侧 Coda/Work 媒体工具在 `CODA_N4_NATIVE_MEDIA=1` 开启时的唯一写者入口，确保 `.coda/tasks.json` 只由 Rust 引擎维护。
+async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMediaInput>) -> Response {
+    if !s.native.nativeMedia {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let requestId = input
+        .args
+        .get("requestId")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    match s
+        .native
+        .mediaService
+        .callFromBun(
+            &input.directory,
+            input.restricted,
+            input.isOwner,
+            &input.action,
+            input.args,
+        )
+        .await
+    {
+        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
+        Err(err) => {
+            let mut body = serde_json::json!({
+                "ok": false,
+                "status": err.status,
+                "code": err.code.as_str(),
+                "message": err.message,
+            });
+            if err.code.as_str() == "MEDIA_TASK_NOT_CREATED"
+                && let Some(rid) = requestId
+            {
+                body["data"] = serde_json::json!({ "requestId": rid, "taskNotCreated": true });
+            }
+            Json(body).into_response()
+        }
+    }
 }
 
 /// Bun 过渡期通过 `utils/conf` 写入非 `settings` 顶层键的唯一入口；所有落盘均在 Rust `WriteQueue` 内完成。

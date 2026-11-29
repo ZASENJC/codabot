@@ -296,6 +296,7 @@ impl Backend {
         let mcpSwitched = native.mcpClients.is_some();
         let nativeLinkEnabled = native.mobileLink.is_some();
         let registrySwitched = native.nativeRegistry;
+        let nativeMediaEnabled = native.nativeMedia;
         let internalAuthToken = generateInternalAuthToken()?;
         let relayControlToken = generateInternalAuthToken()?;
         *native.relayControl.write() = Some(zeroize::Zeroizing::new(relayControlToken.clone()));
@@ -474,6 +475,7 @@ impl Backend {
             "relayAgent": if accountEnabled && !nativeLinkEnabled { 1 } else { 0 },
             "lanTls": if nativeLinkEnabled { 0 } else { 1 },
             "nativeLink": if nativeLinkEnabled { 1 } else { 0 },
+            "nativeMedia": if nativeMediaEnabled { 1 } else { 0 },
             "providerProxyUrl": proxyUrl,
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
