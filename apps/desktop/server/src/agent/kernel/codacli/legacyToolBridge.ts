@@ -19,6 +19,10 @@ const maxInflight = 64;
 const maxContexts = 256;
 const bridgeExcluded = new Set(["read", "write", "edit", "ls", "grep", "glob", "bash", "memory", "otherAgentMemory",
   "loadTools", "runAgent", "runTeam", "subAgent", "delegate", "messageBot", "postToGroup"]);
+const nativeRegistryExcluded = new Set([
+  "runtimeInfo", "workspaceFiles", "switchPanel", "getDocument", "openDocument", "writeDocument",
+  "listProjects", "openInHarness", "workbench",
+]);
 const chunkThreshold = 3 * 1024 * 1024;
 const chunkBytes = 2 * 1024 * 1024;
 const maxChunkedBytes = 32 * 1024 * 1024;
@@ -42,6 +46,8 @@ const bindingSchema = z.strictObject({
   workspaceAvailable: z.boolean().optional(), restricted: z.boolean(), localClient: z.boolean(), includeMcp: z.boolean(), question: z.boolean(),
   // 原生宿主已接管的插件：Bun 不得再装配（装配本身可能有副作用）。
   nativePlugins: z.array(nonEmpty).max(64).optional(),
+  nativeRegistry: z.boolean().optional(),
+  mainMailbox: z.literal("mcp").optional(),
   connectionId: z.uuid().optional(), canvas: canvasInfoSchema.nullable(), documents: z.boolean(), sessionId: nonEmpty, runId: nonEmpty, modelId: nonEmpty.nullable(),
 });
 type Binding = z.output<typeof bindingSchema>;
@@ -190,16 +196,19 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
           return answerValueSchema.parse(await interact("question", contextId, { request }, signal)) as QuestionAnswer;
         },
       } : undefined;
-      const bindDocuments = !binding.botStoreId ? bindWorkDocuments(binding.connectionId, binding.cwd) : undefined;
+      const bindDocuments = !binding.botStoreId && !binding.nativeRegistry ? bindWorkDocuments(binding.connectionId, binding.cwd) : undefined;
       const list = await createAgentTools(binding.cwd, canvas, question, binding.includeMcp, binding.protectedPaths,
         binding.botStoreId ?? undefined, {
           workspaceAvailable: binding.workspaceAvailable, restricted: binding.restricted, localClient: binding.localClient, botWorkspace: binding.botWorkspace ?? undefined,
-          modelId: binding.modelId ?? undefined, connectionId: binding.connectionId, nativePlugins: binding.nativePlugins,
+          modelId: binding.modelId ?? undefined, connectionId: binding.connectionId, nativePlugins: binding.nativePlugins, mainMailbox: binding.mainMailbox,
           onPluginInstalled: async item => { if (item.kind === "tool") await refreshCatalog(); },
-          ...(binding.documents ? { callDocument: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+          ...(binding.documents && !binding.nativeRegistry ? { callDocument: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
             interact("workbench", contextId, { directory, name, args }, signal) } : {}),
         });
-      tools = new Map(list.filter(tool => !bridgeExcluded.has(tool.name)).flatMap(tool => bindDocuments ? bindDocuments(tool) : [tool]).map(tool => [tool.name, tool]));
+      tools = new Map(list
+        .filter(tool => !bridgeExcluded.has(tool.name) && (!binding.nativeRegistry || !nativeRegistryExcluded.has(tool.name)))
+        .flatMap(tool => bindDocuments ? bindDocuments(tool) : [tool])
+        .map(tool => [tool.name, tool]));
       if (binding.collab) await addCollabTools(binding, question, tools);
       if (binding.team) await addPrivateTeamTools(binding, canvas, tools, teamOrigins);
       if (await refreshCatalog() !== body.catalogRevision) throw new Error("插件目录已变更");

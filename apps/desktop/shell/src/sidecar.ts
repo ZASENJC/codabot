@@ -198,10 +198,14 @@ if (legacyToolGeneration && !closing) {
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
 const { browserRuntime } = await import("@coda/server/browser");
 browserRuntime.useManagedProcesses();
-// 开发期开关：对外 MCP 改由 Rust 宿主提供，外壳按同一环境变量装配；须在连接层启动 MCP 之前登记。
-const nativeMcp = fromSource && process.env.CODA_N3_NATIVE_MCP === "1"
-  ? await (await import("@coda/server/nativeMcp")).attachNativeMcp({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
-  : undefined;
+// 开发期开关：N3-C 原生注册直接由 Rust 提供对外 `/mcp` 与页面控制，不再启动 Bun 工具来源；
+// 仅开 N3-B 时仍经 `attachNativeMcp` 提供 Bun 工具来源。须在连接层启动 MCP 之前登记。
+const nativeRegistry = fromSource && process.env.CODA_N3_NATIVE_REGISTRY === "1";
+const nativeMcp = nativeRegistry
+  ? (await import("@coda/server/nativeMcp")).attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
+  : fromSource && process.env.CODA_N3_NATIVE_MCP === "1"
+    ? await (await import("@coda/server/nativeMcp")).attachNativeMcp({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
+    : undefined;
 const { default: connect } = await import("./connection");
 const navigate = (port: number, remote: boolean) => {
   reportingReady = false;
