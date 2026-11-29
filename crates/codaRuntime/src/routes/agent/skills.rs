@@ -47,7 +47,7 @@ pub(super) async fn handle(
             let disabled: HashSet<String> = settings
                 .read()
                 .ok()
-                .and_then(|root| root["disabledSkills"].as_array().cloned())
+                .and_then(|root| root.get("disabledSkills").and_then(Value::as_array).cloned())
                 .into_iter()
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))

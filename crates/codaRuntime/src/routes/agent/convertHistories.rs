@@ -218,20 +218,30 @@ pub(super) async fn handle(
         addRoot(home.clone());
 
         if let Ok(conf) = settings.read() {
-            if let Some(projects) = conf["knownProjects"].as_array() {
+            if let Some(projects) = conf.get("knownProjects").and_then(Value::as_array) {
                 for item in projects {
-                    if let Some(dir) = item["directory"].as_str().filter(|s| !s.is_empty()) {
+                    if let Some(dir) = item
+                        .get("directory")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
                         addRoot(PathBuf::from(dir));
                     }
                 }
             }
-            if let Some(primary) = conf["cloudRelay"]["primaryDirectory"]
-                .as_str()
+            if let Some(primary) = conf
+                .get("cloudRelay")
+                .and_then(|v| v.get("primaryDirectory"))
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
                 addRoot(PathBuf::from(primary));
             }
-            if let Some(dirs) = conf["mobileLink"]["directories"].as_array() {
+            if let Some(dirs) = conf
+                .get("mobileLink")
+                .and_then(|v| v.get("directories"))
+                .and_then(Value::as_array)
+            {
                 for dir in dirs {
                     if let Some(path) = dir.as_str().filter(|s| !s.is_empty()) {
                         addRoot(PathBuf::from(path));
