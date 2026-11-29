@@ -1,13 +1,13 @@
 //! 进程级业务服务分派。`isAllowedServiceAction` 与参数校验在 `coda_host` 的 `Invocation` 里已做过一遍；
-//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills` 由 `turn::TurnService`
-//! 处理，后台调用没有回合通道，对这三个服务一律 403。
+//! 这里按服务落点分派，不经 HTTP 回 Bun。回合内的 `question`、`canvas`、`skills`、`assets` 由
+//! `turn::TurnService` 处理，后台调用没有回合通道，对这四个服务一律 403。
 //!
 //! 60 个动作的落点：
-//! - 已原生（33）：`question`(1)、`canvas`(18)、`skills`(4)、`search`(1)、`modelCatalog`(1)、
-//!   `companionWindow`(6，互动三项见 `companion.rs` 的 ACT)、`media` 只读两项（`listModels`、`musicConnectionStatus`）；
-//! - 返回 503（27）：`media` 持久化/上游任务 15 项（归属 N4-E，边界见 `media.rs`）、
-//!   `pluginBuilder`(3，归属 N2-D)、`mailboxDelivery`(1，归属 N2-B2 的后台入口)、
-//!   `assets`(8，等 N4-B 的素材业务合入后复用)。
+//! - 已原生（41）：`question`(1)、`canvas`(18)、`skills`(4)、`assets`(8，复用 `routes::files::assets`)、
+//!   `search`(1)、`modelCatalog`(1)、`companionWindow`(6，互动三项见 `companion.rs` 的 ACT)、
+//!   `media` 只读两项（`listModels`、`musicConnectionStatus`）；
+//! - 返回 503（19）：`media` 持久化/上游任务 15 项（归属 N4-E，边界见 `media.rs`）、
+//!   `pluginBuilder`(3，归属 N2-D)、`mailboxDelivery`(1，归属 N2-B2 的后台入口)。
 use super::{
     InstanceLifecycle, catalog,
     common::{arguments, badRequest, forbidden, unavailable},
@@ -105,12 +105,10 @@ impl NativeServices {
             HostServiceInputService::PluginBuilder => {
                 Err(unavailable("插件构建器尚未原生接入（归属 N2-D）"))
             }
-            HostServiceInputService::Assets => Err(unavailable(
-                "素材服务尚未原生接入（等待 N4-B 的素材业务合入）",
-            )),
             HostServiceInputService::Question
             | HostServiceInputService::Canvas
-            | HostServiceInputService::Skills => Err(forbidden("当前调用没有回合通道")),
+            | HostServiceInputService::Skills
+            | HostServiceInputService::Assets => Err(forbidden("当前调用没有回合通道")),
         }
     }
 

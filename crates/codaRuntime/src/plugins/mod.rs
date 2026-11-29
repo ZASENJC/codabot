@@ -23,7 +23,7 @@ pub use executor::PluginExecutor;
 pub(crate) use installed::installedTool;
 pub use services::{
     InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks, NativeServices,
-    NativeServicesConfig, OverlayWindows, PluginServices,
+    NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
 };
 
 use services::{CallScope, Limited, SkillService, TurnService, maxPendingServiceCalls};
@@ -465,12 +465,14 @@ impl PluginRuntime {
         plugin: &ReadyPlugin,
         context: Arc<TrustedContext>,
         pages: Arc<PageInteractions>,
+        workspaceAccess: Option<WorkspaceAccess>,
     ) -> Arc<PluginExecutor> {
         Arc::new(PluginExecutor::new(
             self.clone(),
             plugin.clone(),
             context,
             pages,
+            workspaceAccess,
         ))
     }
 
@@ -497,6 +499,7 @@ impl PluginRuntime {
             let inner: Arc<dyn ServiceBridge> = match scope {
                 Some(scope) => Arc::new(TurnService {
                     scope,
+                    dataRoot: self.config.dataRoot.clone(),
                     skills: self.skills.clone(),
                     fallback: self.services.service.clone(),
                 }),
@@ -585,7 +588,7 @@ impl PluginRuntime {
         Ok(loaded.handle.attachSession(invocation))
     }
 
-    /// ACT: 只挂 workspace 与 pluginData；bot、shared、assets、skills、temporary 根待 N2-B/N2-D
+    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待 N2-D/N2-B2
     /// 按各自业务给出目录后加入，缺失的根对插件表现为不可用。
     fn mounts(
         &self,
@@ -611,6 +614,18 @@ impl PluginRuntime {
             std::fs::create_dir_all(&dir)
                 .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "插件数据目录不可用"))?;
             mounts.insertUnleased(FileRoot::PluginData, &dir)?;
+        }
+        if wants(FileRoot::Assets) {
+            let dir = self.config.dataRoot.join("assets");
+            std::fs::create_dir_all(&dir)
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "全局素材目录不可用"))?;
+            mounts.insertUnleased(FileRoot::Assets, &dir)?;
+        }
+        if wants(FileRoot::Skills) {
+            let dir = self.config.dataRoot.join("skills");
+            std::fs::create_dir_all(&dir)
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "全局技能目录不可用"))?;
+            mounts.insertUnleased(FileRoot::Skills, &dir)?;
         }
         Ok(mounts)
     }

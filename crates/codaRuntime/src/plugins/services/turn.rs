@@ -1,7 +1,8 @@
-//! 依赖当前回合的服务：`question`、`canvas`、`skills`。
+//! 依赖当前回合的服务：`question`、`canvas`、`skills`、`assets`。
 //! 每次已授权的工具调用单独构造，权限只来自本回合实际打开的通道与工作区；
-//! 其余服务交给进程级实现。后台调用没有 `CallScope`，这三个服务对它们不可用。
+//! 其余服务交给进程级实现。后台调用没有 `CallScope`，这四个服务对它们不可用。
 use super::{
+    assets::{self, WorkspaceAccess},
     canvas,
     common::{arguments, badRequest, forbidden, upstream},
     question,
@@ -28,6 +29,7 @@ pub(crate) struct CallScope {
     pub pages: Arc<PageInteractions>,
     pub workspace: Option<PathBuf>,
     pub leaseClient: Option<String>,
+    pub workspaceAccess: Option<WorkspaceAccess>,
     pub cancel: CancellationToken,
     /// 只有发行身份的内置 askUser 才能把主人的回答记作本轮原话。
     pub ownerAsk: bool,
@@ -36,6 +38,7 @@ pub(crate) struct CallScope {
 
 pub(crate) struct TurnService {
     pub scope: CallScope,
+    pub dataRoot: PathBuf,
     pub skills: Arc<SkillService>,
     pub fallback: Arc<dyn ServiceBridge>,
 }
@@ -135,6 +138,20 @@ impl TurnService {
         .await
         .map_err(|_| upstream("技能服务被中断"))?
     }
+
+    async fn assets(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+        let Some(workspace) = self.scope.workspaceAccess.clone() else {
+            return Err(forbidden("当前宿主回合未开放全局资产服务"));
+        };
+        let dataRoot = self.dataRoot.clone();
+        let action = action.to_owned();
+        let cancel = self.scope.cancel.clone();
+        tokio::task::spawn_blocking(move || {
+            assets::execute(&dataRoot, &workspace, &action, args, &cancel)
+        })
+        .await
+        .map_err(|_| upstream("全局资产服务被中断"))?
+    }
 }
 
 impl ServiceBridge for TurnService {
@@ -153,6 +170,10 @@ impl ServiceBridge for TurnService {
                 HostServiceInputService::Skills => {
                     let action = input.action.as_str().to_owned();
                     self.skills(&action, arguments(input)).await
+                }
+                HostServiceInputService::Assets => {
+                    let action = input.action.as_str().to_owned();
+                    self.assets(&action, arguments(input)).await
                 }
                 _ => self.fallback.call(context, input).await,
             }
