@@ -82,7 +82,7 @@ pub(super) fn authority(control: &Control) -> Result<&Arc<DesktopAccountAuthorit
 
 /// 映射 `DesktopAccountError` 到音乐路由 HTTP 错误；保留精确 4xx 状态与文案、统一 5xx 文案，
 /// 仅在属于 C4 契约错误码时附带 `data.code`。
-pub(super) fn accountFail(error: DesktopAccountError) -> Fail {
+pub(crate) fn accountFail(error: DesktopAccountError) -> Fail {
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     let message = if status.is_server_error() {
         "服务暂时不可用，请稍后再试"
@@ -124,13 +124,13 @@ pub(super) fn publicMusicConfig() -> Value {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProjectOrigin {
+pub(crate) enum ProjectOrigin {
     Cloud,
     Desktop,
 }
 
 #[derive(Clone)]
-pub(super) struct ProjectManifest {
+pub(crate) struct ProjectManifest {
     pub projectId: String,
     pub origin: ProjectOrigin,
     pub siteId: Option<Tenant>,
@@ -352,7 +352,7 @@ fn readManifestSync(directory: &Path) -> Result<Result<ProjectManifest, Manifest
 }
 
 /// 对应 `apps/desktop/server/src/utils/desktop/music.ts` 的 `readProject`。
-pub(super) async fn readProject(
+pub(crate) async fn readProject(
     directory: &Path,
     requested: Option<Tenant>,
     account: Option<&Arc<DesktopAccountAuthority>>,

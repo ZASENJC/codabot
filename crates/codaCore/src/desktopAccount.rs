@@ -3882,6 +3882,199 @@ impl DesktopAccountAuthority {
             .and_then(|p| p.data)
             .unwrap_or(serde_json::Value::Null))
     }
+
+    /// 经账号模型网关受信代发受限媒体接口请求（`/v1/images/*`、`/v1/videos*`、`/v1/audio/*`、`/v1/music/*` 等）。
+    /// 逐请求核对 `expected` 账号快照，令牌不出本模块，禁重定向且绑定已校验公网 IP。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn gatewayMediaRequest(
+        &self,
+        expected: &DesktopAccountSnapshot,
+        method: &str,
+        pathAndQuery: &str,
+        contentType: Option<&str>,
+        payload: Option<Vec<u8>>,
+        idempotencyKey: Option<&str>,
+        queryOnly: bool,
+        maxBodyBytes: usize,
+    ) -> Result<GatewayMediaResponse, DesktopAccountError> {
+        let httpMethod = match method {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "DELETE" => reqwest::Method::DELETE,
+            _ => return Err(DesktopAccountError::badRequest("不支持的媒体请求方法")),
+        };
+        if !allowedGatewayMediaPath(pathAndQuery) {
+            return Err(DesktopAccountError::badRequest("网关媒体路径不受支持"));
+        }
+        let limit = maxBodyBytes.clamp(64 * 1024, 100 * 1024 * 1024);
+        let origin = self.gatewayOrigin();
+        let url = Url::parse(&format!("{origin}{pathAndQuery}")).map_err(|_| {
+            DesktopAccountError::unavailable("INVALID_GATEWAY_URL", serviceUnavailableMessage)
+        })?;
+        if url.origin().ascii_serialization() != origin {
+            return Err(DesktopAccountError::unavailable(
+                "INVALID_GATEWAY_URL",
+                serviceUnavailableMessage,
+            ));
+        }
+
+        self.assertAccountSnapshot(expected).await?;
+        let requestTimeout = if queryOnly {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(120)
+        };
+        let deadline = tokio::time::Instant::now() + requestTimeout;
+        let accept = if payload.is_none() && pathAndQuery.starts_with("/v1/videos/") {
+            "application/json"
+        } else {
+            "*/*"
+        };
+
+        for attempt in 0..2 {
+            let (token, snapshot, _) = self
+                .internalAccessToken(DesktopAudience::CodaGateway, Some(expected.tenant))
+                .await?;
+            if !sameAccountSnapshot(&snapshot, expected) {
+                return Err(DesktopAccountError::conflict(
+                    "提交任务的账号已切换，请切回原账号后查询",
+                ));
+            }
+            let dest = tokio::time::timeout_at(deadline, connectOrigin(&url))
+                .await
+                .map_err(|_| {
+                    DesktopAccountError::unavailable("GATEWAY_TIMEOUT", serviceUnavailableMessage)
+                })??;
+            let authHeader = Zeroizing::new(format!("Bearer {}", token.as_str()));
+            let mut req = dest
+                .client
+                .request(httpMethod.clone(), url.clone())
+                .header(AUTHORIZATION, authHeader.as_str())
+                .header(ORIGIN, origin)
+                .header(ACCEPT, accept);
+            if let Some(key) = idempotencyKey.filter(|s| !s.is_empty()) {
+                req = req.header("idempotency-key", key);
+            }
+            if let Some(ref bytes) = payload {
+                if let Some(ct) = contentType {
+                    req = req.header(CONTENT_TYPE, ct);
+                }
+                req = req.body(bytes.clone());
+            }
+            let resp = tokio::time::timeout_at(deadline, req.send())
+                .await
+                .map_err(|_| {
+                    DesktopAccountError::unavailable("GATEWAY_TIMEOUT", serviceUnavailableMessage)
+                })?
+                .map_err(|_| {
+                    DesktopAccountError::unavailable("GATEWAY_FAILED", serviceUnavailableMessage)
+                })?;
+
+            let status = resp.status().as_u16();
+            if (300..400).contains(&status) {
+                return Err(DesktopAccountError::withStatus(
+                    503,
+                    "upstream_redirect_rejected",
+                    serviceUnavailableMessage,
+                ));
+            }
+            if status == 401 {
+                let hash = sha256Hex(token.as_bytes());
+                let _ = self
+                    .invalidateAccessToken(DesktopAudience::CodaGateway, Some(&hash))
+                    .await;
+                if attempt == 0 && (queryOnly || idempotencyKey.is_some()) {
+                    continue;
+                }
+            }
+            let respContentType = resp
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let xCodaRequestId = resp
+                .headers()
+                .get("x-coda-request-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let xPartnerNoCharge = resp
+                .headers()
+                .get("x-partner-no-charge")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            let readLimit = if (200..300).contains(&status) {
+                limit
+            } else {
+                64 * 1024
+            };
+            let body = tokio::time::timeout_at(deadline, readResponseBytesLimited(resp, readLimit))
+                .await
+                .map_err(|_| {
+                    DesktopAccountError::unavailable("GATEWAY_TIMEOUT", serviceUnavailableMessage)
+                })?
+                .map_err(|err| {
+                    if err.code() == "RESPONSE_TOO_LARGE" {
+                        DesktopAccountError::withStatus(
+                            503,
+                            "upstream_response_too_large",
+                            serviceUnavailableMessage,
+                        )
+                    } else {
+                        err
+                    }
+                })?;
+            return Ok(GatewayMediaResponse {
+                status,
+                contentType: respContentType,
+                xCodaRequestId,
+                xPartnerNoCharge,
+                body,
+            });
+        }
+        Err(DesktopAccountError::unavailable(
+            "GATEWAY_UNAVAILABLE",
+            serviceUnavailableMessage,
+        ))
+    }
+}
+
+fn allowedGatewayMediaPath(pathAndQuery: &str) -> bool {
+    if !pathAndQuery.starts_with('/')
+        || pathAndQuery.len() > 4096
+        || pathAndQuery
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || b == b'\\' || b == b'#')
+    {
+        return false;
+    }
+    let pathOnly = pathAndQuery.split('?').next().unwrap_or(pathAndQuery);
+    if pathOnly.split('/').any(|seg| seg == ".." || seg == ".") {
+        return false;
+    }
+    [
+        "/v1/images/",
+        "/v1/videos",
+        "/v1/video/",
+        "/v1/audio/",
+        "/v1/music/",
+        "/v1/tts/",
+        "/v1/files/",
+        "/v1/tasks/",
+        "/v1/requests/",
+    ]
+    .iter()
+    .any(|prefix| pathOnly.starts_with(prefix))
+}
+
+/// 网关媒体请求的原始 HTTP 响应；不含任何认证凭据。
+#[derive(Debug, Clone)]
+pub struct GatewayMediaResponse {
+    pub status: u16,
+    pub contentType: String,
+    pub xCodaRequestId: Option<String>,
+    pub xPartnerNoCharge: bool,
+    pub body: Vec<u8>,
 }
 
 /// 受限的账号工作台云端音乐动作清单；路径固定，调用方不能传入任意 URL。

@@ -1576,4 +1576,168 @@ impl OfflineProviderStore {
             "获取上游模型列表失败（HTTP {lastStatus}）"
         )))
     }
+
+    /// 经显式绑定的已启用自定义供应商代发媒体接口请求；钥匙串解封与出站都在本函数内，
+    /// 明文 API Key 绝不暴露给调用方，非 2xx 响应体自动剔除明文 Key 回显。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mediaRequest(
+        &self,
+        providerId: &str,
+        method: &str,
+        pathAndQuery: &str,
+        contentType: Option<&str>,
+        payload: Option<Vec<u8>>,
+        idempotencyKey: Option<&str>,
+        queryOnly: bool,
+        maxBodyBytes: usize,
+    ) -> Result<CustomMediaResponse, OfflineProviderError> {
+        let httpMethod = match method {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "DELETE" => reqwest::Method::DELETE,
+            _ => return Err(OfflineProviderError::badRequest("不支持的媒体请求方法")),
+        };
+        if !allowedCustomMediaPath(pathAndQuery) {
+            return Err(OfflineProviderError::badRequest("自定义供应商媒体路径无效"));
+        }
+        let (view, secret) = self.resolveForProxy(providerId, None).await?;
+        if !view.enabled {
+            return Err(OfflineProviderError::forbidden("原自定义供应商已停用"));
+        }
+        if view.protocol == OfflineProviderProtocol::Anthropic {
+            return Err(OfflineProviderError::badRequest(
+                "Anthropic 协议供应商不支持媒体接口",
+            ));
+        }
+        let normalizedBase = normalizeProviderBaseUrl(&view.baseUrl)?;
+        let rootBase = stripTrailingV1(&normalizedBase);
+        let targetUrl = Url::parse(&format!("{rootBase}{pathAndQuery}"))
+            .map_err(|_| OfflineProviderError::badRequest("自定义媒体供应商地址无效"))?;
+        let baseOrigin = Url::parse(&rootBase)
+            .map_err(|_| OfflineProviderError::badRequest("自定义媒体供应商地址无效"))?;
+        if targetUrl.origin() != baseOrigin.origin() {
+            return Err(OfflineProviderError::badRequest("自定义媒体供应商地址无效"));
+        }
+        let key: Option<Zeroizing<String>> = match secret {
+            Some(bytes) => {
+                let raw = String::from_utf8(bytes.to_vec()).map_err(|_| {
+                    OfflineProviderError::unavailable("KEY_ENCODING", "服务暂时不可用，请稍后再试")
+                })?;
+                let trimmed = raw.trim().to_owned();
+                (!trimmed.is_empty()).then_some(Zeroizing::new(trimmed))
+            }
+            None => None,
+        };
+        let requestTimeout = if queryOnly {
+            std::time::Duration::from_secs(30)
+        } else {
+            std::time::Duration::from_secs(120)
+        };
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .timeout(requestTimeout)
+            .build()
+            .map_err(|_| {
+                OfflineProviderError::unavailable("HTTP_CLIENT_INIT", "服务暂时不可用，请稍后再试")
+            })?;
+        let accept = if payload.is_none() && pathAndQuery.starts_with("/v1/videos/") {
+            "application/json"
+        } else {
+            "*/*"
+        };
+        let mut req = client
+            .request(httpMethod, targetUrl)
+            .header(reqwest::header::ACCEPT, accept);
+        if let Some(ref k) = key {
+            let bearer = Zeroizing::new(format!("Bearer {}", k.as_str()));
+            let mut val = reqwest::header::HeaderValue::from_str(bearer.as_str())
+                .map_err(|_| OfflineProviderError::badRequest("API Key 包含非法控制字符"))?;
+            val.set_sensitive(true);
+            req = req.header(reqwest::header::AUTHORIZATION, val);
+        }
+        if let Some(idemp) = idempotencyKey.filter(|s| !s.is_empty()) {
+            req = req.header("idempotency-key", idemp);
+        }
+        if let Some(bytes) = payload {
+            if let Some(ct) = contentType {
+                req = req.header(reqwest::header::CONTENT_TYPE, ct);
+            }
+            req = req.body(bytes);
+        }
+        let mut resp = req.send().await.map_err(|_| {
+            OfflineProviderError::unavailable("UPSTREAM_UNREACHABLE", "站点媒体服务暂时不可用")
+        })?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(OfflineProviderError::unavailable(
+                "UPSTREAM_REDIRECT_REJECTED",
+                "站点媒体服务暂时不可用",
+            ));
+        }
+        let respContentType = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let xPartnerNoCharge = resp
+            .headers()
+            .get("x-partner-no-charge")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let limit = if (200..300).contains(&status) {
+            maxBodyBytes.clamp(64 * 1024, 100 * 1024 * 1024)
+        } else {
+            64 * 1024
+        };
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| {
+            OfflineProviderError::unavailable("UPSTREAM_STREAM_FAILED", "站点媒体服务暂时不可用")
+        })? {
+            if body.len() + chunk.len() > limit {
+                if (200..300).contains(&status) {
+                    return Err(OfflineProviderError::badGateway("媒体响应超过大小限制"));
+                }
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        if !(200..300).contains(&status)
+            && let Some(ref k) = key
+            && !k.is_empty()
+        {
+            let sanitized = String::from_utf8_lossy(&body).replace(k.as_str(), "");
+            body = sanitized.into_bytes();
+        }
+        Ok(CustomMediaResponse {
+            status,
+            contentType: respContentType,
+            xPartnerNoCharge,
+            body,
+        })
+    }
+}
+
+fn allowedCustomMediaPath(pathAndQuery: &str) -> bool {
+    if !pathAndQuery.starts_with('/')
+        || pathAndQuery.len() > 4096
+        || pathAndQuery
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || b == b'\\' || b == b'#')
+    {
+        return false;
+    }
+    let pathOnly = pathAndQuery.split('?').next().unwrap_or(pathAndQuery);
+    !pathOnly.split('/').any(|seg| seg == ".." || seg == ".")
+}
+
+/// 自定义供应商媒体请求的原始 HTTP 响应；不含明文 API Key。
+#[derive(Debug, Clone)]
+pub struct CustomMediaResponse {
+    pub status: u16,
+    pub contentType: String,
+    pub xPartnerNoCharge: bool,
+    pub body: Vec<u8>,
 }
