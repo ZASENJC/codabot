@@ -11,12 +11,17 @@
 //!   `mailboxDelivery`(1，归属 N2-B2 的后台入口)。
 use super::{
     InstanceLifecycle, catalog,
-    common::{arguments, badRequest, forbidden, unavailable},
-    companion::{Companion, OverlayWindows, emptyArguments, stateArgument},
+    common::{arguments, badRequest, forbidden},
+    companion::{Companion, CompanionActionHandler, OverlayWindows, emptyArguments, stateArgument},
+    mailbox,
     media::{self, MediaTasks},
     search,
 };
-use crate::model::ModelAuthority;
+use crate::{
+    desktop::DesktopHost,
+    model::ModelAuthority,
+    plugins::routes::LoopbackRouteManager,
+};
 use coda_contracts::{HostFailure, HostServiceInput, HostServiceInputService};
 use coda_core::{desktopAccount::DesktopAccountAuthority, offlineProviders::OfflineProviderStore};
 use coda_host::{BoxFuture, ServiceBridge, ServiceContext};
@@ -42,16 +47,20 @@ pub struct NativeServices {
     providers: Option<Arc<OfflineProviderStore>>,
     model: Option<ModelAuthority>,
     companion: Companion,
+    routes: Arc<LoopbackRouteManager>,
+    desktopHost: parking_lot::RwLock<Option<Arc<DesktopHost>>>,
     media: parking_lot::RwLock<Arc<dyn MediaTasks>>,
 }
 
 impl NativeServices {
-    pub fn new(config: &NativeServicesConfig) -> Arc<Self> {
+    pub fn new(config: &NativeServicesConfig, routes: Arc<LoopbackRouteManager>) -> Arc<Self> {
         Arc::new(Self {
             account: config.account.clone(),
             providers: config.providers.clone(),
             model: config.model.clone(),
             companion: Companion::new(config.dataRoot.clone(), config.overlay.clone()),
+            routes,
+            desktopHost: parking_lot::RwLock::new(None),
             media: parking_lot::RwLock::new(Arc::new(media::Pending)),
         })
     }
@@ -59,6 +68,20 @@ impl NativeServices {
     /// N4-E 实现媒体任务后注入，同一组方法也给 `/api/ai/media/*` 使用。
     pub fn withMedia(&self, tasks: Arc<dyn MediaTasks>) {
         *self.media.write() = tasks;
+    }
+
+    /// N2-B2：注入桌面宿主供 `mailboxDelivery` 写入主 Coda 会话。
+    pub fn attachDesktopHost(&self, host: Arc<DesktopHost>) {
+        *self.desktopHost.write() = Some(host);
+    }
+
+    /// N2-B2：绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
+    pub(crate) fn setCompanionActionHandler(&self, handler: CompanionActionHandler) {
+        self.companion.setActionHandler(handler);
+    }
+
+    pub(crate) fn routes(&self) -> &Arc<LoopbackRouteManager> {
+        &self.routes
     }
 
     async fn dispatch(
@@ -103,7 +126,8 @@ impl NativeServices {
                 }
             }
             HostServiceInputService::MailboxDelivery => {
-                Err(unavailable("后台能力尚未原生接入（归属 N2-B2）"))
+                let host = self.desktopHost.read().clone();
+                mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
             }
             HostServiceInputService::Question
             | HostServiceInputService::Canvas
@@ -131,7 +155,7 @@ impl NativeServices {
                     .saveState(pluginId, instanceId, &stateArgument(args)?)
                     .await
             }
-            "open" => self.companion.open(instanceId, args).await,
+            "open" => self.companion.open(pluginId, instanceId, args).await,
             "close" => {
                 emptyArguments(&args)?;
                 self.companion.close(instanceId).await
@@ -157,10 +181,11 @@ impl ServiceBridge for NativeServices {
 }
 
 impl InstanceLifecycle for NativeServices {
-    /// 任意持有悬浮页或悬浮窗口的插件实例在停用、覆盖、卸载、账号退出或宿主关闭时按实例隔离回收。
+    /// 任意持有悬浮页、悬浮窗口或回环路由的插件实例在停用、覆盖、卸载、账号退出或宿主关闭时按实例隔离回收。
     fn unloaded<'a>(&'a self, _: &'a str, instanceId: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let _ = self.companion.close(instanceId).await;
+            self.routes.revokeInstance(instanceId).await;
         })
     }
 }

@@ -84,6 +84,8 @@ impl NativeMediaTasks {
             }
             _ => {}
         }
+        let accountScope =
+            crate::plugins::currentAccountScope(self.engine.account().map(Arc::as_ref)).await;
         let context = ServiceContext {
             instanceId: "bunToolBridge".into(),
             pluginId: "mediaGeneration".into(),
@@ -92,7 +94,7 @@ impl NativeMediaTasks {
             codaId: None,
             isOwner,
             restricted,
-            accountScope: None,
+            accountScope,
         };
         self.execute(&context, action, args).await
     }

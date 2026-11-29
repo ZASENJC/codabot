@@ -69,6 +69,35 @@ pub struct ExecuteRequest {
     pub onUpdate: Option<UpdateCallback>,
 }
 
+/// Per-call `manage(action, input, signal)` inputs for v2 tool plugins.
+pub struct ManageRequest {
+    pub invocation: Arc<Invocation>,
+    pub config: Map<String, Value>,
+    pub action: String,
+    pub input: Map<String, Value>,
+    pub cancel: Cancellation,
+}
+
+/// Per-call `view(signal)` inputs for v2 standalone modules.
+pub struct ModuleViewRequest {
+    pub invocation: Arc<Invocation>,
+    pub cancel: Cancellation,
+}
+
+/// Per-call `dispatch(action, input, signal)` inputs for v2 standalone modules.
+pub struct ModuleDispatchRequest {
+    pub invocation: Arc<Invocation>,
+    pub action: String,
+    pub input: Option<Value>,
+    pub cancel: Cancellation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BundleKind {
+    Tool,
+    Module,
+}
+
 #[derive(Clone)]
 pub struct PluginHandle {
     identity: PluginSession,
@@ -158,6 +187,51 @@ impl PluginHandle {
         let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
         let (tx, rx) = oneshot::channel();
         self.enqueue(WorkerCommand::Execute {
+            request,
+            deadline,
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    pub async fn manage(&self, request: ManageRequest) -> Result<Value> {
+        if self.worker.shutdown.isCancelled() || request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let cancel = request.cancel.clone();
+        let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::Manage {
+            request,
+            deadline,
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    pub async fn moduleView(&self, request: ModuleViewRequest) -> Result<String> {
+        if self.worker.shutdown.isCancelled() || request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let cancel = request.cancel.clone();
+        let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::ModuleView {
+            request,
+            deadline,
+            reply: tx,
+        })?;
+        self.awaitReply(rx, cancel).await
+    }
+
+    pub async fn moduleDispatch(&self, request: ModuleDispatchRequest) -> Result<Value> {
+        if self.worker.shutdown.isCancelled() || request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let cancel = request.cancel.clone();
+        let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(WorkerCommand::ModuleDispatch {
             request,
             deadline,
             reply: tx,
@@ -258,6 +332,19 @@ impl PluginHost {
     }
 
     pub async fn load(&self, session: PluginSession, source: String) -> Result<PluginHandle> {
+        self.loadWithKind(session, source, BundleKind::Tool).await
+    }
+
+    pub async fn loadModule(&self, session: PluginSession, source: String) -> Result<PluginHandle> {
+        self.loadWithKind(session, source, BundleKind::Module).await
+    }
+
+    async fn loadWithKind(
+        &self,
+        session: PluginSession,
+        source: String,
+        kind: BundleKind,
+    ) -> Result<PluginHandle> {
         validateSession(&session)?;
         validateSource(&source)?;
 
@@ -319,6 +406,7 @@ impl PluginHost {
                 Arc::clone(&taskSession),
                 generation,
                 source,
+                kind,
                 Arc::clone(&inner.executionSlots),
                 taskCancel.clone(),
             )

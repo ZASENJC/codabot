@@ -19,6 +19,7 @@ pub(crate) mod grant;
 mod installed;
 pub mod installer;
 mod manifest;
+pub mod routes;
 pub(crate) mod services;
 
 pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
@@ -30,9 +31,11 @@ pub use installer::{
     installGlobalSkill, installOfflineToolV2, installRemoteToolV2, installToolV2,
     recoverInterrupted, setToolEnabled, syncBundledV2, uninstallToolV2,
 };
+pub use routes::LoopbackRouteManager;
+pub(crate) use services::currentAccountScope;
 pub use services::{
-    InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks, NativeServices,
-    NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
+    CompanionActionHandler, InstanceLifecycle, InstanceTarget, InvocationExtension, MediaTasks,
+    NativeServices, NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
 };
 
 use services::{CallScope, Limited, SkillService, TurnService, maxPendingServiceCalls};
@@ -44,9 +47,12 @@ use coda_core::{
     storage::{FileKind, ScopedFiles, StorageError},
 };
 use coda_host::{
-    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, ServiceBridge, ServiceContext,
+    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, RouteContext, ServiceBridge,
+    ServiceContext,
 };
-use coda_plugin_host::{Cancellation, PluginHandle, PluginHost, PluginSession};
+use coda_plugin_host::{
+    Cancellation, ExecuteRequest, ManageRequest, PluginHandle, PluginHost, PluginSession,
+};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -225,6 +231,136 @@ impl PluginRuntime {
 
     pub(crate) fn config(&self) -> &PluginRuntimeConfig {
         &self.config
+    }
+
+    pub fn routes(&self) -> Option<Arc<LoopbackRouteManager>> {
+        self.services.routes.clone()
+    }
+
+    pub fn nativeServices(&self) -> Option<Arc<NativeServices>> {
+        self.services.native.clone()
+    }
+
+    pub fn attachDesktopHost(&self, host: Arc<crate::desktop::DesktopHost>) {
+        if let Some(native) = &self.services.native {
+            native.attachDesktopHost(host);
+        }
+    }
+
+    /// 核对指定插件在磁盘上是否处于已安装且未禁用状态。
+    pub fn isPluginEnabled(&self, id: &str) -> bool {
+        validId(id) && self.installed(id).is_some()
+    }
+
+    /// 账号切换或退出时撤销全部账号隔离实例。
+    pub async fn unloadAllAccountInstances(&self) {
+        let mut slots = self.slots.lock().await;
+        let keys: Vec<String> = slots
+            .iter()
+            .filter(|(_, s)| s.account.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            self.unloadSlot(&mut slots, &key).await;
+        }
+    }
+
+    /// 对账单个插件并以独立 `TrustedContext` + `CallKind` 直接执行其工具（用于桌宠悬浮页互动与自启等入站/后台路径）。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn executeToolDirect(
+        &self,
+        pluginId: &str,
+        toolName: &str,
+        args: Map<String, Value>,
+        conf: &Value,
+        context: &TrustedContext,
+        kind: CallKind,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<coda_contracts::KernelToolResult, HostFailure> {
+        let plugins = self.snapshot(conf, None).await;
+        let Some(entry) = plugins.into_iter().find(|p| p.id == pluginId) else {
+            return Err(hostFailure(404, "NOT_FOUND", "插件未安装或已停用"));
+        };
+        let ready = match entry.state {
+            NativeState::Ready(plugin) => *plugin,
+            NativeState::Failed(msg) => {
+                return Err(hostFailure(503, "PLUGIN_UNAVAILABLE", &msg));
+            }
+        };
+        self.verify(&ready.instanceId, ready.generation)
+            .map_err(|msg| hostFailure(409, "INSTANCE_REVOKED", &msg))?;
+        let callId = format!("bg-{}", uuid::Uuid::new_v4().simple());
+        let invocation = self.invocation(&ready, context, &callId, kind, None)?;
+        let stop = Cancellation::new();
+        let run = ready.loaded.handle.execute(ExecuteRequest {
+            invocation: Arc::new(invocation),
+            config: (*ready.config).clone(),
+            toolName: toolName.to_owned(),
+            args,
+            callId,
+            cancel: stop.clone(),
+            onUpdate: None,
+        });
+        tokio::pin!(run);
+        let mut stopped = false;
+        let outcome = loop {
+            tokio::select! {
+                res = &mut run => break res,
+                _ = cancel.cancelled(), if !stopped => {
+                    stop.cancel();
+                    stopped = true;
+                }
+            }
+        };
+        outcome.map_err(|err| hostFailure(err.status, &err.code, &err.message))
+    }
+
+    /// 对账单个插件并以独立 `TrustedContext` + `CallKind` 调用其 `manage(action, input, signal)` 入口。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn managePlugin(
+        &self,
+        pluginId: &str,
+        action: &str,
+        input: Map<String, Value>,
+        conf: &Value,
+        context: &TrustedContext,
+        kind: CallKind,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<Value, HostFailure> {
+        let plugins = self.snapshot(conf, None).await;
+        let Some(entry) = plugins.into_iter().find(|p| p.id == pluginId) else {
+            return Err(hostFailure(404, "NOT_FOUND", "插件未安装或已停用"));
+        };
+        let ready = match entry.state {
+            NativeState::Ready(plugin) => *plugin,
+            NativeState::Failed(msg) => {
+                return Err(hostFailure(503, "PLUGIN_UNAVAILABLE", &msg));
+            }
+        };
+        self.verify(&ready.instanceId, ready.generation)
+            .map_err(|msg| hostFailure(409, "INSTANCE_REVOKED", &msg))?;
+        let callId = format!("manage-{}", uuid::Uuid::new_v4().simple());
+        let invocation = self.invocation(&ready, context, &callId, kind, None)?;
+        let stop = Cancellation::new();
+        let run = ready.loaded.handle.manage(ManageRequest {
+            invocation: Arc::new(invocation),
+            config: (*ready.config).clone(),
+            action: action.to_owned(),
+            input,
+            cancel: stop.clone(),
+        });
+        tokio::pin!(run);
+        let mut stopped = false;
+        let outcome = loop {
+            tokio::select! {
+                res = &mut run => break res,
+                _ = cancel.cancelled(), if !stopped => {
+                    stop.cancel();
+                    stopped = true;
+                }
+            }
+        };
+        outcome.map_err(|err| hostFailure(err.status, &err.code, &err.message))
     }
 
     /// 对账磁盘并返回该账号下已接管插件的状态与当前描述。未列出的插件仍归 Bun 工具桥。
@@ -504,6 +640,9 @@ impl PluginRuntime {
         let mut slots = self.slots.lock().await;
         self.unloadAll(&mut slots).await;
         self.host.shutdown().await;
+        if let Some(routes) = &self.services.routes {
+            routes.shutdown().await;
+        }
     }
 
     async fn unloadAll(&self, slots: &mut BTreeMap<String, Slot>) {
@@ -638,6 +777,20 @@ impl PluginRuntime {
                     restricted: context.restricted,
                 },
                 self.services.asr.clone(),
+            );
+        }
+        if !declared.routes.is_empty()
+            && let Some(routes) = &self.services.routes
+        {
+            invocation = invocation.attachRoutes(
+                declared,
+                &granted,
+                RouteContext {
+                    instanceId: loaded.instanceId.clone(),
+                    pluginId: loaded.id.clone(),
+                    restricted: context.restricted,
+                },
+                routes.clone(),
             );
         }
         if let Some(extension) = &self.services.extension {

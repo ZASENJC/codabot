@@ -250,8 +250,15 @@ pub const bootstrapScript: &str = r#"
 
   const driver = ObjectCreate(null);
 
-  driver.setPlugin = plugin => {
-    if (typeof plugin !== "object" || plugin === null || typeof plugin.createTools !== "function") {
+  driver.setPlugin = (plugin, kind = "tool") => {
+    if (typeof plugin !== "object" || plugin === null) {
+      throw makeError("Plugin default export must be an object", 400, "INVALID_PLUGIN");
+    }
+    if (kind === "module") {
+      if (typeof plugin.dispatch !== "function" || (typeof plugin.view !== "string" && typeof plugin.view !== "function")) {
+        throw makeError("Module default export must provide view and dispatch", 400, "INVALID_PLUGIN");
+      }
+    } else if (typeof plugin.createTools !== "function") {
       throw makeError("Plugin default export must provide createTools", 400, "INVALID_PLUGIN");
     }
     pluginRef = plugin;
@@ -352,6 +359,84 @@ pub const bootstrapScript: &str = r#"
         const payload = JSONStringify({ ok: true, value });
         if (payload === undefined) {
           return JSONStringify({ ok: false, status: 400, code: "INVALID_INPUT", error: "Tool result is not JSON" });
+        }
+        return payload;
+      } catch (e) {
+        return formatError(e);
+      }
+    })();
+  };
+
+  driver.manage = (configJson, action, inputJson) => {
+    const runToken = ++activeRun;
+    hostAllowed = true;
+    seq = 0;
+    activeCalls = 0;
+    activeEvents = 0;
+    waiting = ObjectCreate(null);
+    const execSignal = new AbortSignal(runToken);
+    return (async () => {
+      try {
+        if (typeof pluginRef.manage !== "function") {
+          return JSONStringify({ ok: false, status: 400, code: "UNSUPPORTED", error: "工具不支持管理操作" });
+        }
+        const config = JSONParse(configJson);
+        const input = JSONParse(inputJson);
+        const raw = await pluginRef.manage(action, input, execSignal, { config });
+        const value = raw === undefined ? null : raw;
+        const payload = JSONStringify({ ok: true, value });
+        if (payload === undefined) {
+          return JSONStringify({ ok: false, status: 400, code: "INVALID_INPUT", error: "Manage result is not JSON" });
+        }
+        return payload;
+      } catch (e) {
+        return formatError(e);
+      }
+    })();
+  };
+
+  driver.moduleView = () => {
+    const runToken = ++activeRun;
+    hostAllowed = true;
+    seq = 0;
+    activeCalls = 0;
+    activeEvents = 0;
+    waiting = ObjectCreate(null);
+    const execSignal = new AbortSignal(runToken);
+    return (async () => {
+      try {
+        const html = typeof pluginRef.view === "function"
+          ? await pluginRef.view(execSignal)
+          : pluginRef.view;
+        if (typeof html !== "string") {
+          return JSONStringify({ ok: false, status: 500, code: "INVALID_MODULE", error: "模块视图必须返回字符串" });
+        }
+        return JSONStringify({ ok: true, value: html });
+      } catch (e) {
+        return formatError(e);
+      }
+    })();
+  };
+
+  driver.moduleDispatch = (action, inputJson) => {
+    const runToken = ++activeRun;
+    hostAllowed = true;
+    seq = 0;
+    activeCalls = 0;
+    activeEvents = 0;
+    waiting = ObjectCreate(null);
+    const execSignal = new AbortSignal(runToken);
+    return (async () => {
+      try {
+        if (typeof pluginRef.dispatch !== "function") {
+          return JSONStringify({ ok: false, status: 400, code: "INVALID_MODULE", error: "模块未提供 dispatch 入口" });
+        }
+        const input = inputJson === "undefined" ? undefined : JSONParse(inputJson);
+        const raw = await pluginRef.dispatch(action, input, execSignal);
+        const value = raw === undefined ? null : raw;
+        const payload = JSONStringify({ ok: true, value });
+        if (payload === undefined) {
+          return JSONStringify({ ok: false, status: 400, code: "INVALID_INPUT", error: "Module result is not JSON" });
         }
         return payload;
       } catch (e) {
