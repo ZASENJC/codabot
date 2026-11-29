@@ -371,14 +371,22 @@ pub(super) async fn write(
         )))
     })
     .await;
-    // 缺少 FFmpeg 时让页面照旧弹出安装提示（事件仍由 Bun 发出）。
+    // 缺少 FFmpeg 时直接经原生事件流通知页面弹出安装提示；非桌面目标回退旧通道。
     if let Err(failure) = &result
         && failure.error.code.as_deref() == Some(audio::ffmpegRequired)
     {
-        let _ = control
-            .relay
-            .call("ffmpegRequired", Value::Object(Map::new()), &language)
-            .await;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            let _ = &language;
+            control.ffmpeg.notifyRequired();
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = control
+                .relay
+                .call("ffmpegRequired", Value::Object(Map::new()), &language)
+                .await;
+        }
     }
     result
 }

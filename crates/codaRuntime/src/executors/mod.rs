@@ -7,7 +7,7 @@
 pub mod asr;
 pub mod browser;
 pub mod ffmpeg;
-mod process;
+pub(crate) mod process;
 
 use coda_contracts::{FileRoot, HostFailure, HostId};
 use std::{
