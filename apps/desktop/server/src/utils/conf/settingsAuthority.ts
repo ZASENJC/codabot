@@ -8,7 +8,8 @@
 export type SettingsMutation =
   | { op: "set"; entries: Record<string, unknown> }
   | { op: "delete"; key: string }
-  | { op: "clear" };
+  | { op: "clear" }
+  | { op: "cleanNodeMenu" };
 
 interface SettingsAuthority {
   mutateSync(mutation: SettingsMutation): void;

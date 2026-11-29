@@ -17,6 +17,10 @@ const fileName: &str = "settings.json";
 const readLimit: usize = 16 * 1024 * 1024;
 const lockWait: Duration = Duration::from_secs(10);
 
+/// 由 Rust 原生路由独占的顶层键：Bun 经 `/_control/settings/mutate` 不得直接 `set`/`delete`/`clear`，
+/// 避免绕过原生校验、设备保护或产生无锁读改写覆盖。
+const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
+
 #[derive(Debug)]
 pub struct StoreError {
     pub status: u16,
@@ -63,6 +67,9 @@ pub enum MutateOp {
     Set { entries: Map<String, Value> },
     Delete { key: String },
     Clear,
+    /// 仅清理 `settings.general.nodeMenu` 中已卸载的节点项：在写队列锁内读、清理、按需写回，
+    /// 供过渡期仍在 Bun 的 `routes/nodes/uninstall.ts` 调用，不向 Bun 暴露对 `settings` 的直接写权限。
+    CleanNodeMenu,
 }
 
 fn forbiddenSegment(segment: &str) -> bool {
@@ -80,6 +87,11 @@ fn validateKeyPath(key: &str) -> Result<Vec<&str>, StoreError> {
     let parts: Vec<&str> = key.split('.').collect();
     if parts.iter().any(|part| forbiddenSegment(part)) {
         return Err(StoreError::bad("设置键无效"));
+    }
+    if nativeOwnedKeys.contains(&parts[0]) {
+        return Err(StoreError::forbidden(
+            "该设置键由宿主独占，不能经过渡写通道修改",
+        ));
     }
     Ok(parts)
 }
@@ -284,13 +296,21 @@ impl SettingsStore {
                 })
             }
             MutateOp::Clear => self.update(|map| {
-                let internal = map.remove("__internal__");
-                map.clear();
-                if let Some(v) = internal {
-                    map.insert("__internal__".into(), v);
-                }
+                // `clear` 不得清除内部键或 Rust 原生路由独占的顶层键。
+                map.retain(|k, _| k == "__internal__" || nativeOwnedKeys.contains(&k.as_str()));
                 Ok(())
             }),
+            MutateOp::CleanNodeMenu => {
+                let data = self.data.clone();
+                self.updateIf(|map| {
+                    let Some(settings) = map.get_mut("settings").and_then(Value::as_object_mut)
+                    else {
+                        return Ok(((), false));
+                    };
+                    let changed = super::restricted::cleanNodeMenu(settings, &data)?;
+                    Ok(((), changed))
+                })
+            }
         }
     }
 }
