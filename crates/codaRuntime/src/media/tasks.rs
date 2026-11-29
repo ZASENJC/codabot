@@ -204,7 +204,13 @@ impl Drop for PendingMusicGuard {
     }
 }
 
-type WorkspaceTaskMap = Arc<AsyncMutex<HashMap<String, LocalDesktopTask>>>;
+struct WorkspaceState {
+    tasks: AsyncMutex<HashMap<String, LocalDesktopTask>>,
+    /// 同一工作区的落盘严格串行，持锁后再拍当前最新快照，防止并发保存旧快照覆盖新快照。
+    saveLock: AsyncMutex<()>,
+}
+
+type WorkspaceTaskMap = Arc<WorkspaceState>;
 
 pub struct MediaTaskEngine {
     account: Option<Arc<DesktopAccountAuthority>>,
@@ -826,10 +832,7 @@ impl MediaTaskEngine {
         self.background.pendingCount() + self.countActiveTasks()
     }
 
-    async fn workspaceMap(
-        &self,
-        directory: &Path,
-    ) -> Result<Arc<AsyncMutex<HashMap<String, LocalDesktopTask>>>, MediaFailure> {
+    async fn workspaceState(&self, directory: &Path) -> Result<WorkspaceTaskMap, MediaFailure> {
         let key = canonicalDir(directory)?;
         let mut outer = self.workspaces.lock().await;
         if let Some(existing) = outer.get(&key) {
@@ -839,21 +842,25 @@ impl MediaTaskEngine {
         let loaded = tokio::task::spawn_blocking(move || readWorkspaceTasksSync(&dirClone))
             .await
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-        let arc = Arc::new(AsyncMutex::new(loaded));
+        let arc = Arc::new(WorkspaceState {
+            tasks: AsyncMutex::new(loaded),
+            saveLock: AsyncMutex::new(()),
+        });
         outer.insert(key, Arc::clone(&arc));
         Ok(arc)
     }
 
     async fn saveWorkspace(&self, directory: &Path) -> Result<(), MediaFailure> {
         let key = canonicalDir(directory)?;
-        let mapArc = {
+        let state = {
             let outer = self.workspaces.lock().await;
             outer.get(&key).cloned()
         };
-        let Some(mapArc) = mapArc else {
+        let Some(state) = state else {
             return Ok(());
         };
-        let snapshot = mapArc.lock().await.clone();
+        let _saveGuard = state.saveLock.lock().await;
+        let snapshot = state.tasks.lock().await.clone();
         tokio::task::spawn_blocking(move || saveWorkspaceTasksSync(&key, &snapshot))
             .await
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))?
@@ -1210,11 +1217,11 @@ impl MediaTaskEngine {
         outcome: Result<(Value, bool), MediaFailure>,
         cancel: &CancellationToken,
     ) -> Result<(), MediaFailure> {
-        let mapArc = self.workspaceMap(directory).await?;
+        let ws = self.workspaceState(directory).await?;
         let isMusic;
         let hasUpstream;
         {
-            let mut map = mapArc.lock().await;
+            let mut map = ws.tasks.lock().await;
             let Some(task) = map.get_mut(requestId) else {
                 return Ok(());
             };
@@ -1270,7 +1277,7 @@ impl MediaTaskEngine {
         }
 
         if self.saveWorkspace(directory).await.is_err() {
-            let mut map = mapArc.lock().await;
+            let mut map = ws.tasks.lock().await;
             if let Some(task) = map.get_mut(requestId) {
                 task.state = "unknown".into();
                 task.result = Some(envelopeError(
@@ -1294,9 +1301,9 @@ impl MediaTaskEngine {
         if cancel.is_cancelled() {
             return Err(MediaFailure::new(499, "任务已取消"));
         }
-        let mapArc = self.workspaceMap(directory).await?;
+        let ws = self.workspaceState(directory).await?;
         let taskSnapshot = {
-            let map = mapArc.lock().await;
+            let map = ws.tasks.lock().await;
             map.get(requestId)
                 .cloned()
                 .ok_or_else(|| MediaFailure::new(404, "任务不存在"))?
@@ -1438,7 +1445,7 @@ impl MediaTaskEngine {
             };
             currentUpstreamTaskId = Some(tid.clone());
             {
-                let mut map = mapArc.lock().await;
+                let mut map = ws.tasks.lock().await;
                 if let Some(t) = map.get_mut(requestId) {
                     t.upstreamTaskId = Some(tid);
                     t.updatedAt = nowMillis();
@@ -1459,9 +1466,9 @@ impl MediaTaskEngine {
             let up = Arc::clone(&reportUpstream);
             Box::pin(async move {
                 *up.lock() = Some(tid.clone());
-                let mapArc = eng.workspaceMap(&dir).await?;
+                let ws = eng.workspaceState(&dir).await?;
                 {
-                    let mut map = mapArc.lock().await;
+                    let mut map = ws.tasks.lock().await;
                     if let Some(t) = map.get_mut(&rid) {
                         t.upstreamTaskId = Some(tid);
                         t.updatedAt = nowMillis();
@@ -1834,7 +1841,8 @@ impl MediaTaskEngine {
         let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
             .await
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-        let mapArc = self.workspaceMap(&dir).await?;
+        let ws = self.workspaceState(&dir).await?;
+        let mapArc = &ws.tasks;
         if self.pendingMusic.lock().contains(&(dir.clone(), requestId.to_owned())) {
             return Err(MediaFailure::conflict("请求标识正在用于音乐任务"));
         }
@@ -2028,7 +2036,8 @@ impl MediaTaskEngine {
         let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
             .await
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-        let mapArc = self.workspaceMap(&dir).await?;
+        let ws = self.workspaceState(&dir).await?;
+        let mapArc = &ws.tasks;
         let pendingKey = (dir.clone(), requestId.to_owned());
         if mapArc.lock().await.contains_key(requestId)
             || self.pendingMusic.lock().contains(&pendingKey)
@@ -2291,8 +2300,8 @@ impl MediaTaskEngine {
         dir: &Path,
         requestIds: &[String],
     ) -> Result<Vec<Value>, MediaFailure> {
-        let mapArc = self.workspaceMap(dir).await?;
-        let map = mapArc.lock().await;
+        let ws = self.workspaceState(dir).await?;
+        let map = ws.tasks.lock().await;
         Ok(requestIds
             .iter()
             .map(|reqId| {
@@ -2319,7 +2328,8 @@ impl MediaTaskEngine {
         allowCustom: bool,
     ) -> Result<Vec<Value>, MediaFailure> {
         let dir = canonicalDir(directory)?;
-        let mapArc = self.workspaceMap(&dir).await?;
+        let ws = self.workspaceState(&dir).await?;
+        let mapArc = &ws.tasks;
         let dirForProj = dir.clone();
         let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
             .await
@@ -2498,7 +2508,8 @@ impl MediaTaskEngine {
         let project = tokio::task::spawn_blocking(move || readProjectManifestAllowOffline(&dirForProj))
             .await
             .map_err(|_| MediaFailure::unavailable("服务暂时不可用，请稍后再试"))??;
-        let mapArc = self.workspaceMap(&dir).await?;
+        let ws = self.workspaceState(&dir).await?;
+        let mapArc = &ws.tasks;
         let local = mapArc.lock().await.get(requestId).cloned();
         if let Some(task) = local {
             let validForRecover = task.kind.as_deref() == Some("music")
@@ -2600,7 +2611,8 @@ impl MediaTaskEngine {
         requestIds: &[String],
     ) -> Result<(), MediaFailure> {
         let dir = canonicalDir(directory)?;
-        let mapArc = self.workspaceMap(&dir).await?;
+        let ws = self.workspaceState(&dir).await?;
+        let mapArc = &ws.tasks;
         let mut musicToStop = Vec::new();
         {
             let mut map = mapArc.lock().await;
@@ -2667,7 +2679,8 @@ impl MediaTaskEngine {
         else {
             return Ok(Vec::new());
         };
-        let mapArc = self.workspaceMap(&dir).await?;
+        let ws = self.workspaceState(&dir).await?;
+        let mapArc = &ws.tasks;
         let map = mapArc.lock().await;
         let mut items: Vec<&LocalDesktopTask> = map
             .values()
