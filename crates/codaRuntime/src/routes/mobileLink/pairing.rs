@@ -200,8 +200,8 @@ fn scryptP1(password: &[u8], salt: &[u8], out: &mut [u8]) {
     pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, one, salt, password, &mut b);
 
     let mut x = [0u32; blockWords];
-    for (i, chunk) in b.chunks_exact(4).enumerate() {
-        x[i] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (i, &chunk) in b.as_chunks::<4>().0.iter().enumerate() {
+        x[i] = u32::from_le_bytes(chunk);
     }
 
     let mut v = vec![0u32; scryptN * blockWords];
