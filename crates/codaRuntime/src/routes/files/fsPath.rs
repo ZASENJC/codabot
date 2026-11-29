@@ -55,7 +55,7 @@ fn errorCode(error: &io::Error) -> &'static str {
 }
 
 /// 与 `errorFromCause(cause, { fileErrors: true })` 一致的状态码、提示与 `data.code`。
-pub(super) fn ioFail(error: io::Error) -> Fail {
+pub(in crate::routes) fn ioFail(error: io::Error) -> Fail {
     let code = errorCode(&error);
     let (status, message) = match code {
         "ENOENT" => (
@@ -247,14 +247,14 @@ fn keys(paths: &[&Path]) -> Result<Vec<PathKey>, Fail> {
 
 /// 写锁不等待：与重叠路径上的写者或原生回合的 `Owner` 占有冲突时立即返回 409 `EBUSY`。
 /// 持锁期间只用 `std::fs` 操作，不再经 `ScopedFiles` 重复申请。
-pub(super) fn writeLock(paths: &[&Path]) -> Result<WriteGuard, Fail> {
+pub(in crate::routes) fn writeLock(paths: &[&Path]) -> Result<WriteGuard, Fail> {
     WriteQueue::global()
         .acquireLocal(&keys(paths)?, LockKind::Write, true, None, None)
         .map_err(|_| busy())
 }
 
 /// 读锁排队等待；与 `Owner` 占有兼容。
-pub(super) fn readLock(path: &Path) -> Result<WriteGuard, Fail> {
+pub(in crate::routes) fn readLock(path: &Path) -> Result<WriteGuard, Fail> {
     WriteQueue::global()
         .acquireLocal(&keys(&[path])?, LockKind::Read, false, None, None)
         .map_err(|_| busy())
@@ -279,13 +279,23 @@ pub(super) fn assertLease(directory: &Path, client: Option<&str>) -> Result<(), 
 }
 
 /// 临时文件加改名整份发布；`exclusive` 时已有同名条目返回 `EEXIST`。调用方须持有目标写锁。
-pub(super) fn writeAtomic(path: &Path, bytes: &[u8], exclusive: bool) -> Result<(), Fail> {
+pub(in crate::routes) fn writeAtomic(path: &Path, bytes: &[u8], exclusive: bool) -> Result<(), Fail> {
+    writeAtomicMode(path, bytes, exclusive, 0o600)
+}
+
+/// 临时文件加改名整份发布（自定义 Unix 权限位）。调用方须持有目标写锁。
+pub(in crate::routes) fn writeAtomicMode(
+    path: &Path,
+    bytes: &[u8],
+    exclusive: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+) -> Result<(), Fail> {
     let parent = path.parent().ok_or_else(|| badRequest("文件路径无效"))?;
     let temporary = parent.join(format!(".write-{}.tmp", Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
     let mut file = options.open(&temporary).map_err(ioFail)?;
     let written = file.write_all(bytes);
     drop(file);
