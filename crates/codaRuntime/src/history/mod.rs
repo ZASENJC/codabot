@@ -15,7 +15,7 @@ use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::time::SystemTime;
 use storage::Disk;
-pub use storage::{HistoryDirectory, HistoryView};
+pub use storage::{ConvertStatus, HistoryDirectory, HistoryView, convertHistoryFile};
 use uuid::Uuid;
 pub use work::{DeleteTarget, WorkHistory};
 

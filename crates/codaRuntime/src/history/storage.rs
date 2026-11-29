@@ -315,3 +315,123 @@ pub struct HistoryView {
     pub work: WorkHistory,
     pub readonlyReason: Option<String>,
 }
+
+/// 批量旧会话转换的单文件结果（对应 `utils/workspace/convertHistories.ts`）。
+pub enum ConvertStatus {
+    Converted,
+    Current,
+    Readonly(String),
+}
+
+/// 在与回合、删除、重命名共用的会话锁和无主租约校验下，将单个旧 pi 会话转为 Coda v2 并独占备份原件。
+pub fn convertHistoryFile(
+    workspace: &Path,
+    subdir: &str,
+    file: &str,
+) -> Result<ConvertStatus> {
+    if !workspace.is_absolute()
+        || !validFile(file)
+        || (!subdir.is_empty()
+            && subdir
+                .split('/')
+                .any(|part| matches!(part, "" | "." | "..")))
+    {
+        return Err(KernelError("INVALID_SESSION_FILE"));
+    }
+    let workspaceStr = workspace
+        .to_str()
+        .ok_or(KernelError("INVALID_SESSION_DIRECTORY"))?;
+    let relDir = if subdir.is_empty() {
+        ".agent/sessions".to_owned()
+    } else {
+        format!(".agent/sessions/{subdir}")
+    };
+    let sessionDir = workspace.join(&relDir);
+    let dirMeta = std::fs::symlink_metadata(&sessionDir)
+        .map_err(|e| KernelError(coda_core::storage::StorageError::from(e).code()))?;
+    if !dirMeta.is_dir() || dirMeta.file_type().is_symlink() {
+        return Err(KernelError("ELOOP"));
+    }
+    let canonicalDir = dunce::canonicalize(&sessionDir)
+        .map_err(|e| KernelError(coda_core::storage::StorageError::from(e).code()))?;
+    if canonicalDir != sessionDir {
+        return Err(KernelError("ELOOP"));
+    }
+
+    let parts: Vec<&str> = relDir.split('/').collect();
+    let fileKey = PathKey::resolve(workspace)?
+        .joinParts(&parts)
+        .joinParts(&[file]);
+    let scope = uid();
+    let _guard = WriteQueue::global().acquireLocal(
+        &[fileKey],
+        LockKind::Write,
+        true,
+        Some(&scope),
+        None,
+    )?;
+    // 不传 clientId：若该工程当前被页面或他端占用，直接报 conflict，绝不强行抢占。
+    Leases::assertWrite(workspace, None)?;
+
+    let filePath = sessionDir.join(file);
+    let fileMeta = std::fs::symlink_metadata(&filePath)
+        .map_err(|e| KernelError(coda_core::storage::StorageError::from(e).code()))?;
+    if !fileMeta.is_file() || fileMeta.file_type().is_symlink() {
+        return Err(KernelError("INVALID_SESSION_FILE"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fileMeta.nlink() != 1 {
+            return Err(KernelError("INVALID_SESSION_FILE"));
+        }
+    }
+
+    let files = ScopedFiles::openUnleasedScoped(&sessionDir, &scope)?;
+    let mut source = files.read(file, limit)?;
+    if let Some(journal) = pending::load(&files, file)? {
+        source = pending::recover(&files, file, workspaceStr, &source, &journal)?;
+    }
+    if let Some(marker) = super::resend::Marker::load(&files, file)? {
+        source = marker.recover(&files, file, &source, workspaceStr)?;
+    }
+    let checked = match legacy::inspect(&source, workspaceStr) {
+        Ok(checked) => checked,
+        Err(KernelError("WORKSPACE_DENIED")) => {
+            return Ok(ConvertStatus::Readonly(
+                "会话记录的工作区与当前工作区不符".into(),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let Some(tree) = checked.tree else {
+        return Ok(ConvertStatus::Readonly(
+            checked
+                .reason
+                .unwrap_or_else(|| "会话记录的结构不符合可无损转换的格式".into()),
+        ));
+    };
+    let Some(suffix) = checked.backupSuffix else {
+        return Ok(ConvertStatus::Current);
+    };
+    let converted = snapshot(&tree)?;
+    let revision = sha(&source);
+    if sha(&files.read(file, limit)?) != revision {
+        return Err(KernelError("ESTALE"));
+    }
+    let backup = format!("{file}{suffix}");
+    match files.write(&backup, &source, WriteMode::Exclusive, None) {
+        Ok(()) => {}
+        Err(error) if error.code() == "EEXIST" => {
+            if files.read(&backup, limit)? != source {
+                return Err(KernelError("ESTALE"));
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    if sha(&files.read(file, limit)?) != revision {
+        return Err(KernelError("ESTALE"));
+    }
+    files.write(file, &converted, WriteMode::Atomic, Some(&revision))?;
+    Ok(ConvertStatus::Converted)
+}

@@ -34,6 +34,7 @@ pub mod teams;
 pub mod mcp;
 mod browser;
 pub mod plugins;
+mod agent;
 
 use crate::{
     desktop::{DesktopHost, Language},
@@ -214,6 +215,7 @@ pub struct Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
     pluginAdmin: std::sync::OnceLock<PluginAdminConfig>,
+    convertingHistories: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -277,6 +279,7 @@ impl Control {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
+            convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -454,6 +457,8 @@ enum Route {
     Browser(browser::Op),
     /// N4-H1：插件、节点与扩展管理路由（仅 `CODA_N4_NATIVE_PLUGIN_ADMIN=1` 且 `CODA_N2_NATIVE_PLUGINS=1` 时启用）。
     Plugins(plugins::Op),
+    /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
+    Agent(agent::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -535,7 +540,10 @@ impl Route {
                     if let Some(op) = browser::Op::lookup(method, other) {
                         return Some(Self::Browser(op));
                     }
-                    Self::Plugins(plugins::Op::lookup(method, other)?)
+                    if let Some(op) = plugins::Op::lookup(method, other) {
+                        return Some(Self::Plugins(op));
+                    }
+                    Self::Agent(agent::Op::lookup(method, other)?)
                 }
             }
         })
@@ -562,6 +570,7 @@ impl Route {
                 | Self::Mcp(_)
                 | Self::Browser(_)
                 | Self::Plugins(_)
+                | Self::Agent(_)
         )
     }
     fn noStore(self) -> bool {
@@ -584,6 +593,7 @@ impl Route {
             Self::Mcp(op) => op.noStore(),
             Self::Browser(op) => op.noStore(),
             Self::Plugins(op) => op.noStore(),
+            Self::Agent(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -756,6 +766,10 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Plugins(op) => self
                 .pluginsRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Agent(op) => self
+                .agentRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -985,6 +999,22 @@ impl ControlRoutes {
         plugins::handle(op, &self.control, caller, parts, body).await
     }
 
+    async fn agentRoute(
+        &self,
+        op: agent::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        agent::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -1036,7 +1066,8 @@ impl ControlRoutes {
             | Route::Ai(_)
             | Route::Bot(_)
             | Route::Browser(_)
-            | Route::Plugins(_) => Err(unavailable()),
+            | Route::Plugins(_)
+            | Route::Agent(_) => Err(unavailable()),
         }
     }
 }
