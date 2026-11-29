@@ -334,4 +334,11 @@ impl SingleResource for Resource {
         }
         Ok(())
     }
+    fn browserOwner(&self) -> Option<(Option<String>, String)> {
+        let workspaceId = self
+            .session
+            .workspaceAvailable
+            .then(|| self.session.cwd.to_string_lossy().into_owned());
+        Some((workspaceId, self.session.historyId.clone()))
+    }
 }

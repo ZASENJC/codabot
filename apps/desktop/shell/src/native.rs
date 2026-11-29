@@ -86,6 +86,42 @@ pub struct Native {
     /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
     pub nativeMedia: bool,
     pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
+    /// N2-C / N4-H2 共享的原生浏览器执行器（`CODA_N2_NATIVE_PLUGINS=1` 或 `CODA_N4_NATIVE_MCP_ADMIN=1` 时装配）。
+    pub browser: Option<Arc<coda_runtime::executors::browser::NativeBrowserBridge>>,
+}
+
+struct SettingsBrowserConfig {
+    settings: Arc<SettingsStore>,
+}
+
+impl coda_runtime::executors::browser::BrowserSettingsProvider for SettingsBrowserConfig {
+    fn settings(&self, pluginId: &str) -> coda_runtime::executors::browser::BrowserSettings {
+        let Ok(root) = self.settings.read() else {
+            return coda_runtime::executors::browser::BrowserSettings::default();
+        };
+        let Some(cfg) = root
+            .get("toolConfigs")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|configs| configs.get(pluginId))
+            .and_then(serde_json::Value::as_object)
+        else {
+            return coda_runtime::executors::browser::BrowserSettings::default();
+        };
+        let executablePath = cfg
+            .get("executablePath")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let allowPrivateNetwork = cfg
+            .get("allowPrivateNetwork")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        coda_runtime::executors::browser::BrowserSettings {
+            executablePath,
+            allowPrivateNetwork,
+        }
+    }
 }
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
@@ -463,7 +499,29 @@ impl Native {
         // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
         let nativePlugins = cfg!(debug_assertions)
             && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
+        let browser = (nativePlugins || nativeMcpAdmin).then(|| {
+            Arc::new(coda_runtime::executors::browser::NativeBrowserBridge::new(
+                Arc::new(SettingsBrowserConfig {
+                    settings: settings.clone(),
+                }),
+            ))
+        });
         let plugins = nativePlugins.then(|| {
+            let mut services = PluginServices::native(NativeServicesConfig {
+                dataRoot: roots.data.clone(),
+                account: account.clone(),
+                providers: Some(providers.clone()),
+                model: model.clone(),
+                overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
+                profile: if cfg!(debug_assertions) {
+                    format!("coda.dev:{}", roots.data.display())
+                } else {
+                    "coda".into()
+                },
+            });
+            if let Some(ref b) = browser {
+                services = services.withBrowser(b.clone());
+            }
             PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
@@ -471,18 +529,7 @@ impl Native {
                     builtinDir: Some(assets.join("toolsV2")),
                     dataRoot: roots.data.clone(),
                 },
-                PluginServices::native(NativeServicesConfig {
-                    dataRoot: roots.data.clone(),
-                    account: account.clone(),
-                    providers: Some(providers.clone()),
-                    model: model.clone(),
-                    overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
-                    profile: if cfg!(debug_assertions) {
-                        format!("coda.dev:{}", roots.data.display())
-                    } else {
-                        "coda".into()
-                    },
-                }),
+                services,
             )
         });
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
@@ -507,6 +554,9 @@ impl Native {
             nativeRegistry.then(|| pageControl.clone()).flatten(),
         )
         .map_err(io::Error::other)?;
+        if let Some(ref b) = browser {
+            desktopHost.setBrowser(b.clone());
+        }
         let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
             &roots.data,
         )));
@@ -656,6 +706,9 @@ impl Native {
         if let Some(control) = pageControl {
             controlCore.setMcpControl(control);
         }
+        if let Some(ref b) = browser {
+            controlCore.setBrowser(b.clone());
+        }
         if nativeMcpAdmin {
             controlCore.setNativeMcpAdmin(true);
         }
@@ -700,6 +753,7 @@ impl Native {
             nativeRegistry,
             nativeMedia,
             mediaService,
+            browser,
         })
     }
 
