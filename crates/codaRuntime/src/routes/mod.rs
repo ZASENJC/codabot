@@ -13,11 +13,15 @@ mod guard;
 mod lease;
 mod providers;
 mod relay;
+mod settings;
 mod workspace;
 
 use crate::{
     desktop::Language,
     dispatch::{LocaleService, NativeDispatch, RequestSource},
+    mcpClient::McpClients,
+    mcpServer::McpReconciler,
+    memory::MemoryStore,
     turn::TurnError,
 };
 use async_trait::async_trait;
@@ -35,6 +39,7 @@ use coda_core::{
 };
 pub use guard::{devicePolicy, normalizedPath};
 pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
+pub use settings::{BunSettings, MutateOp, SettingsBackend, SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use workspace::resolveWorkspace;
@@ -64,17 +69,14 @@ pub(crate) struct Shared<'a> {
     pub context: &'a Caller,
 }
 
-/// 校验失败或业务失败；校验失败带逐字段说明（HTTP 400，`data` 为说明列表）。
+/// 校验失败或业务失败；校验失败带逐字段说明（HTTP 400，`data` 为说明列表或 Zod 问题对象列表）。
 pub(crate) struct Fail {
     error: TurnError,
-    issues: Option<Vec<String>>,
+    data: Option<Box<Value>>,
 }
 impl From<TurnError> for Fail {
     fn from(error: TurnError) -> Self {
-        Self {
-            error,
-            issues: None,
-        }
+        Self { error, data: None }
     }
 }
 
@@ -83,7 +85,7 @@ pub(crate) type Reply = Result<(Value, &'static str), Fail>;
 pub(crate) fn invalidField(field: &str) -> Fail {
     Fail {
         error: TurnError::bad("参数错误"),
-        issues: Some(vec![format!("字段 {field} 参数无效")]),
+        data: Some(Box::new(json!([format!("字段 {field} 参数无效")]))),
     }
 }
 pub(crate) fn unavailable() -> Fail {
@@ -141,9 +143,15 @@ pub struct Control {
     providers: Arc<OfflineProviderStore>,
     shell: Arc<dyn Shell>,
     relay: Arc<dyn RelayBackend>,
+    settings: Arc<SettingsStore>,
+    memory: Arc<MemoryStore>,
+    settingsBackend: Arc<dyn SettingsBackend>,
+    mcpServer: Option<McpReconciler>,
+    mcpClients: Option<Arc<McpClients>>,
     avatarQueue: tokio::sync::Mutex<()>,
 }
 impl Control {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         data: PathBuf,
         bots: PathBuf,
@@ -151,6 +159,11 @@ impl Control {
         providers: Arc<OfflineProviderStore>,
         shell: Arc<dyn Shell>,
         relay: Arc<dyn RelayBackend>,
+        settings: Arc<SettingsStore>,
+        memory: Arc<MemoryStore>,
+        settingsBackend: Arc<dyn SettingsBackend>,
+        mcpServer: Option<McpReconciler>,
+        mcpClients: Option<Arc<McpClients>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             data,
@@ -159,6 +172,11 @@ impl Control {
             providers,
             shell,
             relay,
+            settings,
+            memory,
+            settingsBackend,
+            mcpServer,
+            mcpClients,
             avatarQueue: Default::default(),
         })
     }
@@ -173,13 +191,16 @@ enum Route {
     FetchModels,
     Relay(relay::Op),
     Lease(lease::Op),
+    Settings(settings::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
         let get = matches!(*method, Method::GET | Method::HEAD);
         let post = *method == Method::POST;
+        let put = *method == Method::PUT;
         let path = path.strip_suffix('/').unwrap_or(path).to_ascii_lowercase();
         use account::Op as A;
+        use settings::Op as S;
         Some(match path.as_str() {
             "/api/desktop/account/status" if get => Self::Account(A::Status),
             "/api/desktop/account/me" if get => Self::Account(A::Me),
@@ -198,17 +219,33 @@ impl Route {
             "/api/workspaces/lease/claim" if post => Self::Lease(lease::Op::Claim),
             "/api/workspaces/lease/heartbeat" if post => Self::Lease(lease::Op::Heartbeat),
             "/api/workspaces/lease/release" if post => Self::Lease(lease::Op::Release),
+            "/api/settings/get" if get => Self::Settings(S::Get),
+            "/api/settings/save" if put => Self::Settings(S::Save),
+            "/api/settings/kernelstatus" if get => Self::Settings(S::KernelStatus),
+            "/api/settings/systemprompt" if get => Self::Settings(S::SystemPrompt),
+            "/api/settings/personalization/get" if get => Self::Settings(S::PersonalizationGet),
+            "/api/settings/personalization/save" if put => Self::Settings(S::PersonalizationSave),
+            "/api/settings/personalization/clearmemories" if post => {
+                Self::Settings(S::PersonalizationClearMemories)
+            }
+            "/api/settings/personalization/embeddingmodels" if get => {
+                Self::Settings(S::PersonalizationEmbeddingModels)
+            }
+            "/api/audiotranscription/config" if post => {
+                Self::Settings(S::AudioTranscriptionConfig)
+            }
             _ => return None,
         })
     }
     fn isDesktop(self) -> bool {
-        !matches!(self, Self::Lease(_))
+        !matches!(self, Self::Lease(_) | Self::Settings(_))
     }
     fn noStore(self) -> bool {
-        matches!(
-            self,
-            Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
-        )
+        match self {
+            Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status) => true,
+            Self::Settings(op) => op.noStore(),
+            _ => false,
+        }
     }
 }
 
@@ -309,9 +346,9 @@ impl ControlRoutes {
     }
 
     fn failure(&self, fail: Fail, language: &str) -> Response {
-        let Fail { mut error, issues } = fail;
+        let Fail { mut error, data } = fail;
         error.message = self.locale.translate(language, &error.message);
-        match issues {
+        match data {
             Some(list) => (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"code": 400, "data": list, "message": error.message})),
@@ -351,6 +388,9 @@ impl ControlRoutes {
             Route::FetchModels => fetchModels::handle(control, &input).await,
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
+            Route::Settings(op) => {
+                settings::handle(op, control, caller, &*self.locale, &input).await
+            }
         }
     }
 }

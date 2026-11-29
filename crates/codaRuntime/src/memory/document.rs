@@ -62,7 +62,7 @@ fn read(files: &ScopedFiles) -> MemoryResult<Document> {
 }
 
 impl MemoryStore {
-    pub(super) fn readDocument(&self, admin: bool) -> MemoryResult<Value> {
+    pub(crate) fn readDocument(&self, admin: bool) -> MemoryResult<Value> {
         let state = self.lock()?;
         state.db()?;
         if !admin {
@@ -71,7 +71,7 @@ impl MemoryStore {
         Ok(read(&self.documents)?.view())
     }
 
-    pub(super) fn saveDocument(
+    pub(crate) fn saveDocument(
         &self,
         next: &str,
         expected: &str,

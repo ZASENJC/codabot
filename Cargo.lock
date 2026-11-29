@@ -953,6 +953,7 @@ dependencies = [
  "hyper-util",
  "icu_normalizer",
  "image",
+ "jsonschema",
  "libc",
  "parking_lot",
  "regex",

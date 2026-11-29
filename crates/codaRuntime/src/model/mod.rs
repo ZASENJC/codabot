@@ -5,6 +5,7 @@ mod embedding;
 #[path = "../desktop/reads/models.rs"]
 mod list;
 mod routes;
+pub(crate) use routes::isEmbedding;
 
 use anyhow::{Result, ensure};
 use coda_contracts::RunOptionsThinkingLevel;
