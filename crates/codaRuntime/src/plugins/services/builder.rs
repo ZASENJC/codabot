@@ -1364,7 +1364,14 @@ async fn buildAction(
             ))?,
         };
 
-        let compiledJs = compiler::compileV2Tool(&code, &extraFiles).map_err(mapCompilerError)?;
+        let codeForBuild = code.clone();
+        let extraForBuild = extraFiles.clone();
+        let compiledJs = tokio::task::spawn_blocking(move || {
+            compiler::compileV2Tool(&codeForBuild, &extraForBuild)
+        })
+        .await
+        .map_err(|_| upstream("插件编译任务被中断"))?
+        .map_err(mapCompilerError)?;
         let header = buildV2HeaderLine(
             &name,
             &displayName,

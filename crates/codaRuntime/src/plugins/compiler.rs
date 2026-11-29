@@ -33,6 +33,8 @@ pub(crate) const maxSourceFiles: usize = 256;
 pub(crate) const maxSingleFileBytes: usize = 4 * 1024 * 1024;
 pub(crate) const maxTotalSourceBytes: usize = 16 * 1024 * 1024;
 pub(crate) const maxOutputBundleBytes: usize = 4 * 1024 * 1024;
+const maxNestingDepth: usize = 2000;
+const compilerStackBytes: usize = 64 * 1024 * 1024;
 
 const deniedIdentifiers: &[&str] = &[
     "require",
@@ -289,29 +291,110 @@ fn sourceTypeFor(path: &str) -> Result<SourceType, CompilerError> {
     }
 }
 
+/// 在调用递归下降解析器前先以 O(n) 扫描拦截极端嵌套（跳过注释与单双引号字符串），防止栈溢出。
+fn checkNestingDepth(source: &str, label: &str) -> Result<(), CompilerError> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(len);
+                continue;
+            }
+        }
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'(' | b'{' | b'[' => {
+                depth += 1;
+                if depth > maxNestingDepth {
+                    return Err(CompilerError::bad(format!(
+                        "{label} 括号或代码块嵌套深度超过上限（{maxNestingDepth}）"
+                    )));
+                }
+            }
+            b')' | b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// 在独立大栈线程（64 MiB）中执行 `oxc` 解析/转译/扫描，避免 tokio 工作线程栈溢出。
+fn runOnLargeStack<T, F>(task: F) -> Result<T, CompilerError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, CompilerError> + Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name("coda-oxc".into())
+        .stack_size(compilerStackBytes)
+        .spawn(task)
+        .map_err(|e| CompilerError::bad(format!("无法启动插件编译线程：{e}")))?;
+    handle
+        .join()
+        .map_err(|_| CompilerError::bad("插件编译线程异常终止"))?
+}
+
 /// 校验普通 JS 脚本语法（用于可选的 `codaToolClient` 界面脚本，不依赖 Bun）。
 pub(crate) fn validateJsSyntax(source: &str, label: &str) -> Result<(), CompilerError> {
     if source.len() > maxOutputBundleBytes {
         return Err(CompilerError::tooLarge(format!("{label} 超过 4 MiB 上限")));
     }
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::script()).parse();
-    if !parsed.diagnostics.is_empty() {
-        return Err(CompilerError::bad(formatDiagnostics(
-            label,
-            &parsed.diagnostics,
-        )));
-    }
-    Ok(())
+    checkNestingDepth(source, label)?;
+    let ownedSource = source.to_owned();
+    let ownedLabel = label.to_owned();
+    runOnLargeStack(move || {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &ownedSource, SourceType::script()).parse();
+        if !parsed.diagnostics.is_empty() {
+            return Err(CompilerError::bad(formatDiagnostics(
+                &ownedLabel,
+                &parsed.diagnostics,
+            )));
+        }
+        Ok(())
+    })
 }
 
-/// 对最终单文件 v2 ESM 执行严格安全扫描与默认导出检查。
-pub(crate) fn scanOutputEsm(source: &str, label: &str) -> Result<(), CompilerError> {
+fn scanOutputEsmInner(source: &str, label: &str) -> Result<(), CompilerError> {
     if source.len() > maxOutputBundleBytes {
         return Err(CompilerError::tooLarge(format!(
             "{label} 超过 4 MiB v2 单包上限"
         )));
     }
+    checkNestingDepth(source, label)?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
@@ -333,6 +416,19 @@ pub(crate) fn scanOutputEsm(source: &str, label: &str) -> Result<(), CompilerErr
     Ok(())
 }
 
+/// 对最终单文件 v2 ESM 执行严格安全扫描与默认导出检查。
+pub(crate) fn scanOutputEsm(source: &str, label: &str) -> Result<(), CompilerError> {
+    if source.len() > maxOutputBundleBytes {
+        return Err(CompilerError::tooLarge(format!(
+            "{label} 超过 4 MiB v2 单包上限"
+        )));
+    }
+    checkNestingDepth(source, label)?;
+    let ownedSource = source.to_owned();
+    let ownedLabel = label.to_owned();
+    runOnLargeStack(move || scanOutputEsmInner(&ownedSource, &ownedLabel))
+}
+
 fn transpileAndScan(
     source: &str,
     relPath: &str,
@@ -342,6 +438,7 @@ fn transpileAndScan(
             "{relPath} 超过单文件 4 MiB 上限"
         )));
     }
+    checkNestingDepth(source, relPath)?;
     let sourceType = sourceTypeFor(relPath)?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, sourceType).parse();
@@ -735,7 +832,23 @@ fn rewriteModuleForBundle(
 }
 
 /// 将 `src/index.ts` 及可选 `src/*` 内存源码编译并打包成单个符合 C2 契约的 ESM 脚本。
+/// 在进入 `oxc` 前先预检嵌套深度，并在独立 64 MiB 栈线程执行。
 pub(crate) fn compileV2Tool(
+    entryCode: &str,
+    extraFiles: &BTreeMap<String, String>,
+) -> Result<String, CompilerError> {
+    checkNestingDepth(entryCode, "src/index.ts")?;
+    for (path, content) in extraFiles {
+        if !path.ends_with(".json") {
+            checkNestingDepth(content, path)?;
+        }
+    }
+    let ownedEntry = entryCode.to_owned();
+    let ownedExtra = extraFiles.clone();
+    runOnLargeStack(move || compileV2ToolInner(&ownedEntry, &ownedExtra))
+}
+
+fn compileV2ToolInner(
     entryCode: &str,
     extraFiles: &BTreeMap<String, String>,
 ) -> Result<String, CompilerError> {
@@ -840,6 +953,6 @@ export default __codaEntry.default;\n"
         )
     };
 
-    scanOutputEsm(&finalEsm, "bundle.tool.js")?;
+    scanOutputEsmInner(&finalEsm, "bundle.tool.js")?;
     Ok(finalEsm)
 }
