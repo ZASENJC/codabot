@@ -212,3 +212,91 @@ pub(in crate::routes) fn checkMusic(
     }
     Ok(())
 }
+
+/// `/api/ai/generate` 与 `/api/ai/media/generate` 的配对设备内部文件与头像目录保护，
+/// 完整对照 `lib/restrictedDevice.ts` 的 `restrictedDeviceWorkspace`。
+pub(in crate::routes) fn checkAiOrMedia(
+    bots: &Path,
+    data: &Path,
+    caller: &super::super::Caller,
+    input: &Map<String, Value>,
+    isMediaGenerate: bool,
+) -> Result<(), Fail> {
+    if !matches!(caller.source, RequestSource::Paired(_)) {
+        return Ok(());
+    }
+    let Some(Value::String(requested)) = input.get("directory") else {
+        return Ok(());
+    };
+    let home = match dunce::canonicalize(bots) {
+        Ok(home) => home,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ioFail(error)),
+    };
+    let root = folded(&home);
+    let avatars = root.join("assets").join("avatars");
+    if Path::new(requested).is_absolute() {
+        match dunce::canonicalize(requested) {
+            Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(ioFail(error)),
+        }
+    }
+    let directory = fsPath::workspaceRoot(data, bots, caller, requested)?;
+    let mut targets: Vec<String> = Vec::new();
+    if isMediaGenerate {
+        for key in ["mask", "firstFrame", "lastFrame"] {
+            if let Some(p) = input
+                .get(key)
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("path"))
+                .and_then(Value::as_str)
+            {
+                targets.push(p.to_owned());
+            }
+        }
+        for key in ["images", "videos", "audios"] {
+            if let Some(arr) = input.get(key).and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(p) = item
+                        .as_object()
+                        .and_then(|o| o.get("path"))
+                        .and_then(Value::as_str)
+                    {
+                        targets.push(p.to_owned());
+                    }
+                }
+            }
+        }
+        let outDir = input
+            .get("outputDirectory")
+            .and_then(Value::as_str)
+            .unwrap_or("assets/generated");
+        targets.push(outDir.to_owned());
+        if folded(&fsPath::resolve(&directory, outDir, true)?).starts_with(&avatars) {
+            return Err(forbidden(avatarDenied));
+        }
+    } else if let Some(arr) = input.get("references").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(url) = item
+                .as_object()
+                .and_then(|o| o.get("value"))
+                .and_then(Value::as_object)
+                .and_then(|v| v.get("url"))
+                .and_then(Value::as_str)
+            {
+                targets.push(url.to_owned());
+            }
+        }
+    }
+    for item in targets {
+        let target = folded(&fsPath::resolve(&directory, &item, true)?);
+        deviceBotFile(&root, &target)?;
+    }
+    Ok(())
+}

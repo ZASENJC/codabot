@@ -6,6 +6,7 @@
 //! 后续批次新增原生路由时：加一行路由表、复用 `guard` 与 `workspace`，不另写守卫。
 #![allow(non_snake_case, non_upper_case_globals)]
 mod account;
+pub mod ai;
 mod avatar;
 mod compat;
 mod desktop;
@@ -19,6 +20,7 @@ mod providers;
 mod relay;
 mod shell;
 mod update;
+mod usage;
 mod workbench;
 mod settings;
 mod workspace;
@@ -28,7 +30,9 @@ use crate::{
     dispatch::{LocaleService, NativeDispatch, RequestSource},
     mcpClient::McpClients,
     mcpServer::McpReconciler,
+    media::MediaTaskEngine,
     memory::MemoryStore,
+    model::ModelAuthority,
     turn::TurnError,
 };
 use axum::{
@@ -157,6 +161,9 @@ pub struct Control {
     bots: PathBuf,
     account: Option<Arc<DesktopAccountAuthority>>,
     providers: Arc<OfflineProviderStore>,
+    model: Option<ModelAuthority>,
+    media: Arc<MediaTaskEngine>,
+    nativeMedia: bool,
     shell: Arc<dyn Shell>,
     relay: Arc<dyn RelayBackend>,
     settings: Arc<SettingsStore>,
@@ -179,6 +186,9 @@ impl Control {
         bots: PathBuf,
         account: Option<Arc<DesktopAccountAuthority>>,
         providers: Arc<OfflineProviderStore>,
+        model: Option<ModelAuthority>,
+        media: Arc<MediaTaskEngine>,
+        nativeMedia: bool,
         shell: Arc<dyn Shell>,
         relay: Arc<dyn RelayBackend>,
         settings: Arc<SettingsStore>,
@@ -193,6 +203,9 @@ impl Control {
             bots,
             account,
             providers,
+            model,
+            media,
+            nativeMedia,
             shell,
             relay,
             settings,
@@ -250,6 +263,8 @@ enum Route {
     Settings(settings::Op),
     /// N4-I：配对、同账号接力与设备互联配置（仅 `CODA_N4_NATIVE_LINK=1` 开启时启用）。
     MobileLink(mobileLink::Op),
+    /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
+    Ai(ai::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -303,6 +318,8 @@ impl Route {
                     Self::Workbench(op)
                 } else if let Some(op) = mobileLink::Op::lookup(method, other) {
                     Self::MobileLink(op)
+                } else if let Some(op) = ai::Op::lookup(method, other) {
+                    Self::Ai(op)
                 } else {
                     Self::Music(music::Op::lookup(method, other)?)
                 }
@@ -320,6 +337,7 @@ impl Route {
                 | Self::Update(_)
                 | Self::Workbench(_)
                 | Self::MobileLink(_)
+                | Self::Ai(_)
         )
     }
     fn noStore(self) -> bool {
@@ -331,6 +349,7 @@ impl Route {
             Self::Workbench(_) => false,
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
+            Self::Ai(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -364,6 +383,9 @@ impl ControlRoutes {
     fn lookup(&self, method: &Method, path: &str) -> Option<Route> {
         let route = Route::lookup(method, path)?;
         if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
+            return None;
+        }
+        if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
             return None;
         }
         Some(route)
@@ -448,6 +470,10 @@ impl ControlRoutes {
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
+                .await
+                .map(renderOut),
+            Route::Ai(op) => self
+                .aiRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -568,6 +594,22 @@ impl ControlRoutes {
         workbench::handle(op, &self.control, caller, parts).await
     }
 
+    async fn aiRoute(
+        &self,
+        op: ai::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        ai::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -608,7 +650,8 @@ impl ControlRoutes {
             | Route::Music(_)
             | Route::Desktop(_)
             | Route::Update(_)
-            | Route::Workbench(_) => Err(unavailable()),
+            | Route::Workbench(_)
+            | Route::Ai(_) => Err(unavailable()),
         }
     }
 }

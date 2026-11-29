@@ -483,7 +483,7 @@ impl Native {
         let (routes, desktopHost) = coda_runtime::desktop::routesWithRegistry(
             roots.data.clone(),
             roots.bots.clone(),
-            model,
+            model.clone(),
             toolBridge.clone(),
             Some(assets.join("tools")),
             protected.clone(),
@@ -584,11 +584,26 @@ impl Native {
         } else {
             None
         };
+        // N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量原生路由与 15 个插件 MediaTasks 动作；
+        // 正式版忽略该环境变量。
+        let nativeMedia = cfg!(debug_assertions)
+            && std::env::var(coda_runtime::routes::ai::switchVariable)
+                .is_ok_and(|value| value == "1");
+        let mediaEngine =
+            coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
+        if nativeMedia {
+            coda_runtime::media::service::installDefaultMediaTasks(
+                coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone()),
+            );
+        }
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
             account.clone(),
             providers.clone(),
+            model,
+            mediaEngine,
+            nativeMedia,
             Arc::new(NativeShell {
                 app: app.clone(),
                 relay: relayAgent.clone(),

@@ -1,0 +1,1103 @@
+//! `POST /api/ai/generate`：文本模型流式生成（SSE），经 N1 `ModelAuthority` 逐次授权与代理转发。
+//!
+//! 对照 `apps/desktop/server/src/routes/ai/generate.ts` 与 `utils/desktop/ai.ts`：
+//! - 校验 `projectId`、`requestId`、`modelId`、`context`（≤8 MiB）、`directory`、`references`（≤32）；
+//! - 配对设备禁止借 `references` 读取 Coda 内部文件或头像目录；
+//! - 工作区路径替换为 `{workspace}`，剥离存量 assistant 文本中的泄露思考链；
+//! - 输出 SSE `text` / `reasoning` / `done` / `error`，客户端断开即取消上游流；
+//! - 完成后将 Token 用量记入 `<data>/dailyUsage.json`。
+//!
+//! ACT: `FILE` 参考目前原生解码 UTF-8 / 带 BOM 的 UTF-16 文本与 CSV；Office/PDF/EPUB/RTF 等二进制文档
+//! 尚未引入 Rust 侧 `anydoc` 解析器，遇二进制文档返回明确 400 提示（与 `plugins/services/assets.rs` 一致）。
+use super::super::{
+    Caller, Control, Fail, Out,
+    files::pairedGuard,
+    guard, invalidField, resolveWorkspace, strictObject, text, usage,
+};
+use crate::{
+    desktop::model::official,
+    dispatch::RequestSource,
+    media::{
+        storage::{readWorkspaceReference, resolveSafePath},
+        tasks::readProjectManifestAllowOffline,
+        validation::isValidUuid,
+    },
+    model::{CatalogDefaults, ModelInputs, ModelSelection, ProjectBinding, ProviderCatalog},
+    turn::TurnError,
+};
+use axum::{
+    body::Body,
+    http::{HeaderValue, StatusCode, header},
+    response::Response,
+};
+use bytes::Bytes;
+use coda_core::{
+    model::{DeviceAccess, ModelError, ModelProtocol},
+    storage::{LockKind, PathKey, WriteQueue},
+};
+use coda_kernel::embedded::{
+    Block, BoxFuture, Content, Message, ModelDelta, ModelRequest, ModelSettings, ModelTransport,
+    RequestPurpose, ToolCall, ToolDefinition, ToolResult,
+};
+use futures_util::stream;
+use regex::Regex;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+const maxContextBytes: usize = 8 * 1024 * 1024;
+const maxFileRefBytes: u64 = 100 * 1024 * 1024;
+
+static toolNamePattern: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_-]{1,64}$").expect("static regex"));
+static openThinkTagPrefix: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?|o(?:u(?:g(?:h(?:t)?)?)?)?)?)?)?(?:\s[^>]*)?)?$")
+        .expect("static regex")
+});
+static leadingOpenThinkTag: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(<(?:think|thinking|thought)(?:\s[^>]*)?>)").expect("static regex")
+});
+static anyThinkTag: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<(/?)(?:think|thinking|thought)\b[^>]*>").expect("static regex"));
+static vetContextConfirmed: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^vet_context:\s*\r?\n\s*-").expect("static regex"));
+
+const binaryDocExtensions: &[&str] = &[
+    "doc", "docx", "docm", "xls", "xlsx", "xlsm", "xlsb", "ppt", "pps", "pot", "pptx", "pptm",
+    "ppsx", "ppsm", "odt", "ods", "odp", "rtf", "epub", "pdf",
+];
+
+fn nowMillis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn decodeTextBytes(bytes: &[u8]) -> Result<String, Fail> {
+    let text = if bytes.starts_with(&[0xff, 0xfe]) {
+        let (decoded, _, hadErr) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
+        if hadErr {
+            return Err(TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试").into());
+        }
+        decoded.into_owned()
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        let (decoded, _, hadErr) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
+        if hadErr {
+            return Err(TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试").into());
+        }
+        decoded.into_owned()
+    } else {
+        std::str::from_utf8(bytes)
+            .map_err(|_| TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试"))?
+            .to_owned()
+    };
+    if text.contains('\0') {
+        return Err(TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试").into());
+    }
+    Ok(text)
+}
+
+fn isReadableTextFile(name: &str, mime: &str) -> Result<bool, Fail> {
+    let fileName = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if let Some((_, ext)) = fileName.rsplit_once('.') {
+        if binaryDocExtensions.contains(&ext) {
+            return Ok(false);
+        }
+        if ext == "csv" {
+            return Ok(true);
+        }
+    }
+    let normMime = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        normMime.as_str(),
+        "application/pdf"
+            | "application/msword"
+            | "application/rtf"
+            | "text/rtf"
+            | "application/epub+zip"
+    ) || normMime.starts_with("application/vnd.openxmlformats-officedocument.")
+        || normMime.starts_with("application/vnd.ms-")
+        || normMime.starts_with("application/vnd.oasis.opendocument.")
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+enum ResolvedRef {
+    Text(String),
+    Image { mimeType: String, base64: String },
+    Video { path: String, mimeType: String },
+}
+
+fn readReferencesSync(directory: &Path, refs: &[Value]) -> Result<Vec<ResolvedRef>, Fail> {
+    let mut out = Vec::with_capacity(refs.len());
+    for item in refs {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| invalidField("references"))?;
+        match obj.get("dataType").and_then(Value::as_str) {
+            Some("STRING") => {
+                let s = obj
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.encode_utf16().count() <= 1_000_000)
+                    .ok_or_else(|| invalidField("references"))?;
+                out.push(ResolvedRef::Text(s.to_owned()));
+            }
+            Some("FILE") => {
+                let val = obj
+                    .get("value")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| invalidField("references"))?;
+                let relPath = val
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| (1..=4096).contains(&s.encode_utf16().count()))
+                    .ok_or_else(|| invalidField("references"))?;
+                let mime = val
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
+                    .ok_or_else(|| invalidField("references"))?;
+                if !isReadableTextFile(relPath, mime)? {
+                    return Err(TurnError::bad(
+                        "原生接口暂不支持 Office/PDF 二进制参考文档解析，请改用纯文本格式",
+                    )
+                    .into());
+                }
+                let full = resolveSafePath(directory, relPath, false)
+                    .map_err(|e| TurnError::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message))?;
+                let key = PathKey::resolve(&full).map_err(|_| super::super::unavailable())?;
+                let _guard = WriteQueue::global()
+                    .acquireLocal(&[key], LockKind::Read, true, None, None)
+                    .map_err(|_| TurnError::new(StatusCode::CONFLICT, "参考文件正在使用"))?;
+                let meta = fs::metadata(&full)
+                    .map_err(|_| TurnError::bad("参考文档须为不超过 100 MB 的文件"))?;
+                if !meta.is_file() || meta.len() > maxFileRefBytes {
+                    return Err(TurnError::bad("参考文档须为不超过 100 MB 的文件").into());
+                }
+                let bytes =
+                    fs::read(&full).map_err(|_| TurnError::bad("读取参考文档失败"))?;
+                let decoded = decodeTextBytes(&bytes)?;
+                out.push(ResolvedRef::Text(format!("参考文档：{relPath}\n{decoded}")));
+            }
+            Some("IMAGE") => {
+                let val = obj
+                    .get("value")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| invalidField("references"))?;
+                let relPath = val
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| (1..=4096).contains(&s.encode_utf16().count()))
+                    .ok_or_else(|| invalidField("references"))?;
+                let mime = val
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.starts_with("image/"))
+                    .ok_or_else(|| invalidField("references"))?;
+                let (base64, detectedMime) = readWorkspaceReference(directory, relPath, mime, "image")
+                    .map_err(|e| TurnError::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message))?;
+                out.push(ResolvedRef::Image {
+                    mimeType: detectedMime,
+                    base64,
+                });
+            }
+            Some("VIDEO") => {
+                let val = obj
+                    .get("value")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| invalidField("references"))?;
+                let relPath = val
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| (1..=4096).contains(&s.encode_utf16().count()))
+                    .ok_or_else(|| invalidField("references"))?;
+                let mime = val
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.starts_with("video/"))
+                    .ok_or_else(|| invalidField("references"))?;
+                let (_, detectedMime) = readWorkspaceReference(directory, relPath, mime, "video")
+                    .map_err(|e| TurnError::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message))?;
+                out.push(ResolvedRef::Video {
+                    path: relPath.to_owned(),
+                    mimeType: detectedMime,
+                });
+            }
+            _ => return Err(invalidField("references")),
+        }
+    }
+    Ok(out)
+}
+
+fn splitThinkingChain(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim_start();
+    if let Some(open) = leadingOpenThinkTag.find(trimmed) {
+        let mut rest = &trimmed[open.end()..];
+        let mut depth = 1usize;
+        let mut thought = String::new();
+        while !rest.is_empty() && depth > 0 {
+            if let Some(m) = anyThinkTag.captures(rest) {
+                let whole = m.get(0).unwrap();
+                thought.push_str(&rest[..whole.start()]);
+                let isClose = m.get(1).is_some_and(|g| g.as_str() == "/");
+                depth = if isClose { depth.saturating_sub(1) } else { depth + 1 };
+                rest = &rest[whole.end()..];
+            } else {
+                thought.push_str(rest);
+                rest = "";
+            }
+        }
+        let body = rest.trim_start_matches(['\r', '\n']).to_owned();
+        if !thought.trim().is_empty() {
+            return (Some(thought), body);
+        }
+    }
+    if vetContextConfirmed.is_match(trimmed)
+        && let Some((head, tail)) = trimmed.split_once("\n\n")
+    {
+        return (Some(head.to_owned()), tail.trim_start().to_owned());
+    }
+    (None, raw.to_owned())
+}
+
+fn mayBecomeLeakedThinkingPrefix(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+    let first = trimmed.as_bytes()[0];
+    if first == b'<' {
+        return trimmed.len() < 64 && openThinkTagPrefix.is_match(trimmed);
+    }
+    if first == b'v' || first == b'V' {
+        if trimmed.len() >= 24 {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        return "vet_context:".starts_with(&lower) || lower.trim_end() == "vet_context:";
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterMode {
+    Probing,
+    XmlTag,
+    VetContext,
+    Passthrough,
+}
+
+struct StreamThoughtFilter {
+    mode: FilterMode,
+    sawNativeThinking: bool,
+    buffer: String,
+    xmlDepth: usize,
+}
+
+impl StreamThoughtFilter {
+    fn new() -> Self {
+        Self {
+            mode: FilterMode::Probing,
+            sawNativeThinking: false,
+            buffer: String::new(),
+            xmlDepth: 0,
+        }
+    }
+
+    fn flushXml(&mut self, finalFlush: bool, out: &mut Vec<Value>) {
+        while !self.buffer.is_empty() {
+            if self.xmlDepth == 0 {
+                if let Some(m) = leadingOpenThinkTag.find(&self.buffer) {
+                    self.buffer.drain(..m.end());
+                    self.xmlDepth = 1;
+                    continue;
+                }
+                let trimmed = self.buffer.trim_start();
+                if !finalFlush && mayBecomeLeakedThinkingPrefix(trimmed) && trimmed.starts_with('<') {
+                    return;
+                }
+                let clean = self
+                    .buffer
+                    .strip_prefix("\r\n")
+                    .or_else(|| self.buffer.strip_prefix('\n'))
+                    .unwrap_or(&self.buffer)
+                    .to_owned();
+                self.buffer.clear();
+                self.mode = FilterMode::Passthrough;
+                if !clean.is_empty() {
+                    out.push(json!({ "type": "text", "delta": clean }));
+                }
+                return;
+            }
+            if let Some(cap) = anyThinkTag.captures(&self.buffer) {
+                let whole = cap.get(0).unwrap();
+                let before = self.buffer[..whole.start()].to_owned();
+                if !before.is_empty() {
+                    out.push(json!({ "type": "reasoning", "delta": before }));
+                }
+                let isClose = cap.get(1).is_some_and(|g| g.as_str() == "/");
+                self.xmlDepth = if isClose {
+                    self.xmlDepth.saturating_sub(1)
+                } else {
+                    self.xmlDepth + 1
+                };
+                self.buffer.drain(..whole.end());
+                continue;
+            }
+            if finalFlush {
+                let rest = std::mem::take(&mut self.buffer);
+                if !rest.is_empty() {
+                    out.push(json!({ "type": "reasoning", "delta": rest }));
+                }
+                return;
+            }
+            if let Some(lastLt) = self.buffer.rfind('<')
+                && self.buffer.len() - lastLt < 16
+            {
+                let safe = self.buffer[..lastLt].to_owned();
+                if !safe.is_empty() {
+                    out.push(json!({ "type": "reasoning", "delta": safe }));
+                }
+                self.buffer.drain(..lastLt);
+            } else {
+                let rest = std::mem::take(&mut self.buffer);
+                out.push(json!({ "type": "reasoning", "delta": rest }));
+            }
+            return;
+        }
+    }
+
+    fn onThinking(&mut self, delta: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        if delta.is_empty() {
+            return out;
+        }
+        if self.mode == FilterMode::Probing && !self.buffer.is_empty() {
+            let pending = std::mem::take(&mut self.buffer);
+            out.push(json!({ "type": "text", "delta": pending }));
+        }
+        self.sawNativeThinking = true;
+        self.mode = FilterMode::Passthrough;
+        out.push(json!({ "type": "reasoning", "delta": delta }));
+        out
+    }
+
+    fn onText(&mut self, delta: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        if delta.is_empty() {
+            return out;
+        }
+        if self.sawNativeThinking || self.mode == FilterMode::Passthrough {
+            out.push(json!({ "type": "text", "delta": delta }));
+            return out;
+        }
+        self.buffer.push_str(delta);
+        match self.mode {
+            FilterMode::VetContext => return out,
+            FilterMode::XmlTag => {
+                self.flushXml(false, &mut out);
+                return out;
+            }
+            FilterMode::Passthrough => return out,
+            FilterMode::Probing => {}
+        }
+        let trimmed = self.buffer.trim_start();
+        if trimmed.is_empty() {
+            if self.buffer.len() > 64 {
+                let flushed = std::mem::take(&mut self.buffer);
+                out.push(json!({ "type": "text", "delta": flushed }));
+                self.mode = FilterMode::Passthrough;
+            }
+            return out;
+        }
+        if let Some(m) = leadingOpenThinkTag.find(trimmed) {
+            let openOffset = self.buffer.len() - trimmed.len() + m.end();
+            self.buffer.drain(..openOffset);
+            self.mode = FilterMode::XmlTag;
+            self.xmlDepth = 1;
+            self.flushXml(false, &mut out);
+            return out;
+        }
+        if vetContextConfirmed.is_match(trimmed) {
+            self.mode = FilterMode::VetContext;
+            return out;
+        }
+        if mayBecomeLeakedThinkingPrefix(trimmed) {
+            return out;
+        }
+        let flushed = std::mem::take(&mut self.buffer);
+        out.push(json!({ "type": "text", "delta": flushed }));
+        self.mode = FilterMode::Passthrough;
+        out
+    }
+
+    fn finish(&mut self) -> Vec<Value> {
+        let mut out = Vec::new();
+        match self.mode {
+            FilterMode::Probing | FilterMode::VetContext if !self.buffer.is_empty() => {
+                let raw = std::mem::take(&mut self.buffer);
+                let (thinking, text) = splitThinkingChain(&raw);
+                if let Some(t) = thinking {
+                    out.push(json!({ "type": "reasoning", "delta": t }));
+                }
+                if !text.is_empty() {
+                    out.push(json!({ "type": "text", "delta": text }));
+                }
+            }
+            FilterMode::XmlTag => self.flushXml(true, &mut out),
+            _ => {}
+        }
+        self.buffer.clear();
+        self.mode = FilterMode::Passthrough;
+        out
+    }
+}
+
+struct GenerateInputs {
+    directory: PathBuf,
+    projectId: String,
+    modelId: String,
+    localOwner: bool,
+}
+
+impl ModelInputs for GenerateInputs {
+    fn current(&self) -> BoxFuture<'_, anyhow::Result<ModelSelection>> {
+        Box::pin(async {
+            let modelId = self.modelId.clone();
+            let provider = modelId
+                .strip_prefix("custom:")
+                .map(|rest| -> anyhow::Result<String> {
+                    let (id, model) = rest
+                        .split_once(':')
+                        .ok_or_else(|| anyhow::anyhow!("自定义模型标识无效"))?;
+                    anyhow::ensure!(!id.is_empty() && !model.is_empty(), "自定义模型标识无效");
+                    Ok(id.to_owned())
+                })
+                .transpose()?;
+            let proj = readProjectManifestAllowOffline(&self.directory)
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            if proj.projectId != self.projectId {
+                return Err(ModelError::Conflict.into());
+            }
+            Ok(ModelSelection {
+                modelId,
+                customProviderId: provider,
+                project: ProjectBinding {
+                    projectId: proj.projectId,
+                    cloud: proj.origin == "cloud",
+                    siteId: proj.boundSiteId,
+                    userId: proj.userId,
+                },
+                device: if self.localOwner {
+                    DeviceAccess::LocalOwner
+                } else {
+                    DeviceAccess::Remote
+                },
+            })
+        })
+    }
+    fn official(&self, upstream: &str) -> CatalogDefaults {
+        official(upstream)
+    }
+    fn providerCatalog(&self, _: &str, _: &str, _: u64, _: &str) -> ProviderCatalog {
+        ProviderCatalog::default()
+    }
+}
+
+fn parseContextAndTools(
+    contextVal: &Value,
+    refs: Vec<ResolvedRef>,
+) -> Result<(String, Vec<Message>, Vec<ToolDefinition>, bool), Fail> {
+    let serializedLen = serde_json::to_vec(contextVal)
+        .map_err(|_| invalidField("context"))?
+        .len();
+    if serializedLen > maxContextBytes {
+        return Err(TurnError::bad("模型上下文不能超过 8 MB").into());
+    }
+    let ctx = contextVal
+        .as_object()
+        .ok_or_else(|| invalidField("context"))?;
+    let systemPrompt = match ctx.get("systemPrompt") {
+        None => String::new(),
+        Some(Value::String(s)) if s.encode_utf16().count() <= 100_000 => s.clone(),
+        Some(_) => return Err(invalidField("context")),
+    };
+    let rawMessages = ctx
+        .get("messages")
+        .and_then(Value::as_array)
+        .filter(|a| (1..=2000).contains(&a.len()))
+        .ok_or_else(|| invalidField("context"))?;
+
+    let mut tools = Vec::new();
+    if let Some(rawTools) = ctx.get("tools") {
+        let arr = rawTools
+            .as_array()
+            .filter(|a| a.len() <= 128)
+            .ok_or_else(|| invalidField("context"))?;
+        let mut names = HashSet::new();
+        for item in arr {
+            let obj = item
+                .as_object()
+                .ok_or_else(|| invalidField("context"))?;
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| toolNamePattern.is_match(s))
+                .ok_or_else(|| invalidField("context"))?;
+            if !names.insert(name.to_owned()) {
+                return Err(TurnError::bad("工具名称不能重复").into());
+            }
+            let description = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|s| (1..=10_000).contains(&s.encode_utf16().count()))
+                .ok_or_else(|| invalidField("context"))?;
+            let params = obj
+                .get("parameters")
+                .and_then(Value::as_object)
+                .filter(|p| {
+                    p.get("type").and_then(Value::as_str) == Some("object")
+                        && serde_json::to_string(p).is_ok_and(|s| s.len() <= 100_000)
+                })
+                .ok_or_else(|| TurnError::bad("工具参数必须是 JSON 对象结构，且不超过 100 KB"))?;
+            tools.push(ToolDefinition {
+                name: name.to_owned(),
+                description: description.to_owned(),
+                parameters: params.clone(),
+            });
+        }
+    }
+
+    let mut messages = Vec::with_capacity(rawMessages.len());
+    let mut hasToolHistory = false;
+    for msg in rawMessages {
+        let obj = msg
+            .as_object()
+            .ok_or_else(|| invalidField("context"))?;
+        match obj.get("role").and_then(Value::as_str) {
+            Some("user") => {
+                let mut parts = parseContentParts(obj.get("content"))?;
+                messages.push(Message::User {
+                    content: std::mem::take(&mut parts),
+                });
+            }
+            Some("assistant") => {
+                let arr = obj
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() <= 1000)
+                    .ok_or_else(|| invalidField("context"))?;
+                let mut blocks = Vec::new();
+                for part in arr {
+                    let p = part
+                        .as_object()
+                        .ok_or_else(|| invalidField("context"))?;
+                    match p.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            let rawText = p
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| invalidField("context"))?;
+                            let (_, cleaned) = splitThinkingChain(rawText);
+                            if !cleaned.is_empty() {
+                                blocks.push(Block::Text { text: cleaned });
+                            }
+                        }
+                        Some("thinking") => {
+                            let t = p
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| invalidField("context"))?;
+                            blocks.push(Block::Thinking { text: t.to_owned() });
+                        }
+                        Some("toolCall") => {
+                            hasToolHistory = true;
+                            let id = p
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| invalidField("context"))?;
+                            let name = p
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .ok_or_else(|| invalidField("context"))?;
+                            let args = p
+                                .get("arguments")
+                                .and_then(Value::as_object)
+                                .cloned()
+                                .ok_or_else(|| invalidField("context"))?;
+                            blocks.push(Block::ToolCall {
+                                call: ToolCall {
+                                    id: id.to_owned(),
+                                    name: name.to_owned(),
+                                    args,
+                                },
+                            });
+                        }
+                        _ => return Err(invalidField("context")),
+                    }
+                }
+                if blocks.is_empty() {
+                    blocks.push(Block::Text { text: "…".into() });
+                }
+                messages.push(Message::Assistant { blocks });
+            }
+            Some("toolResult") => {
+                hasToolHistory = true;
+                let callId = obj
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| invalidField("context"))?;
+                let toolName = obj
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| invalidField("context"))?;
+                let isError = obj
+                    .get("isError")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| invalidField("context"))?;
+                let content = parseContentParts(obj.get("content"))?;
+                messages.push(Message::Tool {
+                    call_id: callId.to_owned(),
+                    name: toolName.to_owned(),
+                    result: ToolResult {
+                        content,
+                        details: Value::Null,
+                        is_error: isError,
+                    },
+                });
+            }
+            _ => return Err(invalidField("context")),
+        }
+    }
+
+    // 把参考内容追加到最后一条 user 消息（对齐 `referenceContent`）。
+    if !refs.is_empty()
+        && let Some(Message::User { content }) = messages
+            .iter_mut()
+            .rev()
+            .find(|m| matches!(m, Message::User { .. }))
+    {
+        for (idx, item) in refs.into_iter().enumerate() {
+            let num = idx + 1;
+            match item {
+                ResolvedRef::Text(s) => {
+                    content.push(Content::Text {
+                        text: format!("{{{{ref {num}}}}}\n{s}"),
+                    });
+                }
+                ResolvedRef::Image { mimeType, base64 } => {
+                    content.push(Content::Text {
+                        text: format!("{{{{ref {num}}}}}"),
+                    });
+                    content.push(Content::Image {
+                        mime_type: mimeType,
+                        data: base64,
+                    });
+                }
+                ResolvedRef::Video { path, mimeType } => {
+                    content.push(Content::Text {
+                        text: format!("{{{{ref {num}}}}}"),
+                    });
+                    content.push(Content::Video {
+                        path,
+                        mime_type: mimeType,
+                        bytes: None,
+                        duration_ms: None,
+                        sha256: None,
+                        name: None,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok((systemPrompt, messages, tools, hasToolHistory))
+}
+
+fn parseContentParts(raw: Option<&Value>) -> Result<Vec<Content>, Fail> {
+    match raw {
+        Some(Value::String(s)) => Ok(vec![Content::Text { text: s.clone() }]),
+        Some(Value::Array(arr)) if arr.len() <= 1000 => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| invalidField("context"))?;
+                match obj.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let s = obj
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| invalidField("context"))?;
+                        out.push(Content::Text { text: s.to_owned() });
+                    }
+                    Some("image") => {
+                        let data = obj
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| invalidField("context"))?;
+                        let mime = obj
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .filter(|s| s.starts_with("image/"))
+                            .ok_or_else(|| invalidField("context"))?;
+                        out.push(Content::Image {
+                            mime_type: mime.to_owned(),
+                            data: data.to_owned(),
+                        });
+                    }
+                    _ => return Err(invalidField("context")),
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(invalidField("context")),
+    }
+}
+
+fn mapOpenError(err: anyhow::Error) -> Fail {
+    if let Some(me) = err.downcast_ref::<ModelError>() {
+        let status = StatusCode::from_u16(me.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+        let msg = match me {
+            ModelError::Denied => "所选文本模型未开放或无权使用，请重新选择",
+            ModelError::Conflict => "工程绑定或模型选择冲突，请重新选择",
+            ModelError::Invalid => "所选模型标识无效",
+            _ => "服务暂时不可用，请稍后再试",
+        };
+        return TurnError::new(status, msg).into();
+    }
+    if let Some(ae) = err.downcast_ref::<coda_core::desktopAccount::DesktopAccountError>() {
+        let status = StatusCode::from_u16(ae.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+        let msg = if status == StatusCode::UNAUTHORIZED {
+            "尚未登录账号，请登录后使用账号模型，或改选自定义供应商模型"
+        } else if status.is_server_error() {
+            "服务暂时不可用，请稍后再试"
+        } else {
+            ae.message()
+        };
+        return TurnError::new(status, msg).into();
+    }
+    let (status, _) = coda_kernel::transport::preflightFailure(&err);
+    let msg = if status.is_server_error() {
+        "服务暂时不可用，请稍后再试"
+    } else {
+        "所选文本模型暂不可用"
+    };
+    TurnError::new(status, msg).into()
+}
+
+fn protocolApiName(protocol: ModelProtocol) -> &'static str {
+    match protocol {
+        ModelProtocol::OpenAiCompletions => "openai-completions",
+        ModelProtocol::OpenAiResponses => "openai-responses",
+        ModelProtocol::AnthropicMessages => "anthropic-messages",
+        _ => "google-generative-ai",
+    }
+}
+
+fn sseLine(event: &Value) -> Bytes {
+    Bytes::from(format!("data: {}\n\n", event))
+}
+
+pub(super) async fn handle(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Result<Out, Fail> {
+    guard::localClient(caller)?;
+    strictObject(
+        input,
+        &[
+            "projectId",
+            "requestId",
+            "modelId",
+            "context",
+            "directory",
+            "references",
+        ],
+    )?;
+    let projectId = input
+        .get("projectId")
+        .and_then(Value::as_str)
+        .filter(|s| isValidUuid(s))
+        .ok_or_else(|| invalidField("projectId"))?
+        .to_owned();
+    let requestId = input
+        .get("requestId")
+        .and_then(Value::as_str)
+        .filter(|s| isValidUuid(s))
+        .ok_or_else(|| invalidField("requestId"))?
+        .to_owned();
+    let modelId = text(input, "modelId", 1, 256)?.to_owned();
+    let directoryRaw = text(input, "directory", 1, 4096)?;
+    let contextVal = input
+        .get("context")
+        .ok_or_else(|| invalidField("context"))?;
+    let refsRaw = match input.get("references") {
+        None => Vec::new(),
+        Some(Value::Array(arr)) if arr.len() <= 32 => arr.clone(),
+        Some(_) => return Err(invalidField("references")),
+    };
+
+    if matches!(caller.source, RequestSource::Paired(_)) {
+        let bots = control.bots.clone();
+        let data = control.data.clone();
+        let callerClone = caller.clone();
+        let inputClone = input.clone();
+        tokio::task::spawn_blocking(move || {
+            pairedGuard::checkAiOrMedia(&bots, &data, &callerClone, &inputClone, false)
+        })
+        .await
+        .map_err(|_| super::super::unavailable())??;
+    }
+
+    let directory = resolveWorkspace(&control.data, &control.bots, caller, directoryRaw)?;
+    let refsDir = directory.clone();
+    let resolvedRefs = tokio::task::spawn_blocking(move || readReferencesSync(&refsDir, &refsRaw))
+        .await
+        .map_err(|_| super::super::unavailable())??;
+    let (systemPrompt, messages, tools, hasToolHistory) =
+        parseContextAndTools(contextVal, resolvedRefs)?;
+
+    let authority = control.model.as_ref().ok_or_else(|| {
+        TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "模型网关未就绪")
+    })?;
+    let isLocalOwner = matches!(caller.source, RequestSource::Local) && caller.localOwner;
+    if modelId.starts_with("custom:") && !isLocalOwner {
+        return Err(TurnError::forbidden("接力连接仅可使用当前登录账号有权限的模型").into());
+    }
+
+    let inputs = Arc::new(GenerateInputs {
+        directory: directory.clone(),
+        projectId,
+        modelId: modelId.clone(),
+        localOwner: isLocalOwner,
+    });
+    let cancel = CancellationToken::new();
+    let bound = authority
+        .open(inputs, &directory.to_string_lossy(), &cancel)
+        .await
+        .map_err(mapOpenError)?;
+    let desc = bound.description().clone();
+    if (!tools.is_empty() || hasToolHistory) && !desc.toolCalls {
+        return Err(TurnError::bad("所选文本模型未声明工具调用能力").into());
+    }
+
+    let modelRequest = ModelRequest {
+        purpose: RequestPurpose::Generation,
+        session_id: requestId.clone(),
+        run_id: Some(requestId),
+        settings: ModelSettings {
+            thinking_level: None,
+            context_window: Some(desc.contextWindow),
+            max_output_tokens: Some(desc.maxOutputTokens),
+        },
+        model: bound.selectedModel(),
+        system_prompt: systemPrompt,
+        messages,
+        tools,
+    };
+    bound
+        .preflight(&modelRequest)
+        .map_err(|err| TurnError::bad(&format!("模型请求预检失败：{err}")))?;
+
+    // 查询用于每日用量记账的厂商与单价元数据（尽力而为，失败不阻断生成）。
+    let usageMeta = {
+        let vendorFallback = modelId
+            .strip_prefix("custom:")
+            .and_then(|rest| rest.split_once(':'))
+            .map(|(pid, _)| pid.to_owned())
+            .unwrap_or_else(|| "站点模型".to_owned());
+        let mut info = usage::UsageModelInfo {
+            modelId: modelId.clone(),
+            label: modelId.clone(),
+            vendor: vendorFallback,
+            pricing: None,
+        };
+        if let Ok(catalog) = authority.listTextCatalog(isLocalOwner, None, false).await
+            && let Some(found) = catalog
+                .into_iter()
+                .find(|m| m["modelId"].as_str() == Some(modelId.as_str()))
+        {
+            if let Some(l) = found["label"].as_str() {
+                info.label = l.to_owned();
+            }
+            if let Some(v) = found["vendor"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| found["providerLabel"].as_str())
+            {
+                info.vendor = v.to_owned();
+            }
+            info.pricing = found.get("pricing").cloned();
+        }
+        info
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+    let streamCancel = cancel.clone();
+    let dataDir = control.data.clone();
+    let apiName = protocolApiName(desc.protocol);
+    let providerName = bound
+        .selectedModel()
+        .provider
+        .unwrap_or_else(|| "codaGateway".to_owned());
+
+    tokio::spawn(async move {
+        let filter = Arc::new(parking_lot::Mutex::new(StreamThoughtFilter::new()));
+        let emitTx = tx.clone();
+        let emitFilter = Arc::clone(&filter);
+        let emit = move |delta: ModelDelta| -> anyhow::Result<()> {
+            let events = {
+                let mut f = emitFilter.lock();
+                match delta {
+                    ModelDelta::Thinking { delta, .. } => f.onThinking(&delta),
+                    ModelDelta::Text { delta, .. } => f.onText(&delta),
+                }
+            };
+            for ev in events {
+                if emitTx.try_send(Ok(sseLine(&ev))).is_err() {
+                    let _ = emitTx.blocking_send(Ok(sseLine(&ev)));
+                }
+            }
+            Ok(())
+        };
+
+        let result = bound
+            .complete(&modelRequest, &emit, streamCancel.clone())
+            .await;
+
+        match result {
+            Ok(reply) => {
+                let tailEvents = filter.lock().finish();
+                for ev in tailEvents {
+                    if tx.send(Ok(sseLine(&ev))).await.is_err() {
+                        return;
+                    }
+                }
+                let u = reply.usage.unwrap_or_default();
+                usage::recordModelUsage(
+                    dataDir,
+                    usageMeta,
+                    usage::TokenUsage {
+                        input: u.input,
+                        output: u.output,
+                        cacheRead: u.cache_read,
+                        cacheWrite: u.cache_write,
+                    },
+                );
+                let mut contentParts = Vec::new();
+                let mut hasToolCalls = false;
+                let hasNativeThinking = reply
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b, Block::Thinking { .. }));
+                for block in reply.blocks {
+                    match block {
+                        Block::Text { text } => {
+                            if !hasNativeThinking {
+                                let (thought, clean) = splitThinkingChain(&text);
+                                if let Some(t) = thought {
+                                    contentParts.push(json!({ "type": "thinking", "thinking": t }));
+                                }
+                                if !clean.is_empty() {
+                                    contentParts.push(json!({ "type": "text", "text": clean }));
+                                }
+                            } else {
+                                contentParts.push(json!({ "type": "text", "text": text }));
+                            }
+                        }
+                        Block::Thinking { text } => {
+                            contentParts.push(json!({ "type": "thinking", "thinking": text }));
+                        }
+                        Block::ToolCall { call } => {
+                            hasToolCalls = true;
+                            contentParts.push(json!({
+                                "type": "toolCall",
+                                "id": call.id,
+                                "name": call.name,
+                                "arguments": call.args,
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                let stopReason = if hasToolCalls { "toolUse" } else { "stop" };
+                let totalTokens = u.input + u.output + u.cache_read + u.cache_write;
+                let assistantMsg = json!({
+                    "role": "assistant",
+                    "content": contentParts,
+                    "api": apiName,
+                    "provider": providerName,
+                    "model": desc.modelId,
+                    "timestamp": nowMillis(),
+                    "stopReason": stopReason,
+                    "usage": {
+                        "input": u.input,
+                        "output": u.output,
+                        "cacheRead": u.cache_read,
+                        "cacheWrite": u.cache_write,
+                        "totalTokens": totalTokens,
+                        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+                    }
+                });
+                let _ = tx
+                    .send(Ok(sseLine(&json!({ "type": "done", "message": assistantMsg }))))
+                    .await;
+            }
+            Err(err) => {
+                if !streamCancel.is_cancelled() {
+                    let msg = err.to_string();
+                    let safe = if msg.is_empty() {
+                        "云端文本数据流中断，结果待确认；请勿重放原请求".to_owned()
+                    } else {
+                        msg
+                    };
+                    let _ = tx
+                        .send(Ok(sseLine(&json!({ "type": "error", "message": safe }))))
+                        .await;
+                }
+            }
+        }
+    });
+
+    // 客户端断开 drop body 时触发 cancel.drop_guard()，立即中止上游请求。
+    let dropGuard = Arc::new(cancel.drop_guard());
+    let bodyStream = stream::unfold((rx, dropGuard), |(mut rx, guard)| async move {
+        rx.recv().await.map(|item| (item, (rx, guard)))
+    });
+    let mut resp = Response::new(Body::from_stream(bodyStream));
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    Ok(Out::Raw(resp))
+}
