@@ -294,39 +294,57 @@ impl Backend {
             .clone()
             .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
         let mcpSwitched = native.mcpClients.is_some();
+        let nativeLinkEnabled = native.mobileLink.is_some();
         let internalAuthToken = generateInternalAuthToken()?;
         let relayControlToken = generateInternalAuthToken()?;
         *native.relayControl.write() = Some(zeroize::Zeroizing::new(relayControlToken.clone()));
         let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
         let accountBundle = native.account.clone().map(|a| {
-            let relay = RelayAgent::new(a.clone());
-            *native.relayAgent.lock() = Some(relay.clone());
+            let relay = if nativeLinkEnabled {
+                None
+            } else {
+                let agent = RelayAgent::new(a.clone());
+                *native.relayAgent.lock() = Some(agent.clone());
+                Some(agent)
+            };
             (a, relay)
         });
         let accountEnabled = accountBundle.is_some();
 
-        let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
-            .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
-        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
+        let lanTlsManager = if nativeLinkEnabled {
+            None
+        } else {
+            let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
+                .map_err(|err| {
+                    io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code()))
+                })?;
+            Some(Arc::new(LanTlsManager::new(
+                roots.data.clone(),
+                lanTlsProfile,
+            )))
+        };
 
         let fileQueueOwner = uuid::Uuid::new_v4().simple().to_string();
         let mountOwner = fileQueueOwner.clone();
         let mountBundle = accountBundle.clone();
         let kernel = crate::kernel::Generation::default();
         let mountKernel = kernel.clone();
-        let mountLanTls = Arc::clone(&lanTlsManager);
+        let mountLanTls = lanTlsManager.clone();
         let legacyTool = self.toolBridge.open();
         let bridge = self.toolBridge.clone();
         let id = legacyTool.id().to_owned();
         let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithStore(
             native.providers.clone(),
             move |proxyToken, router| {
-                let router = router
-                    .merge(storageProxy::router(
-                        mountOwner,
-                        proxyToken.as_str().to_owned(),
-                    ))
-                    .merge(lanTls::router(mountLanTls, proxyToken.clone()));
+                let router = router.merge(storageProxy::router(
+                    mountOwner,
+                    proxyToken.as_str().to_owned(),
+                ));
+                let router = if let Some(lanTlsMgr) = mountLanTls {
+                    router.merge(lanTls::router(lanTlsMgr, proxyToken.clone()))
+                } else {
+                    router
+                };
                 let router = if let Some((authority, relayAgent)) = mountBundle {
                     router.merge(accountProxy::router(
                         authority,
@@ -363,7 +381,7 @@ impl Backend {
         let proxyUrl = proxy.baseUrl();
         let proxyToken = proxy.proxyToken().to_owned();
         let (accountAuthority, relayAgent) = match accountBundle {
-            Some((authority, agent)) => (Some(authority), Some(agent)),
+            Some((authority, agent)) => (Some(authority), agent),
             None => (None, None),
         };
         let mut genResources = GenerationResources::new(
@@ -398,6 +416,10 @@ impl Backend {
             .env(
                 coda_runtime::mcpClient::switchVariable,
                 if mcpSwitched { "1" } else { "0" },
+            )
+            .env(
+                coda_runtime::routes::mobileLink::switchVariable,
+                if nativeLinkEnabled { "1" } else { "0" },
             )
             .env("CODA_DATA_DIR", &roots.data)
             .stdin(Stdio::piped())
@@ -444,8 +466,9 @@ impl Backend {
             "fileQueue": 1,
             "providerVault": 1,
             "accountVault": if accountEnabled { 1 } else { 0 },
-            "relayAgent": if accountEnabled { 1 } else { 0 },
-            "lanTls": 1,
+            "relayAgent": if accountEnabled && !nativeLinkEnabled { 1 } else { 0 },
+            "lanTls": if nativeLinkEnabled { 0 } else { 1 },
+            "nativeLink": if nativeLinkEnabled { 1 } else { 0 },
             "providerProxyUrl": proxyUrl,
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
@@ -731,6 +754,15 @@ impl Backend {
             } else {
                 coda_core::gateway::ExecutionDevice::Local
             };
+            if let Some(link) = n.mobileLink.clone() {
+                tauri::async_runtime::spawn(async move {
+                    if remote {
+                        link.suspendRuntime().await;
+                    } else {
+                        link.startRuntime().await;
+                    }
+                });
+            }
         }
         Ok(port)
     }
@@ -1063,6 +1095,11 @@ impl Backend {
                 tauri::async_runtime::handle()
                     .inner()
                     .block_on(plugins.shutdown());
+            }
+            if let Some(link) = &native.mobileLink {
+                tauri::async_runtime::handle()
+                    .inner()
+                    .block_on(link.shutdown());
             }
         }
         slot.take();

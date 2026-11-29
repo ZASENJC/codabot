@@ -9,7 +9,14 @@ import { isAbsolute, posix } from "node:path";
 import { realpath, stat } from "@coda/file";
 import conf from "@/utils/conf";
 import { errorFromCause } from "@/lib/responseFormat";
-import { currentCloudRelayIdentity, isCloudRelayActive, startCloudRelay, stopCloudRelay } from "./cloudRelay";
+import {
+  currentCloudRelayIdentity,
+  isCloudRelayActive,
+  runInCloudRelayContext,
+  setCloudRelayNativeManaged,
+  startCloudRelay,
+  stopCloudRelay,
+} from "./cloudRelay";
 import { getUniqueDeviceId, isValidDeviceUuid } from "./deviceIdentity";
 import {
   certificatePairingBinding,
@@ -27,8 +34,19 @@ import {
   requireLanTlsAuthority,
 } from "./lanTlsAuthority";
 
-export { isCloudRelayActive };
+export { isCloudRelayActive, isValidDeviceUuid, runInCloudRelayContext };
 export const getLocalDeviceId = getUniqueDeviceId;
+
+let nativeLinkManaged = false;
+
+export function setNativeLinkManaged(enabled: boolean) {
+  nativeLinkManaged = enabled;
+  setCloudRelayNativeManaged(enabled);
+}
+
+export function isNativeLinkManaged() {
+  return nativeLinkManaged;
+}
 
 const pairingTtlMs = 5 * 60_000;
 
@@ -103,7 +121,7 @@ export function getMobileLinkConfig(): MobileLinkConfig {
   }
   const devices = [...deduped.values()];
   const normalized: MobileLinkConfig = { ...raw, devices };
-  if (pruned && conf.has("mobileLink")) {
+  if (!nativeLinkManaged && pruned && conf.has("mobileLink")) {
     conf.set("mobileLink", normalized);
   }
   return normalized;
@@ -111,6 +129,11 @@ export function getMobileLinkConfig(): MobileLinkConfig {
 
 export function isMobileLinkRequest(req: Request) {
   return Boolean(req.res && Reflect.get(req.res.locals, deviceKey));
+}
+
+// Rust 终结配对直连 TLS 后转发尚未原生的请求给 Bun 时调用，在 res.locals 标记已核验的设备身份。
+export function markPairedDeviceRequest(res: Response, deviceId: string) {
+  Object.defineProperty(res.locals, deviceKey, { value: deviceId });
 }
 
 // 接力请求已由接力入口鉴权，与设备互联一样免去本应用页面来源校验（isMobileLinkRequest 为真）；
@@ -333,6 +356,7 @@ async function listen(app: Application, port: number) {
 }
 
 export async function startMobileLinkRuntime(app: Application) {
+  if (nativeLinkManaged) return;
   const runtime = getRuntime(app);
   runtime.supported = true;
   runtime.tls = await ensureMobileLinkTls().catch(cause => {
@@ -349,6 +373,7 @@ export async function startMobileLinkRuntime(app: Application) {
 }
 
 export function stopMobileLinkRuntime(app: Application) {
+  if (nativeLinkManaged) return;
   const runtime = getRuntime(app);
   runtime.pairing = undefined;
   runtime.lastSeen.clear();
@@ -359,6 +384,7 @@ export function stopMobileLinkRuntime(app: Application) {
 }
 
 export function suspendMobileLinkRuntime(app: Application) {
+  if (nativeLinkManaged) return;
   // 切为客户端后不自动恢复共享；回到独立运行时由用户重新开启。
   if (getMobileLinkConfig().enabled) conf.set("mobileLink", { ...getMobileLinkConfig(), enabled: false });
   stopMobileLinkRuntime(app);

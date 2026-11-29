@@ -118,6 +118,11 @@ const controlAuthRetryMaxMs = 80_000;
 const accountCheckMs = 30_000;
 let state: State | undefined;
 let authBlockedSnapshotKey = "";
+let nativeLinkManaged = false;
+
+export function setCloudRelayNativeManaged(enabled: boolean) {
+  nativeLinkManaged = enabled;
+}
 
 function snapshotKey(snapshot: desktopAccount.DesktopAccountSnapshot): string {
   return `${snapshot.issuer}\n${snapshot.userId}\n${snapshot.tenant}\n${snapshot.sid}\n${snapshot.epoch}`;
@@ -211,7 +216,7 @@ export function getCloudRelayConfig(): CloudRelayConfig {
     deviceId: uniqueDeviceId,
     lanPort,
   };
-  if (saved.deviceId !== uniqueDeviceId) {
+  if (!nativeLinkManaged && saved.deviceId !== uniqueDeviceId) {
     conf.set("cloudRelay", config);
   }
   return config;
@@ -967,7 +972,7 @@ function startRustRelayAgent(current: State) {
 }
 
 export function startCloudRelay(app: Application, mark: (res: ExpressResponse) => void) {
-  if (state?.running) return;
+  if (nativeLinkManaged || state?.running) return;
   ensureAccountChangeListener();
   const config = getCloudRelayConfig();
   const current: State = {
@@ -1015,7 +1020,7 @@ export function startCloudRelay(app: Application, mark: (res: ExpressResponse) =
 }
 
 export function stopCloudRelay() {
-  if (!state) return;
+  if (nativeLinkManaged || !state) return;
   const wasLanRustManaged = state.lanRustManaged;
   state.running = false;
   if (state.rustSyncTimer) {

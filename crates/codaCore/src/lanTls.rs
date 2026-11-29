@@ -10,14 +10,16 @@ mod server;
 pub mod store;
 
 pub use proxy::router;
+pub use server::{ConnectionTagHandle, LanInboundHandler};
 pub use store::deriveVaultProfile;
 
 use crate::credentials::VaultError;
 use serde::{Deserialize, Serialize};
-use server::{ListenerStartConfig, RunningListener, startListener as spawnListener};
+use server::{ListenerStartConfig, ListenerTarget, RunningListener, startListener as spawnListener};
 use std::{
     fmt,
     path::PathBuf,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use store::ensureProfileMaterial;
@@ -160,6 +162,16 @@ pub struct StartListenerOptions {
     pub forceRotate: bool,
 }
 
+#[derive(Clone)]
+pub struct StartHandlerListenerOptions {
+    pub profile: LanTlsProfile,
+    pub deviceId: Option<String>,
+    pub preferredPort: u16,
+    pub allowFallbackPort: bool,
+    pub forceRotate: bool,
+    pub handler: Arc<dyn LanInboundHandler>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LanTlsListenerStatus {
     pub profile: LanTlsProfile,
@@ -195,7 +207,7 @@ impl ProfileSlot {
                 profile,
                 listening: true,
                 port: Some(listener.port),
-                upstreamPort: Some(listener.upstreamPort),
+                upstreamPort: listener.upstreamPort,
                 activeConnections: listener.activeConnectionCount(),
                 cert: Some(listener.cert.clone()),
             },
@@ -265,32 +277,70 @@ impl LanTlsManager {
         &self,
         options: StartListenerOptions,
     ) -> Result<LanTlsListenerStatus, LanTlsError> {
-        let profile = options.profile;
+        self.startListenerInner(
+            options.profile,
+            options.deviceId.as_deref(),
+            options.preferredPort,
+            options.allowFallbackPort,
+            options.forceRotate,
+            ListenerTarget::UpstreamProxy {
+                upstreamPort: options.upstreamPort,
+                lanProxySecret: options.lanProxySecret,
+            },
+        )
+        .await
+    }
+
+    /// Ensure credentials and start (or restart) the Rustls 1.2+ HTTPS listener delivering
+    /// requests directly to an in-process Rust handler (no Bun loopback hop).
+    pub async fn startHandlerListener(
+        &self,
+        options: StartHandlerListenerOptions,
+    ) -> Result<LanTlsListenerStatus, LanTlsError> {
+        self.startListenerInner(
+            options.profile,
+            options.deviceId.as_deref(),
+            options.preferredPort,
+            options.allowFallbackPort,
+            options.forceRotate,
+            ListenerTarget::InProcess(options.handler),
+        )
+        .await
+    }
+
+    async fn startListenerInner(
+        &self,
+        profile: LanTlsProfile,
+        deviceId: Option<&str>,
+        preferredPort: u16,
+        allowFallbackPort: bool,
+        forceRotate: bool,
+        target: ListenerTarget,
+    ) -> Result<LanTlsListenerStatus, LanTlsError> {
         let mut slot = self.slot(profile).lock().await;
 
         let material = ensureProfileMaterial(
             &self.dataDir,
             &self.vaultProfile,
             profile,
-            options.deviceId.as_deref(),
-            options.forceRotate,
+            deviceId,
+            forceRotate,
         )
         .await?;
 
         let samePortRestart = slot
             .listener
             .as_ref()
-            .is_some_and(|existing| existing.port == options.preferredPort);
+            .is_some_and(|existing| existing.port == preferredPort);
         if samePortRestart && let Some(previous) = slot.listener.take() {
             let _ = previous.stop();
         }
 
         let running = spawnListener(ListenerStartConfig {
             profile,
-            preferredPort: options.preferredPort,
-            allowFallbackPort: options.allowFallbackPort,
-            upstreamPort: options.upstreamPort,
-            lanProxySecret: options.lanProxySecret,
+            preferredPort,
+            allowFallbackPort,
+            target,
             publicCert: material.publicCert.clone(),
             certifiedKey: material.certifiedKey,
         })
