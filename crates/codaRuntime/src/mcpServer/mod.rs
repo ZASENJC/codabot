@@ -20,7 +20,7 @@ use access::Access;
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     response::Response,
     routing::post,
 };
@@ -35,7 +35,7 @@ const watchInterval: Duration = Duration::from_millis(500);
 
 pub struct McpServer {
     data: PathBuf,
-    access: Access,
+    access: Arc<Access>,
     source: Arc<dyn ToolSource>,
     bun: Option<Arc<BunSource>>,
     pageControl: Option<Arc<PageControl>>,
@@ -72,14 +72,25 @@ impl McpHost {
         data: PathBuf,
         local: impl Fn() -> bool + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
+        Self::startWithControl(runtime, data, None, None, local)
+    }
+
+    /// N3-B 配合 N4-H2：保留 `BunSource` 工具来源，同时共享原生 `PageControl` 与 stdio 入口信息。
+    pub fn startWithControl(
+        runtime: &tokio::runtime::Handle,
+        data: PathBuf,
+        pageControl: Option<Arc<PageControl>>,
+        stdioEntry: Option<(String, PathBuf)>,
+        local: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> anyhow::Result<Self> {
         let bun = Arc::new(BunSource::new()?);
         Self::startInner(
             runtime,
             data,
             bun.clone(),
             Some(bun),
-            None,
-            None,
+            pageControl,
+            stdioEntry,
             local,
         )
     }
@@ -114,7 +125,7 @@ impl McpHost {
         local: impl Fn() -> bool + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let server = Arc::new(McpServer {
-            access: Access::withPageControl(data.clone(), pageControl.clone()),
+            access: Arc::new(Access::withPageControl(data.clone(), pageControl.clone())),
             data,
             source,
             bun,
@@ -191,6 +202,16 @@ impl McpReconciler {
             server.reconcile().await;
         }
     }
+
+    pub(crate) fn statusPayload(&self, headers: &HeaderMap) -> Option<Value> {
+        self.server
+            .upgrade()
+            .map(|server| server.statusPayloadForHeaders(headers))
+    }
+
+    pub(crate) fn access(&self) -> Option<Arc<Access>> {
+        self.server.upgrade().map(|server| server.access.clone())
+    }
 }
 
 #[derive(Clone)]
@@ -231,11 +252,14 @@ async fn reload(State(control): State<Control>) -> Result<Json<listener::Status>
 
 impl McpServer {
     fn statusPayload(&self, request: &Request) -> Value {
+        self.statusPayloadForHeaders(request.headers())
+    }
+
+    pub(crate) fn statusPayloadForHeaders(&self, headers: &HeaderMap) -> Value {
         let status = self.statusSnapshot();
-        let originHeader = request
-            .headers()
+        let originHeader = headers
             .get(header::ORIGIN)
-            .or_else(|| request.headers().get(header::REFERER))
+            .or_else(|| headers.get(header::REFERER))
             .and_then(|v| v.to_str().ok())
             .and_then(|raw| url::Url::parse(raw).ok());
         let appOrigin = originHeader.as_ref().map(|u| u.origin().ascii_serialization());

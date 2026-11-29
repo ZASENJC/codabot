@@ -34,10 +34,11 @@ use crate::{
     desktop::Language,
     dispatch::{LocaleService, NativeDispatch, RequestSource},
     mcpClient::McpClients,
-    mcpServer::McpReconciler,
+    mcpServer::{McpReconciler, access::Access},
     media::MediaTaskEngine,
     memory::MemoryStore,
     model::ModelAuthority,
+    registry::control::PageControl,
     turn::TurnError,
 };
 use axum::{
@@ -188,6 +189,8 @@ pub struct Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     audio: Arc<audio::AudioManager>,
     nativeMcpAdmin: std::sync::atomic::AtomicBool,
+    pageControl: std::sync::OnceLock<Arc<PageControl>>,
+    mcpAccess: std::sync::OnceLock<Arc<Access>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -239,6 +242,8 @@ impl Control {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             audio,
             nativeMcpAdmin: std::sync::atomic::AtomicBool::new(false),
+            pageControl: std::sync::OnceLock::new(),
+            mcpAccess: std::sync::OnceLock::new(),
         })
     }
 
@@ -248,6 +253,22 @@ impl Control {
             enabled && self.mcpClients.is_some(),
             std::sync::atomic::Ordering::Release,
         );
+    }
+
+    /// 注入共享的原生页面控制表，并与 `McpHost` 共用同一份 `Access`（若已装配）。
+    pub fn setMcpControl(&self, pageControl: Arc<PageControl>) {
+        let access = self
+            .mcpServer
+            .as_ref()
+            .and_then(McpReconciler::access)
+            .unwrap_or_else(|| {
+                Arc::new(Access::withPageControl(
+                    self.data.clone(),
+                    Some(pageControl.clone()),
+                ))
+            });
+        let _ = self.pageControl.set(pageControl);
+        let _ = self.mcpAccess.set(access);
     }
 
     pub(crate) fn nativeMcpAdminEnabled(&self) -> bool {
@@ -547,6 +568,10 @@ impl ControlRoutes {
                 .aiRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
+            Route::Mcp(op) if op.isRaw() => self
+                .mcpRawRoute(op, parts, body, &caller)
+                .await
+                .map(renderOut),
             _ => self
                 .run(route, &parts, body, &caller)
                 .await
@@ -563,9 +588,20 @@ impl ControlRoutes {
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
-        response
-            .headers_mut()
-            .append(header::VARY, HeaderValue::from_static("Accept-Language"));
+        let hasVaryLanguage = response
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| {
+                v.split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("accept-language"))
+            });
+        if !hasVaryLanguage {
+            response
+                .headers_mut()
+                .append(header::VARY, HeaderValue::from_static("Accept-Language"));
+        }
         if let Ok(value) = HeaderValue::from_str(&language) {
             response
                 .headers_mut()
@@ -696,6 +732,22 @@ impl ControlRoutes {
             parts.uri.query(),
         )?;
         ai::handle(op, &self.control, caller, parts, body).await
+    }
+
+    async fn mcpRawRoute(
+        &self,
+        op: mcp::Op,
+        parts: axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        mcp::handleRaw(op, &self.control, caller, &*self.locale, parts, body).await
     }
 
     async fn run(

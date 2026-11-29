@@ -3,7 +3,7 @@ import { Router } from "express";
 import { errorFromCause } from "@/lib/responseFormat";
 import conf from "@/utils/conf";
 import { indexMemories } from "@/utils/memoryVector";
-import { reloadMcpRuntime } from "@/utils/mcp/runtime";
+import { getMcpRuntime, reloadMcpRuntime } from "@/utils/mcp/runtime";
 
 // ACT: 桌面外壳的原生路由已接管 /api/settings/*，设置的写入与记忆库配置都在 Rust 完成；这里只剩两件仍在本进程的事：
 // 保存成功后通知本进程 conf 监听（中止旧 MCP 控制连接/令牌）并重载 MCP 服务（含按开关对账原生 mcpServer），
@@ -22,6 +22,8 @@ export default function nativeSettingsControl(token: string) {
         await reloadMcpRuntime();
       } else if (req.params.op === "indexMemories") {
         indexMemories();
+      } else if (req.params.op === "mcpRuntime") {
+        return void res.json({ ok: true, value: getMcpRuntime() });
       } else {
         return void res.sendStatus(404);
       }
