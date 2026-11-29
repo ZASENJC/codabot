@@ -47,6 +47,14 @@ fn requireClients(control: &Control) -> Result<Arc<McpClients>, Fail> {
     control.mcpClients.clone().ok_or_else(unavailable)
 }
 
+/// 配置已写盘后尽最大努力立即关闭过期连接；失败时只记日志，不返回 5xx（避免用户重试产生重复服务），
+/// 连接池仍会定期对照并在调用前重核配置。
+async fn reconcileBestEffort(clients: &McpClients) {
+    if let Err(error) = clients.reconcile().await {
+        eprintln!("MCP 连接对照失败：{}", error.message);
+    }
+}
+
 fn requireLocalOwner(caller: &Caller, message: &str) -> Result<(), Fail> {
     if !caller.localOwner {
         return Err(TurnError::forbidden(message).into());
@@ -195,7 +203,7 @@ pub(super) async fn save(
     .map_err(|_| unavailable())?
     .map_err(storeFail)?;
 
-    clients.reconcile().await.map_err(mcpFail)?;
+    reconcileBestEffort(&clients).await;
     Ok((saved, "MCP 配置已保存"))
 }
 
@@ -341,7 +349,7 @@ pub(super) async fn setEnabled(
     .map_err(|_| unavailable())?
     .map_err(storeFail)?;
 
-    clients.reconcile().await.map_err(mcpFail)?;
+    reconcileBestEffort(&clients).await;
     Ok((updated, "成功"))
 }
 
@@ -398,7 +406,7 @@ pub(super) async fn importJson(
     .map_err(|_| unavailable())?
     .map_err(storeFail)?;
 
-    clients.reconcile().await.map_err(mcpFail)?;
+    reconcileBestEffort(&clients).await;
     Ok((json!({ "servers": saved }), "MCP 配置已导入"))
 }
 
@@ -506,6 +514,6 @@ pub(super) async fn importDxt(
         }
     };
 
-    clients.reconcile().await.map_err(mcpFail)?;
+    reconcileBestEffort(&clients).await;
     Ok((json!({ "server": saved }), "DXT 已导入"))
 }
