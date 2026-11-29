@@ -8,11 +8,13 @@ mod fsPath;
 mod importImage;
 mod openFile;
 mod outbound;
+mod pairedGuard;
 mod sendFile;
 mod textSnapshot;
 mod workspaceFiles;
 
 use super::{Caller, Control, Fail, invalidField, text};
+use crate::dispatch::RequestSource;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, StatusCode, header, request::Parts},
@@ -126,6 +128,15 @@ impl Scope {
     }
 }
 
+/// 配对设备的内部文件保护；其他来源直接放行。在读取正文与执行任何文件操作之前调用。
+async fn guardPaired(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result<(), Fail> {
+    if !matches!(scope.caller.source, RequestSource::Paired(_)) {
+        return Ok(());
+    }
+    let (scope, input) = (scope.clone(), input.clone());
+    blocking(move || pairedGuard::check(op, &scope, &input)).await
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Fail> + Send + 'static,
 ) -> Result<T, Fail> {
@@ -229,12 +240,14 @@ pub(super) async fn handle(
     // 写入原始字节的两条路由参数在查询串里，正文单独读取。
     match op {
         Op::FileWrite => {
+            guardPaired(op, &scope, &super::queryMap(parts)).await?;
             return workspaceFiles::write(control, scope, parts, body).await;
         }
         Op::AssetSave => return assets::save(scope, parts, body).await,
         _ => {}
     }
     let input = super::input(parts, body).await?;
+    guardPaired(op, &scope, &input).await?;
     match op {
         Op::AssetList | Op::AssetMkdir | Op::AssetRemove | Op::AssetRename => {
             blocking(move || assets::handle(op, &scope, &input)).await

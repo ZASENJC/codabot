@@ -23,13 +23,21 @@ export function nativeRoutes(base: string, token: string, relayControlToken: str
       headers.set("x-coda-native-source", source.kind);
       if (source.kind !== "local") headers.set("x-coda-native-scope", source.scope);
       for (const key of ["content-type", "accept-language", "x-coda-workspace", "x-coda-desktop", "x-coda-local-client", "x-coda-lease",
-        "range", "if-range", "if-none-match", "if-modified-since"]) {
+        "range", "if-range", "if-none-match", "if-modified-since", "cache-control"]) {
         const value = req.get(key);
         if (value !== undefined) headers.set(key, value);
       }
+      // 只转交 Bun 已解析并检查过的查询参数：Bun 的守卫（如配对设备的内部文件保护）看到什么，原生就只看到什么。
+      // 不能转原始查询串——超过解析上限的键会被 Bun 丢弃，却仍会被原生重新解析。重复键、数组与对象一律拒绝。
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(req.query)) {
+        if (typeof value !== "string") throw Object.assign(new Error("参数错误"), { status: 400 });
+        query.append(key, value);
+      }
+      const target = `${req.originalUrl.split("?")[0]}${query.size ? `?${query}` : ""}`;
       const abort = new AbortController();
       res.once("close", () => abort.abort());
-      const reply = await fetch(`${base}/_control/native/execute${req.originalUrl}`, {
+      const reply = await fetch(`${base}/_control/native/execute${target}`, {
         method: req.method, headers, redirect: "error", signal: abort.signal,
         // 原始字节正文（工作区写入、素材保存）原样转交，其余仍是已解析的 JSON。
         body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : JSON.stringify(req.body),
