@@ -212,6 +212,8 @@ struct UpgradeJournal {
     hadPrevious: bool,
     previousSha256: Option<String>,
     newSha256: String,
+    #[serde(default)]
+    previousGrant: Option<grant::GrantRecord>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -787,10 +789,73 @@ fn ensureNotSymlink(path: &Path, label: &str) -> Result<(), InstallerError> {
     Ok(())
 }
 
-/// 启动或安装前恢复未提交的升级/安装事务，确保升级中断后仍可正常使用旧版本。
+/// 启动时恢复所有未提交的升级/安装事务（仅限宿主单实例启动期调用，不在并发安装期间全量扫描）。
 pub fn recoverInterrupted(dataRoot: &Path) {
     recoverKind(dataRoot, "toolsV2");
     recoverKind(dataRoot, "skills");
+}
+
+fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journalPath: &Path) {
+    let Ok(raw) = fs::read(journalPath) else {
+        let _ = fs::remove_file(journalPath);
+        return;
+    };
+    let Ok(journal) = serde_json::from_slice::<UpgradeJournal>(&raw) else {
+        let _ = fs::remove_file(journalPath);
+        return;
+    };
+    let targetDir = baseDir.join(&journal.targetDir);
+    let backupDir = baseDir.join(&journal.backupDir);
+    let stagingDir = baseDir.join(&journal.stagingDir);
+    if journal.phase != "committed" {
+        if journal.hadPrevious && backupDir.exists() {
+            if targetDir.exists() {
+                let _ = fs::remove_dir_all(&targetDir);
+            }
+            if let Some(parent) = targetDir.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::rename(&backupDir, &targetDir).is_ok() && journal.kind == "tool" {
+                let restoredBundle = targetDir.join("plugin.tool.js");
+                if let Ok(bytes) = fs::read(&restoredBundle) {
+                    let published = baseDir.join(format!("{}.tool.js", journal.id));
+                    let _ = writeAtomicFile(&published, &bytes);
+                }
+            }
+        } else if !journal.hadPrevious {
+            if targetDir.exists() {
+                let _ = fs::remove_dir_all(&targetDir);
+            }
+            if journal.kind == "tool" {
+                let published = baseDir.join(format!("{}.tool.js", journal.id));
+                if let Ok(bytes) = fs::read(&published)
+                    && sha256Hex(&bytes) == journal.newSha256
+                {
+                    let _ = fs::remove_file(&published);
+                }
+            }
+        }
+        if journal.kind == "tool" {
+            let _ = grant::restoreGrant(dataRoot, &journal.id, journal.previousGrant.as_ref());
+        }
+    }
+    if let Some(runDir) = stagingDir.parent()
+        && runDir.starts_with(stagingRoot)
+        && runDir != stagingRoot
+    {
+        let _ = fs::remove_dir_all(runDir);
+    }
+    let _ = fs::remove_file(journalPath);
+}
+
+/// 仅在已持有同名 `WriteQueue` 写锁后调用，只恢复当前同名插件/技能遗留的单个事务日志，不干扰其他并发安装。
+fn recoverNamedJournal(dataRoot: &Path, folder: &str, id: &str) {
+    let baseDir = dataRoot.join(folder);
+    let stagingRoot = baseDir.join(".staging");
+    let journalPath = stagingRoot.join(format!("{id}.journal.json"));
+    if journalPath.is_file() {
+        recoverJournalFile(dataRoot, &baseDir, &stagingRoot, &journalPath);
+    }
 }
 
 fn recoverKind(dataRoot: &Path, folder: &str) {
@@ -811,53 +876,7 @@ fn recoverKind(dataRoot: &Path, folder: &str) {
         }
     }
     for journalPath in journals {
-        let Ok(raw) = fs::read(&journalPath) else {
-            let _ = fs::remove_file(&journalPath);
-            continue;
-        };
-        let Ok(journal) = serde_json::from_slice::<UpgradeJournal>(&raw) else {
-            let _ = fs::remove_file(&journalPath);
-            continue;
-        };
-        let targetDir = baseDir.join(&journal.targetDir);
-        let backupDir = baseDir.join(&journal.backupDir);
-        let stagingDir = baseDir.join(&journal.stagingDir);
-        if journal.phase != "committed" {
-            if journal.hadPrevious && backupDir.exists() {
-                if targetDir.exists() {
-                    let _ = fs::remove_dir_all(&targetDir);
-                }
-                if let Some(parent) = targetDir.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if fs::rename(&backupDir, &targetDir).is_ok() && journal.kind == "tool" {
-                    let restoredBundle = targetDir.join("plugin.tool.js");
-                    if let Ok(bytes) = fs::read(&restoredBundle) {
-                        let published = baseDir.join(format!("{}.tool.js", journal.id));
-                        let _ = writeAtomicFile(&published, &bytes);
-                    }
-                }
-            } else if !journal.hadPrevious {
-                if targetDir.exists() {
-                    let _ = fs::remove_dir_all(&targetDir);
-                }
-                if journal.kind == "tool" {
-                    let published = baseDir.join(format!("{}.tool.js", journal.id));
-                    if let Ok(bytes) = fs::read(&published)
-                        && sha256Hex(&bytes) == journal.newSha256
-                    {
-                        let _ = fs::remove_file(&published);
-                    }
-                }
-            }
-        }
-        if let Some(runDir) = stagingDir.parent()
-            && runDir.starts_with(&stagingRoot)
-            && runDir != stagingRoot
-        {
-            let _ = fs::remove_dir_all(runDir);
-        }
-        let _ = fs::remove_file(&journalPath);
+        recoverJournalFile(dataRoot, &baseDir, &stagingRoot, &journalPath);
     }
     for orphan in otherDirs {
         if orphan.exists() {
@@ -907,7 +926,6 @@ pub async fn installToolV2(
     if cancel.is_cancelled() {
         return Err(InstallerError::conflict("安装已取消"));
     }
-    recoverInterrupted(dataRoot);
     let name = request.name.trim().to_owned();
     if !validToolId(&name) {
         return Err(InstallerError::bad(
@@ -990,6 +1008,9 @@ pub async fn installToolV2(
         )
         .map_err(|e| InstallerError::conflict(format!("工具安装锁正被占用：{e}")))?;
 
+    // 在同名写锁内恢复该插件自身可能遗留的未提交事务，不扫描其他插件的暂存目录。
+    recoverNamedJournal(dataRoot, "toolsV2", &name);
+
     let existing = readInstalledToolVersion(dataRoot, &name);
     if let Some((ref currentVer, _)) = existing
         && !request.force
@@ -1041,6 +1062,7 @@ pub async fn installToolV2(
     }
 
     let hadPrevious = targetPkgDir.exists() || publishedPath.exists();
+    let previousGrant = grant::readGrantRaw(dataRoot, &name);
     let journal = UpgradeJournal {
         id: name.clone(),
         kind: "tool".to_owned(),
@@ -1051,6 +1073,7 @@ pub async fn installToolV2(
         hadPrevious,
         previousSha256: existing.as_ref().map(|(_, sha)| sha.clone()),
         newSha256: newSha256.clone(),
+        previousGrant: previousGrant.clone(),
     };
     let journalBytes = serde_json::to_vec_pretty(&journal)
         .map_err(|e| InstallerError::gateway(500, format!("无法序列化事务日志：{e}")))?;
@@ -1059,7 +1082,7 @@ pub async fn installToolV2(
         return Err(InstallerError::gateway(500, format!("写入事务日志失败：{err}")));
     }
 
-    // 备份旧包：优先原子 rename 既有 packages/<name>，若仅有旧单文件则先备份旧单文件。
+    // 备份旧包：优先原子 rename 既有 packages/<name>，若仅有旧单文件则先备份旧单文件；失败直接中止安装。
     if targetPkgDir.exists() {
         ensureNotSymlink(&targetPkgDir, "现有插件目录")?;
         if let Err(err) = fs::rename(&targetPkgDir, &backupDir) {
@@ -1072,9 +1095,17 @@ pub async fn installToolV2(
         }
     } else if publishedPath.exists() {
         ensureNotSymlink(&publishedPath, "现有插件文件")?;
-        if let Ok(oldBytes) = fs::read(&publishedPath) {
-            let _ = fs::create_dir_all(&backupDir);
-            let _ = writeAtomicFile(&backupDir.join("plugin.tool.js"), &oldBytes);
+        let backupResult = fs::read(&publishedPath).and_then(|oldBytes| {
+            fs::create_dir_all(&backupDir)?;
+            writeAtomicFile(&backupDir.join("plugin.tool.js"), &oldBytes)
+        });
+        if let Err(err) = backupResult {
+            let _ = fs::remove_file(&journalPath);
+            let _ = fs::remove_dir_all(&runDir);
+            return Err(InstallerError::gateway(
+                500,
+                format!("备份旧版本插件文件失败：{err}"),
+            ));
         }
     }
 
@@ -1091,6 +1122,7 @@ pub async fn installToolV2(
         } else if !hadPrevious {
             let _ = fs::remove_file(&publishedPath);
         }
+        let _ = grant::restoreGrant(dataRoot, &name, previousGrant.as_ref());
         let _ = fs::remove_file(&journalPath);
         let _ = fs::remove_dir_all(&runDir);
         InstallerError::gateway(500, reason)
@@ -1953,7 +1985,6 @@ pub fn installGlobalSkill(
     if cancel.is_cancelled() {
         return Err(InstallerError::conflict("安装已取消"));
     }
-    recoverInterrupted(dataRoot);
     if fileName.is_empty() || fileName.len() > 128 || fileName.contains(['/', '\\']) {
         return Err(InstallerError::bad("技能文件名无效"));
     }
@@ -2053,6 +2084,8 @@ pub fn installGlobalSkill(
         )
         .map_err(|e| InstallerError::conflict(format!("技能目录正被占用：{e}")))?;
 
+    recoverNamedJournal(dataRoot, "skills", name);
+
     let existingEntry = fs::read_dir(&skillsDir)
         .map_err(|e| InstallerError::gateway(500, format!("无法读取技能目录：{e}")))?
         .flatten()
@@ -2131,6 +2164,7 @@ pub fn installGlobalSkill(
         hadPrevious: existingEntry.is_some(),
         previousSha256: None,
         newSha256: sha256Hex(bytes),
+        previousGrant: None,
     };
     let journalBytes = serde_json::to_vec_pretty(&journal)
         .map_err(|e| InstallerError::gateway(500, format!("无法序列化事务日志：{e}")))?;
