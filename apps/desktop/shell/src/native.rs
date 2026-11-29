@@ -499,7 +499,7 @@ impl Native {
         // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
         let nativePlugins = cfg!(debug_assertions)
             && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
-        let browser = (nativePlugins || nativeMcpAdmin).then(|| {
+        let browser = nativePlugins.then(|| {
             Arc::new(coda_runtime::executors::browser::NativeBrowserBridge::new(
                 Arc::new(SettingsBrowserConfig {
                     settings: settings.clone(),
@@ -538,8 +538,7 @@ impl Native {
         let nativeRegistry = cfg!(debug_assertions)
             && std::env::var(coda_runtime::registry::switchVariable)
                 .is_ok_and(|value| value == "1");
-        let pageControl =
-            (nativeRegistry || nativeMcpAdmin).then(coda_runtime::registry::control::PageControl::new);
+        let pageControl = nativeRegistry.then(coda_runtime::registry::control::PageControl::new);
         let (routes, desktopHost) = coda_runtime::desktop::routesWithRegistry(
             roots.data.clone(),
             roots.bots.clone(),
@@ -551,7 +550,7 @@ impl Native {
             memory.clone(),
             mcpClients.clone(),
             plugins.clone(),
-            nativeRegistry.then(|| pageControl.clone()).flatten(),
+            pageControl.clone(),
         )
         .map_err(io::Error::other)?;
         if let Some(ref b) = browser {
@@ -576,9 +575,7 @@ impl Native {
         // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`；N3-C 开启时直接用原生注册取代 `BunSource`。
         let nativeMcp = cfg!(debug_assertions)
             && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
-        let mcp = if nativeRegistry
-            && let Some(control) = pageControl.clone()
-        {
+        let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
                 roots.bots.clone(),
@@ -602,11 +599,9 @@ impl Native {
             Some(Arc::new(host))
         } else if nativeMcp {
             let selected = device.clone();
-            let host = McpHost::startWithControl(
+            let host = McpHost::start(
                 tauri::async_runtime::handle().inner(),
                 roots.data.clone(),
-                pageControl.clone(),
-                stdioEntry,
                 move || *selected.read() == ExecutionDevice::Local,
             )
             .map_err(io::Error::other)?;

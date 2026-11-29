@@ -72,25 +72,14 @@ impl McpHost {
         data: PathBuf,
         local: impl Fn() -> bool + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
-        Self::startWithControl(runtime, data, None, None, local)
-    }
-
-    /// N3-B 配合 N4-H2：保留 `BunSource` 工具来源，同时共享原生 `PageControl` 与 stdio 入口信息。
-    pub fn startWithControl(
-        runtime: &tokio::runtime::Handle,
-        data: PathBuf,
-        pageControl: Option<Arc<PageControl>>,
-        stdioEntry: Option<(String, PathBuf)>,
-        local: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> anyhow::Result<Self> {
         let bun = Arc::new(BunSource::new()?);
         Self::startInner(
             runtime,
             data,
             bun.clone(),
             Some(bun),
-            pageControl,
-            stdioEntry,
+            None,
+            None,
             local,
         )
     }
