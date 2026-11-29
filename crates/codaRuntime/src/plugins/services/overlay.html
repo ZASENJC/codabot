@@ -17,12 +17,15 @@ body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",sans-seri
 .petMenu button:hover,.petMenu button:focus-visible{background:#e8f1fb;outline:0}[hidden]{display:none!important}
 @keyframes breathe{50%{transform:scaleY(1.008)}}@media(prefers-reduced-motion:reduce){.pet img{animation:none}}
 </style></head>
-<body><div class="petScene"><div id="speech" class="speech" role="status" hidden></div><button id="pet" class="pet electrobun-webkit-app-region-drag" type="button" aria-label="大肥鱼，点击摸头，右键打开互动菜单"><img src="/assets/front.png" alt="大肥鱼鲸鱼娘" draggable="false"></button></div>
+<body><div class="petScene"><div id="speech" class="speech" role="status" hidden></div><button id="pet" class="pet electrobun-webkit-app-region-drag" type="button" aria-label="大肥鱼，点击摸头，右键打开互动菜单"><img id="petImg" alt="大肥鱼鲸鱼娘" draggable="false"></button></div>
 <div id="petMenu" class="petMenu electrobun-webkit-app-region-no-drag" role="menu" hidden>
 <button role="menuitem" data-action="pat">摸摸头</button><button role="menuitem" data-action="feed">投喂小鱼干</button><button role="menuitem" data-action="sleep">休息 / 叫醒</button><button role="menuitem" data-action="status">看看状态</button><button role="menuitem" data-action="close">收起桌宠</button>
 </div>
 <script>
-const pet=document.getElementById("pet"),speech=document.getElementById("speech"),menu=document.getElementById("petMenu");
+const token=new URLSearchParams(location.search).get("token")||"";
+if(token&&history.replaceState)try{history.replaceState(null,"","/")}catch{}
+const pet=document.getElementById("pet"),petImg=document.getElementById("petImg"),speech=document.getElementById("speech"),menu=document.getElementById("petMenu");
+petImg.src="/assets/front.png?token="+encodeURIComponent(token);
 let state={},bubbleTimer,lastBubble="",busy=false,pressPoint,moved=false;
 function say(text){speech.textContent=String(text).slice(0,90);speech.hidden=false;clearTimeout(bubbleTimer);bubbleTimer=setTimeout(()=>speech.hidden=true,6000)}
 function renderState(value){state=value;pet.classList.toggle("sleeping",value.mood==="sleeping");if(value.bubbleText&&value.bubbleText!==lastBubble){lastBubble=value.bubbleText;say(lastBubble)}}
@@ -30,7 +33,7 @@ async function act(action){
   menu.hidden=true;if(action==="status"){say("Lv."+state.level+" · 饱食 "+state.satiety+" · 心情 "+state.happiness+" · 精力 "+state.energy);return}
   if(busy)return;busy=true;
   const payload=action==="feed"?{type:"feed",tokens:300,foodLabel:"小鱼干"}:action==="close"?{type:"close"}:{type:"interact",interactionType:action==="sleep"?(state.mood==="sleeping"?"wake":"nap"):"pat"};
-  try{const response=await fetch("/api/action",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const value=await response.json();if(!response.ok)throw new Error(value.error||"操作失败");if(action==="close"){source.close();document.querySelector(".petScene").hidden=true;window.close()}else{renderState(value);if(!matchMedia("(prefers-reduced-motion: reduce)").matches)pet.animate([{transform:"translateY(0)"},{transform:"translateY(-7px)"},{transform:"translateY(0)"}],{duration:400})}}
+  try{const response=await fetch("/api/action",{method:"POST",headers:{"Content-Type":"application/json","x-coda-companion-token":token},body:JSON.stringify(payload)});const value=await response.json();if(!response.ok)throw new Error(value.error||"操作失败");if(action==="close"){source.close();document.querySelector(".petScene").hidden=true;window.close()}else{renderState(value);if(!matchMedia("(prefers-reduced-motion: reduce)").matches)pet.animate([{transform:"translateY(0)"},{transform:"translateY(-7px)"},{transform:"translateY(0)"}],{duration:400})}}
   catch(error){say(error.message||"连接暂时断开，请稍后重试")}finally{busy=false}
 }
 pet.addEventListener("pointerdown",event=>{pressPoint={x:event.screenX,y:event.screenY};moved=false});
@@ -42,7 +45,7 @@ pet.addEventListener("keydown",event=>{if(event.key==="ContextMenu"||(event.shif
 menu.addEventListener("click",event=>{const button=event.target.closest("button");if(button)void act(button.dataset.action)});
 document.addEventListener("pointerdown",event=>{if(!menu.contains(event.target))menu.hidden=true});
 document.addEventListener("keydown",event=>{if(event.key==="Escape"){menu.hidden=true;pet.focus()}if(!menu.hidden&&["ArrowDown","ArrowUp"].includes(event.key)){event.preventDefault();const items=[...menu.querySelectorAll("button")];items[(items.indexOf(document.activeElement)+(event.key==="ArrowDown"?1:items.length-1))%items.length].focus()}});
-fetch("/api/state").then(response=>response.json()).then(renderState).catch(()=>say("连接暂时断开，正在重连…"));
-const source=new EventSource("/api/events");source.onmessage=event=>{try{renderState(JSON.parse(event.data))}catch{}};
+fetch("/api/state",{headers:{"x-coda-companion-token":token}}).then(response=>response.json()).then(renderState).catch(()=>say("连接暂时断开，正在重连…"));
+const source=new EventSource("/api/events?token="+encodeURIComponent(token));source.onmessage=event=>{try{renderState(JSON.parse(event.data))}catch{}};
 window.addEventListener("pagehide",()=>{source.close();clearTimeout(bubbleTimer)});
 </script></body></html>

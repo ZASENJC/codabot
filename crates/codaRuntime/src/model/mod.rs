@@ -117,6 +117,10 @@ impl ModelAuthority {
         }
     }
 
+    pub(crate) fn account(&self) -> &Arc<DesktopAccountAuthority> {
+        &self.account
+    }
+
     pub async fn open(
         &self,
         inputs: Arc<dyn ModelInputs>,

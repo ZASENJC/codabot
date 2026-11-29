@@ -503,6 +503,10 @@ impl Execution {
             Arc::new(move || host.workbench())
                 as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
         };
+        let accountScope = crate::plugins::currentAccountScope(
+            self.host.account().map(Arc::as_ref),
+        )
+        .await;
         let catalog = catalog::open(
             catalog::CatalogInput {
                 data: self.host.data.clone(),
@@ -537,6 +541,7 @@ impl Execution {
                 resolveDirectory: Some(resolveDirectory),
                 checkWorkbench: Some(checkWorkbench),
                 pinnedWorkPage: mcpPinned,
+                accountScope,
             },
             &signals.cancelled,
         )

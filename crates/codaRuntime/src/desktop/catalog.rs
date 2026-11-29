@@ -81,6 +81,7 @@ pub(crate) struct CatalogInput {
     pub resolveDirectory: Option<ResolveDirectory>,
     pub checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
+    pub accountScope: Option<String>,
 }
 
 /// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
@@ -310,7 +311,7 @@ async fn assemble(
             isOwner: !input.profile.restricted() && input.profile.sender().owner,
             restricted: input.profile.restricted(),
             mobile: false,
-            accountScope: None,
+            accountScope: input.accountScope.clone(),
         });
         // 受限会话对内置 workspace 仍须放行只读文件工具（WorkspaceFiles 自身按 FileGrant.restricted 约束边界）；
         // 服务桥（assets / pluginBuilder 等）在 coda_host 与 TurnService 两处均按 restricted 拒绝。
