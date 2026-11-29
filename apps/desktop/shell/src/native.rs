@@ -187,9 +187,9 @@ impl Native {
         let settings = Arc::new(
             SettingsStore::open(&roots.data).map_err(|e| io::Error::other(e.to_string()))?,
         );
-        if let Err(err) = settings.prepareOnStartup() {
-            eprintln!("初始化设置文件失败：{}", err.message);
-        }
+        settings
+            .prepareOnStartup()
+            .map_err(|err| io::Error::other(err.message))?;
         let memory = coda_runtime::desktop::memory::open(&roots.data).map_err(io::Error::other)?;
         let mut protected = vec![assets.clone()];
         if cfg!(debug_assertions) {

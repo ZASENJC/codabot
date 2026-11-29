@@ -2,8 +2,13 @@
 //!
 //! `PUT /api/settings/save` 先用 `@coda/contracts` 导出的 Draft-7 input JSON Schema
 //! （`packages/contracts/settingsSaveInput.json`）编译校验，再执行与 Zod 4 等价的字段顺序、
-//! Unicode 码点与 UTF-16 长度、安全整数、URL refine、跨字段 refine 与六语文案检查；
+//! 长度语义、安全整数、URL refine、跨字段 refine 与六语文案检查；
 //! 校验只读不改输入，持久化的是请求体里原始的 `settings` 对象。
+//!
+//! 长度口径说明：仓库锁定的 `zod@4.6.7` 中 `$ZodCheckMaxLength`（`v4/core/checks.js:272`）调用
+//! `util.codePointLength` 按 Unicode 码点计（对应 Rust `.chars().count()`），因此四处 Zod `.max()`
+//! 用 `.chars().count()`；而 `isValidUpdateUrl` 的 `value.length` 与 `personalization.ts` 的
+//! `content.length` 按 JS UTF-16 码元计，对应处使用 `.encode_utf16().count()`。
 use super::{
     super::Fail,
     zod::{
