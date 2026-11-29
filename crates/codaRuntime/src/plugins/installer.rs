@@ -527,7 +527,10 @@ fn collectConfigRuleDefaults(
     (defaults, declaredFields)
 }
 
-fn validateOptionalClientLine(source: &str, manifest: &PluginManifestV2) -> Result<(), InstallerError> {
+fn extractOptionalClientCode(
+    source: &str,
+    manifest: &PluginManifestV2,
+) -> Result<Option<String>, InstallerError> {
     let rest = source.split_once('\n').map_or("", |(_, tail)| tail);
     let second = rest
         .split_once('\n')
@@ -553,16 +556,19 @@ fn validateOptionalClientLine(source: &str, manifest: &PluginManifestV2) -> Resu
         if obj.len() != 2 || !obj.contains_key("code") || !obj.contains_key("css") {
             return Err(InstallerError::bad("工具客户端界面仅允许 code 与 css 字段"));
         }
-        let Some(code) = obj.get("code").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+        let Some(code) = obj
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
         else {
             return Err(InstallerError::bad("工具客户端界面缺少有效脚本 code"));
         };
         if obj.get("css").and_then(Value::as_str).is_none() {
             return Err(InstallerError::bad("工具客户端界面 css 必须是字符串"));
         }
-        compiler::validateJsSyntax(code, "codaToolClient")?;
+        return Ok(Some(code.to_owned()));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn extractScriptBody(source: &str) -> Result<&str, InstallerError> {
@@ -579,13 +585,14 @@ fn extractScriptBody(source: &str) -> Result<&str, InstallerError> {
     }
 }
 
-/// 离线静态校验 + 在隔离的 `PluginHost`（QuickJS）中试装并校验默认配置、用户配置与导出的工具声明。
+/// 离线静态校验（在独立编译子进程内执行 oxc 扫描）+ 在隔离的 `PluginHost`（QuickJS）中试装校验。
 pub(crate) async fn dryRunV2Tool(
     dataRoot: &Path,
     name: &str,
     source: &str,
     initialConfig: Option<&Map<String, Value>>,
     occupiedToolNames: &BTreeSet<String>,
+    cancel: &CancellationToken,
 ) -> Result<DryRunOutcome, InstallerError> {
     if !validToolId(name) {
         return Err(InstallerError::bad(
@@ -598,18 +605,17 @@ pub(crate) async fn dryRunV2Tool(
     if source.len() > maxArtifactBytes {
         return Err(InstallerError::tooLarge("工具文件不能超过 20 MB"));
     }
-    let nameOwned = name.to_owned();
-    let sourceOwned = source.to_owned();
-    let parsed = tokio::task::spawn_blocking(move || -> Result<manifest::Parsed, InstallerError> {
-        let parsed = manifest::parse(&nameOwned, sourceOwned.as_bytes()).map_err(InstallerError::bad)?;
-        parseStrictSemver(parsed.manifest.version.as_str())?;
-        validateOptionalClientLine(&sourceOwned, &parsed.manifest)?;
-        let scriptBody = extractScriptBody(&sourceOwned)?;
-        compiler::scanOutputEsm(scriptBody, &format!("{nameOwned}.tool.js"))?;
-        Ok(parsed)
-    })
-    .await
-    .map_err(|_| InstallerError::gateway(500, "插件静态校验任务被中断"))??;
+    let parsed = manifest::parse(name, source.as_bytes()).map_err(InstallerError::bad)?;
+    parseStrictSemver(parsed.manifest.version.as_str())?;
+    let clientCode = extractOptionalClientCode(source, &parsed.manifest)?;
+    let scriptBody = extractScriptBody(source)?;
+    compiler::verifyV2Bundle(
+        clientCode.as_deref(),
+        scriptBody,
+        &format!("{name}.tool.js"),
+        cancel,
+    )
+    .await?;
 
     if let Some(cfg) = initialConfig
         && containsRedactedPlaceholder(&Value::Object(cfg.clone()))
@@ -973,6 +979,7 @@ pub async fn installToolV2(
         &request.source,
         request.initialConfig.as_ref(),
         &occupied,
+        cancel,
     )
     .await?;
 

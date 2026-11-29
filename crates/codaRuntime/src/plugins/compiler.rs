@@ -1,12 +1,14 @@
 //! v2 插件原生编译器：基于 `oxc` 实现 TS/JS AST 解析、安全扫描、去类型转译、
 //! `src/` 内存依赖图打包与终产物双扫（对应 `packages/host/src/source.ts` 与 `packages/toolScaffold/src/backend.ts`）。
 //!
-//! 规则：
-//! - 最多 256 个源文件，单文件 ≤ 4 MiB，总源码 ≤ 16 MiB，终产物单 ESM ≤ 4 MiB；
-//! - 只允许 `@coda/host` 外部导入，禁止 `node:*`/`bun:*`/裸包/动态 `import()`/`import.meta`/
-//!   导入属性（`with`/`assert`）/禁用宿主原语；
+//! 进程隔离边界：
+//! - 所有不可信源码的 `oxc` 解析、语义分析、转译、代码生成与客户端脚本语法检查均在独立子进程中执行
+//!   （复用 `std::env::current_exe()` + 隐藏参数 `--coda-plugin-compiler-worker`，清环境变量、参数数组启动、
+//!   独占进程组/Job、限时 30 秒、取消即回收），即使极端递归导致栈溢出 abort，也只终止子进程，宿主进程保持存活并返回 400。
+//! - 宿主进程内不直接调用 `oxc_parser`；`checkNestingDepth` 仅作为廉价快速拒绝优化，不作为安全边界依据。
 //! - ACT: 仅打包 `src/` 内存依赖图（不读取 `node_modules` 或磁盘外部配置），对多文件相对导入使用
 //!   内联 ESM 实时绑定注册表，支持循环依赖、`export *`、`export default` 与 `.json`。
+use coda_kernel::embedded::CancellationToken;
 use oxc::{
     allocator::Allocator,
     ast::ast::{
@@ -24,17 +26,25 @@ use oxc::{
     span::{GetSpan, SourceType, Span},
     transformer::{TransformOptions, Transformer},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::{Read, Write},
     path::Path,
 };
+
+pub const compilerWorkerArg: &str = "--coda-plugin-compiler-worker";
 
 pub(crate) const maxSourceFiles: usize = 256;
 pub(crate) const maxSingleFileBytes: usize = 4 * 1024 * 1024;
 pub(crate) const maxTotalSourceBytes: usize = 16 * 1024 * 1024;
 pub(crate) const maxOutputBundleBytes: usize = 4 * 1024 * 1024;
+const maxWorkerInputBytes: usize = 24 * 1024 * 1024;
+const maxWorkerOutputBytes: usize = 6 * 1024 * 1024;
 const maxNestingDepth: usize = 2000;
-const compilerStackBytes: usize = 64 * 1024 * 1024;
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+const workerTimeout: std::time::Duration = std::time::Duration::from_secs(30);
 
 const deniedIdentifiers: &[&str] = &[
     "require",
@@ -64,6 +74,13 @@ impl CompilerError {
         }
     }
 
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: 409,
+            message: message.into(),
+        }
+    }
+
     pub(crate) fn tooLarge(message: impl Into<String>) -> Self {
         Self {
             status: 413,
@@ -79,6 +96,394 @@ impl std::fmt::Display for CompilerError {
 }
 
 impl std::error::Error for CompilerError {}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum WorkerRequest {
+    CompileV2 {
+        entryCode: String,
+        extraFiles: BTreeMap<String, String>,
+    },
+    VerifyBundle {
+        clientCode: Option<String>,
+        scriptBody: String,
+        label: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+enum WorkerResponse {
+    Ok { code: Option<String> },
+    Err { status: i64, message: String },
+}
+
+// ---------------------------------------------------------------------------
+// 子进程工作模式入口（仅在独立子进程中执行 oxc）
+// ---------------------------------------------------------------------------
+
+/// 外壳 `main()` 最开头调用：若启动参数为隐藏编译工作模式，在子进程内读 stdin、执行 `oxc`
+/// 编译/校验、写 stdout 并返回退出码，避免初始化 Tauri、单实例锁或日志系统。
+pub fn tryRunCompilerWorker() -> Option<i32> {
+    let mut args = std::env::args_os();
+    let _exe = args.next();
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(compilerWorkerArg))
+        || args.next().is_some()
+    {
+        return None;
+    }
+    let response = match executeWorkerStdin() {
+        Ok(code) => WorkerResponse::Ok { code },
+        Err(err) => WorkerResponse::Err {
+            status: err.status,
+            message: err.message,
+        },
+    };
+    let mut stdout = std::io::stdout().lock();
+    if let Ok(bytes) = serde_json::to_vec(&response) {
+        let _ = stdout.write_all(&bytes);
+        let _ = stdout.flush();
+    }
+    Some(0)
+}
+
+fn executeWorkerStdin() -> Result<Option<String>, CompilerError> {
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .take(maxWorkerInputBytes as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| CompilerError::bad("插件编译输入读取失败"))?;
+    if raw.len() > maxWorkerInputBytes {
+        return Err(CompilerError::tooLarge("插件编译输入超过上限"));
+    }
+    let request: WorkerRequest =
+        serde_json::from_slice(&raw).map_err(|_| CompilerError::bad("插件编译请求格式无效"))?;
+    match request {
+        WorkerRequest::CompileV2 {
+            entryCode,
+            extraFiles,
+        } => {
+            let code = workerCompileV2(&entryCode, &extraFiles)?;
+            Ok(Some(code))
+        }
+        WorkerRequest::VerifyBundle {
+            clientCode,
+            scriptBody,
+            label,
+        } => {
+            if let Some(client) = clientCode {
+                workerValidateJsSyntax(&client, "codaToolClient")?;
+            }
+            workerScanOutputEsm(&scriptBody, &label)?;
+            Ok(None)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 宿主侧异步入口（全部经独立子进程执行，宿主进程内不调用 oxc_parser）
+// ---------------------------------------------------------------------------
+
+/// 廉价括号嵌套预检：仅用于快速拒绝明显超深的普通括号输入，**不作为安全边界依据**；
+/// 模板字符串/正则绕过或非括号深递归（如连续 `!`、`a.b.c...`）统一由独立子进程兜底隔离。
+fn checkNestingDepthFast(source: &str, label: &str) -> Result<(), CompilerError> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(len);
+                continue;
+            }
+        }
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'(' | b'{' | b'[' => {
+                depth += 1;
+                if depth > maxNestingDepth {
+                    return Err(CompilerError::bad(format!(
+                        "{label} 括号或代码块嵌套深度超过上限（{maxNestingDepth}）"
+                    )));
+                }
+            }
+            b')' | b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// 将 `src/index.ts` 及可选 `src/*` 内存源码交由独立子进程编译并打包为单个 C2 ESM 脚本。
+pub(crate) async fn compileV2Tool(
+    entryCode: &str,
+    extraFiles: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<String, CompilerError> {
+    if entryCode.len() > maxSingleFileBytes {
+        return Err(CompilerError::tooLarge("src/index.ts 超过单文件 4 MiB 上限"));
+    }
+    checkNestingDepthFast(entryCode, "src/index.ts")?;
+    for (path, content) in extraFiles {
+        if content.len() > maxSingleFileBytes {
+            return Err(CompilerError::tooLarge(format!(
+                "{path} 超过单文件 4 MiB 上限"
+            )));
+        }
+        if !path.ends_with(".json") {
+            checkNestingDepthFast(content, path)?;
+        }
+    }
+    let request = WorkerRequest::CompileV2 {
+        entryCode: entryCode.to_owned(),
+        extraFiles: extraFiles.clone(),
+    };
+    runWorkerSubprocess(request, cancel)
+        .await?
+        .ok_or_else(|| CompilerError::bad("插件编译未返回有效脚本"))
+}
+
+/// 在独立子进程中校验可选 `codaToolClient` 语法并对最终单文件 v2 ESM 执行安全扫描。
+pub(crate) async fn verifyV2Bundle(
+    clientCode: Option<&str>,
+    scriptBody: &str,
+    label: &str,
+    cancel: &CancellationToken,
+) -> Result<(), CompilerError> {
+    if let Some(client) = clientCode {
+        if client.len() > maxOutputBundleBytes {
+            return Err(CompilerError::tooLarge("codaToolClient 超过 4 MiB 上限"));
+        }
+        checkNestingDepthFast(client, "codaToolClient")?;
+    }
+    if scriptBody.len() > maxOutputBundleBytes {
+        return Err(CompilerError::tooLarge(format!(
+            "{label} 超过 4 MiB v2 单包上限"
+        )));
+    }
+    checkNestingDepthFast(scriptBody, label)?;
+    let request = WorkerRequest::VerifyBundle {
+        clientCode: clientCode.map(str::to_owned),
+        scriptBody: scriptBody.to_owned(),
+        label: label.to_owned(),
+    };
+    let _ = runWorkerSubprocess(request, cancel).await?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+async fn runWorkerSubprocess(
+    request: WorkerRequest,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, CompilerError> {
+    use coda_core::supervisor::processGroup;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if cancel.is_cancelled() {
+        return Err(CompilerError::conflict("插件编译已取消"));
+    }
+    let payload = serde_json::to_vec(&request)
+        .map_err(|_| CompilerError::bad("插件编译请求序列化失败"))?;
+    if payload.len() > maxWorkerInputBytes {
+        return Err(CompilerError::tooLarge("插件编译输入超过上限"));
+    }
+    let exe = std::env::current_exe()
+        .map_err(|_| CompilerError::bad("无法定位插件编译工作进程"))?;
+    let (stdinReader, mut stdinWriter) =
+        std::io::pipe().map_err(|_| CompilerError::bad("无法创建插件编译输入管道"))?;
+    let (mut stdoutReader, stdoutWriter) =
+        std::io::pipe().map_err(|_| CompilerError::bad("无法创建插件编译输出管道"))?;
+
+    let mut command = Command::new(exe);
+    command
+        .arg(compilerWorkerArg)
+        .env_clear()
+        .stdin(stdinReader)
+        .stdout(stdoutWriter)
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    for key in ["SYSTEMROOT", "SystemRoot", "WINDIR"] {
+        if let Some(val) = std::env::var_os(key) {
+            command.env(key, val);
+        }
+    }
+
+    #[cfg(unix)]
+    struct Child(processGroup::ShellChild);
+    #[cfg(windows)]
+    struct Child(std::process::Child, processGroup::Group);
+    #[cfg(windows)]
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.1.terminate();
+            let _ = self.0.wait();
+        }
+    }
+    impl Child {
+        fn exited(&mut self) -> std::io::Result<bool> {
+            #[cfg(unix)]
+            {
+                self.0.exited()
+            }
+            #[cfg(windows)]
+            {
+                Ok(self.0.try_wait()?.is_some())
+            }
+        }
+        fn finish(self) -> std::io::Result<std::process::ExitStatus> {
+            #[cfg(unix)]
+            {
+                self.0.finish()
+            }
+            #[cfg(windows)]
+            {
+                let mut this = self;
+                this.1.terminate()?;
+                this.0.wait()
+            }
+        }
+    }
+
+    let mut child = {
+        #[cfg(unix)]
+        {
+            processGroup::ShellChild::spawn(&mut command)
+                .map(Child)
+                .map_err(|_| CompilerError::bad("无法启动插件编译子进程"))?
+        }
+        #[cfg(windows)]
+        {
+            processGroup::Group::spawn(&mut command)
+                .map(|(c, g)| Child(c, g))
+                .map_err(|_| CompilerError::bad("无法启动插件编译子进程"))?
+        }
+    };
+    drop(command);
+
+    // 独立读写线程防止大源码管道死锁；写完即关写端向子进程发 EOF。
+    std::thread::spawn(move || {
+        let _ = stdinWriter.write_all(&payload);
+        let _ = stdinWriter.flush();
+    });
+    let (outTx, outRx) = tokio::sync::oneshot::channel::<(Vec<u8>, bool)>();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 16 * 1024];
+        let mut truncated = false;
+        loop {
+            match stdoutReader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let keep = n.min(maxWorkerOutputBytes.saturating_sub(buf.len()));
+                    buf.extend_from_slice(&chunk[..keep]);
+                    if keep < n {
+                        truncated = true;
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = outTx.send((buf, truncated));
+    });
+
+    let started = Instant::now();
+    loop {
+        if cancel.is_cancelled() {
+            drop(child);
+            return Err(CompilerError::conflict("插件编译已取消"));
+        }
+        if started.elapsed() >= workerTimeout {
+            drop(child);
+            return Err(CompilerError::bad("插件源码编译超时，可能存在过度复杂的结构"));
+        }
+        match child.exited() {
+            Ok(true) => break,
+            Ok(false) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(_) => {
+                drop(child);
+                return Err(CompilerError::bad("插件源码嵌套过深或无法解析"));
+            }
+        }
+    }
+
+    let status = tokio::task::spawn_blocking(move || child.finish())
+        .await
+        .map_err(|_| CompilerError::bad("插件源码嵌套过深或无法解析"))?
+        .map_err(|_| CompilerError::bad("插件源码嵌套过深或无法解析"))?;
+
+    if !status.success() {
+        return Err(CompilerError::bad("插件源码嵌套过深或无法解析"));
+    }
+
+    let (stdout, truncated) = outRx
+        .await
+        .map_err(|_| CompilerError::bad("插件源码嵌套过深或无法解析"))?;
+    if truncated {
+        return Err(CompilerError::tooLarge("插件编译产物超过 4 MiB 上限"));
+    }
+    let response: WorkerResponse = serde_json::from_slice(&stdout)
+        .map_err(|_| CompilerError::bad("插件源码嵌套过深或无法解析"))?;
+    match response {
+        WorkerResponse::Ok { code } => Ok(code),
+        WorkerResponse::Err { status, message } => {
+            let safeStatus = if (400..=499).contains(&status) {
+                status
+            } else {
+                400
+            };
+            Err(CompilerError {
+                status: safeStatus,
+                message,
+            })
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+async fn runWorkerSubprocess(
+    _request: WorkerRequest,
+    _cancel: &CancellationToken,
+) -> Result<Option<String>, CompilerError> {
+    Err(CompilerError::bad("当前平台不支持离线编译 v2 插件"))
+}
+
+// ---------------------------------------------------------------------------
+// 以下全部函数仅在独立编译子进程（`executeWorkerStdin`）中调用
+// ---------------------------------------------------------------------------
 
 struct SecurityScanner {
     inputMode: bool,
@@ -291,110 +696,29 @@ fn sourceTypeFor(path: &str) -> Result<SourceType, CompilerError> {
     }
 }
 
-/// 在调用递归下降解析器前先以 O(n) 扫描拦截极端嵌套（跳过注释与单双引号字符串），防止栈溢出。
-fn checkNestingDepth(source: &str, label: &str) -> Result<(), CompilerError> {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    while i < len {
-        let b = bytes[i];
-        if b == b'/' && i + 1 < len {
-            if bytes[i + 1] == b'/' {
-                i += 2;
-                while i < len && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i + 1] == b'*' {
-                i += 2;
-                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(len);
-                continue;
-            }
-        }
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(len);
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        match b {
-            b'(' | b'{' | b'[' => {
-                depth += 1;
-                if depth > maxNestingDepth {
-                    return Err(CompilerError::bad(format!(
-                        "{label} 括号或代码块嵌套深度超过上限（{maxNestingDepth}）"
-                    )));
-                }
-            }
-            b')' | b'}' | b']' => {
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-        i += 1;
+fn workerValidateJsSyntax(source: &str, label: &str) -> Result<(), CompilerError> {
+    if source.len() > maxOutputBundleBytes {
+        return Err(CompilerError::tooLarge(format!("{label} 超过 4 MiB 上限")));
+    }
+    checkNestingDepthFast(source, label)?;
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::script()).parse();
+    if !parsed.diagnostics.is_empty() {
+        return Err(CompilerError::bad(formatDiagnostics(
+            label,
+            &parsed.diagnostics,
+        )));
     }
     Ok(())
 }
 
-/// 在独立大栈线程（64 MiB）中执行 `oxc` 解析/转译/扫描，避免 tokio 工作线程栈溢出。
-fn runOnLargeStack<T, F>(task: F) -> Result<T, CompilerError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, CompilerError> + Send + 'static,
-{
-    let handle = std::thread::Builder::new()
-        .name("coda-oxc".into())
-        .stack_size(compilerStackBytes)
-        .spawn(task)
-        .map_err(|e| CompilerError::bad(format!("无法启动插件编译线程：{e}")))?;
-    handle
-        .join()
-        .map_err(|_| CompilerError::bad("插件编译线程异常终止"))?
-}
-
-/// 校验普通 JS 脚本语法（用于可选的 `codaToolClient` 界面脚本，不依赖 Bun）。
-pub(crate) fn validateJsSyntax(source: &str, label: &str) -> Result<(), CompilerError> {
-    if source.len() > maxOutputBundleBytes {
-        return Err(CompilerError::tooLarge(format!("{label} 超过 4 MiB 上限")));
-    }
-    checkNestingDepth(source, label)?;
-    let ownedSource = source.to_owned();
-    let ownedLabel = label.to_owned();
-    runOnLargeStack(move || {
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, &ownedSource, SourceType::script()).parse();
-        if !parsed.diagnostics.is_empty() {
-            return Err(CompilerError::bad(formatDiagnostics(
-                &ownedLabel,
-                &parsed.diagnostics,
-            )));
-        }
-        Ok(())
-    })
-}
-
-fn scanOutputEsmInner(source: &str, label: &str) -> Result<(), CompilerError> {
+fn workerScanOutputEsm(source: &str, label: &str) -> Result<(), CompilerError> {
     if source.len() > maxOutputBundleBytes {
         return Err(CompilerError::tooLarge(format!(
             "{label} 超过 4 MiB v2 单包上限"
         )));
     }
-    checkNestingDepth(source, label)?;
+    checkNestingDepthFast(source, label)?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
@@ -416,20 +740,7 @@ fn scanOutputEsmInner(source: &str, label: &str) -> Result<(), CompilerError> {
     Ok(())
 }
 
-/// 对最终单文件 v2 ESM 执行严格安全扫描与默认导出检查。
-pub(crate) fn scanOutputEsm(source: &str, label: &str) -> Result<(), CompilerError> {
-    if source.len() > maxOutputBundleBytes {
-        return Err(CompilerError::tooLarge(format!(
-            "{label} 超过 4 MiB v2 单包上限"
-        )));
-    }
-    checkNestingDepth(source, label)?;
-    let ownedSource = source.to_owned();
-    let ownedLabel = label.to_owned();
-    runOnLargeStack(move || scanOutputEsmInner(&ownedSource, &ownedLabel))
-}
-
-fn transpileAndScan(
+fn workerTranspileAndScan(
     source: &str,
     relPath: &str,
 ) -> Result<(String, Vec<String>), CompilerError> {
@@ -438,7 +749,7 @@ fn transpileAndScan(
             "{relPath} 超过单文件 4 MiB 上限"
         )));
     }
-    checkNestingDepth(source, relPath)?;
+    checkNestingDepthFast(source, relPath)?;
     let sourceType = sourceTypeFor(relPath)?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, sourceType).parse();
@@ -531,7 +842,6 @@ fn resolveModule(
             return Ok(candidate);
         }
     }
-    // 允许 TS 习惯的 `./foo.js` 指向同目录 `./foo.ts`
     if let Some(stem) = base.strip_suffix(".js") {
         let tsCandidate = format!("{stem}.ts");
         if available.contains_key(&tsCandidate) {
@@ -578,7 +888,7 @@ struct Replacement {
     text: String,
 }
 
-fn rewriteModuleForBundle(
+fn workerRewriteModule(
     relPath: &str,
     js: &str,
     available: &BTreeMap<String, String>,
@@ -831,24 +1141,7 @@ fn rewriteModuleForBundle(
     Ok(out)
 }
 
-/// 将 `src/index.ts` 及可选 `src/*` 内存源码编译并打包成单个符合 C2 契约的 ESM 脚本。
-/// 在进入 `oxc` 前先预检嵌套深度，并在独立 64 MiB 栈线程执行。
-pub(crate) fn compileV2Tool(
-    entryCode: &str,
-    extraFiles: &BTreeMap<String, String>,
-) -> Result<String, CompilerError> {
-    checkNestingDepth(entryCode, "src/index.ts")?;
-    for (path, content) in extraFiles {
-        if !path.ends_with(".json") {
-            checkNestingDepth(content, path)?;
-        }
-    }
-    let ownedEntry = entryCode.to_owned();
-    let ownedExtra = extraFiles.clone();
-    runOnLargeStack(move || compileV2ToolInner(&ownedEntry, &ownedExtra))
-}
-
-fn compileV2ToolInner(
+fn workerCompileV2(
     entryCode: &str,
     extraFiles: &BTreeMap<String, String>,
 ) -> Result<String, CompilerError> {
@@ -891,7 +1184,7 @@ fn compileV2ToolInner(
             ordered.push(current);
             continue;
         }
-        let (js, imports) = transpileAndScan(raw, &current)?;
+        let (js, imports) = workerTranspileAndScan(raw, &current)?;
         for spec in imports {
             if spec == "@coda/host" {
                 continue;
@@ -905,7 +1198,6 @@ fn compileV2ToolInner(
         ordered.push(current);
     }
 
-    // 单文件快路径：无需打包器外壳，直接输出干净的 ESM。
     let finalEsm = if ordered.len() == 1 {
         transpiled
             .remove("src/index.ts")
@@ -920,7 +1212,7 @@ fn compileV2ToolInner(
                     "__codaMods[{key}] = (__codaExp) => {{ __codaExp.default = {jsonLit}; }};\n"
                 ));
             } else if let Some(js) = transpiled.get(relPath) {
-                let body = rewriteModuleForBundle(relPath, js, &available, &mut usesHost)?;
+                let body = workerRewriteModule(relPath, js, &available, &mut usesHost)?;
                 factories.push_str(&format!(
                     "__codaMods[{key}] = (__codaExp, __codaLoad) => {{\n{body}\n}};\n"
                 ));
@@ -953,6 +1245,6 @@ export default __codaEntry.default;\n"
         )
     };
 
-    scanOutputEsmInner(&finalEsm, "bundle.tool.js")?;
+    workerScanOutputEsm(&finalEsm, "bundle.tool.js")?;
     Ok(finalEsm)
 }

@@ -1364,14 +1364,9 @@ async fn buildAction(
             ))?,
         };
 
-        let codeForBuild = code.clone();
-        let extraForBuild = extraFiles.clone();
-        let compiledJs = tokio::task::spawn_blocking(move || {
-            compiler::compileV2Tool(&codeForBuild, &extraForBuild)
-        })
-        .await
-        .map_err(|_| upstream("插件编译任务被中断"))?
-        .map_err(mapCompilerError)?;
+        let compiledJs = compiler::compileV2Tool(&code, &extraFiles, &scope.cancel)
+            .await
+            .map_err(mapCompilerError)?;
         let header = buildV2HeaderLine(
             &name,
             &displayName,
@@ -1396,13 +1391,14 @@ async fn buildAction(
             None => None,
         };
 
-        // 始终在隔离 QuickJS 中试加载并获取导出的工具清单，保证产出包可直接加载运行。
+        // 始终在独立子进程静态校验并在隔离 QuickJS 中试加载，保证产出包可直接加载运行。
         let dry = installer::dryRunV2Tool(
             &cfg.dataRoot,
             &name,
             &bundledSource,
             initialConfig.as_ref(),
             &BTreeSet::new(),
+            &scope.cancel,
         )
         .await
         .map_err(mapInstallerError)?;

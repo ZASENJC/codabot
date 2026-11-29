@@ -21,6 +21,7 @@ pub mod installer;
 mod manifest;
 mod services;
 
+pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
 pub use executor::PluginExecutor;
 pub use grant::{GrantRecord, OwnerApproval};
 pub(crate) use installed::installedTool;
