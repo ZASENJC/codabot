@@ -10,6 +10,7 @@ import { kernelVersionSchema, kernelEventSchema, kernelCommands } from "../src/k
 import { kernelJsonSchema, kernelRecordSchema, nonScalar } from "../src/kernelScalar";
 import { sessionFileVersionSchema, sessionHeaderSchema, sessionEntrySchema } from "../src/sessionFile";
 import { apiInventorySchema } from "../src/apiInventory";
+import { exportSettingsSaveSchema } from "./settingsSchema";
 
 const root = resolve(import.meta.dirname, "../../..");
 const schemaPath = resolve(root, "packages/contracts/clientSchema.json");
@@ -54,6 +55,8 @@ const document = z.toJSONSchema(z.strictObject(shapes), {
   },
 });
 document.title = "ClientContracts";
+// 设置保存的 input JSON Schema 不经 typify，先于其生成，单独写出。
+await exportSettingsSaveSchema();
 const temporary = await mkdtemp(resolve(tmpdir(), "codaContracts"));
 try {
   // typify 0.10.1 cannot generate `not: {pattern}`. Only these Unicode checks are redundant

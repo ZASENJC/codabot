@@ -19,7 +19,8 @@
     "./customModel": "./src/customModel.ts",
     "./documentFormats": "./src/documentFormats.ts",
     "./agent/toolCalls": "./src/agent/toolCalls.ts",
-    "./pluginManifest": "./src/pluginManifest.ts"
+    "./pluginManifest": "./src/pluginManifest.ts",
+    "./settingsSave": "./src/settingsSave.ts"
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {

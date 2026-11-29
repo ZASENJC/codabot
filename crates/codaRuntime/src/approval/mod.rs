@@ -12,6 +12,7 @@ mod redact;
 pub use intent::boundIntentText;
 pub use media::{action as modelChoiceAction, requested as requestedModelId, withModelId};
 pub use redact::{redactResult, redactSecrets};
+pub(crate) use redact::{secretKey, truthy};
 
 use crate::policy::{
     BotPolicy, IntentCall, OwnerIntentInput, PolicyInput, PolicyOutput, ReviewDecision,

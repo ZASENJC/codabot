@@ -105,6 +105,13 @@ impl McpHost {
         })
     }
 
+    /// 返回弱引用对账句柄：不延长 `McpHost` 寿命，供设置保存后立即触发对账。
+    pub fn reconciler(&self) -> McpReconciler {
+        McpReconciler {
+            server: Arc::downgrade(&self.server),
+        }
+    }
+
     /// 只挂在外壳某一代的私有代理上，调用方须先核验该代代理令牌；`generation` 是该代工具桥的代标识，
     /// 该代不再是当前代时两个端点都答 503。
     pub fn controlRouter(&self, bridge: Arc<ToolBridge>, generation: String) -> Router {
@@ -116,6 +123,20 @@ impl McpHost {
                 bridge,
                 generation,
             })
+    }
+}
+
+/// 供 `routes::settings` 在不持有 `Arc<McpHost>` 的前提下立即触发对外 MCP 监听对账。
+#[derive(Clone)]
+pub struct McpReconciler {
+    server: std::sync::Weak<McpServer>,
+}
+
+impl McpReconciler {
+    pub async fn reconcile(&self) {
+        if let Some(server) = self.server.upgrade() {
+            server.reconcile().await;
+        }
     }
 }
 
