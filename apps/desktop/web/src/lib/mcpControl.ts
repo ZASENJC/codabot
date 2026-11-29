@@ -6,6 +6,7 @@ import type { WorkbenchControl as WorkspaceControl, WorkbenchControlCall as Cont
 import { saveSettings, settings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { workbenchAvailable } from "@/lib/appMode";
+import { clientId } from "@/lib/projectLease";
 const workspaceControl = shallowRef<WorkspaceControl>();
 
 export function mcpEnabled() {
@@ -87,7 +88,7 @@ export function useMcpControl() {
       const connectionId = crypto.randomUUID();
       const connection = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, connection.signal]);
-      const headers = { Authorization: `Bearer ${token}`, "x-coda-workspace": "1" };
+      const headers = { Authorization: `Bearer ${token}`, "x-coda-workspace": "1", "x-coda-lease": clientId() };
       let revision = 0;
       async function post(path: "state" | "result", body: object, callSignal?: AbortSignal) {
         const response = await fetch(`/api/mcp/control/${path}`, {

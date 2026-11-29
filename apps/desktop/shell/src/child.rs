@@ -294,6 +294,7 @@ impl Backend {
             .clone()
             .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
         let mcpSwitched = native.mcpClients.is_some();
+        let registrySwitched = native.nativeRegistry;
         let internalAuthToken = generateInternalAuthToken()?;
         let relayControlToken = generateInternalAuthToken()?;
         *native.relayControl.write() = Some(zeroize::Zeroizing::new(relayControlToken.clone()));
@@ -398,6 +399,10 @@ impl Backend {
             .env(
                 coda_runtime::mcpClient::switchVariable,
                 if mcpSwitched { "1" } else { "0" },
+            )
+            .env(
+                coda_runtime::registry::switchVariable,
+                if registrySwitched { "1" } else { "0" },
             )
             .env("CODA_DATA_DIR", &roots.data)
             .stdin(Stdio::piped())
