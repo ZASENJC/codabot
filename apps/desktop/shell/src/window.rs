@@ -1,3 +1,4 @@
+#![allow(non_snake_case, non_upper_case_globals)]
 use crate::{
     child::Backend,
     navigation::{NavigationPolicy, loopback_url},
@@ -52,14 +53,16 @@ pub mod splash {
 pub struct Navigation {
     pub policy: NavigationPolicy,
     remote: AtomicBool,
-    queue: Mutex<Vec<String>>,
+    protocolReady: AtomicBool,
+    pendingProtocols: Mutex<Vec<(String, Value)>>,
 }
 impl Default for Navigation {
     fn default() -> Self {
         Self {
             policy: NavigationPolicy::new(false),
             remote: AtomicBool::new(false),
-            queue: Mutex::new(Vec::new()),
+            protocolReady: AtomicBool::new(false),
+            pendingProtocols: Mutex::new(Vec::new()),
         }
     }
 }
@@ -112,19 +115,92 @@ pub fn activate(app: &AppHandle) {
     }
 }
 
+pub fn openDevTools(app: &AppHandle) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    {
+        let main = app
+            .get_webview_window("main")
+            .ok_or_else(|| "主窗口尚未就绪".to_owned())?;
+        main.open_devtools();
+        Ok(())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = app;
+        Err("当前版本未启用开发者工具".to_owned())
+    }
+}
+
+fn sendProtocolEvent(app: &AppHandle, action: &str, detail: &Value) -> tauri::Result<()> {
+    let eventName = match action {
+        "login" => "coda:account-login",
+        "install" => "coda:install-plugin",
+        _ => return Ok(()),
+    };
+    if let Some(main) = app.get_webview_window("main") {
+        activate(app);
+        main.eval(format!(
+            "window.dispatchEvent(new CustomEvent('{eventName}',{{cancelable:true,detail:{detail}}}))"
+        ))?;
+    }
+    Ok(())
+}
+
+pub fn dispatchProtocol(app: &AppHandle, action: &str, detail: Value) -> Result<(), String> {
+    let state = app.state::<Navigation>();
+    let mut pending = state.pendingProtocols.lock().unwrap();
+    if state.protocolReady.load(Ordering::Acquire) {
+        drop(pending);
+        let _ = sendProtocolEvent(app, action, &detail);
+        return Ok(());
+    }
+    let key = (action.to_owned(), detail);
+    if !pending.contains(&key) {
+        if pending.len() >= 20 {
+            return Err("待處理的桌面連結過多".to_owned());
+        }
+        pending.push(key);
+    }
+    Ok(())
+}
+
+pub fn pageReady(app: &AppHandle, failed: bool) -> tauri::Result<()> {
+    let state = app.state::<Navigation>();
+    let remote = state.remote();
+    let ready = !failed && !remote;
+    let queued = {
+        let mut pending = state.pendingProtocols.lock().unwrap();
+        state.protocolReady.store(ready, Ordering::Release);
+        if ready {
+            std::mem::take(&mut *pending)
+        } else {
+            Vec::new()
+        }
+    };
+    event(
+        app,
+        Event::Ready {
+            failed: failed && !remote,
+        },
+    )?;
+    for (action, detail) in queued {
+        let _ = sendProtocolEvent(app, &action, &detail);
+    }
+    Ok(())
+}
+
 #[cfg(not(debug_assertions))]
 pub fn protocol(app: &AppHandle, url: String) {
     if url.len() > 8192 || !url.starts_with("coda://") {
         return;
     }
-    let state = app.state::<Navigation>();
-    let mut queue = state.queue.lock().unwrap();
-    if state.port() != 0 {
-        let _ = app
-            .state::<Backend>()
-            .send(json!({"type":"protocol","url":url}));
-    } else if queue.len() < 20 && !queue.contains(&url) {
-        queue.push(url);
+    match coda_runtime::routes::parseProtocolUrl(&url) {
+        Ok(parsed) => {
+            if let Err(err) = dispatchProtocol(app, parsed.action, parsed.detail) {
+                eprintln!("處理桌面協議連結失敗：{err}");
+            }
+        }
+        Err(_) => eprintln!("無效的 Coda 協議連結"),
     }
 }
 
@@ -162,6 +238,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 "/?desktop=1"
             };
             let url = loopback_url(port, path)?;
+            state.protocolReady.store(false, Ordering::Release);
             state.remote.store(remote, Ordering::Release);
             state.policy.approve_loopback(port)?;
             println!("桌面服务：http://127.0.0.1:{port}");
@@ -176,7 +253,9 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                     .incognito(cfg!(debug_assertions))
                     .on_page_load(|window, payload| {
                         if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                            window.state::<Navigation>().policy.mark_loading();
+                            let nav = window.state::<Navigation>();
+                            nav.protocolReady.store(false, Ordering::Release);
+                            nav.policy.mark_loading();
                             let _ = window.state::<Backend>().send(json!({"type":"loading"}));
                         }
                     })
@@ -257,11 +336,6 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         .ensure_visible_if_revealed(app);
                 }
             }
-            for url in state.queue.lock().unwrap().drain(..) {
-                let _ = app
-                    .state::<Backend>()
-                    .send(json!({"type":"protocol","url":url}));
-            }
         }
         Event::Ready { failed } => {
             app.state::<splash::Splash>().finish(app);
@@ -291,15 +365,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             std::thread::spawn(move || crate::update::Updater::responded(&app, &id, ok));
         }
         Event::Dispatch { action, detail } => {
-            let event = match action.as_str() {
-                "login" => "coda:account-login",
-                "install" => "coda:install-plugin",
-                _ => return Ok(()),
-            };
-            if let Some(main) = app.get_webview_window("main") {
-                activate(app);
-                main.eval(format!("window.dispatchEvent(new CustomEvent('{event}',{{cancelable:true,detail:{detail}}}))"))?;
-            }
+            sendProtocolEvent(app, &action, &detail)?;
         }
         Event::Navigate { .. } => {
             return Err(tauri::Error::Io(std::io::Error::other("桌面連線缺少端口")));

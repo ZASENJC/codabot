@@ -130,6 +130,9 @@ export async function createApp({
   // routes/desktop/{account,providers,relay}、routes/workspaces/lease 及其独占代码只为不传 nativeRoutes 的 Android 保留，N1-H/N5-C 删除。
   // 全局素材、工作区文件与工程目录（routes/assets、routes/workspaces/{check,clone,list,files,projects}）同样由原生接管，
   // 这些 Bun 处理器也只为 Android 保留，N1-H/N5-C 删除。
+  // 外壳交互、更新与工作台路由（routes/desktop/{activate,clipboard,devtools,musicPulse,openUrl,ready,saveFile,selectDirectory,selectSaveFile,update}、
+  // routes/workbench/{files,install,remove,state}、routes/workspaces/selectDirectory）同样由原生接管，
+  // 这些 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest } = await import("@/utils/mcp/control");
@@ -137,9 +140,10 @@ export async function createApp({
     app.use(async (req, res, next) => {
       if (!/^\/api\//i.test(req.path) || !await nativeRoutes.owns(req.method, req.path)) return next();
       // 与旧处理器一致：素材只核对页面来源（上面的 assertAssetRequest）；设备连接的工作区读写凭设备凭据，
-      // 图片等标签带不了自定义头。导入图片与克隆仍要求应用页面。
+      // 图片等标签带不了自定义头；工作台脚本与状态读接口同理（<script>/<link> 带不了自定义头）。导入图片与克隆仍要求应用页面。
       const sharedWorkspace = isMobileLinkRequest(req) && /^\/api\/workspaces\/(check|list|projects\/|files\/(?!importimage))/i.test(req.path);
-      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace) assertAppRequest(req);
+      const workbenchRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/workbench\/(files|state)$/i.test(req.path);
+      if (!/^\/api\/assets\//i.test(req.path) && !sharedWorkspace && !workbenchRead) assertAppRequest(req);
       await nativeRoutes.handle(req, res, nativeRequestSource(req));
     });
   }

@@ -23,12 +23,18 @@ type Installed = { directory: string; payload: workbenchReleasePayload; revision
 const fileExtensions: Record<workbenchFileName, string> = { "workbench.js": "js", "workbench.css": "css" };
 const directoryPattern = /^[0-9A-Za-z][0-9A-Za-z.-]*$/;
 let appVersion = "";
+let cachedPointer: string | undefined;
 let installed: Promise<Installed | undefined> | undefined;
 let download: Promise<void> | undefined;
 let lastError: string | undefined;
 let maintaining: Promise<void> | undefined;
 let removing = false;
 let onChange: () => Promise<unknown> = async () => {};
+
+export function invalidateWorkbenchCache() {
+  cachedPointer = undefined;
+  installed = undefined;
+}
 
 const root = () => join(dirname(conf.path), "workbench");
 const pointerPath = () => join(root(), "current.json");
@@ -57,8 +63,8 @@ async function exists(path: string) {
   });
 }
 
-// 每个进程首次读取时重新验签并核对文件哈希；文件缺失或被改动时视为未安装，由主人重新下载。
-async function verifyInstalled(): Promise<Installed | undefined> {
+// 读取磁盘 current.json 指向的目录名；磁盘文件是工作台安装状态的唯一事实源（桌面端由 Rust 原生写入）。
+async function readPointerDirectory(): Promise<string | undefined> {
   let pointer: { directory?: unknown };
   try {
     pointer = JSON.parse(await readFile(pointerPath(), "utf8"));
@@ -67,7 +73,12 @@ async function verifyInstalled(): Promise<Installed | undefined> {
     throw error;
   }
   if (typeof pointer?.directory !== "string" || !directoryPattern.test(pointer.directory)) throw new Error("工作台安装记录无效");
-  const directory = join(root(), pointer.directory);
+  return pointer.directory;
+}
+
+// 首次或指针目录变化时重新验签并核对文件哈希；文件缺失或被改动时视为未安装，由主人重新下载。
+async function verifyInstalledDirectory(directoryName: string): Promise<Installed> {
+  const directory = join(root(), directoryName);
   const payload = parseWorkbenchReleasePayload(verifySignedPayload(JSON.parse(await readFile(join(directory, "workbench.sig.json"), "utf8"))));
   for (const name of workbenchFileNames) {
     const content = await readFile(join(directory, name));
@@ -76,11 +87,29 @@ async function verifyInstalled(): Promise<Installed | undefined> {
   return { directory, payload, revision: payload.files["workbench.js"].sha256.slice(0, 16) };
 }
 
-function readInstalled() {
-  return installed ??= verifyInstalled().catch(error => {
+async function readInstalled(): Promise<Installed | undefined> {
+  let pointerDir: string | undefined;
+  try {
+    pointerDir = await readPointerDirectory();
+  } catch (error) {
     console.error("已安装的工作台校验失败", error);
+    cachedPointer = undefined;
+    installed = undefined;
     return undefined;
-  });
+  }
+  if (!pointerDir) {
+    cachedPointer = undefined;
+    installed = undefined;
+    return undefined;
+  }
+  if (cachedPointer !== pointerDir || !installed) {
+    cachedPointer = pointerDir;
+    installed = verifyInstalledDirectory(pointerDir).catch(error => {
+      console.error("已安装的工作台校验失败", error);
+      return undefined;
+    });
+  }
+  return installed;
 }
 
 // 工作台能力是否可用：页面带工作台，或本机已安装与本版本一致的工作台；与开关无关。Coda 与对外 MCP 的工作台、文档工具看这里。
@@ -186,7 +215,7 @@ async function installFrom(baseUrl: string) {
     await rm(directory, { recursive: true, force: true });
     throw error;
   }
-  installed = undefined;
+  invalidateWorkbenchCache();
   await rm(removedPath(), { force: true });
   await removeOtherVersions(directoryName);
   await onChange();
@@ -239,7 +268,7 @@ export async function removeWorkbench() {
     await mkdir(root(), { recursive: true });
     await writeAtomic(removedPath(), "", { mode: 0o600 });
     await rm(pointerPath(), { force: true });
-    installed = undefined;
+    invalidateWorkbenchCache();
     await removeOtherVersions();
   } finally {
     removing = false;
