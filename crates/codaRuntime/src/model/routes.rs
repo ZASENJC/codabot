@@ -275,7 +275,7 @@ struct TextSpec {
     #[serde(default)]
     reasoningLevels: Vec<RunOptionsThinkingLevel>,
 }
-pub(super) fn isEmbedding(id: &str) -> bool {
+pub(crate) fn isEmbedding(id: &str) -> bool {
     let id = id.trim().to_ascii_lowercase();
     !id.contains("rerank")
         && (id.contains("embed")

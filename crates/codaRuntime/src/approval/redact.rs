@@ -29,7 +29,7 @@ fn endsWithGap(key: &str, head: &str, tail: &str) -> bool {
 
 /// `/(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$/i`，
 /// 非 u 模式的忽略大小写只折叠 ASCII。
-fn secretKey(key: &str) -> bool {
+pub(crate) fn secretKey(key: &str) -> bool {
     key.eq_ignore_ascii_case("token")
         || endsWithGap(key, "api", "key")
         || endsWithGap(key, "access", "token")
@@ -40,7 +40,7 @@ fn secretKey(key: &str) -> bool {
 }
 
 /// JS 真值：JSON 里只有 false、0、空串与 null 为假。
-pub(super) fn truthy(value: &Value) -> bool {
+pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,

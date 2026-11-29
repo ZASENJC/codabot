@@ -18,7 +18,10 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
+    routes::{
+        BunRelay, BunSettings, Control, ControlRoutes, MutateOp, RelayControlToken, SettingsStore,
+        Shell,
+    },
     plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
 };
 use parking_lot::RwLock;
@@ -62,6 +65,7 @@ pub struct Native {
     /// 当前代 Bun 接力控制入口的专用令牌。
     pub relayControl: RelayControlToken,
     pub device: Arc<RwLock<ExecutionDevice>>,
+    pub settings: Arc<SettingsStore>,
     pub memory: Arc<coda_runtime::memory::MemoryStore>,
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub providers: Arc<OfflineProviderStore>,
@@ -180,6 +184,12 @@ impl Native {
                 appVersion.clone(),
             )
         });
+        let settings = Arc::new(
+            SettingsStore::open(&roots.data).map_err(|e| io::Error::other(e.to_string()))?,
+        );
+        if let Err(err) = settings.prepareOnStartup() {
+            eprintln!("初始化设置文件失败：{}", err.message);
+        }
         let memory = coda_runtime::desktop::memory::open(&roots.data).map_err(io::Error::other)?;
         let mut protected = vec![assets.clone()];
         if cfg!(debug_assertions) {
@@ -257,6 +267,14 @@ impl Native {
                     BunRelay::new(upstream.clone(), relayControl.clone())
                         .map_err(io::Error::other)?,
                 ),
+                settings.clone(),
+                memory.clone(),
+                Arc::new(
+                    BunSettings::new(upstream.clone(), relayControl.clone())
+                        .map_err(io::Error::other)?,
+                ),
+                mcp.as_ref().map(|host| host.reconciler()),
+                mcpClients.clone(),
             ),
             routes.clone(),
             inner,
@@ -279,6 +297,7 @@ impl Native {
             relayAgent,
             relayControl,
             device,
+            settings,
             account,
             providers,
             memory,
@@ -314,6 +333,7 @@ impl Native {
             .route("/_control/native/owns", post(owns))
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
+            .route("/_control/settings/mutate", post(mutateSettings))
             .route("/_control/turn/bot", post(background))
             .layer(middleware::from_fn_with_state(state.clone(), live))
             .layer(middleware::from_fn_with_state(
@@ -384,4 +404,45 @@ async fn execute(State(s): State<Private>, mut request: Request) -> Response {
     };
     request.headers_mut().remove("x-coda-vault-proxy-token");
     s.native.control.handleVerified(request, source, true).await
+}
+
+/// Bun 过渡期通过 `utils/conf` 写入非 `settings` 顶层键的唯一入口；所有落盘均在 Rust `WriteQueue` 内完成。
+async fn mutateSettings(State(s): State<Private>, request: Request) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 16 * 1024 * 1024).await else {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({"ok": false, "message": "请求正文过大"})),
+        )
+            .into_response();
+    };
+    let Ok(op) = serde_json::from_slice::<MutateOp>(&bytes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"ok": false, "code": "EINVAL", "message": "参数错误"})),
+        )
+            .into_response();
+    };
+    let store = s.native.settings.clone();
+    match tokio::task::spawn_blocking(move || store.mutate(op)).await {
+        Ok(Ok(())) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Ok(Err(error)) => {
+            let status =
+                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let message = if status.is_server_error() {
+                "服务暂时不可用，请稍后再试"
+            } else {
+                &error.message
+            };
+            (
+                status,
+                Json(serde_json::json!({"ok": false, "code": error.code, "message": message})),
+            )
+                .into_response()
+        }
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"ok": false, "message": "服务暂时不可用，请稍后再试"})),
+        )
+            .into_response(),
+    }
 }
