@@ -14,7 +14,7 @@ pub(crate) mod files;
 mod guard;
 mod lease;
 pub mod mobileLink;
-mod music;
+pub(crate) mod music;
 mod providers;
 mod relay;
 mod shell;

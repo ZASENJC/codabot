@@ -1,10 +1,10 @@
 //! N4-F：音乐目录、伙伴连接、上传、网易云取词与日文歌词静态资源的原生入口（14 条）。
 //! 旧实现见 `apps/desktop/server/src/routes/ai/music/`、`utils/desktop/music.ts`、`utils/music/` 与 `@coda/music-server`。
 //! 在线云端请求只经 `coda_core::desktopAccount` 的受信代发；工作区路径、配对来源内部文件保护与写队列锁复用 N4-B。
-mod manifest;
+pub(crate) mod manifest;
 mod netease;
-mod upload;
-mod works;
+pub(crate) mod upload;
+pub(crate) mod works;
 
 pub(crate) use netease::NeteaseCache;
 

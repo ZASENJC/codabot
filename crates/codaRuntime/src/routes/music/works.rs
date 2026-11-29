@@ -65,7 +65,7 @@ fn readTasksFile(directory: &Path) -> Result<Vec<Value>, Fail> {
     Ok(items.clone())
 }
 
-pub(super) fn list(directory: &Path, projectId: &str, siteId: Tenant) -> Result<Value, Fail> {
+pub(crate) fn list(directory: &Path, projectId: &str, siteId: Tenant) -> Result<Value, Fail> {
     let tasks = readTasksFile(directory)?;
     let now = nowMillis();
     let expectedSite = siteId.asStr();
