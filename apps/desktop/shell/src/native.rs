@@ -18,7 +18,7 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    plugins::{PluginRuntime, PluginRuntimeConfig, PluginServices},
+    plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
         BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, MutateOp,
         RelayControlToken, SettingsStore, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
@@ -454,7 +454,18 @@ impl Native {
                     builtinDir: Some(assets.join("toolsV2")),
                     dataRoot: roots.data.clone(),
                 },
-                PluginServices::unavailable(),
+                PluginServices::native(NativeServicesConfig {
+                    dataRoot: roots.data.clone(),
+                    account: account.clone(),
+                    providers: Some(providers.clone()),
+                    model: model.clone(),
+                    overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
+                    profile: if cfg!(debug_assertions) {
+                        format!("coda.dev:{}", roots.data.display())
+                    } else {
+                        "coda".into()
+                    },
+                }),
             )
         });
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);

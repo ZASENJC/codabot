@@ -209,6 +209,72 @@ fn online(result: GatewayModelsResult) -> Result<Vec<Value>, TurnError> {
     Ok(models)
 }
 impl ModelAuthority {
+    /// 供 `modelCatalog.list` 等内部调用复用：合并当前账号网关文本模型、离线自定义供应商与 Magpie。
+    pub(crate) async fn listTextCatalog(
+        &self,
+        local: bool,
+        site: Option<Tenant>,
+        fresh: bool,
+    ) -> Result<Vec<Value>, TurnError> {
+        let bridge = if local {
+            magpie(self)?
+        } else {
+            disconnected("relay")
+        };
+        let mut custom = Vec::new();
+        if local {
+            for p in self
+                .providers
+                .list()
+                .await
+                .map_err(|_| unavailable())?
+                .into_iter()
+                .filter(|p| p.enabled && p.id != "magpie")
+            {
+                for m in p
+                    .models
+                    .into_iter()
+                    .filter(|v| v.modelType == OfflineModelType::Text)
+                {
+                    let d = official(&m.id);
+                    let wire = match p.protocol {
+                        OfflineProviderProtocol::Anthropic => "anthropic-messages",
+                        OfflineProviderProtocol::OpenaiResponses => "openai-responses",
+                        OfflineProviderProtocol::OpenaiCompletions => "openai-completions",
+                        OfflineProviderProtocol::Openai => protocol(d.preferred),
+                    };
+                    custom.push(json!({"providerLabel":p.name,"category":p.name,"customProviderId":p.id,"modelId":format!("custom:{}:{}",p.id,m.id),"label":if m.label.is_empty(){&m.id}else{&m.label},"protocol":wire,"streaming":m.streaming.unwrap_or(true),"toolCalls":m.toolCalls.unwrap_or(true),"contextWindow":m.contextWindow.or(d.contextWindow.map(|v|v as u64)).unwrap_or(262144),"maxOutputTokens":m.maxOutputTokens.or(d.maxOutputTokens.map(|v|v as u64)).unwrap_or(32768),"reasoningLevels":m.reasoningLevels.map(|v|json!(v)).unwrap_or_else(||json!(d.reasoningLevels))}));
+                }
+            }
+            custom.extend(bridge["models"].as_array().into_iter().flatten().cloned());
+        }
+        let mut models = match self.account.listGatewayModels(site, fresh).await {
+            Ok(r) => {
+                if r.snapshot.issuer != self.account.issuer()
+                    || r.user.id != r.snapshot.userId
+                    || r.user.tenant != r.snapshot.tenant
+                {
+                    return Err(TurnError::forbidden("登录身份不匹配"));
+                }
+                online(r)?
+            }
+            Err(e) if e.status() == 401 => Vec::new(),
+            Err(_) if !custom.is_empty() => Vec::new(),
+            Err(e) => {
+                return Err(TurnError::new(
+                    StatusCode::from_u16(e.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                    if e.status() == 403 {
+                        "没有权限读取站点模型"
+                    } else {
+                        "服务暂时不可用，请稍后再试"
+                    },
+                ));
+            }
+        };
+        models.extend(custom);
+        Ok(models)
+    }
+
     pub(crate) async fn listForPage(
         &self,
         local: bool,

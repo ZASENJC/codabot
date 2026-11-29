@@ -3,7 +3,7 @@
 mod active;
 mod discovery;
 mod state;
-use crate::plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext};
+use crate::plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess};
 use crate::{
     approval::{ApprovalHost, ApprovalOptions, ApprovedCall, Asker, TurnApproval},
     bridge::{BoundContext, Candidates, PageInteractions, ToolBridge, UpdateSink},
@@ -231,39 +231,6 @@ async fn assemble(
     let mut discovered = probe.get(cancel).await?;
     let gates = discovered.gates();
     let mut executors = Executors::new();
-    if let Some(runtime) = &input.plugins {
-        // 授权后的调用身份只来自本轮已验证的入口，插件与页面都不能改写。
-        let hasWorkspace = input.profile.hasWorkspace();
-        let context = Arc::new(TrustedContext {
-            sessionId: input.target.sessionId.clone(),
-            workspace: hasWorkspace.then(|| workspace.clone()),
-            workspaceId: hasWorkspace.then(|| workspace.to_string_lossy().into_owned()),
-            codaId: input.file.clone(),
-            leaseClient: Some(leaseClient),
-            isOwner: !input.profile.restricted() && input.profile.sender().owner,
-            restricted: input.profile.restricted(),
-            mobile: false,
-            accountScope: None,
-        });
-        for plugin in &discovered.native {
-            let executor: Arc<dyn ApprovedExecutor> = runtime.executor(plugin, context.clone());
-            for tool in &plugin.tools {
-                ensure!(
-                    executors
-                        .insert(tool.name.to_string(), executor.clone())
-                        .is_none(),
-                    "重复的原生工具"
-                );
-            }
-        }
-    }
-    let mut allowedTools = input.allowedTools;
-    let mut metadata = BTreeMap::new();
-    if let Some(c) = discovered.candidates.as_ref() {
-        for t in c.tools() {
-            metadata.insert(t.descriptor.name.to_string(), json!({"label":t.label}));
-        }
-    }
     let filePolicy = {
         let roots = roots.clone();
         let home = home.clone();
@@ -295,6 +262,50 @@ async fn assemble(
             })
         })
     };
+    if let Some(runtime) = &input.plugins {
+        // 授权后的调用身份只来自本轮已验证的入口，插件与页面都不能改写。
+        let hasWorkspace = input.profile.hasWorkspace();
+        let context = Arc::new(TrustedContext {
+            sessionId: input.target.sessionId.clone(),
+            workspace: hasWorkspace.then(|| workspace.clone()),
+            workspaceId: hasWorkspace.then(|| workspace.to_string_lossy().into_owned()),
+            codaId: input.file.clone(),
+            leaseClient: Some(leaseClient),
+            isOwner: !input.profile.restricted() && input.profile.sender().owner,
+            restricted: input.profile.restricted(),
+            mobile: false,
+            accountScope: None,
+        });
+        let workspaceAccess =
+            (hasWorkspace && !input.profile.restricted()).then(|| WorkspaceAccess {
+                files: files.clone(),
+                policy: filePolicy.clone(),
+                vision: input.model.description().vision,
+            });
+        for plugin in &discovered.native {
+            let executor: Arc<dyn ApprovedExecutor> = runtime.executor(
+                plugin,
+                context.clone(),
+                input.pages.clone(),
+                workspaceAccess.clone(),
+            );
+            for tool in &plugin.tools {
+                ensure!(
+                    executors
+                        .insert(tool.name.to_string(), executor.clone())
+                        .is_none(),
+                    "重复的原生工具"
+                );
+            }
+        }
+    }
+    let mut allowedTools = input.allowedTools;
+    let mut metadata = BTreeMap::new();
+    if let Some(c) = discovered.candidates.as_ref() {
+        for t in c.tools() {
+            metadata.insert(t.descriptor.name.to_string(), json!({"label":t.label}));
+        }
+    }
     native(
         &mut discovered.catalog,
         Source::Plugin("workspace".into()),
