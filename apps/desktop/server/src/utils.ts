@@ -4,7 +4,7 @@ import * as singleAgent from "@/utils/singleAgent";
 import * as desktop from "@/utils/desktop";
 import * as ffmpeg from "@/utils/ffmpeg";
 import * as pluginInstall from "@/utils/plugins/install";
-import conf, { cleanNodeMenuSettings, isWorkbenchEnabled, removeLegacySettings } from "@/utils/conf";
+import conf, { cleanNodeMenuSettings, isWorkbenchEnabled, pruneNodeMenuSettings, removeLegacySettings } from "@/utils/conf";
 import * as ai from "@/utils/ai";
 import * as plugins from "@/utils/plugins/tools";
 import * as builtinPlugins from "@/utils/plugins/builtins";
@@ -57,6 +57,7 @@ export default {
   conf,
   cleanNodeMenuSettings,
   isWorkbenchEnabled,
+  pruneNodeMenuSettings,
   removeLegacySettings,
   ai,
   plugins,

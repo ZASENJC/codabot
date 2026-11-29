@@ -955,6 +955,7 @@ dependencies = [
  "icu_locale_core",
  "icu_normalizer",
  "image",
+ "jsonschema",
  "libc",
  "parking_lot",
  "regex",

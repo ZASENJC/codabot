@@ -52,6 +52,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7"
 icu_collator = "2"
 icu_locale_core = "2"
+# 设置保存的 Draft-7 input JSON Schema 校验（N4-D），复用锁文件中已有版本。
+jsonschema = { version = "0.62", default-features = false }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["supervisor"] }

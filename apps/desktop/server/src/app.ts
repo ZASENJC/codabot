@@ -135,6 +135,8 @@ export async function createApp({
   // 外壳交互、更新与工作台路由（routes/desktop/{activate,clipboard,devtools,musicPulse,openUrl,ready,saveFile,selectDirectory,selectSaveFile,update}、
   // routes/workbench/{files,install,remove,state}、routes/workspaces/selectDirectory）同样由原生接管，
   // 这些 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
+  // N4-D：设置与个性化（routes/settings/*、routes/audioTranscription/config.ts）同样已由原生接管，这些文件与 utils/conf、restrictedSettings、personalization 的 Bun 实现为 Android 保留；
+  // 桌面上 settings.json 的写入以 Rust 为主，本进程的 conf 变更持有同一把跨进程锁（见 utils/conf）。
   if (nativeRoutes) {
     const { nativeRequestSource } = await import("@/utils/mobileLink");
     const { assertAppRequest } = await import("@/utils/mcp/control");
@@ -155,6 +157,8 @@ export async function createApp({
   if (nativeRoutes) {
     const { default: nativeRelayControl } = await import("@/utils/mobileLink/nativeRelayControl");
     app.use("/_control/native/relay", nativeRelayControl(nativeRoutes.relayControlToken));
+    const { default: nativeSettingsControl } = await import("@/utils/mobileLink/nativeSettingsControl");
+    app.use("/_control/native/settings", nativeSettingsControl(nativeRoutes.relayControlToken));
   }
   const router = await import("@/router");
   router.default(app);

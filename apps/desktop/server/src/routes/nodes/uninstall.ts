@@ -33,8 +33,7 @@ export default router.delete("/", validateFields({ name: z.string().regex(/^[a-z
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return res.status(404).json(error("节点不存在", null, 404));
     throw err;
   }
-  const settings = u.conf.get("settings", {});
-  if (u.cleanNodeMenuSettings(settings)) u.conf.set("settings", settings);
+  u.pruneNodeMenuSettings();
   await unlink(markerPath).catch((err: NodeJS.ErrnoException) => {
     if (err.code !== "ENOENT") throw err;
   });

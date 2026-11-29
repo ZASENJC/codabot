@@ -295,6 +295,17 @@ impl ScopedFiles {
         })
     }
 
+    /// 与 `openUnleased` 相同，但读写都在给定的写队列 scope 内重入：调用方先以同一 scope 持有目标文件的写锁，
+    /// 再经本句柄读改写，不会与自己的占有互相等待（设置文件的单一写者用它）。
+    pub fn openUnleasedScoped(
+        grantedDirectory: &Path,
+        scope: &str,
+    ) -> Result<Self, StorageError> {
+        let mut files = Self::openUnleased(grantedDirectory)?;
+        files.sessionQueueScope = Some(Arc::from(scope));
+        Ok(files)
+    }
+
     fn allowWrite(&self) -> Result<(), StorageError> {
         if let Some(lease) = &self.lease {
             lease.allowWrite()?;
@@ -305,8 +316,13 @@ impl ScopedFiles {
     pub fn stat(&self, relative: &str) -> Result<FileMeta, StorageError> {
         let parts = components(relative)?;
         let key = self.rootKey.joinParts(&parts);
-        let _guard =
-            WriteQueue::global().acquireLocal(&[key], LockKind::Read, false, None, None)?;
+        let _guard = WriteQueue::global().acquireLocal(
+            &[key],
+            LockKind::Read,
+            false,
+            self.sessionQueueScope.as_deref(),
+            None,
+        )?;
         if parts.is_empty() {
             let meta = self.dir.dir_metadata()?;
             return Ok(FileMeta {
