@@ -12,6 +12,7 @@ mod fetchModels;
 mod files;
 mod guard;
 mod lease;
+mod music;
 mod providers;
 mod relay;
 mod workspace;
@@ -143,6 +144,8 @@ pub struct Control {
     shell: Arc<dyn Shell>,
     relay: Arc<dyn RelayBackend>,
     avatarQueue: tokio::sync::Mutex<()>,
+    lyrics: std::sync::OnceLock<PathBuf>,
+    netease: music::NeteaseCache,
 }
 impl Control {
     pub fn new(
@@ -161,7 +164,25 @@ impl Control {
             shell,
             relay,
             avatarQueue: Default::default(),
+            lyrics: std::sync::OnceLock::new(),
+            netease: music::NeteaseCache::default(),
         })
+    }
+
+    /// 配置日文歌词静态词典目录（由桌面外壳在启动时注入；未注入时回退 `CODA_LYRICS_ROOT` 环境变量）。
+    pub fn setLyricsRoot(&self, root: PathBuf) {
+        let _ = self.lyrics.set(root);
+    }
+
+    pub(crate) fn lyricsRoot(&self) -> Option<PathBuf> {
+        if let Some(root) = self.lyrics.get() {
+            return Some(root.clone());
+        }
+        std::env::var("CODA_LYRICS_ROOT")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
     }
 }
 
@@ -176,6 +197,8 @@ enum Route {
     Lease(lease::Op),
     /// N4-B：工作区、素材与工程目录。
     Files(files::Op),
+    /// N4-F：音乐目录、伙伴连接、上传、网易云取词与歌词静态资源。
+    Music(music::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -201,15 +224,22 @@ impl Route {
             "/api/workspaces/lease/claim" if post => Self::Lease(lease::Op::Claim),
             "/api/workspaces/lease/heartbeat" if post => Self::Lease(lease::Op::Heartbeat),
             "/api/workspaces/lease/release" if post => Self::Lease(lease::Op::Release),
-            other => Self::Files(files::Op::lookup(method, other)?),
+            other => {
+                if let Some(op) = files::Op::lookup(method, other) {
+                    Self::Files(op)
+                } else {
+                    Self::Music(music::Op::lookup(method, other)?)
+                }
+            }
         })
     }
     fn isDesktop(self) -> bool {
-        !matches!(self, Self::Lease(_) | Self::Files(_))
+        !matches!(self, Self::Lease(_) | Self::Files(_) | Self::Music(_))
     }
     fn noStore(self) -> bool {
         match self {
             Self::Files(op) => op.noStore(),
+            Self::Music(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -299,6 +329,13 @@ impl ControlRoutes {
                     files::Out::Data(data) => success(data, "成功"),
                     files::Out::Raw(response) => response,
                 }),
+            Route::Music(op) => self
+                .music(op, &parts, body, &caller)
+                .await
+                .map(|out| match out {
+                    music::Out::Data(data) => success(data, "成功"),
+                    music::Out::Raw(response) => response,
+                }),
             _ => self
                 .run(route, &parts, body, &caller)
                 .await
@@ -355,6 +392,22 @@ impl ControlRoutes {
         files::handle(op, &self.control, caller, parts, body).await
     }
 
+    async fn music(
+        &self,
+        op: music::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<music::Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        music::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -385,7 +438,7 @@ impl ControlRoutes {
             Route::FetchModels => fetchModels::handle(control, &input).await,
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
-            Route::Files(_) => Err(unavailable()),
+            Route::Files(_) | Route::Music(_) => Err(unavailable()),
         }
     }
 }

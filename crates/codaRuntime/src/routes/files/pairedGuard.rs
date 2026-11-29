@@ -154,3 +154,61 @@ pub(super) fn check(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result
     }
     Ok(())
 }
+
+/// 音乐路由的配对设备保护，对照 `lib/restrictedDevice.ts`：
+/// - 任何路由都不能把头像目录作为工作目录；
+/// - `/api/ai/music/uploads/create` 额外阻止把 Coda 内部文件（`.agent`、`.coda.json`、`bots.json`、`skill` 或未共享目录）上传到外部站点。
+pub(in crate::routes) fn checkMusic(
+    bots: &Path,
+    data: &Path,
+    caller: &super::super::Caller,
+    input: &Map<String, Value>,
+    isUploadCreate: bool,
+) -> Result<(), Fail> {
+    if !matches!(caller.source, RequestSource::Paired(_)) {
+        return Ok(());
+    }
+    if input.get("mentions").and_then(Value::as_array).is_some_and(|list| {
+        list.iter()
+            .any(|item| item["source"]["kind"].as_str() == Some("asset"))
+    }) {
+        return Err(forbidden("共享连接不能引用未共享的全局素材库"));
+    }
+    let Some(Value::String(requested)) = input.get("directory") else {
+        return Ok(());
+    };
+    let home = match dunce::canonicalize(bots) {
+        Ok(home) => home,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ioFail(error)),
+    };
+    let root = folded(&home);
+    let avatars = root.join("assets").join("avatars");
+    if Path::new(requested).is_absolute() {
+        match dunce::canonicalize(requested) {
+            Ok(dir) if folded(&dir).starts_with(&avatars) => return Err(forbidden(avatarDenied)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(ioFail(error)),
+        }
+    }
+    if !isUploadCreate {
+        return Ok(());
+    }
+    let directory = fsPath::workspaceRoot(data, bots, caller, requested)?;
+    let requestedPaths = strings(input, &["path", "target"]);
+    let targets = if requestedPaths.is_empty() {
+        vec![""]
+    } else {
+        requestedPaths
+    };
+    for item in targets {
+        let target = folded(&fsPath::resolve(&directory, item, true)?);
+        deviceBotFile(&root, &target)?;
+    }
+    Ok(())
+}
