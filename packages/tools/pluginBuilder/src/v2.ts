@@ -7,8 +7,8 @@ type JsonObject = { [key: string]: JsonValue };
 
 const allowedFields = new Set([
   "action", "kind", "name", "displayName", "description", "version", "author",
-  "repository", "license", "code", "files", "prompt", "configRules", "readme",
-  "instructions", "references", "install", "skillScope", "force", "config",
+  "repository", "license", "code", "files", "prompt", "configRules", "capabilities",
+  "readme", "instructions", "references", "install", "skillScope", "force", "config",
 ]);
 
 const pluginBuilderParameters: JsonObject = {
@@ -56,12 +56,12 @@ const pluginBuilderParameters: JsonObject = {
       type: "string",
       minLength: 1,
       maxLength: 200000,
-      description: "Required for kind=tool with action=build: full TypeScript source of src/index.ts, default-exporting a ToolPlugin (validateConfig and createTools).",
+      description: "Required for kind=tool with action=build: full TypeScript source of src/index.ts, default-exporting a v2 ToolPluginV2 ({ validateConfig(config), createTools({ config }) }), using optional `import { call } from \"@coda/host\"` for host capabilities and plain Draft-07 JSON Schema parameters. execute(args, signal) returns { content: [{ type: \"text\", text }], details }.",
     },
     files: {
       type: "object",
       additionalProperties: { type: "string", maxLength: 200000 },
-      description: "kind=tool only: extra module files under src/ (keys like src/parser.ts; path segments and file names must be camelCase).",
+      description: "kind=tool only: extra module files under src/ (keys like src/parser.ts; path segments and file names must be camelCase, extensions .ts/.js/.json).",
     },
     prompt: { type: "string", maxLength: 20000, description: "kind=tool only: static usage-rule prompt embedded in the tool manifest." },
     configRules: {
@@ -69,6 +69,10 @@ const pluginBuilderParameters: JsonObject = {
       maxItems: 100,
       items: { type: "object" },
       description: "kind=tool only: form-create config rules as plain JSON. Sensitive fields (apiKey/token/secret/password/cookie) must set sensitive: true or props.type = 'password'.",
+    },
+    capabilities: {
+      type: "object",
+      description: "kind=tool only: optional v2 HostCapabilities declared by the plugin (e.g. { fs, network, kv, services, browser, ffmpeg, asr }); defaults to {} for pure computation tools.",
     },
     readme: {
       type: "string",
