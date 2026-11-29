@@ -11,20 +11,29 @@ use chain::{Chain, Paths};
 use coda_contracts::{
     FileRoot, HostFailure, HostFfmpegInput, HostFfmpegInputOperation, ScopedPath,
 };
-use coda_core::storage::queue::{LockKind, PathKey, WriteGuard, WriteQueue};
+use coda_core::{
+    lease::Leases,
+    storage::{
+        StorageError,
+        queue::{LockKind, PathKey, WriteGuard, WriteQueue},
+    },
+};
 use coda_host::{
     BoxFuture, FfmpegBridge, FfmpegContext, defaultFfmpegProbeTimeout, defaultFfmpegRunTimeout,
     maxPendingFfmpegCalls, validateProbeArgs,
 };
+use regex::Regex;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub struct FfmpegPrograms {
@@ -43,7 +52,7 @@ pub struct NativeFfmpegBridge {
     slots: Semaphore,
 }
 
-pub(super) fn missingFfmpeg() -> HostFailure {
+pub(crate) fn missingFfmpeg() -> HostFailure {
     failure(
         424,
         "FFMPEG_REQUIRED",
@@ -93,6 +102,16 @@ impl Paths for Scope {
         let relative = normalize(raw, false)?;
         self.declared(&relative)?;
         self.absolute(&relative)
+    }
+
+    fn outputDir(&self, raw: &str) -> Result<PathBuf, HostFailure> {
+        let relative = normalize(raw, true)?;
+        self.declared(&relative)?;
+        let (folder, found) = self.root.walk(&relative)?;
+        if found.is_some_and(|meta| !meta.is_dir()) {
+            return Err(invalid("截图输出目录不是目录"));
+        }
+        Ok(folder)
     }
 
     fn filterFile(&self, raw: &str) -> Result<String, HostFailure> {
@@ -249,7 +268,7 @@ const maxScreenshots: usize = 256;
 /// fluent 的截图配方。返回生成的文件名。
 async fn screenshots(
     chain: &mut Chain,
-    scope: &Scope,
+    paths: &dyn Paths,
     args: &[Value],
     ffprobe: &Path,
     timeout: Duration,
@@ -259,19 +278,12 @@ async fn screenshots(
         Some(value @ Value::Number(_)) => Map::from_iter([("count".to_owned(), value.clone())]),
         _ => Map::from_iter([("count".to_owned(), json!(1))]),
     };
-    let relative = normalize(
-        config
-            .get("folder")
-            .and_then(Value::as_str)
-            .or_else(|| args.get(1).and_then(Value::as_str))
-            .unwrap_or(""),
-        true,
-    )?;
-    scope.declared(&relative)?;
-    let (folder, found) = scope.root.walk(&relative)?;
-    if found.is_some_and(|meta| !meta.is_dir()) {
-        return Err(invalid("截图输出目录不是目录"));
-    }
+    let rawFolder = config
+        .get("folder")
+        .and_then(Value::as_str)
+        .or_else(|| args.get(1).and_then(Value::as_str))
+        .unwrap_or("");
+    let folder = paths.outputDir(rawFolder)?;
     let source = chain
         .inputs
         .last()
@@ -412,7 +424,7 @@ async fn screenshots(
         let target = folder.join(name).to_string_lossy().into_owned();
         chain.addOutput(target);
         chain.frames("1");
-        chain.map(stream);
+        chain.mapLabel(stream);
         if index > 0 {
             chain.seekOutput(&(seconds[index] - seconds[0]).to_string());
         }
@@ -697,5 +709,658 @@ impl FfmpegBridge for NativeFfmpegBridge {
                 .await
                 .map_err(|_| failure(504, "TIMEOUT", "FFmpeg 调用超时"))?
         })
+    }
+}
+
+/// HTTP `POST /api/ffmpeg/execute` 的流式执行请求，复用本执行器的链式还原、参数校验与进程原语。
+pub(crate) struct ExecuteRequest {
+    pub workspaceRoot: PathBuf,
+    pub source: Option<String>,
+    pub cwd: Option<String>,
+    pub stdoutLines: Option<usize>,
+    pub timeout: Option<f64>,
+    pub calls: Vec<(String, Vec<Value>)>,
+    pub operation: (String, Vec<Value>),
+    pub lease: Option<String>,
+}
+
+/// 与 `packages/ffmpeg/src/browserTypes.ts` 一致的 SSE 事件帧。
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct RemoteEvent {
+    pub event: &'static str,
+    pub args: Vec<Value>,
+}
+
+const maxExecuteTimeoutSecs: f64 = 3600.0;
+
+fn hasProtocolPrefix(raw: &str) -> bool {
+    static proto: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:").expect("static pattern"));
+    static winDrive: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^[a-z]:[\\/]").expect("static pattern"));
+    proto.is_match(raw) && !winDrive.is_match(raw)
+}
+
+fn lexicalResolve(root: &Path, raw: &str) -> PathBuf {
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    let mut out = PathBuf::new();
+    for component in candidate.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn isWithinRoot(root: &Path, target: &Path) -> bool {
+    if cfg!(windows) {
+        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        fold(target).starts_with(fold(root))
+    } else {
+        target.starts_with(root)
+    }
+}
+
+struct WorkspacePaths {
+    root: Root,
+}
+
+impl WorkspacePaths {
+    fn resolve(&self, raw: &str, folder: bool) -> Result<PathBuf, HostFailure> {
+        if raw.is_empty() && folder {
+            return Ok(self.root.path().to_owned());
+        }
+        if raw.is_empty()
+            || raw.chars().any(|c| (c as u32) < 0x20)
+            || hasProtocolPrefix(raw)
+        {
+            return Err(invalid("FFmpeg 文件路径无效，不能使用协议或设备路径"));
+        }
+        let target = lexicalResolve(self.root.path(), raw);
+        if cfg!(windows) {
+            for component in target.components() {
+                if let Component::Normal(part) = component {
+                    let segment = part.to_string_lossy();
+                    if segment.contains(':') || reservedOnWindows(&segment) {
+                        return Err(invalid("FFmpeg 文件路径无效"));
+                    }
+                }
+            }
+        }
+        let mut parent = target.clone();
+        let actual = loop {
+            match dunce::canonicalize(&parent) {
+                Ok(realParent) => {
+                    let rest = target
+                        .strip_prefix(&parent)
+                        .unwrap_or_else(|_| Path::new(""));
+                    break realParent.join(rest);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if std::fs::symlink_metadata(&parent)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                    {
+                        return Err(invalid("FFmpeg 不能操作悬空符号链接"));
+                    }
+                    let Some(ancestor) = parent.parent().map(Path::to_path_buf) else {
+                        return Err(forbidden("FFmpeg 只能操作当前工作区内的文件"));
+                    };
+                    if ancestor == parent {
+                        return Err(forbidden("FFmpeg 只能操作当前工作区内的文件"));
+                    }
+                    parent = ancestor;
+                }
+                Err(_) => return Err(forbidden("无法访问目标路径")),
+            }
+        };
+        if !isWithinRoot(self.root.path(), &actual) {
+            return Err(forbidden("FFmpeg 只能操作当前工作区内的文件"));
+        }
+        if !folder && actual == self.root.path() {
+            return Err(invalid("FFmpeg 文件路径不能是工作区根目录"));
+        }
+        let relative = self.root.relative(&actual)?;
+        let (walked, _) = self.root.walk(&relative)?;
+        Ok(walked)
+    }
+
+    fn resolveString(&self, raw: &str, folder: bool) -> Result<String, HostFailure> {
+        self.resolve(raw, folder)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| invalid("路径不是有效的 UTF-8"))
+    }
+}
+
+impl Paths for WorkspacePaths {
+    fn input(&self, raw: &str) -> Result<String, HostFailure> {
+        let resolved = self.resolveString(raw, false)?;
+        argv::checkInput(&self.root, &resolved)?;
+        Ok(resolved)
+    }
+
+    fn output(&self, raw: &str) -> Result<String, HostFailure> {
+        self.resolveString(raw, false)
+    }
+
+    fn outputDir(&self, raw: &str) -> Result<PathBuf, HostFailure> {
+        let folder = self.resolve(raw, true)?;
+        if let Ok(meta) = std::fs::symlink_metadata(&folder)
+            && !meta.is_dir()
+        {
+            return Err(invalid("截图输出目录不是目录"));
+        }
+        Ok(folder)
+    }
+
+    fn filterFile(&self, raw: &str) -> Result<String, HostFailure> {
+        let resolved = self.resolve(raw, false)?;
+        let relative = self.root.relative(&resolved)?;
+        if relative.contains('%') {
+            return Err(invalid("滤镜引用的文件不能是序列路径"));
+        }
+        self.root.file(&relative)?;
+        Ok(relative)
+    }
+}
+
+fn serializeHostFailure(error: &HostFailure) -> Value {
+    let mut obj = Map::new();
+    obj.insert("name".into(), json!("Error"));
+    obj.insert("message".into(), json!(error.message));
+    obj.insert("code".into(), json!(error.code.as_str()));
+    Value::Object(obj)
+}
+
+fn parseTimemarkSecs(raw: &str) -> Option<f64> {
+    let mut parts = raw.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !h.is_finite() || !m.is_finite() || !s.is_finite() {
+        return None;
+    }
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+fn parseProgressLine(line: &str, totalDuration: Option<f64>) -> Option<Value> {
+    static timeRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"time=\s*([0-9]+:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)").expect("static"));
+    static frameRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"frame=\s*(\d+)").expect("static"));
+    static fpsRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"fps=\s*([0-9]+(?:\.[0-9]+)?)").expect("static"));
+    static bitrateRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"bitrate=\s*([0-9]+(?:\.[0-9]+)?)kbits/s").expect("static"));
+    static sizeRe: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"L?size=\s*(\d+)\s*(kB|KiB|B)").expect("static"));
+
+    let timemark = timeRe.captures(line)?.get(1)?.as_str();
+    let frames = frameRe
+        .captures(line)
+        .and_then(|c| c[1].parse::<u64>().ok())
+        .unwrap_or(0);
+    let currentFps = fpsRe
+        .captures(line)
+        .and_then(|c| c[1].parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let currentKbps = bitrateRe
+        .captures(line)
+        .and_then(|c| c[1].parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let targetSize = sizeRe
+        .captures(line)
+        .and_then(|c| {
+            let value = c[1].parse::<u64>().ok()?;
+            Some(if &c[2] == "B" { value / 1024 } else { value })
+        })
+        .unwrap_or(0);
+    let mut progress = Map::new();
+    progress.insert("frames".into(), json!(frames));
+    progress.insert("currentFps".into(), json!(currentFps));
+    progress.insert("currentKbps".into(), json!(currentKbps));
+    progress.insert("targetSize".into(), json!(targetSize));
+    progress.insert("timemark".into(), json!(timemark));
+    if let (Some(total), Some(current)) = (totalDuration, parseTimemarkSecs(timemark))
+        && total > 0.0
+    {
+        progress.insert("percent".into(), json!((current / total) * 100.0));
+    }
+    Some(Value::Object(progress))
+}
+
+#[derive(Default)]
+struct CodecTracker {
+    lines: String,
+    seenInput: bool,
+    emitted: bool,
+    durationSecs: Option<f64>,
+}
+
+impl CodecTracker {
+    fn feed(&mut self, line: &str) -> Option<Value> {
+        if self.emitted {
+            return None;
+        }
+        if line.starts_with("Input #") {
+            if self.seenInput {
+                return self.finish();
+            }
+            self.seenInput = true;
+            self.lines.push_str(line);
+            self.lines.push('\n');
+            return None;
+        }
+        if !self.seenInput {
+            return None;
+        }
+        if line.starts_with("Output #") || line.contains("Stream mapping:") {
+            return self.finish();
+        }
+        self.lines.push_str(line);
+        self.lines.push('\n');
+        None
+    }
+
+    fn finish(&mut self) -> Option<Value> {
+        if self.emitted || !self.seenInput {
+            return None;
+        }
+        self.emitted = true;
+        let mut data = queries::codecData(&self.lines)?;
+        if let Some(obj) = data.as_object_mut() {
+            if let Some(dur) = obj.get("duration").and_then(Value::as_str) {
+                self.durationSecs = parseTimemarkSecs(dur.trim());
+            }
+            obj.entry("duration").or_insert_with(|| json!(""));
+            obj.entry("audio").or_insert_with(|| json!(""));
+            obj.entry("audio_details").or_insert_with(|| json!([]));
+            obj.entry("video").or_insert_with(|| json!(""));
+            obj.entry("video_details").or_insert_with(|| json!([]));
+        }
+        Some(data)
+    }
+}
+
+fn formatCommandLine(program: &Path, args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(program.to_string_lossy().into_owned());
+    parts.extend(args.iter().cloned());
+    parts.join(" ")
+}
+
+fn tailLines(text: &str, maxLines: Option<usize>) -> String {
+    let limit = maxLines.unwrap_or(100);
+    if limit == 0 {
+        return text.to_owned();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let skip = lines.len().saturating_sub(limit);
+    lines[skip..].join("\n")
+}
+
+fn isQueryMethod(method: &str) -> bool {
+    matches!(
+        method,
+        "ffprobe"
+            | "availableFilters"
+            | "getAvailableFilters"
+            | "availableCodecs"
+            | "getAvailableCodecs"
+            | "availableEncoders"
+            | "getAvailableEncoders"
+            | "availableFormats"
+            | "getAvailableFormats"
+    )
+}
+
+fn isRunMethod(method: &str) -> bool {
+    matches!(
+        method,
+        "run"
+            | "save"
+            | "saveToFile"
+            | "takeScreenshots"
+            | "thumbnail"
+            | "thumbnails"
+            | "screenshot"
+            | "screenshots"
+            | "mergeToFile"
+            | "concatenate"
+            | "concat"
+    )
+}
+
+impl NativeFfmpegBridge {
+    /// 供 HTTP `POST /api/ffmpeg/execute` 调用的流式执行入口，复用 N2-C 的链式还原、白名单校验、
+    /// `WriteQueue` 锁、半成品清理与进程组/Windows Job 回收，避免被插件 120 秒外层期限切断。
+    pub(crate) async fn executeStream(
+        &self,
+        programs: FfmpegPrograms,
+        request: ExecuteRequest,
+        cancel: CancellationToken,
+        events: mpsc::UnboundedSender<RemoteEvent>,
+    ) {
+        let send = |event: &'static str, args: Vec<Value>| {
+            let _ = events.send(RemoteEvent { event, args });
+        };
+        let cancelled = || {
+            json!({
+                "name": "AbortError",
+                "message": "FFmpeg 已取消",
+            })
+        };
+
+        let result = self
+            .runExecuteStream(programs, request, cancel.clone(), &events)
+            .await;
+        match result {
+            Ok(()) => {}
+            Err(process::StreamError::Cancelled) => send("error", vec![cancelled()]),
+            Err(process::StreamError::Timeout) => send(
+                "error",
+                vec![json!({"name": "Error", "message": "FFmpeg 调用超时"})],
+            ),
+            Err(process::StreamError::Failed(error)) => {
+                if cancel.is_cancelled() {
+                    send("error", vec![cancelled()]);
+                } else {
+                    send("error", vec![serializeHostFailure(&error)]);
+                }
+            }
+        }
+    }
+
+    async fn runExecuteStream(
+        &self,
+        programs: FfmpegPrograms,
+        request: ExecuteRequest,
+        cancel: CancellationToken,
+        events: &mpsc::UnboundedSender<RemoteEvent>,
+    ) -> Result<(), process::StreamError> {
+        use process::StreamError;
+        if cancel.is_cancelled() {
+            return Err(StreamError::Cancelled);
+        }
+        let (opMethod, opArgs) = &request.operation;
+        if !isQueryMethod(opMethod) && !isRunMethod(opMethod) {
+            return Err(StreamError::Failed(invalid(format!(
+                "FFmpeg 执行方法不可用：{opMethod}"
+            ))));
+        }
+
+        let queryTimeout = match request.timeout {
+            Some(seconds) if seconds > 0.0 => {
+                Duration::from_secs_f64(seconds.min(maxExecuteTimeoutSecs))
+            }
+            _ => defaultFfmpegProbeTimeout,
+        };
+        let runTimeout = match request.timeout {
+            Some(seconds) if seconds > 0.0 => {
+                Duration::from_secs_f64(seconds.min(maxExecuteTimeoutSecs))
+            }
+            _ => defaultFfmpegRunTimeout,
+        };
+
+        if opMethod.starts_with("available") || opMethod.starts_with("getAvailable") {
+            let data = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(StreamError::Cancelled),
+                res = queries::capabilities(&programs.ffmpeg, opMethod, queryTimeout) => {
+                    res.map_err(StreamError::Failed)?
+                }
+            };
+            let _ = events.send(RemoteEvent {
+                event: "result",
+                args: vec![data],
+            });
+            return Ok(());
+        }
+
+        let paths = WorkspacePaths {
+            root: Root::open(&request.workspaceRoot).map_err(StreamError::Failed)?,
+        };
+        let source = match request.source.as_deref() {
+            Some(src) => Some(paths.input(src).map_err(StreamError::Failed)?),
+            None => None,
+        };
+        let cwd = match request.cwd.as_deref() {
+            Some(dir) => {
+                let resolved = paths.resolve(dir, true).map_err(StreamError::Failed)?;
+                if !resolved.is_dir() {
+                    return Err(StreamError::Failed(invalid("目录目标不是有效目录")));
+                }
+                resolved
+            }
+            None => paths.root.path().to_owned(),
+        };
+
+        let mut chain = Chain::new(source);
+        for (method, args) in &request.calls {
+            if matches!(
+                method.as_str(),
+                "input" | "addInput" | "mergeAdd" | "output" | "addOutput"
+            ) && args.first().and_then(Value::as_str).is_none()
+            {
+                return Err(StreamError::Failed(invalid(
+                    "浏览器 FFmpeg 输入、输出必须使用工作区文件路径",
+                )));
+            }
+            chain.apply(method, args, &paths).map_err(|err| {
+                if err.message == "不支持的 FFmpeg 方法" {
+                    StreamError::Failed(invalid(format!("FFmpeg 配置方法不可用：{method}")))
+                } else {
+                    StreamError::Failed(err)
+                }
+            })?;
+        }
+
+        if opMethod == "ffprobe" {
+            let (index, flags) = match opArgs.first() {
+                Some(Value::Number(index)) => (index.as_u64(), opArgs.get(1)),
+                Some(Value::Object(config)) => (
+                    config.get("index").and_then(Value::as_u64),
+                    config.get("options"),
+                ),
+                other => (None, other),
+            };
+            let flags = stringArray(flags).map_err(StreamError::Failed)?;
+            validateProbeArgs(&flags).map_err(StreamError::Failed)?;
+            let item = match index {
+                Some(index) => chain.inputs.get(index as usize),
+                None => chain.inputs.last(),
+            }
+            .ok_or_else(|| StreamError::Failed(invalid("FFprobe 必须使用工作区内的单个媒体文件")))?;
+            argv::checkInput(&paths.root, &item.source).map_err(StreamError::Failed)?;
+            if item.source.contains('%') {
+                return Err(StreamError::Failed(invalid(
+                    "FFprobe 不接受文件序列或 glob 通配符，请选择单个文件",
+                )));
+            }
+            let data = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(StreamError::Cancelled),
+                res = queries::probe(&programs.ffprobe, &flags, Path::new(&item.source), Some(&cwd), queryTimeout) => {
+                    res.map_err(StreamError::Failed)?
+                }
+            };
+            let _ = events.send(RemoteEvent {
+                event: "result",
+                args: vec![data],
+            });
+            return Ok(());
+        }
+
+        let mut filenames = None;
+        match opMethod.as_str() {
+            "run" => {}
+            "save" | "saveToFile" => {
+                let raw = opArgs.first().and_then(Value::as_str).ok_or_else(|| {
+                    StreamError::Failed(invalid("浏览器 FFmpeg 输入、输出必须使用工作区文件路径"))
+                })?;
+                chain.addOutput(paths.output(raw).map_err(StreamError::Failed)?);
+            }
+            "mergeToFile" | "concat" | "concatenate" => {
+                let raw = opArgs.first().and_then(Value::as_str).ok_or_else(|| {
+                    StreamError::Failed(invalid("浏览器 FFmpeg 输入、输出必须使用工作区文件路径"))
+                })?;
+                let target = paths.output(raw).map_err(StreamError::Failed)?;
+                let first = chain
+                    .inputs
+                    .first()
+                    .ok_or_else(|| StreamError::Failed(invalid("尚未指定输入")))?;
+                let metadata = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(StreamError::Cancelled),
+                    res = queries::probe(&programs.ffprobe, &[], Path::new(&first.source), Some(&cwd), queryTimeout) => {
+                        res.map_err(StreamError::Failed)?
+                    }
+                };
+                let has = |kind: &str| {
+                    u8::from(metadata["streams"].as_array().is_some_and(|streams| {
+                        streams.iter().any(|stream| stream["codec_type"] == kind)
+                    }))
+                };
+                let spec = json!({"filter": "concat", "options": {
+                    "n": chain.inputs.len(), "v": has("video"), "a": has("audio")}});
+                chain.addOutput(target);
+                chain
+                    .complexFilter(&[spec], None)
+                    .map_err(StreamError::Failed)?;
+            }
+            "takeScreenshots" | "thumbnail" | "thumbnails" | "screenshot" | "screenshots" => {
+                let names = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(StreamError::Cancelled),
+                    res = screenshots(&mut chain, &paths, opArgs, &programs.ffprobe, queryTimeout) => {
+                        res.map_err(StreamError::Failed)?
+                    }
+                };
+                filenames = Some(names);
+            }
+            _ => {
+                return Err(StreamError::Failed(invalid(format!(
+                    "FFmpeg 执行方法不可用：{opMethod}"
+                ))));
+            }
+        }
+
+        let inputs: Vec<String> = chain.inputs.iter().map(|i| i.source.clone()).collect();
+        let outputs: Vec<String> = chain
+            .outputs
+            .iter()
+            .filter_map(|output| output.target.clone())
+            .collect();
+        if outputs.is_empty() {
+            return Err(StreamError::Failed(invalid("FFmpeg 没有指定输出")));
+        }
+        let rawArgs = chain.arguments().map_err(StreamError::Failed)?;
+        let arguments = argv::validate(&rawArgs, &inputs, &outputs, &paths.root, &cwd)
+            .map_err(StreamError::Failed)?;
+
+        let targets = lockTargets(&outputs).map_err(StreamError::Failed)?;
+        let _guard = lock(targets).await.map_err(StreamError::Failed)?;
+        // ACT: `packages/ffmpeg/src/browser.ts` 暂不携带 `x-coda-lease`（与旧 TS 一致）；
+        // 若调用方显式传了租约头，则在持有写锁后核验租约，防止失权客户端覆盖输出。
+        if let Some(lease) = request.lease.as_deref().filter(|s| !s.is_empty()) {
+            Leases::assertWrite(paths.root.path(), Some(lease)).map_err(|error| {
+                StreamError::Failed(match error {
+                    StorageError::Lost => failure(
+                        409,
+                        "leaseLost",
+                        "项目已被其他客户端接管，本次写入已拒绝，请重新打开项目",
+                    ),
+                    _ => failure(503, "SERVICE_UNAVAILABLE", "工作区占用校验失败"),
+                })
+            })?;
+        }
+        let mut cleanup = Cleanup::default();
+        for output in &outputs {
+            cleanup.watch(Path::new(output)).map_err(StreamError::Failed)?;
+        }
+        cleanup.armed = true;
+
+        if let Some(names) = filenames {
+            let _ = events.send(RemoteEvent {
+                event: "filenames",
+                args: vec![json!(names)],
+            });
+        }
+
+        let mut command = Command::new(&programs.ffmpeg);
+        command.args(&arguments).current_dir(&cwd);
+        let _ = events.send(RemoteEvent {
+            event: "start",
+            args: vec![json!(formatCommandLine(&programs.ffmpeg, &arguments))],
+        });
+
+        let (stderrTx, mut stderrRx) = mpsc::unbounded_channel::<String>();
+        let eventsForStderr = events.clone();
+        let parser = tokio::spawn(async move {
+            let mut codec = CodecTracker::default();
+            while let Some(line) = stderrRx.recv().await {
+                let _ = eventsForStderr.send(RemoteEvent {
+                    event: "stderr",
+                    args: vec![json!(line)],
+                });
+                if let Some(data) = codec.feed(&line) {
+                    let _ = eventsForStderr.send(RemoteEvent {
+                        event: "codecData",
+                        args: vec![data],
+                    });
+                }
+                if let Some(progress) = parseProgressLine(&line, codec.durationSecs) {
+                    let _ = eventsForStderr.send(RemoteEvent {
+                        event: "progress",
+                        args: vec![progress],
+                    });
+                }
+            }
+            if let Some(data) = codec.finish() {
+                let _ = eventsForStderr.send(RemoteEvent {
+                    event: "codecData",
+                    args: vec![data],
+                });
+            }
+        });
+
+        let output =
+            process::runStreaming(command, 64 * 1024, runTimeout, cancel, stderrTx).await?;
+        let _ = parser.await;
+
+        let stdoutStr = tailLines(
+            &String::from_utf8_lossy(&output.stdout),
+            request.stdoutLines,
+        );
+        let stderrStr = tailLines(&output.stderrTail, request.stdoutLines);
+        if !output.status.success() {
+            let message = format!(
+                "FFmpeg 执行失败：{}",
+                queries::extractError(&output.stderrTail)
+            );
+            let _ = events.send(RemoteEvent {
+                event: "error",
+                args: vec![
+                    json!({"name": "Error", "message": message}),
+                    json!(stdoutStr),
+                    json!(stderrStr),
+                ],
+            });
+            return Ok(());
+        }
+        cleanup.armed = false;
+        let _ = events.send(RemoteEvent {
+            event: "end",
+            args: vec![json!(stdoutStr), json!(stderrStr)],
+        });
+        Ok(())
     }
 }

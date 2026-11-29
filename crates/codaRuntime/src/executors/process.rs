@@ -7,7 +7,8 @@ use std::{
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
 pub(crate) struct Owned(processGroup::ShellChild);
@@ -143,5 +144,118 @@ pub(crate) async fn run(
         stdoutTruncated,
         stderrHead: String::from_utf8_lossy(&stderrHead).into_owned(),
         stderrTail: String::from_utf8_lossy(&stderrTail).into_owned(),
+    })
+}
+
+pub(crate) enum StreamError {
+    Cancelled,
+    Timeout,
+    Failed(HostFailure),
+}
+
+const maxStderrLineBytes: usize = 64 * 1024;
+
+fn collectLines(
+    mut reader: io::PipeReader,
+    sender: mpsc::UnboundedSender<String>,
+) -> oneshot::Receiver<(String, String)> {
+    let (doneTx, doneRx) = oneshot::channel();
+    std::thread::spawn(move || {
+        let (mut head, mut tail) = (Vec::new(), Vec::new());
+        let mut pending = Vec::new();
+        let mut buffer = [0u8; 8 * 1024];
+        let flush = |line: &mut Vec<u8>, sender: &mpsc::UnboundedSender<String>| {
+            if !line.is_empty() {
+                let text = String::from_utf8_lossy(line).into_owned();
+                let _ = sender.send(text);
+                line.clear();
+            }
+        };
+        loop {
+            let count = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let chunk = &buffer[..count];
+            let keep = count.min(stderrWindow.saturating_sub(head.len()));
+            head.extend_from_slice(&chunk[..keep]);
+            tail.extend_from_slice(chunk);
+            let excess = tail.len().saturating_sub(stderrWindow);
+            tail.drain(..excess);
+            for &byte in chunk {
+                if byte == b'\n' || byte == b'\r' {
+                    flush(&mut pending, &sender);
+                } else if pending.len() < maxStderrLineBytes {
+                    pending.push(byte);
+                }
+            }
+        }
+        flush(&mut pending, &sender);
+        let _ = doneTx.send((
+            String::from_utf8_lossy(&head).into_owned(),
+            String::from_utf8_lossy(&tail).into_owned(),
+        ));
+    });
+    doneRx
+}
+
+/// 流式运行子进程：实时按 `\r`/`\n` 分行回传 stderr，支持显式取消并保证退出后才返回。
+pub(crate) async fn runStreaming(
+    mut command: Command,
+    stdoutLimit: usize,
+    timeout: Duration,
+    cancel: CancellationToken,
+    stderrLines: mpsc::UnboundedSender<String>,
+) -> Result<Output, StreamError> {
+    if cancel.is_cancelled() {
+        return Err(StreamError::Cancelled);
+    }
+    let spawnFailed = |_| StreamError::Failed(internal("无法启动本机程序"));
+    let (stdoutReader, stdoutWriter) = io::pipe().map_err(spawnFailed)?;
+    let (stderrReader, stderrWriter) = io::pipe().map_err(spawnFailed)?;
+    command.stdout(stdoutWriter).stderr(stderrWriter);
+    let mut child = Owned::spawn(command).map_err(spawnFailed)?;
+    let stdout = collect(stdoutReader, stdoutLimit);
+    let stderr = collectLines(stderrReader, stderrLines);
+    let started = Instant::now();
+    loop {
+        if cancel.is_cancelled() {
+            let _ = tokio::task::spawn_blocking(move || drop(child)).await;
+            return Err(StreamError::Cancelled);
+        }
+        if child
+            .exited()
+            .map_err(|_| StreamError::Failed(internal("无法读取子进程状态")))?
+        {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            let _ = tokio::task::spawn_blocking(move || drop(child)).await;
+            return Err(StreamError::Timeout);
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let _ = tokio::task::spawn_blocking(move || drop(child)).await;
+                return Err(StreamError::Cancelled);
+            }
+            _ = tokio::time::sleep(Duration::from_millis(15)) => {}
+        }
+    }
+    let status = tokio::task::spawn_blocking(move || child.finish())
+        .await
+        .map_err(|_| StreamError::Failed(internal("无法回收子进程")))?
+        .map_err(|_| StreamError::Failed(internal("无法回收子进程")))?;
+    let lost = |_| StreamError::Failed(internal("无法读取子进程输出"));
+    let (stdout, _, stdoutTruncated) = stdout.await.map_err(lost)?;
+    let (stderrHead, stderrTail) = stderr.await.map_err(lost)?;
+    Ok(Output {
+        status,
+        stdout,
+        stdoutTruncated,
+        stderrHead,
+        stderrTail,
     })
 }

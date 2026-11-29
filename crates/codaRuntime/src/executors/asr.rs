@@ -168,6 +168,31 @@ impl NativeAsrBridge {
         }
     }
 
+    pub(crate) fn systemTranscriber(&self) -> Option<&Arc<dyn SystemTranscriber>> {
+        self.system.as_ref()
+    }
+
+    /// 供 HTTP `POST /api/workspaces/audio/transcribe` 直接复用：与插件路径共用同一单并发信号量、
+    /// 600 秒具名期限、临时目录清理与进程组/Windows Job 回收。
+    pub(crate) async fn transcribePath(
+        &self,
+        path: &Path,
+        lang: &str,
+        settings: AsrSettings,
+    ) -> Result<String, HostFailure> {
+        let _slot = self
+            .slots
+            .try_acquire()
+            .map_err(|_| failure(409, "BUSY", "已有音频正在转写，请稍后再试"))?;
+        tokio::time::timeout(defaultAsrTimeout, self.transcribeFile(path, lang, settings))
+            .await
+            .map_err(|_| failure(504, "TIMEOUT", "语音转写超时"))?
+    }
+
+    pub(crate) fn isBusy(&self) -> bool {
+        self.slots.available_permits() == 0
+    }
+
     async fn transcribe(
         &self,
         context: &AsrContext,
@@ -191,13 +216,22 @@ impl NativeAsrBridge {
         if meta.len() > maxAsrInputBytes {
             return Err(failure(413, "EFBIG", "音频文件超过 100 MiB 大小限制"));
         }
+        let lang = input.lang.as_deref().unwrap_or("zh-CN");
+        let settings = self.settings.settings();
+        self.transcribeFile(&path, lang, settings).await
+    }
+
+    async fn transcribeFile(
+        &self,
+        path: &Path,
+        lang: &str,
+        settings: AsrSettings,
+    ) -> Result<String, HostFailure> {
         let extension = path
             .extension()
             .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         let format = demuxer(&extension).ok_or_else(|| invalid("请选择支持的音频文件"))?;
-        let lang = input.lang.as_deref().unwrap_or("zh-CN");
-        let settings = self.settings.settings();
 
         if settings.engine != AsrEngine::Whisper {
             let system = match &self.system {
@@ -208,7 +242,7 @@ impl NativeAsrBridge {
                 if matches!(extension.as_str(), "ogg" | "opus" | "webm") {
                     return Err(invalid("系统转写不支持此格式，请选择 Whisper"));
                 }
-                return system.transcribe(&path, lang).await;
+                return system.transcribe(path, lang).await;
             }
             if settings.engine == AsrEngine::Native {
                 return Err(unavailable("当前设备未提供系统转写，请选择 Whisper"));
@@ -224,7 +258,7 @@ impl NativeAsrBridge {
         let (Some(ffmpeg), Some(ffprobe)) = (&settings.ffmpeg, &settings.ffprobe) else {
             return Err(super::ffmpeg::missingFfmpeg());
         };
-        duration(ffprobe, &path, format).await?;
+        duration(ffprobe, path, format).await?;
         std::fs::create_dir_all(&settings.directory).map_err(|_| internal("无法创建转写目录"))?;
         // 返回、出错或取消时随 TempDir 删除。
         let temporary = tempfile::Builder::new()
@@ -245,7 +279,7 @@ impl NativeAsrBridge {
                 "file,pipe",
             ])
             .args(["-f", format, "-i"])
-            .arg(&path)
+            .arg(path)
             .args(["-map", "0:a:0", "-vn", "-t", "1201"])
             .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
             .arg(&wave);

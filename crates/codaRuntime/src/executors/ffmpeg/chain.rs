@@ -2,11 +2,14 @@
 use super::super::invalid;
 use coda_contracts::HostFailure;
 use serde_json::{Map, Value, json};
+use std::path::PathBuf;
 
 /// 链中出现的文件引用，由调用方换成经过授权与复核的绝对路径。
-pub(super) trait Paths {
+pub(super) trait Paths: Sync {
     fn input(&self, raw: &str) -> Result<String, HostFailure>;
     fn output(&self, raw: &str) -> Result<String, HostFailure>;
+    /// 输出目录（如截图 `folder`）；允许指向授权根目录本身。
+    fn outputDir(&self, raw: &str) -> Result<PathBuf, HostFailure>;
     /// 滤镜参数里的文件引用：只确认已授权，仍保留根内相对写法。
     fn filterFile(&self, raw: &str) -> Result<String, HostFailure>;
 }
@@ -397,6 +400,10 @@ impl Chain {
     }
 
     pub fn map(&mut self, spec: &str) {
+        push(&mut self.output().options, &["-map", spec]);
+    }
+
+    pub fn mapLabel(&mut self, spec: &str) {
         let spec = label(spec);
         push(&mut self.output().options, &["-map", &spec]);
     }

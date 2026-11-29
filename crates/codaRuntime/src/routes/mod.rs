@@ -6,10 +6,14 @@
 //! 后续批次新增原生路由时：加一行路由表、复用 `guard` 与 `workspace`，不另写守卫。
 #![allow(non_snake_case, non_upper_case_globals)]
 mod account;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod audio;
 mod avatar;
 mod compat;
 mod desktop;
 mod fetchModels;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod ffmpeg;
 pub(crate) mod files;
 mod guard;
 mod lease;
@@ -171,6 +175,10 @@ pub struct Control {
     saveDialog: Arc<desktop::SaveDialog>,
     update: Arc<update::UpdateManager>,
     workbench: Arc<workbench::WorkbenchManager>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ffmpeg: Arc<ffmpeg::FfmpegManager>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    audio: Arc<audio::AudioManager>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -188,6 +196,10 @@ impl Control {
         mcpClients: Option<Arc<McpClients>>,
         mobileLink: Option<Arc<mobileLink::NativeLink>>,
     ) -> Arc<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let ffmpeg = ffmpeg::FfmpegManager::new(data.clone(), settings.clone());
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let audio = audio::AudioManager::new(data.clone(), settings.clone(), ffmpeg.clone(), None);
         Arc::new(Self {
             data,
             bots,
@@ -207,6 +219,10 @@ impl Control {
             saveDialog: Default::default(),
             update: Default::default(),
             workbench: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            ffmpeg,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            audio,
         })
     }
 
@@ -250,6 +266,12 @@ enum Route {
     Settings(settings::Op),
     /// N4-I：配对、同账号接力与设备互联配置（仅 `CODA_N4_NATIVE_LINK=1` 开启时启用）。
     MobileLink(mobileLink::Op),
+    /// N4-E2：FFmpeg 工具进程与下载路由（6 条）。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    Ffmpeg(ffmpeg::Op),
+    /// N4-E2：工作区音频转写能力与转写路由（2 条）。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    Audio(audio::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -304,12 +326,24 @@ impl Route {
                 } else if let Some(op) = mobileLink::Op::lookup(method, other) {
                     Self::MobileLink(op)
                 } else {
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    if let Some(op) = ffmpeg::Op::lookup(method, other) {
+                        return Some(Self::Ffmpeg(op));
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                    if let Some(op) = audio::Op::lookup(method, other) {
+                        return Some(Self::Audio(op));
+                    }
                     Self::Music(music::Op::lookup(method, other)?)
                 }
             }
         })
     }
     fn isDesktop(self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if matches!(self, Self::Ffmpeg(_) | Self::Audio(_)) {
+            return false;
+        }
         !matches!(
             self,
             Self::Lease(_)
@@ -331,6 +365,10 @@ impl Route {
             Self::Workbench(_) => false,
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Self::Ffmpeg(op) => op.noStore(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Self::Audio(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -448,6 +486,11 @@ impl ControlRoutes {
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Route::Ffmpeg(op) => self
+                .ffmpegRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -568,6 +611,23 @@ impl ControlRoutes {
         workbench::handle(op, &self.control, caller, parts).await
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn ffmpegRoute(
+        &self,
+        op: ffmpeg::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        ffmpeg::handle(op, &self.control, caller, &*self.locale, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -604,6 +664,10 @@ impl ControlRoutes {
             Route::MobileLink(op) => {
                 mobileLink::handle(op, control, caller, &parts.headers, &input).await
             }
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Route::Audio(op) => audio::handle(op, control, caller, &input).await,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            Route::Ffmpeg(_) => Err(unavailable()),
             Route::Files(_)
             | Route::Music(_)
             | Route::Desktop(_)
