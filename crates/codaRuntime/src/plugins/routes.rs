@@ -243,6 +243,10 @@ impl Default for LoopbackRouteManager {
     }
 }
 
+pub(crate) type OauthCallbackHandler = Arc<
+    dyn Fn(HashMap<String, String>) -> BoxFuture<'static, (StatusCode, String)> + Send + Sync,
+>;
+
 impl LoopbackRouteManager {
     pub fn new() -> Self {
         Self {
@@ -285,11 +289,7 @@ impl LoopbackRouteManager {
         &self,
         instanceId: &str,
         routePath: &str,
-        onCallback: Arc<
-            dyn Fn(HashMap<String, String>) -> BoxFuture<'static, (StatusCode, String)>
-                + Send
-                + Sync,
-        >,
+        onCallback: OauthCallbackHandler,
     ) -> Result<HostOauthCallback, HostFailure> {
         if instanceId.is_empty() || !routePath.starts_with('/') {
             return Err(fail(400, "INVALID_INPUT", "无效的 OAuth 回调路由"));
@@ -385,9 +385,7 @@ struct HostOauthState {
     origin: String,
     token: Zeroizing<String>,
     routePath: String,
-    onCallback: Arc<
-        dyn Fn(HashMap<String, String>) -> BoxFuture<'static, (StatusCode, String)> + Send + Sync,
-    >,
+    onCallback: OauthCallbackHandler,
 }
 
 fn verifyAndStripRoutePath<'a>(
