@@ -85,6 +85,19 @@ fn forbiddenSegment(segment: &str) -> bool {
         )
 }
 
+fn containsPlaintextQqSecret(parts: &[&str], value: &Value) -> bool {
+    let secret = match parts {
+        ["toolConfigs"] => value
+            .get("qqOfficial")
+            .and_then(|v| v.get("appSecret"))
+            .and_then(Value::as_str),
+        ["toolConfigs", "qqOfficial"] => value.get("appSecret").and_then(Value::as_str),
+        ["toolConfigs", "qqOfficial", "appSecret"] => value.as_str(),
+        _ => None,
+    };
+    secret.is_some_and(|s| !s.trim().is_empty())
+}
+
 fn validateKeyPath(key: &str, ownTeams: bool, mcpAdminOwned: bool) -> Result<Vec<&str>, StoreError> {
     if key.is_empty() || key.len() > 256 {
         return Err(StoreError::bad("设置键无效"));
@@ -169,14 +182,12 @@ pub(super) fn removeLegacyProvidersDir(data: &Path) -> Result<(), StoreError> {
     }
 }
 
-pub type SettingsBeforeWriteHook = std::sync::Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
-
 pub struct SettingsStore {
     data: PathBuf,
     key: PathKey,
     nativeTeams: std::sync::atomic::AtomicBool,
     mcpAdminOwned: AtomicBool,
-    beforeWrite: parking_lot::RwLock<Option<SettingsBeforeWriteHook>>,
+    nativePluginsOwned: AtomicBool,
 }
 
 impl SettingsStore {
@@ -187,13 +198,13 @@ impl SettingsStore {
             data: canonical,
             nativeTeams: std::sync::atomic::AtomicBool::new(false),
             mcpAdminOwned: AtomicBool::new(false),
-            beforeWrite: parking_lot::RwLock::new(None),
+            nativePluginsOwned: AtomicBool::new(false),
         })
     }
 
-    /// 注册 `settings.json` 写前拦截钩子（用于 N2-B2 将 `qqOfficial.appSecret` 迁入钥匙串并置空明文）。
-    pub(crate) fn setBeforeWriteHook(&self, hook: SettingsBeforeWriteHook) {
-        *self.beforeWrite.write() = Some(hook);
+    /// N2-B2 开关开启时启用：过渡写通道拒绝写入非空 `toolConfigs.qqOfficial.appSecret` 明文（纯校验，不碰钥匙串）。
+    pub fn setNativePluginsOwned(&self, owned: bool) {
+        self.nativePluginsOwned.store(owned, Ordering::Release);
     }
 
     /// 启用 N4-G3 团队/A2A/技能开关后，将 `disabledSkills`/`a2a`/`remoteConnections` 纳入 Rust 单一写者独占键。
@@ -295,9 +306,6 @@ impl SettingsStore {
         let (mut map, _) = Self::load(&files)?;
         let (output, shouldWrite) = change(&mut map)?;
         if shouldWrite {
-            if let Some(hook) = self.beforeWrite.read().clone() {
-                hook(&mut map);
-            }
             Self::writeMap(&files, &map)?;
         }
         Ok(output)
@@ -315,10 +323,19 @@ impl SettingsStore {
     pub fn mutate(&self, op: MutateOp) -> Result<(), StoreError> {
         let ownTeams = self.ownsTeams();
         let mcpOwned = self.mcpAdminOwned.load(Ordering::Acquire);
+        let pluginsOwned = self.nativePluginsOwned.load(Ordering::Acquire);
         match op {
             MutateOp::Set { entries } => {
-                for key in entries.keys() {
-                    validateKeyPath(key, ownTeams, mcpOwned)?;
+                for (key, value) in &entries {
+                    let parts = validateKeyPath(key, ownTeams, mcpOwned)?;
+                    if pluginsOwned && containsPlaintextQqSecret(&parts, value) {
+                        return Err(StoreError {
+                            status: 400,
+                            code: Some("FORBIDDEN_PLAINTEXT_SECRET"),
+                            message: "QQ 机器人密钥须通过原生凭据库绑定，禁止明文写入 settings.json"
+                                .into(),
+                        });
+                    }
                 }
                 self.update(|map| {
                     for (key, value) in entries {

@@ -80,19 +80,13 @@ impl BackgroundPlugins {
         let bg = Arc::new(Self {
             runtime: runtime.clone(),
             desktopHost,
-            settings: settings.clone(),
+            settings,
             account,
             mailbox: mailboxBg,
-            qqOfficial: qqBg.clone(),
+            qqOfficial: qqBg,
             isLocal,
             cancel: CancellationToken::new(),
         });
-
-        // 在 settings.json 落盘前拦截 toolConfigs.qqOfficial.appSecret：备份、迁入钥匙串并置空明文，确保 Bun 不可见。
-        let qqForHook = qqBg;
-        settings.setBeforeWriteHook(Arc::new(move |map| {
-            qqForHook.interceptSettingsWrite(map);
-        }));
 
         // 绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
         if let Some(native) = runtime.nativeServices() {
@@ -270,6 +264,35 @@ impl BackgroundPlugins {
         action: &str,
         input: Map<String, Value>,
     ) -> Result<Value, HostFailure> {
+        if action == "unload" {
+            self.runtime.unload(pluginId).await;
+            if pluginId == "mailbox" {
+                self.mailbox.stop().await;
+            } else if pluginId == "qqOfficial" {
+                self.qqOfficial.stop().await;
+            }
+            return Ok(json!({ "unloaded": true }));
+        }
+        if action == "validateConfig" {
+            let rawConfig = input
+                .get("config")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| fail(400, "INVALID_INPUT", "工具配置必须是对象"))?;
+            let conf = Value::Object(
+                self.settings
+                    .read()
+                    .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法读取设置"))?,
+            );
+            let validated = self
+                .runtime
+                .validateToolConfig(pluginId, rawConfig, &conf)
+                .await?;
+            return Ok(Value::Object(validated));
+        }
+        if pluginId == "qqOfficial" && action == "bindSecret" {
+            return self.qqOfficial.manage(action, &input).await;
+        }
         if !self.runtime.isPluginEnabled(pluginId) {
             if pluginId == "fishPet" && action == "status" {
                 return Ok(json!({ "running": false, "enabled": false }));
@@ -284,14 +307,26 @@ impl BackgroundPlugins {
                 )
                 .await
                 .map_err(|e| fail(e.status, "STORAGE_UNAVAILABLE", e.message))?;
+            } else if action == "applyConfig" {
+                return Ok(json!({ "applied": false }));
             } else {
                 return Err(fail(403, "FORBIDDEN", "工具已禁用"));
             }
         }
         match pluginId {
-            "mailbox" => self.mailbox.manage(action, &input).await,
+            "mailbox" => {
+                if action == "applyConfig" {
+                    return Ok(json!({ "applied": true }));
+                }
+                self.mailbox.manage(action, &input).await
+            }
             "qqOfficial" => self.qqOfficial.manage(action, &input).await,
-            "fishPet" => self.manageFishPet(action).await,
+            "fishPet" => {
+                if action == "applyConfig" {
+                    return Ok(json!({ "applied": true }));
+                }
+                self.manageFishPet(action).await
+            }
             other => {
                 let conf = Value::Object(
                     self.settings
