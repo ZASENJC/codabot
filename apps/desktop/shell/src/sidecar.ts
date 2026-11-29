@@ -60,6 +60,7 @@ const {
   accountVault,
   relayAgent,
   lanTls,
+  nativeLink,
   providerProxyUrl,
   providerProxyToken,
   internalAuthToken,
@@ -81,6 +82,7 @@ if (
   || (accountVault !== undefined && accountVault !== 0 && accountVault !== 1)
   || (relayAgent !== undefined && relayAgent !== 0 && relayAgent !== 1)
   || (lanTls !== 0 && lanTls !== 1)
+  || (nativeLink !== undefined && nativeLink !== 0 && nativeLink !== 1)
   || typeof providerProxyUrl !== "string"
   || typeof providerProxyToken !== "string"
   || typeof internalAuthToken !== "string" || internalAuthToken.length < 32
@@ -92,6 +94,7 @@ if (
 const accountVaultEnabled = accountVault === 1;
 const relayAgentEnabled = relayAgent === 1;
 const lanTlsEnabled = lanTls === 1;
+const nativeLinkEnabled = nativeLink === 1;
 const send = (message: object) => process.stdout.write(`${key} ${JSON.stringify(message)}\n`);
 const control = pluginHost === 1 ? attachHostControl(send) : undefined;
 const bridges = pluginHost === 1 ? attachPluginHostBridges(send) : undefined;
@@ -183,6 +186,10 @@ if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "stri
   throw new Error("缺少桌面建置識別");
 }
 const { createApp } = await import("@coda/server/app");
+if (nativeLinkEnabled) {
+  const { setNativeLinkManaged } = await import("@coda/server/mobileLink");
+  setNativeLinkManaged(true);
+}
 const app = await createApp({
   nativeRoutes: nativeRoutes(providerProxyUrl, providerProxyToken, relayControlToken),
   dataDirectory: data, appVersion: info.version, pluginRevision: info.hash, webRoot: resolve(assets, "web"),
