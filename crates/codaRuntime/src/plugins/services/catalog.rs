@@ -1,52 +1,66 @@
-//! `modelCatalog.list`：当前登录账号经网关可用的文本模型目录。
-//! 只读账号权威的网关模型表，不碰离线自定义供应商（接力设备不能使用离线供应商，
-//! 而服务调用的受信上下文还不携带设备信息）。
-//! ACT: 等回合上下文带上设备访问级别后，再把本机的离线供应商模型并入。
-use super::common::byStatus;
+//! `modelCatalog.list`：复用 `ModelAuthority` 汇总网关文本模型、离线自定义供应商与 Magpie。
+//! 若未配置 SSO 账号权威，则退回仅列出已启用的离线自定义文本供应商。
+//! ACT: 服务调用的受信上下文尚未区分电脑本机与接力连接，目前默认包含本机离线供应商；
+//! 受限回合在 `coda_host` 层已被 403 拒绝。
+use super::common::{byStatus, unavailable};
+use crate::{desktop::model::official, model::ModelAuthority};
 use coda_contracts::HostFailure;
-use coda_core::desktopAccount::DesktopAccountAuthority;
+use coda_core::{
+    model::ModelProtocol,
+    offlineProviders::{OfflineModelType, OfflineProviderProtocol, OfflineProviderStore},
+};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 
-pub(super) async fn list(account: &DesktopAccountAuthority) -> Result<Value, HostFailure> {
-    let result = match account.listGatewayModels(None, false).await {
-        Ok(result) => result,
-        // 未登录：目录为空，不报错。
-        Err(error) if error.status() == 401 => return Ok(json!([])),
-        Err(error) => {
-            let status = i64::from(error.status());
-            return Err(byStatus(
-                if status == 403 { 403 } else { 503 },
-                if status == 403 {
-                    "没有权限读取站点模型"
-                } else {
-                    "服务暂时不可用，请稍后再试"
-                },
-            ));
-        }
-    };
-    if result.snapshot.issuer != account.issuer()
-        || result.user.id != result.snapshot.userId
-        || result.user.tenant != result.snapshot.tenant
-    {
-        return Err(byStatus(403, "登录身份不匹配"));
+pub(super) async fn list(
+    model: Option<&ModelAuthority>,
+    providers: Option<&OfflineProviderStore>,
+) -> Result<Value, HostFailure> {
+    if let Some(authority) = model {
+        let models = authority
+            .listTextCatalog(true, None, false)
+            .await
+            .map_err(|err| byStatus(i64::from(err.status.as_u16()), err.message))?;
+        return Ok(Value::Array(models));
     }
-    let mut seen = HashSet::new();
-    let items: Vec<Value> = result
-        .modelIds
-        .iter()
-        .filter(|id| seen.insert((*id).clone()))
-        .filter_map(|id| {
-            let spec = &result.modelMetadata.get(id)?["modelSpec"];
-            (spec["id"] == *id && spec["type"] == "text").then(|| {
-                json!({
-                    "id": id,
-                    "modelId": id,
-                    "label": spec["label"].as_str().unwrap_or(id),
-                    "type": "text",
-                })
-            })
-        })
-        .collect();
-    Ok(Value::Array(items))
+    let Some(store) = providers else {
+        return Err(unavailable("账号与供应商服务均未启用"));
+    };
+    let list = store
+        .list()
+        .await
+        .map_err(|_| unavailable("服务暂时不可用，请稍后再试"))?;
+    let mut custom = Vec::new();
+    for p in list.into_iter().filter(|p| p.enabled && p.id != "magpie") {
+        for m in p
+            .models
+            .into_iter()
+            .filter(|v| v.modelType == OfflineModelType::Text)
+        {
+            let d = official(&m.id);
+            let wire = match p.protocol {
+                OfflineProviderProtocol::Anthropic => "anthropic-messages",
+                OfflineProviderProtocol::OpenaiResponses => "openai-responses",
+                OfflineProviderProtocol::OpenaiCompletions => "openai-completions",
+                OfflineProviderProtocol::Openai => match d.preferred {
+                    Some(ModelProtocol::AnthropicMessages) => "anthropic-messages",
+                    Some(ModelProtocol::OpenAiResponses) => "openai-responses",
+                    _ => "openai-completions",
+                },
+            };
+            custom.push(json!({
+                "providerLabel": p.name,
+                "category": p.name,
+                "customProviderId": p.id,
+                "modelId": format!("custom:{}:{}", p.id, m.id),
+                "label": if m.label.is_empty() { &m.id } else { &m.label },
+                "protocol": wire,
+                "streaming": m.streaming.unwrap_or(true),
+                "toolCalls": m.toolCalls.unwrap_or(true),
+                "contextWindow": m.contextWindow.or(d.contextWindow.map(|v| v as u64)).unwrap_or(262144),
+                "maxOutputTokens": m.maxOutputTokens.or(d.maxOutputTokens.map(|v| v as u64)).unwrap_or(32768),
+                "reasoningLevels": m.reasoningLevels.map(|v| json!(v)).unwrap_or_else(|| json!(d.reasoningLevels)),
+            }));
+        }
+    }
+    Ok(Value::Array(custom))
 }

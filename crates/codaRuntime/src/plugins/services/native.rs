@@ -3,10 +3,11 @@
 //! 处理，后台调用没有回合通道，对这三个服务一律 403。
 //!
 //! 60 个动作的落点：
-//! - 已原生：`question`(1)、`canvas`(18)、`skills`(4)、`search`(1)、`modelCatalog`(1)、
-//!   `companionWindow`(6，互动三项见 `companion.rs` 的 ACT)；
-//! - 返回 503：`media`(17，归属 N4-E，边界见 `media.rs`)、`pluginBuilder`(3，归属 N2-D)、
-//!   `mailboxDelivery`(1，归属 N2-B2 的后台入口)、`assets`(8，等 N4-B 的素材业务合入后复用)。
+//! - 已原生（33）：`question`(1)、`canvas`(18)、`skills`(4)、`search`(1)、`modelCatalog`(1)、
+//!   `companionWindow`(6，互动三项见 `companion.rs` 的 ACT)、`media` 只读两项（`listModels`、`musicConnectionStatus`）；
+//! - 返回 503（27）：`media` 持久化/上游任务 15 项（归属 N4-E，边界见 `media.rs`）、
+//!   `pluginBuilder`(3，归属 N2-D)、`mailboxDelivery`(1，归属 N2-B2 的后台入口)、
+//!   `assets`(8，等 N4-B 的素材业务合入后复用)。
 use super::{
     InstanceLifecycle, catalog,
     common::{arguments, badRequest, forbidden, unavailable},
@@ -14,15 +15,21 @@ use super::{
     media::{self, MediaTasks},
     search,
 };
+use crate::model::ModelAuthority;
 use coda_contracts::{HostFailure, HostServiceInput, HostServiceInputService};
-use coda_core::desktopAccount::DesktopAccountAuthority;
+use coda_core::{desktopAccount::DesktopAccountAuthority, offlineProviders::OfflineProviderStore};
 use coda_host::{BoxFuture, ServiceBridge, ServiceContext};
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub struct NativeServicesConfig {
     pub dataRoot: PathBuf,
     pub account: Option<Arc<DesktopAccountAuthority>>,
+    pub providers: Option<Arc<OfflineProviderStore>>,
+    pub model: Option<ModelAuthority>,
     /// 悬浮窗口由外壳管理；没有时桌宠只有本机悬浮页服务，`nativeWindow` 为假。
     pub overlay: Option<Arc<dyn OverlayWindows>>,
     /// 区分开发与正式的存储命名空间，同 `OfflineProviderStore` 的凭据库配置。
@@ -31,6 +38,8 @@ pub struct NativeServicesConfig {
 
 pub struct NativeServices {
     account: Option<Arc<DesktopAccountAuthority>>,
+    providers: Option<Arc<OfflineProviderStore>>,
+    model: Option<ModelAuthority>,
     companion: Companion,
     media: parking_lot::RwLock<Arc<dyn MediaTasks>>,
 }
@@ -39,6 +48,8 @@ impl NativeServices {
     pub fn new(config: &NativeServicesConfig) -> Arc<Self> {
         Arc::new(Self {
             account: config.account.clone(),
+            providers: config.providers.clone(),
+            model: config.model.clone(),
             companion: Companion::new(config.dataRoot.clone(), config.overlay.clone()),
             media: parking_lot::RwLock::new(Arc::new(media::Pending)),
         })
@@ -61,16 +72,32 @@ impl NativeServices {
             HostServiceInputService::Search => search::query(args).await,
             HostServiceInputService::ModelCatalog => {
                 emptyArguments(&args)?;
-                let Some(account) = &self.account else {
-                    return Err(unavailable("账号服务未启用"));
-                };
-                catalog::list(account).await
+                catalog::list(self.model.as_ref(), self.providers.as_deref()).await
             }
             HostServiceInputService::CompanionWindow => self.companion(&action, args).await,
             HostServiceInputService::Media => {
+                let Some(workspace) = context.workspaceId.as_deref().map(Path::new) else {
+                    return Err(forbidden("当前宿主回合未开放媒体服务"));
+                };
                 let args = media::validate(&action, args)?;
-                let tasks = self.media.read().clone();
-                tasks.call(context, &action, args).await
+                match action.as_str() {
+                    "listModels" => {
+                        media::listModels(
+                            workspace,
+                            self.account.as_deref(),
+                            self.providers.as_deref(),
+                        )
+                        .await
+                    }
+                    "musicConnectionStatus" => {
+                        let siteId = args.get("siteId").and_then(Value::as_str);
+                        media::musicConnectionStatus(workspace, siteId)
+                    }
+                    _ => {
+                        let tasks = self.media.read().clone();
+                        tasks.call(context, &action, args).await
+                    }
+                }
             }
             HostServiceInputService::MailboxDelivery => {
                 Err(unavailable("后台能力尚未原生接入（归属 N2-B2）"))

@@ -18,8 +18,8 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
     plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
+    routes::{BunRelay, Control, ControlRoutes, RelayControlToken, Shell},
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -204,6 +204,8 @@ impl Native {
                 PluginServices::native(NativeServicesConfig {
                     dataRoot: roots.data.clone(),
                     account: account.clone(),
+                    providers: Some(providers.clone()),
+                    model: model.clone(),
                     overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
                     profile: if cfg!(debug_assertions) {
                         format!("coda.dev:{}", roots.data.display())
