@@ -169,11 +169,14 @@ pub(super) fn removeLegacyProvidersDir(data: &Path) -> Result<(), StoreError> {
     }
 }
 
+pub type SettingsBeforeWriteHook = std::sync::Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
+
 pub struct SettingsStore {
     data: PathBuf,
     key: PathKey,
     nativeTeams: std::sync::atomic::AtomicBool,
     mcpAdminOwned: AtomicBool,
+    beforeWrite: parking_lot::RwLock<Option<SettingsBeforeWriteHook>>,
 }
 
 impl SettingsStore {
@@ -184,7 +187,13 @@ impl SettingsStore {
             data: canonical,
             nativeTeams: std::sync::atomic::AtomicBool::new(false),
             mcpAdminOwned: AtomicBool::new(false),
+            beforeWrite: parking_lot::RwLock::new(None),
         })
+    }
+
+    /// 注册 `settings.json` 写前拦截钩子（用于 N2-B2 将 `qqOfficial.appSecret` 迁入钥匙串并置空明文）。
+    pub(crate) fn setBeforeWriteHook(&self, hook: SettingsBeforeWriteHook) {
+        *self.beforeWrite.write() = Some(hook);
     }
 
     /// 启用 N4-G3 团队/A2A/技能开关后，将 `disabledSkills`/`a2a`/`remoteConnections` 纳入 Rust 单一写者独占键。
@@ -286,6 +295,9 @@ impl SettingsStore {
         let (mut map, _) = Self::load(&files)?;
         let (output, shouldWrite) = change(&mut map)?;
         if shouldWrite {
+            if let Some(hook) = self.beforeWrite.read().clone() {
+                hook(&mut map);
+            }
             Self::writeMap(&files, &map)?;
         }
         Ok(output)

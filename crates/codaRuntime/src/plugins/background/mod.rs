@@ -80,13 +80,19 @@ impl BackgroundPlugins {
         let bg = Arc::new(Self {
             runtime: runtime.clone(),
             desktopHost,
-            settings,
+            settings: settings.clone(),
             account,
             mailbox: mailboxBg,
-            qqOfficial: qqBg,
+            qqOfficial: qqBg.clone(),
             isLocal,
             cancel: CancellationToken::new(),
         });
+
+        // 在 settings.json 落盘前拦截 toolConfigs.qqOfficial.appSecret：备份、迁入钥匙串并置空明文，确保 Bun 不可见。
+        let qqForHook = qqBg;
+        settings.setBeforeWriteHook(Arc::new(move |map| {
+            qqForHook.interceptSettingsWrite(map);
+        }));
 
         // 绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
         if let Some(native) = runtime.nativeServices() {

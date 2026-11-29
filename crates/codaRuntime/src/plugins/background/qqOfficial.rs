@@ -40,6 +40,7 @@ use zeroize::Zeroizing;
 const maxQqResponseBytes: usize = 2 * 1024 * 1024;
 const maxStoredMessages: usize = 200;
 const metaFileName: &str = "nativeQqMeta.json";
+const legacySecretBackupFile: &str = "legacyAppSecret.backup.json";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +48,8 @@ struct QqMeta {
     appId: String,
     sandbox: bool,
     secretHandle: String,
+    #[serde(default)]
+    secretSha256: Option<String>,
     #[serde(default)]
     accessHandle: Option<String>,
     #[serde(default)]
@@ -64,7 +67,6 @@ struct QqMeta {
 #[derive(Clone, Debug, Default)]
 struct QqRuntimeConfig {
     appId: String,
-    appSecret: String,
     sandbox: bool,
     ownerOpenid: String,
     modelId: String,
@@ -108,9 +110,28 @@ pub(crate) struct QqOfficialBackground {
     dispatch: Arc<NativeDispatch>,
     settings: Arc<SettingsStore>,
     account: Option<Arc<DesktopAccountAuthority>>,
+    cachedAccountScope: parking_lot::RwLock<Option<String>>,
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     status: Mutex<ConnectionStatus>,
     gateway: tokio::sync::Mutex<Option<RunningGateway>>,
+}
+
+fn sha256Hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn isAllowedQqGatewayHost(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower.ends_with(".qq.com")
+        && lower.len() > ".qq.com".len()
+        && !lower.starts_with('.')
+        && !lower.contains("..")
 }
 
 fn fail(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
@@ -225,6 +246,7 @@ impl QqOfficialBackground {
             dispatch,
             settings,
             account,
+            cachedAccountScope: parking_lot::RwLock::new(None),
             isLocal,
             status: Mutex::new(ConnectionStatus {
                 connected: false,
@@ -268,7 +290,6 @@ impl QqOfficialBackground {
         };
         QqRuntimeConfig {
             appId: getStr("appId"),
-            appSecret: getStr("appSecret"),
             sandbox: cfg.get("sandbox").and_then(Value::as_bool).unwrap_or(false),
             ownerOpenid: getStr("ownerOpenid"),
             modelId: getStr("modelId"),
@@ -412,12 +433,217 @@ impl QqOfficialBackground {
         let _ = kv.setValue("qqOfficial.contacts", contacts).await;
     }
 
-    /// 旧版 `credentials.json` 与 `toolConfigs.qqOfficial` 迁移到 OS 钥匙串，严格核对原 `appId` 绑定。
-    async fn migrateCredentialsIfNeeded(
+    fn backupLegacySecret(&self, appId: &str, secret: &str) {
+        let dir = self.toolDataDir();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let Ok(files) = ScopedFiles::openUnleased(&dir) else {
+            return;
+        };
+        let payload = json!({
+            "appId": appId,
+            "appSecret": secret,
+            "backedUpAt": nowMs(),
+        });
+        if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+            let _ = files.write(legacySecretBackupFile, &bytes, WriteMode::Atomic, None);
+        }
+    }
+
+    /// 同步将配置中的明文 `appSecret` 备份、迁入 OS 钥匙串，并在 `settings.json` 落盘前置空明文。
+    /// 若 `appId` 不变但 `appSecret` 发生轮换，重新绑定钥匙串句柄（先落盘新 meta 再删旧句柄）。
+    pub(crate) fn interceptSettingsWrite(&self, root: &mut serde_json::Map<String, Value>) {
+        let Some(qqCfg) = root
+            .get_mut("toolConfigs")
+            .and_then(Value::as_object_mut)
+            .and_then(|configs| configs.get_mut("qqOfficial"))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        let rawSecret = qqCfg
+            .get("appSecret")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        if rawSecret.is_empty() {
+            return;
+        }
+        let appId = qqCfg
+            .get("appId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let sandbox = qqCfg
+            .get("sandbox")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let ownerOpenid = qqCfg
+            .get("ownerOpenid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let accountScope = self.cachedAccountScope.read().clone();
+        if self
+            .bindSecretSync(
+                &appId,
+                &rawSecret,
+                sandbox,
+                &ownerOpenid,
+                accountScope.as_deref(),
+            )
+            .is_ok()
+        {
+            // 仅在迁入钥匙串并写好备份与新 meta 后置空 settings.json 明文，确保 Bun 不可见明文密钥。
+            qqCfg.insert("appSecret".into(), Value::String(String::new()));
+        }
+    }
+
+    fn bindSecretSync(
         &self,
+        appId: &str,
+        appSecret: &str,
+        sandbox: bool,
+        ownerOpenid: &str,
+        accountScope: Option<&str>,
+    ) -> Result<QqMeta, HostFailure> {
+        let cleanSecret = Zeroizing::new(appSecret.trim().to_owned());
+        if cleanSecret.is_empty() {
+            return Err(fail(400, "INVALID_INPUT", "缺少 QQ AppSecret"));
+        }
+        let existing = self.readMeta();
+        let effectiveAppId = if !appId.trim().is_empty() {
+            appId.trim().to_owned()
+        } else {
+            existing
+                .as_ref()
+                .map(|m| m.appId.clone())
+                .unwrap_or_default()
+        };
+        if effectiveAppId.is_empty() {
+            return Err(fail(400, "INVALID_INPUT", "缺少 QQ AppID"));
+        }
+        let secretHash = sha256Hex(&cleanSecret);
+        // 旧值按项目惯例另存受保护备份（0600），用户明确同意前不删备份。
+        self.backupLegacySecret(&effectiveAppId, &cleanSecret);
+        if let Some(mut meta) = existing.clone()
+            && meta.appId == effectiveAppId
+            && meta.accountScope.as_deref() == accountScope
+            && meta.secretSha256.as_deref() == Some(secretHash.as_str())
+            && !meta.secretHandle.is_empty()
+        {
+            meta.sandbox = sandbox;
+            if !ownerOpenid.is_empty() {
+                meta.ownerOpenid = ownerOpenid.to_owned();
+            }
+            self.saveMeta(&meta)?;
+            return Ok(meta);
+        }
+        let vault = self.openVault(accountScope)?;
+        let newHandle = vault
+            .bind("https://bots.qq.com", &cleanSecret)
+            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法将 QQ 密钥写入钥匙串"))?;
+        let oldSecretHandle = existing
+            .as_ref()
+            .filter(|m| m.accountScope.as_deref() == accountScope)
+            .and_then(|m| CredentialHandle::fromWire(&m.secretHandle).ok());
+        let oldAccessHandle = existing
+            .as_ref()
+            .filter(|m| m.accountScope.as_deref() == accountScope)
+            .and_then(|m| m.accessHandle.as_deref())
+            .and_then(|h| CredentialHandle::fromWire(h).ok());
+        let meta = QqMeta {
+            appId: effectiveAppId,
+            sandbox,
+            secretHandle: newHandle.toWire(),
+            secretSha256: Some(secretHash),
+            accessHandle: None,
+            accountScope: accountScope.map(str::to_owned),
+            ownerOpenid: if !ownerOpenid.is_empty() {
+                ownerOpenid.to_owned()
+            } else {
+                existing.map(|m| m.ownerOpenid).unwrap_or_default()
+            },
+            explicitlyStopped: false,
+            sessionId: None,
+            lastSeq: None,
+        };
+        // 先保存新 meta，再删旧钥匙串句柄，避免写盘失败丢失凭据。
+        self.saveMeta(&meta)?;
+        if let Some(old) = oldSecretHandle {
+            let _ = vault.remove(&old);
+        }
+        if let Some(old) = oldAccessHandle {
+            let _ = vault.remove(&old);
+        }
+        Ok(meta)
+    }
+
+    /// 扫描现有 `settings.json`：若 `toolConfigs.qqOfficial.appSecret` 残留明文，立即备份、迁入钥匙串并置空。
+    pub(crate) async fn scrubConfigSecretIfPresent(self: &Arc<Self>, accountScope: Option<&str>) {
+        *self.cachedAccountScope.write() = accountScope.map(str::to_owned);
+        let hasPlaintext = self
+            .settings
+            .read()
+            .ok()
+            .and_then(|root| {
+                root.get("toolConfigs")
+                    .and_then(Value::as_object)
+                    .and_then(|c| c.get("qqOfficial"))
+                    .and_then(Value::as_object)
+                    .and_then(|q| q.get("appSecret"))
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+            })
+            .unwrap_or(false);
+        if !hasPlaintext {
+            return;
+        }
+        let settings = self.settings.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            // 触发 update 即可执行已注册的 beforeWrite 钩子（备份 + 入钥匙串 + 置空明文）。
+            let _ = settings.update(|_| Ok(()));
+        })
+        .await;
+    }
+
+    /// 旧版 `credentials.json` 与 `settings.json` 迁移到 OS 钥匙串，严格核对原 `appId` 绑定。
+    /// 迁移后运行中只从钥匙串读密钥，`settings.json` 不保留明文 `appSecret`。
+    async fn migrateCredentialsIfNeeded(
+        self: &Arc<Self>,
         cfg: &QqRuntimeConfig,
+        explicitSecret: Option<&str>,
         accountScope: Option<&str>,
     ) -> Result<Option<QqMeta>, HostFailure> {
+        self.scrubConfigSecretIfPresent(accountScope).await;
+
+        if let Some(secret) = explicitSecret.map(str::trim).filter(|s| !s.is_empty()) {
+            let this = self.clone();
+            let appId = cfg.appId.clone();
+            let secretOwned = Zeroizing::new(secret.to_owned());
+            let sandbox = cfg.sandbox;
+            let ownerOpenid = cfg.ownerOpenid.clone();
+            let scopeOwned = accountScope.map(str::to_owned);
+            let meta = tokio::task::spawn_blocking(move || {
+                this.bindSecretSync(
+                    &appId,
+                    &secretOwned,
+                    sandbox,
+                    &ownerOpenid,
+                    scopeOwned.as_deref(),
+                )
+            })
+            .await
+            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 凭据保存任务中断"))??;
+            self.syncKvState(&meta, false, "disconnected", accountScope)
+                .await;
+            return Ok(Some(meta));
+        }
+
         if let Some(meta) = self.readMeta()
             && meta.accountScope.as_deref() == accountScope
             && !meta.appId.is_empty()
@@ -439,46 +665,34 @@ impl QqOfficialBackground {
             (None, Some(b)) => Some(b),
             (None, None) => None,
         };
-
-        let (appId, appSecret, ownerOpenid) = if !cfg.appId.is_empty() && !cfg.appSecret.is_empty() {
-            (cfg.appId.clone(), cfg.appSecret.clone(), cfg.ownerOpenid.clone())
-        } else if let Some(cred) = legacy {
-            // 核对原绑定：配置中已填写不同 appId 时，拒绝跨账号复用旧凭证。
-            if !cfg.appId.is_empty() && cfg.appId != cred.appId.trim() {
-                return Ok(None);
-            }
-            (
-                cred.appId.trim().to_owned(),
-                cred.appSecret.trim().to_owned(),
-                if cfg.ownerOpenid.is_empty() {
-                    cred.ownerOpenid.unwrap_or_default().trim().to_owned()
-                } else {
-                    cfg.ownerOpenid.clone()
-                },
-            )
-        } else {
+        let Some(cred) = legacy else {
             return Ok(None);
         };
-
-        let vault = self.openVault(accountScope)?;
-        let secret = Zeroizing::new(appSecret);
-        let handle =
-            tokio::task::spawn_blocking(move || vault.bind("https://bots.qq.com", &secret))
-                .await
-                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 凭据迁移任务中断"))?
-                .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法将 QQ 凭据迁入钥匙串"))?;
-        let meta = QqMeta {
-            appId,
-            sandbox: cfg.sandbox,
-            secretHandle: handle.toWire(),
-            accessHandle: None,
-            accountScope: accountScope.map(str::to_owned),
-            ownerOpenid,
-            explicitlyStopped: false,
-            sessionId: None,
-            lastSeq: None,
+        // 核对原绑定：配置中已填写不同 appId 时，拒绝跨账号复用旧凭证。
+        if !cfg.appId.is_empty() && cfg.appId != cred.appId.trim() {
+            return Ok(None);
+        }
+        let appId = cred.appId.trim().to_owned();
+        let appSecret = Zeroizing::new(cred.appSecret.trim().to_owned());
+        let ownerOpenid = if cfg.ownerOpenid.is_empty() {
+            cred.ownerOpenid.unwrap_or_default().trim().to_owned()
+        } else {
+            cfg.ownerOpenid.clone()
         };
-        self.saveMeta(&meta)?;
+        let sandbox = cfg.sandbox;
+        let this = self.clone();
+        let scopeOwned = accountScope.map(str::to_owned);
+        let meta = tokio::task::spawn_blocking(move || {
+            this.bindSecretSync(
+                &appId,
+                &appSecret,
+                sandbox,
+                &ownerOpenid,
+                scopeOwned.as_deref(),
+            )
+        })
+        .await
+        .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 凭据迁移任务中断"))??;
         self.syncKvState(&meta, false, "disconnected", accountScope)
             .await;
         Ok(Some(meta))
@@ -486,13 +700,15 @@ impl QqOfficialBackground {
 
     /// 桌面启动时自动连接已绑定的 QQ 官方机器人（单 owner：由 Rust 执行，Bun 不再重复自启）。
     pub(crate) async fn autoStart(self: &Arc<Self>) {
+        let accountScope = currentAccountScope(self.account.as_deref()).await;
+        self.scrubConfigSecretIfPresent(accountScope.as_deref())
+            .await;
         if !(self.isLocal)() || !self.runtime.isPluginEnabled("qqOfficial") {
             return;
         }
         let cfg = self.readConfig();
-        let accountScope = currentAccountScope(self.account.as_deref()).await;
         let Ok(Some(meta)) = self
-            .migrateCredentialsIfNeeded(&cfg, accountScope.as_deref())
+            .migrateCredentialsIfNeeded(&cfg, None, accountScope.as_deref())
             .await
         else {
             return;
@@ -554,16 +770,20 @@ impl QqOfficialBackground {
                 {
                     effectiveCfg.appId = appId.trim().to_owned();
                 }
-                if let Some(secret) = input.get("appSecret").and_then(Value::as_str)
-                    && !secret.trim().is_empty()
-                {
-                    effectiveCfg.appSecret = secret.trim().to_owned();
-                }
+                let explicitSecret = input
+                    .get("appSecret")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 if let Some(sandbox) = input.get("sandbox").and_then(Value::as_bool) {
                     effectiveCfg.sandbox = sandbox;
                 }
                 let Some(mut meta) = self
-                    .migrateCredentialsIfNeeded(&effectiveCfg, accountScope.as_deref())
+                    .migrateCredentialsIfNeeded(
+                        &effectiveCfg,
+                        explicitSecret,
+                        accountScope.as_deref(),
+                    )
                     .await?
                 else {
                     return Err(fail(400, "INVALID_INPUT", "缺少已绑定的 QQ 机器人凭据"));
@@ -668,13 +888,16 @@ impl QqOfficialBackground {
             .exchangeQqAppToken(&secretHandle, &meta.appId, apiOrigin)
             .await
             .map_err(|e| fail(i64::from(e.status()), e.code(), "获取 QQ 访问令牌失败"))?;
-        if let Some(ref old) = meta.accessHandle
-            && let Ok(oldHandle) = CredentialHandle::fromWire(old)
+        let oldAccess = meta
+            .accessHandle
+            .as_deref()
+            .and_then(|old| CredentialHandle::fromWire(old).ok());
+        meta.accessHandle = Some(accessHandle.toWire());
+        if self.saveMeta(meta).is_ok()
+            && let Some(oldHandle) = oldAccess
         {
             let _ = vault.remove(&oldHandle);
         }
-        meta.accessHandle = Some(accessHandle.toWire());
-        let _ = self.saveMeta(meta);
 
         let mut headers = HashMap::new();
         headers.insert("accept".to_owned(), "application/json".to_owned());
@@ -699,6 +922,13 @@ impl QqOfficialBackground {
             .as_str()
             .filter(|s| s.starts_with("wss://"))
             .ok_or_else(|| fail(502, "UPSTREAM_ERROR", "QQ 网关未返回有效 WSS 地址"))?;
+        let parsedWss = url::Url::parse(wssUrlStr)
+            .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 网关 WSS 地址格式无效"))?;
+        if parsedWss.scheme() != "wss"
+            || parsedWss.host_str().is_none_or(|h| !isAllowedQqGatewayHost(h))
+        {
+            return Err(fail(403, "FORBIDDEN", "QQ 网关地址不在 *.qq.com 白名单内"));
+        }
         let tlsConfig = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
