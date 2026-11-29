@@ -286,6 +286,8 @@ Tauri 安裝後更新自己時，Rust 安裝助手由安裝位置辨識平臺，
 
 Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架構>-tauri-update.json`、同前綴的簽名、完整包與補丁。Rust 下載器逐項驗 Ed25519 宣告與本機身分，核對未壓縮 tar 摘要、內部 version.json 及 sidecar。Tauri 完整包的壓縮、未壓縮大小均不得超過 1 GiB；差分只用同平台原始 tar，最多八跳，舊檔超過 384 MiB 或差分無法還原時改取同一已簽目標的完整包。一般來源的轉址不得跨 origin，唯一例外是建置時明列的 GitHub `releases/latest/download` 備源交給 `https://release-assets.githubusercontent.com`。工作台不走 GitHub。這些原語不代表舊安裝換裝或正式發行已驗收。
 
+歸檔內 `version.json` 的 `layoutVersion`（缺省或 1 是現行帶 Bun 的 sidecar 布局，2 是單 Rust 宿主布局，其餘值拒絕）決定必需檔案。1 驗非空的 `app/sidecar.js` 與更新助手；2 驗真實宿主（macOS 為 `Contents/MacOS/coda-desktop`，其他平台為 `bin/launcher[.exe]`）、更新助手、`app/web/index.html`（macOS 另驗 `Contents/Info.plist`），宿主與助手在 Unix 還須帶執行位，不能以空 JS 占位。內置策略編譯進宿主可執行檔，不是獨立檔案，由 tar 摘要與平臺簽名覆蓋。下載後的歸檔掃描（含差分重建後的完整 tar）與安裝助手解包後的目錄檢查共用 `crates/codaCore/src/updateLayout.rs` 的同一份表，`signUpdate.ts`、`release.ts`、`smokeLaunch.ts` 經 `releaseShared.ts` 的 `layoutFiles` 對應（只驗存在）。目前打包腳本只產出 1；2 由 N5-B 開始產出。
+
 不上傳的發布預演：先用 `selfBuild.ts <版本> <平台> --skipPublish`（只建置）或使用已保留的快照，再執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取，`release/` 只有選定安裝包及 `SHA256SUMS`，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。 舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
 
 
