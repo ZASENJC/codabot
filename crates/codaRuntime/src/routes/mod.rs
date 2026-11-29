@@ -6,6 +6,7 @@
 //! 后续批次新增原生路由时：加一行路由表、复用 `guard` 与 `workspace`，不另写守卫。
 #![allow(non_snake_case, non_upper_case_globals)]
 mod account;
+pub mod ai;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod audio;
 mod avatar;
@@ -18,11 +19,12 @@ pub(crate) mod files;
 mod guard;
 mod lease;
 pub mod mobileLink;
-mod music;
+pub(crate) mod music;
 mod providers;
 mod relay;
 mod shell;
 mod update;
+mod usage;
 mod workbench;
 mod settings;
 mod workspace;
@@ -32,7 +34,9 @@ use crate::{
     dispatch::{LocaleService, NativeDispatch, RequestSource},
     mcpClient::McpClients,
     mcpServer::McpReconciler,
+    media::MediaTaskEngine,
     memory::MemoryStore,
+    model::ModelAuthority,
     turn::TurnError,
 };
 use axum::{
@@ -161,6 +165,9 @@ pub struct Control {
     bots: PathBuf,
     account: Option<Arc<DesktopAccountAuthority>>,
     providers: Arc<OfflineProviderStore>,
+    model: Option<ModelAuthority>,
+    media: Arc<MediaTaskEngine>,
+    nativeMedia: bool,
     shell: Arc<dyn Shell>,
     relay: Arc<dyn RelayBackend>,
     settings: Arc<SettingsStore>,
@@ -187,6 +194,9 @@ impl Control {
         bots: PathBuf,
         account: Option<Arc<DesktopAccountAuthority>>,
         providers: Arc<OfflineProviderStore>,
+        model: Option<ModelAuthority>,
+        media: Arc<MediaTaskEngine>,
+        nativeMedia: bool,
         shell: Arc<dyn Shell>,
         relay: Arc<dyn RelayBackend>,
         settings: Arc<SettingsStore>,
@@ -205,6 +215,9 @@ impl Control {
             bots,
             account,
             providers,
+            model,
+            media,
+            nativeMedia,
             shell,
             relay,
             settings,
@@ -272,6 +285,8 @@ enum Route {
     /// N4-E2：工作区音频转写能力与转写路由（2 条）。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Audio(audio::Op),
+    /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
+    Ai(ai::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -325,6 +340,8 @@ impl Route {
                     Self::Workbench(op)
                 } else if let Some(op) = mobileLink::Op::lookup(method, other) {
                     Self::MobileLink(op)
+                } else if let Some(op) = ai::Op::lookup(method, other) {
+                    Self::Ai(op)
                 } else {
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     if let Some(op) = ffmpeg::Op::lookup(method, other) {
@@ -354,6 +371,7 @@ impl Route {
                 | Self::Update(_)
                 | Self::Workbench(_)
                 | Self::MobileLink(_)
+                | Self::Ai(_)
         )
     }
     fn noStore(self) -> bool {
@@ -369,6 +387,7 @@ impl Route {
             Self::Ffmpeg(op) => op.noStore(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Audio(op) => op.noStore(),
+            Self::Ai(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -402,6 +421,9 @@ impl ControlRoutes {
     fn lookup(&self, method: &Method, path: &str) -> Option<Route> {
         let route = Route::lookup(method, path)?;
         if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
+            return None;
+        }
+        if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
             return None;
         }
         Some(route)
@@ -491,6 +513,10 @@ impl ControlRoutes {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(op) => self
                 .ffmpegRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Ai(op) => self
+                .aiRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -628,6 +654,22 @@ impl ControlRoutes {
         ffmpeg::handle(op, &self.control, caller, &*self.locale, parts, body).await
     }
 
+    async fn aiRoute(
+        &self,
+        op: ai::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        ai::handle(op, &self.control, caller, parts, body).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -672,7 +714,8 @@ impl ControlRoutes {
             | Route::Music(_)
             | Route::Desktop(_)
             | Route::Update(_)
-            | Route::Workbench(_) => Err(unavailable()),
+            | Route::Workbench(_)
+            | Route::Ai(_) => Err(unavailable()),
         }
     }
 }

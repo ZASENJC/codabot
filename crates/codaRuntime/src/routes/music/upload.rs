@@ -7,8 +7,7 @@ use super::{
         text,
     },
     manifest::{
-        ProjectOrigin, accountFail, authority, conflict, isValidUuid, parseTenant,
-        readManifestAllowOffline,
+        ProjectOrigin, accountFail, conflict, isValidUuid, parseTenant, readManifestAllowOffline,
     },
 };
 use axum::http::StatusCode;
@@ -389,6 +388,23 @@ pub(super) async fn create(
     let sourcePath = text(input, "path", 1, 4096)?.to_owned();
 
     let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+    createInDirectory(
+        dir,
+        requestId,
+        sourcePath,
+        requestedSite,
+        control.account.as_ref(),
+    )
+    .await
+}
+
+pub(crate) async fn createInDirectory(
+    dir: PathBuf,
+    requestId: String,
+    sourcePath: String,
+    requestedSite: Option<Tenant>,
+    accountOpt: Option<&std::sync::Arc<coda_core::desktopAccount::DesktopAccountAuthority>>,
+) -> Result<Value, Fail> {
     let dirForCanon = dir.clone();
     let directory = blocking(move || fsPath::canonical(&dirForCanon)).await?;
     let project = readManifestAllowOffline(&directory).await?;
@@ -404,7 +420,12 @@ pub(super) async fn create(
         return Err(conflict("工程已绑定其他站点"));
     }
 
-    let account = authority(control)?;
+    let account = accountOpt.ok_or_else(|| {
+        fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "客户端 SSO 服务地址不能为空",
+        )
+    })?;
     let current = account.currentAccount().await.map_err(accountFail)?;
     let (effectiveSiteId, userId) = if project.origin == ProjectOrigin::Cloud {
         let Some(user) = current.user.filter(|_| current.signedIn) else {

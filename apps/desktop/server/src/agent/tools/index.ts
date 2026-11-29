@@ -2,6 +2,7 @@ import { z } from "zod";
 import { t } from "@/lib/i18n";
 import { createMusicClient, type MusicTaskTransport } from "@coda/media/client";
 import { cancelDesktopMedia, generateDesktopMedia, listDesktopMediaModels, recoverDesktopMusic, statusDesktopMedia, statusDesktopMusic, submitDesktopMusic } from "@/utils/desktop/media";
+import { createNativeMediaContext, isNativeMediaManaged } from "@/utils/desktop/mediaAuthority";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import { musicRequest } from "@/utils/desktop/music";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -352,7 +353,9 @@ export function createAgentToolContext(
       if (restricted) throw Object.assign(new Error("共享连接不能执行 FFmpeg"), { status: 403 });
       return createWorkspaceFfmpeg(currentBotRoot(), signal);
     },
-    media: workspaceAvailable ? {
+    media: workspaceAvailable ? (isNativeMediaManaged()
+      ? createNativeMediaContext({ cwd, restricted, isOwner: localClient })
+      : {
       listModels: async () => {
         const project = await readDesktopManifestAllowOffline(cwd);
         const session = await desktopProjectSession(project);
@@ -373,7 +376,7 @@ export function createAgentToolContext(
         stop: (taskId, signal) => cancelDesktopMedia(cwd, [taskId], signal ?? AbortSignal.timeout(10000)),
         source: (action, input, signal) => musicRequest(cwd, action, input, signal),
       },
-    } : undefined,
+    }) : undefined,
     sdk: {
       defineTool: fileTools.defineTool,
       createWriteToolDefinition: (directory, options) => dynamicRootTool(directory, fileTools.createWriteToolDefinition, options),
