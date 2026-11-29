@@ -201,8 +201,16 @@ impl Roots {
                 }
             }
             if kind == BuiltinKind::Tool {
+                let v2Dir = self.data.join("toolsV2");
+                paths.insert(v2Dir.join("grants.json"));
+                paths.insert(v2Dir.join("bundled.json"));
+                for name in &entries {
+                    paths.insert(v2Dir.join(format!("{name}.tool.js")));
+                    paths.insert(v2Dir.join(format!("{name}.removed")));
+                }
                 for name in ["workspace", "askUser", "canvas", "pluginBuilder"] {
                     paths.insert(self.data.join(folder).join(format!("{name}.disabled")));
+                    paths.insert(v2Dir.join(format!("{name}.disabled")));
                 }
             }
             builtinNames.insert(kind, entries);
