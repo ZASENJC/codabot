@@ -78,6 +78,15 @@ impl Op {
         )
     }
 
+    /// 页面控制与 `/api/mcp/status` 须跟随原生 `PageControl`（即 `CODA_N3_NATIVE_REGISTRY=1`）一并生效，
+    /// 避免只开 `CODA_N4_NATIVE_MCP_ADMIN=1` 时页面 SSE 落进 Rust 而 Bun 侧页面控制表为空。
+    pub(super) fn requiresPageControl(self) -> bool {
+        matches!(
+            self,
+            Self::Status | Self::ControlEvents | Self::ControlResult | Self::ControlState
+        )
+    }
+
     pub(super) fn noStore(self) -> bool {
         !matches!(self, Self::ControlEvents)
     }
@@ -112,7 +121,7 @@ fn originUrl(headers: &HeaderMap) -> Option<url::Url> {
         .and_then(|raw| url::Url::parse(raw).ok())
 }
 
-async fn resolveStatusPayload(control: &Control, headers: &HeaderMap) -> Value {
+fn resolveStatusPayload(control: &Control, headers: &HeaderMap) -> Value {
     if let Some(payload) = control
         .mcpServer
         .as_ref()
@@ -126,16 +135,6 @@ async fn resolveStatusPayload(control: &Control, headers: &HeaderMap) -> Value {
         origin.as_ref().and_then(|u| u.host_str()),
         Some("localhost" | "127.0.0.1" | "[::1]") | None
     );
-    if let Some(mut runtime) = control.settingsBackend.mcpRuntime().await
-        && let Some(obj) = runtime.as_object_mut()
-    {
-        if !localOrigin
-            && let Some(ref originText) = appOrigin
-        {
-            obj.insert("endpoint".into(), json!(format!("{originText}/mcp")));
-        }
-        return runtime;
-    }
     let preferredPort = control
         .mcpAccess
         .get()
@@ -192,7 +191,7 @@ pub(super) async fn handleRaw(
     let pageControl = control.pageControl.get().ok_or_else(unavailable)?;
     let access = control.mcpAccess.get().ok_or_else(unavailable)?;
     let runtimeStatus = if op == Op::Status {
-        resolveStatusPayload(control, &parts.headers).await
+        resolveStatusPayload(control, &parts.headers)
     } else {
         Value::Null
     };

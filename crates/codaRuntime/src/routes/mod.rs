@@ -288,6 +288,22 @@ impl Control {
             && self.mcpClients.is_some()
     }
 
+    /// 浏览器路由只在开关打开且原生插件侧已装配 `NativeBrowserBridge`（`CODA_N2_NATIVE_PLUGINS=1`）时生效，
+    /// 避免插件浏览器仍在 Bun 时原生 `stream`/`input` 恒返回 404。
+    pub(crate) fn nativeBrowserEnabled(&self) -> bool {
+        if !self.nativeMcpAdminEnabled() {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            self.browser.get().is_some()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            true
+        }
+    }
+
     /// 配置日文歌词静态词典目录（由桌面外壳在启动时注入；未注入时回退 `CODA_LYRICS_ROOT` 环境变量）。
     pub fn setLyricsRoot(&self, root: PathBuf) {
         let _ = self.lyrics.set(root);
@@ -489,9 +505,15 @@ impl ControlRoutes {
         if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
             return None;
         }
-        if matches!(route, Route::Mcp(_) | Route::Browser(_))
-            && !self.control.nativeMcpAdminEnabled()
-        {
+        if let Route::Mcp(op) = route {
+            if !self.control.nativeMcpAdminEnabled() {
+                return None;
+            }
+            if op.requiresPageControl() && self.control.pageControl.get().is_none() {
+                return None;
+            }
+        }
+        if matches!(route, Route::Browser(_)) && !self.control.nativeBrowserEnabled() {
             return None;
         }
         Some(route)
