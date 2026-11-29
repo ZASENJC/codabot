@@ -848,8 +848,11 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
                 }
             }
         }
-        if journal.kind == "tool" {
-            let _ = grant::restoreGrant(dataRoot, &journal.id, journal.previousGrant.as_ref());
+        if journal.kind == "tool"
+            && let Err(err) =
+                grant::restoreGrant(dataRoot, &journal.id, journal.previousGrant.as_ref())
+        {
+            eprintln!("插件「{}」中断恢复旧授权记录失败：{}", journal.id, err);
         }
     }
     if let Some(runDir) = stagingDir.parent()
@@ -1136,7 +1139,9 @@ pub async fn installToolV2(
         } else if !hadPrevious {
             let _ = fs::remove_file(&publishedPath);
         }
-        let _ = grant::restoreGrant(dataRoot, &name, previousGrant.as_ref());
+        if let Err(err) = grant::restoreGrant(dataRoot, &name, previousGrant.as_ref()) {
+            eprintln!("插件「{name}」回滚旧授权记录失败：{err}");
+        }
         let _ = fs::remove_file(&journalPath);
         let _ = fs::remove_dir_all(&runDir);
         InstallerError::gateway(500, reason)
