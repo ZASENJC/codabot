@@ -3,8 +3,8 @@ import {
   buildBotRuntimeContext, buildBotSystemPrompt, buildFallbackStatusReply, buildIntentReview,
   buildMemoryExtraction, buildQqGroupMemoryExtraction, coreBotToolPlugins, createProgressTracker,
   exclusiveBotToolPlugins, extractShortStatusReplies, formatGroupPost, formatRelayMessage,
-  maxCharacterCardBytes, memoryAccess, namedByOwner, parseCharacterCard, parseIntentReview,
-  parseMemoryExtraction, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
+  maxCharacterCardBytes, memoryAccess, namedByOwner, parseBotIntro, parseCharacterCard, parseIntentReview,
+  parseMemoryExtraction, pickBotAvatar, replaceCardMacros, reviewToolCall, splitThinkingChain, stripThinkingChain,
   summarizeBotProgress, toolsForSender,
 } from "./src/index.ts";
 
@@ -113,6 +113,10 @@ export function callBot(op, input) {
       return trackProgress(input.steps, input.elapsedMs, input.allowStatusReply, input) ?? null;
     case "review":
       return review(input);
+    case "parseBotIntro":
+      return parseBotIntro(input.text);
+    case "pickBotAvatar":
+      return pickBotAvatar(input.used);
     default:
       throw new TypeError("未知策略操作");
   }

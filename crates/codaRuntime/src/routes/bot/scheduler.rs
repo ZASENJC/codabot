@@ -1,0 +1,509 @@
+//! 原生例行任务调度器与 `tmp/` 过期滚动清理（对应 `utils/bot/scheduler.ts` 与 `utils/bot/qqMedia.ts` 的 `cleanExpiredBotTmp`）。
+//!
+//! 桌面端切换后，例行任务计时与 24h 临时缓存清理仅由此处单一时钟驱动，串行执行：
+//! - 每 30 秒检查一次（启动后立即检查一次）；
+//! - 每 15 分钟清理一次 `~/.coda/tmp` 与各 `cd-<uuid>/tmp` 下超过 24 小时的普通文件与空子目录；
+//! - 到期任务先在 `BotRegistryStore` 串行队列内复核领取（写入 `lastRunAt` 并排好 `nextRunAt`），
+//!   经 QuickJS `packages/bot` 生成转达正文后直接交由 `NativeDispatch::background` 执行；
+//! - 会话正忙（`EBUSY`/409）时恢复原记录并推迟 60 秒重试，其他失败写入 `lastError`，修改过的任务不回写；
+//! - 宿主退出或停服时经 `CancellationToken` 停止调度。
+use super::registry::{
+    BotRegistryStore, BotSchedule, BotTimer, forgetBot, isBotStoreId, isTimerDue,
+};
+use crate::{
+    delegation::background::{BackgroundRequest, BackgroundTurn, CloudRelay, Relay, RelayKind},
+    desktop::DesktopHost,
+    dispatch::NativeDispatch,
+    policy::{BotPolicy, PolicyInput, PolicyOutput, RelayKind as PolicyRelayKind, RelaySource},
+    turn::TurnError,
+};
+use axum::{body::to_bytes, http::StatusCode};
+use chrono::Utc;
+use coda_core::desktopAccount::DesktopAccountAuthority;
+use coda_plugin_host::Cancellation;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+// ACT: 30 秒检查一次、串行执行，同一时刻只跑一个例行任务；需要并发时再按 bot 分队列。
+const checkInterval: Duration = Duration::from_secs(30);
+const tmpCleanInterval: Duration = Duration::from_secs(15 * 60);
+const tmpRetention: Duration = Duration::from_secs(24 * 60 * 60);
+const busyRetryMs: i64 = 60_000;
+
+pub struct BotScheduler {
+    cancel: CancellationToken,
+}
+
+impl BotScheduler {
+    /// 在数据目录就绪后启动单一调度时钟。`isLocal` 为 false（连接远程电脑）时跳过本机例行任务执行。
+    pub fn start(
+        handle: &tokio::runtime::Handle,
+        store: Arc<BotRegistryStore>,
+        host: Arc<DesktopHost>,
+        dispatch: Arc<NativeDispatch>,
+        account: Option<Arc<DesktopAccountAuthority>>,
+        isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        handle.spawn(async move {
+            let mut lastTmpClean: Option<Instant> = None;
+            loop {
+                runTick(
+                    &store,
+                    &host,
+                    &dispatch,
+                    account.as_deref(),
+                    isLocal.as_ref(),
+                    &mut lastTmpClean,
+                    &token,
+                )
+                .await;
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(checkInterval) => {}
+                }
+            }
+        });
+        Self { cancel }
+    }
+
+    pub fn stop(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for BotScheduler {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+async fn runTick(
+    store: &Arc<BotRegistryStore>,
+    host: &Arc<DesktopHost>,
+    dispatch: &Arc<NativeDispatch>,
+    account: Option<&DesktopAccountAuthority>,
+    isLocal: &(dyn Fn() -> bool + Send + Sync),
+    lastTmpClean: &mut Option<Instant>,
+    cancel: &CancellationToken,
+) {
+    if cancel.is_cancelled() || !isLocal() {
+        return;
+    }
+    let shouldCleanTmp = lastTmpClean.is_none_or(|t| t.elapsed() >= tmpCleanInterval);
+    if shouldCleanTmp {
+        *lastTmpClean = Some(Instant::now());
+        let botsRoot = store.botsRoot().to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || cleanExpiredBotTmp(&botsRoot)).await;
+    }
+    if cancel.is_cancelled() {
+        return;
+    }
+    let storeRead = store.clone();
+    let due: Vec<(String, String)> = match tokio::task::spawn_blocking(move || {
+        let now = Utc::now();
+        let reg = storeRead.read()?;
+        let items = reg
+            .bots
+            .into_iter()
+            .flat_map(|(file, meta)| {
+                meta.timers
+                    .into_iter()
+                    .filter(move |t| isTimerDue(t, now))
+                    .map(move |t| (file.clone(), t.id))
+            })
+            .collect::<Vec<_>>();
+        Ok::<_, TurnError>(items)
+    })
+    .await
+    {
+        Ok(Ok(items)) => items,
+        Ok(Err(err)) => {
+            eprintln!("例行任务读取登记失败：{}", err.message);
+            return;
+        }
+        Err(_) => return,
+    };
+
+    for (file, id) in due {
+        if cancel.is_cancelled() || !isLocal() {
+            break;
+        }
+        fireTimer(store, host, dispatch, account, &file, &id, cancel).await;
+    }
+}
+
+fn deterministicRequestId(parts: &[&str]) -> Uuid {
+    let mut hasher = Sha256::new();
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            hasher.update(b"\0");
+        }
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn formatTimerPromptViaPolicy(timer: &BotTimer) -> Result<String, TurnError> {
+    let policy = BotPolicy::start()
+        .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match policy
+        .callBot(
+            PolicyInput::FormatRelayMessage {
+                source: RelaySource {
+                    kind: PolicyRelayKind::Timer,
+                    name: timer.title.clone(),
+                    monitor: matches!(timer.schedule, BotSchedule::Interval { .. }),
+                    direct: false,
+                    connector: false,
+                },
+                content: timer.prompt.clone(),
+            },
+            Cancellation::new(),
+        )
+        .map_err(|e| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    {
+        PolicyOutput::FormatRelayMessage(text) => Ok(text),
+        _ => Err(TurnError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "内置策略返回了无效的例行任务正文",
+        )),
+    }
+}
+
+struct FireFailure {
+    busy: bool,
+    message: String,
+}
+
+async fn runTimerBackground(
+    host: &Arc<DesktopHost>,
+    dispatch: &Arc<NativeDispatch>,
+    account: Option<&DesktopAccountAuthority>,
+    file: &str,
+    id: &str,
+    timer: &BotTimer,
+    lastRunAt: &str,
+) -> Result<(), FireFailure> {
+    if let Some(ref relay) = timer.cloudRelay {
+        let Some(acc) = account else {
+            return Err(FireFailure {
+                busy: false,
+                message: "这个例行任务经接力保存，电脑当前登录的账号已变化，请重新保存后再运行"
+                    .into(),
+            });
+        };
+        let statusVal = acc
+            .status()
+            .await
+            .ok()
+            .and_then(|s| serde_json::to_value(s).ok());
+        let matched = statusVal.as_ref().is_some_and(|v| {
+            v["signedIn"].as_bool() == Some(true)
+                && v["tenant"].as_str() == Some(relay.tenant.as_str())
+                && v["user"]["id"].as_str() == Some(relay.userId.as_str())
+        });
+        if !matched {
+            return Err(FireFailure {
+                busy: false,
+                message: "这个例行任务经接力保存，电脑当前登录的账号已变化，请重新保存后再运行"
+                    .into(),
+            });
+        }
+    }
+
+    let timerClone = timer.clone();
+    let prompt = tokio::task::spawn_blocking(move || formatTimerPromptViaPolicy(&timerClone))
+        .await
+        .map_err(|_| FireFailure {
+            busy: false,
+            message: "构造例行任务内容失败".into(),
+        })?
+        .map_err(|e| FireFailure {
+            busy: false,
+            message: e.message,
+        })?;
+
+    // 旧任务缺少 restricted 记录时按来源判定：非本机创建的任务按受限设备处理，不能借例行任务升级为完整工具。
+    let restricted = timer.restricted.unwrap_or(!timer.localClient);
+    let thread = if restricted {
+        let hostClone = host.clone();
+        let fileOwned = file.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let home = hostClone.ensureBotHome()?;
+            hostClone.ensureRestrictedThreadSync(&home, &fileOwned)
+        })
+        .await
+        .map_err(|_| FireFailure {
+            busy: false,
+            message: "准备受限设备会话失败".into(),
+        })?
+        .map_err(|e| FireFailure {
+            busy: false,
+            message: e.message,
+        })?
+    } else {
+        file.to_owned()
+    };
+
+    let requestId = deterministicRequestId(&["timer", file, id, lastRunAt]);
+    let bgTurn = BackgroundTurn {
+        requestId,
+        file: file.to_owned(),
+        thread,
+        relay: Relay {
+            kind: RelayKind::Timer,
+            name: timer.title.clone(),
+            content: timer.prompt.clone(),
+            file: None,
+            direct: false,
+            monitor: matches!(timer.schedule, BotSchedule::Interval { .. }),
+        },
+        prompt,
+        modelId: timer.modelId.clone(),
+        thinkingLevel: None,
+        contextWindow: None,
+        maxOutputTokens: None,
+        localClient: timer.localClient,
+        restricted,
+        externalConnector: false,
+        sender: None,
+        cloudRelay: timer.cloudRelay.as_ref().map(|c| CloudRelay {
+            userId: c.userId.clone(),
+            tenant: c.tenant.clone(),
+        }),
+        qqGroup: None,
+        depth: None,
+        intent: Some(timer.prompt.clone()),
+        queryText: None,
+    };
+
+    let response = dispatch.background(BackgroundRequest::Run(Box::new(bgTurn))).await;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .map_err(|e| FireFailure {
+            busy: false,
+            message: format!("读取例行任务结果失败：{e}"),
+        })?;
+    if !status.is_success() {
+        let bodyJson: Option<Value> = serde_json::from_slice(&bytes).ok();
+        let code = bodyJson
+            .as_ref()
+            .and_then(|v| v["data"]["code"].as_str())
+            .unwrap_or_default();
+        let busy = status == StatusCode::CONFLICT || code == "EBUSY";
+        let message = bodyJson
+            .as_ref()
+            .and_then(|v| v["message"].as_str())
+            .unwrap_or("例行任务执行失败")
+            .to_owned();
+        return Err(FireFailure { busy, message });
+    }
+
+    // NDJSON 流里最后一个 error 事件表示执行中途失败。
+    let text = String::from_utf8_lossy(&bytes);
+    let mut streamError: Option<FireFailure> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if ev["type"].as_str() == Some("error") {
+            let code = ev["code"].as_str().unwrap_or_default();
+            let message = ev["message"]
+                .as_str()
+                .unwrap_or("例行任务执行失败")
+                .to_owned();
+            streamError = Some(FireFailure {
+                busy: code == "EBUSY",
+                message,
+            });
+        }
+    }
+    if let Some(err) = streamError {
+        return Err(err);
+    }
+    Ok(())
+}
+
+async fn fireTimer(
+    store: &Arc<BotRegistryStore>,
+    host: &Arc<DesktopHost>,
+    dispatch: &Arc<NativeDispatch>,
+    account: Option<&DesktopAccountAuthority>,
+    file: &str,
+    id: &str,
+    cancel: &CancellationToken,
+) {
+    let storePrep = store.clone();
+    let hostPrep = host.clone();
+    let filePrep = file.to_owned();
+    let idPrep = id.to_owned();
+    let claimed = match tokio::task::spawn_blocking(move || -> Result<Option<(BotTimer, String)>, TurnError> {
+        let home = hostPrep.ensureBotHome()?;
+        let sessionPath = home.join(".agent").join("sessions").join(&filePrep);
+        let exists = match fs::metadata(&sessionPath) {
+            Ok(m) => m.is_file(),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(_) => return Ok(None),
+        };
+        if !exists {
+            let _ = storePrep.update(|_, _, reg| {
+                forgetBot(reg, &filePrep);
+                Ok(())
+            });
+            return Ok(None);
+        }
+        storePrep.claimTimer(
+            &filePrep,
+            &idPrep,
+            || hostPrep.isSessionActive(&home, &filePrep),
+            busyRetryMs,
+        )
+    })
+    .await
+    {
+        Ok(Ok(Some(c))) => c,
+        _ => return,
+    };
+
+    if cancel.is_cancelled() {
+        return;
+    }
+    let (timer, lastRunAt) = claimed;
+    if let Err(err) = runTimerBackground(host, dispatch, account, file, id, &timer, &lastRunAt).await
+    {
+        let storePatch = store.clone();
+        let filePatch = file.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            storePatch.patchTimerAfterRun(
+                &filePatch,
+                &lastRunAt,
+                &timer,
+                err.busy.then_some(busyRetryMs),
+                &err.message,
+            )
+        })
+        .await;
+    }
+}
+
+fn isSymlinkMeta(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn pruneDirOlderThan(dir: &Path, rootReal: &Path, cutoffMs: u128, removeSelf: bool) -> bool {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return true;
+    };
+    if isSymlinkMeta(&meta) || !meta.is_dir() {
+        return false;
+    }
+    let Ok(realDir) = dunce::canonicalize(dir) else {
+        return false;
+    };
+    if !realDir.starts_with(rootReal) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&realDir) else {
+        return false;
+    };
+    let mut remaining = 0usize;
+    for entry in entries.flatten() {
+        let childPath = realDir.join(entry.file_name());
+        let Ok(childMeta) = fs::symlink_metadata(&childPath) else {
+            continue;
+        };
+        if isSymlinkMeta(&childMeta) {
+            remaining += 1;
+            continue;
+        }
+        if childMeta.is_dir() {
+            if !pruneDirOlderThan(&childPath, rootReal, cutoffMs, true) {
+                remaining += 1;
+            }
+            continue;
+        }
+        if !childMeta.is_file() {
+            remaining += 1;
+            continue;
+        }
+        let mtimeMs = childMeta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(u128::MAX);
+        if mtimeMs < cutoffMs {
+            if fs::remove_file(&childPath).is_err() {
+                remaining += 1;
+            }
+        } else {
+            remaining += 1;
+        }
+    }
+    if removeSelf && remaining == 0 {
+        let _ = fs::remove_dir(&realDir);
+        return true;
+    }
+    remaining == 0
+}
+
+/// 24 小时滚动清理 `~/.coda/tmp` 与各 `cd-<uuid>/tmp`（拒绝跟随符号链接）。
+pub(crate) fn cleanExpiredBotTmp(home: &Path) {
+    let Ok(realHome) = dunce::canonicalize(home) else {
+        return;
+    };
+    let nowMs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let cutoffMs = nowMs.saturating_sub(tmpRetention.as_millis());
+
+    let mut targets = vec![realHome.join("tmp")];
+    if let Ok(entries) = fs::read_dir(&realHome) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Ok(name) = entry.file_name().into_string()
+                && isBotStoreId(&name)
+            {
+                targets.push(realHome.join(name).join("tmp"));
+            }
+        }
+    }
+    for dir in targets {
+        if let Ok(realTarget) = dunce::canonicalize(&dir)
+            && realTarget.starts_with(&realHome)
+        {
+            let _ = pruneDirOlderThan(&realTarget, &realTarget, cutoffMs, false);
+        }
+    }
+}

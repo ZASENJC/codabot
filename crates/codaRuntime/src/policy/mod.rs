@@ -197,6 +197,8 @@ impl BotPolicy {
                 self.request(PolicyOp::Review, &request, &cancellation)
                     .map(PolicyOutput::Review)
             }
+            PolicyInput::ParseBotIntro { .. } => call!(ParseBotIntro),
+            PolicyInput::PickBotAvatar { .. } => call!(PickBotAvatar),
         }
     }
 }

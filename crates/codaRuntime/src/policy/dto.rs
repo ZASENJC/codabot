@@ -161,6 +161,14 @@ pub struct ProgressInput {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParsedBotIntro {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub greeting: Option<String>,
+    pub suggestions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(
     tag = "op",
     content = "input",
@@ -233,6 +241,12 @@ pub enum PolicyInput {
     StatusTiming {},
     ProgressNote(ProgressInput),
     Review(ReviewInput),
+    ParseBotIntro {
+        text: String,
+    },
+    PickBotAvatar {
+        used: Vec<Option<String>>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -261,4 +275,6 @@ pub enum PolicyOutput {
     StatusTiming(StatusTiming),
     ProgressNote(Option<String>),
     Review(ReviewDecision),
+    ParseBotIntro(ParsedBotIntro),
+    PickBotAvatar(String),
 }

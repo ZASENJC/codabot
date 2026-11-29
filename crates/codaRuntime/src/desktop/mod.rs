@@ -61,6 +61,7 @@ pub struct DesktopHost {
     mcp: Option<Arc<crate::mcpClient::McpClients>>,
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
+    botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -111,6 +112,7 @@ pub fn routesWithRegistry(
         data.is_absolute() && bots.is_absolute(),
         "宿主数据根必须是绝对目录"
     );
+    let botRegistry = Arc::new(crate::routes::bot::BotRegistryStore::new(bots.clone()));
     let host = Arc::new(DesktopHost {
         data: data.clone(),
         bots,
@@ -123,6 +125,7 @@ pub fn routesWithRegistry(
         mcp,
         plugins,
         pageControl,
+        botRegistry,
         interactions: Interactions::new(),
         runs: Default::default(),
         sessionClient: Uuid::new_v4().to_string(),
@@ -278,6 +281,133 @@ impl DesktopHost {
             .as_deref()
             .filter(|v| !v.is_empty())
             .unwrap_or(&self.sessionClient)
+    }
+    pub fn botRegistry(&self) -> &Arc<crate::routes::bot::BotRegistryStore> {
+        &self.botRegistry
+    }
+    pub(crate) fn internalClient(&self) -> &str {
+        &self.sessionClient
+    }
+    pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
+        self.active(home, file).is_some()
+    }
+    pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
+        let stem = file.strip_suffix(".jsonl").unwrap_or(file);
+        let groupPrefix = format!("groups/{stem}/");
+        let memberSuffix = format!("/{file}");
+        let qqPrefix = format!("qq/{stem}/");
+        let deviceThread = format!("devices/{file}");
+        let runs = self.runs.lock();
+        runs.iter().any(|((ws, key), weak)| {
+            ws == home
+                && weak.upgrade().is_some()
+                && (key == file
+                    || key == &deviceThread
+                    || key.starts_with(&groupPrefix)
+                    || (key.starts_with("groups/") && key.ends_with(&memberSuffix))
+                    || key.starts_with(&qqPrefix))
+        })
+    }
+    pub(crate) fn openSessionsDirectorySync(
+        &self,
+        home: &Path,
+    ) -> Result<HistoryDirectory, TurnError> {
+        let client = &self.sessionClient;
+        Leases::open(home, client)
+            .and_then(|l| l.claim())
+            .map_err(turnError)?;
+        HistoryDirectory::open(
+            home.to_str()
+                .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+            ".agent/sessions",
+            client,
+        )
+        .map_err(turnError)
+    }
+    pub(crate) fn createBotSessionSync(
+        &self,
+        home: &Path,
+        name: &str,
+        model: Option<(&str, Option<&str>)>,
+    ) -> Result<String, TurnError> {
+        let dir = self.openSessionsDirectorySync(home)?;
+        let mut history = match model {
+            Some((modelId, thinking)) => dir.createWork(None, Some(modelId), thinking),
+            None => dir.createWork(None, None, None),
+        }
+        .map_err(turnError)?;
+        history.rename(name).map_err(turnError)?;
+        history
+            .file()
+            .map(str::to_owned)
+            .ok_or_else(|| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "创建会话失败"))
+    }
+    pub(crate) fn renameBotSessionSync(
+        &self,
+        home: &Path,
+        file: &str,
+        name: &str,
+    ) -> Result<String, TurnError> {
+        if let Some(active) = self.active(home, file)
+            && let Some(writer) = active.writer()
+        {
+            writer
+                .append(json!({"type":"session_info","name":name}))
+                .map_err(turnError)?;
+            return Ok(name.to_owned());
+        }
+        let dir = self.openSessionsDirectorySync(home)?;
+        let mut history = dir
+            .take(file, crate::history::Selection::Last)
+            .map_err(turnError)?;
+        history.rename(name).map_err(turnError)?;
+        Ok(name.to_owned())
+    }
+    pub(crate) fn ensureRestrictedThreadSync(
+        &self,
+        home: &Path,
+        file: &str,
+    ) -> Result<String, TurnError> {
+        let relative = format!("devices/{file}");
+        let full = home.join(".agent").join("sessions").join(&relative);
+        if !full.is_file() {
+            let client = &self.sessionClient;
+            Leases::open(home, client)
+                .and_then(|l| l.claim())
+                .map_err(turnError)?;
+            let dir = HistoryDirectory::open(
+                home.to_str()
+                    .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+                ".agent/sessions/devices",
+                client,
+            )
+            .map_err(turnError)?;
+            let rows = [
+                json!({"type":"custom","customType":"codaRestrictedThread","data":{"bot":file}}),
+                json!({"type":"session_info","name":"受限设备对话"}),
+            ];
+            match dir.create(file, None, &rows) {
+                Ok(_) => {}
+                Err(KernelError("EEXIST")) => {}
+                Err(e) => return Err(turnError(e)),
+            }
+        }
+        Ok(relative)
+    }
+    pub(crate) fn readBotSummarySync(
+        &self,
+        home: &Path,
+        file: &str,
+        registry: Option<&crate::routes::bot::BotRegistry>,
+    ) -> Result<Option<Value>, TurnError> {
+        reads::readBotSummary(self, home, file, registry)
+    }
+    pub(crate) fn listBotSummariesSync(
+        &self,
+        home: &Path,
+        paired: bool,
+    ) -> Result<Vec<Value>, TurnError> {
+        reads::listBotSummaries(self, home, paired)
     }
     fn history(
         &self,

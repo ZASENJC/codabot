@@ -40,4 +40,6 @@ policyOperations! {
     StatusTiming => "statusTiming",
     ProgressNote => "progressNote",
     Review => "review",
+    ParseBotIntro => "parseBotIntro",
+    PickBotAvatar => "pickBotAvatar",
 }
