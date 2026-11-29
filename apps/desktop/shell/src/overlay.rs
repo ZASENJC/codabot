@@ -2,7 +2,7 @@
 //! 窗口没有任何 IPC 权限，导航被限制在同一个源内。
 #![allow(non_upper_case_globals)] // 沿用项目的小驼峰命名。
 use coda_runtime::plugins::OverlayWindows;
-use tauri::{AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 const label: &str = "fishPetOverlay";
 const width: f64 = 280.0;
@@ -18,14 +18,15 @@ impl TauriOverlay {
         Self { app }
     }
 
-    fn corner(&self) -> Option<PhysicalPosition<i32>> {
+    /// 返回逻辑坐标（`WebviewWindowBuilder::position` 接收逻辑像素）。
+    fn corner(&self) -> Option<(f64, f64)> {
         let monitor = self.app.primary_monitor().ok().flatten()?;
-        let scale = monitor.scale_factor();
+        let scale = monitor.scale_factor().max(1.0);
         let size = monitor.size();
         let origin = monitor.position();
-        Some(PhysicalPosition::new(
-            origin.x + size.width as i32 - ((width + margin) * scale) as i32,
-            origin.y + size.height as i32 - ((height + margin * 2.0) * scale) as i32,
+        Some((
+            f64::from(origin.x) / scale + f64::from(size.width) / scale - (width + margin),
+            f64::from(origin.y) / scale + f64::from(size.height) / scale - (height + margin * 2.0),
         ))
     }
 }
@@ -54,8 +55,8 @@ impl OverlayWindows for TauriOverlay {
             .focused(false)
             .on_navigation(move |next| next.origin() == origin)
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
-        if let Some(position) = self.corner() {
-            builder = builder.position(f64::from(position.x), f64::from(position.y));
+        if let Some((x, y)) = self.corner() {
+            builder = builder.position(x, y);
         }
         builder.build().map(|_| ()).map_err(|e| e.to_string())
     }

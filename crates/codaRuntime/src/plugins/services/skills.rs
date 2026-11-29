@@ -88,7 +88,11 @@ fn frontmatter(content: &str) -> Result<Map<String, Value>, String> {
     let Some(end) = text[3..].find("\n---").map(|index| index + 3) else {
         return Ok(Map::new());
     };
-    let yaml = text.get(4..end).unwrap_or("");
+    let rest = &text[3..end];
+    let yaml = rest
+        .strip_prefix('\n')
+        .or_else(|| rest.split_once('\n').map(|(_, body)| body))
+        .unwrap_or("");
     let parsed: Value = serde_yaml_ng::from_str(yaml).map_err(|error| error.to_string())?;
     Ok(match parsed {
         Value::Object(map) => map,

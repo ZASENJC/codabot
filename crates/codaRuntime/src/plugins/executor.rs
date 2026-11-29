@@ -118,15 +118,17 @@ impl ApprovedExecutor for PluginExecutor {
             }
         };
         live.store(false, Ordering::Release);
-        // 内置 askUser 收到的主人回答记作本轮原话，其他插件拿不到凭据。
-        let answers: Vec<_> = proofs.lock().drain(..).collect();
-        for answer in answers {
-            approved
-                .recordAnswer(answer)
-                .map_err(|error| anyhow!("{error}"))?;
-        }
         match outcome {
-            Ok(result) => Ok(approved.finish(result, false)),
+            Ok(result) => {
+                // 内置 askUser 收到的主人回答记作本轮原话，其他插件拿不到凭据。
+                let answers: Vec<_> = proofs.lock().drain(..).collect();
+                for answer in answers {
+                    approved
+                        .recordAnswer(answer)
+                        .map_err(|error| anyhow!("{error}"))?;
+                }
+                Ok(approved.finish(result, false))
+            }
             Err(_) if stopped => bail!("工具调用已取消"),
             Err(error) if error.code == "CANCELLED" => bail!("工具调用已取消"),
             Err(error) => Ok(approved.finish(failure(&error)?, false)),
