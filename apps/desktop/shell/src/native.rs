@@ -21,9 +21,9 @@ use coda_runtime::{
     mcpServer::McpHost,
     plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
-        BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, MutateOp,
-        NativeLink, NativeLinkConfig, RelayControlToken, SettingsStore, Shell, UpdateFault,
-        UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+        BotScheduler, BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo,
+        MusicPulseFrame, MutateOp, NativeLink, NativeLinkConfig, RelayControlToken, SettingsStore,
+        Shell, UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
     },
 };
 use parking_lot::RwLock;
@@ -86,6 +86,9 @@ pub struct Native {
     /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
     pub nativeMedia: bool,
     pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
+    /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
+    pub nativeBot: bool,
+    pub botScheduler: Option<Arc<BotScheduler>>,
 }
 
 const defaultUpdateUrl: &str = "https://dl.codabot.app/desktop";
@@ -512,7 +515,7 @@ impl Native {
                 control.clone(),
                 toolBridge,
                 plugins.clone(),
-                desktopHost,
+                desktopHost.clone(),
             );
             let stdioCommand = layout
                 .bun
@@ -592,6 +595,8 @@ impl Native {
         let nativeMedia = cfg!(debug_assertions)
             && std::env::var(coda_runtime::routes::ai::switchVariable)
                 .is_ok_and(|value| value == "1");
+        // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
+        let nativeBot = true;
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
@@ -625,6 +630,8 @@ impl Native {
             mcp.as_ref().map(|host| host.reconciler()),
             mcpClients.clone(),
             mobileLink.clone(),
+            desktopHost.clone(),
+            nativeBot,
         );
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
             .ok()
@@ -680,6 +687,17 @@ impl Native {
                 link.startRuntime().await;
             });
         }
+        let botScheduler = nativeBot.then(|| {
+            let devForSched = device.clone();
+            Arc::new(BotScheduler::start(
+                tauri::async_runtime::handle().inner(),
+                desktopHost.botRegistry().clone(),
+                desktopHost.clone(),
+                routes.clone(),
+                account.clone(),
+                Arc::new(move || *devForSched.read() == ExecutionDevice::Local),
+            ))
+        });
         Ok(Self {
             routes,
             control,
@@ -697,6 +715,8 @@ impl Native {
             nativeRegistry,
             nativeMedia,
             mediaService,
+            nativeBot,
+            botScheduler,
         })
     }
 
@@ -727,6 +747,7 @@ impl Native {
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
             .route("/_control/native/media", post(nativeMediaCall))
+            .route("/_control/native/bot", post(nativeBotCall))
             .route("/_control/settings/mutate", post(mutateSettings))
             .route("/_control/turn/bot", post(background))
             .layer(middleware::from_fn_with_state(state.clone(), live))
@@ -852,6 +873,44 @@ async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMedia
                 && let Some(rid) = requestId
             {
                 body["data"] = serde_json::json!({ "requestId": rid, "taskNotCreated": true });
+            }
+            Json(body).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NativeBotInput {
+    action: String,
+    #[serde(default)]
+    args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Bun 侧过渡工具在原生 Bot 启用时经此私有通道向 Rust 唯一写者读写 `bots.json` 与头像，
+/// 保证桌面端绝不双写 `bots.json` 或 `assets/avatars/*`。
+async fn nativeBotCall(State(s): State<Private>, Json(input): Json<NativeBotInput>) -> Response {
+    if !s.native.nativeBot {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    match coda_runtime::routes::bot::handlePrivateControl(
+        s.native.control.control(),
+        &input.action,
+        &input.args,
+    )
+    .await
+    {
+        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
+        Err(err) => {
+            let mut body = serde_json::json!({
+                "ok": false,
+                "status": err.status.as_u16(),
+                "message": err.message,
+            });
+            if let Some(code) = err.code {
+                body["code"] = serde_json::json!(code);
             }
             Json(body).into_response()
         }

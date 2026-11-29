@@ -19,6 +19,7 @@ import {
 import { findDesktopAiModel, readDesktopProject } from "@/utils/desktop/ai";
 import { inspectImageBytes } from "@/utils/bot/qqMedia";
 import { currentCloudRelayIdentity } from "@/utils/mobileLink/cloudRelay";
+import { callNativeBot, isNativeBotManaged } from "@/utils/bot/botAuthority";
 
 // bot 元数据：家目录下的 bots.json，按会话文件名登记启动推荐、群聊成员和例行任务；名称以会话本身为准。
 export const botFileSchema = z.string().regex(/^[\w-]+\.jsonl$/);
@@ -111,6 +112,9 @@ export type BotRegistry = z.infer<typeof registrySchema>;
 const registryPath = (home: string) => join(home, "bots.json");
 
 export async function readBotRegistry(home: string): Promise<BotRegistry> {
+  if (isNativeBotManaged()) {
+    return callNativeBot<BotRegistry>("readRegistry");
+  }
   const text = await readFile(registryPath(home), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
@@ -128,6 +132,9 @@ export function updateBotRegistry<T>(
   update: (registry: BotRegistry) => T | Promise<T>,
   afterSave?: (registry: BotRegistry) => void | Promise<void>,
 ): Promise<T> {
+  if (isNativeBotManaged()) {
+    return Promise.reject(Object.assign(new Error("Coda 登记文件由桌面原生宿主独占写入"), { status: 503 }));
+  }
   const task = queue.then(async () => {
     const registry = await readBotRegistry(home);
     const result = await update(registry);
@@ -149,6 +156,15 @@ const maxTimers = 20;
 // restricted、localClient 与 cloudRelay 都由服务端按发起请求的来源写入（含页面接口与 Coda 回合里的工具调用），客户端与工具参数不能指定。
 export async function saveBotTimer(home: string, file: string, input: BotTimerInput, localClient: boolean, restricted = false) {
   const cloudRelay = currentCloudRelayIdentity();
+  if (isNativeBotManaged()) {
+    return callNativeBot<BotTimer[]>("saveTimer", {
+      file,
+      input,
+      localClient,
+      restricted,
+      cloudRelay: cloudRelay ? { ...cloudRelay } : null,
+    });
+  }
   if (input.enabled) {
     const model = await findDesktopAiModel(await readDesktopProject(home), input.modelId);
     if (!model?.streaming) throw Object.assign(new Error("例行任务模型未开放流式生成，请选择当前可用的模型"), { status: 400 });
@@ -171,6 +187,9 @@ export async function saveBotTimer(home: string, file: string, input: BotTimerIn
 }
 
 export function removeBotTimer(home: string, file: string, id: string) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<BotTimer[]>("removeTimer", { file, id });
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file];
     if (!meta?.timers.some(timer => timer.id === id)) throw Object.assign(new Error("例行任务不存在，请刷新后重试"), { status: 404 });
@@ -196,6 +215,9 @@ export function releaseExclusivePluginsFromOthers(registry: BotRegistry, ownerFi
 
 // 保存单个 Coda 绑定的工具插件与技能（传 null 恢复默认全部可用）；群聊主持不支持绑定插件。
 export function saveBotPlugins(home: string, file: string, plugins: BotPlugins | null) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<BotPlugins | null>("savePlugins", { file, plugins }).then(v => v ?? undefined);
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file] ??= { timers: [] };
     if (meta.members) throw Object.assign(new Error("群聊主持不直接绑定插件，请为群成员分别绑定"), { status: 400 });
@@ -216,6 +238,9 @@ export function saveBotPlugins(home: string, file: string, plugins: BotPlugins |
 
 // 保存单个 Coda 的专属角色人设（传 null 清除并恢复使用全局默认人设）；人设变化时一并清除旧的开场推荐；群聊主持与内置预设 Coda 不使用此字段。
 export function saveBotPersona(home: string, file: string, persona: string | null) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<string | null>("savePersona", { file, persona }).then(v => v ?? undefined);
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file] ??= { timers: [] };
     if (meta.members) throw Object.assign(new Error("群聊主持不直接设置角色人设，请为群成员分别设置"), { status: 400 });
@@ -368,6 +393,20 @@ export type BotAvatarMutation =
 
 // 保存或重置单个 Coda 的头像（在登记串行队列内原子写入图片、更新 bots.json 并清理未引用的旧头像文件）。
 export function saveBotAvatarValue(home: string, file: string, mutation: BotAvatarMutation): Promise<string> {
+  if (isNativeBotManaged()) {
+    if (mutation.kind === "reset") {
+      return callNativeBot<string>("saveAvatar", { file, kind: "reset" });
+    }
+    if (mutation.kind === "builtin") {
+      return callNativeBot<string>("saveAvatar", { file, kind: "builtin", avatar: mutation.avatar });
+    }
+    return callNativeBot<string>("saveAvatar", {
+      file,
+      kind: "custom",
+      dataBase64: Buffer.from(mutation.prepared.bytes).toString("base64"),
+      allowResize: false,
+    });
+  }
   return updateBotRegistry(
     home,
     async registry => {
@@ -446,6 +485,13 @@ export function addBotGroupMembers(
   membersToAdd: readonly string[],
   validSingleFiles: ReadonlySet<string>,
 ): Promise<string[]> {
+  if (isNativeBotManaged()) {
+    return callNativeBot<string[]>("addGroupMembers", {
+      file,
+      members: [...membersToAdd],
+      validSingleFiles: [...validSingleFiles],
+    });
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file];
     if (!meta?.members) {
@@ -476,6 +522,9 @@ export function addBotGroupMembers(
 
 // 保存单个 Coda 绑定的文件夹工作区（传 null 解绑并恢复使用 ~/.coda/cd-<uuid>）；群聊主持不直接绑定工作区。
 export function saveBotWorkspace(home: string, file: string, workspace: string | null) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<string | null>("saveWorkspace", { file, workspace }).then(v => v ?? undefined);
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file] ??= { timers: [] };
     if (meta.members) throw Object.assign(new Error("群聊主持不直接绑定工作区，请为群成员分别设置"), { status: 400 });
@@ -491,6 +540,9 @@ export function saveBotWorkspace(home: string, file: string, workspace: string |
 // 将单会话独占的 QQ 插件（qqOfficial）固定绑定到当前 Coda 会话，并从其他会话移除。
 export function bindExclusivePluginToSession(home: string, file: string, pluginName: string) {
   if (!exclusivePluginSet.has(pluginName)) return Promise.resolve();
+  if (isNativeBotManaged()) {
+    return callNativeBot<null>("bindExclusivePlugin", { file, pluginName }).then(() => undefined);
+  }
   return updateBotRegistry(home, registry => {
     const meta = registry.bots[file] ??= { timers: [] };
     if (meta.members) return;
@@ -512,6 +564,9 @@ const withoutItems = (folders: BotFolder[], files: string[]) =>
 
 // 新建分组：成员先从原来的分组移出；调用方负责确认成员都是已有的 bot 或群聊。
 export function createBotFolder(home: string, name: string, items: string[]) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<BotFolder>("createFolder", { name, items });
+  }
   return updateBotRegistry(home, registry => {
     if (registry.folders.length >= maxFolders) throw Object.assign(new Error(`最多 ${maxFolders} 个分组`), { status: 409 });
     const folder = { id: crypto.randomUUID(), name, items };
@@ -539,6 +594,9 @@ export function createBotFolder(home: string, name: string, items: string[]) {
 }
 
 export function renameBotFolder(home: string, id: string, name: string) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<null>("renameFolder", { id, name }).then(() => undefined);
+  }
   return updateBotRegistry(home, registry => {
     if (!registry.folders.some(folder => folder.id === id)) throw folderMissing();
     registry.folders = registry.folders.map(folder => folder.id === id ? { ...folder, name } : folder);
@@ -547,6 +605,9 @@ export function renameBotFolder(home: string, id: string, name: string) {
 
 // 把 bot 移进分组（id 为 null 时移出分组）；原分组空了随之删除。
 export function moveBotToFolder(home: string, file: string, id: string | null) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<null>("moveToFolder", { file, folder: id }).then(() => undefined);
+  }
   return updateBotRegistry(home, registry => {
     const target = id ? registry.folders.find(folder => folder.id === id) : undefined;
     if (id && !target) throw folderMissing();
@@ -581,6 +642,9 @@ export function moveBotToFolder(home: string, file: string, id: string | null) {
 
 // 解散分组：成员回到卡牌栏原分组位置，bot 本身不受影响。
 export function removeBotFolder(home: string, id: string) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<null>("removeFolder", { id }).then(() => undefined);
+  }
   return updateBotRegistry(home, registry => {
     const target = registry.folders.find(folder => folder.id === id);
     if (!target) throw folderMissing();
@@ -621,6 +685,9 @@ export function visibleDockOrder(dockOrder: string[], folders: BotFolder[], file
 
 // 保存底部卡牌栏的排列顺序（顶层顺序，或展开分组内的成员顺序）。
 export function saveBotDockOrder(home: string, options: { dockOrder?: string[]; folderId?: string; folderItems?: string[] }) {
+  if (isNativeBotManaged()) {
+    return callNativeBot<null>("saveDockOrder", { ...options }).then(() => undefined);
+  }
   return updateBotRegistry(home, registry => {
     if (options.folderId !== undefined && options.folderItems) {
       const target = registry.folders.find(folder => folder.id === options.folderId);

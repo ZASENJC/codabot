@@ -31,7 +31,7 @@ fn main() {
         "cargo:rerun-if-changed={}",
         root.join("packages/bot/src").display()
     );
-    let cards = Command::new("bun").current_dir(&root).args(["-e", "import {defaultCodaIntroFor,defaultCodaPersona,botPresets} from './packages/bot/src/index.ts'; process.stdout.write(JSON.stringify({intro:defaultCodaIntroFor(true),introWithoutWork:defaultCodaIntroFor(false),persona:defaultCodaPersona,presets:botPresets}))"]).output().expect("需要 Bun 构建随包资料");
+    let cards = Command::new("bun").current_dir(&root).args(["-e", "import {defaultCodaName,defaultCodaIntroFor,defaultCodaPersona,botPresets,botAvatarIds,allBotAvatarIds,exclusiveBotToolPlugins,botIntroFormat} from './packages/bot/src/index.ts'; process.stdout.write(JSON.stringify({defaultName:defaultCodaName,intro:defaultCodaIntroFor(true),introWithoutWork:defaultCodaIntroFor(false),persona:defaultCodaPersona,presets:botPresets,avatarIds:botAvatarIds,allAvatarIds:allBotAvatarIds,exclusiveToolPlugins:exclusiveBotToolPlugins,introFormat:botIntroFormat}))"]).output().expect("需要 Bun 构建随包资料");
     assert!(cards.status.success(), "读取随包人设失败");
     fs::write(out.join("botCards.json"), cards.stdout).expect("写入随包人设失败");
     println!(
