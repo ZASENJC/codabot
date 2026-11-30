@@ -12,7 +12,7 @@ use std::{
     fs::{self, OpenOptions},
     future::Future,
     io::{self, Write},
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     path::{Component, Path, PathBuf},
     pin::Pin,
     sync::Arc,
@@ -290,17 +290,6 @@ fn sizeLabel(maxBytes: usize) -> String {
     }
 }
 
-fn canonicalIp(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        v4 => v4,
-    }
-}
-
-fn fakeIp(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18..=19, _, _]))
-}
-
 fn publicClient(resolved: Option<(&str, &[SocketAddr])>) -> Result<Client, MediaFailure> {
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
@@ -325,52 +314,20 @@ fn publicClient(resolved: Option<(&str, &[SocketAddr])>) -> Result<Client, Media
         .map_err(|_| MediaFailure::unavailable("网络初始化失败"))
 }
 
-async fn resolveOverHttps(host: &str) -> Result<Vec<IpAddr>, MediaFailure> {
-    let mut url =
-        Url::parse("https://dns.alidns.com/resolve").map_err(|_| MediaFailure::badGateway("无法解析下载文件的真实公网地址"))?;
-    url.query_pairs_mut()
-        .append_pair("name", host)
-        .append_pair("type", "A");
-    let resp = publicClient(None)?
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| MediaFailure::unavailable("无法解析下载文件的真实公网地址"))?;
-    if !resp.status().is_success() {
-        return Err(MediaFailure::badGateway("无法解析下载文件的真实公网地址"));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|_| MediaFailure::unavailable("无法解析下载文件的真实公网地址"))?;
-    let answer: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| MediaFailure::badGateway("无法解析下载文件的真实公网地址"))?;
-    Ok(answer["Answer"]
-        .as_array()
-        .filter(|_| answer["Status"] == 0)
-        .into_iter()
-        .flatten()
-        .filter(|item| item["type"] == 1)
-        .filter_map(|item| item["data"].as_str()?.parse().ok())
-        .collect())
-}
-
 async fn resolvePublicAddresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, MediaFailure> {
-    let mut found: Vec<IpAddr> = tokio::net::lookup_host((host, port))
+    coda_core::origin::resolvePublicAddresses(host, port)
         .await
-        .map_err(|_| MediaFailure::unavailable("无法解析下载域名"))?
-        .map(|addr| canonicalIp(addr.ip()))
-        .collect();
-    if found.iter().any(|&ip| !publicIp(ip) && !fakeIp(ip)) {
-        return Err(MediaFailure::forbidden("不能下载解析到本机、内网或特殊网络地址的文件"));
-    }
-    if found.iter().any(|&ip| fakeIp(ip)) {
-        found = resolveOverHttps(host).await?;
-    }
-    if found.is_empty() || !found.iter().all(|&ip| publicIp(ip)) {
-        return Err(MediaFailure::forbidden("不能下载解析到本机、内网或特殊网络地址的文件"));
-    }
-    Ok(found.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+        .map_err(|err| match err {
+            coda_core::origin::ResolvePublicError::Forbidden => {
+                MediaFailure::forbidden("不能下载解析到本机、内网或特殊网络地址的文件")
+            }
+            coda_core::origin::ResolvePublicError::DohUnavailable(message) => {
+                MediaFailure::badGateway(message)
+            }
+            coda_core::origin::ResolvePublicError::Unavailable(message) => {
+                MediaFailure::unavailable(message)
+            }
+        })
 }
 
 /// 受控公网 HTTPS 产物下载：仅 HTTPS、无账密、阻断私网与 loopback、固定解析 IP、禁止任何重定向。
@@ -389,7 +346,7 @@ pub async fn fetchPublicHttpsAsset(
         Host::Ipv4(ip) if !publicIp(ip.into()) => {
             return Err(MediaFailure::forbidden("不能下载本机、内网或特殊网络地址的文件"));
         }
-        Host::Ipv6(ip) if !publicIp(canonicalIp(ip.into())) => {
+        Host::Ipv6(ip) if !publicIp(coda_core::origin::canonicalIp(ip.into())) => {
             return Err(MediaFailure::forbidden("不能下载本机、内网或特殊网络地址的文件"));
         }
         Host::Domain(domain) => {

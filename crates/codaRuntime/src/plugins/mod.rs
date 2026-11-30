@@ -846,6 +846,19 @@ impl PluginRuntime {
             loaded.builtin,
         );
         let mut invocation = Invocation::new(declared, &granted);
+        // 若本次已审查工具调用携带公开 HTTPS url 且插件获授 requestOrigin，将唯一目标 origin 绑定到本次调用。
+        if let Some(rawUrl) = scope
+            .as_ref()
+            .and_then(|s| s.params.get("url"))
+            .and_then(Value::as_str)
+            && let Ok(parsed) = url::Url::parse(rawUrl.trim())
+            && parsed.scheme() == "https"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+        {
+            let origin = parsed.origin().ascii_serialization();
+            invocation = invocation.attachRequestOrigin(declared, &granted, &origin);
+        }
         if !declared.fs.is_empty() {
             let access = scope.as_ref().and_then(|s| s.workspaceAccess.as_ref());
             let mounts = self.mounts(declared, &loaded.id, context, access)?;
