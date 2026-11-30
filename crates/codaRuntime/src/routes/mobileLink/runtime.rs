@@ -1,6 +1,6 @@
 //! N4-I 原生配对、同账号接力与 LAN TLS 数据面运行时（单一 owner）。
 //!
-//! 开关 `CODA_N4_NATIVE_LINK=1`（仅开发构建生效）开启时由桌面外壳装配一次，寿命绑定宿主（跨 Bun 重启存活）：
+//! 桌面端缺省由桌面外壳装配一次，寿命绑定宿主（跨 Bun 重启存活）：
 //! - 持有唯一的 `LanTlsManager`（`Direct` + `Relay` 两个 Rustls 1.2/1.3 监听器，私钥始终在 OS 钥匙串）；
 //! - 持有唯一的 `RelayAgent`（进程内直调模式，不再经 Bun loopback 端口）；
 //! - 通过 `SettingsStore` 单一写者读写 `mobileLink` 与 `cloudRelay` 配置；
@@ -52,7 +52,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -166,15 +166,18 @@ pub struct NativeLinkConfig {
 }
 
 pub struct NativeLink {
-    localDeviceId: String,
+    dataDir: PathBuf,
+    localDeviceId: OnceLock<String>,
     appVersion: String,
     settings: Arc<SettingsStore>,
     account: Option<Arc<DesktopAccountAuthority>>,
     lanTls: Arc<LanTlsManager>,
     relayAgent: Option<Arc<RelayAgent>>,
+    device: Arc<RwLock<ExecutionDevice>>,
     inbound: InboundRouter,
     state: SyncMutex<MutableState>,
     lifecycleLock: AsyncMutex<()>,
+    revokeVersion: AtomicU64,
     rotatingRelayTls: AtomicBool,
     rotatingDirectTls: AtomicBool,
     syncTask: SyncMutex<Option<JoinHandle<()>>>,
@@ -182,18 +185,24 @@ pub struct NativeLink {
 
 impl NativeLink {
     pub fn new(config: NativeLinkConfig) -> Arc<Self> {
-        let localDeviceId = getUniqueDeviceId(&config.dataDir);
-        let inbound = InboundRouter::new(config.upstream, config.device, config.staticRoot);
+        let inbound = InboundRouter::new(
+            config.upstream,
+            Arc::clone(&config.device),
+            config.staticRoot,
+        );
         Arc::new(Self {
-            localDeviceId,
+            dataDir: config.dataDir,
+            localDeviceId: OnceLock::new(),
             appVersion: config.appVersion,
             settings: config.settings,
             account: config.account,
             lanTls: config.lanTls,
             relayAgent: config.relayAgent,
+            device: config.device,
             inbound,
             state: SyncMutex::new(MutableState::new()),
             lifecycleLock: AsyncMutex::new(()),
+            revokeVersion: AtomicU64::new(0),
             rotatingRelayTls: AtomicBool::new(false),
             rotatingDirectTls: AtomicBool::new(false),
             syncTask: SyncMutex::new(None),
@@ -205,7 +214,9 @@ impl NativeLink {
     }
 
     pub fn localDeviceId(&self) -> &str {
-        &self.localDeviceId
+        self.localDeviceId
+            .get_or_init(|| getUniqueDeviceId(&self.dataDir))
+            .as_str()
     }
 
     pub fn appVersion(&self) -> &str {
@@ -219,6 +230,18 @@ impl NativeLink {
     /// 启动设备互联与云端/局域网接力运行时（幂等）。
     pub async fn startRuntime(self: &Arc<Self>) {
         let _guard = self.lifecycleLock.lock().await;
+        if *self.device.read() != ExecutionDevice::Local {
+            return;
+        }
+        if self.localDeviceId.get().is_none() {
+            let dataDir = self.dataDir.clone();
+            if let Ok(id) = tokio::task::spawn_blocking(move || getUniqueDeviceId(&dataDir)).await {
+                let _ = self.localDeviceId.set(id);
+            }
+        }
+        if *self.device.read() != ExecutionDevice::Local {
+            return;
+        }
         {
             let mut st = self.state.lock();
             if st.supported && st.relayRunning {
@@ -251,7 +274,10 @@ impl NativeLink {
 
         let shouldStartDirect = {
             let st = self.state.lock();
-            st.supported && mobileConfig.enabled && !st.directListening
+            *self.device.read() == ExecutionDevice::Local
+                && st.supported
+                && mobileConfig.enabled
+                && !st.directListening
         };
         if shouldStartDirect {
             let handler: Arc<dyn LanInboundHandler> = Arc::new(DirectInboundHandler {
@@ -300,7 +326,7 @@ impl NativeLink {
             return;
         }
         let settings = self.settings.clone();
-        let devId = self.localDeviceId.clone();
+        let devId = self.localDeviceId().to_owned();
         let relayCfg =
             tokio::task::spawn_blocking(move || loadCloudRelayConfig(&settings, &devId))
                 .await
@@ -311,7 +337,7 @@ impl NativeLink {
                     userDisabledRelay: false,
                     primaryWorkspace: false,
                     primaryDirectory: String::new(),
-                    deviceId: self.localDeviceId.clone(),
+                    deviceId: self.localDeviceId().to_owned(),
                     lanPort: super::store::defaultRelayLanPort,
                 });
 
@@ -334,7 +360,7 @@ impl NativeLink {
             .lanTls
             .startHandlerListener(StartHandlerListenerOptions {
                 profile: LanTlsProfile::Relay,
-                deviceId: Some(self.localDeviceId.clone()),
+                deviceId: Some(self.localDeviceId().to_owned()),
                 preferredPort: relayCfg.lanPort,
                 allowFallbackPort: true,
                 forceRotate: false,
@@ -374,7 +400,7 @@ impl NativeLink {
                 link: Arc::clone(self),
             });
             let directCfg = RelayDirectConfig {
-                deviceId: self.localDeviceId.clone(),
+                deviceId: self.localDeviceId().to_owned(),
                 deviceName: hostName().chars().take(100).collect(),
                 platform: nodePlatform().to_owned(),
                 appVersion: if isValidAppVersion(&self.appVersion) {
@@ -492,7 +518,7 @@ impl NativeLink {
             return;
         }
         let settings = self.settings.clone();
-        let devId = self.localDeviceId.clone();
+        let devId = self.localDeviceId().to_owned();
         let Ok(Ok(cfg)) =
             tokio::task::spawn_blocking(move || loadCloudRelayConfig(&settings, &devId)).await
         else {
@@ -555,7 +581,7 @@ impl NativeLink {
         }
         let res = self
             .lanTls
-            .ensure(LanTlsProfile::Relay, Some(&self.localDeviceId), true)
+            .ensure(LanTlsProfile::Relay, Some(self.localDeviceId()), true)
             .await;
         match res {
             Ok(fresh) => {
@@ -570,23 +596,24 @@ impl NativeLink {
     }
 
     fn currentRelayLanSnapshot(&self) -> (Vec<String>, String) {
-        let st = self.state.lock();
-        if st.relayRunning
-            && st.relayLanPort > 0
-            && let Some(ref cert) = st.relayLanCert
-        {
-            let addrs: Vec<String> = listLanHttpsAddresses(st.relayLanPort)
-                .into_iter()
-                .take(16)
-                .collect();
-            return (addrs, cert.cert.clone());
+        let (port, certPem) = {
+            let st = self.state.lock();
+            if st.relayRunning && st.relayLanPort > 0 {
+                (st.relayLanPort, st.relayLanCert.as_ref().map(|c| c.cert.clone()))
+            } else {
+                (0, None)
+            }
+        };
+        if let Some(cert) = certPem {
+            let addrs: Vec<String> = listLanHttpsAddresses(port).into_iter().take(16).collect();
+            return (addrs, cert);
         }
         (Vec::new(), String::new())
     }
 
     async fn pushRelayStateToAgent(&self) {
         let settings = self.settings.clone();
-        let devId = self.localDeviceId.clone();
+        let devId = self.localDeviceId().to_owned();
         let Ok(Ok(cfg)) =
             tokio::task::spawn_blocking(move || loadCloudRelayConfig(&settings, &devId)).await
         else {
@@ -685,7 +712,7 @@ impl NativeLink {
         obj.insert("shortFingerprint".into(), Value::String(shortFingerprint));
         obj.insert("directories".into(), json!(config.directories));
         obj.insert("appVersion".into(), Value::String(self.appVersion.clone()));
-        obj.insert("deviceId".into(), Value::String(self.localDeviceId.clone()));
+        obj.insert("deviceId".into(), Value::String(self.localDeviceId().to_owned()));
         obj.insert("devices".into(), Value::Array(devices));
         Ok(Value::Object(obj))
     }
@@ -941,7 +968,7 @@ impl NativeLink {
         let qrCode = json!({
             "type": "codaMobile",
             "version": 2,
-            "deviceId": self.localDeviceId,
+            "deviceId": self.localDeviceId(),
             "appVersion": self.appVersion,
             "url": origin,
             "name": hostName(),
@@ -979,6 +1006,8 @@ impl NativeLink {
             }
             st.lastSeen.remove(id);
         }
+        // 在 disconnect 之前递增撤销版本号（SeqCst），与 handleDirectInbound 中 tag 后复查配对消除撤销竞态。
+        self.revokeVersion.fetch_add(1, Ordering::SeqCst);
         // 撤销后立即中止该设备的所有在途连接与流。
         let _ = self.lanTls.disconnect(LanTlsProfile::Direct, Some(id)).await;
         Ok(())
@@ -987,7 +1016,7 @@ impl NativeLink {
     pub(crate) fn heartbeatPayload(&self) -> Value {
         json!({
             "online": true,
-            "deviceId": self.localDeviceId,
+            "deviceId": self.localDeviceId(),
             "appVersion": self.appVersion,
         })
     }
@@ -1313,7 +1342,7 @@ impl NativeLink {
 
         let mut respObj = Map::new();
         respObj.insert("deviceToken".into(), Value::String(deviceToken.to_string()));
-        respObj.insert("deviceId".into(), Value::String(self.localDeviceId.clone()));
+        respObj.insert("deviceId".into(), Value::String(self.localDeviceId().to_owned()));
         respObj.insert("name".into(), Value::String(hostName()));
         respObj.insert("appVersion".into(), Value::String(self.appVersion.clone()));
         respObj.insert("fingerprint".into(), Value::String(tls.fingerprint));
@@ -1330,7 +1359,7 @@ impl NativeLink {
 
     pub(crate) async fn cloudRelayStatus(&self) -> Result<Value, Fail> {
         let settings = self.settings.clone();
-        let devId = self.localDeviceId.clone();
+        let devId = self.localDeviceId().to_owned();
         let config = tokio::task::spawn_blocking(move || loadCloudRelayConfig(&settings, &devId))
             .await
             .map_err(|_| super::super::unavailable())?
@@ -1410,7 +1439,7 @@ impl NativeLink {
         primaryDirectory: Option<String>,
     ) -> Result<Value, Fail> {
         let settings = self.settings.clone();
-        let devId = self.localDeviceId.clone();
+        let devId = self.localDeviceId().to_owned();
         let next = tokio::task::spawn_blocking(move || -> Result<CloudRelayConfig, Fail> {
             let prev = loadCloudRelayConfig(&settings, &devId)
                 .map_err(|_| super::super::unavailable())?;
@@ -1597,6 +1626,7 @@ impl NativeLink {
             );
         }
 
+        let revokeBefore = self.revokeVersion.load(Ordering::SeqCst);
         let settings = self.settings.clone();
         let Ok(Ok((config, _))) =
             tokio::task::spawn_blocking(move || loadMobileLinkConfig(&settings)).await
@@ -1631,8 +1661,31 @@ impl NativeLink {
             );
         }
 
-        // 给当前 TLS 连接打上设备标签，revoke 时立即断连。
+        // 给当前 TLS 连接打上设备标签，revoke 时立即断连；随后复核撤销版本号，消除校验与打标之间的竞态。
         connTags.tag(&device.id);
+        if self.revokeVersion.load(Ordering::SeqCst) != revokeBefore {
+            let recheckSettings = self.settings.clone();
+            let deviceId = device.id.clone();
+            let expectedHash = device.tokenHash.clone();
+            let stillValid = tokio::task::spawn_blocking(move || {
+                loadMobileLinkConfig(&recheckSettings).map(|(cfg, _)| {
+                    cfg.devices
+                        .iter()
+                        .any(|d| d.id == deviceId && d.tokenHash == expectedHash)
+                })
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+            if !stillValid {
+                return self.inbound.jsonError(
+                    StatusCode::UNAUTHORIZED,
+                    "设备未配对或授权已撤销",
+                    acceptLang.as_deref(),
+                );
+            }
+        }
 
         let headerVersion = req
             .headers()
@@ -1727,7 +1780,7 @@ impl NativeLink {
             .get("x-coda-relay-device")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if targetDevice != self.localDeviceId {
+        if targetDevice != self.localDeviceId() {
             return rejectWith(StatusCode::NOT_FOUND, "目标接力设备不匹配");
         }
 
@@ -1774,7 +1827,7 @@ impl NativeLink {
         };
         if req.method() == Method::GET && normPath == "/api/cloud/relay/ping" {
             let settings = self.settings.clone();
-            let devId = self.localDeviceId.clone();
+            let devId = self.localDeviceId().to_owned();
             let cfg = tokio::task::spawn_blocking(move || loadCloudRelayConfig(&settings, &devId))
                 .await
                 .ok()
@@ -1785,7 +1838,7 @@ impl NativeLink {
                 Json(json!({
                     "code": 200,
                     "data": {
-                        "deviceId": self.localDeviceId,
+                        "deviceId": self.localDeviceId(),
                         "name": hostName(),
                         "appVersion": self.appVersion,
                         "primary": cfg.as_ref().is_some_and(|c| c.primaryWorkspace),
@@ -1886,7 +1939,7 @@ impl NativeLink {
         match event {
             RelayEvent::Config { enabled } => {
                 let settings = self.settings.clone();
-                let devId = self.localDeviceId.clone();
+                let devId = self.localDeviceId().to_owned();
                 let primary =
                     tokio::task::spawn_blocking(move || loadCloudRelayConfig(&settings, &devId))
                         .await

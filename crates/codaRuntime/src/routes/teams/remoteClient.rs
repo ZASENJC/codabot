@@ -502,6 +502,7 @@ fn unwrapRpcResult(jsonVal: Value) -> Result<Value> {
         .ok_or_else(|| anyhow!("远端 JSON-RPC 响应缺少 result"))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sendJsonCall(
     client: &reqwest::Client,
     endpoint: &Url,

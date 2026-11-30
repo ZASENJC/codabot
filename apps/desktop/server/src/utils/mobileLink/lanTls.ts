@@ -5,7 +5,7 @@ import type { PeerCertificate } from "node:tls";
 import { chmod, lstat, mkdir, readFile, writeAtomic } from "@coda/file";
 import { generate } from "selfsigned";
 import conf from "@/utils/conf";
-import { isLanTlsAuthorityExpected, requireLanTlsAuthority } from "./lanTlsAuthority";
+import { isLanTlsAuthorityExpected, isLanTlsNativeLinkOwned, requireLanTlsAuthority } from "./lanTlsAuthority";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const httpsLanOriginPattern = /^https:\/\/(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9._-]+(?:\.lan|\.local)?):\d{1,5}$/i;
@@ -211,6 +211,9 @@ export function ensureDeviceLanTls(deviceId: string, forceRotate = false): Promi
   const normalizedDeviceId = deviceId.trim().toLowerCase();
   const serverName = getLanServerName(normalizedDeviceId);
   const task = async (): Promise<DeviceLanTlsCredentials> => {
+    if (isLanTlsNativeLinkOwned()) {
+      throw Object.assign(new Error("桌面局域网 TLS 已由原生宿主接管，禁止经 Bun 回退本地私钥文件"), { status: 503 });
+    }
     if (isLanTlsAuthorityExpected()) {
       const publicCert = await requireLanTlsAuthority().ensureCertificate({
         profile: "relay",

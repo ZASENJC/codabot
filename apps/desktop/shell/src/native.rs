@@ -69,8 +69,6 @@ pub struct Native {
     pub routes: Arc<NativeDispatch>,
     /// 账号、供应商、接力控制与工作区占用的原生入口，包在对话分派外面。
     pub control: Arc<ControlRoutes>,
-    /// 当前代 Bun 的接力代理；账号变化时由原生路由通知它重新核验。
-    pub relayAgent: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
     /// 当前代 Bun 接力控制入口的专用令牌。
     pub relayControl: RelayControlToken,
     pub device: Arc<RwLock<ExecutionDevice>>,
@@ -86,7 +84,7 @@ pub struct Native {
     pub modules: Option<Arc<ModuleRuntime>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
-    /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
+    /// N4-I：桌面缺省由 Rust 单一 owner 持有配对、接力与 LAN TLS 数据面（跨 Bun 重启存活）。
     pub mobileLink: Option<Arc<NativeLink>>,
     /// N3-C 开发期开关：设 `CODA_N3_NATIVE_REGISTRY=1` 时启用原生工具注册、页面控制与对外 MCP 原生来源。
     pub nativeRegistry: bool,
@@ -761,35 +759,26 @@ impl Native {
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
         let upstream = Arc::new(std::sync::OnceLock::new());
         let relayControl = RelayControlToken::default();
-        // N4-I 开发期开关：缺省配对、接力与 LAN TLS 数据面仍走现行路径，正式版忽略该环境变量。
-        let nativeLinkEnabled = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::mobileLink::switchVariable)
-                .is_ok_and(|value| value == "1");
-        let mobileLink = if nativeLinkEnabled {
-            let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
-                .map_err(|err| {
-                    io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code()))
-                })?;
-            let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
-            let hostRelayAgent = account.clone().map(|a| {
-                let agent = RelayAgent::new(a);
-                *relayAgent.lock() = Some(agent.clone());
-                agent
-            });
-            Some(NativeLink::new(NativeLinkConfig {
-                dataDir: roots.data.clone(),
-                appVersion,
-                settings: settings.clone(),
-                account: account.clone(),
-                lanTls: lanTlsManager,
-                relayAgent: hostRelayAgent,
-                upstream: upstream.clone(),
-                device: device.clone(),
-                staticRoot: assets.join("web"),
-            }))
-        } else {
-            None
-        };
+        // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（跨 Bun 重启存活），Bun 侧路径仅为 Android 保留。
+        let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
+            .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
+        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
+        let hostRelayAgent = account.clone().map(|a| {
+            let agent = RelayAgent::new(a);
+            *relayAgent.lock() = Some(agent.clone());
+            agent
+        });
+        let mobileLink = Some(NativeLink::new(NativeLinkConfig {
+            dataDir: roots.data.clone(),
+            appVersion,
+            settings: settings.clone(),
+            account: account.clone(),
+            lanTls: lanTlsManager,
+            relayAgent: hostRelayAgent,
+            upstream: upstream.clone(),
+            device: device.clone(),
+            staticRoot: assets.join("web"),
+        }));
         // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
         // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
         let nativeBot = true;
@@ -945,7 +934,6 @@ impl Native {
         Ok(Self {
             routes,
             control,
-            relayAgent,
             relayControl,
             device,
             settings,

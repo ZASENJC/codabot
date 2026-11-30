@@ -81,6 +81,15 @@ const proxyTokenHeader = "x-coda-vault-proxy-token";
 
 let authority: LanTlsAuthority | undefined;
 let authorityExpected = false;
+let nativeLinkOwned = false;
+
+export function setLanTlsNativeLinkOwned(enabled: boolean) {
+  nativeLinkOwned = enabled;
+}
+
+export function isLanTlsNativeLinkOwned() {
+  return nativeLinkOwned;
+}
 
 function unavailable(code = "LAN_TLS_UNAVAILABLE", status = 503) {
   return Object.assign(new Error("服务暂时不可用，请稍后再试"), { status, code });

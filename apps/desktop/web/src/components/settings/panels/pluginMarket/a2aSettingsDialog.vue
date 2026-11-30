@@ -20,7 +20,7 @@
       <formField v-else-if="hasToken" label="访问令牌">
         <div class="tokenVaultRow">
           <span class="a2aHint">已保存在系统钥匙串（不回显明文）</span>
-          <actionButton variant="secondary" size="small" compactTouch :loading="rotating" :disabled="loading || saving || !loaded" @click="rotate">重新生成令牌</actionButton>
+          <actionButton variant="secondary" size="compact" compactTouch :loading="rotating" :disabled="loading || saving || !loaded" @click="rotate">重新生成令牌</actionButton>
         </div>
       </formField>
       <p class="a2aHint">{{ token ? "访问令牌仅本次展示，关闭弹窗后不再回显；如需更换请重新生成。" : "外部调用需使用访问令牌，仅可操作已授权的工作区。" }}</p>

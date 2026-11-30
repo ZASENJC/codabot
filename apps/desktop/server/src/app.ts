@@ -140,8 +140,8 @@ export async function createApp({
   // 这些 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
   // N4-D：设置与个性化（routes/settings/*、routes/audioTranscription/config.ts）同样已由原生接管，这些文件与 utils/conf、restrictedSettings、personalization 的 Bun 实现为 Android 保留；
   // 桌面上 settings.json 的写入以 Rust 为主，本进程的 conf 变更持有同一把跨进程锁（见 utils/conf）。
-  // N4-I：开发构建设置 CODA_N4_NATIVE_LINK=1 时，6 条 routes/mobileLink/* 与三路入站转发整体由 Rust NativeLink 接管，
-  // 同名 Bun 路由与 utils/mobileLink 运行时为缺省路径与 Android 保留，N1-H/N5-C 清理。
+  // N4-I：桌面端缺省由 Rust NativeLink 接管 6 条 routes/mobileLink/*、2 条接力路由与三路入站转发，
+  // 同名 Bun 路由与 utils/mobileLink 运行时仅为 Android 保留，N1-H/N5-C 清理。
   // N4-E2：FFmpeg 工具进程与下载（routes/ffmpeg/{cancel,download,events,execute,progress,status}）及工作区音频转写
   // （routes/workspaces/audio/{capabilities,transcribe}）8 条路由已由原生接管，同名 Bun 处理器为 Android 保留，N1-H/N5-C 删除。
   // N4-E1：桌面端缺省由 Rust 原生接管 10 条 routes/ai/{generate,models,media/*} 与 routes/usage/daily，

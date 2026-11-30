@@ -473,7 +473,7 @@ enum Route {
     Workbench(workbench::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
-    /// N4-I：配对、同账号接力与设备互联配置（仅 `CODA_N4_NATIVE_LINK=1` 开启时启用）。
+    /// N4-I：配对、同账号接力与设备互联配置（桌面缺省启用）。
     MobileLink(mobileLink::Op),
     /// N4-E2：FFmpeg 工具进程与下载路由（6 条）。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

@@ -95,7 +95,7 @@ struct AccountProxyState {
 
 /// Build the `desktopAccount` + optional `relayAgent` control and proxy `Router` to be `.merge(...)`d
 /// into the shared `OfflineProviderProxy` loopback server.
-/// When `relayAgent` is `None` (e.g. `CODA_N4_NATIVE_LINK=1`), `/_control/relay/*` routes are not exposed to Bun.
+/// When `relayAgent` is `None` (desktop native link default), `/_control/relay/*` routes are not exposed to Bun.
 pub fn router(
     authority: Arc<DesktopAccountAuthority>,
     relayAgent: Option<Arc<RelayAgent>>,
