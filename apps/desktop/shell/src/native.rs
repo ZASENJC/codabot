@@ -840,15 +840,9 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
-        // N4-G3 开发期开关：设 `CODA_N4_NATIVE_TEAMS=1` 时整体接管 19 条团队、A2A 与技能路由；正式版忽略。
-        let nativeTeams = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::teams::switchVariable)
-                .is_ok_and(|value| value == "1");
-        if nativeTeams {
-            settings.enableNativeTeams();
-        }
+        // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由并锁定 `disabledSkills`/`a2a`/`remoteConnections` 单一写者。
+        settings.enableNativeTeams();
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
-            enabled: nativeTeams,
             bundleTools: Some(assets.join("tools")),
             protectedRoots: protected,
             vaultProfile: if cfg!(debug_assertions) {
@@ -1000,6 +994,7 @@ impl Native {
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
             .route("/_control/native/media", post(nativeMediaCall))
+            .route("/_control/native/a2a/verify", post(nativeA2aVerify))
             .route("/_control/native/pageControl", post(nativePageControlCall))
             .route("/_control/native/bot", post(nativeBotCall))
             .route("/_control/native/plugin/manage", post(nativePluginManageCall))
@@ -1165,6 +1160,39 @@ async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMedia
             }
             Json(body).into_response()
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeA2aVerifyInput {
+    bearer: String,
+}
+
+/// 供桌面端 Bun `/a2a` 入站路由核验 Bearer 令牌：仅在 Rust 侧调用 OS 钥匙串常量时间比对，
+/// 存储的 A2A 明文凭据绝不进入 Bun 或日志，成功时只回传 SHA-256 `userId`。
+async fn nativeA2aVerify(
+    State(s): State<Private>,
+    Json(input): Json<NativeA2aVerifyInput>,
+) -> Response {
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let vaultProfile = s.native.control.control().vaultProfile().to_owned();
+    match coda_runtime::routes::teams::verifyIncomingA2aBearer(
+        &s.native.settings,
+        &vaultProfile,
+        &input.bearer,
+    )
+    .await
+    {
+        Ok(Some(userId)) => Json(serde_json::json!({ "ok": true, "userId": userId })).into_response(),
+        Ok(None) => Json(serde_json::json!({ "ok": false })).into_response(),
+        Err(message) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "message": message })),
+        )
+            .into_response(),
     }
 }
 

@@ -68,6 +68,7 @@ impl Op {
 pub trait SettingsBackend: Send + Sync {
     async fn reloadMcp(&self, language: &str) -> Result<(), BackendError>;
     async fn indexMemories(&self, language: &str) -> Result<(), BackendError>;
+    async fn reloadA2a(&self, language: &str) -> Result<(), BackendError>;
 }
 
 /// ACT: 经 Bun 的私有回环入口（`/_control/native/settings/*`）重载 Bun 侧 MCP 服务并触发后台记忆向量补齐。
@@ -142,6 +143,9 @@ impl SettingsBackend for BunSettings {
     }
     async fn indexMemories(&self, language: &str) -> Result<(), BackendError> {
         self.call("indexMemories", language).await
+    }
+    async fn reloadA2a(&self, language: &str) -> Result<(), BackendError> {
+        self.call("reloadA2a", language).await
     }
 }
 

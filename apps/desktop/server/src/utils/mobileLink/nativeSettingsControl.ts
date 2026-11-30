@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import { errorFromCause } from "@/lib/responseFormat";
+import { abortA2aTasks } from "@/agent/a2a/settings";
 import conf from "@/utils/conf";
 import { indexMemories } from "@/utils/memoryVector";
 import { reloadMcpRuntime } from "@/utils/mcp/runtime";
@@ -22,6 +23,8 @@ export default function nativeSettingsControl(token: string) {
         await reloadMcpRuntime();
       } else if (req.params.op === "indexMemories") {
         indexMemories();
+      } else if (req.params.op === "reloadA2a") {
+        abortA2aTasks();
       } else {
         return void res.sendStatus(404);
       }

@@ -203,6 +203,10 @@ if (nativeMediaEnabled) {
   const { attachNativeMediaAuthority } = await import("@coda/server/mediaAuthority");
   attachNativeMediaAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 }
+{
+  const { attachNativeA2aAuthority } = await import("@coda/server/a2aAuthority");
+  attachNativeA2aAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
+}
 if (nativeBotEnabled || nativePluginsEnabled) {
   const { attachNativeBotAuthority, attachNativePluginsAuthority } = await import("@coda/server/botAuthority");
   if (nativeBotEnabled) {

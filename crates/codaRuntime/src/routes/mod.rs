@@ -172,9 +172,8 @@ pub(crate) fn trimmed<'a>(
     bounded(map, key, min, max, true)
 }
 
-/// N4-G3 团队与技能路由运行配置（由桌面外壳注入；正式构建 `enabled` 恒为 `false`）。
+/// N4-G3 团队与技能路由运行配置（由桌面外壳缺省注入）。
 pub struct TeamsConfig {
-    pub enabled: bool,
     pub bundleTools: Option<PathBuf>,
     pub protectedRoots: Vec<PathBuf>,
     pub vaultProfile: String,
@@ -291,8 +290,8 @@ impl Control {
         let _ = self.teamsConfig.set(config);
     }
 
-    pub(crate) fn nativeTeamsEnabled(&self) -> bool {
-        self.teamsConfig.get().is_some_and(|c| c.enabled)
+    pub(crate) fn settings(&self) -> &Arc<SettingsStore> {
+        &self.settings
     }
 
     pub(crate) fn bundleTools(&self) -> Option<&std::path::Path> {
@@ -307,7 +306,7 @@ impl Control {
             .map_or(&[], |c| c.protectedRoots.as_slice())
     }
 
-    pub(crate) fn vaultProfile(&self) -> &str {
+    pub fn vaultProfile(&self) -> &str {
         self.teamsConfig
             .get()
             .map_or("coda", |c| c.vaultProfile.as_str())
@@ -484,9 +483,9 @@ enum Route {
     Audio(audio::Op),
     /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
     Ai(ai::Op),
-    /// N4-G3：团队与 A2A 配置路由（9 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
+    /// N4-G3：团队与 A2A 配置路由（9 条，桌面缺省启用）。
     Teams(teams::Op),
-    /// N4-G3：技能目录与文件管理路由（10 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
+    /// N4-G3：技能目录与文件管理路由（10 条，桌面缺省启用）。
     Skills(skills::Op),
     /// N4-G2：Bot 本体管理路由（14 条，另 4 条由 N1 原生接管并共享注册表）。
     Bot(bot::Op),
@@ -673,11 +672,6 @@ impl ControlRoutes {
     fn lookup(&self, method: &Method, path: &str) -> Option<Route> {
         let route = Route::lookup(method, path)?;
         if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
-            return None;
-        }
-        if matches!(route, Route::Teams(_) | Route::Skills(_))
-            && !self.control.nativeTeamsEnabled()
-        {
             return None;
         }
         if matches!(route, Route::Bot(_)) && !self.control.nativeBot {
