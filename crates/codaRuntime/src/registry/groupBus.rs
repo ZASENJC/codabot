@@ -634,8 +634,10 @@ async fn flushSlotLoop(
             continue;
         }
 
-        // 409 表示成员回合尚未建好或未入队：放回队首 500ms 后重试；其他状态（如 410 已结束）放弃重试。
-        let shouldRetry = resp.status() == axum::http::StatusCode::CONFLICT;
+        // 409 表示成员回合尚未建好或未入队：放回队首 500ms 后重试；其他失败（410/5xx 等）同样放回队首、清 sending 并记日志，
+        // 避免消息丢失导致 waitGroup 永远收不到。
+        let status = resp.status();
+        let shouldRetry = status == axum::http::StatusCode::CONFLICT;
         {
             let mut guard = rooms.lock();
             let Some(room) = guard.get_mut(&group) else {
@@ -647,10 +649,13 @@ async fn flushSlotLoop(
             if slot.slotId != slotId {
                 return;
             }
-            if shouldRetry {
-                slot.inbox.insert(0, nextPost);
-            } else {
+            slot.inbox.insert(0, nextPost);
+            if !shouldRetry {
                 slot.sending = false;
+                eprintln!(
+                    "群聊消息插话未送达（group={group}, member={memberFile}, status={}），已保留在收件箱",
+                    status.as_u16()
+                );
                 return;
             }
         }
