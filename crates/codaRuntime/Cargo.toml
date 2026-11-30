@@ -59,6 +59,8 @@ jsonschema = { version = "0.62", default-features = false }
 # N2-D：v2 插件构建器（解析、AST 扫描、去类型、代码生成）与严格 SemVer 比较。
 oxc = { version = "0.160", default-features = false, features = ["ast_visit", "codegen", "semantic", "transformer"] }
 semver = "1"
+# 二进制文档参考文字抽取（与旧 Bun 版 @firecrawl/anydoc 同源，纯 Rust、无 C 依赖）。
+anydoc = "0.2.5"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 coda-core = { path = "../codaCore", features = ["supervisor"] }
