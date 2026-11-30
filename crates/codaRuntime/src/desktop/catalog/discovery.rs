@@ -16,6 +16,8 @@ pub(super) struct Discovered {
     pub native: Vec<ReadyPlugin>,
     /// `workspace` 已由原生 v2 插件宿主接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
     pub nativeWorkspace: bool,
+    /// `mediaGeneration` 由 N3-D 原生媒体注册表接管（仅 N4-E1 开启且未由 v2 插件接管时）。
+    pub nativeMedia: bool,
 }
 impl Discovered {
     /// 实例标识与代号，供逐次授权时核对该代实例仍然有效。
@@ -83,6 +85,7 @@ impl Discovery {
             plugins: BTreeMap::new(),
             native: Vec::new(),
             nativeWorkspace: false,
+            nativeMedia: false,
         };
         if self.profile.chatOnly() {
             return Ok(result);
@@ -108,6 +111,26 @@ impl Discovery {
                 };
                 result.catalog.plugins.insert(item.id, state);
             }
+        }
+        if self.binding["nativeRegistry"] == true
+            && !owned.contains("mediaGeneration")
+            && crate::media::defaultNativeMedia().is_some()
+            && crate::registry::media::isMediaPluginEnabled(
+                &self.roots.data,
+                self.roots.bundle.as_deref(),
+                &conf,
+            )
+        {
+            owned.insert("mediaGeneration".into());
+            result.nativeMedia = true;
+            result.catalog.plugins.insert(
+                "mediaGeneration".into(),
+                PluginState::Ready {
+                    prompt: String::new(),
+                    readOnly: false,
+                    builtin: true,
+                },
+            );
         }
         // 尚未收到过目录的一代视为未连接，不等握手。
         let Some(generation) = self.bridge.current().filter(|g| g.catalog().is_some()) else {
@@ -181,7 +204,8 @@ impl Discovery {
             .await?;
         for item in candidates.tools() {
             if self.binding["nativeRegistry"] == true
-                && crate::registry::tools::isNativeOwnedHostTool(item.descriptor.name.as_str())
+                && (crate::registry::tools::isNativeOwnedHostTool(item.descriptor.name.as_str())
+                    || crate::tools::collabBridgeTool(item.descriptor.name.as_str()))
             {
                 continue;
             }
@@ -192,6 +216,9 @@ impl Discovery {
                 );
             }
             let source = if let Some(id) = item.origin.strip_prefix("plugin:") {
+                if owned.contains(id) {
+                    continue;
+                }
                 ensure!(
                     !nativePluginsActive,
                     "桌面插件已由原生宿主接管，拒绝经工具桥提供插件工具"

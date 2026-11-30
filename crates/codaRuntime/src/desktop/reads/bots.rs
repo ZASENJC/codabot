@@ -301,19 +301,20 @@ fn buildListCards(
         };
         let groupRunning = !paired
             && !reg["bots"][file]["members"].is_array()
-            && reg["bots"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .any(|(group, meta)| {
-                    strings(&meta["members"]).any(|m| m == file)
-                        && host
-                            .active(
-                                home,
-                                &format!("groups/{}/{file}", group.trim_end_matches(".jsonl")),
-                            )
-                            .is_some()
-                });
+            && (host.groupBus().isMemberInGroupRun(home, file)
+                || reg["bots"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .any(|(group, meta)| {
+                        strings(&meta["members"]).any(|m| m == file)
+                            && host
+                                .active(
+                                    home,
+                                    &format!("groups/{}/{file}", group.trim_end_matches(".jsonl")),
+                                )
+                                .is_some()
+                    }));
         let mut card = json!({"file":file,"storeId":storeId(file),"name":name,"preview":preview,"modified":modified.as_deref().unwrap_or("1970-01-01T00:00:00.000Z"),"running":running||groupRunning,"timers":[]});
         metadata(&mut card, &reg["bots"][file], paired, workbench, &names);
         bots.push(card);

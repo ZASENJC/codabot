@@ -194,12 +194,37 @@ impl NativeMcpSource {
             }
         }
 
-        // 3. 原生文件工具（仅在 workspace 未被 v2 插件接管时登记）与原生宿主工具（`runtimeInfo`、`workspaceFiles`、`runTeam`）。
+        // 3. 原生文件工具（仅在 workspace 未被 v2 插件接管时登记）、原生媒体工具（仅 N4-E1 开启且未由 v2 插件接管时）与原生宿主工具。
         if !nativeWorkspace {
             for raw in mode.descriptors() {
                 catalog
                     .tools
                     .push(registrationFromRaw(Source::Plugin("workspace".into()), &raw)?);
+            }
+        }
+        if !owned.contains("mediaGeneration")
+            && crate::media::defaultNativeMedia().is_some()
+            && crate::registry::media::isMediaPluginEnabled(
+                &self.data,
+                self.bundleTools.as_deref(),
+                &conf,
+            )
+        {
+            owned.insert("mediaGeneration".into());
+            catalog.plugins.insert(
+                "mediaGeneration".into(),
+                PluginState::Ready {
+                    prompt: String::new(),
+                    readOnly: false,
+                    builtin: true,
+                },
+            );
+            let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
+            for raw in crate::registry::media::mediaDescriptors(perms) {
+                catalog.tools.push(registrationFromRaw(
+                    Source::Plugin("mediaGeneration".into()),
+                    &raw,
+                )?);
             }
         }
         catalog
@@ -601,6 +626,71 @@ impl NativeMcpSource {
                     serde_json::to_value(redactResult(parsed)).map_err(|e| e.to_string())
                 }
             }
+            "listAppOperations" => {
+                let obj = args.as_object().ok_or("参数必须是对象")?;
+                for key in obj.keys() {
+                    if key != "name" {
+                        return Err(format!("不支持的参数：{key}"));
+                    }
+                }
+                let filter = obj.get("name").and_then(Value::as_str);
+                Ok(crate::registry::operations::listAppOperationsResult(filter))
+            }
+            "appOperation" => {
+                let obj = args.as_object().ok_or("参数必须是对象")?;
+                for key in obj.keys() {
+                    if !matches!(key.as_str(), "name" | "parameters") {
+                        return Err(format!("不支持的参数：{key}"));
+                    }
+                }
+                let opName = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少参数 name")?;
+                let opParams = obj
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let Some(router) = self.desktop.operationRouter() else {
+                    return self
+                        .executeViaBridge(tool, workbench, &target, args, &context, &cancel)
+                        .await;
+                };
+                let needsDir = matches!(
+                    opName,
+                    "listAgentSessions"
+                        | "createAgentSession"
+                        | "getAgentSession"
+                        | "renameAgentSession"
+                );
+                let (agentDirectory, lease) = if needsDir {
+                    let resolved = self.resolveTarget(&target, true)?;
+                    let dir = resolved.directory.expect("requireDirectory");
+                    Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
+                        .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    (
+                        Some(dir.to_string_lossy().into_owned()),
+                        resolved.leaseClient,
+                    )
+                } else {
+                    (None, None)
+                };
+                crate::registry::operations::executeAppOperation(
+                    &router,
+                    &self.pageControl,
+                    opName,
+                    opParams,
+                    agentDirectory,
+                    crate::dispatch::RequestSource::Local,
+                    true,
+                    false,
+                    lease.as_deref(),
+                    &cancel,
+                )
+                .await
+                .map_err(|e| e.to_string())
+            }
             "runTeam" => {
                 let resolved = self.resolveTarget(&target, true)?;
                 let dir = resolved.directory.expect("requireDirectory");
@@ -689,6 +779,33 @@ impl NativeMcpSource {
                     return self
                         .executeNativePlugin(runtime, plugin, name, &dir, resolved.leaseClient, args, &context, &cancel)
                         .await;
+                }
+                if tool.source == Source::Plugin("mediaGeneration".into())
+                    && let Some(tasks) = crate::media::defaultNativeMedia()
+                {
+                    let resolved = self.resolveTarget(&target, true)?;
+                    let dir = resolved.directory.expect("requireDirectory");
+                    if !matches!(
+                        name,
+                        "listMediaModels"
+                            | "getMediaStatus"
+                            | "getMusicStatus"
+                            | "getMusicConnection"
+                            | "listMusicWorks"
+                            | "getMusicUpload"
+                    ) {
+                        Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
+                            .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    }
+                    let conf = crate::desktop::readJson(&self.data, "settings.json")
+                        .unwrap_or_else(|_| json!({}));
+                    let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
+                    let out = crate::registry::media::executeMediaTool(
+                        &tasks, &dir, false, true, perms, name, &args, &cancel,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    return serde_json::to_value(redactResult(out)).map_err(|e| e.to_string());
                 }
                 self.executeViaBridge(tool, workbench, &target, args, &context, &cancel)
                     .await

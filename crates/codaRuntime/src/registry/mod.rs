@@ -4,8 +4,13 @@
 //! 产品缺省路径保持不变。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+pub mod collab;
 pub mod control;
+pub mod groupBus;
 pub mod mcpSource;
+pub mod media;
+pub mod operations;
+pub mod otherMemory;
 pub mod skills;
 pub mod teams;
 pub mod tools;

@@ -562,6 +562,9 @@ impl Execution {
                 checkWorkbench: Some(checkWorkbench),
                 pinnedWorkPage: mcpPinned,
                 accountScope,
+                host: Some(self.host.clone()),
+                source: ctx.source.clone(),
+                lease: ctx.lease.clone(),
             },
             &signals.cancelled,
         )
@@ -681,6 +684,16 @@ impl Execution {
 }
 #[async_trait]
 impl TurnExecution for Execution {
+    async fn append(&self, text: &str) -> Result<(), TurnError> {
+        let steering = self
+            .steering()
+            .ok_or_else(|| TurnError::new(StatusCode::CONFLICT, "内核正在准备本轮会话，请稍后再发"))?;
+        steering.accept(text, text.to_owned()).await?;
+        if self.host.pageControl.is_some() && self.host.groupBus().hasRoom(&self.file) {
+            self.host.groupBus().deliverOwnerMessage(&self.file, text, None);
+        }
+        Ok(())
+    }
     fn steering(&self) -> Option<Arc<crate::steering::Steering>> {
         self.handles.lock().as_ref().map(|h| h.steering.clone())
     }
