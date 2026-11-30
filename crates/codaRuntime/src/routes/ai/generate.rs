@@ -157,21 +157,23 @@ async fn readReferences(directory: &Path, refs: &[Value]) -> Result<Vec<Resolved
                         .await
                         .map_err(|_| super::super::unavailable())??;
                 let decoded = match kind {
-                    docExtract::FileKind::PlainText => docExtract::decodeTextBytes(relPath, &bytes)
+                    docExtract::FileKind::PlainText => docExtract::decodeTextBytes(&bytes)
                         .map_err(|e| TurnError::new(e.status, e.message))?,
                     docExtract::FileKind::Document(format) => {
-                        docExtract::extractDocumentText(relPath, bytes, format)
+                        let extracted = docExtract::extractDocumentText(relPath, bytes, format)
                             .await
-                            .map_err(|e| TurnError::new(e.status, e.message))?
+                            .map_err(|e| TurnError::new(e.status, e.message))?;
+                        totalExtractedTextBytes =
+                            totalExtractedTextBytes.saturating_add(extracted.len());
+                        if totalExtractedTextBytes > docExtract::maxTotalExtractedTextBytes {
+                            return Err(TurnError::bad(&format!(
+                                "读取文档 {relPath} 失败：参考文档累计提取文本超过安全长度上限"
+                            ))
+                            .into());
+                        }
+                        extracted
                     }
                 };
-                totalExtractedTextBytes = totalExtractedTextBytes.saturating_add(decoded.len());
-                if totalExtractedTextBytes > docExtract::maxTotalExtractedTextBytes {
-                    return Err(TurnError::bad(&format!(
-                        "读取文档 {relPath} 失败：参考文档累计提取文本超过安全长度上限"
-                    ))
-                    .into());
-                }
                 out.push(ResolvedRef::Text(format!("参考文档：{relPath}\n{decoded}")));
             }
             Some("IMAGE") => {
