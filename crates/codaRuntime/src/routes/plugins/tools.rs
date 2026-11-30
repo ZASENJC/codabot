@@ -409,8 +409,8 @@ fn collectInstalledTools(
                         let msg = err.turnError().message.clone();
                         list.push(ListedTool {
                             name: name.clone(),
-                            json: fallbackToolJson(&name, &msg, enabledFlag, builtin),
-                            enabled: enabledFlag,
+                            json: fallbackToolJson(&name, &msg, false, builtin),
+                            enabled: false,
                             loadError: msg,
                             components: Vec::new(),
                             configComponent: false,
