@@ -11,7 +11,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 mod export;
 mod ext;
-mod manifest;
+pub(crate) mod manifest;
 mod nodes;
 mod tools;
 

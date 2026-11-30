@@ -1840,6 +1840,253 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct BundledUmdEntry {
+    hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+}
+
+/// 启动同步随包单文件 UMD 插件（节点 / 扩展），对齐旧 `initializeBundled.ts`：
+/// - 尊重 `<name>.removed` 与 `<name>.disabled` 标记；
+/// - 仅更新缺失或与上次随包哈希一致的文件；有用户修改时仅当随包版本严格更高才覆盖；
+/// - 无法解析元数据的旧/损坏文件先备份为 `<文件名>.<哈希>.invalid` 再替换。
+fn syncBundledUmdFiles(
+    targetDir: &Path,
+    sourceDir: Option<&Path>,
+    revision: Option<&str>,
+    validName: fn(&str) -> bool,
+    parseVersion: fn(&str, &str) -> Option<String>,
+) {
+    let Some(sourceDir) = sourceDir else {
+        return;
+    };
+    if !sourceDir.exists() {
+        return;
+    }
+    let Ok(sourceCanonical) = dunce::canonicalize(sourceDir) else {
+        return;
+    };
+    if fs::create_dir_all(targetDir).is_err() {
+        return;
+    }
+    if fs::symlink_metadata(targetDir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return;
+    }
+    let Ok(targetCanonical) = dunce::canonicalize(targetDir) else {
+        return;
+    };
+    if sourceCanonical.starts_with(&targetCanonical) {
+        return;
+    }
+    let statePath = targetCanonical.join("bundled.json");
+    let mut state: BTreeMap<String, BundledUmdEntry> = fs::read(&statePath)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut dirty = false;
+
+    let Ok(entries) = fs::read_dir(&sourceCanonical) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(fileType) = entry.file_type() else {
+            continue;
+        };
+        if !fileType.is_file() {
+            continue;
+        }
+        let fileName = entry.file_name().to_string_lossy().into_owned();
+        let Some(name) = fileName.strip_suffix(".umd.js") else {
+            continue;
+        };
+        if !validName(name) {
+            continue;
+        }
+        if fs::symlink_metadata(targetCanonical.join(format!("{name}.removed"))).is_ok() {
+            continue;
+        }
+        let destPath = targetCanonical.join(&fileName);
+        let existingMeta = fs::symlink_metadata(&destPath).ok();
+        if let Some(meta) = &existingMeta
+            && !meta.is_file()
+        {
+            continue;
+        }
+        let Ok(sourceBytes) = fs::read(&path) else {
+            continue;
+        };
+        let sourceHash = sha256Hex(&sourceBytes);
+        if existingMeta.is_some() {
+            let Ok(prevBytes) = fs::read(&destPath) else {
+                continue;
+            };
+            let prevHash = sha256Hex(&prevBytes);
+            if prevHash == sourceHash {
+                let recorded = state.get(name);
+                if recorded.map(|e| e.hash.as_str()) != Some(sourceHash.as_str())
+                    || recorded.and_then(|e| e.revision.as_deref()) != revision
+                {
+                    state.insert(
+                        name.to_owned(),
+                        BundledUmdEntry {
+                            hash: sourceHash,
+                            revision: revision.map(str::to_owned),
+                        },
+                    );
+                    dirty = true;
+                }
+                continue;
+            }
+            let unmodifiedBundled =
+                state.get(name).map(|e| e.hash.as_str()) == Some(prevHash.as_str());
+            if !unmodifiedBundled {
+                let prevVer = std::str::from_utf8(&prevBytes)
+                    .ok()
+                    .and_then(|src| parseVersion(src, name))
+                    .and_then(|ver| parseStrictSemver(&ver).ok());
+                let nextVer = std::str::from_utf8(&sourceBytes)
+                    .ok()
+                    .and_then(|src| parseVersion(src, name))
+                    .and_then(|ver| parseStrictSemver(&ver).ok());
+                match (prevVer, nextVer) {
+                    (Some(pv), Some(nv)) if nv <= pv => continue,
+                    (Some(_), None) => continue,
+                    (None, _) => {
+                        let backupPath =
+                            targetCanonical.join(format!("{fileName}.{prevHash}.invalid"));
+                        if !backupPath.exists() {
+                            let _ = writeAtomicFile(&backupPath, &prevBytes);
+                        }
+                    }
+                    (Some(_), Some(_)) => {}
+                }
+            }
+        }
+        if writeAtomicFile(&destPath, &sourceBytes).is_ok() {
+            state.insert(
+                name.to_owned(),
+                BundledUmdEntry {
+                    hash: sourceHash,
+                    revision: revision.map(str::to_owned),
+                },
+            );
+            dirty = true;
+        }
+    }
+    if dirty && let Ok(bytes) = serde_json::to_vec_pretty(&state) {
+        let _ = writeAtomicFile(&statePath, &bytes);
+    }
+}
+
+/// 启动同步随包内置画布节点（`<data>/nodes`）。
+pub fn syncBundledNodes(targetDir: &Path, sourceDir: Option<&Path>, revision: Option<&str>) {
+    syncBundledUmdFiles(
+        targetDir,
+        sourceDir,
+        revision,
+        crate::routes::plugins::manifest::validCamelName,
+        crate::routes::plugins::manifest::parseNodeVersion,
+    );
+}
+
+/// 启动同步随包内置文件扩展（`<data>/ext`）。
+pub fn syncBundledExt(targetDir: &Path, sourceDir: Option<&Path>, revision: Option<&str>) {
+    syncBundledUmdFiles(
+        targetDir,
+        sourceDir,
+        revision,
+        crate::routes::plugins::manifest::validExtName,
+        crate::routes::plugins::manifest::parseExtVersion,
+    );
+}
+
+fn copyDirNoOverwrite(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let fileType = entry.file_type()?;
+        if fileType.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if fileType.is_dir() {
+            copyDirNoOverwrite(&entry.path(), &target)?;
+        } else if fileType.is_file() {
+            if fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            let bytes = fs::read(entry.path())?;
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(file) => file,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            };
+            use std::io::Write;
+            file.write_all(&bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// 启动同步随包目录型资源（技能 `<data>/skills` 与团队 `<data>/agents`），对齐旧 `initializePlugins.ts`：
+/// 仅在缺少 `initialized` 标记时做首次复制，不覆盖已有文件，保留用户后续一切修改与删除。
+pub fn syncBundledDirectories(targetDir: &Path, sourceDir: Option<&Path>) {
+    let Some(sourceDir) = sourceDir else {
+        return;
+    };
+    let marker = targetDir.join("initialized");
+    if fs::symlink_metadata(&marker).is_ok() {
+        return;
+    }
+    if !sourceDir.exists() {
+        return;
+    }
+    let Ok(sourceCanonical) = dunce::canonicalize(sourceDir) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&sourceCanonical) else {
+        return;
+    };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            dirs.push(entry);
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+    if fs::create_dir_all(targetDir).is_err() {
+        return;
+    }
+    if fs::symlink_metadata(targetDir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return;
+    }
+    let Ok(targetCanonical) = dunce::canonicalize(targetDir) else {
+        return;
+    };
+    if sourceCanonical.starts_with(&targetCanonical) {
+        return;
+    }
+    for entry in dirs {
+        let dest = targetCanonical.join(entry.file_name());
+        if copyDirNoOverwrite(&entry.path(), &dest).is_err() {
+            return;
+        }
+    }
+    let markerPath = targetCanonical.join("initialized");
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(markerPath);
+}
+
 // ---------------------------------------------------------------------------
 // 安全 ZIP / TAR 打包与解包原语
 // ---------------------------------------------------------------------------

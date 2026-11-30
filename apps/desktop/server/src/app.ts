@@ -47,15 +47,15 @@ export async function createApp({
   const { default: conf } = await import("@/utils/conf");
   setLocaleFallback(() => normalizeLocale((conf.get("settings", {}).ui as { language?: unknown } | undefined)?.language)
     ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
-  if (dataDirectory && (toolsRoot || nodesRoot || extRoot)) {
+  // N2-E / N5-B 前置：桌面端（存在 nativeRoutes）的内置工具（toolsV2）、节点、扩展、技能与团队随包同步已全部由 Rust 宿主启动时执行，
+  // 此处 Bun 侧同步仅保留给 Android（不传 nativeRoutes）。
+  if (!nativeRoutes && dataDirectory && (toolsRoot || nodesRoot || extRoot)) {
     const [{ default: initializeBundled }, { optionalBundledTools, retiredBundledTools }, { parseToolMetadata }, { parseExtMetadata, parseNodeMetadata }] = await Promise.all([
       import("@/utils/plugins/initializeBundled"), import("@/utils/plugins/tools"), import("@coda/tools-scaffold/runtime"), import("@coda/server-kit/plugins"),
     ]);
     const revision = pluginRevision;
     await Promise.all([
-      // N2-E：桌面端（存在 nativeRoutes）已切为 Rust 原生 v2 宿主（syncBundledV2 同步 <data>/toolsV2）并停用 v1，
-      // 此处 v1 tools 初始化仅保留给 Android，N1-H/N5-C 删除。
-      !nativeRoutes && toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
+      toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
         suffix: ".tool.js", version: (source, name) => parseToolMetadata(source, name).version, revision, disabledOnFirstInstall: ["fishPet"], skipDefaultInstall: [...optionalBundledTools], retiredBundled: [...retiredBundledTools] }),
       nodesRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "nodes"), sourceDirectory: nodesRoot, pattern: /^[a-z][a-zA-Z0-9]*\.umd\.js$/,
         suffix: ".umd.js", version: (source, name) => parseNodeMetadata(source, name).version, revision }),
@@ -63,9 +63,9 @@ export async function createApp({
         suffix: ".umd.js", version: (source, name) => parseExtMetadata(source, name).version, revision }),
     ]);
   }
-  // ACT: 技能和团队只补首次安装，保留用户修改。
-  if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
-  if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
+  // ACT: 技能和团队只补首次安装，保留用户修改（桌面端已由 Rust 宿主同步，此处仅为 Android 保留）。
+  if (!nativeRoutes && dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
+  if (!nativeRoutes && dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
   // N2-E：桌面端已由 Rust ModuleRuntime 接管受限 v2 模块并停用旧 unrestricted 模块，此初始化仅保留给 Android。
   if (!nativeRoutes && dataDirectory && modulesRoot) {
     const { initialize } = await import("@/utils/modules");
