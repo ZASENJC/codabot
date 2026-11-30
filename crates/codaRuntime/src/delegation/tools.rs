@@ -177,10 +177,22 @@ impl Delegation {
         if self.child.is_some() {
             items.push(descriptor(
                 "report",
-                "向父会话上报",
-                "Report progress or conclusions from this turn to the parent conversation.",
-                object(json!({"content": text(16000)}), &["content"]),
-                vec![],
+                "上报父 Agent",
+                "Send important progress or the final conclusion of the current subtask to the parent Agent. The report enters the parent's context; it does not replace direct conversation with the user and does not wake an idle parent Agent.",
+                object(
+                    json!({
+                        "content": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 16000,
+                            "description": "Conclusion, progress or issue needing coordination to report to the parent Agent"
+                        }
+                    }),
+                    &["content"],
+                ),
+                vec![
+                    "When the delegated task is done or something needs the parent Agent's coordination, use report to send the actual conclusion, changes, verification status and unfinished items.".into(),
+                ],
             ));
         }
         items

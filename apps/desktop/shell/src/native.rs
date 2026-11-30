@@ -90,6 +90,7 @@ pub struct Native {
     pub mobileLink: Option<Arc<NativeLink>>,
     /// N3-C 开发期开关：设 `CODA_N3_NATIVE_REGISTRY=1` 时启用原生工具注册、页面控制与对外 MCP 原生来源。
     pub nativeRegistry: bool,
+    pub pageControl: Option<Arc<coda_runtime::registry::control::PageControl>>,
     /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
     pub nativeMedia: bool,
     pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
@@ -801,7 +802,7 @@ impl Native {
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
         if nativeMedia {
-            coda_runtime::media::service::installDefaultMediaTasks(mediaService.clone());
+            coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
         }
         let controlCore = Control::new(
             roots.data.clone(),
@@ -864,8 +865,8 @@ impl Native {
                 "coda".into()
             },
         });
-        if let Some(control) = pageControl {
-            controlCore.setMcpControl(control);
+        if let Some(ref control) = pageControl {
+            controlCore.setMcpControl(control.clone());
         }
         if let Some(ref b) = browser {
             controlCore.setBrowser(b.clone());
@@ -903,6 +904,7 @@ impl Native {
             rt
         });
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
+        desktopHost.setOperationRouter(control.clone(), upstream.clone());
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
         }
@@ -971,6 +973,7 @@ impl Native {
             modules,
             mobileLink,
             nativeRegistry,
+            pageControl,
             nativeMedia,
             mediaService,
             nativeBot,
@@ -1006,6 +1009,7 @@ impl Native {
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
             .route("/_control/native/media", post(nativeMediaCall))
+            .route("/_control/native/pageControl", post(nativePageControlCall))
             .route("/_control/native/bot", post(nativeBotCall))
             .route("/_control/native/plugin/manage", post(nativePluginManageCall))
             .route("/_control/settings/mutate", post(mutateSettings))
@@ -1136,6 +1140,76 @@ async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMedia
             }
             Json(body).into_response()
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativePageControlInput {
+    action: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    directory: Option<String>,
+    #[serde(default)]
+    connectionId: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    args: serde_json::Value,
+}
+
+/// N3-C P2 ①：当 `CODA_N3_NATIVE_REGISTRY=1` 时，Bun 侧 A2A 与插件构建器经此私有入口转调原生 `PageControl`。
+async fn nativePageControlCall(
+    State(s): State<Private>,
+    Json(input): Json<NativePageControlInput>,
+) -> Response {
+    let Some(pageControl) = s.native.pageControl.as_ref().filter(|_| s.native.nativeRegistry) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let result: Result<serde_json::Value, String> = match input.action.as_str() {
+        "listConnections" => Ok(serde_json::Value::Array(pageControl.listConnections())),
+        "getConnection" => pageControl
+            .getConnection(input.id.as_deref(), input.directory.as_deref())
+            .map(|opt| {
+                opt.map(|c| {
+                    serde_json::json!({
+                        "id": c.id,
+                        "state": c.state,
+                    })
+                })
+                .unwrap_or(serde_json::Value::Null)
+            }),
+        "callControl" => {
+            let Some(connectionId) = input.connectionId.as_deref() else {
+                return Json(serde_json::json!({ "ok": false, "message": "缺少 connectionId" }))
+                    .into_response();
+            };
+            let Some(name) = input.name.as_deref() else {
+                return Json(serde_json::json!({ "ok": false, "message": "缺少 name" }))
+                    .into_response();
+            };
+            pageControl
+                .callControlSimple(
+                    connectionId,
+                    name,
+                    if input.args.is_null() {
+                        serde_json::json!({})
+                    } else {
+                        input.args
+                    },
+                    input.directory.as_deref(),
+                )
+                .await
+        }
+        other => Err(format!("不支持的页面控制动作：{other}")),
+    };
+    match result {
+        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
+        Err(message) => Json(serde_json::json!({ "ok": false, "message": message })).into_response(),
     }
 }
 

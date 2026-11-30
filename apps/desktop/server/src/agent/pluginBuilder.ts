@@ -23,6 +23,7 @@ import {
 import conf from "@/utils/conf";
 import { assertNotBuiltinPlugin, listBuiltinPluginNames } from "@/utils/plugins/builtins";
 import { callControl, listConnections } from "@/utils/mcp/control";
+import { isNativePageControlEnabled, nativeCallControl, nativeListConnections } from "@/utils/mcp/pageControlAuthority";
 import { redactSecrets } from "@/utils/mcp/operations";
 import { installSkill, installTool, requireNewerVersion, skillZip } from "@/utils/plugins/install";
 import {
@@ -314,9 +315,21 @@ async function assertCustomPluginName(name: string, kind: PluginBuilderKind): Pr
 
 async function notifyUiRefresh(type: "tool" | "skill", name: string, signal?: AbortSignal): Promise<string[]> {
   const refreshErrors: string[] = [];
-  for (const connection of listConnections()) {
+  const effectiveSignal = signal ?? new AbortController().signal;
+  const useNativePageControl = isNativePageControlEnabled();
+  const connections = useNativePageControl
+    ? await nativeListConnections(effectiveSignal).catch(error => {
+      refreshErrors.push(error instanceof Error ? error.message : String(error));
+      return [];
+    })
+    : listConnections();
+  for (const connection of connections) {
     try {
-      await callControl(connection.id, "refreshResources", { type, name }, signal ?? new AbortController().signal);
+      if (useNativePageControl) {
+        await nativeCallControl(connection.id, "refreshResources", { type, name }, effectiveSignal);
+      } else {
+        await callControl(connection.id, "refreshResources", { type, name }, effectiveSignal);
+      }
     } catch (error) {
       refreshErrors.push(error instanceof Error ? error.message : String(error));
     }

@@ -46,6 +46,13 @@ use std::{
 use uuid::Uuid;
 
 type Runs = Arc<Mutex<HashMap<(PathBuf, String), Weak<Execution>>>>;
+
+#[derive(Clone)]
+pub(crate) struct OperationRouter {
+    pub control: Arc<crate::routes::ControlRoutes>,
+    pub upstream: Arc<std::sync::OnceLock<coda_core::gateway::GatewayUpstream>>,
+}
+
 #[derive(Clone)]
 pub struct DesktopHost {
     data: PathBuf,
@@ -63,6 +70,9 @@ pub struct DesktopHost {
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
+    groupBus: Arc<crate::registry::groupBus::GroupBus>,
+    dispatch: Arc<std::sync::OnceLock<Weak<NativeDispatch>>>,
+    operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
 }
@@ -72,6 +82,36 @@ impl DesktopHost {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
+    }
+
+    /// 注入控制路由与受控上游，供原生 `appOperation` 对已原生路由零 HTTP 直调、对未启开关路由走受控回环转发。
+    pub fn setOperationRouter(
+        &self,
+        control: Arc<crate::routes::ControlRoutes>,
+        upstream: Arc<std::sync::OnceLock<coda_core::gateway::GatewayUpstream>>,
+    ) {
+        let _ = self
+            .operationRouter
+            .set(OperationRouter { control, upstream });
+    }
+
+    pub(crate) fn operationRouter(&self) -> Option<OperationRouter> {
+        self.operationRouter.get().cloned()
+    }
+
+    pub fn groupBus(&self) -> &Arc<crate::registry::groupBus::GroupBus> {
+        &self.groupBus
+    }
+
+    pub(crate) fn weakDispatch(&self) -> Weak<NativeDispatch> {
+        self.dispatch
+            .get()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn dispatch(&self) -> Option<Arc<NativeDispatch>> {
+        self.dispatch.get().and_then(Weak::upgrade)
     }
 
     pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
@@ -141,6 +181,9 @@ pub fn routesWithRegistry(
         plugins,
         pageControl,
         botRegistry,
+        groupBus: crate::registry::groupBus::GroupBus::new(),
+        dispatch: Arc::new(std::sync::OnceLock::new()),
+        operationRouter: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),
@@ -157,6 +200,7 @@ pub fn routesWithRegistry(
             .withManagement(host.clone())
             .withReads(host.clone()),
     );
+    let _ = host.dispatch.set(Arc::downgrade(&dispatch));
     Ok((dispatch, host))
 }
 
@@ -309,6 +353,9 @@ impl DesktopHost {
         self.active(home, file).is_some()
     }
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
+        if self.groupBus.isMemberInGroupRun(home, file) {
+            return true;
+        }
         let stem = file.strip_suffix(".jsonl").unwrap_or(file);
         let groupPrefix = format!("groups/{stem}/");
         let memberSuffix = format!("/{file}");
@@ -404,6 +451,50 @@ impl DesktopHost {
                 json!({"type":"session_info","name":"受限设备对话"}),
             ];
             match dir.create(file, None, &rows) {
+                Ok(_) => {}
+                Err(KernelError("EEXIST")) => {}
+                Err(e) => return Err(turnError(e)),
+            }
+        }
+        Ok(relative)
+    }
+    pub(crate) fn ensureGroupThreadSync(
+        &self,
+        home: &Path,
+        groupFile: &str,
+        groupName: &str,
+        memberFile: &str,
+    ) -> Result<String, TurnError> {
+        if !crate::routes::bot::registry::isValidBotFile(groupFile)
+            || !crate::routes::bot::registry::isValidBotFile(memberFile)
+        {
+            return Err(TurnError::bad("群或成员标识无效"));
+        }
+        let stem = groupFile
+            .strip_suffix(".jsonl")
+            .ok_or_else(|| TurnError::bad("群标识无效"))?;
+        let relative = format!("groups/{stem}/{memberFile}");
+        let full = home.join(".agent").join("sessions").join(&relative);
+        if !full.is_file() {
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).map_err(turnError)?;
+            }
+            let client = &self.sessionClient;
+            Leases::open(home, client)
+                .and_then(|l| l.claim())
+                .map_err(turnError)?;
+            let dir = HistoryDirectory::open(
+                home.to_str()
+                    .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+                &format!(".agent/sessions/groups/{stem}"),
+                client,
+            )
+            .map_err(turnError)?;
+            let rows = [
+                json!({"type":"custom","customType":"codaGroupThread","data":{"group":groupFile,"member":memberFile}}),
+                json!({"type":"session_info","name":format!("群聊「{groupName}」")}),
+            ];
+            match dir.create(memberFile, None, &rows) {
                 Ok(_) => {}
                 Err(KernelError("EEXIST")) => {}
                 Err(e) => return Err(turnError(e)),

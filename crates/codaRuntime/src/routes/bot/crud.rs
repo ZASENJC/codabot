@@ -116,7 +116,7 @@ fn optBotFileArray(
     }
 }
 
-fn parseCharacterCardViaPolicy(
+pub(crate) fn parseCharacterCardViaPolicy(
     bytes: &[u8],
     fileName: &str,
 ) -> Result<ParsedCharacterCard, TurnError> {

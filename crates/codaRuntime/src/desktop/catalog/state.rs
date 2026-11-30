@@ -117,23 +117,11 @@ impl Roots {
             &self.protected,
             bot,
         )?;
-        let readonlyOperations = [
-            "listNodes",
-            "listTools",
-            "listSkills",
-            "listSkillFiles",
-            "readSkillFile",
-            "listTeams",
-            "readTeam",
-            "listAssets",
-            "readAsset",
-            "readDailyUsage",
-            "listAgentSessions",
-            "getAgentSession",
-        ]
-        .map(str::to_owned)
-        .into_iter()
-        .collect();
+        let readonlyOperations = crate::registry::operations::appOperations()
+            .iter()
+            .filter(|op| op.readOnly)
+            .map(|op| op.name.clone())
+            .collect();
         Ok(TrustedReviewContext {
             mode,
             workspace: Some(cwd.to_str().context("工作目录无效")?.into()),

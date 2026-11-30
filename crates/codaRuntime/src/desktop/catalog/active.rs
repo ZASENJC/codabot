@@ -217,7 +217,9 @@ impl Live {
                 "记忆已停用"
             );
         }
-        if let Some(check) = &self.checkWorkbench {
+        if let Some(check) = &self.checkWorkbench
+            && !self.executors.contains_key(name)
+        {
             if name == "openInHarness" {
                 ensure!(check()? == Workbench::Enabled, "工作台已关闭或尚未下载");
             } else if matches!(
@@ -329,10 +331,7 @@ impl ApprovalHost for Live {
         let (revision, bridge) = {
             let guard = self.active.read();
             let a = guard.as_ref().context("目录已撤回")?;
-            (
-                a.snapshot.revision,
-                a.bridge.clone().context("缺少媒体目录执行器")?,
-            )
+            (a.snapshot.revision, a.bridge.clone())
         };
         ensure!(self.hasMediaModels(), "本轮没有媒体目录");
         let approval = self
@@ -348,16 +347,23 @@ impl ApprovalHost for Live {
             params: json!({}),
         };
         approval.review(&call, cancel).await?;
-        let result = bridge
-            .execute(
-                crate::bridge::Execution {
-                    approved: approval.take(&call)?,
-                    deadline: Duration::from_secs(30),
-                    onUpdate: Arc::new(|_| {}),
-                },
-                cancel,
-            )
-            .await?;
+        let result = if let Some(executor) = self.executors.get("listMediaModels") {
+            executor
+                .execute(approval.take(&call)?, cancel.clone(), Arc::new(|_| {}))
+                .await?
+        } else {
+            let bridge = bridge.context("缺少媒体目录执行器")?;
+            bridge
+                .execute(
+                    crate::bridge::Execution {
+                        approved: approval.take(&call)?,
+                        deadline: Duration::from_secs(30),
+                        onUpdate: Arc::new(|_| {}),
+                    },
+                    cancel,
+                )
+                .await?
+        };
         ensure!(result.is_error != Some(true), "媒体模型目录读取失败");
         Ok(serde_json::from_value(result.details.0)?)
     }

@@ -448,6 +448,18 @@ impl PageControl {
     }
 
     /// 向指定页面发送控制命令并等待回传；调用前重核连接实例、活动目录与工作台标识。
+    pub async fn callControlSimple(
+        &self,
+        connectionId: &str,
+        name: &str,
+        args: Value,
+        directory: Option<&str>,
+    ) -> Result<Value, String> {
+        let cancel = CancellationToken::new();
+        self.callControl(connectionId, None, name, args, directory, None, &cancel)
+            .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn callControl(
         &self,

@@ -82,6 +82,10 @@ pub(crate) struct CatalogInput {
     pub checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
     pub accountScope: Option<String>,
+    /// 仅 Coda/Work 常规回合传入，供原生协作工具复用 `DesktopHost`、`GroupBus` 与 `NativeDispatch`。
+    pub host: Option<crate::desktop::DesktopHost>,
+    pub source: crate::dispatch::RequestSource,
+    pub lease: Option<String>,
 }
 
 /// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
@@ -245,7 +249,7 @@ async fn assemble(
     if let Some((team, member)) = member {
         binding["team"] = json!({"name":team,"member":member});
     }
-    if let Some(collab) = input.collab {
+    let nativeCollab = if let Some(collab) = input.collab {
         ensure!(
             single.is_none()
                 && input.allowedTools.is_none()
@@ -257,8 +261,15 @@ async fn assemble(
                 && collab["depth"].as_u64().is_some(),
             "协作上下文与本轮身份不符"
         );
-        binding["collab"] = collab;
-    }
+        if !nativeRegistry {
+            binding["collab"] = collab;
+            None
+        } else {
+            Some(collab)
+        }
+    } else {
+        None
+    };
     let isMember = member.is_some();
     let memberSelection = input
         .delegation
@@ -373,6 +384,29 @@ async fn assemble(
             &mut metadata,
         )?;
     }
+    if discovered.nativeMedia
+        && input.profile.hasWorkspace()
+        && let Some(tasks) = crate::media::defaultNativeMedia()
+    {
+        let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
+        let descriptors = crate::registry::media::mediaDescriptors(perms);
+        if !descriptors.is_empty() {
+            native(
+                &mut discovered.catalog,
+                Source::Plugin("mediaGeneration".into()),
+                descriptors,
+                Arc::new(crate::registry::media::NativeMediaExecutor {
+                    tasks,
+                    workspace: workspace.clone(),
+                    restricted: input.profile.restricted(),
+                    isOwner: !input.profile.restricted() && input.profile.sender().owner,
+                    perms,
+                }),
+                &mut executors,
+                &mut metadata,
+            )?;
+        }
+    }
     if nativeRegistry && single.is_none() && !input.profile.chatOnly() {
         native(
             &mut discovered.catalog,
@@ -393,12 +427,46 @@ async fn assemble(
             &mut executors,
             &mut metadata,
         )?;
+        if let Some(host) = &input.host
+            && let Some(router) = host.operationRouter()
+            && let Some(pageControl) = &input.pageControl
+        {
+            native(
+                &mut discovered.catalog,
+                Source::Host,
+                vec![
+                    crate::registry::operations::listAppOperationsDescriptor(),
+                    crate::registry::operations::appOperationDescriptor(),
+                ],
+                Arc::new(crate::registry::operations::AppOperationsExecutor {
+                    router,
+                    pageControl: pageControl.clone(),
+                    agentDirectory: cwd.to_string_lossy().into_owned(),
+                    source: input.source.clone(),
+                    localClient: input.profile.localClient(),
+                    restricted: input.profile.restricted(),
+                    lease: input.lease.clone(),
+                }),
+                &mut executors,
+                &mut metadata,
+            )?;
+        }
         let wb = input.profile.workbench();
         let checkWorkbench = input
             .checkWorkbench
             .clone()
             .unwrap_or_else(|| Arc::new(move || Ok(wb)));
         if input.profile.channel().is_some() {
+            native(
+                &mut discovered.catalog,
+                Source::Host,
+                vec![crate::registry::otherMemory::otherAgentMemoryDescriptor()],
+                Arc::new(crate::registry::otherMemory::OtherAgentMemoryExecutor {
+                    userHome: home.clone(),
+                }),
+                &mut executors,
+                &mut metadata,
+            )?;
             if wb != Workbench::Missing
                 && let Some(resolveDirectory) = input.resolveDirectory.clone()
             {
@@ -469,6 +537,104 @@ async fn assemble(
                     &mut metadata,
                 )?;
             }
+        }
+        if let Some(collab) = nativeCollab
+            && let Some(host) = input.host.clone()
+            && let Some(selfFile) = input.file.clone()
+            && let Some(selfStoreId) = store.clone()
+            && let Some(resolveDir) = input.resolveDirectory.clone()
+        {
+            let botsHome = dunce::canonicalize(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
+            let roomFileOpt = collab
+                .get("room")
+                .filter(|r| r.is_object() && r["direct"] != true)
+                .and_then(|r| r["file"].as_str())
+                .map(str::to_owned);
+            let hostForReg = host.clone();
+            let homeForReg = botsHome.clone();
+            let selfFileForReg = selfFile.clone();
+            let (isGroupHost, groupRun) = tokio::task::spawn_blocking(move || -> Result<(bool, Option<crate::registry::collab::GroupRunContext>)> {
+                let reg = hostForReg
+                    .botRegistry()
+                    .read()
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                let isGroupHost = reg
+                    .bots
+                    .get(&selfFileForReg)
+                    .is_some_and(|m| m.members.is_some());
+                let groupRun = if let Some(roomFile) = roomFileOpt {
+                    reg.bots
+                        .get(&roomFile)
+                        .and_then(|m| m.members.as_ref())
+                        .filter(|members| members.iter().any(|m| m == &selfFileForReg))
+                        .map(|roomMembers| {
+                            let members = roomMembers
+                                .iter()
+                                .filter(|f| f.as_str() != selfFileForReg.as_str())
+                                .filter_map(|f| {
+                                    let summary = hostForReg
+                                        .readBotSummarySync(&homeForReg, f, Some(&reg))
+                                        .ok()
+                                        .flatten()?;
+                                    Some(crate::registry::groupBus::GroupMember {
+                                        file: f.clone(),
+                                        name: summary["name"]
+                                            .as_str()
+                                            .unwrap_or(f.as_str())
+                                            .to_owned(),
+                                    })
+                                })
+                                .collect();
+                            crate::registry::collab::GroupRunContext {
+                                file: roomFile,
+                                members,
+                            }
+                        })
+                } else {
+                    None
+                };
+                Ok((isGroupHost, groupRun))
+            })
+            .await
+            .context("读取 Coda 协作配置失败")??;
+            let cloudRelay = collab.get("cloudRelay").and_then(|cr| {
+                Some(crate::registry::collab::CollabCloudRelay {
+                    tenant: cr["tenant"].as_str()?.to_owned(),
+                    userId: cr["userId"].as_str()?.to_owned(),
+                })
+            });
+            let collabCtx = crate::registry::collab::CollabContext {
+                groupBus: host.groupBus().clone(),
+                dispatch: host.weakDispatch(),
+                host,
+                data: roots.data.clone(),
+                home: botsHome,
+                selfFile,
+                selfStoreId,
+                isGroupHost,
+                modelId: input.model.description().modelId.clone(),
+                localClient: input.profile.localClient(),
+                restricted: input.profile.restricted(),
+                depth: collab["depth"].as_u64().unwrap_or(0) as u32,
+                sessionId: input.target.sessionId.clone(),
+                runId: input.target.runId.clone(),
+                groupRun,
+                cloudRelay,
+                question: probe.pages.question.clone(),
+                resolveDirectory: resolveDir,
+                plugins: input.plugins.clone(),
+                bridge: probe.bridge.clone(),
+                enableTodoPlan: true,
+            };
+            let collabDescs = crate::registry::collab::buildCollabDescriptors(&collabCtx);
+            native(
+                &mut discovered.catalog,
+                Source::Host,
+                collabDescs,
+                Arc::new(crate::registry::collab::CollabExecutor { ctx: collabCtx }),
+                &mut executors,
+                &mut metadata,
+            )?;
         }
     }
     if !input.profile.restricted() && input.file.is_some() {
