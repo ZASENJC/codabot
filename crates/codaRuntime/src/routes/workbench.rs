@@ -382,7 +382,7 @@ async fn installFrom(
     .map_err(|_| "写入工作台失败".to_owned())?
 }
 
-fn startDownload(control: &Arc<Control>, language: &str) -> Result<(), Fail> {
+fn startDownload(control: &Arc<Control>) -> Result<(), Fail> {
     if control.shell.workbenchSource() != WorkbenchSource::Installed {
         return Err(TurnError::new(
             StatusCode::CONFLICT,
@@ -407,7 +407,6 @@ fn startDownload(control: &Arc<Control>, language: &str) -> Result<(), Fail> {
     }
 
     let control = control.clone();
-    let language = language.to_owned();
     tokio::spawn(async move {
         let result = async {
             let local = control.shell.updateInfo();
@@ -449,17 +448,17 @@ fn startDownload(control: &Arc<Control>, language: &str) -> Result<(), Fail> {
                 }
             }
         }
-        if succeeded {
-            let _ = control
-                .relay
-                .call("workbenchChanged", json!({}), &language)
-                .await;
+        if succeeded
+            && let Some(mcp) = &control.mcpServer
+        {
+            // N3 切桌面缺省后，对外 `/mcp` 与原生回合均实时读取磁盘工作台状态，直接对账原生 MCP 即可，不再回调 Bun。
+            mcp.reconcile().await;
         }
     });
     Ok(())
 }
 
-async fn maintain(control: &Arc<Control>, language: &str) {
+async fn maintain(control: &Arc<Control>) {
     let _ = control
         .workbench
         .maintained
@@ -482,13 +481,13 @@ async fn maintain(control: &Arc<Control>, language: &str) {
             .await
             .unwrap_or(false);
             if shouldStart {
-                let _ = startDownload(control, language);
+                let _ = startDownload(control);
             }
         })
         .await;
 }
 
-async fn stateSnapshot(control: &Arc<Control>, language: &str) -> Result<Value, Fail> {
+async fn stateSnapshot(control: &Arc<Control>) -> Result<Value, Fail> {
     let source = control.shell.workbenchSource();
     if source != WorkbenchSource::Installed {
         return Ok(json!({
@@ -497,7 +496,7 @@ async fn stateSnapshot(control: &Arc<Control>, language: &str) -> Result<Value, 
             "downloading": false,
         }));
     }
-    maintain(control, language).await;
+    maintain(control).await;
     let local = control.shell.updateInfo();
     let data = control.data.clone();
     let version = local.version;
@@ -527,7 +526,7 @@ async fn stateSnapshot(control: &Arc<Control>, language: &str) -> Result<Value, 
     Ok(out)
 }
 
-async fn handleRemove(control: &Arc<Control>, language: &str) -> Result<Value, Fail> {
+async fn handleRemove(control: &Arc<Control>) -> Result<Value, Fail> {
     if control.shell.workbenchSource() != WorkbenchSource::Installed {
         return Err(TurnError::new(
             StatusCode::CONFLICT,
@@ -587,11 +586,10 @@ async fn handleRemove(control: &Arc<Control>, language: &str) -> Result<Value, F
     }
     drop(_removeGuard);
     result?;
-    let _ = control
-        .relay
-        .call("workbenchChanged", json!({}), language)
-        .await;
-    stateSnapshot(control, language).await
+    if let Some(mcp) = &control.mcpServer {
+        mcp.reconcile().await;
+    }
+    stateSnapshot(control).await
 }
 
 async fn handleFiles(control: &Arc<Control>, parts: &Parts) -> Result<Out, Fail> {
@@ -625,19 +623,19 @@ pub(super) async fn handle(
     parts: &Parts,
 ) -> Result<Out, Fail> {
     match op {
-        Op::State => Ok(Out::Data(stateSnapshot(control, &caller.language).await?)),
+        Op::State => Ok(Out::Data(stateSnapshot(control).await?)),
         Op::Install => {
             if !caller.localOwner {
                 return Err(TurnError::forbidden("请在电脑本机下载工作台").into());
             }
-            startDownload(control, &caller.language)?;
-            Ok(Out::Data(stateSnapshot(control, &caller.language).await?))
+            startDownload(control)?;
+            Ok(Out::Data(stateSnapshot(control).await?))
         }
         Op::Remove => {
             if !caller.localOwner {
                 return Err(TurnError::forbidden("请在电脑本机删除工作台").into());
             }
-            Ok(Out::Data(handleRemove(control, &caller.language).await?))
+            Ok(Out::Data(handleRemove(control).await?))
         }
         Op::Files => handleFiles(control, parts).await,
     }

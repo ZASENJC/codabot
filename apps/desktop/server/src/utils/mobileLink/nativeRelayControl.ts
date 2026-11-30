@@ -3,8 +3,6 @@ import { Router } from "express";
 import { z } from "zod";
 import { errorFromCause } from "@/lib/responseFormat";
 import conf from "@/utils/conf";
-import { reloadMcpRuntime } from "@/utils/mcp/runtime";
-import { invalidateWorkbenchCache } from "@/utils/workbench";
 import { getCloudRelayStatus, updateCloudRelayConfig } from "./cloudRelay";
 import { saveKnownProjects } from "@/utils/workspace/projects";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -45,7 +43,7 @@ const updateAttemptSchema = z.discriminatedUnion("action", [
 ]);
 
 // ACT: 原生工作区路由另经这里落盘最近项目（settings.json 的唯一写者仍是 conf）并触发缺少 FFmpeg 的安装提示；
-// 原生更新与工作台路由经这里落盘 desktopUpdateAttempt 与通知刷新 MCP（N4-D 接管 settings.json 写者、N3-C/N5 接管 MCP 后删除）。
+// 原生更新路由经这里落盘 desktopUpdateAttempt（工作台安装/删除已改为直接对账原生 MCP，Bun 侧 utils/workbench 仅为 Android 保留）。
 // ACT: 桌面外壳的原生路由已接管 /api/desktop/relay/*，接力状态与 cloudRelay 配置的唯一写者仍是本进程。
 // 这里只给外壳进程内的受信适配器读写；N4-I 把接力收进 Rust 后整体删除。
 // 配对设备与接力请求同样从回环进入本进程，来源地址不能区分身份，只认外壳本代经启动握手交付的专用令牌。
@@ -67,10 +65,6 @@ export default function nativeRelayControl(token: string) {
         const parsed = updateAttemptSchema.parse(req.body);
         if (parsed.action === "set") conf.set("desktopUpdateAttempt", parsed.attempt);
         else if (!parsed.attemptId || conf.get("desktopUpdateAttempt")?.attemptId === parsed.attemptId) conf.delete("desktopUpdateAttempt");
-        value = null;
-      } else if (req.params.op === "workbenchChanged") {
-        invalidateWorkbenchCache();
-        await reloadMcpRuntime();
         value = null;
       }
       if (value === undefined) return void res.sendStatus(404);
