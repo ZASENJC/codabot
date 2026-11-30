@@ -4,7 +4,9 @@
 //! - `GET /a2a/:name/.well-known/agent-card.json`：校验 A2A 与团队启用状态，返回 A2A 1.0 ProtoJSON AgentCard；
 //! - `POST /a2a/:name`：限制 2 MiB 请求体、经 OS 钥匙串 `verifyIncomingA2aBearer` 鉴权（明文凭据不出 Rust 内存），
 //!   支持 JSON-RPC 2.0 `SendMessage`/`message/send`、`SendStreamingMessage`/`message/stream`、`GetTask`/`tasks/get`、`CancelTask`/`tasks/cancel`；
-//! - 团队执行复用 `DesktopHost::openA2aTeam`（原生 `TeamRun`），配置保存时 `A2aServer::reload()` 立即中止在途任务并清空内存任务表。
+//! - 团队执行复用 `DesktopHost::openA2aTeam`（原生 `TeamRun`），配置保存时 `A2aServer::reload()` 立即中止在途任务并清空内存任务表；
+//! - SSE 客户端断开时与旧版 Bun（`@a2a-js/sdk` `DefaultRequestHandler.sendMessageStream` + `jsonRpcHandler`）保持一致：
+//!   仅停止该流输出，不联动取消后台执行，任务完成后落入任务表供 `GetTask` 查询，取消统一由显式 `CancelTask` 或 `reload()`/`shutdown()` 触发。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -36,6 +38,11 @@ use uuid::Uuid;
 
 const maxA2aBodyBytes: usize = 2 * 1024 * 1024;
 const maxTaskTextChars: usize = 24_000;
+const maxStoredTasks: usize = 256;
+const maxConcurrentTasks: usize = 4;
+const maxHistoryEntries: usize = 32;
+const maxHistoryBytes: usize = 128 * 1024;
+const maxMessageIdLen: usize = 128;
 
 #[derive(Clone)]
 struct StoredTask {
@@ -46,12 +53,35 @@ struct StoredTask {
     state: String,
     statusText: Option<String>,
     history: Vec<Value>,
+    historyBytes: usize,
     artifacts: Vec<Value>,
     runner: Option<Arc<TeamRun>>,
     activeCancel: Option<CancellationToken>,
+    updatedSeq: u64,
 }
 
 impl StoredTask {
+    fn isTerminal(&self) -> bool {
+        self.activeCancel.is_none()
+            && matches!(
+                self.state.as_str(),
+                "TASK_STATE_COMPLETED" | "TASK_STATE_FAILED" | "TASK_STATE_CANCELED"
+            )
+    }
+
+    fn pushHistory(&mut self, entry: Value) {
+        let entryBytes = serde_json::to_vec(&entry).map(|b| b.len()).unwrap_or(0);
+        self.history.push(entry);
+        self.historyBytes = self.historyBytes.saturating_add(entryBytes);
+        while self.history.len() > 1
+            && (self.history.len() > maxHistoryEntries || self.historyBytes > maxHistoryBytes)
+        {
+            let removed = self.history.remove(0);
+            let removedBytes = serde_json::to_vec(&removed).map(|b| b.len()).unwrap_or(0);
+            self.historyBytes = self.historyBytes.saturating_sub(removedBytes);
+        }
+    }
+
     fn toJson(&self) -> Value {
         let mut status = json!({
             "state": self.state,
@@ -76,6 +106,38 @@ impl StoredTask {
 struct A2aServerInner {
     generation: CancellationToken,
     tasks: HashMap<String, StoredTask>,
+    seq: u64,
+}
+
+impl A2aServerInner {
+    fn nextSeq(&mut self) -> u64 {
+        self.seq = self.seq.saturating_add(1);
+        self.seq
+    }
+
+    fn runningCount(&self) -> usize {
+        self.tasks
+            .values()
+            .filter(|t| t.activeCancel.is_some())
+            .count()
+    }
+
+    /// 任务数达到上限时按更新时间淘汰最旧的终态任务；若无终态任务可淘汰则返回 false。
+    fn evictIfFull(&mut self) -> bool {
+        while self.tasks.len() >= maxStoredTasks {
+            let oldest = self
+                .tasks
+                .iter()
+                .filter(|(_, task)| task.isTerminal())
+                .min_by_key(|(_, task)| task.updatedSeq)
+                .map(|(id, _)| id.clone());
+            let Some(victim) = oldest else {
+                return false;
+            };
+            self.tasks.remove(&victim);
+        }
+        true
+    }
 }
 
 /// 进程内 A2A 入站任务注册表；配置修改或宿主停服时调用 `reload()` / `shutdown()` 取消所有在途任务。
@@ -89,6 +151,7 @@ impl Default for A2aServer {
             inner: Mutex::new(A2aServerInner {
                 generation: CancellationToken::new(),
                 tasks: HashMap::new(),
+                seq: 0,
             }),
         }
     }
@@ -122,6 +185,22 @@ fn agentMessage(taskId: &str, contextId: &str, text: &str) -> Value {
         "taskId": taskId,
         "contextId": contextId,
         "role": "ROLE_AGENT",
+        "parts": [{ "text": text, "mediaType": "text/plain" }],
+    })
+}
+
+fn userMessage(taskId: &str, contextId: &str, rawMessage: &Value, text: &str) -> Value {
+    let messageId = rawMessage
+        .get("messageId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= maxMessageIdLen)
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    json!({
+        "messageId": messageId,
+        "taskId": taskId,
+        "contextId": contextId,
+        "role": "ROLE_USER",
         "parts": [{ "text": text, "mediaType": "text/plain" }],
     })
 }
@@ -375,6 +454,7 @@ pub(crate) async fn handle(
                 return Ok(Out::Raw(jsonRpcErr(id, -32602, "缺少任务 ID")));
             };
             let mut guard = control.a2aServer.inner.lock();
+            let seq = guard.nextSeq();
             let Some(task) = guard.tasks.get_mut(taskId) else {
                 return Ok(Out::Raw(jsonRpcErr(id, -32001, "任务不存在")));
             };
@@ -389,6 +469,7 @@ pub(crate) async fn handle(
             task.state = "TASK_STATE_CANCELED".into();
             task.statusText = Some("任务已取消".into());
             task.runner = None;
+            task.updatedSeq = seq;
             Ok(Out::Raw(jsonRpcOk(id, task.toJson())))
         }
         "SendMessage" | "message/send" | "SendStreamingMessage" | "message/stream" => {
@@ -427,10 +508,18 @@ pub(crate) async fn handle(
             let configGen = control.a2aServer.currentGeneration();
             let cancel = configGen.child_token();
 
-            // 查找已有任务（续跑 inputRequired）或新建任务。
+            // 查找已有任务（续跑 inputRequired）或新建任务，同时施加并发数与任务表上限。
             let (taskId, contextId, existingRunner) = {
                 let mut guard = control.a2aServer.inner.lock();
+                if guard.runningCount() >= maxConcurrentTasks {
+                    return Ok(Out::Raw(jsonRpcErr(
+                        id,
+                        -32000,
+                        "当前并发执行的 A2A 任务已达上限，请稍后再试",
+                    )));
+                }
                 if let Some(tid) = requestedTaskId {
+                    let seq = guard.nextSeq();
                     let Some(existing) = guard.tasks.get_mut(tid) else {
                         return Ok(Out::Raw(jsonRpcErr(id, -32001, "任务上下文已释放，请创建新任务")));
                     };
@@ -443,30 +532,42 @@ pub(crate) async fn handle(
                     let Some(runner) = existing.runner.clone() else {
                         return Ok(Out::Raw(jsonRpcErr(id, -32001, "任务上下文已释放，请创建新任务")));
                     };
+                    let sanitized = userMessage(&existing.id, &existing.contextId, message, &taskText);
                     existing.activeCancel = Some(cancel.clone());
                     existing.state = "TASK_STATE_WORKING".into();
-                    existing.history.push(message.clone());
+                    existing.pushHistory(sanitized);
+                    existing.updatedSeq = seq;
                     (existing.id.clone(), existing.contextId.clone(), Some(runner))
                 } else {
+                    if !guard.evictIfFull() {
+                        return Ok(Out::Raw(jsonRpcErr(
+                            id,
+                            -32000,
+                            "任务队列已满，请稍后再试",
+                        )));
+                    }
+                    let seq = guard.nextSeq();
                     let tid = Uuid::new_v4().to_string();
                     let cid = requestedContextId
                         .map(str::to_owned)
                         .unwrap_or_else(|| Uuid::new_v4().to_string());
-                    guard.tasks.insert(
-                        tid.clone(),
-                        StoredTask {
-                            id: tid.clone(),
-                            contextId: cid.clone(),
-                            team: teamName.to_owned(),
-                            userId: userId.clone(),
-                            state: "TASK_STATE_WORKING".into(),
-                            statusText: None,
-                            history: vec![message.clone()],
-                            artifacts: Vec::new(),
-                            runner: None,
-                            activeCancel: Some(cancel.clone()),
-                        },
-                    );
+                    let sanitized = userMessage(&tid, &cid, message, &taskText);
+                    let mut task = StoredTask {
+                        id: tid.clone(),
+                        contextId: cid.clone(),
+                        team: teamName.to_owned(),
+                        userId: userId.clone(),
+                        state: "TASK_STATE_WORKING".into(),
+                        statusText: None,
+                        history: Vec::new(),
+                        historyBytes: 0,
+                        artifacts: Vec::new(),
+                        runner: None,
+                        activeCancel: Some(cancel.clone()),
+                        updatedSeq: seq,
+                    };
+                    task.pushHistory(sanitized);
+                    guard.tasks.insert(tid.clone(), task);
                     (tid, cid, None)
                 }
             };
@@ -478,10 +579,14 @@ pub(crate) async fn handle(
                         Ok(tuple) => tuple,
                         Err(msg) => {
                             let mut guard = control.a2aServer.inner.lock();
-                            if let Some(t) = guard.tasks.get_mut(&taskId) {
+                            let seq = guard.nextSeq();
+                            if let Some(t) = guard.tasks.get_mut(&taskId)
+                                && t.state != "TASK_STATE_CANCELED"
+                            {
                                 t.state = "TASK_STATE_FAILED".into();
                                 t.statusText = Some(msg.clone());
                                 t.activeCancel = None;
+                                t.updatedSeq = seq;
                             }
                             return Ok(Out::Raw(jsonRpcErr(id, -32000, &msg)));
                         }
@@ -494,20 +599,47 @@ pub(crate) async fn handle(
                         Ok(r) => {
                             let runner = Arc::new(r);
                             let mut guard = control.a2aServer.inner.lock();
-                            if let Some(t) = guard.tasks.get_mut(&taskId) {
-                                t.runner = Some(runner.clone());
+                            let canceled = match guard.tasks.get_mut(&taskId) {
+                                Some(t) if t.state == "TASK_STATE_CANCELED" || cancel.is_cancelled() => {
+                                    t.activeCancel = None;
+                                    t.runner = None;
+                                    Some(t.toJson())
+                                }
+                                Some(t) => {
+                                    t.runner = Some(runner.clone());
+                                    None
+                                }
+                                None => Some(json!({
+                                    "id": taskId,
+                                    "contextId": contextId,
+                                    "status": {
+                                        "state": "TASK_STATE_CANCELED",
+                                        "timestamp": Utc::now().to_rfc3339(),
+                                        "message": agentMessage(&taskId, &contextId, "任务已取消"),
+                                    },
+                                })),
+                            };
+                            if let Some(canceledTask) = canceled {
+                                drop(guard);
+                                drop(runner);
+                                return Ok(Out::Raw(jsonRpcOk(id, json!({ "task": canceledTask }))));
                             }
                             runner
                         }
                         Err(err) => {
-                            let msg = err.to_string();
+                            eprintln!("[a2a] 打开团队 {teamName} 失败: {err:#}");
+                            let publicMsg = "无法启动团队任务，请检查团队与模型配置";
                             let mut guard = control.a2aServer.inner.lock();
-                            if let Some(t) = guard.tasks.get_mut(&taskId) {
+                            let seq = guard.nextSeq();
+                            if let Some(t) = guard.tasks.get_mut(&taskId)
+                                && t.state != "TASK_STATE_CANCELED"
+                            {
                                 t.state = "TASK_STATE_FAILED".into();
-                                t.statusText = Some(msg.clone());
+                                t.statusText = Some(publicMsg.into());
                                 t.activeCancel = None;
+                                t.updatedSeq = seq;
                             }
-                            return Ok(Out::Raw(jsonRpcErr(id, -32000, &msg)));
+                            return Ok(Out::Raw(jsonRpcErr(id, -32000, publicMsg)));
                         }
                     }
                 }
@@ -520,6 +652,8 @@ pub(crate) async fn handle(
             }
 
             // Streaming SSE: 先发 working 状态，再异步执行团队任务并输出最终状态与 artifact。
+            // 与旧版 Bun（@a2a-js/sdk DefaultRequestHandler.sendMessageStream + jsonRpcHandler）一致：
+            // SSE 客户端断开时仅结束该流推送，不联动取消后台执行；任务完成后状态留在任务表供 GetTask 查询。
             let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
             let server = control.a2aServer.clone();
             let tid = taskId.clone();
@@ -605,6 +739,7 @@ fn settleTask(
     outcome: anyhow::Result<Value>,
 ) -> Value {
     let mut guard = server.inner.lock();
+    let seq = guard.nextSeq();
     let Some(task) = guard.tasks.get_mut(taskId) else {
         return json!({
             "id": taskId,
@@ -613,11 +748,27 @@ fn settleTask(
         });
     };
     task.activeCancel = None;
+    // CancelTask 已将任务置为 CANCELED 时，后台结算不得覆盖为其他状态或补写 artifact。
+    if task.state == "TASK_STATE_CANCELED" {
+        task.runner = None;
+        return task.toJson();
+    }
+    task.updatedSeq = seq;
     match outcome {
         Ok(value) => {
-            let status = value["status"].as_str().unwrap_or("");
-            let text = value["result"].as_str().unwrap_or("").to_owned();
-            if status == "inputRequired" {
+            // TeamRun::run() 返回外层信封 {"result":{"status":..,"result":..},"usage":..}。
+            let inner = value.get("result").unwrap_or(&Value::Null);
+            let status = inner.get("status").and_then(Value::as_str).unwrap_or("");
+            let text = inner
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if cancel.is_cancelled() || status == "cancelled" {
+                task.state = "TASK_STATE_CANCELED".into();
+                task.statusText = Some("任务已取消".into());
+                task.runner = None;
+            } else if status == "inputRequired" {
                 task.state = "TASK_STATE_INPUT_REQUIRED".into();
                 task.statusText = Some(text);
             } else if status == "completed" {
@@ -630,24 +781,181 @@ fn settleTask(
                 }));
                 task.runner = None;
             } else {
+                eprintln!("[a2a] 团队任务 {taskId} 未完成 (status={status}): {text}");
                 task.state = "TASK_STATE_FAILED".into();
-                task.statusText = Some(if text.is_empty() {
-                    "团队未完成任务".into()
-                } else {
-                    text
-                });
+                task.statusText = Some("团队未完成任务".into());
                 task.runner = None;
             }
         }
         Err(err) => {
-            task.state = if cancel.is_cancelled() {
-                "TASK_STATE_CANCELED".into()
+            if cancel.is_cancelled() {
+                task.state = "TASK_STATE_CANCELED".into();
+                task.statusText = Some("任务已取消".into());
             } else {
-                "TASK_STATE_FAILED".into()
-            };
-            task.statusText = Some(err.to_string());
+                eprintln!("[a2a] 团队任务 {taskId} 执行失败: {err:#}");
+                task.state = "TASK_STATE_FAILED".into();
+                task.statusText = Some("团队执行失败".into());
+            }
             task.runner = None;
         }
     }
     task.toJson()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn insertWorking(server: &A2aServer, id: &str, cancel: CancellationToken) {
+        let mut guard = server.inner.lock();
+        let seq = guard.nextSeq();
+        guard.tasks.insert(
+            id.to_owned(),
+            StoredTask {
+                id: id.to_owned(),
+                contextId: format!("ctx-{id}"),
+                team: "demo".into(),
+                userId: "u1".into(),
+                state: "TASK_STATE_WORKING".into(),
+                statusText: None,
+                history: Vec::new(),
+                historyBytes: 0,
+                artifacts: Vec::new(),
+                runner: None,
+                activeCancel: Some(cancel),
+                updatedSeq: seq,
+            },
+        );
+    }
+
+    #[test]
+    fn settleTaskReadsEnvelopeCompletedAndInputRequired() {
+        let server = A2aServer::default();
+        let c1 = CancellationToken::new();
+        insertWorking(&server, "t1", c1.clone());
+        let done = settleTask(
+            &server,
+            "t1",
+            "ctx-t1",
+            &c1,
+            Ok(json!({
+                "result": { "name": "lead", "status": "completed", "result": "交付文本" },
+                "usage": {}
+            })),
+        );
+        assert_eq!(done["status"]["state"], "TASK_STATE_COMPLETED");
+        assert_eq!(done["artifacts"][0]["parts"][0]["text"], "交付文本");
+
+        let c2 = CancellationToken::new();
+        insertWorking(&server, "t2", c2.clone());
+        let input = settleTask(
+            &server,
+            "t2",
+            "ctx-t2",
+            &c2,
+            Ok(json!({
+                "result": { "name": "lead", "status": "inputRequired", "result": "请补充参数" },
+                "usage": {}
+            })),
+        );
+        assert_eq!(input["status"]["state"], "TASK_STATE_INPUT_REQUIRED");
+        assert_eq!(input["status"]["message"]["parts"][0]["text"], "请补充参数");
+    }
+
+    #[test]
+    fn settleTaskPreservesCanceledAndHidesInternalErrors() {
+        let server = A2aServer::default();
+        let c1 = CancellationToken::new();
+        insertWorking(&server, "t-cancel", c1.clone());
+        {
+            let mut guard = server.inner.lock();
+            let t = guard.tasks.get_mut("t-cancel").unwrap();
+            t.state = "TASK_STATE_CANCELED".into();
+            t.statusText = Some("任务已取消".into());
+            t.activeCancel = None;
+        }
+        let res = settleTask(
+            &server,
+            "t-cancel",
+            "ctx-t-cancel",
+            &c1,
+            Ok(json!({
+                "result": { "status": "completed", "result": "不应覆盖" }
+            })),
+        );
+        assert_eq!(res["status"]["state"], "TASK_STATE_CANCELED");
+        assert!(res.get("artifacts").is_none());
+
+        let c2 = CancellationToken::new();
+        insertWorking(&server, "t-err", c2.clone());
+        let errRes = settleTask(
+            &server,
+            "t-err",
+            "ctx-t-err",
+            &c2,
+            Err(anyhow::anyhow!("failed to open /Users/secret/path")),
+        );
+        assert_eq!(errRes["status"]["state"], "TASK_STATE_FAILED");
+        let msg = errRes["status"]["message"]["parts"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(!msg.contains("/Users/secret"));
+    }
+
+    #[test]
+    fn evictionAndHistoryBoundsEnforced() {
+        let server = A2aServer::default();
+        {
+            let mut guard = server.inner.lock();
+            for i in 0..maxStoredTasks {
+                let seq = guard.nextSeq();
+                guard.tasks.insert(
+                    format!("t-{i}"),
+                    StoredTask {
+                        id: format!("t-{i}"),
+                        contextId: "c".into(),
+                        team: "demo".into(),
+                        userId: "u1".into(),
+                        state: "TASK_STATE_COMPLETED".into(),
+                        statusText: None,
+                        history: Vec::new(),
+                        historyBytes: 0,
+                        artifacts: Vec::new(),
+                        runner: None,
+                        activeCancel: None,
+                        updatedSeq: seq,
+                    },
+                );
+            }
+            assert!(guard.evictIfFull());
+            assert!(!guard.tasks.contains_key("t-0"));
+            assert_eq!(guard.tasks.len(), maxStoredTasks - 1);
+        }
+
+        let mut task = StoredTask {
+            id: "h".into(),
+            contextId: "c".into(),
+            team: "demo".into(),
+            userId: "u1".into(),
+            state: "TASK_STATE_WORKING".into(),
+            statusText: None,
+            history: Vec::new(),
+            historyBytes: 0,
+            artifacts: Vec::new(),
+            runner: None,
+            activeCancel: None,
+            updatedSeq: 1,
+        };
+        let raw = json!({
+            "messageId": "m1",
+            "metadata": { "huge": "should-be-dropped" },
+            "parts": [{ "text": "hello" }]
+        });
+        for _ in 0..(maxHistoryEntries + 5) {
+            let entry = userMessage("h", "c", &raw, "hello");
+            assert!(entry.get("metadata").is_none());
+            task.pushHistory(entry);
+        }
+        assert!(task.history.len() <= maxHistoryEntries);
+    }
 }
