@@ -9,10 +9,9 @@
 use super::{control::PageControl, tools::broadcastResourceRefresh};
 use crate::{
     approval::{ApprovedCall, redactSecrets},
-    bridge::UpdateSink,
     desktop::OperationRouter,
     dispatch::RequestSource,
-    driver::{ApprovedExecutor, toolResult},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;

@@ -334,7 +334,6 @@ pub(super) async fn write(
     }
     let limit = if audio { maxAudioBytes } else { maxRawBytes };
     let bytes = rawBody(parts, body, limit).await?;
-    let language = scope.caller.language.clone();
     let result = blocking(move || {
         let (root, path) = scope.file(&directory, &requested, false)?;
         fsPath::protectRoot(&root, &path)?;
@@ -371,21 +370,17 @@ pub(super) async fn write(
         )))
     })
     .await;
-    // 缺少 FFmpeg 时直接经原生事件流通知页面弹出安装提示；非桌面目标回退旧通道。
+    // 缺少 FFmpeg 时直接经进程内事件流通知页面弹出安装提示；非桌面目标无本机 FFmpeg，无需通知。
     if let Err(failure) = &result
         && failure.error.code.as_deref() == Some(audio::ffmpegRequired)
     {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
-            let _ = &language;
             control.ffmpeg.notifyRequired();
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
-            let _ = control
-                .relay
-                .call("ffmpegRequired", Value::Object(Map::new()), &language)
-                .await;
+            let _ = control;
         }
     }
     result

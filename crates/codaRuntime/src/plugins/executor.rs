@@ -5,9 +5,9 @@ use super::services::{CallScope, WorkspaceAccess, outbound};
 use super::{CallKind, PluginRuntime, ReadyPlugin, TrustedContext};
 use crate::{
     approval::ApprovedCall,
-    bridge::{PageInteractions, UpdateSink},
-    driver::{ApprovedExecutor, toolResult},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
     files::{FilePolicy, ImageOptions, WorkspaceMode},
+    interactions::PageInteractions,
 };
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;

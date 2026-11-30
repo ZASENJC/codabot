@@ -3,6 +3,8 @@
 import { setNativeMcpManaged } from "@/utils/mcp/native";
 import { useNativeMcpListener, type NativeMcpStatus } from "@/utils/mcp/runtime";
 
+export { setNativeMcpManaged };
+
 export function attachNativeMcpListenerOnly({ proxyUrl, proxyToken }: { proxyUrl: string; proxyToken: string }) {
   setNativeMcpManaged(true);
   useNativeMcpListener(async () => {

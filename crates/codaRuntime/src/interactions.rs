@@ -662,3 +662,51 @@ impl PageChannel {
         Ok(())
     }
 }
+
+/// 画布回调抽象：Work 回合走页面通道 `PageChannel`，对外 MCP 走页面控制 `PageControl`。
+#[async_trait]
+pub trait CanvasCaller: Send + Sync {
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+        timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String>;
+}
+
+#[async_trait]
+impl CanvasCaller for PageChannel {
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+        timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        let mut fields = Map::new();
+        fields.insert("name".into(), json!(name));
+        fields.insert("args".into(), args);
+        PageChannel::call(self, fields, timeout, cancel).await
+    }
+}
+
+/// 核实请求有权操作最近工程并返回规范目录。
+pub type AuthorizeDirectory = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// 本次已授权回合开放的进程内页面交互通道：提问卡、Work 画布与 Coda 工作台。没有对应通道的一律拒绝。
+#[derive(Default)]
+pub struct PageInteractions {
+    pub singleQuestion: Option<Arc<dyn Asker>>,
+    pub question: Option<Arc<QuestionChannel>>,
+    pub canvas: Option<Arc<PageChannel>>,
+    /// 对外 MCP 等无页面流通道的画布调用方（例如经 `PageControl` 执行）。
+    pub canvasCaller: Option<Arc<dyn CanvasCaller>>,
+    pub workbench: Option<(Arc<PageChannel>, AuthorizeDirectory)>,
+}
+
+impl PageInteractions {
+    pub(crate) fn hasCanvas(&self) -> bool {
+        self.canvas.is_some() || self.canvasCaller.is_some()
+    }
+}

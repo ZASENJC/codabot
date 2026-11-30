@@ -20,7 +20,12 @@ const lockWait: Duration = Duration::from_secs(10);
 
 /// 由 Rust 原生路由独占的顶层键：Bun 经 `/_control/settings/mutate` 不得直接 `set`/`delete`/`clear`，
 /// 避免绕过原生校验、设备保护或产生无锁读改写覆盖。
-const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
+const nativeOwnedKeys: &[&str] = &[
+    "settings",
+    "audioTranscription",
+    "knownProjects",
+    "desktopUpdateAttempt",
+];
 /// N4-G3：桌面缺省由 Rust 原生团队/A2A/技能路由单一写者独占的顶层键。
 const nativeTeamsOwnedKeys: &[&str] = &["disabledSkills", "a2a", "remoteConnections"];
 /// N4-H2 开关开启时，额外由 Rust 原生路由独占的 MCP 顶层键，确保同一时刻只有一个写者、不允许半切。

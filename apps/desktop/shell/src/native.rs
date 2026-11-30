@@ -16,7 +16,6 @@ use coda_core::{
     offlineProviders::OfflineProviderStore,
 };
 use coda_runtime::{
-    bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
     plugins::{
@@ -512,8 +511,7 @@ pub fn savedDevice(data: &Path) -> ExecutionDevice {
 #[derive(Clone)]
 struct Private {
     native: Native,
-    bridge: Arc<ToolBridge>,
-    generation: String,
+    isLive: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 #[derive(Deserialize)]
@@ -525,7 +523,6 @@ impl Native {
     pub fn start(
         app: &AppHandle,
         layout: &Layout,
-        toolBridge: Arc<ToolBridge>,
         gateway: &mut GatewayHost,
     ) -> io::Result<Self> {
         let (roots, _, isolatedVaultProfile) = layout.resolve_data_roots()?;
@@ -669,6 +666,34 @@ impl Native {
             Some(rt)
         };
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
+        // N5-B 前置：随包内置节点、扩展、技能与团队由 Rust 宿主启动时同步，桌面不再依赖 Bun 初始化。
+        let pluginRevision = (!updateInfo.hash.is_empty()).then_some(updateInfo.hash.as_str());
+        let bundledNodesDir = assets.join("nodes");
+        let bundledExtDir = assets.join("ext");
+        let bundledSkillsDir = if cfg!(debug_assertions) {
+            layout.install.join("packages/skills")
+        } else {
+            assets.join("skills")
+        };
+        let bundledAgentsDir = assets.join("agents");
+        coda_runtime::plugins::syncBundledNodes(
+            &roots.data.join("nodes"),
+            Some(&bundledNodesDir),
+            pluginRevision,
+        );
+        coda_runtime::plugins::syncBundledExt(
+            &roots.data.join("ext"),
+            Some(&bundledExtDir),
+            pluginRevision,
+        );
+        coda_runtime::plugins::syncBundledDirectories(
+            &roots.data.join("skills"),
+            Some(&bundledSkillsDir),
+        );
+        coda_runtime::plugins::syncBundledDirectories(
+            &roots.data.join("agents"),
+            Some(&bundledAgentsDir),
+        );
         let workbenchSource = resolveWorkbenchSource();
         // N3-C / N3-D：桌面缺省启用原生工具注册、页面控制与对外 MCP 原生来源。
         let pageControlCore = coda_runtime::registry::control::PageControl::new();
@@ -677,7 +702,6 @@ impl Native {
             roots.data.clone(),
             roots.bots.clone(),
             model.clone(),
-            toolBridge.clone(),
             Some(assets.join("tools")),
             protected.clone(),
             appVersion.clone(),
@@ -707,7 +731,6 @@ impl Native {
             },
         ));
         // N3-B / N3-C：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp`、独立监听与 stdio 运行信息。
-        let dshToolBridge = toolBridge.clone();
         let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
@@ -715,7 +738,6 @@ impl Native {
                 Some(assets.join("tools")),
                 protected.clone(),
                 control.clone(),
-                toolBridge,
                 plugins.clone(),
                 desktopHost.clone(),
             );
@@ -868,7 +890,6 @@ impl Native {
             Some(assets.join("tools")),
             dshProtected,
             dshPageControl,
-            dshToolBridge,
             plugins.clone(),
             desktopHost.clone(),
         );
@@ -964,8 +985,7 @@ impl Native {
     pub fn privateRouter(
         &self,
         token: Arc<Zeroizing<String>>,
-        bridge: Arc<ToolBridge>,
-        generation: String,
+        isLive: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Router {
         let state = Private {
             // 私有路由随代际异步释放，不持有 MCP 句柄，停服时外壳丢弃 Native 即可同步清理。
@@ -973,11 +993,10 @@ impl Native {
                 mcp: None,
                 ..self.clone()
             },
-            bridge,
-            generation,
+            isLive: isLive.clone(),
         };
         let mcpControl = self.mcp.as_ref().map(|mcp| {
-            mcp.controlRouter(state.bridge.clone(), state.generation.clone())
+            mcp.controlRouter(isLive)
                 .layer(middleware::from_fn_with_state(
                     token.clone(),
                     crate::kernel::authorize,
@@ -1007,7 +1026,7 @@ impl Native {
     }
 }
 async fn live(State(s): State<Private>, request: Request, next: middleware::Next) -> Response {
-    if !s.bridge.current().is_some_and(|g| g.id() == s.generation) {
+    if !(s.isLive)() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     next.run(request).await

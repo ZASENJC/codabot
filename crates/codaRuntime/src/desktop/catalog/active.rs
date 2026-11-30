@@ -7,7 +7,6 @@ use coda_kernel::embedded::Model;
 use tokio::sync::Mutex;
 pub(super) struct Active {
     snapshot: ToolSnapshot,
-    bridge: Option<Arc<BoundContext>>,
 }
 /// N2-A：原生宿主接管的插件。每次授权与展开都核对实例仍是同一代。
 pub(super) struct NativeGate {
@@ -25,12 +24,10 @@ pub(super) struct Live {
     home: PathBuf,
     model: Arc<BoundModel>,
     policy: Arc<BotPolicy>,
-    plugins: BTreeMap<String, String>,
     native: Option<NativeGate>,
     delegation: Option<Arc<Delegation>>,
     allowed: Option<Vec<String>>,
     metadata: BTreeMap<String, Value>,
-    pageControl: Option<Arc<PageControl>>,
     checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     pub active: RwLock<Option<Active>>,
     pub approval: OnceLock<Weak<TurnApproval>>,
@@ -49,12 +46,10 @@ impl Live {
         home: PathBuf,
         model: Arc<BoundModel>,
         policy: Arc<BotPolicy>,
-        plugins: BTreeMap<String, String>,
         native: Option<NativeGate>,
         delegation: Option<Arc<Delegation>>,
         allowed: Option<Vec<String>>,
         metadata: BTreeMap<String, Value>,
-        pageControl: Option<Arc<PageControl>>,
         checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     ) -> Self {
         Self {
@@ -68,12 +63,10 @@ impl Live {
             home,
             model,
             policy,
-            plugins,
             native,
             delegation,
             allowed,
             metadata,
-            pageControl,
             checkWorkbench,
             active: RwLock::new(None),
             approval: OnceLock::new(),
@@ -83,13 +76,7 @@ impl Live {
     pub async fn bind(
         self: &Arc<Self>,
         snapshot: &ToolSnapshot,
-        candidates: Option<Candidates>,
-        cancel: &CancellationToken,
     ) -> Result<(Arc<DriverTools>, Active)> {
-        let bridge = match candidates {
-            Some(c) => Some(Arc::new(c.select(snapshot, cancel).await?)),
-            None => None,
-        };
         let mut tools = DriverTools::new(snapshot.revision);
         let delegated = self.delegation.as_ref().map(|d| {
             let names = d
@@ -110,30 +97,11 @@ impl Live {
                     && names.iter().any(|name| name == reg.name())
             }) {
                 d.clone()
-            } else if let Some(exec) = self.executors.get(reg.name()) {
-                exec.clone()
             } else {
-                let b = bridge.as_ref().context("该工具没有执行器")?;
-                ensure!(
-                    b.tools()
-                        .iter()
-                        .any(|t| t.descriptor.name == reg.descriptor.name),
-                    "工具未绑定到当前上下文"
-                );
-                let bridgeExec: Arc<dyn ApprovedExecutor> = Arc::new(BridgeExecutor {
-                    context: b.clone(),
-                    deadline: Duration::from_secs(600),
-                });
-                if reg.name() == "appOperation"
-                    && let Some(pageControl) = &self.pageControl
-                {
-                    Arc::new(AppOperationBridgeExecutor {
-                        inner: bridgeExec,
-                        pageControl: pageControl.clone(),
-                    })
-                } else {
-                    bridgeExec
-                }
+                self.executors
+                    .get(reg.name())
+                    .cloned()
+                    .context("该工具没有原生执行器")?
             };
             let mut descriptor = serde_json::to_value(&reg.descriptor)?;
             if let Some(raw) = self.metadata.get(reg.name()) {
@@ -149,7 +117,6 @@ impl Live {
             Arc::new(tools),
             Active {
                 snapshot: snapshot.clone(),
-                bridge,
             },
         ))
     }
@@ -159,7 +126,7 @@ impl Live {
             self.claims == self.probe.roots.claims(self.file.as_deref())?,
             "Bot 绑定已变更"
         );
-        let (rev, source, bridge) = {
+        let (rev, source) = {
             let guard = self.active.read();
             let active = guard.as_ref().context("当前工具目录不可用")?;
             let item = active
@@ -168,11 +135,7 @@ impl Live {
                 .iter()
                 .find(|r| r.name() == name)
                 .context("工具未激活")?;
-            (
-                active.snapshot.revision,
-                item.source.clone(),
-                active.bridge.clone(),
-            )
+            (active.snapshot.revision, item.source.clone())
         };
         if let Source::Plugin(ref id) = source
             && let Some((gate, (instance, generation))) = self
@@ -190,10 +153,7 @@ impl Live {
                 );
             }
         } else if let Source::Plugin(ref id) = source {
-            let (digest, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
-            if let Some(expected) = self.plugins.get(id) {
-                ensure!(&digest == expected, "插件已替换");
-            }
+            let (_, builtin) = self.probe.roots.plugin(id)?.context("插件已停用")?;
             if matches!(
                 self.catalog.plugins.get(id),
                 Some(PluginState::Ready { builtin: true, .. })
@@ -234,25 +194,6 @@ impl Live {
                 ensure!(check()? != Workbench::Missing, "工作台尚未下载或已删除");
             }
         }
-        if let Some(b) = bridge
-            && b.tools().iter().any(|t| t.descriptor.name.as_str() == name)
-        {
-            ensure!(
-                self.probe
-                    .bridge
-                    .current()
-                    .is_some_and(|g| g.id() == b.generation()),
-                "工具桥已更换"
-            );
-            let review = self
-                .probe
-                .roots
-                .review(&self.home, &self.cwd, self.file.is_some())?;
-            ensure!(
-                self.probe.binding["protectedPaths"] == json!(review.protectedPluginPaths),
-                "工具桥保护路径已变更"
-            );
-        }
         Ok(rev)
     }
     async fn expand(
@@ -289,14 +230,12 @@ impl Live {
         *self.active.write() = None;
         let discovered = self.probe.get(cancel).await?;
         ensure!(
-            self.plugins == discovered.plugins
-                && self
-                    .native
-                    .as_ref()
-                    .is_none_or(|gate| gate.plugins == discovered.gates()),
+            self.native
+                .as_ref()
+                .is_none_or(|gate| gate.plugins == discovered.gates()),
             "已安装的工具在展开期间变更"
         );
-        let (tools, active) = self.bind(&next, discovered.candidates, cancel).await?;
+        let (tools, active) = self.bind(&next).await?;
         handles.replaceToolsWith(&self.probe.target.runId,tools,||{ensure!(!cancel.is_cancelled(),"已取消");if persist{handles.history.append(json!({"type":"custom","customType":"codaToolGroups","data":{"groups":next.loaded}}))?;}*self.active.write()=Some(active);Ok(())}).await?;
         Ok(next.loaded)
     }
@@ -328,10 +267,10 @@ impl ApprovalHost for Live {
         })
     }
     async fn mediaModels(&self, cancel: &CancellationToken) -> Result<Vec<Value>> {
-        let (revision, bridge) = {
+        let revision = {
             let guard = self.active.read();
             let a = guard.as_ref().context("目录已撤回")?;
-            (a.snapshot.revision, a.bridge.clone())
+            a.snapshot.revision
         };
         ensure!(self.hasMediaModels(), "本轮没有媒体目录");
         let approval = self
@@ -347,23 +286,13 @@ impl ApprovalHost for Live {
             params: json!({}),
         };
         approval.review(&call, cancel).await?;
-        let result = if let Some(executor) = self.executors.get("listMediaModels") {
-            executor
-                .execute(approval.take(&call)?, cancel.clone(), Arc::new(|_| {}))
-                .await?
-        } else {
-            let bridge = bridge.context("缺少媒体目录执行器")?;
-            bridge
-                .execute(
-                    crate::bridge::Execution {
-                        approved: approval.take(&call)?,
-                        deadline: Duration::from_secs(30),
-                        onUpdate: Arc::new(|_| {}),
-                    },
-                    cancel,
-                )
-                .await?
-        };
+        let executor = self
+            .executors
+            .get("listMediaModels")
+            .context("缺少媒体目录原生执行器")?;
+        let result = executor
+            .execute(approval.take(&call)?, cancel.clone(), Arc::new(|_| {}))
+            .await?;
         ensure!(result.is_error != Some(true), "媒体模型目录读取失败");
         Ok(serde_json::from_value(result.details.0)?)
     }

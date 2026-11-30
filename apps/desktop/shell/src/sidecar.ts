@@ -69,16 +69,11 @@ const {
   internalAuthToken,
   relayControlToken,
   gatewayPort,
-  legacyTool,
 } = JSON.parse(boot.value);
-// 桌面外壳在私有启动握手中交付本代工具桥标识。
-const legacyToolGeneration = typeof legacyTool === "string"
-  && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(legacyTool) ? legacyTool : undefined;
 if (
   type !== "boot"
   || typeof key !== "string"
   || !/^[0-9a-f-]{36}$/.test(key)
-  || !legacyToolGeneration
   || workspaceLease !== 1
   || fileQueue !== 1
   || providerVault !== 1
@@ -122,7 +117,6 @@ const clipboard = clipboardPipe(send);
 
 let closing = false;
 let reportingReady = false;
-let legacyToolBridge: { receive(command: unknown): boolean; close(): void } | undefined;
 let connection: Awaited<ReturnType<typeof createDesktopConnection>> | undefined;
 let cleanup: (() => Promise<void>) | undefined;
 const pending = new Map<string, DesktopProtocolRequest>();
@@ -141,9 +135,6 @@ void (async () => {
   try {
     for await (const line of messages) {
       const command = JSON.parse(line);
-      if (legacyToolBridge?.receive(command)) continue;
-      // 挂接前（应用尚未创建）收到的工具桥帧直接丢弃。
-      if (command?.type === "legacyTool") continue;
       if (command.type === "ping" && (typeof command.id === "number" || typeof command.id === "string")) {
         send({ type: "pong", id: command.id });
         continue;
@@ -171,7 +162,6 @@ void (async () => {
     }
   } finally {
     closing = true;
-    legacyToolBridge?.close();
     bridges?.close();
     control?.close();
     leaseControl.close();
@@ -195,6 +185,11 @@ if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "stri
   throw new Error("缺少桌面建置識別");
 }
 const { createApp } = await import("@coda/server/app");
+// N3 桌面缺省：须在 createApp 之前登记外部 MCP 与对外监听均由 Rust 宿主托管，
+// 避免启动期任何路径读 usesNativeMcp() 时误走 Bun 外部 MCP 客户端。
+const { attachNativeMcpListenerOnly, setNativeMcpManaged } = await import("@coda/server/nativeMcp");
+setNativeMcpManaged(true);
+const nativeMcp = attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 if (nativeLinkEnabled) {
   const { setNativeLinkManaged } = await import("@coda/server/mobileLink");
   setNativeLinkManaged(true);
@@ -223,20 +218,9 @@ const app = await createApp({
   skillsRoot: fromSource ? resolve(install, "packages/skills") : resolve(assets, "skills"),
   agentsRoot: resolve(assets, "agents"),
 });
-// 工具依赖应用配置，须在 createApp 之后挂接；通道已关闭时不再挂接。
-if (legacyToolGeneration && !closing) {
-  const { attachLegacyToolBridge } = await import("@coda/server/legacyToolBridge");
-  if (!closing) legacyToolBridge = attachLegacyToolBridge(send, legacyToolGeneration);
-}
-const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
-const { browserRuntime } = await import("@coda/server/browser");
-browserRuntime.useManagedProcesses();
-// N3 桌面缺省：原生工具注册、页面控制、外部 MCP 客户端与对外 `/mcp` 全部由 Rust 宿主负责；
-// 须在连接层启动 MCP 之前登记，防止 Bun 另起独立监听或第二套外部 MCP 连接。
+// N3 桌面缺省：页面控制由 Rust 宿主负责。
 const { attachNativePageControlAuthority } = await import("@coda/server/pageControlAuthority");
 attachNativePageControlAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
-const { attachNativeMcpListenerOnly } = await import("@coda/server/nativeMcp");
-const nativeMcp = attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const { default: connect } = await import("./connection");
 const navigate = (port: number, remote: boolean) => {
   reportingReady = false;
@@ -257,9 +241,8 @@ connection = await connect(app, data, mcpEntry, navigate, error => {
   if (!reply.ok) throw new Error("桌面连接切换失败");
 });
 cleanup = async () => {
-  stopBotScheduler();
   nativeMcp?.close();
-  const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true), frontend?.close()]);
+  const results = await Promise.allSettled([connection?.close(), frontend?.close()]);
   if (results.some(result => result.status === "rejected")) throw new Error("桌面服務未完成收尾");
 };
 if (closing) { await cleanup(); process.exit(); }
@@ -288,5 +271,4 @@ app.locals.desktopVaultBridge = {
   relayAgent: relayAgentEnabled,
   lanTls: lanTlsEnabled,
 };
-startBotScheduler();
 navigate(connection.port, connection.remote);

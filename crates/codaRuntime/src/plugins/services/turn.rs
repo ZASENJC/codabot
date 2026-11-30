@@ -11,8 +11,7 @@ use super::{
 };
 use crate::{
     approval::{Asker, CapabilityConfirmer},
-    bridge::PageInteractions,
-    interactions::{CommittedAnswer, pageCallTimeout},
+    interactions::{CommittedAnswer, PageInteractions, pageCallTimeout},
     plugins::PluginRuntime,
 };
 use coda_contracts::{HostFailure, HostServiceInput, HostServiceInputService};

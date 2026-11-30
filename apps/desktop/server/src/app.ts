@@ -47,15 +47,15 @@ export async function createApp({
   const { default: conf } = await import("@/utils/conf");
   setLocaleFallback(() => normalizeLocale((conf.get("settings", {}).ui as { language?: unknown } | undefined)?.language)
     ?? detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]));
-  if (dataDirectory && (toolsRoot || nodesRoot || extRoot)) {
+  // N2-E / N5-B 前置：桌面端（存在 nativeRoutes）的内置工具（toolsV2）、节点、扩展、技能与团队随包同步已全部由 Rust 宿主启动时执行，
+  // 此处 Bun 侧同步仅保留给 Android（不传 nativeRoutes）。
+  if (!nativeRoutes && dataDirectory && (toolsRoot || nodesRoot || extRoot)) {
     const [{ default: initializeBundled }, { optionalBundledTools, retiredBundledTools }, { parseToolMetadata }, { parseExtMetadata, parseNodeMetadata }] = await Promise.all([
       import("@/utils/plugins/initializeBundled"), import("@/utils/plugins/tools"), import("@coda/tools-scaffold/runtime"), import("@coda/server-kit/plugins"),
     ]);
     const revision = pluginRevision;
     await Promise.all([
-      // N2-E：桌面端（存在 nativeRoutes）已切为 Rust 原生 v2 宿主（syncBundledV2 同步 <data>/toolsV2）并停用 v1，
-      // 此处 v1 tools 初始化仅保留给 Android，N1-H/N5-C 删除。
-      !nativeRoutes && toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
+      toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
         suffix: ".tool.js", version: (source, name) => parseToolMetadata(source, name).version, revision, disabledOnFirstInstall: ["fishPet"], skipDefaultInstall: [...optionalBundledTools], retiredBundled: [...retiredBundledTools] }),
       nodesRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "nodes"), sourceDirectory: nodesRoot, pattern: /^[a-z][a-zA-Z0-9]*\.umd\.js$/,
         suffix: ".umd.js", version: (source, name) => parseNodeMetadata(source, name).version, revision }),
@@ -63,9 +63,9 @@ export async function createApp({
         suffix: ".umd.js", version: (source, name) => parseExtMetadata(source, name).version, revision }),
     ]);
   }
-  // ACT: 技能和团队只补首次安装，保留用户修改。
-  if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
-  if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
+  // ACT: 技能和团队只补首次安装，保留用户修改（桌面端已由 Rust 宿主同步，此处仅为 Android 保留）。
+  if (!nativeRoutes && dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
+  if (!nativeRoutes && dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
   // N2-E：桌面端已由 Rust ModuleRuntime 接管受限 v2 模块并停用旧 unrestricted 模块，此初始化仅保留给 Android。
   if (!nativeRoutes && dataDirectory && modulesRoot) {
     const { initialize } = await import("@/utils/modules");
@@ -73,8 +73,11 @@ export async function createApp({
   }
   const app = express();
   app.locals.appVersion = appVersion;
-  const [{ configureWorkbench }, { reloadMcpRuntime }] = await Promise.all([import("@/utils/workbench"), import("@/utils/mcp/runtime")]);
-  configureWorkbench({ appVersion, onChange: reloadMcpRuntime });
+  // N3 / N5-B 前置：桌面端工作台与对外 MCP 全由 Rust 宿主管理，不再初始化 Bun 工作台缓存（仅为 Android 保留）。
+  if (!nativeRoutes) {
+    const [{ configureWorkbench }, { reloadMcpRuntime }] = await Promise.all([import("@/utils/workbench"), import("@/utils/mcp/runtime")]);
+    configureWorkbench({ appVersion, onChange: reloadMcpRuntime });
+  }
   app.locals.toolsRoot = toolsRoot;
   app.locals.pluginRevision = pluginRevision;
   const { setDesktopRuntime } = await import("@/utils/audioTranscription");
@@ -188,24 +191,25 @@ export async function createApp({
     });
   }
   if (nativeRoutes) {
-    const { default: nativeRelayControl } = await import("@/utils/mobileLink/nativeRelayControl");
-    app.use("/_control/native/relay", nativeRelayControl(nativeRoutes.relayControlToken));
     const { default: nativeSettingsControl } = await import("@/utils/mobileLink/nativeSettingsControl");
     app.use("/_control/native/settings", nativeSettingsControl(nativeRoutes.relayControlToken));
   }
   const router = await import("@/router");
   router.default(app);
-  const [{ createMcpRouter }, { getMcpTools }, { authorizeMcp }, { skillResources }] = await Promise.all([
-    import("@coda/mcp"),
-    import("@/utils/mcp/tools"),
-    import("@/utils/mcp/control"),
-    import("@/utils/mcp/resources"),
-  ]);
-  app.use("/mcp", createMcpRouter({ getTools: getMcpTools, authorize: authorizeMcp, resources: skillResources,
-    runInRequest: (request, operation) => runWithLocale(resolveRequestLocale(request.get("accept-language")), operation),
-    translate: translateMessage,
-    translateError,
-  }));
+  // N3 / N5-B 前置：桌面端对外 `/mcp` 路由由 Rust McpHost 接管，不再挂载 Bun `/mcp`（仅为 Android 保留）。
+  if (!nativeRoutes) {
+    const [{ createMcpRouter }, { getMcpTools }, { authorizeMcp }, { skillResources }] = await Promise.all([
+      import("@coda/mcp"),
+      import("@/utils/mcp/tools"),
+      import("@/utils/mcp/control"),
+      import("@/utils/mcp/resources"),
+    ]);
+    app.use("/mcp", createMcpRouter({ getTools: getMcpTools, authorize: authorizeMcp, resources: skillResources,
+      runInRequest: (request, operation) => runWithLocale(resolveRequestLocale(request.get("accept-language")), operation),
+      translate: translateMessage,
+      translateError,
+    }));
+  }
   const { createA2aRouter } = await import("@/agent/a2a");
   app.use("/a2a", createA2aRouter());
   app.use(express.static(webRoot));

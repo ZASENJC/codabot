@@ -32,7 +32,8 @@ pub(crate) use installed::installedTool;
 pub use installer::{
     ExportedToolInfo, InstallSkillOutcome, InstallToolOutcome, InstallToolRequest, InstallerError,
     installGlobalSkill, installOfflineToolV2, installRemoteToolV2, installToolV2,
-    recoverInterrupted, setToolEnabled, syncBundledV2, uninstallToolV2,
+    recoverInterrupted, setToolEnabled, syncBundledDirectories, syncBundledExt, syncBundledNodes,
+    syncBundledV2, uninstallToolV2,
 };
 pub use modules::{ModuleRuntime, ModuleRuntimeConfig};
 pub use routes::LoopbackRouteManager;
@@ -44,7 +45,7 @@ pub use services::{
 
 use services::{CallScope, Limited, LimitedTarget, SkillService, TurnService, maxPendingServiceCalls};
 
-use crate::bridge::PageInteractions;
+use crate::interactions::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
 use coda_core::{
     lease::Leases,
