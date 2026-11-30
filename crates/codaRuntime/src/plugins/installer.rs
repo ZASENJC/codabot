@@ -27,7 +27,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -839,7 +839,107 @@ pub fn recoverInterrupted(dataRoot: &Path) {
     recoverKind(dataRoot, "skills");
 }
 
-fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journalPath: &Path) {
+fn validStagingRunId(runId: &str) -> bool {
+    !runId.is_empty()
+        && runId.len() <= 160
+        && runId != "."
+        && runId != ".."
+        && runId
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn isSymlinkPath(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn validateJournal(
+    expectedKind: &str,
+    journalPath: &Path,
+    baseDir: &Path,
+    journal: &UpgradeJournal,
+) -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    if journal.kind != expectedKind || !matches!(journal.phase.as_str(), "replacing" | "committed") {
+        return None;
+    }
+    let fileStem = journalPath
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix(".journal.json"))?;
+    if fileStem != journal.id {
+        return None;
+    }
+    let expectedStagingLeaf = match expectedKind {
+        "tool" => {
+            if !validToolId(&journal.id) || journal.targetDir != format!("packages/{}", journal.id) {
+                return None;
+            }
+            "pkg"
+        }
+        "skill" => {
+            if !validSkillName(&journal.id) || journal.targetDir != journal.id {
+                return None;
+            }
+            "new"
+        }
+        _ => return None,
+    };
+    let stagingRun = journal
+        .stagingDir
+        .strip_prefix(".staging/")?
+        .strip_suffix(&format!("/{expectedStagingLeaf}"))?;
+    let backupRun = journal
+        .backupDir
+        .strip_prefix(".staging/")?
+        .strip_suffix("/backup")?;
+    if stagingRun != backupRun || !validStagingRunId(stagingRun) {
+        return None;
+    }
+    for raw in [&journal.targetDir, &journal.stagingDir, &journal.backupDir] {
+        let p = Path::new(raw);
+        if p.is_absolute()
+            || raw.contains('\\')
+            || p.components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+    }
+    let targetDir = baseDir.join(&journal.targetDir);
+    let stagingDir = baseDir.join(&journal.stagingDir);
+    let backupDir = baseDir.join(&journal.backupDir);
+    let runDir = baseDir.join(".staging").join(stagingRun);
+    if isSymlinkPath(journalPath)
+        || isSymlinkPath(baseDir)
+        || isSymlinkPath(&baseDir.join(".staging"))
+        || isSymlinkPath(&runDir)
+        || isSymlinkPath(&stagingDir)
+        || isSymlinkPath(&backupDir)
+        || isSymlinkPath(&targetDir)
+    {
+        return None;
+    }
+    if expectedKind == "tool" {
+        let packagesDir = baseDir.join("packages");
+        let published = baseDir.join(format!("{}.tool.js", journal.id));
+        if isSymlinkPath(&packagesDir) || isSymlinkPath(&published) {
+            return None;
+        }
+    }
+    Some((targetDir, stagingDir, backupDir, runDir))
+}
+
+fn recoverJournalFile(
+    dataRoot: &Path,
+    expectedKind: &str,
+    baseDir: &Path,
+    stagingRoot: &Path,
+    journalPath: &Path,
+) {
+    if isSymlinkPath(journalPath) {
+        let _ = fs::remove_file(journalPath);
+        return;
+    }
     let Ok(raw) = fs::read(journalPath) else {
         let _ = fs::remove_file(journalPath);
         return;
@@ -848,9 +948,14 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
         let _ = fs::remove_file(journalPath);
         return;
     };
-    let targetDir = baseDir.join(&journal.targetDir);
-    let backupDir = baseDir.join(&journal.backupDir);
-    let stagingDir = baseDir.join(&journal.stagingDir);
+    let Some((targetDir, stagingDir, backupDir, runDir)) =
+        validateJournal(expectedKind, journalPath, baseDir, &journal)
+    else {
+        // 非法或疑似伪造事务日志：只删除日志文件本身，不做恢复、不写授权、不删目录。
+        let _ = fs::remove_file(journalPath);
+        return;
+    };
+    let _ = &stagingDir;
     if journal.phase != "committed" {
         if journal.hadPrevious && backupDir.exists() {
             if targetDir.exists() {
@@ -861,7 +966,9 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
             }
             if fs::rename(&backupDir, &targetDir).is_ok() && journal.kind == "tool" {
                 let restoredBundle = targetDir.join("plugin.tool.js");
-                if let Ok(bytes) = fs::read(&restoredBundle) {
+                if !isSymlinkPath(&restoredBundle)
+                    && let Ok(bytes) = fs::read(&restoredBundle)
+                {
                     let published = baseDir.join(format!("{}.tool.js", journal.id));
                     let _ = writeAtomicFile(&published, &bytes);
                 }
@@ -886,28 +993,30 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
             eprintln!("插件「{}」中断恢复旧授权记录失败：{}", journal.id, err);
         }
     }
-    if let Some(runDir) = stagingDir.parent()
-        && runDir.starts_with(stagingRoot)
-        && runDir != stagingRoot
-    {
-        let _ = fs::remove_dir_all(runDir);
+    if runDir.starts_with(stagingRoot) && runDir != stagingRoot && !isSymlinkPath(&runDir) {
+        let _ = fs::remove_dir_all(&runDir);
     }
     let _ = fs::remove_file(journalPath);
 }
 
 /// 仅在已持有同名 `WriteQueue` 写锁后调用，只恢复当前同名插件/技能遗留的单个事务日志，不干扰其他并发安装。
 fn recoverNamedJournal(dataRoot: &Path, folder: &str, id: &str) {
+    let expectedKind = if folder == "toolsV2" { "tool" } else { "skill" };
     let baseDir = dataRoot.join(folder);
     let stagingRoot = baseDir.join(".staging");
     let journalPath = stagingRoot.join(format!("{id}.journal.json"));
-    if journalPath.is_file() {
-        recoverJournalFile(dataRoot, &baseDir, &stagingRoot, &journalPath);
+    if fs::symlink_metadata(&journalPath).is_ok_and(|m| m.is_file()) {
+        recoverJournalFile(dataRoot, expectedKind, &baseDir, &stagingRoot, &journalPath);
     }
 }
 
 fn recoverKind(dataRoot: &Path, folder: &str) {
+    let expectedKind = if folder == "toolsV2" { "tool" } else { "skill" };
     let baseDir = dataRoot.join(folder);
     let stagingRoot = baseDir.join(".staging");
+    if isSymlinkPath(&baseDir) || isSymlinkPath(&stagingRoot) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(&stagingRoot) else {
         return;
     };
@@ -916,22 +1025,25 @@ fn recoverKind(dataRoot: &Path, folder: &str) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".journal.json") && path.is_file() {
+        if name.ends_with(".journal.json")
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
+        {
             journals.push(path);
         } else {
             otherDirs.push(path);
         }
     }
     for journalPath in journals {
-        recoverJournalFile(dataRoot, &baseDir, &stagingRoot, &journalPath);
+        recoverJournalFile(dataRoot, expectedKind, &baseDir, &stagingRoot, &journalPath);
     }
     for orphan in otherDirs {
-        if orphan.exists() {
-            if orphan.is_dir() {
-                let _ = fs::remove_dir_all(&orphan);
-            } else {
-                let _ = fs::remove_file(&orphan);
-            }
+        let Ok(meta) = fs::symlink_metadata(&orphan) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            let _ = fs::remove_file(&orphan);
+        } else {
+            let _ = fs::remove_dir_all(&orphan);
         }
     }
 }
@@ -1575,9 +1687,7 @@ pub(crate) async fn setToolEnabledLocked(
         let hadV2Disabled = disabledV2.exists();
         let hadLegacyDisabled = disabledLegacy.exists();
         let _ = fs::remove_file(&disabledV2);
-        if legacyMeta.is_some() {
-            let _ = fs::remove_file(&disabledLegacy);
-        }
+        let _ = fs::remove_file(&disabledLegacy);
         if let Some(rt) = runtime
             && v2Meta.is_some()
             && let Err((status, msg)) = rt.ensureLoaded(name, &confValue).await
@@ -1585,7 +1695,7 @@ pub(crate) async fn setToolEnabledLocked(
             if hadV2Disabled {
                 let _ = writeAtomicFile(&disabledV2, b"");
             }
-            if hadLegacyDisabled && legacyMeta.is_some() {
+            if hadLegacyDisabled {
                 let _ = writeAtomicFile(&disabledLegacy, b"");
             }
             return Err(InstallerError {
