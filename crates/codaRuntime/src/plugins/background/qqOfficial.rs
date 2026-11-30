@@ -18,7 +18,7 @@ use coda_core::{
     credentials::{CredentialHandle, PluginHttpMethod, SocketAuthExchange, Vault},
     desktopAccount::DesktopAccountAuthority,
     lease::Leases,
-    storage::{ScopedFiles, WriteMode},
+    storage::{FileKind, ScopedFiles, WriteMode},
 };
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
@@ -41,6 +41,7 @@ const maxQqResponseBytes: usize = 2 * 1024 * 1024;
 const maxStoredMessages: usize = 200;
 const metaFileName: &str = "nativeQqMeta.json";
 const legacySecretBackupFile: &str = "legacyAppSecret.backup.json";
+const legacyMigratedMarker: &str = "legacyMigrated.json";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,6 +334,45 @@ impl QqOfficialBackground {
         Ok(())
     }
 
+    fn hasAnyMetaFile(&self) -> bool {
+        let files = match ScopedFiles::openUnleased(&self.toolDataDir()) {
+            Ok(files) => files,
+            Err(err) => return err.code() != "ENOENT",
+        };
+        match files.stat(metaFileName) {
+            Ok(_) => true,
+            Err(err) => err.code() != "ENOENT",
+        }
+    }
+
+    fn hasLegacyMigratedMarker(&self) -> bool {
+        let files = match ScopedFiles::openUnleased(&self.toolDataDir()) {
+            Ok(files) => files,
+            Err(err) => return err.code() != "ENOENT",
+        };
+        match files.stat(legacyMigratedMarker) {
+            Ok(meta) => meta.kind == FileKind::File,
+            Err(err) => err.code() != "ENOENT",
+        }
+    }
+
+    fn markLegacyMigrated(&self) -> Result<(), HostFailure> {
+        let dir = self.toolDataDir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法创建 QQ 数据目录"))?;
+        let files = ScopedFiles::openUnleased(&dir)
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法访问 QQ 数据目录"))?;
+        files
+            .write(
+                legacyMigratedMarker,
+                br#"{"migrated":true}"#,
+                WriteMode::Atomic,
+                None,
+            )
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "无法写入 QQ 迁移标记"))?;
+        Ok(())
+    }
+
     /// 同步 `qqOfficial.state` 到插件实例 KV（复用 `coda_host::KvStore`，仅非机密元数据与不透明凭据句柄）。
     async fn syncKvState(
         &self,
@@ -446,7 +486,8 @@ impl QqOfficialBackground {
     /// 在钥匙串内绑定或核对 QQ 密钥：
     /// - 不写备份文件、不在 meta 存密钥哈希；
     /// - 同一 `appId` + 同一 `accountScope` 时在钥匙串内常量时间核对 `verifySecret`，相同则短路复用；
-    /// - 变更或切换作用域后先写入新句柄与新 meta，成功后再按原 `accountScope` 删除旧句柄，避免钥匙串泄漏。
+    /// - 变更或切换作用域后先写入新句柄与新 meta，仅当 `deleteOldHandles == true`（显式 `bindSecret`）时
+    ///   才按原 `accountScope` 删除旧句柄，启动迁移路径永不删句柄。
     fn bindSecretInVaultSync(
         &self,
         appId: &str,
@@ -454,6 +495,7 @@ impl QqOfficialBackground {
         sandbox: bool,
         ownerOpenid: &str,
         accountScope: Option<&str>,
+        deleteOldHandles: bool,
     ) -> Result<QqMeta, HostFailure> {
         let cleanSecret = Zeroizing::new(appSecret.trim().to_owned());
         if cleanSecret.is_empty() {
@@ -509,9 +551,10 @@ impl QqOfficialBackground {
             sessionId: None,
             lastSeq: None,
         };
-        // 先保存新 meta，确认持久化成功后再按旧 accountScope 删除旧句柄，避免钥匙串条目泄漏。
+        // 先保存新 meta，确认持久化成功后再仅在显式绑定路径按旧 accountScope 删除旧句柄。
         self.saveMeta(&meta)?;
-        if let Some(oldMeta) = existing
+        if deleteOldHandles
+            && let Some(oldMeta) = existing
             && let Ok(oldVault) = self.openVault(oldMeta.accountScope.as_deref())
         {
             if let Ok(oldSecret) = CredentialHandle::fromWire(&oldMeta.secretHandle) {
@@ -533,6 +576,7 @@ impl QqOfficialBackground {
         sandbox: bool,
         ownerOpenid: String,
         accountScope: Option<String>,
+        deleteOldHandles: bool,
     ) -> Result<QqMeta, HostFailure> {
         let this = self.clone();
         let scopeForKv = accountScope.clone();
@@ -543,6 +587,7 @@ impl QqOfficialBackground {
                 sandbox,
                 &ownerOpenid,
                 accountScope.as_deref(),
+                deleteOldHandles,
             )
         })
         .await
@@ -552,9 +597,14 @@ impl QqOfficialBackground {
         Ok(meta)
     }
 
-    /// 启动期一次性迁移：从 `settings.json` 或旧 `credentials.json` 读出旧明文，排它（`wx`）写一次备份、
-    /// 存入钥匙串，成功后再经 `SettingsStore::update` 置空 `settings.json` 明文；任一步失败即报错不置空。
-    async fn migrateLegacyOnce(self: &Arc<Self>, accountScope: Option<String>) -> Result<Option<QqMeta>, HostFailure> {
+    /// 启动期一次性迁移：仅在「无 `legacyMigrated.json` 标记」且「任何作用域下都没有 meta」时，
+    /// 从 `settings.json` 或旧 `credentials.json` 读出旧明文，排它（`wx`）写一次备份、
+    /// 存入钥匙串、落盘 `legacyMigrated.json` 标记，全部成功后再置空 `settings.json` 明文；
+    /// 任一步失败即报错，不置空明文、不删任何句柄。
+    async fn migrateLegacyOnce(
+        self: &Arc<Self>,
+        accountScope: Option<String>,
+    ) -> Result<Option<QqMeta>, HostFailure> {
         let settingsRoot = self
             .settings
             .read()
@@ -587,6 +637,27 @@ impl QqOfficialBackground {
             .unwrap_or_default()
             .to_owned();
 
+        // 已有任意作用域下的 meta 视为已迁移（顺手补写缺失标记）；若作用域与当前不一致则直接返回未绑定，
+        // 绝不再回落读旧来源，也不删除任何作用域的句柄。
+        if let Some(meta) = self.readMeta() {
+            if !self.hasLegacyMigratedMarker() {
+                let _ = self.markLegacyMigrated();
+            }
+            if meta.accountScope == accountScope
+                && !meta.appId.is_empty()
+                && !meta.secretHandle.is_empty()
+                && (cfgAppId.is_empty() || cfgAppId == meta.appId)
+            {
+                return Ok(Some(meta));
+            }
+            return Ok(None);
+        }
+
+        // 仅当同时满足「无防复活标记」且「无任何 meta 文件」时才允许读取旧来源。
+        if self.hasAnyMetaFile() || self.hasLegacyMigratedMarker() {
+            return Ok(None);
+        }
+
         if !cfgSecret.is_empty() && !cfgAppId.is_empty() {
             let thisForBackup = self.clone();
             let backupAppId = cfgAppId.clone();
@@ -604,10 +675,17 @@ impl QqOfficialBackground {
                     cfgSandbox,
                     cfgOwner,
                     accountScope,
+                    false,
                 )
                 .await?;
 
-            // 仅在排它备份与钥匙串绑定均成功后置空 settings.json 明文，错误显式返回不吞掉。
+            // 迁移成功后先落盘防复活标记；写入失败直接报错，不置空明文、不删任何句柄。
+            let thisForMarker = self.clone();
+            tokio::task::spawn_blocking(move || thisForMarker.markLegacyMigrated())
+                .await
+                .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "写入 QQ 迁移标记任务中断"))??;
+
+            // 仅在排它备份、钥匙串绑定与防复活标记均成功后置空 settings.json 明文，错误显式返回不吞掉。
             let settings = self.settings.clone();
             tokio::task::spawn_blocking(move || {
                 settings.update(|map| {
@@ -628,15 +706,6 @@ impl QqOfficialBackground {
             return Ok(Some(meta));
         }
 
-        if let Some(meta) = self.readMeta()
-            && meta.accountScope == accountScope
-            && !meta.appId.is_empty()
-            && !meta.secretHandle.is_empty()
-            && (cfgAppId.is_empty() || cfgAppId == meta.appId)
-        {
-            return Ok(Some(meta));
-        }
-
         let primary = readLegacyCredentialsFile(&self.toolDataDir());
         let fallback = self
             .desktopHost
@@ -650,7 +719,7 @@ impl QqOfficialBackground {
             (None, None) => None,
         };
         let Some(cred) = legacy else {
-            return Ok(self.readMeta());
+            return Ok(None);
         };
         // 核对原绑定：配置中已填写不同 appId 时，拒绝跨账号复用旧凭证。
         if !cfgAppId.is_empty() && cfgAppId != cred.appId.trim() {
@@ -673,8 +742,14 @@ impl QqOfficialBackground {
         .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 旧密钥备份任务中断"))??;
 
         let meta = self
-            .bindSecretInVault(appId, appSecret, cfgSandbox, ownerOpenid, accountScope)
+            .bindSecretInVault(appId, appSecret, cfgSandbox, ownerOpenid, accountScope, false)
             .await?;
+
+        let thisForMarker = self.clone();
+        tokio::task::spawn_blocking(move || thisForMarker.markLegacyMigrated())
+            .await
+            .map_err(|_| fail(503, "STORAGE_UNAVAILABLE", "写入 QQ 迁移标记任务中断"))??;
+
         Ok(Some(meta))
     }
 
@@ -775,6 +850,7 @@ impl QqOfficialBackground {
                         sandbox,
                         ownerOpenid,
                         accountScope,
+                        true,
                     )
                     .await?;
                 Ok(json!({ "bound": true, "appId": meta.appId }))
@@ -834,6 +910,7 @@ impl QqOfficialBackground {
                         effectiveCfg.sandbox,
                         effectiveCfg.ownerOpenid.clone(),
                         accountScope.clone(),
+                        true,
                     )
                     .await?
                 } else {
