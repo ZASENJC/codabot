@@ -188,7 +188,6 @@ pub struct Control {
     providers: Arc<OfflineProviderStore>,
     model: Option<ModelAuthority>,
     media: Arc<MediaTaskEngine>,
-    nativeMedia: bool,
     shell: Arc<dyn Shell>,
     relay: Arc<dyn RelayBackend>,
     settings: Arc<SettingsStore>,
@@ -230,7 +229,6 @@ impl Control {
         providers: Arc<OfflineProviderStore>,
         model: Option<ModelAuthority>,
         media: Arc<MediaTaskEngine>,
-        nativeMedia: bool,
         shell: Arc<dyn Shell>,
         relay: Arc<dyn RelayBackend>,
         settings: Arc<SettingsStore>,
@@ -254,7 +252,6 @@ impl Control {
             providers,
             model,
             media,
-            nativeMedia,
             shell,
             relay,
             settings,
@@ -334,6 +331,31 @@ impl Control {
 
     pub fn backgroundPlugins(&self) -> Option<&Arc<crate::plugins::BackgroundPlugins>> {
         self.backgroundPlugins.get()
+    }
+
+    /// 供桌面外壳私有 `/_control/native/media` 重核 Bun 传入的工作目录与配对头像目录边界。
+    pub fn resolveMediaDirectory(
+        &self,
+        raw: &str,
+        restricted: bool,
+        isOwner: bool,
+    ) -> Result<PathBuf, TurnError> {
+        let caller = Caller {
+            source: if restricted {
+                RequestSource::Paired("bunToolBridge".into())
+            } else {
+                RequestSource::Local
+            },
+            localOwner: !restricted && isOwner,
+            localClient: !restricted && isOwner,
+            appPage: false,
+            workspacePage: false,
+            desktop: true,
+            agentOperation: false,
+            language: String::new(),
+        };
+        workspace::avatarDirectoryGuard(&self.bots, &caller, raw)?;
+        resolveWorkspace(&self.data, &self.bots, &caller, raw)
     }
 
     /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
@@ -651,9 +673,6 @@ impl ControlRoutes {
     fn lookup(&self, method: &Method, path: &str) -> Option<Route> {
         let route = Route::lookup(method, path)?;
         if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
-            return None;
-        }
-        if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
             return None;
         }
         if matches!(route, Route::Teams(_) | Route::Skills(_))
