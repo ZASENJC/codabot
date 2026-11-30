@@ -183,6 +183,8 @@ pub struct PluginRuntime {
     /// 业务服务的进程级在途上限。
     servicePermits: Arc<Semaphore>,
     skills: Arc<SkillService>,
+    /// 供 `mounts` 构造保护清单写守卫时复用（由桌面外壳注入 `botsRoot` 与 `extraProtected`）。
+    protectedRoots: RwLock<(PathBuf, Vec<PathBuf>)>,
     slots: Mutex<BTreeMap<String, Slot>>,
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
@@ -222,15 +224,22 @@ impl PluginRuntime {
             config.dataRoot.clone(),
             config.productBundle.as_deref(),
         ));
+        let defaultBots = config.dataRoot.clone();
         Arc::new(Self {
             config,
             host: PluginHost::new(),
             services,
             servicePermits: Arc::new(Semaphore::new(maxPendingServiceCalls)),
             skills,
+            protectedRoots: RwLock::new((defaultBots, Vec::new())),
             slots: Mutex::default(),
             live: RwLock::default(),
         })
+    }
+
+    /// 注入桌面宿主的 Bot 根目录与额外受保护目录，供插件 `FsMounts` 写守卫共用同一份保护清单。
+    pub fn setProtectedRoots(&self, botsRoot: PathBuf, extraProtected: Vec<PathBuf>) {
+        *self.protectedRoots.write() = (botsRoot, extraProtected);
     }
 
     pub(crate) fn config(&self) -> &PluginRuntimeConfig {
@@ -838,7 +847,8 @@ impl PluginRuntime {
         );
         let mut invocation = Invocation::new(declared, &granted);
         if !declared.fs.is_empty() {
-            let mounts = self.mounts(declared, &loaded.id, context)?;
+            let access = scope.as_ref().and_then(|s| s.workspaceAccess.as_ref());
+            let mounts = self.mounts(declared, &loaded.id, context, access)?;
             invocation = invocation.attachFs(declared, &granted, mounts, context.restricted);
         }
         if !declared.services.is_empty() {
@@ -949,19 +959,47 @@ impl PluginRuntime {
         Ok(loaded.handle.attachSession(invocation))
     }
 
-    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待 N2-D/N2-B2
-    /// 按各自业务给出目录后加入，缺失的根对插件表现为不可用。
+    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待后续按业务接入，
+    /// 缺失的根对插件表现为不可用。所有写/删/改名/ffmpeg 输出经同一份保护清单守卫拦截。
     fn mounts(
         &self,
         declared: &coda_contracts::HostCapabilities,
         id: &str,
         context: &TrustedContext,
+        workspaceAccess: Option<&WorkspaceAccess>,
     ) -> Result<FsMounts, HostFailure> {
         let wants = |root: FileRoot| declared.fs.iter().any(|item| item.root == root);
         let mut mounts = FsMounts::new();
         if context.restricted {
             return Ok(mounts);
         }
+        let guard: coda_host::WriteGuard = if let Some(access) = workspaceAccess {
+            let policyFn = access.policy.clone();
+            Arc::new(move |key| {
+                let policy = policyFn().map_err(|_| {
+                    hostFailure(503, "STORAGE_UNAVAILABLE", "受保护路径策略暂时不可用")
+                })?;
+                crate::files::checkProtectedPathKey(key, &policy.protectedPaths)
+                    .and_then(|()| crate::files::checkProtectedPathKey(key, &policy.openDocuments))
+                    .map_err(|msg| hostFailure(403, "FORBIDDEN", &msg))
+            })
+        } else {
+            let dataRoot = self.config.dataRoot.clone();
+            let bundle = self.config.productBundle.clone();
+            let (botsRoot, extra) = self.protectedRoots.read().clone();
+            Arc::new(move |key| {
+                let paths = crate::desktop::protectedPaths(
+                    &dataRoot,
+                    &botsRoot,
+                    bundle.as_deref(),
+                    &extra,
+                )
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "受保护路径清单暂时不可用"))?;
+                crate::files::checkProtectedPathKey(key, &paths)
+                    .map_err(|msg| hostFailure(403, "FORBIDDEN", &msg))
+            })
+        };
+        mounts = mounts.withWriteGuard(guard);
         if let (true, Some(dir), Some(client)) = (
             wants(FileRoot::Workspace),
             &context.workspace,
