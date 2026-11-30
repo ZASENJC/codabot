@@ -119,9 +119,24 @@ impl Discovery {
             .refreshCatalog(cancel)
             .await?
             .context("工具桥目录缺失")?;
+        let nativePluginsActive = self.plugins.is_some();
         for raw in listing.plugins.iter() {
             let name = raw["name"].as_str().context("工具桥目录缺少名称")?;
             if owned.contains(name) {
+                continue;
+            }
+            if nativePluginsActive {
+                // N2-E 桌面切缺省并停用 v1：所有桌面工具插件由原生宿主承载，
+                // 工具桥回报的其余项（仅可能是旧 v1 残留或已停用项）绝不作为 Ready 经桥装配。
+                let err = raw["loadError"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let state = match err {
+                    Some(msg) => PluginState::Failed(msg),
+                    None => PluginState::Disabled,
+                };
+                result.catalog.plugins.insert(name.into(), state);
                 continue;
             }
             let enabled = raw["enabled"].as_bool().context("工具桥启用状态无效")?;
@@ -146,8 +161,11 @@ impl Discovery {
             };
             result.catalog.plugins.insert(name.into(), state);
         }
-        // Bun 按 binding 自行装配插件，须在这里告知已接管的名单，避免它再 createTools 一次。
+        // Bun 按 binding 自行装配工具，桌面端告知所有工具插件均由原生宿主接管，避免 Bun 再 loadTool/createTools。
         let mut binding = self.binding.clone();
+        if nativePluginsActive {
+            binding["nativePluginsAll"] = json!(true);
+        }
         if !owned.is_empty() {
             binding["nativePlugins"] = json!(owned);
         }
@@ -174,6 +192,10 @@ impl Discovery {
                 );
             }
             let source = if let Some(id) = item.origin.strip_prefix("plugin:") {
+                ensure!(
+                    !nativePluginsActive,
+                    "桌面插件已由原生宿主接管，拒绝经工具桥提供插件工具"
+                );
                 ensure!(
                     matches!(
                         result.catalog.plugins.get(id),

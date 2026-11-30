@@ -110,8 +110,8 @@ enum ToolSourceKind {
 }
 
 /// 解析磁盘上某个已安装工具的实际源字节：
-/// - 内置工具：`<data>/tools/<name>.tool.js` 必须存在；若 `toolsV2/<name>.tool.js` 存在且与随包内置身份一致，用 v2；
-/// - 非内置用户工具：优先 `<data>/toolsV2/<name>.tool.js`（闭合 `Installed::V2Only`），回退 `<data>/tools/<name>.tool.js`（旧 v1）。
+/// 桌面缺省以 `<data>/toolsV2/<name>.tool.js` 为主事实源（内置与用户 v2 统一从此处读取）；
+/// 若无 v2 产物才回退 `<data>/tools/<name>.tool.js` 作为已停用的旧 v1 条目（仅供设置页提示、导出与卸载）。
 fn resolveInstalledToolBytes(
     control: &Control,
     name: &str,
@@ -121,26 +121,13 @@ fn resolveInstalledToolBytes(
     let builtinDir = control.pluginV2BuiltinDir();
     let builtin = isBuiltinTool(dataRoot, productBundle, builtinDir, name);
 
-    let legacyPath = dataRoot.join("tools").join(format!("{name}.tool.js"));
     let v2Path = dataRoot.join("toolsV2").join(format!("{name}.tool.js"));
-    let legacyBytes = readRegularFileBytes(&legacyPath, "工具")?;
-    let v2Bytes = readRegularFileBytes(&v2Path, "工具")?;
-
-    if builtin {
-        let Some(leg) = legacyBytes else {
-            return Ok(None);
-        };
-        if let Some(v2) = v2Bytes {
-            return Ok(Some((ToolSourceKind::V2(v2), true)));
-        }
-        return Ok(Some((ToolSourceKind::V1(leg), true)));
+    if let Some(v2) = readRegularFileBytes(&v2Path, "工具")? {
+        return Ok(Some((ToolSourceKind::V2(v2), builtin)));
     }
-
-    if let Some(v2) = v2Bytes {
-        return Ok(Some((ToolSourceKind::V2(v2), false)));
-    }
-    if let Some(leg) = legacyBytes {
-        return Ok(Some((ToolSourceKind::V1(leg), false)));
+    let legacyPath = dataRoot.join("tools").join(format!("{name}.tool.js"));
+    if let Some(leg) = readRegularFileBytes(&legacyPath, "工具")? {
+        return Ok(Some((ToolSourceKind::V1(leg), builtin)));
     }
     Ok(None)
 }
@@ -369,12 +356,9 @@ fn collectInstalledTools(
                 };
                 match parseV1ToolMetadata(text, &name) {
                     Ok(meta) => {
-                        let loadError = if builtin {
-                            String::new()
-                        } else {
-                            v1RetiredHint.to_owned()
-                        };
-                        let effectiveEnabled = builtin && enabledFlag;
+                        // 桌面端已停用 v1 工具插件，一律展示退役提示且不可启用。
+                        let loadError = v1RetiredHint.to_owned();
+                        let effectiveEnabled = false;
                         let mut configMap = Map::new();
                         for rule in &meta.configRules {
                             if let (Some(field), Some(val)) =
@@ -508,7 +492,8 @@ pub(super) async fn handleClient(
         return Err(notFound("工具不存在"));
     };
     let bytes = match kind {
-        ToolSourceKind::V2(b) | ToolSourceKind::V1(b) => b,
+        ToolSourceKind::V2(b) => b,
+        ToolSourceKind::V1(_) => return Err(notFound("工具已停用")),
     };
     let revision = sha256Hex(&bytes);
     if revision != version {

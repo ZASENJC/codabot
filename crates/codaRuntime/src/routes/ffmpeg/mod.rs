@@ -13,6 +13,7 @@ use axum::{
 };
 use bytes::Bytes;
 pub(crate) use download::FfmpegManager;
+pub use download::resolveFfmpegPrograms;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 

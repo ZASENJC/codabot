@@ -109,12 +109,12 @@ struct Stamp {
     modifiedMs: u64,
 }
 
-/// 产品安装状态：兼容 `<data>/tools` 的既有插件与纯原生安装于 `<data>/toolsV2` 的非内置用户插件。
+/// 产品安装状态：桌面缺省以 `<data>/toolsV2` 为唯一启用事实源，同时尊重历史 `tools/*.disabled` 停用标记。
 /// 任一哈希、禁用标记或发行身份变化都会撤销原生实例。
 #[derive(Clone, PartialEq, Eq)]
-enum Installed {
-    Legacy { sha256: String, builtin: bool },
-    V2Only { sha256: String },
+struct Installed {
+    sha256: String,
+    builtin: bool,
 }
 
 pub(crate) struct Loaded {
@@ -435,38 +435,18 @@ impl PluginRuntime {
         if v2Files.stat(&format!("{id}.disabled")).is_ok() {
             return None;
         }
-        if let Some((sha256, builtin)) = installedTool(
-            &self.config.dataRoot,
-            self.config.productBundle.as_deref(),
-            id,
-        )
-        .ok()
-        .flatten()
+        if let Ok(dataFiles) = ScopedFiles::openUnleased(&self.config.dataRoot)
+            && dataFiles.stat(&format!("tools/{id}.disabled")).is_ok()
         {
-            return Some(Installed::Legacy { sha256, builtin });
-        }
-        let dataFiles = ScopedFiles::openUnleased(&self.config.dataRoot).ok()?;
-        if dataFiles.stat(&format!("tools/{id}.disabled")).is_ok()
-            || dataFiles.stat(&format!("tools/{id}.tool.js")).is_ok()
-            || dataFiles.stat(&format!("tools/{id}.removed")).is_ok()
-            || v2Files.stat(&format!("{id}.removed")).is_ok()
-        {
-            return None;
-        }
-        // 内置插件的启停与卸载仍只认 `<data>/tools`，不因 `toolsV2` 残留绕过卸载。
-        if installer::isBuiltinTool(
-            &self.config.dataRoot,
-            self.config.productBundle.as_deref(),
-            self.config.builtinDir.as_deref(),
-            id,
-        ) {
             return None;
         }
         let bytes = v2Files
             .read(&format!("{id}.tool.js"), maxPluginFileBytes)
             .ok()?;
-        Some(Installed::V2Only {
+        let builtin = self.isBuiltin(id, &bytes);
+        Some(Installed {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
+            builtin,
         })
     }
 
@@ -483,14 +463,8 @@ impl PluginRuntime {
                 .read(&format!("{id}.tool.js"), maxPluginFileBytes)
                 .map_err(|e| format!("插件文件无法读取（{}）", e.code()))?;
             let builtin = self.isBuiltin(id, &bytes);
-            match &product {
-                // 用户覆盖过内置包时不能继续用随包 v2 顶替；反向同理。
-                Installed::Legacy {
-                    builtin: legacyBuiltin,
-                    ..
-                } if builtin != *legacyBuiltin => return Ok(None),
-                Installed::V2Only { .. } if builtin => return Ok(None),
-                _ => {}
+            if builtin != product.builtin {
+                return Ok(None);
             }
             let parsed = manifest::parse(id, &bytes)?;
             let handle = self

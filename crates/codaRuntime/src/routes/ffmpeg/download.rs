@@ -435,6 +435,39 @@ async fn readVersion(path: &Path, name: &str) -> Result<String, String> {
     Ok(firstLine.to_owned())
 }
 
+/// 同步按 `settings.ffmpeg.mode` 解析当前可用的 FFmpeg / FFprobe 程序路径，供 N2-C 插件执行器复用。
+pub fn resolveFfmpegPrograms(dataRoot: &Path, settings: &SettingsStore) -> Option<FfmpegPrograms> {
+    let directory = dataRoot.join("ffmpeg").join(currentTarget());
+    let map = settings.read().unwrap_or_default();
+    let mode = map
+        .get("settings")
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("ffmpeg"))
+        .and_then(Value::as_object)
+        .and_then(|f| f.get("mode"))
+        .and_then(Value::as_str);
+    let mode = match mode {
+        Some("download") => "download",
+        Some("system") => "system",
+        _ => "auto",
+    };
+    let resolveOne = |name: &str| -> Option<PathBuf> {
+        let exe = executableName(name);
+        let downloaded = directory.join(&exe);
+        if mode != "system" && downloaded.is_file() {
+            return Some(downloaded);
+        }
+        if mode == "download" {
+            return None;
+        }
+        findOnPath(&exe)
+    };
+    Some(FfmpegPrograms {
+        ffmpeg: resolveOne("ffmpeg")?,
+        ffprobe: resolveOne("ffprobe")?,
+    })
+}
+
 async fn probeSingleTool(directory: &Path, mode: &str, name: &'static str) -> ToolEntry {
     let exe = executableName(name);
     let downloaded = directory.join(&exe);

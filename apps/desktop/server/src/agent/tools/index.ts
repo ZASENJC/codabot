@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { createMusicClient, type MusicTaskTransport } from "@coda/media/client";
 import { cancelDesktopMedia, generateDesktopMedia, listDesktopMediaModels, recoverDesktopMusic, statusDesktopMedia, statusDesktopMusic, submitDesktopMusic } from "@/utils/desktop/media";
 import { createNativeMediaContext, isNativeMediaManaged } from "@/utils/desktop/mediaAuthority";
+import { isNativePluginsManaged } from "@/utils/bot/botAuthority";
 import { desktopProjectSession, readDesktopManifestAllowOffline } from "@/utils/desktop/manifest";
 import { musicRequest } from "@/utils/desktop/music";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -413,8 +414,9 @@ export type AgentToolsOptions = {
   // 设备互联、接力页面及其保存的例行任务；只由服务端按请求来源显式传入。
   restricted?: boolean;
   connectionId?: string;
-  // 已由原生插件宿主接管的插件，本进程跳过装配。
+  // 已由原生插件宿主接管的插件，本进程跳过装配；nativePluginsAll 为真时跳过全部工具插件。
   nativePlugins?: readonly string[];
+  nativePluginsAll?: boolean;
   botWorkspace?: string | (() => string | undefined);
   callDocument?: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
   wrapTeamTools?: (tools: HostToolDefinition[], context?: { isBuiltinTeam?: boolean }) => HostToolDefinition[];
@@ -451,7 +453,8 @@ export async function createAgentTools(
       tools.push(definition);
     }
   };
-  for (const item of await listTools()) {
+  const skipPlugins = agentOptions.nativePluginsAll === true || isNativePluginsManaged();
+  if (!skipPlugins) for (const item of await listTools()) {
     if (!item.enabled || agentOptions.nativePlugins?.includes(item.name) || (restricted && isRestrictedToolPlugin(item.name))) continue;
     if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);
     await withToolLoadLock(resolve(toolsDirectory, `${item.name}.tool.js`), async () => {
