@@ -87,7 +87,7 @@ pub(crate) async fn resolvePublicAddresses(
     port: u16,
     slot: SemaphorePermit<'static>,
 ) -> Result<(SemaphorePermit<'static>, Vec<SocketAddr>), HostFailure> {
-    let addresses = coda_core::origin::resolvePublicAddresses(host, port)
+    coda_core::origin::resolvePublicAddressesHolding(host, port, slot)
         .await
         .map_err(|err| match err {
             ResolvePublicError::Forbidden => forbidden(),
@@ -97,8 +97,7 @@ pub(crate) async fn resolvePublicAddresses(
                 "无法通过 DoH 解析真实公网地址，请检查网络或代理设置",
             ),
             ResolvePublicError::Unavailable(_) => upstream(),
-        })?;
-    Ok((slot, addresses))
+        })
 }
 
 pub(crate) fn validOrigin(value: &str) -> bool {
