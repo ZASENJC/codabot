@@ -82,6 +82,8 @@ pub(crate) struct CatalogInput {
     pub checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
     pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
     pub accountScope: Option<String>,
+    /// 仅 Coda/Work 常规回合传入，供原生协作工具复用 `DesktopHost`、`GroupBus` 与 `NativeDispatch`。
+    pub host: Option<crate::desktop::DesktopHost>,
 }
 
 /// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
@@ -233,7 +235,7 @@ async fn assemble(
     if let Some((team, member)) = member {
         binding["team"] = json!({"name":team,"member":member});
     }
-    if let Some(collab) = input.collab {
+    let nativeCollab = if let Some(collab) = input.collab {
         ensure!(
             single.is_none()
                 && input.allowedTools.is_none()
@@ -245,8 +247,15 @@ async fn assemble(
                 && collab["depth"].as_u64().is_some(),
             "协作上下文与本轮身份不符"
         );
-        binding["collab"] = collab;
-    }
+        if !nativeRegistry {
+            binding["collab"] = collab;
+            None
+        } else {
+            Some(collab)
+        }
+    } else {
+        None
+    };
     let isMember = member.is_some();
     let memberSelection = input
         .delegation
@@ -457,6 +466,98 @@ async fn assemble(
                     &mut metadata,
                 )?;
             }
+        }
+        if let Some(collab) = nativeCollab
+            && let Some(host) = input.host.clone()
+            && let Some(selfFile) = input.file.clone()
+            && let Some(selfStoreId) = store.clone()
+            && let Some(resolveDir) = input.resolveDirectory.clone()
+        {
+            let botsHome = dunce::canonicalize(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
+            let hostForBots = host.clone();
+            let homeForBots = botsHome.clone();
+            let allBots = tokio::task::spawn_blocking(move || {
+                hostForBots.listBotSummariesSync(&homeForBots, false)
+            })
+            .await
+            .context("读取 Coda 列表失败")?
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+            let selfBot = allBots
+                .iter()
+                .find(|b| b["file"].as_str() == Some(selfFile.as_str()))
+                .context("Coda 身份不匹配")?;
+            ensure!(
+                selfBot["storeId"].as_str() == Some(selfStoreId.as_str()),
+                "Coda 身份不匹配"
+            );
+            let isGroupHost = selfBot.get("members").is_some_and(Value::is_array);
+            let groupRun = collab
+                .get("room")
+                .filter(|r| r.is_object() && r["direct"] != true)
+                .and_then(|r| r["file"].as_str())
+                .and_then(|roomFile| {
+                    let roomBot = allBots.iter().find(|b| {
+                        b["file"].as_str() == Some(roomFile)
+                            && b["members"]
+                                .as_array()
+                                .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some(selfFile.as_str())))
+                    })?;
+                    let roomMembers = roomBot["members"].as_array()?;
+                    let members = allBots
+                        .iter()
+                        .filter(|b| {
+                            let f = b["file"].as_str().unwrap_or_default();
+                            f != selfFile
+                                && roomMembers.iter().any(|m| m.as_str() == Some(f))
+                        })
+                        .map(|b| crate::registry::groupBus::GroupMember {
+                            file: b["file"].as_str().unwrap_or_default().to_owned(),
+                            name: b["name"].as_str().unwrap_or_default().to_owned(),
+                        })
+                        .collect();
+                    Some(crate::registry::collab::GroupRunContext {
+                        file: roomFile.to_owned(),
+                        members,
+                    })
+                });
+            let cloudRelay = collab.get("cloudRelay").and_then(|cr| {
+                Some(crate::registry::collab::CollabCloudRelay {
+                    tenant: cr["tenant"].as_str()?.to_owned(),
+                    userId: cr["userId"].as_str()?.to_owned(),
+                })
+            });
+            let collabCtx = crate::registry::collab::CollabContext {
+                groupBus: host.groupBus().clone(),
+                dispatch: host.weakDispatch(),
+                host,
+                data: roots.data.clone(),
+                home: botsHome,
+                selfFile,
+                selfStoreId,
+                isGroupHost,
+                modelId: input.model.description().modelId.clone(),
+                localClient: input.profile.localClient(),
+                restricted: input.profile.restricted(),
+                depth: collab["depth"].as_u64().unwrap_or(0) as u32,
+                sessionId: input.target.sessionId.clone(),
+                runId: input.target.runId.clone(),
+                groupRun,
+                cloudRelay,
+                question: probe.pages.question.clone(),
+                resolveDirectory: resolveDir,
+                plugins: input.plugins.clone(),
+                bridge: probe.bridge.clone(),
+                enableTodoPlan: true,
+            };
+            let collabDescs = crate::registry::collab::buildCollabDescriptors(&collabCtx);
+            native(
+                &mut discovered.catalog,
+                Source::Host,
+                collabDescs,
+                Arc::new(crate::registry::collab::CollabExecutor { ctx: collabCtx }),
+                &mut executors,
+                &mut metadata,
+            )?;
         }
     }
     if !input.profile.restricted() && input.file.is_some() {
