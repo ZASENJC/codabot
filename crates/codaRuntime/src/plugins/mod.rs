@@ -42,7 +42,7 @@ pub use services::{
     NativeServices, NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
 };
 
-use services::{CallScope, Limited, SkillService, TurnService, maxPendingServiceCalls};
+use services::{CallScope, Limited, LimitedTarget, SkillService, TurnService, maxPendingServiceCalls};
 
 use crate::bridge::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
@@ -51,8 +51,7 @@ use coda_core::{
     storage::{FileKind, ScopedFiles, StorageError},
 };
 use coda_host::{
-    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, RouteContext, ServiceBridge,
-    ServiceContext,
+    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, RouteContext, ServiceContext,
 };
 use coda_plugin_host::{
     Cancellation, ExecuteRequest, ManageRequest, PluginHandle, PluginHost, PluginSession,
@@ -305,6 +304,7 @@ impl PluginRuntime {
             callId,
             cancel: stop.clone(),
             onUpdate: None,
+            timeout: None,
         });
         tokio::pin!(run);
         let mut stopped = false;
@@ -869,17 +869,17 @@ impl PluginRuntime {
         }
         if !declared.services.is_empty() {
             // 只有带已授权回合的调用才能用页面通道；后台调用落到进程级实现。
-            let inner: Arc<dyn ServiceBridge> = match scope {
-                Some(scope) => Arc::new(TurnService {
+            let target = match scope {
+                Some(scope) => LimitedTarget::Turn(Box::new(TurnService {
                     scope,
                     dataRoot: self.config.dataRoot.clone(),
                     skills: self.skills.clone(),
                     fallback: self.services.service.clone(),
-                }),
-                None => self.services.service.clone(),
+                })),
+                None => LimitedTarget::Shared(self.services.service.clone()),
             };
             let bridge = Arc::new(Limited {
-                inner,
+                target,
                 permits: self.servicePermits.clone(),
             });
             invocation = invocation.attachServices(

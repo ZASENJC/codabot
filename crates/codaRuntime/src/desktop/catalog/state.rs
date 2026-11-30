@@ -201,12 +201,39 @@ impl Roots {
                 }
             }
             if kind == BuiltinKind::Tool {
+                if let Some(v2Bundle) = self
+                    .bundle
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("toolsV2"))
+                    && v2Bundle.try_exists()?
+                {
+                    let files = ScopedFiles::openUnleased(&v2Bundle)?;
+                    for item in files.list("")? {
+                        if item.kind == FileKind::File
+                            && let Some(name) = item.name.strip_suffix(".tool.js")
+                        {
+                            entries.insert(name.into());
+                        }
+                    }
+                    paths.insert(v2Bundle);
+                }
+                if let Some(manifest) = jsonFile(&data, "toolsV2/bundled.json")? {
+                    entries.extend(
+                        manifest
+                            .as_object()
+                            .context("内置 v2 发行登记无效")?
+                            .keys()
+                            .cloned(),
+                    );
+                }
                 let v2Dir = self.data.join("toolsV2");
                 paths.insert(v2Dir.join("grants.json"));
                 paths.insert(v2Dir.join("bundled.json"));
                 for name in &entries {
                     paths.insert(v2Dir.join(format!("{name}.tool.js")));
                     paths.insert(v2Dir.join(format!("{name}.removed")));
+                    paths.insert(v2Dir.join("packages").join(name));
                 }
                 for name in ["workspace", "askUser", "canvas", "pluginBuilder"] {
                     paths.insert(self.data.join(folder).join(format!("{name}.disabled")));

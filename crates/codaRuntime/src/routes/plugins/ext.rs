@@ -267,6 +267,7 @@ async fn installExtSource(
     fileName: &str,
     source: &str,
     force: bool,
+    guardBuiltin: bool,
 ) -> Result<Value, Fail> {
     let Some(name) = fileName
         .strip_suffix(".umd.js")
@@ -278,7 +279,7 @@ async fn installExtSource(
         return Err(badRequest("文件扩展内容为空，请重新上传扩展脚本"));
     }
     ensureWithinLimit(source.len(), "文件扩展")?;
-    if isBuiltinExt(&control.data, control.pluginExtBundle(), name) {
+    if guardBuiltin && isBuiltinExt(&control.data, control.pluginExtBundle(), name) {
         return Err(forbidden(format!(
             "禁止覆盖或改动系统内置文件扩展“{name}”；如需定制或扩展，请使用新的小驼峰名称创建独立插件"
         )));
@@ -355,6 +356,7 @@ pub(super) async fn installRemote(
     url: &str,
     fileName: Option<&str>,
     force: bool,
+    guardBuiltin: bool,
 ) -> Result<Value, Fail> {
     let resolved = match fileName {
         Some(f) => f.to_owned(),
@@ -378,7 +380,7 @@ pub(super) async fn installRemote(
     }
     let bytes = tools::downloadRemoteBytes(url, "文件扩展").await?;
     let source = tools::readToolSourceUtf8(&bytes)?;
-    installExtSource(control, &resolved, &source, force).await
+    installExtSource(control, &resolved, &source, force, guardBuiltin).await
 }
 
 pub(super) async fn handleInstall(
@@ -424,9 +426,16 @@ pub(super) async fn handleInstall(
     }
 
     let result = if let Some(remoteUrl) = url {
-        installRemote(control, remoteUrl, fileName, force).await?
+        installRemote(control, remoteUrl, fileName, force, caller.agentOperation).await?
     } else {
-        installExtSource(control, fileName.unwrap(), source.unwrap(), force).await?
+        installExtSource(
+            control,
+            fileName.unwrap(),
+            source.unwrap(),
+            force,
+            caller.agentOperation,
+        )
+        .await?
     };
 
     Ok(Out::Raw(axum::response::IntoResponse::into_response(
@@ -567,7 +576,7 @@ pub(super) async fn handleUninstall(
     let name = requireExtName(input)?;
     requireLocal(caller, "请在桌面端或服务器本机卸载文件扩展")?;
 
-    if isBuiltinExt(&control.data, control.pluginExtBundle(), &name) {
+    if caller.agentOperation && isBuiltinExt(&control.data, control.pluginExtBundle(), &name) {
         return Err(forbidden(format!(
             "禁止卸载系统内置文件扩展“{name}”；如需定制或扩展，请使用新的小驼峰名称创建独立插件"
         )));

@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 /// 本次已授权的工具调用。只能由执行器从 `ApprovedCall` 构造。
+#[derive(Clone)]
 pub(crate) struct CallScope {
     pub toolCallId: String,
     pub toolName: String,
@@ -49,11 +50,14 @@ pub(crate) struct TurnService {
 }
 
 impl TurnService {
-    async fn ask(&self, args: Map<String, Value>) -> Result<Value, HostFailure> {
+    async fn ask(
+        &self,
+        args: Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, HostFailure> {
         let pages = &self.scope.pages;
         let request = || question::arguments(args.clone()).map_err(badRequest);
         let id = &self.scope.toolCallId;
-        let cancel = &self.scope.cancel;
         if let Some(single) = &pages.singleQuestion {
             return single.ask(id, request()?, cancel).await.map_err(upstream);
         }
@@ -74,7 +78,12 @@ impl TurnService {
         channel.ask(id, request()?, cancel).await.map_err(upstream)
     }
 
-    async fn canvas(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+    async fn canvas(
+        &self,
+        action: &str,
+        args: Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, HostFailure> {
         let Some(channel) = &self.scope.pages.canvas else {
             return Err(forbidden("当前宿主回合未开放工作台服务"));
         };
@@ -90,12 +99,17 @@ impl TurnService {
             ("args".to_owned(), parsed),
         ]);
         channel
-            .call(fields, Some(pageCallTimeout), &self.scope.cancel)
+            .call(fields, Some(pageCallTimeout), cancel)
             .await
             .map_err(upstream)
     }
 
-    async fn skills(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+    async fn skills(
+        &self,
+        action: &str,
+        args: Map<String, Value>,
+        cancel: CancellationToken,
+    ) -> Result<Value, HostFailure> {
         let Some(workspace) = self.scope.workspace.clone() else {
             return Err(forbidden("当前宿主回合未开放技能服务"));
         };
@@ -122,6 +136,9 @@ impl TurnService {
         let (service, action) = (self.skills.clone(), action.to_owned());
         let lease = self.scope.leaseClient.clone();
         tokio::task::spawn_blocking(move || {
+            if cancel.is_cancelled() {
+                return Err(upstream("技能服务已取消"));
+            }
             let call = SkillCall {
                 workspace: &workspace,
                 leaseClient: lease.as_deref(),
@@ -130,21 +147,31 @@ impl TurnService {
             match action.as_str() {
                 "list" => Ok(service.list(&call, scope)),
                 "read" => service.read(&call, &name, scope, path.as_deref()),
-                other => service.write(
-                    &call,
-                    &name,
-                    scope,
-                    path.as_deref(),
-                    &content.unwrap_or_default(),
-                    other == "create",
-                ),
+                other => {
+                    if cancel.is_cancelled() {
+                        return Err(upstream("技能服务已取消"));
+                    }
+                    service.write(
+                        &call,
+                        &name,
+                        scope,
+                        path.as_deref(),
+                        &content.unwrap_or_default(),
+                        other == "create",
+                    )
+                }
             }
         })
         .await
         .map_err(|_| upstream("技能服务被中断"))?
     }
 
-    async fn assets(&self, action: &str, args: Map<String, Value>) -> Result<Value, HostFailure> {
+    async fn assets(
+        &self,
+        action: &str,
+        args: Map<String, Value>,
+        cancel: CancellationToken,
+    ) -> Result<Value, HostFailure> {
         if self.scope.restricted {
             return Err(forbidden("受限回合未开放全局资产服务"));
         }
@@ -153,12 +180,41 @@ impl TurnService {
         };
         let dataRoot = self.dataRoot.clone();
         let action = action.to_owned();
-        let cancel = self.scope.cancel.clone();
         tokio::task::spawn_blocking(move || {
             assets::execute(&dataRoot, &workspace, &action, args, &cancel)
         })
         .await
         .map_err(|_| upstream("全局资产服务被中断"))?
+    }
+
+    pub(crate) async fn callWithCancel(
+        &self,
+        context: &ServiceContext,
+        input: HostServiceInput,
+        cancel: CancellationToken,
+    ) -> Result<Value, HostFailure> {
+        match input.service {
+            HostServiceInputService::Question => self.ask(arguments(input), &cancel).await,
+            HostServiceInputService::Canvas => {
+                let action = input.action.as_str().to_owned();
+                self.canvas(&action, arguments(input), &cancel).await
+            }
+            HostServiceInputService::Skills => {
+                let action = input.action.as_str().to_owned();
+                self.skills(&action, arguments(input), cancel).await
+            }
+            HostServiceInputService::Assets => {
+                let action = input.action.as_str().to_owned();
+                self.assets(&action, arguments(input), cancel).await
+            }
+            HostServiceInputService::PluginBuilder => {
+                let action = input.action.as_str().to_owned();
+                let mut scoped = self.scope.clone();
+                scoped.cancel = cancel;
+                builder::execute(&scoped, &action, arguments(input)).await
+            }
+            _ => self.fallback.call(context, input).await,
+        }
     }
 }
 
@@ -168,27 +224,7 @@ impl ServiceBridge for TurnService {
         context: &'a ServiceContext,
         input: HostServiceInput,
     ) -> BoxFuture<'a, Result<Value, HostFailure>> {
-        Box::pin(async move {
-            match input.service {
-                HostServiceInputService::Question => self.ask(arguments(input)).await,
-                HostServiceInputService::Canvas => {
-                    let action = input.action.as_str().to_owned();
-                    self.canvas(&action, arguments(input)).await
-                }
-                HostServiceInputService::Skills => {
-                    let action = input.action.as_str().to_owned();
-                    self.skills(&action, arguments(input)).await
-                }
-                HostServiceInputService::Assets => {
-                    let action = input.action.as_str().to_owned();
-                    self.assets(&action, arguments(input)).await
-                }
-                HostServiceInputService::PluginBuilder => {
-                    let action = input.action.as_str().to_owned();
-                    builder::execute(&self.scope, &action, arguments(input)).await
-                }
-                _ => self.fallback.call(context, input).await,
-            }
-        })
+        let cancel = self.scope.cancel.clone();
+        Box::pin(async move { self.callWithCancel(context, input, cancel).await })
     }
 }

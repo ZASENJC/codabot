@@ -47,6 +47,9 @@ pub const maxMemoryBytes: usize = 32 * 1024 * 1024;
 pub const maxStackBytes: usize = 512 * 1024;
 pub const cpuBudgetMs: u64 = 1500;
 pub const executeTimeoutMs: u64 = 120_000;
+/// 宿主允许为具名长任务（如 ffmpeg/ASR/askUser）放宽的最高单次执行挂钟期限（30 分钟）；
+/// 仍保留 1.5s JS CPU 预算与显式取消信号。
+pub const maxExecuteTimeoutMs: u64 = 1_800_000;
 
 pub type UpdateCallback = Arc<dyn Fn(KernelToolResult) + Send + Sync>;
 
@@ -67,6 +70,8 @@ pub struct ExecuteRequest {
     pub callId: String,
     pub cancel: Cancellation,
     pub onUpdate: Option<UpdateCallback>,
+    /// 宿主为长任务指定的具名挂钟期限；`None` 使用缺省 `executeTimeoutMs`（120 秒）。
+    pub timeout: Option<Duration>,
 }
 
 /// Per-call management inputs for `plugin.manage(action, input, signal, { config, configRevision })`.
@@ -186,7 +191,12 @@ impl PluginHandle {
             return Err(PluginError::cancelled());
         }
         let cancel = request.cancel.clone();
-        let deadline = Instant::now() + Duration::from_millis(executeTimeoutMs);
+        let timeoutMs = request
+            .timeout
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(maxExecuteTimeoutMs))
+            .unwrap_or(executeTimeoutMs)
+            .clamp(1_000, maxExecuteTimeoutMs);
+        let deadline = Instant::now() + Duration::from_millis(timeoutMs);
         let (tx, rx) = oneshot::channel();
         self.enqueue(WorkerCommand::Execute {
             request,

@@ -10,7 +10,7 @@
 //! - 停用、卸载、文件变更或宿主退出时立即撤销 `InstanceSession` 并关闭全部回环监听。
 use super::{
     LoopbackRouteManager, PluginRuntime, currentAccountScope, grant,
-    services::{Limited, maxPendingServiceCalls},
+    services::{Limited, LimitedTarget, maxPendingServiceCalls},
 };
 use crate::turn::TurnError;
 use axum::http::StatusCode;
@@ -344,7 +344,7 @@ impl ModuleRuntime {
             && let Some(native) = self.plugins.nativeServices()
         {
             let bridge = Arc::new(Limited {
-                inner: native,
+                target: LimitedTarget::Shared(native),
                 permits: self.servicePermits.clone(),
             });
             invocation = invocation.attachServices(

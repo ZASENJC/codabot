@@ -224,6 +224,7 @@ async fn installNodeSource(
     fileName: &str,
     source: &str,
     force: bool,
+    guardBuiltin: bool,
 ) -> Result<Value, Fail> {
     let Some(name) = fileName
         .strip_suffix(".umd.js")
@@ -235,7 +236,7 @@ async fn installNodeSource(
         return Err(badRequest("节点文件内容为空，请重新上传节点脚本"));
     }
     ensureWithinLimit(source.len(), "节点文件")?;
-    if isBuiltinNode(&control.data, control.pluginNodesBundle(), name) {
+    if guardBuiltin && isBuiltinNode(&control.data, control.pluginNodesBundle(), name) {
         return Err(forbidden(format!(
             "禁止覆盖或改动系统内置节点插件“{name}”；如需定制或扩展，请使用新的小驼峰名称创建独立插件"
         )));
@@ -325,6 +326,7 @@ pub(super) async fn installRemote(
     url: &str,
     fileName: Option<&str>,
     force: bool,
+    guardBuiltin: bool,
 ) -> Result<Value, Fail> {
     let resolved = match fileName {
         Some(f) => f.to_owned(),
@@ -348,7 +350,7 @@ pub(super) async fn installRemote(
     }
     let bytes = tools::downloadRemoteBytes(url, "节点").await?;
     let source = tools::readToolSourceUtf8(&bytes)?;
-    installNodeSource(control, &resolved, &source, force).await
+    installNodeSource(control, &resolved, &source, force, guardBuiltin).await
 }
 
 pub(super) async fn handleInstall(
@@ -394,9 +396,16 @@ pub(super) async fn handleInstall(
     }
 
     let result = if let Some(remoteUrl) = url {
-        installRemote(control, remoteUrl, fileName, force).await?
+        installRemote(control, remoteUrl, fileName, force, caller.agentOperation).await?
     } else {
-        installNodeSource(control, fileName.unwrap(), source.unwrap(), force).await?
+        installNodeSource(
+            control,
+            fileName.unwrap(),
+            source.unwrap(),
+            force,
+            caller.agentOperation,
+        )
+        .await?
     };
 
     Ok(Out::Raw(axum::response::IntoResponse::into_response(
@@ -537,7 +546,7 @@ pub(super) async fn handleUninstall(
     let name = requireNodeName(input)?;
     requireLocal(caller, "请在桌面端或服务器本机管理节点")?;
 
-    if isBuiltinNode(&control.data, control.pluginNodesBundle(), &name) {
+    if caller.agentOperation && isBuiltinNode(&control.data, control.pluginNodesBundle(), &name) {
         return Err(forbidden(format!(
             "禁止卸载系统内置节点插件“{name}”；如需定制或扩展，请使用新的小驼峰名称创建独立插件"
         )));

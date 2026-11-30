@@ -4,7 +4,7 @@ use crate::{
     cancel::Cancellation,
     cpuBudgetMs,
     error::{PluginError, Result},
-    executeTimeoutMs, maxMemoryBytes, maxQueuedCommands, maxStackBytes,
+    maxMemoryBytes, maxQueuedCommands, maxStackBytes,
     module::{HostLoader, HostResolver, bootstrapScript},
     validate::{
         checkWireSize, maxWireBytes, parseConfigObject, parseDescriptors, parseJsonBounded,
@@ -460,7 +460,7 @@ fn nowEpochMs() -> i128 {
         .unwrap_or(0)
 }
 
-fn parseSignalDeadline(deadlineMs: Option<f64>) -> Result<Option<Instant>> {
+fn parseSignalDeadline(deadlineMs: Option<f64>, wallDeadline: Instant) -> Result<Option<Instant>> {
     let Some(raw) = deadlineMs else {
         return Ok(None);
     };
@@ -471,8 +471,14 @@ fn parseSignalDeadline(deadlineMs: Option<f64>) -> Result<Option<Instant>> {
     if remaining <= 0 {
         return Err(PluginError::timeout());
     }
-    let clamped = (remaining as u64).min(executeTimeoutMs);
-    Ok(Some(Instant::now() + Duration::from_millis(clamped)))
+    let now = Instant::now();
+    let maxRemainingMs = wallDeadline
+        .saturating_duration_since(now)
+        .as_millis()
+        .max(1)
+        .min(u128::from(u64::MAX)) as u64;
+    let clamped = (remaining as u64).min(maxRemainingMs);
+    Ok(Some(now + Duration::from_millis(clamped)))
 }
 
 fn classifyJsException(ctx: &Ctx<'_>) -> PluginError {
@@ -1283,7 +1289,7 @@ impl LiveVm {
                             ));
                             continue;
                         };
-                        let deadline = match parseSignalDeadline(frame.deadlineMs) {
+                        let deadline = match parseSignalDeadline(frame.deadlineMs, wallDeadline) {
                             Ok(dl) => dl,
                             Err(err) => {
                                 pendingReplies
@@ -1356,7 +1362,7 @@ impl LiveVm {
                             ));
                             continue;
                         }
-                        if let Err(err) = parseSignalDeadline(frame.deadlineMs) {
+                        if let Err(err) = parseSignalDeadline(frame.deadlineMs, wallDeadline) {
                             pendingReplies.push_back(PendingReply::err(frame.id, err.failure()));
                             continue;
                         }
@@ -1384,7 +1390,7 @@ impl LiveVm {
                             ));
                             continue;
                         }
-                        let deadline = match parseSignalDeadline(frame.deadlineMs) {
+                        let deadline = match parseSignalDeadline(frame.deadlineMs, wallDeadline) {
                             Ok(dl) => dl,
                             Err(err) => {
                                 pendingReplies

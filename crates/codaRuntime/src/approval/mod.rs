@@ -651,7 +651,7 @@ impl CapabilityConfirmer {
         }
         let Some(question) = &self.question else {
             return Err(
-                "安装带宿主能力的插件必须经主人在对话中逐次确认；当前无主人提问通道（如对外 MCP 或无页面回合），仅允许零能力安装"
+                "安装带宿主能力的插件必须经主人在对话中逐次确认；当前无主人提问通道（如对外 MCP 或无页面回合），不允许安装带宿主能力的插件"
                     .into(),
             );
         };

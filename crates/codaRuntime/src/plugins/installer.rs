@@ -28,7 +28,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    sync::Arc,
+    sync::{Arc, LazyLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -39,6 +39,26 @@ pub(crate) const maxArchiveEntries: usize = 2000;
 const lockWait: Duration = Duration::from_secs(10);
 const remoteTimeout: Duration = Duration::from_secs(30);
 const maxRedirects: usize = 5;
+
+/// 按工具名分桶的进程内异步串行门：统一串行化同一工具的 `install`/`save`/`setEnabled`/`uninstall`，
+/// 避免 `save` 与 `uninstall` 并发写回已删配置或启停交错，且不与 `WriteQueue` 产生跨 scope 重入冲突。
+static toolOpLocks: LazyLock<parking_lot::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let mutex = {
+        let mut map = toolOpLocks.lock();
+        map.retain(|_, v| v.strong_count() > 0);
+        if let Some(existing) = map.get(name).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let fresh = Arc::new(tokio::sync::Mutex::new(()));
+            map.insert(name.to_owned(), Arc::downgrade(&fresh));
+            fresh
+        }
+    };
+    mutex.lock_owned().await
+}
 
 pub(crate) const staticBuiltinTools: &[&str] = &[
     "workspace",
@@ -1020,6 +1040,8 @@ pub async fn installToolV2(
         return Err(InstallerError::conflict("安装已取消"));
     }
 
+    let _toolLock = lockTool(&name).await;
+
     let toolsV2Dir = dataRoot.join("toolsV2");
     fs::create_dir_all(&toolsV2Dir)
         .map_err(|e| InstallerError::gateway(500, format!("无法创建工具目录：{e}")))?;
@@ -1368,6 +1390,22 @@ pub async fn uninstallToolV2(
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
+    let _toolLock = lockTool(name).await;
+    uninstallToolV2Locked(dataRoot, productBundle, builtinDir, runtime, name, guardBuiltin).await
+}
+
+/// 供已持有 `lockTool(name)` 的路由处理器调用，保证磁盘卸载与后台实例撤销处于同一串行区间。
+pub(crate) async fn uninstallToolV2Locked(
+    dataRoot: &Path,
+    productBundle: Option<&Path>,
+    builtinDir: Option<&Path>,
+    runtime: Option<&Arc<PluginRuntime>>,
+    name: &str,
+    guardBuiltin: bool,
+) -> Result<(), InstallerError> {
+    if !validToolId(name) {
+        return Err(InstallerError::bad("工具名称无效"));
+    }
     let builtin = isBuiltinTool(dataRoot, productBundle, builtinDir, name);
     if guardBuiltin && builtin {
         return Err(InstallerError::forbidden(format!(
@@ -1450,6 +1488,21 @@ pub async fn uninstallToolV2(
 
 /// 启用或停用工具插件；启用时经 `PluginRuntime` 校验配置并启动实例，停用时立即撤销活跃实例。
 pub async fn setToolEnabled(
+    dataRoot: &Path,
+    runtime: Option<&Arc<PluginRuntime>>,
+    name: &str,
+    enabled: bool,
+    guardCore: bool,
+) -> Result<(), InstallerError> {
+    if !validToolId(name) {
+        return Err(InstallerError::bad("工具名称无效"));
+    }
+    let _toolLock = lockTool(name).await;
+    setToolEnabledLocked(dataRoot, runtime, name, enabled, guardCore).await
+}
+
+/// 供已持有 `lockTool(name)` 的路由处理器调用，保证启停与后台实例同步处于同一串行区间。
+pub(crate) async fn setToolEnabledLocked(
     dataRoot: &Path,
     runtime: Option<&Arc<PluginRuntime>>,
     name: &str,
@@ -1553,7 +1606,9 @@ pub async fn setToolEnabled(
     Ok(())
 }
 
-/// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项。
+/// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项；
+/// 同时尊重 `<data>/tools/<name>.removed` 历史卸载标记，对首次安装的 `fishPet` 写入 `.disabled`，
+/// 并清理已退役的内置包（`qqOnebot`）。
 pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
     let Some(sourceDir) = builtinDir else {
         return;
@@ -1573,12 +1628,32 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
     if sourceCanonical.starts_with(&targetCanonical) {
         return;
     }
+    let legacyToolsDir = targetCanonical.parent().map(|p| p.join("tools"));
     let statePath = targetCanonical.join("bundled.json");
     let mut state: BTreeMap<String, BundledEntry> = fs::read(&statePath)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let mut dirty = false;
+
+    let retiredBundled: &[&str] = &["qqOnebot"];
+    for &retired in retiredBundled {
+        if let Some(recorded) = state.get(retired) {
+            let retiredFile = targetCanonical.join(format!("{retired}.tool.js"));
+            let unmodified = match fs::read(&retiredFile) {
+                Ok(bytes) => sha256Hex(&bytes) == recorded.hash,
+                Err(_) => true,
+            };
+            if unmodified {
+                let _ = fs::remove_file(&retiredFile);
+                let _ = fs::remove_file(targetCanonical.join(format!("{retired}.disabled")));
+                let _ = fs::remove_file(targetCanonical.join(format!("{retired}.removed")));
+            }
+            state.remove(retired);
+            dirty = true;
+        }
+    }
+
     let Ok(entries) = fs::read_dir(&sourceCanonical) else {
         return;
     };
@@ -1594,7 +1669,11 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         if !validToolId(name) {
             continue;
         }
-        if targetCanonical.join(format!("{name}.removed")).exists() {
+        if targetCanonical.join(format!("{name}.removed")).exists()
+            || legacyToolsDir
+                .as_ref()
+                .is_some_and(|dir| dir.join(format!("{name}.removed")).exists())
+        {
             continue;
         }
         let Ok(sourceBytes) = fs::read(&path) else {
@@ -1602,6 +1681,11 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         };
         let sourceHash = sha256Hex(&sourceBytes);
         let destPath = targetCanonical.join(&fileName);
+        let isFirstInstall = !destPath.exists()
+            && !state.contains_key(name)
+            && !legacyToolsDir
+                .as_ref()
+                .is_some_and(|dir| dir.join(&fileName).exists());
         if destPath.exists() {
             let Ok(prevBytes) = fs::read(&destPath) else {
                 continue;
@@ -1631,6 +1715,12 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
             }
         }
         if writeAtomicFile(&destPath, &sourceBytes).is_ok() {
+            if isFirstInstall && name == "fishPet" {
+                let disabledPath = targetCanonical.join("fishPet.disabled");
+                if !disabledPath.exists() {
+                    let _ = writeAtomicFile(&disabledPath, b"");
+                }
+            }
             state.insert(name.to_owned(), BundledEntry { hash: sourceHash });
             dirty = true;
         }
