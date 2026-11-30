@@ -67,14 +67,14 @@ const commonKeys: &[&str] = &[
     "environments",
 ];
 
-pub(super) fn validCamelName(name: &str) -> bool {
+pub(crate) fn validCamelName(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= maxNameLen
         && name.as_bytes()[0].is_ascii_lowercase()
         && name.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-pub(super) fn validExtName(name: &str) -> bool {
+pub(crate) fn validExtName(name: &str) -> bool {
     name.len() <= maxNameLen
         && name
             .strip_prefix("ext-")
@@ -394,6 +394,14 @@ fn specificFields(header: &Map<String, Value>) -> Map<String, Value> {
         .filter(|(k, _)| !commonKeys.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+pub(crate) fn parseNodeVersion(source: &str, name: &str) -> Option<String> {
+    parseNodeMetadata(source, name).ok().map(|m| m.common.version)
+}
+
+pub(crate) fn parseExtVersion(source: &str, name: &str) -> Option<String> {
+    parseExtMetadata(source, name).ok().map(|m| m.common.version)
 }
 
 pub(super) fn parseNodeMetadata(source: &str, name: &str) -> Result<NodeMetadata, Fail> {

@@ -669,6 +669,34 @@ impl Native {
             Some(rt)
         };
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
+        // N5-B 前置：随包内置节点、扩展、技能与团队由 Rust 宿主启动时同步，桌面不再依赖 Bun 初始化。
+        let pluginRevision = (!updateInfo.hash.is_empty()).then_some(updateInfo.hash.as_str());
+        let bundledNodesDir = assets.join("nodes");
+        let bundledExtDir = assets.join("ext");
+        let bundledSkillsDir = if cfg!(debug_assertions) {
+            layout.install.join("packages/skills")
+        } else {
+            assets.join("skills")
+        };
+        let bundledAgentsDir = assets.join("agents");
+        coda_runtime::plugins::syncBundledNodes(
+            &roots.data.join("nodes"),
+            Some(&bundledNodesDir),
+            pluginRevision,
+        );
+        coda_runtime::plugins::syncBundledExt(
+            &roots.data.join("ext"),
+            Some(&bundledExtDir),
+            pluginRevision,
+        );
+        coda_runtime::plugins::syncBundledDirectories(
+            &roots.data.join("skills"),
+            Some(&bundledSkillsDir),
+        );
+        coda_runtime::plugins::syncBundledDirectories(
+            &roots.data.join("agents"),
+            Some(&bundledAgentsDir),
+        );
         let workbenchSource = resolveWorkbenchSource();
         // N3-C / N3-D：桌面缺省启用原生工具注册、页面控制与对外 MCP 原生来源。
         let pageControlCore = coda_runtime::registry::control::PageControl::new();
