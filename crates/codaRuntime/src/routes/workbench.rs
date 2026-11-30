@@ -587,6 +587,10 @@ async fn handleRemove(control: &Arc<Control>, language: &str) -> Result<Value, F
     }
     drop(_removeGuard);
     result?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(dsh) = control.dshHarness() {
+        dsh.stopProcess().await;
+    }
     let _ = control
         .relay
         .call("workbenchChanged", json!({}), language)
