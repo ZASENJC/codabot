@@ -189,6 +189,69 @@ impl DshRuntime {
         writeFileAtomic0600(&self.stateFile, serialized.as_bytes())
     }
 
+    async fn listOfflineProviderModels(&self) -> Vec<DshModel> {
+        use coda_core::offlineProviders::{OfflineModelType, OfflineProviderProtocol};
+        let Ok(rows) = self.deps.providers.list().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for p in rows.into_iter().filter(|p| p.enabled && p.id != "magpie") {
+            for m in p
+                .models
+                .into_iter()
+                .filter(|v| v.modelType == OfflineModelType::Text)
+            {
+                let wire = match p.protocol {
+                    OfflineProviderProtocol::Anthropic => continue,
+                    OfflineProviderProtocol::OpenaiResponses => "openai-responses",
+                    OfflineProviderProtocol::OpenaiCompletions
+                    | OfflineProviderProtocol::Openai => "openai-completions",
+                };
+                if m.streaming == Some(false) {
+                    continue;
+                }
+                let modelId = format!("custom:{}:{}", p.id, m.id);
+                let label = if m.label.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.label.clone()
+                };
+                out.push(DshModel {
+                    modelId,
+                    label,
+                    providerLabel: Some(p.name.clone()),
+                    customProviderId: Some(p.id.clone()),
+                    protocol: wire.to_owned(),
+                    protocolMode: match p.protocol {
+                        OfflineProviderProtocol::OpenaiCompletions => {
+                            Some("openai-completions".to_owned())
+                        }
+                        OfflineProviderProtocol::OpenaiResponses => {
+                            Some("openai-responses".to_owned())
+                        }
+                        _ => Some("auto".to_owned()),
+                    },
+                    reasoningLevels: m
+                        .reasoningLevels
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|l| serde_json::to_value(l).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    streaming: true,
+                    toolCalls: m.toolCalls.unwrap_or(true),
+                    contextWindow: m.contextWindow.unwrap_or(262144),
+                    maxOutputTokens: m.maxOutputTokens.unwrap_or(32768),
+                    category: Some(p.name.clone()),
+                    categoryOrder: None,
+                    group: None,
+                    vendor: None,
+                });
+            }
+        }
+        out
+    }
+
     async fn loadAccountModels(&self, site: Tenant) -> (Option<DesktopAccountSnapshot>, Vec<DshModel>, String) {
         let mut sessionError = String::new();
         let snapshot = if let Some(account) = &self.deps.account {
@@ -211,11 +274,16 @@ impl DshRuntime {
                     .filter_map(DshModel::fromCatalogValue)
                     .collect::<Vec<_>>(),
                 Err(err) => {
-                    return (snapshot, Vec::new(), err.message);
+                    let offline = self.listOfflineProviderModels().await;
+                    if !offline.is_empty() {
+                        offline
+                    } else {
+                        return (snapshot, Vec::new(), err.message);
+                    }
                 }
             }
         } else {
-            Vec::new()
+            self.listOfflineProviderModels().await
         };
         if let (Some(snap), Some(account)) = (&snapshot, &self.deps.account) {
             match account.currentAccount().await {
