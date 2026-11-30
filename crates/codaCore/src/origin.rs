@@ -62,7 +62,7 @@ pub fn publicIp(ip: IpAddr) -> bool {
     }
 }
 
-/// 严格校验公网主机名或 IP 字面量（IP 字面量即使是 fake-IP 也拒绝）。
+/// 严格校验公网主机名或 IP 字面量（IP 字面量即使是 fake-IP 也拒绝；与原 `fetch.rs` 一致，允许主机名含 `_`）。
 pub fn publicName(host: &str) -> bool {
     let trimmed = host
         .strip_prefix('[')
@@ -80,7 +80,9 @@ pub fn publicName(host: &str) -> bool {
                 && part.len() <= 63
                 && !part.starts_with('-')
                 && !part.ends_with('-')
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
         && ![
             "localhost",
@@ -171,16 +173,13 @@ async fn resolveOverHttps(host: &str) -> Result<Vec<IpAddr>, ResolvePublicError>
     Ok(ips)
 }
 
-/// 统一的公网域名/地址解析入口：
-/// 1. IP 字面量（含 fake-IP）仅允许公网地址；
-/// 2. 域名先核对 `publicName`，再经系统 DNS 解析：
-///    - 只要出现任意非公网且非 fake-IP 的地址，立即拒绝；
-///    - 若包含 fake-IP（198.18.0.0/15），改走 DoH 查询真实地址；
-/// 3. 最终只返回全部为公网的地址供调用方固定连接（防 DNS 重绑定）。
-pub async fn resolvePublicAddresses(
+/// 统一的公网域名/地址解析入口，并在系统 DNS 阻塞解析期间持有调用方传入的并发名额 `guard`，
+/// 防止外层取消后阻塞线程堆积耗尽解析池；解析完成后归还 `guard`。
+pub async fn resolvePublicAddressesHolding<T: Send + 'static>(
     host: &str,
     port: u16,
-) -> Result<Vec<SocketAddr>, ResolvePublicError> {
+    guard: T,
+) -> Result<(T, Vec<SocketAddr>), ResolvePublicError> {
     if port == 0 {
         return Err(ResolvePublicError::Forbidden);
     }
@@ -193,18 +192,18 @@ pub async fn resolvePublicAddresses(
         if !publicIp(ip) {
             return Err(ResolvePublicError::Forbidden);
         }
-        return Ok(vec![SocketAddr::new(ip, port)]);
+        return Ok((guard, vec![SocketAddr::new(ip, port)]));
     }
     let normalized = host.trim_end_matches('.').to_ascii_lowercase();
     if !publicName(&normalized) {
         return Err(ResolvePublicError::Forbidden);
     }
-    // 绝对域名查询，避免附加本机 DNS 搜索后缀。
+    // 绝对域名查询，避免附加本机 DNS 搜索后缀；将 guard 移入阻塞闭包持有直至系统 DNS 返回。
     let queryName = format!("{normalized}.");
-    let raw = tokio::task::spawn_blocking(move || {
+    let (guard, raw) = tokio::task::spawn_blocking(move || {
         (queryName.as_str(), port)
             .to_socket_addrs()
-            .map(|iter| iter.take(maxDnsCandidates + 1).collect::<Vec<_>>())
+            .map(|iter| (guard, iter.take(maxDnsCandidates + 1).collect::<Vec<_>>()))
     })
     .await
     .map_err(|_| ResolvePublicError::Unavailable("域名解析任务中断".into()))?
@@ -223,7 +222,25 @@ pub async fn resolvePublicAddresses(
     if ips.is_empty() || ips.len() > maxDnsCandidates || !ips.iter().all(|&ip| publicIp(ip)) {
         return Err(ResolvePublicError::Forbidden);
     }
-    Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+    Ok((
+        guard,
+        ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect(),
+    ))
+}
+
+/// 统一的公网域名/地址解析入口：
+/// 1. IP 字面量（含 fake-IP）仅允许公网地址；
+/// 2. 域名先核对 `publicName`，再经系统 DNS 解析：
+///    - 只要出现任意非公网且非 fake-IP 的地址，立即拒绝；
+///    - 若包含 fake-IP（198.18.0.0/15），改走 DoH 查询真实地址；
+/// 3. 最终只返回全部为公网的地址供调用方固定连接（防 DNS 重绑定）。
+pub async fn resolvePublicAddresses(
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, ResolvePublicError> {
+    resolvePublicAddressesHolding(host, port, ())
+        .await
+        .map(|((), addresses)| addresses)
 }
 
 pub(crate) fn publicOrigin(origin: &str) -> bool {
@@ -301,7 +318,7 @@ pub(crate) async fn connect(url: &Url) -> Result<Destination, VaultError> {
     let slot = slots.try_acquire().map_err(|_| VaultError::Busy)?;
     let port = url.port_or_known_default().ok_or(VaultError::Forbidden)?;
     let host = url.host_str().ok_or(VaultError::Forbidden)?;
-    let addresses = resolvePublicAddresses(host, port)
+    let (slot, addresses) = resolvePublicAddressesHolding(host, port, slot)
         .await
         .map_err(|err| match err {
             ResolvePublicError::Forbidden => VaultError::Forbidden,
