@@ -80,9 +80,9 @@ pub struct Native {
     pub providers: Arc<OfflineProviderStore>,
     mcp: Option<Arc<McpHost>>,
     pub plugins: Option<Arc<PluginRuntime>>,
-    /// N2-B2：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，仅 `CODA_N2_NATIVE_PLUGINS=1` 时存在）。
+    /// N2-B2 / N2-E：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，桌面缺省启用）。
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
-    /// N2-B2 / N4-H：受限 v2 独立模块运行时（须同时设 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    /// N2-B2 / N4-H / N2-E：受限 v2 独立模块运行时（桌面缺省启用）。
     pub modules: Option<Arc<ModuleRuntime>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
@@ -96,8 +96,87 @@ pub struct Native {
     /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
     pub nativeBot: bool,
     pub botScheduler: Option<Arc<BotScheduler>>,
-    /// N2-C / N4-H2 共享的原生浏览器执行器（`CODA_N2_NATIVE_PLUGINS=1` 时装配）。
+    /// N2-C / N4-H2 / N2-E 共享的原生浏览器执行器（桌面缺省装配）。
     pub browser: Option<Arc<coda_runtime::executors::browser::NativeBrowserBridge>>,
+}
+
+struct PluginRootResolver {
+    dataRoot: PathBuf,
+}
+
+impl coda_runtime::executors::RootResolver for PluginRootResolver {
+    fn root(
+        &self,
+        caller: &coda_runtime::executors::Caller<'_>,
+        root: coda_contracts::FileRoot,
+    ) -> Option<PathBuf> {
+        match root {
+            coda_contracts::FileRoot::Workspace => caller.workspaceId.map(PathBuf::from),
+            coda_contracts::FileRoot::PluginData => {
+                Some(self.dataRoot.join("toolData").join(caller.pluginId))
+            }
+            coda_contracts::FileRoot::Assets => Some(self.dataRoot.join("assets")),
+            coda_contracts::FileRoot::Skills => Some(self.dataRoot.join("skills")),
+            _ => None,
+        }
+    }
+}
+
+struct SettingsFfmpegPrograms {
+    dataRoot: PathBuf,
+    settings: Arc<SettingsStore>,
+}
+
+impl coda_runtime::executors::ffmpeg::ProgramProvider for SettingsFfmpegPrograms {
+    fn programs(&self) -> Option<coda_runtime::executors::ffmpeg::FfmpegPrograms> {
+        coda_runtime::routes::resolveFfmpegPrograms(&self.dataRoot, &self.settings)
+    }
+}
+
+struct SettingsAsrConfig {
+    dataRoot: PathBuf,
+    settings: Arc<SettingsStore>,
+}
+
+impl coda_runtime::executors::asr::AsrSettingsProvider for SettingsAsrConfig {
+    fn settings(&self) -> coda_runtime::executors::asr::AsrSettings {
+        let map = self.settings.read().unwrap_or_default();
+        let raw = map
+            .get("audioTranscription")
+            .and_then(serde_json::Value::as_object);
+        let engine = match raw
+            .and_then(|o| o.get("engine"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("native") => coda_runtime::executors::asr::AsrEngine::Native,
+            Some("whisper") => coda_runtime::executors::asr::AsrEngine::Whisper,
+            _ => coda_runtime::executors::asr::AsrEngine::Auto,
+        };
+        let cleanPath = |key: &str| -> Option<PathBuf> {
+            let trimmed = raw
+                .and_then(|o| o.get(key))
+                .and_then(serde_json::Value::as_str)?
+                .trim();
+            if trimmed.is_empty()
+                || trimmed.encode_utf16().count() > 4096
+                || !Path::new(trimmed).is_absolute()
+                || trimmed.chars().any(|c| (c as u32) < 0x20)
+            {
+                return None;
+            }
+            Some(PathBuf::from(trimmed))
+        };
+        let programs =
+            coda_runtime::routes::resolveFfmpegPrograms(&self.dataRoot, &self.settings);
+        coda_runtime::executors::asr::AsrSettings {
+            engine,
+            executablePath: cleanPath("executablePath"),
+            modelPath: cleanPath("modelPath"),
+            directory: self.dataRoot.join("asr"),
+            ffmpeg: programs.as_ref().map(|p| p.ffmpeg.clone()),
+            ffprobe: programs.map(|p| p.ffprobe),
+        }
+    }
 }
 
 struct SettingsBrowserConfig {
@@ -496,8 +575,8 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
-        // N4-H2 开发期开关：设 `CODA_N4_NATIVE_MCP_ADMIN=1` 时启用 MCP 管理与技能路由，页面控制与 status 另需 `CODA_N3_NATIVE_REGISTRY=1`，浏览器路由另需 `CODA_N2_NATIVE_PLUGINS=1`；
-        // 正式安装版忽略该环境变量；开关打开时强制同时启用 N3-A 原生客户端并锁定 MCP 配置单一写者，不允许半切。
+        // N4-H2 开发期开关：设 `CODA_N4_NATIVE_MCP_ADMIN=1` 时启用 MCP 管理与技能路由，页面控制与 status 另需 `CODA_N3_NATIVE_REGISTRY=1`；
+        // 浏览器路由已随 N2-E 桌面缺省启用；正式安装版忽略该环境变量；开关打开时强制同时启用 N3-A 原生客户端并锁定 MCP 配置单一写者。
         let nativeMcpAdmin = cfg!(debug_assertions)
             && std::env::var(coda_runtime::routes::mcp::switchVariable)
                 .is_ok_and(|value| value == "1");
@@ -510,20 +589,37 @@ impl Native {
                 && std::env::var(coda_runtime::mcpClient::switchVariable)
                     .is_ok_and(|value| value == "1")))
         .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
-        // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
-        let nativePlugins = cfg!(debug_assertions)
-            && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
-        if nativePlugins {
-            settings.setNativePluginsOwned(true);
-        }
-        let browser = nativePlugins.then(|| {
-            Arc::new(coda_runtime::executors::browser::NativeBrowserBridge::new(
-                Arc::new(SettingsBrowserConfig {
+        // N2-E：桌面缺省启用原生插件宿主、服务桥、浏览器/ffmpeg/ASR 执行器、后台实例、受限 v2 模块路由与插件管理路由，
+        // 锁定 toolConfigs/nodeConfigs/extConfigs 与 QQ 密钥单一写者并停用 v1 工具插件。
+        settings.setNativePluginsOwned(true);
+        settings.setPluginAdminOwned(true);
+        let browser = Some(Arc::new(
+            coda_runtime::executors::browser::NativeBrowserBridge::new(Arc::new(
+                SettingsBrowserConfig {
                     settings: settings.clone(),
-                }),
-            ))
-        });
-        let plugins = nativePlugins.then(|| {
+                },
+            )),
+        ));
+        let rootResolver: Arc<dyn coda_runtime::executors::RootResolver> =
+            Arc::new(PluginRootResolver {
+                dataRoot: roots.data.clone(),
+            });
+        let ffmpegBridge = Arc::new(coda_runtime::executors::ffmpeg::NativeFfmpegBridge::new(
+            rootResolver.clone(),
+            Arc::new(SettingsFfmpegPrograms {
+                dataRoot: roots.data.clone(),
+                settings: settings.clone(),
+            }),
+        ));
+        let asrBridge = Arc::new(coda_runtime::executors::asr::NativeAsrBridge::new(
+            rootResolver,
+            Arc::new(SettingsAsrConfig {
+                dataRoot: roots.data.clone(),
+                settings: settings.clone(),
+            }),
+            None,
+        ));
+        let plugins = {
             let mut services = PluginServices::native(NativeServicesConfig {
                 dataRoot: roots.data.clone(),
                 account: account.clone(),
@@ -535,11 +631,13 @@ impl Native {
                 } else {
                     "coda".into()
                 },
-            });
+            })
+            .withFfmpeg(ffmpegBridge)
+            .withAsr(asrBridge);
             if let Some(ref b) = browser {
                 services = services.withBrowser(b.clone());
             }
-            PluginRuntime::new(
+            Some(PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
                     productBundle: Some(assets.join("tools")),
@@ -547,8 +645,8 @@ impl Native {
                     dataRoot: roots.data.clone(),
                 },
                 services,
-            )
-        });
+            ))
+        };
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
         let workbenchSource = resolveWorkbenchSource();
         // N3-C 开发期开关：缺省仍走原有路径，正式安装版忽略该环境变量。
@@ -746,36 +844,22 @@ impl Native {
         if nativeMcpAdmin {
             controlCore.setNativeMcpAdmin(true);
         }
-        // N4-H1 开发期开关：设 `CODA_N4_NATIVE_PLUGIN_ADMIN=1` 且 `CODA_N2_NATIVE_PLUGINS=1` 同时生效时
-        // 整组接管 22 条插件/节点/扩展管理路由并锁定 `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者；正式版忽略。
-        let nativePluginAdmin = nativePlugins
-            && cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::plugins::switchVariable)
-                .is_ok_and(|value| value == "1");
-        if nativePluginAdmin {
-            settings.setPluginAdminOwned(true);
-            controlCore.setPluginAdminConfig(coda_runtime::routes::PluginAdminConfig {
-                enabled: true,
-                runtime: plugins.clone(),
-                productToolsDir: Some(assets.join("tools")),
-                v2BuiltinDir: Some(assets.join("toolsV2")),
-                nodesDir: Some(assets.join("nodes")),
-                extDir: Some(assets.join("ext")),
-            });
-        }
-        // N2-B2 / N4-H 模块路由开发期开关：仅开发构建同时打开 CODA_N2_NATIVE_PLUGINS=1 与 CODA_N2_NATIVE_MODULES=1 时启用。
+        // N4-H1 / N2-E：桌面缺省整组接管 22 条插件/节点/扩展管理路由并锁定 `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者。
+        controlCore.setPluginAdminConfig(coda_runtime::routes::PluginAdminConfig {
+            enabled: true,
+            runtime: plugins.clone(),
+            productToolsDir: Some(assets.join("tools")),
+            v2BuiltinDir: Some(assets.join("toolsV2")),
+            nodesDir: Some(assets.join("nodes")),
+            extDir: Some(assets.join("ext")),
+        });
+        // N2-B2 / N4-H / N2-E：桌面缺省启用受限 v2 模块路由（绝不加载未迁移的旧 unrestricted 模块）。
         let vaultProfile = if cfg!(debug_assertions) {
             format!("coda.dev:{}", roots.data.display())
         } else {
             "coda".into()
         };
-        let nativeModules = cfg!(debug_assertions)
-            && nativePlugins
-            && std::env::var(coda_runtime::routes::modules::switchVariable)
-                .is_ok_and(|value| value == "1");
-        let modules = if nativeModules
-            && let Some(pluginRuntime) = &plugins
-        {
+        let modules = plugins.as_ref().map(|pluginRuntime| {
             let rt = ModuleRuntime::start(
                 tauri::async_runtime::handle().inner(),
                 ModuleRuntimeConfig {
@@ -787,10 +871,8 @@ impl Native {
                 pluginRuntime.clone(),
             );
             controlCore.setModules(rt.clone());
-            Some(rt)
-        } else {
-            None
-        };
+            rt
+        });
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
