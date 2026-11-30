@@ -325,24 +325,27 @@ async fn saveSettings(
             .into()
         })?;
     }
-    control
-        .settingsBackend
-        .reloadMcp(&caller.language)
-        .await
-        .map_err(|e| -> Fail {
-            let status =
-                StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-            TurnError {
-                status,
-                message: if status.is_server_error() && e.message.is_empty() {
-                    "服务暂时不可用，请稍后再试".into()
-                } else {
-                    e.message
-                },
-                code: e.code,
-            }
-            .into()
-        })?;
+    // 桌面已由原生 McpHost 与 McpClients 完成对账时，不再经 Bun 回调 reloadMcp。
+    if control.mcpServer.is_none() || control.mcpClients.is_none() {
+        control
+            .settingsBackend
+            .reloadMcp(&caller.language)
+            .await
+            .map_err(|e| -> Fail {
+                let status =
+                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+                TurnError {
+                    status,
+                    message: if status.is_server_error() && e.message.is_empty() {
+                        "服务暂时不可用，请稍后再试".into()
+                    } else {
+                        e.message
+                    },
+                    code: e.code,
+                }
+                .into()
+            })?;
+    }
 
     Ok((json!({ "nodeMenu": nodeMenu }), "设置已保存"))
 }

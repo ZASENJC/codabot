@@ -233,9 +233,6 @@ if (legacyToolGeneration && !closing) {
   const { attachLegacyToolBridge } = await import("@coda/server/legacyToolBridge");
   if (!closing) legacyToolBridge = attachLegacyToolBridge(send, legacyToolGeneration);
 }
-const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
-const { browserRuntime } = await import("@coda/server/browser");
-browserRuntime.useManagedProcesses();
 // N3 桌面缺省：页面控制由 Rust 宿主负责。
 const { attachNativePageControlAuthority } = await import("@coda/server/pageControlAuthority");
 attachNativePageControlAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
@@ -259,9 +256,8 @@ connection = await connect(app, data, mcpEntry, navigate, error => {
   if (!reply.ok) throw new Error("桌面连接切换失败");
 });
 cleanup = async () => {
-  stopBotScheduler();
   nativeMcp?.close();
-  const results = await Promise.allSettled([connection?.close(), browserRuntime.closeAll(true), frontend?.close()]);
+  const results = await Promise.allSettled([connection?.close(), frontend?.close()]);
   if (results.some(result => result.status === "rejected")) throw new Error("桌面服務未完成收尾");
 };
 if (closing) { await cleanup(); process.exit(); }
@@ -290,5 +286,4 @@ app.locals.desktopVaultBridge = {
   relayAgent: relayAgentEnabled,
   lanTls: lanTlsEnabled,
 };
-startBotScheduler();
 navigate(connection.port, connection.remote);
