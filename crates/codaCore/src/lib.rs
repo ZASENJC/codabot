@@ -22,7 +22,7 @@ pub mod offlineProviders;
 #[cfg(feature = "oidc")]
 pub mod oidc;
 #[cfg(feature = "credentials")]
-mod origin;
+pub mod origin;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "storageProxy")]

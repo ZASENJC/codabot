@@ -61,13 +61,19 @@ pub async fn connectTlsWss(
         .filter(|h| fetch::publicName(h))
         .ok_or_else(forbidden)?;
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+    let addrs = coda_core::origin::resolvePublicAddresses(host, port)
         .await
-        .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "WebSocket DNS lookup failed"))?
-        .collect();
-    if addrs.is_empty() || addrs.iter().any(|addr| !fetch::publicIp(addr.ip())) {
-        return Err(forbidden());
-    }
+        .map_err(|err| match err {
+            coda_core::origin::ResolvePublicError::Forbidden => forbidden(),
+            coda_core::origin::ResolvePublicError::DohUnavailable(_) => failure(
+                503,
+                "DNS_UNAVAILABLE",
+                "无法通过 DoH 解析真实公网地址，请检查网络或代理设置",
+            ),
+            coda_core::origin::ResolvePublicError::Unavailable(_) => {
+                failure(503, "SERVICE_UNAVAILABLE", "WebSocket DNS lookup failed")
+            }
+        })?;
     let tcp = timeout(Duration::from_secs(15), TcpStream::connect(addrs.as_slice()))
         .await
         .map_err(|_| failure(504, "TIMEOUT", "WebSocket connect timed out"))?
