@@ -308,6 +308,17 @@ impl Execution {
             receive(v)?;
         }
         let (h, result) = outcome?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if !persisted
+            && let Some(browser) = self.host.browser.get()
+        {
+            browser
+                .closeOwner(&crate::executors::browser::BrowserOwner {
+                    workspaceId: Some(self.workspace.to_string_lossy().into_owned()),
+                    ownerSessionId: h.id().to_owned(),
+                })
+                .await;
+        }
         if let Err(e) = result {
             status = "error".into();
             finalText = e.to_string();

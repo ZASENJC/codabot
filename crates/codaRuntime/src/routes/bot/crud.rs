@@ -545,7 +545,7 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
     let memory = control.memory.clone();
     let dataDir = control.data.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<Value, TurnError> {
+    let removed = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), TurnError> {
         let home = host.ensureBotHome()?;
         let (bot, _) = findBotSync(&host, &home, &file)?;
         if bot["isDefault"].as_bool() == Some(true) {
@@ -587,6 +587,16 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
                 )
             })?;
 
+        let sessionOwnerId = fs::read_to_string(&sessionPath)
+            .ok()
+            .and_then(|raw| raw.lines().next().map(str::to_owned))
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+            .and_then(|header| header["id"].as_str().map(str::to_owned));
+        let homeReal = dunce::canonicalize(&home)
+            .unwrap_or_else(|_| home.clone())
+            .to_string_lossy()
+            .into_owned();
+
         removeGroupThreadsSync(&home, &file)?;
         if let Err(e) = fs::remove_file(&sessionPath)
             && e.kind() != ErrorKind::NotFound
@@ -615,11 +625,30 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
         if bot["preset"].as_str() == Some("fish") || !hasRemainingFish {
             disableFishPetMarker(&dataDir);
         }
-        Ok(Value::Null)
+        Ok((homeReal, sessionOwnerId))
     })
     .await
     .map_err(|_| super::super::unavailable())?
-    .map_err(Fail::from)
+    .map_err(Fail::from)?;
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let (homeReal, sessionOwnerId) = removed;
+        if let Some(ownerSessionId) = sessionOwnerId
+            && let Some(browser) = control.browser.get()
+        {
+            browser
+                .closeOwner(&crate::executors::browser::BrowserOwner {
+                    workspaceId: Some(homeReal),
+                    ownerSessionId,
+                })
+                .await;
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = removed;
+
+    Ok(Value::Null)
 }
 
 pub(super) async fn avatarSave(

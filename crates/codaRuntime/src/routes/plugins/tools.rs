@@ -740,6 +740,12 @@ async fn saveBackground(
     rawConfig: &Map<String, Value>,
 ) -> Result<Out, Fail> {
     let runtime = pluginRuntime(control)?;
+    let Some((kind, _)) = resolveInstalledToolBytes(control, name)? else {
+        return Err(notFound("工具不存在"));
+    };
+    if matches!(kind, ToolSourceKind::V1(_)) {
+        return Err(badRequest(v1RetiredHint));
+    }
     let mut input = rawConfig.clone();
     let mut newSecret = String::new();
     if name == "qqOfficial" {
@@ -803,6 +809,7 @@ pub(super) async fn installRemote(
     url: &str,
     fileName: Option<&str>,
     force: bool,
+    guardBuiltin: bool,
 ) -> Result<Value, Fail> {
     let runtime = pluginRuntime(control)?;
     let cancel = CancellationToken::new();
@@ -814,7 +821,7 @@ pub(super) async fn installRemote(
         url,
         fileName,
         force,
-        true,
+        guardBuiltin,
         None,
         HostCapabilities::default(),
         OwnerApproval::zeroCapabilitiesOnly(),
@@ -893,7 +900,7 @@ pub(super) async fn handleInstall(
     }
 
     let data = if let Some(remoteUrl) = url {
-        installRemote(control, remoteUrl, fileName, force).await?
+        installRemote(control, remoteUrl, fileName, force, caller.agentOperation).await?
     } else {
         let fname = fileName.unwrap();
         let rawSource = source.unwrap();
@@ -917,7 +924,7 @@ pub(super) async fn handleInstall(
             fname,
             &bytes,
             force,
-            true,
+            caller.agentOperation,
             None,
             HostCapabilities::default(),
             OwnerApproval::zeroCapabilitiesOnly(),
@@ -955,6 +962,8 @@ pub(super) async fn handleSave(
     if containsRedactedPlaceholder(&Value::Object(rawConfig.clone())) {
         return Err(badRequest("配置不能包含 [REDACTED] 占位符，请填写真实值"));
     }
+
+    let _toolLock = installer::lockTool(&name).await;
 
     if name != "mailbox"
         && let Some(bg) = backgroundPlugin(control, &name)
@@ -1094,15 +1103,16 @@ pub(super) async fn handleSetEnabled(
     requireLocal(caller, "请在桌面端或服务器本机管理工具")?;
 
     let runtime = pluginRuntime(control)?;
+    let _toolLock = installer::lockTool(&name).await;
 
-    // 旧 v1 非内置插件拒绝启用。
+    // 旧 v1 插件拒绝启用（桌面已停用 v1）。
     if *enabled
-        && let Some((ToolSourceKind::V1(_), false)) = resolveInstalledToolBytes(control, &name)?
+        && let Some((ToolSourceKind::V1(_), _)) = resolveInstalledToolBytes(control, &name)?
     {
         return Err(badRequest(v1RetiredHint));
     }
 
-    installer::setToolEnabled(
+    installer::setToolEnabledLocked(
         &control.data,
         Some(runtime),
         &name,
@@ -1130,13 +1140,14 @@ pub(super) async fn handleUninstall(
     requireLocal(caller, "请在桌面端或服务器本机管理工具")?;
 
     let runtime = pluginRuntime(control)?;
-    installer::uninstallToolV2(
+    let _toolLock = installer::lockTool(&name).await;
+    installer::uninstallToolV2Locked(
         &control.data,
         control.pluginProductBundle(),
         control.pluginV2BuiltinDir(),
         Some(runtime),
         &name,
-        true,
+        caller.agentOperation,
     )
     .await
     .map_err(mapInstallerError)?;

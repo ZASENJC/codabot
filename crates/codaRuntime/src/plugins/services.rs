@@ -71,13 +71,28 @@ pub trait InstanceLifecycle: Send + Sync {
     ) -> coda_host::BoxFuture<'a, ()>;
 }
 
-/// 与旧 `BunServiceBridge` 一致的在途上限与单次超时。
+/// 与旧 `BunServiceBridge` 一致的在途上限与单次超时；长任务服务（question / media）按具名期限放宽。
 pub(crate) const maxPendingServiceCalls: usize = 64;
 const serviceTimeout: Duration = Duration::from_secs(110);
+const questionServiceTimeout: Duration = Duration::from_secs(1800);
+const mediaServiceTimeout: Duration = Duration::from_secs(660);
 
-/// 在任意服务桥外套上在途上限与超时。调用被丢弃时，内部等待随之取消。
+struct CancelOnDrop(tokio_util::sync::CancellationToken);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+pub(crate) enum LimitedTarget {
+    Turn(Box<TurnService>),
+    Shared(Arc<dyn ServiceBridge>),
+}
+
+/// 在任意服务桥外套上在途上限与具名超时；超时或外层取消时经 RAII 守卫立即触发本次调用的子取消令牌，
+/// 使 `TurnService` 内的阻塞与异步任务（`skills`/`assets`/`question`/`canvas`/`builder`）感知取消。
 pub(crate) struct Limited {
-    pub inner: Arc<dyn ServiceBridge>,
+    pub target: LimitedTarget,
     pub permits: Arc<Semaphore>,
 }
 
@@ -93,15 +108,29 @@ impl ServiceBridge for Limited {
                 code: HostId::try_from("BUSY").expect("static host code"),
                 message: "Too many concurrent service calls".into(),
             })?;
-            tokio::time::timeout(serviceTimeout, self.inner.call(context, input))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(HostFailure {
-                        status: 504,
-                        code: HostId::try_from("TIMEOUT").expect("static host code"),
-                        message: "Service call timed out".into(),
-                    })
+            let limit = match input.service {
+                coda_contracts::HostServiceInputService::Question => questionServiceTimeout,
+                coda_contracts::HostServiceInputService::Media => mediaServiceTimeout,
+                _ => serviceTimeout,
+            };
+            let outcome = match &self.target {
+                LimitedTarget::Turn(turn) => {
+                    let callCancel = turn.scope.cancel.child_token();
+                    let _guard = CancelOnDrop(callCancel.clone());
+                    tokio::time::timeout(limit, turn.callWithCancel(context, input, callCancel))
+                        .await
+                }
+                LimitedTarget::Shared(inner) => {
+                    tokio::time::timeout(limit, inner.call(context, input)).await
+                }
+            };
+            outcome.unwrap_or_else(|_| {
+                Err(HostFailure {
+                    status: 504,
+                    code: HostId::try_from("TIMEOUT").expect("static host code"),
+                    message: "Service call timed out".into(),
                 })
+            })
         })
     }
 }
