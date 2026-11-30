@@ -2,12 +2,12 @@
 //! 缺省或 1 是現行帶 Bun 的 sidecar 布局，2 是單 Rust 宿主布局（N5-B 起產出），其餘值一律拒絕。
 //! 歸檔掃描（下載後）與解包後的目錄檢查（安裝助手）共用同一份必需檔案表。
 use super::{Error, Result, json};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::{
     collections::HashMap,
     fs,
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// 現行布局：Bun sidecar 與 `app/sidecar.js`。
@@ -30,6 +30,20 @@ impl Layout {
             Some(_) => Err(Error::Conflict("更新歸檔的布局版本未知")),
         }
     }
+    pub fn asU32(self) -> u32 {
+        match self {
+            Self::Bun => bunLayout,
+            Self::Native => nativeLayout,
+        }
+    }
+}
+
+/// 搭配 `#[serde(default)]`：欄位缺省為 `None`，顯式 `null` 或非整數一律視為格式無效。
+pub fn deserializeOptionalLayout<'de, D>(deserializer: D) -> std::result::Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    u32::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug)]
@@ -100,6 +114,7 @@ pub fn required(layout: Layout, os: &str) -> Result<Vec<Required>> {
 
 #[derive(Deserialize)]
 struct Probe {
+    #[serde(default, deserialize_with = "deserializeOptionalLayout")]
     layoutVersion: Option<u32>,
 }
 
@@ -114,29 +129,68 @@ struct Seen {
     executable: bool,
 }
 
+fn hasOnlyNormal(path: &Path) -> bool {
+    let mut count = 0usize;
+    for component in path.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return false;
+        }
+        count += 1;
+    }
+    count > 0
+}
+
+fn matchKey(path: &Path, foldCase: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        let Component::Normal(part) = component else {
+            return None;
+        };
+        let text = part.to_str()?;
+        parts.push(if foldCase {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_owned()
+        });
+    }
+    Some(parts.join("/"))
+}
+
 /// 掃描未壓縮 tar（不解包）：找出 `version.json`，依其布局版本逐項核對必需檔案是
-/// 非空的一般檔案（連結、目錄、空檔都不算，重複項一律拒絕）；原生布局在 Unix 上還要有執行位。
+/// 非空的一般檔案（連結、目錄、空檔都不算，重複項及越界路徑一律拒絕）；原生布局在 Unix 上還要有執行位。
 pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
     let top = Path::new(topDir(os));
-    let infoFile = top.join(infoPath(os));
+    let foldCase = os == "windows";
+    let infoKey = matchKey(&top.join(infoPath(os)), foldCase)
+        .ok_or(Error::Configuration("安裝資訊路徑無效"))?;
     let mut seen = HashMap::new();
     for layout in [Layout::Bun, Layout::Native] {
         for file in required(layout, os)? {
-            seen.insert(top.join(file.path), None::<Seen>);
+            let key = matchKey(&top.join(file.path), foldCase)
+                .ok_or(Error::Configuration("必需檔案路徑無效"))?;
+            seen.insert(key, None::<Seen>);
         }
     }
     let mut info = None;
     for entry in tar::Archive::new(tar).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
-        if path == infoFile {
-            if info.is_some() || !entry.header().entry_type().is_file() || entry.size() > 65536 {
+        if !hasOnlyNormal(&path) || !path.starts_with(top) {
+            return Err(Error::InvalidDocument("更新歸檔路徑不在程式目錄內"));
+        }
+        let key = matchKey(&path, foldCase);
+        if key.as_deref() == Some(infoKey.as_str()) {
+            if info.is_some()
+                || !entry.header().entry_type().is_file()
+                || entry.size() == 0
+                || entry.size() > 65536
+            {
                 return Err(Error::InvalidDocument("安裝資訊重複或無效"));
             }
             let mut data = Vec::new();
             entry.read_to_end(&mut data)?;
             info = Some(data);
-        } else if let Some(slot) = seen.get_mut(&path) {
+        } else if let Some(slot) = key.as_deref().and_then(|k| seen.get_mut(k)) {
             let usable = entry.header().entry_type().is_file() && entry.size() > 0;
             let executable = entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
             if slot.replace(Seen { usable, executable }).is_some() {
@@ -147,7 +201,9 @@ pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
     let info = info.ok_or(Error::Conflict("更新歸檔缺少安裝資訊"))?;
     let layout = Layout::parse(json::<Probe>(&info, 65536)?.layoutVersion)?;
     for file in required(layout, os)? {
-        let found = seen.get(&top.join(&file.path)).and_then(Option::as_ref);
+        let key = matchKey(&top.join(&file.path), foldCase)
+            .ok_or(Error::Configuration("必需檔案路徑無效"))?;
+        let found = seen.get(&key).and_then(Option::as_ref);
         if !found.is_some_and(|f| f.usable && (!file.executable || os == "windows" || f.executable))
         {
             return Err(Error::Conflict("更新歸檔缺少該布局必需的檔案"));
