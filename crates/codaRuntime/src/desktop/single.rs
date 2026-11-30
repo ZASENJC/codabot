@@ -249,6 +249,8 @@ impl TemporaryDriver for DesktopHost {
             pinnedWorkPage: None,
             accountScope,
             host: None,
+            source: context.source.clone(),
+            lease: context.lease.clone(),
         };
         let clients = s
             .declarations

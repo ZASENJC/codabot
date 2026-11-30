@@ -544,6 +544,8 @@ impl Execution {
                 pinnedWorkPage: mcpPinned,
                 accountScope,
                 host: Some(self.host.clone()),
+                source: ctx.source.clone(),
+                lease: ctx.lease.clone(),
             },
             &signals.cancelled,
         )

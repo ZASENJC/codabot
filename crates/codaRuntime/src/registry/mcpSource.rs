@@ -626,6 +626,71 @@ impl NativeMcpSource {
                     serde_json::to_value(redactResult(parsed)).map_err(|e| e.to_string())
                 }
             }
+            "listAppOperations" => {
+                let obj = args.as_object().ok_or("参数必须是对象")?;
+                for key in obj.keys() {
+                    if key != "name" {
+                        return Err(format!("不支持的参数：{key}"));
+                    }
+                }
+                let filter = obj.get("name").and_then(Value::as_str);
+                Ok(crate::registry::operations::listAppOperationsResult(filter))
+            }
+            "appOperation" => {
+                let obj = args.as_object().ok_or("参数必须是对象")?;
+                for key in obj.keys() {
+                    if !matches!(key.as_str(), "name" | "parameters") {
+                        return Err(format!("不支持的参数：{key}"));
+                    }
+                }
+                let opName = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少参数 name")?;
+                let opParams = obj
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let Some(router) = self.desktop.operationRouter() else {
+                    return self
+                        .executeViaBridge(tool, workbench, &target, args, &context, &cancel)
+                        .await;
+                };
+                let needsDir = matches!(
+                    opName,
+                    "listAgentSessions"
+                        | "createAgentSession"
+                        | "getAgentSession"
+                        | "renameAgentSession"
+                );
+                let (agentDirectory, lease) = if needsDir {
+                    let resolved = self.resolveTarget(&target, true)?;
+                    let dir = resolved.directory.expect("requireDirectory");
+                    Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
+                        .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    (
+                        Some(dir.to_string_lossy().into_owned()),
+                        resolved.leaseClient,
+                    )
+                } else {
+                    (None, None)
+                };
+                crate::registry::operations::executeAppOperation(
+                    &router,
+                    &self.pageControl,
+                    opName,
+                    opParams,
+                    agentDirectory,
+                    crate::dispatch::RequestSource::Local,
+                    true,
+                    false,
+                    lease.as_deref(),
+                    &cancel,
+                )
+                .await
+                .map_err(|e| e.to_string())
+            }
             "runTeam" => {
                 let resolved = self.resolveTarget(&target, true)?;
                 let dir = resolved.directory.expect("requireDirectory");

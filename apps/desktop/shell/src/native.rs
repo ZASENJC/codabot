@@ -792,6 +792,7 @@ impl Native {
             None
         };
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
+        desktopHost.setOperationRouter(control.clone(), upstream.clone());
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
         }

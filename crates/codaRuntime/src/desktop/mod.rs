@@ -45,6 +45,13 @@ use std::{
 use uuid::Uuid;
 
 type Runs = Arc<Mutex<HashMap<(PathBuf, String), Weak<Execution>>>>;
+
+#[derive(Clone)]
+pub(crate) struct OperationRouter {
+    pub control: Arc<crate::routes::ControlRoutes>,
+    pub upstream: Arc<std::sync::OnceLock<coda_core::gateway::GatewayUpstream>>,
+}
+
 #[derive(Clone)]
 pub struct DesktopHost {
     data: PathBuf,
@@ -64,6 +71,7 @@ pub struct DesktopHost {
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
     groupBus: Arc<crate::registry::groupBus::GroupBus>,
     dispatch: Arc<std::sync::OnceLock<Weak<NativeDispatch>>>,
+    operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
 }
@@ -73,6 +81,21 @@ impl DesktopHost {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
+    }
+
+    /// 注入控制路由与受控上游，供原生 `appOperation` 对已原生路由零 HTTP 直调、对未启开关路由走受控回环转发。
+    pub fn setOperationRouter(
+        &self,
+        control: Arc<crate::routes::ControlRoutes>,
+        upstream: Arc<std::sync::OnceLock<coda_core::gateway::GatewayUpstream>>,
+    ) {
+        let _ = self
+            .operationRouter
+            .set(OperationRouter { control, upstream });
+    }
+
+    pub(crate) fn operationRouter(&self) -> Option<OperationRouter> {
+        self.operationRouter.get().cloned()
     }
 
     pub fn groupBus(&self) -> &Arc<crate::registry::groupBus::GroupBus> {
@@ -159,6 +182,7 @@ pub fn routesWithRegistry(
         botRegistry,
         groupBus: crate::registry::groupBus::GroupBus::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),
+        operationRouter: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),

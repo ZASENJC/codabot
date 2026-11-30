@@ -84,6 +84,8 @@ pub(crate) struct CatalogInput {
     pub accountScope: Option<String>,
     /// 仅 Coda/Work 常规回合传入，供原生协作工具复用 `DesktopHost`、`GroupBus` 与 `NativeDispatch`。
     pub host: Option<crate::desktop::DesktopHost>,
+    pub source: crate::dispatch::RequestSource,
+    pub lease: Option<String>,
 }
 
 /// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
@@ -413,6 +415,30 @@ async fn assemble(
             &mut executors,
             &mut metadata,
         )?;
+        if let Some(host) = &input.host
+            && let Some(router) = host.operationRouter()
+            && let Some(pageControl) = &input.pageControl
+        {
+            native(
+                &mut discovered.catalog,
+                Source::Host,
+                vec![
+                    crate::registry::operations::listAppOperationsDescriptor(),
+                    crate::registry::operations::appOperationDescriptor(),
+                ],
+                Arc::new(crate::registry::operations::AppOperationsExecutor {
+                    router,
+                    pageControl: pageControl.clone(),
+                    agentDirectory: cwd.to_string_lossy().into_owned(),
+                    source: input.source.clone(),
+                    localClient: input.profile.localClient(),
+                    restricted: input.profile.restricted(),
+                    lease: input.lease.clone(),
+                }),
+                &mut executors,
+                &mut metadata,
+            )?;
+        }
         let wb = input.profile.workbench();
         let checkWorkbench = input
             .checkWorkbench
