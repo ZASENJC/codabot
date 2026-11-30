@@ -237,6 +237,7 @@ pub(super) async fn read(
     input: HttpRequest,
     origins: &HashSet<String>,
     extra: Option<&String>,
+    readonlyOrigin: Option<&String>,
     allowedCredentials: &HashSet<HostCapabilitiesNetworkCredentialsItem>,
     vault: Option<&Vault>,
 ) -> Result<Value, HostFailure> {
@@ -305,7 +306,9 @@ pub(super) async fn read(
 
     let url = Url::parse(&input.url).map_err(|_| forbidden())?;
     let origin = url.origin().ascii_serialization();
-    if (!origins.contains(&origin) && extra != Some(&origin))
+    let staticOrCard = origins.contains(&origin) || extra == Some(&origin);
+    let viaReadonly = !staticOrCard && readonlyOrigin == Some(&origin);
+    if (!staticOrCard && !viaReadonly)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
@@ -316,9 +319,12 @@ pub(super) async fn read(
     let method = match input.method {
         HttpMethod::Get => Method::GET,
         HttpMethod::Head => Method::HEAD,
-        HttpMethod::Post => Method::POST,
+        HttpMethod::Post if !viaReadonly => Method::POST,
         _ => return Err(forbidden()),
     };
+    if viaReadonly && input.body.is_some() {
+        return Err(forbidden());
+    }
     if method != Method::POST && input.body.is_some() {
         return Err(failure(
             400,
@@ -519,6 +525,7 @@ impl FetchStreams {
         input: HttpRequest,
         origins: &HashSet<String>,
         extra: Option<&String>,
+        readonlyOrigin: Option<&String>,
         allowedCredentials: &HashSet<HostCapabilitiesNetworkCredentialsItem>,
         vault: Option<&Vault>,
     ) -> Result<Value, HostFailure> {
@@ -601,7 +608,10 @@ impl FetchStreams {
                 )
             }
             None => {
-                if !origins.contains(&origin) && extra != Some(&origin) {
+                if !origins.contains(&origin)
+                    && extra != Some(&origin)
+                    && readonlyOrigin != Some(&origin)
+                {
                     return Err(forbidden());
                 }
                 let method = match input.method {
