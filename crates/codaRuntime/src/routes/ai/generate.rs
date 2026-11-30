@@ -7,8 +7,8 @@
 //! - 输出 SSE `text` / `reasoning` / `done` / `error`，客户端断开即取消上游流；
 //! - 完成后将 Token 用量记入 `<data>/dailyUsage.json`。
 //!
-//! ACT: `FILE` 参考目前原生解码 UTF-8 / 带 BOM 的 UTF-16 文本与 CSV；Office/PDF/EPUB/RTF 等二进制文档
-//! 尚未引入 Rust 侧 `anydoc` 解析器，遇二进制文档返回明确 400 提示（与 `plugins/services/assets.rs` 一致）。
+//! - `FILE` 参考经 `crate::docExtract` 解码受支持纯文本或抽取 PDF/Office/EPUB/RTF/CSV 文字，
+//!   附输入大小、ZIP 炸弹前置校验、30 秒超时与输出长度上限。
 use super::super::{
     Caller, Control, Fail, Out,
     files::pairedGuard,
@@ -17,6 +17,7 @@ use super::super::{
 use crate::{
     desktop::model::official,
     dispatch::RequestSource,
+    docExtract,
     media::{
         storage::{readWorkspaceReference, resolveSafePath},
         tasks::readProjectManifestAllowOffline,
@@ -45,6 +46,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock,
@@ -74,75 +76,10 @@ static anyThinkTag: LazyLock<Regex> =
 static vetContextConfirmed: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^vet_context:\s*\r?\n\s*-").expect("static regex"));
 
-const binaryDocExtensions: &[&str] = &[
-    "doc", "docx", "docm", "xls", "xlsx", "xlsm", "xlsb", "ppt", "pps", "pot", "pptx", "pptm",
-    "ppsx", "ppsm", "odt", "ods", "odp", "rtf", "epub", "pdf",
-];
-
 fn nowMillis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
-}
-
-fn decodeTextBytes(bytes: &[u8]) -> Result<String, Fail> {
-    let text = if bytes.starts_with(&[0xff, 0xfe]) {
-        let (decoded, _, hadErr) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
-        if hadErr {
-            return Err(TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试").into());
-        }
-        decoded.into_owned()
-    } else if bytes.starts_with(&[0xfe, 0xff]) {
-        let (decoded, _, hadErr) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
-        if hadErr {
-            return Err(TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试").into());
-        }
-        decoded.into_owned()
-    } else {
-        std::str::from_utf8(bytes)
-            .map_err(|_| TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试"))?
-            .to_owned()
-    };
-    if text.contains('\0') {
-        return Err(TurnError::bad("文件不是受支持的 UTF-8 或带 BOM 的 UTF-16 文本，请先转换编码后重试").into());
-    }
-    Ok(text)
-}
-
-fn isReadableTextFile(name: &str, mime: &str) -> Result<bool, Fail> {
-    let fileName = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if let Some((_, ext)) = fileName.rsplit_once('.') {
-        if binaryDocExtensions.contains(&ext) {
-            return Ok(false);
-        }
-        if ext == "csv" {
-            return Ok(true);
-        }
-    }
-    let normMime = mime
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    if matches!(
-        normMime.as_str(),
-        "application/pdf"
-            | "application/msword"
-            | "application/rtf"
-            | "text/rtf"
-            | "application/epub+zip"
-    ) || normMime.starts_with("application/vnd.openxmlformats-officedocument.")
-        || normMime.starts_with("application/vnd.ms-")
-        || normMime.starts_with("application/vnd.oasis.opendocument.")
-    {
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 enum ResolvedRef {
@@ -151,8 +88,38 @@ enum ResolvedRef {
     Video { path: String, mimeType: String },
 }
 
-fn readReferencesSync(directory: &Path, refs: &[Value]) -> Result<Vec<ResolvedRef>, Fail> {
+fn readFileRefBytes(directory: &Path, relPath: &str) -> Result<Vec<u8>, Fail> {
+    let full = resolveSafePath(directory, relPath, false).map_err(|e| {
+        TurnError::new(
+            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+            e.message,
+        )
+    })?;
+    let key = PathKey::resolve(&full).map_err(|_| super::super::unavailable())?;
+    let _guard = WriteQueue::global()
+        .acquireLocal(&[key], LockKind::Read, true, None, None)
+        .map_err(|_| TurnError::new(StatusCode::CONFLICT, "参考文件正在使用"))?;
+    let file =
+        fs::File::open(&full).map_err(|_| TurnError::bad("参考文档须为不超过 100 MB 的文件"))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| TurnError::bad("参考文档须为不超过 100 MB 的文件"))?;
+    if !meta.is_file() || meta.len() > maxFileRefBytes {
+        return Err(TurnError::bad("参考文档须为不超过 100 MB 的文件").into());
+    }
+    let mut bytes = Vec::new();
+    file.take(maxFileRefBytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| TurnError::bad("读取参考文档失败"))?;
+    if bytes.len() as u64 > maxFileRefBytes {
+        return Err(TurnError::bad("参考文档须为不超过 100 MB 的文件").into());
+    }
+    Ok(bytes)
+}
+
+async fn readReferences(directory: &Path, refs: &[Value]) -> Result<Vec<ResolvedRef>, Fail> {
     let mut out = Vec::with_capacity(refs.len());
+    let mut totalExtractedTextBytes = 0usize;
     for item in refs {
         let obj = item
             .as_object()
@@ -181,26 +148,32 @@ fn readReferencesSync(directory: &Path, refs: &[Value]) -> Result<Vec<ResolvedRe
                     .and_then(Value::as_str)
                     .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
                     .ok_or_else(|| invalidField("references"))?;
-                if !isReadableTextFile(relPath, mime)? {
-                    return Err(TurnError::bad(
-                        "原生接口暂不支持 Office/PDF 二进制参考文档解析，请改用纯文本格式",
-                    )
-                    .into());
-                }
-                let full = resolveSafePath(directory, relPath, false)
-                    .map_err(|e| TurnError::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message))?;
-                let key = PathKey::resolve(&full).map_err(|_| super::super::unavailable())?;
-                let _guard = WriteQueue::global()
-                    .acquireLocal(&[key], LockKind::Read, true, None, None)
-                    .map_err(|_| TurnError::new(StatusCode::CONFLICT, "参考文件正在使用"))?;
-                let meta = fs::metadata(&full)
-                    .map_err(|_| TurnError::bad("参考文档须为不超过 100 MB 的文件"))?;
-                if !meta.is_file() || meta.len() > maxFileRefBytes {
-                    return Err(TurnError::bad("参考文档须为不超过 100 MB 的文件").into());
-                }
+                let kind = docExtract::classifyFile(relPath, mime)
+                    .ok_or_else(|| TurnError::bad("不支持此参考文件格式"))?;
+                let dirOwned = directory.to_path_buf();
+                let relOwned = relPath.to_owned();
                 let bytes =
-                    fs::read(&full).map_err(|_| TurnError::bad("读取参考文档失败"))?;
-                let decoded = decodeTextBytes(&bytes)?;
+                    tokio::task::spawn_blocking(move || readFileRefBytes(&dirOwned, &relOwned))
+                        .await
+                        .map_err(|_| super::super::unavailable())??;
+                let decoded = match kind {
+                    docExtract::FileKind::PlainText => docExtract::decodeTextBytes(&bytes)
+                        .map_err(|e| TurnError::new(e.status, e.message))?,
+                    docExtract::FileKind::Document(format) => {
+                        let extracted = docExtract::extractDocumentText(relPath, bytes, format)
+                            .await
+                            .map_err(|e| TurnError::new(e.status, e.message))?;
+                        totalExtractedTextBytes =
+                            totalExtractedTextBytes.saturating_add(extracted.len());
+                        if totalExtractedTextBytes > docExtract::maxTotalExtractedTextBytes {
+                            return Err(TurnError::bad(&format!(
+                                "读取文档 {relPath} 失败：参考文档累计提取文本超过安全长度上限"
+                            ))
+                            .into());
+                        }
+                        extracted
+                    }
+                };
                 out.push(ResolvedRef::Text(format!("参考文档：{relPath}\n{decoded}")));
             }
             Some("IMAGE") => {
@@ -218,8 +191,19 @@ fn readReferencesSync(directory: &Path, refs: &[Value]) -> Result<Vec<ResolvedRe
                     .and_then(Value::as_str)
                     .filter(|s| s.starts_with("image/"))
                     .ok_or_else(|| invalidField("references"))?;
-                let (base64, detectedMime) = readWorkspaceReference(directory, relPath, mime, "image")
-                    .map_err(|e| TurnError::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message))?;
+                let dirOwned = directory.to_path_buf();
+                let relOwned = relPath.to_owned();
+                let mimeOwned = mime.to_owned();
+                let (base64, detectedMime) = tokio::task::spawn_blocking(move || {
+                    readWorkspaceReference(&dirOwned, &relOwned, &mimeOwned, "image").map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                            e.message,
+                        )
+                    })
+                })
+                .await
+                .map_err(|_| super::super::unavailable())??;
                 out.push(ResolvedRef::Image {
                     mimeType: detectedMime,
                     base64,
@@ -240,8 +224,19 @@ fn readReferencesSync(directory: &Path, refs: &[Value]) -> Result<Vec<ResolvedRe
                     .and_then(Value::as_str)
                     .filter(|s| s.starts_with("video/"))
                     .ok_or_else(|| invalidField("references"))?;
-                let (_, detectedMime) = readWorkspaceReference(directory, relPath, mime, "video")
-                    .map_err(|e| TurnError::new(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message))?;
+                let dirOwned = directory.to_path_buf();
+                let relOwned = relPath.to_owned();
+                let mimeOwned = mime.to_owned();
+                let (_, detectedMime) = tokio::task::spawn_blocking(move || {
+                    readWorkspaceReference(&dirOwned, &relOwned, &mimeOwned, "video").map_err(|e| {
+                        TurnError::new(
+                            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                            e.message,
+                        )
+                    })
+                })
+                .await
+                .map_err(|_| super::super::unavailable())??;
                 out.push(ResolvedRef::Video {
                     path: relPath.to_owned(),
                     mimeType: detectedMime,
@@ -879,10 +874,7 @@ pub(super) async fn handle(
     }
 
     let directory = resolveWorkspace(&control.data, &control.bots, caller, directoryRaw)?;
-    let refsDir = directory.clone();
-    let resolvedRefs = tokio::task::spawn_blocking(move || readReferencesSync(&refsDir, &refsRaw))
-        .await
-        .map_err(|_| super::super::unavailable())??;
+    let resolvedRefs = readReferences(&directory, &refsRaw).await?;
     let (systemPrompt, messages, tools, hasToolHistory) =
         parseContextAndTools(contextVal, resolvedRefs)?;
 
