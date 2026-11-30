@@ -46,6 +46,7 @@ const bindingSchema = z.strictObject({
   workspaceAvailable: z.boolean().optional(), restricted: z.boolean(), localClient: z.boolean(), includeMcp: z.boolean(), question: z.boolean(),
   // 原生宿主已接管的插件：Bun 不得再装配（装配本身可能有副作用）。
   nativePlugins: z.array(nonEmpty).max(64).optional(),
+  nativePluginsAll: z.boolean().optional(),
   nativeRegistry: z.boolean().optional(),
   mainMailbox: z.literal("mcp").optional(),
   connectionId: z.uuid().optional(), canvas: canvasInfoSchema.nullable(), documents: z.boolean(), sessionId: nonEmpty, runId: nonEmpty, modelId: nonEmpty.nullable(),
@@ -200,7 +201,7 @@ export function attachLegacyToolBridge(send: (message: object) => void, generati
       const list = await createAgentTools(binding.cwd, canvas, question, binding.includeMcp, binding.protectedPaths,
         binding.botStoreId ?? undefined, {
           workspaceAvailable: binding.workspaceAvailable, restricted: binding.restricted, localClient: binding.localClient, botWorkspace: binding.botWorkspace ?? undefined,
-          modelId: binding.modelId ?? undefined, connectionId: binding.connectionId, nativePlugins: binding.nativePlugins, mainMailbox: binding.mainMailbox,
+          modelId: binding.modelId ?? undefined, connectionId: binding.connectionId, nativePlugins: binding.nativePlugins, nativePluginsAll: binding.nativePluginsAll, mainMailbox: binding.mainMailbox,
           onPluginInstalled: async item => { if (item.kind === "tool") await refreshCatalog(); },
           ...(binding.documents && !binding.nativeRegistry ? { callDocument: (directory: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
             interact("workbench", contextId, { directory, name, args }, signal) } : {}),

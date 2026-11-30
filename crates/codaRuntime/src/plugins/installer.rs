@@ -27,8 +27,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::{Read, Write},
-    path::Path,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -39,6 +39,26 @@ pub(crate) const maxArchiveEntries: usize = 2000;
 const lockWait: Duration = Duration::from_secs(10);
 const remoteTimeout: Duration = Duration::from_secs(30);
 const maxRedirects: usize = 5;
+
+/// 按工具名分桶的进程内异步串行门：统一串行化同一工具的 `install`/`save`/`setEnabled`/`uninstall`，
+/// 避免 `save` 与 `uninstall` 并发写回已删配置或启停交错，且不与 `WriteQueue` 产生跨 scope 重入冲突。
+static toolOpLocks: LazyLock<parking_lot::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+pub(crate) async fn lockTool(name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let mutex = {
+        let mut map = toolOpLocks.lock();
+        map.retain(|_, v| v.strong_count() > 0);
+        if let Some(existing) = map.get(name).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let fresh = Arc::new(tokio::sync::Mutex::new(()));
+            map.insert(name.to_owned(), Arc::downgrade(&fresh));
+            fresh
+        }
+    };
+    mutex.lock_owned().await
+}
 
 pub(crate) const staticBuiltinTools: &[&str] = &[
     "workspace",
@@ -819,7 +839,107 @@ pub fn recoverInterrupted(dataRoot: &Path) {
     recoverKind(dataRoot, "skills");
 }
 
-fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journalPath: &Path) {
+fn validStagingRunId(runId: &str) -> bool {
+    !runId.is_empty()
+        && runId.len() <= 160
+        && runId != "."
+        && runId != ".."
+        && runId
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn isSymlinkPath(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn validateJournal(
+    expectedKind: &str,
+    journalPath: &Path,
+    baseDir: &Path,
+    journal: &UpgradeJournal,
+) -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    if journal.kind != expectedKind || !matches!(journal.phase.as_str(), "replacing" | "committed") {
+        return None;
+    }
+    let fileStem = journalPath
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix(".journal.json"))?;
+    if fileStem != journal.id {
+        return None;
+    }
+    let expectedStagingLeaf = match expectedKind {
+        "tool" => {
+            if !validToolId(&journal.id) || journal.targetDir != format!("packages/{}", journal.id) {
+                return None;
+            }
+            "pkg"
+        }
+        "skill" => {
+            if !validSkillName(&journal.id) || journal.targetDir != journal.id {
+                return None;
+            }
+            "new"
+        }
+        _ => return None,
+    };
+    let stagingRun = journal
+        .stagingDir
+        .strip_prefix(".staging/")?
+        .strip_suffix(&format!("/{expectedStagingLeaf}"))?;
+    let backupRun = journal
+        .backupDir
+        .strip_prefix(".staging/")?
+        .strip_suffix("/backup")?;
+    if stagingRun != backupRun || !validStagingRunId(stagingRun) {
+        return None;
+    }
+    for raw in [&journal.targetDir, &journal.stagingDir, &journal.backupDir] {
+        let p = Path::new(raw);
+        if p.is_absolute()
+            || raw.contains('\\')
+            || p.components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+    }
+    let targetDir = baseDir.join(&journal.targetDir);
+    let stagingDir = baseDir.join(&journal.stagingDir);
+    let backupDir = baseDir.join(&journal.backupDir);
+    let runDir = baseDir.join(".staging").join(stagingRun);
+    if isSymlinkPath(journalPath)
+        || isSymlinkPath(baseDir)
+        || isSymlinkPath(&baseDir.join(".staging"))
+        || isSymlinkPath(&runDir)
+        || isSymlinkPath(&stagingDir)
+        || isSymlinkPath(&backupDir)
+        || isSymlinkPath(&targetDir)
+    {
+        return None;
+    }
+    if expectedKind == "tool" {
+        let packagesDir = baseDir.join("packages");
+        let published = baseDir.join(format!("{}.tool.js", journal.id));
+        if isSymlinkPath(&packagesDir) || isSymlinkPath(&published) {
+            return None;
+        }
+    }
+    Some((targetDir, stagingDir, backupDir, runDir))
+}
+
+fn recoverJournalFile(
+    dataRoot: &Path,
+    expectedKind: &str,
+    baseDir: &Path,
+    stagingRoot: &Path,
+    journalPath: &Path,
+) {
+    if isSymlinkPath(journalPath) {
+        let _ = fs::remove_file(journalPath);
+        return;
+    }
     let Ok(raw) = fs::read(journalPath) else {
         let _ = fs::remove_file(journalPath);
         return;
@@ -828,9 +948,14 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
         let _ = fs::remove_file(journalPath);
         return;
     };
-    let targetDir = baseDir.join(&journal.targetDir);
-    let backupDir = baseDir.join(&journal.backupDir);
-    let stagingDir = baseDir.join(&journal.stagingDir);
+    let Some((targetDir, stagingDir, backupDir, runDir)) =
+        validateJournal(expectedKind, journalPath, baseDir, &journal)
+    else {
+        // 非法或疑似伪造事务日志：只删除日志文件本身，不做恢复、不写授权、不删目录。
+        let _ = fs::remove_file(journalPath);
+        return;
+    };
+    let _ = &stagingDir;
     if journal.phase != "committed" {
         if journal.hadPrevious && backupDir.exists() {
             if targetDir.exists() {
@@ -841,7 +966,9 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
             }
             if fs::rename(&backupDir, &targetDir).is_ok() && journal.kind == "tool" {
                 let restoredBundle = targetDir.join("plugin.tool.js");
-                if let Ok(bytes) = fs::read(&restoredBundle) {
+                if !isSymlinkPath(&restoredBundle)
+                    && let Ok(bytes) = fs::read(&restoredBundle)
+                {
                     let published = baseDir.join(format!("{}.tool.js", journal.id));
                     let _ = writeAtomicFile(&published, &bytes);
                 }
@@ -866,28 +993,30 @@ fn recoverJournalFile(dataRoot: &Path, baseDir: &Path, stagingRoot: &Path, journ
             eprintln!("插件「{}」中断恢复旧授权记录失败：{}", journal.id, err);
         }
     }
-    if let Some(runDir) = stagingDir.parent()
-        && runDir.starts_with(stagingRoot)
-        && runDir != stagingRoot
-    {
-        let _ = fs::remove_dir_all(runDir);
+    if runDir.starts_with(stagingRoot) && runDir != stagingRoot && !isSymlinkPath(&runDir) {
+        let _ = fs::remove_dir_all(&runDir);
     }
     let _ = fs::remove_file(journalPath);
 }
 
 /// 仅在已持有同名 `WriteQueue` 写锁后调用，只恢复当前同名插件/技能遗留的单个事务日志，不干扰其他并发安装。
 fn recoverNamedJournal(dataRoot: &Path, folder: &str, id: &str) {
+    let expectedKind = if folder == "toolsV2" { "tool" } else { "skill" };
     let baseDir = dataRoot.join(folder);
     let stagingRoot = baseDir.join(".staging");
     let journalPath = stagingRoot.join(format!("{id}.journal.json"));
-    if journalPath.is_file() {
-        recoverJournalFile(dataRoot, &baseDir, &stagingRoot, &journalPath);
+    if fs::symlink_metadata(&journalPath).is_ok_and(|m| m.is_file()) {
+        recoverJournalFile(dataRoot, expectedKind, &baseDir, &stagingRoot, &journalPath);
     }
 }
 
 fn recoverKind(dataRoot: &Path, folder: &str) {
+    let expectedKind = if folder == "toolsV2" { "tool" } else { "skill" };
     let baseDir = dataRoot.join(folder);
     let stagingRoot = baseDir.join(".staging");
+    if isSymlinkPath(&baseDir) || isSymlinkPath(&stagingRoot) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(&stagingRoot) else {
         return;
     };
@@ -896,22 +1025,25 @@ fn recoverKind(dataRoot: &Path, folder: &str) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".journal.json") && path.is_file() {
+        if name.ends_with(".journal.json")
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() || m.file_type().is_symlink())
+        {
             journals.push(path);
         } else {
             otherDirs.push(path);
         }
     }
     for journalPath in journals {
-        recoverJournalFile(dataRoot, &baseDir, &stagingRoot, &journalPath);
+        recoverJournalFile(dataRoot, expectedKind, &baseDir, &stagingRoot, &journalPath);
     }
     for orphan in otherDirs {
-        if orphan.exists() {
-            if orphan.is_dir() {
-                let _ = fs::remove_dir_all(&orphan);
-            } else {
-                let _ = fs::remove_file(&orphan);
-            }
+        let Ok(meta) = fs::symlink_metadata(&orphan) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            let _ = fs::remove_file(&orphan);
+        } else {
+            let _ = fs::remove_dir_all(&orphan);
         }
     }
 }
@@ -1019,6 +1151,8 @@ pub async fn installToolV2(
     if cancel.is_cancelled() {
         return Err(InstallerError::conflict("安装已取消"));
     }
+
+    let _toolLock = lockTool(&name).await;
 
     let toolsV2Dir = dataRoot.join("toolsV2");
     fs::create_dir_all(&toolsV2Dir)
@@ -1368,6 +1502,22 @@ pub async fn uninstallToolV2(
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
+    let _toolLock = lockTool(name).await;
+    uninstallToolV2Locked(dataRoot, productBundle, builtinDir, runtime, name, guardBuiltin).await
+}
+
+/// 供已持有 `lockTool(name)` 的路由处理器调用，保证磁盘卸载与后台实例撤销处于同一串行区间。
+pub(crate) async fn uninstallToolV2Locked(
+    dataRoot: &Path,
+    productBundle: Option<&Path>,
+    builtinDir: Option<&Path>,
+    runtime: Option<&Arc<PluginRuntime>>,
+    name: &str,
+    guardBuiltin: bool,
+) -> Result<(), InstallerError> {
+    if !validToolId(name) {
+        return Err(InstallerError::bad("工具名称无效"));
+    }
     let builtin = isBuiltinTool(dataRoot, productBundle, builtinDir, name);
     if guardBuiltin && builtin {
         return Err(InstallerError::forbidden(format!(
@@ -1459,6 +1609,21 @@ pub async fn setToolEnabled(
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
+    let _toolLock = lockTool(name).await;
+    setToolEnabledLocked(dataRoot, runtime, name, enabled, guardCore).await
+}
+
+/// 供已持有 `lockTool(name)` 的路由处理器调用，保证启停与后台实例同步处于同一串行区间。
+pub(crate) async fn setToolEnabledLocked(
+    dataRoot: &Path,
+    runtime: Option<&Arc<PluginRuntime>>,
+    name: &str,
+    enabled: bool,
+    guardCore: bool,
+) -> Result<(), InstallerError> {
+    if !validToolId(name) {
+        return Err(InstallerError::bad("工具名称无效"));
+    }
     if guardCore
         && !enabled
         && coreBotTools
@@ -1522,9 +1687,7 @@ pub async fn setToolEnabled(
         let hadV2Disabled = disabledV2.exists();
         let hadLegacyDisabled = disabledLegacy.exists();
         let _ = fs::remove_file(&disabledV2);
-        if legacyMeta.is_some() {
-            let _ = fs::remove_file(&disabledLegacy);
-        }
+        let _ = fs::remove_file(&disabledLegacy);
         if let Some(rt) = runtime
             && v2Meta.is_some()
             && let Err((status, msg)) = rt.ensureLoaded(name, &confValue).await
@@ -1532,7 +1695,7 @@ pub async fn setToolEnabled(
             if hadV2Disabled {
                 let _ = writeAtomicFile(&disabledV2, b"");
             }
-            if hadLegacyDisabled && legacyMeta.is_some() {
+            if hadLegacyDisabled {
                 let _ = writeAtomicFile(&disabledLegacy, b"");
             }
             return Err(InstallerError {
@@ -1553,7 +1716,9 @@ pub async fn setToolEnabled(
     Ok(())
 }
 
-/// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项。
+/// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项；
+/// 同时尊重 `<data>/tools/<name>.removed` 历史卸载标记，对首次安装的 `fishPet` 写入 `.disabled`，
+/// 并清理已退役的内置包（`qqOnebot`）。
 pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
     let Some(sourceDir) = builtinDir else {
         return;
@@ -1573,12 +1738,32 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
     if sourceCanonical.starts_with(&targetCanonical) {
         return;
     }
+    let legacyToolsDir = targetCanonical.parent().map(|p| p.join("tools"));
     let statePath = targetCanonical.join("bundled.json");
     let mut state: BTreeMap<String, BundledEntry> = fs::read(&statePath)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let mut dirty = false;
+
+    let retiredBundled: &[&str] = &["qqOnebot"];
+    for &retired in retiredBundled {
+        if let Some(recorded) = state.get(retired) {
+            let retiredFile = targetCanonical.join(format!("{retired}.tool.js"));
+            let unmodified = match fs::read(&retiredFile) {
+                Ok(bytes) => sha256Hex(&bytes) == recorded.hash,
+                Err(_) => true,
+            };
+            if unmodified {
+                let _ = fs::remove_file(&retiredFile);
+                let _ = fs::remove_file(targetCanonical.join(format!("{retired}.disabled")));
+                let _ = fs::remove_file(targetCanonical.join(format!("{retired}.removed")));
+            }
+            state.remove(retired);
+            dirty = true;
+        }
+    }
+
     let Ok(entries) = fs::read_dir(&sourceCanonical) else {
         return;
     };
@@ -1594,7 +1779,11 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         if !validToolId(name) {
             continue;
         }
-        if targetCanonical.join(format!("{name}.removed")).exists() {
+        if targetCanonical.join(format!("{name}.removed")).exists()
+            || legacyToolsDir
+                .as_ref()
+                .is_some_and(|dir| dir.join(format!("{name}.removed")).exists())
+        {
             continue;
         }
         let Ok(sourceBytes) = fs::read(&path) else {
@@ -1602,6 +1791,11 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         };
         let sourceHash = sha256Hex(&sourceBytes);
         let destPath = targetCanonical.join(&fileName);
+        let isFirstInstall = !destPath.exists()
+            && !state.contains_key(name)
+            && !legacyToolsDir
+                .as_ref()
+                .is_some_and(|dir| dir.join(&fileName).exists());
         if destPath.exists() {
             let Ok(prevBytes) = fs::read(&destPath) else {
                 continue;
@@ -1631,6 +1825,12 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
             }
         }
         if writeAtomicFile(&destPath, &sourceBytes).is_ok() {
+            if isFirstInstall && name == "fishPet" {
+                let disabledPath = targetCanonical.join("fishPet.disabled");
+                if !disabledPath.exists() {
+                    let _ = writeAtomicFile(&disabledPath, b"");
+                }
+            }
             state.insert(name.to_owned(), BundledEntry { hash: sourceHash });
             dirty = true;
         }

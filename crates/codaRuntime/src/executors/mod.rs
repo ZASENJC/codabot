@@ -28,6 +28,11 @@ pub struct Caller<'a> {
 /// 必须与同一调用挂给 `Invocation` 的 `FsMounts` 指向相同目录。
 pub trait RootResolver: Send + Sync {
     fn root(&self, caller: &Caller<'_>, root: FileRoot) -> Option<PathBuf>;
+
+    /// 检查即将写入或创建的绝对路径是否命中宿主受保护路径清单；默认放行。
+    fn checkWritable(&self, _path: &Path) -> Result<(), HostFailure> {
+        Ok(())
+    }
 }
 
 pub(crate) fn failure(status: i64, code: &'static str, message: impl Into<String>) -> HostFailure {

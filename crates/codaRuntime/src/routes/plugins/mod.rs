@@ -1,8 +1,7 @@
-//! N4-H1：插件、节点与扩展管理原生路由（22 条）。
+//! N4-H1 / N2-E：插件、节点与扩展管理原生路由（22 条，桌面缺省启用）。
 //!
-//! 整组位于开发开关 `CODA_N4_NATIVE_PLUGIN_ADMIN=1`（`cfg!(debug_assertions)` 门控，正式版忽略）之后；
-//! 开启时强制要求 `CODA_N2_NATIVE_PLUGINS=1` 同时生效并锁定 `SettingsStore` 的
-//! `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者，不允许半切。
+//! 桌面缺省由 Rust 接管并锁定 `SettingsStore` 的 `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者，
+//! 不允许半切；Bun 同名路由文件仅为 Android 保留（N1-H/N5-C 删除）。
 //!
 //! 路由清单（不含 `/api/modules/*`）：
 //! - 工具插件（8）：`/api/tools/{client,get,renderers,action,install,save,setEnabled,uninstall}`
@@ -40,10 +39,7 @@ pub(super) fn notFound(message: impl Into<String>) -> Fail {
     fail(StatusCode::NOT_FOUND, message)
 }
 
-/// 开发期开关环境变量名（仅 `cfg!(debug_assertions)` 门控，正式版忽略；要求同时设 `CODA_N2_NATIVE_PLUGINS=1`）。
-pub const switchVariable: &str = "CODA_N4_NATIVE_PLUGIN_ADMIN";
-
-/// N4-H1 运行配置（由桌面外壳在启动时注入一次）。
+/// 插件管理原生路由运行配置（由桌面外壳在启动时注入一次）。
 pub struct PluginAdminConfig {
     pub enabled: bool,
     pub runtime: Option<Arc<PluginRuntime>>,

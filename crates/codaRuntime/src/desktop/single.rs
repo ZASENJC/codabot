@@ -259,11 +259,12 @@ impl TemporaryDriver for DesktopHost {
                 ))
             })
             .collect::<BTreeMap<_, _>>();
-        // 旧插件均可能经 ToolContext 使用浏览器，归属登记覆盖所有经桥执行的插件。
-        let usesBridge = s
-            .references
-            .iter()
-            .any(|r| matches!(r,SingleReference::Plugin{plugin,..} if plugin!="workspace"));
+        // 旧插件均可能经 ToolContext 使用浏览器，归属登记覆盖所有经桥执行的插件；
+        // N2-E 桌面原生插件宿主接管后由 NativeBrowserBridge 直接按 ownerSessionId 回收，不再经 Bun 桥登记。
+        let usesBridge = self.plugins.is_none()
+            && s.references
+                .iter()
+                .any(|r| matches!(r, SingleReference::Plugin { plugin, .. } if plugin != "workspace"));
         let generation = if usesBridge {
             let generation = self.bridge.current().ok_or_else(|| {
                 SingleError::new(StatusCode::SERVICE_UNAVAILABLE, "临时浏览器服务不可用")

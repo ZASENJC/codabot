@@ -357,6 +357,26 @@ impl ApprovedExecutor for PluginExecutor {
                 }
             })
         };
+        // ACT: 长任务具名执行期限（仅放宽外层挂钟，保留 1.5s JS CPU 预算与取消信号）：
+        // - question（askUser）等待主人回答最长 1800s；
+        // - ffmpeg / asr / media 覆过 600s 长转码、转写与轮询给 660s；
+        // - 其余工具沿用默认 120s。
+        let caps = &self.plugin.loaded.manifest.capabilities;
+        let timeout = if caps
+            .services
+            .contains(&coda_contracts::HostCapabilitiesServicesItem::Question)
+        {
+            Some(Duration::from_secs(1800))
+        } else if caps.ffmpeg == Some(true)
+            || caps.asr == Some(true)
+            || caps
+                .services
+                .contains(&coda_contracts::HostCapabilitiesServicesItem::Media)
+        {
+            Some(Duration::from_secs(660))
+        } else {
+            None
+        };
         let stop = Cancellation::new();
         let run = self.plugin.loaded.handle.execute(ExecuteRequest {
             invocation: Arc::new(invocation),
@@ -366,6 +386,7 @@ impl ApprovedExecutor for PluginExecutor {
             callId: approved.toolCallId().to_owned(),
             cancel: stop.clone(),
             onUpdate: Some(onUpdate),
+            timeout,
         });
         tokio::pin!(run);
         let mut stopped = false;

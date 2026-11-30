@@ -319,15 +319,16 @@ pub(super) async fn handleDesktopInstall(
         return Err(invalidField("url"));
     }
 
+    let guardBuiltin = caller.agentOperation;
     let result: Value = match pluginType {
         "provider" => {
             return Err(badRequest(
                 "不支持此插件类型，可选值为 node、ext、tool、skill、agent",
             ));
         }
-        "tool" => tools::installRemote(control, url, None, false).await?,
-        "node" => nodes::installRemote(control, url, None, false).await?,
-        "ext" => ext::installRemote(control, url, None, false).await?,
+        "tool" => tools::installRemote(control, url, None, false, guardBuiltin).await?,
+        "node" => nodes::installRemote(control, url, None, false, guardBuiltin).await?,
+        "ext" => ext::installRemote(control, url, None, false, guardBuiltin).await?,
         "skill" => {
             let fileName = tools::extractUrlFileName(url)?;
             if fileName.is_empty() {
@@ -360,7 +361,7 @@ pub(super) async fn handleDesktopInstall(
                     &fileName,
                     &bytes,
                     false,
-                    true,
+                    guardBuiltin,
                     &cancel,
                 )
             })
@@ -401,7 +402,7 @@ pub(super) async fn handleDesktopInstall(
                     &fileName,
                     &bytes,
                     false,
-                    true,
+                    guardBuiltin,
                 )
             })
             .await

@@ -25,7 +25,7 @@ const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
 const nativeTeamsOwnedKeys: &[&str] = &["disabledSkills", "a2a", "remoteConnections"];
 /// N4-H2 开关开启时，额外由 Rust 原生路由独占的 MCP 顶层键，确保同一时刻只有一个写者、不允许半切。
 const mcpAdminKeys: &[&str] = &["mcpServers", "mcpBundles"];
-/// N4-H1 开关（`CODA_N4_NATIVE_PLUGIN_ADMIN=1`）开启时，由原生插件管理路由独占的顶层键。
+/// N4-H1 / N2-E：桌面缺省由原生插件管理路由独占的顶层键。
 const pluginAdminKeys: &[&str] = &["toolConfigs", "nodeConfigs", "extConfigs"];
 
 #[derive(Debug)]

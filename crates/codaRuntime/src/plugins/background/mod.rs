@@ -1,6 +1,6 @@
 //! N2-B2：原生插件后台实例协调器（`mailbox`、`qqOfficial`、`fishPet`）。
 //!
-//! 当 `CODA_N2_NATIVE_PLUGINS=1` 开启时由桌面外壳装配，并与 N4-G2 `BotScheduler` 共用单一时钟：
+//! N2-B2 / N2-E 桌面缺省由外壳装配，并与 N4-G2 `BotScheduler` 共用单一时钟：
 //! - 绑定 `fishPet` 悬浮页互动回调（`pat` / `feed` / `nap` / `wake`），经独立 `TrustedContext` +
 //!   `CallKind::Inbound` 驱动 QuickJS `fishPet` v2 实例计算并落盘；
 //! - 启动期处理 `fishPet` `autoOverlay` 与 `qqOfficial` 设置自启；

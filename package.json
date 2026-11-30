@@ -59,7 +59,7 @@
     "build:gateway": "bun run --cwd apps/gateway build",
     "dev:server": "bun run dev:desktop",
     "dev:desktop": "bun run --cwd apps/desktop/shell dev",
-    "dev:plugins": "bun run build:musicAudio && NODE_ENV=dev bun run --filter './packages/tools/*' --filter './packages/nodes/*' --filter './packages/ext/*' --filter './packages/teams/*' build",
+    "dev:plugins": "bun run build:musicAudio && NODE_ENV=dev bun run --filter './packages/tools/*' --filter './packages/nodes/*' --filter './packages/ext/*' --filter './packages/teams/*' build && NODE_ENV=dev bun run --filter './packages/tools/*' build:v2",
     "dev:updateServer": "bun run --cwd apps/desktop/updateServer dev",
     "start:updateServer": "bun run --cwd apps/desktop/updateServer start",
     "publish:update": "bun run apps/desktop/updateServer/scripts/publish.ts",
@@ -78,7 +78,7 @@
     "sign:update": "bun run apps/desktop/shell/scripts/signUpdate.ts",
     "version": "bun run apps/desktop/shell/scripts/version.ts",
     "typecheck": "bun run --filter '@coda/*' typecheck",
-    "build:tools": "bun -e \"import { rmSync } from '@coda/file'; import { resolve } from 'node:path'; rmSync(resolve('build/tools'), { recursive: true, force: true });\" && NODE_ENV=production bun run --filter './packages/tools/*' build"
+    "build:tools": "bun -e \"import { rmSync } from '@coda/file'; import { resolve } from 'node:path'; rmSync(resolve('build/tools'), { recursive: true, force: true }); rmSync(resolve('build/toolsV2'), { recursive: true, force: true });\" && NODE_ENV=production bun run --filter './packages/tools/*' build && NODE_ENV=production bun run --filter './packages/tools/*' build:v2"
   },
   "devDependencies": {
     "@coda/file": "workspace:*",

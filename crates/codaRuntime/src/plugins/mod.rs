@@ -42,7 +42,7 @@ pub use services::{
     NativeServices, NativeServicesConfig, OverlayWindows, PluginServices, WorkspaceAccess,
 };
 
-use services::{CallScope, Limited, SkillService, TurnService, maxPendingServiceCalls};
+use services::{CallScope, Limited, LimitedTarget, SkillService, TurnService, maxPendingServiceCalls};
 
 use crate::bridge::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
@@ -51,8 +51,7 @@ use coda_core::{
     storage::{FileKind, ScopedFiles, StorageError},
 };
 use coda_host::{
-    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, RouteContext, ServiceBridge,
-    ServiceContext,
+    AsrContext, BrowserContext, FfmpegContext, FsMounts, Invocation, RouteContext, ServiceContext,
 };
 use coda_plugin_host::{
     Cancellation, ExecuteRequest, ManageRequest, PluginHandle, PluginHost, PluginSession,
@@ -110,12 +109,12 @@ struct Stamp {
     modifiedMs: u64,
 }
 
-/// 产品安装状态：兼容 `<data>/tools` 的既有插件与纯原生安装于 `<data>/toolsV2` 的非内置用户插件。
+/// 产品安装状态：桌面缺省以 `<data>/toolsV2` 为唯一启用事实源，同时尊重历史 `tools/*.disabled` 停用标记。
 /// 任一哈希、禁用标记或发行身份变化都会撤销原生实例。
 #[derive(Clone, PartialEq, Eq)]
-enum Installed {
-    Legacy { sha256: String, builtin: bool },
-    V2Only { sha256: String },
+struct Installed {
+    sha256: String,
+    builtin: bool,
 }
 
 pub(crate) struct Loaded {
@@ -184,6 +183,8 @@ pub struct PluginRuntime {
     /// 业务服务的进程级在途上限。
     servicePermits: Arc<Semaphore>,
     skills: Arc<SkillService>,
+    /// 供 `mounts` 构造保护清单写守卫时复用（由桌面外壳注入 `botsRoot` 与 `extraProtected`）。
+    protectedRoots: RwLock<(PathBuf, Vec<PathBuf>)>,
     slots: Mutex<BTreeMap<String, Slot>>,
     live: RwLock<HashMap<String, Arc<Loaded>>>,
 }
@@ -223,15 +224,22 @@ impl PluginRuntime {
             config.dataRoot.clone(),
             config.productBundle.as_deref(),
         ));
+        let defaultBots = config.dataRoot.clone();
         Arc::new(Self {
             config,
             host: PluginHost::new(),
             services,
             servicePermits: Arc::new(Semaphore::new(maxPendingServiceCalls)),
             skills,
+            protectedRoots: RwLock::new((defaultBots, Vec::new())),
             slots: Mutex::default(),
             live: RwLock::default(),
         })
+    }
+
+    /// 注入桌面宿主的 Bot 根目录与额外受保护目录，供插件 `FsMounts` 写守卫共用同一份保护清单。
+    pub fn setProtectedRoots(&self, botsRoot: PathBuf, extraProtected: Vec<PathBuf>) {
+        *self.protectedRoots.write() = (botsRoot, extraProtected);
     }
 
     pub(crate) fn config(&self) -> &PluginRuntimeConfig {
@@ -305,6 +313,7 @@ impl PluginRuntime {
             callId,
             cancel: stop.clone(),
             onUpdate: None,
+            timeout: None,
         });
         tokio::pin!(run);
         let mut stopped = false;
@@ -435,38 +444,18 @@ impl PluginRuntime {
         if v2Files.stat(&format!("{id}.disabled")).is_ok() {
             return None;
         }
-        if let Some((sha256, builtin)) = installedTool(
-            &self.config.dataRoot,
-            self.config.productBundle.as_deref(),
-            id,
-        )
-        .ok()
-        .flatten()
+        if let Ok(dataFiles) = ScopedFiles::openUnleased(&self.config.dataRoot)
+            && dataFiles.stat(&format!("tools/{id}.disabled")).is_ok()
         {
-            return Some(Installed::Legacy { sha256, builtin });
-        }
-        let dataFiles = ScopedFiles::openUnleased(&self.config.dataRoot).ok()?;
-        if dataFiles.stat(&format!("tools/{id}.disabled")).is_ok()
-            || dataFiles.stat(&format!("tools/{id}.tool.js")).is_ok()
-            || dataFiles.stat(&format!("tools/{id}.removed")).is_ok()
-            || v2Files.stat(&format!("{id}.removed")).is_ok()
-        {
-            return None;
-        }
-        // 内置插件的启停与卸载仍只认 `<data>/tools`，不因 `toolsV2` 残留绕过卸载。
-        if installer::isBuiltinTool(
-            &self.config.dataRoot,
-            self.config.productBundle.as_deref(),
-            self.config.builtinDir.as_deref(),
-            id,
-        ) {
             return None;
         }
         let bytes = v2Files
             .read(&format!("{id}.tool.js"), maxPluginFileBytes)
             .ok()?;
-        Some(Installed::V2Only {
+        let builtin = self.isBuiltin(id, &bytes);
+        Some(Installed {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
+            builtin,
         })
     }
 
@@ -483,14 +472,8 @@ impl PluginRuntime {
                 .read(&format!("{id}.tool.js"), maxPluginFileBytes)
                 .map_err(|e| format!("插件文件无法读取（{}）", e.code()))?;
             let builtin = self.isBuiltin(id, &bytes);
-            match &product {
-                // 用户覆盖过内置包时不能继续用随包 v2 顶替；反向同理。
-                Installed::Legacy {
-                    builtin: legacyBuiltin,
-                    ..
-                } if builtin != *legacyBuiltin => return Ok(None),
-                Installed::V2Only { .. } if builtin => return Ok(None),
-                _ => {}
+            if builtin != product.builtin {
+                return Ok(None);
             }
             let parsed = manifest::parse(id, &bytes)?;
             let handle = self
@@ -864,22 +847,23 @@ impl PluginRuntime {
         );
         let mut invocation = Invocation::new(declared, &granted);
         if !declared.fs.is_empty() {
-            let mounts = self.mounts(declared, &loaded.id, context)?;
+            let access = scope.as_ref().and_then(|s| s.workspaceAccess.as_ref());
+            let mounts = self.mounts(declared, &loaded.id, context, access)?;
             invocation = invocation.attachFs(declared, &granted, mounts, context.restricted);
         }
         if !declared.services.is_empty() {
             // 只有带已授权回合的调用才能用页面通道；后台调用落到进程级实现。
-            let inner: Arc<dyn ServiceBridge> = match scope {
-                Some(scope) => Arc::new(TurnService {
+            let target = match scope {
+                Some(scope) => LimitedTarget::Turn(Box::new(TurnService {
                     scope,
                     dataRoot: self.config.dataRoot.clone(),
                     skills: self.skills.clone(),
                     fallback: self.services.service.clone(),
-                }),
-                None => self.services.service.clone(),
+                })),
+                None => LimitedTarget::Shared(self.services.service.clone()),
             };
             let bridge = Arc::new(Limited {
-                inner,
+                target,
                 permits: self.servicePermits.clone(),
             });
             invocation = invocation.attachServices(
@@ -975,19 +959,47 @@ impl PluginRuntime {
         Ok(loaded.handle.attachSession(invocation))
     }
 
-    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待 N2-D/N2-B2
-    /// 按各自业务给出目录后加入，缺失的根对插件表现为不可用。
+    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待后续按业务接入，
+    /// 缺失的根对插件表现为不可用。所有写/删/改名/ffmpeg 输出经同一份保护清单守卫拦截。
     fn mounts(
         &self,
         declared: &coda_contracts::HostCapabilities,
         id: &str,
         context: &TrustedContext,
+        workspaceAccess: Option<&WorkspaceAccess>,
     ) -> Result<FsMounts, HostFailure> {
         let wants = |root: FileRoot| declared.fs.iter().any(|item| item.root == root);
         let mut mounts = FsMounts::new();
         if context.restricted {
             return Ok(mounts);
         }
+        let guard: coda_host::WriteGuard = if let Some(access) = workspaceAccess {
+            let policyFn = access.policy.clone();
+            Arc::new(move |key| {
+                let policy = policyFn().map_err(|_| {
+                    hostFailure(503, "STORAGE_UNAVAILABLE", "受保护路径策略暂时不可用")
+                })?;
+                crate::files::checkProtectedPathKey(key, &policy.protectedPaths)
+                    .and_then(|()| crate::files::checkProtectedPathKey(key, &policy.openDocuments))
+                    .map_err(|msg| hostFailure(403, "FORBIDDEN", &msg))
+            })
+        } else {
+            let dataRoot = self.config.dataRoot.clone();
+            let bundle = self.config.productBundle.clone();
+            let (botsRoot, extra) = self.protectedRoots.read().clone();
+            Arc::new(move |key| {
+                let paths = crate::desktop::protectedPaths(
+                    &dataRoot,
+                    &botsRoot,
+                    bundle.as_deref(),
+                    &extra,
+                )
+                .map_err(|_| hostFailure(503, "STORAGE_UNAVAILABLE", "受保护路径清单暂时不可用"))?;
+                crate::files::checkProtectedPathKey(key, &paths)
+                    .map_err(|msg| hostFailure(403, "FORBIDDEN", &msg))
+            })
+        };
+        mounts = mounts.withWriteGuard(guard);
         if let (true, Some(dir), Some(client)) = (
             wants(FileRoot::Workspace),
             &context.workspace,

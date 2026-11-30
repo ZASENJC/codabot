@@ -8,7 +8,7 @@ mod search;
 
 use coda_core::storage::{FileKind, WriteMode};
 pub use image::ImageOptions;
-pub use paths::{FileGrant, WorkspaceFiles};
+pub use paths::{FileGrant, WorkspaceFiles, checkProtectedPathKey, checkProtectedPaths};
 use paths::{Target, error};
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};

@@ -75,11 +75,17 @@ if (isLinux) {
     const groupDir = resolve(projectDir, "packages", group);
     const outputDirectory = group === "teams" ? "agents" : group;
     rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
+    if (group === "tools") rmSync(resolve(projectDir, "build/toolsV2"), { recursive: true, force: true });
     for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !existsSync(resolve(groupDir, entry.name, "package.json"))) continue;
       await $`${process.execPath} run build`
         .cwd(resolve(groupDir, entry.name))
         .env({ ...process.env, NODE_ENV: "production" });
+      if (group === "tools") {
+        await $`${process.execPath} run build:v2`
+          .cwd(resolve(groupDir, entry.name))
+          .env({ ...process.env, NODE_ENV: "production" });
+      }
     }
   }
 } else {

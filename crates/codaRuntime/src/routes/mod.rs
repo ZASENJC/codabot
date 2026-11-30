@@ -61,6 +61,7 @@ use coda_core::{
     offlineProviders::OfflineProviderStore,
 };
 pub use bot::{BotRegistryStore, BotScheduler};
+pub use ffmpeg::resolveFfmpegPrograms;
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
 pub use mobileLink::{NativeLink, NativeLinkConfig};
@@ -321,7 +322,7 @@ impl Control {
         let _ = self.browser.set(browser);
     }
 
-    /// 注入 N2-B2 受限 v2 独立模块运行时（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    /// 注入受限 v2 独立模块运行时（N2-E 桌面缺省启用）。
     pub fn setModules(&self, modules: Arc<crate::plugins::ModuleRuntime>) {
         let _ = self.modules.set(modules);
     }
@@ -365,12 +366,9 @@ impl Control {
             && self.mcpClients.is_some()
     }
 
-    /// 浏览器路由只在开关打开且原生插件侧已装配 `NativeBrowserBridge`（`CODA_N2_NATIVE_PLUGINS=1`）时生效，
-    /// 避免插件浏览器仍在 Bun 时原生 `stream`/`input` 恒返回 404。
+    /// 浏览器路由跟随原生 `NativeBrowserBridge`（N2-E 桌面缺省启用），不再绑定 `CODA_N4_NATIVE_MCP_ADMIN`，
+    /// 确保浏览器插件与 `/api/browser/{stream,input}` 始终共用同一个 Rust owner。
     pub(crate) fn nativeBrowserEnabled(&self) -> bool {
-        if !self.nativeMcpAdminEnabled() {
-            return false;
-        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.browser.get().is_some()
@@ -472,13 +470,13 @@ enum Route {
     Bot(bot::Op),
     /// N4-H2：MCP 管理、状态/技能与页面控制（仅 `CODA_N4_NATIVE_MCP_ADMIN=1` 开启时启用）。
     Mcp(mcp::Op),
-    /// N4-H2：浏览器画面流与人工输入（与 MCP 管理同开关）。
+    /// N4-H2 / N2-E：浏览器画面流与人工输入（桌面缺省跟随原生 `NativeBrowserBridge` 启用）。
     Browser(browser::Op),
-    /// N4-H1：插件、节点与扩展管理路由（仅 `CODA_N4_NATIVE_PLUGIN_ADMIN=1` 且 `CODA_N2_NATIVE_PLUGINS=1` 时启用）。
+    /// N4-H1 / N2-E：插件、节点与扩展管理路由（桌面缺省启用）。
     Plugins(plugins::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
     Agent(agent::Op),
-    /// N2-B2 / N4-H：受限 v2 独立模块路由（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    /// N2-B2 / N4-H / N2-E：受限 v2 独立模块路由（桌面缺省启用）。
     Modules(modules::Op),
 }
 impl Route {
