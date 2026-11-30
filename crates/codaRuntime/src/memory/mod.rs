@@ -1,7 +1,6 @@
 //! 本机记忆的单一写者。每个数据根由宿主持有一个实例，模型请求期间不占数据库锁。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-pub(crate) mod control;
 mod context;
 mod document;
 mod extraction;

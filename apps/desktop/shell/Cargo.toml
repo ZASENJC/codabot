@@ -14,11 +14,6 @@ name = "coda-forward"
 path = "src/launcher.rs"
 required-features = ["forwarder"]
 
-[[bin]]
-name = "coda-job"
-path = "src/job.rs"
-required-features = ["forwarder"]
-
 [features]
 forwarder = []
 custom-protocol = ["tauri/custom-protocol"]
