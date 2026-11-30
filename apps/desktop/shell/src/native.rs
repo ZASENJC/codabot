@@ -102,6 +102,9 @@ pub struct Native {
 
 struct PluginRootResolver {
     dataRoot: PathBuf,
+    botsRoot: PathBuf,
+    bundleTools: Option<PathBuf>,
+    extraProtected: Vec<PathBuf>,
 }
 
 impl coda_runtime::executors::RootResolver for PluginRootResolver {
@@ -119,6 +122,27 @@ impl coda_runtime::executors::RootResolver for PluginRootResolver {
             coda_contracts::FileRoot::Skills => Some(self.dataRoot.join("skills")),
             _ => None,
         }
+    }
+
+    fn checkWritable(&self, path: &Path) -> Result<(), coda_contracts::HostFailure> {
+        let protected = coda_runtime::desktop::protectedPaths(
+            &self.dataRoot,
+            &self.botsRoot,
+            self.bundleTools.as_deref(),
+            &self.extraProtected,
+        )
+        .map_err(|_| coda_contracts::HostFailure {
+            status: 503,
+            code: coda_contracts::HostId::try_from("STORAGE_UNAVAILABLE").expect("static code"),
+            message: "受保护路径清单暂时不可用".into(),
+        })?;
+        coda_runtime::files::checkProtectedPaths(path, &protected).map_err(|msg| {
+            coda_contracts::HostFailure {
+                status: 403,
+                code: coda_contracts::HostId::try_from("FORBIDDEN").expect("static code"),
+                message: msg,
+            }
+        })
     }
 }
 
@@ -603,6 +627,9 @@ impl Native {
         let rootResolver: Arc<dyn coda_runtime::executors::RootResolver> =
             Arc::new(PluginRootResolver {
                 dataRoot: roots.data.clone(),
+                botsRoot: roots.bots.clone(),
+                bundleTools: Some(assets.join("tools")),
+                extraProtected: protected.clone(),
             });
         let ffmpegBridge = Arc::new(coda_runtime::executors::ffmpeg::NativeFfmpegBridge::new(
             rootResolver.clone(),
@@ -637,7 +664,7 @@ impl Native {
             if let Some(ref b) = browser {
                 services = services.withBrowser(b.clone());
             }
-            Some(PluginRuntime::new(
+            let rt = PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
                     productBundle: Some(assets.join("tools")),
@@ -645,7 +672,9 @@ impl Native {
                     dataRoot: roots.data.clone(),
                 },
                 services,
-            ))
+            );
+            rt.setProtectedRoots(roots.bots.clone(), protected.clone());
+            Some(rt)
         };
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
         let workbenchSource = resolveWorkbenchSource();

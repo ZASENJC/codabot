@@ -36,7 +36,7 @@ pub use ffmpeg::{
     filterOptionBaseNames, forbiddenInputExtensions, inputFormats, maxPendingFfmpegCalls,
     optionFlags, optionValues, outputFormats, validateProbeArgs,
 };
-pub use fs::{FsLimits, FsMounts};
+pub use fs::{FsLimits, FsMounts, WriteGuard};
 pub use kv::{KvScope, KvStore};
 pub use secret::VaultContext;
 pub use service::{

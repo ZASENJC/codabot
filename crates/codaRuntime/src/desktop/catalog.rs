@@ -84,6 +84,18 @@ pub(crate) struct CatalogInput {
     pub accountScope: Option<String>,
 }
 
+/// 复用桌面宿主同一份受保护路径清单（含 `<data>/toolsV2/{grants.json,bundled.json,.staging}`、`skills/.staging`、
+/// 内置插件与 Bot 内部文件），供插件 `FsMounts` 与 ffmpeg/ASR 执行器写守卫共用。
+pub fn protectedPaths(
+    data: &std::path::Path,
+    bots: &std::path::Path,
+    bundleTools: Option<&std::path::Path>,
+    protectedRoots: &[PathBuf],
+) -> Result<Vec<PathBuf>> {
+    let snapshot = state::collectProtectedPaths(data, bots, bundleTools, protectedRoots, true)?;
+    Ok(snapshot.paths.into_iter().map(PathBuf::from).collect())
+}
+
 /// 复用桌面宿主同一套受保护路径、内置资源清单与只读操作表，供对外 `/mcp` 的安全校验与文件保护使用。
 pub(crate) fn reviewContext(
     data: &std::path::Path,

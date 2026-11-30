@@ -13,11 +13,14 @@ use coda_contracts::{
 };
 use coda_core::{
     lease::Leases,
-    storage::{FileKind, FileMeta, ScopedFiles, StorageError, WriteMode},
+    storage::{FileKind, FileMeta, PathKey, ScopedFiles, StorageError, WriteMode},
 };
 use serde_json::Value;
 use std::{collections::HashMap, io::ErrorKind, path::Path, sync::Arc};
 use tokio::task::spawn_blocking;
+
+/// 宿主注入的写/删/改名前保护清单守卫：命中受保护内部文件或正在打开文档时返回 403 `FORBIDDEN`。
+pub type WriteGuard = Arc<dyn Fn(&PathKey) -> Result<(), HostFailure> + Send + Sync>;
 
 pub const defaultMaxReadBytes: usize = 16 * 1024 * 1024;
 pub const defaultMaxWriteBytes: usize = 16 * 1024 * 1024;
@@ -55,11 +58,17 @@ impl FsLimits {
 #[derive(Clone, Default)]
 pub struct FsMounts {
     roots: HashMap<FileRoot, Arc<ScopedFiles>>,
+    writeGuard: Option<WriteGuard>,
 }
 
 impl FsMounts {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn withWriteGuard(mut self, guard: WriteGuard) -> Self {
+        self.writeGuard = Some(guard);
+        self
     }
 
     pub fn insert(&mut self, root: FileRoot, files: ScopedFiles) -> &mut Self {
@@ -137,6 +146,7 @@ pub(crate) struct FsAttachment {
     roots: HashMap<FileRoot, MountedRoot>,
     limits: FsLimits,
     restricted: bool,
+    writeGuard: Option<WriteGuard>,
 }
 
 fn collectAccess(items: &[HostCapabilitiesFsItem]) -> HashMap<FileRoot, RootAccess> {
@@ -269,11 +279,26 @@ impl FsAttachment {
         .await
     }
 
+    fn checkWritable(&self, files: &ScopedFiles, relative: &str) -> Result<(), HostFailure> {
+        let Some(guard) = &self.writeGuard else {
+            return Ok(());
+        };
+        let parts: Vec<&str> = relative
+            .split('/')
+            .filter(|segment| !segment.is_empty() && *segment != ".")
+            .collect();
+        let key = files.rootKey().joinParts(&parts);
+        guard(&key)
+    }
+
     pub(crate) async fn verifyWritableTarget(&self, path: &ScopedPath) -> Result<(), HostFailure> {
         let files = self.resolveRoot(path.root, false, true, false)?;
         let relative = path.relative.as_str().to_owned();
+        let hasSegments = relative.split('/').any(|s| !s.is_empty() && s != ".");
+        if hasSegments {
+            self.checkWritable(&files, &relative)?;
+        }
         runBlocking(move || {
-            let hasSegments = relative.split('/').any(|s| !s.is_empty() && s != ".");
             if !hasSegments {
                 let meta = files.stat(&relative).map_err(storageFailure)?;
                 if meta.kind != FileKind::Directory {
@@ -319,11 +344,13 @@ impl FsAttachment {
         limits: FsLimits,
     ) -> Self {
         let clamped = limits.clamped();
+        let writeGuard = mounts.writeGuard.take();
         if restricted {
             return Self {
                 roots: HashMap::new(),
                 limits: clamped,
                 restricted: true,
+                writeGuard,
             };
         }
         let declaredMap = collectAccess(declared);
@@ -345,6 +372,7 @@ impl FsAttachment {
             roots,
             limits: clamped,
             restricted: false,
+            writeGuard,
         }
     }
 
@@ -468,6 +496,7 @@ impl FsAttachment {
             HostFsWriteInputMode::Append => WriteMode::Append,
         };
         let relative = input.path.relative.as_str().to_owned();
+        self.checkWritable(&files, &relative)?;
         runBlocking(move || {
             files
                 .write(&relative, &decoded, mode, None)
@@ -480,6 +509,7 @@ impl FsAttachment {
     pub(crate) async fn mkdir(&self, input: HostFsMkdirInput) -> Result<Value, HostFailure> {
         let files = self.resolveRoot(input.path.root, false, true, false)?;
         let relative = input.path.relative.as_str().to_owned();
+        self.checkWritable(&files, &relative)?;
         let recursive = input.recursive;
         runBlocking(move || files.mkdir(&relative, recursive).map_err(storageFailure)).await?;
         Ok(Value::Null)
@@ -488,6 +518,7 @@ impl FsAttachment {
     pub(crate) async fn remove(&self, input: HostFsRemoveInput) -> Result<Value, HostFailure> {
         let files = self.resolveRoot(input.path.root, false, false, true)?;
         let relative = input.path.relative.as_str().to_owned();
+        self.checkWritable(&files, &relative)?;
         let recursive = input.recursive;
         runBlocking(move || files.remove(&relative, recursive).map_err(storageFailure)).await?;
         Ok(Value::Null)
@@ -507,6 +538,7 @@ impl FsAttachment {
         let files = self.resolveRoot(input.path.root, true, true, false)?;
         let from = input.path.relative.as_str().to_owned();
         let to = input.target.relative.as_str().to_owned();
+        self.checkWritable(&files, &to)?;
         let exclusive = input.exclusive;
         runBlocking(move || files.copy(&from, &to, exclusive).map_err(storageFailure)).await?;
         Ok(Value::Null)
@@ -526,6 +558,8 @@ impl FsAttachment {
         let files = self.resolveRoot(input.path.root, true, true, true)?;
         let from = input.path.relative.as_str().to_owned();
         let to = input.target.relative.as_str().to_owned();
+        self.checkWritable(&files, &from)?;
+        self.checkWritable(&files, &to)?;
         let exclusive = input.exclusive;
         runBlocking(move || {
             files

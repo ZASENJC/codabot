@@ -280,9 +280,10 @@ impl WorkspaceFiles {
             return Err("不能修改工作区根目录".into());
         }
         let key = PathKey::resolve(&t.absolute).map_err(error)?;
+        checkProtectedPathKey(&key, policy.protectedPaths)?;
+        checkProtectedPathKey(&key, policy.openDocuments)?;
         for protected in policy.protectedPaths.iter().chain(policy.openDocuments) {
-            if PathKey::resolve(protected).map_err(error)?.overlaps(&key)
-                || relative(protected, &t.absolute).is_some()
+            if relative(protected, &t.absolute).is_some()
                 || relative(&t.absolute, protected).is_some()
             {
                 return Err("这是内部文件或正在打开的文档，不能修改".into());
@@ -309,6 +310,28 @@ impl WorkspaceFiles {
         }
         Ok(())
     }
+}
+
+/// 统一的受保护路径键校验：同时供内置 `FilePolicy`、插件 `FsMounts` 写守卫与 ffmpeg/ASR 输出复用。
+pub fn checkProtectedPathKey(target: &PathKey, protected: &[PathBuf]) -> FileResult<()> {
+    for item in protected {
+        if PathKey::resolve(item).map_err(error)?.overlaps(target) {
+            return Err("这是内部文件或正在打开的文档，不能修改".into());
+        }
+    }
+    Ok(())
+}
+
+/// 统一的受保护绝对路径校验：按规范化 `PathKey` 与词法前后缀双重拦截。
+pub fn checkProtectedPaths(target: &Path, protected: &[PathBuf]) -> FileResult<()> {
+    let key = PathKey::resolve(target).map_err(error)?;
+    checkProtectedPathKey(&key, protected)?;
+    for item in protected {
+        if relative(item, target).is_some() || relative(target, item).is_some() {
+            return Err("这是内部文件或正在打开的文档，不能修改".into());
+        }
+    }
+    Ok(())
 }
 
 fn within(root: &Path, path: &Path) -> FileResult<bool> {

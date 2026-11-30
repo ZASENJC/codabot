@@ -1,6 +1,7 @@
 //! 桌面组合根。公开入口、私有后台投递与回合查询共享同一个宿主注册表。
 #![allow(non_snake_case, non_upper_case_globals)]
 pub(crate) mod catalog;
+pub use catalog::protectedPaths;
 mod children;
 mod direct;
 mod execution;
