@@ -11,6 +11,7 @@ import conf from "@/utils/conf";
 import { recordBundledPlugin } from "@/utils/plugins/initializeBundled";
 import { assertAgentCanMutatePlugin, isAgentPluginGuardActive } from "@/utils/plugins/builtins";
 import { disposeTool, optionalBundledTools, parseTool, toolsDirectory } from "@/utils/plugins/tools";
+import { callNativePluginManage, isNativeBackgroundPlugin, isNativePluginsManaged } from "@/utils/bot/botAuthority";
 import { extDirectory, parseExt } from "@/utils/plugins/ext";
 import { isSafeSegment } from "@/utils/skills/files";
 import { isWithin, withWorkspaceFileLock, writeWorkspaceFile } from "@/utils/workspace/files";
@@ -198,12 +199,18 @@ export async function installTool(
       }
       requireNewerVersion(version, metadata.version, `工具“${name}”`);
     }
-    await disposeTool(name);
+    const nativeBg = isNativePluginsManaged() && isNativeBackgroundPlugin(name);
+    if (!nativeBg) {
+      await disposeTool(name);
+    }
     await writeWorkspaceFile(path, source, !current);
     await unlink(resolve(toolsDirectory, `${name}.removed`)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     // ACT: Bun 按文件路径缓存模块，URL query 不会使已加载的工具失效。
     delete require.cache[path];
   });
+  if (isNativePluginsManaged() && isNativeBackgroundPlugin(name)) {
+    await callNativePluginManage(name, "unload", {}).catch(() => {});
+  }
   return { name };
 }
 

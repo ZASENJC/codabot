@@ -84,6 +84,39 @@ impl KvStore {
         })
     }
 
+    /// Reads a JSON value by key using the exact same path derivation and locking as `kv.get`.
+    pub async fn getValue(&self, key: &str) -> Result<Option<Value>, HostFailure> {
+        let hostKey = HostId::try_from(key)
+            .map_err(|_| failure(400, "INVALID_INPUT", "Invalid KV key"))?;
+        let raw = self.get(HostKvGetInput { key: hostKey }).await?;
+        if raw.get("state").and_then(Value::as_str) == Some("found") {
+            Ok(raw.get("value").cloned())
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Atomically writes a JSON value by key using the exact same path derivation, quota and locking as `kv.set`.
+    pub async fn setValue(&self, key: &str, value: Value) -> Result<(), HostFailure> {
+        let hostKey = HostId::try_from(key)
+            .map_err(|_| failure(400, "INVALID_INPUT", "Invalid KV key"))?;
+        let _ = self
+            .set(HostKvSetInput {
+                key: hostKey,
+                value: JsonValue(value),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Removes a key using the exact same path derivation and locking as `kv.remove`.
+    pub async fn removeValue(&self, key: &str) -> Result<(), HostFailure> {
+        let hostKey = HostId::try_from(key)
+            .map_err(|_| failure(400, "INVALID_INPUT", "Invalid KV key"))?;
+        let _ = self.remove(HostKvRemoveInput { key: hostKey }).await?;
+        Ok(())
+    }
+
     pub(crate) async fn get(&self, input: HostKvGetInput) -> Result<Value, HostFailure> {
         let fileName = keyFileName(&input.key)?;
         let dir = Arc::clone(&self.dir);

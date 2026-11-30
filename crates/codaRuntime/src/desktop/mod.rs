@@ -72,6 +72,10 @@ impl DesktopHost {
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
     }
+
+    pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
+        self.model.as_ref().map(ModelAuthority::account)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

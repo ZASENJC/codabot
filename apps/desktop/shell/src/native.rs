@@ -19,7 +19,10 @@ use coda_runtime::{
     bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestSource},
     mcpServer::McpHost,
-    plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
+    plugins::{
+        BackgroundPlugins, ModuleRuntime, ModuleRuntimeConfig, NativeServicesConfig,
+        PluginRuntime, PluginRuntimeConfig, PluginServices,
+    },
     routes::{
         BotScheduler, BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo,
         MusicPulseFrame, MutateOp, NativeLink, NativeLinkConfig, RelayControlToken, SettingsStore,
@@ -77,6 +80,10 @@ pub struct Native {
     pub providers: Arc<OfflineProviderStore>,
     mcp: Option<Arc<McpHost>>,
     pub plugins: Option<Arc<PluginRuntime>>,
+    /// N2-B2：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，仅 `CODA_N2_NATIVE_PLUGINS=1` 时存在）。
+    pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
+    /// N2-B2 / N4-H：受限 v2 独立模块运行时（须同时设 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    pub modules: Option<Arc<ModuleRuntime>>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
@@ -242,6 +249,7 @@ fn resolveWorkbenchSource() -> WorkbenchSource {
 struct NativeShell {
     app: AppHandle,
     relay: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
+    plugins: Option<Arc<PluginRuntime>>,
     updateInfo: LocalUpdateInfo,
     workbenchSource: WorkbenchSource,
 }
@@ -254,6 +262,9 @@ impl Shell for NativeShell {
         let agent = self.relay.lock().clone();
         if let Some(agent) = agent {
             agent.notifyAccountChange().await;
+        }
+        if let Some(plugins) = &self.plugins {
+            plugins.unloadAllAccountInstances().await;
         }
     }
     async fn pageReady(&self, failed: bool) -> Result<(), String> {
@@ -502,6 +513,9 @@ impl Native {
         // N2-A 开发期开关：缺省所有插件仍由 Bun 工具桥提供，正式安装版不受环境变量影响。
         let nativePlugins = cfg!(debug_assertions)
             && std::env::var("CODA_N2_NATIVE_PLUGINS").is_ok_and(|value| value == "1");
+        if nativePlugins {
+            settings.setNativePluginsOwned(true);
+        }
         let browser = nativePlugins.then(|| {
             Arc::new(coda_runtime::executors::browser::NativeBrowserBridge::new(
                 Arc::new(SettingsBrowserConfig {
@@ -673,6 +687,7 @@ impl Native {
             Arc::new(NativeShell {
                 app: app.clone(),
                 relay: relayAgent.clone(),
+                plugins: plugins.clone(),
                 updateInfo,
                 workbenchSource,
             }),
@@ -748,6 +763,34 @@ impl Native {
                 extDir: Some(assets.join("ext")),
             });
         }
+        // N2-B2 / N4-H 模块路由开发期开关：仅开发构建同时打开 CODA_N2_NATIVE_PLUGINS=1 与 CODA_N2_NATIVE_MODULES=1 时启用。
+        let vaultProfile = if cfg!(debug_assertions) {
+            format!("coda.dev:{}", roots.data.display())
+        } else {
+            "coda".into()
+        };
+        let nativeModules = cfg!(debug_assertions)
+            && nativePlugins
+            && std::env::var(coda_runtime::routes::modules::switchVariable)
+                .is_ok_and(|value| value == "1");
+        let modules = if nativeModules
+            && let Some(pluginRuntime) = &plugins
+        {
+            let rt = ModuleRuntime::start(
+                tauri::async_runtime::handle().inner(),
+                ModuleRuntimeConfig {
+                    dataRoot: roots.data.clone(),
+                    builtinDir: Some(assets.join("modulesV2")),
+                    profile: vaultProfile.clone(),
+                    account: account.clone(),
+                },
+                pluginRuntime.clone(),
+            );
+            controlCore.setModules(rt.clone());
+            Some(rt)
+        } else {
+            None
+        };
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
@@ -772,14 +815,31 @@ impl Native {
                 link.startRuntime().await;
             });
         }
+        let backgroundPlugins = plugins.as_ref().map(|pluginRuntime| {
+            let devForBg = device.clone();
+            let bg = BackgroundPlugins::start(
+                tauri::async_runtime::handle().inner(),
+                roots.data.clone(),
+                vaultProfile,
+                pluginRuntime.clone(),
+                desktopHost.clone(),
+                routes.clone(),
+                settings.clone(),
+                account.clone(),
+                Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
+            );
+            control.control().setBackgroundPlugins(bg.clone());
+            bg
+        });
         let botScheduler = nativeBot.then(|| {
             let devForSched = device.clone();
-            Arc::new(BotScheduler::start(
+            Arc::new(BotScheduler::startWithBackground(
                 tauri::async_runtime::handle().inner(),
                 desktopHost.botRegistry().clone(),
                 desktopHost.clone(),
                 routes.clone(),
                 account.clone(),
+                backgroundPlugins.clone(),
                 Arc::new(move || *devForSched.read() == ExecutionDevice::Local),
             ))
         });
@@ -796,6 +856,8 @@ impl Native {
             mcp,
             mcpClients,
             plugins,
+            backgroundPlugins,
+            modules,
             mobileLink,
             nativeRegistry,
             nativeMedia,
@@ -834,6 +896,7 @@ impl Native {
             .route("/_control/native/execute/{*path}", any(execute))
             .route("/_control/native/media", post(nativeMediaCall))
             .route("/_control/native/bot", post(nativeBotCall))
+            .route("/_control/native/plugin/manage", post(nativePluginManageCall))
             .route("/_control/settings/mutate", post(mutateSettings))
             .route("/_control/turn/bot", post(background))
             .layer(middleware::from_fn_with_state(state.clone(), live))
@@ -974,6 +1037,46 @@ struct NativeBotInput {
 
 /// Bun 侧过渡工具在原生 Bot 启用时经此私有通道向 Rust 唯一写者读写 `bots.json` 与头像，
 /// 保证桌面端绝不双写 `bots.json` 或 `assets/avatars/*`。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativePluginManageInput {
+    name: String,
+    action: String,
+    #[serde(default)]
+    input: serde_json::Map<String, serde_json::Value>,
+}
+
+async fn nativePluginManageCall(
+    State(s): State<Private>,
+    Json(req): Json<NativePluginManageInput>,
+) -> Response {
+    let Some(bg) = s.native.backgroundPlugins.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    if !matches!(req.name.as_str(), "mailbox" | "qqOfficial" | "fishPet") {
+        return Json(serde_json::json!({
+            "ok": false,
+            "status": 400,
+            "code": "INVALID_INPUT",
+            "message": "仅支持后台插件管理转发",
+        }))
+        .into_response();
+    }
+    match bg.manage(&req.name, &req.action, req.input).await {
+        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
+        Err(err) => Json(serde_json::json!({
+            "ok": false,
+            "status": err.status,
+            "code": err.code.as_str(),
+            "message": err.message,
+        }))
+        .into_response(),
+    }
+}
+
 async fn nativeBotCall(State(s): State<Private>, Json(input): Json<NativeBotInput>) -> Response {
     if !s.native.nativeBot {
         return StatusCode::NOT_FOUND.into_response();

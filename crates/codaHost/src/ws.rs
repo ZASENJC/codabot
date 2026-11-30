@@ -41,6 +41,52 @@ use tokio_tungstenite::{
 };
 use zeroize::Zeroizing;
 
+/// Connects a `wss://` endpoint over `tokio-rustls` using a caller-provided `rustls::ClientConfig`
+/// (with public-IP verification and bounded WebSocket frame size).
+pub async fn connectTlsWss(
+    wssUrl: &str,
+    tlsConfig: Arc<rustls::ClientConfig>,
+    maxMessageBytes: usize,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>,
+    HostFailure,
+> {
+    let parsed = Url::parse(wssUrl)
+        .map_err(|_| failure(400, "INVALID_INPUT", "Invalid WebSocket URL"))?;
+    if parsed.scheme() != "wss" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(forbidden());
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| fetch::publicName(h))
+        .ok_or_else(forbidden)?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "WebSocket DNS lookup failed"))?
+        .collect();
+    if addrs.is_empty() || addrs.iter().any(|addr| !fetch::publicIp(addr.ip())) {
+        return Err(forbidden());
+    }
+    let tcp = timeout(Duration::from_secs(15), TcpStream::connect(addrs.as_slice()))
+        .await
+        .map_err(|_| failure(504, "TIMEOUT", "WebSocket connect timed out"))?
+        .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "WebSocket TCP connect failed"))?;
+    let serverName = ServerName::try_from(host.to_owned())
+        .map_err(|_| failure(400, "INVALID_INPUT", "Invalid WebSocket host"))?;
+    let tlsStream = TlsConnector::from(tlsConfig)
+        .connect(serverName, tcp)
+        .await
+        .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "WebSocket TLS handshake failed"))?;
+    let mut wsConfig = WebSocketConfig::default();
+    wsConfig.max_message_size = Some(maxMessageBytes);
+    wsConfig.max_frame_size = Some(maxMessageBytes);
+    let (ws, _) = client_async_with_config(parsed.as_str(), tlsStream, Some(wsConfig))
+        .await
+        .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "WebSocket handshake failed"))?;
+    Ok(ws)
+}
+
 const maxSocketsPerInvocation: usize = 2;
 const maxSocketFrameBytes: usize = 64 * 1024;
 const socketOpenTimeout: Duration = Duration::from_secs(15);

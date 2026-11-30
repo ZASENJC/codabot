@@ -26,7 +26,7 @@ fn builder() -> Result<reqwest::ClientBuilder, HostFailure> {
 }
 
 /// 官方固定域名：不核对地址，但仍不跟随重定向。
-pub(super) fn trusted() -> Result<Client, HostFailure> {
+pub(in crate::plugins) fn trusted() -> Result<Client, HostFailure> {
     builder()?
         .build()
         .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "无法创建出站客户端"))

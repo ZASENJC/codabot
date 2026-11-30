@@ -39,7 +39,7 @@ import {
 } from "@/utils/bot";
 import u from "@/utils";
 import { pollMailbox, stopMailboxPolling } from "./mailbox";
-import { isNativeBotManaged } from "./botAuthority";
+import { isNativeBotManaged, isNativePluginsManaged } from "./botAuthority";
 
 // 例行任务调度：由启动入口在数据目录就绪后调用，不在 createApp() 中启动。
 // ACT: 30 秒检查一次、串行执行，同一时刻只跑一个例行任务；需要并发时再按 bot 分队列。
@@ -51,8 +51,11 @@ let checking = false;
 let lastTmpCleanAt = 0;
 
 export function startBotScheduler() {
-  registerQqOfficialInboundBridge();
-  void startQqOfficialAutoConnect();
+  if (!isNativePluginsManaged()) {
+    registerQqOfficialInboundBridge();
+    void startQqOfficialAutoConnect();
+  }
+  if (isNativeBotManaged() && isNativePluginsManaged()) return;
   if (handle) return;
   handle = setInterval(() => void check(), checkInterval);
   void check();
@@ -575,6 +578,7 @@ function registerQqOfficialInboundBridge() {
 let qqOfficialAutoConnectTask: Promise<void> | undefined;
 
 export function startQqOfficialAutoConnect() {
+  if (isNativePluginsManaged()) return Promise.resolve();
   if (qqOfficialAutoConnectTask) return qqOfficialAutoConnectTask;
   const task = (async () => {
     try {
@@ -607,6 +611,7 @@ export function startQqOfficialAutoConnect() {
 }
 
 export async function startDesktopCompanion() {
+  if (isNativePluginsManaged()) return;
   registerQqOfficialInboundBridge();
   void startQqOfficialAutoConnect();
   try {
@@ -644,8 +649,9 @@ async function check() {
   try {
     const home = botHomeDirectory();
     if (isNativeBotManaged()) {
+      if (isNativePluginsManaged()) return;
       // ACT: N4-G2 原生调度器已接管例行任务定时与 24h tmp 清理（单一时钟、单一写者）；
-      // Bun 侧仅保留尚未迁入 N2-B2 的邮箱插件只读轮询，不写 bots.json、不触发例行任务。
+      // 仅在 N2-B2 开关关闭时保留 Bun 侧邮箱插件只读轮询，不写 bots.json、不触发例行任务。
       const registry = await readBotRegistry(home);
       if (handle) pollMailbox(home, Object.entries(registry.bots).find(([, meta]) => meta.isDefault)?.[0]);
       return;

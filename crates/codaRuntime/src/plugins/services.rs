@@ -12,6 +12,7 @@ mod canvas;
 mod catalog;
 mod common;
 mod companion;
+pub(crate) mod mailbox;
 mod media;
 mod native;
 pub(super) mod outbound;
@@ -23,10 +24,11 @@ mod storage;
 mod turn;
 
 pub use assets::WorkspaceAccess;
-pub use companion::OverlayWindows;
+pub use companion::{CompanionActionHandler, OverlayWindows};
 pub use media::MediaTasks;
 pub use native::{NativeServices, NativeServicesConfig};
 pub(crate) use skills::SkillService;
+pub(crate) use storage::{currentAccountScope, openPluginKv};
 pub(crate) use turn::{CallScope, TurnService};
 
 use std::time::Duration;
@@ -110,6 +112,8 @@ pub struct PluginServices {
     pub browser: Arc<dyn BrowserBridge>,
     pub ffmpeg: Arc<dyn FfmpegBridge>,
     pub asr: Arc<dyn AsrBridge>,
+    pub routes: Option<Arc<super::routes::LoopbackRouteManager>>,
+    pub native: Option<Arc<NativeServices>>,
     pub extension: Option<Arc<dyn InvocationExtension>>,
     pub lifecycle: Option<Arc<dyn InstanceLifecycle>>,
 }
@@ -123,19 +127,24 @@ impl PluginServices {
             browser: none.clone(),
             ffmpeg: none.clone(),
             asr: none,
+            routes: None,
+            native: None,
             extension: None,
             lifecycle: None,
         }
     }
 
-    /// 原生业务服务加实例级存储与清理（N2-B）。浏览器、ffmpeg、ASR 仍由 N2-C 的桥接入。
+    /// 原生业务服务加实例级存储、回环路由与清理（N2-B / N2-B2）。浏览器、ffmpeg、ASR 仍由 N2-C 的桥接入。
     pub fn native(config: NativeServicesConfig) -> Self {
-        let native = NativeServices::new(&config);
+        let routes = Arc::new(super::routes::LoopbackRouteManager::new());
+        let native = NativeServices::new(&config, routes.clone());
         let storage = Arc::new(storage::InstanceStorage {
             root: config.dataRoot.join("pluginKv"),
             profile: config.profile,
         });
         let mut services = Self::unavailable().withService(native.clone());
+        services.routes = Some(routes);
+        services.native = Some(native.clone());
         services.extension = Some(storage);
         services.lifecycle = Some(native);
         services

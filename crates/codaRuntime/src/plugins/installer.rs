@@ -653,6 +653,17 @@ pub(crate) async fn dryRunV2Tool(
         let mut effectiveConfig = pureValidated;
         let mut nextSavedConfig: Option<Map<String, Value>> = None;
         if let Some(cfg) = initialConfig {
+            // N2-B2：QQ 机器人密钥只经后台实例存入钥匙串，不能随安装配置以明文写进 settings.json。
+            if name == "qqOfficial"
+                && cfg
+                    .get("appSecret")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                return Err(InstallerError::bad(
+                    "QQ 机器人密钥不能随安装配置写入，请安装后在插件设置中填写",
+                ));
+            }
             let mut merged = pureDefaults.clone();
             merged.extend(cfg.clone());
             let validated = handle
