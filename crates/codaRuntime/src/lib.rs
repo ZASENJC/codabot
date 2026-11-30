@@ -33,3 +33,5 @@ pub mod plugins;
 pub mod registry;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod executors;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod dshHarness;

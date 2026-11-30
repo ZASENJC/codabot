@@ -586,6 +586,10 @@ async fn handleRemove(control: &Arc<Control>) -> Result<Value, Fail> {
     }
     drop(_removeGuard);
     result?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(dsh) = control.dshHarness() {
+        dsh.stopProcess().await;
+    }
     if let Some(mcp) = &control.mcpServer {
         mcp.reconcile().await;
     }

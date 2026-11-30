@@ -1057,6 +1057,9 @@ impl Backend {
                     .inner()
                     .block_on(browser.closeAll());
             }
+            tauri::async_runtime::handle()
+                .inner()
+                .block_on(native.dshHarness.shutdown());
             if let Some(modules) = &native.modules {
                 tauri::async_runtime::handle()
                     .inner()
