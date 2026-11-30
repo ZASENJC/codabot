@@ -44,6 +44,8 @@ export type desktopReleasePayload = {
   arch: "x64" | "arm64";
   version: string;
   hash: string;
+  // 布局 2 起写入签名载荷，使旧版客户端在检查阶段即拦截且与归档内 version.json 一致；布局 1 省略以保持兼容。
+  layoutVersion?: 1 | 2;
   // 未压缩 tar 的 SHA-256；完整包解压和补丁链得到的是同一个 tar。
   tarSha256: string;
 };

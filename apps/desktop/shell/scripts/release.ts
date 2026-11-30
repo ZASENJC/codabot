@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import desktopConfig, { updatePublicKeys } from "./desktopConfig";
-import { buildEnvironment, bunLayout, compareVersions, desktopTarget, layoutFiles, parseVersion, projectDir, releaseArchive, targets, tauriStage, versionPattern } from "./releaseShared";
+import { buildEnvironment, bunLayout, compareVersions, desktopTarget, layoutFiles, nativeLayout, parseLayoutVersion, parseVersion, projectDir, releaseArchive, targets, tauriStage, versionPattern } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -41,37 +41,43 @@ async function previousRelease() {
       typeof previous.hash !== "string" || !/^[a-zA-Z0-9]{1,64}$/.test(previous.hash) || previous.artifact?.file !== archiveName) {
     throw new Error(`Tauri 基线清单的平台、标识、版本、Hash 或归档名无效：${manifestName}`);
   }
+  const previousLayout = parseLayoutVersion(previous.layoutVersion);
   if (compareVersions(version, previous.version) <= 0) throw new Error(`新版本 ${version} 必须高于服务器版本 ${previous.version}`);
-  return { version: previous.version as string, hash: previous.hash as string };
+  return { version: previous.version as string, hash: previous.hash as string, layoutVersion: previousLayout };
 }
 
 const previous = await previousRelease();
-console.log(previous ? `构建 Tauri 增量更新：${previous.version} → ${version}` : `构建 Tauri 完整包：${version}`);
+console.log(previous ? `读取到服务器基线：${previous.version}（布局 ${previous.layoutVersion}）→ ${version}` : `构建 Tauri 完整包：${version}`);
 const hash = randomUUID().replaceAll("-", "");
 const env = { ...buildEnvironment(), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash };
 await $`${process.execPath} run --cwd apps/desktop/shell package:tauri`.cwd(projectDir).env(env);
 const name = isMac ? "Coda Bot.app" : "CodaBot";
 const resources = join(stage, name, isMac ? "Contents/Resources" : "Resources");
 const built = await file(join(resources, "version.json")).json();
+const layoutVersion = built.layoutVersion === bunLayout || built.layoutVersion === nativeLayout ? built.layoutVersion : undefined;
 if (built.updateTrack !== "tauri" || built.identifier !== desktopConfig.app.identifier || built.channel !== "stable" || built.hash !== hash || built.version !== version ||
-    built.layoutVersion !== bunLayout || layoutFiles(built.layoutVersion, platform).some(path => !existsSync(join(stage, name, path)))) {
-  throw new Error("Tauri 产物缺少更新助手、sidecar，或内嵌版本信息与布局版本不符");
+    layoutVersion === undefined || layoutFiles(layoutVersion, platform).some(path => !existsSync(join(stage, name, path)))) {
+  throw new Error("Tauri 产物缺少该布局必需文件，或内嵌版本信息与布局版本不符");
+}
+const canPatch = previous !== undefined && previous.layoutVersion === layoutVersion;
+if (previous && !canPatch) {
+  console.log(`布局版本由 ${previous.layoutVersion} 变更为 ${layoutVersion}，跳过跨布局差分补丁，仅生成完整包`);
 }
 mkdirSync(artifactDir, { recursive: true });
 const scratch = mkdtempSync(join(stage, "archive"));
-const patch = previous ? manifestName.replace(/update\.json$/, `${previous.hash}.patch`) : undefined;
+const patch = canPatch ? manifestName.replace(/update\.json$/, `${previous.hash}.patch`) : undefined;
 try {
   const tar = isWin ? join(process.env.SystemRoot ?? "C:\\Windows", "System32/tar.exe") : "tar";
   const appTar = join(scratch, "app.tar");
   await $`${tar} -cf ${appTar} -C ${stage} ${name}`.cwd(projectDir).env({ ...env, COPYFILE_DISABLE: "1" });
-  // Rust pack 对同轨道上一版核验 Ed25519 签名及原始 tar 摘要后才生成差分。
-  const delta = previous && patch ? [baseUrl, previous.version, previous.hash, join(artifactDir, patch)] : [];
+  // Rust pack 对同轨道、同布局上一版核验 Ed25519 签名及原始 tar 摘要后才生成差分。
+  const delta = canPatch && patch ? [baseUrl, previous.version, previous.hash, join(artifactDir, patch)] : [];
   await $`cargo run --locked --release -p coda-core --bin pack -- ${appTar} ${join(artifactDir, archiveName)} ${delta}`.cwd(projectDir).env(env);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
 writeAtomicSync(join(artifactDir, manifestName), JSON.stringify({
-  schemaVersion: 1, identifier: built.identifier, channel: "stable", version, hash, platform, arch: process.arch, artifact: { file: archiveName },
+  schemaVersion: 1, identifier: built.identifier, channel: "stable", version, hash, platform, arch: process.arch, layoutVersion, artifact: { file: archiveName },
 }));
 const installers = targets[target].installers(version);
 if (isMac) copyFileSync(join(stage, installers[0]!), join(artifactDir, installers[0]!));

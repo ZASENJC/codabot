@@ -13,8 +13,8 @@ pub use download::{Feed, Prepared, archiveLimit, writePatch};
 #[path = "updateLayout.rs"]
 mod layout;
 pub use layout::{
-    Archive, Layout, Required, bunLayout, checkTree, infoPath, inspectArchive, nativeLayout,
-    required, topDir,
+    Archive, Layout, Required, bunLayout, checkTree, deserializeOptionalLayout, infoPath,
+    inspectArchive, nativeLayout, required, topDir,
 };
 
 const identifier: &str = "local.coda.desktop";
@@ -162,6 +162,8 @@ struct Manifest {
     arch: String,
     version: String,
     hash: String,
+    #[serde(default, deserialize_with = "deserializeOptionalLayout")]
+    layoutVersion: Option<u32>,
     artifact: Artifact,
 }
 
@@ -179,11 +181,14 @@ struct Release {
     arch: String,
     version: String,
     hash: String,
+    #[serde(default, deserialize_with = "deserializeOptionalLayout")]
+    layoutVersion: Option<u32>,
     tarSha256: String,
 }
 
 pub struct VerifiedRelease {
     release: Release,
+    layout: Layout,
     archive: String,
 }
 
@@ -193,6 +198,9 @@ impl VerifiedRelease {
     }
     pub fn hash(&self) -> &str {
         &self.release.hash
+    }
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
     pub fn archive(&self) -> &str {
         &self.archive
@@ -234,11 +242,14 @@ pub fn verifyRelease(
     signature: &[u8],
     channel: &str,
     installedVersion: &str,
+    localLayout: Option<Layout>,
 ) -> Result<VerifiedRelease> {
     let manifest: Manifest = json(document, 64 * 1024)?;
     let release: Release = signed(signature)?;
+    let manifestLayout = Layout::parse(manifest.layoutVersion)?;
+    let releaseLayout = Layout::parse(release.layoutVersion)?;
     let (platform, arch) = platformArch()?;
-    let prefix = format!("{channel}-{platform}-{arch}-");
+    let prefix = format!("{channel}-{platform}-{arch}-tauri-");
     let archive = manifest.artifact.file;
     let current = version(installedVersion).ok_or(Error::Configuration("已安裝版本無效"))?;
     let target = version(&release.version).ok_or(Error::InvalidDocument("更新版本無效"))?;
@@ -252,6 +263,7 @@ pub fn verifyRelease(
         || manifest.platform != platform
         || release.arch != arch
         || manifest.arch != arch
+        || manifestLayout != releaseLayout
         || release.version != manifest.version
         || release.hash != manifest.hash
         || release.hash.is_empty()
@@ -269,7 +281,22 @@ pub fn verifyRelease(
     if target < current {
         return Err(Error::Conflict("禁止降級"));
     }
-    Ok(VerifiedRelease { release, archive })
+    if let Some(local) = localLayout
+        && releaseLayout != local
+    {
+        return Err(Error::Conflict(
+            if local == Layout::Bun && releaseLayout == Layout::Native {
+                "新版本已升級為新版應用架構，不支援應用內自動更新，請前往下載頁下載完整安裝包手動覆蓋安裝"
+            } else {
+                "更新歸檔的布局版本與目前安裝不相容，請下載完整安裝包手動安裝"
+            },
+        ));
+    }
+    Ok(VerifiedRelease {
+        release,
+        layout: releaseLayout,
+        archive,
+    })
 }
 
 fn verifyBytes(mut reader: impl Read, sha: &str, size: Option<u64>) -> Result<()> {
