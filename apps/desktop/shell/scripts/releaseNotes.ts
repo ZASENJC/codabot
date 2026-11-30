@@ -9,6 +9,9 @@ import { currentRepo, gh, git, listReleases, targetNames, targets, type ReleaseI
 
 const zhMarker = "<!-- lang:zh -->";
 export const pendingMarker = "<!-- notes:pending -->";
+const manualReinstallMarker = "<!-- notice:manualReinstall -->";
+const manualReinstallEn = "> **Upgrade Notice:** This release switches to the new native desktop architecture and cannot be installed via in-app auto-update from earlier versions. Please download the full installer and overwrite-install once; automatic updates will work normally for future releases.";
+const manualReinstallZh = "> **升级说明：** 本版本已切换为全新原生桌面架构，旧版本无法通过应用内自动更新升级。请前往下载页手动下载完整安装包覆盖重装一次，重装后后续版本恢复自动更新。";
 const issueTitle = "发布说明未生成中英文版本";
 const stripEmoji = (text: string) => text.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").replace(/[ \t]{2,}/g, " ").trim();
 
@@ -51,8 +54,9 @@ function collectSections(range: string): Sections {
   return { features, fixes };
 }
 
-function render(version: string, sections: Sections) {
+function render(version: string, sections: Sections, notice?: string) {
   const lines = [`## ${version}`];
+  if (notice) lines.push("", notice);
   if (sections.features.length) lines.push("", "### Features", ...sections.features.map(item => `- ${item}`));
   if (sections.fixes.length) lines.push("", "### Bug Fixes", ...sections.fixes.map(item => `- ${item}`));
   return lines.join("\n");
@@ -112,19 +116,23 @@ async function translate(sections: Sections): Promise<{ en: Sections; zh: Sectio
 export type ReleaseNotes = { body: string; complete: boolean; reason?: string };
 
 // 生成说明，不抛出 DeepSeek 的错误：说明写不成也不阻塞发布。
-export async function writeNotes(options: { repo: string; version: string; commit: string; selected: TargetName[]; buildMarker: string }): Promise<ReleaseNotes> {
+export async function writeNotes(options: { repo: string; version: string; commit: string; selected: TargetName[]; buildMarker: string; manualReinstallNotice?: boolean }): Promise<ReleaseNotes> {
   const tag = `v${options.version}`;
   const from = previousRef(listReleases(options.repo), tag, options.selected, options.commit);
   const sections = collectSections(from ? `${from}..${options.commit}` : options.commit);
+  const enNotice = options.manualReinstallNotice ? manualReinstallEn : undefined;
+  const zhNotice = options.manualReinstallNotice ? manualReinstallZh : undefined;
+  const fallbackNotice = options.manualReinstallNotice ? `${manualReinstallZh}\n\n${manualReinstallEn}` : undefined;
+  const markers = [options.buildMarker, ...(options.manualReinstallNotice ? [manualReinstallMarker] : [])].filter(Boolean);
   if (!sections.features.length && !sections.fixes.length) {
-    return { body: `${render(options.version, sections)}\n\n${options.buildMarker}\n`, complete: true };
+    return { body: `${render(options.version, sections, fallbackNotice)}\n\n${markers.join("\n")}\n`, complete: true };
   }
   const result = await translate(sections);
   if (typeof result === "string") {
     console.warn(`::warning::DeepSeek 未写出发布说明：${result}`);
-    return { body: `${render(options.version, sections)}\n\n${options.buildMarker}\n${pendingMarker}\n`, complete: false, reason: result };
+    return { body: `${render(options.version, sections, fallbackNotice)}\n\n${[...markers, pendingMarker].join("\n")}\n`, complete: false, reason: result };
   }
-  const body = [render(options.version, result.en), "", zhMarker, "", render(options.version, result.zh), "", options.buildMarker, ""].join("\n");
+  const body = [render(options.version, result.en, enNotice), "", zhMarker, "", render(options.version, result.zh, zhNotice), "", ...markers, ""].join("\n");
   return { body, complete: true };
 }
 
@@ -157,7 +165,8 @@ async function retry(tags: string[]) {
     const version = release.tag.slice(1);
     const selected = targetNames.filter(name => release.assets.some(targets[name].isInstaller));
     const buildMarker = /<!-- build:\w+ -->/.exec(release.body)?.[0] ?? "";
-    const notes = await writeNotes({ repo, version, commit: git("rev-list", "-n", "1", release.tag), selected, buildMarker });
+    const manualReinstallNotice = release.body.includes(manualReinstallMarker);
+    const notes = await writeNotes({ repo, version, commit: git("rev-list", "-n", "1", release.tag), selected, buildMarker, manualReinstallNotice });
     if (!notes.complete) {
       console.warn(`::warning::${release.tag}：${notes.reason}；下次再试`);
       return;

@@ -23,15 +23,21 @@ export function desktopTarget() {
 export const tauriStage = () => resolve(projectDir, "build/desktop/tauri", desktopTarget());
 export const releaseArchive = (manifest: string) => manifest.replace(/update\.json$/, manifest.includes("-macos-") ? "CodaBot.app.tar.zst" : "CodaBot.tar.zst");
 
-// 更新包布局版本，写在随包 version.json 的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
-export const bunLayout = 1;
-export const nativeLayout = 2;
+// 更新包布局版本，写在随包 version.json、清单与布局 2 签名载荷的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
+export const bunLayout = 1 as const;
+export const nativeLayout = 2 as const;
+export type LayoutVersion = typeof bunLayout | typeof nativeLayout;
+export function parseLayoutVersion(layoutVersion: unknown): LayoutVersion {
+  if (layoutVersion === undefined || layoutVersion === bunLayout) return bunLayout;
+  if (layoutVersion === nativeLayout) return nativeLayout;
+  throw new Error(`未知的更新包布局版本：${String(layoutVersion)}`);
+}
 // ACT: 与 crates/codaCore/src/updateLayout.rs 的必需文件表一一对应，改一处须同步另一处；这里只验存在，类型、非空与执行位由客户端核对。
 export function layoutFiles(layoutVersion: unknown, platform: "macos" | "win" | "linux") {
+  const layout = parseLayoutVersion(layoutVersion);
   const resources = platform === "macos" ? "Contents/Resources" : "Resources";
   const helper = platform === "win" ? "codaUpdate.exe" : "codaUpdate";
-  if (layoutVersion === undefined || layoutVersion === bunLayout) return [`${resources}/app/sidecar.js`, `${resources}/app/${helper}`];
-  if (layoutVersion !== nativeLayout) throw new Error(`未知的更新包布局版本：${String(layoutVersion)}`);
+  if (layout === bunLayout) return [`${resources}/app/sidecar.js`, `${resources}/app/${helper}`];
   const host = platform === "macos" ? "Contents/MacOS/coda-desktop" : platform === "win" ? "bin/launcher.exe" : "bin/launcher";
   return [host, `${resources}/app/${helper}`, `${resources}/app/web/index.html`, ...(platform === "macos" ? ["Contents/Info.plist"] : [])];
 }
@@ -72,10 +78,11 @@ export function compareVersions(a: string, b: string) {
 
 export const isStable = (version: string) => !version.includes("-");
 
-// 旧版本不能覆盖更新源：任一平台的线上清单已是更高版本时停止发布（同版本允许重传）。
-export async function assertRemoteNotNewer(version: string, manifests: string[]) {
+// 旧版本不能覆盖更新源：任一平台的线上清单已是更高版本时停止发布（同版本允许重传），并返回各平台线上原布局版本。
+export async function assertRemoteNotNewer(version: string, manifests: string[]): Promise<Map<string, LayoutVersion | undefined>> {
+  const remoteLayouts = new Map<string, LayoutVersion | undefined>();
   const baseUrl = (process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop").replace(/\/+$/, "");
-  if (!baseUrl) return;
+  if (!baseUrl) return remoteLayouts;
   for (const name of manifests) {
     let response: Response;
     try {
@@ -83,14 +90,19 @@ export async function assertRemoteNotNewer(version: string, manifests: string[])
     } catch (error) {
       throw new Error(`读取线上更新清单失败：${name}；无法确认不会回退版本，已停止发布。`, { cause: error });
     }
-    if (response.status === 404) continue;
+    if (response.status === 404) {
+      remoteLayouts.set(name, undefined);
+      continue;
+    }
     if (!response.ok) throw new Error(`读取线上更新清单失败（HTTP ${response.status}）：${name}；已停止发布。`);
-    const remote = await response.json().catch(() => undefined) as { version?: unknown } | undefined;
+    const remote = await response.json().catch(() => undefined) as { version?: unknown; layoutVersion?: unknown } | undefined;
     if (typeof remote?.version !== "string" || !versionPattern.test(remote.version)) throw new Error(`线上更新清单版本无效：${name}`);
+    remoteLayouts.set(name, parseLayoutVersion(remote.layoutVersion));
     if (compareVersions(remote.version, version) > 0) {
       throw new Error(`线上 ${name} 已是 ${remote.version}，高于本次 ${version}；旧版本不能覆盖更新源。`);
     }
   }
+  return remoteLayouts;
 }
 
 // 线上更新源是否已有该文件；只认 200 与 404，其他状态停止发布。
