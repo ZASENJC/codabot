@@ -76,7 +76,7 @@ fn main() {
     for watch in [
         "apps/desktop/server/src/utils/mcp/operationSpecs.ts",
         "packages/contracts/src",
-        "packages/toolsScaffold/src",
+        "packages/toolScaffold/src",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(watch).display());
     }

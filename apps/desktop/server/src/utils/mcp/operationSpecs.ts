@@ -24,7 +24,7 @@ export const botModelConfigSchema = z.object({
   modelId: z.string().trim().min(1).max(1024),
   thinkingLevel: z.enum(thinkingLevels).optional(),
   contextWindow: z.number().int().positive().max(10485760).optional(),
-  maxOutputTokens: z.number().int().positive().max(10485760).optional(),
+  maxOutputTokens: z.number().int().positive().max(1048576).optional(),
 });
 
 export const appOperations: {

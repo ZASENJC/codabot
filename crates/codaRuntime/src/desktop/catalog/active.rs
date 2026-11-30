@@ -217,7 +217,9 @@ impl Live {
                 "记忆已停用"
             );
         }
-        if let Some(check) = &self.checkWorkbench {
+        if let Some(check) = &self.checkWorkbench
+            && !self.executors.contains_key(name)
+        {
             if name == "openInHarness" {
                 ensure!(check()? == Workbench::Enabled, "工作台已关闭或尚未下载");
             } else if matches!(
