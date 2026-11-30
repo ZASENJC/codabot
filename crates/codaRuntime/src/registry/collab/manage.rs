@@ -217,8 +217,9 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
             ensureWithinRoot(&defaultSourceRoot, &c)?;
             (defaultSourceRoot, dunce::canonicalize(&c).context("找不到源文件")?)
         };
+        let realHome = dunce::canonicalize(&home).unwrap_or_else(|_| home.clone());
         let realSourceRoot = dunce::canonicalize(&sourceRoot).unwrap_or(sourceRoot.clone());
-        if isProtectedEntry(&realSourceRoot, &source) || isProtectedEntry(&home, &source) {
+        if isProtectedEntry(&realSourceRoot, &source) || isProtectedEntry(&realHome, &source) {
             bail!("不能复制受保护的内部文件");
         }
 
@@ -256,7 +257,9 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
         let realTargetRoot = dunce::canonicalize(&targetRoot)?;
         let destination = realTargetRoot.join(&dstRel);
         ensureWithinRoot(&realTargetRoot, &destination)?;
-        if isProtectedEntry(&realTargetRoot, &destination) || isProtectedEntry(&home, &destination) {
+        if isProtectedEntry(&realTargetRoot, &destination)
+            || isProtectedEntry(&realHome, &destination)
+        {
             bail!("不能写入受保护的内部路径");
         }
 
@@ -277,7 +280,6 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
             )
             .map_err(|e| anyhow!("{e}"))?;
 
-        let realHome = dunce::canonicalize(&home).unwrap_or_else(|_| home.clone());
         let mut copied = 0usize;
         copyRecursiveNoOverwrite(
             &realSourceRoot,
