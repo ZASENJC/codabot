@@ -64,7 +64,7 @@ impl Backend {
         *self.native.lock().unwrap() = Some(native);
         self.generationId.fetch_add(1, Ordering::AcqRel);
         self.running.store(true, Ordering::Release);
-        window::event(
+        if let Err(err) = window::event(
             app,
             window::Event::Navigate {
                 port,
@@ -72,8 +72,10 @@ impl Backend {
                 open: "打开 Coda Bot".into(),
                 quit: "退出 Coda Bot".into(),
             },
-        )
-        .map_err(io::Error::other)?;
+        ) {
+            let _ = self.stop();
+            return Err(io::Error::other(err));
+        }
         Ok(())
     }
 
@@ -85,46 +87,53 @@ impl Backend {
         // 1. 先停公开回环网关，阻止新请求并断开既有长连接/SSE。
         self.gateway.lock().unwrap().shutdown(runtime);
 
-        // 2. 按依赖逆序回收全部原生后台服务、子进程监管对象与凭据句柄。
-        let native = self.native.lock().unwrap().take();
-        if let Some(native) = native {
-            if let Some(scheduler) = &native.botScheduler {
-                scheduler.stop();
+        // 2. 先借用并按依赖逆序排空全部原生后台服务与子进程监管对象，全部停妥后再 take/drop；
+        //    routes.shutdown() 报错时仅先记下错误，不得提前返回，确保后续全部子系统与租约都完成回收。
+        let mut shutdownErr: Option<io::Error> = None;
+        {
+            let mut slot = self.native.lock().unwrap();
+            if let Some(native) = slot.as_ref() {
+                if let Some(scheduler) = &native.botScheduler {
+                    scheduler.stop();
+                }
+                native.control.control().shutdownA2a();
+                if let Err(err) = runtime.block_on(native.routes.shutdown()) {
+                    shutdownErr = Some(io::Error::other(err.message));
+                }
+                // DSH 先于外部 MCP 客户端停服（避免 DSH 在关闭途中依赖 MCP）。
+                runtime.block_on(native.dshHarness.shutdown());
+                if let Some(mcp) = &native.mcpClients {
+                    runtime.block_on(mcp.shutdown());
+                }
+                if let Some(browser) = &native.browser {
+                    runtime.block_on(browser.closeAll());
+                }
+                if let Some(modules) = &native.modules {
+                    runtime.block_on(modules.shutdown());
+                }
+                if let Some(bg) = &native.backgroundPlugins {
+                    runtime.block_on(bg.shutdown());
+                }
+                if let Some(plugins) = &native.plugins {
+                    // 撤销全部插件实例并等待 QuickJS worker 回收。
+                    runtime.block_on(plugins.shutdown());
+                }
+                if let Some(link) = &native.mobileLink {
+                    // 内部依次停止 LanTlsManager::shutdownAll 与 RelayAgent::stop。
+                    runtime.block_on(link.shutdown());
+                }
             }
-            native.control.control().shutdownA2a();
-            runtime
-                .block_on(native.routes.shutdown())
-                .map_err(|e| io::Error::other(e.message))?;
-            // DSH 先于外部 MCP 客户端停服（避免 DSH 在关闭途中依赖 MCP）。
-            runtime.block_on(native.dshHarness.shutdown());
-            if let Some(mcp) = &native.mcpClients {
-                runtime.block_on(mcp.shutdown());
-            }
-            if let Some(browser) = &native.browser {
-                runtime.block_on(browser.closeAll());
-            }
-            if let Some(modules) = &native.modules {
-                runtime.block_on(modules.shutdown());
-            }
-            if let Some(bg) = &native.backgroundPlugins {
-                runtime.block_on(bg.shutdown());
-            }
-            if let Some(plugins) = &native.plugins {
-                // 撤销全部插件实例并等待 QuickJS worker 回收。
-                runtime.block_on(plugins.shutdown());
-            }
-            if let Some(link) = &native.mobileLink {
-                // 内部依次停止 LanTlsManager::shutdownAll 与 RelayAgent::stop。
-                runtime.block_on(link.shutdown());
-            }
-            // drop(native) 同步触发 McpHost::drop（删运行信息文件、停独立监听），
+            // drop(taken) 同步触发 McpHost::drop（删运行信息文件、停独立监听），
             // 并释放 DesktopAccountAuthority、OfflineProviderStore 与 MemoryStore。
-            drop(native);
+            drop(slot.take());
         }
 
-        // 3. 释放本进程持有的全部工作区租约。
+        // 3. 释放本进程持有的全部工作区租约并复位运行状态。
         Leases::releaseAll();
         self.running.store(false, Ordering::Release);
+        if let Some(err) = shutdownErr {
+            return Err(err);
+        }
         Ok(true)
     }
 }

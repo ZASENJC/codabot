@@ -130,8 +130,6 @@ impl MemoryEmbedder for AccountEmbedding {
     }
 }
 
-static backgroundIndexing: AtomicBool = AtomicBool::new(false);
-
 struct BackgroundAccountEmbedding {
     account: Arc<DesktopAccountAuthority>,
     modelId: String,
@@ -237,36 +235,39 @@ impl MemoryEmbedder for BackgroundCustomEmbedding {
 
 impl ModelAuthority {
     /// 单飞后台补齐记忆向量（同时支持账号网关向量模型与本机离线自定义供应商向量模型）。
+    /// 直接复用 `MemoryStore` 自身的单飞与退避状态；失败时输出不含凭据的诊断日志。
     pub(crate) fn spawnIndexMemories(&self, store: Arc<MemoryStore>) {
-        if backgroundIndexing.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        let modelId = match store.prepareBackgroundIndex() {
+            Ok(Some(id)) => id,
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("[memory] 后台记忆向量索引预检查失败 (status={}): {}", err.status, err.message);
+                return;
+            }
+        };
         let authority = self.clone();
         tokio::spawn(async move {
-            struct Guard;
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    backgroundIndexing.store(false, Ordering::Release);
-                }
-            }
-            let _guard = Guard;
-            let Ok(Some(modelId)) = store.embeddingModel() else {
-                return;
-            };
             let embedder: Option<Arc<dyn MemoryEmbedder>> = if let Some(rest) =
                 modelId.strip_prefix("custom:")
             {
                 let Some((providerId, upstreamModelId)) = rest.split_once(':') else {
+                    eprintln!("[memory] 后台记忆向量索引跳过：自定义向量模型标识格式无效");
                     return;
                 };
                 if providerId.is_empty() || upstreamModelId.is_empty() {
+                    eprintln!("[memory] 后台记忆向量索引跳过：自定义向量模型标识不完整");
                     return;
                 }
-                let Ok(list) = authority.providers.list().await else {
-                    return;
+                let list = match authority.providers.list().await {
+                    Ok(list) => list,
+                    Err(_) => {
+                        eprintln!("[memory] 后台记忆向量索引失败：无法读取离线自定义供应商列表");
+                        return;
+                    }
                 };
                 let Some(provider) = list.into_iter().find(|p| p.id == providerId && p.enabled)
                 else {
+                    eprintln!("[memory] 后台记忆向量索引跳过：所选自定义供应商不存在或已禁用");
                     return;
                 };
                 let token = Uuid::new_v4().to_string();
@@ -282,8 +283,12 @@ impl ModelAuthority {
                     token,
                 }))
             } else if routes::isEmbedding(&modelId) {
-                let Ok(current) = authority.account.currentAccount().await else {
-                    return;
+                let current = match authority.account.currentAccount().await {
+                    Ok(current) => current,
+                    Err(_) => {
+                        eprintln!("[memory] 后台记忆向量索引失败：无法读取账号状态");
+                        return;
+                    }
                 };
                 let Some(snapshot) = current.snapshot else {
                     return;
@@ -304,8 +309,10 @@ impl ModelAuthority {
             } else {
                 None
             };
-            if let Some(embedder) = embedder {
-                let _ = tokio::task::spawn_blocking(move || store.indexMemories(embedder)).await;
+            if let Some(embedder) = embedder
+                && let Err(err) = store.indexMemories(embedder)
+            {
+                eprintln!("[memory] 启动后台记忆向量索引失败 (status={}): {}", err.status, err.message);
             }
         });
     }
