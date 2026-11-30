@@ -16,7 +16,7 @@ pub(super) struct Discovered {
     pub native: Vec<ReadyPlugin>,
     /// `workspace` 已由原生 v2 插件宿主接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
     pub nativeWorkspace: bool,
-    /// `mediaGeneration` 由 N3-D 原生媒体注册表接管（仅 N4-E1 开启且未由 v2 插件接管时）。
+    /// `mediaGeneration` 由 N3-D 原生媒体注册表接管（桌面缺省；仅当未由 v2 插件接管时）。
     pub nativeMedia: bool,
 }
 impl Discovered {
