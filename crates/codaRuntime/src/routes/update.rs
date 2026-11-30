@@ -272,10 +272,15 @@ async fn writeAttempt(
         store
             .updateIf(|map| match action {
                 "set" => {
-                    let Some(attempt) = payload.get("attempt").cloned() else {
+                    let Some(attemptRaw) = payload.get("attempt") else {
                         return Ok(((), false));
                     };
-                    map.insert("desktopUpdateAttempt".into(), attempt);
+                    let Some(validated) = parseAttempt(attemptRaw) else {
+                        return Err(super::StoreError::bad("更新记录参数无效"));
+                    };
+                    let value = serde_json::to_value(validated)
+                        .map_err(|_| super::StoreError::bad("更新记录参数无效"))?;
+                    map.insert("desktopUpdateAttempt".into(), value);
                     Ok(((), true))
                 }
                 "delete" => {

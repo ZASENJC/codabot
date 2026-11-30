@@ -215,6 +215,10 @@ async fn assemble(
     let workspace = grant.workspace.clone();
     let store = grant.botStoreId.clone();
     let bound = grant.boundWorkspace.clone();
+    let thirdPartyGrant = FileGrant {
+        userHome: None,
+        ..grant.clone()
+    };
     let files = Arc::new(WorkspaceFiles::open(grant).map_err(anyhow::Error::msg)?);
     let cwd = files.cwd();
     let _ = roots.review(&home, &cwd, store.is_some())?;
@@ -320,17 +324,36 @@ async fn assemble(
         });
         // 受限会话对内置 workspace 仍须放行只读文件工具（WorkspaceFiles 自身按 FileGrant.restricted 约束边界）；
         // 服务桥（assets / pluginBuilder 等）在 coda_host 与 TurnService 两处均按 restricted 拒绝。
-        let workspaceAccess = hasWorkspace.then(|| WorkspaceAccess {
+        // 与对外 MCP 一致：仅向随包内置插件提供 userHome（用于展开 ~），第三方插件传 userHome: None。
+        let builtinWorkspaceAccess = hasWorkspace.then(|| WorkspaceAccess {
             files: files.clone(),
             policy: filePolicy.clone(),
             vision: input.model.description().vision,
         });
+        let thirdPartyWorkspaceAccess = if hasWorkspace
+            && discovered.native.iter().any(|plugin| !plugin.builtin)
+        {
+            let restrictedFiles =
+                Arc::new(WorkspaceFiles::open(thirdPartyGrant).map_err(anyhow::Error::msg)?);
+            Some(WorkspaceAccess {
+                files: restrictedFiles,
+                policy: filePolicy.clone(),
+                vision: input.model.description().vision,
+            })
+        } else {
+            None
+        };
         for plugin in &discovered.native {
+            let workspaceAccess = if plugin.builtin {
+                builtinWorkspaceAccess.clone()
+            } else {
+                thirdPartyWorkspaceAccess.clone()
+            };
             let executor: Arc<dyn ApprovedExecutor> = runtime.executor(
                 plugin,
                 context.clone(),
                 input.pages.clone(),
-                workspaceAccess.clone(),
+                workspaceAccess,
             );
             for tool in &plugin.tools {
                 ensure!(
