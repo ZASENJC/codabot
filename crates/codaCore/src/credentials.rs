@@ -272,6 +272,21 @@ impl Vault {
             Err(err) => Err(err),
         }
     }
+    /// 仅在 Rust 进程内短暂解封 A2A 远端团队凭据用于出站请求，严禁透传到 Bun 或写入日志。
+    #[cfg(any(
+        feature = "offlineProviders",
+        feature = "desktopAccount",
+        feature = "lanTls"
+    ))]
+    pub fn loadA2aSecret(
+        &self,
+        handle: &CredentialHandle,
+        binding: &str,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let raw = self.loadChunked(handle, binding)?;
+        let text = String::from_utf8(raw.to_vec()).map_err(|_| VaultError::Unavailable)?;
+        Ok(Zeroizing::new(text))
+    }
     /// 删除 A2A 凭据句柄及其分片。
     #[cfg(any(
         feature = "offlineProviders",

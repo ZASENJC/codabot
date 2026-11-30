@@ -140,14 +140,14 @@ export async function createApp({
   // 这些 Bun 处理器只为 Android 保留，N1-H/N5-C 删除。
   // N4-D：设置与个性化（routes/settings/*、routes/audioTranscription/config.ts）同样已由原生接管，这些文件与 utils/conf、restrictedSettings、personalization 的 Bun 实现为 Android 保留；
   // 桌面上 settings.json 的写入以 Rust 为主，本进程的 conf 变更持有同一把跨进程锁（见 utils/conf）。
-  // N4-I：开发构建设置 CODA_N4_NATIVE_LINK=1 时，6 条 routes/mobileLink/* 与三路入站转发整体由 Rust NativeLink 接管，
-  // 同名 Bun 路由与 utils/mobileLink 运行时为缺省路径与 Android 保留，N1-H/N5-C 清理。
+  // N4-I：桌面端缺省由 Rust NativeLink 接管 6 条 routes/mobileLink/*、2 条接力路由与三路入站转发，
+  // 同名 Bun 路由与 utils/mobileLink 运行时仅为 Android 保留，N1-H/N5-C 清理。
   // N4-E2：FFmpeg 工具进程与下载（routes/ffmpeg/{cancel,download,events,execute,progress,status}）及工作区音频转写
   // （routes/workspaces/audio/{capabilities,transcribe}）8 条路由已由原生接管，同名 Bun 处理器为 Android 保留，N1-H/N5-C 删除。
-  // N4-E1：开发构建设置 CODA_N4_NATIVE_MEDIA=1 时，10 条 routes/ai/{generate,models,media/*} 与 routes/usage/daily
-  // 由 Rust 原生接管并与插件 MediaTasks 共用同一份媒体任务引擎，同名 Bun 路由为缺省路径与 Android 保留。
-  // N4-G3：开发构建设置 CODA_N4_NATIVE_TEAMS=1 时，19 条 routes/{agents,skills}/* 由 Rust 原生接管，
-  // 团队与技能文件读写及 A2A 凭据收归 Rust 单一写者，同名 Bun 路由为缺省路径与 Android 保留。
+  // N4-E1：桌面端缺省由 Rust 原生接管 10 条 routes/ai/{generate,models,media/*} 与 routes/usage/daily，
+  // 与插件 MediaTasks 共用唯一媒体任务引擎（`.coda/tasks.json` 单一写者）；同名 Bun 路由与 media.ts 仅保留给 Android，N1-H/N5-C 删除。
+  // N4-G3：桌面端缺省由 Rust 原生接管 19 条 routes/{agents,skills}/*，团队与技能文件读写及 A2A 凭据收归 Rust 单一写者，
+  // 远端 A2A 团队调用已原生化；同名 Bun 路由仅保留给 Android，N1-H/N5-C 删除。
   // N4-G2：桌面端缺省由 Rust 原生接管全部 Bot 本体路由（14 条管理路由 + N1 既有 4 条 /api/bot、state、list、workbenchResult），
   // bots.json 与例行任务调度收敛为 Rust 单一写者与单一时钟；同名 Bun 路由与本地写路径仅保留给 Android，N1-H/N5-C 删除。
   // N3 / N4-H2：桌面端缺省由 Rust 原生接管对外 `/mcp`、13 条 routes/mcp/*（管理、状态/技能、页面控制）、

@@ -15,6 +15,10 @@
 //! A2A 凭证只存 OS 钥匙串（`coda_core::credentials::Vault::a2a`），响应绝不回传明文。
 #![allow(non_snake_case, non_upper_case_globals)]
 mod a2a;
+mod remoteClient;
+
+pub use a2a::verifyIncomingA2aBearer;
+pub(crate) use remoteClient::runRemoteTeam;
 
 use super::{
     Caller, Control, Fail, Reply,
@@ -32,9 +36,6 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use url::Url;
-
-/// 开发期开关环境变量名（仅 `cfg!(debug_assertions)` 门控，正式版忽略）。
-pub const switchVariable: &str = "CODA_N4_NATIVE_TEAMS";
 
 const maxBase64Len: usize = maxTeamBytes.div_ceil(3) * 4;
 
@@ -112,20 +113,32 @@ pub(super) fn requireLocal(caller: &Caller, message: &'static str) -> Result<(),
     Ok(())
 }
 
+fn isValidLoopbackHost(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['/', '\\', '@', ' ', '\r', '\n']) {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = trimmed.strip_prefix("[::1]") {
+        ("[::1]", rest.strip_prefix(':'))
+    } else if let Some((h, p)) = trimmed.split_once(':') {
+        (h, Some(p))
+    } else {
+        (trimmed, None)
+    };
+    let hostOk = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]";
+    let portOk = port.is_none_or(|p| !p.is_empty() && p.parse::<u16>().is_ok());
+    hostOk && portOk
+}
+
 pub(super) fn a2aBaseUrl(headers: &HeaderMap) -> String {
+    // 桌面本机仅认网关已核验的回环 Host，忽略未核验的 x-forwarded-proto，避免展示地址被伪造。
     let host = headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|h| !h.is_empty())
+        .filter(|h| isValidLoopbackHost(h))
         .unwrap_or("127.0.0.1");
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("").trim())
-        .filter(|s| matches!(*s, "http" | "https"))
-        .unwrap_or("http");
-    format!("{scheme}://{host}/a2a")
+    format!("http://{host}/a2a")
 }
 
 fn requireTeamNameField(input: &Map<String, Value>) -> Result<String, Fail> {
@@ -139,11 +152,13 @@ fn requireTeamNameField(input: &Map<String, Value>) -> Result<String, Fail> {
 async fn handleGet(control: &Control, caller: &Caller, headers: &HeaderMap) -> Reply {
     let data = control.data.clone();
     let settings = control.settings.clone();
+    let vaultProfile = control.vaultProfile().to_owned();
     let bundleTools = control.bundleTools().map(std::path::Path::to_path_buf);
     let protectedRoots = control.protectedRoots().to_vec();
     let base = a2aBaseUrl(headers);
     let canManage = caller.localOwner;
     let agents = tokio::task::spawn_blocking(move || {
+        a2a::migrateLegacyRemoteTokens(&settings, &vaultProfile);
         teams::listTeams(
             &data,
             &settings,

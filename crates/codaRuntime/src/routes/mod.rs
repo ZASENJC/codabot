@@ -172,9 +172,8 @@ pub(crate) fn trimmed<'a>(
     bounded(map, key, min, max, true)
 }
 
-/// N4-G3 团队与技能路由运行配置（由桌面外壳注入；正式构建 `enabled` 恒为 `false`）。
+/// N4-G3 团队与技能路由运行配置（由桌面外壳缺省注入）。
 pub struct TeamsConfig {
-    pub enabled: bool,
     pub bundleTools: Option<PathBuf>,
     pub protectedRoots: Vec<PathBuf>,
     pub vaultProfile: String,
@@ -188,7 +187,6 @@ pub struct Control {
     providers: Arc<OfflineProviderStore>,
     model: Option<ModelAuthority>,
     media: Arc<MediaTaskEngine>,
-    nativeMedia: bool,
     shell: Arc<dyn Shell>,
     relay: Arc<dyn RelayBackend>,
     settings: Arc<SettingsStore>,
@@ -229,7 +227,6 @@ impl Control {
         providers: Arc<OfflineProviderStore>,
         model: Option<ModelAuthority>,
         media: Arc<MediaTaskEngine>,
-        nativeMedia: bool,
         shell: Arc<dyn Shell>,
         relay: Arc<dyn RelayBackend>,
         settings: Arc<SettingsStore>,
@@ -253,7 +250,6 @@ impl Control {
             providers,
             model,
             media,
-            nativeMedia,
             shell,
             relay,
             settings,
@@ -292,8 +288,8 @@ impl Control {
         let _ = self.teamsConfig.set(config);
     }
 
-    pub(crate) fn nativeTeamsEnabled(&self) -> bool {
-        self.teamsConfig.get().is_some_and(|c| c.enabled)
+    pub(crate) fn settings(&self) -> &Arc<SettingsStore> {
+        &self.settings
     }
 
     pub(crate) fn bundleTools(&self) -> Option<&std::path::Path> {
@@ -308,7 +304,7 @@ impl Control {
             .map_or(&[], |c| c.protectedRoots.as_slice())
     }
 
-    pub(crate) fn vaultProfile(&self) -> &str {
+    pub fn vaultProfile(&self) -> &str {
         self.teamsConfig
             .get()
             .map_or("coda", |c| c.vaultProfile.as_str())
@@ -332,6 +328,31 @@ impl Control {
 
     pub fn backgroundPlugins(&self) -> Option<&Arc<crate::plugins::BackgroundPlugins>> {
         self.backgroundPlugins.get()
+    }
+
+    /// 供桌面外壳私有 `/_control/native/media` 重核 Bun 传入的工作目录与配对头像目录边界。
+    pub fn resolveMediaDirectory(
+        &self,
+        raw: &str,
+        restricted: bool,
+        isOwner: bool,
+    ) -> Result<PathBuf, TurnError> {
+        let caller = Caller {
+            source: if restricted {
+                RequestSource::Paired("bunToolBridge".into())
+            } else {
+                RequestSource::Local
+            },
+            localOwner: !restricted && isOwner,
+            localClient: !restricted && isOwner,
+            appPage: false,
+            workspacePage: false,
+            desktop: true,
+            agentOperation: false,
+            language: String::new(),
+        };
+        workspace::avatarDirectoryGuard(&self.bots, &caller, raw)?;
+        resolveWorkspace(&self.data, &self.bots, &caller, raw)
     }
 
     /// 注入共享的原生页面控制表，并与 `McpHost` 共用同一份 `Access`（若已装配）。
@@ -440,7 +461,7 @@ enum Route {
     Workbench(workbench::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
-    /// N4-I：配对、同账号接力与设备互联配置（仅 `CODA_N4_NATIVE_LINK=1` 开启时启用）。
+    /// N4-I：配对、同账号接力与设备互联配置（桌面缺省启用）。
     MobileLink(mobileLink::Op),
     /// N4-E2：FFmpeg 工具进程与下载路由（6 条）。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -450,9 +471,9 @@ enum Route {
     Audio(audio::Op),
     /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
     Ai(ai::Op),
-    /// N4-G3：团队与 A2A 配置路由（9 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
+    /// N4-G3：团队与 A2A 配置路由（9 条，桌面缺省启用）。
     Teams(teams::Op),
-    /// N4-G3：技能目录与文件管理路由（10 条，仅 `CODA_N4_NATIVE_TEAMS=1` 开启时启用）。
+    /// N4-G3：技能目录与文件管理路由（10 条，桌面缺省启用）。
     Skills(skills::Op),
     /// N4-G2：Bot 本体管理路由（14 条，另 4 条由 N1 原生接管并共享注册表）。
     Bot(bot::Op),
@@ -639,14 +660,6 @@ impl ControlRoutes {
     fn lookup(&self, method: &Method, path: &str) -> Option<Route> {
         let route = Route::lookup(method, path)?;
         if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
-            return None;
-        }
-        if matches!(route, Route::Ai(_)) && !self.control.nativeMedia {
-            return None;
-        }
-        if matches!(route, Route::Teams(_) | Route::Skills(_))
-            && !self.control.nativeTeamsEnabled()
-        {
             return None;
         }
         if matches!(route, Route::Bot(_)) && !self.control.nativeBot {

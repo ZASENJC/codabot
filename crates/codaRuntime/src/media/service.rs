@@ -82,8 +82,8 @@ impl NativeMediaTasks {
         }
     }
 
-    /// 供桌面外壳 `/_control/native/media` 私有控制入口调用：当 `CODA_N4_NATIVE_MEDIA=1` 开启时，
-    /// Bun 侧 Coda/Work 媒体工具通过此入口统一进入 Rust 唯一的 `MediaTaskEngine`，确保 `.coda/tasks.json` 单一写者。
+    /// 供桌面外壳 `/_control/native/media` 私有控制入口调用：桌面端缺省由 Rust 唯一的 `MediaTaskEngine`
+    /// 承接全部媒体任务请求，确保 `.coda/tasks.json` 单一写者。
     pub async fn callFromBun(
         &self,
         directory: &str,

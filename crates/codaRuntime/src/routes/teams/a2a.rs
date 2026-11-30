@@ -20,7 +20,11 @@ use super::{
 use crate::registry::teams::{self, validTeamName};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use coda_core::credentials::{CredentialHandle, Vault, VaultError};
-use ring::rand::{SecureRandom, SystemRandom};
+use parking_lot::Mutex;
+use ring::{
+    digest::{SHA256, digest},
+    rand::{SecureRandom, SystemRandom},
+};
 use serde_json::{Map, Value, json};
 use std::{fs, path::Path, time::Duration};
 use url::{Host, Url};
@@ -33,6 +37,9 @@ const maxCardBytes: usize = 2 * 1024 * 1024;
 const thinkingLevels: &[&str] = &[
     "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
+
+static a2aSaveLock: Mutex<()> = Mutex::new(());
+pub(super) static remoteMigrateLock: Mutex<()> = Mutex::new(());
 
 fn vaultFail(err: VaultError) -> Fail {
     let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
@@ -117,6 +124,7 @@ fn buildA2aResponse(
     modelId: &str,
     thinkingLevel: Option<&str>,
     hasToken: bool,
+    oneTimeToken: Option<&str>,
     url: &str,
 ) -> Value {
     let mut out = Map::new();
@@ -126,8 +134,11 @@ fn buildA2aResponse(
     if let Some(level) = thinkingLevel {
         out.insert("thinkingLevel".into(), Value::String(level.to_owned()));
     }
-    // 响应绝不回传明文 token，仅告知前端是否已配置凭据。
+    // GET 永不回传明文 token；仅首次生成或显式轮换时在本机主人 no-store 响应中一次性返回。
     out.insert("hasToken".into(), Value::Bool(hasToken));
+    if let Some(secret) = oneTimeToken.filter(|s| !s.is_empty()) {
+        out.insert("token".into(), Value::String(secret.to_owned()));
+    }
     out.insert("url".into(), Value::String(url.to_owned()));
     Value::Object(out)
 }
@@ -187,11 +198,12 @@ pub(super) async fn handleGet(
             &stored.modelId,
             stored.thinkingLevel.as_deref(),
             hasToken,
+            None,
             &url,
         ))
     })
     .await
-    .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "读取 A2A 设置失败"))??;
+    .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "服务暂时不可用，请稍后再试"))??;
     Ok((data, "成功"))
 }
 
@@ -201,7 +213,10 @@ pub(super) async fn handleSave(
     headers: &HeaderMap,
     input: &Map<String, Value>,
 ) -> Reply {
-    strictObject(input, &["enabled", "directory", "modelId", "thinkingLevel"])?;
+    strictObject(
+        input,
+        &["enabled", "directory", "modelId", "thinkingLevel", "rotateToken"],
+    )?;
     let Some(enabled) = input.get("enabled").and_then(Value::as_bool) else {
         return Err(invalidField("enabled"));
     };
@@ -214,12 +229,18 @@ pub(super) async fn handleSave(
         }
         Some(_) => return Err(invalidField("thinkingLevel")),
     };
+    let rotateToken = match input.get("rotateToken") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Err(invalidField("rotateToken")),
+    };
     requireLocal(caller, "请在桌面端或服务器本机管理 A2A 设置")?;
     let settings = control.settings.clone();
     let vaultProfile = control.vaultProfile().to_owned();
     let url = a2aBaseUrl(headers);
 
     let data = tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
+        let _saveGuard = a2aSaveLock.lock();
         // ACT: 关闭入口不依赖旧目录或模型仍存在；重新开启时再次严格校验。
         let directory = if enabled {
             if modelId.is_empty() {
@@ -246,7 +267,7 @@ pub(super) async fn handleSave(
                     .hasA2aSecret(&handle, a2aServerBinding)
                     .map_err(vaultFail)?
                 {
-                    Some(rawHandle.clone())
+                    Some((rawHandle.clone(), handle))
                 } else {
                     None
                 }
@@ -255,8 +276,21 @@ pub(super) async fn handleSave(
         };
 
         let mut newlyCreatedHandle: Option<CredentialHandle> = None;
-        let finalHandle = if let Some(valid) = existingValidHandle {
-            Some(valid)
+        let mut oldHandleToDelete: Option<CredentialHandle> = None;
+        let mut oneTimeSecret: Option<Zeroizing<String>> = None;
+
+        let finalHandle = if rotateToken {
+            let secret = generateHexToken()?;
+            let handle = vault
+                .bindA2aSecret(a2aServerBinding, &secret)
+                .map_err(vaultFail)?;
+            let wire = handle.toWire();
+            oldHandleToDelete = existingValidHandle.map(|(_, h)| h);
+            newlyCreatedHandle = Some(handle);
+            oneTimeSecret = Some(secret);
+            Some(wire)
+        } else if let Some((validWire, _)) = existingValidHandle {
+            Some(validWire)
         } else if let Some(ref legacy) = previous.legacyToken {
             let handle = vault
                 .bindA2aSecret(a2aServerBinding, legacy)
@@ -271,6 +305,7 @@ pub(super) async fn handleSave(
                 .map_err(vaultFail)?;
             let wire = handle.toWire();
             newlyCreatedHandle = Some(handle);
+            oneTimeSecret = Some(secret);
             Some(wire)
         } else {
             None
@@ -300,6 +335,9 @@ pub(super) async fn handleSave(
                 err.message,
             ));
         }
+        if let Some(ref oldHandle) = oldHandleToDelete {
+            let _ = vault.removeA2aSecret(oldHandle);
+        }
 
         Ok(buildA2aResponse(
             enabled,
@@ -307,15 +345,195 @@ pub(super) async fn handleSave(
             &modelId,
             thinkingLevel.as_deref(),
             finalHandle.is_some(),
+            oneTimeSecret.as_deref().map(String::as_str),
             &url,
         ))
     })
     .await
-    .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "保存 A2A 设置失败"))??;
+    .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "服务暂时不可用，请稍后再试"))??;
+    let _ = control.settingsBackend.reloadA2a(&caller.language).await;
     Ok((data, "成功"))
 }
 
-fn validatePublicHttpsUrl(raw: &str, message: &'static str) -> Result<Url, Fail> {
+/// 供桌面外壳私有 `/_control/native/a2a/verify` 核验入站 `/a2a` Bearer 令牌；
+/// 明文存储凭据始终留在 Rust 钥匙串内，成功时只向 Bun 返回 SHA-256 `userId`。
+pub async fn verifyIncomingA2aBearer(
+    settings: &std::sync::Arc<crate::routes::SettingsStore>,
+    vaultProfile: &str,
+    candidate: &str,
+) -> Result<Option<String>, String> {
+    if candidate.len() < 32 || candidate.len() > 8192 {
+        return Ok(None);
+    }
+    let settings = settings.clone();
+    let profile = vaultProfile.to_owned();
+    let candidate = Zeroizing::new(candidate.to_owned());
+    tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+        let map = settings.read().map_err(|e| e.message)?;
+        let stored = parseStoredA2a(&map);
+        if !stored.enabled {
+            return Ok(None);
+        }
+        let vault = Vault::a2a(&profile, a2aServerScope).map_err(|_| "系统安全存储不可用".to_owned())?;
+        let handle = if let Some(ref rawHandle) = stored.tokenHandle {
+            CredentialHandle::fromWire(rawHandle).map_err(|_| "A2A 凭证句柄无效".to_owned())?
+        } else if stored.legacyToken.is_some() {
+            let _saveGuard = a2aSaveLock.lock();
+            // 持锁后重读设置，防止与并发 `a2a/save(rotateToken: true)` 交错将新令牌覆写回旧令牌。
+            let freshMap = settings.read().map_err(|e| e.message)?;
+            let fresh = parseStoredA2a(&freshMap);
+            if !fresh.enabled {
+                return Ok(None);
+            }
+            if let Some(ref rawHandle) = fresh.tokenHandle {
+                CredentialHandle::fromWire(rawHandle).map_err(|_| "A2A 凭证句柄无效".to_owned())?
+            } else if let Some(ref legacy) = fresh.legacyToken {
+                let bound = vault
+                    .bindA2aSecret(a2aServerBinding, legacy)
+                    .map_err(|_| "系统安全存储不可用".to_owned())?;
+                let wire = bound.toWire();
+                let mut written = false;
+                let migrated = settings.update(|m| {
+                    if let Some(obj) = m.get_mut("a2a").and_then(Value::as_object_mut)
+                        && obj
+                            .get("tokenHandle")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                    {
+                        obj.remove("token");
+                        obj.insert("tokenHandle".into(), Value::String(wire.clone()));
+                        written = true;
+                    }
+                    Ok(())
+                });
+                if migrated.is_err() || !written {
+                    let _ = vault.removeA2aSecret(&bound);
+                    if migrated.is_err() {
+                        return Err("迁移 A2A 凭证失败".to_owned());
+                    }
+                    let latestMap = settings.read().map_err(|e| e.message)?;
+                    let latest = parseStoredA2a(&latestMap);
+                    let Some(ref rawHandle) = latest.tokenHandle else {
+                        return Ok(None);
+                    };
+                    CredentialHandle::fromWire(rawHandle)
+                        .map_err(|_| "A2A 凭证句柄无效".to_owned())?
+                } else {
+                    bound
+                }
+            } else {
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        };
+        let matched = vault
+            .verifyA2aSecret(&handle, a2aServerBinding, candidate.as_str())
+            .map_err(|_| "系统安全存储不可用".to_owned())?;
+        if !matched {
+            return Ok(None);
+        }
+        let hash = digest(&SHA256, candidate.as_bytes());
+        let mut hex = String::with_capacity(64);
+        for byte in hash.as_ref() {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        Ok(Some(hex))
+    })
+    .await
+    .map_err(|_| "校验 A2A 凭证失败".to_owned())?
+}
+
+/// 尽力将存量 `remoteConnections[*].token` 明文迁入 OS 钥匙串并清除磁盘明文，失败不丢原字段。
+pub(super) fn migrateLegacyRemoteTokens(
+    settings: &crate::routes::SettingsStore,
+    vaultProfile: &str,
+) {
+    let Ok(map) = settings.read() else {
+        return;
+    };
+    let Some(remotes) = map.get("remoteConnections").and_then(Value::as_object) else {
+        return;
+    };
+    let mut pending: Vec<(String, String, Zeroizing<String>)> = Vec::new();
+    for (name, val) in remotes {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if obj
+            .get("tokenHandle")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        let Some(legacy) = obj
+            .get("token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(rawUrl) = obj.get("cardUrl").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(parsed) = validatePublicHttpsUrl(rawUrl, "Agent Card 地址无效") else {
+            continue;
+        };
+        pending.push((
+            name.clone(),
+            parsed.origin().ascii_serialization(),
+            Zeroizing::new(legacy.to_owned()),
+        ));
+    }
+    for (name, cardOrigin, legacy) in pending {
+        let _migrateGuard = remoteMigrateLock.lock();
+        let alreadyMigrated = settings.read().ok().is_some_and(|m| {
+            m.get("remoteConnections")
+                .and_then(Value::as_object)
+                .and_then(|r| r.get(&name))
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("tokenHandle"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        });
+        if alreadyMigrated {
+            continue;
+        }
+        let Ok(vault) = Vault::a2a(vaultProfile, &name) else {
+            continue;
+        };
+        let Ok(handle) = vault.bindA2aSecret(&cardOrigin, legacy.as_str()) else {
+            continue;
+        };
+        let wire = handle.toWire();
+        let mut written = false;
+        let res = settings.update(|m| {
+            if let Some(obj) = m
+                .get_mut("remoteConnections")
+                .and_then(Value::as_object_mut)
+                .and_then(|r| r.get_mut(&name))
+                .and_then(Value::as_object_mut)
+                && obj
+                    .get("tokenHandle")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                obj.remove("token");
+                obj.insert("tokenHandle".into(), Value::String(wire.clone()));
+                obj.insert("hasToken".into(), Value::Bool(true));
+                written = true;
+            }
+            Ok(())
+        });
+        if res.is_err() || !written {
+            let _ = vault.removeA2aSecret(&handle);
+        }
+    }
+}
+
+pub(super) fn validatePublicHttpsUrl(raw: &str, message: &'static str) -> Result<Url, Fail> {
     if raw.contains('#') {
         return Err(badRequest(message));
     }
@@ -387,7 +605,7 @@ fn validateRemoteAgentCard(
     Ok(cardValue.clone())
 }
 
-async fn fetchRemoteAgentCard(cardUrl: &Url, token: Option<&str>) -> Result<Value, Fail> {
+pub(super) async fn fetchRemoteAgentCard(cardUrl: &Url, token: Option<&str>) -> Result<Value, Fail> {
     let pinned = match cardUrl.host() {
         Some(Host::Domain(domain)) => {
             let port = cardUrl.port_or_known_default().unwrap_or(443);

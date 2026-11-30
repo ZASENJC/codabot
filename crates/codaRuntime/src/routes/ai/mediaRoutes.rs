@@ -123,6 +123,7 @@ async fn checkPairedMedia(
 }
 
 fn resolveDir(control: &Control, caller: &Caller, raw: &str) -> Result<PathBuf, Fail> {
+    guard::appRequest(caller)?;
     super::super::workspace::avatarDirectoryGuard(&control.bots, caller, raw)?;
     Ok(resolveWorkspace(&control.data, &control.bots, caller, raw)?)
 }
@@ -185,6 +186,7 @@ pub(super) async fn handleGenerate(
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
+    guard::appRequest(caller)?;
     let _bg = control.media.backgroundActivity().enter().await;
     checkPairedMedia(control, caller, input).await?;
     let directoryRaw = text(input, "directory", 1, 4096)?;
@@ -344,6 +346,7 @@ pub(super) async fn handleTasksList(
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
+    guard::appRequest(caller)?;
     strictObject(input, &["directory", "limit", "offset"])?;
     let directory = text(input, "directory", 1, 4096)?;
     let parseInt = |key: &str, default: usize, min: usize, max: usize| -> Result<usize, Fail> {
@@ -378,6 +381,7 @@ pub(super) async fn handleTasksStatus(
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
+    guard::appRequest(caller)?;
     let _bg = control.media.backgroundActivity().enter().await;
     let directory = text(input, "directory", 1, 4096)?;
     let taskIds = parseUuidList(input, "taskIds")?;
@@ -408,6 +412,7 @@ pub(super) async fn handleTasksRecover(
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
+    guard::appRequest(caller)?;
     let _bg = control.media.backgroundActivity().enter().await;
     strictObject(input, &["directory", "taskId"])?;
     let directory = text(input, "directory", 1, 4096)?;
@@ -430,6 +435,7 @@ pub(super) async fn handleTasksCancel(
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
+    guard::appRequest(caller)?;
     let directory = text(input, "directory", 1, 4096)?;
     let taskIds = parseUuidList(input, "taskIds")?;
     let cwd = resolveDir(control, caller, directory)?;

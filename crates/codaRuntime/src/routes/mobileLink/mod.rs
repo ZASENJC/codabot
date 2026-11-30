@@ -1,8 +1,7 @@
 //! N4-I：配对、同账号接力与 LAN TLS 数据面（6 条 `/api/mobileLink/*` 原生路由与三路入站转发）。
 //!
-//! 开关 `CODA_N4_NATIVE_LINK=1`（仅 `cfg!(debug_assertions)` 生效，正式版忽略）开启时，
-//! 6 条路由、三路终结转发与 `/api/desktop/relay/{status,config}` 整体归 Rust 单一 owner；
-//! 关闭时整体保持现行路径，不出现一半在 Rust、一半在 Bun 的状态。
+//! 桌面端缺省由 Rust 单一 owner 接管 6 条设备互联路由、2 条接力路由与三路入站转发；
+//! Bun 侧对应路由与 `utils/mobileLink` 运行时仅为 Android 保留。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod forward;
@@ -18,9 +17,6 @@ use crate::{dispatch::RequestSource, turn::TurnError};
 use axum::http::{HeaderMap, Method, StatusCode};
 use serde_json::{Map, Value};
 use url::Url;
-
-/// 开发构建开关环境变量名；正式版（`!cfg!(debug_assertions)`）忽略该变量。
-pub const switchVariable: &str = "CODA_N4_NATIVE_LINK";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {

@@ -17,6 +17,17 @@ export type A2aSettings = {
 };
 
 let controller = new AbortController();
+let nativeA2aBridge: { proxyUrl: string; proxyToken: string } | undefined;
+
+export function attachNativeA2aAuthority(config: { proxyUrl: string; proxyToken: string }): void {
+  nativeA2aBridge = config;
+}
+
+export function abortA2aTasks(): void {
+  const previousController = controller;
+  controller = new AbortController();
+  previousController.abort(new Error("A2A 设置已修改，当前任务已取消"));
+}
 
 export function getA2aSettings(): A2aSettings {
   const value = (conf.get("a2a") ?? {}) as Partial<Record<keyof A2aSettings, unknown>>;
@@ -49,14 +60,33 @@ export async function resolveA2aWorkspace(path = getA2aSettings().directory) {
   return directory;
 }
 
-export function authenticateA2a(req: Request) {
-  const { enabled, token } = getA2aSettings();
-  if (!enabled || token.length < 32) return;
+export async function authenticateA2a(req: Request): Promise<string | undefined> {
   if (getRuntimePlatform().requiresLocalHost && !["localhost", "127.0.0.1", "[::1]"].includes(req.hostname)) return;
   if (req.get("origin")) {
     try { getAppOrigin(req); } catch { return; }
   }
-  const actual = Buffer.from(req.get("authorization") ?? "");
+  const authorization = req.get("authorization") ?? "";
+  if (nativeA2aBridge) {
+    if (!authorization.startsWith("Bearer ")) return;
+    const candidate = authorization.slice("Bearer ".length);
+    if (candidate.length < 32 || candidate.length > 8192) return;
+    const response = await fetch(`${nativeA2aBridge.proxyUrl}/_control/native/a2a/verify`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-coda-vault-proxy-token": nativeA2aBridge.proxyToken,
+      },
+      body: JSON.stringify({ bearer: candidate }),
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => undefined);
+    if (!response?.ok) return;
+    const body = await response.json().catch(() => undefined) as { ok?: boolean; userId?: unknown } | undefined;
+    return body?.ok === true && typeof body.userId === "string" ? body.userId : undefined;
+  }
+  const { enabled, token } = getA2aSettings();
+  if (!enabled || token.length < 32) return;
+  const actual = Buffer.from(authorization);
   const expected = Buffer.from(`Bearer ${token}`);
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return;
   return createHash("sha256").update(token).digest("hex");
@@ -68,7 +98,5 @@ export function getA2aSignal() {
 
 conf.onDidChange("a2a", (next, previous) => {
   if (JSON.stringify(next) === JSON.stringify(previous)) return;
-  const previousController = controller;
-  controller = new AbortController();
-  previousController.abort(new Error("A2A 设置已修改，当前任务已取消"));
+  abortA2aTasks();
 });

@@ -3,16 +3,68 @@
 
 use coda_core::storage::{ScopedFiles, WriteMode};
 use ring::digest::{SHA256, digest};
+use std::{collections::HashSet, net::Ipv4Addr, path::Path, sync::OnceLock};
+#[cfg(any(target_os = "macos", windows))]
 use std::{
-    collections::HashSet,
-    net::Ipv4Addr,
-    path::Path,
-    process::Command,
-    sync::OnceLock,
+    io::Read as _,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
 static cachedHardwareId: OnceLock<String> = OnceLock::new();
+#[cfg(any(target_os = "macos", windows))]
+const cmdTimeout: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "macos", windows))]
+const cmdMaxOutputBytes: usize = 64 * 1024;
+
+#[cfg(any(target_os = "macos", windows))]
+fn runCommandBounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const createNoWindow: u32 = 0x0800_0000;
+        cmd.creation_flags(createNoWindow);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut limited = stdout.take((cmdMaxOutputBytes + 1) as u64);
+        let _ = limited.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + cmdTimeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let output = reader.join().ok()?;
+    let st = status?;
+    if !st.success() || output.len() > cmdMaxOutputBytes {
+        return None;
+    }
+    Some(output)
+}
 
 pub(crate) fn isValidDeviceUuid(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -42,11 +94,9 @@ fn readPlatformUniqueSeed() -> Option<String> {
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = Command::new("/usr/sbin/ioreg")
-            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-            .output()
-            && output.status.success()
-            && let Ok(text) = String::from_utf8(output.stdout)
+        if let Some(stdout) =
+            runCommandBounded("/usr/sbin/ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"])
+            && let Ok(text) = String::from_utf8(stdout)
         {
             for line in text.lines() {
                 if let Some(pos) = line.to_ascii_lowercase().find("\"ioplatformuuid\"") {
@@ -68,19 +118,15 @@ fn readPlatformUniqueSeed() -> Option<String> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const createNoWindow: u32 = 0x0800_0000;
-        if let Ok(output) = Command::new("reg.exe")
-            .args([
+        if let Some(stdout) = runCommandBounded(
+            "reg.exe",
+            &[
                 "query",
                 r"HKLM\SOFTWARE\Microsoft\Cryptography",
                 "/v",
                 "MachineGuid",
-            ])
-            .creation_flags(createNoWindow)
-            .output()
-            && output.status.success()
-            && let Ok(text) = String::from_utf8(output.stdout)
+            ],
+        ) && let Ok(text) = String::from_utf8(stdout)
         {
             for line in text.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
@@ -274,14 +320,8 @@ fn collectPrivateIpv4() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const createNoWindow: u32 = 0x0800_0000;
-        if let Ok(output) = Command::new("ipconfig.exe")
-            .creation_flags(createNoWindow)
-            .output()
-            && output.status.success()
-        {
-            let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(stdout) = runCommandBounded("ipconfig.exe", &[]) {
+            let text = String::from_utf8_lossy(&stdout);
             for line in text.lines() {
                 if let Some((_, rhs)) = line.rsplit_once(':') {
                     let candidate = rhs.split('(').next().unwrap_or(rhs).trim();

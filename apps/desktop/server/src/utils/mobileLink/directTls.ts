@@ -14,7 +14,7 @@ import {
   type DeviceLanTlsCredentials,
   type StoredLanTlsRecord,
 } from "./lanTls";
-import { isLanTlsAuthorityExpected, requireLanTlsAuthority } from "./lanTlsAuthority";
+import { isLanTlsAuthorityExpected, isLanTlsNativeLinkOwned, requireLanTlsAuthority } from "./lanTlsAuthority";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fingerprintHexPattern = /^[0-9a-f]{64}$/i;
@@ -112,6 +112,9 @@ function mobileLinkTlsFilePath(): string {
 
 export function ensureMobileLinkTls(forceRotate = false): Promise<DirectLinkTlsCredentials> {
   const task = async (): Promise<DirectLinkTlsCredentials> => {
+    if (isLanTlsNativeLinkOwned()) {
+      throw Object.assign(new Error("桌面设备互联 TLS 已由原生宿主接管，禁止经 Bun 回退本地私钥文件"), { status: 503 });
+    }
     if (isLanTlsAuthorityExpected()) {
       const publicCert = await requireLanTlsAuthority().ensureCertificate({
         profile: "direct",

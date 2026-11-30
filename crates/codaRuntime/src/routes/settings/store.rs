@@ -21,7 +21,7 @@ const lockWait: Duration = Duration::from_secs(10);
 /// 由 Rust 原生路由独占的顶层键：Bun 经 `/_control/settings/mutate` 不得直接 `set`/`delete`/`clear`，
 /// 避免绕过原生校验、设备保护或产生无锁读改写覆盖。
 const nativeOwnedKeys: &[&str] = &["settings", "audioTranscription"];
-/// N4-G3 开关（`CODA_N4_NATIVE_TEAMS=1`）开启后同样收归 Rust 单一写者独占的顶层键。
+/// N4-G3：桌面缺省由 Rust 原生团队/A2A/技能路由单一写者独占的顶层键。
 const nativeTeamsOwnedKeys: &[&str] = &["disabledSkills", "a2a", "remoteConnections"];
 /// N4-H2 开关开启时，额外由 Rust 原生路由独占的 MCP 顶层键，确保同一时刻只有一个写者、不允许半切。
 const mcpAdminKeys: &[&str] = &["mcpServers", "mcpBundles"];
@@ -205,7 +205,7 @@ impl SettingsStore {
         Ok(Self {
             key: PathKey::resolve(&canonical)?.joinParts(&[fileName]),
             data: canonical,
-            nativeTeams: std::sync::atomic::AtomicBool::new(false),
+            nativeTeams: std::sync::atomic::AtomicBool::new(true),
             mcpAdminOwned: AtomicBool::new(false),
             pluginAdminOwned: AtomicBool::new(false),
             nativePluginsOwned: AtomicBool::new(false),
@@ -217,7 +217,7 @@ impl SettingsStore {
         self.nativePluginsOwned.store(owned, Ordering::Release);
     }
 
-    /// 启用 N4-G3 团队/A2A/技能开关后，将 `disabledSkills`/`a2a`/`remoteConnections` 纳入 Rust 单一写者独占键。
+    /// N4-G3：桌面缺省将 `disabledSkills`/`a2a`/`remoteConnections` 纳入 Rust 单一写者独占键。
     pub fn enableNativeTeams(&self) {
         self.nativeTeams
             .store(true, std::sync::atomic::Ordering::Release);

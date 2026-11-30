@@ -55,28 +55,13 @@ struct BridgeModel {
 }
 fn magpie(auth: &ModelAuthority) -> Result<Value, TurnError> {
     for home in &auth.bridgeHomes {
-        let anchor = home
-            .ancestors()
-            .last()
-            .filter(|p| p.is_absolute())
-            .ok_or_else(unavailable)?;
-        let root = ScopedFiles::openUnleased(anchor).map_err(|_| unavailable())?;
-        let mut parts = Vec::new();
-        for part in home
-            .strip_prefix(anchor)
-            .map_err(|_| unavailable())?
-            .components()
-        {
-            let std::path::Component::Normal(name) = part else {
-                return Err(unavailable());
-            };
-            parts.push(name.to_str().ok_or_else(unavailable)?);
-        }
-        if parts.is_empty() {
-            return Err(unavailable());
-        }
-        parts.push("magpie.json");
-        let bytes = match root.read(&parts.join("/"), 2 * 1024 * 1024) {
+        let realHome = match dunce::canonicalize(home) {
+            Ok(p) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unavailable()),
+        };
+        let root = ScopedFiles::openUnleased(&realHome).map_err(|_| unavailable())?;
+        let bytes = match root.read("magpie.json", 2 * 1024 * 1024) {
             Ok(v) => v,
             Err(e) if e.code() == "ENOENT" => continue,
             Err(_) => return Err(unavailable()),

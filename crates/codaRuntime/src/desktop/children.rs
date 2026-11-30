@@ -26,16 +26,6 @@ impl Children {
             thinking,
         }
     }
-    async fn transport(&self, args: Value, cancel: &CancellationToken) -> Result<Value> {
-        Ok(self
-            .exec
-            .host
-            .bridge
-            .current()
-            .context("桌面团队传输不可用")?
-            .team(args, cancel)
-            .await?)
-    }
 }
 #[async_trait]
 impl DelegationHost for Children {
@@ -78,18 +68,11 @@ impl DelegationHost for Children {
         Ok(())
     }
     async fn team(&self, name: &str, cancel: &CancellationToken) -> Result<Option<Team>> {
-        if self.exec.host.pageControl.is_some() {
-            let data = self.exec.host.data.clone();
-            let teamName = name.to_owned();
-            return tokio::task::spawn_blocking(move || {
-                crate::registry::teams::openLocalTeam(&data, &teamName)
-            })
-            .await?;
-        }
-        let value = self
-            .transport(json!({"action":"open","name":name}), cancel)
-            .await?;
-        Ok(serde_json::from_value(value)?)
+        ensure!(!cancel.is_cancelled(), "任务已取消");
+        let data = self.exec.host.data.clone();
+        let teamName = name.to_owned();
+        tokio::task::spawn_blocking(move || crate::registry::teams::openLocalTeam(&data, &teamName))
+            .await?
     }
     async fn resources(
         &self,
@@ -98,38 +81,45 @@ impl DelegationHost for Children {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
-        if self.exec.host.pageControl.is_some() {
-            let data = self.exec.host.data.clone();
-            let bundleTools = self.exec.host.bundleTools.clone();
-            let protectedRoots = self.exec.host.protectedRoots.clone();
-            let teamName = team.to_owned();
-            let memberName = member.to_owned();
-            let args = args.clone();
-            return tokio::task::spawn_blocking(move || {
-                crate::registry::teams::executeTeamResources(
-                    &data,
-                    bundleTools.as_deref(),
-                    &protectedRoots,
-                    &teamName,
-                    &memberName,
-                    &args,
-                )
-            })
-            .await?;
-        }
-        self.transport(
-            json!({"action":"resources","name":team,"member":member,"args":args}),
+        ensure!(!cancel.is_cancelled(), "任务已取消");
+        let data = self.exec.host.data.clone();
+        let bundleTools = self.exec.host.bundleTools.clone();
+        let protectedRoots = self.exec.host.protectedRoots.clone();
+        let teamName = team.to_owned();
+        let memberName = member.to_owned();
+        let args = args.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::registry::teams::executeTeamResources(
+                &data,
+                bundleTools.as_deref(),
+                &protectedRoots,
+                &teamName,
+                &memberName,
+                &args,
+            )
+        })
+        .await?
+    }
+    async fn remote(&self, task: &Value, cancel: CancellationToken) -> Result<Value> {
+        let name = task["team"].as_str().context("缺少远端团队名称")?;
+        let prompt = task["task"].as_str().context("缺少远端团队任务")?;
+        let taskId = task.get("taskId").and_then(Value::as_str);
+        let contextId = task.get("contextId").and_then(Value::as_str);
+        let router = self
+            .exec
+            .host
+            .operationRouter()
+            .context("桌面团队运行时尚未就绪")?;
+        let control = router.control.control();
+        crate::routes::teams::runRemoteTeam(
+            control.settings(),
+            control.vaultProfile(),
+            name,
+            prompt,
+            taskId,
+            contextId,
             cancel,
         )
         .await
-    }
-    async fn remote(&self, task: &Value, cancel: CancellationToken) -> Result<Value> {
-        let mut args = json!({"action":"remote","name":task["team"],"task":task["task"]});
-        for key in ["taskId", "contextId"] {
-            if let Some(value) = task.get(key) {
-                args[key] = value.clone();
-            }
-        }
-        self.transport(args, &cancel).await
     }
 }

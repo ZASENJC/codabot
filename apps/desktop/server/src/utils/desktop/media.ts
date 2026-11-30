@@ -22,6 +22,7 @@ import { desktopProjectSession, generatedAssetPath, readDesktopManifestAllowOffl
 import * as desktopProviders from "@/utils/desktop/providers";
 import { isCloudRelayActive } from "@/utils/mobileLink/cloudRelay";
 import { readReference } from "@/utils/media/storage";
+import { isNativeMediaManaged } from "@/utils/desktop/mediaAuthority";
 import { createMusicCatalog } from "@/utils/music/catalog";
 import { resolveWorkspacePath, withWorkspaceFileLock } from "@/utils/workspace/files";
 
@@ -113,7 +114,15 @@ async function localTasksPath(directory: string, create: boolean) {
   return (await resolveWorkspacePath(directory, ".coda/tasks.json", true)).path;
 }
 
+// 桌面端由 Rust 原生 MediaTaskEngine 独占 `.coda/tasks.json` 写权，此 Bun 引擎仅保留给 Android。
+function assertBunMediaAllowed() {
+  if (isNativeMediaManaged()) {
+    throw Object.assign(new Error("桌面媒体任务已由原生引擎接管，禁止经 Bun 读写任务记录"), { status: 503 });
+  }
+}
+
 async function loadWorkspaceTasks(directory: string): Promise<Map<string, LocalDesktopTask>> {
+  assertBunMediaAllowed();
   const key = await realpath(directory).catch(() => directory);
   let map = localTasksByWorkspace.get(key);
   if (map) return map;
@@ -148,6 +157,7 @@ async function readWorkspaceTasks(key: string): Promise<Map<string, LocalDesktop
 
 const workspaceTaskSaves = new Map<string, Promise<void>>();
 async function saveWorkspaceTasks(directory: string) {
+  assertBunMediaAllowed();
   const key = await realpath(directory).catch(() => directory);
   const map = localTasksByWorkspace.get(key);
   if (!map) return;
