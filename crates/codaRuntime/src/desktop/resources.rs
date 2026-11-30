@@ -3,7 +3,7 @@ use crate::{
     files::FileGrant,
     history::History,
     memory::{BotMemoryBinding, MemoryContext, MemoryScope},
-    policy::{BotIdentity, BotPolicy, PinnedMemory, PromptInput, Sender, WorkPromptInput},
+    policy::{BotIdentity, BotPolicy, PinnedMemory, PromptInput, RoomMember, Sender, WorkPromptInput},
     profile::{
         BotChannel, BotSeat, Device, Entry as ProfileEntry, MemberTurn, PageBridges, Platform,
         Profile, Workbench,
@@ -309,6 +309,36 @@ impl DesktopHost {
                         .concat(),
                 });
             }
+            let (room, roomMembers) = if let Some(bg) =
+                bg.filter(|b| b.relay.kind == crate::delegation::background::RelayKind::Group)
+            {
+                let roomName = Some(bg.relay.name.clone());
+                let otherMembers = if !bg.relay.direct
+                    && let Some(roomFile) = bg.relay.file.as_deref()
+                    && let Some(list) = registry["bots"][roomFile]["members"].as_array()
+                    && list.iter().any(|m| m.as_str() == Some(file))
+                {
+                    let mut out = Vec::new();
+                    for memberFile in list.iter().filter_map(Value::as_str) {
+                        if memberFile == file {
+                            continue;
+                        }
+                        let memberName = self
+                            .botName(memberFile, ctx)
+                            .unwrap_or_else(|_| memberFile.to_owned());
+                        out.push(RoomMember {
+                            name: memberName,
+                            file: memberFile.to_owned(),
+                        });
+                    }
+                    Some(out)
+                } else {
+                    None
+                };
+                (roomName, otherMembers)
+            } else {
+                (None, None)
+            };
             Some(BotIdentity {
                 name,
                 storeId: storeId.clone(),
@@ -319,6 +349,8 @@ impl DesktopHost {
                 workspaceMissing: Some(meta["workspace"].is_string() && boundWorkspace.is_none()),
                 members,
                 isDefault: meta["isDefault"].as_bool(),
+                room,
+                roomMembers,
                 preset: meta
                     .get("preset")
                     .cloned()
@@ -337,7 +369,6 @@ impl DesktopHost {
                     .cloned()
                     .map(serde_json::from_value)
                     .transpose()?,
-                ..Default::default()
             })
         } else {
             None

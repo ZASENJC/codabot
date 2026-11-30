@@ -29,6 +29,8 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) struct NativeBotTurnOptions {
+    pub host: crate::desktop::DesktopHost,
+    pub home: std::path::PathBuf,
     pub requestId: Uuid,
     pub targetFile: String,
     pub relay: Relay,
@@ -114,9 +116,23 @@ where
             .relay
             .file
             .as_deref()
-            .context("群聊成员回合缺少群标识")?;
-        let stem = groupFile.trim_end_matches(".jsonl");
-        format!("groups/{stem}/{}", opts.targetFile)
+            .context("群聊成员回合缺少群标识")?
+            .to_owned();
+        let groupName = opts.relay.name.clone();
+        let hostForThread = opts.host.clone();
+        let homeForThread = opts.home.clone();
+        let targetForThread = opts.targetFile.clone();
+        tokio::task::spawn_blocking(move || {
+            hostForThread.ensureGroupThreadSync(
+                &homeForThread,
+                &groupFile,
+                &groupName,
+                &targetForThread,
+            )
+        })
+        .await
+        .context("初始化群成员线程失败")?
+        .map_err(|e| anyhow!("{}", e.message))?
     } else {
         opts.targetFile.clone()
     };
@@ -791,6 +807,8 @@ pub(super) async fn execMessageBot(
     let replyText = runNativeBotTurn(
         dispatch,
         NativeBotTurnOptions {
+            host: ctx.host.clone(),
+            home: ctx.home.clone(),
             requestId,
             targetFile: targetFile.clone(),
             relay,

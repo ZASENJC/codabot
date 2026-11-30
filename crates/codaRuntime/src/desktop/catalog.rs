@@ -533,52 +533,58 @@ async fn assemble(
             && let Some(resolveDir) = input.resolveDirectory.clone()
         {
             let botsHome = dunce::canonicalize(&roots.bots).unwrap_or_else(|_| roots.bots.clone());
-            let hostForBots = host.clone();
-            let homeForBots = botsHome.clone();
-            let allBots = tokio::task::spawn_blocking(move || {
-                hostForBots.listBotSummariesSync(&homeForBots, false)
-            })
-            .await
-            .context("读取 Coda 列表失败")?
-            .map_err(|e| anyhow::anyhow!(e.message))?;
-            let selfBot = allBots
-                .iter()
-                .find(|b| b["file"].as_str() == Some(selfFile.as_str()))
-                .context("Coda 身份不匹配")?;
-            ensure!(
-                selfBot["storeId"].as_str() == Some(selfStoreId.as_str()),
-                "Coda 身份不匹配"
-            );
-            let isGroupHost = selfBot.get("members").is_some_and(Value::is_array);
-            let groupRun = collab
+            let roomFileOpt = collab
                 .get("room")
                 .filter(|r| r.is_object() && r["direct"] != true)
                 .and_then(|r| r["file"].as_str())
-                .and_then(|roomFile| {
-                    let roomBot = allBots.iter().find(|b| {
-                        b["file"].as_str() == Some(roomFile)
-                            && b["members"]
-                                .as_array()
-                                .is_some_and(|arr| arr.iter().any(|m| m.as_str() == Some(selfFile.as_str())))
-                    })?;
-                    let roomMembers = roomBot["members"].as_array()?;
-                    let members = allBots
-                        .iter()
-                        .filter(|b| {
-                            let f = b["file"].as_str().unwrap_or_default();
-                            f != selfFile
-                                && roomMembers.iter().any(|m| m.as_str() == Some(f))
+                .map(str::to_owned);
+            let hostForReg = host.clone();
+            let homeForReg = botsHome.clone();
+            let selfFileForReg = selfFile.clone();
+            let (isGroupHost, groupRun) = tokio::task::spawn_blocking(move || -> Result<(bool, Option<crate::registry::collab::GroupRunContext>)> {
+                let reg = hostForReg
+                    .botRegistry()
+                    .read()
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+                let isGroupHost = reg
+                    .bots
+                    .get(&selfFileForReg)
+                    .is_some_and(|m| m.members.is_some());
+                let groupRun = if let Some(roomFile) = roomFileOpt {
+                    reg.bots
+                        .get(&roomFile)
+                        .and_then(|m| m.members.as_ref())
+                        .filter(|members| members.iter().any(|m| m == &selfFileForReg))
+                        .map(|roomMembers| {
+                            let members = roomMembers
+                                .iter()
+                                .filter(|f| f.as_str() != selfFileForReg.as_str())
+                                .filter_map(|f| {
+                                    let summary = hostForReg
+                                        .readBotSummarySync(&homeForReg, f, Some(&reg))
+                                        .ok()
+                                        .flatten()?;
+                                    Some(crate::registry::groupBus::GroupMember {
+                                        file: f.clone(),
+                                        name: summary["name"]
+                                            .as_str()
+                                            .unwrap_or(f.as_str())
+                                            .to_owned(),
+                                    })
+                                })
+                                .collect();
+                            crate::registry::collab::GroupRunContext {
+                                file: roomFile,
+                                members,
+                            }
                         })
-                        .map(|b| crate::registry::groupBus::GroupMember {
-                            file: b["file"].as_str().unwrap_or_default().to_owned(),
-                            name: b["name"].as_str().unwrap_or_default().to_owned(),
-                        })
-                        .collect();
-                    Some(crate::registry::collab::GroupRunContext {
-                        file: roomFile.to_owned(),
-                        members,
-                    })
-                });
+                } else {
+                    None
+                };
+                Ok((isGroupHost, groupRun))
+            })
+            .await
+            .context("读取 Coda 协作配置失败")??;
             let cloudRelay = collab.get("cloudRelay").and_then(|cr| {
                 Some(crate::registry::collab::CollabCloudRelay {
                     tenant: cr["tenant"].as_str()?.to_owned(),

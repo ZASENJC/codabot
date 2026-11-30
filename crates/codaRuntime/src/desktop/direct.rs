@@ -167,6 +167,8 @@ impl Execution {
                     let groupName = group.as_str().unwrap_or_default().to_owned();
                     let (evTx, mut evRx) = mpsc::channel::<Value>(256);
                     let runOpts = crate::registry::collab::NativeBotTurnOptions {
+                        host: self.host.clone(),
+                        home: self.workspace.clone(),
                         requestId: Uuid::new_v4(),
                         targetFile: member.to_owned(),
                         relay: crate::delegation::background::Relay {
