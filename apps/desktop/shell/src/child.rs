@@ -417,7 +417,7 @@ impl Backend {
         let boot = json!({
             "type": "boot",
             "key": key,
-            "pluginHost": 1,
+            "pluginHost": 0,
             "workspaceLease": 1,
             "fileQueue": 1,
             "providerVault": 1,
