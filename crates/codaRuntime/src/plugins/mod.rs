@@ -846,6 +846,37 @@ impl PluginRuntime {
             loaded.builtin,
         );
         let mut invocation = Invocation::new(declared, &granted);
+        // 内置插件随已审查调用绑定唯一只读公网 HTTPS origin（缺任一条件均不绑定）：
+        // ① 仅随包字节完全一致的内置插件（`loaded.builtin`）；
+        // ② 仅本次经 `reviewToolCall` 放行的工具调用，且工具参数 schema 声明了 `url` 属性；
+        // ③ `declared` 与 `granted` 均开启 `network.request_origin`；
+        // ④ `params.url` 为无账密公网 HTTPS URL（端口非 0，主机名过 `coda_core::origin::publicName`）。
+        if loaded.builtin
+            && kind == CallKind::Tool
+            && let Some(callScope) = scope.as_ref()
+            && plugin.tools.iter().any(|tool| {
+                tool.name.as_str() == callScope.toolName
+                    && tool
+                        .parameters
+                        .0
+                        .get("properties")
+                        .and_then(|v| v.0.as_object())
+                        .and_then(|props| props.get("url"))
+                        .is_some_and(Value::is_object)
+            })
+            && let Some(rawUrl) = callScope.params.get("url").and_then(Value::as_str)
+            && let Ok(parsed) = url::Url::parse(rawUrl.trim())
+            && parsed.scheme() == "https"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.port() != Some(0)
+            && parsed
+                .host_str()
+                .is_some_and(coda_core::origin::publicName)
+        {
+            let origin = parsed.origin().ascii_serialization();
+            invocation = invocation.attachReadonlyRequestOrigin(declared, &granted, &origin);
+        }
         if !declared.fs.is_empty() {
             let access = scope.as_ref().and_then(|s| s.workspaceAccess.as_ref());
             let mounts = self.mounts(declared, &loaded.id, context, access)?;
