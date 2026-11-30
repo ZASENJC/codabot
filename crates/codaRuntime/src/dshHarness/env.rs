@@ -195,11 +195,29 @@ pub fn launchArgs(executable: &Path, args: &[&str]) -> Result<LaunchCommand, Tur
     })
 }
 
+/// 剥离宿主环境中的 `CODA_*` 及含敏感关键词的变量，避免泄露给 `dsh` 子进程。
+pub fn stripSensitiveEnv(cmd: &mut Command) {
+    for (key, _) in env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("CODA_")
+            || upper.contains("TOKEN")
+            || upper.contains("KEY")
+            || upper.contains("SECRET")
+            || upper.contains("PASSWORD")
+            || upper.contains("COOKIE")
+            || upper.contains("AUTH")
+        {
+            cmd.env_remove(&key);
+        }
+    }
+}
+
 pub fn versionOfBlocking(executable: &Path) -> Result<String, TurnError> {
     let launch = launchArgs(executable, &["--version"])?;
     let (stdoutReader, stdoutWriter) = io::pipe()
         .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法探测 DSH 版本"))?;
     let mut cmd = Command::new(&launch.executable);
+    stripSensitiveEnv(&mut cmd);
     cmd.args(&launch.args)
         .stdin(Stdio::null())
         .stdout(stdoutWriter)
@@ -385,6 +403,48 @@ pub fn writeFileAtomic0600(path: &Path, bytes: &[u8]) -> Result<(), TurnError> {
     Ok(())
 }
 
+/// 仅当目标不存在时以 `create_new(true)` + 0600 + `sync_all` 独占新建；已存在返回 `Ok(false)` 且绝不覆盖。
+pub fn writeFileExclusive0600(path: &Path, bytes: &[u8]) -> Result<bool, TurnError> {
+    if let Some(parent) = path.parent() {
+        createDir0700(parent)?;
+    }
+    let key = PathKey::resolve(path)
+        .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法锁定目标路径"))?;
+    let _guard = WriteQueue::global()
+        .acquireLocal(&[key], LockKind::Write, true, None, None)
+        .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "文件正在写入中"))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(err) => {
+            return Err(TurnError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("创建文件失败：{err}"),
+            ));
+        }
+    };
+    let writeRes = (|| -> io::Result<()> {
+        io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    })();
+    if let Err(err) = writeRes {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(TurnError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("写入文件失败：{err}"),
+        ));
+    }
+    Ok(true)
+}
+
 pub fn createDir0700(dir: &Path) -> Result<(), TurnError> {
     fs::create_dir_all(dir)
         .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法创建目录"))?;
@@ -453,11 +513,32 @@ pub fn makeProfileBlocking(sourceHome: &Path, targetHome: &Path) -> Result<(), T
                 writeFileAtomic0600(&profile.join("compatibility.json"), &bytes)?;
             }
             let modulesSrc = source.join("node_modules");
-            if let Ok(entries) = fs::read_dir(&modulesSrc) {
-                let targetModules = profile.join("node_modules");
-                createDir0700(&targetModules)?;
-                for entry in entries.flatten() {
-                    let _ = copyTreeDereference(&entry.path(), &targetModules.join(entry.file_name()));
+            match fs::read_dir(&modulesSrc) {
+                Ok(entries) => {
+                    let targetModules = profile.join("node_modules");
+                    createDir0700(&targetModules)?;
+                    for entryRes in entries {
+                        let entry = entryRes.map_err(|err| {
+                            TurnError::new(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                format!("读取 DSH profile 依赖目录失败：{err}"),
+                            )
+                        })?;
+                        copyTreeDereference(&entry.path(), &targetModules.join(entry.file_name()))
+                            .map_err(|err| {
+                                TurnError::new(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    format!("复制 DSH profile 依赖失败：{err}"),
+                                )
+                            })?;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(TurnError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("读取 DSH profile 依赖目录失败：{err}"),
+                    ));
                 }
             }
         }

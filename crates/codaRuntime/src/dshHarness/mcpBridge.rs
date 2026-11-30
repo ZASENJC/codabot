@@ -5,7 +5,7 @@
 //! `<data>/deepseekHarness/media/<siteId>/<userId>/.coda.json` 素材工作区。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::env::{createDir0700, writeFileAtomic0600};
+use super::env::{createDir0700, writeFileExclusive0600};
 use crate::mcpServer::{CallContext, ToolSource};
 use axum::{
     Router,
@@ -542,18 +542,17 @@ fn ensureMediaWorkspaceManifest(
 ) -> Result<(), String> {
     createDir0700(workspace).map_err(|e| e.message)?;
     let manifestPath = workspace.join(".coda.json");
-    if fs::symlink_metadata(&manifestPath).is_err() {
-        let mut manifest = Map::new();
-        manifest.insert("formatVersion".into(), json!(1));
-        manifest.insert("projectId".into(), json!(Uuid::new_v4().to_string()));
-        manifest.insert("origin".into(), json!("desktop"));
-        manifest.insert("siteId".into(), json!(siteId.asStr()));
-        manifest.insert("userId".into(), json!(userId));
-        manifest.insert("canvas".into(), json!("canvas.json"));
-        manifest.insert("assets".into(), json!([]));
-        let text = format!("{}\n", Value::Object(manifest));
-        writeFileAtomic0600(&manifestPath, text.as_bytes()).map_err(|e| e.message)?;
-    }
+    let mut manifest = Map::new();
+    manifest.insert("formatVersion".into(), json!(1));
+    manifest.insert("projectId".into(), json!(Uuid::new_v4().to_string()));
+    manifest.insert("origin".into(), json!("desktop"));
+    manifest.insert("siteId".into(), json!(siteId.asStr()));
+    manifest.insert("userId".into(), json!(userId));
+    manifest.insert("canvas".into(), json!("canvas.json"));
+    manifest.insert("assets".into(), json!([]));
+    let text = format!("{}\n", Value::Object(manifest));
+    // 只在不存在时独占创建，AlreadyExists 视为成功，绝不覆盖已有 projectId。
+    let _ = writeFileExclusive0600(&manifestPath, text.as_bytes()).map_err(|e| e.message)?;
     let meta = fs::symlink_metadata(&manifestPath)
         .map_err(|_| "素材工作区清单无法读取".to_owned())?;
     if !meta.is_file() || meta.file_type().is_symlink() {
