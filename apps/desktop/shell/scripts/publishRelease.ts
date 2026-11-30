@@ -15,8 +15,8 @@ import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
 import { reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
-  assertRemoteNotNewer, buildEnvironment, gh, git, keepLatestOnNewest, parseTargets, parseVersion, projectDir, publishConfig, releaseArchive,
-  remoteFileExists, sha256File, shouldBeLatest, targetNames, targets, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, gh, git, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, projectDir, publishConfig, releaseArchive,
+  remoteFileExists, sha256File, shouldBeLatest, targetNames, targets, type LayoutVersion, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
@@ -68,9 +68,11 @@ const platforms = selected.map(target => {
   }
   const manifest = targets[target].manifest;
   if (manifest && !files.includes(manifest)) throw new Error(`${targets[target].label} 缺少更新清单 ${manifest}：${dir}`);
+  let layoutVersion: LayoutVersion | undefined;
   if (manifest) {
     const built = JSON.parse(readFileSync(join(dir, manifest), "utf8"));
     if (built.version !== version) throw new Error(`${manifest} 的版本是 ${built.version}，不是 ${version}`);
+    layoutVersion = parseLayoutVersion(built.layoutVersion);
     const prefix = manifest.slice(0, -"update.json".length);
     if (built.artifact?.file !== releaseArchive(manifest) || !files.includes(built.artifact.file)) throw new Error(`${manifest} 的完整包無效`);
     files = [...installers, manifest, built.artifact.file, ...files.filter(name =>
@@ -84,10 +86,10 @@ const platforms = selected.map(target => {
     for (const name of files) copyFileSync(join(dir, name), join(copy, name), constants.COPYFILE_EXCL);
     dir = copy;
   }
-  return { target, dir, files, installers, manifest };
+  return { target, dir, files, installers, manifest, layoutVersion };
 });
 const manifests = platforms.flatMap(p => p.manifest ?? []);
-if (!preview) await assertRemoteNotNewer(version, manifests);
+const remoteLayouts = preview ? new Map<string, LayoutVersion | undefined>() : await assertRemoteNotNewer(version, manifests);
 console.log(`发布 ${tag}（${source}）：${selected.join(", ")}${complete ? "" : "（部分平台）"}`);
 
 for (const p of platforms.filter(p => p.manifest)) {
@@ -142,7 +144,8 @@ if (preview) {
 }
 if (!config || !repo) throw new Error("缺少發布設定");
 const { accessKeyId, secretAccessKey, s3Endpoint, bucket, prefix, mirrorRepo } = config;
-const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->` });
+const manualReinstallNotice = platforms.some(p => p.layoutVersion === nativeLayout && remoteLayouts.get(p.manifest ?? "") !== nativeLayout);
+const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->`, manualReinstallNotice });
 const notesPath = join(staging, "releaseNotes.md");
 writeAtomicSync(notesPath, notes.body);
 // 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件。
