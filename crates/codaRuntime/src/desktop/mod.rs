@@ -457,6 +457,50 @@ impl DesktopHost {
         }
         Ok(relative)
     }
+    pub(crate) fn ensureGroupThreadSync(
+        &self,
+        home: &Path,
+        groupFile: &str,
+        groupName: &str,
+        memberFile: &str,
+    ) -> Result<String, TurnError> {
+        if !crate::routes::bot::registry::isValidBotFile(groupFile)
+            || !crate::routes::bot::registry::isValidBotFile(memberFile)
+        {
+            return Err(TurnError::bad("群或成员标识无效"));
+        }
+        let stem = groupFile
+            .strip_suffix(".jsonl")
+            .ok_or_else(|| TurnError::bad("群标识无效"))?;
+        let relative = format!("groups/{stem}/{memberFile}");
+        let full = home.join(".agent").join("sessions").join(&relative);
+        if !full.is_file() {
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).map_err(turnError)?;
+            }
+            let client = &self.sessionClient;
+            Leases::open(home, client)
+                .and_then(|l| l.claim())
+                .map_err(turnError)?;
+            let dir = HistoryDirectory::open(
+                home.to_str()
+                    .ok_or_else(|| TurnError::bad("工作目录无效"))?,
+                &format!(".agent/sessions/groups/{stem}"),
+                client,
+            )
+            .map_err(turnError)?;
+            let rows = [
+                json!({"type":"custom","customType":"codaGroupThread","data":{"group":groupFile,"member":memberFile}}),
+                json!({"type":"session_info","name":format!("群聊「{groupName}」")}),
+            ];
+            match dir.create(memberFile, None, &rows) {
+                Ok(_) => {}
+                Err(KernelError("EEXIST")) => {}
+                Err(e) => return Err(turnError(e)),
+            }
+        }
+        Ok(relative)
+    }
     pub(crate) fn readBotSummarySync(
         &self,
         home: &Path,
