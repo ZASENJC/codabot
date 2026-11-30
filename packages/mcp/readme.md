@@ -99,9 +99,9 @@ URI 结构为 `coda://skills/<技能名称编码>/<技能内文件路径分段�
 
 资源接口和工具共用 MCP 开关及 Bearer 凭证。每次请求读取最新目录或文件，stdio 桥接也会刷新上游资源，不缓存技能内容；不提供资源订阅或变更推送，模板列表为空。资源读取不会执行技能中的脚本，也不会自动安装 Skill 到外部客户端。
 
-## 原生宿主（开发期开关）
+## 原生宿主（桌面缺省）
 
-N3-B 在 `crates/codaRuntime/src/mcpServer/` 用 rmcp 实现了同一套对外服务，产品缺省仍由上述 TS 实现提供。开发构建（`bun run dev`）设置 `CODA_N3_NATIVE_MCP=1` 后：公开入口的 `/mcp`、独立监听、端口顺延、运行信息文件与开关、Bearer、Host/Origin 校验改由 Rust 宿主负责；stdio 入口、运行信息格式与设置页不变。工具与资源经 `ToolSource` 取自 Bun 现有注册（本包的 `listMcpTools`、`callMcpTool`、`readMcpResource`），来源只监听回环随机端口，地址和令牌经该代私有代理登记。Bun 退出时工具与资源报不可用，不补发。
+桌面端已缺省由 `crates/codaRuntime/src/mcpServer/`（rmcp）与 `registry/mcpSource.rs`（`NativeMcpSource`）提供对外 `/mcp`、独立监听、端口顺延、运行信息文件与开关、Bearer、Host/Origin 校验，以及与 Coda/Work 同一份原生工具注册和页面控制；stdio 入口、运行信息格式与设置页不变。上述 TS 实现仅为 Android 保留。
 
 与 TS 实现的已知差别：未授权请求先答 401，不解析正文；凭证更换时在途调用的 `isError` 文案可能是 `This operation was aborted`；JSON 键序和批量请求的应答先后不保证一致。
 

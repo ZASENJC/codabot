@@ -211,7 +211,6 @@ pub struct Control {
     desktopHost: Arc<DesktopHost>,
     botRegistry: Arc<BotRegistryStore>,
     nativeBot: bool,
-    nativeMcpAdmin: std::sync::atomic::AtomicBool,
     pageControl: std::sync::OnceLock<Arc<PageControl>>,
     mcpAccess: std::sync::OnceLock<Arc<Access>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -277,7 +276,6 @@ impl Control {
             desktopHost,
             botRegistry,
             nativeBot,
-            nativeMcpAdmin: std::sync::atomic::AtomicBool::new(false),
             pageControl: std::sync::OnceLock::new(),
             mcpAccess: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -336,14 +334,6 @@ impl Control {
         self.backgroundPlugins.get()
     }
 
-    /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
-    pub fn setNativeMcpAdmin(&self, enabled: bool) {
-        self.nativeMcpAdmin.store(
-            enabled && self.mcpClients.is_some(),
-            std::sync::atomic::Ordering::Release,
-        );
-    }
-
     /// 注入共享的原生页面控制表，并与 `McpHost` 共用同一份 `Access`（若已装配）。
     pub fn setMcpControl(&self, pageControl: Arc<PageControl>) {
         let access = self
@@ -361,12 +351,10 @@ impl Control {
     }
 
     pub(crate) fn nativeMcpAdminEnabled(&self) -> bool {
-        self.nativeMcpAdmin
-            .load(std::sync::atomic::Ordering::Acquire)
-            && self.mcpClients.is_some()
+        self.mcpClients.is_some()
     }
 
-    /// 浏览器路由跟随原生 `NativeBrowserBridge`（N2-E 桌面缺省启用），不再绑定 `CODA_N4_NATIVE_MCP_ADMIN`，
+    /// 浏览器路由跟随原生 `NativeBrowserBridge`（N2-E 桌面缺省启用），
     /// 确保浏览器插件与 `/api/browser/{stream,input}` 始终共用同一个 Rust owner。
     pub(crate) fn nativeBrowserEnabled(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -468,7 +456,7 @@ enum Route {
     Skills(skills::Op),
     /// N4-G2：Bot 本体管理路由（14 条，另 4 条由 N1 原生接管并共享注册表）。
     Bot(bot::Op),
-    /// N4-H2：MCP 管理、状态/技能与页面控制（仅 `CODA_N4_NATIVE_MCP_ADMIN=1` 开启时启用）。
+    /// N4-H2：MCP 管理、状态/技能与页面控制（桌面缺省启用）。
     Mcp(mcp::Op),
     /// N4-H2 / N2-E：浏览器画面流与人工输入（桌面缺省跟随原生 `NativeBrowserBridge` 启用）。
     Browser(browser::Op),

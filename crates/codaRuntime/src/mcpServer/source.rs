@@ -1,4 +1,4 @@
-//! 对外 MCP 的工具与资源来源。N3-C 完成原生注册前由现有 Bun 注册提供（见 `bunSource`）。
+//! 对外 MCP 的工具与资源来源（桌面缺省由 `registry::mcpSource::NativeMcpSource` 提供）。
 use rmcp::{
     ErrorData,
     model::{CallToolResult, JsonObject, ListResourcesResult, ListToolsResult, ReadResourceResult},

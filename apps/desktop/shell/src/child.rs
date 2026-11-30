@@ -293,9 +293,7 @@ impl Backend {
             .unwrap()
             .clone()
             .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
-        let mcpSwitched = native.mcpClients.is_some();
         let nativeLinkEnabled = native.mobileLink.is_some();
-        let registrySwitched = native.nativeRegistry;
         let nativeMediaEnabled = native.nativeMedia;
         let nativeBotEnabled = native.nativeBot;
         let nativePluginsEnabled = native.plugins.is_some();
@@ -418,16 +416,8 @@ impl Backend {
             .env_remove("CODA_UPDATE_TRANSACTION")
             .env("CODA_RUST_MEMORY", "1")
             .env(
-                coda_runtime::mcpClient::switchVariable,
-                if mcpSwitched { "1" } else { "0" },
-            )
-            .env(
                 coda_runtime::routes::mobileLink::switchVariable,
                 if nativeLinkEnabled { "1" } else { "0" },
-            )
-            .env(
-                coda_runtime::registry::switchVariable,
-                if registrySwitched { "1" } else { "0" },
             )
             .env("CODA_DATA_DIR", &roots.data)
             .stdin(Stdio::piped())

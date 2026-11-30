@@ -12,7 +12,7 @@ import { closeMcpServers } from "@/utils/mcp/servers";
 let runtime: { app: Express; appOrigin: string; requestHeaders: Record<string, string>; server?: Server; sockets?: Set<Socket>; url?: string; port?: number; preferredPort?: number; file?: string; command: string; entry: string; error?: string } | undefined;
 let reloadQueue = Promise.resolve();
 export type NativeMcpStatus = { endpoint: string | null; preferredPort: number; port: number | null; error: string | null; file: string | null };
-// 开发期开关打开时监听与运行信息文件归 Rust 宿主，这里只转发重载并缓存其状态。
+// 桌面缺省由 Rust 宿主负责对外 MCP 监听与运行信息文件，这里只转发重载并缓存其状态；Android 保留 Bun 监听。
 let native: { reload: () => Promise<NativeMcpStatus>; status?: NativeMcpStatus } | undefined;
 
 export function useNativeMcpListener(reload: () => Promise<NativeMcpStatus>) {

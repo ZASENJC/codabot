@@ -1,10 +1,7 @@
 //! 外部 MCP 客户端（N3-A）：在 Rust 宿主里连接用户接入的 MCP 服务，并导入 JSON 与 DXT/MCPB。
 //!
-//! 行为对照 `packages/mcp/src/client.ts` 与桌面 Server 的 `utils/mcp/{servers,dxt}.ts`。
-//! `settings.json` 的 `mcpServers`、`mcpBundles` 仍由 Bun 的单一写者持久化，这里只读快照；
-//! 需要落盘的导入结果经 [`control`] 返回给 Bun。stdio 子进程沿用 `coda_core` 的进程群与 Job。
-//!
-//! 产品默认仍走 Bun 的客户端。仅当宿主环境带 `CODA_RUST_MCP=1` 时由外壳装配 [`McpClients`]。
+//! 桌面缺省启用并配合原生 `/api/mcp/servers/*` 路由由 `SettingsStore` 单一写者落盘 `mcpServers`/`mcpBundles`；
+//! stdio 子进程沿用 `coda_core` 的进程群与 Job。Android 继续保留 Bun 侧客户端。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub(crate) mod archive;
@@ -22,9 +19,6 @@ mod tools;
 
 pub use pool::McpClients;
 pub use tools::McpTool;
-
-/// 开发期开关的环境变量名；值为 `1` 时启用。
-pub const switchVariable: &str = "CODA_RUST_MCP";
 
 /// 管理操作的错误：`status` 沿用旧接口的 HTTP 状态，`message` 可直接给主人看。
 #[derive(Debug)]
