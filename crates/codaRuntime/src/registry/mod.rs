@@ -9,6 +9,7 @@ pub mod control;
 pub mod groupBus;
 pub mod mcpSource;
 pub mod media;
+pub mod operations;
 pub mod skills;
 pub mod teams;
 pub mod tools;

@@ -72,6 +72,8 @@ pub fn isNativeOwnedHostTool(name: &str) -> bool {
             | "listProjects"
             | "openInHarness"
             | "workbench"
+            | "listAppOperations"
+            | "appOperation"
     )
 }
 

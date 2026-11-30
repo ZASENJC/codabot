@@ -71,6 +71,25 @@ fn main() {
         String::from_utf8_lossy(&media.stderr)
     );
     fs::write(out.join("mediaSchemas.json"), media.stdout).expect("写入媒体工具声明失败");
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("apps/desktop/server/src/utils/mcp/operations.ts")
+            .display()
+    );
+    let ops = Command::new("bun")
+        .current_dir(root.join("apps/desktop/server"))
+        .args([
+            "-e",
+            "import { z } from 'zod'; import { appOperations } from './src/utils/mcp/operations.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
+        ])
+        .output()
+        .expect("需要 Bun 构建应用操作声明");
+    assert!(
+        ops.status.success(),
+        "读取应用操作声明失败：{}",
+        String::from_utf8_lossy(&ops.stderr)
+    );
+    fs::write(out.join("appOperations.json"), ops.stdout).expect("写入应用操作声明失败");
     for (path, output) in [
         (manifest, "manifest.js"),
         ("packages/contracts/src/nodeMenu.ts", "nodeMenu.js"),
