@@ -95,17 +95,17 @@ async function launch() {
     if (port === undefined) {
       throw fail(exitCode === undefined ? `${startTimeoutMs / 1000} 秒内本机服务未就绪` : `应用已退出（退出码 ${exitCode}）`);
     }
-    await expectPage(port, fail);
+    await expectReady(port, fail);
     await Bun.sleep(stayUpMs);
     if (exitCode !== undefined) throw fail(`服务就绪后应用退出（退出码 ${exitCode}）`);
-    await expectPage(port, fail);
-    console.log(`启动检查通过：${version}，本机服务 127.0.0.1:${port} 返回页面，${stayUpMs / 1000} 秒后仍在运行`);
+    await expectReady(port, fail);
+    console.log(`启动检查通过：${version}，单 Rust 宿主 127.0.0.1:${port} 页面与原生 API 就绪，${stayUpMs / 1000} 秒后仍在运行`);
   } finally {
     stopTree(child.pid);
   }
 }
 
-// Tauri 主进程在网关绑定并连接本代 sidecar 后输出供 WebView 使用的本机端口。
+// Tauri 主进程在单 Rust 宿主网关绑定就绪后输出供 WebView 使用的本机端口。
 async function waitForPort(output: () => string, exited: () => number | null | undefined) {
   const deadline = Date.now() + startTimeoutMs;
   while (Date.now() < deadline) {
@@ -117,15 +117,42 @@ async function waitForPort(output: () => string, exited: () => number | null | u
   return undefined;
 }
 
-async function expectPage(port: number, fail: (reason: string) => Error) {
+async function expectReady(port: number, fail: (reason: string) => Error) {
+  const origin = `http://127.0.0.1:${port}`;
   let response: Response;
   try {
-    response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(15_000) });
+    response = await fetch(`${origin}/`, { signal: AbortSignal.timeout(15_000) });
   } catch (error) {
     throw fail(`本机服务无响应：${error instanceof Error ? error.message : String(error)}`);
   }
   const body = await response.text();
   if (!response.ok || !/<html/i.test(body)) throw fail(`首页返回 HTTP ${response.status}，不是应用页面`);
+
+  let workbenchResp: Response;
+  try {
+    workbenchResp = await fetch(`${origin}/api/workbench/state`, {
+      headers: { Origin: origin },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw fail(`原生工作台状态接口无响应：${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!workbenchResp.ok) throw fail(`/api/workbench/state 返回 HTTP ${workbenchResp.status}`);
+  const workbenchJson = await workbenchResp.json().catch(() => null) as { code?: number } | null;
+  if (workbenchJson?.code !== 200) throw fail(`/api/workbench/state 返回异常载荷`);
+
+  let connResp: Response;
+  try {
+    connResp = await fetch(`${origin}/api/connection/connection`, {
+      headers: { Origin: origin },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw fail(`原生设备连接接口无响应：${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!connResp.ok) throw fail(`/api/connection/connection 返回 HTTP ${connResp.status}`);
+  const connJson = await connResp.json().catch(() => null) as { mode?: string } | null;
+  if (connJson?.mode !== "local") throw fail(`/api/connection/connection 返回异常模式：${String(connJson?.mode)}`);
 }
 
 function stopTree(pid: number | undefined) {
