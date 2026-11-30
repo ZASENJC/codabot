@@ -31,7 +31,6 @@ pub struct TemporarySession {
     pub systemPrompt: String,
     pub references: Vec<SingleReference>,
     pub declarations: Vec<Value>,
-    pub(crate) browserGeneration: Mutex<Option<String>>,
 }
 pub struct SingleBinding {
     pub model: Arc<BoundModel>,
@@ -167,7 +166,6 @@ impl SingleHost for TemporaryHost {
                     .join("\n\n"),
                 references,
                 declarations,
-                browserGeneration: Mutex::default(),
             };
             let tools = self.driver.prepare(context, &session, &cancel).await?;
             if cancel.is_cancelled() {

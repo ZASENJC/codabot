@@ -5,8 +5,7 @@
 
 use crate::{
     approval::ApprovedCall,
-    bridge::UpdateSink,
-    driver::{ApprovedExecutor, toolResult},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
 };
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;

@@ -8,10 +8,9 @@
 use super::control::PageControl;
 use crate::{
     approval::ApprovedCall,
-    bridge::{AuthorizeDirectory, UpdateSink},
-    driver::{ApprovedExecutor, DriverFilePolicy, toolResult},
+    driver::{ApprovedExecutor, DriverFilePolicy, UpdateSink, toolResult},
     files::{FilePolicy, WorkspaceFiles},
-    interactions::{PageChannel, pageCallTimeout},
+    interactions::{AuthorizeDirectory, PageChannel, pageCallTimeout},
     profile::Workbench,
     tools::{Registration, Source},
 };
@@ -847,70 +846,6 @@ impl ApprovedExecutor for DocumentExecutor {
                 }
             }
         }
-    }
-}
-
-/// N3-D 过渡包装：应用操作执行仍经工具桥到 Bun，成功后由 Rust `PageControl` 通知所有已连接页面刷新资源。
-pub struct AppOperationBridgeExecutor {
-    pub inner: Arc<dyn ApprovedExecutor>,
-    pub pageControl: Arc<PageControl>,
-}
-
-#[async_trait]
-impl ApprovedExecutor for AppOperationBridgeExecutor {
-    async fn execute(
-        &self,
-        approved: ApprovedCall,
-        cancel: CancellationToken,
-        update: UpdateSink,
-    ) -> Result<KernelToolResult> {
-        let isAppOp = approved.name() == "appOperation";
-        let opName = approved
-            .params()
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let opParams = approved
-            .params()
-            .get("parameters")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let mut result = self.inner.execute(approved, cancel.clone(), update).await?;
-        if isAppOp
-            && result.is_error != Some(true)
-            && let Some(opName) = opName.as_deref()
-            && let Some((kind, nameField)) = appOperationRefresh(opName)
-        {
-            let resourceName = nameField
-                .and_then(|field| opParams.get(field).and_then(Value::as_str).map(str::to_owned))
-                .or_else(|| {
-                    result
-                        .details
-                        .0
-                        .get("result")
-                        .and_then(|r| r.get("name"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-            let refreshErrors =
-                broadcastResourceRefresh(&self.pageControl, kind, resourceName.as_deref(), &cancel)
-                    .await;
-            if !refreshErrors.is_empty()
-                && let Some(obj) = result.details.0.as_object_mut()
-            {
-                let mut existing: Vec<Value> = obj
-                    .get("refreshErrors")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                existing.extend(refreshErrors.into_iter().map(Value::String));
-                obj.insert("refreshErrors".into(), Value::Array(existing));
-                if let Ok(text) = serde_json::to_string(&result.details.0) {
-                    result.content = vec![coda_contracts::KernelContent::Text { text }];
-                }
-            }
-        }
-        Ok(result)
     }
 }
 

@@ -630,28 +630,6 @@ async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
         }
         return map.into_values().collect();
     }
-    if let Some(generation) = ctx.bridge.current()
-        && let Some(listing) = generation.catalog()
-    {
-        for raw in listing.plugins.iter() {
-            let Some(name) = raw["name"].as_str() else {
-                continue;
-            };
-            map.insert(
-                name.to_owned(),
-                ToolPluginEntry {
-                    name: name.to_owned(),
-                    displayName: raw["displayName"].as_str().unwrap_or(name).to_owned(),
-                    description: raw["description"].as_str().unwrap_or_default().to_owned(),
-                    enabled: raw["enabled"].as_bool().unwrap_or(false),
-                    loadError: raw["loadError"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
-                },
-            );
-        }
-    }
     map.into_values().collect()
 }
 

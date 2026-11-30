@@ -110,13 +110,12 @@ impl DesktopHost {
         ))
     }
     pub(super) fn openDocuments(&self) -> Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync> {
-        let bridge = self.bridge.clone();
         let pageControl = self.pageControl.clone();
         Arc::new(move || {
-            let mut docs: HashSet<PathBuf> = bridge.openDocuments().into_iter().collect();
-            if let Some(control) = &pageControl {
-                docs.extend(control.openDocuments());
-            }
+            let docs: HashSet<PathBuf> = pageControl
+                .as_ref()
+                .map(|control| control.openDocuments().into_iter().collect())
+                .unwrap_or_default();
             Ok(docs.into_iter().collect())
         })
     }

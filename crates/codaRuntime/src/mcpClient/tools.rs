@@ -7,9 +7,8 @@ use super::{
 };
 use crate::{
     approval::{ApprovedCall, redactSecrets},
-    bridge::UpdateSink,
     context::jsJson,
-    driver::{ApprovedExecutor, toolResult},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
 };
 use anyhow::{Result, bail};
 use async_trait::async_trait;
