@@ -71,6 +71,9 @@ struct BrowserAttachment {
 pub struct Invocation {
     origins: HashSet<String>,
     extra: Arc<OnceLock<String>>,
+    /// 内置插件随已审查调用绑定的单次只读公网 HTTPS origin（与主人授权卡 `extra` 完全分离）：
+    /// 仅用于无凭据、无正文的 GET/HEAD（含 FetchStream），绝不用于 POST、凭据或 SocketOpen。
+    readonlyRequestOrigin: Option<String>,
     websocketAllowed: bool,
     log: bool,
     events: bool,
@@ -149,6 +152,7 @@ impl Invocation {
         Self {
             origins,
             extra: Arc::default(),
+            readonlyRequestOrigin: None,
             websocketAllowed,
             log: declared.log == Some(true) && granted.log == Some(true),
             events: declared.events == Some(true) && granted.events == Some(true),
@@ -175,6 +179,30 @@ impl Invocation {
             fetchStreams: Arc::new(fetch::FetchStreams::new()),
             managedSockets: Arc::new(ws::ManagedSockets::new()),
         }
+    }
+
+    /// 仅供可信宿主为“随包内置插件的单次已审查工具调用”绑定唯一只读公网 HTTPS origin（与主人授权卡 `extra` 分离）。
+    /// 须同时满足 `declared` 与 `granted` 均开启 `network.request_origin` 且 origin 通过 `fetch::validOrigin` 校验，
+    /// 只能绑定一次，不持久、不跨调用；仅放行无凭据、无正文的 GET/HEAD（含 FetchStream），不放行 POST 或 SocketOpen。
+    pub fn attachReadonlyRequestOrigin(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        origin: &str,
+    ) -> Self {
+        let allowed = self.readonlyRequestOrigin.is_none()
+            && declared
+                .network
+                .as_ref()
+                .is_some_and(|n| n.request_origin == Some(true))
+            && granted
+                .network
+                .as_ref()
+                .is_some_and(|n| n.request_origin == Some(true));
+        if allowed && origin.len() <= 2048 && fetch::validOrigin(origin) {
+            self.readonlyRequestOrigin = Some(origin.to_owned());
+        }
+        self
     }
 
     /// Creates an invocation with trusted workspace lease control enabled when both
@@ -527,6 +555,7 @@ impl Invocation {
                     input,
                     &self.origins,
                     self.extra.get(),
+                    self.readonlyRequestOrigin.as_ref(),
                     &self.allowedCredentials,
                     self.vault.as_ref(),
                 )
@@ -540,6 +569,7 @@ impl Invocation {
                         input,
                         &self.origins,
                         self.extra.get(),
+                        self.readonlyRequestOrigin.as_ref(),
                         &self.allowedCredentials,
                         self.vault.as_ref(),
                     )
