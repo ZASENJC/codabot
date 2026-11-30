@@ -80,6 +80,8 @@ struct Target {
     version: String,
     hash: String,
     tar_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout_version: Option<u32>,
     update_available: bool,
     update_ready: bool,
 }
