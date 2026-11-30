@@ -52,11 +52,13 @@ fn main() {
         String::from_utf8_lossy(&canvas.stderr)
     );
     fs::write(out.join("canvasOperations.json"), canvas.stdout).expect("写入工作台操作声明失败");
-    println!(
-        "cargo:rerun-if-changed={}",
-        root.join("packages/tools/mediaGeneration/src/runtime.ts")
-            .display()
-    );
+    for watch in [
+        "packages/tools/mediaGeneration/src/runtime.ts",
+        "packages/media/src/validation.ts",
+        "packages/music/src",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(watch).display());
+    }
     let media = Command::new("bun")
         .current_dir(root.join("packages/tools/mediaGeneration"))
         .args([
@@ -71,16 +73,18 @@ fn main() {
         String::from_utf8_lossy(&media.stderr)
     );
     fs::write(out.join("mediaSchemas.json"), media.stdout).expect("写入媒体工具声明失败");
-    println!(
-        "cargo:rerun-if-changed={}",
-        root.join("apps/desktop/server/src/utils/mcp/operations.ts")
-            .display()
-    );
+    for watch in [
+        "apps/desktop/server/src/utils/mcp/operationSpecs.ts",
+        "packages/contracts/src",
+        "packages/toolsScaffold/src",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(watch).display());
+    }
     let ops = Command::new("bun")
         .current_dir(root.join("apps/desktop/server"))
         .args([
             "-e",
-            "import { z } from 'zod'; import { appOperations } from './src/utils/mcp/operations.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
+            "import { z } from 'zod'; import { appOperations } from './src/utils/mcp/operationSpecs.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
         ])
         .output()
         .expect("需要 Bun 构建应用操作声明");

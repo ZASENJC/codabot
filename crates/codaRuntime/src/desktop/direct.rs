@@ -142,22 +142,23 @@ impl Execution {
         )?;
         out.emit(tool("running", details.to_string())).await?;
         let outcome = if self.host.pageControl.is_some() {
-            let dispatch = self.host.dispatch().context("对话调度器不可用");
-            match dispatch {
+            let setup = (|| -> anyhow::Result<_> {
+                let dispatch = self.host.dispatch().context("对话调度器不可用")?;
+                let cloudRelay = match &req.context.source {
+                    RequestSource::Relay(identity) => {
+                        let (tenant, userId) = identity.split_once(':').context("接力身份无效")?;
+                        Some(crate::registry::collab::CollabCloudRelay {
+                            tenant: tenant.to_owned(),
+                            userId: userId.to_owned(),
+                        })
+                    }
+                    _ => None,
+                };
+                Ok((dispatch, cloudRelay))
+            })();
+            match setup {
                 Err(e) => Err(e),
-                Ok(dispatch) => {
-                    let cloudRelay = match &req.context.source {
-                        RequestSource::Relay(identity) => {
-                            let Some((tenant, userId)) = identity.split_once(':') else {
-                                return Err(TurnError::bad("接力身份无效"));
-                            };
-                            Some(crate::registry::collab::CollabCloudRelay {
-                                tenant: tenant.to_owned(),
-                                userId: userId.to_owned(),
-                            })
-                        }
-                        _ => None,
-                    };
+                Ok((dispatch, cloudRelay)) => {
                     let modelId = req
                         .input
                         .modelId

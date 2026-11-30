@@ -72,14 +72,26 @@ fn isProtectedEntry(root: &Path, target: &Path) -> bool {
         return false;
     };
     let s = rel.to_string_lossy().replace('\\', "/").to_lowercase();
-    s.is_empty()
-        || s == ".coda.json"
-        || s == "bots.json"
-        || s == ".agent"
-        || s.starts_with(".agent/")
+    if s.is_empty() {
+        return true;
+    }
+    s.split('/').any(|seg| matches!(seg, ".coda.json" | "bots.json" | ".agent"))
 }
 
-fn copyRecursiveNoOverwrite(src: &Path, dst: &Path, count: &mut usize) -> Result<()> {
+fn copyRecursiveNoOverwrite(
+    sourceRoot: &Path,
+    targetRoot: &Path,
+    home: &Path,
+    src: &Path,
+    dst: &Path,
+    count: &mut usize,
+) -> Result<()> {
+    if isProtectedEntry(sourceRoot, src) || isProtectedEntry(home, src) {
+        bail!("不能复制受保护的内部文件");
+    }
+    if isProtectedEntry(targetRoot, dst) || isProtectedEntry(home, dst) {
+        bail!("不能写入受保护的内部路径");
+    }
     let meta = fs::symlink_metadata(src).context("找不到源文件")?;
     if meta.file_type().is_symlink() {
         bail!("不支持复制符号链接");
@@ -111,7 +123,14 @@ fn copyRecursiveNoOverwrite(src: &Path, dst: &Path, count: &mut usize) -> Result
         fs::create_dir(dst).context("目标目录已存在或无法创建")?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
-            copyRecursiveNoOverwrite(&entry.path(), &dst.join(entry.file_name()), count)?;
+            copyRecursiveNoOverwrite(
+                sourceRoot,
+                targetRoot,
+                home,
+                &entry.path(),
+                &dst.join(entry.file_name()),
+                count,
+            )?;
         }
         return Ok(());
     }
@@ -258,15 +277,22 @@ pub(super) async fn execCopyBotFile(ctx: &CollabContext, args: &Value) -> Result
             )
             .map_err(|e| anyhow!("{e}"))?;
 
+        let realHome = dunce::canonicalize(&home).unwrap_or_else(|_| home.clone());
         let mut copied = 0usize;
-        copyRecursiveNoOverwrite(&source, &destination, &mut copied)?;
+        copyRecursiveNoOverwrite(
+            &realSourceRoot,
+            &realTargetRoot,
+            &realHome,
+            &source,
+            &destination,
+            &mut copied,
+        )?;
 
         let relSource = source
             .strip_prefix(&realSourceRoot)
             .unwrap_or(&source)
             .to_string_lossy()
             .replace('\\', "/");
-        let realHome = dunce::canonicalize(&home).unwrap_or(home);
         let relTarget = destination
             .strip_prefix(&realHome)
             .map(|p| p.to_string_lossy().replace('\\', "/"))
