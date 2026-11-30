@@ -98,13 +98,8 @@ if (isLinux) {
     await $`${process.execPath} run ${script}`.cwd(projectDir);
   }
 }
-const modulesOutput = resolve(projectDir, "build/modules");
-mkdirSync(modulesOutput, { recursive: true });
-if (existsSync(resolve(projectDir, "packages/dshHarness/package.json"))) {
-  await $`${process.execPath} run --cwd packages/dshHarness build`.cwd(projectDir);
-} else {
-  rmSync(resolve(modulesOutput, "deepseekHarness.module.js"), { force: true });
-}
+// DSH 后端已常驻 Rust 宿主，桌面端不再构建或打入旧版 deepseekHarness.module.js。
+rmSync(resolve(projectDir, "build/modules/deepseekHarness.module.js"), { force: true });
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
 await $`${process.execPath} run --cwd packages/mcp build`.cwd(projectDir);
 await copyImageRuntime(resolve(projectDir, "build/desktop"), resolve(projectDir, "build/desktop/photon"));

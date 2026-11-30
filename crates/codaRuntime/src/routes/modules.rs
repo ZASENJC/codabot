@@ -93,12 +93,38 @@ impl ControlRoutes {
         body: Body,
         caller: &Caller,
     ) -> Result<Out, Fail> {
-        let runtime = self.control.modules().ok_or_else(unavailable)?;
         match op {
             Op::List => {
                 guard(caller, false)?;
-                let list = runtime.list().await?;
-                Ok(Out::Data(list))
+                let mut entries: Vec<Value> = Vec::new();
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                let hasNativeDsh = if let Some(dsh) = self.control.dshHarness() {
+                    if let Ok(Some(entry)) = dsh.listEntry() {
+                        entries.push(entry);
+                    }
+                    true
+                } else {
+                    false
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+                let hasNativeDsh = false;
+
+                if let Some(runtime) = self.control.modules() {
+                    let list = runtime.list().await?;
+                    if let Some(arr) = list.as_array() {
+                        for item in arr {
+                            let isDsh = item.get("id").and_then(Value::as_str)
+                                == Some("deepseekHarness");
+                            if hasNativeDsh && isDsh {
+                                continue;
+                            }
+                            entries.push(item.clone());
+                        }
+                    }
+                } else if !hasNativeDsh {
+                    return Err(unavailable());
+                }
+                Ok(Out::Data(Value::Array(entries)))
             }
             Op::Run => {
                 guard(caller, false)?;
@@ -126,13 +152,34 @@ impl ControlRoutes {
                     return Err(invalidField("action"));
                 };
                 let input = map.remove("input");
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                if name == crate::dshHarness::moduleName
+                    && let Some(dsh) = self.control.dshHarness()
+                {
+                    let result = dsh.run(&action, input).await?;
+                    return Ok(Out::Data(result));
+                }
+                let runtime = self.control.modules().ok_or_else(unavailable)?;
                 let result = runtime.run(&name, &action, input).await?;
                 Ok(Out::Data(result))
             }
             Op::View => {
                 guard(caller, true)?;
                 let name = queryName(parts)?;
-                let html = runtime.view(&name).await?;
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                let html = if name == crate::dshHarness::moduleName
+                    && let Some(dsh) = self.control.dshHarness()
+                {
+                    dsh.view().await?
+                } else {
+                    let runtime = self.control.modules().ok_or_else(unavailable)?;
+                    runtime.view(&name).await?
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+                let html = {
+                    let runtime = self.control.modules().ok_or_else(unavailable)?;
+                    runtime.view(&name).await?
+                };
                 let mut resp = Response::new(Body::from(html));
                 *resp.status_mut() = StatusCode::OK;
                 let headers = resp.headers_mut();
