@@ -32,6 +32,7 @@ import {
   lanProxySecretHeader,
   lanTagDeviceHeader,
   requireLanTlsAuthority,
+  setLanTlsNativeLinkOwned,
 } from "./lanTlsAuthority";
 
 export { isCloudRelayActive, isValidDeviceUuid, runInCloudRelayContext };
@@ -41,6 +42,7 @@ let nativeLinkManaged = false;
 
 export function setNativeLinkManaged(enabled: boolean) {
   nativeLinkManaged = enabled;
+  setLanTlsNativeLinkOwned(enabled);
   setCloudRelayNativeManaged(enabled);
 }
 

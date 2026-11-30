@@ -143,8 +143,9 @@ pub fn devicePolicy(
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         && pluginPrefixes.iter().any(|p| matches(&path, p));
     let globalAsset = path == "/api/agent/mentionsource"
-        && url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-            .any(|(k, v)| k == "operation" && matches!(&*v, "assets" | "selectAsset"));
+        && url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()).any(|(k, v)| {
+            matches!(&*k, "operation" | "operation[]") && matches!(&*v, "assets" | "selectAsset")
+        });
     if write
         || globalAsset
         || botConfig.iter().any(|p| matches(&path, p))

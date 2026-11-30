@@ -1,8 +1,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::{group::Group, layout::Layout, native::Native, window};
 use coda_core::{
-    desktopAccount::{RelayAgent, proxy as accountProxy},
-    lanTls::{self as lanTls, LanTlsManager},
+    desktopAccount::proxy as accountProxy,
     lease::{LeaseOutcome, Leases},
     offlineProviders::OfflineProviderProxy,
     storage::StorageError,
@@ -294,45 +293,22 @@ impl Backend {
             .clone()
             .ok_or_else(|| io::Error::other("桌面权威未启动"))?;
         let mcpSwitched = native.mcpClients.is_some();
-        let nativeLinkEnabled = native.mobileLink.is_some();
         let registrySwitched = native.nativeRegistry;
         let nativeBotEnabled = native.nativeBot;
         let nativePluginsEnabled = native.plugins.is_some();
         let internalAuthToken = generateInternalAuthToken()?;
         let relayControlToken = generateInternalAuthToken()?;
         *native.relayControl.write() = Some(zeroize::Zeroizing::new(relayControlToken.clone()));
-        let (roots, injectBotHome, isolatedVaultProfile) = layout.resolve_data_roots()?;
-        let accountBundle = native.account.clone().map(|a| {
-            let relay = if nativeLinkEnabled {
-                None
-            } else {
-                let agent = RelayAgent::new(a.clone());
-                *native.relayAgent.lock() = Some(agent.clone());
-                Some(agent)
-            };
-            (a, relay)
-        });
-        let accountEnabled = accountBundle.is_some();
-
-        let lanTlsManager = if nativeLinkEnabled {
-            None
-        } else {
-            let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
-                .map_err(|err| {
-                    io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code()))
-                })?;
-            Some(Arc::new(LanTlsManager::new(
-                roots.data.clone(),
-                lanTlsProfile,
-            )))
-        };
+        let (roots, injectBotHome, _isolatedVaultProfile) = layout.resolve_data_roots()?;
+        // N4-I：桌面缺省由 Rust NativeLink 持有唯一的 LanTlsManager 与 RelayAgent，不再向 Bun 暴露 `/_control/lanTls/*` 或 `/_control/relay/*`。
+        let accountAuthority = native.account.clone();
+        let accountEnabled = accountAuthority.is_some();
 
         let fileQueueOwner = uuid::Uuid::new_v4().simple().to_string();
         let mountOwner = fileQueueOwner.clone();
-        let mountBundle = accountBundle.clone();
+        let mountAccount = accountAuthority.clone();
         let kernel = crate::kernel::Generation::default();
         let mountKernel = kernel.clone();
-        let mountLanTls = lanTlsManager.clone();
         let legacyTool = self.toolBridge.open();
         let bridge = self.toolBridge.clone();
         let id = legacyTool.id().to_owned();
@@ -343,17 +319,8 @@ impl Backend {
                     mountOwner,
                     proxyToken.as_str().to_owned(),
                 ));
-                let router = if let Some(lanTlsMgr) = mountLanTls {
-                    router.merge(lanTls::router(lanTlsMgr, proxyToken.clone()))
-                } else {
-                    router
-                };
-                let router = if let Some((authority, relayAgent)) = mountBundle {
-                    router.merge(accountProxy::router(
-                        authority,
-                        relayAgent,
-                        proxyToken.clone(),
-                    ))
+                let router = if let Some(authority) = mountAccount {
+                    router.merge(accountProxy::router(authority, None, proxyToken.clone()))
                 } else {
                     router
                 };
@@ -383,16 +350,12 @@ impl Backend {
 
         let proxyUrl = proxy.baseUrl();
         let proxyToken = proxy.proxyToken().to_owned();
-        let (accountAuthority, relayAgent) = match accountBundle {
-            Some((authority, agent)) => (Some(authority), agent),
-            None => (None, None),
-        };
         let mut genResources = GenerationResources::new(
             proxy,
             fileQueueOwner,
             accountAuthority,
-            relayAgent,
-            lanTlsManager,
+            None,
+            None,
         );
         let sidecarLeases = genResources.sidecarLeases();
 
@@ -419,10 +382,6 @@ impl Backend {
             .env(
                 coda_runtime::mcpClient::switchVariable,
                 if mcpSwitched { "1" } else { "0" },
-            )
-            .env(
-                coda_runtime::routes::mobileLink::switchVariable,
-                if nativeLinkEnabled { "1" } else { "0" },
             )
             .env(
                 coda_runtime::registry::switchVariable,
@@ -473,9 +432,9 @@ impl Backend {
             "fileQueue": 1,
             "providerVault": 1,
             "accountVault": if accountEnabled { 1 } else { 0 },
-            "relayAgent": if accountEnabled && !nativeLinkEnabled { 1 } else { 0 },
-            "lanTls": if nativeLinkEnabled { 0 } else { 1 },
-            "nativeLink": if nativeLinkEnabled { 1 } else { 0 },
+            "relayAgent": 0,
+            "lanTls": 0,
+            "nativeLink": 1,
             "nativeMedia": 1,
             "nativeBot": if nativeBotEnabled { 1 } else { 0 },
             "nativePlugins": if nativePluginsEnabled { 1 } else { 0 },
