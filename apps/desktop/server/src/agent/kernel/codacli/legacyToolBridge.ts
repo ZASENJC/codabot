@@ -21,7 +21,7 @@ const bridgeExcluded = new Set(["read", "write", "edit", "ls", "grep", "glob", "
   "loadTools", "runAgent", "runTeam", "subAgent", "delegate", "messageBot", "postToGroup"]);
 const nativeRegistryExcluded = new Set([
   "runtimeInfo", "workspaceFiles", "switchPanel", "getDocument", "openDocument", "writeDocument",
-  "listProjects", "openInHarness", "workbench",
+  "listProjects", "openInHarness", "workbench", "listAppOperations", "appOperation",
 ]);
 const chunkThreshold = 3 * 1024 * 1024;
 const chunkBytes = 2 * 1024 * 1024;
