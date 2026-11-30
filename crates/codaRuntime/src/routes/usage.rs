@@ -88,13 +88,22 @@ fn loadLedgerSync(dataDir: &Path) -> Result<Ledger, Fail> {
     let raw = match fs::read_to_string(&path) {
         Ok(s) => s,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Ledger::default()),
-        Err(_) => return Err(TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "读取每日用量账本失败").into()),
+        Err(_) => {
+            return Err(
+                TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "服务暂时不可用，请稍后再试")
+                    .into(),
+            );
+        }
     };
-    let parsed: Ledger = serde_json::from_str(&raw)
-        .map_err(|_| TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "每日用量账本格式无效"))?;
+    let parsed: Ledger = serde_json::from_str(&raw).map_err(|_| {
+        TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "服务暂时不可用，请稍后再试")
+    })?;
     for (day, entries) in &parsed.days {
         if !datePattern.is_match(day) || entries.values().any(|e| !validEntry(e)) {
-            return Err(TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "每日用量账本格式无效").into());
+            return Err(
+                TurnError::new(StatusCode::INTERNAL_SERVER_ERROR, "服务暂时不可用，请稍后再试")
+                    .into(),
+            );
         }
     }
     Ok(parsed)

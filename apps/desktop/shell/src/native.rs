@@ -69,8 +69,6 @@ pub struct Native {
     pub routes: Arc<NativeDispatch>,
     /// 账号、供应商、接力控制与工作区占用的原生入口，包在对话分派外面。
     pub control: Arc<ControlRoutes>,
-    /// 当前代 Bun 的接力代理；账号变化时由原生路由通知它重新核验。
-    pub relayAgent: Arc<parking_lot::Mutex<Option<Arc<RelayAgent>>>>,
     /// 当前代 Bun 接力控制入口的专用令牌。
     pub relayControl: RelayControlToken,
     pub device: Arc<RwLock<ExecutionDevice>>,
@@ -86,12 +84,11 @@ pub struct Native {
     pub modules: Option<Arc<ModuleRuntime>>,
     /// N3-A / N4-H2：外部 MCP 客户端（桌面缺省装配）。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
-    /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
+    /// N4-I：桌面缺省由 Rust 单一 owner 持有配对、接力与 LAN TLS 数据面（跨 Bun 重启存活）。
     pub mobileLink: Option<Arc<NativeLink>>,
     /// N3-C / N3-D：原生页面控制与对外 MCP 来源共享实例（桌面缺省装配）。
     pub pageControl: Option<Arc<coda_runtime::registry::control::PageControl>>,
-    /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
-    pub nativeMedia: bool,
+    /// N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由、插件 MediaTasks 15 动作及唯一 `.coda/tasks.json` 写者。
     pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
     /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
     pub nativeBot: bool,
@@ -740,48 +737,33 @@ impl Native {
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
         let upstream = Arc::new(std::sync::OnceLock::new());
         let relayControl = RelayControlToken::default();
-        // N4-I 开发期开关：缺省配对、接力与 LAN TLS 数据面仍走现行路径，正式版忽略该环境变量。
-        let nativeLinkEnabled = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::mobileLink::switchVariable)
-                .is_ok_and(|value| value == "1");
-        let mobileLink = if nativeLinkEnabled {
-            let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
-                .map_err(|err| {
-                    io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code()))
-                })?;
-            let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
-            let hostRelayAgent = account.clone().map(|a| {
-                let agent = RelayAgent::new(a);
-                *relayAgent.lock() = Some(agent.clone());
-                agent
-            });
-            Some(NativeLink::new(NativeLinkConfig {
-                dataDir: roots.data.clone(),
-                appVersion,
-                settings: settings.clone(),
-                account: account.clone(),
-                lanTls: lanTlsManager,
-                relayAgent: hostRelayAgent,
-                upstream: upstream.clone(),
-                device: device.clone(),
-                staticRoot: assets.join("web"),
-            }))
-        } else {
-            None
-        };
-        // N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量原生路由与 15 个插件 MediaTasks 动作；
-        // 正式版忽略该环境变量。
-        let nativeMedia = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::ai::switchVariable)
-                .is_ok_and(|value| value == "1");
+        // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（跨 Bun 重启存活），Bun 侧路径仅为 Android 保留。
+        let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
+            .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
+        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
+        let hostRelayAgent = account.clone().map(|a| {
+            let agent = RelayAgent::new(a);
+            *relayAgent.lock() = Some(agent.clone());
+            agent
+        });
+        let mobileLink = Some(NativeLink::new(NativeLinkConfig {
+            dataDir: roots.data.clone(),
+            appVersion,
+            settings: settings.clone(),
+            account: account.clone(),
+            lanTls: lanTlsManager,
+            relayAgent: hostRelayAgent,
+            upstream: upstream.clone(),
+            device: device.clone(),
+            staticRoot: assets.join("web"),
+        }));
+        // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
         // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
         let nativeBot = true;
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
-        if nativeMedia {
-            coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
-        }
+        coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -789,7 +771,6 @@ impl Native {
             providers.clone(),
             model,
             mediaEngine,
-            nativeMedia,
             Arc::new(NativeShell {
                 app: app.clone(),
                 relay: relayAgent.clone(),
@@ -826,15 +807,9 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
-        // N4-G3 开发期开关：设 `CODA_N4_NATIVE_TEAMS=1` 时整体接管 19 条团队、A2A 与技能路由；正式版忽略。
-        let nativeTeams = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::teams::switchVariable)
-                .is_ok_and(|value| value == "1");
-        if nativeTeams {
-            settings.enableNativeTeams();
-        }
+        // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由并锁定 `disabledSkills`/`a2a`/`remoteConnections` 单一写者。
+        settings.enableNativeTeams();
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
-            enabled: nativeTeams,
             bundleTools: Some(assets.join("tools")),
             protectedRoots: protected,
             vaultProfile: if cfg!(debug_assertions) {
@@ -934,7 +909,6 @@ impl Native {
         Ok(Self {
             routes,
             control,
-            relayAgent,
             relayControl,
             device,
             settings,
@@ -948,7 +922,6 @@ impl Native {
             modules,
             mobileLink,
             pageControl,
-            nativeMedia,
             mediaService,
             nativeBot,
             botScheduler,
@@ -983,6 +956,7 @@ impl Native {
             .route("/_control/native/switching", post(switching))
             .route("/_control/native/execute/{*path}", any(execute))
             .route("/_control/native/media", post(nativeMediaCall))
+            .route("/_control/native/a2a/verify", post(nativeA2aVerify))
             .route("/_control/native/pageControl", post(nativePageControlCall))
             .route("/_control/native/bot", post(nativeBotCall))
             .route("/_control/native/plugin/manage", post(nativePluginManageCall))
@@ -1074,14 +1048,48 @@ struct NativeMediaInput {
     args: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Bun 侧 Coda/Work 媒体工具在 `CODA_N4_NATIVE_MEDIA=1` 开启时的唯一写者入口，确保 `.coda/tasks.json` 只由 Rust 引擎维护。
+/// 桌面端 Bun 侧媒体工具的唯一写者入口：重核工作区与配对头像目录边界后统一交由 Rust `MediaTaskEngine`，确保 `.coda/tasks.json` 单一写者。
 async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMediaInput>) -> Response {
-    if !s.native.nativeMedia {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     if *s.native.device.read() != ExecutionDevice::Local {
         return StatusCode::CONFLICT.into_response();
     }
+    let control = s.native.control.control().clone();
+    let rawDir = input.directory.clone();
+    let restricted = input.restricted;
+    let isOwner = input.isOwner;
+    let resolvedDir = match tokio::task::spawn_blocking(move || {
+        control.resolveMediaDirectory(&rawDir, restricted, isOwner)
+    })
+    .await
+    {
+        Ok(Ok(dir)) => dir.to_string_lossy().into_owned(),
+        Ok(Err(err)) => {
+            let status = err.status.as_u16();
+            let code = match status {
+                400 => "INVALID_INPUT",
+                403 => "FORBIDDEN",
+                404 => "NOT_FOUND",
+                409 => "CONFLICT",
+                _ => "SERVICE_UNAVAILABLE",
+            };
+            return Json(serde_json::json!({
+                "ok": false,
+                "status": status,
+                "code": code,
+                "message": err.message,
+            }))
+            .into_response();
+        }
+        Err(_) => {
+            return Json(serde_json::json!({
+                "ok": false,
+                "status": 503,
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "服务暂时不可用，请稍后再试",
+            }))
+            .into_response();
+        }
+    };
     let requestId = input
         .args
         .get("requestId")
@@ -1091,7 +1099,7 @@ async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMedia
         .native
         .mediaService
         .callFromBun(
-            &input.directory,
+            &resolvedDir,
             input.restricted,
             input.isOwner,
             &input.action,
@@ -1114,6 +1122,39 @@ async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMedia
             }
             Json(body).into_response()
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeA2aVerifyInput {
+    bearer: String,
+}
+
+/// 供桌面端 Bun `/a2a` 入站路由核验 Bearer 令牌：仅在 Rust 侧调用 OS 钥匙串常量时间比对，
+/// 存储的 A2A 明文凭据绝不进入 Bun 或日志，成功时只回传 SHA-256 `userId`。
+async fn nativeA2aVerify(
+    State(s): State<Private>,
+    Json(input): Json<NativeA2aVerifyInput>,
+) -> Response {
+    if *s.native.device.read() != ExecutionDevice::Local {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let vaultProfile = s.native.control.control().vaultProfile().to_owned();
+    match coda_runtime::routes::teams::verifyIncomingA2aBearer(
+        &s.native.settings,
+        &vaultProfile,
+        &input.bearer,
+    )
+    .await
+    {
+        Ok(Some(userId)) => Json(serde_json::json!({ "ok": true, "userId": userId })).into_response(),
+        Ok(None) => Json(serde_json::json!({ "ok": false })).into_response(),
+        Err(message) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "message": message })),
+        )
+            .into_response(),
     }
 }
 

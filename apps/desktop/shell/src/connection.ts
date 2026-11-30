@@ -8,6 +8,7 @@ import type { Server } from "node:http";
 import { createRemoteConnection } from "@coda/server/remoteConnection";
 import {
   getMobileLinkStatus,
+  isNativeLinkManaged,
   isValidDeviceUuid,
   markCloudRelayRequest,
   markPairedDeviceRequest,
@@ -94,8 +95,10 @@ export default async function createDesktopConnection(app: express.Express, dire
           return void res.sendStatus(403);
         }
         delete req.headers["x-coda-internal-auth"];
-        if (typeof rawTrustedSource === "string") trustedSource = rawTrustedSource;
-        if (typeof rawTrustedScope === "string") trustedScope = rawTrustedScope;
+        if (isNativeLinkManaged()) {
+          if (typeof rawTrustedSource === "string") trustedSource = rawTrustedSource;
+          if (typeof rawTrustedScope === "string") trustedScope = rawTrustedScope;
+        }
       }
       const localSocket = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
       const source = req.get("origin");
