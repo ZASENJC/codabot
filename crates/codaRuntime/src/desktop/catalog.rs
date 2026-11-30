@@ -370,6 +370,29 @@ async fn assemble(
             &mut metadata,
         )?;
     }
+    if discovered.nativeMedia
+        && input.profile.hasWorkspace()
+        && let Some(tasks) = crate::media::defaultNativeMedia()
+    {
+        let perms = crate::registry::media::MediaPermissions::fromConf(&conf);
+        let descriptors = crate::registry::media::mediaDescriptors(perms);
+        if !descriptors.is_empty() {
+            native(
+                &mut discovered.catalog,
+                Source::Plugin("mediaGeneration".into()),
+                descriptors,
+                Arc::new(crate::registry::media::NativeMediaExecutor {
+                    tasks,
+                    workspace: workspace.clone(),
+                    restricted: input.profile.restricted(),
+                    isOwner: !input.profile.restricted() && input.profile.sender().owner,
+                    perms,
+                }),
+                &mut executors,
+                &mut metadata,
+            )?;
+        }
+    }
     if nativeRegistry && single.is_none() && !input.profile.chatOnly() {
         native(
             &mut discovered.catalog,
