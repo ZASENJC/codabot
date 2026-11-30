@@ -7,7 +7,7 @@
 //! - 断流只查询原任务状态不重发消息；取消时向远端确认取消，防止副作用重复执行。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::a2a::{fetchRemoteAgentCard, validatePublicHttpsUrl};
+use super::a2a::{fetchRemoteAgentCard, remoteMigrateLock, validatePublicHttpsUrl};
 use crate::{
     delegation::remote::RemoteTask,
     routes::{
@@ -27,8 +27,10 @@ use zeroize::Zeroizing;
 
 const rpcTimeout: Duration = Duration::from_secs(120);
 const recoveryTimeout: Duration = Duration::from_secs(15);
+const sseIdleTimeout: Duration = Duration::from_secs(120);
 const maxResponseBytes: usize = 4 * 1024 * 1024;
 const maxSseLineBytes: usize = 4 * 1024 * 1024;
+const maxSseEventBytes: usize = 4 * 1024 * 1024;
 const maxResultChars: usize = 16_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,7 +96,23 @@ fn loadOrMigrateRemoteSecret(
             .map_err(|_| anyhow!("无法从系统安全存储读取远端团队凭证"))?;
         return Ok(Some(secret));
     }
-    let Some(ref legacy) = record.legacyToken else {
+    if record.legacyToken.is_none() {
+        return Ok(None);
+    }
+    let _migrateGuard = remoteMigrateLock.lock();
+    let Some(fresh) = readRemoteRecord(settings, name)? else {
+        return Ok(None);
+    };
+    if let Some(ref wire) = fresh.tokenHandle {
+        let handle =
+            CredentialHandle::fromWire(wire).map_err(|_| anyhow!("远端团队凭证句柄无效"))?;
+        let vault = Vault::a2a(vaultProfile, name).map_err(|_| anyhow!("系统安全存储不可用"))?;
+        let secret = vault
+            .loadA2aSecret(&handle, cardOrigin)
+            .map_err(|_| anyhow!("无法从系统安全存储读取远端团队凭证"))?;
+        return Ok(Some(secret));
+    }
+    let Some(ref legacy) = fresh.legacyToken else {
         return Ok(None);
     };
     let vault = Vault::a2a(vaultProfile, name).map_err(|_| anyhow!("系统安全存储不可用"))?;
@@ -102,22 +120,41 @@ fn loadOrMigrateRemoteSecret(
         .bindA2aSecret(cardOrigin, legacy.as_str())
         .map_err(|_| anyhow!("无法将远端团队凭证迁入系统安全存储"))?;
     let wire = handle.toWire();
+    let mut written = false;
     let updateRes = settings.update(|map| {
         if let Some(obj) = map
             .get_mut("remoteConnections")
             .and_then(Value::as_object_mut)
             .and_then(|remotes| remotes.get_mut(name))
             .and_then(Value::as_object_mut)
+            && obj
+                .get("tokenHandle")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
         {
             obj.remove("token");
             obj.insert("tokenHandle".into(), Value::String(wire.clone()));
             obj.insert("hasToken".into(), Value::Bool(true));
+            written = true;
         }
         Ok(())
     });
     if let Err(err) = updateRes {
         let _ = vault.removeA2aSecret(&handle);
         bail!("保存迁移后的远端团队凭证失败：{}", err.message);
+    }
+    if !written {
+        let _ = vault.removeA2aSecret(&handle);
+        if let Some(latest) = readRemoteRecord(settings, name)?
+            && let Some(ref latestWire) = latest.tokenHandle
+        {
+            let latestHandle = CredentialHandle::fromWire(latestWire)
+                .map_err(|_| anyhow!("远端团队凭证句柄无效"))?;
+            let secret = vault
+                .loadA2aSecret(&latestHandle, cardOrigin)
+                .map_err(|_| anyhow!("无法从系统安全存储读取远端团队凭证"))?;
+            return Ok(Some(secret));
+        }
     }
     Ok(Some(legacy.clone()))
 }
@@ -457,7 +494,11 @@ fn attachAuth(
     Ok(req)
 }
 
-async fn readBoundedBody(mut resp: reqwest::Response, timeoutDur: Duration) -> Result<Vec<u8>> {
+async fn readBoundedBody(
+    mut resp: reqwest::Response,
+    timeoutDur: Duration,
+    cancel: Option<&CancellationToken>,
+) -> Result<Vec<u8>> {
     if resp.status().is_redirection() {
         bail!("远端团队请求不允许重定向");
     }
@@ -472,11 +513,21 @@ async fn readBoundedBody(mut resp: reqwest::Response, timeoutDur: Duration) -> R
     }
     tokio::time::timeout(timeoutDur, async {
         let mut out = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|_| anyhow!("读取远端团队响应失败"))?
-        {
+        loop {
+            let chunk = if let Some(tok) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = tok.cancelled() => bail!("任务已取消"),
+                    c = resp.chunk() => c.map_err(|_| anyhow!("读取远端团队响应失败"))?,
+                }
+            } else {
+                resp.chunk()
+                    .await
+                    .map_err(|_| anyhow!("读取远端团队响应失败"))?
+            };
+            let Some(chunk) = chunk else {
+                break;
+            };
             if out.len() + chunk.len() > maxResponseBytes {
                 bail!("远端团队响应超过 4 MB 上限");
             }
@@ -565,7 +616,7 @@ async fn sendJsonCall(
             .map_err(|_| anyhow!("连接远端团队失败"))?
     };
 
-    let bytes = readBoundedBody(resp, timeoutDur).await?;
+    let bytes = readBoundedBody(resp, timeoutDur, cancel).await?;
     let parsed: Value =
         serde_json::from_slice(&bytes).map_err(|_| anyhow!("远端团队响应不是有效 JSON"))?;
     match kind {
@@ -637,7 +688,7 @@ async fn sendStreamCall(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
     if !isSse {
-        let bytes = readBoundedBody(resp, rpcTimeout).await?;
+        let bytes = readBoundedBody(resp, rpcTimeout, Some(cancel)).await?;
         let parsed: Value =
             serde_json::from_slice(&bytes).map_err(|_| anyhow!("远端团队响应不是有效 JSON"))?;
         let payload = match kind {
@@ -650,13 +701,19 @@ async fn sendStreamCall(
 
     let mut pending = Vec::<u8>::new();
     let mut dataLines = Vec::<String>::new();
+    let mut eventBytes: usize = 0;
 
-    let flushEvent = |lines: &mut Vec<String>, acc: &mut RemoteAccumulator| -> Result<()> {
+    let flushEvent = |lines: &mut Vec<String>,
+                      bytesCounter: &mut usize,
+                      acc: &mut RemoteAccumulator|
+     -> Result<()> {
         if lines.is_empty() {
+            *bytesCounter = 0;
             return Ok(());
         }
         let joined = lines.join("\n");
         lines.clear();
+        *bytesCounter = 0;
         let trimmed = joined.trim();
         if trimmed.is_empty() {
             return Ok(());
@@ -674,7 +731,10 @@ async fn sendStreamCall(
         let chunk = tokio::select! {
             biased;
             _ = cancel.cancelled() => bail!("任务已取消"),
-            next = resp.chunk() => next.map_err(|_| anyhow!("远端流式连接中断"))?,
+            next = tokio::time::timeout(sseIdleTimeout, resp.chunk()) => {
+                next.map_err(|_| anyhow!("远端流式响应空闲超时"))?
+                    .map_err(|_| anyhow!("远端流式连接中断"))?
+            }
         };
         let Some(chunk) = chunk else {
             break;
@@ -691,9 +751,14 @@ async fn sendStreamCall(
             let line = String::from_utf8(lineBytes)
                 .map_err(|_| anyhow!("远端 SSE 包含无效 UTF-8"))?;
             if line.is_empty() {
-                flushEvent(&mut dataLines, acc)?;
+                flushEvent(&mut dataLines, &mut eventBytes, acc)?;
             } else if let Some(rest) = line.strip_prefix("data:") {
-                dataLines.push(rest.trim_start().to_owned());
+                let data = rest.trim_start();
+                eventBytes = eventBytes.saturating_add(data.len().saturating_add(1));
+                if eventBytes > maxSseEventBytes {
+                    bail!("远端 SSE 单事件体积超过 4 MB 上限");
+                }
+                dataLines.push(data.to_owned());
             }
         }
     }
@@ -701,10 +766,15 @@ async fn sendStreamCall(
         let line = String::from_utf8(std::mem::take(&mut pending))
             .map_err(|_| anyhow!("远端 SSE 包含无效 UTF-8"))?;
         if let Some(rest) = line.strip_prefix("data:") {
-            dataLines.push(rest.trim_start().to_owned());
+            let data = rest.trim_start();
+            eventBytes = eventBytes.saturating_add(data.len().saturating_add(1));
+            if eventBytes > maxSseEventBytes {
+                bail!("远端 SSE 单事件体积超过 4 MB 上限");
+            }
+            dataLines.push(data.to_owned());
         }
     }
-    flushEvent(&mut dataLines, acc)?;
+    flushEvent(&mut dataLines, &mut eventBytes, acc)?;
     Ok(())
 }
 

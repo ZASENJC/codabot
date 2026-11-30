@@ -39,6 +39,7 @@ const thinkingLevels: &[&str] = &[
 ];
 
 static a2aSaveLock: Mutex<()> = Mutex::new(());
+pub(super) static remoteMigrateLock: Mutex<()> = Mutex::new(());
 
 fn vaultFail(err: VaultError) -> Fail {
     let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
@@ -376,24 +377,53 @@ pub async fn verifyIncomingA2aBearer(
         let vault = Vault::a2a(&profile, a2aServerScope).map_err(|_| "系统安全存储不可用".to_owned())?;
         let handle = if let Some(ref rawHandle) = stored.tokenHandle {
             CredentialHandle::fromWire(rawHandle).map_err(|_| "A2A 凭证句柄无效".to_owned())?
-        } else if let Some(ref legacy) = stored.legacyToken {
+        } else if stored.legacyToken.is_some() {
             let _saveGuard = a2aSaveLock.lock();
-            let bound = vault
-                .bindA2aSecret(a2aServerBinding, legacy)
-                .map_err(|_| "系统安全存储不可用".to_owned())?;
-            let wire = bound.toWire();
-            let migrated = settings.update(|m| {
-                if let Some(obj) = m.get_mut("a2a").and_then(Value::as_object_mut) {
-                    obj.remove("token");
-                    obj.insert("tokenHandle".into(), Value::String(wire.clone()));
-                }
-                Ok(())
-            });
-            if migrated.is_err() {
-                let _ = vault.removeA2aSecret(&bound);
-                return Err("迁移 A2A 凭证失败".to_owned());
+            // 持锁后重读设置，防止与并发 `a2a/save(rotateToken: true)` 交错将新令牌覆写回旧令牌。
+            let freshMap = settings.read().map_err(|e| e.message)?;
+            let fresh = parseStoredA2a(&freshMap);
+            if !fresh.enabled {
+                return Ok(None);
             }
-            bound
+            if let Some(ref rawHandle) = fresh.tokenHandle {
+                CredentialHandle::fromWire(rawHandle).map_err(|_| "A2A 凭证句柄无效".to_owned())?
+            } else if let Some(ref legacy) = fresh.legacyToken {
+                let bound = vault
+                    .bindA2aSecret(a2aServerBinding, legacy)
+                    .map_err(|_| "系统安全存储不可用".to_owned())?;
+                let wire = bound.toWire();
+                let mut written = false;
+                let migrated = settings.update(|m| {
+                    if let Some(obj) = m.get_mut("a2a").and_then(Value::as_object_mut)
+                        && obj
+                            .get("tokenHandle")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                    {
+                        obj.remove("token");
+                        obj.insert("tokenHandle".into(), Value::String(wire.clone()));
+                        written = true;
+                    }
+                    Ok(())
+                });
+                if migrated.is_err() || !written {
+                    let _ = vault.removeA2aSecret(&bound);
+                    if migrated.is_err() {
+                        return Err("迁移 A2A 凭证失败".to_owned());
+                    }
+                    let latestMap = settings.read().map_err(|e| e.message)?;
+                    let latest = parseStoredA2a(&latestMap);
+                    let Some(ref rawHandle) = latest.tokenHandle else {
+                        return Ok(None);
+                    };
+                    CredentialHandle::fromWire(rawHandle)
+                        .map_err(|_| "A2A 凭证句柄无效".to_owned())?
+                } else {
+                    bound
+                }
+            } else {
+                return Ok(None);
+            }
         } else {
             return Ok(None);
         };
@@ -458,6 +488,19 @@ pub(super) fn migrateLegacyRemoteTokens(
         ));
     }
     for (name, cardOrigin, legacy) in pending {
+        let _migrateGuard = remoteMigrateLock.lock();
+        let alreadyMigrated = settings.read().ok().is_some_and(|m| {
+            m.get("remoteConnections")
+                .and_then(Value::as_object)
+                .and_then(|r| r.get(&name))
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("tokenHandle"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        });
+        if alreadyMigrated {
+            continue;
+        }
         let Ok(vault) = Vault::a2a(vaultProfile, &name) else {
             continue;
         };
@@ -465,6 +508,7 @@ pub(super) fn migrateLegacyRemoteTokens(
             continue;
         };
         let wire = handle.toWire();
+        let mut written = false;
         let res = settings.update(|m| {
             if let Some(obj) = m
                 .get_mut("remoteConnections")
@@ -479,10 +523,11 @@ pub(super) fn migrateLegacyRemoteTokens(
                 obj.remove("token");
                 obj.insert("tokenHandle".into(), Value::String(wire.clone()));
                 obj.insert("hasToken".into(), Value::Bool(true));
+                written = true;
             }
             Ok(())
         });
-        if res.is_err() {
+        if res.is_err() || !written {
             let _ = vault.removeA2aSecret(&handle);
         }
     }
