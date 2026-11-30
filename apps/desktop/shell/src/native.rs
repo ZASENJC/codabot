@@ -84,6 +84,8 @@ pub struct Native {
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
     /// N2-B2 / N4-H / N2-E：受限 v2 独立模块运行时（桌面缺省启用）。
     pub modules: Option<Arc<ModuleRuntime>>,
+    /// 桌面原生 DeepSeek Harness 后端（常驻宿主，桌面缺省启用）。
+    pub dshHarness: Arc<coda_runtime::dshHarness::DshHarness>,
     /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
@@ -585,7 +587,7 @@ impl Native {
             coda_runtime::model::ModelAuthority::new(
                 a.clone(),
                 providers.clone(),
-                homes,
+                homes.clone(),
                 appVersion.clone(),
             )
         });
@@ -720,6 +722,7 @@ impl Native {
         // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`；N3-C 开启时直接用原生注册取代 `BunSource`。
         let nativeMcp = cfg!(debug_assertions)
             && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
+        let dshToolBridge = toolBridge.clone();
         let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
@@ -766,6 +769,7 @@ impl Native {
         let nativeLinkEnabled = cfg!(debug_assertions)
             && std::env::var(coda_runtime::routes::mobileLink::switchVariable)
                 .is_ok_and(|value| value == "1");
+        let dshAppVersion = appVersion.clone();
         let mobileLink = if nativeLinkEnabled {
             let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
                 .map_err(|err| {
@@ -804,6 +808,7 @@ impl Native {
         if nativeMedia {
             coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
         }
+        let dshModelAuthority = model.clone();
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -855,6 +860,7 @@ impl Native {
         if nativeTeams {
             settings.enableNativeTeams();
         }
+        let dshProtected = protected.clone();
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
             enabled: nativeTeams,
             bundleTools: Some(assets.join("tools")),
@@ -894,7 +900,7 @@ impl Native {
                 tauri::async_runtime::handle().inner(),
                 ModuleRuntimeConfig {
                     dataRoot: roots.data.clone(),
-                    builtinDir: Some(assets.join("modulesV2")),
+                    builtinDir: None,
                     profile: vaultProfile.clone(),
                     account: account.clone(),
                 },
@@ -903,6 +909,31 @@ impl Native {
             controlCore.setModules(rt.clone());
             rt
         });
+        let dshPageControl = pageControl
+            .clone()
+            .unwrap_or_else(coda_runtime::registry::control::PageControl::new);
+        let dshToolSource = coda_runtime::registry::mcpSource::NativeMcpSource::new(
+            roots.data.clone(),
+            roots.bots.clone(),
+            Some(assets.join("tools")),
+            dshProtected,
+            dshPageControl,
+            dshToolBridge,
+            plugins.clone(),
+            desktopHost.clone(),
+        );
+        let dshHarness = coda_runtime::dshHarness::DshHarness::new(
+            coda_runtime::dshHarness::DshHarnessConfig {
+                dataRoot: roots.data.clone(),
+                account: account.clone(),
+                providers: providers.clone(),
+                modelAuthority: dshModelAuthority,
+                bridgeHomes: homes,
+                appVersion: dshAppVersion,
+                toolSource: dshToolSource,
+            },
+        );
+        controlCore.setDshHarness(dshHarness.clone());
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         desktopHost.setOperationRouter(control.clone(), upstream.clone());
         if let Some(ref link) = mobileLink {
@@ -971,6 +1002,7 @@ impl Native {
             plugins,
             backgroundPlugins,
             modules,
+            dshHarness,
             mobileLink,
             nativeRegistry,
             pageControl,
