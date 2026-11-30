@@ -521,20 +521,22 @@ fn removeGroupThreadsSync(home: &Path, file: &str) -> Result<(), TurnError> {
     Ok(())
 }
 
-/// 禁用 `fishPet` 工具插件（写 `<data>/tools/fishPet.disabled`，不存在工具文件时静默忽略）。
-/// ACT: 若桌宠伴侣窗口在 Bun 中存活，Bun 侧工具生命周期监控在下次检查或伴侣退出时收尾。
+/// 禁用 `fishPet` 工具插件：桌面优先检查 `toolsV2/fishPet.tool.js` 并写 `toolsV2/fishPet.disabled`，
+/// 旧 `tools/fishPet.tool.js` 存在时兼容补写旧标记。
 fn disableFishPetMarker(dataDir: &Path) {
-    let toolsDir = dataDir.join("tools");
-    let toolFile = toolsDir.join("fishPet.tool.js");
-    if !toolFile.is_file() {
-        return;
-    }
-    let marker = toolsDir.join("fishPet.disabled");
-    if !marker.exists() {
-        let _ = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker);
+    for folder in ["toolsV2", "tools"] {
+        let dir = dataDir.join(folder);
+        let toolFile = dir.join("fishPet.tool.js");
+        if !toolFile.is_file() {
+            continue;
+        }
+        let marker = dir.join("fishPet.disabled");
+        if !marker.exists() {
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker);
+        }
     }
 }
 
@@ -545,7 +547,7 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
     let memory = control.memory.clone();
     let dataDir = control.data.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<Value, TurnError> {
+    let removed = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), TurnError> {
         let home = host.ensureBotHome()?;
         let (bot, _) = findBotSync(&host, &home, &file)?;
         if bot["isDefault"].as_bool() == Some(true) {
@@ -587,6 +589,16 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
                 )
             })?;
 
+        let sessionOwnerId = fs::read_to_string(&sessionPath)
+            .ok()
+            .and_then(|raw| raw.lines().next().map(str::to_owned))
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+            .and_then(|header| header["id"].as_str().map(str::to_owned));
+        let homeReal = dunce::canonicalize(&home)
+            .unwrap_or_else(|_| home.clone())
+            .to_string_lossy()
+            .into_owned();
+
         removeGroupThreadsSync(&home, &file)?;
         if let Err(e) = fs::remove_file(&sessionPath)
             && e.kind() != ErrorKind::NotFound
@@ -615,11 +627,30 @@ pub(super) async fn remove(control: &Control, input: &Map<String, Value>) -> Res
         if bot["preset"].as_str() == Some("fish") || !hasRemainingFish {
             disableFishPetMarker(&dataDir);
         }
-        Ok(Value::Null)
+        Ok((homeReal, sessionOwnerId))
     })
     .await
     .map_err(|_| super::super::unavailable())?
-    .map_err(Fail::from)
+    .map_err(Fail::from)?;
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let (homeReal, sessionOwnerId) = removed;
+        if let Some(ownerSessionId) = sessionOwnerId
+            && let Some(browser) = control.browser.get()
+        {
+            browser
+                .closeOwner(&crate::executors::browser::BrowserOwner {
+                    workspaceId: Some(homeReal),
+                    ownerSessionId,
+                })
+                .await;
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = removed;
+
+    Ok(Value::Null)
 }
 
 pub(super) async fn avatarSave(

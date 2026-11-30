@@ -306,6 +306,11 @@ impl ScopedFiles {
         Ok(files)
     }
 
+    /// 规范化后的根目录路径键（跨平台折叠大小写与解析祖先软链），供宿主保护清单校验复用。
+    pub fn rootKey(&self) -> &PathKey {
+        &self.rootKey
+    }
+
     fn allowWrite(&self) -> Result<(), StorageError> {
         if let Some(lease) = &self.lease {
             lease.allowWrite()?;

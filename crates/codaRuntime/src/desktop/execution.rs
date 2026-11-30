@@ -257,6 +257,7 @@ impl Execution {
         }
         let _ = childExec.inherited.set(inherited);
         let persisted = history.file().is_some();
+        let childSessionId = history.id().to_owned();
         let signals = TurnSignals {
             cancelled: child.cancel.clone(),
             ..Default::default()
@@ -301,13 +302,31 @@ impl Execution {
             }
             Ok(())
         };
-        let outcome = loop {
-            tokio::select! {v=rx.recv()=>if let Some(v)=v{receive(v)?;},result=&mut run=>break result}
-        };
-        while let Ok(v) = rx.try_recv() {
-            receive(v)?;
+        let stepResult: Result<(History, Result<()>)> = async {
+            let outcome = loop {
+                tokio::select! {
+                    v = rx.recv() => if let Some(v) = v { receive(v)?; },
+                    result = &mut run => break result,
+                }
+            };
+            while let Ok(v) = rx.try_recv() {
+                receive(v)?;
+            }
+            outcome
         }
-        let (h, result) = outcome?;
+        .await;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if !persisted
+            && let Some(browser) = self.host.browser.get()
+        {
+            browser
+                .closeOwner(&crate::executors::browser::BrowserOwner {
+                    workspaceId: Some(self.workspace.to_string_lossy().into_owned()),
+                    ownerSessionId: childSessionId,
+                })
+                .await;
+        }
+        let (h, result) = stepResult?;
         if let Err(e) = result {
             status = "error".into();
             finalText = e.to_string();

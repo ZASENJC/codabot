@@ -63,6 +63,7 @@ pub(crate) fn missingFfmpeg() -> HostFailure {
 /// 单次调用只允许一个授权根。
 struct Scope {
     root: Root,
+    roots: Arc<dyn RootResolver>,
     inputs: HashMap<String, String>,
     outputs: HashSet<String>,
 }
@@ -108,8 +109,11 @@ impl Paths for Scope {
         let relative = normalize(raw, true)?;
         self.declared(&relative)?;
         let (folder, found) = self.root.walk(&relative)?;
-        if found.is_some_and(|meta| !meta.is_dir()) {
+        if found.as_ref().is_some_and(|meta| !meta.is_dir()) {
             return Err(invalid("截图输出目录不是目录"));
+        }
+        if found.is_none() {
+            self.roots.checkWritable(&folder)?;
         }
         Ok(folder)
     }
@@ -502,6 +506,7 @@ impl NativeFfmpegBridge {
         }
         let mut scope = Scope {
             root: self.root(context, kind)?,
+            roots: self.roots.clone(),
             inputs: HashMap::new(),
             outputs: HashSet::new(),
         };
@@ -651,8 +656,12 @@ impl NativeFfmpegBridge {
             return Err(invalid("FFmpeg 没有指定输出"));
         }
         let arguments = argv::validate(&chain.arguments()?, &inputs, &outputs, &scope.root, &cwd)?;
-        // 复核通过（含符号链接）后才占用。声明顺序决定释放顺序：先清理半成品，再放开占用。
-        let _guard = lock(lockTargets(&outputs)?).await?;
+        // 复核通过（含符号链接）后校验受保护清单并占用。声明顺序决定释放顺序：先清理半成品，再放开占用。
+        let targets = lockTargets(&outputs)?;
+        for target in &targets {
+            self.roots.checkWritable(target)?;
+        }
+        let _guard = lock(targets).await?;
         let mut cleanup = Cleanup::default();
         for output in &outputs {
             cleanup.watch(Path::new(output))?;

@@ -36,7 +36,7 @@ export default async function stage(repo: string) {
   await Promise.all([
     ...(helper ? [cp(helper, resolve(assets, helperName))] : []),
     cp(process.execPath, resolve(root, "bin", process.platform === "win32" ? "bun.exe" : "bun"), { dereference: true }),
-    ...["web", "mcp", "nodes", "tools", "agents", "ext", "modules"].map(name => copy(`build/${name}`, name)),
+    ...["web", "mcp", "nodes", "tools", "toolsV2", "agents", "ext", "modules"].map(name => copy(`build/${name}`, name)),
     copy("packages/skills", "skills"), copy("packages/music/assets/lyrics", "lyrics"),
     copy("build/desktop/photon", "node_modules/@silvia-odwyer/photon-node"),
     copy("build/desktop/imageWorker.cjs", "imageWorker.cjs"),

@@ -25,6 +25,8 @@ Bun.plugin({
 });
 
 export const toolsDirectory = resolve(dirname(conf.path), "tools");
+const toolsV2Directory = resolve(dirname(conf.path), "toolsV2");
+const v1RetiredHint = "此插件使用 v1，已停用；请用插件构建器重建为 v2";
 const loadedTools = new Map<string, { plugin: ToolPlugin; revision: string }>();
 const toolLifecycles = new Map<string, AbortController>();
 const require = createRequire(import.meta.url);
@@ -115,7 +117,92 @@ export function getToolConfig(metadata: ToolMetadata): Record<string, unknown> {
   return { ...defaults, ...(Object.hasOwn(saved, metadata.name) ? saved[metadata.name] : {}) };
 }
 
+function parseV2ToolHeader(source: string, name: string): ToolMetadata {
+  const first = (source.split(/\r?\n/, 1)[0] ?? "").trim();
+  const raw = first.match(/^\/\*! codaTool:([^\r\n]*) \*\/$/)?.[1];
+  if (!raw) throw Object.assign(new Error("插件缺少有效的文件头元数据"), { status: 400 });
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (parsed.schemaVersion !== 2 || parsed.apiVersion !== 2 || parsed.backend !== "esm" || parsed.type !== "tool" || parsed.name !== name) {
+    throw Object.assign(new Error("插件清单版本或类型不符"), { status: 400 });
+  }
+  const str = (key: string, fallback = "") => typeof parsed[key] === "string" ? parsed[key] : fallback;
+  const components = Array.isArray(parsed.components) ? parsed.components.filter((c): c is string => typeof c === "string") : [];
+  const configRules = Array.isArray(parsed.configRules) ? parsed.configRules.filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && !Array.isArray(r)) : [];
+  return {
+    schemaVersion: 2 as unknown as ToolMetadata["schemaVersion"],
+    apiVersion: 2 as unknown as ToolMetadata["apiVersion"],
+    type: "tool",
+    name,
+    displayName: str("displayName", name),
+    description: str("description"),
+    version: str("version"),
+    author: str("author"),
+    repository: str("repository"),
+    license: str("license"),
+    readme: str("readme"),
+    environments: ["desktop"],
+    prompt: str("prompt"),
+    components,
+    configComponent: parsed.configComponent === true,
+    configRules: configRules as ToolMetadata["configRules"],
+  };
+}
+
 export async function listTools() {
+  if (isNativePluginsManaged()) {
+    const [v2Entries, legacyEntries] = await Promise.all([
+      readdir(toolsV2Directory, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return [];
+        throw err;
+      }),
+      readdir(toolsDirectory, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return [];
+        throw err;
+      }),
+    ]);
+    const disabledSet = new Set<string>();
+    const v2Names = new Set<string>();
+    const legacyNames = new Set<string>();
+    for (const entry of v2Entries) {
+      if (entry.name.endsWith(".disabled")) disabledSet.add(entry.name.slice(0, -9));
+      else if (entry.isFile() && /^[a-z][a-zA-Z0-9]*\.tool\.js$/.test(entry.name)) {
+        const name = entry.name.slice(0, -8);
+        if (!retiredBundledTools.has(name)) v2Names.add(name);
+      }
+    }
+    for (const entry of legacyEntries) {
+      if (entry.name.endsWith(".disabled")) disabledSet.add(entry.name.slice(0, -9));
+      else if (entry.isFile() && /^[a-z][a-zA-Z0-9]*\.tool\.js$/.test(entry.name)) {
+        const name = entry.name.slice(0, -8);
+        if (!retiredBundledTools.has(name)) legacyNames.add(name);
+      }
+    }
+    const allNames = [...new Set([...v2Names, ...legacyNames])].sort((a, b) => a.localeCompare(b));
+    return Promise.all(allNames.map(async name => {
+      if (v2Names.has(name)) {
+        const enabled = !disabledSet.has(name);
+        try {
+          const path = resolve(toolsV2Directory, `${name}.tool.js`);
+          const file = await lstat(path);
+          if (!file.isFile() || file.size > 20 * 1024 * 1024) throw new Error("工具文件无效");
+          const source = await readFile(path, "utf8");
+          const revision = createHash("sha256").update(source).digest("hex");
+          const metadata = parseV2ToolHeader(source, name);
+          return { ...metadata, installed: true as const, enabled, config: getToolConfig(metadata), revision, loadError: "" };
+        } catch (err) {
+          const loadError = translateMessage(err instanceof Error ? err.message : "工具文件无法读取");
+          return { name, version: "", displayName: name, description: loadError, author: "", repository: "", license: "", components: [], configComponent: false, configRules: [], installed: true as const, enabled, config: {}, revision: "", loadError };
+        }
+      }
+      // 仅剩旧 v1 文件：桌面已停用 v1，不加载也不启用，仅返回停用提示。
+      try {
+        const { metadata, revision } = await readTool(name);
+        return { ...metadata, installed: true as const, enabled: false, config: getToolConfig(metadata), revision, loadError: v1RetiredHint };
+      } catch {
+        return { name, version: "", displayName: name, description: v1RetiredHint, author: "", repository: "", license: "", components: [], configComponent: false, configRules: [], installed: true as const, enabled: false, config: {}, revision: "", loadError: v1RetiredHint };
+      }
+    }));
+  }
   const files = await readdir(toolsDirectory, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return [];
     throw err;
@@ -164,6 +251,11 @@ export async function listOptionalBundledTools(sourceDirectory: string | undefin
 }
 
 export async function loadTool(name: string, directory = toolsDirectory) {
+  // N2-E：桌面端已切为原生 v2 插件宿主并停用 v1 工具插件，禁止任何 Bun 旁路（singleAgent、团队私有工具、
+  // 插件构建器试装、调度器等）在 Bun 进程内加载 v1 `.tool.js`；Android 仍保留原路径。
+  if (isNativePluginsManaged()) {
+    throw Object.assign(new Error(v1RetiredHint), { status: 400 });
+  }
   if (retiredBundledTools.has(name)) {
     throw Object.assign(new Error(t`工具「${name}」已下线移除`), { status: 404 });
   }

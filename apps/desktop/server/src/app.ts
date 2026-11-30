@@ -53,7 +53,9 @@ export async function createApp({
     ]);
     const revision = pluginRevision;
     await Promise.all([
-      toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
+      // N2-E：桌面端（存在 nativeRoutes）已切为 Rust 原生 v2 宿主（syncBundledV2 同步 <data>/toolsV2）并停用 v1，
+      // 此处 v1 tools 初始化仅保留给 Android，N1-H/N5-C 删除。
+      !nativeRoutes && toolsRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "tools"), sourceDirectory: toolsRoot, pattern: /^[a-z][a-zA-Z0-9]*\.tool\.js$/,
         suffix: ".tool.js", version: (source, name) => parseToolMetadata(source, name).version, revision, disabledOnFirstInstall: ["fishPet"], skipDefaultInstall: [...optionalBundledTools], retiredBundled: [...retiredBundledTools] }),
       nodesRoot && initializeBundled({ targetDirectory: resolve(dataDirectory, "nodes"), sourceDirectory: nodesRoot, pattern: /^[a-z][a-zA-Z0-9]*\.umd\.js$/,
         suffix: ".umd.js", version: (source, name) => parseNodeMetadata(source, name).version, revision }),
@@ -64,7 +66,8 @@ export async function createApp({
   // ACT: 技能和团队只补首次安装，保留用户修改。
   if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
   if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
-  if (dataDirectory && modulesRoot) {
+  // N2-E：桌面端已由 Rust ModuleRuntime 接管受限 v2 模块并停用旧 unrestricted 模块，此初始化仅保留给 Android。
+  if (!nativeRoutes && dataDirectory && modulesRoot) {
     const { initialize } = await import("@/utils/modules");
     await initialize(modulesRoot).catch(error => console.error("独立模块初始化失败", error));
   }
@@ -147,10 +150,11 @@ export async function createApp({
   // 团队与技能文件读写及 A2A 凭据收归 Rust 单一写者，同名 Bun 路由为缺省路径与 Android 保留。
   // N4-G2：桌面端缺省由 Rust 原生接管全部 Bot 本体路由（14 条管理路由 + N1 既有 4 条 /api/bot、state、list、workbenchResult），
   // bots.json 与例行任务调度收敛为 Rust 单一写者与单一时钟；同名 Bun 路由与本地写路径仅保留给 Android，N1-H/N5-C 删除。
-  // N4-H2：开发构建设置 CODA_N4_NATIVE_MCP_ADMIN=1 时，13 条 routes/mcp/*（管理、状态/技能、页面控制）与 2 条 routes/browser/{input,stream}
-  // 由 Rust 原生接管（同时启用 N3-A McpClients 与 SettingsStore 单一写者；页面控制与 status 另需 CODA_N3_NATIVE_REGISTRY=1，浏览器另需 CODA_N2_NATIVE_PLUGINS=1），同名 Bun 路由为缺省路径与 Android 保留。
-  // N4-H1：开发构建同时设置 CODA_N2_NATIVE_PLUGINS=1 与 CODA_N4_NATIVE_PLUGIN_ADMIN=1 时，22 条 routes/{tools,nodes,ext}/*、routes/plugins/export
-  // 与 routes/desktop/plugins/install 由 Rust 原生接管并锁定 toolConfigs/nodeConfigs/extConfigs 单一写者，同名 Bun 路由为缺省路径与 Android 保留。
+  // N4-H2：开发构建设置 CODA_N4_NATIVE_MCP_ADMIN=1 时，13 条 routes/mcp/*（管理、状态/技能、页面控制）
+  // 由 Rust 原生接管（同时启用 N3-A McpClients 与 SettingsStore 单一写者；页面控制与 status 另需 CODA_N3_NATIVE_REGISTRY=1），同名 Bun 路由为缺省路径与 Android 保留。
+  // N2-E / N4-H1 / N2-B2：桌面端缺省由 Rust 原生接管全部插件宿主/服务桥/执行器/安装器/后台实例、22 条 routes/{tools,nodes,ext}/*、
+  // routes/plugins/export、routes/desktop/plugins/install、3 条 routes/modules/*（受限 v2）与 2 条 routes/browser/{input,stream}，
+  // 并锁定 toolConfigs/nodeConfigs/extConfigs 单一写者与停用 v1 工具插件；同名 Bun 路由与插件运行时仅为 Android 保留，N1-H/N5-C 删除。
   // N4-G1：桌面端缺省由 Rust 原生接管全部 16 条 Work 回合与 singleAgent 路由：13 条由 N1 NativeDispatch 接管（routes/agent.ts、
   // routes/agent/{answer,canvasResult,create,get,list,message,rename}.ts、routes/singleAgent/{answer,control,create,run,toolResult}.ts），
   // 3 条由 ControlRoutes::Agent 接管（routes/agent/{mentionSource,skills}.ts、routes/desktop/convertHistories.ts）；
@@ -171,7 +175,7 @@ export async function createApp({
       const sharedTeamsSkills = isMobileLinkRequest(req) && /^\/api\/(agents|skills)\//i.test(req.path);
       const sharedBrowser = isMobileLinkRequest(req) && /^\/api\/browser\//i.test(req.path);
       const sharedPlugins = isMobileLinkRequest(req) && /^\/api\/(tools|nodes|ext|plugins)\//i.test(req.path);
-      const pluginScriptRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/(tools\/(client|renderers)|nodes\/files|ext\/read)$/i.test(req.path);
+      const pluginScriptRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/(tools\/(client|renderers)|nodes\/files|ext\/read|modules\/view)$/i.test(req.path);
       const workbenchRead = ["GET", "HEAD"].includes(req.method) && /^\/api\/workbench\/(files|state)$/i.test(req.path);
       const ffmpegEvents = ["GET", "HEAD"].includes(req.method) && /^\/api\/ffmpeg\/events\/?$/i.test(req.path);
       if (ffmpegEvents) {

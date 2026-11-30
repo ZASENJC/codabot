@@ -1,8 +1,8 @@
-//! N2-B2 / N4-H：受限独立模块原生路由（`GET /api/modules/list`、`POST /api/modules/run`、`GET /api/modules/view`）。
+//! N2-B2 / N4-H / N2-E：受限独立模块原生路由（`GET /api/modules/list`、`POST /api/modules/run`、`GET /api/modules/view`，桌面缺省启用）。
 //!
-//! 开关门控：仅开发构建同时设置 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1` 时启用，
-//! 正式版忽略。受限来源与旧实现 `utils/modules/index.ts` 的 `guard(request, view)` 完全一致：
-//! 仅允许本机桌面客户端（拒绝配对与接力），`list`/`run` 要求本机工作区页面，`view` 要求同源本机页面。
+//! 受限来源与旧实现 `utils/modules/index.ts` 的 `guard(request, view)` 完全一致：
+//! 仅允许本机桌面客户端（拒绝配对与接力），`list`/`run` 要求本机工作区页面，`view` 要求同源本机页面；
+//! 绝不加载未迁移的旧 unrestricted 模块。
 use super::{Caller, Control, ControlRoutes, Fail, Out, invalidField, strictObject, unavailable};
 use crate::{
     dispatch::RequestSource,
@@ -16,7 +16,6 @@ use axum::{
 };
 use serde_json::Value;
 
-pub const switchVariable: &str = "CODA_N2_NATIVE_MODULES";
 const maxRunBodyBytes: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]

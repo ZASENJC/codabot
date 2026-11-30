@@ -1,9 +1,10 @@
-//! 产品里插件安装状态的唯一事实源：`<data>/tools/<id>.tool.js` 与 `<id>.disabled`。
-//! 界面的停用、卸载、覆盖与内置初始化只写这里；Bun 桥目录和原生宿主都按它判定。
+//! 产品里插件安装状态的事实源：桌面端以 `<data>/toolsV2/<id>.tool.js` 为主，
+//! 兼容 `<data>/toolsV2/<id>.disabled` 与历史 `<data>/tools/<id>.disabled` 停用标记。
+//! 桌面已停用 v1，仅存在 `<data>/tools/<id>.tool.js` 而无 v2 产物时按未启用处理。
 use anyhow::{Result, ensure};
 use coda_core::storage::{ScopedFiles, StorageError};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn optional<T>(value: Result<T, StorageError>) -> Result<Option<T>> {
     match value {
@@ -13,7 +14,15 @@ fn optional<T>(value: Result<T, StorageError>) -> Result<Option<T>> {
     }
 }
 
-/// 已安装且启用时返回（安装文件的 SHA-256，是否与 `bundle` 里的发行副本字节一致）。
+fn resolveV2BundleDir(bundle: &Path) -> Option<PathBuf> {
+    if bundle.file_name().and_then(|n| n.to_str()) == Some("toolsV2") {
+        Some(bundle.to_path_buf())
+    } else {
+        bundle.parent().map(|p| p.join("toolsV2"))
+    }
+}
+
+/// 已安装且启用时返回（v2 安装文件的 SHA-256，是否与随包 `toolsV2` 发行副本字节一致）。
 /// 安装文件必须是普通文件；`bundled.json` 只增加保护，不能授予身份。
 pub(crate) fn installedTool(
     data: &Path,
@@ -26,16 +35,18 @@ pub(crate) fn installedTool(
         "插件标识无效"
     );
     let files = ScopedFiles::openUnleased(data)?;
-    if optional(files.stat(&format!("tools/{id}.disabled")))?.is_some() {
+    if optional(files.stat(&format!("toolsV2/{id}.disabled")))?.is_some()
+        || optional(files.stat(&format!("tools/{id}.disabled")))?.is_some()
+    {
         return Ok(None);
     }
     let name = format!("{id}.tool.js");
-    let Some(bytes) = optional(files.read(&format!("tools/{name}"), 20 * 1024 * 1024))? else {
+    let Some(bytes) = optional(files.read(&format!("toolsV2/{name}"), 20 * 1024 * 1024))? else {
         return Ok(None);
     };
-    let builtin = match bundle {
-        Some(root) => {
-            let root = dunce::canonicalize(root)?;
+    let builtin = match bundle.and_then(resolveV2BundleDir) {
+        Some(root) if root.is_dir() => {
+            let root = dunce::canonicalize(&root)?;
             ensure!(
                 !root.starts_with(dunce::canonicalize(data)?),
                 "发行目录与用户数据重叠"
@@ -44,7 +55,7 @@ pub(crate) fn installedTool(
             optional(source.read(&name, 20 * 1024 * 1024))?
                 .is_some_and(|original| original == bytes)
         }
-        None => false,
+        _ => false,
     };
     Ok(Some((format!("{:x}", Sha256::digest(bytes)), builtin)))
 }
