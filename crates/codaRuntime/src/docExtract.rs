@@ -413,6 +413,15 @@ impl ExtractError {
     fn docFailed(name: &str, reason: impl std::fmt::Display) -> Self {
         Self::bad(format!("读取文档 {name} 失败：{reason}"))
     }
+
+    /// 宿主自身故障（解析子进程无法启动、管道或名额不可用），与文档内容无关，按 5xx 统一文案返回。
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    fn unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "服务暂时不可用，请稍后再试".into(),
+        }
+    }
 }
 
 fn baseFileName(name: &str) -> String {
@@ -936,14 +945,14 @@ mod desktopWorker {
         .map_err(|_| {
             ExtractError::docFailed(name, "文档解析超时，请缩小文档体积后重试")
         })?
-        .map_err(|_| ExtractError::docFailed(name, "文档解析服务不可用"))?;
+        .map_err(|_| ExtractError::unavailable())?;
 
         let exe = std::env::current_exe()
-            .map_err(|_| ExtractError::docFailed(name, "无法定位文档解析工作进程"))?;
+            .map_err(|_| ExtractError::unavailable())?;
         let (stdinReader, mut stdinWriter) =
-            std::io::pipe().map_err(|_| ExtractError::docFailed(name, "无法创建文档解析输入管道"))?;
+            std::io::pipe().map_err(|_| ExtractError::unavailable())?;
         let (mut stdoutReader, stdoutWriter) =
-            std::io::pipe().map_err(|_| ExtractError::docFailed(name, "无法创建文档解析输出管道"))?;
+            std::io::pipe().map_err(|_| ExtractError::unavailable())?;
 
         let mut command = Command::new(exe);
         command
@@ -1001,13 +1010,13 @@ mod desktopWorker {
             {
                 processGroup::ShellChild::spawn(&mut command)
                     .map(Child)
-                    .map_err(|_| ExtractError::docFailed(name, "无法启动文档解析子进程"))?
+                    .map_err(|_| ExtractError::unavailable())?
             }
             #[cfg(windows)]
             {
                 processGroup::Group::spawn(&mut command)
                     .map(|(c, g)| Child(c, g))
-                    .map_err(|_| ExtractError::docFailed(name, "无法启动文档解析子进程"))?
+                    .map_err(|_| ExtractError::unavailable())?
             }
         };
         drop(command);
