@@ -164,6 +164,16 @@ pub struct ReadyPlugin {
     loaded: Arc<Loaded>,
 }
 
+impl ReadyPlugin {
+    pub(crate) fn displayName(&self) -> &str {
+        self.loaded.manifest.display_name.as_str()
+    }
+
+    pub(crate) fn description(&self) -> &str {
+        self.loaded.manifest.description.as_str()
+    }
+}
+
 #[derive(Clone)]
 pub enum NativeState {
     Failed(String),

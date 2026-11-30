@@ -583,6 +583,53 @@ struct ToolPluginEntry {
 
 async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
     let mut map: std::collections::BTreeMap<String, ToolPluginEntry> = Default::default();
+    // N2-E / N3-D ⑩：有原生 PluginRuntime 时只以其快照为准，不再合并工具桥里的旧 v1 插件。
+    if let Some(runtime) = &ctx.plugins {
+        if let Ok(conf) = crate::desktop::readJson(&ctx.data, "settings.json") {
+            for item in runtime.snapshot(&conf, None).await {
+                let (displayName, description, loadError) = match &item.state {
+                    crate::plugins::NativeState::Ready(plugin) => {
+                        let desc = plugin.description();
+                        let desc = if desc.is_empty() {
+                            plugin.prompt.lines().next().unwrap_or_default().to_owned()
+                        } else {
+                            desc.to_owned()
+                        };
+                        (plugin.displayName().to_owned(), desc, None)
+                    }
+                    crate::plugins::NativeState::Failed(err) => {
+                        (item.id.clone(), String::new(), Some(err.clone()))
+                    }
+                };
+                map.insert(
+                    item.id.clone(),
+                    ToolPluginEntry {
+                        name: item.id,
+                        displayName,
+                        description,
+                        enabled: true,
+                        loadError,
+                    },
+                );
+            }
+        }
+        // 首装默认停用的 fishPet 仍允许显式绑定（由后续绑定逻辑处理），检查 toolsV2 存在性补录。
+        if !map.contains_key("fishPet")
+            && ctx.data.join("toolsV2").join("fishPet.tool.js").is_file()
+        {
+            map.insert(
+                "fishPet".into(),
+                ToolPluginEntry {
+                    name: "fishPet".into(),
+                    displayName: "fishPet".into(),
+                    description: String::new(),
+                    enabled: false,
+                    loadError: None,
+                },
+            );
+        }
+        return map.into_values().collect();
+    }
     if let Some(generation) = ctx.bridge.current()
         && let Some(listing) = generation.catalog()
     {
@@ -601,38 +648,6 @@ async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
-                },
-            );
-        }
-    }
-    if let Some(runtime) = &ctx.plugins
-        && let Ok(conf) = crate::desktop::readJson(&ctx.data, "settings.json")
-    {
-        for item in runtime.snapshot(&conf, None).await {
-            let (enabled, loadError, desc) = match &item.state {
-                crate::plugins::NativeState::Ready(plugin) => (
-                    true,
-                    None,
-                    plugin.prompt.lines().next().unwrap_or_default().to_owned(),
-                ),
-                crate::plugins::NativeState::Failed(err) => (true, Some(err.clone()), String::new()),
-            };
-            let existing = map.get(&item.id);
-            let displayName = existing
-                .map(|e| e.displayName.clone())
-                .unwrap_or_else(|| item.id.clone());
-            let description = existing
-                .map(|e| e.description.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(desc);
-            map.insert(
-                item.id.clone(),
-                ToolPluginEntry {
-                    name: item.id,
-                    displayName,
-                    description,
-                    enabled,
-                    loadError,
                 },
             );
         }
