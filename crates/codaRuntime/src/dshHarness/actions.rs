@@ -132,7 +132,7 @@ impl DshRuntime {
             _ => {}
         }
 
-        if self.disposed.load(Ordering::Acquire) {
+        if self.isDisposed() {
             return Err(TurnError::bad("模块已停用"));
         }
 

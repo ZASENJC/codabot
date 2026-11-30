@@ -5,7 +5,7 @@ use super::{
     bridge::{BridgeConfig, DshModelBridge},
     env::{
         createDir0700, findInstallationsBlocking, launchArgs, makeProfileBlocking,
-        validateExecutable, writeFileAtomic0600,
+        stripSensitiveEnv, validateExecutable, writeFileAtomic0600,
     },
     mcpBridge::DshMcpServer,
     protocol::{
@@ -108,7 +108,7 @@ pub struct DshRuntime {
     dshHome: PathBuf,
     stateFile: PathBuf,
     pub(super) installationsFile: PathBuf,
-    httpClient: reqwest::Client,
+    httpClient: Option<reqwest::Client>,
     /// 序列化 start/stop/refresh 生命周期变更，避免并发重入或泄漏子进程。
     lifecycleOp: AsyncMutex<()>,
     /// 序列化 `runtime.patch.yml` 重写。
@@ -121,7 +121,9 @@ pub struct DshRuntime {
     pub(super) models: Arc<RwLock<Vec<DshModel>>>,
     pub(super) live: Arc<SyncMutex<LiveSessionState>>,
     pub(super) running: AsyncMutex<Option<RunningInstance>>,
-    pub(super) disposed: AtomicBool,
+    disposed: AtomicBool,
+    /// 宿主退出时置 true，不可逆，阻止在途请求在退出期间重新拉起子进程。
+    closed: AtomicBool,
     generation: AtomicU64,
     lastAccountCheckMs: AtomicU64,
 }
@@ -144,10 +146,8 @@ impl DshRuntime {
             .unwrap_or_default();
 
         let httpClient = crate::loopback::clientBuilder()
-            .expect("dsh loopback client builder")
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .expect("dsh local loopback http client");
+            .ok()
+            .and_then(|b| b.connect_timeout(Duration::from_secs(10)).build().ok());
 
         Arc::new(Self {
             deps,
@@ -167,13 +167,32 @@ impl DshRuntime {
             live: Arc::new(SyncMutex::new(LiveSessionState::default())),
             running: AsyncMutex::new(None),
             disposed: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             lastAccountCheckMs: AtomicU64::new(0),
         })
     }
 
     pub fn markDisposed(&self, value: bool) {
+        if !value && self.closed.load(Ordering::Acquire) {
+            return;
+        }
         self.disposed.store(value, Ordering::Release);
+    }
+
+    pub fn markClosed(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.disposed.store(true, Ordering::Release);
+    }
+
+    pub(super) fn isDisposed(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.disposed.load(Ordering::Acquire)
+    }
+
+    fn httpClient(&self) -> Result<&reqwest::Client, TurnError> {
+        self.httpClient.as_ref().ok_or_else(|| {
+            TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "DSH 本机回环客户端不可用")
+        })
     }
 
     pub(super) fn savePersistedPatch(
@@ -190,7 +209,11 @@ impl DshRuntime {
     }
 
     async fn listOfflineProviderModels(&self) -> Vec<DshModel> {
-        use coda_core::offlineProviders::{OfflineModelType, OfflineProviderProtocol};
+        use crate::desktop::model::official;
+        use coda_core::{
+            model::ModelProtocol,
+            offlineProviders::{OfflineModelType, OfflineProviderProtocol},
+        };
         let Ok(rows) = self.deps.providers.list().await else {
             return Vec::new();
         };
@@ -201,11 +224,16 @@ impl DshRuntime {
                 .into_iter()
                 .filter(|v| v.modelType == OfflineModelType::Text)
             {
+                let defaults = official(&m.id);
                 let wire = match p.protocol {
                     OfflineProviderProtocol::Anthropic => continue,
                     OfflineProviderProtocol::OpenaiResponses => "openai-responses",
-                    OfflineProviderProtocol::OpenaiCompletions
-                    | OfflineProviderProtocol::Openai => "openai-completions",
+                    OfflineProviderProtocol::OpenaiCompletions => "openai-completions",
+                    OfflineProviderProtocol::Openai => match defaults.preferred {
+                        Some(ModelProtocol::AnthropicMessages) => continue,
+                        Some(ModelProtocol::OpenAiResponses) => "openai-responses",
+                        _ => "openai-completions",
+                    },
                 };
                 if m.streaming == Some(false) {
                     continue;
@@ -216,6 +244,22 @@ impl DshRuntime {
                 } else {
                     m.label.clone()
                 };
+                let reasoningLevels = m
+                    .reasoningLevels
+                    .unwrap_or_else(|| {
+                        defaults
+                            .reasoningLevels
+                            .into_iter()
+                            .filter_map(|l| {
+                                serde_json::to_value(l)
+                                    .ok()
+                                    .and_then(|v| v.as_str().map(str::to_owned))
+                            })
+                            .collect()
+                    })
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 out.push(DshModel {
                     modelId,
                     label,
@@ -231,17 +275,17 @@ impl DshRuntime {
                         }
                         _ => Some("auto".to_owned()),
                     },
-                    reasoningLevels: m
-                        .reasoningLevels
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|l| serde_json::to_value(l).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
-                        .filter(|s| !s.is_empty())
-                        .collect(),
+                    reasoningLevels,
                     streaming: true,
                     toolCalls: m.toolCalls.unwrap_or(true),
-                    contextWindow: m.contextWindow.unwrap_or(262144),
-                    maxOutputTokens: m.maxOutputTokens.unwrap_or(32768),
+                    contextWindow: m
+                        .contextWindow
+                        .or(defaults.contextWindow.map(|v| v as u64))
+                        .unwrap_or(262144),
+                    maxOutputTokens: m
+                        .maxOutputTokens
+                        .or(defaults.maxOutputTokens.map(|v| v as u64))
+                        .unwrap_or(32768),
                     category: Some(p.name.clone()),
                     categoryOrder: None,
                     group: None,
@@ -274,6 +318,14 @@ impl DshRuntime {
                     .filter_map(DshModel::fromCatalogValue)
                     .collect::<Vec<_>>(),
                 Err(err) => {
+                    // 身份不匹配或权限拒绝（403/409）绝不用离线供应商兜底掩盖，原样返回错误。
+                    let isIdentityOrAuthzError = matches!(
+                        err.status,
+                        StatusCode::FORBIDDEN | StatusCode::CONFLICT
+                    ) || err.message.contains("身份");
+                    if isIdentityOrAuthzError {
+                        return (snapshot, Vec::new(), err.message);
+                    }
                     let offline = self.listOfflineProviderModels().await;
                     if !offline.is_empty() {
                         offline
@@ -331,7 +383,7 @@ impl DshRuntime {
     ) -> Result<Value, TurnError> {
         let rpcId = Uuid::new_v4().to_string();
         let resp = self
-            .httpClient
+            .httpClient()?
             .post(format!("{origin}/api/{method}"))
             .header("content-type", "application/json")
             .header("cookie", cookie)
@@ -646,6 +698,13 @@ impl DshRuntime {
         self.stopUnlocked().await;
     }
 
+    pub async fn stopIfEpoch(&self, epoch: u64) {
+        let _lock = self.lifecycleOp.lock().await;
+        if self.generation.load(Ordering::Acquire) == epoch {
+            self.stopUnlocked().await;
+        }
+    }
+
     async fn stopUnlocked(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let inst = self.running.lock().await.take();
@@ -674,7 +733,7 @@ impl DshRuntime {
         executable: Option<&str>,
     ) -> Result<Value, TurnError> {
         let _lock = self.lifecycleOp.lock().await;
-        if self.disposed.load(Ordering::Acquire) {
+        if self.isDisposed() {
             return Err(TurnError::bad("模块已停用"));
         }
         let fallbackSite = *self.siteId.lock();
@@ -706,7 +765,7 @@ impl DshRuntime {
         site: Option<Tenant>,
     ) -> Result<Value, TurnError> {
         let _lock = self.lifecycleOp.lock().await;
-        if self.disposed.load(Ordering::Acquire) {
+        if self.isDisposed() {
             return Err(TurnError::bad("模块已停用"));
         }
         let targetSite = site.unwrap_or_else(|| *self.siteId.lock());
@@ -750,7 +809,7 @@ impl DshRuntime {
     }
 
     async fn syncAccountIfIdleUnlocked(self: &Arc<Self>, targetSite: Tenant) {
-        if self.disposed.load(Ordering::Acquire) {
+        if self.isDisposed() {
             return;
         }
         let anyRunning = self
@@ -839,7 +898,7 @@ impl DshRuntime {
         targetSite: Tenant,
         requestedExecutable: Option<&str>,
     ) -> Result<Value, TurnError> {
-        if self.disposed.load(Ordering::Acquire) {
+        if self.isDisposed() {
             return Err(TurnError::bad("模块已停用"));
         }
         if self.running.lock().await.is_some() {
@@ -900,7 +959,7 @@ impl DshRuntime {
         *self.siteId.lock() = targetSite;
         self.identityLost.store(false, Ordering::Release);
         let (identity, models, accErr) = self.loadAccountModels(targetSite).await;
-        if self.disposed.load(Ordering::Acquire) {
+        if self.isDisposed() {
             return Err(TurnError::bad("模块已停用"));
         }
         *self.models.write() = models.clone();
@@ -942,29 +1001,39 @@ impl DshRuntime {
         .await
         .map_err(|msg| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, msg))?;
 
-        let patchYaml = buildRuntimePatchYaml(
+        let patchYaml = match buildRuntimePatchYaml(
             &models,
             identity.is_some(),
             targetSite,
             bridge.port(),
             mcp.port(),
             mcp.token(),
-        )
-        .map_err(|msg| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, msg))?;
+        ) {
+            Ok(yaml) => yaml,
+            Err(msg) => {
+                let _ = tokio::join!(bridge.shutdown(), mcp.shutdown());
+                return Err(TurnError::new(StatusCode::SERVICE_UNAVAILABLE, msg));
+            }
+        };
 
         let dshHome = self.dshHome.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), TurnError> {
+        let patchWriteRes = tokio::task::spawn_blocking(move || -> Result<(), TurnError> {
             writeFileAtomic0600(&dshHome.join("profiles/web/cordis.patch.yml"), b"[]\n")?;
             writeFileAtomic0600(&dshHome.join("cordis.patch.yml"), b"[]\n")?;
             writeFileAtomic0600(&dshHome.join("runtime.patch.yml"), patchYaml.as_bytes())
         })
         .await
-        .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "写入运行时补丁失败"))??;
+        .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "写入运行时补丁失败"))
+        .and_then(|r| r);
+        if let Err(err) = patchWriteRes {
+            let _ = tokio::join!(bridge.shutdown(), mcp.shutdown());
+            return Err(err);
+        }
 
         let patchPath = self.dshHome.join("runtime.patch.yml");
         let patchStr = patchPath.to_string_lossy().into_owned();
         let exePath = PathBuf::from(&installation.executable);
-        let launch = launchArgs(
+        let launch = match launchArgs(
             &exePath,
             &[
                 "--profile",
@@ -977,7 +1046,13 @@ impl DshRuntime {
                 "0",
                 "--no-open",
             ],
-        )?;
+        ) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                let _ = tokio::join!(bridge.shutdown(), mcp.shutdown());
+                return Err(err);
+            }
+        };
 
         let mut pathEntries: Vec<PathBuf> = Vec::new();
         if let Some(p) = launch.executable.parent() {
@@ -991,11 +1066,22 @@ impl DshRuntime {
         }
         let joinedPath = env::join_paths(pathEntries).unwrap_or_default();
 
-        let (stdoutReader, stdoutWriter) = io::pipe()
-            .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法创建标准输出管道"))?;
-        let (stderrReader, stderrWriter) = io::pipe()
-            .map_err(|_| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法创建错误输出管道"))?;
+        let (stdoutReader, stdoutWriter) = match io::pipe() {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = tokio::join!(bridge.shutdown(), mcp.shutdown());
+                return Err(TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法创建标准输出管道"));
+            }
+        };
+        let (stderrReader, stderrWriter) = match io::pipe() {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = tokio::join!(bridge.shutdown(), mcp.shutdown());
+                return Err(TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "无法创建错误输出管道"));
+            }
+        };
         let mut cmd = Command::new(&launch.executable);
+        stripSensitiveEnv(&mut cmd);
         cmd.args(&launch.args)
             .current_dir(&self.dshHome)
             .env("PATH", joinedPath)
@@ -1097,7 +1183,7 @@ impl DshRuntime {
                         && rt.generation.load(Ordering::Acquire) == epoch
                     {
                         tokio::spawn(async move {
-                            rt.stop().await;
+                            rt.stopIfEpoch(epoch).await;
                         });
                     }
                     return;
@@ -1144,9 +1230,14 @@ impl DshRuntime {
             }
         };
 
-        let parsedUrl = Url::parse(&currentUrl)
-            .map_err(|_| TurnError::bad("DSH 返回了无效的本机地址"))?;
-        let dshOrigin = parsedUrl.origin().ascii_serialization();
+        let dshOrigin = match Url::parse(&currentUrl) {
+            Ok(parsed) => parsed.origin().ascii_serialization(),
+            Err(_) => {
+                childCancel.cancel();
+                let _ = tokio::join!(bridge.shutdown(), mcp.shutdown(), childTask);
+                return Err(TurnError::bad("DSH 返回了无效的本机地址"));
+            }
+        };
         if !dshOriginPattern.is_match(&dshOrigin) {
             childCancel.cancel();
             let _ = tokio::join!(bridge.shutdown(), mcp.shutdown(), childTask);
@@ -1231,7 +1322,7 @@ impl DshRuntime {
         installation: &Installation,
     ) -> Result<(String, mpsc::UnboundedSender<String>, tokio::task::JoinHandle<()>), TurnError> {
         let authResp = self
-            .httpClient
+            .httpClient()?
             .get(currentUrl)
             .send()
             .await
@@ -1391,8 +1482,7 @@ impl DshRuntime {
         nextProtocol: &str,
     ) -> bool {
         let _lock = self.overlayWriteLock.lock().await;
-        if self.disposed.load(Ordering::Acquire) || self.generation.load(Ordering::Acquire) != epoch
-        {
+        if self.isDisposed() || self.generation.load(Ordering::Acquire) != epoch {
             return false;
         }
         let changed = {
