@@ -74,6 +74,7 @@ pub fn isNativeOwnedHostTool(name: &str) -> bool {
             | "workbench"
             | "listAppOperations"
             | "appOperation"
+            | "otherAgentMemory"
     )
 }
 

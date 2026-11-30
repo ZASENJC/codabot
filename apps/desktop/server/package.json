@@ -17,6 +17,7 @@
     "./fileQueue": "./src/utils/workspace/fileQueueAuthority.ts",
     "./settingsAuthority": "./src/utils/conf/settingsAuthority.ts",
     "./mediaAuthority": "./src/utils/desktop/mediaAuthority.ts",
+    "./pageControlAuthority": "./src/utils/mcp/pageControlAuthority.ts",
     "./botAuthority": "./src/utils/bot/botAuthority.ts",
     "./providerVault": "./src/utils/desktop/providerVaultAuthority.ts",
     "./desktopAccountVault": "./src/utils/desktop/accountVaultAuthority.ts",
