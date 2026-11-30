@@ -33,9 +33,17 @@ pub struct NativeMediaTasks {
 
 static sharedMediaTasks: parking_lot::RwLock<Option<Arc<dyn MediaTasks>>> =
     parking_lot::RwLock::new(None);
+static sharedNativeMedia: parking_lot::RwLock<Option<Arc<NativeMediaTasks>>> =
+    parking_lot::RwLock::new(None);
 
 /// 注册进程级共享媒体任务服务，供 `plugins/services/media.rs` 的 `Pending` 自动转交 15 个动作。
 pub fn installDefaultMediaTasks(tasks: Arc<dyn MediaTasks>) {
+    *sharedMediaTasks.write() = Some(tasks);
+}
+
+/// N4-E1 开启时同时注册具体的 `NativeMediaTasks`，供原生媒体工具注册表直调而不制造双写者。
+pub fn installDefaultNativeMedia(tasks: Arc<NativeMediaTasks>) {
+    *sharedNativeMedia.write() = Some(tasks.clone());
     *sharedMediaTasks.write() = Some(tasks);
 }
 
@@ -43,9 +51,35 @@ pub(crate) fn defaultMediaTasks() -> Option<Arc<dyn MediaTasks>> {
     sharedMediaTasks.read().clone()
 }
 
+pub(crate) fn defaultNativeMedia() -> Option<Arc<NativeMediaTasks>> {
+    sharedNativeMedia.read().clone()
+}
+
 impl NativeMediaTasks {
     pub fn new(engine: Arc<MediaTaskEngine>) -> Arc<Self> {
         Arc::new(Self { engine })
+    }
+
+    /// 供原生媒体工具（`registry/media.rs`）直调，支持取消信号透传并复用同一 `MediaTaskEngine`。
+    pub async fn callNativeTool(
+        &self,
+        workspace: &Path,
+        restricted: bool,
+        isOwner: bool,
+        action: &str,
+        args: Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, HostFailure> {
+        if cancel.is_cancelled() {
+            return Err(hostFail(499, "CANCELLED", "已中断"));
+        }
+        let dirStr = workspace.to_string_lossy().into_owned();
+        let fut = self.callFromBun(&dirStr, restricted, isOwner, action, args);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(hostFail(499, "CANCELLED", "已中断")),
+            res = fut => res,
+        }
     }
 
     /// 供桌面外壳 `/_control/native/media` 私有控制入口调用：当 `CODA_N4_NATIVE_MEDIA=1` 开启时，

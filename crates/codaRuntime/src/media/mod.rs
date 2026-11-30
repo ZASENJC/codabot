@@ -17,5 +17,6 @@ pub mod videoChannels;
 
 pub use artifacts::WorkspaceArtifacts;
 pub use credentials::{HostMediaCredentials, ProxyEndpoint};
-pub use service::NativeMediaTasks;
+pub use service::{NativeMediaTasks, installDefaultNativeMedia};
+pub(crate) use service::defaultNativeMedia;
 pub use tasks::{BackgroundActivity, BackgroundActivityHost, MediaTaskEngine};

@@ -8,6 +8,7 @@ pub mod collab;
 pub mod control;
 pub mod groupBus;
 pub mod mcpSource;
+pub mod media;
 pub mod skills;
 pub mod teams;
 pub mod tools;

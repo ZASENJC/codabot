@@ -52,6 +52,25 @@ fn main() {
         String::from_utf8_lossy(&canvas.stderr)
     );
     fs::write(out.join("canvasOperations.json"), canvas.stdout).expect("写入工作台操作声明失败");
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("packages/tools/mediaGeneration/src/runtime.ts")
+            .display()
+    );
+    let media = Command::new("bun")
+        .current_dir(root.join("packages/tools/mediaGeneration"))
+        .args([
+            "-e",
+            "import { z } from 'zod'; import * as r from './src/runtime.ts'; const s = x => z.toJSONSchema(x, { io: 'input', target: 'draft-07' }); process.stdout.write(JSON.stringify({ image: s(r.imageGenerationSchema), video: s(r.videoGenerationSchema), audio: s(r.audioGenerationSchema), listModels: s(r.listMediaModelsSchema), musicGenerate: s(r.musicGenerateSchema), musicTask: s(r.musicTaskSchema), musicConnection: s(r.musicConnectionSchema), musicSourceCreate: s(r.musicSourceCreateSchema), musicBilibiliResolve: s(r.musicBilibiliResolveSchema), musicBilibiliExtract: s(r.musicBilibiliExtractSchema) }))",
+        ])
+        .output()
+        .expect("需要 Bun 构建媒体工具声明");
+    assert!(
+        media.status.success(),
+        "读取媒体工具声明失败：{}",
+        String::from_utf8_lossy(&media.stderr)
+    );
+    fs::write(out.join("mediaSchemas.json"), media.stdout).expect("写入媒体工具声明失败");
     for (path, output) in [
         (manifest, "manifest.js"),
         ("packages/contracts/src/nodeMenu.ts", "nodeMenu.js"),

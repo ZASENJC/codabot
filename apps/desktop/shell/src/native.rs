@@ -674,7 +674,7 @@ impl Native {
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
         if nativeMedia {
-            coda_runtime::media::service::installDefaultMediaTasks(mediaService.clone());
+            coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
         }
         let controlCore = Control::new(
             roots.data.clone(),
