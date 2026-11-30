@@ -219,6 +219,8 @@ pub struct Control {
     pluginAdmin: std::sync::OnceLock<PluginAdminConfig>,
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
     modules: std::sync::OnceLock<Arc<crate::plugins::ModuleRuntime>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    dshHarness: std::sync::OnceLock<Arc<crate::dshHarness::DshHarness>>,
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
 }
 impl Control {
@@ -285,6 +287,8 @@ impl Control {
             pluginAdmin: std::sync::OnceLock::new(),
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             modules: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            dshHarness: std::sync::OnceLock::new(),
             backgroundPlugins: std::sync::OnceLock::new(),
         })
     }
@@ -325,6 +329,28 @@ impl Control {
     /// 注入受限 v2 独立模块运行时（N2-E 桌面缺省启用）。
     pub fn setModules(&self, modules: Arc<crate::plugins::ModuleRuntime>) {
         let _ = self.modules.set(modules);
+    }
+
+    /// 注入桌面原生 DeepSeek Harness 后端（常驻宿主，桌面缺省启用）。
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn setDshHarness(&self, dsh: Arc<crate::dshHarness::DshHarness>) {
+        let _ = self.dshHarness.set(dsh);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn dshHarness(&self) -> Option<&Arc<crate::dshHarness::DshHarness>> {
+        self.dshHarness.get()
+    }
+
+    pub(crate) fn nativeModulesEnabled(&self) -> bool {
+        if self.modules.get().is_some() {
+            return true;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if self.dshHarness.get().is_some() {
+            return true;
+        }
+        false
     }
 
     /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
@@ -678,7 +704,7 @@ impl ControlRoutes {
         if matches!(route, Route::Plugins(_)) && !self.control.nativePluginAdminEnabled() {
             return None;
         }
-        if matches!(route, Route::Modules(_)) && self.control.modules().is_none() {
+        if matches!(route, Route::Modules(_)) && !self.control.nativeModulesEnabled() {
             return None;
         }
         Some(route)
