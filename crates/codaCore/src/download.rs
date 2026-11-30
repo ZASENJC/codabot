@@ -1,6 +1,6 @@
 use super::{
-    Error, Result, VerifiedRelease, identifier, inspectArchive, json, platformArch, verifyRelease,
-    version,
+    Error, Layout, Result, VerifiedRelease, identifier, inspectArchive, json, platformArch,
+    verifyRelease, version,
 };
 use serde::Deserialize;
 use std::{
@@ -100,7 +100,12 @@ fn get(
 
 impl Feed {
     /// 由擁有者選中的來源檢查 Tauri 清單。宿主應在背景執行，不能阻塞 UI。
-    pub fn check(baseUrl: &str, channel: &str, installedVersion: &str) -> Result<Self> {
+    pub fn check(
+        baseUrl: &str,
+        channel: &str,
+        installedVersion: &str,
+        localLayout: Option<Layout>,
+    ) -> Result<Self> {
         if !matches!(channel, "stable" | "canary") || baseUrl.len() > 2048 {
             return Err(Error::Configuration("更新渠道或來源無效"));
         }
@@ -133,7 +138,7 @@ impl Feed {
         };
         let manifest = read("update.json", 65536)?;
         let signature = read("update.sig.json", 16384)?;
-        let target = verifyRelease(&manifest, &signature, channel, installedVersion)?;
+        let target = verifyRelease(&manifest, &signature, channel, installedVersion, localLayout)?;
         if !target.archive().starts_with(&prefix) {
             return Err(Error::Conflict("Tauri 清單引用了其他世代的歸檔"));
         }
@@ -183,6 +188,7 @@ impl Feed {
         if info.version != self.target.version()
             || info.hash != self.target.hash()
             || info.channel != self.target.release.channel
+            || info.layout != self.target.layout()
         {
             return Err(Error::Conflict("歸檔內的安裝資訊與簽名不符"));
         }
@@ -253,8 +259,8 @@ impl Feed {
             )?;
             progress("applying-patch", 0, None);
             let info = archiveInfo(regular(file.path())?)?;
-            if info.channel != self.target.release.channel {
-                return Err(Error::Conflict("補丁渠道不符"));
+            if info.channel != self.target.release.channel || info.layout != self.target.layout() {
+                return Err(Error::Conflict("補丁渠道或布局版本不符"));
             }
             if info.hash == self.target.hash() {
                 self.verifyFile(file.path())?;
@@ -370,7 +376,7 @@ pub fn writePatch(oldTar: &Path, newTar: &Path, output: impl Write) -> Result<()
 }
 
 #[derive(Deserialize)]
-struct ArchiveInfo {
+struct RawArchiveInfo {
     identifier: String,
     channel: String,
     version: String,
@@ -378,16 +384,28 @@ struct ArchiveInfo {
     updateTrack: String,
 }
 
+struct ArchiveInfo {
+    channel: String,
+    version: String,
+    hash: String,
+    layout: Layout,
+}
+
 fn archiveInfo(tar: impl Read) -> Result<ArchiveInfo> {
     // 布局版本與該布局的必需檔案（現行布局的 sidecar.js、原生布局的宿主與靜態資源）由 inspectArchive 核對。
     let archive = inspectArchive(tar, std::env::consts::OS)?;
-    let info: ArchiveInfo = json(&archive.info, 65536)?;
+    let info: RawArchiveInfo = json(&archive.info, 65536)?;
     if info.updateTrack == "tauri"
         && info.identifier == identifier
         && validHash(&info.hash)
         && version(&info.version).is_some()
     {
-        Ok(info)
+        Ok(ArchiveInfo {
+            channel: info.channel,
+            version: info.version,
+            hash: info.hash,
+            layout: archive.layout,
+        })
     } else {
         Err(Error::Conflict("Tauri 更新歸檔的安裝資訊不正確"))
     }

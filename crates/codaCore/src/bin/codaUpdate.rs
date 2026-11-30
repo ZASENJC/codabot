@@ -1,6 +1,8 @@
 //! 已安裝外殼的私有更新助手。從自己的位置推導安裝根，頁面不能指定路徑或信任金鑰。
 #![allow(non_snake_case)]
-use coda_core::update::{Feed, Layout as ArchiveLayout, checkTree, verifyRelease};
+use coda_core::update::{
+    Feed, Layout as ArchiveLayout, checkTree, deserializeOptionalLayout, verifyRelease,
+};
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -32,6 +34,7 @@ struct Local {
     version: String,
     hash: String,
     updateTrack: Option<String>,
+    #[serde(default, deserialize_with = "deserializeOptionalLayout")]
     layoutVersion: Option<u32>,
 }
 #[derive(Serialize, Deserialize)]
@@ -54,6 +57,7 @@ struct Layout {
     app: PathBuf,
     cache: PathBuf,
     local: Local,
+    layout: ArchiveLayout,
     manual: bool,
 }
 
@@ -116,6 +120,7 @@ impl Layout {
             return Err("資源目錄不符".into());
         }
         let local: Local = readJson(&resources.join("version.json"))?;
+        let layout = ArchiveLayout::parse(local.layoutVersion)?;
         if local.identifier != "local.coda.desktop"
             || !matches!(local.channel.as_str(), "stable" | "canary")
             || !validHash(&local.hash)
@@ -185,6 +190,7 @@ impl Layout {
             app,
             cache,
             local,
+            layout,
             manual,
         })
     }
@@ -212,6 +218,7 @@ impl Layout {
             p.proof.signature.as_bytes(),
             &self.local.channel,
             &self.local.version,
+            Some(self.layout),
         )?;
         if target.version() != p.version
             || target.hash() != p.hash
@@ -463,12 +470,12 @@ fn worker(ownerPid: &str) -> Result<()> {
     {
         return Err("新版程式與已確認的更新目標不符".into());
     }
-    // 現行布局驗 sidecar.js 與助手；原生布局驗真實宿主、助手與靜態資源。未知的布局版本直接拒絕。
-    checkTree(
-        ArchiveLayout::parse(newInfo.layoutVersion)?,
-        env::consts::OS,
-        &newApp,
-    )?;
+    // 現行布局驗 sidecar.js 與助手；原生布局驗真實宿主、助手與靜態資源。跨布局與未知布局一律拒絕。
+    let newLayout = ArchiveLayout::parse(newInfo.layoutVersion)?;
+    if newLayout != layout.layout {
+        return Err("新版程式的布局版本與目前安裝不相容，請手動覆蓋安裝".into());
+    }
+    checkTree(newLayout, env::consts::OS, &newApp)?;
     if cfg!(target_os = "macos")
         && !Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict"])
@@ -570,7 +577,12 @@ fn execute() -> Result<()> {
     match args.as_slice() {
         [cmd] if cmd == "mode" => println!("{}", json!({"manualUpdate":layout.manual})),
         [cmd, base] if cmd == "check" => {
-            let feed = Feed::check(base, &layout.local.channel, &layout.local.version)?;
+            let feed = Feed::check(
+                base,
+                &layout.local.channel,
+                &layout.local.version,
+                Some(layout.layout),
+            )?;
             let release = feed.target();
             let ready = layout
                 .plan(base, release.version(), release.hash(), release.tarSha256())
@@ -578,12 +590,17 @@ fn execute() -> Result<()> {
                 .is_ok();
             println!(
                 "{}",
-                json!({"version":release.version(),"hash":release.hash(),"tarSha256":release.tarSha256(),"updateAvailable":release.hash()!=layout.local.hash,"updateReady":ready})
+                json!({"version":release.version(),"hash":release.hash(),"tarSha256":release.tarSha256(),"layoutVersion":release.layout().asU32(),"updateAvailable":release.hash()!=layout.local.hash,"updateReady":ready})
             );
         }
         [cmd, base, v, h, sha] if cmd == "download" => {
             layout.writable()?;
-            let feed = Feed::check(base, &layout.local.channel, &layout.local.version)?;
+            let feed = Feed::check(
+                base,
+                &layout.local.channel,
+                &layout.local.version,
+                Some(layout.layout),
+            )?;
             let release = feed.target();
             if (release.version(), release.hash(), release.tarSha256()) != (v, h, sha)
                 || layout.local.hash == *h
