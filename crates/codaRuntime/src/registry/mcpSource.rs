@@ -240,10 +240,12 @@ impl NativeMcpSource {
             .tools
             .push(registrationFromRaw(Source::Host, &runTeamDesc)?);
 
-        // 4. 仍在 Bun 的未迁移插件（N2-E/N3-D 之前），经工具桥按 `includeMcp = false` 探测。
-        // 若插件损坏或加载失败，记录 `pluginError` 并保留独立工具。
+        // 4. N2-E 后桌面所有插件由原生 `PluginRuntime` 承载，不再经工具桥探测旧 v1 插件（避免老用户残留 v1 触发降级）。
+        // 仅当无原生 `PluginRuntime` 时退回工具桥探测；若插件损坏或加载失败，记录 `pluginError` 并保留独立工具。
         let mut bridgeError: Option<String> = None;
-        if let Some(generation) = self.bridge.current().filter(|g| g.catalog().is_some()) {
+        if self.plugins.is_none()
+            && let Some(generation) = self.bridge.current().filter(|g| g.catalog().is_some())
+        {
             match self
                 .probeBunPlugins(&generation, &profile, workbench, mode, &owned, cancel)
                 .await
@@ -777,7 +779,19 @@ impl NativeMcpSource {
                             .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
                     }
                     return self
-                        .executeNativePlugin(runtime, plugin, name, &dir, resolved.leaseClient, args, &context, &cancel)
+                        .executeNativePlugin(
+                            runtime,
+                            plugin,
+                            name,
+                            &dir,
+                            workbench,
+                            resolved.connection.as_ref(),
+                            target.get("canvasId").and_then(Value::as_str),
+                            resolved.leaseClient,
+                            args,
+                            &context,
+                            &cancel,
+                        )
                         .await;
                 }
                 if tool.source == Source::Plugin("mediaGeneration".into())
@@ -820,6 +834,9 @@ impl NativeMcpSource {
         plugin: &ReadyPlugin,
         name: &str,
         directory: &Path,
+        workbench: Workbench,
+        connection: Option<&ConnectionSnapshot>,
+        expectedCanvasId: Option<&str>,
         leaseClient: Option<String>,
         args: Value,
         context: &CallContext,
@@ -844,70 +861,74 @@ impl NativeMcpSource {
             mobile: false,
             accountScope,
         });
-        // 为内置 workspace / pluginBuilder 插件挂上与本次 MCP 已解析目录、租约、打开文档和受保护路径一致的
-        // WorkspaceAccess；对外 MCP 没有主人提问通道，pluginBuilder 带非空能力的安装仍会被 CapabilityConfirmer 拒绝。
-        let workspaceAccess = if plugin.builtin
-            && matches!(plugin.id.as_str(), "workspace" | "pluginBuilder")
-        {
-            let grant = FileGrant {
-                workspace: directory.to_path_buf(),
-                clientId,
-                botStoreId: None,
-                boundWorkspace: None,
-                globalSkills: Some(self.data.join("skills")),
-                userHome: std::env::home_dir(),
-                restricted: false,
-            };
-            let files = Arc::new(WorkspaceFiles::open(grant)?);
-            let data = self.data.clone();
-            let bots = self.bots.clone();
-            let bundleTools = self.bundleTools.clone();
-            let protectedRoots = self.protectedRoots.clone();
-            let pageControl = self.pageControl.clone();
-            let dir = directory.to_path_buf();
-            let policyFn = Arc::new(move || {
-                let conf = crate::desktop::readJson(&data, "settings.json")?;
-                let mode = resolveWorkspaceMode(&data, bundleTools.as_deref(), &conf)?;
-                let home = std::env::home_dir().context("缺少用户主目录")?;
-                let review = crate::desktop::catalog::reviewContext(
-                    &data,
-                    &bots,
-                    bundleTools.as_deref(),
-                    &protectedRoots,
-                    &home,
-                    &dir,
-                )?;
-                Ok(DriverFilePolicy {
-                    mode,
-                    protectedPaths: review
-                        .protectedPluginPaths
-                        .into_iter()
-                        .map(PathBuf::from)
-                        .collect(),
-                    openDocuments: pageControl.openDocuments(),
-                    builtinSkills: review
-                        .builtinNames
-                        .get(&BuiltinKind::Skill)
-                        .into_iter()
-                        .flatten()
-                        .cloned()
-                        .collect(),
-                })
-            });
-            Some(WorkspaceAccess {
-                files,
-                policy: policyFn,
-                vision: false,
-            })
-        } else {
-            None
+        // 为对外 MCP 调用的所有原生插件挂上与本次已解析目录、租约、打开文档和受保护路径一致的
+        // WorkspaceAccess，并按已连接页面装配 PageControl 画布通道（无主人提问通道，非空能力安装与 askUser 仍拒绝）。
+        let grant = FileGrant {
+            workspace: directory.to_path_buf(),
+            clientId,
+            botStoreId: None,
+            boundWorkspace: None,
+            globalSkills: Some(self.data.join("skills")),
+            userHome: std::env::home_dir(),
+            restricted: false,
         };
-        let executor = runtime.executor(
-            plugin,
-            trusted,
-            Arc::new(PageInteractions::default()),
-            workspaceAccess,
-        );
+        let files = Arc::new(WorkspaceFiles::open(grant)?);
+        let data = self.data.clone();
+        let bots = self.bots.clone();
+        let bundleTools = self.bundleTools.clone();
+        let protectedRoots = self.protectedRoots.clone();
+        let pageControl = self.pageControl.clone();
+        let dir = directory.to_path_buf();
+        let policyFn = Arc::new(move || {
+            let conf = crate::desktop::readJson(&data, "settings.json")?;
+            let mode = resolveWorkspaceMode(&data, bundleTools.as_deref(), &conf)?;
+            let home = std::env::home_dir().context("缺少用户主目录")?;
+            let review = crate::desktop::catalog::reviewContext(
+                &data,
+                &bots,
+                bundleTools.as_deref(),
+                &protectedRoots,
+                &home,
+                &dir,
+            )?;
+            Ok(DriverFilePolicy {
+                mode,
+                protectedPaths: review
+                    .protectedPluginPaths
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+                openDocuments: pageControl.openDocuments(),
+                builtinSkills: review
+                    .builtinNames
+                    .get(&BuiltinKind::Skill)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect(),
+            })
+        });
+        let workspaceAccess = Some(WorkspaceAccess {
+            files,
+            policy: policyFn,
+            vision: false,
+        });
+        let canvasCaller = connection
+            .filter(|_| workbench != Workbench::Missing)
+            .map(|conn| {
+                Arc::new(PageControlCanvasCaller {
+                    control: self.pageControl.clone(),
+                    connectionId: conn.id.clone(),
+                    instanceId: conn.instanceId,
+                    directory: directory.to_string_lossy().into_owned(),
+                    canvasId: expectedCanvasId.map(str::to_owned),
+                }) as Arc<dyn crate::bridge::CanvasCaller>
+            });
+        let pages = Arc::new(PageInteractions {
+            canvasCaller,
+            ..Default::default()
+        });
+        let executor = runtime.executor(plugin, trusted, pages, workspaceAccess);
         let review = self
             .reviewContextFor(directory)
             .map_err(|e| e.to_string())?;

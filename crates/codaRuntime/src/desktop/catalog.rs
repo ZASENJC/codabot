@@ -450,6 +450,17 @@ async fn assemble(
                 &mut executors,
                 &mut metadata,
             )?;
+        } else {
+            eprintln!(
+                "原生应用操作工具未装配：缺少 operationRouter 或 pageControl（host={}, router={}, pageControl={}）",
+                input.host.is_some(),
+                input
+                    .host
+                    .as_ref()
+                    .and_then(|h| h.operationRouter())
+                    .is_some(),
+                input.pageControl.is_some(),
+            );
         }
         let wb = input.profile.workbench();
         let checkWorkbench = input
@@ -553,15 +564,25 @@ async fn assemble(
             let hostForReg = host.clone();
             let homeForReg = botsHome.clone();
             let selfFileForReg = selfFile.clone();
+            let selfStoreIdForReg = selfStoreId.clone();
             let (isGroupHost, groupRun) = tokio::task::spawn_blocking(move || -> Result<(bool, Option<crate::registry::collab::GroupRunContext>)> {
                 let reg = hostForReg
                     .botRegistry()
                     .read()
                     .map_err(|e| anyhow::anyhow!(e.message))?;
-                let isGroupHost = reg
+                let selfMeta = reg
                     .bots
                     .get(&selfFileForReg)
-                    .is_some_and(|m| m.members.is_some());
+                    .context("Coda 身份不匹配")?;
+                let selfSummary = hostForReg
+                    .readBotSummarySync(&homeForReg, &selfFileForReg, Some(&reg))
+                    .map_err(|e| anyhow::anyhow!(e.message))?
+                    .context("Coda 身份不匹配")?;
+                ensure!(
+                    selfSummary["storeId"].as_str() == Some(selfStoreIdForReg.as_str()),
+                    "Coda 身份不匹配"
+                );
+                let isGroupHost = selfMeta.members.is_some();
                 let groupRun = if let Some(roomFile) = roomFileOpt {
                     reg.bots
                         .get(&roomFile)
@@ -571,18 +592,19 @@ async fn assemble(
                             let members = roomMembers
                                 .iter()
                                 .filter(|f| f.as_str() != selfFileForReg.as_str())
-                                .filter_map(|f| {
-                                    let summary = hostForReg
+                                .map(|f| {
+                                    let name = hostForReg
                                         .readBotSummarySync(&homeForReg, f, Some(&reg))
                                         .ok()
-                                        .flatten()?;
-                                    Some(crate::registry::groupBus::GroupMember {
+                                        .flatten()
+                                        .and_then(|summary| {
+                                            summary["name"].as_str().map(str::to_owned)
+                                        })
+                                        .unwrap_or_else(|| f.clone());
+                                    crate::registry::groupBus::GroupMember {
                                         file: f.clone(),
-                                        name: summary["name"]
-                                            .as_str()
-                                            .unwrap_or(f.as_str())
-                                            .to_owned(),
-                                    })
+                                        name,
+                                    }
                                 })
                                 .collect();
                             crate::registry::collab::GroupRunContext {

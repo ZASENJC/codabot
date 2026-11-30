@@ -84,9 +84,9 @@ impl TurnService {
         args: Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<Value, HostFailure> {
-        let Some(channel) = &self.scope.pages.canvas else {
+        if !self.scope.pages.hasCanvas() {
             return Err(forbidden("当前宿主回合未开放工作台服务"));
-        };
+        }
         // 审查看到的是工具名和参数，页面执行的操作必须与之一致。
         if action != self.scope.toolName || self.scope.params.as_object() != Some(&args) {
             return Err(forbidden("画布操作与许可不一致"));
@@ -94,14 +94,23 @@ impl TurnService {
         let parsed = canvas::arguments(action, args)
             .ok_or_else(|| forbidden("未知的工作台操作"))?
             .map_err(badRequest)?;
-        let fields = Map::from_iter([
-            ("name".to_owned(), json!(action)),
-            ("args".to_owned(), parsed),
-        ]);
-        channel
-            .call(fields, Some(pageCallTimeout), cancel)
-            .await
-            .map_err(upstream)
+        if let Some(channel) = &self.scope.pages.canvas {
+            let fields = Map::from_iter([
+                ("name".to_owned(), json!(action)),
+                ("args".to_owned(), parsed),
+            ]);
+            return channel
+                .call(fields, Some(pageCallTimeout), cancel)
+                .await
+                .map_err(upstream);
+        }
+        if let Some(caller) = &self.scope.pages.canvasCaller {
+            return caller
+                .call(action, parsed, Some(pageCallTimeout), cancel)
+                .await
+                .map_err(upstream);
+        }
+        Err(forbidden("当前宿主回合未开放工作台服务"))
     }
 
     async fn skills(
