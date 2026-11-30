@@ -177,6 +177,28 @@ impl Invocation {
         }
     }
 
+    /// 为已通过宿主审查的单次工具调用授予目标公网 HTTPS origin（仅当 `declared` 与 `granted` 均开启
+    /// `network.request_origin` 且目标 origin 通过 `fetch::validOrigin` 校验时生效，单次调用只能绑定一个）。
+    pub fn attachRequestOrigin(
+        self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        origin: &str,
+    ) -> Self {
+        let allowed = declared
+            .network
+            .as_ref()
+            .is_some_and(|n| n.request_origin == Some(true))
+            && granted
+                .network
+                .as_ref()
+                .is_some_and(|n| n.request_origin == Some(true));
+        if allowed && origin.len() <= 2048 && fetch::validOrigin(origin) {
+            let _ = self.extra.set(origin.to_owned());
+        }
+        self
+    }
+
     /// Creates an invocation with trusted workspace lease control enabled when both
     /// `declared.lease` and `granted.lease` are `Some(true)`.
     pub fn withLeases(
