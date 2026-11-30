@@ -99,7 +99,7 @@ impl ControlRoutes {
                 let mut entries: Vec<Value> = Vec::new();
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 let hasNativeDsh = if let Some(dsh) = self.control.dshHarness() {
-                    if let Some(entry) = dsh.listEntry()? {
+                    if let Ok(Some(entry)) = dsh.listEntry() {
                         entries.push(entry);
                     }
                     true

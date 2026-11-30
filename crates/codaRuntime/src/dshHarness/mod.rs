@@ -129,7 +129,6 @@ impl DshHarness {
                 if Self::isRemoved(&files) || Self::isDisabled(&files) {
                     return Err(TurnError::new(StatusCode::NOT_FOUND, "模块已停用"));
                 }
-                self.runtime.markDisposed(false);
                 self.runtime.dispatch(action, input).await
             }
         }
@@ -140,9 +139,9 @@ impl DshHarness {
         self.runtime.stop().await;
     }
 
-    /// 宿主退出时彻底回收 `dsh` 进程树与本地桥接监听。
+    /// 宿主退出时彻底回收 `dsh` 进程树与本地桥接监听；标记不可逆，防止退出期间在途请求重新拉起子进程。
     pub async fn shutdown(&self) {
-        self.runtime.markDisposed(true);
+        self.runtime.markClosed();
         self.runtime.stop().await;
     }
 }
