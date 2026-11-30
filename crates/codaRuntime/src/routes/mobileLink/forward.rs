@@ -4,8 +4,7 @@
 //! 1. 复用公开网关的公共请求清洗（禁 CONNECT/Upgrade、清理 hop 头与内部身份头、拦截 `/_control`）；
 //! 2. 校验当前执行设备状态与 `routes::guard::devicePolicy` 限权清单；
 //! 3. 命中原生路由时直接在 Rust 进程内调用 `ControlRoutes::handleVerified`；
-//! 4. 尚未原生的路径流式转发给 Bun 上游（带每代 `x-coda-internal-auth` 与可信来源头），
-//!    保留 Range、SSE/NDJSON 流式背压与客户端断开即取消；Bun 不可用时为静态页提供回退。
+//! 4. 其余静态资源请求由随包静态页提供，未命中返回 404。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::{
@@ -15,18 +14,12 @@ use crate::{
 };
 use axum::{
     Json,
-    body::Body,
     extract::Request,
-    http::{HeaderValue, StatusCode, Uri, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use coda_core::gateway::{
-    ExecutionDevice, GatewayUpstream, NativeRoutes, internalAuthHeader, mapResponse,
-    sanitizeDeviceRequest, serveStaticAsset, trustedScopeHeader, trustedSourceHeader,
-};
-use hyper_util::{
-    client::legacy::{Client, connect::HttpConnector},
-    rt::TokioExecutor,
+    ExecutionDevice, NativeRoutes, mapResponse, sanitizeDeviceRequest, serveStaticAsset,
 };
 use parking_lot::RwLock;
 use serde_json::{Value, json};
@@ -36,37 +29,28 @@ use std::{
 };
 
 pub(crate) enum ForwardOriginMode<'a> {
-    /// 直连配对：清除外部 Origin/Referer，避免触发 Bun 连接层的同源拒绝。
+    /// 直连配对：清除外部 Origin/Referer。
     Strip,
-    /// 可信 LAN HTTPS 接力：与旧 `cloudRelay.ts` 一致，转发给 Bun 时设为同源。
+    /// 可信 LAN HTTPS 接力。
     ForceSameOrigin,
-    /// 云端中继：只保留匹配当前中继服务地址的 Origin/Referer，其余一律清除。
+    /// 云端中继（保留来源字段以与调用方签名一致）。
+    #[allow(dead_code)]
     RewriteTrusted(&'a str),
 }
 
 pub(crate) struct InboundRouter {
     controlRoutes: OnceLock<Weak<ControlRoutes>>,
-    upstream: Arc<OnceLock<GatewayUpstream>>,
     device: Arc<RwLock<ExecutionDevice>>,
     staticRoot: PathBuf,
-    client: Client<HttpConnector, Body>,
     locale: Language,
 }
 
 impl InboundRouter {
-    pub(crate) fn new(
-        upstream: Arc<OnceLock<GatewayUpstream>>,
-        device: Arc<RwLock<ExecutionDevice>>,
-        staticRoot: PathBuf,
-    ) -> Self {
+    pub(crate) fn new(device: Arc<RwLock<ExecutionDevice>>, staticRoot: PathBuf) -> Self {
         Self {
             controlRoutes: OnceLock::new(),
-            upstream,
             device,
             staticRoot,
-            client: Client::builder(TokioExecutor::new())
-                .retry_canceled_requests(false)
-                .build_http(),
             locale: Language,
         }
     }
@@ -182,17 +166,10 @@ impl InboundRouter {
             return self.jsonError(err.status, &err.message, acceptLang.as_deref());
         }
 
+        let _ = originMode;
         if controlRoutes.ownsForBun(req.method(), req.uri().path()) {
             let response = controlRoutes.handleVerified(req, source, true).await;
             return mapResponse(response, "", "", None);
-        }
-
-        // 尚未原生的路径：若 Bun 上游存在，流式转发并附带已认证来源；否则尝试提供随包静态资源。
-        if let Some((bunPort, internalAuth)) = self.upstream.get().and_then(GatewayUpstream::endpoint)
-        {
-            return self
-                .forwardToBun(req, source, originMode, bunPort, internalAuth, acceptLang.as_deref())
-                .await;
         }
 
         if let Some(staticResp) =
@@ -201,150 +178,7 @@ impl InboundRouter {
             return staticResp;
         }
 
-        self.jsonError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "服务暂时不可用，请稍后再试",
-            acceptLang.as_deref(),
-        )
-    }
-
-    async fn forwardToBun(
-        &self,
-        mut req: Request,
-        source: RequestSource,
-        originMode: ForwardOriginMode<'_>,
-        bunPort: u16,
-        internalAuth: Option<String>,
-        acceptLang: Option<&str>,
-    ) -> Response {
-        let bunHost = format!("127.0.0.1:{bunPort}");
-        let bunOrigin = format!("http://{bunHost}");
-
-        let headers = req.headers_mut();
-        match originMode {
-            ForwardOriginMode::Strip => {
-                headers.remove(header::ORIGIN);
-                headers.remove(header::REFERER);
-            }
-            ForwardOriginMode::ForceSameOrigin => {
-                if let Ok(v) = HeaderValue::from_str(&bunOrigin) {
-                    headers.insert(header::ORIGIN, v);
-                }
-                if let Ok(v) = HeaderValue::from_str(&format!("{bunOrigin}/")) {
-                    headers.insert(header::REFERER, v);
-                }
-            }
-            ForwardOriginMode::RewriteTrusted(trusted) => {
-                rewriteTrustedHeader(headers, header::ORIGIN, trusted, &bunOrigin);
-                rewriteTrustedHeader(headers, header::REFERER, trusted, &bunOrigin);
-            }
-        }
-
-        if let Some(ref token) = internalAuth {
-            match HeaderValue::from_str(token) {
-                Ok(val) => {
-                    headers.insert(internalAuthHeader, val);
-                }
-                Err(_) => {
-                    return self.jsonError(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "服务暂时不可用，请稍后再试",
-                        acceptLang,
-                    );
-                }
-            }
-        }
-
-        match &source {
-            RequestSource::Paired(deviceId) => {
-                headers.insert(trustedSourceHeader, HeaderValue::from_static("paired"));
-                if let Ok(val) = HeaderValue::from_str(deviceId) {
-                    headers.insert(trustedScopeHeader, val);
-                } else {
-                    return self.jsonError(StatusCode::FORBIDDEN, "设备身份不可用", acceptLang);
-                }
-            }
-            RequestSource::Relay(scope) => {
-                headers.insert(trustedSourceHeader, HeaderValue::from_static("relay"));
-                if let Ok(val) = HeaderValue::from_str(scope) {
-                    headers.insert(trustedScopeHeader, val);
-                } else {
-                    return self.jsonError(StatusCode::FORBIDDEN, "设备身份不可用", acceptLang);
-                }
-            }
-            RequestSource::Local => {
-                return self.jsonError(StatusCode::FORBIDDEN, "设备身份不可用", acceptLang);
-            }
-        }
-
-        let Ok(hostVal) = HeaderValue::from_str(&bunHost) else {
-            return self.jsonError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "服务暂时不可用，请稍后再试",
-                acceptLang,
-            );
-        };
-        headers.insert(header::HOST, hostVal);
-
-        let Some(pathAndQuery) = req.uri().path_and_query().cloned() else {
-            return self.jsonError(StatusCode::BAD_REQUEST, "请求路径无效", acceptLang);
-        };
-        let Ok(upstreamUri) = Uri::builder()
-            .scheme("http")
-            .authority(bunHost.as_str())
-            .path_and_query(pathAndQuery)
-            .build()
-        else {
-            return self.jsonError(StatusCode::BAD_REQUEST, "请求路径无效", acceptLang);
-        };
-        *req.uri_mut() = upstreamUri;
-
-        let Ok(upstreamResp) = self.client.request(req).await else {
-            return self.jsonError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "服务暂时不可用，请稍后再试",
-                acceptLang,
-            );
-        };
-
-        let mut response = mapResponse(upstreamResp.map(Body::new), "", &bunOrigin, None);
-        // 若 bunOrigin 重定向根路径导致 Location 变空，归一化为 "/"。
-        if response
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            == Some("")
-        {
-            response
-                .headers_mut()
-                .insert(header::LOCATION, HeaderValue::from_static("/"));
-        }
-        response
-    }
-}
-
-fn rewriteTrustedHeader(
-    headers: &mut axum::http::HeaderMap,
-    name: header::HeaderName,
-    trusted: &str,
-    bunOrigin: &str,
-) {
-    let existing = headers
-        .get(&name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    headers.remove(&name);
-    if let Some(raw) = existing
-        && !trusted.is_empty()
-        && (raw == trusted
-            || raw
-                .strip_prefix(trusted)
-                .is_some_and(|rest| rest.starts_with('/')))
-    {
-        let rewritten = format!("{bunOrigin}{}", &raw[trusted.len()..]);
-        if let Ok(val) = HeaderValue::from_str(&rewritten) {
-            headers.insert(name, val);
-        }
+        self.jsonError(StatusCode::NOT_FOUND, "请求的资源不存在", acceptLang.as_deref())
     }
 }
 

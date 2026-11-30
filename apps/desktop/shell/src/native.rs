@@ -1,35 +1,25 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::{layout::Layout, window};
-use axum::{
-    Json, Router,
-    extract::{Request, State},
-    http::{Method, StatusCode, Uri},
-    middleware,
-    response::{IntoResponse, Response},
-    routing::{any, post},
-};
-use coda_core::{desktopAccount::DesktopAccountConfig, supervisor::runtime::GatewayHost};
 use coda_core::{
-    desktopAccount::{DesktopAccountAuthority, RelayAgent},
+    desktopAccount::{DesktopAccountAuthority, DesktopAccountConfig, RelayAgent},
     gateway::{ExecutionDevice, NativeRoutes},
     lanTls::{self as lanTls, LanTlsManager},
     offlineProviders::OfflineProviderStore,
+    supervisor::runtime::GatewayHost,
 };
 use coda_runtime::{
-    dispatch::{NativeDispatch, RequestSource},
+    dispatch::NativeDispatch,
     mcpServer::McpHost,
     plugins::{
         BackgroundPlugins, ModuleRuntime, ModuleRuntimeConfig, NativeServicesConfig,
         PluginRuntime, PluginRuntimeConfig, PluginServices,
     },
     routes::{
-        BotScheduler, BunRelay, BunSettings, Control, ControlRoutes, LocalUpdateInfo,
-        MusicPulseFrame, MutateOp, NativeLink, NativeLinkConfig, RelayControlToken, SettingsStore,
-        Shell, UpdateFault, UpdateProgressEvent, UpdateTarget, WorkbenchSource,
+        BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, NativeLink,
+        NativeLinkConfig, SettingsStore, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
+        WorkbenchSource,
     },
 };
-use parking_lot::RwLock;
-use serde::Deserialize;
 use std::io;
 use std::{
     path::{Path, PathBuf},
@@ -37,7 +27,6 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
-use zeroize::Zeroizing;
 
 const defaultAccountOrigin: &str = "https://auth.codabot.app";
 const defaultGatewayOrigin: &str = "https://gateway.codabot.app";
@@ -63,19 +52,11 @@ fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> O
     Some(fallback.to_owned())
 }
 
-#[derive(Clone)]
 pub struct Native {
     pub routes: Arc<NativeDispatch>,
     /// 账号、供应商、接力控制与工作区占用的原生入口，包在对话分派外面。
     pub control: Arc<ControlRoutes>,
-    /// 当前代 Bun 接力控制入口的专用令牌。
-    pub relayControl: RelayControlToken,
-    pub device: Arc<RwLock<ExecutionDevice>>,
-    pub settings: Arc<SettingsStore>,
-    pub memory: Arc<coda_runtime::memory::MemoryStore>,
-    pub account: Option<Arc<DesktopAccountAuthority>>,
-    pub providers: Arc<OfflineProviderStore>,
-    mcp: Option<Arc<McpHost>>,
+    _mcp: Option<Arc<McpHost>>,
     pub plugins: Option<Arc<PluginRuntime>>,
     /// N2-B2 / N2-E：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，桌面缺省启用）。
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
@@ -85,14 +66,8 @@ pub struct Native {
     pub dshHarness: Arc<coda_runtime::dshHarness::DshHarness>,
     /// N3-A / N4-H2：外部 MCP 客户端（桌面缺省装配）。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
-    /// N4-I：桌面缺省由 Rust 单一 owner 持有配对、接力与 LAN TLS 数据面（跨 Bun 重启存活）。
+    /// N4-I：桌面缺省由 Rust 单一 owner 持有配对、接力与 LAN TLS 数据面。
     pub mobileLink: Option<Arc<NativeLink>>,
-    /// N3-C / N3-D：原生页面控制与对外 MCP 来源共享实例（桌面缺省装配）。
-    pub pageControl: Option<Arc<coda_runtime::registry::control::PageControl>>,
-    /// N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由、插件 MediaTasks 15 动作及唯一 `.coda/tasks.json` 写者。
-    pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
-    /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
-    pub nativeBot: bool,
     pub botScheduler: Option<Arc<BotScheduler>>,
     /// N2-C / N4-H2 / N2-E 共享的原生浏览器执行器（桌面缺省装配）。
     pub browser: Option<Arc<coda_runtime::executors::browser::NativeBrowserBridge>>,
@@ -494,31 +469,6 @@ impl Shell for NativeShell {
     }
 }
 
-// A persisted remote target has to be honored even if there is no Bun process to connect to it.
-pub fn savedDevice(data: &Path) -> ExecutionDevice {
-    let path = data.join("mobileConnection.json");
-    match std::fs::read(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ExecutionDevice::Local,
-        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(value) if value["mode"] == "local" => ExecutionDevice::Local,
-            Ok(value) if value.is_object() => ExecutionDevice::Remote,
-            _ => ExecutionDevice::Unknown,
-        },
-        _ => ExecutionDevice::Unknown,
-    }
-}
-
-#[derive(Clone)]
-struct Private {
-    native: Native,
-    isLive: Arc<dyn Fn() -> bool + Send + Sync>,
-}
-
-#[derive(Deserialize)]
-struct Lookup {
-    method: String,
-    path: String,
-}
 impl Native {
     pub fn start(
         app: &AppHandle,
@@ -617,7 +567,7 @@ impl Native {
             Arc::new(PluginRootResolver {
                 dataRoot: roots.data.clone(),
                 botsRoot: roots.bots.clone(),
-                bundleTools: Some(assets.join("tools")),
+                bundleTools: Some(assets.join("toolsV2")),
                 extraProtected: protected.clone(),
             });
         let ffmpegBridge = Arc::new(coda_runtime::executors::ffmpeg::NativeFfmpegBridge::new(
@@ -656,7 +606,7 @@ impl Native {
             let rt = PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
-                    productBundle: Some(assets.join("tools")),
+                    productBundle: None,
                     builtinDir: Some(assets.join("toolsV2")),
                     dataRoot: roots.data.clone(),
                 },
@@ -702,7 +652,7 @@ impl Native {
             roots.data.clone(),
             roots.bots.clone(),
             model.clone(),
-            Some(assets.join("tools")),
+            Some(assets.join("toolsV2")),
             protected.clone(),
             appVersion.clone(),
             memory.clone(),
@@ -714,28 +664,14 @@ impl Native {
         if let Some(ref b) = browser {
             desktopHost.setBrowser(b.clone());
         }
-        let device = Arc::new(parking_lot::RwLock::new(crate::native::savedDevice(
-            &roots.data,
-        )));
-        let stdioCommand = layout
-            .bun
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "bun".into());
-        let stdioEntry = Some((
-            stdioCommand,
-            if cfg!(debug_assertions) {
-                layout.install.join("packages/mcp/src/stdio.ts")
-            } else {
-                assets.join("mcp/stdio.js")
-            },
-        ));
-        // N3-B / N3-C：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp`、独立监听与 stdio 运行信息。
+        let device = Arc::new(parking_lot::RwLock::new(ExecutionDevice::Local));
+        // N3-B / N3-C / N5-B：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp` 与独立监听；
+        // 桌面包不再携带 Bun 与 `mcp/stdio.js`，`stdioEntry` 置空（前端自动隐藏 stdio 按钮，HTTP 完整可用）。
         let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
                 roots.bots.clone(),
-                Some(assets.join("tools")),
+                Some(assets.join("toolsV2")),
                 protected.clone(),
                 control.clone(),
                 plugins.clone(),
@@ -747,7 +683,7 @@ impl Native {
                 roots.data.clone(),
                 source,
                 control,
-                stdioEntry,
+                None,
                 move || *selected.read() == ExecutionDevice::Local,
             )
             .map_err(io::Error::other)?;
@@ -761,10 +697,8 @@ impl Native {
             None => routes.clone(),
         };
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
-        let upstream = Arc::new(std::sync::OnceLock::new());
-        let relayControl = RelayControlToken::default();
         let dshAppVersion = appVersion.clone();
-        // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（跨 Bun 重启存活），Bun 侧路径仅为 Android 保留。
+        // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（寿命绑定单 Rust 宿主）。
         let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
             .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
         let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
@@ -780,7 +714,6 @@ impl Native {
             account: account.clone(),
             lanTls: lanTlsManager,
             relayAgent: hostRelayAgent,
-            upstream: upstream.clone(),
             device: device.clone(),
             staticRoot: assets.join("web"),
         }));
@@ -790,7 +723,7 @@ impl Native {
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
-        coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
+        coda_runtime::media::installDefaultNativeMedia(mediaService);
         let dshModelAuthority = model.clone();
         let controlCore = Control::new(
             roots.data.clone(),
@@ -806,16 +739,8 @@ impl Native {
                 updateInfo,
                 workbenchSource,
             }),
-            Arc::new(
-                BunRelay::new(upstream.clone(), relayControl.clone())
-                    .map_err(io::Error::other)?,
-            ),
             settings.clone(),
-            memory.clone(),
-            Arc::new(
-                BunSettings::new(upstream.clone(), relayControl.clone())
-                    .map_err(io::Error::other)?,
-            ),
+            memory,
             mcp.as_ref().map(|host| host.reconciler()),
             mcpClients.clone(),
             mobileLink.clone(),
@@ -839,7 +764,7 @@ impl Native {
         settings.enableNativeTeams();
         let dshProtected = protected.clone();
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
-            bundleTools: Some(assets.join("tools")),
+            bundleTools: Some(assets.join("toolsV2")),
             protectedRoots: protected,
             vaultProfile: if cfg!(debug_assertions) {
                 format!("coda.dev:{}", roots.data.display())
@@ -857,7 +782,7 @@ impl Native {
         controlCore.setPluginAdminConfig(coda_runtime::routes::PluginAdminConfig {
             enabled: true,
             runtime: plugins.clone(),
-            productToolsDir: Some(assets.join("tools")),
+            productToolsDir: None,
             v2BuiltinDir: Some(assets.join("toolsV2")),
             nodesDir: Some(assets.join("nodes")),
             extDir: Some(assets.join("ext")),
@@ -887,7 +812,7 @@ impl Native {
         let dshToolSource = coda_runtime::registry::mcpSource::NativeMcpSource::new(
             roots.data.clone(),
             roots.bots.clone(),
-            Some(assets.join("tools")),
+            Some(assets.join("toolsV2")),
             dshProtected,
             dshPageControl,
             plugins.clone(),
@@ -906,25 +831,24 @@ impl Native {
         );
         controlCore.setDshHarness(dshHarness.clone());
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
-        desktopHost.setOperationRouter(control.clone(), upstream.clone());
+        desktopHost.setOperationRouter(control.clone());
         if let Some(ref link) = mobileLink {
             link.attachControlRoutes(&control);
         }
         let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
-        let readyApp = app.clone();
         gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
-            let _ = upstream.set(g.upstream());
             g.withNativeRoutes(publicRoutes, move || *selected.read())
-                .withStaticPage(assets.join("web"), move |failed| {
-                    let updater = readyApp.state::<crate::update::Updater>();
-                    if !updater.has_transaction() && !updater.is_recovering() {
-                        let _ = window::pageReady(&readyApp, failed);
-                    }
-                })
+                .withStaticPage(assets.join("web"))
         })?;
-        if let Some(ref link) = mobileLink
-            && *device.read() != ExecutionDevice::Remote
+        #[cfg(debug_assertions)]
+        if let Some(vitePort) = std::env::var("CODA_DEV_VITE_PORT")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u16>().ok())
+            .filter(|&p| p > 0)
         {
+            gateway.attachUpstream(vitePort, None)?;
+        }
+        if let Some(ref link) = mobileLink {
             let link = link.clone();
             tauri::async_runtime::spawn(async move {
                 link.startRuntime().await;
@@ -961,439 +885,15 @@ impl Native {
         Ok(Self {
             routes,
             control,
-            relayControl,
-            device,
-            settings,
-            account,
-            providers,
-            memory,
-            mcp,
+            _mcp: mcp,
             mcpClients,
             plugins,
             backgroundPlugins,
             modules,
             dshHarness,
             mobileLink,
-            pageControl,
-            mediaService,
-            nativeBot,
             botScheduler,
             browser,
         })
-    }
-
-    pub fn privateRouter(
-        &self,
-        token: Arc<Zeroizing<String>>,
-        isLive: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Router {
-        let state = Private {
-            // 私有路由随代际异步释放，不持有 MCP 句柄，停服时外壳丢弃 Native 即可同步清理。
-            native: Self {
-                mcp: None,
-                ..self.clone()
-            },
-            isLive: isLive.clone(),
-        };
-        let mcpControl = self.mcp.as_ref().map(|mcp| {
-            mcp.controlRouter(isLive)
-                .layer(middleware::from_fn_with_state(
-                    token.clone(),
-                    crate::kernel::authorize,
-                ))
-        });
-        let router = Router::new()
-            .route("/_control/native/owns", post(owns))
-            .route("/_control/native/switching", post(switching))
-            .route("/_control/native/execute/{*path}", any(execute))
-            .route("/_control/native/media", post(nativeMediaCall))
-            .route("/_control/native/a2a/verify", post(nativeA2aVerify))
-            .route("/_control/native/pageControl", post(nativePageControlCall))
-            .route("/_control/native/bot", post(nativeBotCall))
-            .route("/_control/native/plugin/manage", post(nativePluginManageCall))
-            .route("/_control/settings/mutate", post(mutateSettings))
-            .route("/_control/turn/bot", post(background))
-            .layer(middleware::from_fn_with_state(state.clone(), live))
-            .layer(middleware::from_fn_with_state(
-                token,
-                crate::kernel::authorize,
-            ))
-            .with_state(state);
-        match mcpControl {
-            Some(control) => router.merge(control),
-            None => router,
-        }
-    }
-}
-async fn live(State(s): State<Private>, request: Request, next: middleware::Next) -> Response {
-    if !(s.isLive)() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    next.run(request).await
-}
-async fn owns(State(s): State<Private>, Json(query): Json<Lookup>) -> Json<bool> {
-    Json(
-        Method::from_bytes(query.method.as_bytes())
-            .is_ok_and(|m| s.native.control.ownsForBun(&m, &query.path)),
-    )
-}
-async fn switching(State(s): State<Private>) -> StatusCode {
-    *s.native.device.write() = ExecutionDevice::Switching;
-    if let Some(ref link) = s.native.mobileLink {
-        link.suspendRuntime().await;
-    }
-    StatusCode::NO_CONTENT
-}
-async fn background(
-    State(s): State<Private>,
-    Json(input): Json<coda_runtime::delegation::background::BackgroundRequest>,
-) -> Response {
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    s.native.routes.background(input).await
-}
-async fn execute(State(s): State<Private>, mut request: Request) -> Response {
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let Some(target) = request
-        .uri()
-        .path_and_query()
-        .and_then(|v| v.as_str().strip_prefix("/_control/native/execute"))
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let Ok(uri) = target.parse::<Uri>() else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    if !s.native.control.ownsForBun(request.method(), uri.path()) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    *request.uri_mut() = uri;
-    let source = {
-        let read = |key: &str| request.headers().get(key).and_then(|v| v.to_str().ok());
-        let scope = read("x-coda-native-scope").filter(|s| !s.is_empty() && s.len() <= 256);
-        match (read("x-coda-native-source"), scope) {
-            (Some("local"), None) => RequestSource::Local,
-            (Some("paired"), Some(s)) if uuid::Uuid::parse_str(s).is_ok() => {
-                RequestSource::Paired(s.to_owned())
-            }
-            (Some("relay"), Some(s)) => RequestSource::Relay(s.to_owned()),
-            _ => return StatusCode::FORBIDDEN.into_response(),
-        }
-    };
-    request.headers_mut().remove("x-coda-vault-proxy-token");
-    s.native.control.handleVerified(request, source, true).await
-}
-
-#[derive(Deserialize)]
-struct NativeMediaInput {
-    directory: String,
-    action: String,
-    #[serde(default)]
-    restricted: bool,
-    #[serde(default)]
-    isOwner: bool,
-    #[serde(default)]
-    args: serde_json::Map<String, serde_json::Value>,
-}
-
-/// 桌面端 Bun 侧媒体工具的唯一写者入口：重核工作区与配对头像目录边界后统一交由 Rust `MediaTaskEngine`，确保 `.coda/tasks.json` 单一写者。
-async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMediaInput>) -> Response {
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let control = s.native.control.control().clone();
-    let rawDir = input.directory.clone();
-    let restricted = input.restricted;
-    let isOwner = input.isOwner;
-    let resolvedDir = match tokio::task::spawn_blocking(move || {
-        control.resolveMediaDirectory(&rawDir, restricted, isOwner)
-    })
-    .await
-    {
-        Ok(Ok(dir)) => dir.to_string_lossy().into_owned(),
-        Ok(Err(err)) => {
-            let status = err.status.as_u16();
-            let code = match status {
-                400 => "INVALID_INPUT",
-                403 => "FORBIDDEN",
-                404 => "NOT_FOUND",
-                409 => "CONFLICT",
-                _ => "SERVICE_UNAVAILABLE",
-            };
-            return Json(serde_json::json!({
-                "ok": false,
-                "status": status,
-                "code": code,
-                "message": err.message,
-            }))
-            .into_response();
-        }
-        Err(_) => {
-            return Json(serde_json::json!({
-                "ok": false,
-                "status": 503,
-                "code": "SERVICE_UNAVAILABLE",
-                "message": "服务暂时不可用，请稍后再试",
-            }))
-            .into_response();
-        }
-    };
-    let requestId = input
-        .args
-        .get("requestId")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    match s
-        .native
-        .mediaService
-        .callFromBun(
-            &resolvedDir,
-            input.restricted,
-            input.isOwner,
-            &input.action,
-            input.args,
-        )
-        .await
-    {
-        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
-        Err(err) => {
-            let mut body = serde_json::json!({
-                "ok": false,
-                "status": err.status,
-                "code": err.code.as_str(),
-                "message": err.message,
-            });
-            if err.code.as_str() == "MEDIA_TASK_NOT_CREATED"
-                && let Some(rid) = requestId
-            {
-                body["data"] = serde_json::json!({ "requestId": rid, "taskNotCreated": true });
-            }
-            Json(body).into_response()
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativeA2aVerifyInput {
-    bearer: String,
-}
-
-/// 供桌面端 Bun `/a2a` 入站路由核验 Bearer 令牌：仅在 Rust 侧调用 OS 钥匙串常量时间比对，
-/// 存储的 A2A 明文凭据绝不进入 Bun 或日志，成功时只回传 SHA-256 `userId`。
-async fn nativeA2aVerify(
-    State(s): State<Private>,
-    Json(input): Json<NativeA2aVerifyInput>,
-) -> Response {
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let vaultProfile = s.native.control.control().vaultProfile().to_owned();
-    match coda_runtime::routes::teams::verifyIncomingA2aBearer(
-        &s.native.settings,
-        &vaultProfile,
-        &input.bearer,
-    )
-    .await
-    {
-        Ok(Some(userId)) => Json(serde_json::json!({ "ok": true, "userId": userId })).into_response(),
-        Ok(None) => Json(serde_json::json!({ "ok": false })).into_response(),
-        Err(message) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "ok": false, "message": message })),
-        )
-            .into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativePageControlInput {
-    action: String,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    directory: Option<String>,
-    #[serde(default)]
-    connectionId: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    args: serde_json::Value,
-}
-
-/// N3-C P2 ①：桌面端页面控制连接只注册在 Rust `PageControl`，Bun 侧 A2A 与插件构建器经此私有入口转调。
-async fn nativePageControlCall(
-    State(s): State<Private>,
-    Json(input): Json<NativePageControlInput>,
-) -> Response {
-    let Some(pageControl) = s.native.pageControl.as_ref() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let result: Result<serde_json::Value, String> = match input.action.as_str() {
-        "listConnections" => Ok(serde_json::Value::Array(pageControl.listConnections())),
-        "getConnection" => pageControl
-            .getConnection(input.id.as_deref(), input.directory.as_deref())
-            .map(|opt| {
-                opt.map(|c| {
-                    serde_json::json!({
-                        "id": c.id,
-                        "state": c.state,
-                    })
-                })
-                .unwrap_or(serde_json::Value::Null)
-            }),
-        "callControl" => {
-            let Some(connectionId) = input.connectionId.as_deref() else {
-                return Json(serde_json::json!({ "ok": false, "message": "缺少 connectionId" }))
-                    .into_response();
-            };
-            let Some(name) = input.name.as_deref() else {
-                return Json(serde_json::json!({ "ok": false, "message": "缺少 name" }))
-                    .into_response();
-            };
-            pageControl
-                .callControlSimple(
-                    connectionId,
-                    name,
-                    if input.args.is_null() {
-                        serde_json::json!({})
-                    } else {
-                        input.args
-                    },
-                    input.directory.as_deref(),
-                )
-                .await
-        }
-        other => Err(format!("不支持的页面控制动作：{other}")),
-    };
-    match result {
-        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
-        Err(message) => Json(serde_json::json!({ "ok": false, "message": message })).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct NativeBotInput {
-    action: String,
-    #[serde(default)]
-    args: serde_json::Map<String, serde_json::Value>,
-}
-
-/// Bun 侧过渡工具在原生 Bot 启用时经此私有通道向 Rust 唯一写者读写 `bots.json` 与头像，
-/// 保证桌面端绝不双写 `bots.json` 或 `assets/avatars/*`。
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativePluginManageInput {
-    name: String,
-    action: String,
-    #[serde(default)]
-    input: serde_json::Map<String, serde_json::Value>,
-}
-
-async fn nativePluginManageCall(
-    State(s): State<Private>,
-    Json(req): Json<NativePluginManageInput>,
-) -> Response {
-    let Some(bg) = s.native.backgroundPlugins.as_ref() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    if !matches!(req.name.as_str(), "mailbox" | "qqOfficial" | "fishPet") {
-        return Json(serde_json::json!({
-            "ok": false,
-            "status": 400,
-            "code": "INVALID_INPUT",
-            "message": "仅支持后台插件管理转发",
-        }))
-        .into_response();
-    }
-    match bg.manage(&req.name, &req.action, req.input).await {
-        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
-        Err(err) => Json(serde_json::json!({
-            "ok": false,
-            "status": err.status,
-            "code": err.code.as_str(),
-            "message": err.message,
-        }))
-        .into_response(),
-    }
-}
-
-async fn nativeBotCall(State(s): State<Private>, Json(input): Json<NativeBotInput>) -> Response {
-    if !s.native.nativeBot {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if *s.native.device.read() != ExecutionDevice::Local {
-        return StatusCode::CONFLICT.into_response();
-    }
-    match coda_runtime::routes::bot::handlePrivateControl(
-        s.native.control.control(),
-        &input.action,
-        &input.args,
-    )
-    .await
-    {
-        Ok(value) => Json(serde_json::json!({ "ok": true, "value": value })).into_response(),
-        Err(err) => {
-            let mut body = serde_json::json!({
-                "ok": false,
-                "status": err.status.as_u16(),
-                "message": err.message,
-            });
-            if let Some(code) = err.code {
-                body["code"] = serde_json::json!(code);
-            }
-            Json(body).into_response()
-        }
-    }
-}
-
-/// Bun 过渡期通过 `utils/conf` 写入非 `settings` 顶层键的唯一入口；所有落盘均在 Rust `WriteQueue` 内完成。
-async fn mutateSettings(State(s): State<Private>, request: Request) -> Response {
-    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 16 * 1024 * 1024).await else {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({"ok": false, "message": "请求正文过大"})),
-        )
-            .into_response();
-    };
-    let Ok(op) = serde_json::from_slice::<MutateOp>(&bytes) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"ok": false, "code": "EINVAL", "message": "参数错误"})),
-        )
-            .into_response();
-    };
-    let store = s.native.settings.clone();
-    match tokio::task::spawn_blocking(move || store.mutate(op)).await {
-        Ok(Ok(())) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
-        Ok(Err(error)) => {
-            let status =
-                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let message = if status.is_server_error() {
-                "服务暂时不可用，请稍后再试"
-            } else {
-                &error.message
-            };
-            (
-                status,
-                Json(serde_json::json!({"ok": false, "code": error.code, "message": message})),
-            )
-                .into_response()
-        }
-        Err(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"ok": false, "message": "服务暂时不可用，请稍后再试"})),
-        )
-            .into_response(),
     }
 }

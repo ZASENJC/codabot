@@ -5,9 +5,7 @@ use std::{
 };
 
 pub struct Layout {
-    pub root: PathBuf,
     pub assets: PathBuf,
-    pub bun: Option<PathBuf>,
     pub install: PathBuf,
 }
 
@@ -78,13 +76,8 @@ impl Layout {
         {
             let shell = Path::new(env!("CARGO_MANIFEST_DIR"));
             let repo = shell.join("../../..").canonicalize()?;
-            let bun = env::var_os("CODA_DEV_BUN")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute());
             Ok(Self {
-                bun,
-                assets: shell.join("src"),
-                root: repo.clone(),
+                assets: repo.join("build"),
                 install: repo,
             })
         }
@@ -100,15 +93,7 @@ impl Layout {
             let assets = root.join("app");
             #[cfg(not(target_os = "macos"))]
             let assets = root.join("Resources/app");
-            let bun = root
-                .join("bin")
-                .join(format!("bun{}", env::consts::EXE_SUFFIX));
-            Ok(Self {
-                root,
-                assets,
-                bun: Some(bun),
-                install,
-            })
+            Ok(Self { assets, install })
         }
     }
 }
