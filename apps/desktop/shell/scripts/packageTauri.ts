@@ -92,20 +92,19 @@ try {
     // 嵌在 Resources 的 Mach-O 不是 Tauri 的 sidecar 清單；須在 .app、DMG 簽章／公證前簽好。
     // 僅正式發佈（macCodesign=1）向 Apple TSA 申請時間戳，本機固定簽名停用遠端時間戳避免離線失敗。
     const timestamp = env.macCodesign === "1" ? ["--timestamp"] : identity === "-" ? [] : ["--timestamp=none"];
-    const native = ["app/codaUpdate", "app/shellJob", "app/audioTranscriber", "app/systemAudioTap",
+    const native = ["app/codaUpdate", "app/audioTranscriber", "app/systemAudioTap",
       ...(await readdir(join(stage, "app"), { recursive: true })).filter(path => /\.(node|dylib)$/.test(path)).map(path => `app/${path}`),
     ];
     for (const name of native) {
       await $`codesign --force --options runtime ${timestamp} --sign ${identity} ${join(stage, name)}`;
     }
-    await $`codesign --force --options runtime ${timestamp} --preserve-metadata=entitlements --sign ${identity} ${join(stage, "bin/bun")}`;
     const settings = { version, bundle: { macOS: { signingIdentity: identity }, resources: {
-      "../../../build/tauri/app/": "app/", "../../../build/tauri/bin/": "bin/", "../../../build/tauri/version.json": "version.json",
+      "../../../build/tauri/app/": "app/", "../../../build/tauri/version.json": "version.json",
     } } };
     await $`${process.execPath} run tauri build --ci --bundles app,dmg --config ${JSON.stringify(settings)} -- --locked`.cwd(shell).env(env);
     const bundle = join(target, "release/bundle");
     await cp(join(bundle, "macos/Coda Bot.app"), join(work, "Coda Bot.app"), { recursive: true, verbatimSymlinks: true });
-    for (const name of [...native, "bin/bun"]) {
+    for (const name of native) {
       await $`codesign --verify --strict ${join(work, "Coda Bot.app/Contents/Resources", name)}`;
     }
     await $`codesign --verify --deep --strict ${join(work, "Coda Bot.app")}`;
@@ -125,7 +124,7 @@ try {
     await $`cargo build --release --locked -p coda-desktop --bin coda-desktop`.cwd(repo).env(env);
     const app = join(work, "CodaBot");
     const resources = join(app, "Resources");
-    await cp(join(stage, "bin"), join(app, "bin"), { recursive: true });
+    await mkdir(join(app, "bin"), { recursive: true });
     await cp(join(stage, "app"), join(resources, "app"), { recursive: true });
     await cp(join(stage, "version.json"), join(resources, "version.json"));
     await cp(join(target, "release", win ? "coda-desktop.exe" : "coda-desktop"), join(app, "bin", win ? "launcher.exe" : "launcher"));
@@ -137,7 +136,7 @@ try {
       await cp(join(shell, "assets/icon.ico"), join(resources, "app.ico"));
       signWindowsFiles([app]);
       if (windowsSigningConfigured()) {
-        for (const name of ["bin/launcher.exe", "bin/bun.exe", "Resources/app/codaUpdate.exe"]) assertWindowsSigned(join(app, name));
+        for (const name of ["bin/launcher.exe", "Resources/app/codaUpdate.exe"]) assertWindowsSigned(join(app, name));
       }
     }
   }
