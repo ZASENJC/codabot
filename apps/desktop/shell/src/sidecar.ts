@@ -217,7 +217,7 @@ const app = await createApp({
   dataDirectory: data, appVersion: info.version, pluginRevision: info.hash, webRoot: resolve(assets, "web"),
   toolsRoot: resolve(assets, "tools"), nodesRoot: resolve(assets, "nodes"), extRoot: resolve(assets, "ext"),
   skillsRoot: fromSource ? resolve(install, "packages/skills") : resolve(assets, "skills"),
-  agentsRoot: resolve(assets, "agents"), modulesRoot: resolve(assets, "modules"),
+  agentsRoot: resolve(assets, "agents"),
 });
 // 工具依赖应用配置，须在 createApp 之后挂接；通道已关闭时不再挂接。
 if (legacyToolGeneration && !closing) {
