@@ -1,8 +1,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[allow(non_upper_case_globals)]
+#[global_allocator]
+static workerAlloc: coda_runtime::docExtract::BoundedWorkerAlloc =
+    coda_runtime::docExtract::BoundedWorkerAlloc::new();
+
 fn main() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(code) = coda_runtime::plugins::tryRunCompilerWorker() {
+        std::process::exit(code);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(code) = coda_runtime::docExtract::tryRunDocExtractWorker() {
         std::process::exit(code);
     }
     coda_desktop_lib::run();

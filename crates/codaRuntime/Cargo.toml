@@ -61,6 +61,8 @@ oxc = { version = "0.160", default-features = false, features = ["ast_visit", "c
 semver = "1"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+# 二进制文档参考文字抽取（与旧 Bun 版 @firecrawl/anydoc 同源，纯 Rust、无 C 依赖，仅桌面子进程使用）。
+anydoc = "0.2.5"
 coda-core = { path = "../codaCore", features = ["supervisor"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
