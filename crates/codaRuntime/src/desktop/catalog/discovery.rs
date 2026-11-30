@@ -163,7 +163,8 @@ impl Discovery {
             .await?;
         for item in candidates.tools() {
             if self.binding["nativeRegistry"] == true
-                && crate::registry::tools::isNativeOwnedHostTool(item.descriptor.name.as_str())
+                && (crate::registry::tools::isNativeOwnedHostTool(item.descriptor.name.as_str())
+                    || crate::tools::collabBridgeTool(item.descriptor.name.as_str()))
             {
                 continue;
             }

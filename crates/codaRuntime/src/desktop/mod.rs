@@ -62,6 +62,8 @@ pub struct DesktopHost {
     plugins: Option<Arc<crate::plugins::PluginRuntime>>,
     pageControl: Option<Arc<crate::registry::control::PageControl>>,
     botRegistry: Arc<crate::routes::bot::BotRegistryStore>,
+    groupBus: Arc<crate::registry::groupBus::GroupBus>,
+    dispatch: Arc<std::sync::OnceLock<Weak<NativeDispatch>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
 }
@@ -71,6 +73,21 @@ impl DesktopHost {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
+    }
+
+    pub fn groupBus(&self) -> &Arc<crate::registry::groupBus::GroupBus> {
+        &self.groupBus
+    }
+
+    pub(crate) fn weakDispatch(&self) -> Weak<NativeDispatch> {
+        self.dispatch
+            .get()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn dispatch(&self) -> Option<Arc<NativeDispatch>> {
+        self.dispatch.get().and_then(Weak::upgrade)
     }
 
     pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
@@ -140,6 +157,8 @@ pub fn routesWithRegistry(
         plugins,
         pageControl,
         botRegistry,
+        groupBus: crate::registry::groupBus::GroupBus::new(),
+        dispatch: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),
@@ -156,6 +175,7 @@ pub fn routesWithRegistry(
             .withManagement(host.clone())
             .withReads(host.clone()),
     );
+    let _ = host.dispatch.set(Arc::downgrade(&dispatch));
     Ok((dispatch, host))
 }
 
@@ -308,6 +328,9 @@ impl DesktopHost {
         self.active(home, file).is_some()
     }
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
+        if self.groupBus.isMemberInGroupRun(home, file) {
+            return true;
+        }
         let stem = file.strip_suffix(".jsonl").unwrap_or(file);
         let groupPrefix = format!("groups/{stem}/");
         let memberSuffix = format!("/{file}");

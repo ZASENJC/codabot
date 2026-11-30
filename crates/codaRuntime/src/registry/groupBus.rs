@@ -102,12 +102,10 @@ struct Slot {
     wake: Option<oneshot::Sender<WaitEnd>>,
     queued: bool,
     sending: bool,
-    retryScheduled: bool,
 }
 
 struct Room {
     home: PathBuf,
-    group: String,
     slots: HashMap<String, Slot>,
     publish: PublishCallback,
 }
@@ -219,6 +217,10 @@ impl GroupBus {
         Arc::new(Self::default())
     }
 
+    pub fn hasRoom(&self, group: &str) -> bool {
+        self.rooms.lock().contains_key(group)
+    }
+
     pub fn isMemberInGroupRun(&self, home: &Path, member: &str) -> bool {
         let target = homeKey(home);
         let rooms = self.rooms.lock();
@@ -239,7 +241,6 @@ impl GroupBus {
         let mut rooms = self.rooms.lock();
         let room = rooms.entry(group.clone()).or_insert_with(|| Room {
             home,
-            group: group.clone(),
             slots: HashMap::new(),
             publish: publish.clone(),
         });
@@ -265,7 +266,6 @@ impl GroupBus {
                 wake: None,
                 queued: false,
                 sending: false,
-                retryScheduled: false,
             },
         );
         Ok(GroupRunGuard {
@@ -636,7 +636,7 @@ async fn flushSlotLoop(
 
         // 409 表示成员回合尚未建好或未入队：放回队首 500ms 后重试；其他状态（如 410 已结束）放弃重试。
         let shouldRetry = resp.status() == axum::http::StatusCode::CONFLICT;
-        let spawnRetry = {
+        {
             let mut guard = rooms.lock();
             let Some(room) = guard.get_mut(&group) else {
                 return;
@@ -647,61 +647,13 @@ async fn flushSlotLoop(
             if slot.slotId != slotId {
                 return;
             }
-            slot.sending = false;
             if shouldRetry {
                 slot.inbox.insert(0, nextPost);
-                if !slot.retryScheduled {
-                    slot.retryScheduled = true;
-                    true
-                } else {
-                    false
-                }
             } else {
-                false
+                slot.sending = false;
+                return;
             }
-        };
-        if spawnRetry {
-            let roomsRetry = rooms.clone();
-            let groupRetry = group.clone();
-            let memberRetry = memberFile.clone();
-            let dispatchRetry = weakDispatch.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(inboxRetryMs)).await;
-                let shouldRun = {
-                    let mut guard = roomsRetry.lock();
-                    if let Some(room) = guard.get_mut(&groupRetry)
-                        && let Some(slot) = room.slots.get_mut(&memberRetry)
-                        && slot.slotId == slotId
-                    {
-                        slot.retryScheduled = false;
-                        if !slot.inbox.is_empty() && !slot.sending {
-                            if let Some(tx) = slot.wake.take() {
-                                let _ = tx.send(WaitEnd::Message);
-                                false
-                            } else {
-                                slot.sending = true;
-                                true
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                };
-                if shouldRun {
-                    Box::pin(flushSlotLoop(
-                        roomsRetry,
-                        groupRetry,
-                        memberRetry,
-                        slotId,
-                        requestId,
-                        dispatchRetry,
-                    ))
-                    .await;
-                }
-            });
         }
-        return;
+        tokio::time::sleep(Duration::from_millis(inboxRetryMs)).await;
     }
 }

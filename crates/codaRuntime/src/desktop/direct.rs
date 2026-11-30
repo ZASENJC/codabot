@@ -49,25 +49,35 @@ impl Execution {
         if member.pendingQuestion() {
             return Err(TurnError::new(StatusCode::CONFLICT, "请先回答提问或授权"));
         }
-        let generation = self
-            .host
-            .bridge
-            .current()
-            .ok_or_else(crate::steering::relayBusy)?;
         let target = member
             .file
             .rsplit('/')
             .next()
             .ok_or_else(crate::steering::relayBusy)?;
-        let result = generation
-            .team(
-                json!({"action":"ownerPost","group":self.file,"member":target,"text":text}),
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            .map_err(turnError)?;
-        if !result.as_array().is_some_and(|v| !v.is_empty()) {
-            return Err(crate::steering::relayBusy());
+        if self.host.pageControl.is_some() {
+            let delivered = self
+                .host
+                .groupBus()
+                .deliverOwnerMessage(&self.file, text, Some(target));
+            if delivered.is_empty() {
+                return Err(crate::steering::relayBusy());
+            }
+        } else {
+            let generation = self
+                .host
+                .bridge
+                .current()
+                .ok_or_else(crate::steering::relayBusy)?;
+            let result = generation
+                .team(
+                    json!({"action":"ownerPost","group":self.file,"member":target,"text":text}),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+                .map_err(turnError)?;
+            if !result.as_array().is_some_and(|v| !v.is_empty()) {
+                return Err(crate::steering::relayBusy());
+            }
         }
         let row = json!({"type":"custom","customType":"codaGroupDirect","data":{"content":text,"file":member.file.rsplit('/').next(),"name":name,"timestamp":now()}});
         if let Some(h) = self.directHistory.lock().as_ref() {
@@ -131,14 +141,120 @@ impl Execution {
             json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":call,"name":"messageBot","arguments":args}],"api":"openai-completions","provider":"newApi","model":req.input.modelId,"usage":super::super::delegation::emptyUsage(),"stopReason":"toolUse","timestamp":chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp_millis()}}),
         )?;
         out.emit(tool("running", details.to_string())).await?;
-        let mut request = json!({"action":"direct","group":self.file,"groupName":group,"member":member,"text":text,"modelId":req.input.modelId,"localClient":req.context.localOwner});
-        let outcome=async {
-            if let RequestSource::Relay(identity)=&req.context.source{let(tenant,user)=identity.split_once(':').context("接力身份无效")?;request["cloudRelay"]=json!({"tenant":tenant,"userId":user});}
-            let bridge=self.host.bridge.current().context("桌面成员传输不可用")?;
-            let (tx,mut rx)=mpsc::channel(256);let run=bridge.teamStream(request,&signals.cancelled,Some(tx));tokio::pin!(run);
-            let mut lastTool=Value::Null;
-            loop{tokio::select!{biased; Some(event)=rx.recv()=>{let progress=if event["type"]=="statusReply"{let data=json!({"replyTo":id,"content":event["content"],"speaker":name,"speakerFile":member,"timestamp":event["at"]});let entry=append(json!({"type":"custom","customType":"codaStatusReply","data":data})).map_err(|e|anyhow::anyhow!(e.message))?;json!({"type":"statusReply","id":entry,"content":event["content"],"speaker":name,"speakerFile":member,"at":event["at"]})}else if event["type"]=="tool"&&event["id"]!=lastTool{lastTool=event["id"].clone();let mut progress=details.clone();progress["status"]=event["name"].clone();tool("running",progress.to_string())}else{continue;};out.emit(progress).await.map_err(|e|anyhow::anyhow!(e.message))?;},res=&mut run=>break Ok::<_,anyhow::Error>(res?)}}
-        }.await;
+        let outcome = if self.host.pageControl.is_some() {
+            let dispatch = self.host.dispatch().context("对话调度器不可用");
+            match dispatch {
+                Err(e) => Err(e),
+                Ok(dispatch) => {
+                    let cloudRelay = match &req.context.source {
+                        RequestSource::Relay(identity) => {
+                            let Some((tenant, userId)) = identity.split_once(':') else {
+                                return Err(TurnError::bad("接力身份无效"));
+                            };
+                            Some(crate::registry::collab::CollabCloudRelay {
+                                tenant: tenant.to_owned(),
+                                userId: userId.to_owned(),
+                            })
+                        }
+                        _ => None,
+                    };
+                    let modelId = req
+                        .input
+                        .modelId
+                        .clone()
+                        .unwrap_or_default();
+                    let groupName = group.as_str().unwrap_or_default().to_owned();
+                    let (evTx, mut evRx) = mpsc::channel::<Value>(256);
+                    let runOpts = crate::registry::collab::NativeBotTurnOptions {
+                        requestId: Uuid::new_v4(),
+                        targetFile: member.to_owned(),
+                        relay: crate::delegation::background::Relay {
+                            kind: crate::delegation::background::RelayKind::Group,
+                            name: groupName,
+                            content: text.to_owned(),
+                            file: Some(self.file.clone()),
+                            direct: true,
+                            monitor: false,
+                        },
+                        modelId,
+                        localClient: req.context.localOwner,
+                        restricted: false,
+                        depth: 0,
+                        cloudRelay,
+                    };
+                    let cancel = signals.cancelled.clone();
+                    let run = crate::registry::collab::runNativeBotTurn(
+                        dispatch,
+                        runOpts,
+                        &cancel,
+                        move |ev| {
+                            if matches!(ev["type"].as_str(), Some("statusReply" | "tool")) {
+                                let _ = evTx.try_send(ev.clone());
+                            }
+                        },
+                    );
+                    tokio::pin!(run);
+                    let mut lastTool = Value::Null;
+                    let mut streamErr: Option<anyhow::Error> = None;
+                    let replyRes = loop {
+                        tokio::select! {
+                            biased;
+                            Some(event) = evRx.recv() => {
+                                let progress = if event["type"] == "statusReply" {
+                                    let rawContent = event["content"].as_str().unwrap_or_default().to_owned();
+                                    let cleaned = tokio::task::spawn_blocking(move || {
+                                        crate::registry::collab::messaging::stripThinkingViaPolicy(&rawContent)
+                                    })
+                                    .await
+                                    .unwrap_or_default();
+                                    if cleaned.is_empty() {
+                                        continue;
+                                    }
+                                    let at = event["at"].clone();
+                                    let data = json!({"replyTo":id,"content":cleaned,"speaker":name,"speakerFile":member,"timestamp":at});
+                                    match append(json!({"type":"custom","customType":"codaStatusReply","data":data})) {
+                                        Ok(entry) => json!({"type":"statusReply","id":entry,"content":cleaned,"speaker":name,"speakerFile":member,"at":at}),
+                                        Err(e) => {
+                                            streamErr = Some(anyhow::anyhow!(e.message.clone()));
+                                            break Err(anyhow::anyhow!(e.message));
+                                        }
+                                    }
+                                } else if event["type"] == "tool"
+                                    && event["tool"]["status"] == "running"
+                                    && event["tool"]["id"] != lastTool
+                                {
+                                    lastTool = event["tool"]["id"].clone();
+                                    let mut progress = details.clone();
+                                    progress["status"] = event["tool"]["name"].clone();
+                                    tool("running", progress.to_string())
+                                } else {
+                                    continue;
+                                };
+                                if let Err(e) = out.emit(progress).await {
+                                    streamErr = Some(anyhow::anyhow!(e.message.clone()));
+                                    break Err(anyhow::anyhow!(e.message));
+                                }
+                            }
+                            res = &mut run => break res,
+                        }
+                    };
+                    if let Some(err) = streamErr {
+                        Err(err)
+                    } else {
+                        replyRes.map(|replyText| json!({ "text": replyText }))
+                    }
+                }
+            }
+        } else {
+            let mut request = json!({"action":"direct","group":self.file,"groupName":group,"member":member,"text":text,"modelId":req.input.modelId,"localClient":req.context.localOwner});
+            async {
+                if let RequestSource::Relay(identity)=&req.context.source{let(tenant,user)=identity.split_once(':').context("接力身份无效")?;request["cloudRelay"]=json!({"tenant":tenant,"userId":user});}
+                let bridge=self.host.bridge.current().context("桌面成员传输不可用")?;
+                let (tx,mut rx)=mpsc::channel(256);let run=bridge.teamStream(request,&signals.cancelled,Some(tx));tokio::pin!(run);
+                let mut lastTool=Value::Null;
+                loop{tokio::select!{biased; Some(event)=rx.recv()=>{let progress=if event["type"]=="statusReply"{let data=json!({"replyTo":id,"content":event["content"],"speaker":name,"speakerFile":member,"timestamp":event["at"]});let entry=append(json!({"type":"custom","customType":"codaStatusReply","data":data})).map_err(|e|anyhow::anyhow!(e.message))?;json!({"type":"statusReply","id":entry,"content":event["content"],"speaker":name,"speakerFile":member,"at":event["at"]})}else if event["type"]=="tool"&&event["id"]!=lastTool{lastTool=event["id"].clone();let mut progress=details.clone();progress["status"]=event["name"].clone();tool("running",progress.to_string())}else{continue;};out.emit(progress).await.map_err(|e|anyhow::anyhow!(e.message))?;},res=&mut run=>break Ok::<_,anyhow::Error>(res?)}}
+            }.await
+        };
         let (failed, result) = match outcome {
             Ok(reply) => {
                 let mut data = details;

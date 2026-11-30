@@ -248,6 +248,7 @@ impl TemporaryDriver for DesktopHost {
             checkWorkbench: None,
             pinnedWorkPage: None,
             accountScope,
+            host: None,
         };
         let clients = s
             .declarations

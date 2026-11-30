@@ -264,6 +264,21 @@ fn guessMimeType(path: &Path) -> &'static str {
     }
 }
 
+pub fn listEnabledSkills(data: &Path, workspace: &Path) -> Vec<(String, String)> {
+    let disabled = disabledSkills(data);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for root in [workspace.join("skill"), data.join("skills")] {
+        for skill in loadSkillsFromDir(&root) {
+            if disabled.contains(&skill.name) || !seen.insert(skill.name.clone()) {
+                continue;
+            }
+            out.push((skill.name, skill.description));
+        }
+    }
+    out
+}
+
 pub fn listSkillResources(data: &Path) -> Result<ListResourcesResult, ErrorData> {
     let root = data.join("skills");
     if !root.exists() {
