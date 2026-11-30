@@ -3,10 +3,10 @@
 //! 并把已核对的地址钉进客户端，避免核对后再被改解析（DNS 重绑定）。
 use super::common::{byStatus, failure};
 use coda_contracts::HostFailure;
-use coda_host::{publicIp, publicName};
+use coda_core::origin::ResolvePublicError;
 use reqwest::{Client, Response, redirect::Policy};
 use rustls_platform_verifier::BuilderVerifierExt;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 const connectTimeout: Duration = Duration::from_secs(15);
 
@@ -32,18 +32,18 @@ pub(in crate::plugins) fn trusted() -> Result<Client, HostFailure> {
         .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "无法创建出站客户端"))
 }
 
-/// 用户配置的域名：只允许解析到公网地址，不走代理。
+/// 用户配置的域名：统一经 `coda_core::origin::resolvePublicAddresses` 解析（兼容 TUN fake-IP 经 DoH 核验真实公网 IP），
+/// 只允许解析到公网地址，固定连接且不走系统 HTTP 代理。
 pub(in crate::plugins) async fn checked(host: &str, port: u16) -> Result<Client, HostFailure> {
-    if !publicName(host) {
-        return Err(failure(403, "FORBIDDEN", "目标地址不是公开地址"));
-    }
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let addrs = coda_core::origin::resolvePublicAddresses(host, port)
         .await
-        .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "无法解析目标域名"))?
-        .collect();
-    if addrs.is_empty() || addrs.iter().any(|addr| !publicIp(addr.ip())) {
-        return Err(failure(403, "FORBIDDEN", "目标地址不是公开地址"));
-    }
+        .map_err(|err| match err {
+            ResolvePublicError::Forbidden => failure(403, "FORBIDDEN", "目标地址不是公开地址"),
+            ResolvePublicError::DohUnavailable(message)
+            | ResolvePublicError::Unavailable(message) => {
+                failure(503, "SERVICE_UNAVAILABLE", message)
+            }
+        })?;
     builder()?
         .no_proxy()
         .resolve_to_addrs(host, &addrs)

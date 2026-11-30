@@ -5,15 +5,11 @@ use super::{
     fsPath::{badRequest, fail, forbidden},
 };
 use axum::http::StatusCode;
+use coda_core::origin::{ResolvePublicError, canonicalIp};
 use coda_host::{publicIp, publicName};
 use reqwest::{Client, header, redirect};
 use rustls_platform_verifier::BuilderVerifierExt;
-use serde_json::Value;
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use url::{Host, Url};
 
 const redirectLimit: usize = 5;
@@ -37,18 +33,6 @@ fn blocked() -> Fail {
 
 fn blockedDns() -> Fail {
     forbidden("不能下载解析到本机、内网或特殊网络地址的文件")
-}
-
-/// TUN 代理的 fake-IP 网段（198.18.0.0/15），只在 DNS 结果里识别。
-fn fakeIp(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18..=19, _, _]))
-}
-
-fn canonicalIp(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        v4 => v4,
-    }
 }
 
 pub(in crate::routes) fn remoteAddress(value: &str, httpsOnly: bool) -> Result<Url, Fail> {
@@ -99,57 +83,16 @@ pub(in crate::routes) fn client(resolved: Option<(&str, &[SocketAddr])>) -> Resu
     builder.build().map_err(|_| DownloadError::Network)
 }
 
-/// ACT: 仅兼容 TUN 的 fake-IP 答案；固定 DoH 查回真实公网地址，不允许将特殊网段直接作为下载目标。
-async fn overHttps(host: &str) -> Result<Vec<IpAddr>, DownloadError> {
-    let failed = || {
-        fail(
-            StatusCode::BAD_GATEWAY,
-            "无法解析下载文件的真实公网地址，请稍后重试",
-        )
-    };
-    let mut url = Url::parse("https://dns.alidns.com/resolve").map_err(|_| failed())?;
-    url.query_pairs_mut()
-        .append_pair("name", host)
-        .append_pair("type", "A");
-    let response = client(None)?
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| DownloadError::Network)?;
-    if !response.status().is_success() {
-        return Err(failed().into());
-    }
-    let bytes = response.bytes().await.map_err(|_| DownloadError::Network)?;
-    let answer: Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
-    Ok(answer["Answer"]
-        .as_array()
-        .filter(|_| answer["Status"] == 0)
-        .into_iter()
-        .flatten()
-        .filter(|item| item["type"] == 1)
-        .filter_map(|item| item["data"].as_str()?.parse().ok())
-        .collect())
-}
-
 pub(in crate::routes) async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, DownloadError> {
-    let mut found: Vec<IpAddr> = tokio::net::lookup_host((host, port))
+    coda_core::origin::resolvePublicAddresses(host, port)
         .await
-        .map_err(|_| DownloadError::Network)?
-        .map(|address| canonicalIp(address.ip()))
-        .collect();
-    if found.iter().any(|&ip| !publicIp(ip) && !fakeIp(ip)) {
-        return Err(blockedDns().into());
-    }
-    if found.iter().any(|&ip| fakeIp(ip)) {
-        found = overHttps(host).await?;
-    }
-    if found.is_empty() || !found.iter().all(|&ip| publicIp(ip)) {
-        return Err(blockedDns().into());
-    }
-    Ok(found
-        .into_iter()
-        .map(|ip| SocketAddr::new(ip, port))
-        .collect())
+        .map_err(|err| match err {
+            ResolvePublicError::Forbidden => blockedDns().into(),
+            ResolvePublicError::DohUnavailable(message) => {
+                fail(StatusCode::BAD_GATEWAY, message).into()
+            }
+            ResolvePublicError::Unavailable(_) => DownloadError::Network,
+        })
 }
 
 /// `label` 用于面向用户的提示；整体期限由调用方控制。
