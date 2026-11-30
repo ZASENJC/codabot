@@ -143,9 +143,8 @@ impl DshRuntime {
             .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
             .unwrap_or_default();
 
-        let httpClient = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
+        let httpClient = crate::loopback::clientBuilder()
+            .expect("dsh loopback client builder")
             .connect_timeout(Duration::from_secs(10))
             .build()
             .expect("dsh local loopback http client");
