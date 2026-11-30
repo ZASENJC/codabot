@@ -205,10 +205,13 @@ fn proxyHasUserinfo(raw: &str) -> bool {
     {
         return !parsed.username().is_empty() || parsed.password().is_some();
     }
-    // 兼容无协议前缀的 `user:pass@host:port` 写法（不经 Url::parse，避免把 `user:` 误判为 scheme）。
-    let authority = trimmed
+    // 兼容无协议前缀的 `user:pass@host:port` 与 `//user:pass@host:port` 写法（不经 Url::parse，避免把 `user:` 误判为 scheme）。
+    let withoutScheme = trimmed
         .split_once("://")
-        .map_or(trimmed, |(_, rest)| rest)
+        .map_or(trimmed, |(_, rest)| rest);
+    let authority = withoutScheme
+        .strip_prefix("//")
+        .unwrap_or(withoutScheme)
         .split(['/', '?', '#'])
         .next()
         .unwrap_or("");
@@ -574,4 +577,21 @@ pub fn makeProfileBlocking(sourceHome: &Path, targetHome: &Path) -> Result<(), T
     }
     writeFileAtomic0600(&profile.join("cordis.patch.yml"), b"[]\n")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proxyHasUserinfo;
+
+    #[test]
+    fn proxyUserinfoDetectionCoversSchemelessAndProtocolRelative() {
+        assert!(proxyHasUserinfo("http://user:pass@proxy.local:8080"));
+        assert!(proxyHasUserinfo("user:pass@proxy.local:8080"));
+        assert!(proxyHasUserinfo("//user:pass@proxy.local:8080"));
+        assert!(proxyHasUserinfo("//user@proxy.local:8080/path"));
+        assert!(!proxyHasUserinfo("http://proxy.local:8080/a@b"));
+        assert!(!proxyHasUserinfo("//proxy.local:8080/a@b"));
+        assert!(!proxyHasUserinfo("proxy.local:8080"));
+        assert!(!proxyHasUserinfo(""));
+    }
 }

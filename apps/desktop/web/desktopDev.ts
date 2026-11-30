@@ -57,7 +57,12 @@ export async function startDesktopVite() {
   const root = import.meta.dir;
   const repo = resolve(root, "../../..");
   const viteSocket = createHttpServer();
+  let port = 0;
   const httpServer = createHttpServer((req, res) => {
+    if (port === 0 || req.headers.host !== `127.0.0.1:${port}`) {
+      res.writeHead(403).end();
+      return;
+    }
     if (!["GET", "HEAD"].includes(req.method ?? "")) {
       res.writeHead(405).end();
       return;
@@ -73,7 +78,7 @@ export async function startDesktopVite() {
     httpServer.close();
     throw new Error("无法确定 Vite 开发端口");
   }
-  const port = address.port;
+  port = address.port;
   httpServer.on("upgrade", (req, socket, head) => {
     const origin = req.headers.origin ?? "";
     if (

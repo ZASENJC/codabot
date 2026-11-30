@@ -1751,7 +1751,10 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         if let Some(recorded) = state.get(retired) {
             let retiredFile = targetCanonical.join(format!("{retired}.tool.js"));
             let unmodified = match fs::read(&retiredFile) {
-                Ok(bytes) => sha256Hex(&bytes) == recorded.hash,
+                Ok(bytes) => {
+                    let digest = sha256Hex(&bytes);
+                    matchesBundledHash(&recorded.hash, &bytes, &digest)
+                }
                 Err(_) => true,
             };
             if unmodified {
@@ -1808,8 +1811,9 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
                 }
                 continue;
             }
-            let unmodifiedBundled =
-                state.get(name).map(|e| e.hash.as_str()) == Some(prevHash.as_str());
+            let unmodifiedBundled = state
+                .get(name)
+                .is_some_and(|e| matchesBundledHash(&e.hash, &prevBytes, &prevHash));
             if !unmodifiedBundled {
                 let prevVer = manifest::parse(name, &prevBytes)
                     .ok()

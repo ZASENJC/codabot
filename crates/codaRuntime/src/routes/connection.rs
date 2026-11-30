@@ -26,7 +26,7 @@ use std::{
 };
 
 const connectionFile: &str = "mobileConnection.json";
-const directConnectionFile: &str = "mobileDirectConnection.json";
+const directConnectionFile: &str = "directConnection.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
