@@ -1,39 +1,13 @@
 use super::*;
 use crate::{
     approval::ApprovedCall,
-    bridge::{BoundContext, Execution, UpdateSink},
     files::{FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
     memory::{MemoryContext, MemoryEmbedder, MemoryStore},
     shell::{ShellMode, ShellRequest, runShell},
 };
 use coda_contracts::KernelToolResult;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
-pub struct BridgeExecutor {
-    pub context: Arc<BoundContext>,
-    pub deadline: Duration,
-}
-#[async_trait]
-impl ApprovedExecutor for BridgeExecutor {
-    async fn execute(
-        &self,
-        approved: ApprovedCall,
-        cancel: CancellationToken,
-        update: UpdateSink,
-    ) -> Result<KernelToolResult> {
-        Ok(self
-            .context
-            .execute(
-                Execution {
-                    approved,
-                    deadline: self.deadline,
-                    onUpdate: update,
-                },
-                &cancel,
-            )
-            .await?)
-    }
-}
 pub struct DriverFilePolicy {
     pub mode: WorkspaceMode,
     pub protectedPaths: Vec<PathBuf>,

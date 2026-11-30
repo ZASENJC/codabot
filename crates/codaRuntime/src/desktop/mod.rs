@@ -16,7 +16,6 @@ pub(crate) mod reads;
 mod resources;
 mod single;
 use crate::{
-    bridge::ToolBridge,
     dispatch::{NativeDispatch, RequestContext, RequestSource},
     history::{HistoryDirectory, WorkHistory},
     interactions::Interactions,
@@ -58,7 +57,6 @@ pub struct DesktopHost {
     data: PathBuf,
     bots: PathBuf,
     model: Option<ModelAuthority>,
-    bridge: Arc<ToolBridge>,
     interactions: Arc<Interactions>,
     runs: Runs,
     sessionClient: String,
@@ -124,7 +122,6 @@ pub fn routes(
     data: PathBuf,
     bots: PathBuf,
     model: Option<ModelAuthority>,
-    bridge: Arc<ToolBridge>,
     bundleTools: Option<PathBuf>,
     protectedRoots: Vec<PathBuf>,
     appVersion: String,
@@ -136,7 +133,6 @@ pub fn routes(
         data,
         bots,
         model,
-        bridge,
         bundleTools,
         protectedRoots,
         appVersion,
@@ -154,7 +150,6 @@ pub fn routesWithRegistry(
     data: PathBuf,
     bots: PathBuf,
     model: Option<ModelAuthority>,
-    bridge: Arc<ToolBridge>,
     bundleTools: Option<PathBuf>,
     protectedRoots: Vec<PathBuf>,
     appVersion: String,
@@ -172,7 +167,6 @@ pub fn routesWithRegistry(
         data: data.clone(),
         bots,
         model,
-        bridge,
         bundleTools,
         protectedRoots,
         appVersion,

@@ -14,10 +14,9 @@ pub(crate) use messaging::{NativeBotTurnOptions, runNativeBotTurn};
 use super::groupBus::{GroupBus, GroupMember};
 use crate::{
     approval::ApprovedCall,
-    bridge::{ToolBridge, UpdateSink},
     desktop::DesktopHost,
     dispatch::NativeDispatch,
-    driver::{ApprovedExecutor, toolResult},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
     interactions::QuestionChannel,
     plugins::PluginRuntime,
     registry::tools::ResolveDirectory,
@@ -67,7 +66,6 @@ pub(crate) struct CollabContext {
     pub question: Option<Arc<QuestionChannel>>,
     pub resolveDirectory: ResolveDirectory,
     pub plugins: Option<Arc<PluginRuntime>>,
-    pub bridge: Arc<ToolBridge>,
     pub enableTodoPlan: bool,
 }
 

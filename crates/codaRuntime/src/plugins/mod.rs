@@ -45,7 +45,7 @@ pub use services::{
 
 use services::{CallScope, Limited, LimitedTarget, SkillService, TurnService, maxPendingServiceCalls};
 
-use crate::bridge::PageInteractions;
+use crate::interactions::PageInteractions;
 use coda_contracts::{FileRoot, HostFailure, HostId, ToolDescriptor};
 use coda_core::{
     lease::Leases,

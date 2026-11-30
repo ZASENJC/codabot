@@ -365,7 +365,7 @@ impl Control {
     ) -> Result<PathBuf, TurnError> {
         let caller = Caller {
             source: if restricted {
-                RequestSource::Paired("bunToolBridge".into())
+                RequestSource::Paired("nativeMediaBridge".into())
             } else {
                 RequestSource::Local
             },

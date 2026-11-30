@@ -9,9 +9,9 @@ use super::{
 };
 use crate::{
     approval::Asker,
-    bridge::UpdateSink,
     delegation::background::{BackgroundRequest, BackgroundTurn, CloudRelay, Relay, RelayKind},
     dispatch::NativeDispatch,
+    driver::UpdateSink,
     history::HistoryDirectory,
     policy::{BotPolicy, PolicyInput, PolicyOutput, RelayKind as PolicyRelayKind, RelaySource},
     registry::groupBus::{GroupMember, groupTurnLimitsMaxWaitSeconds, groupTurnLimitsWaitSeconds},

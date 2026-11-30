@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    bridge::UpdateSink,
-    driver::{ApprovedExecutor, toolResult},
-};
+use crate::driver::{ApprovedExecutor, UpdateSink, toolResult};
 use coda_contracts::KernelToolResult;
 use futures_util::future::join_all;
 

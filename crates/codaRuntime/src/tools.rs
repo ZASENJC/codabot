@@ -145,27 +145,6 @@ fn document(name: &str) -> bool {
     )
 }
 
-/// Coda 协作与管理工具：过渡期由 Bun 的 `createCollabTools` 实现（原生实现属于 N3-D），经工具桥交给 Rust。
-/// 只在本轮绑定了主人的协作上下文时才接受为候选；是否对当前发送者开放仍由 `hostVisible` 判定。
-pub(crate) fn collabBridgeTool(name: &str) -> bool {
-    matches!(
-        name,
-        "listBots"
-            | "readBotChat"
-            | "messageBot"
-            | "postToGroup"
-            | "waitGroup"
-            | "copyBotFile"
-            | "routine"
-            | "botPlugins"
-            | "botPersona"
-            | "botAvatar"
-            | "botWorkspace"
-            | "botGroupMembers"
-            | "todoPlan"
-    )
-}
-
 fn hostReserved(name: &str) -> bool {
     document(name)
         || matches!(
