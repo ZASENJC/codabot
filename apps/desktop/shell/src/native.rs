@@ -84,12 +84,11 @@ pub struct Native {
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
     /// N2-B2 / N4-H / N2-E：受限 v2 独立模块运行时（桌面缺省启用）。
     pub modules: Option<Arc<ModuleRuntime>>,
-    /// 仅开发构建设 `CODA_RUST_MCP=1` 时存在，否则外部 MCP 仍由 Bun 连接。
+    /// N3-A / N4-H2：外部 MCP 客户端（桌面缺省装配）。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// 仅开发构建设 `CODA_N4_NATIVE_LINK=1` 时存在，否则配对/接力/LAN TLS 仍走现行路径。
     pub mobileLink: Option<Arc<NativeLink>>,
-    /// N3-C 开发期开关：设 `CODA_N3_NATIVE_REGISTRY=1` 时启用原生工具注册、页面控制与对外 MCP 原生来源。
-    pub nativeRegistry: bool,
+    /// N3-C / N3-D：原生页面控制与对外 MCP 来源共享实例（桌面缺省装配）。
     pub pageControl: Option<Arc<coda_runtime::registry::control::PageControl>>,
     /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
     pub nativeMedia: bool,
@@ -600,20 +599,13 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
-        // N4-H2 开发期开关：设 `CODA_N4_NATIVE_MCP_ADMIN=1` 时启用 MCP 管理与技能路由，页面控制与 status 另需 `CODA_N3_NATIVE_REGISTRY=1`；
-        // 浏览器路由已随 N2-E 桌面缺省启用；正式安装版忽略该环境变量；开关打开时强制同时启用 N3-A 原生客户端并锁定 MCP 配置单一写者。
-        let nativeMcpAdmin = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::mcp::switchVariable)
-                .is_ok_and(|value| value == "1");
-        if nativeMcpAdmin {
-            settings.setMcpAdminOwned(true);
-        }
-        // 只在开发构建读开关，正式安装版的环境变量不能把外部 MCP 切到未验收的路径。
-        let mcpClients = (nativeMcpAdmin
-            || (cfg!(debug_assertions)
-                && std::env::var(coda_runtime::mcpClient::switchVariable)
-                    .is_ok_and(|value| value == "1")))
-        .then(|| coda_runtime::mcpClient::McpClients::new(roots.data.clone(), home.clone()));
+        // N3-A / N4-H2：桌面缺省启用原生外部 MCP 客户端与 13 条 `/api/mcp/*` 原生管理/页面控制路由，
+        // 锁定 `SettingsStore` 对 `mcpServers`/`mcpBundles` 的单一写者。
+        settings.setMcpAdminOwned(true);
+        let mcpClients = Some(coda_runtime::mcpClient::McpClients::new(
+            roots.data.clone(),
+            home.clone(),
+        ));
         // N2-E：桌面缺省启用原生插件宿主、服务桥、浏览器/ffmpeg/ASR 执行器、后台实例、受限 v2 模块路由与插件管理路由，
         // 锁定 toolConfigs/nodeConfigs/extConfigs 与 QQ 密钥单一写者并停用 v1 工具插件。
         settings.setNativePluginsOwned(true);
@@ -679,11 +671,8 @@ impl Native {
         };
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
         let workbenchSource = resolveWorkbenchSource();
-        // N3-C 开发期开关：缺省仍走原有路径，正式安装版忽略该环境变量。
-        let nativeRegistry = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::registry::switchVariable)
-                .is_ok_and(|value| value == "1");
-        let pageControl = nativeRegistry.then(coda_runtime::registry::control::PageControl::new);
+        // N3-C / N3-D：桌面缺省启用原生工具注册、页面控制与对外 MCP 原生来源。
+        let pageControl = Some(coda_runtime::registry::control::PageControl::new());
         let (routes, desktopHost) = coda_runtime::desktop::routesWithRegistry(
             roots.data.clone(),
             roots.bots.clone(),
@@ -717,9 +706,7 @@ impl Native {
                 assets.join("mcp/stdio.js")
             },
         ));
-        // N3-B 开发期开关：缺省仍由 Bun 提供 `/mcp`；N3-C 开启时直接用原生注册取代 `BunSource`。
-        let nativeMcp = cfg!(debug_assertions)
-            && std::env::var("CODA_N3_NATIVE_MCP").is_ok_and(|value| value == "1");
+        // N3-B / N3-C：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp`、独立监听与 stdio 运行信息。
         let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
@@ -738,15 +725,6 @@ impl Native {
                 source,
                 control,
                 stdioEntry,
-                move || *selected.read() == ExecutionDevice::Local,
-            )
-            .map_err(io::Error::other)?;
-            Some(Arc::new(host))
-        } else if nativeMcp {
-            let selected = device.clone();
-            let host = McpHost::start(
-                tauri::async_runtime::handle().inner(),
-                roots.data.clone(),
                 move || *selected.read() == ExecutionDevice::Local,
             )
             .map_err(io::Error::other)?;
@@ -871,9 +849,6 @@ impl Native {
         if let Some(ref b) = browser {
             controlCore.setBrowser(b.clone());
         }
-        if nativeMcpAdmin {
-            controlCore.setNativeMcpAdmin(true);
-        }
         // N4-H1 / N2-E：桌面缺省整组接管 22 条插件/节点/扩展管理路由并锁定 `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者。
         controlCore.setPluginAdminConfig(coda_runtime::routes::PluginAdminConfig {
             enabled: true,
@@ -972,7 +947,6 @@ impl Native {
             backgroundPlugins,
             modules,
             mobileLink,
-            nativeRegistry,
             pageControl,
             nativeMedia,
             mediaService,
@@ -1159,12 +1133,12 @@ struct NativePageControlInput {
     args: serde_json::Value,
 }
 
-/// N3-C P2 ①：当 `CODA_N3_NATIVE_REGISTRY=1` 时，Bun 侧 A2A 与插件构建器经此私有入口转调原生 `PageControl`。
+/// N3-C P2 ①：桌面端页面控制连接只注册在 Rust `PageControl`，Bun 侧 A2A 与插件构建器经此私有入口转调。
 async fn nativePageControlCall(
     State(s): State<Private>,
     Json(input): Json<NativePageControlInput>,
 ) -> Response {
-    let Some(pageControl) = s.native.pageControl.as_ref().filter(|_| s.native.nativeRegistry) else {
+    let Some(pageControl) = s.native.pageControl.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if *s.native.device.read() != ExecutionDevice::Local {

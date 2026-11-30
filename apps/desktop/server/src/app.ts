@@ -150,8 +150,9 @@ export async function createApp({
   // 团队与技能文件读写及 A2A 凭据收归 Rust 单一写者，同名 Bun 路由为缺省路径与 Android 保留。
   // N4-G2：桌面端缺省由 Rust 原生接管全部 Bot 本体路由（14 条管理路由 + N1 既有 4 条 /api/bot、state、list、workbenchResult），
   // bots.json 与例行任务调度收敛为 Rust 单一写者与单一时钟；同名 Bun 路由与本地写路径仅保留给 Android，N1-H/N5-C 删除。
-  // N4-H2：开发构建设置 CODA_N4_NATIVE_MCP_ADMIN=1 时，13 条 routes/mcp/*（管理、状态/技能、页面控制）
-  // 由 Rust 原生接管（同时启用 N3-A McpClients 与 SettingsStore 单一写者；页面控制与 status 另需 CODA_N3_NATIVE_REGISTRY=1），同名 Bun 路由为缺省路径与 Android 保留。
+  // N3 / N4-H2：桌面端缺省由 Rust 原生接管对外 `/mcp`、13 条 routes/mcp/*（管理、状态/技能、页面控制）、
+  // N3-A 外部 MCP 客户端、N3-C/D 原生工具注册与页面控制，并锁定 SettingsStore 对 mcpServers/mcpBundles 单一写者；
+  // 同名 Bun 路由、`/mcp` 路由器与外部 MCP 客户端仅为 Android 保留，N1-H/N5-C 删除。
   // N2-E / N4-H1 / N2-B2：桌面端缺省由 Rust 原生接管全部插件宿主/服务桥/执行器/安装器/后台实例、22 条 routes/{tools,nodes,ext}/*、
   // routes/plugins/export、routes/desktop/plugins/install、3 条 routes/modules/*（受限 v2）与 2 条 routes/browser/{input,stream}，
   // 并锁定 toolConfigs/nodeConfigs/extConfigs 单一写者与停用 v1 工具插件；同名 Bun 路由与插件运行时仅为 Android 保留，N1-H/N5-C 删除。

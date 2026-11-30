@@ -1,4 +1,4 @@
-// N3-C P2 ①：当 `CODA_N3_NATIVE_REGISTRY=1` 开启时，页面控制连接只注册在 Rust `PageControl`，
+// N3-C P2 ①：桌面端页面控制连接只注册在 Rust `PageControl`，
 // Bun 侧 A2A 任务与插件构建器经外壳私有回环 `/_control/native/pageControl` 转调同一实例。
 import type { z } from "zod";
 import type { controlStateSchema } from "./control";

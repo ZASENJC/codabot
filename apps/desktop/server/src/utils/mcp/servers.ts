@@ -220,6 +220,7 @@ function toolName(id: string, name: string) {
 }
 
 export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Promise<HostKernelTool[]> {
+  if (usesNativeMcp()) return [];
   const servers = conf.get("mcpServers", []).filter(server => server.enabled && (scope !== "coda" || server.codaEnabled !== false));
   const groups = await Promise.all(servers.map(async server => {
     try {

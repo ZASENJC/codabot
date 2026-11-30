@@ -1,9 +1,7 @@
 //! 对外 MCP（N3-B / N3-C）：公开入口的原生 `/mcp`、独立监听、页面控制与 stdio 运行信息，协议层用 rmcp。
-//! 工具与资源经 [`ToolSource`] 注入；开发开关 `CODA_N3_NATIVE_MCP=1` 仍经 Bun 来源，
-//! `CODA_N3_NATIVE_REGISTRY=1` 切换为原生注册与原生页面控制，去掉 Bun 来源。
+//! 桌面缺省经 [`ToolSource`] 对接原生工具注册与原生页面控制。
 #![allow(non_snake_case, non_upper_case_globals)]
 pub(crate) mod access;
-mod bunSource;
 mod handler;
 mod http;
 mod listener;
@@ -24,7 +22,6 @@ use axum::{
     response::Response,
     routing::post,
 };
-use bunSource::{BunSource, Endpoint};
 use coda_core::gateway::{NativeRoutes, PageOrigin};
 use serde_json::{Value, json};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
@@ -37,7 +34,6 @@ pub struct McpServer {
     data: PathBuf,
     access: Arc<Access>,
     source: Arc<dyn ToolSource>,
-    bun: Option<Arc<BunSource>>,
     pageControl: Option<Arc<PageControl>>,
     stdioEntry: Option<(String, PathBuf)>,
     locale: Arc<dyn LocaleService>,
@@ -67,24 +63,7 @@ impl Drop for McpHost {
 }
 
 impl McpHost {
-    pub fn start(
-        runtime: &tokio::runtime::Handle,
-        data: PathBuf,
-        local: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> anyhow::Result<Self> {
-        let bun = Arc::new(BunSource::new()?);
-        Self::startInner(
-            runtime,
-            data,
-            bun.clone(),
-            Some(bun),
-            None,
-            None,
-            local,
-        )
-    }
-
-    /// N3-C：直接使用原生 `ToolSource` 与原生 `PageControl`，不再依赖 `BunSource`。
+    /// 直接使用原生 `ToolSource` 与原生 `PageControl` 启动对外 MCP 服务。
     pub fn startWithSource(
         runtime: &tokio::runtime::Handle,
         data: PathBuf,
@@ -93,32 +72,14 @@ impl McpHost {
         stdioEntry: Option<(String, PathBuf)>,
         local: impl Fn() -> bool + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
-        Self::startInner(
-            runtime,
-            data,
-            source,
-            None,
-            Some(pageControl),
-            stdioEntry,
-            local,
-        )
-    }
-
-    fn startInner(
-        runtime: &tokio::runtime::Handle,
-        data: PathBuf,
-        source: Arc<dyn ToolSource>,
-        bun: Option<Arc<BunSource>>,
-        pageControl: Option<Arc<PageControl>>,
-        stdioEntry: Option<(String, PathBuf)>,
-        local: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> anyhow::Result<Self> {
         let server = Arc::new(McpServer {
-            access: Arc::new(Access::withPageControl(data.clone(), pageControl.clone())),
+            access: Arc::new(Access::withPageControl(
+                data.clone(),
+                Some(pageControl.clone()),
+            )),
             data,
             source,
-            bun,
-            pageControl,
+            pageControl: Some(pageControl),
             stdioEntry,
             locale: Arc::new(crate::desktop::Language),
             local: Box::new(local),
@@ -166,10 +127,9 @@ impl McpHost {
     }
 
     /// 只挂在外壳某一代的私有代理上，调用方须先核验该代代理令牌；`generation` 是该代工具桥的代标识，
-    /// 该代不再是当前代时两个端点都答 503。
+    /// 该代不再是当前代时返回 503。
     pub fn controlRouter(&self, bridge: Arc<ToolBridge>, generation: String) -> Router {
         Router::new()
-            .route("/_control/mcpServer/attach", post(attach))
             .route("/_control/mcpServer/reload", post(reload))
             .with_state(Control {
                 server: self.server.clone(),
@@ -208,24 +168,6 @@ struct Control {
     server: Arc<McpServer>,
     bridge: Arc<ToolBridge>,
     generation: String,
-}
-
-async fn attach(State(control): State<Control>, Json(endpoint): Json<Endpoint>) -> StatusCode {
-    if !control
-        .bridge
-        .current()
-        .is_some_and(|g| g.id() == control.generation)
-    {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-    let Some(bun) = &control.server.bun else {
-        return StatusCode::NO_CONTENT;
-    };
-    if bun.attach(endpoint, control.bridge, control.generation) {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::BAD_REQUEST
-    }
 }
 
 async fn reload(State(control): State<Control>) -> Result<Json<listener::Status>, StatusCode> {

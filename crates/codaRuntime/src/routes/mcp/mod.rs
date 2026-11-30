@@ -1,7 +1,7 @@
-//! N4-H2：MCP 服务管理、状态/技能资源与页面控制的原生路由入口。
+//! N4-H2：MCP 服务管理、状态/技能资源与页面控制的原生路由入口（桌面缺省启用）。
 //!
-//! 整组位于开发期开关 `CODA_N4_NATIVE_MCP_ADMIN=1`（`cfg!(debug_assertions)` 门控，正式版忽略）之后；
-//! 开关打开时同时强制启用 N3-A 原生外部 MCP 客户端并锁定 `SettingsStore` 对 `mcpServers`/`mcpBundles` 的单一写者。
+//! 配合 N3-A 原生外部 MCP 客户端与 `SettingsStore` 对 `mcpServers`/`mcpBundles` 的单一写者；
+//! 页面控制与 `/api/mcp/status` 复用共享的原生 `PageControl` 与 `Access`。
 mod servers;
 
 use super::{Caller, Control, Fail, Out, Reply, guard, unavailable};
@@ -17,9 +17,6 @@ use axum::{
     response::Response,
 };
 use serde_json::{Map, Value, json};
-
-/// 开发期开关环境变量名；仅在 `cfg!(debug_assertions)` 下为 `"1"` 时启用整组 N4-H2 路由。
-pub const switchVariable: &str = "CODA_N4_NATIVE_MCP_ADMIN";
 
 const mcpSkillMarkdown: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -78,8 +75,7 @@ impl Op {
         )
     }
 
-    /// 页面控制与 `/api/mcp/status` 须跟随原生 `PageControl`（即 `CODA_N3_NATIVE_REGISTRY=1`）一并生效，
-    /// 避免只开 `CODA_N4_NATIVE_MCP_ADMIN=1` 时页面 SSE 落进 Rust 而 Bun 侧页面控制表为空。
+    /// 页面控制与 `/api/mcp/status` 须跟随原生 `PageControl` 一并生效，避免页面控制表缺失。
     pub(super) fn requiresPageControl(self) -> bool {
         matches!(
             self,

@@ -1,8 +1,14 @@
-// 开发期开关 CODA_RUST_MCP=1：外部 MCP 的连接、解析与解包交给 Rust 宿主，配置仍由这里写盘。
+// 桌面缺省由 Rust 宿主（N3-A）负责外部 MCP 的连接、解析与解包，Android 继续使用 Bun 客户端。
 import { requireProviderVaultProxyConnection } from "@/utils/desktop/providerVaultAuthority";
 
+let nativeMcpManaged = false;
+
+export function setNativeMcpManaged(enabled: boolean) {
+  nativeMcpManaged = enabled;
+}
+
 export function usesNativeMcp() {
-  return process.env.CODA_RUST_MCP === "1";
+  return nativeMcpManaged;
 }
 
 type Envelope<T> = { ok?: boolean; value?: T; status?: number; message?: string };

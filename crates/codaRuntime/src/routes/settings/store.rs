@@ -227,7 +227,7 @@ impl SettingsStore {
         self.nativeTeams.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// N4-H2 开关开启时标记 `mcpServers` 与 `mcpBundles` 由原生管理路由独占写入，禁止 Bun 经过渡写通道修改。
+    /// N4-H2（桌面缺省启用）：标记 `mcpServers` 与 `mcpBundles` 由原生管理路由独占写入，禁止 Bun 经过渡写通道修改。
     pub fn setMcpAdminOwned(&self, owned: bool) {
         self.mcpAdminOwned.store(owned, Ordering::Release);
     }

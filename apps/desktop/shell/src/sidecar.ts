@@ -227,18 +227,12 @@ if (legacyToolGeneration && !closing) {
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
 const { browserRuntime } = await import("@coda/server/browser");
 browserRuntime.useManagedProcesses();
-// 开发期开关：N3-C 原生注册直接由 Rust 提供对外 `/mcp` 与页面控制，不再启动 Bun 工具来源；
-// 仅开 N3-B 时仍经 `attachNativeMcp` 提供 Bun 工具来源。须在连接层启动 MCP 之前登记。
-const nativeRegistry = fromSource && process.env.CODA_N3_NATIVE_REGISTRY === "1";
-if (nativeRegistry) {
-  const { attachNativePageControlAuthority } = await import("@coda/server/pageControlAuthority");
-  attachNativePageControlAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
-}
-const nativeMcp = nativeRegistry
-  ? (await import("@coda/server/nativeMcp")).attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
-  : fromSource && process.env.CODA_N3_NATIVE_MCP === "1"
-    ? await (await import("@coda/server/nativeMcp")).attachNativeMcp({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken })
-    : undefined;
+// N3 桌面缺省：原生工具注册、页面控制、外部 MCP 客户端与对外 `/mcp` 全部由 Rust 宿主负责；
+// 须在连接层启动 MCP 之前登记，防止 Bun 另起独立监听或第二套外部 MCP 连接。
+const { attachNativePageControlAuthority } = await import("@coda/server/pageControlAuthority");
+attachNativePageControlAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
+const { attachNativeMcpListenerOnly } = await import("@coda/server/nativeMcp");
+const nativeMcp = attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const { default: connect } = await import("./connection");
 const navigate = (port: number, remote: boolean) => {
   reportingReady = false;

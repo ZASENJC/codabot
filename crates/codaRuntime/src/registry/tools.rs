@@ -59,7 +59,7 @@ fn canvasValidators() -> &'static HashMap<String, jsonschema::Validator> {
     &validators
 }
 
-/// 这些宿主工具在 `CODA_N3_NATIVE_REGISTRY=1` 时由 Rust 原生注册并执行，不再经 Bun 桥接。
+/// 这些宿主工具在桌面端由 Rust 原生注册并执行，不再经 Bun 桥接。
 pub fn isNativeOwnedHostTool(name: &str) -> bool {
     matches!(
         name,
