@@ -11,13 +11,15 @@ use crate::{desktop::readJson, turn::TurnError};
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashSet,
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
 const maxProjects: usize = 500;
+const maxSavedProjects: usize = 200;
 
 pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result<Out, Fail> {
     match op {
@@ -93,7 +95,7 @@ fn list(scope: &Scope, requested: &str) -> Result<Out, Fail> {
     })))
 }
 
-/// 只读 `settings.json`（唯一写者仍是 Bun）；主工作区置顶，只返回当前来源打得开的项目。
+/// 只读 `settings.json`；主工作区置顶，只返回当前来源打得开的项目。
 fn projects(scope: &Scope) -> Result<Out, Fail> {
     let settings =
         readJson(&scope.data, "settings.json").map_err(|_| super::super::unavailable())?;
@@ -159,7 +161,7 @@ fn project(value: &Value) -> Result<Value, Fail> {
     Ok(clean)
 }
 
-/// 只有本机页面可以登记最近项目。`settings.json` 的唯一写者是 Bun 的 conf，经私有适配器落盘。
+/// 只有本机页面可以登记最近项目；经 `SettingsStore` 单一写者原子落盘，保留 `settings.json` 其余记录。
 pub(super) async fn save(
     control: &Control,
     caller: &Caller,
@@ -171,25 +173,56 @@ pub(super) async fn save(
         .and_then(Value::as_array)
         .filter(|items| items.len() <= maxProjects)
         .ok_or_else(|| invalidField("projects"))?;
-    let projects = items.iter().map(project).collect::<Result<Vec<_>, _>>()?;
+    let mut projects = items.iter().map(project).collect::<Result<Vec<_>, _>>()?;
     if !caller.localOwner {
         return Err(forbidden("只有本机客户端可以登记项目"));
     }
-    control
-        .relay
-        .call("projects", json!({"projects": projects}), &caller.language)
-        .await
-        .map(Out::Data)
-        .map_err(|error| match error.code {
-            Some(code) => coded(
-                StatusCode::from_u16(error.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-                error.message,
-                &code,
-            ),
-            None => TurnError::new(
-                StatusCode::from_u16(error.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-                error.message,
-            )
-            .into(),
-        })
+    let store = control.settings.clone();
+    let saved = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Fail> {
+        // 与旧 saveKnownProjects 一致：按 lastOpenedAt 降序取前 200 条，跳过非绝对路径、不存在、非目录或重复路径。
+        projects.sort_by(|left, right| {
+            let l = left["lastOpenedAt"].as_u64().unwrap_or(0);
+            let r = right["lastOpenedAt"].as_u64().unwrap_or(0);
+            r.cmp(&l)
+        });
+        let mut cleaned = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        for mut item in projects.into_iter().take(maxSavedProjects) {
+            let Some(rawDir) = item["directory"].as_str() else {
+                continue;
+            };
+            let path = Path::new(rawDir);
+            if !path.is_absolute() {
+                continue;
+            }
+            let Ok(canonical) = dunce::canonicalize(path) else {
+                continue;
+            };
+            if !fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
+                continue;
+            }
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            item["directory"] = Value::String(canonical.to_string_lossy().into_owned());
+            cleaned.push(item);
+        }
+        store
+            .update(|map| {
+                map.insert("knownProjects".into(), Value::Array(cleaned.clone()));
+                Ok(())
+            })
+            .map_err(|error| -> Fail {
+                let status =
+                    StatusCode::from_u16(error.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+                match error.code {
+                    Some(code) => coded(status, error.message, code),
+                    None => TurnError::new(status, error.message).into(),
+                }
+            })?;
+        Ok(cleaned)
+    })
+    .await
+    .map_err(|_| super::super::unavailable())??;
+    Ok(Out::Data(Value::Array(saved)))
 }

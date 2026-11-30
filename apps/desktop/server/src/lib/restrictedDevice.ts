@@ -7,10 +7,10 @@ import { isCloudRelayRequest, isMobileLinkRequest, isPairedDeviceRequest } from 
 import { error } from "@/lib/responseFormat";
 
 // 同账号接力等同电脑本机主人，只拦必须在电脑本机完成或会切断接力本身的操作：
-// 自带凭证的对外协议入口、账号登录与供应商密钥、设备配对、切换电脑自身连接，以及在电脑屏幕上弹出的文件对话框与打开文件。
+// 自带凭证的对外协议入口、账号登录与供应商密钥、设备配对、切换电脑自身连接、本机模块/DSH 管理，以及在电脑屏幕上弹出的文件对话框与打开文件。
 const relayLocalOnlyPrefixes = [
   "/mcp", "/a2a",
-  "/api/desktop", "/api/mobilelink", "/api/connection",
+  "/api/desktop", "/api/mobilelink", "/api/connection", "/api/modules",
   "/api/workspaces/selectdirectory", "/api/workspaces/files/open", "/api/workspaces/files/reveal",
 ];
 // 本地配对设备未核验账号身份，按此清单限权；保留各接口的本机校验作为纵深防御。

@@ -863,13 +863,14 @@ impl NativeMcpSource {
         });
         // 为对外 MCP 调用的所有原生插件挂上与本次已解析目录、租约、打开文档和受保护路径一致的
         // WorkspaceAccess，并按已连接页面装配 PageControl 画布通道（无主人提问通道，非空能力安装与 askUser 仍拒绝）。
+        // 仅对随包内置插件传 userHome（用于展开 ~），第三方插件不暴露宿主主目录。
         let grant = FileGrant {
             workspace: directory.to_path_buf(),
             clientId,
             botStoreId: None,
             boundWorkspace: None,
             globalSkills: Some(self.data.join("skills")),
-            userHome: std::env::home_dir(),
+            userHome: plugin.builtin.then(std::env::home_dir).flatten(),
             restricted: false,
         };
         let files = Arc::new(WorkspaceFiles::open(grant)?);

@@ -195,18 +195,39 @@ pub fn launchArgs(executable: &Path, args: &[&str]) -> Result<LaunchCommand, Tur
     })
 }
 
-/// 剥离宿主环境中的 `CODA_*` 及含敏感关键词的变量，避免泄露给 `dsh` 子进程。
+fn proxyHasUserinfo(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        return !parsed.username().is_empty() || parsed.password().is_some();
+    }
+    // 兼容无协议前缀的 `user:pass@host:port` 写法。
+    let authority = trimmed
+        .split_once("://")
+        .map_or(trimmed, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    authority.contains('@')
+}
+
+/// 剥离宿主环境中的 `CODA_*`、含敏感关键词的变量及带 userinfo 的 `*_PROXY`，避免泄露给 `dsh` 子进程。
 pub fn stripSensitiveEnv(cmd: &mut Command) {
-    for (key, _) in env::vars_os() {
+    for (key, value) in env::vars_os() {
         let upper = key.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("CODA_")
+        let isSensitiveName = upper.starts_with("CODA_")
             || upper.contains("TOKEN")
             || upper.contains("KEY")
             || upper.contains("SECRET")
-            || upper.contains("PASSWORD")
+            || upper.contains("CREDENTIAL")
+            || upper.contains("PASS")
             || upper.contains("COOKIE")
-            || upper.contains("AUTH")
-        {
+            || upper.contains("AUTH");
+        let isProxyWithCredentials =
+            upper.ends_with("_PROXY") && proxyHasUserinfo(&value.to_string_lossy());
+        if isSensitiveName || isProxyWithCredentials {
             cmd.env_remove(&key);
         }
     }

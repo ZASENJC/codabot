@@ -195,6 +195,11 @@ if (typeof info.hash !== "string" || !info.hash || typeof info.version !== "stri
   throw new Error("缺少桌面建置識別");
 }
 const { createApp } = await import("@coda/server/app");
+// N3 桌面缺省：须在 createApp 之前登记外部 MCP 与对外监听均由 Rust 宿主托管，
+// 避免启动期任何路径读 usesNativeMcp() 时误走 Bun 外部 MCP 客户端。
+const { attachNativeMcpListenerOnly, setNativeMcpManaged } = await import("@coda/server/nativeMcp");
+setNativeMcpManaged(true);
+const nativeMcp = attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 if (nativeLinkEnabled) {
   const { setNativeLinkManaged } = await import("@coda/server/mobileLink");
   setNativeLinkManaged(true);
@@ -231,12 +236,9 @@ if (legacyToolGeneration && !closing) {
 const { startBotScheduler, stopBotScheduler } = await import("@coda/server/bot");
 const { browserRuntime } = await import("@coda/server/browser");
 browserRuntime.useManagedProcesses();
-// N3 桌面缺省：原生工具注册、页面控制、外部 MCP 客户端与对外 `/mcp` 全部由 Rust 宿主负责；
-// 须在连接层启动 MCP 之前登记，防止 Bun 另起独立监听或第二套外部 MCP 连接。
+// N3 桌面缺省：页面控制由 Rust 宿主负责。
 const { attachNativePageControlAuthority } = await import("@coda/server/pageControlAuthority");
 attachNativePageControlAuthority({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
-const { attachNativeMcpListenerOnly } = await import("@coda/server/nativeMcp");
-const nativeMcp = attachNativeMcpListenerOnly({ proxyUrl: providerProxyUrl, proxyToken: providerProxyToken });
 const { default: connect } = await import("./connection");
 const navigate = (port: number, remote: boolean) => {
   reportingReady = false;
