@@ -35,6 +35,7 @@ pub mod mcp;
 mod browser;
 pub mod plugins;
 mod agent;
+pub mod modules;
 
 use crate::{
     desktop::{DesktopHost, Language},
@@ -216,6 +217,8 @@ pub struct Control {
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
     pluginAdmin: std::sync::OnceLock<PluginAdminConfig>,
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
+    modules: std::sync::OnceLock<Arc<crate::plugins::ModuleRuntime>>,
+    backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
 }
 impl Control {
     #[allow(clippy::too_many_arguments)]
@@ -280,6 +283,8 @@ impl Control {
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            modules: std::sync::OnceLock::new(),
+            backgroundPlugins: std::sync::OnceLock::new(),
         })
     }
 
@@ -314,6 +319,20 @@ impl Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
+    }
+
+    /// 注入 N2-B2 受限 v2 独立模块运行时（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    pub fn setModules(&self, modules: Arc<crate::plugins::ModuleRuntime>) {
+        let _ = self.modules.set(modules);
+    }
+
+    /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
+    pub fn setBackgroundPlugins(&self, bg: Arc<crate::plugins::BackgroundPlugins>) {
+        let _ = self.backgroundPlugins.set(bg);
+    }
+
+    pub fn backgroundPlugins(&self) -> Option<&Arc<crate::plugins::BackgroundPlugins>> {
+        self.backgroundPlugins.get()
     }
 
     /// 启用 N4-H2 整组开关；须同时具备原生 `McpClients`，禁止半切。
@@ -459,6 +478,8 @@ enum Route {
     Plugins(plugins::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
     Agent(agent::Op),
+    /// N2-B2 / N4-H：受限 v2 独立模块路由（须同时开启 `CODA_N2_NATIVE_PLUGINS=1` 与 `CODA_N2_NATIVE_MODULES=1`）。
+    Modules(modules::Op),
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -543,7 +564,10 @@ impl Route {
                     if let Some(op) = plugins::Op::lookup(method, other) {
                         return Some(Self::Plugins(op));
                     }
-                    Self::Agent(agent::Op::lookup(method, other)?)
+                    if let Some(op) = agent::Op::lookup(method, other) {
+                        return Some(Self::Agent(op));
+                    }
+                    Self::Modules(modules::Op::lookup(method, other)?)
                 }
             }
         })
@@ -571,6 +595,7 @@ impl Route {
                 | Self::Browser(_)
                 | Self::Plugins(_)
                 | Self::Agent(_)
+                | Self::Modules(_)
         )
     }
     fn noStore(self) -> bool {
@@ -594,6 +619,7 @@ impl Route {
             Self::Browser(op) => op.noStore(),
             Self::Plugins(op) => op.noStore(),
             Self::Agent(op) => op.noStore(),
+            Self::Modules(op) => op.noStore(),
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -652,6 +678,9 @@ impl ControlRoutes {
             return None;
         }
         if matches!(route, Route::Plugins(_)) && !self.control.nativePluginAdminEnabled() {
+            return None;
+        }
+        if matches!(route, Route::Modules(_)) && self.control.modules().is_none() {
             return None;
         }
         Some(route)
@@ -770,6 +799,10 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Agent(op) => self
                 .agentRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Modules(op) => self
+                .modulesRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -1067,7 +1100,8 @@ impl ControlRoutes {
             | Route::Bot(_)
             | Route::Browser(_)
             | Route::Plugins(_)
-            | Route::Agent(_) => Err(unavailable()),
+            | Route::Agent(_)
+            | Route::Modules(_) => Err(unavailable()),
         }
     }
 }

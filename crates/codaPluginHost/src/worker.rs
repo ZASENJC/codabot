@@ -1,5 +1,6 @@
 use crate::{
-    ExecuteRequest, ManageRequest, PluginSession,
+    BundleKind, ExecuteRequest, ManageRequest, ModuleDispatchRequest, ModuleViewRequest,
+    PluginSession,
     cancel::Cancellation,
     cpuBudgetMs,
     error::{PluginError, Result},
@@ -77,6 +78,16 @@ pub(crate) enum WorkerCommand {
     },
     Manage {
         request: ManageRequest,
+        deadline: Instant,
+        reply: oneshot::Sender<Result<Value>>,
+    },
+    ModuleView {
+        request: ModuleViewRequest,
+        deadline: Instant,
+        reply: oneshot::Sender<Result<String>>,
+    },
+    ModuleDispatch {
+        request: ModuleDispatchRequest,
         deadline: Instant,
         reply: oneshot::Sender<Result<Value>>,
     },
@@ -662,6 +673,7 @@ fn installNativeHelpers<'js>(
 impl LiveVm {
     async fn create(
         source: &str,
+        kind: BundleKind,
         shutdown: Cancellation,
         session: Arc<InstanceSession>,
     ) -> Result<Self> {
@@ -820,6 +832,10 @@ impl LiveVm {
         }
 
         // Bind plugin default export into the closed driver.
+        let kindStr = match kind {
+            BundleKind::Tool => "tool",
+            BundleKind::Module => "module",
+        };
         let start = cpu.beginSlice(remainingCpu)?;
         let bindRes = ctx
             .with(|ctx| -> Result<()> {
@@ -827,7 +843,7 @@ impl LiveVm {
                 let defaultExport: QjsValue = mapQjsResult(&ctx, ns.get("default"))?;
                 let drv = mapQjsResult(&ctx, driver.clone().restore(&ctx))?;
                 let setPlugin: Function = mapQjsResult(&ctx, drv.get("setPlugin"))?;
-                mapQjsResult(&ctx, setPlugin.call::<_, ()>((defaultExport,)))?;
+                mapQjsResult(&ctx, setPlugin.call::<_, ()>((defaultExport, kindStr)))?;
                 Ok(())
             })
             .await;
@@ -1014,6 +1030,69 @@ impl LiveVm {
                             callId,
                         )),
                     )
+                },
+            )
+            .await?;
+        let envelope = parseJsonBounded(&raw)?;
+        unwrapDriverEnvelope(envelope)
+    }
+
+    async fn moduleView(
+        &self,
+        request: ModuleViewRequest,
+        wallDeadline: Instant,
+    ) -> Result<String> {
+        if request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        if Instant::now() >= wallDeadline {
+            return Err(PluginError::timeout());
+        }
+        let raw = self
+            .drivePromise(
+                Some(request.invocation),
+                None,
+                request.cancel,
+                wallDeadline,
+                move |ctx, drv| {
+                    let func: Function = mapQjsResult(ctx, drv.get("moduleView"))?;
+                    mapQjsResult(ctx, func.call::<_, Promise>(()))
+                },
+            )
+            .await?;
+        let envelope = parseJsonBounded(&raw)?;
+        let value = unwrapDriverEnvelope(envelope)?;
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| PluginError::invalid("Module view must be a string"))
+    }
+
+    async fn moduleDispatch(
+        &self,
+        request: ModuleDispatchRequest,
+        wallDeadline: Instant,
+    ) -> Result<Value> {
+        if request.cancel.isCancelled() {
+            return Err(PluginError::cancelled());
+        }
+        if Instant::now() >= wallDeadline {
+            return Err(PluginError::timeout());
+        }
+        let inputJson = match request.input {
+            Some(val) => toJsonBounded(&val)?,
+            None => "undefined".to_owned(),
+        };
+        let action = request.action;
+        let raw = self
+            .drivePromise(
+                Some(request.invocation),
+                None,
+                request.cancel,
+                wallDeadline,
+                move |ctx, drv| {
+                    let func: Function = mapQjsResult(ctx, drv.get("moduleDispatch"))?;
+                    mapQjsResult(ctx, func.call::<_, Promise>((action, inputJson)))
                 },
             )
             .await?;
@@ -1541,6 +1620,7 @@ pub(crate) async fn spawnWorker(
     instanceSession: Arc<InstanceSession>,
     generation: u64,
     source: String,
+    kind: BundleKind,
     executionSlots: Arc<Semaphore>,
     shutdown: Cancellation,
 ) -> Result<WorkerHandle> {
@@ -1574,6 +1654,7 @@ pub(crate) async fn spawnWorker(
             local.block_on(&tokioRt, async move {
                 let mut vm = match LiveVm::create(
                     &source,
+                    kind,
                     workerShutdown.clone(),
                     Arc::clone(&instanceSession),
                 )
@@ -1607,6 +1688,7 @@ pub(crate) async fn spawnWorker(
                     if vm.is_none() {
                         match LiveVm::create(
                             &source,
+                            kind,
                             workerShutdown.clone(),
                             Arc::clone(&instanceSession),
                         )
@@ -1701,6 +1783,60 @@ pub(crate) async fn spawnWorker(
                             }
                             let _ = reply.send(res);
                         }
+                        WorkerCommand::ModuleView {
+                            request,
+                            deadline,
+                            reply,
+                        } => {
+                            let permit = tokio::select! {
+                                _ = workerShutdown.cancelled() => Err(PluginError::cancelled()),
+                                _ = request.cancel.cancelled() => Err(PluginError::cancelled()),
+                                _ = sleep_until(tokio::time::Instant::from_std(deadline)) => Err(PluginError::timeout()),
+                                acquired = executionSlots.acquire() => acquired.map_err(|_| PluginError::cancelled()),
+                            };
+                            let permit = match permit {
+                                Ok(p) => p,
+                                Err(err) => {
+                                    let _ = reply.send(Err(err));
+                                    continue;
+                                }
+                            };
+                            let res = vm.as_ref().unwrap().moduleView(request, deadline).await;
+                            drop(permit);
+                            if res.as_ref().is_err_and(|e| e.fatal)
+                                || vm.as_ref().unwrap().hasPendingJobs().await
+                            {
+                                vm = None;
+                            }
+                            let _ = reply.send(res);
+                        }
+                        WorkerCommand::ModuleDispatch {
+                            request,
+                            deadline,
+                            reply,
+                        } => {
+                            let permit = tokio::select! {
+                                _ = workerShutdown.cancelled() => Err(PluginError::cancelled()),
+                                _ = request.cancel.cancelled() => Err(PluginError::cancelled()),
+                                _ = sleep_until(tokio::time::Instant::from_std(deadline)) => Err(PluginError::timeout()),
+                                acquired = executionSlots.acquire() => acquired.map_err(|_| PluginError::cancelled()),
+                            };
+                            let permit = match permit {
+                                Ok(p) => p,
+                                Err(err) => {
+                                    let _ = reply.send(Err(err));
+                                    continue;
+                                }
+                            };
+                            let res = vm.as_ref().unwrap().moduleDispatch(request, deadline).await;
+                            drop(permit);
+                            if res.as_ref().is_err_and(|e| e.fatal)
+                                || vm.as_ref().unwrap().hasPendingJobs().await
+                            {
+                                vm = None;
+                            }
+                            let _ = reply.send(res);
+                        }
                     }
                 }
 
@@ -1746,6 +1882,12 @@ fn rejectCommand(cmd: WorkerCommand, err: PluginError) {
             let _ = reply.send(Err(err));
         }
         WorkerCommand::Manage { reply, .. } => {
+            let _ = reply.send(Err(err));
+        }
+        WorkerCommand::ModuleView { reply, .. } => {
+            let _ = reply.send(Err(err));
+        }
+        WorkerCommand::ModuleDispatch { reply, .. } => {
             let _ = reply.send(Err(err));
         }
     }

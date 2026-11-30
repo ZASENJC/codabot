@@ -200,6 +200,11 @@ impl TemporaryDriver for DesktopHost {
         }
         let policy = Arc::new(BotPolicy::start().map_err(|e| public(e.into()))?);
         let page = Arc::new(Page(run.clone()));
+        let accountScope = if self.plugins.is_some() {
+            crate::plugins::currentAccountScope(self.account().map(Arc::as_ref)).await
+        } else {
+            None
+        };
         let input = catalog::CatalogInput {
             data: self.data.clone(),
             bots: self.bots.clone(),
@@ -242,6 +247,7 @@ impl TemporaryDriver for DesktopHost {
             resolveDirectory: None,
             checkWorkbench: None,
             pinnedWorkPage: None,
+            accountScope,
         };
         let clients = s
             .declarations

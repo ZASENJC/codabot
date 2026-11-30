@@ -711,6 +711,11 @@ impl NativeMcpSource {
         let sessionId = format!("mcp:{}", context.sessionId);
         let runId = Uuid::new_v4().to_string();
         let clientId = leaseClient.unwrap_or_else(|| format!("mcp-{}", Uuid::new_v4()));
+        let accountScope = if self.plugins.is_some() {
+            crate::plugins::currentAccountScope(self.desktop.account().map(Arc::as_ref)).await
+        } else {
+            None
+        };
         let trusted = Arc::new(TrustedContext {
             sessionId: sessionId.clone(),
             workspace: Some(directory.to_path_buf()),
@@ -720,7 +725,7 @@ impl NativeMcpSource {
             isOwner: true,
             restricted: false,
             mobile: false,
-            accountScope: None,
+            accountScope,
         });
         // 为内置 workspace / pluginBuilder 插件挂上与本次 MCP 已解析目录、租约、打开文档和受保护路径一致的
         // WorkspaceAccess；对外 MCP 没有主人提问通道，pluginBuilder 带非空能力的安装仍会被 CapabilityConfirmer 拒绝。

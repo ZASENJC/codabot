@@ -350,6 +350,29 @@ impl Vault {
         }
         self.load(handle, origin).map(drop)
     }
+
+    /// Compares a candidate secret against the keyring entry in constant time without returning plaintext.
+    pub fn verifySecret(
+        &self,
+        handle: &CredentialHandle,
+        origin: &str,
+        candidate: &str,
+    ) -> Result<bool, VaultError> {
+        if !origin::publicOrigin(origin) || candidate.is_empty() {
+            return Err(VaultError::Invalid);
+        }
+        let stored = self.load(handle, origin)?;
+        let a = stored.as_slice();
+        let b = candidate.as_bytes();
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        Ok(diff == 0)
+    }
     /// For a *trusted, approved* plugin-account GET/HEAD endpoint only. No caller
     /// headers, redirects, raw response headers, SSO token, or custom HTTP client.
     pub async fn fetch(
@@ -792,6 +815,204 @@ impl Vault {
     }
 }
 
+pub struct OauthRefreshOutcome {
+    pub accessHandle: Option<CredentialHandle>,
+    pub rotatedRefreshHandle: Option<CredentialHandle>,
+    pub invalidGrant: bool,
+    pub status: u16,
+}
+
+impl Vault {
+    /// 仅限 `mailbox` 后台刷新：在 `Vault` 内用已绑定的 `refresh_token` 换取新的 `access_token`
+    /// 句柄并绑定到 `apiOrigin`；明文令牌永不离开 `Vault`。
+    pub async fn exchangeOauthRefresh(
+        &self,
+        refreshHandle: &CredentialHandle,
+        tokenUrl: &str,
+        clientId: &str,
+        clientSecret: Option<&str>,
+        apiOrigin: &str,
+    ) -> Result<OauthRefreshOutcome, VaultError> {
+        const allowedTokenUrls: &[&str] = &[
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "https://oauth2.googleapis.com/token",
+        ];
+        const allowedApiOrigins: &[&str] = &[
+            "https://graph.microsoft.com",
+            "https://gmail.googleapis.com",
+        ];
+        if !allowedTokenUrls.contains(&tokenUrl)
+            || !allowedApiOrigins.contains(&apiOrigin)
+            || clientId.trim().is_empty()
+        {
+            return Err(VaultError::Forbidden);
+        }
+        let parsed = Url::parse(tokenUrl).map_err(|_| VaultError::Invalid)?;
+        let tokenOrigin = parsed.origin().ascii_serialization();
+        let refreshBytes = self.loadAsync(refreshHandle, &tokenOrigin).await?;
+        let refreshStr =
+            Zeroizing::new(String::from_utf8(refreshBytes.to_vec()).map_err(|_| VaultError::Invalid)?);
+        let mut form: Vec<(&str, String)> = vec![
+            ("client_id", clientId.trim().to_owned()),
+            ("grant_type", "refresh_token".to_owned()),
+            ("refresh_token", (*refreshStr).clone()),
+        ];
+        if let Some(secret) = clientSecret.map(str::trim).filter(|s| !s.is_empty()) {
+            form.push(("client_secret", secret.to_owned()));
+        }
+        let encoded = Zeroizing::new(
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(form.iter().map(|(k, v)| (*k, v.as_str())))
+                .finish(),
+        );
+        drop(form);
+        let dest = origin::connect(&parsed).await?;
+        let reply = timeout(
+            Duration::from_secs(20),
+            dest.client
+                .post(parsed)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("accept", "application/json")
+                .body(encoded.as_bytes().to_vec())
+                .send(),
+        )
+        .await
+        .map_err(|_| VaultError::Timeout)?
+        .map_err(|_| VaultError::Unavailable)?;
+        if !reply
+            .remote_addr()
+            .is_some_and(|peer| dest.addresses.contains(&peer))
+            || reply.status().is_redirection()
+        {
+            return Err(VaultError::Forbidden);
+        }
+        let status = reply.status().as_u16();
+        let raw = timeout(Duration::from_secs(20), reply.bytes())
+            .await
+            .map_err(|_| VaultError::Timeout)?
+            .map_err(|_| VaultError::Unavailable)?;
+        let body: serde_json::Value =
+            serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+        if !(200..300).contains(&status) {
+            let invalidGrant =
+                status == 401 || body["error"].as_str() == Some("invalid_grant");
+            return Ok(OauthRefreshOutcome {
+                accessHandle: None,
+                rotatedRefreshHandle: None,
+                invalidGrant,
+                status,
+            });
+        }
+        let accessToken = Zeroizing::new(
+            body["access_token"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(VaultError::Unavailable)?
+                .to_owned(),
+        );
+        let rotatedRefresh = body["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty() && *s != refreshStr.as_str())
+            .map(|s| Zeroizing::new(s.to_owned()));
+        let vaultClone = self.clone();
+        let apiOriginOwned = apiOrigin.to_owned();
+        let tokenOriginOwned = tokenOrigin.clone();
+        let (accessHandle, rotatedRefreshHandle) = tokio::task::spawn_blocking(move || {
+            let access = vaultClone.bind(&apiOriginOwned, &accessToken)?;
+            let rotated = match rotatedRefresh {
+                Some(next) => Some(vaultClone.bind(&tokenOriginOwned, &next)?),
+                None => None,
+            };
+            Ok::<_, VaultError>((access, rotated))
+        })
+        .await
+        .map_err(|_| VaultError::Unavailable)??;
+        Ok(OauthRefreshOutcome {
+            accessHandle: Some(accessHandle),
+            rotatedRefreshHandle,
+            invalidGrant: false,
+            status,
+        })
+    }
+
+    /// 仅限 `qqOfficial` 后台鉴权：在 `Vault` 内用已绑定的 `appSecret` 向 `bots.qq.com` 换取
+    /// `QQBot <access_token>` 句柄并绑定到 `apiOrigin`；明文密钥与令牌永不离开 `Vault`。
+    pub async fn exchangeQqAppToken(
+        &self,
+        secretHandle: &CredentialHandle,
+        appId: &str,
+        apiOrigin: &str,
+    ) -> Result<(CredentialHandle, u64), VaultError> {
+        const tokenEndpoint: &str = "https://bots.qq.com/app/getAppAccessToken";
+        const allowedApiOrigins: &[&str] = &[
+            "https://api.sgroup.qq.com",
+            "https://sandbox.api.sgroup.qq.com",
+        ];
+        if !allowedApiOrigins.contains(&apiOrigin) || appId.trim().is_empty() {
+            return Err(VaultError::Forbidden);
+        }
+        let secretBytes = self.loadAsync(secretHandle, "https://bots.qq.com").await?;
+        let clientSecret =
+            Zeroizing::new(String::from_utf8(secretBytes.to_vec()).map_err(|_| VaultError::Invalid)?);
+        let payload = Zeroizing::new(
+            serde_json::to_vec(&serde_json::json!({
+                "appId": appId.trim(),
+                "clientSecret": clientSecret.as_str(),
+            }))
+            .map_err(|_| VaultError::Invalid)?,
+        );
+        let parsed = Url::parse(tokenEndpoint).map_err(|_| VaultError::Invalid)?;
+        let dest = origin::connect(&parsed).await?;
+        let reply = timeout(
+            Duration::from_secs(15),
+            dest.client
+                .post(parsed)
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .body(payload.to_vec())
+                .send(),
+        )
+        .await
+        .map_err(|_| VaultError::Timeout)?
+        .map_err(|_| VaultError::Unavailable)?;
+        if !reply
+            .remote_addr()
+            .is_some_and(|peer| dest.addresses.contains(&peer))
+            || reply.status().is_redirection()
+        {
+            return Err(VaultError::Forbidden);
+        }
+        if !reply.status().is_success() {
+            return Err(VaultError::Unavailable);
+        }
+        let raw = timeout(Duration::from_secs(15), reply.bytes())
+            .await
+            .map_err(|_| VaultError::Timeout)?
+            .map_err(|_| VaultError::Unavailable)?;
+        let body: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|_| VaultError::Unavailable)?;
+        let accessToken = Zeroizing::new(
+            body["access_token"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(VaultError::Forbidden)?
+                .to_owned(),
+        );
+        let expiresIn = body["expires_in"]
+            .as_u64()
+            .or_else(|| body["expires_in"].as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or(7200)
+            .max(60);
+        let prefixed = Zeroizing::new(format!("QQBot {}", accessToken.as_str()));
+        let vaultClone = self.clone();
+        let apiOriginOwned = apiOrigin.to_owned();
+        let handle = tokio::task::spawn_blocking(move || vaultClone.bind(&apiOriginOwned, &prefixed))
+            .await
+            .map_err(|_| VaultError::Unavailable)??;
+        Ok((handle, expiresIn))
+    }
+}
+
 pub(crate) fn bearer(secret: &[u8]) -> Result<HeaderValue, VaultError> {
     if secret.len() > secretLimit {
         return Err(VaultError::TooLarge);
@@ -805,6 +1026,21 @@ pub(crate) fn bearer(secret: &[u8]) -> Result<HeaderValue, VaultError> {
     let mut h = HeaderValue::from_bytes(&bytes).map_err(|_| VaultError::Invalid)?;
     h.set_sensitive(true);
     Ok(h)
+}
+
+pub(crate) fn pluginAuthHeader(secret: &[u8]) -> Result<HeaderValue, VaultError> {
+    if let Some(rest) = secret.strip_prefix(b"QQBot ") {
+        if rest.is_empty()
+            || secret.len() > secretLimit
+            || !rest.iter().all(|b| b.is_ascii_graphic())
+        {
+            return Err(VaultError::Invalid);
+        }
+        let mut h = HeaderValue::from_bytes(secret).map_err(|_| VaultError::Invalid)?;
+        h.set_sensitive(true);
+        return Ok(h);
+    }
+    bearer(secret)
 }
 
 #[derive(Clone, Copy)]

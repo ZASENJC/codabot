@@ -9,11 +9,17 @@ pub mod fs;
 pub mod kv;
 pub mod lease;
 pub mod request;
+pub mod routes;
 pub mod secret;
 pub mod service;
 pub mod session;
 pub mod socket;
 mod ws;
+
+pub use routes::{
+    RouteBridge, RouteContext, maxRouteChunkBytes, maxRouteHeaders, maxRouteReplyBodyBytes,
+    maxRoutesPerRegistration,
+};
 
 pub use asr::{
     AsrAttachment, AsrBridge, AsrContext, AsrWireIn, AsrWireOut, BunAsrBridge, defaultAsrTimeout,
@@ -40,6 +46,7 @@ pub use service::{
 pub use session::{
     EmitOutcome, InstanceEventEmitter, InstanceRegistry, InstanceSession, InstanceSubscription,
 };
+pub use ws::connectTlsWss;
 
 use coda_contracts::{
     HostBrowserInputAction, HostCall, HostCapabilities, HostCapabilitiesNetworkCredentialsItem,
@@ -67,6 +74,7 @@ pub struct Invocation {
     websocketAllowed: bool,
     log: bool,
     events: bool,
+    randomAllowed: bool,
     leaseAllowed: bool,
     ownedLeases: Arc<StdMutex<lease::OwnedLeases>>,
     secretStoreAllowed: bool,
@@ -81,6 +89,7 @@ pub struct Invocation {
     ffmpeg: Option<ffmpeg::FfmpegAttachment>,
     asr: Option<asr::AsrAttachment>,
     fs: Option<fs::FsAttachment>,
+    routes: Option<routes::RouteAttachment>,
     session: Option<Arc<InstanceSession>>,
     revokeHookId: Option<u64>,
     revokeTx: Arc<watch::Sender<bool>>,
@@ -143,6 +152,7 @@ impl Invocation {
             websocketAllowed,
             log: declared.log == Some(true) && granted.log == Some(true),
             events: declared.events == Some(true) && granted.events == Some(true),
+            randomAllowed: declared.random == Some(true) && granted.random == Some(true),
             leaseAllowed: false,
             ownedLeases: Arc::new(StdMutex::new(lease::OwnedLeases::default())),
             secretStoreAllowed: false,
@@ -157,6 +167,7 @@ impl Invocation {
             ffmpeg: None,
             asr: None,
             fs: None,
+            routes: None,
             session: None,
             revokeHookId: None,
             revokeTx: Arc::new(watch::channel(false).0),
@@ -367,6 +378,23 @@ impl Invocation {
             mounts,
             restricted,
             limits,
+        ));
+        self
+    }
+
+    /// Attaches instance-scoped loopback route control enabled for `declared.routes ∩ granted.routes`.
+    pub fn attachRoutes(
+        mut self,
+        declared: &HostCapabilities,
+        granted: &HostCapabilities,
+        context: RouteContext,
+        bridge: Arc<dyn RouteBridge>,
+    ) -> Self {
+        self.routes = Some(routes::RouteAttachment::new(
+            &declared.routes,
+            &granted.routes,
+            context,
+            bridge,
         ));
         self
     }
@@ -681,6 +709,53 @@ impl Invocation {
                 attachment
                     .execute(self.fs.as_ref(), self.revokeTx.subscribe(), input)
                     .await?
+            }
+            HostCall::RoutesRegister {
+                version: 1, input, ..
+            } => {
+                let Some(routes) = &self.routes else {
+                    return Err(forbidden());
+                };
+                routes.register(self.session.as_ref(), input).await?
+            }
+            HostCall::RoutesReply {
+                version: 1, input, ..
+            } => {
+                let Some(routes) = &self.routes else {
+                    return Err(forbidden());
+                };
+                routes.reply(input).await?
+            }
+            HostCall::RoutesChunk {
+                version: 1, input, ..
+            } => {
+                let Some(routes) = &self.routes else {
+                    return Err(forbidden());
+                };
+                routes.chunk(input).await?
+            }
+            HostCall::RoutesRemove {
+                version: 1, input, ..
+            } => {
+                let Some(routes) = &self.routes else {
+                    return Err(forbidden());
+                };
+                routes.remove(input).await?
+            }
+            HostCall::Random {
+                version: 1, input, ..
+            } if self.randomAllowed => {
+                let len = input.length.get() as usize;
+                if !(1..=65536).contains(&len) {
+                    return Err(failure(400, "INVALID_INPUT", "Invalid random byte length"));
+                }
+                let mut buf = vec![0u8; len];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut buf)
+                    .map_err(|_| failure(503, "UNAVAILABLE", "Random source unavailable"))?;
+                Value::String(base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &buf,
+                ))
             }
             _ => return Err(forbidden()),
         };

@@ -87,6 +87,19 @@ fn forbiddenSegment(segment: &str) -> bool {
         )
 }
 
+fn containsPlaintextQqSecret(parts: &[&str], value: &Value) -> bool {
+    let secret = match parts {
+        ["toolConfigs"] => value
+            .get("qqOfficial")
+            .and_then(|v| v.get("appSecret"))
+            .and_then(Value::as_str),
+        ["toolConfigs", "qqOfficial"] => value.get("appSecret").and_then(Value::as_str),
+        ["toolConfigs", "qqOfficial", "appSecret"] => value.as_str(),
+        _ => None,
+    };
+    secret.is_some_and(|s| !s.trim().is_empty())
+}
+
 fn validateKeyPath(
     key: &str,
     ownTeams: bool,
@@ -183,6 +196,7 @@ pub struct SettingsStore {
     nativeTeams: std::sync::atomic::AtomicBool,
     mcpAdminOwned: AtomicBool,
     pluginAdminOwned: AtomicBool,
+    nativePluginsOwned: AtomicBool,
 }
 
 impl SettingsStore {
@@ -194,7 +208,13 @@ impl SettingsStore {
             nativeTeams: std::sync::atomic::AtomicBool::new(false),
             mcpAdminOwned: AtomicBool::new(false),
             pluginAdminOwned: AtomicBool::new(false),
+            nativePluginsOwned: AtomicBool::new(false),
         })
+    }
+
+    /// N2-B2 开关开启时启用：过渡写通道拒绝写入非空 `toolConfigs.qqOfficial.appSecret` 明文（纯校验，不碰钥匙串）。
+    pub fn setNativePluginsOwned(&self, owned: bool) {
+        self.nativePluginsOwned.store(owned, Ordering::Release);
     }
 
     /// 启用 N4-G3 团队/A2A/技能开关后，将 `disabledSkills`/`a2a`/`remoteConnections` 纳入 Rust 单一写者独占键。
@@ -319,10 +339,19 @@ impl SettingsStore {
         let ownTeams = self.ownsTeams();
         let mcpOwned = self.mcpAdminOwned.load(Ordering::Acquire);
         let pluginOwned = self.pluginAdminOwned.load(Ordering::Acquire);
+        let pluginsOwned = self.nativePluginsOwned.load(Ordering::Acquire);
         match op {
             MutateOp::Set { entries } => {
-                for key in entries.keys() {
-                    validateKeyPath(key, ownTeams, mcpOwned, pluginOwned)?;
+                for (key, value) in &entries {
+                    let parts = validateKeyPath(key, ownTeams, mcpOwned, pluginOwned)?;
+                    if pluginsOwned && containsPlaintextQqSecret(&parts, value) {
+                        return Err(StoreError {
+                            status: 400,
+                            code: Some("FORBIDDEN_PLAINTEXT_SECRET"),
+                            message: "QQ 机器人密钥须通过原生凭据库绑定，禁止明文写入 settings.json"
+                                .into(),
+                        });
+                    }
                 }
                 self.update(|map| {
                     for (key, value) in entries {

@@ -298,6 +298,7 @@ impl Backend {
         let registrySwitched = native.nativeRegistry;
         let nativeMediaEnabled = native.nativeMedia;
         let nativeBotEnabled = native.nativeBot;
+        let nativePluginsEnabled = native.plugins.is_some();
         let internalAuthToken = generateInternalAuthToken()?;
         let relayControlToken = generateInternalAuthToken()?;
         *native.relayControl.write() = Some(zeroize::Zeroizing::new(relayControlToken.clone()));
@@ -478,6 +479,7 @@ impl Backend {
             "nativeLink": if nativeLinkEnabled { 1 } else { 0 },
             "nativeMedia": if nativeMediaEnabled { 1 } else { 0 },
             "nativeBot": if nativeBotEnabled { 1 } else { 0 },
+            "nativePlugins": if nativePluginsEnabled { 1 } else { 0 },
             "providerProxyUrl": proxyUrl,
             "providerProxyToken": proxyToken,
             "internalAuthToken": internalAuthToken,
@@ -1106,6 +1108,16 @@ impl Backend {
                 tauri::async_runtime::handle()
                     .inner()
                     .block_on(browser.closeAll());
+            }
+            if let Some(modules) = &native.modules {
+                tauri::async_runtime::handle()
+                    .inner()
+                    .block_on(modules.shutdown());
+            }
+            if let Some(bg) = &native.backgroundPlugins {
+                tauri::async_runtime::handle()
+                    .inner()
+                    .block_on(bg.shutdown());
             }
             if let Some(plugins) = &native.plugins {
                 // 撤销全部插件实例并等待 QuickJS worker 回收。

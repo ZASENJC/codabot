@@ -2,10 +2,8 @@
 //! 状态目录与悬浮页服务按调用插件实例隔离：`fishPet` 全局实例沿用
 //! `<数据根>/toolData/fishPet/.fishPet/state.json`，其他全局插件存
 //! `<数据根>/toolData/<pluginId>/.companion/state.json`，账号实例另按实例标识摘要分目录，
-//! 窗口只经宿主注入的 `OverlayWindows` 按实例标签管理；悬浮页只监听 127.0.0.1，拒绝外来 Host/Origin。
-//!
-//! ACT: 悬浮页上的「摸摸头 / 投喂 / 休息」要改宠物状态，逻辑在插件里（`companionEngine.ts`）。
-//! 后台与入站调用入口属于 N2-B2；在那之前这三个动作返回 503，窗口、状态展示与「收起桌宠」可用。
+//! 窗口只经宿主注入的 `OverlayWindows` 按实例标签管理；悬浮页只监听 127.0.0.1，
+//! 核对 Host/Origin 与每代 256-bit 随机令牌（常量时间比对），令牌不进日志、不进 state.json、不进 Bun。
 use super::{
     common::{badRequest, failure, storage, unavailable},
     schema::{Shape, int, list, optional, parse, required, text, trimmed},
@@ -17,17 +15,23 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     response::Response,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use bytes::Bytes;
 use coda_contracts::HostFailure;
 use coda_core::storage::{ScopedFiles, WriteMode};
+use coda_host::BoxFuture;
 use futures_util::StreamExt;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
+use ring::rand::{SecureRandom, SystemRandom};
+use subtle::ConstantTimeEq;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,10 +39,14 @@ use std::{
     convert::Infallible,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tokio::{net::TcpListener, sync::broadcast, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 const overlayHtml: &str = include_str!("overlay.html");
 const spriteJson: &str = include_str!("../../../../../packages/tools/fishPet/src/petSprites.json");
@@ -53,7 +61,11 @@ const moods: &[&str] = &[
     "excited",
     "confused",
 ];
+const interactions: &[&str] = &["pat", "poke", "bubble", "nap", "wake"];
 const maxActionBytes: usize = 4096;
+const companionTokenHeader: &str = "x-coda-companion-token";
+// ACT: 单个悬浮页实例最多同时保持 8 条 SSE 连接，避免本机异常连接占满广播与内存。
+const maxCompanionSseClients: usize = 8;
 
 /// 宿主管理悬浮窗口的接口，由 Tauri 外壳按实例标签隔离管理。
 pub trait OverlayWindows: Send + Sync {
@@ -61,13 +73,25 @@ pub trait OverlayWindows: Send + Sync {
     fn close(&self, label: &str) -> Result<(), String>;
 }
 
+/// 悬浮页互动（`feed` / `interact`）回调：交由原生插件实例以独立入站上下文执行并落盘。
+pub type CompanionActionHandler = Arc<
+    dyn Fn(String, String, Map<String, Value>) -> BoxFuture<'static, Result<Value, HostFailure>>
+        + Send
+        + Sync,
+>;
+
 struct Shared {
+    pluginId: String,
+    instanceId: String,
     label: String,
     latest: Mutex<Value>,
     events: broadcast::Sender<String>,
     origin: String,
+    token: Zeroizing<String>,
+    sseClients: Arc<AtomicUsize>,
     sprites: HashMap<String, Bytes>,
     windows: Option<Arc<dyn OverlayWindows>>,
+    actionHandler: Arc<RwLock<Option<CompanionActionHandler>>>,
     stop: CancellationToken,
 }
 
@@ -75,6 +99,7 @@ struct Running {
     label: String,
     port: u16,
     url: String,
+    authedUrl: Zeroizing<String>,
     requested: u16,
     shared: Arc<Shared>,
     server: tokio::task::JoinHandle<()>,
@@ -83,7 +108,40 @@ struct Running {
 pub(crate) struct Companion {
     dataRoot: PathBuf,
     windows: Option<Arc<dyn OverlayWindows>>,
+    actionHandler: Arc<RwLock<Option<CompanionActionHandler>>>,
     running: tokio::sync::Mutex<HashMap<String, Running>>,
+}
+
+fn generateToken() -> Result<Zeroizing<String>, HostFailure> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| unavailable("无法生成桌宠悬浮页令牌"))?;
+    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes)))
+}
+
+fn verifyToken(expected: &str, provided: &str) -> bool {
+    !expected.is_empty() && bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))
+}
+
+fn extractQueryToken(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "token" {
+            return Some(v.into_owned());
+        }
+    }
+    None
+}
+
+struct SseClientGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn validPluginId(pluginId: &str) -> bool {
@@ -246,8 +304,22 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     if host != shared.origin.trim_start_matches("http://") || !originOk {
         return response(StatusCode::FORBIDDEN, "text/plain", "Forbidden");
     }
+    let method = request.method().clone();
+    let headerToken = headers
+        .get(companionTokenHeader)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let queryToken = if method == Method::GET {
+        extractQueryToken(request.uri().query())
+    } else {
+        None
+    };
+    let provided = headerToken.as_deref().or(queryToken.as_deref()).unwrap_or("");
+    if !verifyToken(&shared.token, provided) {
+        return response(StatusCode::FORBIDDEN, "text/plain", "Forbidden");
+    }
     let path = request.uri().path().to_owned();
-    match (request.method().clone(), path.as_str()) {
+    match (method, path.as_str()) {
         (Method::GET, "/") => response(StatusCode::OK, "text/html; charset=utf-8", overlayHtml),
         (Method::GET, "/api/state") => jsonResponse(StatusCode::OK, &shared.latest.lock().clone()),
         (Method::GET, "/api/events") => events(&shared),
@@ -269,22 +341,43 @@ fn frame(state: &str) -> Bytes {
 }
 
 fn events(shared: &Arc<Shared>) -> Response {
+    let mut current = shared.sseClients.load(Ordering::Acquire);
+    loop {
+        if current >= maxCompanionSseClients {
+            return response(StatusCode::TOO_MANY_REQUESTS, "text/plain", "Too Many Requests");
+        }
+        match shared.sseClients.compare_exchange(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
+    let guard = SseClientGuard {
+        counter: shared.sseClients.clone(),
+    };
     let first = frame(&shared.latest.lock().to_string());
     let receiver = shared.events.subscribe();
     let stop = shared.stop.clone();
     let stream = futures_util::stream::once(async move { Ok::<_, Infallible>(first) }).chain(
-        futures_util::stream::unfold((receiver, stop), |(mut receiver, stop)| async move {
-            loop {
-                tokio::select! {
-                    _ = stop.cancelled() => return None,
-                    next = receiver.recv() => match next {
-                        Ok(state) => return Some((Ok(frame(&state)), (receiver, stop))),
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => return None,
-                    },
+        futures_util::stream::unfold(
+            (receiver, stop, guard),
+            |(mut receiver, stop, guard)| async move {
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => return None,
+                        next = receiver.recv() => match next {
+                            Ok(state) => return Some((Ok(frame(&state)), (receiver, stop, guard))),
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => return None,
+                        },
+                    }
                 }
-            }
-        }),
+            },
+        ),
     );
     response(
         StatusCode::OK,
@@ -311,18 +404,74 @@ async fn action(shared: &Arc<Shared>, request: Request) -> Response {
         Err(_) => return jsonResponse(StatusCode::BAD_REQUEST, &json!({"error": "操作失败"})),
     };
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    match body["type"].as_str() {
+    let Some(map) = body.as_object() else {
+        return jsonResponse(StatusCode::BAD_REQUEST, &json!({"error": "无效的桌宠操作"}));
+    };
+    match map.get("type").and_then(Value::as_str) {
         Some("close") => {
             if let Some(windows) = &shared.windows {
                 let _ = windows.close(&shared.label);
             }
             jsonResponse(StatusCode::OK, &json!({"closed": true}))
         }
-        Some("feed" | "interact") => jsonResponse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &json!({"error": "桌宠互动尚未原生接入"}),
-        ),
+        Some("feed") => {
+            let mut args = Map::new();
+            args.insert("action".into(), json!("feed"));
+            if let Some(tokens) = map.get("tokens") {
+                let Some(n) = tokens.as_i64().filter(|n| (10..=1_000_000).contains(n)) else {
+                    return jsonResponse(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error": "投喂数量无效"}),
+                    );
+                };
+                args.insert("tokens".into(), json!(n));
+            }
+            if let Some(label) = map.get("foodLabel") {
+                let Some(text) = label.as_str().map(str::trim).filter(|s| s.chars().count() <= 80) else {
+                    return jsonResponse(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error": "食物名称无效"}),
+                    );
+                };
+                if !text.is_empty() {
+                    args.insert("foodLabel".into(), json!(text));
+                }
+            }
+            dispatchOverlayAction(shared, args).await
+        }
+        Some("interact") => {
+            let mut args = Map::new();
+            args.insert("action".into(), json!("interact"));
+            if let Some(kind) = map.get("interactionType") {
+                let Some(text) = kind.as_str().filter(|s| interactions.contains(s)) else {
+                    return jsonResponse(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error": "无效的互动类型"}),
+                    );
+                };
+                args.insert("interactionType".into(), json!(text));
+            }
+            dispatchOverlayAction(shared, args).await
+        }
         _ => jsonResponse(StatusCode::BAD_REQUEST, &json!({"error": "无效的桌宠操作"})),
+    }
+}
+
+async fn dispatchOverlayAction(shared: &Arc<Shared>, args: Map<String, Value>) -> Response {
+    let handler = shared.actionHandler.read().clone();
+    let Some(handler) = handler else {
+        return jsonResponse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error": "桌宠互动尚未就绪"}),
+        );
+    };
+    match handler(shared.pluginId.clone(), shared.instanceId.clone(), args).await {
+        Ok(state) => jsonResponse(StatusCode::OK, &state),
+        Err(err) => {
+            let status = StatusCode::from_u16(err.status as u16)
+                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+            jsonResponse(status, &json!({"error": err.message}))
+        }
     }
 }
 
@@ -383,8 +532,13 @@ impl Companion {
         Self {
             dataRoot,
             windows,
+            actionHandler: Arc::new(RwLock::new(None)),
             running: tokio::sync::Mutex::default(),
         }
+    }
+
+    pub(crate) fn setActionHandler(&self, handler: CompanionActionHandler) {
+        *self.actionHandler.write() = Some(handler);
     }
 
     fn files(&self, pluginId: &str) -> Result<ScopedFiles, HostFailure> {
@@ -430,10 +584,11 @@ impl Companion {
 
     pub(super) async fn open(
         &self,
+        pluginId: &str,
         instanceId: &str,
         args: Map<String, Value>,
     ) -> Result<Value, HostFailure> {
-        if instanceId.is_empty() || instanceId.len() > 256 {
+        if !validPluginId(pluginId) || instanceId.is_empty() || instanceId.len() > 256 {
             return Err(badRequest("插件实例标识无效"));
         }
         let input = openArguments(args)?;
@@ -445,27 +600,34 @@ impl Companion {
             state["overlayUrl"] = json!(active.url);
             *active.shared.latest.lock() = state.clone();
             let _ = active.shared.events.send(state.to_string());
-            self.openWindow(&active.label, &active.url, &title);
+            self.openWindow(&active.label, &active.authedUrl, &title);
             return Ok(self.opened(active));
         }
         if let Some(active) = slots.remove(instanceId) {
             Self::stop(active).await;
         }
+        let token = generateToken()?;
         let socket = bind(input.port).await?;
         let port = socket
             .local_addr()
             .map_err(|_| unavailable("无法监听桌宠本地端口"))?
             .port();
         let url = format!("http://127.0.0.1:{port}");
+        let authedUrl = Zeroizing::new(format!("{url}/?token={}", token.as_str()));
         let mut state = input.state;
         state["overlayUrl"] = json!(url);
         let shared = Arc::new(Shared {
+            pluginId: pluginId.to_owned(),
+            instanceId: instanceId.to_owned(),
             label: label.clone(),
             latest: Mutex::new(state),
             events: broadcast::channel(16).0,
             origin: url.clone(),
+            token,
+            sseClients: Arc::new(AtomicUsize::new(0)),
             sprites: sprites(),
             windows: self.windows.clone(),
+            actionHandler: self.actionHandler.clone(),
             stop: CancellationToken::new(),
         });
         let server = tokio::spawn(serve(socket, shared.clone()));
@@ -473,11 +635,12 @@ impl Companion {
             label,
             port,
             url,
+            authedUrl,
             requested: input.port,
             shared,
             server,
         };
-        self.openWindow(&active.label, &active.url, &title);
+        self.openWindow(&active.label, &active.authedUrl, &title);
         let out = self.opened(&active);
         slots.insert(instanceId.to_owned(), active);
         Ok(out)

@@ -22,7 +22,7 @@ use super::{
 use crate::{
     dispatch::RequestSource,
     plugins::{
-        OwnerApproval, PluginRuntime, TrustedContext,
+        BackgroundPlugins, OwnerApproval, PluginRuntime, TrustedContext,
         installer::{
             self, InstallToolOutcome, containsRedactedPlaceholder, isBuiltinTool, maxArtifactBytes,
         },
@@ -30,7 +30,7 @@ use crate::{
     },
     routes::{
         Caller, Control, Fail, Out,
-        files::fsPath::fail,
+        files::{self, fsPath::fail},
         invalidField, strictObject, text, trimmed,
     },
     turn::TurnError,
@@ -581,6 +581,13 @@ pub(super) async fn handleAction(
         forceNoStore = true;
     }
 
+    // N2-B2：三个后台插件的管理动作只交给原生后台实例（单一 owner）。放在来源限权与邮箱参数校验之后、
+    // 通用的停用检查与 fishPet 自动启用之前：后台实例自己处理这两项，且不能落到无账号作用域的 `runtime.manage`。
+    if let Some(bg) = backgroundPlugin(control, &name) {
+        let result = bg.manage(&name, action, actionInput).await.map_err(hostFail)?;
+        return Ok(actionOut(result, forceNoStore));
+    }
+
     let runtime = pluginRuntime(control)?;
 
     if toolIsDisabled(&control.data, &name)? {
@@ -649,17 +656,137 @@ pub(super) async fn handleAction(
             )
         })?;
 
-    if forceNoStore {
-        let mut http = axum::response::IntoResponse::into_response(axum::Json(json!({
-            "code": 200,
-            "data": result,
-            "message": "成功",
-        })));
-        http.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return Ok(Out::Raw(http));
+    Ok(actionOut(result, forceNoStore))
+}
+
+fn actionOut(result: Value, forceNoStore: bool) -> Out {
+    if !forceNoStore {
+        return Out::Data(result);
     }
-    Ok(Out::Data(result))
+    let mut http = axum::response::IntoResponse::into_response(axum::Json(json!({
+        "code": 200,
+        "data": result,
+        "message": "成功",
+    })));
+    http.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Out::Raw(http)
+}
+
+/// N2-B2 原生后台实例托管的插件：开关打开时管理、保存与启停都交给 `BackgroundPlugins`，保证单一 owner。
+fn backgroundPlugin<'a>(control: &'a Control, name: &str) -> Option<&'a Arc<BackgroundPlugins>> {
+    if matches!(name, "mailbox" | "qqOfficial" | "fishPet") {
+        control.backgroundPlugins()
+    } else {
+        None
+    }
+}
+
+fn hostFail(err: coda_contracts::HostFailure) -> Fail {
+    let status = u16::try_from(err.status)
+        .ok()
+        .and_then(|s| StatusCode::from_u16(s).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    // 5xx 统一对外文案，钥匙串与存储错误的内部细节不回传页面；保留错误码供前端区分。
+    let message = if status.is_server_error() {
+        "服务暂时不可用，请稍后再试".to_owned()
+    } else {
+        err.message
+    };
+    files::fsPath::coded(status, message, err.code.as_str())
+}
+
+/// 覆盖安装三个后台插件后撤销旧后台实例（与 Bun `utils/plugins/install.ts` 一致），下次启用或应用配置时按新代码重建。
+async fn unloadBackgroundAfterInstall(control: &Control, outcome: &InstallToolOutcome) -> Result<(), Fail> {
+    if let Some(bg) = backgroundPlugin(control, &outcome.name) {
+        bg.manage(&outcome.name, "unload", Map::new())
+            .await
+            .map_err(hostFail)?;
+    }
+    Ok(())
+}
+
+fn storeToolConfig(control: &Control, name: &str, validated: &Map<String, Value>) -> Result<(), Fail> {
+    let name = name.to_owned();
+    let validated = validated.clone();
+    control
+        .settings
+        .update(|map| {
+            let entry = map
+                .entry("toolConfigs".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !entry.is_object() {
+                *entry = Value::Object(Map::new());
+            }
+            if let Some(configs) = entry.as_object_mut() {
+                configs.insert(name, Value::Object(validated));
+            }
+            Ok(())
+        })
+        .map_err(|e| {
+            fail(
+                StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                e.message,
+            )
+        })
+}
+
+/// 与 Bun `routes/tools/save.ts` 的原生分支同一流程：QQ 新密钥先经后台实例存入钥匙串（失败即报错、不保存），
+/// `settings.json` 只保存空密钥，最后由后台实例应用新配置。
+async fn saveBackground(
+    control: &Control,
+    bg: &Arc<BackgroundPlugins>,
+    name: &str,
+    rawConfig: &Map<String, Value>,
+) -> Result<Out, Fail> {
+    let runtime = pluginRuntime(control)?;
+    let mut input = rawConfig.clone();
+    let mut newSecret = String::new();
+    if name == "qqOfficial" {
+        newSecret = input
+            .get("appSecret")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        input.insert("appSecret".into(), Value::String(String::new()));
+    }
+    let mut validated = runtime
+        .validateToolConfig(name, input)
+        .await
+        .map_err(|(status, msg)| {
+            fail(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), msg)
+        })?;
+    if name == "qqOfficial" {
+        if !newSecret.is_empty() {
+            let text = |key: &str| {
+                validated
+                    .get(key)
+                    .filter(|v| v.is_string())
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(String::new()))
+            };
+            let mut bind = Map::new();
+            bind.insert("appId".into(), text("appId"));
+            bind.insert("appSecret".into(), Value::String(newSecret));
+            bind.insert(
+                "sandbox".into(),
+                Value::Bool(validated.get("sandbox") == Some(&Value::Bool(true))),
+            );
+            bind.insert("ownerOpenid".into(), text("ownerOpenid"));
+            bg.manage(name, "bindSecret", bind).await.map_err(hostFail)?;
+        }
+        validated.insert("appSecret".into(), Value::String(String::new()));
+    }
+    storeToolConfig(control, name, &validated)?;
+    bg.manage(name, "applyConfig", Map::new()).await.map_err(hostFail)?;
+    Ok(Out::Raw(axum::response::IntoResponse::into_response(
+        axum::Json(json!({
+            "code": 200,
+            "data": Value::Object(validated),
+            "message": "工具配置已保存",
+        })),
+    )))
 }
 
 fn outcomeToJson(outcome: InstallToolOutcome) -> Value {
@@ -695,6 +822,7 @@ pub(super) async fn installRemote(
     )
     .await
     .map_err(mapInstallerError)?;
+    unloadBackgroundAfterInstall(control, &outcome).await?;
     Ok(outcomeToJson(outcome))
 }
 
@@ -797,6 +925,7 @@ pub(super) async fn handleInstall(
         )
         .await
         .map_err(mapInstallerError)?;
+        unloadBackgroundAfterInstall(control, &outcome).await?;
         outcomeToJson(outcome)
     };
 
@@ -825,6 +954,12 @@ pub(super) async fn handleSave(
 
     if containsRedactedPlaceholder(&Value::Object(rawConfig.clone())) {
         return Err(badRequest("配置不能包含 [REDACTED] 占位符，请填写真实值"));
+    }
+
+    if name != "mailbox"
+        && let Some(bg) = backgroundPlugin(control, &name)
+    {
+        return saveBackground(control, bg, &name, rawConfig).await;
     }
 
     let runtime = pluginRuntime(control)?;
@@ -896,30 +1031,7 @@ pub(super) async fn handleSave(
         false
     };
 
-    let saveToStore = |validated: &Map<String, Value>| -> Result<(), Fail> {
-        let nameClone = name.clone();
-        let valClone = validated.clone();
-        control
-            .settings
-            .update(|map| {
-                let entry = map
-                    .entry("toolConfigs".to_owned())
-                    .or_insert_with(|| Value::Object(Map::new()));
-                if !entry.is_object() {
-                    *entry = Value::Object(Map::new());
-                }
-                if let Some(configs) = entry.as_object_mut() {
-                    configs.insert(nameClone, Value::Object(valClone));
-                }
-                Ok(())
-            })
-            .map_err(|e| {
-                fail(
-                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    e.message,
-                )
-            })
-    };
+    let saveToStore = |validated: &Map<String, Value>| storeToolConfig(control, &name, validated);
 
     if hotApplyQq {
         saveToStore(&parsed)?;
@@ -999,6 +1111,11 @@ pub(super) async fn handleSetEnabled(
     )
     .await
     .map_err(mapInstallerError)?;
+    // N2-B2：后台实例按新状态启动或撤销；失败照实报给页面（磁盘上的停用标记已写好）。
+    if let Some(bg) = backgroundPlugin(control, &name) {
+        let action = if *enabled { "applyConfig" } else { "unload" };
+        bg.manage(&name, action, Map::new()).await.map_err(hostFail)?;
+    }
 
     Ok(Out::Data(json!({ "name": name, "enabled": enabled })))
 }
@@ -1023,6 +1140,10 @@ pub(super) async fn handleUninstall(
     )
     .await
     .map_err(mapInstallerError)?;
+
+    if let Some(bg) = backgroundPlugin(control, &name) {
+        bg.manage(&name, "unload", Map::new()).await.map_err(hostFail)?;
+    }
 
     Ok(Out::Raw(axum::response::IntoResponse::into_response(
         axum::Json(json!({
