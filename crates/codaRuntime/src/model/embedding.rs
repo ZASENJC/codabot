@@ -129,3 +129,184 @@ impl MemoryEmbedder for AccountEmbedding {
         })
     }
 }
+
+static backgroundIndexing: AtomicBool = AtomicBool::new(false);
+
+struct BackgroundAccountEmbedding {
+    account: Arc<DesktopAccountAuthority>,
+    modelId: String,
+    snapshot: DesktopAccountSnapshot,
+    router: Router,
+    token: String,
+}
+
+impl MemoryEmbedder for BackgroundAccountEmbedding {
+    fn embed<'a>(
+        &'a self,
+        model: &'a str,
+        texts: &'a [String],
+        maxBytes: usize,
+    ) -> MemoryEmbeddingFuture<'a> {
+        Box::pin(async move {
+            if model != self.modelId {
+                return Err(MemoryError::new(409, "所选向量模型已变更"));
+            }
+            let request = Request::post("/a/gateway/bearer/v1/embeddings")
+                .header("x-coda-vault-proxy-token", &self.token)
+                .header("x-coda-account-tenant", self.snapshot.tenant.asStr())
+                .header("x-coda-account-epoch", self.snapshot.epoch.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": model,
+                        "input": texts,
+                        "encoding_format": "float",
+                        "request_id": Uuid::new_v4(),
+                    })
+                    .to_string(),
+                ))
+                .map_err(|_| MemoryError::new(400, "向量请求无效"))?;
+            let response = coda_core::gateway::callLocal(self.router.clone(), request).await;
+            if !response.status().is_success() {
+                return Err(MemoryError::new(
+                    response.status().as_u16(),
+                    "账号向量请求失败",
+                ));
+            }
+            let bytes = to_bytes(response.into_body(), maxBytes)
+                .await
+                .map_err(|_| MemoryError::new(502, "向量响应无效或超限"))?;
+            self.account
+                .assertAccountSnapshot(&self.snapshot)
+                .await
+                .map_err(|_| MemoryError::new(409, "账号已变更"))?;
+            Ok(bytes.to_vec())
+        })
+    }
+}
+
+struct BackgroundCustomEmbedding {
+    modelId: String,
+    upstreamModelId: String,
+    providerId: String,
+    baseUrl: String,
+    updatedAt: u64,
+    router: Router,
+    token: String,
+}
+
+impl MemoryEmbedder for BackgroundCustomEmbedding {
+    fn embed<'a>(
+        &'a self,
+        model: &'a str,
+        texts: &'a [String],
+        maxBytes: usize,
+    ) -> MemoryEmbeddingFuture<'a> {
+        Box::pin(async move {
+            if model != self.modelId {
+                return Err(MemoryError::new(409, "所选向量模型已变更"));
+            }
+            let request = Request::post(format!("/p/{}/v1/embeddings", self.providerId))
+                .header("x-coda-vault-proxy-token", &self.token)
+                .header("x-coda-provider-base-url", &self.baseUrl)
+                .header("x-coda-provider-updated-at", self.updatedAt.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": self.upstreamModelId,
+                        "input": texts,
+                        "encoding_format": "float",
+                    })
+                    .to_string(),
+                ))
+                .map_err(|_| MemoryError::new(400, "向量请求无效"))?;
+            let response = coda_core::gateway::callLocal(self.router.clone(), request).await;
+            if !response.status().is_success() {
+                return Err(MemoryError::new(
+                    response.status().as_u16(),
+                    "自定义向量请求失败",
+                ));
+            }
+            let bytes = to_bytes(response.into_body(), maxBytes)
+                .await
+                .map_err(|_| MemoryError::new(502, "向量响应无效或超限"))?;
+            Ok(bytes.to_vec())
+        })
+    }
+}
+
+impl ModelAuthority {
+    /// 单飞后台补齐记忆向量（同时支持账号网关向量模型与本机离线自定义供应商向量模型）。
+    pub(crate) fn spawnIndexMemories(&self, store: Arc<MemoryStore>) {
+        if backgroundIndexing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let authority = self.clone();
+        tokio::spawn(async move {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    backgroundIndexing.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard;
+            let Ok(Some(modelId)) = store.embeddingModel() else {
+                return;
+            };
+            let embedder: Option<Arc<dyn MemoryEmbedder>> = if let Some(rest) =
+                modelId.strip_prefix("custom:")
+            {
+                let Some((providerId, upstreamModelId)) = rest.split_once(':') else {
+                    return;
+                };
+                if providerId.is_empty() || upstreamModelId.is_empty() {
+                    return;
+                }
+                let Ok(list) = authority.providers.list().await else {
+                    return;
+                };
+                let Some(provider) = list.into_iter().find(|p| p.id == providerId && p.enabled)
+                else {
+                    return;
+                };
+                let token = Uuid::new_v4().to_string();
+                let router = customRouter(authority.providers.clone(), token.clone());
+                let upstreamId = upstreamModelId.to_owned();
+                Some(Arc::new(BackgroundCustomEmbedding {
+                    modelId,
+                    upstreamModelId: upstreamId,
+                    providerId: provider.id,
+                    baseUrl: provider.baseUrl,
+                    updatedAt: provider.updatedAt,
+                    router,
+                    token,
+                }))
+            } else if routes::isEmbedding(&modelId) {
+                let Ok(current) = authority.account.currentAccount().await else {
+                    return;
+                };
+                let Some(snapshot) = current.snapshot else {
+                    return;
+                };
+                let token = Uuid::new_v4().to_string();
+                let router = proxy::router(
+                    authority.account.clone(),
+                    None,
+                    Arc::new(token.clone().into()),
+                );
+                Some(Arc::new(BackgroundAccountEmbedding {
+                    account: authority.account.clone(),
+                    modelId,
+                    snapshot,
+                    router,
+                    token,
+                }))
+            } else {
+                None
+            };
+            if let Some(embedder) = embedder {
+                let _ = tokio::task::spawn_blocking(move || store.indexMemories(embedder)).await;
+            }
+        });
+    }
+}

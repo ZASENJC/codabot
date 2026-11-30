@@ -351,8 +351,40 @@ pub(super) async fn handleSave(
     })
     .await
     .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "服务暂时不可用，请稍后再试"))??;
-    let _ = control.settingsBackend.reloadA2a(&caller.language).await;
+    control.a2aServer.reload();
     Ok((data, "成功"))
+}
+
+/// 校验并解析 A2A 团队运行目录与模型配置（确保目录未被替换为指向他处的符号链接）。
+pub(super) async fn a2aWorkspaceAndModel(
+    settings: &std::sync::Arc<crate::routes::SettingsStore>,
+) -> Result<(std::path::PathBuf, String, Option<String>), String> {
+    let settings = settings.clone();
+    tokio::task::spawn_blocking(move || -> Result<(std::path::PathBuf, String, Option<String>), String> {
+        let map = settings.read().map_err(|e| e.message)?;
+        let stored = parseStoredA2a(&map);
+        if !stored.enabled {
+            return Err("A2A 服务未开启".to_owned());
+        }
+        if stored.directory.is_empty() {
+            return Err("未配置 A2A 工作目录".to_owned());
+        }
+        if stored.modelId.is_empty() {
+            return Err("未配置 A2A 模型".to_owned());
+        }
+        let dirPath = Path::new(&stored.directory);
+        let canonical = dunce::canonicalize(dirPath)
+            .map_err(|_| "A2A 工作目录不存在或无法访问".to_owned())?;
+        if !canonical.is_dir() {
+            return Err("A2A 工作目录不存在或无法访问".to_owned());
+        }
+        if canonical.to_string_lossy() != stored.directory {
+            return Err("A2A 工作目录已变化，请在设置中重新授权".to_owned());
+        }
+        Ok((canonical, stored.modelId, stored.thinkingLevel))
+    })
+    .await
+    .map_err(|_| "服务暂时不可用，请稍后再试".to_owned())?
 }
 
 /// 供桌面外壳私有 `/_control/native/a2a/verify` 核验入站 `/a2a` Bearer 令牌；

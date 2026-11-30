@@ -12,6 +12,7 @@ mod audio;
 mod avatar;
 pub mod bot;
 mod compat;
+mod connection;
 mod desktop;
 mod fetchModels;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -66,8 +67,8 @@ pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
 pub use mobileLink::{NativeLink, NativeLinkConfig};
 pub use plugins::PluginAdminConfig;
-pub use relay::{BackendError, BunRelay, RelayBackend, RelayControlToken};
-pub use settings::{BunSettings, MutateOp, SettingsBackend, SettingsStore, StoreError};
+pub use relay::BackendError;
+pub use settings::{MutateOp, SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
 pub use shell::{
     LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
@@ -188,13 +189,12 @@ pub struct Control {
     model: Option<ModelAuthority>,
     media: Arc<MediaTaskEngine>,
     shell: Arc<dyn Shell>,
-    relay: Arc<dyn RelayBackend>,
     settings: Arc<SettingsStore>,
     memory: Arc<MemoryStore>,
-    settingsBackend: Arc<dyn SettingsBackend>,
     mcpServer: Option<McpReconciler>,
     mcpClients: Option<Arc<McpClients>>,
     mobileLink: Option<Arc<mobileLink::NativeLink>>,
+    a2aServer: Arc<teams::A2aServer>,
     avatarQueue: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
@@ -230,10 +230,8 @@ impl Control {
         model: Option<ModelAuthority>,
         media: Arc<MediaTaskEngine>,
         shell: Arc<dyn Shell>,
-        relay: Arc<dyn RelayBackend>,
         settings: Arc<SettingsStore>,
         memory: Arc<MemoryStore>,
-        settingsBackend: Arc<dyn SettingsBackend>,
         mcpServer: Option<McpReconciler>,
         mcpClients: Option<Arc<McpClients>>,
         mobileLink: Option<Arc<mobileLink::NativeLink>>,
@@ -253,13 +251,12 @@ impl Control {
             model,
             media,
             shell,
-            relay,
             settings,
             memory,
-            settingsBackend,
             mcpServer,
             mcpClients,
             mobileLink,
+            a2aServer: Arc::new(teams::A2aServer::default()),
             avatarQueue: Default::default(),
             lyrics: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
@@ -285,6 +282,11 @@ impl Control {
             dshHarness: std::sync::OnceLock::new(),
             backgroundPlugins: std::sync::OnceLock::new(),
         })
+    }
+
+    /// 停服时取消全部入站 `/a2a` 团队任务并清空内存任务表。
+    pub fn shutdownA2a(&self) {
+        self.a2aServer.shutdown();
     }
 
     /// 注入团队、A2A 与技能原生路由运行配置（开关门控、内置资源路径与安全存储 profile）。
@@ -513,6 +515,10 @@ enum Route {
     Agent(agent::Op),
     /// N2-B2 / N4-H / N2-E：受限 v2 独立模块路由（桌面缺省启用）。
     Modules(modules::Op),
+    /// N5-B：本机桌面设备连接状态路由（`/api/connection/*`）。
+    Connection(connection::Op),
+    /// N5-B：原生入站 `/a2a/:name` 团队服务端（AgentCard + JSON-RPC 1.0）。
+    A2aServer,
 }
 impl Route {
     fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -600,7 +606,16 @@ impl Route {
                     if let Some(op) = agent::Op::lookup(method, other) {
                         return Some(Self::Agent(op));
                     }
-                    Self::Modules(modules::Op::lookup(method, other)?)
+                    if let Some(op) = modules::Op::lookup(method, other) {
+                        return Some(Self::Modules(op));
+                    }
+                    if let Some(op) = connection::Op::lookup(method, other) {
+                        return Some(Self::Connection(op));
+                    }
+                    if teams::a2aServer::matchesPath(method, other) {
+                        return Some(Self::A2aServer);
+                    }
+                    return None;
                 }
             }
         })
@@ -629,6 +644,8 @@ impl Route {
                 | Self::Plugins(_)
                 | Self::Agent(_)
                 | Self::Modules(_)
+                | Self::Connection(_)
+                | Self::A2aServer
         )
     }
     fn noStore(self) -> bool {
@@ -653,6 +670,7 @@ impl Route {
             Self::Plugins(op) => op.noStore(),
             Self::Agent(op) => op.noStore(),
             Self::Modules(op) => op.noStore(),
+            Self::Connection(_) | Self::A2aServer => true,
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -828,6 +846,14 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Modules(op) => self
                 .modulesRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::Connection(op) => self
+                .connectionRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
+            Route::A2aServer => self
+                .a2aServerRoute(&parts, body, &caller)
                 .await
                 .map(renderOut),
             _ => self
@@ -1073,6 +1099,37 @@ impl ControlRoutes {
         agent::handle(op, &self.control, caller, parts, body).await
     }
 
+    async fn connectionRoute(
+        &self,
+        op: connection::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        connection::handle(op, &self.control, parts, body, caller).await
+    }
+
+    async fn a2aServerRoute(
+        &self,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        teams::a2aServer::handle(&self.control, parts, body, caller).await
+    }
+
     async fn run(
         &self,
         route: Route,
@@ -1126,7 +1183,9 @@ impl ControlRoutes {
             | Route::Browser(_)
             | Route::Plugins(_)
             | Route::Agent(_)
-            | Route::Modules(_) => Err(unavailable()),
+            | Route::Modules(_)
+            | Route::Connection(_)
+            | Route::A2aServer => Err(unavailable()),
         }
     }
 }
