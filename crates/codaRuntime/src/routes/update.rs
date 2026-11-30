@@ -263,14 +263,52 @@ fn parseAttempt(raw: &Value) -> Option<UpdateAttempt> {
 
 async fn writeAttempt(
     control: &Control,
-    language: &str,
+    _language: &str,
     payload: Value,
 ) -> Result<(), super::BackendError> {
-    control
-        .relay
-        .call("updateAttempt", payload, language)
-        .await
-        .map(|_| ())
+    let store = control.settings.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), super::BackendError> {
+        let action = payload["action"].as_str().unwrap_or_default();
+        store
+            .updateIf(|map| match action {
+                "set" => {
+                    let Some(attempt) = payload.get("attempt").cloned() else {
+                        return Ok(((), false));
+                    };
+                    map.insert("desktopUpdateAttempt".into(), attempt);
+                    Ok(((), true))
+                }
+                "delete" => {
+                    let targetId = payload.get("attemptId").and_then(Value::as_str);
+                    let matches = match targetId {
+                        None => map.contains_key("desktopUpdateAttempt"),
+                        Some(id) => map
+                            .get("desktopUpdateAttempt")
+                            .and_then(|v| v.get("attemptId"))
+                            .and_then(Value::as_str)
+                            == Some(id),
+                    };
+                    if matches {
+                        map.remove("desktopUpdateAttempt");
+                        Ok(((), true))
+                    } else {
+                        Ok(((), false))
+                    }
+                }
+                _ => Ok(((), false)),
+            })
+            .map_err(|err| super::BackendError {
+                status: err.status,
+                message: err.message,
+                code: err.code.map(str::to_owned),
+            })
+    })
+    .await
+    .map_err(|_| super::BackendError {
+        status: 503,
+        message: "服务暂时不可用，请稍后再试".into(),
+        code: None,
+    })?
 }
 
 async fn resolveInstallFailure(

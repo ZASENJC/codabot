@@ -15,6 +15,7 @@ const relayLocalOnly: &[&str] = &[
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
+    "/api/modules",
     "/api/workspaces/selectdirectory",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
