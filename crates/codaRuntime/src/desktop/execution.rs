@@ -540,7 +540,7 @@ impl Execution {
                 plugins: self.host.plugins.clone(),
                 pageControl: self.host.pageControl.clone(),
                 resolveDirectory: Some(resolveDirectory),
-                checkWorkbench: Some(checkWorkbench),
+                checkWorkbench: self.host.pageControl.is_some().then_some(checkWorkbench),
                 pinnedWorkPage: mcpPinned,
                 accountScope,
                 host: Some(self.host.clone()),

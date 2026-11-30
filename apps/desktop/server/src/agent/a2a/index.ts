@@ -7,6 +7,7 @@ import { createAgentTools } from "@/agent/tools";
 import { createTeamRunner } from "@/agent/teams";
 import { readTeam } from "@/utils/teams";
 import { callControl, getConnection } from "@/utils/mcp/control";
+import { isNativePageControlEnabled, nativeCallControl, nativeGetConnection } from "@/utils/mcp/pageControlAuthority";
 import { authenticateA2a, getA2aSettings, getA2aSignal, getA2aUrl, resolveA2aWorkspace } from "./settings";
 
 export function createA2aRouter() {
@@ -43,10 +44,15 @@ export function createA2aRouter() {
               // 保存时已规范化目录；不允许运行前把该目录替换成指向其他位置的链接。
               if (cwd !== settings.directory) throw new Error("A2A 工作目录已变化，请在设置中重新授权");
               const binding = await createAgentModel(cwd, "newApi", settings.modelId, settings.thinkingLevel);
-              const connection = getConnection(undefined, cwd);
+              const useNativePageControl = isNativePageControlEnabled();
+              const connection = useNativePageControl
+                ? await nativeGetConnection(undefined, cwd, signal)
+                : getConnection(undefined, cwd);
               const canvas: CanvasContext | undefined = connection ? {
                 id: connection.state.canvasId ?? "a2a", tools: connection.state.tools,
-                call: (call, callSignal) => callControl(connection.id, call.name, call.args, callSignal ?? signal, cwd),
+                call: (call, callSignal) => useNativePageControl
+                  ? nativeCallControl(connection.id, call.name, call.args, callSignal ?? signal, cwd)
+                  : callControl(connection.id, call.name, call.args, callSignal ?? signal, cwd),
               } : undefined;
               const tools = await createAgentTools(cwd, canvas, undefined, true, [], undefined, { localClient: false });
               current = { userId: request.userId, runner: await createTeamRunner({

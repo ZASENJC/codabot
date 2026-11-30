@@ -445,6 +445,16 @@ async fn assemble(
             .clone()
             .unwrap_or_else(|| Arc::new(move || Ok(wb)));
         if input.profile.channel().is_some() {
+            native(
+                &mut discovered.catalog,
+                Source::Host,
+                vec![crate::registry::otherMemory::otherAgentMemoryDescriptor()],
+                Arc::new(crate::registry::otherMemory::OtherAgentMemoryExecutor {
+                    userHome: home.clone(),
+                }),
+                &mut executors,
+                &mut metadata,
+            )?;
             if wb != Workbench::Missing
                 && let Some(resolveDirectory) = input.resolveDirectory.clone()
             {
