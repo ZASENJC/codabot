@@ -54,30 +54,12 @@ impl Execution {
             .rsplit('/')
             .next()
             .ok_or_else(crate::steering::relayBusy)?;
-        if self.host.pageControl.is_some() {
-            let delivered = self
-                .host
-                .groupBus()
-                .deliverOwnerMessage(&self.file, text, Some(target));
-            if delivered.is_empty() {
-                return Err(crate::steering::relayBusy());
-            }
-        } else {
-            let generation = self
-                .host
-                .bridge
-                .current()
-                .ok_or_else(crate::steering::relayBusy)?;
-            let result = generation
-                .team(
-                    json!({"action":"ownerPost","group":self.file,"member":target,"text":text}),
-                    &tokio_util::sync::CancellationToken::new(),
-                )
-                .await
-                .map_err(turnError)?;
-            if !result.as_array().is_some_and(|v| !v.is_empty()) {
-                return Err(crate::steering::relayBusy());
-            }
+        let delivered = self
+            .host
+            .groupBus()
+            .deliverOwnerMessage(&self.file, text, Some(target));
+        if delivered.is_empty() {
+            return Err(crate::steering::relayBusy());
         }
         let row = json!({"type":"custom","customType":"codaGroupDirect","data":{"content":text,"file":member.file.rsplit('/').next(),"name":name,"timestamp":now()}});
         if let Some(h) = self.directHistory.lock().as_ref() {
@@ -141,7 +123,7 @@ impl Execution {
             json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":call,"name":"messageBot","arguments":args}],"api":"openai-completions","provider":"newApi","model":req.input.modelId,"usage":super::super::delegation::emptyUsage(),"stopReason":"toolUse","timestamp":chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp_millis()}}),
         )?;
         out.emit(tool("running", details.to_string())).await?;
-        let outcome = if self.host.pageControl.is_some() {
+        let outcome = {
             let setup = (|| -> anyhow::Result<_> {
                 let dispatch = self.host.dispatch().context("对话调度器不可用")?;
                 let cloudRelay = match &req.context.source {
@@ -248,15 +230,6 @@ impl Execution {
                     }
                 }
             }
-        } else {
-            let mut request = json!({"action":"direct","group":self.file,"groupName":group,"member":member,"text":text,"modelId":req.input.modelId,"localClient":req.context.localOwner});
-            async {
-                if let RequestSource::Relay(identity)=&req.context.source{let(tenant,user)=identity.split_once(':').context("接力身份无效")?;request["cloudRelay"]=json!({"tenant":tenant,"userId":user});}
-                let bridge=self.host.bridge.current().context("桌面成员传输不可用")?;
-                let (tx,mut rx)=mpsc::channel(256);let run=bridge.teamStream(request,&signals.cancelled,Some(tx));tokio::pin!(run);
-                let mut lastTool=Value::Null;
-                loop{tokio::select!{biased; Some(event)=rx.recv()=>{let progress=if event["type"]=="statusReply"{let data=json!({"replyTo":id,"content":event["content"],"speaker":name,"speakerFile":member,"timestamp":event["at"]});let entry=append(json!({"type":"custom","customType":"codaStatusReply","data":data})).map_err(|e|anyhow::anyhow!(e.message))?;json!({"type":"statusReply","id":entry,"content":event["content"],"speaker":name,"speakerFile":member,"at":event["at"]})}else if event["type"]=="tool"&&event["id"]!=lastTool{lastTool=event["id"].clone();let mut progress=details.clone();progress["status"]=event["name"].clone();tool("running",progress.to_string())}else{continue;};out.emit(progress).await.map_err(|e|anyhow::anyhow!(e.message))?;},res=&mut run=>break Ok::<_,anyhow::Error>(res?)}}
-            }.await
         };
         let (failed, result) = match outcome {
             Ok(reply) => {

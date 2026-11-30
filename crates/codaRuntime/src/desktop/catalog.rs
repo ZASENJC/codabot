@@ -6,13 +6,13 @@ mod state;
 use crate::plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess};
 use crate::{
     approval::{ApprovalHost, ApprovalOptions, ApprovedCall, Asker, TurnApproval},
-    bridge::{BoundContext, Candidates, PageInteractions, ToolBridge, UpdateSink},
     delegation::Delegation,
     driver::{
-        ApprovedExecutor, BridgeExecutor, DriverFilePolicy, DriverHandles, DriverTools,
-        FileExecutor, MemoryExecutor, ShellExecutor,
+        ApprovedExecutor, DriverFilePolicy, DriverHandles, DriverTools, FileExecutor,
+        MemoryExecutor, ShellExecutor, UpdateSink,
     },
     files::{FileGrant, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    interactions::PageInteractions,
     mcpClient::McpClients,
     memory::{MemoryContext, MemoryStore},
     model::BoundModel,
@@ -21,9 +21,9 @@ use crate::{
     registry::{
         control::PageControl,
         tools::{
-            AppOperationBridgeExecutor, DocumentExecutor, DocumentTarget, HarnessExecutor,
-            ResolveDirectory, RuntimeInfoExecutor, WorkbenchExecutor, WorkspaceFilesExecutor,
-            documentDescriptors, harnessDescriptors, runtimeInfoDescriptor, workbenchDescriptor,
+            DocumentExecutor, DocumentTarget, HarnessExecutor, ResolveDirectory,
+            RuntimeInfoExecutor, WorkbenchExecutor, WorkspaceFilesExecutor, documentDescriptors,
+            harnessDescriptors, runtimeInfoDescriptor, workbenchDescriptor,
             workspaceFilesDescriptor,
         },
     },
@@ -34,7 +34,7 @@ use crate::{
     },
 };
 use active::{Live, NativeGate};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use coda_contracts::{KernelToolResult, ToolDescriptor};
 use coda_kernel::embedded::CancellationToken;
@@ -46,7 +46,6 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, OnceLock, Weak},
-    time::Duration,
 };
 type Executors = BTreeMap<String, Arc<dyn ApprovedExecutor>>;
 type Clients = BTreeMap<String, (Value, Arc<dyn ApprovedExecutor>)>;
@@ -57,7 +56,6 @@ pub(crate) struct CatalogInput {
     pub bundleTools: Option<PathBuf>,
     pub protectedRoots: Vec<PathBuf>,
     pub openDocuments: Arc<dyn Fn() -> Result<Vec<PathBuf>> + Send + Sync>,
-    pub bridge: Arc<ToolBridge>,
     pub profile: Profile,
     pub target: RunTarget,
     pub fileGrant: FileGrant,
@@ -219,7 +217,7 @@ async fn assemble(
     let bound = grant.boundWorkspace.clone();
     let files = Arc::new(WorkspaceFiles::open(grant).map_err(anyhow::Error::msg)?);
     let cwd = files.cwd();
-    let review = roots.review(&home, &cwd, store.is_some())?;
+    let _ = roots.review(&home, &cwd, store.is_some())?;
     let claims = roots.claims(input.file.as_deref())?;
     if let Some(file) = input.file.as_deref() {
         ensure!(
@@ -240,15 +238,8 @@ async fn assemble(
     }
     let conf = roots.conf()?;
     let mode = roots.mode(&conf)?;
-    let mut binding = json!({"cwd":workspace,"protectedPaths":review.protectedPluginPaths,"botStoreId":store,"botWorkspace":bound,"restricted":input.profile.restricted(),"localClient":input.profile.localClient(),"includeMcp":single.is_none()&&!input.profile.restricted()&&input.mcp.is_none(),"question":input.profile.hasQuestion()&&(input.pages.question.is_some()||input.pages.singleQuestion.is_some()),"canvas":input.canvas,"documents":input.profile.hasWorkbenchBridge()&&input.pages.workbench.is_some(),"sessionId":input.target.sessionId,"runId":input.target.runId,"modelId":input.model.description().modelId});
     let nativeRegistry = input.pageControl.is_some();
-    if nativeRegistry {
-        binding["nativeRegistry"] = json!(true);
-    }
     let member = input.delegation.as_ref().and_then(|d| d.teamMember());
-    if let Some((team, member)) = member {
-        binding["team"] = json!({"name":team,"member":member});
-    }
     let nativeCollab = if let Some(collab) = input.collab {
         ensure!(
             single.is_none()
@@ -261,12 +252,7 @@ async fn assemble(
                 && collab["depth"].as_u64().is_some(),
             "协作上下文与本轮身份不符"
         );
-        if !nativeRegistry {
-            binding["collab"] = collab;
-            None
-        } else {
-            Some(collab)
-        }
+        nativeRegistry.then_some(collab)
     } else {
         None
     };
@@ -276,16 +262,12 @@ async fn assemble(
         .as_ref()
         .and_then(|d| d.memberSelection())
         .map(<[String]>::to_vec);
-    if let Some(id) = input.connectionId {
-        binding["connectionId"] = json!(id);
-    }
+    let _ = (&workspace, &store, &bound, &input.connectionId, &input.canvas);
     let probe = discovery::Discovery {
         roots: roots.clone(),
-        bridge: input.bridge,
         profile: input.profile.clone(),
         target: input.target.clone(),
-        pages: input.pages.clone(),
-        binding,
+        nativeRegistry,
         plugins: input.plugins.clone(),
     };
     let mut discovered = probe.get(cancel).await?;
@@ -362,11 +344,6 @@ async fn assemble(
     }
     let mut allowedTools = input.allowedTools;
     let mut metadata = BTreeMap::new();
-    if let Some(c) = discovered.candidates.as_ref() {
-        for t in c.tools() {
-            metadata.insert(t.descriptor.name.to_string(), json!({"label":t.label}));
-        }
-    }
     if !discovered.nativeWorkspace {
         native(
             &mut discovered.catalog,
@@ -642,10 +619,9 @@ async fn assemble(
                 runId: input.target.runId.clone(),
                 groupRun,
                 cloudRelay,
-                question: probe.pages.question.clone(),
+                question: input.pages.question.clone(),
                 resolveDirectory: resolveDir,
                 plugins: input.plugins.clone(),
-                bridge: probe.bridge.clone(),
                 enableTodoPlan: true,
             };
             let collabDescs = crate::registry::collab::buildCollabDescriptors(&collabCtx);
@@ -828,7 +804,6 @@ async fn assemble(
         home,
         input.model,
         input.policy.clone(),
-        discovered.plugins,
         input.plugins.map(|runtime| NativeGate {
             runtime,
             plugins: gates,
@@ -836,10 +811,9 @@ async fn assemble(
         input.delegation,
         allowedTools,
         metadata,
-        input.pageControl,
         input.checkWorkbench,
     ));
-    let (tools, active) = live.bind(&snapshot, discovered.candidates, cancel).await?;
+    let (tools, active) = live.bind(&snapshot).await?;
     *live.active.write() = Some(active);
     let approval = Arc::new(TurnApproval::new(ApprovalOptions {
         target: input.target,

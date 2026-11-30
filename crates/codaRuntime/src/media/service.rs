@@ -119,7 +119,7 @@ impl NativeMediaTasks {
             _ => {}
         }
         let context = ServiceContext {
-            instanceId: "bunToolBridge".into(),
+            instanceId: "nativeMedia".into(),
             pluginId: "mediaGeneration".into(),
             callId: uuid::Uuid::new_v4().to_string(),
             workspaceId: Some(directory.to_owned()),

@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
     approval::{ApprovedCall, Asker},
-    bridge::{PageInteractions, UpdateSink},
     context::projection::{ProjectionHost, ProjectionOptions},
-    driver::{ApprovedExecutor, DriverHistory, DriverHost, toolResult},
+    driver::{ApprovedExecutor, DriverHistory, DriverHost, UpdateSink, toolResult},
     files::FileGrant,
+    interactions::PageInteractions,
     management::single::{SingleBinding, TemporaryDriver, TemporarySession},
     policy::BotPolicy,
-    tools::{RunTarget, SingleReference},
+    tools::RunTarget,
     turn::single::*,
 };
 use coda_contracts::{KernelToolResult, ToolDescriptor};
@@ -28,13 +28,6 @@ fn public(error: anyhow::Error) -> SingleError {
 }
 fn invalid(message: &str) -> SingleError {
     SingleError::new(StatusCode::BAD_REQUEST, message)
-}
-pub(crate) struct ProbeQuestion;
-#[async_trait]
-impl Asker for ProbeQuestion {
-    async fn ask(&self, _: &str, _: Value, _: &CancellationToken) -> Result<Value, String> {
-        Err("工具声明阶段不能执行提问".into())
-    }
 }
 struct Page(SingleRun);
 #[async_trait]
@@ -139,10 +132,8 @@ impl TemporaryDriver for DesktopHost {
                 bots: self.bots.clone(),
                 bundleTools: self.bundleTools.clone(),
                 protectedRoots: self.protectedRoots.clone(),
-                bridge: self.bridge.clone(),
                 profile: s.profile.clone(),
                 policy,
-                workspace: s.cwd.clone(),
                 target: RunTarget {
                     sessionId: s.historyId.clone(),
                     runId: s.id.to_string(),
@@ -212,7 +203,6 @@ impl TemporaryDriver for DesktopHost {
             bundleTools: self.bundleTools.clone(),
             protectedRoots: self.protectedRoots.clone(),
             openDocuments: self.openDocuments(),
-            bridge: self.bridge.clone(),
             profile: s.profile.clone(),
             target: RunTarget {
                 sessionId: s.historyId.clone(),
@@ -262,41 +252,9 @@ impl TemporaryDriver for DesktopHost {
                 ))
             })
             .collect::<BTreeMap<_, _>>();
-        // 旧插件均可能经 ToolContext 使用浏览器，归属登记覆盖所有经桥执行的插件；
-        // N2-E 桌面原生插件宿主接管后由 NativeBrowserBridge 直接按 ownerSessionId 回收，不再经 Bun 桥登记。
-        let usesBridge = self.plugins.is_none()
-            && s.references
-                .iter()
-                .any(|r| matches!(r, SingleReference::Plugin { plugin, .. } if plugin != "workspace"));
-        let generation = if usesBridge {
-            let generation = self.bridge.current().ok_or_else(|| {
-                SingleError::new(StatusCode::SERVICE_UNAVAILABLE, "临时浏览器服务不可用")
-            })?;
-            let source = match &context.source {
-                RequestSource::Local => "local".into(),
-                RequestSource::Relay(s) => format!("relay:{s}"),
-                RequestSource::Paired(_) => {
-                    return Err(SingleError::new(
-                        StatusCode::FORBIDDEN,
-                        "共享连接不能访问本机管理接口",
-                    ));
-                }
-            };
-            *s.browserGeneration.lock() = Some(generation.id().to_owned());
-            generation.temporaryOwner(s.id,json!({"action":"open","sessionId":s.id,"directory":s.cwd,"historyId":s.historyId,"source":source,"lease":context.lease,"localOwner":context.localOwner}),&cancel).await.map_err(|e|public(e.into()))?;
-            Some(generation)
-        } else {
-            None
-        };
         let opened = catalog::single(input, &s.references, clients, Some(page), &cancel)
             .await
             .map_err(public)?;
-        if generation.is_some_and(|g| !self.bridge.current().is_some_and(|c| Arc::ptr_eq(&g, &c))) {
-            return Err(SingleError::new(
-                StatusCode::CONFLICT,
-                "浏览器连接已变化，请重新发送",
-            ));
-        }
         let descriptors:Vec<Value>=opened.descriptors.iter().map(|d|json!({"name":d["name"],"description":d["description"],"parameters":d["parameters"]})).collect();
         if serde_json::to_value(expected).map_err(|e| public(e.into()))?
             != Value::Array(descriptors)
@@ -330,18 +288,8 @@ impl TemporaryDriver for DesktopHost {
                 })
                 .await;
         }
-        let owner = s.browserGeneration.lock().clone();
-        if let Some(owner) = owner
-            && let Some(g) = self.bridge.current().filter(|g| g.id() == owner)
-        {
-            g.temporaryOwner(
-                s.id,
-                json!({"action":"close","sessionId":s.id}),
-                &CancellationToken::new(),
-            )
-            .await
-            .map_err(|e| public(e.into()))?;
-        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        let _ = s;
         Ok(())
     }
 }

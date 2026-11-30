@@ -2,7 +2,7 @@
 //!
 //! 维护已连接页面的 SSE 控制通道、状态快照与修订号、打开文档列表与调用时重核：
 //! 页面断开、切换工作区或切换工作台时，旧命令与旧结果立即失效。
-use crate::{bridge::CanvasCaller, dispatch::LocaleService, mcpServer::access::Access};
+use crate::{dispatch::LocaleService, interactions::CanvasCaller, mcpServer::access::Access};
 use axum::{
     Json,
     body::{Body, Bytes, to_bytes},
@@ -598,23 +598,7 @@ pub(crate) fn sameDirectory(actual: Option<&str>, expected: &str) -> bool {
     }
 }
 
-/// 供 `tools/list` 探测 `canvas` 插件声明时使用的占位回调。
-pub struct StubCanvasCaller;
-
-#[async_trait::async_trait]
-impl CanvasCaller for StubCanvasCaller {
-    async fn call(
-        &self,
-        _name: &str,
-        _args: Value,
-        _timeout: Option<Duration>,
-        _cancel: &CancellationToken,
-    ) -> Result<Value, String> {
-        Err("尚未绑定工作台".into())
-    }
-}
-
-/// 将 Bun `canvas` 插件的回调转发到原生 `PageControl`，调用时重核连接、目录与画布。
+/// 将原生 `canvas` 插件的回调转发到原生 `PageControl`，调用时重核连接、目录与画布。
 pub struct PageControlCanvasCaller {
     pub control: Arc<PageControl>,
     pub connectionId: String,

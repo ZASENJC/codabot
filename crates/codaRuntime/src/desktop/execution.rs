@@ -1,7 +1,6 @@
 mod output;
 use super::*;
 use crate::{
-    bridge::PageInteractions,
     context::{
         CompactEvent,
         projection::{ProjectionHost, ProjectionOptions},
@@ -10,7 +9,10 @@ use crate::{
     driver::{Driver, DriverConfig, DriverHandles, DriverHistory, DriverHost},
     events::{EventTarget, EventTracker},
     history::{History, Selection},
-    interactions::{CardSink, Owner, PageChannel, PageKind, QuestionChannel},
+    interactions::{
+        AuthorizeDirectory, CanvasCaller, CardSink, Owner, PageChannel, PageInteractions,
+        PageKind, QuestionChannel,
+    },
     policy::{BotPolicy, PolicyInput, PolicyOutput, ProgressInput},
     tools::RunTarget,
     turn::{TurnExecution, TurnOutput},
@@ -46,7 +48,7 @@ impl CardSink for Emitter {
 #[derive(Clone)]
 pub(super) struct McpCanvasBinding {
     pub info: Value,
-    pub caller: Arc<dyn crate::bridge::CanvasCaller>,
+    pub caller: Arc<dyn CanvasCaller>,
     pub pinned: (String, Uuid),
 }
 
@@ -185,7 +187,7 @@ impl Execution {
         };
         let host = self.host.clone();
         let context = ctx.clone();
-        let authorize: crate::bridge::AuthorizeDirectory = Arc::new(move |path| {
+        let authorize: AuthorizeDirectory = Arc::new(move |path| {
             let cwd = host
                 .resolveWorkspace(&context, path)
                 .map_err(|e| e.message)?;
@@ -535,7 +537,6 @@ impl Execution {
                 bundleTools: self.host.bundleTools.clone(),
                 protectedRoots: self.host.protectedRoots.clone(),
                 openDocuments: self.host.openDocuments(),
-                bridge: self.host.bridge.clone(),
                 profile: resource.profile.clone(),
                 target: target.clone(),
                 fileGrant: resource.fileGrant,

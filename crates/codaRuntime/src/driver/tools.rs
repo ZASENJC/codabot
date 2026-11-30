@@ -1,9 +1,9 @@
 use super::*;
-use crate::{
-    approval::{ApprovedCall, ToolCall, redactResult},
-    bridge::UpdateSink,
-};
+use crate::approval::{ApprovedCall, ToolCall, redactResult};
 use coda_contracts::{KernelContent, KernelToolResult};
+
+/// 工具执行过程中的增量进度回调。
+pub type UpdateSink = Arc<dyn Fn(KernelToolResult) + Send + Sync>;
 
 #[async_trait]
 pub trait ApprovedExecutor: Send + Sync {
@@ -192,11 +192,7 @@ impl e::ToolHost for Callbacks {
             if let Some(error) = failed {
                 return Err(error);
             }
-            let result = redactResult(result.inspect_err(|error| {
-                if let Some(bridge) = error.downcast_ref::<crate::bridge::BridgeError>() {
-                    *self.toolFailure.lock() = Some(bridge.to_string());
-                }
-            })?);
+            let result = redactResult(result?);
             if !result
                 .content
                 .iter()

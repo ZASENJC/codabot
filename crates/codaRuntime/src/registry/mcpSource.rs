@@ -5,31 +5,30 @@
 //! - 插件损坏或 Bun 离线时仍保留独立管理工具（`getAppState`、`openProject`、`getSettings`、`updateSettings`、文档工具、`listAppOperations`、`appOperation`、`runAgent`），并由 `getAppState` 报告 `pluginError`；
 //! - 调用时重核页面连接/revision、活动目录、工作区租约、Work 三态与打开文档保护，并对返回统一脱敏。
 use super::{
-    control::{ConnectionSnapshot, PageControl, PageControlCanvasCaller, StubCanvasCaller, sameDirectory},
+    control::{ConnectionSnapshot, PageControl, PageControlCanvasCaller, sameDirectory},
     skills::{listSkillResources, readSkillResource},
     teams::listEnabledTeams,
     tools::{
-        appOperationRefresh, broadcastResourceRefresh, executeRuntimeInfo,
-        isNativeOwnedHostTool, mcpIndependentDescriptors, registrationFromRaw,
+        executeRuntimeInfo, mcpIndependentDescriptors, registrationFromRaw,
         resolveCanonicalDirectory, runtimeInfoDescriptor, validateDocumentArgs,
         workspaceFilesDescriptor, wrapMcpSchema,
     },
 };
 use crate::{
     approval::{ApprovedCall, ApprovalHost, ApprovalOptions, ToolCall, TurnApproval, redactResult, redactSecrets},
-    bridge::{Execution as BridgeExecution, PageInteractions, ToolBridge},
     desktop::DesktopHost,
     driver::{ApprovedExecutor, DriverFilePolicy},
     files::{FileGrant, FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
+    interactions::{CanvasCaller, PageInteractions},
     mcpServer::{CallContext, SourceFuture, ToolSource},
     plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess},
     policy::{BotPolicy, BuiltinKind, PermissionMode, TrustedReviewContext},
     profile::{Entry, Platform, Profile, Workbench},
-    tools::{PluginState, Registration, RunTarget, Source, ToolCatalog, ToolSnapshot},
+    tools::{PluginState, Registration, RunTarget, Source, ToolCatalog},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use coda_contracts::{KernelContent, KernelToolResult};
+use coda_contracts::KernelToolResult;
 use coda_core::lease::Leases;
 use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::Cancellation;
@@ -45,7 +44,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 use uuid::Uuid;
 
@@ -55,7 +53,6 @@ pub struct NativeMcpSource {
     bundleTools: Option<PathBuf>,
     protectedRoots: Vec<PathBuf>,
     pageControl: Arc<PageControl>,
-    bridge: Arc<ToolBridge>,
     plugins: Option<Arc<PluginRuntime>>,
     desktop: Arc<DesktopHost>,
     policy: parking_lot::Mutex<Option<Arc<BotPolicy>>>,
@@ -90,7 +87,6 @@ impl NativeMcpSource {
         bundleTools: Option<PathBuf>,
         protectedRoots: Vec<PathBuf>,
         pageControl: Arc<PageControl>,
-        bridge: Arc<ToolBridge>,
         plugins: Option<Arc<PluginRuntime>>,
         desktop: Arc<DesktopHost>,
     ) -> Arc<Self> {
@@ -100,7 +96,6 @@ impl NativeMcpSource {
             bundleTools,
             protectedRoots,
             pageControl,
-            bridge,
             plugins,
             desktop,
             policy: parking_lot::Mutex::new(None),
@@ -136,7 +131,7 @@ impl NativeMcpSource {
     }
 
     /// 组装对外 MCP 的权威工具清单：与 Coda/Work 共用 `ToolCatalog` 与 `tools::mcpTools`。
-    async fn assembleListing(&self, cancel: &CancellationToken) -> Result<McpCatalogListing> {
+    async fn assembleListing(&self, _cancel: &CancellationToken) -> Result<McpCatalogListing> {
         let workbench = self.desktop.workbench()?;
         let profile = Profile::new(Platform::Desktop, Entry::Mcp, workbench, false);
         let conf = crate::desktop::readJson(&self.data, "settings.json")?;
@@ -240,45 +235,8 @@ impl NativeMcpSource {
             .tools
             .push(registrationFromRaw(Source::Host, &runTeamDesc)?);
 
-        // 4. N2-E 后桌面所有插件由原生 `PluginRuntime` 承载，不再经工具桥探测旧 v1 插件（避免老用户残留 v1 触发降级）。
-        // 仅当无原生 `PluginRuntime` 时退回工具桥探测；若插件损坏或加载失败，记录 `pluginError` 并保留独立工具。
-        let mut bridgeError: Option<String> = None;
-        if self.plugins.is_none()
-            && let Some(generation) = self.bridge.current().filter(|g| g.catalog().is_some())
-        {
-            match self
-                .probeBunPlugins(&generation, &profile, workbench, mode, &owned, cancel)
-                .await
-            {
-                Ok((plugins, regs)) => {
-                    for (name, state) in plugins {
-                        catalog.plugins.insert(name, state);
-                    }
-                    catalog.tools.extend(regs);
-                }
-                Err(err) => {
-                    bridgeError = Some(err.to_string());
-                }
-            }
-        }
-
         let policy = self.policy()?;
-        let filtered = if let Some(err) = bridgeError {
-            // Bun 发现失败时走独立工具降级，保留 getAppState / 设置 / 应用管理等工具。
-            let mut fallback = ToolCatalog::default();
-            for item in catalog.tools.into_iter().filter(|t| t.source == Source::Mcp) {
-                fallback.tools.push(item);
-            }
-            let mut result = crate::tools::mcpTools(&profile, &fallback, &policy, Cancellation::new())?;
-            result.pluginError = Some(coda_plugin_host::PluginError::new(
-                500,
-                "PLUGIN_LOAD_FAILED",
-                err,
-            ));
-            result
-        } else {
-            crate::tools::mcpTools(&profile, &catalog, &policy, Cancellation::new())?
-        };
+        let filtered = crate::tools::mcpTools(&profile, &catalog, &policy, Cancellation::new())?;
 
         let mut tools = Vec::with_capacity(filtered.tools.len());
         for reg in filtered.tools {
@@ -305,99 +263,6 @@ impl NativeMcpSource {
             tools,
             pluginError: filtered.pluginError.map(|e| e.message),
         })
-    }
-
-    async fn probeBunPlugins(
-        &self,
-        generation: &Arc<crate::bridge::Generation>,
-        profile: &Profile,
-        workbench: Workbench,
-        mode: WorkspaceMode,
-        owned: &BTreeSet<String>,
-        cancel: &CancellationToken,
-    ) -> Result<(BTreeMap<String, PluginState>, Vec<Registration>)> {
-        let listing = generation
-            .refreshCatalog(cancel)
-            .await?
-            .context("工具桥目录缺失")?;
-        let mut plugins = BTreeMap::new();
-        for raw in &listing.plugins {
-            let name = raw["name"].as_str().context("工具桥目录缺少名称")?;
-            if owned.contains(name) {
-                continue;
-            }
-            let enabled = raw["enabled"].as_bool().context("工具桥启用状态无效")?;
-            let state = if !enabled {
-                PluginState::Disabled
-            } else if let Some(err) = raw["loadError"].as_str().filter(|s| !s.is_empty()) {
-                PluginState::Failed(err.into())
-            } else {
-                let Some((_, builtin)) =
-                    crate::plugins::installedTool(&self.data, self.bundleTools.as_deref(), name)?
-                else {
-                    bail!("插件在读取期间已停用：{name}")
-                };
-                PluginState::Ready {
-                    prompt: String::new(),
-                    readOnly: name == "workspace" && mode != WorkspaceMode::ReadWrite,
-                    builtin,
-                }
-            };
-            plugins.insert(name.to_owned(), state);
-        }
-        let target = RunTarget {
-            sessionId: "mcp-probe".into(),
-            runId: Uuid::new_v4().to_string(),
-        };
-        let mut binding = json!({
-            "cwd": self.data,
-            "protectedPaths": [],
-            "botStoreId": null,
-            "botWorkspace": null,
-            "restricted": false,
-            "localClient": true,
-            "includeMcp": false,
-            "question": false,
-            "canvas": if workbench != Workbench::Missing { json!({"id": "mcp", "tools": []}) } else { Value::Null },
-            "documents": false,
-            "sessionId": target.sessionId,
-            "runId": target.runId,
-            "modelId": null,
-            "mainMailbox": "mcp",
-            "nativeRegistry": true
-        });
-        if !owned.is_empty() {
-            binding["nativePlugins"] = json!(owned);
-        }
-        let interactions = Arc::new(PageInteractions {
-            canvasCaller: (workbench != Workbench::Missing)
-                .then(|| Arc::new(StubCanvasCaller) as Arc<dyn crate::bridge::CanvasCaller>),
-            ..Default::default()
-        });
-        let candidates = generation
-            .discover(target, profile, interactions, &listing, binding, cancel)
-            .await?;
-        let mut regs = Vec::new();
-        for item in candidates.tools() {
-            let name = item.descriptor.name.as_str();
-            if isNativeOwnedHostTool(name)
-                || matches!(name, "listAppOperations" | "appOperation")
-            {
-                continue;
-            }
-            let Some(id) = item.origin.strip_prefix("plugin:") else {
-                continue;
-            };
-            if !matches!(plugins.get(id), Some(PluginState::Ready { .. })) {
-                continue;
-            }
-            regs.push(Registration {
-                source: Source::Plugin(id.into()),
-                descriptor: item.descriptor.clone(),
-                guidelines: item.guidelines.clone(),
-            });
-        }
-        Ok((plugins, regs))
     }
 
     /// 对应 `utils/mcp/tools.ts::resolveTarget`，在调用时重核连接、目录、画布与租约客户端。
@@ -655,9 +520,7 @@ impl NativeMcpSource {
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 let Some(router) = self.desktop.operationRouter() else {
-                    return self
-                        .executeViaBridge(tool, workbench, &target, args, &context, &cancel)
-                        .await;
+                    return Err("应用操作路由尚未就绪".to_owned());
                 };
                 let needsDir = matches!(
                     opName,
@@ -821,8 +684,7 @@ impl NativeMcpSource {
                     .map_err(|e| e.to_string())?;
                     return serde_json::to_value(redactResult(out)).map_err(|e| e.to_string());
                 }
-                self.executeViaBridge(tool, workbench, &target, args, &context, &cancel)
-                    .await
+                Err("工具已禁用，或缺少原生执行器，请重新读取工具列表".to_owned())
             }
         }
     }
@@ -923,7 +785,7 @@ impl NativeMcpSource {
                     instanceId: conn.instanceId,
                     directory: directory.to_string_lossy().into_owned(),
                     canvasId: expectedCanvasId.map(str::to_owned),
-                }) as Arc<dyn crate::bridge::CanvasCaller>
+                }) as Arc<dyn CanvasCaller>
             });
         let pages = Arc::new(PageInteractions {
             canvasCaller,
@@ -943,189 +805,6 @@ impl NativeMcpSource {
             .await
             .map_err(|e| e.to_string())?;
         serde_json::to_value(redactResult(out)).map_err(|e| e.to_string())
-    }
-
-    async fn executeViaBridge(
-        &self,
-        tool: &ListedTool,
-        workbench: Workbench,
-        target: &Value,
-        args: Value,
-        context: &CallContext,
-        cancel: &CancellationToken,
-    ) -> Result<Value, String> {
-        let name = tool.name.as_str();
-        let requireDir = !matches!(name, "listAppOperations" | "appOperation")
-            || (name == "appOperation"
-                && args["name"]
-                    .as_str()
-                    .is_some_and(|op| matches!(op, "listAgentSessions" | "createAgentSession" | "getAgentSession" | "renameAgentSession")));
-        let resolved = self.resolveTarget(target, requireDir)?;
-        let cwd = resolved.directory.clone().unwrap_or_else(|| self.data.clone());
-        if requireDir {
-            Leases::assertWrite(&cwd, resolved.leaseClient.as_deref())
-                .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
-        }
-        let generation = self
-            .bridge
-            .current()
-            .filter(|g| g.catalog().is_some())
-            .ok_or_else(|| "桌面服务未连接".to_owned())?;
-        let listing = generation
-            .refreshCatalog(cancel)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "工具桥目录缺失".to_owned())?;
-        let profile = Profile::new(Platform::Desktop, Entry::Mcp, workbench, false);
-        let runTarget = RunTarget {
-            sessionId: format!("mcp:{}", context.sessionId),
-            runId: Uuid::new_v4().to_string(),
-        };
-        let canvasInfo = resolved
-            .connection
-            .as_ref()
-            .filter(|_| workbench != Workbench::Missing)
-            .map(|conn| {
-                json!({
-                    "id": conn.state.canvasId.as_deref().unwrap_or("mcp"),
-                    "tools": conn.state.tools
-                })
-            });
-        let canvasCaller = resolved
-            .connection
-            .as_ref()
-            .filter(|_| workbench != Workbench::Missing)
-            .map(|conn| {
-                Arc::new(PageControlCanvasCaller {
-                    control: self.pageControl.clone(),
-                    connectionId: conn.id.clone(),
-                    instanceId: conn.instanceId,
-                    directory: cwd.to_string_lossy().into_owned(),
-                    canvasId: target
-                        .get("canvasId")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                }) as Arc<dyn crate::bridge::CanvasCaller>
-            });
-        let review = self.reviewContextFor(&cwd).map_err(|e| e.to_string())?;
-        let mut binding = json!({
-            "cwd": cwd,
-            "protectedPaths": review.protectedPluginPaths,
-            "botStoreId": null,
-            "botWorkspace": null,
-            "restricted": false,
-            "localClient": true,
-            "includeMcp": false,
-            "question": false,
-            "canvas": canvasInfo,
-            "documents": false,
-            "sessionId": runTarget.sessionId,
-            "runId": runTarget.runId,
-            "modelId": null,
-            "mainMailbox": "mcp",
-            "nativeRegistry": true
-        });
-        if let Some(conn) = &resolved.connection {
-            binding["connectionId"] = json!(conn.id);
-        }
-        let interactions = Arc::new(PageInteractions {
-            canvasCaller,
-            ..Default::default()
-        });
-        let candidates = generation
-            .discover(
-                runTarget.clone(),
-                &profile,
-                interactions,
-                &listing,
-                binding,
-                cancel,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let candidate = candidates
-            .tools()
-            .iter()
-            .find(|c| c.descriptor.name.as_str() == name)
-            .ok_or_else(|| "工具已禁用，或所需 Coda Bot 页面未连接，请重新读取工具列表".to_owned())?;
-        let reg = Registration {
-            source: if let Some(id) = candidate.origin.strip_prefix("plugin:") {
-                Source::Plugin(id.into())
-            } else {
-                Source::Host
-            },
-            descriptor: candidate.descriptor.clone(),
-            guidelines: candidate.guidelines.clone(),
-        };
-        let snapshot = ToolSnapshot {
-            revision: 1,
-            tools: vec![reg],
-            groups: vec![],
-            loaded: vec![],
-        };
-        let bound = candidates
-            .select(&snapshot, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
-        let policy = self.policy().map_err(|e| e.to_string())?;
-        let (_approval, approved) = makeMcpApprovedCall(
-            policy,
-            review,
-            runTarget.sessionId,
-            runTarget.runId,
-            name,
-            args.clone(),
-            cancel,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let mut out = bound
-            .execute(
-                BridgeExecution {
-                    approved,
-                    deadline: Duration::from_secs(600),
-                    onUpdate: Arc::new(|_| {}),
-                },
-                cancel,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        out = redactResult(out);
-        if name == "appOperation"
-            && out.is_error != Some(true)
-            && let Some(opName) = args["name"].as_str()
-            && let Some((kind, nameField)) = appOperationRefresh(opName)
-        {
-            let opParams = args.get("parameters").cloned().unwrap_or_else(|| json!({}));
-            let resourceName = nameField
-                .and_then(|f| opParams.get(f).and_then(Value::as_str).map(str::to_owned))
-                .or_else(|| {
-                    out.details
-                        .0
-                        .get("result")
-                        .and_then(|r| r.get("name"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-            let refreshErrors =
-                broadcastResourceRefresh(&self.pageControl, kind, resourceName.as_deref(), cancel)
-                    .await;
-            if !refreshErrors.is_empty()
-                && let Some(obj) = out.details.0.as_object_mut()
-            {
-                let mut existing: Vec<Value> = obj
-                    .get("refreshErrors")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                existing.extend(refreshErrors.into_iter().map(Value::String));
-                obj.insert("refreshErrors".into(), Value::Array(existing));
-                if let Ok(text) = serde_json::to_string(&out.details.0) {
-                    out.content = vec![KernelContent::Text { text }];
-                }
-            }
-        }
-        serde_json::to_value(out).map_err(|e| e.to_string())
     }
 }
 

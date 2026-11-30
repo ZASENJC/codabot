@@ -185,7 +185,7 @@ pub struct Backend {
     input: Mutex<Option<Arc<StdinSender>>>,
     resources: Mutex<GenerationResources>,
     kernel: Mutex<Option<crate::kernel::Generation>>,
-    pub(crate) toolBridge: Arc<coda_runtime::bridge::ToolBridge>,
+    activeGeneration: Arc<parking_lot::RwLock<Option<String>>>,
     native: Mutex<Option<Native>>,
     gateway: Mutex<GatewayHost>,
     activePid: AtomicU32,
@@ -203,7 +203,7 @@ impl Backend {
             input: Mutex::new(None),
             resources: Mutex::new(GenerationResources::default()),
             kernel: Mutex::new(None),
-            toolBridge: coda_runtime::bridge::ToolBridge::new(),
+            activeGeneration: Arc::new(parking_lot::RwLock::new(None)),
             native: Mutex::default(),
             gateway: Mutex::new(GatewayHost::new()),
             activePid: AtomicU32::new(0),
@@ -222,7 +222,6 @@ impl Backend {
         let native = Native::start(
             app,
             &layout,
-            self.toolBridge.clone(),
             &mut self.gateway.lock().unwrap(),
         )?;
         *self.native.lock().unwrap() = Some(native);
@@ -307,9 +306,26 @@ impl Backend {
         let mountAccount = accountAuthority.clone();
         let kernel = crate::kernel::Generation::default();
         let mountKernel = kernel.clone();
-        let legacyTool = self.toolBridge.open();
-        let bridge = self.toolBridge.clone();
-        let id = legacyTool.id().to_owned();
+        let genToken = uuid::Uuid::new_v4().to_string();
+        *self.activeGeneration.write() = Some(genToken.clone());
+        let activeForLive = self.activeGeneration.clone();
+        let tokenForLive = genToken.clone();
+        let isLive: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            activeForLive
+                .read()
+                .as_deref()
+                .is_some_and(|current| current == tokenForLive)
+        });
+        let revokeGeneration = {
+            let active = self.activeGeneration.clone();
+            let token = genToken.clone();
+            move || {
+                let mut guard = active.write();
+                if guard.as_deref() == Some(token.as_str()) {
+                    *guard = None;
+                }
+            }
+        };
         let proxy = tauri::async_runtime::block_on(OfflineProviderProxy::startWithStore(
             native.providers.clone(),
             move |proxyToken, router| {
@@ -322,7 +338,7 @@ impl Backend {
                 } else {
                     router
                 };
-                let privateRoutes = native.privateRouter(proxyToken.clone(), bridge, id);
+                let privateRoutes = native.privateRouter(proxyToken.clone(), isLive.clone());
                 let memoryRoutes = coda_runtime::desktop::memory::router(
                     native.memory.clone(),
                     proxyToken.as_str().to_owned(),
@@ -342,7 +358,7 @@ impl Backend {
             },
         ))
         .map_err(|err| {
-            legacyTool.revoke();
+            revokeGeneration();
             io::Error::other(format!("無法啟動桌面憑證代發代理：{}", err.code()))
         })?;
 
@@ -389,7 +405,7 @@ impl Backend {
         let (mut child, group) = match Group::spawn(&mut command) {
             Ok(pair) => pair,
             Err(err) => {
-                legacyTool.revoke();
+                revokeGeneration();
                 genResources.shutdownSidecar(tokioHandle);
                 return Err(err);
             }
@@ -413,7 +429,6 @@ impl Backend {
         drop(generation);
 
         let key = uuid::Uuid::new_v4().to_string();
-        // 每代 Bun 一个工具桥代标识，经 boot 私下交付；新开一代即撤销上一代的桥接项。
         let boot = json!({
             "type": "boot",
             "key": key,
@@ -433,10 +448,9 @@ impl Backend {
             "internalAuthToken": internalAuthToken,
             "relayControlToken": relayControlToken,
             "gatewayPort": publicPort,
-            "legacyTool": legacyTool.id(),
         });
         if let Err(error) = encodeFrame(&boot).and_then(|payload| writeRaw(&mut stdin, &payload)) {
-            legacyTool.revoke();
+            revokeGeneration();
             drop(stdin);
             self.cleanupDeadGeneration(pid);
             return Err(error);
@@ -449,7 +463,6 @@ impl Backend {
         let reply = Arc::downgrade(&input);
         let bridgeReply = Arc::downgrade(&input);
         let heartbeatReply = Arc::downgrade(&input);
-        legacyTool.connect(Arc::downgrade(&input));
         *self.input.lock().unwrap() = Some(input);
 
         thread::spawn(move || {
@@ -503,10 +516,6 @@ impl Backend {
                     }
                     if let Some(frame) = line.strip_prefix(prefix.as_bytes()) {
                         let frame: Value = serde_json::from_slice(frame)?;
-                        if frame.get("type").and_then(Value::as_str) == Some("legacyTool") {
-                            legacyTool.receive(frame);
-                            continue;
-                        }
                         if coda_host::control::Supervisor::isBridgeFrame(&frame) {
                             let _ = supervisor.handleBridgeReply(&frame);
                             continue;
@@ -575,8 +584,8 @@ impl Backend {
                 }
                 Ok(())
             })();
-            // Bun 的输出已关闭：该代在途的桥接调用报结果未知，不重放。
-            legacyTool.revoke();
+            // Bun 的输出已关闭：撤销当前代标识，使旧代私有控制代理立即失效。
+            revokeGeneration();
             let backend = handle.state::<Backend>();
             backend.clearGenerationInput(&reply);
             drop(supervisor);

@@ -36,7 +36,7 @@ use std::{
     },
 };
 use tools::Callbacks;
-pub use tools::{ApprovedExecutor, DriverTools, toolResult};
+pub use tools::{ApprovedExecutor, DriverTools, UpdateSink, toolResult};
 
 /// 工具授权被拒或授权环节失败时内核结束本轮（与迁移前 Bun 路径一致：不把拒绝结果交回模型）。
 /// 这是对主人的明确答复，不是服务故障：`code` 固定为内核代号，`message` 只带可给主人看的拒绝原因。

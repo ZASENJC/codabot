@@ -8,8 +8,7 @@
 
 use crate::{
     approval::ApprovedCall,
-    bridge::UpdateSink,
-    driver::{ApprovedExecutor, toolResult},
+    driver::{ApprovedExecutor, UpdateSink, toolResult},
     media::NativeMediaTasks,
 };
 use anyhow::{Context, Result, bail, ensure};

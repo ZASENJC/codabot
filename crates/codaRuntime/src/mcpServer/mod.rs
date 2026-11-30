@@ -10,7 +10,6 @@ mod source;
 pub use source::{CallContext, SourceFuture, ToolSource};
 
 use crate::{
-    bridge::ToolBridge,
     dispatch::LocaleService,
     registry::control::{PageControl, handleControlRoute, isControlPath},
 };
@@ -126,15 +125,13 @@ impl McpHost {
         }
     }
 
-    /// 只挂在外壳某一代的私有代理上，调用方须先核验该代代理令牌；`generation` 是该代工具桥的代标识，
-    /// 该代不再是当前代时返回 503。
-    pub fn controlRouter(&self, bridge: Arc<ToolBridge>, generation: String) -> Router {
+    /// 只挂在外壳某一代的私有代理上，调用方须先核验该代代理令牌；`isLive` 为假时表示该代已撤销并返回 503。
+    pub fn controlRouter(&self, isLive: Arc<dyn Fn() -> bool + Send + Sync>) -> Router {
         Router::new()
             .route("/_control/mcpServer/reload", post(reload))
             .with_state(Control {
                 server: self.server.clone(),
-                bridge,
-                generation,
+                isLive,
             })
     }
 }
@@ -166,16 +163,11 @@ impl McpReconciler {
 #[derive(Clone)]
 struct Control {
     server: Arc<McpServer>,
-    bridge: Arc<ToolBridge>,
-    generation: String,
+    isLive: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 async fn reload(State(control): State<Control>) -> Result<Json<listener::Status>, StatusCode> {
-    if !control
-        .bridge
-        .current()
-        .is_some_and(|g| g.id() == control.generation)
-    {
+    if !(control.isLive)() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     Ok(Json(control.server.reconcile().await))
