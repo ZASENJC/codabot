@@ -1092,9 +1092,17 @@ mod desktopWorker {
             return Err(ExtractError::docFailed(name, "文档内容损坏或无法解析"));
         }
 
-        let (raw, truncated) = outRx
-            .await
-            .map_err(|_| ExtractError::docFailed(name, "文档内容损坏或无法解析"))?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (raw, truncated) = match tokio::time::timeout(remaining, outRx).await {
+            Ok(Ok(value)) => value,
+            Ok(Err(_)) => return Err(ExtractError::docFailed(name, "文档内容损坏或无法解析")),
+            Err(_) => {
+                return Err(ExtractError::docFailed(
+                    name,
+                    "文档解析超时，请缩小文档体积后重试",
+                ));
+            }
+        };
         if truncated {
             return Err(ExtractError::docFailed(name, "提取文本超过安全长度上限"));
         }
