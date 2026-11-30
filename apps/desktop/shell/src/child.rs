@@ -296,7 +296,6 @@ impl Backend {
         let mcpSwitched = native.mcpClients.is_some();
         let nativeLinkEnabled = native.mobileLink.is_some();
         let registrySwitched = native.nativeRegistry;
-        let nativeMediaEnabled = native.nativeMedia;
         let nativeBotEnabled = native.nativeBot;
         let nativePluginsEnabled = native.plugins.is_some();
         let internalAuthToken = generateInternalAuthToken()?;
@@ -477,7 +476,7 @@ impl Backend {
             "relayAgent": if accountEnabled && !nativeLinkEnabled { 1 } else { 0 },
             "lanTls": if nativeLinkEnabled { 0 } else { 1 },
             "nativeLink": if nativeLinkEnabled { 1 } else { 0 },
-            "nativeMedia": if nativeMediaEnabled { 1 } else { 0 },
+            "nativeMedia": 1,
             "nativeBot": if nativeBotEnabled { 1 } else { 0 },
             "nativePlugins": if nativePluginsEnabled { 1 } else { 0 },
             "providerProxyUrl": proxyUrl,

@@ -22,9 +22,6 @@ use axum::{
     http::{Method, request::Parts},
 };
 
-/// 备用开发开关环境变量名（仅 `cfg!(debug_assertions)` 门控）。
-pub const switchVariable: &str = "CODA_N4_NATIVE_MEDIA";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     Generate,

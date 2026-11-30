@@ -46,7 +46,10 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::mpsc;
@@ -54,6 +57,8 @@ use tokio_util::sync::CancellationToken;
 
 const maxContextBytes: usize = 8 * 1024 * 1024;
 const maxFileRefBytes: u64 = 100 * 1024 * 1024;
+const streamQueueFrames: usize = 4096;
+const maxStreamBufferedBytes: usize = 16 * 1024 * 1024;
 
 static toolNamePattern: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_-]{1,64}$").expect("static regex"));
@@ -881,9 +886,10 @@ pub(super) async fn handle(
     let (systemPrompt, messages, tools, hasToolHistory) =
         parseContextAndTools(contextVal, resolvedRefs)?;
 
-    let authority = control.model.as_ref().ok_or_else(|| {
-        TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "模型网关未就绪")
-    })?;
+    let authority = control
+        .model
+        .as_ref()
+        .ok_or_else(|| TurnError::new(StatusCode::SERVICE_UNAVAILABLE, "服务暂时不可用，请稍后再试"))?;
     let isLocalOwner = matches!(caller.source, RequestSource::Local) && caller.localOwner;
     if modelId.starts_with("custom:") && !isLocalOwner {
         return Err(TurnError::forbidden("接力连接仅可使用当前登录账号有权限的模型").into());
@@ -956,17 +962,8 @@ pub(super) async fn handle(
         info
     };
 
-    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
-    let (evTx, mut evRx) = mpsc::unbounded_channel::<Bytes>();
-    let pumpCancel = cancel.clone();
-    tokio::spawn(async move {
-        while let Some(frame) = evRx.recv().await {
-            if tx.send(Ok(frame)).await.is_err() {
-                pumpCancel.cancel();
-                break;
-            }
-        }
-    });
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(streamQueueFrames);
+    let bufferedBytes = Arc::new(AtomicUsize::new(0));
 
     let streamCancel = cancel.clone();
     let dataDir = control.data.clone();
@@ -975,11 +972,14 @@ pub(super) async fn handle(
         .selectedModel()
         .provider
         .unwrap_or_else(|| "codaGateway".to_owned());
+    let taskBuffered = Arc::clone(&bufferedBytes);
 
     tokio::spawn(async move {
         let filter = Arc::new(parking_lot::Mutex::new(StreamThoughtFilter::new()));
-        let emitTx = evTx.clone();
+        let emitTx = tx.clone();
         let emitFilter = Arc::clone(&filter);
+        let emitBuffered = Arc::clone(&taskBuffered);
+        let emitCancel = streamCancel.clone();
         let emit = move |delta: ModelDelta| -> anyhow::Result<()> {
             let events = {
                 let mut f = emitFilter.lock();
@@ -989,8 +989,26 @@ pub(super) async fn handle(
                 }
             };
             for ev in events {
-                if emitTx.send(sseLine(&ev)).is_err() {
-                    return Err(anyhow::anyhow!("STREAM_CLOSED"));
+                let frame = sseLine(&ev);
+                let len = frame.len();
+                let prev = emitBuffered.fetch_add(len, Ordering::AcqRel);
+                if prev.saturating_add(len) > maxStreamBufferedBytes {
+                    emitBuffered.fetch_sub(len, Ordering::AcqRel);
+                    emitCancel.cancel();
+                    return Err(anyhow::anyhow!("STREAM_SLOW_CONSUMER"));
+                }
+                match emitTx.try_send(Ok(frame)) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        emitBuffered.fetch_sub(len, Ordering::AcqRel);
+                        emitCancel.cancel();
+                        return Err(anyhow::anyhow!("STREAM_SLOW_CONSUMER"));
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        emitBuffered.fetch_sub(len, Ordering::AcqRel);
+                        emitCancel.cancel();
+                        return Err(anyhow::anyhow!("STREAM_CLOSED"));
+                    }
                 }
             }
             Ok(())
@@ -1000,11 +1018,25 @@ pub(super) async fn handle(
             .complete(&modelRequest, &emit, streamCancel.clone())
             .await;
 
+        let sendFrame = |frame: Bytes| {
+            let tx = tx.clone();
+            let buffered = Arc::clone(&taskBuffered);
+            async move {
+                let len = frame.len();
+                buffered.fetch_add(len, Ordering::AcqRel);
+                if tx.send(Ok(frame)).await.is_err() {
+                    buffered.fetch_sub(len, Ordering::AcqRel);
+                    return false;
+                }
+                true
+            }
+        };
+
         match result {
             Ok(reply) => {
                 let tailEvents = filter.lock().finish();
                 for ev in tailEvents {
-                    if evTx.send(sseLine(&ev)).is_err() {
+                    if !sendFrame(sseLine(&ev)).await {
                         return;
                     }
                 }
@@ -1074,7 +1106,7 @@ pub(super) async fn handle(
                         "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
                     }
                 });
-                let _ = evTx.send(sseLine(&json!({ "type": "done", "message": assistantMsg })));
+                let _ = sendFrame(sseLine(&json!({ "type": "done", "message": assistantMsg }))).await;
             }
             Err(err) => {
                 if !streamCancel.is_cancelled() {
@@ -1084,7 +1116,7 @@ pub(super) async fn handle(
                     } else {
                         msg
                     };
-                    let _ = evTx.send(sseLine(&json!({ "type": "error", "message": safe })));
+                    let _ = sendFrame(sseLine(&json!({ "type": "error", "message": safe }))).await;
                 }
             }
         }
@@ -1092,9 +1124,17 @@ pub(super) async fn handle(
 
     // 客户端断开 drop body 时触发 cancel.drop_guard()，立即中止上游请求。
     let dropGuard = Arc::new(cancel.drop_guard());
-    let bodyStream = stream::unfold((rx, dropGuard), |(mut rx, guard)| async move {
-        rx.recv().await.map(|item| (item, (rx, guard)))
-    });
+    let bodyStream = stream::unfold(
+        (rx, dropGuard, bufferedBytes),
+        |(mut rx, guard, buf)| async move {
+            rx.recv().await.map(|item| {
+                if let Ok(ref bytes) = item {
+                    buf.fetch_sub(bytes.len(), Ordering::AcqRel);
+                }
+                (item, (rx, guard, buf))
+            })
+        },
+    );
     let mut resp = Response::new(Body::from_stream(bodyStream));
     let headers = resp.headers_mut();
     headers.insert(

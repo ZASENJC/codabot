@@ -91,8 +91,7 @@ pub struct Native {
     /// N3-C 开发期开关：设 `CODA_N3_NATIVE_REGISTRY=1` 时启用原生工具注册、页面控制与对外 MCP 原生来源。
     pub nativeRegistry: bool,
     pub pageControl: Option<Arc<coda_runtime::registry::control::PageControl>>,
-    /// N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量路由、插件 MediaTasks 及 Bun 媒体工具单一写者转发。
-    pub nativeMedia: bool,
+    /// N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由、插件 MediaTasks 15 动作及唯一 `.coda/tasks.json` 写者。
     pub mediaService: Arc<coda_runtime::media::NativeMediaTasks>,
     /// N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
     pub nativeBot: bool,
@@ -791,19 +790,13 @@ impl Native {
         } else {
             None
         };
-        // N4-E1 开发期开关：设 `CODA_N4_NATIVE_MEDIA=1` 时整体启用 10 条模型/媒体/用量原生路由与 15 个插件 MediaTasks 动作；
-        // 正式版忽略该环境变量。
-        let nativeMedia = cfg!(debug_assertions)
-            && std::env::var(coda_runtime::routes::ai::switchVariable)
-                .is_ok_and(|value| value == "1");
+        // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
         // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
         let nativeBot = true;
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
-        if nativeMedia {
-            coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
-        }
+        coda_runtime::media::installDefaultNativeMedia(mediaService.clone());
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -811,7 +804,6 @@ impl Native {
             providers.clone(),
             model,
             mediaEngine,
-            nativeMedia,
             Arc::new(NativeShell {
                 app: app.clone(),
                 relay: relayAgent.clone(),
@@ -974,7 +966,6 @@ impl Native {
             mobileLink,
             nativeRegistry,
             pageControl,
-            nativeMedia,
             mediaService,
             nativeBot,
             botScheduler,
@@ -1100,14 +1091,48 @@ struct NativeMediaInput {
     args: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Bun 侧 Coda/Work 媒体工具在 `CODA_N4_NATIVE_MEDIA=1` 开启时的唯一写者入口，确保 `.coda/tasks.json` 只由 Rust 引擎维护。
+/// 桌面端 Bun 侧媒体工具的唯一写者入口：重核工作区与配对头像目录边界后统一交由 Rust `MediaTaskEngine`，确保 `.coda/tasks.json` 单一写者。
 async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMediaInput>) -> Response {
-    if !s.native.nativeMedia {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     if *s.native.device.read() != ExecutionDevice::Local {
         return StatusCode::CONFLICT.into_response();
     }
+    let control = s.native.control.control().clone();
+    let rawDir = input.directory.clone();
+    let restricted = input.restricted;
+    let isOwner = input.isOwner;
+    let resolvedDir = match tokio::task::spawn_blocking(move || {
+        control.resolveMediaDirectory(&rawDir, restricted, isOwner)
+    })
+    .await
+    {
+        Ok(Ok(dir)) => dir.to_string_lossy().into_owned(),
+        Ok(Err(err)) => {
+            let status = err.status.as_u16();
+            let code = match status {
+                400 => "INVALID_INPUT",
+                403 => "FORBIDDEN",
+                404 => "NOT_FOUND",
+                409 => "CONFLICT",
+                _ => "SERVICE_UNAVAILABLE",
+            };
+            return Json(serde_json::json!({
+                "ok": false,
+                "status": status,
+                "code": code,
+                "message": err.message,
+            }))
+            .into_response();
+        }
+        Err(_) => {
+            return Json(serde_json::json!({
+                "ok": false,
+                "status": 503,
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "服务暂时不可用，请稍后再试",
+            }))
+            .into_response();
+        }
+    };
     let requestId = input
         .args
         .get("requestId")
@@ -1117,7 +1142,7 @@ async fn nativeMediaCall(State(s): State<Private>, Json(input): Json<NativeMedia
         .native
         .mediaService
         .callFromBun(
-            &input.directory,
+            &resolvedDir,
             input.restricted,
             input.isOwner,
             &input.action,
