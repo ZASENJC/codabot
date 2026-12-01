@@ -99,6 +99,7 @@ pub struct ModelAuthority {
     providers: Arc<OfflineProviderStore>,
     bridgeHomes: Vec<std::path::PathBuf>,
     appVersion: String,
+    usageDataDir: Option<std::path::PathBuf>,
 }
 
 impl ModelAuthority {
@@ -114,7 +115,13 @@ impl ModelAuthority {
             providers,
             bridgeHomes,
             appVersion,
+            usageDataDir: None,
         }
+    }
+
+    pub fn withUsageDir(mut self, dataDir: std::path::PathBuf) -> Self {
+        self.usageDataDir = Some(dataDir);
+        self
     }
 
     pub(crate) fn account(&self) -> &Arc<DesktopAccountAuthority> {
@@ -160,6 +167,7 @@ impl ModelAuthority {
             selection,
             identity: resolved.identity,
             description: resolved.description,
+            usageMeta: resolved.usageMeta,
             transport,
             revoked: AtomicBool::new(false),
         })
@@ -188,6 +196,7 @@ enum Identity {
 struct ResolvedModel {
     identity: Identity,
     description: ModelDescription,
+    usageMeta: crate::routes::usage::UsageModelInfo,
     grant: DesktopModelGrant,
     upstream: String,
     provider: Option<OfflineProviderView>,
@@ -199,6 +208,7 @@ pub struct BoundModel {
     selection: ModelSelection,
     identity: Identity,
     description: ModelDescription,
+    usageMeta: crate::routes::usage::UsageModelInfo,
     transport: DesktopModelTransport,
     revoked: AtomicBool,
 }
@@ -284,6 +294,18 @@ impl ModelTransport for BoundModel {
                 .await?;
             // 等待首字或流结束期间可能退出账号、撤销权益或断开桥接。失效结果不能交内核写摘要。
             self.revalidate(&cancel).await?;
+            if let (Some(dataDir), Some(usage)) = (&self.authority.usageDataDir, &reply.usage) {
+                crate::routes::usage::recordModelUsage(
+                    dataDir.clone(),
+                    self.usageMeta.clone(),
+                    crate::routes::usage::TokenUsage {
+                        input: usage.input,
+                        output: usage.output,
+                        cacheRead: usage.cache_read,
+                        cacheWrite: usage.cache_write,
+                    },
+                );
+            }
             Ok(reply)
         })
     }

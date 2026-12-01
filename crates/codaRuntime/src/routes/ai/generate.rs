@@ -12,7 +12,7 @@
 use super::super::{
     Caller, Control, Fail, Out,
     files::pairedGuard,
-    guard, invalidField, resolveWorkspace, strictObject, text, usage,
+    guard, invalidField, resolveWorkspace, strictObject, text,
 };
 use crate::{
     desktop::model::official,
@@ -921,44 +921,10 @@ pub(super) async fn handle(
         .preflight(&modelRequest)
         .map_err(|err| TurnError::bad(&format!("模型请求预检失败：{err}")))?;
 
-    // 查询用于每日用量记账的厂商与单价元数据（尽力而为，失败不阻断生成）。
-    let usageMeta = {
-        let vendorFallback = modelId
-            .strip_prefix("custom:")
-            .and_then(|rest| rest.split_once(':'))
-            .map(|(pid, _)| pid.to_owned())
-            .unwrap_or_else(|| "站点模型".to_owned());
-        let mut info = usage::UsageModelInfo {
-            modelId: modelId.clone(),
-            label: modelId.clone(),
-            vendor: vendorFallback,
-            pricing: None,
-        };
-        if let Ok(catalog) = authority.listTextCatalog(isLocalOwner, None, false).await
-            && let Some(found) = catalog
-                .into_iter()
-                .find(|m| m["modelId"].as_str() == Some(modelId.as_str()))
-        {
-            if let Some(l) = found["label"].as_str() {
-                info.label = l.to_owned();
-            }
-            if let Some(v) = found["vendor"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| found["providerLabel"].as_str())
-            {
-                info.vendor = v.to_owned();
-            }
-            info.pricing = found.get("pricing").cloned();
-        }
-        info
-    };
-
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(streamQueueFrames);
     let bufferedBytes = Arc::new(AtomicUsize::new(0));
 
     let streamCancel = cancel.clone();
-    let dataDir = control.data.clone();
     let apiName = protocolApiName(desc.protocol);
     let providerName = bound
         .selectedModel()
@@ -1033,16 +999,6 @@ pub(super) async fn handle(
                     }
                 }
                 let u = reply.usage.unwrap_or_default();
-                usage::recordModelUsage(
-                    dataDir,
-                    usageMeta,
-                    usage::TokenUsage {
-                        input: u.input,
-                        output: u.output,
-                        cacheRead: u.cache_read,
-                        cacheWrite: u.cache_write,
-                    },
-                );
                 let mut contentParts = Vec::new();
                 let mut hasToolCalls = false;
                 let hasNativeThinking = reply

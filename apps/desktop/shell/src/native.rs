@@ -544,6 +544,7 @@ impl Native {
                 homes.clone(),
                 appVersion.clone(),
             )
+            .withUsageDir(roots.data.clone())
         });
         let settings = Arc::new(
             SettingsStore::open(&roots.data).map_err(|e| io::Error::other(e.to_string()))?,

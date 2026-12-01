@@ -26,7 +26,7 @@ mod providers;
 mod relay;
 mod shell;
 mod update;
-mod usage;
+pub(crate) mod usage;
 mod workbench;
 mod settings;
 mod workspace;
