@@ -1,0 +1,116 @@
+import type { Component, Ref, VNode } from "vue";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+
+export const scienceHostVersion = 1;
+
+export type ScienceModelOption = {
+  id: string;
+  label: string;
+  vendor?: string;
+  providerLabel?: string;
+  category?: string;
+  customProviderId?: string;
+  supportsVision?: boolean;
+  thinkingLevels?: readonly ThinkingLevel[];
+};
+
+export type ScienceToastInput = string | {
+  title?: string;
+  message: string;
+  type?: "success" | "warning" | "info" | "error";
+  duration?: number;
+  showClose?: boolean;
+  customClass?: string;
+  polite?: boolean;
+  reportError?: boolean;
+  onClick?: () => void;
+};
+
+export type ScienceShowToast = (options: ScienceToastInput) => { close(): void };
+export type ScienceToast = ScienceShowToast & {
+  success: ScienceShowToast;
+  error: ScienceShowToast;
+  warning: ScienceShowToast;
+  info: ScienceShowToast;
+};
+
+export type ScienceConfirmOptions = {
+  confirmButtonText?: string;
+  cancelButtonText?: string;
+  type?: "warning" | "info" | "success" | "error";
+  inputValue?: string;
+  inputPlaceholder?: string;
+  inputPattern?: RegExp;
+  inputErrorMessage?: string;
+  inputValidator?: (value: string) => boolean | string;
+  closeOnClickModal?: boolean;
+  closeOnPressEscape?: boolean;
+  showClose?: boolean;
+};
+
+export type ScienceConfirmDialog = {
+  confirm(message: string | VNode, title?: string, options?: ScienceConfirmOptions): Promise<"confirm">;
+  alert(message: string | VNode, title?: string, options?: ScienceConfirmOptions): Promise<"confirm">;
+  prompt(message: string | VNode, title?: string, options?: ScienceConfirmOptions): Promise<{ value: string; action: "confirm" }>;
+};
+
+export type ScienceHostCapabilities = {
+  readonly agent?: boolean;
+  readonly modules?: boolean;
+  readonly revealFile?: boolean;
+  readonly desktopAccount?: boolean;
+  readonly [key: string]: boolean | undefined;
+};
+
+export type ScienceHostComponents = {
+  userMenu: Component;
+  settings: Component;
+  messageMarkdown: Component;
+  actionButton: Component;
+  modalDialog: Component;
+  selectBox: Component;
+  selectGroup: Component;
+  selectOption: Component;
+  textInput: Component;
+};
+
+export type ScienceHost = {
+  settings: Ref<Record<string, unknown>>;
+  saveSettings(update?: (current: Record<string, unknown>) => Record<string, unknown> | undefined): Promise<unknown>;
+  availableModels: Readonly<Ref<readonly ScienceModelOption[]>>;
+  defaultModelId: Readonly<Ref<string>>;
+  defaultThinkingLevel: Readonly<Ref<ThinkingLevel | string | undefined>>;
+  darkTheme: Readonly<Ref<boolean>>;
+  changeTheme?: (theme: string, point?: { x: number; y: number }) => void;
+  hostCapabilities: ScienceHostCapabilities;
+  isStandaloneApp?: boolean;
+  harnessAvailable?: Readonly<Ref<boolean>>;
+  narrowScreen?: Readonly<Ref<boolean>>;
+  selectDirectory(): Promise<string | null>;
+  selectPdfFile?: () => Promise<string | null>;
+  acquireLease(directory: string, ask?: boolean): Promise<boolean>;
+  releaseLease(): Promise<void>;
+  exitToBot: () => void;
+  openInHarness?: (directory: string) => void;
+  toast: ScienceToast;
+  confirmDialog: ScienceConfirmDialog;
+  registerLeaveGuard?: (guard: (() => Promise<boolean>) | null) => void;
+  components: ScienceHostComponents;
+};
+
+let installedHost: ScienceHost | undefined;
+
+// 宿主在加载 Science 页面前调用一次；同一页面只允许安装同一个宿主实例。
+export function installScience(host: ScienceHost) {
+  if (installedHost && installedHost !== host) {
+    throw new Error("Science 宿主已安装，不能替换");
+  }
+  installedHost = host;
+}
+
+export function useScienceHost(): ScienceHost {
+  if (!installedHost) {
+    throw new Error("Science 宿主尚未安装");
+  }
+  return installedHost;
+}
