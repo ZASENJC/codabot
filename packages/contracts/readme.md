@@ -10,6 +10,7 @@
 | `@coda/contracts/agent/mentionSources` | [src/agent/mentionSources.ts](./src/agent/mentionSources.ts) | 画布与素材引用的数据类型、查询和构造 |
 | `@coda/contracts/singleAgent/types` | [src/singleAgent/types.ts](./src/singleAgent/types.ts) | 单 Agent 工具、结果、状态和事件类型 |
 | `@coda/contracts/desktop` | [src/desktop.ts](./src/desktop.ts) | 桌面运行时、协议请求和更新信息类型 |
+| `@coda/contracts/productModules` | [src/productModules.ts](./src/productModules.ts) | 产品系列 ID、模块注册表（`Work`、`Harness`、`Science`）、固定一级入口顺序与包/设置键元数据 |
 | `@coda/contracts/projectManifest` | [src/projectManifest.ts](./src/projectManifest.ts) | 工程清单类型、严格解析和素材路径生成 |
 | `@coda/contracts/nodeMenu` | [src/nodeMenu.ts](./src/nodeMenu.ts) | 节点菜单的归一化、解析、过滤和序列化 |
 | `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |

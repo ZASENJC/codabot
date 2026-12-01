@@ -2,7 +2,7 @@
   <div class="guideWorkbench" :aria-busy="busy">
     <workMark class="workbenchMark" :size="44" />
     <div class="workbenchText">
-      <strong id="guideWorkbenchTitle">Coda Work 工作台</strong>
+      <strong id="guideWorkbenchTitle">Coda for Work 工作台</strong>
       <span>{{ description }}</span>
       <span v-if="downloadError" class="workbenchError" role="alert">{{ downloadError }}</span>
     </div>
@@ -31,7 +31,7 @@ import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
 import { setWorkbenchEnabled } from "@/lib/modeRoute";
 import { downloadWorkbench, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
-// 一键配置 Work：工作台被关掉时先打开开关，未下载时再下载与本版本一致的签名包（与「设置 → 独立模块」同一套接口）。
+// 一键配置 Work：工作台被关掉时先打开开关，未下载时再下载与本版本一致的签名包（与「设置 → 模块」同一套接口）。
 // 下载在服务端后台进行，状态由 workbenchState 定时刷新，完成后 workbenchAvailable 变为可用。
 const switching = ref(false);
 const downloading = computed(() => Boolean(workbenchState.value?.downloading));
@@ -39,8 +39,8 @@ const busy = computed(() => switching.value || downloading.value);
 const downloadError = computed(() => downloading.value ? undefined : workbenchState.value?.error);
 
 const description = computed(() => workbenchDownloadable
-  ? "画布、文件面板、素材库与内置 Agent。按需下载与当前版本一致的签名包，之后可在「设置 → 独立模块」关闭或删除。"
-  : "画布、文件面板、素材库与内置 Agent 已随应用提供，之后可在「设置 → 独立模块」关闭。");
+  ? "画布、文件面板、素材库与内置 Agent。按需下载与当前版本一致的签名包，之后可在「设置 → 模块」关闭或删除。"
+  : "画布、文件面板、素材库与内置 Agent 已随应用提供，之后可在「设置 → 模块」关闭。");
 
 const actionLabel = computed(() => {
   if (downloading.value) return "正在下载";

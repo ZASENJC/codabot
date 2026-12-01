@@ -13,6 +13,7 @@
     "./agent/mentionSources": "./src/agent/mentionSources.ts",
     "./singleAgent/types": "./src/singleAgent/types.ts",
     "./desktop": "./src/desktop.ts",
+    "./productModules": "./src/productModules.ts",
     "./projectManifest": "./src/projectManifest.ts",
     "./nodeMenu": "./src/nodeMenu.ts",
     "./modelReasoning": "./src/modelReasoning.ts",

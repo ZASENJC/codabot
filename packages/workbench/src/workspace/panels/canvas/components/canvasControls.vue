@@ -281,12 +281,12 @@ async function undoArrange() {
 </script>
 
 <style lang="scss" scoped>
-// 左下角是全局的模式切换按钮（44px），工具栏固定排在它右边 8px 的原位，窄宽度下原位折叠而不往上挤。
+// 左下角是全局的一级入口胶囊，工具栏固定排在它右边 8px 的原位，窄宽度下原位折叠而不往上挤。
 .canvasControlsPanel.vue-flow__panel {
   position: absolute;
   display: flex;
   align-items: center;
-  margin: 16px 16px max(var(--uiSpace16), env(safe-area-inset-bottom)) calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 52px);
+  margin: 16px 16px max(var(--uiSpace16), env(safe-area-inset-bottom)) calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--modeSwitchWidth, 44px) + var(--uiSpace8));
 }
 
 .canvasMiniMap.vue-flow__minimap {
@@ -344,7 +344,7 @@ async function undoArrange() {
     bottom: calc(100% + var(--uiSpace8));
     flex-wrap: wrap;
     width: max-content;
-    max-width: calc(100cqw - 84px);
+    max-width: calc(100cqw - var(--modeSwitchWidth, 44px) - 40px);
     transform-origin: left bottom;
   }
 }

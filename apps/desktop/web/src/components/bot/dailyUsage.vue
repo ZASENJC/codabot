@@ -528,10 +528,10 @@ onBeforeUnmount(() => {
 
   &.printer-enter-from, &.printer-leave-to { opacity: 0; transform: translateY(calc(100% + var(--uiSpace24))); }
 
-  // 窄窗口让开左下角的悬浮按钮（44 + 间距 8）；手机没有悬浮按钮，让位为 0。
+  // 窄窗口让开左下角的一级入口栏/悬浮按钮（宽度 + 间距 8）；手机没有悬浮按钮，让位为 0。
   @media (max-width: 760px) {
     right: max(var(--uiSpace16), env(safe-area-inset-right));
-    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(44px + var(--uiSpace8))));
+    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(var(--modeSwitchWidth, 44px) + var(--uiSpace8))));
     width: auto;
     margin: 0;
 

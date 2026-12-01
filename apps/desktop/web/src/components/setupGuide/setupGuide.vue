@@ -74,7 +74,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { toast } from "@/components/ui/toast";
 import { IconShieldCheck } from "@tabler/icons-vue";
 import router from "@/router";
-import { appMode, workbenchAvailable, type AppMode } from "@/lib/appMode";
+import { appMode, isModuleAvailable, type AppMode } from "@/lib/appMode";
 import { enterMode } from "@/lib/modeRoute";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { finishSetupGuide } from "@/lib/setupGuide";
@@ -115,7 +115,7 @@ function showMode(mode: AppMode | "start" | undefined) {
     await router.isReady();
     startMode ??= appMode.value;
     const wanted = mode === "start" ? startMode : mode;
-    const target = wanted === "harness" && !workbenchAvailable.value ? "bot" : wanted;
+    const target = wanted && wanted !== "bot" && !isModuleAvailable(wanted) ? "bot" : wanted;
     if (!target || target === appMode.value) return;
     const switcher = document.querySelector(".modeSwitch");
     setModeOrigin(switcher && switcher.getBoundingClientRect().width > 0 ? switcher : undefined);
@@ -125,7 +125,7 @@ function showMode(mode: AppMode | "start" | undefined) {
   return run;
 }
 // 在 Work 这一页下载完工作台时，下面随即换成 Work。
-watch([() => current.value.mode, workbenchAvailable], ([mode]) => void showMode(mode).catch(() => {}), { immediate: true });
+watch([() => current.value.mode, () => isModuleAvailable("work")], ([mode]) => void showMode(mode).catch(() => {}), { immediate: true });
 
 onMounted(() => void nextTick(() => nextButton.value?.focus()));
 

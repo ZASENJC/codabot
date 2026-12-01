@@ -33,6 +33,8 @@ export function settingsSaveShape(messages: SettingsSaveMessages) {
       desktopUpdateCustomUrl: z.string().max(maxUpdateUrlLength).refine(value => !value || isValidUpdateUrl(value), updateUrlRequirement).optional(),
       mcp: z.object({ enabled: z.boolean().optional(), token: z.string().optional(), port: z.number().int().min(1).max(65535).optional() }).optional(),
       workbench: z.object({ enabled: z.boolean().optional() }).optional(),
+      harness: z.object({ enabled: z.boolean().optional() }).optional(),
+      science: z.object({ enabled: z.boolean().optional() }).optional(),
       agent: z.object({ kernel: z.enum(kernelValues).optional() }).optional(),
     })).refine(value => value.desktopUpdateSource !== "custom" || !!value.desktopUpdateCustomUrl, {
       path: ["desktopUpdateCustomUrl"], message: customUrlRequired,

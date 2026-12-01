@@ -11,15 +11,17 @@ import {
   IconUsersGroup,
 } from "@tabler/icons-vue";
 
+import type { AppMode } from "@/lib/appMode";
+
 // 设置引导的内容：每页一个顶部场景（guideHero.vue）、眉标、大标题与导语，正文按页给出功能条目、示例或专属组件。
-// 引导窗叠在真实界面上：mode 是这一页下面要显示的模式（缺省停在当前模式；Work 不可用时留在 Coda），
+// 引导窗叠在真实界面上：mode 是这一页下面要显示的一级入口（缺省停在当前入口；模块不可用时留在 Coda），
 // spotlight 是真实界面里要高亮的元素（找不到或不可见时整层只铺遮罩）。
 export type GuideStepId = "overview" | "bot" | "cards" | "work" | "permission";
 export type GuideTone = "brand" | "info" | "success";
 export type GuideItem = { icon: Component; title?: string; text: string };
 export type GuideStep = {
   id: GuideStepId;
-  mode?: "bot" | "harness";
+  mode?: AppMode;
   spotlight?: string;
   eyebrow: string;
   title: string;
@@ -35,8 +37,8 @@ export const guideSteps: GuideStep[] = [
     id: "overview",
     spotlight: ".modeSwitch",
     eyebrow: "欢迎使用 Coda",
-    title: "一个 Coda，两种工作方式",
-    lead: "Coda Bot 是全天候的私人助理，Coda Work 是沉浸式的个人工作台。两边共用账号、模型与素材，左下角一键切换。",
+    title: "Coda Bot 与产品入口",
+    lead: "Coda Bot 是全天候的个人 Agent 主体，可按需搭配 Coda for Work 与 Coda Harness 等模块。账号、模型与素材共用，左下角随时切换一级入口。",
     tone: "brand",
   },
   {
@@ -71,8 +73,8 @@ export const guideSteps: GuideStep[] = [
   },
   {
     id: "work",
-    mode: "harness",
-    eyebrow: "Coda Work",
+    mode: "work",
+    eyebrow: "Coda for Work",
     title: "强大而直观的节点工作台",
     lead: "用节点和连线把文本、图片、视频与音频串成流程，每一步都看得见、改得动。",
     tone: "info",

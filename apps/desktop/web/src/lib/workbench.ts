@@ -31,7 +31,7 @@ import { hasInsetTitlebar, isCloudRelay, isDesktop, isMobile, isRemoteConnection
 import { forgetLocalDirectory, localDirectorySupported } from "@/lib/localDirectory";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, workbenchAvailable } from "@/lib/appMode";
+import { appMode, harnessAvailable, workbenchAvailable } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
@@ -55,7 +55,7 @@ function createWorkbenchHost(): WorkbenchHost {
     settings, saveSettings, settingsStorage, generalSettings, modelChoices, effectiveCloudSite, prepareCloudProject,
     ai: workbenchAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection, hasInsetTitlebar, localDirectorySupported,
-    narrowScreen, touchInput, appMode, modeChosen, useMenuCommand, anonymousData,
+    narrowScreen, touchInput, appMode, harnessAvailable, modeChosen, useMenuCommand, anonymousData,
     requireLogin, sessionUser, forgetLocalDirectory,
     peekDesktopAccount, readAccount, isStaleAccountError, selectedSite, selectSite, refreshAiModels,
     toast, confirmDialog, createEasedFollow,

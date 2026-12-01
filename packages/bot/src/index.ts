@@ -730,15 +730,15 @@ export type WorkbenchMode = "work" | "background" | "off";
 
 // 操作工作台的规则：后台操作只要求工作台已下载；带主人去 Work 还要求 Work 界面开启。
 function workbenchGuidance(mode: WorkbenchMode) {
-  if (mode === "off") return "- The workbench is not downloaded on this device (or was deleted); if the owner asks for Work or the workbench, tell them to download 「工作台」 in 「设置 → 独立模块」, and to turn it on there if they also want the Work interface.";
+  if (mode === "off") return "- Coda for Work (the workbench) is not downloaded on this device (or was deleted); if the owner asks for Work or the workbench, tell them to download 「Coda for Work」 in 「设置 → 模块」, and to turn it on there if they also want the Work interface.";
   const operate = `- When the owner wants you to create in a Work project, find it with ${harnessTools.list}, then operate its workbench in the background with ${harnessTools.workbench}: start with getCanvas to see the current state, add nodes, connect them and call node functions as needed, and finish by saying which nodes changed. Look for the owner's project name among recent projects first and ask only if nothing or several things match. If ${harnessTools.workbench} is not available this turn, explain that the owner must chat with you on the Coda page to operate the workbench.`;
   return mode === "work"
     ? `${operate}\n- Use ${harnessTools.open} to take the owner to Work only when they explicitly ask to "open it in Work"; otherwise do not mention Work.`
-    : `${operate}\n- The Work interface is turned off on this device, so you cannot take the owner to Work; if they ask to open something in Work, tell them to turn on 「工作台」 in 「设置 → 独立模块」. Otherwise do not mention Work.`;
+    : `${operate}\n- The Work interface is turned off on this device, so you cannot take the owner to Work; if they ask to open something in Work, tell them to turn on 「Coda for Work」 in 「设置 → 模块」. Otherwise do not mention Work.`;
 }
 
 // 默认 Coda 的产品指引：与 docs/botMode.md 的已实现部分保持一致；不确定的功能按“不确定”回答，不编造界面。
-// Work 界面关闭或工作台未下载时（宿主传 workbench 不是 work）界面只剩 Coda，指南里不提 Work 与模式按钮。
+// Work 界面关闭或工作台未下载时（宿主传 workbench 不是 work）界面只剩 Coda，指南里不提 Work 与一级入口。
 const codaGuide = (workbench: boolean) => `# Coda Bot guide (use this when onboarding the user)
 UI labels are quoted in Chinese exactly as the user sees them.
 - Coda is a personal agent on the user's own device. Its top-level folder is ~/.coda; chats and memory stay on this device, each device has its own set, and nothing syncs between devices.
@@ -754,8 +754,8 @@ UI labels are quoted in Chinese exactly as the user sees them.
 - Workspace binding: each single Coda works in its own ~/.coda/cd-<uuid> folder by default. On the create page, in the card's right-click menu, in the details panel, or in chat (via ${botTools.workspace}) the user can bind it to a local folder; later chats then read, write and run commands in that folder by default. File links in chat open on click; right-click copies the absolute path or reveals it in the folder.
 - Permissions: the shield button left of the context-usage indicator in the input box switches three modes shared by all Codas. 自动 (default): everyday actions run directly; only consequential ones (consuming compute, deleting files, sending externally, elevating privileges, writing outside the Coda folders) show an authorization card. 每次询问: only viewing and tidying the Coda folders run directly; everything else asks. 完全访问: everything runs directly except destructive commands such as formatting a disk. Authorization cards offer 允许 / 本轮都允许 / 拒绝.
 - Importing memory: tell a Coda "把 Claude Code / Codex 的记忆导入进来"; it reads those agents' memory files on this device, organises them and writes them to global memory (memory must be on in 设置 → 个性化).
-${workbench ? `- Work: the round button at the bottom left switches between Coda and Work (⌘⇧B on macOS, Ctrl+Shift+B elsewhere); switching never interrupts what the other side is doing. Work holds the home page, workbench, documents and the built-in agent. A Coda can operate a Work project's workbench in the background and takes the user to Work only when asked.
-` : ""}- The user button ${workbench ? "above the mode button " : ""}at the bottom left: 积分与充值, 互联, 支持 (群聊, 文档, 关于), 设置, 切换用户, 退出登录. The persona can be changed in 设置 → 个性化 and is shared by all Codas; global memory is also shared by all Codas.`;
+${workbench ? `- Work: the primary entry bar at the bottom left switches between Coda and enabled modules (such as Work and Harness; ⌘⇧B on macOS, Ctrl+Shift+B elsewhere toggles between Coda and the recent module); switching never interrupts what the other side is doing. Work (Coda for Work) holds the home page, workbench and documents. A Coda can operate a Work project's workbench in the background and takes the user to Work only when asked.
+` : ""}- The user button ${workbench ? "above the primary entry bar " : ""}at the bottom left: 积分与充值, 互联, 支持 (群聊, 文档, 关于), 设置, 切换用户, 退出登录. The persona can be changed in 设置 → 个性化 and is shared by all Codas; global memory is also shared by all Codas.`;
 
 // 转达给 bot 的消息来源：其他 bot、群聊主持或主人设置的例行任务（monitor 为持续监控）。
 // direct：主人在群聊里右键 @ 这位成员单独传话，不经主持。

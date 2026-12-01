@@ -1,38 +1,114 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import type { RouteLocationNormalizedLoaded } from "vue-router";
-import { settings } from "@/stores/settings";
+import {
+  isPrimaryEntryId,
+  productModuleList,
+  productModules,
+  type PrimaryEntryId,
+  type ProductModuleId,
+  type ProductModuleMeta,
+} from "@coda/contracts/productModules";
+import { hostCapabilities, isWeb } from "@/lib/host";
+import { isMobile } from "@/lib/platform";
 import { workbenchInstalled } from "@/lib/workbenchState";
+import { settings } from "@/stores/settings";
 
-// bot 模式（Coda，路由 /coda）：与个人 Agent 对话；harness 模式（Work）：首页、工作台与内置 Agent。两者按路由切换，当前模式由路由决定。
-export type AppMode = "bot" | "harness";
+// 一级入口：bot（Coda，路由 /coda）加上已安装且启用的产品模块（Work → Harness → Science）。
+// 当前入口由路由决定；来回切换只记在本页本地存储，不写入服务端设置。
+export type AppMode = PrimaryEntryId;
 const modeKey = "coda.appMode";
+const modeVersionKey = "coda.appMode.version";
+const currentModeVersion = "2";
 
-// ACT: 来回切换只记在本页的本地存储，不进服务端设置，避免设备互联或 Web 接力的多个客户端互相切换；
-// 本地存储为空（桌面重启、新客户端）时默认进入 Coda。
+// 旧版曾用 "harness" 指代 Work；迁移时自动改写为 "work" 并打上版本标记，避免升级后误判成 Coda Harness。
 function savedMode(): AppMode | undefined {
   try {
+    const version = localStorage.getItem(modeVersionKey);
     const value = localStorage.getItem(modeKey);
-    if (value === "bot" || value === "harness") return value;
+    if (version === currentModeVersion) {
+      return isPrimaryEntryId(value) ? value : undefined;
+    }
+    if (value === "harness") {
+      localStorage.setItem(modeKey, "work");
+      localStorage.setItem(modeVersionKey, currentModeVersion);
+      return "work";
+    }
+    if (isPrimaryEntryId(value)) {
+      localStorage.setItem(modeVersionKey, currentModeVersion);
+      return value;
+    }
   } catch { /* 视为本页还没切过 */ }
   return undefined;
 }
 
 export function saveMode(value: AppMode | undefined) {
   try {
-    if (value) localStorage.setItem(modeKey, value);
-    else localStorage.removeItem(modeKey);
+    if (value) {
+      localStorage.setItem(modeKey, value);
+      localStorage.setItem(modeVersionKey, currentModeVersion);
+    } else {
+      localStorage.removeItem(modeKey);
+      localStorage.removeItem(modeVersionKey);
+    }
   } catch { /* 只在本次会话生效 */ }
 }
 
-// 工作台开关（设置 → 独立模块）：关闭后界面只剩 Coda，Work 首页、工作台、内置 Agent 与 DSH 都不再进入。缺省为开启。
-export const workbenchEnabled = computed(() => (settings.value.workbench as { enabled?: unknown } | undefined)?.enabled !== false);
-// 工作台可用：开关开启且本机有工作台（桌面客户端须已下载与本版本一致的工作台）。界面与路由的门控都看这里。
+export function isModuleEnabled(id: ProductModuleId): boolean {
+  const key = productModules[id].settingsKey;
+  const section = settings.value[key] as { enabled?: unknown } | undefined;
+  return section?.enabled !== false;
+}
+
+// Work 开关（设置 → 模块）：关闭后界面只剩 Coda（Work 首页、工作台不再进入），已下载的工作台仍供 Coda 后台操作。缺省为开启。
+export const workbenchEnabled = computed(() => isModuleEnabled("work"));
+// 工作台可用：开关开启且本机有工作台（桌面客户端须已下载与本版本一致的工作台）。
 export const workbenchAvailable = computed(() => workbenchEnabled.value && workbenchInstalled.value);
+
+// M2 独立拆包前，Harness 页面暂寄居在 @coda/workbench 的 /module/* 中。
+export const harnessInstalled = computed(() =>
+  !isMobile && !isWeb && (hostCapabilities.agent || hostCapabilities.modules) && workbenchInstalled.value,
+);
+export const harnessEnabled = computed(() => isModuleEnabled("harness"));
+export const harnessAvailable = computed(() => harnessEnabled.value && harnessInstalled.value);
+
+// Science 在有模块包之前始终为不可用，不展示一级入口与设置条目。
+export const scienceInstalled = computed(() => false);
+export const scienceEnabled = computed(() => isModuleEnabled("science"));
+export const scienceAvailable = computed(() => false);
+
+export function isModuleInstalled(id: ProductModuleId): boolean {
+  if (id === "work") return workbenchInstalled.value;
+  if (id === "harness") return harnessInstalled.value;
+  return scienceInstalled.value;
+}
+
+export function isModuleAvailable(id: ProductModuleId): boolean {
+  if (id === "work") return workbenchAvailable.value;
+  if (id === "harness") return harnessAvailable.value;
+  return scienceAvailable.value;
+}
+
+// 手机端不显示任何模块入口；桌面/Web 按产品模块注册表固定顺序返回当前可用模块。
+export const availableProductModules = computed<readonly ProductModuleMeta[]>(() =>
+  isMobile ? [] : productModuleList.filter(item => isModuleAvailable(item.id)),
+);
+export const hasAvailableModules = computed(() => availableProductModules.value.length > 0);
+export const primaryEntries = computed(() =>
+  hasAvailableModules.value
+    ? [{ id: "bot" as const, label: "Coda" }, ...availableProductModules.value.map(item => ({ id: item.id, label: item.entryLabel }))]
+    : [],
+);
+
 export const appMode = ref<AppMode>(savedMode() ?? "bot");
 watch(appMode, saveMode);
 
+// 记录最近使用的非 Coda 模块，供 ⌘⇧B / Ctrl+Shift+B 在 Coda 与最近模块间切换。
+export const lastModule = ref<ProductModuleId | undefined>(appMode.value !== "bot" ? appMode.value : undefined);
+
 // Work 一侧最后停留的页面：在 Coda 时若它是工作台，工作台留在后台继续运行，切回 Work 时回到这里。由路由在每次导航后更新。
 export const workRoute = shallowRef<RouteLocationNormalizedLoaded>();
+// Harness 一侧最后停留的 /module/* 页面：切回 Harness 时优先回到这里，默认 /module/builtinHarness。
+export const harnessRoute = shallowRef<RouteLocationNormalizedLoaded>();
 
-// bot 请求在 harness 中打开的 Agent 会话；对应工程的 Agent 面板取走后清空。
+// bot 请求在工作台内置 Agent 中打开的会话；对应工程的 Agent 面板取走后清空。
 export const harnessSession = shallowRef<{ directory: string; file: string }>();

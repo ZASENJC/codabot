@@ -116,7 +116,7 @@ const settingsTabs: SettingsTab[] = [
             part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),
           ]
         : []),
-      ...(hostCapabilities.modules ? [part("modules", "独立模块", () => import("./panels/modules.vue"), true)] : []),
+      ...(hostCapabilities.modules ? [part("modules", "模块", () => import("./panels/modules.vue"), true)] : []),
     ],
   },
   {
