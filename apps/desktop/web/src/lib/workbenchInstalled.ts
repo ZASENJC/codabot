@@ -16,7 +16,7 @@ function attach(element: HTMLLinkElement | HTMLScriptElement) {
     element.addEventListener("load", () => resolve(), { once: true });
     element.addEventListener("error", () => {
       element.remove();
-      reject(new Error("工作台加载失败，请在「设置 → 独立模块」重新下载"));
+      reject(new Error("工作台加载失败，请在「设置 → 模块」重新下载"));
     }, { once: true });
     document.head.append(element);
   });
@@ -25,7 +25,7 @@ function attach(element: HTMLLinkElement | HTMLScriptElement) {
 export function loadWorkbenchModule(): Promise<WorkbenchModule> {
   return loading ??= (async () => {
     const revision = workbenchState.value?.revision;
-    if (!workbenchInstalled.value || !revision) throw new Error("工作台尚未下载或与当前版本不一致，请在「设置 → 独立模块」下载");
+    if (!workbenchInstalled.value || !revision) throw new Error("工作台尚未下载或与当前版本不一致，请在「设置 → 模块」下载");
     const { elementPlus, ElFocusTrap } = await ensureElementPlus();
     Object.assign(window, { codaWorkbenchHost: { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons } });
     const query = `revision=${encodeURIComponent(revision)}`;
@@ -33,7 +33,7 @@ export function loadWorkbenchModule(): Promise<WorkbenchModule> {
     const script = Object.assign(document.createElement("script"), { src: `/api/workbench/files?name=workbench.js&${query}` });
     await Promise.all([attach(style), attach(script)]);
     const module = (window as typeof window & { codaWorkbench?: WorkbenchModule }).codaWorkbench;
-    if (!module?.installWorkbench) throw new Error("工作台加载失败，请在「设置 → 独立模块」重新下载");
+    if (!module?.installWorkbench) throw new Error("工作台加载失败，请在「设置 → 模块」重新下载");
     return module;
   })().catch(error => {
     loading = undefined;

@@ -1,5 +1,5 @@
 <template>
-  <figure class="guideFlow" aria-label="你的想法经 Coda Bot 或 Coda Work 变成成果">
+  <figure class="guideFlow" aria-label="你的想法经 Coda Bot 或 Coda for Work 变成成果">
     <svg class="flowLinks" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       <path d="M13 50 C 32 50, 30 30, 50 30" />
       <path class="quiet" d="M13 50 C 32 50, 30 70, 50 70" />
@@ -26,7 +26,7 @@ import workMark from "@/components/bot/workMark.vue";
 const nodes = [
   { id: "idea", title: "你的想法", text: "一句话或一个工程", icon: IconBulb, left: "13%", top: "50%" },
   { id: "bot", title: "Coda Bot", text: "在对话里完成", left: "50%", top: "30%", labelAbove: true },
-  { id: "work", title: "Coda Work", text: "在画布上编排", left: "50%", top: "70%" },
+  { id: "work", title: "Coda for Work", text: "在画布上编排", left: "50%", top: "70%" },
   { id: "result", title: "成果", text: "图片、视频、音乐与文件", icon: IconSparkles, left: "87%", top: "50%" },
 ];
 </script>

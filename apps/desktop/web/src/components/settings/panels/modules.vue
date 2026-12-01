@@ -1,47 +1,58 @@
 <template>
   <div class="modules" :aria-busy="loading">
-    <div class="settingRow">
+    <div v-for="item in registeredModules" :key="item.id" class="settingRow">
       <div class="settingRowText">
-        <span id="workbenchSwitchTitle" class="settingRowTitle">工作台</span>
-        <span class="settingRowDesc">{{ workbenchInstalled
-          ? "Work 首页、画布与文件面板、内置 Agent 与 DSH。关闭后界面只保留 Coda，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
-          : "Work 首页、画布与文件面板、内置 Agent 与 DSH，下载后使用；未下载时只有 Coda。" }}</span>
-        <span v-if="workbenchState?.error && !workbenchState.downloading" class="settingRowDesc workbenchError" role="alert">{{ workbenchState.error }}</span>
+        <span :id="`moduleTitle-${item.id}`" class="settingRowTitle">{{ item.displayName }}</span>
+        <span class="settingRowDesc">{{ moduleDescription(item.id) }}</span>
+        <span v-if="item.id === 'work' && workbenchState?.error && !workbenchState.downloading" class="settingRowDesc workbenchError" role="alert">{{ workbenchState.error }}</span>
       </div>
       <div class="settingRowControl">
-        <template v-if="workbenchInstalled">
-          <span v-if="workbenchDownloadable" class="settingTag">v{{ workbenchState?.version }}</span>
-          <toggleSwitch
-            :modelValue="workbenchEnabled"
-            :loading="switchingWorkbench"
-            :disabled="workbenchBusy"
-            aria-labelledby="workbenchSwitchTitle"
-            @change="value => toggleWorkbench(value)" />
+        <template v-if="item.id === 'work'">
+          <template v-if="workbenchInstalled">
+            <span v-if="workbenchDownloadable" class="settingTag">v{{ workbenchState?.version }}</span>
+            <toggleSwitch
+              :modelValue="workbenchEnabled"
+              :loading="switchingWorkbench"
+              :disabled="workbenchBusy"
+              :aria-labelledby="`moduleTitle-${item.id}`"
+              @change="value => toggleWorkbench(value)" />
+            <actionButton
+              v-if="workbenchDownloadable"
+              variant="danger"
+              size="medium"
+              iconOnly
+              compactTouch
+              :loading="removingWorkbench"
+              :disabled="workbenchBusy"
+              :aria-label="`删除 ${item.displayName}`"
+              @click="removeInstalledWorkbench">
+              <icon-trash :size="16" aria-hidden="true" />
+            </actionButton>
+          </template>
           <actionButton
-            v-if="workbenchDownloadable"
-            variant="danger"
+            v-else
+            variant="primary"
             size="medium"
-            iconOnly
             compactTouch
-            :loading="removingWorkbench"
+            :loading="workbenchState?.downloading"
             :disabled="workbenchBusy"
-            aria-label="删除工作台"
-            @click="removeInstalledWorkbench">
-            <icon-trash :size="16" aria-hidden="true" />
+            @click="startWorkbenchDownload">
+            {{ workbenchState?.downloading ? "正在下载" : workbenchState?.error ? "重新下载" : "下载" }}
           </actionButton>
         </template>
-        <actionButton
-          v-else
-          variant="primary"
-          size="medium"
-          compactTouch
-          :loading="workbenchState?.downloading"
-          :disabled="workbenchBusy"
-          @click="startWorkbenchDownload">
-          {{ workbenchState?.downloading ? "正在下载" : workbenchState?.error ? "重新下载" : "下载" }}
-        </actionButton>
+        <template v-else-if="item.id === 'harness'">
+          <toggleSwitch
+            v-if="workbenchInstalled"
+            :modelValue="harnessEnabled"
+            :loading="switchingHarness"
+            :disabled="switchingHarness"
+            :aria-labelledby="`moduleTitle-${item.id}`"
+            @change="value => toggleHarness(value)" />
+          <span v-else class="settingTag">需先下载工作台包</span>
+        </template>
       </div>
     </div>
+    <div class="settingSubTitle">本机独立模块</div>
     <div class="settingRow">
       <div class="settingRowText">
         <span class="settingRowDesc">本机安装的独立模块</span>
@@ -116,12 +127,15 @@ import axios from "axios";
 import { IconRefresh, IconTrash } from "@tabler/icons-vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { productModuleList, type ProductModuleId } from "@coda/contracts/productModules";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import { workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
-import { removeWorkbench, setWorkbenchEnabled } from "@/lib/modeRoute";
+import { harnessEnabled, workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
+import { hostCapabilities, isWeb } from "@/lib/host";
+import { removeWorkbench, setHarnessEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
+import { isMobile } from "@/lib/platform";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
 type HostModule = { id: string; label: string; enabled: boolean };
@@ -134,6 +148,27 @@ const moduleList = ref<HostModule[]>([]);
 const loading = ref(false);
 const pendingModules = ref(new Set<string>());
 let requestId = 0;
+
+// 按注册表列出已有模块包的产品模块；Science 在有模块包后才出现。
+const registeredModules = computed(() => productModuleList.filter(item => {
+  if (item.id === "work") return true;
+  if (item.id === "harness") return !isMobile && !isWeb && (hostCapabilities.agent || hostCapabilities.modules);
+  return false;
+}));
+
+function moduleDescription(id: ProductModuleId) {
+  if (id === "work") {
+    return workbenchInstalled.value
+      ? "Work 首页、画布、文件面板与素材库。关闭后界面隐藏 Work 入口，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
+      : "Work 首页、画布、文件面板与素材库，下载后使用；未下载时界面不展示 Work。";
+  }
+  if (id === "harness") {
+    return workbenchInstalled.value
+      ? "面向开发者的编程 Agent（/module/*）。M2 独立拆包前前端随工作台包提供；关闭后界面隐藏 Harness 入口，会话与工程保留。"
+      : "面向开发者的编程 Agent（/module/*）。M2 独立拆包前前端随工作台包提供，请先下载上方 Coda for Work 模块包。";
+  }
+  return "";
+}
 
 async function loadModules() {
   const current = ++requestId;
@@ -193,6 +228,7 @@ async function runModuleAction(item: HostModule, action: "enable" | "disable" | 
 
 const switchingWorkbench = ref(false);
 const removingWorkbench = ref(false);
+const switchingHarness = ref(false);
 const workbenchBusy = computed(() => switchingWorkbench.value || removingWorkbench.value || Boolean(workbenchState.value?.downloading));
 
 // 下载在服务端后台进行，页面轮询状态；结束时成功给出提示，失败原因显示在这一行。
@@ -204,14 +240,14 @@ async function startWorkbenchDownload() {
   }
 }
 watch(() => workbenchState.value?.downloading, (downloading, previous) => {
-  if (previous && !downloading && workbenchInstalled.value) toast.success("工作台已下载");
+  if (previous && !downloading && workbenchInstalled.value) toast.success("Coda for Work 已下载");
 });
 
 async function removeInstalledWorkbench() {
   if (workbenchBusy.value) return;
   const confirmed = await confirmDialog.confirm(
-    "删除后 Work 首页、工作台、素材库界面、内置 Agent 与 DSH 都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
-    "删除工作台",
+    "删除后 Work 首页、工作台、素材库界面及内置 Harness 页面都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
+    "删除 Coda for Work",
     { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
   ).then(() => true, () => false);
   if (!confirmed) return;
@@ -230,8 +266,8 @@ async function toggleWorkbench(enabled: boolean) {
   if (switchingWorkbench.value) return;
   if (!enabled) {
     const confirmed = await confirmDialog.confirm(
-      "关闭后 Work 首页、工作台、内置 Agent 与 DSH 都会隐藏，界面只保留 Coda；Coda 仍可在后台操作工作台。工程文件与会话保留，可随时在这里重新开启。",
-      "关闭工作台",
+      "关闭后 Work 首页与工作台都会隐藏，界面只保留 Coda；Coda 仍可在后台操作工作台。工程文件与会话保留，可随时在这里重新开启。",
+      "关闭 Coda for Work",
       { confirmButtonText: "关闭", cancelButtonText: "取消", type: "warning" },
     ).then(() => true, () => false);
     if (!confirmed) return;
@@ -240,9 +276,21 @@ async function toggleWorkbench(enabled: boolean) {
   try {
     await setWorkbenchEnabled(enabled);
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : "保存工作台开关失败，请重试");
+    toast.error(err instanceof Error ? err.message : "保存 Work 开关失败，请重试");
   } finally {
     switchingWorkbench.value = false;
+  }
+}
+
+async function toggleHarness(enabled: boolean) {
+  if (switchingHarness.value) return;
+  switchingHarness.value = true;
+  try {
+    await setHarnessEnabled(enabled);
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : "保存 Harness 开关失败，请重试");
+  } finally {
+    switchingHarness.value = false;
   }
 }
 

@@ -1,6 +1,6 @@
 # Coda Bot Web (`@coda/web`)
 
-`@coda/web` 是基于 Vue 3、Vite 与 Pinia 的前端应用，由桌面端、Android 端、设备互联与线上 Web 工作台（`--mode web`）共用同一套实现，提供 Coda Bot 本体 Coda（Bot 助手）与已装模块的界面；目前模块只有 Work（节点画布工作台与内置 Agent）。
+`@coda/web` 是基于 Vue 3、Vite 与 Pinia 的前端应用，由桌面端、Android 端、设备互联与线上 Web 工作台（`--mode web`）共用同一套实现，提供 Coda Bot 本体 Coda（Bot 助手）与已装可用模块的界面（当前包含 Coda for Work 与桌面的 Coda Harness）。
 
 ## 目录结构
 
@@ -9,10 +9,10 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/assets/` | 全局样式（`main.scss`）、角色头像（`avatars/`）与静态图标图片资源 |
-| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 界面、授权卡与 Coda / Work 切换）、`settings/`（设置侧栏与各配置面板）、`setupGuide/`（本机首次启动的设置引导，叠在真实界面上逐页切换模式并高亮对应元素），以及登录、模型选择、设备互联、更新提示等组件 |
-| `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、模式路由（`appMode.ts`、`modeRoute.ts`）、工作台宿主与加载（`workbench.ts`；打包或按需下载两种取用方式见 `workbenchSource.ts` / `workbenchInstalled.ts`，下载状态在 `workbenchState.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
-| `src/pages/` | `hello/`（字符潮汐背景，Work 首页与设置引导共用）；Work 的首页、独立模块页与画布工作台都在 [`@coda/workbench`](../../../packages/workbench/readme.md)，由路由 `/home`、`/module/*`、`/workspace` 经 `lib/workbench.ts` 加载 |
-| `src/router/` | Vue Router 路由表（`index.ts`），管理 `/coda`、`/home`、`/workspace`、`/module/:name?` 与模式状态同步 |
+| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 界面、授权卡与一级入口胶囊 `modeSwitch.vue`）、`settings/`（设置侧栏与「模块」等各配置面板）、`setupGuide/`（本机首次启动的设置引导，叠在真实界面上逐页切换入口并高亮对应元素），以及登录、模型选择、设备互联、更新提示等组件 |
+| `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、一级入口状态与模块路由（`appMode.ts`、`modeRoute.ts`）、工作台宿主与加载（`workbench.ts`；打包或按需下载两种取用方式见 `workbenchSource.ts` / `workbenchInstalled.ts`，下载状态在 `workbenchState.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
+| `src/pages/` | `hello/`（字符潮汐背景，Work 首页与设置引导共用）；Work 的首页、画布工作台与暂寄居其中的 Harness 模块页都在 [`@coda/workbench`](../../../packages/workbench/readme.md)，由路由 `/home`、`/module/*`、`/workspace` 经 `lib/workbench.ts` 加载 |
+| `src/router/` | Vue Router 路由表（`index.ts`），按 `@coda/contracts/productModules` 模块可用性管理 `/coda`、`/home`、`/workspace`、`/module/:name?` 与一级入口状态同步 |
 | `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
 | `src/main.ts` | 前端启动入口：挂载 `webSession` 拦截器、执行 WebView 内核能力预检、处理线上 Web 未登录门禁并通知桌面宿主就绪 |

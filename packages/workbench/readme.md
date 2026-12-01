@@ -19,7 +19,7 @@
 
 - 文件与工程：`useWorkspaceFiles`、`workspace`（当前工程 Pinia store：当前工程、最近工程列表、清单与加载状态，新建、打开、重命名、移除工程，`loadRelayProjects`、`blankCanvas`）、`prepareCloudProject`。
 - 文本 AI：`ai.run(input, signal)` 提供文本生成、流式正文与思考，以及顺序执行的节点私有工具。
-- 设置与环境：`settings`、`saveSettings`、`settingsStorage`、`generalSettings`、`modelChoices`、`effectiveCloudSite`、主题、`hostCapabilities`、平台、接力与视口标记、`appMode`、`modeChosen`（已移除首次分屏，保留只读 `true` 兼容已发布的 v4 工作台签名包）、菜单命令、匿名统计。
+- 设置与环境：`settings`、`saveSettings`、`settingsStorage`、`generalSettings`、`modelChoices`、`effectiveCloudSite`、主题、`hostCapabilities`、平台、接力与视口标记、`appMode`、`harnessAvailable`、`modeChosen`（已移除首次分屏，保留只读 `true` 兼容已发布的 v4 工作台签名包）、菜单命令、匿名统计。
 - 账号与线上 Web：`requireLogin`、`sessionUser`、`forgetLocalDirectory`、`localDirectorySupported`；DSH 模块页用的 `peekDesktopAccount`、`readAccount`、`isStaleAccountError`、`selectedSite`、`selectSite`、`refreshAiModels`。
 - 剪贴板与下载：`readClipboardFiles`、`readClipboardText`、`writeClipboardImage`、`writeClipboardText`、`saveFile`。
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`、MCP 开关、内置 Agent 的作用域 `agentScopeKey`。harness 清单与选择在本包 `src/codaWork.ts`。
@@ -36,7 +36,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/home/` | Work 首页：`index.vue`（最近工程、新建与打开工程、素材库与本地 harness 入口）、`homeHero`、`homeRail`、`projectCarousel`、`projectGrid`、`projectCard`、`projectCover` 与弹窗动效 `dockMotion.ts` |
-| `src/module/` | 独立模块页：`index.vue`（DSH 与其他本机模块，也作为工作区里的 Work 覆盖层嵌入）、`piAgent.vue`（内置 Harness） |
+| `src/module/` | 独立模块页：`index.vue`（DSH 与其他本机模块，也作为工作区里的 Harness 覆盖层嵌入）、`piAgent.vue`（内置 Harness） |
 | `src/harnessPicker.vue`、`src/codaWork.ts` | 本地 harness 选择弹窗与 harness 清单、所选 harness 的读写 |
 | `src/workspace/` | 工作台页面：`index.vue`（顶栏、面板切换、页面控制登记、离开守卫）、`panels/canvas/`（画布、节点加载、素材库、任务日志）、`panels/document/`（文件树、编辑器与文件扩展）、`components/`（工作台菜单、浮动 Agent 外框） |
 | `src/assetLibraryDialog.vue` | Work 首页的素材库弹窗 |
@@ -59,10 +59,10 @@
 
 - **发布**：`apps/desktop/shell/scripts/publishRelease.ts` 调用 `packWorkbench.ts` 构建本包，用桌面更新的同一把 Ed25519 私钥签名，生成 `workbench-<版本>.js`、`.css` 与 `.sig.json`。签名 payload 是 `workbenchReleasePayload`（`kind: "workbench"`、版本、宿主接口版本、两个文件的 SHA-256 与大小），带 `kind` 字段，不能与平台更新签名互相冒用。三个文件先于平台清单上传到主源 `dl.codabot.app/desktop`；同一版本线上已有签名时不再重传。GitHub 备源不含工作台。
 - **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签用 `crates/codaCore/src/update.rs` 的 `verifyWorkbench`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
-- **自动下载**：已安装但版本不一致时（应用升级后）在后台更新，开关关闭时也更新（Coda 仍在后台用它）；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 独立模块」手动下载。
+- **自动下载**：已安装但版本不一致时（应用升级后）在后台更新，开关关闭时也更新（Coda 仍在后台用它）；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 模块」手动下载。
 - **删除**：先按离开守卫离开 Work，再删除安装目录并留下 `removed` 标记，之后不再自动下载；工程、会话与设置保留。工作台未下载或已删除时界面只剩 Coda，Coda 与对外 MCP 的工作台、文档工具也停用（服务端 `isWorkbenchInstalled()`、前端 `workbenchInstalled`）。
 
 ## 开关与现状
 
-- 启用/关闭开关在「设置 → 独立模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（服务端 `isWorkbenchAvailable()`、前端 `workbenchAvailable`）：关闭后宿主路由只放行 `/coda`，不显示本包页面，在 Work 中打开工程（Coda 的 `openInHarness`、对外 MCP 的 `openProject`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档与画布工具。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
+- 启用/关闭开关在「设置 → 模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（服务端 `isWorkbenchAvailable()`、前端 `workbenchAvailable`）：关闭后宿主路由只放行 `/coda`（若桌面的 Harness 开启，仍放行 `/module/*`），不显示本包 Work 页面，在 Work 中打开工程（Coda 的 `openInHarness`、对外 MCP 的 `openProject`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档与画布工具。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
 - 宿主设置里的画布快捷键、节点菜单与插件管理仍在宿主，只经公开入口取用本包。

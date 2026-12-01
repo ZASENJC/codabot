@@ -1,19 +1,19 @@
 <template>
   <mobileCoda v-if="isMobile" />
   <template v-else>
-    <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染；切入 Coda 动画期间暂留当前 Work 页，避免首帧闪空。 -->
+    <!-- Coda 与模块按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他页面不渲染；切入 Coda 动画期间暂留当前模块页，避免首帧闪空。 -->
     <div class="harnessLayer" :class="{ background: harnessBackground }" :inert="onCoda || setupGuidePending">
-      <router-view v-if="harnessMounted" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
+      <router-view v-if="harnessMounted" v-slot="{ Component: currentComponent }" :route="onCoda ? backgroundRoute : undefined">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
         </transition>
       </router-view>
     </div>
-    <!-- Coda 页首次进入时挂载，之后在 Work 中隐藏保留，进行中的回复和工作台调用不中断。显式标注 persisted 避免构建期省略导致异步组件首次挂载触发两次 @enter。 -->
+    <!-- Coda 页首次进入时挂载，之后在模块页中隐藏保留，进行中的回复和工作台调用不中断。显式标注 persisted 避免构建期省略导致异步组件首次挂载触发两次 @enter。 -->
     <transition v-if="botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
       <botMode v-show="onCoda" :inert="setupGuidePending" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="workbenchAvailable && !onModulePage" :inert="setupGuidePending" />
+    <modeSwitch v-if="modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
     <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式）。 -->
     <transition name="chooserFade">
       <setupGuide v-if="setupGuidePending" />
@@ -61,7 +61,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
 import { IconAlertTriangle } from "@tabler/icons-vue";
-import { useRoute } from "vue-router";
+import { useRoute, type RouteLocationNormalizedLoaded } from "vue-router";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { currentOverlayZIndex } from "@/lib/floating";
 import { hostCapabilities, isWeb } from "@/lib/host";
@@ -70,7 +70,7 @@ import { getVersionStageLabel } from "@/lib/versionStage";
 import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
-import { workbenchAvailable, workRoute } from "@/lib/appMode";
+import { hasAvailableModules, workRoute } from "@/lib/appMode";
 import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
@@ -105,21 +105,25 @@ const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/
 if (hostCapabilities.mcp) useMcpControl();
 
 const route = useRoute();
-// 首次导航完成前路由停在 "/"，此时不显示切换按钮。
+// 首次导航完成前路由停在 "/"，此时不显示一级入口栏。
 const modeReady = computed(() => route.path !== "/");
-const onModulePage = computed(() => !onCoda.value && route.path.startsWith("/module/"));
 const botMounted = ref(false);
-// 切入 Coda 期间（含首次异步加载 botMode 与圆形揭开动画）暂留 Work 层，动画完成后再切回后台或卸载。
+// 切入 Coda 期间（含首次异步加载 botMode 与圆形揭开动画）暂留上一个非 Coda 页面，动画完成后再切回后台或卸载。
+const lastNonCodaRoute = shallowRef<RouteLocationNormalizedLoaded>();
+watch(() => route.fullPath, () => {
+  if (route.path !== "/coda" && route.path !== "/") lastNonCodaRoute.value = { ...route };
+}, { immediate: true, flush: "sync" });
 const harnessHolding = ref(false);
 const harnessBackground = computed(() => onCoda.value && !harnessHolding.value);
-const harnessMounted = computed(() => !onCoda.value || workspaceInBackground.value || (harnessHolding.value && Boolean(workRoute.value)));
+const backgroundRoute = computed(() => workspaceInBackground.value ? workRoute.value : (harnessHolding.value ? lastNonCodaRoute.value : undefined));
+const harnessMounted = computed(() => !onCoda.value || workspaceInBackground.value || (harnessHolding.value && Boolean(lastNonCodaRoute.value)));
 let initialBotEnter = !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();
 watch(onCoda, (active, previous) => {
   if (active) {
     botMounted.value = true;
-    if (previous === false && !isMobile && !initialBotEnter && workRoute.value) harnessHolding.value = true;
+    if (previous === false && !isMobile && !initialBotEnter && lastNonCodaRoute.value) harnessHolding.value = true;
     return;
   }
   if (initialBotEnter) {

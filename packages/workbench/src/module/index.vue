@@ -1854,7 +1854,7 @@ function handleComposerKeydown(event: KeyboardEvent) {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
-  if (!isDshModule.value || appMode.value !== "harness") return;
+  if (!isDshModule.value || (appMode.value !== "harness" && !(props.embeddedName && appMode.value === "work"))) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
     event.preventDefault();
     void createNewSession();

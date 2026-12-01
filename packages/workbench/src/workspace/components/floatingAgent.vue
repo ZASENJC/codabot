@@ -59,7 +59,7 @@ import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-
 import { ElFocusTrap } from "element-plus/es/components/focus-trap/index";
 import { useHost } from "../../host";
 
-// 面板挂在 body 上，不在 harness 层里；bot 模式时隐藏但保持挂载，进行中的对话继续接收。
+// 面板挂在 body 上，不在工作区层里；切到 Coda 时隐藏但保持挂载，进行中的对话继续接收。
 const { settingsStorage, isWindowsWindow, narrowScreen, appMode, components: { agent } } = useHost();
 
 const layoutKey = "coda:agentLayout";
@@ -74,7 +74,7 @@ function validSize(value: unknown): value is number {
 
 const { active = true } = defineProps<{ active?: boolean }>();
 const visible = defineModel<boolean>({ default: false });
-const shown = computed(() => visible.value && active && appMode.value === "harness");
+const shown = computed(() => visible.value && active && appMode.value === "work");
 const emit = defineEmits<{ resize: [width: number] }>();
 const agentView = ref<{ isBusy(): boolean }>();
 const panelElement = ref<HTMLElement>();

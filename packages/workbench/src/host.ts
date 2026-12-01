@@ -1,6 +1,7 @@
 import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode, WatchSource } from "vue";
 import type { RouteLocationNormalized } from "vue-router";
 import type { ProjectManifest, ProjectOrigin, TenantId } from "@coda/contracts/projectManifest";
+import type { PrimaryEntryId } from "@coda/contracts/productModules";
 import type { NodeMenuItem } from "@coda/contracts/nodeMenu";
 import type { NodeAiHost } from "@coda/nodes-scaffold/nodeAi";
 import type { NodeToolInfo } from "@coda/tools-scaffold/runtime";
@@ -174,7 +175,8 @@ export type WorkbenchHost = {
   localDirectorySupported: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
-  appMode: Readonly<Ref<"bot" | "harness">>;
+  appMode: Readonly<Ref<PrimaryEntryId>>;
+  harnessAvailable?: Readonly<Ref<boolean>>;
   // 已移除首次分屏，保留兼容 v4 工作台签名包（恒为 true），下一次升 workbenchHostVersion 时移除。
   modeChosen: Readonly<Ref<boolean>>;
   useMenuCommand(command: "settings", handler: () => void): void;

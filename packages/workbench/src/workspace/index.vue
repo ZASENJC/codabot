@@ -6,7 +6,7 @@
           <workspaceMenu />
           <div v-show="workMode === 'builtin'" class="canvasProjectSelector" />
         </div>
-        <el-segmented :modelValue="topMode" class="panelSwitcher" :options="topOptions" size="small" aria-label="切换工作台、文件与 Work" :disabled="switchingMode" @change="switchTop">
+        <el-segmented :modelValue="topMode" class="panelSwitcher" :options="topOptions" size="small" aria-label="切换工作台、文件与 Harness" :disabled="switchingMode" @change="switchTop">
           <template #default="{ item }">
             <span class="panelOption">
               <component :is="item.icon" :size="15" aria-hidden="true" />
@@ -134,7 +134,7 @@
     <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <!-- 与首页一致的用户/设置入口：自身定位在模式开关正上方；设置由本页自己的 settings 实例承载。 -->
     <userMenu externalSettings @openSettings="openSettingsPanel" />
-    <settings v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
+    <settings v-if="appMode === 'work'" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
     <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="brand">
@@ -174,11 +174,11 @@ import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 
 const {
-  appMode, useMenuCommand, workspace: workspaceStore, saveSettings, mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue,
+  appMode, harnessAvailable, useMenuCommand, workspace: workspaceStore, saveSettings, mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue,
   hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
   components: { qrCode, userMenu, settings },
 } = useHost();
-// 工作区里的 Work 覆盖层就是独立模块页，嵌入时由工作台指定模块与工程目录。
+// 工作区里的 Harness 覆盖层就是独立模块页，嵌入时由工作台指定模块与工程目录。
 const codaWork = defineAsyncComponent(() => import("../module/index.vue"));
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
@@ -228,7 +228,8 @@ const piWorkOpened = ref(false);
 const switchingMode = ref(false);
 const enabledModuleIds = ref<string[]>([]);
 const codaWorkAvailable = computed(() =>
-  hostCapabilities.agent || (hostCapabilities.modules && enabledModuleIds.value.includes(selectedHarness().module)),
+  (harnessAvailable ? harnessAvailable.value : true)
+  && (hostCapabilities.agent || (hostCapabilities.modules && enabledModuleIds.value.includes(selectedHarness().module))),
 );
 let codaWorkCheck = 0;
 async function checkCodaWork() {
@@ -310,8 +311,8 @@ const panelOptions = [
   { label: "工作台", value: "canvas", icon: IconVector },
   { label: "文件", value: "document", icon: IconFileText },
 ];
-// 顶部唯一切换：工作台、文件面板与 Work 模式；离开 Work 时回到所选面板。
-const topOptions = computed(() => [...panelOptions, ...(codaWorkAvailable.value ? [{ label: "Work", value: "work", icon: IconTerminal2 }] : [])]);
+// 顶部唯一切换：工作台、文件面板与 Harness 覆盖层；离开 Harness 时回到所选面板。
+const topOptions = computed(() => [...panelOptions, ...(codaWorkAvailable.value ? [{ label: "Harness", value: "work", icon: IconTerminal2 }] : [])]);
 const topMode = computed(() => workMode.value === "work" ? "work" : activePanel.value);
 async function switchTop(value: string | number | boolean) {
   if (value === "work") return switchMode("work");
@@ -333,8 +334,9 @@ function openSettingsPanel(panel?: string) {
   settingsPanel.value = panel;
   settingsVisible.value = true;
 }
-// 工作台在 Coda 时隐藏保留，这时由 Coda 打开设置。
-useMenuCommand("settings", () => { if (appMode.value !== "bot") openSettingsPanel(); });
+// 工作台在 Coda 时隐藏保留，这时由 Coda 打开设置；切离 Work 时关闭本页设置弹窗。
+watch(appMode, mode => { if (mode !== "work") settingsVisible.value = false; });
+useMenuCommand("settings", () => { if (appMode.value === "work") openSettingsPanel(); });
 const helpVisible = ref(false);
 const contactVisible = ref(false);
 const contactType = ref<"community" | "business">("community");

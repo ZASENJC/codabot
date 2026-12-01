@@ -2,7 +2,7 @@ import { computed, ref, watch } from "vue";
 import { isNavigationFailure, loadRouteLocation } from "vue-router";
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
-import { workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
+import { harnessAvailable, harnessRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { saveSettings } from "@/stores/settings";
 import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
 import { hostCapabilities } from "@/lib/host";
@@ -15,17 +15,27 @@ export const onCoda = computed(() => router.currentRoute.value.path === "/coda")
 export const workspaceInBackground = computed(() => onCoda.value && hostCapabilities.agent && workRoute.value?.path === "/workspace");
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。
 const codaProject = ref<string>();
-router.afterEach((to, _from, failure) => { if (!failure && to.path === "/workspace") codaProject.value = undefined; });
-// 从 Coda 直接去 Work 的其他页面时后台工作区随之关闭：先保存并释放占用；保存失败时回到工作区，由它的离开守卫处理。
+router.afterEach((to, _from, failure) => {
+  if (!failure && to.path === "/workspace") codaProject.value = undefined;
+  // 从 Coda 直接去 /module/* 或从 /workspace 去 /module/* 后，后台工作区已保存并释放占用，清空遗留的 /workspace 路由快照。
+  if (!failure && to.path.startsWith("/module/") && workRoute.value?.path === "/workspace") {
+    workRoute.value = undefined;
+    codaProject.value = undefined;
+  }
+});
+// 从 Coda 直接去 Work 的其他页面或 Harness 时后台工作区随之关闭：先保存并释放占用；保存失败时回到工作区，由它的离开守卫处理。
 router.beforeEach(async (to, from) => {
   if (from.path !== "/coda" || !hostCapabilities.agent || workRoute.value?.path !== "/workspace" || to.path === "/workspace" || to.path === "/coda") return;
   try { await currentWorkspaceControl()?.flushSave(); } catch { return "/workspace"; }
   await releaseLease();
 });
 
-// 切换模式：去 Coda，或回到 Work 最后停留的页面。
+// 切换一级入口：去 Coda，回到 Work 最后停留的页面，或进入 Harness 模块页。
 export function enterMode(mode: AppMode) {
-  return router.push(mode === "bot" ? "/coda" : workRoute.value?.fullPath ?? "/home");
+  if (mode === "bot") return router.push("/coda");
+  if (mode === "work") return router.push(workRoute.value?.fullPath ?? "/home");
+  if (mode === "harness") return router.push(harnessRoute.value?.fullPath ?? "/module/builtinHarness");
+  return router.push("/coda");
 }
 
 // 工作台在后台失去占用等情况下关闭它，主人留在 Coda；在 Work 里时照常回到首页。
@@ -42,7 +52,7 @@ export async function leaveWork() {
   // 首次导航前（设置刚加载）不导航，由路由守卫直接进入 Coda。
   if (router.currentRoute.value.path === "/") return true;
   if (router.currentRoute.value.path === "/workspace" && isNavigationFailure(await router.push("/home"))) return false;
-  if (router.currentRoute.value.path !== "/coda" && isNavigationFailure(await router.push("/coda"))) return false;
+  if (!onCoda.value && !router.currentRoute.value.path.startsWith("/module/") && isNavigationFailure(await router.push("/coda"))) return false;
   if (workspaceInBackground.value) {
     await currentWorkspaceControl()?.flushSave();
     await releaseLease();
@@ -51,13 +61,32 @@ export async function leaveWork() {
   return true;
 }
 
-// 设置里的工作台开关。关闭时先离开 Work，离开成功后才保存；保存失败原样抛出。
+// 关闭 Harness 前离开 /module/* 回到 Coda；导航被取消时返回 false。
+export async function leaveHarness() {
+  harnessRoute.value = undefined;
+  if (router.currentRoute.value.path === "/") return true;
+  if (router.currentRoute.value.path.startsWith("/module/") && isNavigationFailure(await router.push("/coda"))) return false;
+  return true;
+}
+
+// 设置里的 Work 开关。关闭时先离开 Work，离开成功后才保存；保存失败原样抛出。
 export async function setWorkbenchEnabled(enabled: boolean) {
   if (!enabled && !await leaveWork()) return false;
   await saveSettings(current => {
     const raw = current.workbench;
     const workbench = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     return { workbench: { ...workbench, enabled } };
+  });
+  return true;
+}
+
+// 设置里的 Harness 开关。关闭时先离开 /module/* 回到 Coda，离开成功后才保存；保存失败原样抛出。
+export async function setHarnessEnabled(enabled: boolean) {
+  if (!enabled && !await leaveHarness()) return false;
+  await saveSettings(current => {
+    const raw = current.harness;
+    const harness = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    return { harness: { ...harness, enabled } };
   });
   return true;
 }
@@ -73,9 +102,14 @@ watch(workbenchAvailable, enabled => {
   if (!enabled) void leaveWork().catch(error => toast.error(error instanceof Error ? `工作台未能关闭：${error.message}` : "工作台未能关闭，请重试"));
 });
 
-// 删除本机下载的工作台：与关闭相同，先离开 Work，离开成功后才删除；删除失败原样抛出。
+watch(harnessAvailable, enabled => {
+  if (!enabled) void leaveHarness().catch(error => toast.error(error instanceof Error ? `Harness 未能关闭：${error.message}` : "Harness 未能关闭，请重试"));
+});
+
+// 删除本机下载的工作台：与关闭相同，先离开 Work 与寄居其中的 Harness，离开成功后才删除；删除失败原样抛出。
 export async function removeWorkbench() {
   if (!await leaveWork()) return false;
+  if (!await leaveHarness()) return false;
   await deleteWorkbench();
   return true;
 }
@@ -83,7 +117,7 @@ export async function removeWorkbench() {
 // 取得目标工程的工作台：Work 正开着它就直接用；没开工程，或开着的是 Coda 自己打开的工程，就在后台打开；主人正在编辑别的工程时拒绝。
 async function workbenchFor(directory: string, signal: AbortSignal) {
   // 开关只管 Work 界面，关闭后 Coda 仍在后台用已下载的工作台；服务端在未下载或已删除时不提供工具，这里拦下删除前已开始的回合。
-  if (!workbenchInstalled.value) throw new Error("工作台尚未下载或已删除，请主人在「设置 → 独立模块」下载后再操作");
+  if (!workbenchInstalled.value) throw new Error("工作台尚未下载或已删除，请主人在「设置 → 模块」下载后再操作");
   const workspaceStore = useWorkspaceStore();
   const current = workspaceStore.project?.directory;
   const mounted = router.currentRoute.value.path === "/workspace" || workspaceInBackground.value;

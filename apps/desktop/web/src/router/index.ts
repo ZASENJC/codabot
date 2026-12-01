@@ -1,23 +1,29 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { appMode, workbenchAvailable, workRoute } from "@/lib/appMode";
+import { appMode, harnessAvailable, harnessRoute, lastModule, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
+
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     {
-      // 启动时回到本页上次的模式；没有记录时默认进入 Coda。
+      // 启动时回到本页上次的一级入口（目标入口不可用或首次启动时进入 Coda）。
       path: "/",
-      redirect: () => isMobile || !workbenchAvailable.value || appMode.value === "bot" ? "/coda" : "/home",
+      redirect: () => {
+        if (isMobile) return "/coda";
+        if (appMode.value === "work" && workbenchAvailable.value) return "/home";
+        if (appMode.value === "harness" && harnessAvailable.value) return "/module/builtinHarness";
+        return "/coda";
+      },
     },
     {
-      // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个模式；线上 Web 显示连接电脑引导。
+      // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个入口；线上 Web 显示连接电脑引导。
       path: "/coda",
       component: { render: () => null },
     },
-    // Work 的首页、独立模块页与工作区都在工作台包里，只经 loadWorkbench() 加载；工作台不可用时下方的全局守卫只放行 /coda。
+    // Work 的首页、工作区与暂寄居其中的 Harness 模块页都在工作台包里，只经 loadWorkbench() 加载；模块不可用时全局守卫回到 /coda。
     {
       path: "/home",
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadHomePage()),
@@ -28,9 +34,15 @@ const router = createRouter({
     },
     {
       path: "/module/:name?",
-      beforeEnter: to => hostCapabilities.modules
-        || (hostCapabilities.agent && to.params.name === "builtinHarness")
-        || { path: "/home", replace: true },
+      beforeEnter: to => {
+        if (hostCapabilities.modules) {
+          return to.params.name ? true : { path: "/module/builtinHarness", replace: true };
+        }
+        if (hostCapabilities.agent) {
+          return to.params.name === "builtinHarness" ? true : { path: "/module/builtinHarness", replace: true };
+        }
+        return { path: "/coda", replace: true };
+      },
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadModulePage()),
     },
     {
@@ -45,14 +57,37 @@ const router = createRouter({
     },
   ],
 });
-// 在 Coda 时工作台可能留在后台，编辑状态保持不变。手机与关闭工作台时只有 Coda。
+
+// 按模块可用性放行路由：手机端只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；不可用时回到 /coda。
 router.beforeEach(to => {
-  if ((isMobile || !workbenchAvailable.value) && to.path !== "/coda") return { path: "/coda", replace: true };
-  if (to.path !== "/coda") useWorkspaceStore().setEditing(to.path === "/workspace");
+  if (to.path === "/") return;
+  if (isMobile && to.path !== "/coda") return { path: "/coda", replace: true };
+  if (to.path.startsWith("/module/")) {
+    if (!harnessAvailable.value) return { path: "/coda", replace: true };
+    useWorkspaceStore().setEditing(false);
+    return;
+  }
+  if (to.path !== "/coda") {
+    if (!workbenchAvailable.value) return { path: "/coda", replace: true };
+    useWorkspaceStore().setEditing(to.path === "/workspace");
+  }
 });
+
 router.afterEach((to, _from, failure) => {
   if (failure || to.path === "/") return;
-  appMode.value = to.path === "/coda" ? "bot" : "harness";
-  if (to.path !== "/coda") workRoute.value = to as RouteLocationNormalizedLoaded;
+  if (to.path === "/coda") {
+    appMode.value = "bot";
+    return;
+  }
+  if (to.path.startsWith("/module/")) {
+    appMode.value = "harness";
+    lastModule.value = "harness";
+    harnessRoute.value = to as RouteLocationNormalizedLoaded;
+    return;
+  }
+  appMode.value = "work";
+  lastModule.value = "work";
+  workRoute.value = to as RouteLocationNormalizedLoaded;
 });
+
 export default router;

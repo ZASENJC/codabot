@@ -1,0 +1,72 @@
+import { workbenchHostVersion } from "./desktop";
+
+export const productIds = ["bot", "work", "harness", "science"] as const;
+export type ProductId = typeof productIds[number];
+
+export const productModuleOrder = ["work", "harness", "science"] as const;
+export type ProductModuleId = typeof productModuleOrder[number];
+
+export type PrimaryEntryId = "bot" | ProductModuleId;
+export type ProductPlatform = "desktop";
+export type ProductModuleBundleKind = "workbench" | "harness" | "science";
+export type ProductModuleSettingsKey = "workbench" | "harness" | "science";
+
+export type ProductModuleMeta = {
+  id: ProductModuleId;
+  entryLabel: "Work" | "Harness" | "Science";
+  displayName: "Coda for Work" | "Coda Harness" | "Coda for Science";
+  bundleKind: ProductModuleBundleKind;
+  settingsKey: ProductModuleSettingsKey;
+  hostVersion: number;
+  removable: true;
+  platforms: readonly ProductPlatform[];
+  webBundled: boolean;
+};
+
+// 产品系列模块注册表：固定一级入口模块顺序（Coda → Work → Harness → Science），供宿主前后端读取。
+// Work 已发布的 @coda/workbench、kind: "workbench" 与 settings.workbench 保留不改。
+export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
+  work: {
+    id: "work",
+    entryLabel: "Work",
+    displayName: "Coda for Work",
+    bundleKind: "workbench",
+    settingsKey: "workbench",
+    hostVersion: workbenchHostVersion,
+    removable: true,
+    platforms: ["desktop"] as const,
+    webBundled: true,
+  },
+  harness: {
+    id: "harness",
+    entryLabel: "Harness",
+    displayName: "Coda Harness",
+    bundleKind: "harness",
+    settingsKey: "harness",
+    hostVersion: 1,
+    removable: true,
+    platforms: ["desktop"] as const,
+    webBundled: false,
+  },
+  science: {
+    id: "science",
+    entryLabel: "Science",
+    displayName: "Coda for Science",
+    bundleKind: "science",
+    settingsKey: "science",
+    hostVersion: 1,
+    removable: true,
+    platforms: ["desktop"] as const,
+    webBundled: false,
+  },
+};
+
+export const productModuleList: readonly ProductModuleMeta[] = productModuleOrder.map(id => productModules[id]);
+
+export function isProductModuleId(value: unknown): value is ProductModuleId {
+  return typeof value === "string" && (productModuleOrder as readonly string[]).includes(value);
+}
+
+export function isPrimaryEntryId(value: unknown): value is PrimaryEntryId {
+  return value === "bot" || isProductModuleId(value);
+}

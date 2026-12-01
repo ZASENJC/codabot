@@ -1,5 +1,5 @@
 <template>
-  <div class="piPage">
+  <div class="piPage" :class="{ embedded }">
     <header class="piHeader">
       <div class="headerLeft">
         <button
@@ -9,7 +9,7 @@
           :title="exitLabel"
           @click="emit('exit')">
           <icon-arrow-left :size="16" aria-hidden="true" />
-          <span>{{ embedded ? "返回工作台" : "退出 Coda Bot Work" }}</span>
+          <span>{{ embedded ? "返回工作台" : "退出 Harness" }}</span>
         </button>
       </div>
       <div class="headerRight">
@@ -107,7 +107,7 @@ const currentDirectory = ref(
     ? (props.projectDirectory ?? workspaceStore.project?.directory ?? "")
     : (workspaceStore.project?.directory ?? projectList.value[0]?.directory ?? ""),
 );
-const exitLabel = computed(() => props.embedded ? "返回 Coda Bot 工作台" : "退出 Coda Bot Work 回到首页");
+const exitLabel = computed(() => props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness");
 const currentProjectName = computed(() => {
   const dir = currentDirectory.value;
   if (!dir) return "";
@@ -256,6 +256,10 @@ onMounted(() => {
         white-space: nowrap;
       }
     }
+  }
+
+  &:not(.embedded) .piBody {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
   }
 
   .piBody {

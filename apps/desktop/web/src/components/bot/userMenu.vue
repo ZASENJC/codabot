@@ -3,7 +3,7 @@
     v-if="hasDesktopUpdate"
     type="button"
     class="updateButton floatButton"
-    :class="{ noModeSwitch: !workbenchAvailable }"
+    :class="{ noModeSwitch: !hasAvailableModules }"
     :aria-label="updateButtonTitle"
     :title="updateButtonTitle"
     aria-haspopup="dialog"
@@ -13,7 +13,7 @@
   </button>
   <popoverPanel v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="userMenuPopper" panelLabel="用户菜单" @show="onMenuShow" @hide="flyout = []">
     <template #reference>
-      <button type="button" class="userButton floatButton" :class="{ noModeSwitch: !workbenchAvailable }" :aria-label="buttonLabel" :title="buttonLabel">
+      <button type="button" class="userButton floatButton" :class="{ noModeSwitch: !hasAvailableModules }" :aria-label="buttonLabel" :title="buttonLabel">
         <img v-if="showCustomAvatar" class="userAvatarImg" :src="avatarUrl!" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
         <span v-else-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
@@ -119,7 +119,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref } from "vue";
 import axios from "axios";
-import { appMode, workbenchAvailable } from "@/lib/appMode";
+import { appMode, hasAvailableModules } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import {
   IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconCloudDownload, IconDevices, IconExternalLink, IconFileText, IconGauge,
