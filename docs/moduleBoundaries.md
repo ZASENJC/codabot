@@ -44,7 +44,7 @@
 
 ## 独立 Harness 模块
 
-> 本节描述的是产品系列中 **Coda Harness** 的现状。文中的“Coda Bot Work”、工作区顶部的「Work」覆盖层都是改名前的叫法，实际指 Harness；拆包与改名计划见 [`productFamily.md`](./productFamily.md) 第 6–7 节。
+> 本节描述的是产品系列中 **Coda Harness** 的现状。文中的“Coda Bot Work”、工作区顶部的「Work」覆盖层都是改名前的叫法，实际指 Harness；拆包与改名计划见 [`productFamily.md`](./productFamily.md) 第 6–7 节。按产品系列 D11（2026-12-01），Coda Harness 不再兼容 DSH，DSH 将在 M2 删除；本节的 DSH 内容只描述删除前的现状。
 
 Coda Bot Work 支持内置的 `builtinHarness`（Coda 内置 Harness，使用 codacli 内核；旧路由 `/module/piCodingAgent` 只做跳转，转到 `/module/builtinHarness`）与运行在本机外部 harness 上的独立模块（如 DeepSeek Harness，模块 ID 仍为 `deepseekHarness` 以沿用已有数据目录与安装记录）；本地 harness 清单维护在 `packages/workbench/src/codaWork.ts`。内置 `builtinHarness` 在具备本机 Agent 能力（`hostCapabilities.agent`）时直接可用，外部模块通过可选模块宿主加载并在「设置 → 独立模块」中启用、停用或卸载。首页入口弹出本地 harness 选择器（含 `Coda 内置 Harness` 与 `DeepSeek Harness（DSH）`），确认后打开所选 harness；页面左上角或顶部可随时更换 harness。内置 `builtinHarness` 独立打开时（`packages/workbench/src/module/piAgent.vue`）直接复用宿主注入的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，可在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
 

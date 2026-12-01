@@ -460,3 +460,5 @@ M4 即 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的 N0，用户
   - `packages/workbench/readme.md`（M2）。
   - `docs/clientRefactorMap.md` 第 4、5、7、8 节；DSH 的终态条目已于本版删除。
   - `docs/cloudRuntime.md`（M7）。
+  - M2 删除 DSH 时：`docs/cloudSso.md`、`docs/newApiIntegration.md`、`docs/mediaCompatibilityLayer.md` 中把 DSH 列为网关客户端的条目，`docs/bunFreeHandoff.md` 第 18、21、23 节的 DSH 待办，`packages/dshHarness/readme.md` 随包删除。
+  - 根 `README.md` 的“产品系列”表：现状列随 M2、M5–M7 与 S0 更新。
