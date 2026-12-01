@@ -41,6 +41,12 @@ pub struct TurnError {
     pub message: String,
     pub code: Option<String>,
 }
+impl std::fmt::Display for TurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for TurnError {}
 impl TurnError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {

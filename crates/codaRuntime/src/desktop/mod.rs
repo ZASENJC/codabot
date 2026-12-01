@@ -193,6 +193,9 @@ pub fn routesWithRegistry(
 
 fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     let error = error.into();
+    if let Some(te) = error.downcast_ref::<TurnError>() {
+        return te.clone();
+    }
     let code = error
         .downcast_ref::<KernelError>()
         .map(|e| e.0)

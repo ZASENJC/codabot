@@ -23,10 +23,12 @@ pub(super) fn project(files: &ScopedFiles) -> Result<ProjectBinding> {
         let (module, init) = module.eval()?;
         init.finish::<()>()?;
         let parse: Function = module.get("parseProjectManifest")?;
-        let input = ctx.json_parse(bytes)?;
+        let input = ctx
+            .json_parse(bytes)
+            .map_err(|_| TurnError::bad("工程清单 .coda.json 不是有效的 JSON"))?;
         let value: rquickjs::Object = parse
             .call((input,))
-            .map_err(|e| anyhow::anyhow!("工程清单校验失败：{e}"))?;
+            .map_err(|_| TurnError::bad("工程清单 .coda.json 格式无效，请检查项目配置"))?;
         let site: Option<String> = value.get("siteId")?;
         let siteId = site
             .map(|site| serde_json::from_value(json!(site)))
