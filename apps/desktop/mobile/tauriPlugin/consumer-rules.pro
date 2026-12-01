@@ -8,13 +8,15 @@
 -keep class com.coda.mobile.Logger* { *; }
 -keep class com.coda.mobile.PermissionHelper* { *; }
 
-# Keep Coda Tauri mobile plugin, foreground service, payload helper, and invoke args
+# Keep Coda Tauri mobile plugin, foreground service, vault, payload helper, and invoke args
 -keep class com.coda.mobile.tauri.mobilePlugin { *; }
 -keep class com.coda.mobile.tauri.mobilePlugin$* { *; }
 -keep class com.coda.mobile.tauri.mobileService { *; }
 -keep class com.coda.mobile.tauri.mobileService$* { *; }
+-keep class com.coda.mobile.tauri.mobileVault { *; }
 -keep class com.coda.mobile.tauri.mobilePayload { *; }
 -keep class com.coda.mobile.tauri.*Args { *; }
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
 
 # Keep Tauri runtime reflection and annotations
 -keep class app.tauri.** { *; }

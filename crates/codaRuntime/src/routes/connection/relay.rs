@@ -826,7 +826,7 @@ impl RemoteClient {
             "name": name,
             "deviceId": deviceId,
             "primaryDirectory": primaryDirectory,
-            "restart": "reload",
+            "restart": self.restartValue(),
         })))
     }
 

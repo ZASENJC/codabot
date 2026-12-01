@@ -22,7 +22,7 @@
 ## 职责与边界
 
 - **内部依赖**：`@coda/ffmpeg`、`@coda/music`（及 `zod`）。
-- **使用方**：`@coda/media`、`@coda/sso-data`、`@coda/music-server`、`@coda/tools-scaffold`、`apps/desktop/server`、`apps/lite/server`、`apps/sso/server`、`apps/gateway`。
+- **使用方**：`@coda/media`、`@coda/sso-data`、`@coda/music-server`、`@coda/tools-scaffold`、`apps/lite/server`、`apps/sso/server`、`apps/gateway`。
 - **明确不做**：
   - 不管理用户身份会话、OIDC 流程、积分账本、自定义供应商本地加密存储或 S3/磁盘文件落盘。
   - 出站请求强制 `redirect: "error"`，不跟随重定向；`safeReason` 在对外错误信息中剥离 `sk-`、Bearer 令牌、API Key 与 URL。

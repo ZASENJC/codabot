@@ -70,11 +70,26 @@ pub struct DesktopHost {
     groupBus: Arc<crate::registry::groupBus::GroupBus>,
     dispatch: Arc<std::sync::OnceLock<Weak<NativeDispatch>>>,
     operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
+    mobile: Arc<std::sync::atomic::AtomicBool>,
+    userHome: Arc<std::sync::OnceLock<PathBuf>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
 }
 
 impl DesktopHost {
+    pub fn setMobile(&self, mobile: bool) {
+        self.mobile
+            .store(mobile, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn isMobile(&self) -> bool {
+        self.mobile.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn setUserHome(&self, home: PathBuf) {
+        let _ = self.userHome.set(home);
+    }
+
     /// 注入共享的原生浏览器执行器，以便临时对话关闭时同步回收对应浏览器会话。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
@@ -171,6 +186,8 @@ pub fn routesWithRegistry(
         groupBus: crate::registry::groupBus::GroupBus::new(),
         dispatch: Arc::new(std::sync::OnceLock::new()),
         operationRouter: Arc::new(std::sync::OnceLock::new()),
+        mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        userHome: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),
@@ -193,6 +210,9 @@ pub fn routesWithRegistry(
 
 fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
     let error = error.into();
+    if let Some(te) = error.downcast_ref::<TurnError>() {
+        return te.clone();
+    }
     let code = error
         .downcast_ref::<KernelError>()
         .map(|e| e.0)

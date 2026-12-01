@@ -11,7 +11,7 @@
 | 版本 | `0.0.2-dev.17`（根 `package.json`） |
 | 受控文件 | 2605 个：Rust 471 个约 20.7 万行，TypeScript 1218 个约 15.5 万行，Vue 257 个约 9.9 万行，SQL 49 个 |
 | 不计入 | 工作树里 16 个未提交改动（模型选择、`/api/ai/generate`、`askUser` 卡片、`webFetch` v2 等，属其他会话进行中的工作） |
-| 阶段 | 去 Bun 的 N0–N5-B 与客户端 Bun 清理已完成：Tauri 桌面只运行单个 Rust 宿主，已彻底删除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与 15 个工具插件 v1 Bun 入口/构建；`apps/desktop/mobile` 正由并行分支迁往 Rust 宿主 |
+| 阶段 | 去 Bun 的 N0–N5-B、N1-H/N5-C（Android 单 Rust 宿主）与客户端 Bun 清理已合入集成分支 `refactor/clientBunFree`：桌面与 Android 均切为进程内单 Rust 宿主，彻底删除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与 15 个工具插件 v1 Bun 入口/构建，Android APK 构建移除 `libbun.so` 与 `server.js`（因本机缺 Android NDK，`aarch64-linux-android` 的 `.so` C 依赖链接、Gradle APK 组装与 ARM64 真机运行待具备 NDK 的本地环境或 CI 验证） |
 
 ## 1. 全景
 
@@ -19,7 +19,7 @@
 flowchart TB
   subgraph clients["客户端（用户设备）"]
     desktop["Tauri 桌面 Coda Bot<br/>apps/desktop/shell + crates/*<br/>单 Rust 宿主"]
-    android["Android APK<br/>apps/desktop/mobile<br/>Kotlin + 本机 Bun"]
+    android["Android APK<br/>apps/desktop/mobile + crates/*<br/>单 Rust 宿主"]
     browser["浏览器<br/>线上 Web / 接力页面"]
   end
   web["统一前端 Vue 3<br/>apps/desktop/web"]
@@ -77,7 +77,7 @@ flowchart TB
 | `crates/` | 客户端 Rust 核心：`codaContracts`、`codaCore`、`codaHost`、`codaKernel`、`codaMobile`、`codaPluginHost`、`codaRuntime` |
 | `packages/` | TS 包：插件生态、领域库、服务端共享库、工作台前端包 |
 | `docs/` | 规则、设计、进度与历史记录（入口 [`docs/readme.md`](./readme.md)） |
-| `compat/ohos` | 鸿蒙 HAP 实验构建，复用 `apps/desktop/mobile/src/server.ts` |
+| `compat/ohos` | 鸿蒙 HAP 实验构建（原设计复用原 `apps/desktop/mobile/src/server.ts`，暂未跟进去 Bun） |
 | `brand/logo` | 各平台品牌图标源文件 |
 | `patches/` | `@vue-flow/core@1.48.2` 补丁 |
 | `.github/workflows/` | 桌面构建与发布（第 9 节） |
@@ -156,6 +156,7 @@ flowchart BT
 | 分区 | 模块 | 职责 |
 | --- | --- | --- |
 | 组合与入口 | `desktop`、`dispatch`、`routes`、`loopback` | `DesktopHost`、`routesWithRegistry` 组合；`NativeDispatch` 分派对话端点；`ControlRoutes` 包住全部业务路由 |
+| 移动端 | `mobile` | Android 单进程 Rust 宿主、`Platform::Phone` 纯聊天、本机回环网关与 `/api/mobile/*` |
 | 回合 | `turn`、`driver`、`events`、`steering`、`profile` | `Turns`/`SingleSessions` 持有回合；`Driver` 执行单个 C3 回合；NDJSON 事件流；插话队列；回合来源与身份 |
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
@@ -266,7 +267,7 @@ sequenceDiagram
 | --- | --- | --- |
 | Tauri 桌面 | `codaCore` 网关的静态页（`assets/web`） | 进程内 `ControlRoutes` / `NativeDispatch` |
 | 桌面连接另一台电脑（`remote=1`） | 本机网关 | `RemoteClient` 按所选执行设备转发 |
-| Android | 正在迁往 Rust 宿主（并行分支推进） | 迁往原生路由 |
+| Android | `codaRuntime::mobile::gateway` 静态页（APK `assets/payload/web`） | 进程内 `codaRuntime::mobile`（`/api/mobile/*`、`/api/connection/*` 与手机端白名单交给 `ControlRoutes`） |
 | 线上 Web | `apps/lite/server` 托管 `build/webWorkbench`（目前 302 到官网） | lite 的 `/api/cloud/*`；工程文件在浏览器本地目录 |
 | 接力（Web / 手机 → 电脑） | `apps/relay` Worker | 电脑 `RelayAgent` 出站 WebSocket 接收后交本机路由 |
 | 局域网设备互联 | 电脑 `LanTls` HTTPS | `NativeLink` 交 `ControlRoutes` |
@@ -439,8 +440,8 @@ Rust 构建要在本机调用 Bun，改下列 TS 源会改变 Rust 产物：
 | 项 | 状态 |
 | --- | --- |
 | N0–N4、N2、N3、N5-A、N5-B | 已合入：桌面只用 Tauri 与 codacli，全部回合与业务路由原生化，安装包不含 Bun（`singleRustHost/01`，macOS 安装版验证） |
-| N1-H Android 接线、N5-C Android 去 Bun 与 Windows/Linux 打包验证 | 未开工（用户要求暂缓） |
-| Bun 遗留清理 | 已彻底移除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与全部 15 个工具插件的 v1 Bun 入口/构建（`build.rs` 编译期内嵌与 C4 校验已迁入 `@coda/contracts` / `@coda/bot`，`SKILL.md` 已迁入 `codaRuntime/src/routes/mcp/skill.md`）；`apps/desktop/mobile` 正由并行分支迁往 Rust 宿主 |
+| N1-H Android 接线、N5-C Android 去 Bun 与 Windows/Linux 打包验证 | Android Rust 宿主与 APK 去 `libbun.so`/`server.js` 已合入（`crates/codaRuntime/src/mobile/` + `crates/codaMobile` + `apps/desktop/shell/src/mobile.rs`，`Platform::Phone` 纯聊天、`/api/mobile/*`、`AndroidKeyStore` AES-256-GCM 密封与旧密文迁移）；因本机缺 Android NDK，`aarch64-linux-android` `libcoda_desktop_lib.so` C 依赖链接、Gradle APK 组装与 ARM64 真机运行待具备 NDK 的本地环境或 CI 验证；Windows/Linux 打包与真机验证待后续安排 |
+| Bun 遗留清理 | 已彻底移除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与全部 15 个工具插件的 v1 Bun 入口/构建（`build.rs` 编译期内嵌与 C4 校验已迁入 `@coda/contracts` / `@coda/bot`，`SKILL.md` 已迁入 `codaRuntime/src/routes/mcp/skill.md`）；Android 端 `apps/desktop/mobile` 已移除 `src/server.ts` 及 `@coda/server` / `@coda/server-kit` 依赖并切至进程内单 Rust 宿主 |
 | 产品系列路线 | M1 一级入口、M2 拆 Harness 并删除 DSH、M5 CLI 分发、M6 独立 App、M7 Work 退出线上 Web（[`productFamily.md`](./productFamily.md) 第 7 节） |
 | 发版前待办 | 最新安装版手测结论、连接批 P2、正式发版流程（[`bunFreeHandoff.md`](./bunFreeHandoff.md) 第 1 节） |
 | 最近完成 | 音乐直连来源（网关私有桶中继、伪立体声预处理修复）、Work 背景透出修复、产品系列文档第三版统一 |

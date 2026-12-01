@@ -143,6 +143,7 @@ async function disconnectRemote() {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || "切回本机失败，请重试");
   if (body.restart === "mobile") window.location.href = "coda://restart";
+  else if (body.restart === "reload") window.location.replace("/?mobile=1");
 }
 
 function formatStartupLogs(error: unknown) {

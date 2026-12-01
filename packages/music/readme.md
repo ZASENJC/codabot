@@ -19,7 +19,7 @@
 ## 职责与边界
 
 - **内部依赖**：仅依赖 `zod`，不依赖任何 `@coda/*` 包。
-- **使用方**：`apps/gateway`、`apps/sso/server`、`apps/desktop/server`、`apps/lite/server`、`packages/musicServer`、`packages/media`、`packages/providers`、`packages/ssoData`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/tools/mediaGeneration`。
+- **使用方**：`apps/gateway`、`apps/sso/server`、`apps/lite/server`、`packages/musicServer`、`packages/media`、`packages/providers`、`packages/ssoData`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/tools/mediaGeneration`。
 - **模型别名**：AITREEZ 目录中的 `music-*-3-aitreez` 仅在对应 `music-*-3` 已登记时复用其操作、参数和固定版本；能力声明与请求始终保留完整模型 ID。其他未知别名不推断能力。桌面音乐列表、Coda 生成前选模型和司凤化筛选共用这份登记。
 - **明确不做**：
   - 不发起网络请求、不直接读写文件系统，也不依赖浏览器或 Node/Bun 专属全局对象。
