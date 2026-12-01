@@ -22,7 +22,7 @@
 
 ## 模块边界
 
-- **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/server](../server/readme.md)、[apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 工作台前端运行；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主做内核预检。
+- **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 通过 Rust 宿主网关托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 工作台前端运行；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主及 `codaRuntime` 构建期内嵌做内核预检。
 - **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`、`@coda/workbench`（工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。
 - **明确不做**：不直接接触 S3 或持有上游站点 Key；桌面端 OIDC 令牌与离线自定义供应商明文 Key 不进入页面或 `localStorage`；不为单端维护分裂的前端代码分支。
 
@@ -37,7 +37,7 @@
 - `bun run preview`：执行 `vite preview` 预览构建产物
 - `bun run typecheck`：运行 `vue-tsc` 进行类型检查
 
-根 `bun run dev:web` 单独启动 Vite；开发完整桌面端使用 `bun run dev`，同时启动 Tauri、源码 Bun sidecar 与 Vite。只构建桌面前端用 `bun run --cwd apps/desktop/web build`。线上工作台沿用 `bun run dev:webWorkbench` 与 `bun run build:webWorkbench`。
+根 `bun run dev:web` 单独启动 Vite；开发完整桌面端使用 `bun run dev`，同时启动 Tauri Rust 宿主与 Vite。只构建桌面前端用 `bun run --cwd apps/desktop/web build`。线上工作台沿用 `bun run dev:webWorkbench` 与 `bun run build:webWorkbench`。
 
 ## 关键约定
 

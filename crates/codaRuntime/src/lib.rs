@@ -18,6 +18,7 @@ pub mod files;
 pub mod history;
 pub mod interactions;
 pub mod memory;
+pub mod mobile;
 pub mod model;
 pub mod policy;
 pub mod profile;

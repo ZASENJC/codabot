@@ -202,11 +202,11 @@ jobs:
           if (!$env:ANDROID_HOME -or !(Test-Path -LiteralPath $env:ANDROID_HOME -PathType Container)) { throw '找不到运行器 Android SDK 目录' }
           "JAVA_HOME=$env:JAVA_HOME_17_X64" >> $env:GITHUB_ENV
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
-      - name: 准备 Rust WASM 工具链
+      - name: 准备 Rust WASM 与 Android 工具链
         if: matrix.target != 'linuxX64'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown,aarch64-linux-android
       - name: 安装 wasm-bindgen CLI
         if: matrix.target != 'linuxX64'
         run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
@@ -253,7 +253,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/app:ro" -w /app "oven/bun:$(bun -e 'console.log(Bun.version)')" \
             bash apps/desktop/shell/scripts/linuxSmoke.sh "$appVersion"
-      - name: 准备 Android Bun 与构建依赖
+      - name: 准备 Android 构建依赖
         if: matrix.target == 'androidArm64'
         shell: pwsh
         run: bun run --cwd apps/desktop/mobile setup

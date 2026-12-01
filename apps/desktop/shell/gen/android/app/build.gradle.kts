@@ -1,4 +1,42 @@
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+abstract class RustlsVerifierVersion : ValueSource<String, RustlsVerifierVersion.Params> {
+  interface Params : ValueSourceParameters {
+    val lockFile: RegularFileProperty
+  }
+
+  override fun obtain(): String {
+    val crateName = "rustls-platform-verifier-android"
+    val version = parameters.lockFile.get().asFile.readLines().let { lines ->
+      val nameIdx = lines.indexOfFirst { it.trim() == "name = \"$crateName\"" }
+      if (nameIdx < 0) {
+        null
+      } else {
+        lines.drop(nameIdx + 1)
+          .firstOrNull { it.trimStart().startsWith("version = ") }
+          ?.substringAfter('"', "")
+          ?.substringBefore('"', "")
+          ?.takeIf { it.isNotEmpty() }
+      }
+    }
+    return version ?: throw GradleException("$crateName not found in Cargo.lock")
+  }
+}
+
+val rustlsPlatformVerifierVersion = providers.of(RustlsVerifierVersion::class.java) {
+  parameters.lockFile.set(layout.projectDirectory.file("../../../../../Cargo.lock"))
+}
+
+configurations.configureEach {
+  resolutionStrategy.eachDependency {
+    if (requested.group == "org.rustls" && requested.name == "rustls-platform-verifier") {
+      useVersion(rustlsPlatformVerifierVersion.get())
+      because("native component version must match rustls-platform-verifier-android in Cargo.lock")
+    }
+  }
+}
 
 plugins {
   id("com.android.application")
@@ -126,10 +164,22 @@ dependencies {
   implementation(project(":tauri-android"))
   implementation(project(":tauri-plugin-opener"))
   implementation(project(":coda-mobile-plugin"))
+  implementation("org.rustls:rustls-platform-verifier")
   implementation("androidx.appcompat:appcompat:1.7.0")
   implementation("androidx.core:core-ktx:1.15.0")
   implementation("androidx.activity:activity-ktx:1.9.3")
   implementation("androidx.lifecycle:lifecycle-process:2.8.7")
   implementation("androidx.webkit:webkit:1.12.1")
   implementation("com.google.android.material:material:1.12.0")
+}
+
+tasks.register("prepareDependencies") {
+  doLast {
+    androidComponents.sdkComponents.bootClasspath.get()
+    configurations.getByName("debugCompileClasspath").files
+    configurations.getByName("debugRuntimeClasspath").files
+    configurations.getByName("releaseCompileClasspath").files
+    configurations.getByName("releaseRuntimeClasspath").files
+    configurations.matching { it.isCanBeResolved && it.name.contains("kotlin", ignoreCase = true) }.forEach { it.files }
+  }
 }

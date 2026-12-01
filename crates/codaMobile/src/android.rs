@@ -1,8 +1,8 @@
-//! Tauri Android plugin bridge for the foreground Bun service and native hooks.
+//! Tauri Android plugin bridge for the foreground Rust host service and native hooks.
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use crate::protocol::{
-    BunSnapshot, BunStateEvent, HapticArgs, HapticKind, MobileError, SaveExportRequest,
+    HapticArgs, HapticKind, HostSnapshot, HostStateEvent, MobileError, SaveExportRequest,
     SaveExportResult, SystemBarsArgs, androidClass, androidPackage, pluginName, probeUrl,
     validateLoopbackOrigin, validateSaveExport, validateSnapshot,
 };
@@ -23,15 +23,15 @@ struct RegisterListenerArgs {
 pub struct MobileHandle<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> MobileHandle<R> {
-    pub fn listenBunState<F>(&self, onEvent: F) -> Result<(), MobileError>
+    pub fn listenHostState<F>(&self, onEvent: F) -> Result<(), MobileError>
     where
-        F: Fn(BunStateEvent) + Send + Sync + 'static,
+        F: Fn(HostStateEvent) + Send + Sync + 'static,
     {
         let channel = Channel::new(move |body: InvokeResponseBody| {
             let parsed = match body {
-                InvokeResponseBody::Json(raw) => serde_json::from_str::<BunStateEvent>(&raw).ok(),
+                InvokeResponseBody::Json(raw) => serde_json::from_str::<HostStateEvent>(&raw).ok(),
                 InvokeResponseBody::Raw(bytes) => {
-                    serde_json::from_slice::<BunStateEvent>(&bytes).ok()
+                    serde_json::from_slice::<HostStateEvent>(&bytes).ok()
                 }
             };
             if let Some(event) = parsed {
@@ -43,7 +43,7 @@ impl<R: Runtime> MobileHandle<R> {
             .run_mobile_plugin::<serde_json::Value>(
                 "registerListener",
                 RegisterListenerArgs {
-                    event: "bunState",
+                    event: "hostState",
                     handler: channel,
                 },
             )
@@ -51,16 +51,16 @@ impl<R: Runtime> MobileHandle<R> {
             .map_err(|error| MobileError::Plugin(error.to_string()))
     }
 
-    pub fn snapshot(&self) -> Result<BunSnapshot, MobileError> {
-        let raw: BunSnapshot = self
+    pub fn snapshot(&self) -> Result<HostSnapshot, MobileError> {
+        let raw: HostSnapshot = self
             .0
             .run_mobile_plugin("snapshot", ())
             .map_err(|error| MobileError::Plugin(error.to_string()))?;
         validateSnapshot(raw)
     }
 
-    pub async fn snapshotAsync(&self) -> Result<BunSnapshot, MobileError> {
-        let raw: BunSnapshot = self
+    pub async fn snapshotAsync(&self) -> Result<HostSnapshot, MobileError> {
+        let raw: HostSnapshot = self
             .0
             .run_mobile_plugin_async("snapshot", ())
             .await

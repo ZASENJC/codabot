@@ -1,6 +1,6 @@
 import { isMobile } from "./platform";
 
-// 安卓触感反馈：原生壳注入 window.codaNative.haptic（apps/desktop/mobile/native/src/mobileActivity.kt），
+// 安卓触感反馈：原生壳注入 window.codaNative.haptic（apps/desktop/mobile/tauriPlugin/src/main/kotlin/com/coda/mobile/tauri/mobilePlugin.kt），
 // 遵循系统“触摸反馈”开关；浏览器与桌面没有这个桥接，调用直接忽略。系统返回由原生自行反馈。
 type HapticKind = "tap" | "back" | "long";
 const bridge = isMobile ? (window as Window & { codaNative?: { haptic?: (kind: HapticKind) => void } }).codaNative : undefined;
