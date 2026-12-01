@@ -81,9 +81,8 @@ pub(crate) fn run() {
         }
         RunEvent::Exit => {
             app.state::<window::splash::Splash>().cancel_now(app);
-            let pid = app.state::<child::Backend>().pid();
-            if pid != 0 {
-                eprintln!("桌面服務在退出確認前結束：PID {pid}");
+            if app.state::<child::Backend>().isRunning() {
+                eprintln!("桌面宿主在退出确认前结束");
             }
         }
         _ => (),

@@ -1,8 +1,6 @@
 import { $ } from "bun";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "@coda/file";
 import { resolve } from "node:path";
-import copyDocumentPackages from "../../server/scripts/copyDocumentPackages";
-import copyImageRuntime from "../../server/scripts/copyImageRuntime";
 import stage from "./stage";
 
 const projectDir = resolve(import.meta.dir, "../../../..");
@@ -74,23 +72,30 @@ if (isLinux) {
   for (const group of ["nodes", "tools", "ext", "teams"]) {
     const groupDir = resolve(projectDir, "packages", group);
     const outputDirectory = group === "teams" ? "agents" : group;
-    rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
-    if (group === "tools") rmSync(resolve(projectDir, "build/toolsV2"), { recursive: true, force: true });
+    if (group === "tools") {
+      rmSync(resolve(projectDir, "build/toolsV2"), { recursive: true, force: true });
+    } else {
+      rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
+    }
     for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !existsSync(resolve(groupDir, entry.name, "package.json"))) continue;
-      await $`${process.execPath} run build`
-        .cwd(resolve(groupDir, entry.name))
-        .env({ ...process.env, NODE_ENV: "production" });
       if (group === "tools") {
         await $`${process.execPath} run build:v2`
+          .cwd(resolve(groupDir, entry.name))
+          .env({ ...process.env, NODE_ENV: "production" });
+      } else {
+        await $`${process.execPath} run build`
           .cwd(resolve(groupDir, entry.name))
           .env({ ...process.env, NODE_ENV: "production" });
       }
     }
   }
 } else {
+  rmSync(resolve(projectDir, "build/toolsV2"), { recursive: true, force: true });
+  await $`${process.execPath} run --filter './packages/tools/*' build:v2`
+    .cwd(projectDir)
+    .env({ ...process.env, NODE_ENV: "production" });
   for (const script of [
-    "build:tools",
     "build:nodes",
     "build:ext",
     "build:teams",
@@ -101,7 +106,4 @@ if (isLinux) {
 // DSH 后端已常驻 Rust 宿主，桌面端不再构建或打入旧版 deepseekHarness.module.js。
 rmSync(resolve(projectDir, "build/modules/deepseekHarness.module.js"), { force: true });
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
-await $`${process.execPath} run --cwd packages/mcp build`.cwd(projectDir);
-await copyImageRuntime(resolve(projectDir, "build/desktop"), resolve(projectDir, "build/desktop/photon"));
-await copyDocumentPackages(resolve(projectDir, "build/desktop/node_modules"));
 await stage(projectDir);

@@ -49,7 +49,6 @@ type Runs = Arc<Mutex<HashMap<(PathBuf, String), Weak<Execution>>>>;
 #[derive(Clone)]
 pub(crate) struct OperationRouter {
     pub control: Arc<crate::routes::ControlRoutes>,
-    pub upstream: Arc<std::sync::OnceLock<coda_core::gateway::GatewayUpstream>>,
 }
 
 #[derive(Clone)]
@@ -82,15 +81,9 @@ impl DesktopHost {
         let _ = self.browser.set(browser);
     }
 
-    /// 注入控制路由与受控上游，供原生 `appOperation` 对已原生路由零 HTTP 直调、对未启开关路由走受控回环转发。
-    pub fn setOperationRouter(
-        &self,
-        control: Arc<crate::routes::ControlRoutes>,
-        upstream: Arc<std::sync::OnceLock<coda_core::gateway::GatewayUpstream>>,
-    ) {
-        let _ = self
-            .operationRouter
-            .set(OperationRouter { control, upstream });
+    /// 注入控制路由，供原生 `appOperation` 进程内零 HTTP 直调全部 40 项应用操作。
+    pub fn setOperationRouter(&self, control: Arc<crate::routes::ControlRoutes>) {
+        let _ = self.operationRouter.set(OperationRouter { control });
     }
 
     pub(crate) fn operationRouter(&self) -> Option<OperationRouter> {

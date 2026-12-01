@@ -97,7 +97,7 @@ pub(crate) fn accountFail(error: DesktopAccountError) -> Fail {
     }
 }
 
-/// 桌面宿主侧默认开启司凤功能（对齐 `apps/desktop/shell/src/sidecar.ts` 的 `CODA_SIFENG_ENABLED ??= "1"`）。
+/// 桌面宿主侧默认开启司凤功能（未显式设置 `CODA_SIFENG_ENABLED` 时默认启用）。
 pub(super) fn sifengEnabled() -> bool {
     match std::env::var("CODA_SIFENG_ENABLED") {
         Ok(value) => value == "1",

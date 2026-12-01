@@ -68,7 +68,6 @@ impl From<serde_json::Error> for Fault {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Op {
-    Mode,
     Check,
     Download,
     Verify,
@@ -225,22 +224,6 @@ impl Updater {
             }
         }
     }
-    pub fn backend_failed(&self, app: &AppHandle) {
-        app.state::<crate::window::splash::Splash>().cancel_now(app);
-        let mut active = self.handoff.lock().unwrap();
-        if let Some(entry) = active.as_mut()
-            && !self.cancel(app, &mut entry.handoff)
-        {
-            return;
-        }
-        active.take();
-        drop(active);
-        if self.is_recovering() {
-            self.recovered(app, false);
-        } else {
-            self.stop_before_exit(app, 1);
-        }
-    }
     pub fn recovered(&self, app: &AppHandle, ok: bool) {
         if !self.recovering.swap(false, Ordering::SeqCst) {
             return;
@@ -370,13 +353,6 @@ impl Updater {
         hooks: PerformHooks,
     ) -> Result<Value, Fault> {
         let available = !cfg!(debug_assertions) && self.helper.is_file();
-        if matches!(op, Op::Mode) {
-            return if available {
-                Ok(serde_json::from_slice(&output(&self.helper, &["mode"])?)?)
-            } else {
-                Ok(json!({"manualUpdate":true,"unavailable":true}))
-            };
-        }
         if !available {
             return Err(Fault::local("開發版或缺少受信任的更新助手"));
         }
@@ -423,16 +399,11 @@ impl Updater {
                 });
                 let stdout = child.stdout.take().unwrap();
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                        if let Some(ref progress) = hooks.on_progress {
-                            if let Some(parsed) = parse_progress(&event) {
-                                progress(parsed);
-                            }
-                        } else {
-                            let _ = app
-                                .state::<Backend>()
-                                .send(json!({"type":"progress","event":event}));
-                        }
+                    if let Ok(event) = serde_json::from_str::<Value>(&line)
+                        && let Some(ref progress) = hooks.on_progress
+                        && let Some(parsed) = parse_progress(&event)
+                    {
+                        progress(parsed);
                     }
                 }
                 let status = child.wait()?;
@@ -477,23 +448,11 @@ impl Updater {
                     });
                 }
             }
-            _ => unreachable!(),
+            Op::Check => unreachable!(),
         }
         Ok(json!(target))
     }
-    pub fn request(app: &AppHandle, id: String, op: Op, base: String, sha: String) {
-        let app = app.clone();
-        thread::spawn(move || {
-            let result = app
-                .state::<Self>()
-                .perform_with(&app, &id, op, &base, &sha, PerformHooks::default());
-            let frame = match result {
-                Ok(value) => json!({"type":"reply","id":id,"value":value}),
-                Err(error) => json!({"type":"reply","id":id,"error":error}),
-            };
-            let _ = app.state::<Backend>().send(frame);
-        });
-    }
+
     pub fn responded(app: &AppHandle, id: &str, ok: bool) {
         let state = app.state::<Self>();
         let mut active = state.handoff.lock().unwrap();
@@ -504,8 +463,8 @@ impl Updater {
             return;
         }
         if ok && entry.handoff.can_exit(app).is_ok() {
-            // HTTP 已 flush；Bun 必須成功收妥 scheduler、connection/MCP 及瀏覽器並退出。
-            // 這一步前不送 commit：即使主程序此刻崩潰，worker 收到 EOF 也不能交換。
+            // HTTP 已 flush；单 Rust 宿主排空并释放所有原生资源（网关、回合、DSH、MCP、浏览器、插件、TLS/接力、租约）。
+            // 这一步前不送 commit：即使主进程此刻崩溃，worker 收到 EOF 也不能交换。
             let backend = app.state::<Backend>();
             let stopped = backend.stop();
             let drained = stopped.is_ok();
@@ -514,7 +473,7 @@ impl Updater {
                     if normal {
                         entry.handoff.can_exit(app)
                     } else {
-                        Err(io::Error::other("Bun 未正常退出"))
+                        Err(io::Error::other("桌面宿主未正常排空"))
                     }
                 })
                 .and_then(|_| entry.handoff.commit())
@@ -530,12 +489,6 @@ impl Updater {
                 if let Some(cb) = failed {
                     cb();
                 }
-                if !drained && backend.resume_live() {
-                    // 終端群未清空時尚未關閉 Bun stdin，也未停閘道等服務；只需恢復接單。
-                    let _ = backend.send(json!({"type":"handoffFailed"}));
-                    state.reserved.store(false, Ordering::SeqCst);
-                    return;
-                }
                 app.state::<crate::window::Navigation>().clear_port();
                 state.recovering.store(true, Ordering::SeqCst);
                 if drained
@@ -543,12 +496,12 @@ impl Updater {
                         .and_then(|layout| backend.start(app, layout))
                         .is_ok()
                 {
-                    // 舊代和後代均已退出，但未授權換包。恢復同一安裝。
-                    let pid = backend.pid();
+                    // 原生资源已排空但未授权换包：重新启动同一安装并限时等待页面就绪。
+                    let generation = backend.generation();
                     let app = app.clone();
                     thread::spawn(move || {
                         thread::sleep(Duration::from_secs(40));
-                        if app.state::<Backend>().pid() == pid {
+                        if app.state::<Backend>().generation() == generation {
                             app.state::<Updater>().recovered(&app, false);
                         }
                     });
@@ -557,7 +510,7 @@ impl Updater {
                 state.recovered(app, false);
                 return;
             }
-            // 收到 armed 後繼續持有 worker 私有 stdin，直到原 GUI 程序退出。
+            // 收到 armed 后继续持有 worker 私有 stdin，直到原 GUI 进程退出。
             entry.id.clear();
             state.reserved.store(false, Ordering::SeqCst);
             drop(active);
@@ -574,7 +527,6 @@ impl Updater {
             if let Some(cb) = failed {
                 cb();
             }
-            let _ = backend.send(json!({"type":"handoffFailed"}));
         }
     }
 }

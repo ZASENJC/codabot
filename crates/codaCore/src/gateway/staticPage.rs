@@ -6,33 +6,6 @@ use std::path::PathBuf;
 
 pub(super) struct Page {
     pub root: PathBuf,
-    pub ready: std::sync::Arc<dyn Fn(bool) + Send + Sync>,
-}
-impl Page {
-    pub async fn ready(&self, req: axum::extract::Request) -> Response {
-        if req
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("application/json"))
-        {
-            return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-        }
-        #[derive(serde::Deserialize)]
-        struct Ready {
-            #[serde(default)]
-            failed: bool,
-        }
-        let Ok(bytes) = axum::body::to_bytes(req.into_body(), 4096).await else {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-        };
-        let Ok(value) = serde_json::from_slice::<Ready>(&bytes) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        (self.ready)(value.failed);
-        StatusCode::NO_CONTENT.into_response()
-    }
 }
 
 // Only the desktop build's public files may be served when its development/legacy server is absent.

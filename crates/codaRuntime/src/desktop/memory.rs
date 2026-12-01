@@ -1,26 +1,19 @@
 use crate::{
-    memory::{MemoryContext, MemoryExtraction, MemoryStore, control::Command},
+    memory::{MemoryContext, MemoryExtraction, MemoryStore},
     model::BoundModel,
     policy::{BotPolicy, PolicyInput, PolicyOutput},
 };
 use anyhow::{Result, bail};
-use axum::{
-    Json, Router,
-    body::to_bytes,
-    extract::{Request, State},
-    http::StatusCode,
-    routing::post,
-};
 use coda_kernel::embedded::{
     Block, CancellationToken, Content, Message, ModelRequest, ModelSettings, ModelTransport,
     RequestPurpose,
 };
 use coda_plugin_host::Cancellation;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{path::Path, sync::Arc, time::Duration};
 use uuid::Uuid;
 
-/// 在启动第一个 sidecar 前调用。此后每一代 Bun 仅持有该代 vault 的访问权。
+/// 在启动宿主前打开记忆库并应用初始设置。
 pub fn open(data: &Path) -> Result<Arc<MemoryStore>> {
     let store = MemoryStore::openAfterDrain(data, || Ok(()))?;
     let settings = super::readJson(data, "settings.json")?;
@@ -30,51 +23,6 @@ pub fn open(data: &Path) -> Result<Arc<MemoryStore>> {
         prefs["embeddingModelId"].as_str(),
     )?;
     Ok(Arc::new(store))
-}
-
-pub fn router(store: Arc<MemoryStore>, token: String) -> Router {
-    Router::new()
-        .route("/_control/memory", post(handle))
-        .with_state((store, Arc::<str>::from(token)))
-}
-
-async fn handle(
-    State((store, token)): State<(Arc<MemoryStore>, Arc<str>)>,
-    request: Request,
-) -> (StatusCode, Json<Value>) {
-    let candidate = request
-        .headers()
-        .get("x-coda-vault-proxy-token")
-        .map(|h| h.as_bytes())
-        .unwrap_or_default();
-    let valid = candidate.len() == token.len()
-        && candidate
-            .iter()
-            .zip(token.as_bytes())
-            .fold(0u8, |d, (x, y)| d | (x ^ y))
-            == 0;
-    if !valid {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"ok":false})));
-    }
-    let Ok(bytes) = to_bytes(request.into_body(), 64 * 1024 * 1024).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"ok":false})));
-    };
-    let Ok(command) = serde_json::from_slice::<Command>(&bytes) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok":false,"message":"记忆请求无效"})),
-        );
-    };
-    match tokio::task::spawn_blocking(move || store.control(command)).await {
-        Ok(Ok(value)) => (StatusCode::OK, Json(json!({"ok":true,"value":value}))),
-        Ok(Err(error)) => (
-            StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            Json(
-                json!({"ok":false,"message":if error.status>=500 {"服务暂时不可用，请稍后再试"} else {&error.message}}),
-            ),
-        ),
-        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"ok":false}))),
-    }
 }
 
 /// 压缩成功时先抓取快照。后台整理失败不影响已保存的摘要或当前回合。

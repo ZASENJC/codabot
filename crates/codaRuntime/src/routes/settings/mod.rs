@@ -14,21 +14,16 @@ mod zod;
 
 pub use store::{MutateOp, SettingsStore, StoreError};
 
-use super::{BackendError, Caller, Control, Fail, RelayControlToken, Reply, guard};
+use super::{Caller, Control, Fail, Reply, guard};
 use crate::{
     approval::redactSecrets,
     dispatch::{LocaleService, RequestSource},
     tools::trimJs,
     turn::TurnError,
 };
-use async_trait::async_trait;
 use axum::http::StatusCode;
-use coda_core::gateway::GatewayUpstream;
 use serde_json::{Map, Value, json};
-use std::{
-    sync::{Arc, LazyLock, OnceLock},
-    time::Duration,
-};
+use std::sync::LazyLock;
 
 static defaultWorkPrompt: LazyLock<String> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/workPrompt.json")))
@@ -60,92 +55,6 @@ impl Op {
                 | Self::PersonalizationClearMemories
                 | Self::PersonalizationEmbeddingModels
         )
-    }
-}
-
-/// 过渡期通知 Bun 重载 MCP 运行时与后台补齐记忆向量的窄适配。
-#[async_trait]
-pub trait SettingsBackend: Send + Sync {
-    async fn reloadMcp(&self, language: &str) -> Result<(), BackendError>;
-    async fn indexMemories(&self, language: &str) -> Result<(), BackendError>;
-    async fn reloadA2a(&self, language: &str) -> Result<(), BackendError>;
-}
-
-/// ACT: 经 Bun 的私有回环入口（`/_control/native/settings/*`）重载 Bun 侧 MCP 服务并触发后台记忆向量补齐。
-/// 与 `BunRelay` 共用外壳每代随机生成、经启动握手交付的专用令牌；Bun 未运行时静默跳过，不阻断断 Bun 场景。
-/// N4-E/N5 把 MCP 与嵌入客户端完全收进 Rust 后删除。
-pub struct BunSettings {
-    upstream: Arc<OnceLock<GatewayUpstream>>,
-    control: RelayControlToken,
-    client: reqwest::Client,
-}
-
-impl BunSettings {
-    pub fn new(
-        upstream: Arc<OnceLock<GatewayUpstream>>,
-        control: RelayControlToken,
-    ) -> anyhow::Result<Self> {
-        Ok(Self {
-            upstream,
-            control,
-            client: crate::loopback::clientBuilder()?
-                .timeout(Duration::from_secs(30))
-                .build()?,
-        })
-    }
-
-    async fn call(&self, op: &str, language: &str) -> Result<(), BackendError> {
-        let Some((port, token)) = self.upstream.get().and_then(GatewayUpstream::endpoint) else {
-            return Ok(());
-        };
-        let unavailable = || BackendError {
-            status: 503,
-            message: "服务暂时不可用，请稍后再试".into(),
-            code: None,
-        };
-        let control = self.control.read().clone().ok_or_else(unavailable)?;
-        let mut request = self
-            .client
-            .post(format!(
-                "http://127.0.0.1:{port}/_control/native/settings/{op}"
-            ))
-            .header("content-type", "application/json")
-            .header("accept-language", language)
-            .header("x-coda-relay-control", control.as_str())
-            .body("{}");
-        if let Some(token) = token {
-            request = request.header("x-coda-internal-auth", token);
-        }
-        let response = request.send().await.map_err(|_| unavailable())?;
-        if !response.status().is_success() {
-            return Err(unavailable());
-        }
-        let bytes = response.bytes().await.map_err(|_| unavailable())?;
-        let envelope: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        if envelope["ok"] == Value::Bool(true) {
-            return Ok(());
-        }
-        Err(BackendError {
-            status: envelope["status"].as_u64().map_or(503, |s| s as u16),
-            message: envelope["message"]
-                .as_str()
-                .unwrap_or("服务暂时不可用，请稍后再试")
-                .to_owned(),
-            code: envelope["code"].as_str().map(str::to_owned),
-        })
-    }
-}
-
-#[async_trait]
-impl SettingsBackend for BunSettings {
-    async fn reloadMcp(&self, language: &str) -> Result<(), BackendError> {
-        self.call("reloadMcp", language).await
-    }
-    async fn indexMemories(&self, language: &str) -> Result<(), BackendError> {
-        self.call("indexMemories", language).await
-    }
-    async fn reloadA2a(&self, language: &str) -> Result<(), BackendError> {
-        self.call("reloadA2a", language).await
     }
 }
 
@@ -324,27 +233,6 @@ async fn saveSettings(
             }
             .into()
         })?;
-    }
-    // 桌面已由原生 McpHost 与 McpClients 完成对账时，不再经 Bun 回调 reloadMcp。
-    if control.mcpServer.is_none() || control.mcpClients.is_none() {
-        control
-            .settingsBackend
-            .reloadMcp(&caller.language)
-            .await
-            .map_err(|e| -> Fail {
-                let status =
-                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-                TurnError {
-                    status,
-                    message: if status.is_server_error() && e.message.is_empty() {
-                        "服务暂时不可用，请稍后再试".into()
-                    } else {
-                        e.message
-                    },
-                    code: e.code,
-                }
-                .into()
-            })?;
     }
 
     Ok((json!({ "nodeMenu": nodeMenu }), "设置已保存"))

@@ -15,9 +15,11 @@
 //! A2A 凭证只存 OS 钥匙串（`coda_core::credentials::Vault::a2a`），响应绝不回传明文。
 #![allow(non_snake_case, non_upper_case_globals)]
 mod a2a;
+pub(crate) mod a2aServer;
 mod remoteClient;
 
 pub use a2a::verifyIncomingA2aBearer;
+pub use a2aServer::A2aServer;
 pub(crate) use remoteClient::runRemoteTeam;
 
 use super::{

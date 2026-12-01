@@ -1,10 +1,6 @@
 #![allow(non_snake_case, non_upper_case_globals)]
-use crate::{
-    child::Backend,
-    navigation::{NavigationPolicy, loopback_url},
-};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use crate::navigation::{NavigationPolicy, loopback_url};
+use serde_json::Value;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -78,8 +74,6 @@ impl Navigation {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
     Navigate {
         port: u16,
@@ -89,21 +83,6 @@ pub enum Event {
     },
     Ready {
         failed: bool,
-    },
-    Activate,
-    Update {
-        id: String,
-        op: crate::update::Op,
-        base: String,
-        sha: String,
-    },
-    ApplyResponse {
-        id: String,
-        ok: bool,
-    },
-    Dispatch {
-        action: String,
-        detail: Value,
     },
 }
 
@@ -256,7 +235,6 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                             let nav = window.state::<Navigation>();
                             nav.protocolReady.store(false, Ordering::Release);
                             nav.policy.mark_loading();
-                            let _ = window.state::<Backend>().send(json!({"type":"loading"}));
                         }
                     })
                     .on_navigation(move |url| {
@@ -355,17 +333,6 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
             } else {
                 println!("桌面頁面已就緒");
             }
-        }
-        Event::Activate => activate(app),
-        Event::Update { id, op, base, sha } => {
-            crate::update::Updater::request(app, id, op, base, sha)
-        }
-        Event::ApplyResponse { id, ok } => {
-            let app = app.clone();
-            std::thread::spawn(move || crate::update::Updater::responded(&app, &id, ok));
-        }
-        Event::Dispatch { action, detail } => {
-            sendProtocolEvent(app, &action, &detail)?;
         }
         Event::Navigate { .. } => {
             return Err(tauri::Error::Io(std::io::Error::other("桌面連線缺少端口")));

@@ -9,7 +9,7 @@ import { currentRepo, gh, git, listReleases, targetNames, targets, type ReleaseI
 
 const zhMarker = "<!-- lang:zh -->";
 export const pendingMarker = "<!-- notes:pending -->";
-const manualReinstallMarker = "<!-- notice:manualReinstall -->";
+export const manualReinstallMarker = "<!-- notice:manualReinstall -->";
 const manualReinstallEn = "> **Upgrade Notice:** This release switches to the new native desktop architecture and cannot be installed via in-app auto-update from earlier versions. Please download the full installer and overwrite-install once; automatic updates will work normally for future releases.";
 const manualReinstallZh = "> **升级说明：** 本版本已切换为全新原生桌面架构，旧版本无法通过应用内自动更新升级。请前往下载页手动下载完整安装包覆盖重装一次，重装后后续版本恢复自动更新。";
 const issueTitle = "发布说明未生成中英文版本";
@@ -113,7 +113,7 @@ async function translate(sections: Sections): Promise<{ en: Sections; zh: Sectio
   }
 }
 
-export type ReleaseNotes = { body: string; complete: boolean; reason?: string };
+export type ReleaseNotes = { body: string; bodyWithoutNotice: string; complete: boolean; reason?: string };
 
 // 生成说明，不抛出 DeepSeek 的错误：说明写不成也不阻塞发布。
 export async function writeNotes(options: { repo: string; version: string; commit: string; selected: TargetName[]; buildMarker: string; manualReinstallNotice?: boolean }): Promise<ReleaseNotes> {
@@ -123,17 +123,28 @@ export async function writeNotes(options: { repo: string; version: string; commi
   const enNotice = options.manualReinstallNotice ? manualReinstallEn : undefined;
   const zhNotice = options.manualReinstallNotice ? manualReinstallZh : undefined;
   const fallbackNotice = options.manualReinstallNotice ? `${manualReinstallZh}\n\n${manualReinstallEn}` : undefined;
-  const markers = [options.buildMarker, ...(options.manualReinstallNotice ? [manualReinstallMarker] : [])].filter(Boolean);
+  const baseMarkers = [options.buildMarker].filter(Boolean);
+  const markers = [...baseMarkers, ...(options.manualReinstallNotice ? [manualReinstallMarker] : [])];
   if (!sections.features.length && !sections.fixes.length) {
-    return { body: `${render(options.version, sections, fallbackNotice)}\n\n${markers.join("\n")}\n`, complete: true };
+    return {
+      body: `${render(options.version, sections, fallbackNotice)}\n\n${markers.join("\n")}\n`,
+      bodyWithoutNotice: `${render(options.version, sections)}\n\n${baseMarkers.join("\n")}\n`,
+      complete: true,
+    };
   }
   const result = await translate(sections);
   if (typeof result === "string") {
     console.warn(`::warning::DeepSeek 未写出发布说明：${result}`);
-    return { body: `${render(options.version, sections, fallbackNotice)}\n\n${[...markers, pendingMarker].join("\n")}\n`, complete: false, reason: result };
+    return {
+      body: `${render(options.version, sections, fallbackNotice)}\n\n${[...markers, pendingMarker].join("\n")}\n`,
+      bodyWithoutNotice: `${render(options.version, sections)}\n\n${[...baseMarkers, pendingMarker].join("\n")}\n`,
+      complete: false,
+      reason: result,
+    };
   }
   const body = [render(options.version, result.en, enNotice), "", zhMarker, "", render(options.version, result.zh, zhNotice), "", ...markers, ""].join("\n");
-  return { body, complete: true };
+  const bodyWithoutNotice = [render(options.version, result.en), "", zhMarker, "", render(options.version, result.zh), "", ...baseMarkers, ""].join("\n");
+  return { body, bodyWithoutNotice, complete: true };
 }
 
 // 同一个打开的 issue 收集所有失败记录，不为每次发布新开。

@@ -166,15 +166,8 @@ impl Gateway {
         self
     }
 
-    pub fn withStaticPage(
-        mut self,
-        root: std::path::PathBuf,
-        ready: impl Fn(bool) + Send + Sync + 'static,
-    ) -> Self {
-        self.staticPage = Some(staticPage::Page {
-            root,
-            ready: Arc::new(ready),
-        });
+    pub fn withStaticPage(mut self, root: std::path::PathBuf) -> Self {
+        self.staticPage = Some(staticPage::Page { root });
         self
     }
 
@@ -304,30 +297,6 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
                     .and_then(|v| v.to_str().ok()),
             );
         }
-        if upstream.is_none()
-            && device == ExecutionDevice::Local
-            && let Some(staticPage) = &state.staticPage
-        {
-            if validated.foreignReferer {
-                return statusResponse(StatusCode::FORBIDDEN);
-            }
-            if req.method() == Method::POST && req.uri().path() == "/api/desktop/ready" {
-                if validated.origin.is_none() && validated.refererSuffix.is_none()
-                    || req.headers().get("x-coda-desktop").is_none_or(|v| v != "1")
-                {
-                    return statusResponse(StatusCode::FORBIDDEN);
-                }
-                return staticPage.ready(req).await;
-            }
-            if let Some(file) = staticPage::asset(req.method(), req.uri().path()) {
-                return staticPage::serve(
-                    staticPage.root.clone(),
-                    file,
-                    req.method() == Method::HEAD,
-                )
-                .await;
-            }
-        }
         if device.executesLocally(req.method(), req.uri().path())
             && dispatch.routes.owns(req.method(), req.uri().path())
         {
@@ -345,10 +314,64 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
                 validated.origin.as_deref(),
             );
         }
+        if req.method() == Method::OPTIONS {
+            if validated.foreignReferer {
+                return statusResponse(StatusCode::FORBIDDEN);
+            }
+            let mut resp = statusResponse(StatusCode::NO_CONTENT);
+            let headers = resp.headers_mut();
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET,HEAD,PUT,PATCH,POST,DELETE"),
+            );
+            if let Some(reqHeaders) = req.headers().get(header::ACCESS_CONTROL_REQUEST_HEADERS) {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, reqHeaders.clone());
+            }
+            return resp;
+        }
+        if upstream.is_none()
+            && device == ExecutionDevice::Local
+            && let Some(staticPage) = &state.staticPage
+        {
+            if validated.foreignReferer {
+                return statusResponse(StatusCode::FORBIDDEN);
+            }
+            if let Some(file) = staticPage::asset(req.method(), req.uri().path()) {
+                return staticPage::serve(
+                    staticPage.root.clone(),
+                    file,
+                    req.method() == Method::HEAD,
+                )
+                .await;
+            }
+        }
     }
     let Some(upstream) = upstream else {
-        return unavailableResponse();
+        return if state.dispatch.is_some() {
+            statusResponse(StatusCode::NOT_FOUND)
+        } else {
+            unavailableResponse()
+        };
     };
+    // 仅开发模式挂载 Vite 前端上游：绝不将未命中的 API/MCP/A2A 写请求或非 GET/HEAD 请求转发到前端开发服务。
+    if state.dispatch.is_some() {
+        let path = req.uri().path();
+        let reserved = path
+            .split('/')
+            .nth(1)
+            .is_some_and(|seg| {
+                seg.eq_ignore_ascii_case("api")
+                    || seg.eq_ignore_ascii_case("mcp")
+                    || seg.eq_ignore_ascii_case("a2a")
+            });
+        if reserved || !matches!(*req.method(), Method::GET | Method::HEAD) {
+            return statusResponse(StatusCode::NOT_FOUND);
+        }
+    }
     if let Err(status) = routeUpstream(&mut req, &upstream, &validated) {
         return statusResponse(status);
     }
