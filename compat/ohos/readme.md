@@ -1,6 +1,8 @@
 # Coda Bot OHOS
 
-独立鸿蒙兼容构建，复用 `apps/desktop/mobile/src/server.ts`、完整网页与内置插件。ArkTS UIAbility/ArkWeb 加载应用内服务在随机 localhost 端口提供的页面；服务由 C++ 桥嵌入 Node 共享库运行。构建时只转换 OHOS 所需的 Bun 接口，其他平台沿用 Bun。
+> **当前状态**：随客户端全面去 Bun，`@coda/server`、`@coda/mcp` 与旧版 `@earendil-works/pi-*` 依赖均已移除，本目录鸿蒙实验构建当前无法直接打包，需后续对接原生 Rust 宿主（`crates/codaMobile` / `crates/codaRuntime`）。
+
+独立鸿蒙兼容构建，原设计复用 `apps/desktop/mobile/src/server.ts`、完整网页与内置插件。ArkTS UIAbility/ArkWeb 加载应用内服务在随机 localhost 端口提供的页面；服务由 C++ 桥嵌入 Node 共享库运行。构建时只转换 OHOS 所需的 Bun 接口，其他平台沿用 Bun。
 
 当前运行时为 [electerm/ohos-node-shared Node 24.2.0](https://github.com/electerm/ohos-node-shared/releases/tag/ohos-node-shared-v24.2.0) 的 **OHOS ARM64** 共享库，原始 SHA256 为 `3019bf5f9a279d98a87606fc13c53b0e797b6a50cf174f8a1243d880c71151a1`。构建仅将 ELF 的 SONAME 规范为 HAP 原生库名称 `libnode.so`，使用同版本官方头文件，并随包分发 Node 许可。
 

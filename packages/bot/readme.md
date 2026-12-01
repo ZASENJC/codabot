@@ -7,16 +7,18 @@
 | 入口 | 源码文件 | 职责 |
 | --- | --- | --- |
 | `@coda/bot` | `./src/index.ts` | 导出默认人设 `defaultPersona`、角色卡纯函数解析与宏替换（`parseCharacterCard()`、`extractPngCardPayload()`、`replaceCardMacros()`、`maxCharacterCardBytes`、`maxPersonaLength`，源码 `./src/characterCard.ts`）、默认 Coda 身份、角色原始设计角色卡与开场白（`defaultCodaName`、`defaultCodaCard`、`defaultCodaPersona`、`defaultCodaIntro`，以及工作台关闭时去掉 Work 推荐的 `defaultCodaIntroFor()`）、内置 Coda 预设（`botPresetIds`、`botPresets`、`BotPreset`、`parseBotPreset()`、`getBotPreset()`，含「养鱼 / 大肥鱼」预设及默认 `plugins` 插件绑定）、核心基础工具插件与插件绑定类型（`coreBotToolPlugins`、`BotPlugins`）、形象与自定义头像校验及分配函数（`botAvatarIds`、`allBotAvatarIds`、`BuiltinBotAvatarId`、`customBotAvatarPattern`、`isBuiltinBotAvatarId()`、`isCustomBotAvatar()`、`pickBotAvatar()`）、工具名常量（`harnessTools`、`botTools`（含 `copyBotFile`、`botPlugins`、`botPersona`、`botAvatar`、`botWorkspace`、`botGroupMembers` 与 `todoPlan`）、`hostTools`）、任务规划列表类型与纯函数校验归一化（`todoPlanStatuses`、`TodoPlanStatus`、`TodoPlanItem`、`TodoPlanPayload`、`maxTodoPlanItems`、`normalizeTodoPlan()`、`readToolTodoPlan()`）、发送者权限过滤 `toolsForSender()`、权限模式（`permissionModes`、`permissionModeLabels`、`parsePermissionMode()`）、按模式自动审查 `reviewToolCall()`（bash 命令的硬性禁止 `blockedShellCommand()`、危险判定 `reviewShellDanger()`、只读判定 `reviewShellCommand()`，源码 `./src/shell.ts`）、自动模式的主人原话复核（`namedByOwner()`、`buildIntentReview()`、`parseIntentReview()`，源码 `./src/intent.ts`）、新建 Coda 开场白的按行格式与流式解析（`botIntroFormat`、`parseBotIntro()`，源码 `./src/intro.ts`）、长任务进度阈值与阶段摘要提取（`botProgressStepThreshold`、`botProgressTimeThresholdMs`、`botProgressRemindStepInterval`、`botProgressRemindTimeIntervalMs`、`botStatusReplyThresholdMs`、`botStatusReplyIntervalMs`、`splitThinkingChain()`、`stripThinkingChain()`、`extractShortStatusReplies()`、`summarizeBotProgress()`、`buildProgressReminder()`、`createProgressTracker()`）、授权项 `permissionChoices`、转达消息格式化 `formatRelayMessage()` 及系统提示词生成 `buildBotSystemPrompt()` |
+| `@coda/bot/workPrompt` | `./src/workPrompt.ts` | Work 内置 Agent 的静态系统提示词 `defaultSystemPrompt`（供 `crates/codaRuntime/build.rs` 编译期内嵌为 `workPrompt.json`） |
+| `@coda/bot/operationSpecs` | `./src/operationSpecs.ts` | 纯应用操作元数据与参数声明 `appOperations`、`botModelConfigSchema` 等（供 `crates/codaRuntime/build.rs` 编译期内嵌为 `appOperations.json`） |
 
 ## 职责与边界
 
-- **内部依赖**：无任何 `@coda/*` 或第三方运行时依赖。
+- **内部依赖**：`./src/index.ts` 及 QuickJS 策略入口 `bundlePolicy.ts` 零外部依赖；`./src/operationSpecs.ts` 依赖 `@coda/contracts/modelReasoning`、`@coda/tools-scaffold/runtime` 与 `zod`。
 - **使用方**：
-  - `apps/desktop/server`（`src/utils/bot/*`、`src/routes/bot/create.ts`）：装配 Bot 会话系统提示词、工具集过滤、工具授权拦截、跨 Bot 协作、例行任务转达与新建头像分配。
+  - 桌面宿主（`crates/codaPluginHost` 的 `PolicyWorker` 构建期内嵌本包为 `botPolicy.js`，由 `crates/codaRuntime/src/policy` 在 QuickJS 中调用；`crates/codaRuntime/build.rs` 另提取预设角色卡、工具映射、`workPrompt.json` 与 `appOperations.json`）：装配系统提示词、工具集过滤与工具调用自动审查。
   - `apps/desktop/web`（`src/components/bot/*`、`src/components/agent/toolMessage.vue`）：渲染授权卡选项、Bot 协作与工作台工具进度展示。
 - **明确不做**：
   - 不读写磁盘、不访问网络，也不导入任何 `apps/*` 模块。
-  - 不直接维护 `~/.coda` 工作区、`cd-<uuid>` 专属目录、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
+  - 不直接维护 `~/.coda` 工作区、`cd-<uuid>` 专属目录、`bots.json` 登记文件、例行任务定时器或会话文件锁（由 `crates/codaRuntime` 负责）。
   - 不另建 Agent 运行时；会话执行由宿主复用内置 Agent 的 `run()` 并注入 `profile` 完成。
   - 不允许宿主或插件放宽 `toolsForSender()` 的发送者边界（只有主人能让 bot 用工具；QQ 等连接器里不是主人的发送者一个工具也拿不到，只能聊天）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
 

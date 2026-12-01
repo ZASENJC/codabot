@@ -56,7 +56,7 @@ async function scan(directory: string) {
     }
   }
 }
-for (const path of ["apps/desktop/web/src", "packages/workbench/src", "apps/desktop/server/src", "apps/desktop/shell/src", "apps/desktop/mobile/src", "packages/mcp/src", "packages/ffmpeg/src", "packages/serverKit/src", "apps/lite/server/src", "packages/musicServer/src"]) await scan(resolve(root, path));
+for (const path of ["apps/desktop/web/src", "packages/workbench/src", "apps/desktop/shell/src", "apps/desktop/mobile/src", "packages/ffmpeg/src", "packages/serverKit/src", "apps/lite/server/src", "packages/musicServer/src"]) await scan(resolve(root, path));
 const messages = Object.fromEntries([...catalog].sort(([left], [right]) => left.localeCompare(right, "zh-CN")).map(([message]) => [message, message]));
 await mkdir(resolve(import.meta.dirname, "locales"), { recursive: true });
 await writeAtomic(resolve(import.meta.dirname, "locales/zhCn.json"), JSON.stringify(messages, null, 2) + "\n");

@@ -6,13 +6,12 @@
   "type": "module",
   "exports": { "./questionCard": "./src/questionCard.vue" },
   "scripts": {
-    "build": "bun build.ts",
+    "build": "bun buildV2.ts",
     "build:v2": "bun buildV2.ts",
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
     "@coda/host": "workspace:*",
-    "zod": "^4.6.6",
     "@tabler/icons-vue": "^3.46.0"
   },
   "peerDependencies": {

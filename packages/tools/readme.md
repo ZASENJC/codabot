@@ -1,8 +1,8 @@
 # Agent 工具插件集合（`packages/tools`）
 
-本目录是内置 Agent 工具插件的容器目录，下辖 15 个基于 [`@coda/tools-scaffold`](../toolScaffold/readme.md) 构建的独立工具子包。所有工具子包均遵循 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 新格式清单规范（`schemaVersion: 1`、`type: "tool"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`），仅在桌面后端运行（固定 `environments: ["desktop"]`，源码不声明 `environments`）。
+本目录是内置 Agent 工具插件的容器目录，下辖 15 个基于 [`@coda/tools-scaffold`](../toolScaffold/readme.md) 构建的独立工具子包。所有工具子包均遵循 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 清单规范（严格 SemVer `version`、`repository`、`license`），仅在桌面后端运行（固定 `environments: ["desktop"]`，源码不声明 `environments`）。
 
-每个子包有两种构建：`build` 输出 v1 的 `build/tools/<name>.tool.js`（入口 `src/index.ts`，在 Bun 中运行，现只供 Android）；`build:v2` 输出 v2 包到 `build/toolsV2/`（入口 `src/v2.ts`，I/O 只经 `@coda/host`，桌面在 `crates/codaPluginHost` 的 QuickJS 中运行，以 `<data>/toolsV2` 为唯一启用事实源）。v2 的规则见 [`docs/clientContracts.md`](../../docs/clientContracts.md)。
+每个子包的 `build` 与 `build:v2` 均执行 `bun buildV2.ts`，输出 v2 包到 `build/toolsV2/<name>.tool.js`（`schemaVersion: 2, apiVersion: 2`，入口 `src/v2.ts`，I/O 只经 `@coda/host`，在 `crates/codaPluginHost` 的 QuickJS 中运行，以 `<data>/toolsV2` 为唯一启用事实源；旧版 v1 工具入口与 `build/tools/` 构建已全面退役移除）。v2 的规则见 [`docs/clientContracts.md`](../../docs/clientContracts.md)。
 
 | 子目录 (`name`) | 包名 | 版本 | 许可 | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- |

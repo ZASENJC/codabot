@@ -2,7 +2,6 @@
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": { "lib": ["ESNext", "DOM"] },
   "include": [
-    "build.ts",
     "buildV2.ts",
     "src"
   ]

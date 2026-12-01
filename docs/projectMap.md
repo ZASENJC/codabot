@@ -11,7 +11,7 @@
 | 版本 | `0.0.2-dev.17`（根 `package.json`） |
 | 受控文件 | 2605 个：Rust 471 个约 20.7 万行，TypeScript 1218 个约 15.5 万行，Vue 257 个约 9.9 万行，SQL 49 个 |
 | 不计入 | 工作树里 16 个未提交改动（模型选择、`/api/ai/generate`、`askUser` 卡片、`webFetch` v2 等，属其他会话进行中的工作） |
-| 阶段 | 去 Bun 的 N0–N5-B 已完成：Tauri 桌面只运行一个 Rust 宿主，不带 Bun；Android 仍由 Bun 提供服务端（见第 10 节） |
+| 阶段 | 去 Bun 的 N0–N5-B 与客户端 Bun 清理已完成：Tauri 桌面只运行单个 Rust 宿主，已彻底删除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与 15 个工具插件 v1 Bun 入口/构建；`apps/desktop/mobile` 正由并行分支迁往 Rust 宿主 |
 
 ## 1. 全景
 
@@ -69,7 +69,7 @@ flowchart TB
 
 | 目录 | 内容 |
 | --- | --- |
-| `apps/desktop/` | 客户端：`shell`（Tauri 外壳，Rust）、`web`（统一前端）、`server`（Bun 后端，仅 Android 用）、`mobile`（Android）、`updateServer`（本地更新静态服务） |
+| `apps/desktop/` | 客户端：`shell`（Tauri 外壳，Rust）、`web`（统一前端）、`mobile`（Android）、`updateServer`（本地更新静态服务） |
 | `apps/sso/` | `server`（三租户身份、OIDC、积分与充值）、`web`（账户中心前端） |
 | `apps/gateway/` | 独立进程的模型与计费网关 |
 | `apps/lite/` | 线上 Web 工作台后端（只有 `server/`） |
@@ -266,7 +266,7 @@ sequenceDiagram
 | --- | --- | --- |
 | Tauri 桌面 | `codaCore` 网关的静态页（`assets/web`） | 进程内 `ControlRoutes` / `NativeDispatch` |
 | 桌面连接另一台电脑（`remote=1`） | 本机网关 | `RemoteClient` 按所选执行设备转发 |
-| Android | 本机 Bun Express（`127.0.0.1` 随机端口，`?mobile=1`） | `apps/desktop/server` 的 `createApp`；已连电脑时代理过去 |
+| Android | 正在迁往 Rust 宿主（并行分支推进） | 迁往原生路由 |
 | 线上 Web | `apps/lite/server` 托管 `build/webWorkbench`（目前 302 到官网） | lite 的 `/api/cloud/*`；工程文件在浏览器本地目录 |
 | 接力（Web / 手机 → 电脑） | `apps/relay` Worker | 电脑 `RelayAgent` 出站 WebSocket 接收后交本机路由 |
 | 局域网设备互联 | 电脑 `LanTls` HTTPS | `NativeLink` 交 `ControlRoutes` |
@@ -331,7 +331,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | mailbox | mailbox | `mailboxPanel.vue`；Microsoft/Google OAuth |
 | fishPet | fishPet | `fishPetCard.vue`；桌宠窗口 |
 
-v1 与 v2：v1 是 `src/index.ts` 的 `ToolPlugin`，由宿主注入 `ToolContext`，产物 `build/tools/`，在 Bun 中运行（现只剩 Android）；v2 是 `src/v2.ts` 的 `ToolPluginV2`，I/O 只能经 `@coda/host`，单个 ESM bundle，产物 `build/toolsV2/`，在 `codaPluginHost` 的 QuickJS 中运行。节点、扩展、团队仍是 v1 格式。规则见 [`pluginSpecification.md`](./pluginSpecification.md)、[`clientContracts.md`](./clientContracts.md)。
+全部 15 个工具插件均已退役 v1 Bun 入口（`src/index.ts`、`build.ts`）与 `build/tools/` 构建，统一由 `src/v2.ts` + `buildV2.ts`（`ToolPluginV2`，I/O 仅经 `@coda/host`）输出单一 ESM bundle 至 `build/toolsV2/`，在 `codaPluginHost` 的 QuickJS 中运行。节点、扩展、团队仍是 v1 格式。规则见 [`pluginSpecification.md`](./pluginSpecification.md)、[`clientContracts.md`](./clientContracts.md)。
 
 ### 6.3 节点、扩展、团队、技能
 
@@ -349,22 +349,20 @@ v1 与 v2：v1 是 `src/index.ts` 的 `ToolPlugin`，由宿主注入 `ToolContex
 | --- | --- |
 | `@coda/host`（`packages/host`） | 插件后端唯一有副作用的入口；生产由 `codaPluginHost` 提供虚拟模块，开发用 quickjs-emscripten 沙箱 |
 | `@coda/agent-kernel` | C3 v2 内核接口类型（只有 `.d.ts`） |
-| `@coda/mcp` | TS 版 MCP 适配，桌面已由 Rust 取代，只留给 Android 与源码开发 |
-| `@coda/dsh-harness` | DeepSeek Harness 模块构建，计划在 M2 删除 |
 
 ## 7. 领域与基础包
 
 | 包 | 职责 | 主要使用方 |
 | --- | --- | --- |
 | `@coda/file` | 文件原语、原子写入、按路径排队（唯一允许直接用 `fs` 的地方） | 几乎所有 TS 应用与包 |
-| `@coda/contracts` | 前后端契约：hostApi、kernelEvent、sessionFile、projectManifest、desktop、apiInventory 等 17 个子路径；生成 `codaContracts` | desktop/web、desktop/server |
-| `@coda/server-kit` | 路由生成、响应、校验、限流、网络、i18n | 四个 Bun 后端 |
+| `@coda/contracts` | 前后端契约：hostApi、kernelEvent、sessionFile、projectManifest、desktop、apiInventory、modelData 等 18 个子路径；生成 `codaContracts` | desktop/web、desktop/shell、packages/bot |
+| `@coda/server-kit` | 路由生成、响应、校验、限流、网络、i18n | 云端服务（SSO、网关、lite） |
 | `@coda/identity` | 注册、登录、会话、OIDC 客户端、伙伴签名、设备 | SSO、网关、lite、前端 |
 | `@coda/sso-data` | SSO 与网关共用的数据库、令牌核验、积分账本、站点与分组策略（9 个子路径） | SSO、网关 |
 | `@coda/billing` | 积分换算与价格快照 | 网关、SSO |
 | `@coda/providers` | 模型协议与媒体兼容层 `src/compat/`；视频渠道登记 `videoChannels/index.ts` 的 `registrations()`（flow2api、video-botcf01、video-03 三个渠道） | 各后端、media、musicServer |
 | `@coda/media` | 媒体生成类型、校验、编排、轮询 | 前后端、节点 |
-| `@coda/music` / `@coda/music-server` / `@coda/music-audio` | 共用操作定义与音乐档案（`src/catalog.ts`）/ 服务端目录、伙伴、网易云与 B 站提取 / Rust 写的 WASM 音频核心（独立构建） | 前后端 / lite、desktop/server / nodeShared |
+| `@coda/music` / `@coda/music-server` / `@coda/music-audio` | 共用操作定义与音乐档案（`src/catalog.ts`）/ 服务端目录、伙伴、网易云与 B 站提取 / Rust 写的 WASM 音频核心（独立构建） | 前后端 / lite / nodeShared |
 | `@coda/ffmpeg`、`@coda/asr` | ffmpeg 命令工厂与浏览器桥；浏览器语音识别 | 节点、工具、后端 |
 | `@coda/i18n`、`@coda/model-icons` | 多语言（词条也内嵌进 Rust）；模型图标组件 | 前端为主 |
 
@@ -407,7 +405,7 @@ flowchart LR
 | 命令 | 作用 |
 | --- | --- |
 | `bun run dev`（= `dev:desktop` = `dev:server`） | Tauri 开发窗口，Rust 宿主 `cargo run` + Vite |
-| `bun run dev:plugins` | 构建 musicAudio 与全部工具、节点、扩展、团队，工具另出 v2 |
+| `bun run dev:plugins` | 构建 musicAudio 与全部 v2 工具、节点、扩展、团队 |
 | `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 另出 DMG） |
 | `bun run package` / `package:desktop` | `scripts/release.ts --packageOnly` 生成安装包 |
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
@@ -429,8 +427,8 @@ Rust 构建要在本机调用 Bun，改下列 TS 源会改变 Rust 产物：
 | `packages/bot/src/index.ts` | `codaRuntime/build.rs` → `botCards.json` |
 | `packages/tools/canvas/src/runtime.ts` | `codaRuntime/build.rs` → `canvasOperations.json` |
 | `packages/tools/mediaGeneration/src/runtime.ts`、`packages/music/src` | `codaRuntime/build.rs` → `mediaSchemas.json` |
-| 模型表、Work 提示词 | `codaRuntime/build.rs` → `models.json`、`workPrompt.json` |
-| `apps/desktop/server/src/utils/mcp/operationSpecs.ts` | `codaRuntime/build.rs` → `appOperations.json`（所以桌面构建仍依赖这个 Bun 包里的文件） |
+| `packages/contracts/src/modelData.ts`、`packages/bot/src/workPrompt.ts` | `codaRuntime/build.rs` → `models.json`、`workPrompt.json` |
+| `packages/bot/src/operationSpecs.ts` | `codaRuntime/build.rs` → `appOperations.json` |
 | `packages/contracts` | `exportContracts.ts` → `crates/codaContracts/src/generated.rs` |
 | `packages/i18n` 词条 | `include_str!` 进 `codaRuntime/src/desktop/locale.rs` |
 | `packages/tools/fishPet/src/petSprites.json` | `include_str!` 进 `codaRuntime/src/plugins/services/companion.rs` |
@@ -442,7 +440,7 @@ Rust 构建要在本机调用 Bun，改下列 TS 源会改变 Rust 产物：
 | --- | --- |
 | N0–N4、N2、N3、N5-A、N5-B | 已合入：桌面只用 Tauri 与 codacli，全部回合与业务路由原生化，安装包不含 Bun（`singleRustHost/01`，macOS 安装版验证） |
 | N1-H Android 接线、N5-C Android 去 Bun 与 Windows/Linux 打包验证 | 未开工（用户要求暂缓） |
-| Bun 遗留 | `apps/desktop/server`（197 个路由文件，唯一启动方是 `apps/desktop/mobile/src/server.ts`）、`apps/desktop/mobile`（Android 前台服务运行 `libbun.so`）、`packages/mcp`、v1 工具插件路径，运行时只为 Android 保留；例外是 `utils/mcp/operationSpecs.ts` 仍是桌面构建的输入（第 10 节） |
+| Bun 遗留清理 | 已彻底移除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与全部 15 个工具插件的 v1 Bun 入口/构建（`build.rs` 编译期内嵌与 C4 校验已迁入 `@coda/contracts` / `@coda/bot`，`SKILL.md` 已迁入 `codaRuntime/src/routes/mcp/skill.md`）；`apps/desktop/mobile` 正由并行分支迁往 Rust 宿主 |
 | 产品系列路线 | M1 一级入口、M2 拆 Harness 并删除 DSH、M5 CLI 分发、M6 独立 App、M7 Work 退出线上 Web（[`productFamily.md`](./productFamily.md) 第 7 节） |
 | 发版前待办 | 最新安装版手测结论、连接批 P2、正式发版流程（[`bunFreeHandoff.md`](./bunFreeHandoff.md) 第 1 节） |
 | 最近完成 | 音乐直连来源（网关私有桶中继、伪立体声预处理修复）、Work 背景透出修复、产品系列文档第三版统一 |

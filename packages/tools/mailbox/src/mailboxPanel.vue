@@ -27,7 +27,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElButton } from "element-plus";
-import type { MailState, Provider } from "./mailState";
+import type { MailState, Provider } from "./mailTypes";
 
 type Status = { address?: string; detached?: boolean; expired?: boolean; rule?: MailState["rule"]; pending: boolean; providers: Provider[]; error?: string };
 const props = defineProps<{ disabled: boolean; modelValue: Record<string, unknown>; callAction: (action: string, input?: Record<string, unknown>) => Promise<unknown> }>();

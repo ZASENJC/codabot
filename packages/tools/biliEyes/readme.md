@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `[]` / `true`（`src/loginPanel.vue`） |
-| 构建产物与运行目录 | `build/tools/biliEyes.tool.js` / `data/tools/biliEyes.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/biliEyes.tool.js` / `data/toolsV2/biliEyes.tool.js` |
 
 ## 功能职责
 
@@ -63,8 +63,6 @@
 bun run --cwd packages/tools/biliEyes typecheck
 bun run --cwd packages/tools/biliEyes build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/biliEyes.tool.js`。
 
 ## 仓库与许可
 

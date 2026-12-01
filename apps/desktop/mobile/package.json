@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@coda/file": "workspace:*",
-    "@coda/server": "workspace:*",
     "@coda/server-kit": "workspace:*",
     "@coda/web": "workspace:*",
     "express": "^5.2.1"

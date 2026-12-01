@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"`（仅限插件代码，视觉素材许可详见“仓库与许可”章节） |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` | `{ fishPet: "src/fishPetCard.vue" }`（`configComponent: false`） |
-| 构建产物与运行目录 | `build/tools/fishPet.tool.js` / `data/tools/fishPet.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/fishPet.tool.js` / `data/toolsV2/fishPet.tool.js` |
 
 ## 功能职责
 
@@ -59,7 +59,7 @@ bun run --cwd packages/tools/fishPet typecheck
 bun run --cwd packages/tools/fishPet build
 ```
 
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/fishPet.tool.js`。三视图精灵预处理脚本为 `bun packages/tools/fishPet/prepareSprites.ts <素材库目录>`。
+三视图精灵预处理脚本为 `bun packages/tools/fishPet/prepareSprites.ts <素材库目录>`。
 
 ## 仓库与许可
 
