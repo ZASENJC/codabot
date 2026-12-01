@@ -1,0 +1,74 @@
+//! Coda for Science 原生科研核心（论文独立工作区、本地混合索引、四大公开信源、Zotero 只读桥接、多模态 OCR、异构多模型圆桌与科研绘图留痕）。
+#![allow(non_snake_case, non_upper_case_globals)]
+
+pub mod bibtex;
+pub mod error;
+pub mod feed;
+pub mod figures;
+pub mod ocr;
+pub mod outbound;
+pub mod paperIndex;
+pub mod process;
+pub mod prompts;
+pub mod roundtable;
+pub mod sources;
+pub mod tools;
+pub mod workspace;
+pub mod zotero;
+
+pub use error::{ScienceError, ScienceResult};
+pub use feed::{
+    FeedLedger, FeedSubscription, FeedTarget, LiteratureFeedRequest, LiteratureFeedResponse,
+    listSubscriptions, runLiteratureFeed,
+};
+pub use figures::{
+    DataIntegrityState, FigureArtifacts, FigureEnvFingerprint, FigureInputCheck, FigureInputRecord,
+    FigureInspectResponse, FigureLanguage, FigureManifest, FigureVersionRecord,
+    RollbackFigureRequest, RollbackMode, RunScienceFigureRequest, checkFigureDataIntegrity,
+    computeUnifiedDiff, inspectFigure, listFigures, rollbackFigure, runScienceFigure,
+};
+pub use ocr::{
+    BoxFuture, ImportPaperOptions, ImportPaperResult, OcrMode, OcrProgressCallback,
+    OcrProgressUpdate, PaperImportServices, PaperImportSource, PdfBookmark, PdfInspection,
+    ScienceVisionClient, VisionPageOutput, VisionPageRequest, extractPdfTextLayerMarkdown,
+    importPaperIntoWorkspace, inspectPdfBytes,
+};
+pub use outbound::ScienceOutbound;
+pub use paperIndex::{
+    IndexSearchFilter, IndexSearchResponse, IndexSourceKind, IndexSyncStats, IndexedChunkHit,
+    ScienceEmbedder, backfillIndexEmbeddings, readPaperMarkdownSegment, readWorkspaceMarkdownFile,
+    searchTerms, searchWorkspaceIndex, syncWorkspaceIndex,
+};
+pub use prompts::{scienceSystemPromptGuidelines, scienceSystemPromptText, visionOcrSystemPrompt};
+pub use roundtable::{
+    ActiveRoundtableHandle, ChatMessage, ChatRequest, ChatResponse, ChatStreamCallback,
+    ChatStreamDelta, FollowUpRecord, ModeratorConfig, PeerVoteItem, PinnedReference,
+    RoundtableCoordinator, RoundtableEvent, RoundtablePresetInfo, RoundtablePresetSlot,
+    RoundtableRoundRecord, RoundtableRunRequest, RoundtableSeatConfig, SaveKnowledgeCardRequest,
+    SaveKnowledgeCardResult, ScienceChatClient, SeatOutputRecord, SteeringRecord, VoteStance,
+    listRoundtableSessions, loadRoundtableSession, parseSteeringInput, roundtablePresets,
+    saveKnowledgeCard, validateRoundtableConfig,
+};
+pub use sources::{
+    AcademicSource, PaperCandidate, SnowballMode, SourceSearchQuery, SourceSearchResult,
+    SourceSearchWarning, deduplicateCandidates, searchAcademicSources,
+};
+pub use tools::{
+    DirectoryAuthorizer, ScienceToolContext, ScienceWorkspaceOpener, ToolCatalogMode,
+    executeScienceTool, scienceBotToolGroupEntry, scienceMcpDescriptors, scienceToolDescriptors,
+    scienceToolDescriptorsForMode,
+};
+pub use workspace::{
+    CreateScienceProjectRequest, KnownScienceProjectRecord, PaperMeta, ProjectManifest,
+    ProjectManifestAsset, ScienceProjectMeta, ScienceProjectSummary, ScienceWorkspaceSnapshot,
+    WorkspaceItemEntry, createScienceProject, listMarkdownEntries, listPaperMetas,
+    listScienceProjects, openScienceProject, parseStrictProjectManifest, readPaperMeta,
+    readProjectManifest, readWorkspaceBytes, readWorkspaceText, removeWorkspaceDir,
+    requireValidProjectManifest, resolveExistingDirectory, resolveSafeWorkspacePath,
+    writePaperMeta, writeWorkspaceBytes, writeWorkspaceText,
+};
+pub use zotero::{
+    ZoteroAttachment, ZoteroCollection, ZoteroItem, ZoteroSearchResponse, ZoteroStatus,
+    detectZoteroDataDir, probeZoteroLocalApi, queryZoteroLibrary, readZoteroAttachmentPdfBytes,
+    zoteroStatus,
+};
