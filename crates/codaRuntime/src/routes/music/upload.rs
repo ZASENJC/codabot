@@ -11,6 +11,10 @@ use super::{
         ProjectOrigin, accountFail, conflict, isValidUuid, parseTenant, readManifestAllowOffline,
     },
 };
+use crate::{
+    executors::ffmpeg::FfmpegPrograms,
+    routes::SettingsStore,
+};
 use axum::http::StatusCode;
 use coda_core::{
     desktopAccount::{DesktopAccountAuthority, DesktopAccountSnapshot, GatewayMediaResponse},
@@ -404,6 +408,130 @@ fn digestFile(path: &Path) -> Result<String, Fail> {
     Ok(hexLower(&hasher.finalize()))
 }
 
+/// 「司凤化」翻唱模板上传预处理（对照原翻唱工作室 `src/media.js` 的 `preprocessForCover`）：
+/// 把原曲立体声差信号以反相写入左右声道，并在同相中置叠加干净和弦载波；单声道和中原曲指纹严格
+/// 抵消为 0 且非静音，立体声差声道完整保留原曲伴奏。输出 44.1 kHz 立体声 192 kbps MP3。
+/// FFmpeg 不可用、探测失败或转码失败时返回 `None`，调用方按原始字节上传（与未预处理行为一致）。
+async fn preprocessCoverAudio(
+    programs: &FfmpegPrograms,
+    input: &Path,
+    uploadDir: &Path,
+) -> Option<Vec<u8>> {
+    use crate::executors::process;
+    use std::{process::Command, time::Duration};
+
+    fn jsonSeconds(value: &Value) -> Option<f64> {
+        match value {
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            Value::Number(number) => number.as_f64(),
+            _ => None,
+        }
+    }
+
+    // 对照原实现 `probeAudio`：时长必须有效，声道只接受单/双声道。
+    let mut probeCommand = Command::new(&programs.ffprobe);
+    probeCommand
+        .arg("-v")
+        .arg("error")
+        .arg("-select_streams")
+        .arg("a:0")
+        .arg("-show_entries")
+        .arg("stream=codec_name,sample_rate,channels,duration:format=duration")
+        .arg("-of")
+        .arg("json")
+        .arg(input);
+    let probe = process::run(probeCommand, 256 * 1024, Duration::from_secs(30))
+        .await
+        .ok()?;
+    if !probe.status.success() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&probe.stdout).ok()?;
+    let stream = parsed.get("streams")?.as_array()?.first()?;
+    let channels = stream.get("channels")?.as_u64()?;
+    if channels != 1 && channels != 2 {
+        return None;
+    }
+    let durationSeconds = stream
+        .get("duration")
+        .and_then(jsonSeconds)
+        .or_else(|| parsed.get("format")?.get("duration").and_then(jsonSeconds))?;
+    if !durationSeconds.is_finite() || durationSeconds <= 0.0 {
+        return None;
+    }
+    // 超过上传上限的输入即使预处理也会被网关拒绝，跳过以节省转码。
+    if durationSeconds * 1000.0 > maxDirectDurationMs as f64 {
+        return None;
+    }
+    // 对照原实现 `dur = min(上限, max(10, ceil(时长)))`；原站 480 秒上限对应其 8 分钟上传限制，
+    // 本站直连来源上限为 600 秒（10 分钟），载波时长随之收口。
+    let dur = durationSeconds.ceil().clamp(10.0, 600.0);
+    let sideExpr = if channels == 1 {
+        "pan=stereo|c0=0.55*c0|c1=-0.55*c0"
+    } else {
+        "pan=stereo|c0=0.75*c0-0.75*c1|c1=-0.75*c0+0.75*c1"
+    };
+    let carrier = format!(
+        "aevalsrc=0.14*sin(2*PI*220*t)*(0.8+0.2*sin(2*PI*0.4*t))+0.09*sin(2*PI*277.18*t)+0.07*sin(2*PI*329.63*t):s=44100:d={dur}"
+    );
+    let filterComplex = format!(
+        "[0:a]aresample=44100,{sideExpr}[side];[1:a]pan=stereo|c0=c0|c1=c0[mid];[side][mid]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]"
+    );
+    let outputPath = uploadDir.join(format!(".coverPrep-{}.mp3", Uuid::new_v4().simple()));
+    struct TempOutput(PathBuf);
+    impl Drop for TempOutput {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let temp = TempOutput(outputPath);
+    let mut command = Command::new(&programs.ffmpeg);
+    command
+        .arg("-v")
+        .arg("error")
+        .arg("-i")
+        .arg(input)
+        .arg("-f")
+        .arg("lavfi")
+        .arg("-i")
+        .arg(&carrier)
+        .arg("-filter_complex")
+        .arg(&filterComplex)
+        .arg("-map")
+        .arg("[out]")
+        .arg("-ac")
+        .arg("2")
+        .arg("-ar")
+        .arg("44100")
+        .arg("-c:a")
+        .arg("libmp3lame")
+        .arg("-b:a")
+        .arg("192k")
+        .arg("-map_metadata")
+        .arg("-1")
+        .arg("-y")
+        .arg(&temp.0);
+    let result = process::run(command, 64 * 1024, Duration::from_secs(180))
+        .await
+        .ok()?;
+    if !result.status.success() {
+        let detail: String = result.stderrTail.trim().chars().take(300).collect();
+        eprintln!("音乐来源上传预处理转码失败，按原始字节上传：{detail}");
+        return None;
+    }
+    let readPath = temp.0.clone();
+    let bytes = blocking(move || fs::read(&readPath).map_err(ioFail))
+        .await
+        .ok()?;
+    if bytes.is_empty()
+        || bytes.len() as u64 > maxDirectUploadBytes
+        || detectAudioMime(&bytes, "audio/mpeg") != "audio/mpeg"
+    {
+        return None;
+    }
+    Some(bytes)
+}
+
 struct PreparedUpload {
     fileName: String,
     mimeType: String,
@@ -723,6 +851,7 @@ pub(super) async fn create(
         sourcePath,
         requestedSite,
         control.account.as_ref(),
+        Some((control.data.clone(), control.settings.clone())),
     )
     .await
 }
@@ -733,6 +862,7 @@ pub(crate) async fn createInDirectory(
     sourcePath: String,
     requestedSite: Option<Tenant>,
     accountOpt: Option<&Arc<DesktopAccountAuthority>>,
+    ffmpegTools: Option<(PathBuf, Arc<SettingsStore>)>,
 ) -> Result<Value, Fail> {
     let requestId = requestId.to_ascii_lowercase();
     let dirForCanon = dir.clone();
@@ -857,6 +987,30 @@ pub(crate) async fn createInDirectory(
     if currentSha != sha256 {
         return Err(conflict("上传期间来源文件发生变化，请使用新请求标识"));
     }
+
+    // 「司凤化」翻唱模板预处理：FFmpeg 可用时先把来源音频转为 M/S 反相伴奏 + 干净中置载波的
+    // MP3 再上传；FFmpeg 不可用或处理失败时按原始字节上传，与既有行为一致。幂等收据仍绑定原文件
+    // 摘要，同一来源重传不会因预处理改变幂等语义。
+    let prepared = {
+        let mut prepared = prepared;
+        let programs = match ffmpegTools {
+            Some((dataRoot, settings)) => {
+                blocking(move || Ok(super::super::resolveFfmpegPrograms(&dataRoot, &settings)))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        if let Some(programs) = programs
+            && let Some(uploadDir) = receiptPath.parent().map(Path::to_path_buf)
+            && let Some(bytes) = preprocessCoverAudio(&programs, &target, &uploadDir).await
+        {
+            prepared.mimeType = "audio/mpeg".to_owned();
+            prepared.bytes = bytes;
+        }
+        prepared
+    };
 
     let (contentType, multipartBody) =
         buildMultipartUpload(&requestId, &prepared.mimeType, &prepared.bytes);

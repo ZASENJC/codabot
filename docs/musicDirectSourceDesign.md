@@ -259,6 +259,7 @@ sources: z.object({ min: z.number().int().nonnegative(), max: z.number().int().n
     - `POST /api/ai/music/uploads/status` → `GET /v1/music/sources?request_id=...`（或用本地收据记录的 `sourceId` 查 `GET /v1/music/sources/:sourceId`）；
     - `POST /api/ai/music/uploads/content` → 对直连记录幂等转为状态查询（保持旧接口契约不报错）；
     - `POST /api/ai/music/uploads/remove` → `DELETE /v1/music/sources/:sourceId`。
+  - **上传前音频预处理（「司凤化」翻唱模板，`preprocessCoverAudio`，2026-12-01 起）**：本地大小/魔数预检通过后、向网关上传前，FFmpeg 可用时先把来源音频转码预处理再上传，FFmpeg 未安装或探测/转码失败时按原始字节上传（与未预处理行为一致，幂等收据仍绑定原文件摘要）。预处理直接复用原「司凤化」翻唱工作室 `src/media.js` 的 `preprocessForCover`：M/S 反相伴奏 + 干净中置载波——将原曲立体声差信号 `S = 0.75(L − R)` 以反相写入左右声道（单声道输入按 `±0.55·M`），同相中置叠加 `aevalsrc` 干净和弦载波 `P`（220/277.18/329.63 Hz，`d = min(600, max(10, ceil(时长)))`），`amix duration=first` + `alimiter 0.95` 后输出 44.1 kHz 立体声 192 kbps MP3；效果为单声道和 `(L+R)/2 = P` 中原曲指纹严格抵消为 0 且非静音，立体声差 `(L−R)/2 = S` 完整保留原曲伴奏。ffprobe 探测要求时长有效且声道为单/双声道，不满足或时长超 600 秒上限时跳过预处理。预处理在 `.coda/musicUploads/.coverPrep-<uuid>.mp3` 落临时文件，读取后即删；节点前端手动上传（`sourceUpload`）、连线音频上传（`uploadConnectedAudio`）与工具/MCP（`createMusicUpload`）共用 `createInDirectory` 同一实现。
 - **音乐提交序列化**（`crates/codaRuntime/src/media/compat.rs`）：
   - 补齐 `executeCompatMusic` 中对 `input["sources"]` 的处理：校验每个 `source.kind == "upload"` 且 `uploadId` 匹配 `^msrc_[0-9a-f]{32}$`，按操作单/多来源写入 `direct_source: { source_id }` 或 `direct_sources: [{ source_id }, ...]`。
 - **音乐能力与配置**（`media/musicCatalog.rs`、`media/tasks.rs`、`plugins/services/media.rs`、`routes/music/manifest.rs`）：

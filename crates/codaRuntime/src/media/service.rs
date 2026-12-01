@@ -9,7 +9,7 @@ use super::{
 use crate::{
     plugins::MediaTasks,
     routes::{
-        Fail,
+        Fail, SettingsStore,
         music::{
             manifest::{ProjectOrigin, accountFail, readProject},
             upload::{createInDirectory, removeInDirectory, statusInDirectory},
@@ -29,6 +29,8 @@ use tokio_util::sync::CancellationToken;
 
 pub struct NativeMediaTasks {
     engine: Arc<MediaTaskEngine>,
+    /// 数据根与设置存储，用于在音乐来源上传时惰性解析本机 FFmpeg 程序（上传预处理）。
+    ffmpeg: Option<(PathBuf, Arc<SettingsStore>)>,
 }
 
 static sharedMediaTasks: parking_lot::RwLock<Option<Arc<dyn MediaTasks>>> =
@@ -56,8 +58,11 @@ pub(crate) fn defaultNativeMedia() -> Option<Arc<NativeMediaTasks>> {
 }
 
 impl NativeMediaTasks {
-    pub fn new(engine: Arc<MediaTaskEngine>) -> Arc<Self> {
-        Arc::new(Self { engine })
+    pub fn new(
+        engine: Arc<MediaTaskEngine>,
+        ffmpeg: Option<(PathBuf, Arc<SettingsStore>)>,
+    ) -> Arc<Self> {
+        Arc::new(Self { engine, ffmpeg })
     }
 
     /// 供原生媒体工具（`registry/media.rs`）直调，支持取消信号透传并复用同一 `MediaTaskEngine`。
@@ -353,6 +358,7 @@ impl NativeMediaTasks {
                     sourcePath,
                     siteId,
                     self.engine.account(),
+                    self.ffmpeg.clone(),
                 )
                 .await
                 .map_err(mapRouteFail)
