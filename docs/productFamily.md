@@ -58,7 +58,7 @@ flowchart TB
   class codaCore,runtime,kernel,pluginHost,cli core
 ```
 
-上图是目标形态。现状：只有 Coda Bot 一个 App；Work、Harness 的后端一部分已在 `crates/codaRuntime`，其余仍在 Bun 的 `apps/desktop/server`，按 [`clientRefactorMap.md`](./clientRefactorMap.md) 的 N1–N5 迁入 Rust；独立 App 见 7.6，Science 尚未立项。
+上图是目标形态。现状：只有 Coda Bot 一个 App；桌面上 Work、Harness 的后端已随 N1–N4 全部迁入 `crates/codaRuntime`，N5-B 起桌面只运行单个 Rust 宿主（进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），但仍集中在 `codaRuntime` 一个 crate，尚未按产品拆成可单独链接的 crate（3.3 第 2 条、7.6）；Bun 的 `apps/desktop/server` 只为 Android 保留。独立 App 见 7.6，Science 尚未立项。
 
 ## 3. 模块与独立 App 规则
 

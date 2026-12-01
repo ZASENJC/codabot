@@ -9,7 +9,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/lib/` | 响应格式化（`responseFormat.ts`）、入参校验中间件（`middleware.ts`）与多语言处理（`i18n.ts`） |
-| `src/migrations/` | PostgreSQL 数据库 SQL 迁移脚本（`m001Initial.sql` 起按编号递增，如 `m034PaymentProviders.sql`），启动时自动执行并在打包时复制到 `build/cloudSso/migrations/` |
+| `src/migrations/` | PostgreSQL 数据库 SQL 迁移脚本（`m001Initial.sql` 起按编号递增，截至 2026-12-02 共 45 个，最新为 `m045MusicDirectSources.sql`），启动时自动执行并在打包时复制到 `build/cloudSso/migrations/` |
 | `src/routes/` | 路由文件目录：`src/routes/oidc/` 挂载在 `/oidc/*`（`discovery.ts`、`authorize.ts`、`token.ts`、`userinfo.ts`、`introspect.ts`、`revoke.ts`、`jwks.ts`、`logout.ts`），`src/routes/sso/` 挂载在 `/api/sso/*`（`auth/`、`account/`、`oidc/`、`sites/`、`pay/`、`music/`、`admin/`、`status.ts`） |
 | `src/utils/` | `src/utils/sso/` 下的数据库与密封（`database.ts`）、自建账号身份源（`codaProvider.ts`）、三租户身份（`identity.ts`）、站点联邦登录（`federation.ts`）、OIDC 协议（`oidc.ts`）、TOTP（`totp.ts`）、充值订单与结算（`pay.ts`）、收款渠道（`payEzpay.ts`、`payAlipay.ts`、`payWechat.ts`、`payStripe.ts`，配置与共用工具在 `payConfig.ts`、`payShared.ts`）、邮件（`mail.ts`）、Turnstile（`turnstile.ts`）、音乐伙伴（`musicPartner.ts`）与管理后台（`admin*.ts`） |
 | `src/app.ts` | `createApp()` 装配 Express 应用、安全响应头、`/oidc` 与 `/api/sso` 中间件及 `build/cloudSsoWeb` 静态资源托管 |

@@ -8,17 +8,17 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `src/routes/` | 挂载在 `/v1` 下的接口定义（`models.ts`、`chat/`、`images/`、`video/`、`videos/`、`audio/`、`tts/`、`music/`、`tasks/`、`requests/`），每个文件注册一个路由 |
-| `src/utils/` | `src/utils/gateway/` 下的网关鉴权（`auth.ts`）、计费对账（`reconcile.ts`）、上游转发（`upstream.ts`）及文本、图像、音频、异步媒体、音乐等处理逻辑 |
+| `src/routes/` | 接口定义，每个文件注册一个路由（共 40 个）。除 `v1beta/` 外都挂在 `/v1` 下：根目录的 `models.ts`、`completions.ts`、`embeddings.ts`、`moderations.ts`、`rerank.ts`、`responses.ts`，以及 `responses/`（`compact`）、`chat/`、`messages/`（Anthropic 协议）、`images/`、`video/`、`videos/`、`audio/`、`tts/`、`music/`（含 `sources/` 与 `sourceRequests/` 直连来源）、`tasks/`、`requests/`；`v1beta/models/` 是 Gemini 协议入口，原样挂在 `/v1beta/models` |
+| `src/utils/` | `src/utils/gateway/` 下的网关鉴权（`auth.ts`）、计费对账（`reconcile.ts`）、上游转发（`upstream.ts`）、协议适配声明（`protocols/`：`registry.ts` 及 anthropic、gemini、openaiExtra、relay）、音乐直连来源（`musicSources.ts`、`musicSourceStorage.ts`）及文本、图像、音频、异步媒体、音乐等处理逻辑 |
 | `src/app.ts` | Express 应用装配、最小权限数据库角色校验、Host/Origin 校验、限流与统一错误处理 |
-| `src/core.ts` | 调用 `@coda/server-kit/routes` 将 `src/routes/` 生成 `/v1` 前缀的 `src/router.ts` |
+| `src/core.ts` | 调用 `@coda/server-kit/routes` 将 `src/routes/` 生成 `src/router.ts`（`v1beta/` 原样挂载，其余加 `/v1` 前缀） |
 | `src/index.ts` | 进程监听入口（默认端口 `3020`）与每分钟计费对账定时器 |
 | `src/router.ts` | 自动生成的路由注册表 |
 | `src/utils.ts` | 聚合导出 `src/utils/gateway` |
 
 ## 与其他应用和包的边界
 
-- **调用方**：桌面端（`apps/desktop/server`）、移动端与轻量工作台（`apps/lite/server`）携带 SSO 签发的 Access Token（`aud="codaGateway"` 且含 `coda.gateway` scope）通过 HTTP 调用 `/v1/*`。
+- **调用方**：桌面端（Rust 宿主，令牌由 `crates/codaCore` 的 `desktopAccount` 注入）、Android（`apps/desktop/server`）与轻量工作台（`apps/lite/server`）携带 SSO 签发的 Access Token（`aud="codaGateway"` 且含 `coda.gateway` scope）通过 HTTP 调用 `/v1/*` 与 `/v1beta/*`；令牌可放在 Bearer、Anthropic `x-api-key`、Gemini `x-goog-api-key` 或 `?key=`，由 `protocols/registry.ts` 按协议决定。
 - **依赖的 `@coda/*` 包**：`@coda/billing`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/providers`、`@coda/server-kit`、`@coda/sso-data`。
 - **边界与不做事项**：与 `apps/sso/server`、`apps/desktop/server`、`apps/lite/server` 源码互不导入，只经 HTTP 交互；通过 `@coda/sso-data` 以最小权限角色 `codaGateway` 直连 SSO 已初始化的 PostgreSQL，**不建表、不执行数据库迁移、不生成密钥**，且若连接角色可读签名私钥、密码哈希、TOTP 密钥、客户端密钥或 `ssoConfig` 表则拒绝启动。
 

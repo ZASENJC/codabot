@@ -10,6 +10,9 @@
 | `@coda/sso-data/sites` | [src/sites.ts](./src/sites.ts) | 租户与站点配置、身份提供方及站点模型声明 |
 | `@coda/sso-data/identity` | [src/identity.ts](./src/identity.ts) | 会话核验、租户解析与模型权益 |
 | `@coda/sso-data/siteGroups` | [src/siteGroups.ts](./src/siteGroups.ts) | 站点分组目录收集与管理员隐藏分组的权益过滤（`siteA`、`siteB`） |
+| `@coda/sso-data/routeEntries` | [src/routeEntries.ts](./src/routeEntries.ts) | 三租户路由条目归一为 `RouteEntryFact`，供策略合成使用 |
+| `@coda/sso-data/groupPolicies` | [src/groupPolicies.ts](./src/groupPolicies.ts) | 分组与分组×模型路由策略的解析、读取与修订号，上游站点设置与站点模型声明 |
+| `@coda/sso-data/endpointDeclaration` | [src/endpointDeclaration.ts](./src/endpointDeclaration.ts) | `coda` 租户条目的端点与协议声明解析（分组渠道目录优先，缺失时回落定价来源） |
 | `@coda/sso-data/accessToken` | [src/accessToken.ts](./src/accessToken.ts) | OIDC 客户端策略及访问令牌核验 |
 | `@coda/sso-data/billing` | [src/billing.ts](./src/billing.ts) | 积分预扣、结算、账本与用量记录 |
 
