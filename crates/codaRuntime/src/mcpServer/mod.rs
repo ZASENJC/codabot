@@ -7,7 +7,11 @@ mod http;
 mod listener;
 mod session;
 mod source;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+mod stdio;
 pub use source::{CallContext, SourceFuture, ToolSource};
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+pub use stdio::{stdioWorkerArg, tryRunStdioWorker};
 
 use crate::{
     dispatch::LocaleService,
@@ -27,12 +31,37 @@ use tokio_util::sync::CancellationToken;
 /// 设置与设备状态的轮询间隔；设置保存另经控制接口立即对账。
 const watchInterval: Duration = Duration::from_millis(500);
 
+/// 原生 stdio 入口配置：宿主可执行文件绝对路径与固定前置参数。
+#[derive(Clone, Debug)]
+pub struct StdioEntry {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl StdioEntry {
+    /// 以当前桌面可执行文件与 `--coda-mcp-stdio` 参数构造原生 stdio 入口。
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    pub fn currentExe() -> Option<Self> {
+        let raw = std::env::current_exe().ok()?;
+        let simplified = dunce::simplified(&raw).to_path_buf();
+        let command = if simplified.is_absolute() {
+            simplified
+        } else {
+            dunce::canonicalize(&raw).ok()?
+        };
+        Some(Self {
+            command,
+            args: vec![stdioWorkerArg.to_owned()],
+        })
+    }
+}
+
 pub struct McpServer {
     data: PathBuf,
     access: Arc<Access>,
     source: Arc<dyn ToolSource>,
     pageControl: Option<Arc<PageControl>>,
-    stdioEntry: Option<(String, PathBuf)>,
+    stdioEntry: Option<StdioEntry>,
     locale: Arc<dyn LocaleService>,
     /// 本机执行时为真；连接到其他设备或切换中不监听，与旧实现一致。
     local: Box<dyn Fn() -> bool + Send + Sync>,
@@ -66,7 +95,7 @@ impl McpHost {
         data: PathBuf,
         source: Arc<dyn ToolSource>,
         pageControl: Arc<PageControl>,
-        stdioEntry: Option<(String, PathBuf)>,
+        stdioEntry: Option<StdioEntry>,
         local: impl Fn() -> bool + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let server = Arc::new(McpServer {
@@ -166,10 +195,15 @@ impl McpServer {
             Some(_) => appOrigin.as_ref().map(|o| format!("{o}/mcp")),
         };
         let stdio = match (&self.stdioEntry, &status.file) {
-            (Some((command, entry)), Some(file)) if entry.exists() => Some(json!({
-                "command": command,
-                "args": [entry.to_string_lossy(), "--runtime", file.to_string_lossy()]
-            })),
+            (Some(entry), Some(file)) if entry.command.exists() => {
+                let mut args = entry.args.clone();
+                args.push("--runtime".to_owned());
+                args.push(file.to_string_lossy().into_owned());
+                Some(json!({
+                    "command": entry.command.to_string_lossy(),
+                    "args": args,
+                }))
+            }
             _ => None,
         };
         json!({
