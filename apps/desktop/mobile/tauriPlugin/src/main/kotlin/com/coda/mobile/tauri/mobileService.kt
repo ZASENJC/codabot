@@ -248,11 +248,12 @@ class mobileService : Service() {
         lastError = null
       }
       if (stopId != null) {
-        nativeStopHost(stopId)
-      }
-      mainHandler.post {
-        serviceInstance?.stopForegroundNow()
-        serviceInstance?.stopSelf()
+        Thread({
+          nativeStopHost(stopId)
+          mainHandler.post { stopServiceWithoutHost() }
+        }, "mobileIdleStop").start()
+      } else {
+        mainHandler.post { stopServiceWithoutHost() }
       }
     }
 

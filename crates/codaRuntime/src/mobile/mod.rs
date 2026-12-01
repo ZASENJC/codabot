@@ -32,17 +32,7 @@ use exports::ExportStore;
 use gateway::{BoundMobileGateway, GatewayState};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
-use std::{
-    fs,
-    io,
-    path::PathBuf,
-    pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicI64, Ordering},
-    },
-    time::Duration,
-};
+use std::{fs, io, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 use studio::StudioStateStore;
 use tokio::{sync::broadcast, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -82,37 +72,35 @@ pub struct MobileHostConfig {
 }
 
 struct MobileLifecycle {
-    revision: AtomicI64,
-    attached: AtomicBool,
+    state: Mutex<(i64, bool)>,
 }
 
 impl MobileLifecycle {
     fn new(revision: i64, attached: bool) -> Arc<Self> {
         Arc::new(Self {
-            revision: AtomicI64::new(revision),
-            attached: AtomicBool::new(attached),
+            state: Mutex::new((revision, attached)),
         })
     }
 
     fn set(&self, revision: i64, attached: bool) -> bool {
-        let prev = self.revision.load(Ordering::Acquire);
-        if revision <= prev {
+        let mut state = self.state.lock();
+        if revision <= state.0 {
             return false;
         }
-        // 先关闭接收或先更新版本，防止读取到旧版本号搭配新状态。
-        self.attached.store(attached, Ordering::Release);
-        self.revision.store(revision, Ordering::Release);
+        *state = (revision, attached);
         true
     }
 
+    fn closeAccepting(&self) {
+        self.state.lock().1 = false;
+    }
+
     fn snapshot(&self) -> (i64, bool) {
-        let rev = self.revision.load(Ordering::Acquire);
-        let attached = self.attached.load(Ordering::Acquire);
-        (rev, attached)
+        *self.state.lock()
     }
 
     fn acceptingWork(&self) -> bool {
-        self.attached.load(Ordering::Acquire)
+        self.state.lock().1
     }
 }
 
@@ -321,6 +309,7 @@ impl MobileHost {
                 vec![config.botHome.clone()],
                 config.appVersion.clone(),
             )
+            .withUsageDir(config.dataDir.clone())
         });
         let settings = Arc::new(
             SettingsStore::open(&config.dataDir).map_err(|e| io::Error::other(e.to_string()))?,
@@ -503,7 +492,7 @@ impl MobileHost {
     }
 
     pub async fn shutdown(&self) {
-        self.lifecycle.attached.store(false, Ordering::Release);
+        self.lifecycle.closeAccepting();
         self.shutdownToken.cancel();
         self.remoteClient.shutdown();
         self.controlRoutes.control().shutdownA2a();
