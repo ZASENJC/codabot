@@ -5,7 +5,7 @@ import { useNodeEvent } from "@coda/nodes-scaffold/nodeEvent";
 
 type CanvasSnapshot = { nodes: Node[]; edges: Edge[]; key: string };
 
-export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, binding: () => string) {
+export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, binding: () => string, onUnbound?: () => void) {
   const snapshots = shallowRef<CanvasSnapshot[]>([]);
   const cursor = ref(-1);
   const applying = ref(false);
@@ -126,7 +126,12 @@ export function useCanvasHistory(flow: ReturnType<typeof useVueFlow>, binding: (
   }
 
   async function batch(action: () => Promise<void>) {
-    if (!binding() || applying.value) throw new Error("工作台尚未就绪");
+    // 根目录没有工作台且未选中子文件夹中的工作台时，引导主人新建或选择，不自动创建文件。
+    if (!binding()) {
+      onUnbound?.();
+      throw new Error("请先新建或选择一个工作台");
+    }
+    if (applying.value) throw new Error("工作台尚未就绪");
     record.cancel();
     commit();
     const currentRevision = revision;
