@@ -1,10 +1,7 @@
 {
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ESNext", "WebWorker"],
-    "paths": {
-      "@/*": ["../server/src/*"]
-    }
+    "lib": ["ESNext", "WebWorker"]
   },
-  "include": ["src", "scripts"]
+  "include": ["scripts"]
 }

@@ -211,6 +211,11 @@ pub(super) async fn create(
     let avatarDataBase64 = optTrimmed(input, "avatarDataBase64", 1, maxAvatarBase64Length)?;
     let workspace = optTrimmed(input, "workspace", 1, 4096)?;
     let members = optBotFileArray(input, "members", 2, maxGroupMembers)?;
+    if control.desktopHost.isMobile() && members.is_some() {
+        return Err(
+            TurnError::forbidden("手机首版只支持独立聊天，群聊协作请在电脑端使用").into(),
+        );
+    }
     let modelId = match input.get("modelId") {
         None => None,
         Some(Value::String(s)) if (1..=256).contains(&utf16Len(s)) => Some(s.clone()),
