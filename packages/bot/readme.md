@@ -35,4 +35,4 @@ bun run --cwd packages/bot typecheck
 ## 相关文档
 
 - [AGENTS.md · Bot 本体](../../AGENTS.md#bot-本体详见-docsbotmodemd)
-- [Coda 模式与 Work 模式（`docs/botMode.md`）](../../docs/botMode.md)
+- [Coda 本体与模块入口（`docs/botMode.md`）](../../docs/botMode.md)

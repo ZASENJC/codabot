@@ -66,7 +66,7 @@ Coda、Work 内置 Harness、团队和临时对话通过 `src/agent/kernel/codac
 
 - [开发与构建指南](../../../docs/development.md)
 - [模块边界说明](../../../docs/moduleBoundaries.md)
-- [Bot 模式设计](../../../docs/botMode.md)
+- [Coda 本体与模块入口](../../../docs/botMode.md)
 - [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)
 - [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
 - [媒体兼容层](../../../docs/mediaCompatibilityLayer.md)

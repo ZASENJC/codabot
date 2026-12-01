@@ -1,6 +1,6 @@
 # Coda Bot Web (`@coda/web`)
 
-`@coda/web` 是基于 Vue 3、Vite 与 Pinia 的前端应用，由桌面端、Android 端、设备互联与线上 Web 工作台（`--mode web`）共用同一套实现，提供 Coda（Bot 助手）与 Work（节点画布工作台与内置 Agent）双模式界面。
+`@coda/web` 是基于 Vue 3、Vite 与 Pinia 的前端应用，由桌面端、Android 端、设备互联与线上 Web 工作台（`--mode web`）共用同一套实现，提供 Coda Bot 本体 Coda（Bot 助手）与已装模块的界面；目前模块只有 Work（节点画布工作台与内置 Agent）。
 
 ## 目录结构
 
@@ -9,7 +9,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/assets/` | 全局样式（`main.scss`）、角色头像（`avatars/`）与静态图标图片资源 |
-| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 模式界面与授权卡）、`settings/`（设置侧栏与各配置面板）、`setupGuide/`（本机首次启动的设置引导，叠在真实界面上逐页切换模式并高亮对应元素），以及登录、模型选择、设备互联、更新提示等组件 |
+| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`bot/`（Coda 界面、授权卡与 Coda / Work 切换）、`settings/`（设置侧栏与各配置面板）、`setupGuide/`（本机首次启动的设置引导，叠在真实界面上逐页切换模式并高亮对应元素），以及登录、模型选择、设备互联、更新提示等组件 |
 | `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、浏览器本地目录适配（`localDirectory.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与素材中继（`webSession.ts`、`webRelay.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、模式路由（`appMode.ts`、`modeRoute.ts`）、工作台宿主与加载（`workbench.ts`；打包或按需下载两种取用方式见 `workbenchSource.ts` / `workbenchInstalled.ts`，下载状态在 `workbenchState.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
 | `src/pages/` | `hello/`（字符潮汐背景，分屏选模式、Work 首页与设置引导共用）；Work 的首页、独立模块页与画布工作台都在 [`@coda/workbench`](../../../packages/workbench/readme.md)，由路由 `/home`、`/module/*`、`/workspace` 经 `lib/workbench.ts` 加载 |
 | `src/router/` | Vue Router 路由表（`index.ts`），管理 `/coda`、`/home`、`/workspace`、`/module/:name?` 与模式状态同步 |
@@ -45,12 +45,12 @@
 - **工作区文件统一入口**：组件与工具统一使用 `src/lib/workspaceFiles.ts` 的 `useWorkspaceFiles`，线上 Web 由 `src/lib/localDirectory.ts` 在浏览器内适配 File System Access API，调用方不另封装 Axios、不手拼 `/api/workspaces/files/*`、不另写环境分支（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **目录快照与保存边界**：防抖、保存队列和跨 `await` 的多步操作须在开始时取得目录快照并固定目录实例；错误原样抛出，不吞掉写入失败（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **工程清单与云端中继**：清单读写经 `src/lib/projectManifest.ts`，账号状态与联网生产前清单校验经 `src/lib/cloudClient.ts`；线上 Web 生成素材经 `src/lib/webRelay.ts` 中继并落盘到本地 `assets/generated/<assetId>.<ext>`（见 [AGENTS.md §工程清单与工程位置](../../../AGENTS.md)、[AGENTS.md §云端对象存储](../../../AGENTS.md)）。
-- **Coda 与 Work 双模式保活**：Coda（`/coda`）与 Work（`/home`、`/workspace` 等）按路由切换且互不中断，Coda 页首次进入后隐藏保留，切到 Coda 时最后停留的工作台留在后台隐藏保活（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
+- **Coda 与 Work 切换保活**：Coda（`/coda`）与 Work（`/home`、`/workspace` 等）按路由切换且互不中断，Coda 页首次进入后隐藏保留，切到 Coda 时最后停留的工作台留在后台隐藏保活（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
 
 ## 相关文档
 
 - [开发与构建指南](../../../docs/development.md)
 - [模块边界说明](../../../docs/moduleBoundaries.md)
-- [Bot 模式设计](../../../docs/botMode.md)
+- [Coda 本体与模块入口](../../../docs/botMode.md)
 - [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)
 - [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
