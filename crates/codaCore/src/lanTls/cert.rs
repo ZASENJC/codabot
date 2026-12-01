@@ -207,6 +207,56 @@ fn decodeSinglePem(
         .map_err(|_| CertError::InvalidEncoding)
 }
 
+/// Format a DER-encoded X.509 certificate as canonical PEM (64-char lines).
+#[cfg_attr(not(feature = "lanTls"), allow(dead_code))]
+pub fn encodeCertPem(der: &[u8]) -> String {
+    let b64 = BASE64_STD.encode(der);
+    let mut out = String::with_capacity(
+        certBeginMarker.len() + certEndMarker.len() + b64.len() + b64.len() / 64 + 4,
+    );
+    out.push_str(certBeginMarker);
+    out.push('\n');
+    for chunk in b64.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(certEndMarker);
+    out
+}
+
+/// Parse and verify a DER-encoded self-signed Direct TLS certificate:
+/// - EC P-256 public key, non-CA BasicConstraints
+/// - SAN DNS entry matching `<uuid>.coda.local`
+/// - Optional pinned SHA-256 fingerprint check (constant-time)
+/// - `webpki::EndEntityCert` self-signed `server_auth` verification at current time
+#[cfg_attr(not(feature = "lanTls"), allow(dead_code))]
+pub fn parseAndVerifyDirectCertDer(
+    der: &[u8],
+    expectedFingerprint: Option<&str>,
+) -> Result<ParsedLanCert, CertError> {
+    if der.len() < 128 || der.len() > 8192 {
+        return Err(CertError::InvalidEncoding);
+    }
+    let meta = inspectDirectX509Meta(der).ok_or(CertError::ParseFailed)?;
+    if meta.isCa || !meta.isEcP256 {
+        return Err(CertError::VerificationFailed);
+    }
+    let serverName = meta.directServerName.ok_or(CertError::SubjectMismatch)?;
+    verifyCertDerForServerName(der, &serverName, expectedFingerprint)
+}
+
+/// Parse and verify a PEM-encoded self-signed Direct TLS certificate.
+#[cfg_attr(not(feature = "lanTls"), allow(dead_code))]
+pub fn parseAndVerifyDirectCertPem(
+    rawPem: &str,
+    expectedFingerprint: Option<&str>,
+) -> Result<ParsedLanCert, CertError> {
+    let der = decodeSinglePem(rawPem, certBeginMarker, certEndMarker, 128, 8192)?;
+    parseAndVerifyDirectCertDer(&der, expectedFingerprint)
+}
+
 /// Parse and verify a single self-signed LAN certificate PEM (`128..=8192` bytes):
 /// - SHA-256 fingerprint (64 lowercase hex) and `shortFingerprint` (`XXXX-XXXX-XXXX-XXXX`)
 /// - Optional pinned fingerprint check
@@ -218,7 +268,19 @@ pub fn parseAndVerifyLanCertPem(
     expectedFingerprint: Option<&str>,
 ) -> Result<ParsedLanCert, CertError> {
     let der = decodeSinglePem(rawPem, certBeginMarker, certEndMarker, 128, 8192)?;
-    let sha256 = sha256Bytes(&der);
+    let meta = inspectDirectX509Meta(&der).ok_or(CertError::ParseFailed)?;
+    if meta.isCa || !meta.isEcP256 {
+        return Err(CertError::VerificationFailed);
+    }
+    verifyCertDerForServerName(&der, expectedServerName, expectedFingerprint)
+}
+
+fn verifyCertDerForServerName(
+    der: &[u8],
+    expectedServerName: &str,
+    expectedFingerprint: Option<&str>,
+) -> Result<ParsedLanCert, CertError> {
+    let sha256 = sha256Bytes(der);
     let fingerprint = bytesToHex(&sha256);
     let shortFingerprint = formatShortFingerprint(&fingerprint);
 
@@ -234,7 +296,7 @@ pub fn parseAndVerifyLanCertPem(
         }
     }
 
-    let certDer = CertificateDer::from(der.as_slice());
+    let certDer = CertificateDer::from(der);
     let serverName = ServerName::try_from(expectedServerName.to_owned())
         .map_err(|_| CertError::InvalidServerName)?;
     let parsed = EndEntityCert::try_from(&certDer).map_err(|_| CertError::ParseFailed)?;
@@ -255,10 +317,10 @@ pub fn parseAndVerifyLanCertPem(
         .verify_is_valid_for_subject_name(&serverName)
         .map_err(|_| CertError::SubjectMismatch)?;
 
-    let (notBeforeMs, notAfterMs) = extractX509ValidityMs(&der).unzip();
+    let (notBeforeMs, notAfterMs) = extractX509ValidityMs(der).unzip();
 
     Ok(ParsedLanCert {
-        der,
+        der: der.to_vec(),
         sha256,
         fingerprint,
         shortFingerprint,
@@ -504,4 +566,175 @@ fn civilToUnixSecs(year: i64, month: u32, day: u32, h: u32, m: u32, s: u32) -> O
     let days = era * 146_097 + (doe as i64) - 719_468;
     days.checked_mul(86_400)?
         .checked_add((h as i64) * 3600 + (m as i64) * 60 + (s as i64))
+}
+
+struct DirectX509Meta {
+    isCa: bool,
+    isEcP256: bool,
+    #[cfg_attr(not(feature = "lanTls"), allow(dead_code))]
+    directServerName: Option<String>,
+}
+
+const oidEcPublicKey: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const oidPrime256v1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+const oidSubjectAltName: &[u8] = &[0x55, 0x1d, 0x11];
+const oidBasicConstraints: &[u8] = &[0x55, 0x1d, 0x13];
+
+fn isDirectCodaLocalDns(raw: &str) -> bool {
+    let Some(prefix) = raw.strip_suffix(".coda.local") else {
+        return false;
+    };
+    let bytes = prefix.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        let isHyphen = matches!(i, 8 | 13 | 18 | 23);
+        if isHyphen {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn inspectDirectX509Meta(der: &[u8]) -> Option<DirectX509Meta> {
+    let (certTag, certBody, _) = readDerTlv(der)?;
+    if certTag != 0x30 {
+        return None;
+    }
+    let (tbsTag, mut tbs, _) = readDerTlv(certBody)?;
+    if tbsTag != 0x30 {
+        return None;
+    }
+    // Optional version [0] EXPLICIT
+    if tbs.first() == Some(&0xA0) {
+        let (_, _, rest) = readDerTlv(tbs)?;
+        tbs = rest;
+    }
+    // serialNumber INTEGER (0x02)
+    let (tag, _, rest) = readDerTlv(tbs)?;
+    if tag != 0x02 {
+        return None;
+    }
+    // signature AlgorithmIdentifier SEQUENCE (0x30)
+    let (tag, _, rest) = readDerTlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    // issuer Name SEQUENCE (0x30)
+    let (tag, _, rest) = readDerTlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    // validity Validity SEQUENCE (0x30)
+    let (tag, _, rest) = readDerTlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    // subject Name SEQUENCE (0x30)
+    let (tag, _, rest) = readDerTlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    // subjectPublicKeyInfo SEQUENCE (0x30)
+    let (tag, spki, mut rest) = readDerTlv(rest)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let isEcP256 = (|| -> Option<bool> {
+        let (algTag, algBody, _) = readDerTlv(spki)?;
+        if algTag != 0x30 {
+            return Some(false);
+        }
+        let (oidTag, oidVal, algRest) = readDerTlv(algBody)?;
+        if oidTag != 0x06 || oidVal != oidEcPublicKey {
+            return Some(false);
+        }
+        let (curveTag, curveVal, _) = readDerTlv(algRest)?;
+        Some(curveTag == 0x06 && curveVal == oidPrime256v1)
+    })()
+    .unwrap_or(false);
+
+    // Optional issuerUniqueID [1], subjectUniqueID [2], extensions [3]
+    if rest.first() == Some(&0x81) {
+        let (_, _, next) = readDerTlv(rest)?;
+        rest = next;
+    }
+    if rest.first() == Some(&0x82) {
+        let (_, _, next) = readDerTlv(rest)?;
+        rest = next;
+    }
+
+    let mut isCa = false;
+    let mut directServerName = None;
+    if rest.first() == Some(&0xA3) {
+        let (_, extWrapper, _) = readDerTlv(rest)?;
+        let (seqTag, mut exts, _) = readDerTlv(extWrapper)?;
+        if seqTag != 0x30 {
+            return None;
+        }
+        while !exts.is_empty() {
+            let (extTag, extBody, nextExts) = readDerTlv(exts)?;
+            exts = nextExts;
+            if extTag != 0x30 {
+                continue;
+            }
+            let (oidTag, oidVal, extRest) = readDerTlv(extBody)?;
+            if oidTag != 0x06 {
+                continue;
+            }
+            let (nextTag, nextVal, afterNext) = readDerTlv(extRest)?;
+            let extnValue = if nextTag == 0x01 {
+                // Skip optional critical BOOLEAN
+                let (octTag, octVal, _) = readDerTlv(afterNext)?;
+                if octTag != 0x04 {
+                    continue;
+                }
+                octVal
+            } else if nextTag == 0x04 {
+                nextVal
+            } else {
+                continue;
+            };
+            if oidVal == oidBasicConstraints {
+                if let Some((bcTag, bcBody, _)) = readDerTlv(extnValue)
+                    && bcTag == 0x30
+                    && !bcBody.is_empty()
+                    && let Some((boolTag, boolVal, _)) = readDerTlv(bcBody)
+                    && boolTag == 0x01
+                    && boolVal.iter().any(|&b| b != 0)
+                {
+                    isCa = true;
+                }
+            } else if oidVal == oidSubjectAltName
+                && let Some((sanTag, mut sanBody, _)) = readDerTlv(extnValue)
+                && sanTag == 0x30
+            {
+                while !sanBody.is_empty() {
+                    let Some((gnTag, gnVal, nextSan)) = readDerTlv(sanBody) else {
+                        break;
+                    };
+                    sanBody = nextSan;
+                    if gnTag == 0x82
+                        && let Ok(dns) = std::str::from_utf8(gnVal)
+                    {
+                        let lower = dns.trim().to_ascii_lowercase();
+                        if isDirectCodaLocalDns(&lower) && directServerName.is_none() {
+                            directServerName = Some(lower);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some(DirectX509Meta {
+        isCa,
+        isEcP256,
+        directServerName,
+    })
 }

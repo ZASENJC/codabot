@@ -57,6 +57,7 @@ impl Backend {
     pub fn start(&self, app: &AppHandle, layout: Layout) -> io::Result<()> {
         let mut gateway = self.gateway.lock().unwrap();
         let native = Native::start(app, &layout, &mut gateway)?;
+        let remote = native.isRemote();
         let port = gateway
             .port()
             .ok_or_else(|| io::Error::other("桌面入口未启动"))?;
@@ -68,7 +69,7 @@ impl Backend {
             app,
             window::Event::Navigate {
                 port,
-                remote: false,
+                remote,
                 open: "打开 Coda Bot".into(),
                 quit: "退出 Coda Bot".into(),
             },
@@ -120,6 +121,7 @@ impl Backend {
                     // 撤销全部插件实例并等待 QuickJS worker 回收。
                     runtime.block_on(plugins.shutdown());
                 }
+                native.remoteClient.shutdown();
                 if let Some(link) = &native.mobileLink {
                     // 内部依次停止 LanTlsManager::shutdownAll 与 RelayAgent::stop。
                     runtime.block_on(link.shutdown());

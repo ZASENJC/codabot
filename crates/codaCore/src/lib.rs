@@ -10,6 +10,7 @@ pub mod lanTls;
 #[allow(non_snake_case)]
 pub(crate) mod lanTls {
     pub(crate) mod cert;
+    pub(crate) mod client;
 }
 #[cfg(feature = "storage")]
 pub mod lease;

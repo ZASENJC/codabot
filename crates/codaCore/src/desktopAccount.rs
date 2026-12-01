@@ -42,6 +42,7 @@ use zeroize::Zeroizing;
 pub use migration::deriveVaultProfile;
 pub(crate) use oidcAuthority::connectOrigin;
 pub use oidcAuthority::validateRootOrigin;
+pub use proxy::{RelayTransportError, RelayUpstreamResponse};
 pub use relayAgent::{
     RelayAgent, RelayAgentStatus, RelayConfigUpdate, RelayDirectConfig, RelayEvent, RelayHandler,
     RelayStartConfig,
