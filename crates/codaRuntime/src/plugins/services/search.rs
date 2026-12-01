@@ -4,15 +4,37 @@
 use super::{
     common::{badRequest, byStatus, failure},
     outbound,
-    schema::{Shape, defaulted, int, optional, parse, required, trimmed},
+    schema::{Shape, defaulted, int, list, optional, parse, required, trimmed},
 };
+use crate::tools::trimJs;
 use coda_contracts::HostFailure;
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::{sync::LazyLock, time::Duration};
+use std::{collections::HashSet, sync::LazyLock, time::Duration};
 use url::Url;
 
 const maxBody: usize = 4 * 1024 * 1024;
+const maxIncludeDomains: usize = 20;
+const maxExcludeDomains: usize = 40;
+const maxDdgIncludeSites: usize = 5;
+const maxDdgExcludeSites: usize = 8;
+const maxDdgQueryChars: usize = 900;
+const reservedDomainSuffixes: &[&str] = &[
+    "localhost",
+    "local",
+    "internal",
+    "localdomain",
+    "lan",
+    "intranet",
+    "corp",
+    "arpa",
+    "home.arpa",
+    "onion",
+    "invalid",
+    "test",
+    "metadata.goog",
+    "metadata.tencentyun.com",
+];
 const duckHeaders: &[(&str, &str)] = &[
     (
         "sec-ch-ua",
@@ -48,6 +70,131 @@ struct Request {
     apiKey: Option<String>,
     tavilyBaseUrl: Option<String>,
     tavilyApiKey: Option<String>,
+    includeDomains: Vec<String>,
+    excludeDomains: Vec<String>,
+    timeRange: Option<String>,
+    depth: String,
+}
+
+fn isValidDomainLabel(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 63
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+fn normalizePublicDomain(raw: &str, fieldName: &str) -> Result<String, HostFailure> {
+    let trimmed = trimJs(raw);
+    if trimmed.is_empty() {
+        return Err(badRequest(format!("{fieldName} 不能包含空域名")));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(badRequest(format!("{fieldName} 中的域名不能包含空白字符")));
+    }
+    if trimmed.contains('*') {
+        return Err(badRequest(format!("{fieldName} 中的域名不支持通配符")));
+    }
+    if trimmed.contains('@') {
+        return Err(badRequest(format!("{fieldName} 中的域名不能包含凭据信息")));
+    }
+    let withoutScheme = if trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+    {
+        &trimmed[8..]
+    } else if trimmed.contains("://") {
+        return Err(badRequest(format!(
+            "{fieldName} 中的域名仅支持纯域名或无凭据 https:// 前缀"
+        )));
+    } else {
+        trimmed
+    };
+    let stripped = withoutScheme.strip_suffix('/').unwrap_or(withoutScheme);
+    if stripped.contains('/') {
+        return Err(badRequest(format!("{fieldName} 中的域名不能包含路径")));
+    }
+    if stripped.contains('?') || stripped.contains('#') {
+        return Err(badRequest(format!(
+            "{fieldName} 中的域名不能包含查询参数或锚点"
+        )));
+    }
+    if stripped.contains(':') || stripped.contains('[') || stripped.contains(']') {
+        return Err(badRequest(format!(
+            "{fieldName} 中的域名不能包含端口或 IPv6 字面量"
+        )));
+    }
+    let lower = stripped.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.len() > 253
+        || lower.starts_with('.')
+        || lower.ends_with('.')
+        || lower.contains("..")
+        || !lower.contains('.')
+    {
+        return Err(badRequest(format!(
+            "{fieldName} 中的域名格式无效，请提供合法的多标签公开域名"
+        )));
+    }
+    let labels: Vec<&str> = lower.split('.').collect();
+    if !labels.iter().all(|label| isValidDomainLabel(label)) {
+        return Err(badRequest(format!("{fieldName} 中的域名标签格式无效")));
+    }
+    let lastLabel = labels[labels.len() - 1];
+    let hasAsciiLetter = lastLabel.bytes().any(|b| b.is_ascii_lowercase());
+    let isHexTld =
+        lastLabel.starts_with("0x") && lastLabel[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    if lastLabel.len() < 2 || !hasAsciiLetter || isHexTld {
+        return Err(badRequest(format!(
+            "{fieldName} 不能包含 IP 字面量或无效顶级域"
+        )));
+    }
+    if reservedDomainSuffixes.iter().any(|suffix| {
+        lower == *suffix
+            || lower
+                .strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    }) || !coda_core::origin::publicName(&lower)
+    {
+        return Err(badRequest(format!(
+            "{fieldName} 不能包含本机、内网或保留域名"
+        )));
+    }
+    Ok(lower)
+}
+
+fn parseDomainList(
+    value: Option<&Value>,
+    fieldName: &str,
+    maxItems: usize,
+) -> Result<Vec<String>, HostFailure> {
+    let Some(Value::Array(items)) = value else {
+        return Ok(Vec::new());
+    };
+    if items.len() > maxItems {
+        return Err(badRequest(format!(
+            "{fieldName} 最多只能指定 {maxItems} 个域名"
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let raw = item
+            .as_str()
+            .ok_or_else(|| badRequest(format!("{fieldName} 中的每一项都必须是字符串")))?;
+        let domain = normalizePublicDomain(raw, fieldName)?;
+        if seen.insert(domain.clone()) {
+            out.push(domain);
+        }
+    }
+    if out.len() > maxItems {
+        return Err(badRequest(format!(
+            "{fieldName} 最多只能指定 {maxItems} 个域名"
+        )));
+    }
+    Ok(out)
 }
 
 fn isPublicHttpsBaseUrl(value: &str) -> bool {
@@ -91,6 +238,14 @@ fn parseRequest(args: Map<String, Value>) -> Result<Request, HostFailure> {
             optional("apiKey", trimmed(0, 4096)),
             optional("tavilyBaseUrl", trimmed(0, 2048)),
             optional("tavilyApiKey", trimmed(0, 4096)),
+            optional("includeDomains", list(trimmed(1, 300), 0, maxIncludeDomains)),
+            optional("excludeDomains", list(trimmed(1, 300), 0, maxExcludeDomains)),
+            optional("timeRange", Shape::Choice(&["day", "week", "month", "year"])),
+            defaulted(
+                "depth",
+                Shape::Choice(&["basic", "advanced"]),
+                json!("basic"),
+            ),
         ],
         args,
     )
@@ -127,6 +282,18 @@ fn parseRequest(args: Map<String, Value>) -> Result<Request, HostFailure> {
     if let Some(message) = issue {
         return Err(badRequest(message));
     }
+    let includeDomains = parseDomainList(
+        parsed.get("includeDomains"),
+        "includeDomains",
+        maxIncludeDomains,
+    )?;
+    let excludeDomains = parseDomainList(
+        parsed.get("excludeDomains"),
+        "excludeDomains",
+        maxExcludeDomains,
+    )?;
+    let timeRange = text("timeRange");
+    let depth = text("depth").unwrap_or_else(|| "basic".to_owned());
     Ok(Request {
         query: text("query").unwrap_or_default(),
         provider,
@@ -135,6 +302,10 @@ fn parseRequest(args: Map<String, Value>) -> Result<Request, HostFailure> {
         apiKey,
         tavilyBaseUrl: baseUrl,
         tavilyApiKey: tavilyKey,
+        includeDomains,
+        excludeDomains,
+        timeRange,
+        depth,
     })
 }
 
@@ -208,7 +379,56 @@ fn duckFailure(message: &str, timedOut: bool) -> HostFailure {
     )
 }
 
-async fn duckduckgo(query: &str) -> Result<Vec<Value>, String> {
+fn buildDuckQuery(request: &Request) -> String {
+    let mut out = request.query.clone();
+    let mut outChars = out.chars().count();
+
+    let mut includes = Vec::new();
+    for domain in request.includeDomains.iter().take(maxDdgIncludeSites) {
+        includes.push(format!("site:{domain}"));
+        let clause = if includes.len() == 1 {
+            includes[0].clone()
+        } else {
+            format!("({})", includes.join(" OR "))
+        };
+        if outChars + 1 + clause.chars().count() > maxDdgQueryChars {
+            includes.pop();
+            break;
+        }
+    }
+    if !includes.is_empty() {
+        let clause = if includes.len() == 1 {
+            includes[0].clone()
+        } else {
+            format!("({})", includes.join(" OR "))
+        };
+        outChars += 1 + clause.chars().count();
+        out.push(' ');
+        out.push_str(&clause);
+    }
+
+    for domain in request.excludeDomains.iter().take(maxDdgExcludeSites) {
+        let term = format!("-site:{domain}");
+        let termChars = term.chars().count();
+        if outChars + 1 + termChars > maxDdgQueryChars {
+            break;
+        }
+        outChars += 1 + termChars;
+        out.push(' ');
+        out.push_str(&term);
+    }
+    out
+}
+
+async fn duckduckgo(request: &Request) -> Result<Vec<Value>, String> {
+    let query = buildDuckQuery(request);
+    let df = match request.timeRange.as_deref() {
+        Some("day") => "d",
+        Some("week") => "w",
+        Some("month") => "m",
+        Some("year") => "y",
+        _ => "a",
+    };
     let client = outbound::trusted().map_err(|e| e.message)?;
     let get = |url: String| {
         let mut request = client.get(url);
@@ -224,7 +444,7 @@ async fn duckduckgo(query: &str) -> Result<Vec<Value>, String> {
             .map_err(|e| e.message)?;
         Ok::<_, String>(String::from_utf8_lossy(&bytes).into_owned())
     };
-    let encoded = Url::parse_with_params("https://duckduckgo.com/", [("q", query), ("ia", "web")])
+    let encoded = Url::parse_with_params("https://duckduckgo.com/", [("q", query.as_str()), ("ia", "web")])
         .map_err(|e| e.to_string())?;
     let page = send(get(encoded.into())).await?;
     let vqd = vqdRegex
@@ -232,7 +452,7 @@ async fn duckduckgo(query: &str) -> Result<Vec<Value>, String> {
         .map(|c| c[1].to_owned())
         .ok_or_else(|| format!("Failed to get the VQD for query \"{query}\"."))?;
     let params = [
-        ("q", query),
+        ("q", query.as_str()),
         ("t", "D"),
         ("l", "en-us"),
         ("kl", "wt-wt"),
@@ -240,7 +460,7 @@ async fn duckduckgo(query: &str) -> Result<Vec<Value>, String> {
         ("dl", "en"),
         ("ct", "US"),
         ("bing_market", "en-US"),
-        ("df", "a"),
+        ("df", df),
         ("vqd", vqd.as_str()),
         ("ex", "-2"),
         ("sp", "1"),
@@ -300,12 +520,41 @@ fn endpointFailure(message: String) -> HostFailure {
     )
 }
 
-async fn deepseek(query: &str, apiKey: &str) -> Result<Vec<Value>, HostFailure> {
+fn buildDeepseekPrompt(request: &Request) -> String {
+    let mut parts = vec![format!("Perform a web search for the query: {}", request.query)];
+    if !request.includeDomains.is_empty() {
+        parts.push(format!(
+            "Restrict search results to these domains (or their subdomains): {}.",
+            request.includeDomains.join(", ")
+        ));
+    }
+    if !request.excludeDomains.is_empty() {
+        parts.push(format!(
+            "Exclude results from these domains (and their subdomains): {}.",
+            request.excludeDomains.join(", ")
+        ));
+    }
+    if let Some(timeRange) = request.timeRange.as_deref() {
+        let label = match timeRange {
+            "day" => "past 24 hours (day)",
+            "week" => "past week",
+            "month" => "past month",
+            "year" => "past year",
+            other => other,
+        };
+        parts.push(format!("Prefer results published within the {label}."));
+    }
+    parts.join("\n")
+}
+
+async fn deepseek(request: &Request) -> Result<Vec<Value>, HostFailure> {
+    let apiKey = request.apiKey.as_deref().unwrap_or_default();
     let client = outbound::trusted()?;
+    let promptText = buildDeepseekPrompt(request);
     let payload = json!({
         "model": "deepseek-v4-flash",
         "max_tokens": 4096,
-        "messages": [{"role": "user", "content": [{"type": "text", "text": format!("Perform a web search for the query: {query}")}]}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": promptText}]}],
         "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}],
     });
     let response = client
@@ -424,13 +673,22 @@ async fn tavily(request: &Request) -> Result<Vec<Value>, HostFailure> {
         .ok_or_else(|| badRequest("Tavily Base URL 无效"))?;
     let client = outbound::checked(host, url.port_or_known_default().unwrap_or(443)).await?;
     let endpoint = format!("{}/search", url.as_str().trim_end_matches('/'));
-    let payload = json!({
+    let mut payload = json!({
         "query": request.query,
         "max_results": request.maxResults,
-        "search_depth": "basic",
+        "search_depth": request.depth,
         "include_answer": false,
         "include_raw_content": false,
     });
+    if !request.includeDomains.is_empty() {
+        payload["include_domains"] = json!(request.includeDomains);
+    }
+    if !request.excludeDomains.is_empty() {
+        payload["exclude_domains"] = json!(request.excludeDomains);
+    }
+    if let Some(timeRange) = &request.timeRange {
+        payload["time_range"] = json!(timeRange);
+    }
     let failed = |reason: String| {
         byStatus(
             503,
@@ -492,20 +750,59 @@ async fn tavily(request: &Request) -> Result<Vec<Value>, HostFailure> {
         .collect())
 }
 
+fn urlHost(rawUrl: &str) -> Option<String> {
+    let parsed = Url::parse(rawUrl).ok()?;
+    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+fn hostMatchesDomain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn filterSourcesByDomains(
+    sources: Vec<Value>,
+    includeDomains: &[String],
+    excludeDomains: &[String],
+) -> Vec<Value> {
+    if includeDomains.is_empty() && excludeDomains.is_empty() {
+        return sources;
+    }
+    sources
+        .into_iter()
+        .filter(|item| {
+            let Some(host) = item["url"].as_str().and_then(urlHost) else {
+                return false;
+            };
+            if excludeDomains
+                .iter()
+                .any(|domain| hostMatchesDomain(&host, domain))
+            {
+                return false;
+            }
+            if !includeDomains.is_empty()
+                && !includeDomains
+                    .iter()
+                    .any(|domain| hostMatchesDomain(&host, domain))
+            {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
 pub(super) async fn query(args: Map<String, Value>) -> Result<Value, HostFailure> {
     let request = parseRequest(args)?;
     let work = async {
         match request.provider.as_str() {
-            "duckduckgo" => duckduckgo(&request.query)
+            "duckduckgo" => duckduckgo(&request)
                 .await
                 .map_err(|m| duckFailure(&m, false)),
-            "antigravity" => {
-                deepseek(
-                    &request.query,
-                    request.apiKey.as_deref().unwrap_or_default(),
-                )
-                .await
-            }
+            "antigravity" => deepseek(&request).await,
             _ => tavily(&request).await,
         }
     };
@@ -514,9 +811,10 @@ pub(super) async fn query(args: Map<String, Value>) -> Result<Value, HostFailure
         Err(_) if request.provider == "duckduckgo" => return Err(duckFailure("请求超时", true)),
         Err(_) => return Err(failure(504, "TIMEOUT", "搜索请求超时")),
     };
-    let truncated = sources.len() > request.maxResults;
+    let filtered = filterSourcesByDomains(sources, &request.includeDomains, &request.excludeDomains);
+    let truncated = filtered.len() > request.maxResults;
     Ok(json!({
-        "sources": sources.into_iter().take(request.maxResults).collect::<Vec<_>>(),
+        "sources": filtered.into_iter().take(request.maxResults).collect::<Vec<_>>(),
         "truncated": truncated,
     }))
 }
