@@ -2,7 +2,7 @@
 
 `@coda/workbench` 是 Work 的全部前端：首页、独立模块页（内置 Harness 与 DSH）、画布工作台、文件面板与素材库。画布从 `apps/desktop/web/src/pages/workspace` 拆出，首页与模块页从 `pages/home`、`pages/module` 搬入。本包不导入任何 `apps/*` 源码；需要的共享能力（工作区文件、当前工程、设置、账号、单端占用、页面控制、剪贴板、提示框与宿主界面组件等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、模块进程、插件、工作区文件）留在 `apps/desktop/server`，Coda 同样在用，不随本包删除。
 
-本包属于产品系列中的 **Coda Work**。其中 `src/module/`、`src/harnessPicker.vue` 与 `src/codaWork.ts` 属于 **Coda Harness**，计划拆到独立的 `@coda/harness`，拆出之前暂留本包（见 [`docs/productFamily.md`](../../docs/productFamily.md) 第 4.3、7.2 节）。
+本包属于产品系列中的 **Coda for Work**。其中 `src/module/`、`src/harnessPicker.vue` 与 `src/codaWork.ts` 属于 **Coda Harness**，计划拆到独立的 `@coda/harness`，拆出之前暂留本包；其中 DSH 相关的页面与 harness 选择按 D11 删除（见 [`docs/productFamily.md`](../../docs/productFamily.md) 第 4.3、4.4、7.2 节）。
 
 ## 公开入口
 

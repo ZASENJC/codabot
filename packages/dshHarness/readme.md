@@ -1,5 +1,7 @@
 # DeepSeek Harness 接入模块（`@coda/dsh-harness`）
 
+> 按产品系列 D11（2026-12-01），Coda Harness 不再兼容 DSH，本包将在 M2 删除（见 [`docs/productFamily.md`](../../docs/productFamily.md) 第 4.4、7.2 节）。下文描述删除前的现状。
+
 `@coda/dsh-harness` 是桌面端 Coda Bot Work 的本机 DeepSeek Harness（DSH `0.2.x`）受管接入模块，负责探测与启动本机 DSH 子进程、写入运行时隔离补丁，并通过本机临时端口桥接 SSO `/v1` 模型网关、离线自定义供应商与 Coda Bot MCP 工具。
 
 ## 公开入口与构建产物

@@ -19,7 +19,7 @@
 - [多语言维护说明](../packages/i18n/readme.md)：字典抽取、动态文案、前后端接入和语言回退。
 - [多语言回归记录](../packages/i18n/regression.md)：已完成的检查与已知范围。
 - [MCP 接入说明](../packages/mcp/readme.md)：外部客户端连接与工具能力。
-- [Bot 模式与 Harness 模式](./botMode.md)：个人 Agent 的模块划分、共享运行时与工作台桥接、权限与三端运行位置。
+- [Coda 模式与 Work 模式](./botMode.md)：个人 Agent 的模块划分、共享运行时与工作台桥接、权限与三端运行位置。
 - [上下文压缩与记忆系统](./memoryAndContext.md)：Coda 与 Work 的上下文压缩、长期记忆与作用域隔离。
 - [版本 checkpoint 说明](./versionCheckpoints.md)：每个功能或修复版本的行为变化、验证与回退位置。
 - [Windows 修复日志](./windowsFixLog.md)：Windows x64 验收中发现的缺陷与复测结果。
@@ -79,7 +79,7 @@
 | 分类 | 包 |
 | --- | --- |
 | 服务端与身份 | [billing](../packages/billing/readme.md)（积分换算与价格快照）、[contracts](../packages/contracts/readme.md)（前后端共用类型与工程清单）、[serverKit](../packages/serverKit/readme.md)（路由生成、响应与校验）、[ssoData](../packages/ssoData/readme.md)（SSO 与网关共用的数据与账本）、[identity](../packages/identity/readme.md)（注册、登录与会话）、[file](../packages/file/readme.md)（文件操作入口） |
-| Bot 与 Agent | [bot](../packages/bot/readme.md)（Bot 本体人设与权限审查）、[dshHarness](../packages/dshHarness/readme.md)（DeepSeek Harness 接入）、[mcp](../packages/mcp/readme.md)（MCP 适配）、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)（团队）、[toolScaffold](../packages/toolScaffold/readme.md) 与 [tools](../packages/tools/readme.md)（Agent 工具）、[skills](../packages/skills/readme.md)（内置技能） |
+| Bot 与 Agent | [bot](../packages/bot/readme.md)（Bot 本体人设与权限审查）、[dshHarness](../packages/dshHarness/readme.md)（DeepSeek Harness 接入，按产品系列 D11 将删除）、[mcp](../packages/mcp/readme.md)（MCP 适配）、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)（团队）、[toolScaffold](../packages/toolScaffold/readme.md) 与 [tools](../packages/tools/readme.md)（Agent 工具）、[skills](../packages/skills/readme.md)（内置技能） |
 | 媒体与音乐 | [media](../packages/media/readme.md)（生成协议与编排）、[providers](../packages/providers/readme.md)（模型调用协议与兼容层）、[ffmpeg](../packages/ffmpeg/readme.md)、[music](../packages/music/readme.md)、[musicServer](../packages/musicServer/readme.md)、[musicAudio](../packages/musicAudio/readme.md)（本地音频工具）、[asr](../packages/asr/readme.md)（语音识别）、[modelIcons](../packages/modelIcons/readme.md) |
 | 工作台与文档页扩展 | [nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)（工作台节点）、[nodeShared](../packages/nodeShared/readme.md)（节点共用组件）、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)（文档页扩展） |
 | 多语言 | [i18n](../packages/i18n/readme.md) |
@@ -94,7 +94,7 @@ docs/
   pluginSpecification.md     插件清单与运行规范
   crossDeviceHandoff.md      当前跨端交接与最终模型边界
   newApiIntegration.md       NewAPI 官方接口与统一接入契约
-  botMode.md                 Bot 模式与 Harness 模式
+  botMode.md                 Coda 模式与 Work 模式
   memoryAndContext.md        上下文压缩与记忆系统
   productFamily.md           产品系列与模块架构
   corePluginBotArchitecture.md 内核、插件与 Bot 架构关系图
