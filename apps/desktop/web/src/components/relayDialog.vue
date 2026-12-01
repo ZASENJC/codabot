@@ -54,6 +54,7 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import tooltipHint from "@/components/ui/tooltipHint.vue";
 import { appMode, saveMode } from "@/lib/appMode";
+import { isWeb } from "@/lib/host";
 
 type Device = {
   id: string;
@@ -118,7 +119,7 @@ onBeforeUnmount(stopPolling);
 
 // 整页进入接力：之后页面由所选电脑提供，Dock 的“断开接力”回到线上 Web。
 function openDevice(deviceId: string) {
-  const target = appMode.value === "bot" ? "coda" : "home";
+  const target = isWeb || appMode.value === "bot" ? "coda" : "home";
   saveMode(appMode.value);
   window.location.href = `/api/cloud/relay/open?${new URLSearchParams({ deviceId, target })}`;
 }

@@ -20,7 +20,6 @@ import { changeTheme, darkTheme, effectiveCloudSite, generalSettings, modelChoic
 import { prepareCloudProject } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection, isWindowsWindow } from "@/lib/platform";
-import { forgetLocalDirectory, localDirectorySupported } from "@/lib/localDirectory";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
 import { appMode, harnessAvailable, workbenchAvailable } from "@/lib/appMode";
@@ -67,9 +66,9 @@ function createWorkbenchHost(): WorkbenchHost {
     workspace: useWorkspaceStore(),
     settings, saveSettings, settingsStorage, generalSettings, modelChoices, effectiveCloudSite, prepareCloudProject,
     ai: workbenchAi, darkTheme, changeTheme,
-    hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection, localDirectorySupported,
+    hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection,
     narrowScreen, touchInput, appMode, harnessAvailable, useMenuCommand, anonymousData,
-    requireLogin, sessionUser, forgetLocalDirectory,
+    requireLogin, sessionUser,
     toast, confirmDialog, createEasedFollow,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
     acquireLease, releaseLease, registerWorkspaceControl, waitForControlValue,

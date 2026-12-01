@@ -1,7 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
 import { isWeb } from "@/lib/host";
 import { appMode, harnessAvailable, harnessRoute, lastModule, workbenchAvailable, workRoute } from "@/lib/appMode";
-import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
 
@@ -12,14 +11,14 @@ const router = createRouter({
       // 启动时回到本页上次的一级入口（目标入口不可用或首次启动时进入 Coda）。
       path: "/",
       redirect: () => {
-        if (isMobile) return "/coda";
+        if (isMobile || isWeb) return "/coda";
         if (appMode.value === "work" && workbenchAvailable.value) return "/home";
         if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
         return "/coda";
       },
     },
     {
-      // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个入口；线上 Web 显示连接电脑引导。
+      // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个入口；线上 Web 显示 Coda Cloud 与接力入口。
       path: "/coda",
       component: { render: () => null },
     },
@@ -43,17 +42,15 @@ const router = createRouter({
     },
     {
       path: "/workspace",
-      // 线上 Web：项目文件夹未授权（如刷新后）时回到首页，由用户点击项目重新授权。
-      beforeEnter: async () => !isWeb || await isLocalDirectoryAuthorized(useWorkspaceStore().project?.directory) || { path: "/home", replace: true },
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadWorkspacePage()),
     },
   ],
 });
 
-// 按模块可用性放行路由：手机端只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；不可用时回到 /coda。
+// 按模块可用性放行路由：手机端与线上 Web 只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；不可用时回到 /coda。
 router.beforeEach(to => {
   if (to.path === "/") return;
-  if (isMobile && to.path !== "/coda") return { path: "/coda", replace: true };
+  if ((isMobile || isWeb) && to.path !== "/coda") return { path: "/coda", replace: true };
   if (to.path === "/harness" || to.path.startsWith("/module/")) {
     if (!harnessAvailable.value) return { path: "/coda", replace: true };
     useWorkspaceStore().setEditing(false);

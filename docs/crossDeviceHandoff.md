@@ -8,7 +8,7 @@
 
 ## 1. 工程位置与来源
 
-工程只保存在一台实际设备上：桌面客户端、手机或用户在桌面版 Chrome/Edge 中选择的本地文件夹，服务端不保存工程文件。桌面上的工程可经跨端接力（见第 4 节）在线上 Web 或手机浏览器中打开继续，文件仍在桌面。每个工程有不可变的 `projectId`；目录只是存放位置，移动目录时新旧 `.coda.json` 的 `projectId` 必须相同。
+工程只保存在一台实际设备（桌面客户端或移动端）上，服务端不保存工程文件；线上 Web 已随 M7 移除工作台与本地文件夹能力（`localDirectory.ts` 与 `webRelay.ts` 已下线），仅保留 Coda Cloud 轻量单会话与跨端接力入口。桌面上的工程可经跨端接力（见第 4 节）在线上 Web 或手机浏览器中打开继续，文件仍在桌面。每个工程有不可变的 `projectId`；目录只是存放位置，移动目录时新旧 `.coda.json` 的 `projectId` 必须相同。
 
 - 新建工程（含线上 Web 新建）一律是 `origin:"desktop"`，不绑定账号；切换账号、租户或离线使用自定义供应商都可继续使用该工程。接力按桌面与页面的登录账号判定，不写入清单。
 - `origin:"cloud"` 只存在于旧线上接手功能下线前接手到本地的工程：照常作为本地工程打开和编辑，清单不被改写；联网生产仍按清单绑定的站点与账号核对，不一致只提示、不静默改绑或新建。
@@ -25,12 +25,10 @@
   - `input` / `export`：`assets/<assetId>.<ext>`。
 - 云端 S3 对象键仍是 `users/<userId>/projects/<projectId>/assets/<assetId>`，不使用本地相对路径或原始文件名。
 
-## 3. 线上 Web 的本地文件夹与生成中继
+## 3. 线上 Web 与 R2 产物保存（Work 退出后）
 
-- 线上 Web 用 File System Access API 访问用户选择的本地文件夹，目录参数为 `local:<uuid>` 句柄键，句柄只存在本浏览器的 IndexedDB。`useWorkspaceFiles` 在 Web 模式改用 `apps/desktop/web/src/lib/localDirectory.ts` 适配器，状态码与 `EEXIST`/`ENOENT`/`ESTALE`/`ENOTEMPTY`/`EBUSY` 等错误码与桌面 `/api/workspaces/files/*` 一致。读写权限只在用户点击打开项目时申请；刷新后未授权时工作台回到首页。Safari、Firefox 与手机浏览器在登录前提示改用 Chrome/Edge。
-- 生成接口经 `apps/desktop/web/src/lib/webRelay.ts` 中继：首次生成按清单 `projectId` 在服务端登记工程（只是素材与任务的归属，不含文件）；参考素材从本地读出上传为 `kind:"input"` 素材，上传标识由任务标识与素材位置派生，重试幂等；纯文本参考文档在本地读出后以文本提交。
-- 任务结果存为 `kind:"generated"` 素材；页面查到结果后下载写入本地 `assets/generated/<assetId>.<ext>` 并登记清单（同一工程在跨标签页锁内串行，已落盘不重复下载），结果路径改回本地路径。写入失败时任务按失败展示原因，保留期内恢复该任务会重新下载。
-- `input`/`generated` 中继素材创建 24 小时后由服务端每小时清理删除；工程仍有排队或运行中任务时顺延。本地文件是唯一副本。
+- 线上 Web（`--mode web`）已移除工作台、浏览器本地文件夹适配器（`localDirectory.ts`）与本地文件夹生成中继（`webRelay.ts`），不再读写浏览器本地目录。
+- 线上 Web 仅保留 Coda Cloud 单会话（`POST /api/cloud/lite/session`）与跨端接力入口：Coda Cloud 异步生成结果存为 `kind:"generated"` 素材，创建 24 小时后由服务端定时清理删除（工程仍有排队或运行中任务时顺延），用户可经 `/api/cloud/assets/read` 预览或下载。
 
 ## 4. 跨端接力
 

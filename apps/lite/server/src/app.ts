@@ -5,27 +5,20 @@ import { getRuntimePlatform } from "@coda/server-kit/platform";
 import buildRoute from "./core";
 import { errorFromCause } from "./lib/responseFormat";
 import { languageRequest } from "./lib/i18n";
-import { setPluginRoots } from "./utils/plugins";
 
-const webWorkbenchPaths = ["/api/settings", "/api/nodes", "/api/ext", "/api/ai"];
+const webSettingsPaths = ["/api/settings"];
 
-// 轻量端多用户后端：/api/cloud 与线上 Web 工作台沿用的桌面接口子集；不加载本机文件系统、插件安装与 Agent 本机工具。
+// 轻量端多用户后端：Coda Cloud、跨端接力浏览器入口与线上 Web 用户设置；不加载工作台画布、本机文件系统与 Agent 工具。
 export async function createApp({
   dataDirectory,
   appVersion = "",
   webRoot,
-  nodesRoot = "",
-  extRoot = "",
 }: {
   dataDirectory: string;
   appVersion?: string;
-  // 线上 Web 工作台构建目录（apps/desktop/web 的 web 模式产物）。
+  // 线上 Web 构建目录（apps/desktop/web 的 web 模式产物）。
   webRoot?: string;
-  // 内置节点与文件扩展的构建目录，线上 Web 只读提供。
-  nodesRoot?: string;
-  extRoot?: string;
 }) {
-  setPluginRoots({ nodes: nodesRoot, ext: extRoot });
   // conf 与云端数据库由下方动态加载，必须先确定整个进程共用的数据目录。
   process.env.CODA_DATA_DIR = resolve(dataDirectory);
   const app = express();
@@ -33,16 +26,9 @@ export async function createApp({
   const { initialize } = await import("./utils/cloud");
   const runtime = await initialize(app, { dataDirectory });
   app.use(languageRequest);
-  // 上传成功、失败和鉴权错误都关闭连接，避免未消费的尾随字节被当成同一连接的下一请求。
-  app.use("/api/cloud/assets/upload", (_req, res, next) => {
-    res.set("Connection", "close");
-    next();
-  });
   app.use("/api/cloud", runtime.middleware);
-  // 线上 Web 工作台沿用桌面前端的接口地址，经同一套登录与身份校验。
-  for (const path of webWorkbenchPaths) app.use(path, runtime.middleware);
-  app.use("/api/ai/generate", express.json({ limit: "10mb" }));
-  app.use("/api/cloud/ai/generate", express.json({ limit: "40mb" }));
+  // 线上 Web 设置沿用桌面前端的接口地址，经同一套登录与身份校验。
+  for (const path of webSettingsPaths) app.use(path, runtime.middleware);
   app.use(express.json({ limit: "1mb" }));
   if (getRuntimePlatform().development) await buildRoute();
   const { default: routes } = await import("./router");

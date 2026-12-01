@@ -63,13 +63,6 @@ export async function createCloudAssets(
     return { usedBytes: size, quotaBytes };
   }
 
-  function list(userId: string, projectId: string, limit: number, offset: number, access?: ProjectAccess) {
-    projects.get(userId, projectId, access);
-    const entries = db.query<Omit<CloudAsset, "userId" | "state">, [string, string, number, number]>("SELECT id,projectId,name,mimeType,size,kind,clientRef,createdAt FROM assets WHERE userId=? AND projectId=? AND state='ready' ORDER BY createdAt DESC,id LIMIT ? OFFSET ?")
-      .all(userId, projectId, limit, offset);
-    return { entries, ...usage(userId) };
-  }
-
   function existingRef(userId: string, projectId: string, clientRef: string) {
     return db.query<CloudAsset, [string, string, string]>("SELECT * FROM assets WHERE userId=? AND projectId=? AND clientRef=?").get(userId, projectId, clientRef);
   }
@@ -337,14 +330,6 @@ export async function createCloudAssets(
     return { asset, response: await objects.download(objects.objectKey(asset), range, signal) };
   }
 
-  async function remove(userId: string, projectId: string, id: string, access?: ProjectAccess) {
-    const asset = get(userId, projectId, id, access);
-    if (isBusy(projectId) || db.query("SELECT id FROM tasks WHERE projectId=? AND state IN ('queued','running') LIMIT 1").get(projectId)) {
-      throw Object.assign(new Error("项目仍有生成任务，请待任务结束后删除素材"), { status: 409 });
-    }
-    await erase(asset);
-  }
-
   function storage(userId: string, projectId: string, access?: ProjectAccess, clientRef?: string): MediaStorage {
     return {
       async read(reference, mediaType, signal) {
@@ -467,5 +452,5 @@ export async function createCloudAssets(
     await recovering?.catch(() => {});
   }
 
-  return { get, list, upload, read, download, remove, storage, recover, stop, usage, migrateLocalFiles };
+  return { get, upload, read, download, storage, recover, stop, migrateLocalFiles };
 }

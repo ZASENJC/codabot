@@ -2,11 +2,7 @@
   <section class="homeHero" aria-label="新建项目">
     <div class="hero">
       <span class="heroFrame" data-rise><workMark class="heroMark" size="var(--heroSize)" /></span>
-      <div v-if="relayOnly" class="nameForm relayOnlyForm">
-        <p class="relayHint">当前浏览器不支持打开本地文件夹，请连接已登录的电脑使用接力</p>
-        <actionButton variant="primary" size="medium" compactTouch class="connectButton" @click="emit('connect')">连接电脑</actionButton>
-      </div>
-      <form v-else class="nameForm" @submit.prevent="emit('create', name.trim())">
+      <form class="nameForm" @submit.prevent="emit('create', name.trim())">
         <div class="nameField">
           <input
             ref="nameInput"
@@ -21,9 +17,6 @@
             <icon-plus v-else :size="18" stroke="2.2" aria-hidden="true" />
           </button>
         </div>
-        <div v-if="isWeb" class="webRelayAction">
-          <button type="button" class="webRelayLink" :disabled="busy" @click="emit('connect')">连接已登录的电脑使用接力</button>
-        </div>
       </form>
     </div>
   </section>
@@ -34,18 +27,15 @@ import { nextTick, onMounted, ref } from "vue";
 import { IconLoader2, IconPlus } from "@tabler/icons-vue";
 import { useHost } from "../host";
 
-const { isWeb, localDirectorySupported, components: { actionButton, workMark } } = useHost();
+const { components: { workMark } } = useHost();
 
 // 还没有项目时的首页，与 Coda 新建页同一版式：正中是标记和名称框。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时用工作区文件夹名称。
 defineProps<{ busy?: boolean }>();
-const emit = defineEmits<{ create: [name: string]; connect: [] }>();
+const emit = defineEmits<{ create: [name: string] }>();
 const name = ref("");
 const nameInput = ref<HTMLInputElement>();
-const relayOnly = isWeb && !localDirectorySupported;
 
-// 不支持本地目录时打开接力弹窗，不自动聚焦免得弹出软键盘。
 onMounted(async () => {
-  if (relayOnly) return;
   await nextTick();
   nameInput.value?.focus({ preventScroll: true });
 });
@@ -84,30 +74,6 @@ onMounted(async () => {
     left: 50%;
     width: min(440px, 86vw);
     transform: translateX(-50%);
-
-    &.relayOnlyForm {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: var(--uiSpace12);
-      text-align: center;
-
-      .relayHint {
-        margin: 0;
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontBody);
-        line-height: var(--uiLineBody);
-      }
-
-      .connectButton.actionButton {
-        min-width: 140px;
-        height: 44px;
-        padding: 0 var(--uiSpace24);
-        border-radius: var(--uiRadiusFull);
-        font-size: var(--uiFontBody);
-        line-height: var(--uiLineBody);
-      }
-    }
   }
 
   .nameField {
@@ -159,36 +125,6 @@ onMounted(async () => {
     &:disabled { opacity: 0.4; cursor: not-allowed; }
 
     .spin { animation: heroSpin 0.9s linear infinite; }
-  }
-
-  .webRelayAction {
-    display: flex;
-    justify-content: center;
-    margin-top: var(--uiSpace12);
-
-    .webRelayLink {
-      padding: var(--uiSpace4) var(--uiSpace12);
-      border: none;
-      border-radius: var(--uiRadiusFull);
-      background: transparent;
-      color: var(--uiTextSecondary);
-      font: inherit;
-      font-size: var(--uiFontLabel);
-      line-height: var(--uiLineLabel);
-      cursor: pointer;
-      transition: color var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
-
-      &:hover:not(:disabled) {
-        background: var(--uiFillSubtle);
-        color: var(--uiTextPrimary);
-      }
-      &:focus-visible {
-        outline: none;
-        background: var(--uiBrandTintStrong);
-        color: var(--uiTextPrimary);
-      }
-      &:disabled { opacity: 0.4; cursor: not-allowed; }
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {

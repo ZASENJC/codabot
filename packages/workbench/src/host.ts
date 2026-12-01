@@ -100,7 +100,6 @@ export type WorkbenchConfirmDialog = {
 
 // 宿主组件经 ref 暴露的方法。
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
-export type UserMenuHandle = { openConnect(): void };
 
 // 页面控制：工作台挂载后登记，Coda 的工作台调用与对外 MCP 经它操作当前工作区。
 export type WorkbenchControlCall = { type: "call"; callId: string; name: string; args: Record<string, unknown>; directory?: string };
@@ -158,17 +157,15 @@ export type WorkbenchHost = {
   isWindowsWindow: boolean;
   isCloudRelay: boolean;
   isRemoteConnection: boolean;
-  localDirectorySupported: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
   harnessAvailable: Readonly<Ref<boolean>>;
   useMenuCommand(command: "settings", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
-  // 线上 Web 的登录与本地文件夹授权
+  // 登录状态
   requireLogin(): boolean;
   sessionUser(): unknown;
-  forgetLocalDirectory(key: string): Promise<void>;
   // 宿主的提示、确认框与指针跟随动效
   toast: WorkbenchToast;
   confirmDialog: WorkbenchConfirmDialog;

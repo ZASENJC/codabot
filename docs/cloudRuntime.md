@@ -2,11 +2,11 @@
 
 > 身份、模型调用、计费、音乐伙伴、设备授权及其验证记录已由 [Cloud SSO 规则](./cloudSso.md) 取代；本文其他涉及旧双站点直连的内容仅作历史记录，不能作为当前部署指引。素材对象存储、工程和工作区相关规则继续适用。
 
-`apps/lite/server` 提供用户偏好、项目、私有素材、持久媒体任务与文本对话，作为服务端 OIDC 机密客户端（BFF）接入三租户 SSO，前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`）提供（旧 `apps/lite/web` 已移除）；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 与 `apps/gateway` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
+`apps/lite/server` 提供线上 Web 所需的登录会话、Coda Cloud 轻量对话与持久媒体任务、R2 生成产物存储、用户设置以及跨端接力浏览器入口，作为服务端 OIDC 机密客户端（BFF）接入三租户 SSO，前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`，仅保留 Coda Cloud 与接力入口，不打包工作台与 Harness；旧 `apps/lite/web` 已移除）提供；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 与 `apps/gateway` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
 
 ## 启动与配置
 
-先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:webWorkbench` 与 `bun run build:liteServer`。路由变更后先在 `apps/lite/server` 执行 `bun run routes`；构建不会隐式生成路由。完整部署还需要 `build/nodes` 与 `build/ext`，Linux 按 `apps/lite/Dockerfile`（编排见 `apps/lite/compose.yaml`）逐包构建，容器镜像的运行时版本由各 Dockerfile 独立固定。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 指定项目名的，迁移后继续传原项目名，以挂载原有 `codaData` 卷。
+先使用根目录 `package.json` 指定的 Bun 版本安装依赖，执行 `bun run build:webWorkbench` 与 `bun run build:liteServer`。路由变更后先在 `apps/lite/server` 执行 `bun run routes`；构建不会隐式生成路由。Linux 按 `apps/lite/Dockerfile`（编排见 `apps/lite/compose.yaml`）构建，容器镜像的运行时版本由各 Dockerfile 独立固定。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 指定项目名的，迁移后继续传原项目名，以挂载原有 `codaData` 卷。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -147,7 +147,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 - **当前页的成功与失败**：登录/2FA 成功仍由本页 `accept`/`authenticated` 处理（2FA 的 challenge 只在当前页显示，不重载）。退出成功由本页清空界面。**进入锁回调后**失败（网络错误、超时、响应解析失败、其他页先改 Cookie）时，把非敏感错误文本写入 `sessionStorage` 后整页重载；`boot` **读取但不删除**该提示，所以启动读取失败后必要的补偿重载不会让它丢失，身份与主题加载完成后**继续显示**；主题读取失败以「主题读取失败：…」**追加**到当前提示，恢复流程本身失败则以「恢复失败：…」追加，三者都不会互相覆盖。提示只在用户点击「关闭提示」（同时清 `error` 与 `sessionStorage`）或主动登录成功时清除。网络失败、409、超时都不会被伪造成“已退出”或“已登录”；还没拿到锁的超时只提示“账号正在其他标签页操作”，由后续真实 `changed` 协调。
 - **普通 401 不改写共享 Cookie**：`packages/identity/src/express.ts` 的 `authenticate` 失败路径只返回 401，不再清除 session/flow Cookie。失效 Cookie 留在浏览器里直到过期、被登录覆盖或被显式退出清理，期间任何请求仍持续返回 401；界面失效由前端处理，与 Cookie 生命周期分开。显式 `POST /auth/logout` 仍清 session+flow 两个 Cookie。
 - **公开入口的 401 不当作会话失效**：`login`/`verify`/`register`/`sendCode`/`options`/`device/start`/`device/poll` 返回 401 表示“这次操作失败”（例如密码错误），`sessionFetch` 不会据此触发全局登出；只有已认证业务请求的 401 才会让当前页重载并弹出登录框。
-- **未登录也可进入**：线上 Web 未登录时照常进入（与桌面端一样先左右分屏选模式），设置只存本浏览器 `coda.guestSettings`，登录后改用账号设置并带入已选模式；新建或打开项目、接力、账号等发起请求的入口经 `requireLogin()` 弹出登录框（`components/webLogin.vue`），未登录期间后台请求的 401 不触发重载。
+- **未登录也可进入**：线上 Web 未登录时照常进入 Coda（可选择连接电脑接力或进入 Coda Cloud），设置只存本浏览器 `coda.guestSettings`，登录后改用账号设置（`/api/settings/{get,save}`）；Coda Cloud、接力、账号等发起请求的入口经 `requireLogin()` 弹出登录框（`components/webLogin.vue`），未登录期间后台请求的 401 不触发重载。
 - **退出期间不提前开放登录**：退出进行中即使收到业务 401 也不打开登录页，避免迟到的退出响应清掉新站点 Cookie。
 
 服务端另加一层可核对的预期身份一致性条件，防止跨标签页通知之外的旧页面提交：
@@ -160,7 +160,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## API 入口
 
-所有路径以 `/api/cloud` 开头，沿用 `{ code, data, message }` 响应格式。写操作需要与 `CODA_CLOUD_ORIGIN` 完全一致的 Origin。
+所有路径以 `/api/cloud` 开头（用户设置沿用 `/api/settings/{get,save}`），沿用 `{ code, data, message }` 响应格式。写操作需要与 `CODA_CLOUD_ORIGIN` 完全一致的 Origin。Work 退出线上 Web 后，旧工作台节点（`/api/nodes/*`）、扩展（`/api/ext/*`）、工作台生成兼容代理（`/api/ai/*`、`/api/cloud/ai/*`）、本地文件夹工程登记（`/api/cloud/projects/*`）、浏览器素材上传（`/api/cloud/assets/upload`、`list`、`remove`）及未使用的云端偏好/音乐子路由已移除；桌面端音乐伙伴连接与 B 站音频提取接口仍按 Rust 宿主实际调用保留。
 
 | 分类 | 接口 |
 | --- | --- |
@@ -168,16 +168,15 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 | 登录（OIDC BFF） | `GET /auth/login`、`GET /auth/callback`、`POST /auth/commit`、`GET /auth/me`、`POST /auth/logout` |
 | 权益 | `GET /account/entitlement`，返回 SSO 给出的当前租户权益 |
 | 跨端接力 | `GET /relay/devices`、`GET /relay/open`、`POST /relay/renew`、`POST /relay/toggle`；断开接力的 `/api/cloud/relay/exit` 由中继服务 `apps/relay` 处理（详见[跨端接力](./crossDeviceHandoff.md)） |
-| 用户偏好 | `GET /settings/get`、`PUT /settings/save`；旧 `credentials` 接口与存储已删除 |
-| 项目 | `GET /projects/list`、`GET /projects/get`、`POST /projects/create`、`PUT /projects/rename`、`DELETE /projects/remove` |
-| 素材 | `GET /assets/list`、`PUT /assets/upload`、`GET /assets/read`、`DELETE /assets/remove` |
+| 用户设置 | `GET /api/settings/get`、`PUT /api/settings/save`（由 `apps/lite/server` 复用同源身份中间件提供） |
+| 素材读取 | `GET /assets/read`（Coda Cloud 生成产物预览签名或转发下载） |
 | 媒体目录 | `GET /media/models` |
 | 任务 | `POST /tasks/generate`、`POST /tasks/status`、`POST /tasks/cancel`、`POST /tasks/recover`、`GET /tasks/list`、`GET /tasks/get` |
 | Coda Cloud 会话 | `POST /lite/session`（按用户派生固定 UUID 幂等返回唯一的 `Coda 轻量版` 线上工程 `projectId`，仅限 Web 渠道） |
 | 文本对话 | `GET /chat/models`、`POST /chat/send`、`GET /chat/list`、`GET /chat/status` |
-| 文本与 Agent 推理 | `GET /ai/models`、`POST /ai/generate`（SSE）；重复流式 requestId 返回 409/`duplicate_request` |
+| 音乐来源（桌面调用） | `POST /music/connection/{start,disconnect}`、`POST /music/bilibili/{resolve,extract}` |
 
-素材上传使用 `application/octet-stream` 原始二进制，查询参数为 projectId、name、mimeType，必须带正整数 `Content-Length`；可选 `clientRef`（UUID）和 `kind`（`input` 或 `export`）。同一用户、同一工程、同一 `clientRef` 且名称、声明大小、MIME 完全一致时返回原记录，不重复写 S3、不重复占配额；名称/大小/MIME 不匹配或记录仍在 `reserved`/`deleting` 返回 409。这是唯一上传入口：服务端边接收边写入 S3，不提供浏览器或桌面直传对象存储的接口。
+素材上传路由 `/api/cloud/assets/upload` 与前端 `webRelay.ts` 已随 Work 退出线上 Web 一并移除，不提供浏览器或桌面直传对象存储的接口；R2 仅保存 Coda Cloud 异步生成产物（`kind:"generated"`，24 小时后由定时清理删除）与内部音乐提取写入（`bilibiliSources.ts`）。
 
 ### 工程来源与能力矩阵
 

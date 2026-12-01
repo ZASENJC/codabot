@@ -1,6 +1,6 @@
-# 轻量工作台服务端 (`@coda/lite-server`)
+# 轻量线上后端 (`@coda/lite-server`)
 
-线上 Web 工作台的多用户后端与 OIDC 机密客户端（BFF），提供 `/api/cloud/*` 接口、线上 Web 工作台沿用的桌面接口子集、R2 素材生成中继以及跨端接力的浏览器入口（接力本身由 `apps/relay` 承担）。
+线上 Web 的多用户后端与 OIDC 机密客户端（BFF），提供 Coda Cloud（`/api/cloud/{lite,chat,media,tasks,assets/read}`）、登录与权益（`/api/cloud/{status,auth,account}`）、跨端接力浏览器入口（`/api/cloud/relay/*`，接力本身由 `apps/relay` 承担）、线上 Web 用户设置（`/api/settings/*`）、R2 24 小时生成产物存储，以及桌面保留的音乐伙伴/B 站来源接口。Work 工作台已退出线上 Web，旧工作台节点、扩展、本地文件夹工程登记与浏览器上传接口已移除。
 
 ## 目录结构
 
@@ -9,27 +9,27 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/lib/` | 响应格式化（`responseFormat.ts`）、校验中间件（`middleware.ts`）与多语言请求处理（`i18n.ts`） |
-| `src/routes/` | 路由文件目录，包含 `/api/cloud/*`（`auth/`、`account/`、`projects/`、`assets/`、`tasks/`、`chat/`、`ai/`、`media/`、`music/`、`relay/`、`settings/`、`status.ts`）与线上 Web 工作台复用的 `/api/settings`、`/api/nodes`、`/api/ext`、`/api/ai` |
+| `src/routes/` | 路由文件目录，包含 `/api/cloud/*`（`status.ts`、`auth/`、`account/`、`lite/`、`chat/`、`media/`、`tasks/`、`assets/read.ts`、`relay/`、`music/{connection,bilibili}/`）与线上 Web 用户设置 `/api/settings/{get,save}` |
 | `src/types/` | WebSocket 等补充类型声明（`ws.d.ts`） |
-| `src/utils/` | `src/utils/cloud/`（OIDC 会话、SQLite 数据库、S3/R2 对象存储 `objectStorage.ts`、素材上传、任务、对话、浏览器接力入口 `relay.ts` 等）、`src/utils/music/`（音源上传、Bilibili 与网易云音源）与只读插件目录加载（`plugins.ts`） |
+| `src/utils/` | `src/utils/cloud/`（OIDC 会话、SQLite 数据库、S3/R2 对象存储 `objectStorage.ts`、素材存储 `assets.ts`、任务、对话、用户设置 `workbenchSettings.ts`、浏览器接力入口 `relay.ts` 等）与 `src/utils/music/`（Bilibili 音源与来源记录） |
 | `src/app.ts` | `createApp()` 装配 Express 应用、鉴权中间件与 `build/webWorkbench` 静态资源托管 |
 | `src/core.ts` | 调用 `@coda/server-kit/routes` 生成 `src/router.ts` |
 | `src/index.ts` | 进程启动入口（默认端口 `3000`） |
 | `src/router.ts` | 自动生成的路由注册表 |
-| `src/utils.ts` | 聚合导出 `cloud`、`netease`、`lyricsAssets` 与 `plugins` |
+| `src/utils.ts` | 聚合导出 `cloud` |
 
 ## 与其他应用和包的边界
 
-- **调用方**：线上 Web 工作台前端（`apps/desktop/web` 的 web 构建产物 `build/webWorkbench`），以及接力中继服务 `apps/relay` 的浏览器票据续签请求。跨端接力本身不经本服务：浏览器入口的设备列表、开关与进入都由本服务代表当前会话调用中继服务。
+- **调用方**：线上 Web 前端（`apps/desktop/web` 的 web 构建产物 `build/webWorkbench`）、接力中继服务 `apps/relay` 的浏览器票据续签请求，以及桌面 Rust 宿主对音乐伙伴连接与 B 站音频提取的调用。跨端接力本身不经本服务：浏览器入口的设备列表、开关与进入都由本服务代表当前会话调用中继服务。
 - **依赖的 `@coda/*` 包**：`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`。
-- **边界与不做事项**：与 `apps/sso/server`、`apps/gateway` 及客户端源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 SSO `/v1` 网关，不持有上游站点 Key；不加载本机文件系统、插件安装与 Agent 本机工具。
+- **边界与不做事项**：与 `apps/sso/server`、`apps/gateway` 及客户端源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 SSO `/v1` 网关，不持有上游站点 Key；不加载工作台画布、本机文件系统、插件安装与 Agent 本机工具。
 
 ## 开发与构建命令
 
 仓库根目录 `package.json`：
 
-- `bun run dev:liteServer`：开发模式启动轻量工作台服务端
-- `bun run build:liteServer`：构建服务端至 `build/liteServer` 并复制歌词资源
+- `bun run dev:liteServer`：开发模式启动线上轻量后端
+- `bun run build:liteServer`：构建服务端至 `build/liteServer`
 
 本目录 `apps/lite/server/package.json`：
 
@@ -41,12 +41,12 @@
 
 ## 部署相关文件
 
-- `../Dockerfile`（`apps/lite/Dockerfile`，编排见 `apps/lite/compose.yaml`）：安装依赖并构建内置节点、扩展、`build:webWorkbench` 与 `build:liteServer`，生成暴露 `3000` 端口的 Web 工作台容器镜像。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 指定项目名的，迁移后继续传原项目名，以挂载原有 `codaData` 卷。
+- `../Dockerfile`（`apps/lite/Dockerfile`，编排见 `apps/lite/compose.yaml`）：安装依赖并构建 `build:webWorkbench` 与 `build:liteServer`，生成暴露 `3000` 端口的容器镜像。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 指定项目名的，迁移后继续传原项目名，以挂载原有 `codaData` 卷。
 
 ## 关键约定
 
-- 轻量工作台业务冻结，只作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.codabot.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
-- 素材字节只经 `src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()` 读写，上传只经 `/api/cloud/assets/upload`，预览返回 600 秒签名地址，缺少 `CODA_S3_*` 配置时直接启动失败（见 [`AGENTS.md` 云端对象存储](../../../AGENTS.md#云端对象存储详见-docscloudruntimemd)）。
+- 线上 Web 业务只保留 Coda Cloud、用户设置与浏览器接力入口，作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.codabot.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
+- 素材字节只经 `src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()` 读写，预览与下载经 `/api/cloud/assets/read`（预览返回 600 秒签名地址），缺少 `CODA_S3_*` 配置时直接启动失败（见 [`AGENTS.md` 云端对象存储](../../../AGENTS.md#云端对象存储详见-docscloudruntimemd)）。
 - 浏览器接力入口在 `src/utils/cloud/relay.ts`（`/api/cloud/relay/devices`、`toggle`、`open`、`renew`）：设备列表与开关转调中继服务，进入与续签签发浏览器票据；本服务不保存接力状态，也不转发接力请求（见 [`AGENTS.md` 工程清单与工程位置](../../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
 
 ## 相关文档

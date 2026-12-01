@@ -4,7 +4,7 @@
     <div class="homeBackdrop" aria-hidden="true">
       <bg class="homeTide" />
     </div>
-    <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" @connect="accountMenu?.openConnect()" />
+    <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
     <template v-else>
       <div class="viewSwitch" role="group" aria-label="项目展示方式">
         <button
@@ -27,7 +27,7 @@
         <projectGrid v-else key="grid" :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
       </transition>
     </template>
-    <userMenu ref="accountMenu" />
+    <userMenu />
     <homeRail :items="railItems" @select="selectRailItem" />
     <assetLibraryDialog v-if="assetsMounted" v-model="assetsVisible" />
     <workspacePicker ref="relocationPicker" hideTrigger />
@@ -51,7 +51,7 @@ import {
   IconCarouselHorizontal, IconEdit, IconFolderOpen,
   IconLayoutBoard, IconLibraryPhoto, IconTrash,
 } from "@tabler/icons-vue";
-import { useHost, type UserMenuHandle, type WorkbenchProject, type WorkspacePickerHandle } from "../host";
+import { useHost, type WorkbenchProject, type WorkspacePickerHandle } from "../host";
 import homeHero from "./homeHero.vue";
 import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
@@ -59,7 +59,7 @@ import projectGrid from "./projectGrid.vue";
 import { drawDialogFrom } from "./dockMotion";
 
 const {
-  workspace: workspaceStore, hostCapabilities, isWeb, requireLogin, sessionUser, forgetLocalDirectory, localDirectorySupported,
+  workspace: workspaceStore, hostCapabilities, requireLogin,
   isCloudRelay, isRemoteConnection, acquireLease, useWorkspaceFiles, settingsStorage, confirmDialog, toast,
   components: { userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
@@ -78,7 +78,6 @@ const pageLifetime = new AbortController();
 const creating = ref(false);
 const opening = ref(false);
 const relocationPicker = ref<WorkspacePickerHandle>();
-const accountMenu = ref<UserMenuHandle>();
 const projectList = toRef(workspaceStore, "projectList");
 
 // 项目的两种展示方式：默认排列，也可切到幻灯片，按安装记住上次的选择。
@@ -101,9 +100,8 @@ function selectRailItem(id: string, origin: HTMLElement) {
 }
 
 onMounted(() => {
-  // 接力页面或远端连接显示主机登记的项目；不能选择本地文件夹的浏览器（如手机）直接打开接力。
+  // 接力页面或远端连接显示主机登记的项目。
   if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
-  if (isWeb && !localDirectorySupported && sessionUser()) accountMenu.value?.openConnect();
 });
 
 onUnmounted(() => {
@@ -194,8 +192,6 @@ async function renameProject(project: WorkbenchProject) {
 
 function removeProject(project: WorkbenchProject) {
   workspaceStore.removeProject(project.directory);
-  // 线上 Web 同时忘记该文件夹的浏览器授权；文件本身不删除，之后可重新选择文件夹打开。
-  if (isWeb) void forgetLocalDirectory(project.directory).catch(err => showProjectError(err, "清除文件夹授权失败"));
 }
 
 // 工作区必选；name 留空时项目名取工作区文件夹名称。

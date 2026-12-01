@@ -20,7 +20,7 @@
 - 文件与工程：`useWorkspaceFiles`、`workspace`（当前工程 Pinia store：当前工程、最近工程列表、清单与加载状态，新建、打开、重命名、移除工程，`loadRelayProjects`、`blankCanvas`）、`prepareCloudProject`。
 - 文本 AI：`ai.run(input, signal)` 提供文本生成、流式正文与思考，以及顺序执行的节点私有工具。
 - 设置与环境：`settings`、`saveSettings`、`settingsStorage`、`generalSettings`、`modelChoices`、`effectiveCloudSite`、主题、`hostCapabilities`（`agent`、`assetLibrary`、`revealFile`）、平台、接力与视口标记、`appMode`、`harnessAvailable`、菜单命令、匿名统计。
-- 线上 Web：`requireLogin`、`sessionUser`、`forgetLocalDirectory`、`localDirectorySupported`。
+- 登录状态：`requireLogin`、`sessionUser`。
 - 剪贴板与下载：`readClipboardFiles`、`readClipboardText`、`writeClipboardImage`、`writeClipboardText`、`saveFile`。
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`。
 - 进出工作台：`staysInBackground(to)`（切到 `/coda` 或 `/harness` 时是否留在后台）、`leaveWorkspace()`（失去占用时关闭）、`exitProject()`（菜单退出回到首页）。
@@ -44,10 +44,11 @@
 
 ## 构建与检查
 
-有两种取用方式，由宿主构建决定（`apps/desktop/web/vite.config.ts`）：
+有三种取用方式，由宿主构建决定（`apps/desktop/web/vite.config.ts`）：
 
-- **打包**：线上 Web（`build:web`）与桌面开发模式直接以源码打包本包，宿主 `lib/workbenchSource.ts` 动态导入 `@coda/workbench`。
+- **打包**：桌面开发模式直接以源码打包本包，宿主 `lib/workbenchSource.ts` 动态导入 `@coda/workbench`。
 - **按需下载**：桌面客户端构建（shell 构建脚本设置 `CODA_WEB_WORKBENCH=installed`）不打包本包，`lib/workbenchSource.ts` 换成 `lib/workbenchInstalled.ts`，从本机 `/api/workbench/files` 加载已下载的 `workbench.js` 与 `workbench.css`。
+- **线上 Web 停用**：`build:web`（`--mode web`）设置 `VITE_CODA_WORKBENCH=disabled` 并把 `lib/workbenchSource.ts` 换成 `lib/workbenchUnavailable.ts`，绝不打包也不提供 `@coda/workbench`。
 
 `bun run build` 把本包打成一个 IIFE 脚本（全局名 `codaWorkbench`）和一份样式，输出到 `build/workbench/`。`vite.config.ts` 的 `sharedModules`（`vue`、`vue-router`、`element-plus`、`axios`、`@coda/i18n/vue`、`@coda/model-icons` 等）不打进包，运行时从宿主设置的 `window.codaWorkbenchHost` 取用，名单改动时两边同改。独立构建没有宿主的组件自动注册：本包模板用到的宿主组件都要经 `useHost().components` 显式取用，否则按需下载模式下会解析不到（构建后可在 `workbench.js` 中搜 `resolveComponent` 核对）。宿主注入接口（`WorkbenchHost`）有不兼容变化时，把 `@coda/contracts/desktop` 的 `workbenchHostVersion` 加一，旧包不会被新客户端加载。
 

@@ -6,10 +6,6 @@
     </template>
     <div class="loginContent">
       <p class="loginHint">登录 Coda Bot 账号后即可发起创作请求。</p>
-      <inlineAlert
-        v-if="!localDirectorySupported"
-        type="info"
-        title="当前浏览器不支持直接打开本地文件夹；登录后可通过「接力」连接已登录的电脑，或使用桌面版 Chrome / Edge 打开本地工程。" />
       <inlineAlert v-if="sessionBusy" type="info" title="账号正在其他标签页操作，完成后再试" />
       <inlineAlert v-if="error" type="error" :title="error" closable @close="dismissError" />
     </div>
@@ -28,7 +24,6 @@ import { IconLogin } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
-import { localDirectorySupported } from "@/lib/browserCapabilities";
 import { clearFailureNotice, isRemoteTransitioning, loginPrompt, message, onSessionNotice, readFailureNotice, startLogin } from "@/lib/webSession";
 
 // 线上 Web 未登录时的登录弹窗：用户要发起请求时由 requireLogin() 打开，账号类型在统一身份中心选择，这里只发起跳转。
