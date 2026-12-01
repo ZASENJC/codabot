@@ -1,4 +1,4 @@
-import { botTools, harnessTools, hostTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools, scienceTools } from "@coda/bot";
 import { getMusicOperationMeta } from "@coda/music";
 
 // 工具的动作与对象：输入框上方的进度和对话里的工具行共用，三种状态的文案由它们拼出。
@@ -6,6 +6,14 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [harnessTools.list]: ["查看", "最近工程"],
   [harnessTools.open]: ["打开", "Work"],
   [harnessTools.workbench]: ["操作", "工作台"],
+  [scienceTools.literatureSearch]: ["检索", "学术文献"],
+  [scienceTools.literatureFeed]: ["拉取", "文献订阅"],
+  [scienceTools.zoteroLibrary]: ["读取", "Zotero 文献库"],
+  [scienceTools.listScienceProjects]: ["查看", "论文工作区"],
+  [scienceTools.createScienceProject]: ["新建", "论文工作区"],
+  [scienceTools.scienceKnowledge]: ["操作", "文献知识库"],
+  [scienceTools.runScienceFigure]: ["运行", "科研绘图脚本"],
+  [scienceTools.openInScience]: ["打开", "Science"],
   [botTools.list]: ["查看", "其他 Coda"],
   [botTools.read]: ["读取", "对话"],
   [botTools.message]: ["等", "回复"],
@@ -78,12 +86,41 @@ export function toolActionFromArgs(name: string, args: unknown): string | undefi
   return typeof record.action === "string" && record.action ? record.action : undefined;
 }
 
+const scienceActionLabels: Record<string, Record<string, [string, string]>> = {
+  [scienceTools.scienceKnowledge]: {
+    search: ["检索", "文献知识库"],
+    read: ["精读", "文献笔记"],
+    saveCard: ["保存", "研究知识卡"],
+    importPaper: ["导入", "学术文献"],
+  },
+  [scienceTools.zoteroLibrary]: {
+    status: ["检测", "Zotero 文献库"],
+    collections: ["查看", "Zotero 分类"],
+    search: ["搜索", "Zotero 文献库"],
+  },
+  [scienceTools.literatureFeed]: {
+    listSubscriptions: ["查看", "文献订阅源"],
+    fetch: ["拉取", "文献订阅更新"],
+  },
+  [scienceTools.runScienceFigure]: {
+    inspect: ["查看", "科研图表版本"],
+    rollback: ["回滚", "科研图表版本"],
+    list: ["查看", "科研图表列表"],
+    run: ["运行", "科研绘图脚本"],
+  },
+};
+
 export function toolLabel(name: string, state: "running" | "done" | "failed", action?: string) {
   if (name === "generateMusic") {
     const meta = getMusicOperationMeta(action);
     if (meta) {
       return { running: `正在${meta.label}`, done: `完成了${meta.label}`, failed: `没能完成${meta.label}` }[state];
     }
+  }
+  const sciencePair = action ? scienceActionLabels[name]?.[action] : undefined;
+  if (sciencePair) {
+    const [verb, object] = sciencePair;
+    return { running: `正在${verb}${object}`, done: `${verb}了${object}`, failed: `没能${verb}${object}` }[state];
   }
   if (name === botTools.plugins) {
     if (action === "list") return { running: "正在查看绑定插件", done: "查看了绑定插件", failed: "没能查看绑定插件" }[state];

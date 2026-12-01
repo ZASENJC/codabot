@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
 import { isWeb } from "@/lib/host";
-import { appMode, harnessAvailable, harnessRoute, lastModule, workbenchAvailable, workRoute } from "@/lib/appMode";
+import { appMode, harnessAvailable, harnessRoute, lastModule, scienceAvailable, scienceRoute, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
@@ -15,6 +15,7 @@ const router = createRouter({
         if (isMobile) return "/coda";
         if (appMode.value === "work" && workbenchAvailable.value) return "/home";
         if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
+        if (appMode.value === "science" && scienceAvailable.value) return "/science";
         return "/coda";
       },
     },
@@ -37,6 +38,11 @@ const router = createRouter({
       path: "/module/:pathMatch(.*)*",
       redirect: to => ({ path: "/harness", query: to.query, hash: to.hash }),
     },
+    // Coda for Science 独立包（@coda/science）只经 loadScience() 加载；仅桌面可用，不可用时回到 /coda。
+    {
+      path: "/science",
+      component: () => import("@/lib/science").then(({ loadScience }) => loadScience()).then(science => science.loadSciencePage()),
+    },
     {
       path: "/canvas",
       redirect: "/workspace",
@@ -50,12 +56,17 @@ const router = createRouter({
   ],
 });
 
-// 按模块可用性放行路由：手机端只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；不可用时回到 /coda。
+// 按模块可用性放行路由：手机端只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；Science 路由需 scienceAvailable；不可用时回到 /coda。
 router.beforeEach(to => {
   if (to.path === "/") return;
   if (isMobile && to.path !== "/coda") return { path: "/coda", replace: true };
   if (to.path === "/harness" || to.path.startsWith("/module/")) {
     if (!harnessAvailable.value) return { path: "/coda", replace: true };
+    useWorkspaceStore().setEditing(false);
+    return;
+  }
+  if (to.path === "/science") {
+    if (!scienceAvailable.value) return { path: "/coda", replace: true };
     useWorkspaceStore().setEditing(false);
     return;
   }
@@ -75,6 +86,12 @@ router.afterEach((to, _from, failure) => {
     appMode.value = "harness";
     lastModule.value = "harness";
     harnessRoute.value = to as RouteLocationNormalizedLoaded;
+    return;
+  }
+  if (to.path === "/science") {
+    appMode.value = "science";
+    lastModule.value = "science";
+    scienceRoute.value = to as RouteLocationNormalizedLoaded;
     return;
   }
   appMode.value = "work";

@@ -1,6 +1,6 @@
 # Coda 产品系列与模块架构
 
-> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿，详见 [`scienceDesign.md`](./scienceDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
+> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿并落地 Science 前端宿主加载、Bot 工具组/预设与签名打包链路，详见 [`scienceDesign.md`](./scienceDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
 
 ## 1. 产品系列
 
@@ -58,7 +58,7 @@ flowchart TB
   class codaCore,runtime,kernel,pluginHost,cli core
 ```
 
-上图是目标形态。现状：只有 Coda Bot 一个 App；桌面上 Work、Harness 的后端已随 N1–N4 全部迁入 `crates/codaRuntime`，N5-B 起桌面只运行单个 Rust 宿主（进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），但仍集中在 `codaRuntime` 一个 crate，尚未按产品拆成可单独链接的 crate（3.3 第 2 条、7.6）；Bun 的 `apps/desktop/server` 只为 Android 保留。独立 App 见 7.6，Science 已完成 S0 立项（见 [`scienceDesign.md`](./scienceDesign.md)），尚未开始编码。
+上图是目标形态。现状：只有 Coda Bot 一个 App；桌面上 Work、Harness 的后端已随 N1–N4 全部迁入 `crates/codaRuntime`，N5-B 起桌面只运行单个 Rust 宿主（进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），但仍集中在 `codaRuntime` 一个 crate，尚未按产品拆成可单独链接的 crate（3.3 第 2 条、7.6）；Bun 的 `apps/desktop/server` 只为 Android 保留。独立 App 见 7.6；Science 前端模块包 `@coda/science`、宿主三态加载、Bot 策略与打包链路已落地（见 [`scienceDesign.md`](./scienceDesign.md)），与 Rust 后端的整合及真机联调继续推进。
 
 ## 3. 模块与独立 App 规则
 
@@ -75,8 +75,8 @@ flowchart TB
    - **关闭**只管界面：隐藏入口，已下载的部分仍可被 Coda 在后台使用。关闭前，按该模块的离开守卫保存并释放占用。
    - **删除**会删掉前端包，留下 `removed` 标记，之后不再自动下载；工程、会话、设置与模块数据保留。删除后，依赖该模块的 Coda 工具与 MCP 工具停用，提示词也不再提及。
    - 每个模块有两个门控状态：已安装（服务端 `isXInstalled()`、前端 `xInstalled`），以及可用（已安装且开关开启：`isXAvailable()`、`xAvailable`）。
-4. **单一信任根。** 下载的模块包与 Coda 同版本，用桌面更新的同一把 Ed25519 密钥签名。签名 payload 用 `kind` 区分（已有 `workbench`，规划新增 `harness`、`science`），不同模块的签名不能互相冒用。不另建信任根，不放宽验签。每个模块有自己的宿主接口版本号，接口不兼容时加一。
-5. **模块之间不互相导入。** 前端模块包只依赖宿主注入的接口（Work 是 `WorkbenchHost`），不导入 `apps/*`，也不导入其他模块包。模块之间的联动（如在 Work 工作区里打开 Harness）由宿主转接，任一方不可用时，联动入口隐藏。
+4. **单一信任根。** 下载的模块包与 Coda 同版本，用桌面更新的同一把 Ed25519 密钥签名。签名 payload 用 `kind` 区分（已有 `workbench`、`harness`、`science`），不同模块的签名不能互相冒用。不另建信任根，不放宽验签。每个模块有自己的宿主接口版本号，接口不兼容时加一。
+5. **模块之间不互相导入。** 前端模块包只依赖宿主注入的接口（Work 是 `WorkbenchHost`、Harness 是 `HarnessHost`、Science 是 `ScienceHost`），不导入 `apps/*`，也不导入其他模块包。模块之间的联动（如在 Work 工作区里打开 Harness，或从 Coda / Science 打开目标工作区）由宿主转接，任一方不可用时，联动入口隐藏。
 6. **一份能力实现。** 模块对外提供的能力仍按 `AGENTS.md`“工具化与 MCP”做成工具，由 Coda、内置 Agent 与对外 MCP 共用，不另建 Coda 专用或 MCP 专用实现。
 7. **不做成模块的部分。** 以下部分都不可关闭或删除：宿主、Coda 对话、账号、设置、插件、记忆、接力，以及 codacli 内核。
 
@@ -103,11 +103,11 @@ flowchart TB
 ### 4.1 Coda Bot
 
 - **现状**：
-  - Coda（`/coda`）、Work（`/home`、`/workspace`）与桌面的 Harness（`/harness`）通过左下角一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
+  - Coda（`/coda`）、Work（`/home`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）通过左下角一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
   - 首次启动直接落在 Coda，本机设备另有一次性的设置引导（`components/setupGuide/`，介绍各入口并记在设置 `setupGuideDone`）；设备互联、接力、线上 Web 与手机不出现引导。
-  - 「设置 → 模块」（`components/settings/panels/modules.vue`）按产品模块注册表管理 Coda for Work 与 Coda Harness 模块包的下载、开关与删除；DSH 及 `/api/modules/*` 已随 M2 彻底移除。
+  - 「设置 → 模块」（`components/settings/panels/modules.vue`）按产品模块注册表管理 Coda for Work、Coda Harness 与 Coda for Science 模块包的下载、开关与删除；DSH 及 `/api/modules/*` 已随 M2 彻底移除。
 - **目标**：
-  - 后续在有独立模块包后同步展示 Coda for Science（S1–S3）。
+  - 随着 Science 后端整合完成全链路文献推送、知识库入库与异构多模型圆桌联调（S1）。
 
 ### 4.2 codacli 内核
 
@@ -166,7 +166,7 @@ flowchart TB
 
 ### 4.5 Coda for Science
 
-- **现状**：已完成 S0 立项设计（详见 [`scienceDesign.md`](./scienceDesign.md)），尚未开始编码实现。
+- **现状**：`@coda/contracts/desktop`（`scienceHostVersion = 1`、`scienceReleasePayload`）、前端包 `packages/science`（`@coda/science`）、桌面宿主三态按需加载（`apps/desktop/web/src/lib/science*.ts`、`/science` 路由、设置模块页与 `openInScience` 卡片跳入）、`@coda/bot` 的 `scienceTools` / `"science"` 折叠工具组 / 8 工具 `reviewToolCall()` 分级 / `literatureScout`（「文献情报员」）预设以及打包发布脚本（`apps/desktop/shell/scripts/packScience.ts`、`publishRelease.ts`）已完成落地；后端 `crates/codaScience` 与全链路合并联调继续推进（详见 [`scienceDesign.md`](./scienceDesign.md)）。
 - **目标**（D9）：
   - 作为家族产品单独立项开发，仅桌面，两种安装形态同 3.2。
   - 产品形态以“强对话（异构多模型圆桌） + 本地透明知识库 + 强制论文独立工作区”为主（不做无工作区支持，无工作区对话统一在 Coda Bot 进行；不做 IDE 功能），先做 S1 MVP 再迭代（见 7.8 与 [`scienceDesign.md`](./scienceDesign.md)）。
@@ -181,7 +181,7 @@ flowchart TB
 | Coda Bot 本体与扩展 | `packages/{bot,tools,toolScaffold,teams,teamScaffold,skills,mcp,host}` | 人设与权限审查、工具插件、团队、技能、MCP、插件宿主契约 |
 | Coda for Work | `packages/workbench`（前端包）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
-| Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 立项后按 3.1–3.3 接入；目录随立项创建 |
+| Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（`codacli/` 为运行时适配，`legacyPi/` 负责旧格式） |
 | 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,billing,ssoData}` | 契约、文件、模型与媒体协议、身份与计费 |
 | 系列共用服务端 | `apps/{sso,gateway,lite,relay,site,telemetry,feedback}` | 不属于任何产品 |
@@ -219,6 +219,7 @@ flowchart TB
 | M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | 见 7.6 |
 | M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | 线上 Web 只剩 Coda；见 7.7 |
 | S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
+| S1 | Coda for Science 首期 MVP（前端宿主、Bot 工具组/预设与打包发布链路） | S0 完成 | 前端 `@coda/science`、宿主三态按需加载、Bot `"science"` 工具组与 `packScience.ts` 已落盘；与后端 `crates/codaScience` 合入联调及实机验收待推进 |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 

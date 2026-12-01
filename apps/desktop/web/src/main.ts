@@ -25,6 +25,7 @@ import { registerElementPlusApp } from "@/lib/elementPlus";
 import { locale, translate } from "@coda/i18n/vue";
 import { isWeb } from "@/lib/host";
 import { refreshHarnessState } from "@/lib/harnessState";
+import { refreshScienceState } from "@/lib/scienceState";
 import { refreshWorkbenchState } from "@/lib/workbenchState";
 import { bootSession, saveFailureNotice, sessionUser, setIdentityMismatchHandler, setSignedOutHandler } from "@/lib/webSession";
 import windowControls from "@/components/windowControls.vue";
@@ -73,8 +74,8 @@ const desktopPage = isDesktop && window.top === window ? {
     this.leave = id;
     this.approved = null;
     try {
-      const { leaveHarness, leaveWork, onCoda, workspaceInBackground } = await import("@/lib/modeRoute");
-      const allowed = (await leaveWork()) && (await leaveHarness());
+      const { leaveHarness, leaveScience, leaveWork, onCoda, workspaceInBackground } = await import("@/lib/modeRoute");
+      const allowed = (await leaveWork()) && (await leaveHarness()) && (await leaveScience());
       if (this.leave !== id) return;
       this.approved = allowed && onCoda.value && !workspaceInBackground.value;
       if (this.approved) {
@@ -207,10 +208,11 @@ function mountMobileStartupError(error: unknown) {
   : requiresMobileWebViewUpdate
   ? Promise.reject(new Error("当前移动端浏览器内核缺少 Coda Bot 所需能力。请更新 Coda Bot 和系统浏览器内核；部分系统需要通过系统更新升级。更新完成后，请完全退出并重新打开 Coda Bot。"))
   : bootSettings()).then(async () => {
-  // 路由首次导航前读取本机工作台与 Harness 状态；读取失败按未下载处理。
+  // 路由首次导航前读取本机工作台、Harness 与 Science 状态；读取失败按未下载处理。
   await Promise.all([
     refreshWorkbenchState().catch(error => console.error("读取工作台状态失败", error)),
     refreshHarnessState().catch(error => console.error("读取 Harness 状态失败", error)),
+    refreshScienceState().catch(error => console.error("读取 Science 状态失败", error)),
   ]);
   app.use(createPinia().use(createPersistedState({ storage: settingsStorage })));
   void refreshAiModels().catch(() => {});

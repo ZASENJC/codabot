@@ -19,7 +19,7 @@ if (!mac && !win && !linux) throw new Error("Tauri 正式打包只支援 macOS A
 const stage = join(repo, "build/tauri");
 const target = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
 const output = join(repo, "build/desktop/tauri", mac ? "macArm64" : win ? "windowsX64" : "linuxX64");
-const env: NodeJS.ProcessEnv = { ...buildEnvironment(), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash, CARGO_TARGET_DIR: target, CODA_WEB_WORKBENCH: "installed", CODA_WEB_HARNESS: "installed" };
+const env: NodeJS.ProcessEnv = { ...buildEnvironment(), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash, CARGO_TARGET_DIR: target, CODA_WEB_WORKBENCH: "installed", CODA_WEB_HARNESS: "installed", CODA_WEB_SCIENCE: "installed" };
 async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } | undefined> {
   const output = await $`security find-identity -v -p codesigning`.nothrow().text();
   const identities = output

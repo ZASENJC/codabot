@@ -24,7 +24,13 @@
         <modelIcon v-if="displayModelId" :model="displayModelId" :size="18" />
         <icon-sparkles v-else :size="18" aria-hidden="true" />
         <span class="mobileModelFieldName">{{ selectedModelChoice?.label || "选择模型" }}</span>
-        <span v-if="reasoningEffort && reasoningLabels[reasoningEffort as ThinkingLevel]" class="mobileModelEffortTag">{{ reasoningLabels[reasoningEffort as ThinkingLevel] }}</span>
+        <span
+          v-if="activeThinkingBadge"
+          class="mobileModelEffortTag"
+          :class="{ isExplicit: activeThinkingBadge.explicit }"
+          :title="activeThinkingBadge.title">
+          {{ activeThinkingBadge.label }}
+        </span>
         <icon-chevron-down :size="16" aria-hidden="true" />
       </button>
       <teleport to="body">
@@ -136,7 +142,16 @@
           <template #label="{ label }">
             <span class="modelSelectLabel">
               <span v-if="modelOpen">{{ "搜索模型…" }}</span>
-              <span v-else ref="selectedTextRef" class="modelScrollText">{{ label }}</span>
+              <span v-else class="modelLabelMain">
+                <span class="modelLabelViewport"><span ref="selectedTextRef" class="modelScrollText">{{ label }}</span></span>
+                <span
+                  v-if="activeThinkingBadge"
+                  class="modelEffortBadge"
+                  :class="{ isExplicit: activeThinkingBadge.explicit }"
+                  :title="activeThinkingBadge.title">
+                  {{ activeThinkingBadge.label }}
+                </span>
+              </span>
             </span>
           </template>
           <template v-if="isSearching">
@@ -228,6 +243,7 @@ import { buildModelPricingRows, readNodeModelId } from "@coda/nodes-scaffold/nod
 import { aiModelGroups, ensureAiModelsLoaded, modelChoices, type ResolvedAiModel } from "@/stores/settings";
 import { filterAndRankModels, highlightModelText, suggestModelCompletion } from "@/lib/modelSearch";
 import { isMobile } from "@/lib/platform";
+import { reasoningLabels, resolveThinkingBadge, supportsThinkingAdjustment } from "@/lib/thinkingLevel";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import selectBox, { type SelectValue } from "@/components/ui/selectBox.vue";
 import selectGroup from "@/components/ui/selectGroup.vue";
@@ -253,7 +269,6 @@ const modelOpen = ref(false);
 const selectRef = ref<InstanceType<typeof selectBox>>();
 const selectedTextRef = ref<HTMLElement>();
 const detailPanelRef = ref<HTMLElement>();
-const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "极致" };
 const reasoningHint = "思考越深，回答前想得越久，速度更慢、用量更多；默认按模型自身设置。";
 const modelGroups = aiModelGroups;
 const searchQuery = ref("");
@@ -268,9 +283,12 @@ const selectedModelChoice = computed(() => modelChoices.value.find(item => item.
 const displayModelId = computed(() => selectedModelChoice.value?.modelId || readNodeModelId(selectedModel.value));
 // 目录里给出档位（手动声明、上游或官方目录）用它，都没有时用通用档位。
 const reasoningLevels = computed(() => selectedModelChoice.value ? modelThinkingLevels(selectedModelChoice.value.reasoningLevels) : []);
+const activeThinkingBadge = computed(() =>
+  selectedModelChoice.value ? resolveThinkingBadge(selectedModelChoice.value.reasoningLevels, reasoningEffort.value) : undefined,
+);
 // 只有 off 表示模型不支持思考，不给可选档位。
 function levelOptions(levels: readonly ThinkingLevel[]) {
-  if (levels.length === 1 && levels[0] === "off") return [];
+  if (!supportsThinkingAdjustment(levels)) return [];
   return [{ label: "默认", value: "" }, ...levels.map(value => ({ label: reasoningLabels[value], value }))];
 }
 
@@ -622,7 +640,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  width: 210px;
+  width: 236px;
   min-width: 0;
   max-width: 100%;
 
@@ -689,12 +707,43 @@ onBeforeUnmount(() => {
         text-overflow: clip;
         white-space: nowrap;
 
+        .modelLabelMain {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace4);
+          width: 100%;
+          min-width: 0;
+        }
+
+        .modelLabelViewport {
+          flex: 1;
+          min-width: 0;
+          overflow: hidden;
+        }
+
         .modelScrollText {
           display: inline-block;
           white-space: nowrap;
 
           &.isOverflowing {
             animation: modelNameAutoScroll var(--scrollDuration, 5s) ease-in-out infinite;
+          }
+        }
+
+        .modelEffortBadge {
+          flex-shrink: 0;
+          padding: 0 5px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillDefault);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          line-height: 16px;
+          font-weight: 500;
+          white-space: nowrap;
+
+          &.isExplicit {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
           }
         }
       }
@@ -707,7 +756,7 @@ onBeforeUnmount(() => {
   position: absolute;
   bottom: 0;
   left: 0;
-  width: min(220px, calc(100vw - 64px));
+  width: min(244px, calc(100vw - 64px));
   max-width: none;
   height: 32px;
   border-radius: var(--uiRadiusFull);
@@ -939,11 +988,16 @@ onBeforeUnmount(() => {
       flex-shrink: 0;
       padding: 0 var(--uiSpace6);
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrandTint);
-      color: var(--uiBrandText);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
       font-size: var(--uiFontCaption);
       line-height: var(--uiLineCaption);
       font-weight: 500;
+
+      &.isExplicit {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+      }
     }
 
     &:focus-visible { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }

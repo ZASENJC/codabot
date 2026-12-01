@@ -36,8 +36,8 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { IconAlertCircle, IconBook, IconClock, IconCopy, IconFolder, IconMessageForward, IconPhoto, IconTool, IconUsers } from "@tabler/icons-vue";
-import { botTools, hostTools } from "@coda/bot";
+import { IconAlertCircle, IconBook, IconClock, IconCopy, IconFlask, IconFolder, IconMessageForward, IconPhoto, IconTool, IconUsers } from "@tabler/icons-vue";
+import { botTools, hostTools, scienceTools } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { useAgentScope } from "@/components/agent/scope";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -123,7 +123,14 @@ const subStatus = computed(() => {
 });
 const action = computed(() => text(details.value.action) ?? toolActionFromArgs(tool.name, tool.args));
 const icon = computed(() => failed.value ? IconAlertCircle
-  : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, [botTools.groupMembers]: IconUsers, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
+  : {
+      [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy,
+      [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, [botTools.groupMembers]: IconUsers,
+      [scienceTools.literatureSearch]: IconFlask, [scienceTools.literatureFeed]: IconFlask, [scienceTools.zoteroLibrary]: IconBook,
+      [scienceTools.listScienceProjects]: IconFolder, [scienceTools.createScienceProject]: IconFolder, [scienceTools.scienceKnowledge]: IconBook,
+      [scienceTools.runScienceFigure]: IconFlask,
+      codaNotice: IconMessageForward,
+    }[tool.name] ?? IconTool);
 const label = computed(() => {
   if (tool.name === "codaNotice") return text(args.value.label) ?? "QQ触发了对话";
   const state = tool.status === "running" ? "running" : failed.value ? "failed" : "done";
@@ -174,8 +181,8 @@ const suffix = computed(() => {
   if (tool.name === "pluginBuilder") return text(details.value.displayName) ?? text(args.value.displayName) ?? text(details.value.artifactPath) ?? text(args.value.name);
   if (generatedPathMatch.value) return generatedPathMatch.value;
   if (tool.name === hostTools.bash && liveBashLine.value) return [text(args.value.command), liveBashLine.value].filter(Boolean).join(" · ");
-  const { path, command, query, url } = args.value;
-  return text(path) ?? text(command) ?? text(query) ?? text(url);
+  const { path, command, query, url, title, directory: dirArg } = args.value;
+  return text(path) ?? text(command) ?? text(query) ?? text(url) ?? text(details.value.title) ?? text(title) ?? text(dirArg);
 });
 const detail = computed(() => {
   if (failed.value) return errorText.value;

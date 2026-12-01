@@ -28,6 +28,13 @@
       @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
     <div v-if="mobileChat" class="mobileModelBar">
       <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" circle limits :active="active" :disabled="modelDisabled" :fallback="botLastModel" @picked="emit('modelPicked', $event)" />
+      <span
+        v-if="compactThinkingBadge"
+        class="mobileThinkingChip"
+        :class="{ isExplicit: compactThinkingBadge.explicit }"
+        :title="compactThinkingBadge.title">
+        思考 · {{ compactThinkingBadge.label }}
+      </span>
     </div>
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="attachmentLocked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderBody">
@@ -54,6 +61,13 @@
         <mentionMenu v-if="scope.kind === 'project'" ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <groupMentionMenu v-if="scope.kind === 'bot' && groupMembers.length" ref="groupMentionMenuRef" :members="groupMembers" :active="active" :disabled="locked" :query="mentionQuery" :editor="senderElement" @select="insertGroupMention" @dismiss="mentionQuery = undefined" />
         <skillMenu v-if="scope.kind === 'project'" ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
+        <span
+          v-if="compact && !mobileChat && compactThinkingBadge"
+          class="compactThinkingTag"
+          :class="{ isExplicit: compactThinkingBadge.explicit }"
+          :title="compactThinkingBadge.title">
+          思考 · {{ compactThinkingBadge.label }}
+        </span>
         <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
@@ -80,6 +94,9 @@ import { toast } from "@/components/ui/toast";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
+import { modelChoices } from "@/stores/settings";
+import { resolveThinkingBadge } from "@/lib/thinkingLevel";
 import modelPopover from "@/components/modelPopover.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import skillMenu from "../skillMenu.vue";
@@ -116,6 +133,14 @@ const scope = useAgentScope();
 // Coda 的输入框是一横条：左边模型图标，中间输入，右边上下文、语音和发送；高度跟随内容。附件仍可粘贴或拖入。
 const compact = scope.kind === "bot";
 const mobileChat = isMobile && compact;
+const selectedModelChoice = computed(() =>
+  modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)),
+);
+const compactThinkingBadge = computed(() =>
+  compact && selectedModelChoice.value
+    ? resolveThinkingBadge(selectedModelChoice.value.reasoningLevels, reasoningEffort.value)
+    : undefined,
+);
 const mobileActionsVisible = ref(false);
 const draftAttachments = ref<AgentAttachment[]>([]);
 const attachmentInput = ref<HTMLInputElement>();
@@ -878,8 +903,26 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       .modelPopover {
         flex: 1;
         min-width: 0;
-        max-width: 220px;
+        max-width: 244px;
         margin-right: auto;
+      }
+
+      .compactThinkingTag {
+        flex-shrink: 0;
+        padding: 0 var(--uiSpace6);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        line-height: 20px;
+        font-weight: 500;
+        white-space: nowrap;
+        user-select: none;
+
+        &.isExplicit {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+        }
       }
 
       .contextButton {
@@ -984,10 +1027,28 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       .mobileModelBar {
         display: flex;
         align-items: center;
+        gap: var(--uiSpace8);
         padding: 0 var(--uiSpace6) var(--uiSpace8);
         pointer-events: none;
 
         > * { pointer-events: auto; }
+
+        .mobileThinkingChip {
+          padding: var(--uiSpace4) var(--uiSpace12);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBgElevated);
+          color: var(--uiTextSecondary);
+          box-shadow: var(--uiShadowFloat);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-weight: 500;
+          white-space: nowrap;
+
+          &.isExplicit {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+          }
+        }
       }
 
       .draftAttachments {

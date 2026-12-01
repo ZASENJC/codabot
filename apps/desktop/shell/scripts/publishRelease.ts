@@ -114,9 +114,9 @@ for (const p of platforms.filter(p => p.manifest)) {
   p.files.push(p.manifest!.replace(/\.json$/, ".sig.json"));
 }
 
-// 工作台包与 Harness 包均与平台无关：每个版本只构建签名一次，客户端按自己的版本号下载。补发平台时线上已有该版本的签名就跳过，不覆盖已发布包。
+// 工作台、Harness 与 Science 模块包均与平台无关：每个版本只构建签名一次，客户端按自己的版本号下载。补发平台时线上已有该版本的签名就跳过，不覆盖已发布包。
 const staging = preview ? join(preview, "release") : join(projectDir, "build/desktop/publish", version);
-async function prepareModuleBundle(kind: "workbench" | "harness", label: string, scriptName: string) {
+async function prepareModuleBundle(kind: "workbench" | "harness" | "science", label: string, scriptName: string) {
   const name = `${kind}-${version}`;
   const dir = join(preview ?? staging, kind);
   const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(dir, `${name}${suffix}`));
@@ -130,6 +130,7 @@ async function prepareModuleBundle(kind: "workbench" | "harness", label: string,
 }
 const workbenchFiles = await prepareModuleBundle("workbench", "工作台", "packWorkbench.ts");
 const harnessFiles = await prepareModuleBundle("harness", "Harness", "packHarness.ts");
+const scienceFiles = await prepareModuleBundle("science", "Science", "packScience.ts");
 
 const cliArchives = platforms.flatMap(platform => platform.cliArchive ? [join(platform.dir, platform.cliArchive)] : []);
 const cliOutDir = join(preview ?? staging, "cli");
@@ -169,7 +170,7 @@ writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).jo
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
 const isManifest = (path: string) => path.endsWith("-tauri-update.json");
 const isSignature = (path: string) => path.endsWith("-tauri-update.sig.json");
-const moduleFiles = [...workbenchFiles, ...harnessFiles];
+const moduleFiles = [...workbenchFiles, ...harnessFiles, ...scienceFiles];
 const beforeManifest = [
   ...all.filter(path => !isManifest(path) && !isSignature(path)),
   ...moduleFiles.filter(path => !path.endsWith(".sig.json")),
@@ -216,7 +217,7 @@ if (existing) {
     "--notes-file", notesPath, ...(version.includes("-") ? ["--prerelease"] : [])], { repo });
 }
 
-// 主更新源：先安装包、完整包、补丁与模块包（工作台与 Harness），再签名，最后切换清单；旧补丁保留供多跳升级。
+// 主更新源：先安装包、完整包、补丁与模块包（工作台、Harness 与 Science），再签名，最后切换清单；旧补丁保留供多跳升级。
 // 模块包签名先于平台清单就位，升级到这个版本的客户端总能下载到对应的模块包；GitHub 备源不含模块包。
 function upload(path: string, cacheControl: string) {
   execFileSync("rclone", ["copyto", path, `:s3:${bucket}/${prefix}${basename(path)}`,
