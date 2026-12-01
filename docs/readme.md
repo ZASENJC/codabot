@@ -19,7 +19,7 @@
 - [多语言维护说明](../packages/i18n/readme.md)：字典抽取、动态文案、前后端接入和语言回退。
 - [多语言回归记录](../packages/i18n/regression.md)：已完成的检查与已知范围。
 - [MCP 接入说明](../packages/mcp/readme.md)：外部客户端连接与工具能力。
-- [Coda 模式与 Work 模式](./botMode.md)：个人 Agent 的模块划分、共享运行时与工作台桥接、权限与三端运行位置。
+- [Coda 本体与模块入口](./botMode.md)：Coda Bot 本体（个人 Agent）的模块划分、共享运行时、与 Work 模块的切换和工作台桥接、权限与三端运行位置。
 - [上下文压缩与记忆系统](./memoryAndContext.md)：Coda 与 Work 的上下文压缩、长期记忆与作用域隔离。
 - [版本 checkpoint 说明](./versionCheckpoints.md)：每个功能或修复版本的行为变化、验证与回退位置。
 - [Windows 修复日志](./windowsFixLog.md)：Windows x64 验收中发现的缺陷与复测结果。
@@ -94,7 +94,7 @@ docs/
   pluginSpecification.md     插件清单与运行规范
   crossDeviceHandoff.md      当前跨端交接与最终模型边界
   newApiIntegration.md       NewAPI 官方接口与统一接入契约
-  botMode.md                 Coda 模式与 Work 模式
+  botMode.md                 Coda 本体与模块入口
   memoryAndContext.md        上下文压缩与记忆系统
   productFamily.md           产品系列与模块架构
   corePluginBotArchitecture.md 内核、插件与 Bot 架构关系图

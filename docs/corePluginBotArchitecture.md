@@ -175,4 +175,4 @@ flowchart LR
 | 对外 MCP 复用工具注册 | [utils/mcp/tools.ts](../apps/desktop/server/src/utils/mcp/tools.ts) |
 | 工具、节点、团队与界面扩展规范 | [工具](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) |
 
-详细行为参见 [Bot 模式](./botMode.md)、[记忆与上下文](./memoryAndContext.md)、[跨端接力](./crossDeviceHandoff.md) 与 [Cloud SSO](./cloudSso.md)。
+详细行为参见 [Coda 本体与模块入口](./botMode.md)、[记忆与上下文](./memoryAndContext.md)、[跨端接力](./crossDeviceHandoff.md) 与 [Cloud SSO](./cloudSso.md)。

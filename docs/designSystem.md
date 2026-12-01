@@ -310,7 +310,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 9.4 模式切换
 
-Coda 与 Work 两种模式切换时，新层以触发按钮中心为圆心用 `clip-path: circle()` 揭开（半径到视口最远角），再让带 `data-rise` 的元素（头像、卡片）从下方 28px、scale 0.92 依次浮起。`clip-path` 由合成器处理，是 §1 原则 8 唯一允许的例外，只用于整层切换。JS 里的动画（Web Animations API）不得另写曲线和时长，统一读取 §9.1 / §9.3 的 token 值；时长或曲线需要新档位时先加 token。
+在 Coda 与 Work 之间切换时，新层以触发按钮中心为圆心用 `clip-path: circle()` 揭开（半径到视口最远角），再让带 `data-rise` 的元素（头像、卡片）从下方 28px、scale 0.92 依次浮起。`clip-path` 由合成器处理，是 §1 原则 8 唯一允许的例外，只用于整层切换。JS 里的动画（Web Animations API）不得另写曲线和时长，统一读取 §9.1 / §9.3 的 token 值；时长或曲线需要新档位时先加 token。
 
 ### 9.5 减弱动效
 
@@ -413,7 +413,7 @@ Coda 与 Work 两种模式切换时，新层以触发按钮中心为圆心用 `c
 
 ### 11.6 Coda 对话界面
 
-Coda（bot 模式）是产品本体，界面比画布更“有生气”：允许弹簧动效（§9.3）、卡牌上浮和头像表情，但颜色、圆角、阴影、字号仍只用本规范的 token。实现位于 `apps/desktop/web/src/components/bot/` 与 `components/agent/conversation/`。
+Coda 是 Coda Bot 的本体，界面比画布更“有生气”：允许弹簧动效（§9.3）、卡牌上浮和头像表情，但颜色、圆角、阴影、字号仍只用本规范的 token。实现位于 `apps/desktop/web/src/components/bot/` 与 `components/agent/conversation/`。
 
 **页面结构**
 
