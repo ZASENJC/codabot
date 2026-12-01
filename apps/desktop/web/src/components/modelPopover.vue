@@ -721,6 +721,15 @@ onBeforeUnmount(() => {
     clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
   }
 
+  .modelSelectInput .selectValueArea {
+    transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  &:not(:hover):not(:focus-within):not(.expanded) .modelSelectInput .selectValueArea {
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .modelSelectInput .selectTrigger {
     gap: 8px;
     min-height: 32px;
@@ -773,23 +782,16 @@ onBeforeUnmount(() => {
   }
 
   .selectGroupTitle {
-    display: flex;
-    align-items: center;
+    display: block;
     height: 28px;
     padding-inline: var(--uiMenuItemPaddingX);
     font-size: var(--uiFontCaption);
-    line-height: var(--uiLineCaption);
+    line-height: 28px;
     font-weight: 500;
     color: var(--uiTextTertiary);
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: hidden;
     white-space: nowrap;
-    text-overflow: clip;
-    scrollbar-width: none;
-
-    &::-webkit-scrollbar {
-      display: none;
-    }
+    text-overflow: ellipsis;
   }
 
   .selectOption {

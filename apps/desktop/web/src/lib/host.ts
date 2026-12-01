@@ -30,6 +30,6 @@ export const hostCapabilities = {
   agent: local,
   assetLibrary: toolHost,
   deviceConnection: local && !isCloudRelay,
-  // 定位条随本机播放的音乐律动：只有电脑本机的桌面客户端能抓取系统混音。
-  musicPulse: ownDevice,
+  // ACT: Tauri 外壳尚未接入系统混音抓取（native.rs subscribeMusicPulse 返回 None），先隐藏开关并跳过订阅；接入后改回 ownDevice。
+  musicPulse: false,
 } as const;
