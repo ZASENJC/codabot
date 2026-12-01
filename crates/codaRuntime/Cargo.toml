@@ -64,6 +64,8 @@ semver = "1"
 # 二进制文档参考文字抽取（与旧 Bun 版 @firecrawl/anydoc 同源，纯 Rust、无 C 依赖，仅桌面子进程使用）。
 anydoc = "0.2.5"
 coda-core = { path = "../codaCore", features = ["supervisor"] }
+rmcp = { version = "3.12", default-features = false, features = ["transport-io"] }
+tokio = { version = "1", features = ["io-std", "signal"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2"

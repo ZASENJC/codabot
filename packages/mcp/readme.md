@@ -47,14 +47,14 @@ MCP 凭证只保护 MCP 入口。现有本机 Web 页面及其接口本身就是
 
 ## stdio
 
-优先点击目标实例设置中的 **复制 stdio 配置**，其中已填写当前宿主的运行时、入口产物和运行信息文件的绝对路径。以下仅为配置结构示意：
+优先点击目标实例设置中的 **复制 stdio 配置**，其中已填写当前桌面可执行文件、隐藏工作模式参数和运行信息文件的绝对路径，不依赖 Node.js 或 Bun。桌面原生配置结构示意如下（macOS 示例路径为 `Coda Bot.app/Contents/MacOS/coda-desktop`）：
 
 ```json
 {
   "mcpServers": {
     "coda": {
-      "command": "node",
-      "args": ["<build/mcp/stdio.js 绝对路径>", "--runtime", "<运行信息文件绝对路径>"]
+      "command": "<桌面可执行文件绝对路径>",
+      "args": ["--coda-mcp-stdio", "--runtime", "<运行信息文件绝对路径>"]
     }
   }
 }
@@ -72,15 +72,30 @@ stdio 配置绑定所选数据目录内的实际端口，不会自动跟随某�
 {
   "mcpServers": {
     "coda": {
-      "command": "node",
-      "args": ["<build/mcp/stdio.js 绝对路径>", "--url", "https://<服务域名>/mcp", "--token-env", "CODA_MCP_TOKEN"],
+      "command": "<桌面可执行文件绝对路径>",
+      "args": ["--coda-mcp-stdio", "--url", "https://<服务域名>/mcp", "--token-env", "CODA_MCP_TOKEN"],
       "env": { "CODA_MCP_TOKEN": "<访问凭证>" }
     }
   }
 }
 ```
 
-Node.js 需要 20 或更新版本，也支持 Bun。源码开发可使用 `bun packages/mcp/src/stdio.ts`。stdio 的 stdout 只传输 MCP 消息，错误写入 stderr；桥接工具列表与调用，以及资源列表、读取和模板列表，保留取消信号。每次工具调用最长等待 30 分钟，异步生成节点按节点契约返回启动结果。
+使用 `--coda-mcp-stdio` 启动桌面可执行文件时会在任何 GUI 与单实例初始化之前进入纯 stdio 桥接模式，不出现 Dock 图标，也不激活或抢占已运行的 Coda Bot 实例。
+
+独立 TS 版（Android / 独立 Server / 源码开发）仍可使用 `build/mcp/stdio.js` 或 `bun packages/mcp/src/stdio.ts`（Node.js 需 20 或更新版本，也支持 Bun）：
+
+```json
+{
+  "mcpServers": {
+    "coda": {
+      "command": "node",
+      "args": ["<build/mcp/stdio.js 绝对路径>", "--runtime", "<运行信息文件绝对路径>"]
+    }
+  }
+}
+```
+
+stdio 的 stdout 只传输 MCP 消息，错误写入 stderr；桥接工具列表与调用，以及资源列表、读取和模板列表，保留取消信号。每次工具调用最长等待 30 分钟，异步生成节点按节点契约返回启动结果。
 
 ## Skill
 
@@ -101,7 +116,7 @@ URI 结构为 `coda://skills/<技能名称编码>/<技能内文件路径分段�
 
 ## 原生宿主（桌面缺省）
 
-桌面端已缺省由 `crates/codaRuntime/src/mcpServer/`（rmcp）与 `registry/mcpSource.rs`（`NativeMcpSource`）提供对外 `/mcp`、独立监听、端口顺延、运行信息文件与开关、Bearer、Host/Origin 校验，以及与 Coda/Work 同一份原生工具注册和页面控制；stdio 入口、运行信息格式与设置页不变。上述 TS 实现仅为 Android 保留。
+桌面端已缺省由 `crates/codaRuntime/src/mcpServer/`（rmcp）与 `registry/mcpSource.rs`（`NativeMcpSource`）提供对外 `/mcp`、独立监听、端口顺延、运行信息文件与开关、Bearer、Host/Origin 校验、与 Coda/Work 同一份原生工具注册和页面控制，以及由桌面可执行文件 `--coda-mcp-stdio` 承载的无 Bun 原生 stdio 桥接；运行信息格式与设置页交互不变。上述 TS 实现仅为 Android 与独立源码开发保留。
 
 与 TS 实现的已知差别：未授权请求先答 401，不解析正文；凭证更换时在途调用的 `isError` 文案可能是 `This operation was aborted`；JSON 键序和批量请求的应答先后不保证一致。
 

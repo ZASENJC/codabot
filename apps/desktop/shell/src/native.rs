@@ -665,8 +665,8 @@ impl Native {
             desktopHost.setBrowser(b.clone());
         }
         let device = Arc::new(parking_lot::RwLock::new(ExecutionDevice::Local));
-        // N3-B / N3-C / N5-B：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp` 与独立监听；
-        // 桌面包不再携带 Bun 与 `mcp/stdio.js`，`stdioEntry` 置空（前端自动隐藏 stdio 按钮，HTTP 完整可用）。
+        // N3-B / N3-C / N5-B：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp`、独立监听与原生 stdio 桥接；
+        // stdio 入口指向当前可执行文件的隐藏工作模式（`--coda-mcp-stdio`），不再依赖 Bun 与 `mcp/stdio.js`。
         let mcp = if let Some(control) = pageControl.clone() {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
@@ -683,7 +683,7 @@ impl Native {
                 roots.data.clone(),
                 source,
                 control,
-                None,
+                coda_runtime::mcpServer::StdioEntry::currentExe(),
                 move || *selected.read() == ExecutionDevice::Local,
             )
             .map_err(io::Error::other)?;
