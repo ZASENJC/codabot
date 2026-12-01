@@ -331,7 +331,7 @@ sources: z.object({ min: z.number().int().nonnegative(), max: z.number().int().n
 
 ---
 
-## 5. 生产发布清单（`生产机` 上线前按序执行，本分支未执行生产操作）
+## 5. 生产发布清单（已于 2026-12-01 按用户要求直接上线，执行记录见 [`productionDeployment.md`](productionDeployment.md)「音乐直连来源直接上线」）
 
 以下操作须在代码合入主线并获用户批准上线后，按 `docs/productionDeployment.md` 受控流程执行：
 
