@@ -397,7 +397,8 @@ impl TurnApproval {
             return Ok(None);
         }
         let requested = media::requested(&call.name, &call.params);
-        if requested.is_some() && self.state.lock().chosen.get(&call.name) == requested.as_ref() {
+        let cacheKey = media::chosenKey(&call.name, &call.params);
+        if requested.is_some() && self.state.lock().chosen.get(&cacheKey) == requested.as_ref() {
             return Ok(Some((call.params.clone(), Finish::Plain)));
         }
         let models = self
@@ -419,7 +420,7 @@ impl TurnApproval {
             .map_err(|err| denied(err.to_string()))?;
         {
             let mut state = self.liveState(call, cancel)?;
-            state.chosen.insert(call.name.clone(), pick.modelId.clone());
+            state.chosen.insert(cacheKey, pick.modelId.clone());
             state.words.push(pick.ownerWords.clone());
         }
         Ok(Some(match pick.note {

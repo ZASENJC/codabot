@@ -7,7 +7,7 @@ import type { GatewayContext } from "./context";
 import type { GatewayUpstream } from "./upstream";
 import { createSiteAuth } from "./siteAuth";
 
-const musicFailReasonByCode: Record<string, string> = {
+export const musicFailReasonByCode: Record<string, string> = {
   audio_match_detected: "来源音频匹配到已有发行或版权录音，上游服务拒绝处理，请更换原创或未发行音频",
   sensitive_words_detected: "内容未通过上游安全审核，请调整歌词或风格描述",
   content_policy: "内容未通过上游安全审核，请调整歌词或风格描述",
@@ -25,6 +25,24 @@ const musicFailReasonByCode: Record<string, string> = {
   unsupported_version: "当前模型版本不受支持",
   insufficient_quota: "上游账号额度不足",
 };
+
+export function extractMusicTextResult(rawResult: unknown): { lyrics?: { title?: string; text: string }[]; text?: string } | null {
+  const parsed = musicTaskUpstreamResultSchema.safeParse(rawResult ?? {});
+  if (!parsed.success) return null;
+  const upResult = parsed.data;
+  const cleanLyrics = (upResult.lyrics ?? [])
+    .filter(item => typeof item.text === "string" && item.text.trim().length > 0)
+    .map(item => ({
+      ...(typeof item.title === "string" && item.title.trim() ? { title: item.title.trim() } : {}),
+      text: item.text!.trim(),
+    }));
+  const cleanText = typeof upResult.text === "string" && upResult.text.trim() ? upResult.text.trim() : undefined;
+  if (cleanLyrics.length === 0 && !cleanText) return null;
+  return {
+    ...(cleanLyrics.length > 0 ? { lyrics: cleanLyrics } : {}),
+    ...(cleanText ? { text: cleanText } : {}),
+  };
+}
 
 function resolveMusicFailure(
   parsed: Record<string, unknown>,
@@ -439,9 +457,9 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
       canonicalStatus = "cancelled";
     } else if (["failed", "fail", "failure", "error", "rejected", "expired", "blocked"].includes(rawStatus)) {
       canonicalStatus = "failed";
-    } else if (["queued", "pending", "submitted", "not_start", "queueing", "preparing"].includes(rawStatus)) {
+    } else if (["queued", "pending", "waiting", "submitted", "not_start", "queueing", "queuing", "preparing"].includes(rawStatus)) {
       canonicalStatus = "queued";
-    } else if (["running", "processing", "in_progress"].includes(rawStatus)) {
+    } else if (["running", "processing", "in_progress", "generating", "text_success", "first_success"].includes(rawStatus)) {
       canonicalStatus = "running";
     } else if (suffix === "/cancel") {
       canonicalStatus = usage.state === "cancelled" ? "cancelled" : "running";

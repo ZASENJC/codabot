@@ -412,11 +412,15 @@ export function createMusicSources(
     userId: string;
     tenant: TenantId;
     sourceIds: readonly string[];
+    maxDurationMs?: number;
   }): Promise<{ urls: string[]; sourceIds: string[] }> {
     const activeStorage = requireEnabled();
-    if (input.sourceIds.length === 0 || input.sourceIds.length > 4) {
+    if (input.sourceIds.length === 0 || input.sourceIds.length > 5) {
       failSource("来源音频数量无效", 400, "invalid_request");
     }
+    const durationLimitMs = input.maxDurationMs !== undefined
+      ? Math.min(maxDirectSourceDurationMs, input.maxDurationMs)
+      : maxDirectSourceDurationMs;
     for (const id of input.sourceIds) {
       if (!sourceIdPattern.test(id)) {
         failSource("来源音频标识无效", 400, "invalid_request");
@@ -446,9 +450,13 @@ export function createMusicSources(
           toDateMs(row.expiresAt) <= Date.now() ||
           Number(row.bytes) <= 0 ||
           Number(row.bytes) > maxDirectSourceBytes ||
-          (row.durationMs !== null && (row.durationMs <= 0 || row.durationMs > maxDirectSourceDurationMs))
+          (row.durationMs !== null && row.durationMs <= 0)
         ) {
           failSource("来源音频已过期或不可用，请重新上传", 400, "source_unavailable");
+        }
+        if (row.durationMs !== null && row.durationMs > durationLimitMs) {
+          const limitSeconds = Math.floor(durationLimitMs / 1000);
+          failSource(`来源音频时长超过当前操作上限（${limitSeconds} 秒），请剪辑后再提交`, 400, "audio_too_long");
         }
         await tx`
           UPDATE "musicDirectSources"

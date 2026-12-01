@@ -62,6 +62,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import axios from "axios";
 import { IconArrowUp, IconMessageCircle, IconMovie, IconMusic, IconPhoto } from "@tabler/icons-vue";
+import { resolveMusicVersionTier } from "@coda/music";
 import actionButton from "@/components/ui/actionButton.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
@@ -79,7 +80,7 @@ type Item = { kind: "chat" | "task"; requestId: string; prompt: string; state: S
 type TextModel = { modelId: string; label: string };
 // 只取用到的字段；完整结构见 @coda/media/types（前端未依赖该包）。
 type GeneratedMedia = { path: string; mimeType: string; mediaType: "image" | "video" | "audio" };
-type MediaModel = TextModel & { type: "image" | "video" | "audio"; protocol?: string; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean } };
+type MediaModel = TextModel & { type: "image" | "video" | "audio"; protocol?: string; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean; sources?: { max?: number } } };
 type TaskView = { requestId: string; state: State; prompt?: string; createdAt: number; result?: { code: number; data: unknown; message: string } };
 type ChatView = { requestId: string; state: State; prompt: string; reply?: string; message?: string; createdAt: number };
 
@@ -88,7 +89,7 @@ const modeOptions: { label: string; value: Mode; icon: typeof IconPhoto }[] = [
   { label: "对话", value: "chat", icon: IconMessageCircle }, { label: "图片", value: "image", icon: IconPhoto },
   { label: "视频", value: "video", icon: IconMovie }, { label: "音乐", value: "music", icon: IconMusic },
 ];
-const placeholders: Record<Mode, string> = { chat: "给 Coda Cloud 发消息", image: "描述要生成的图片", video: "描述要生成的视频", music: "描述想要的音乐风格与内容" };
+const placeholders: Record<Mode, string> = { chat: "给 Coda Cloud 发消息", image: "描述要生成的图片", video: "描述要生成的视频", music: "描述想要的歌曲主题、风格或情绪" };
 
 const projectId = ref("");
 const items = ref<Item[]>([]);
@@ -112,9 +113,14 @@ function fitInput() {
 }
 const placeholder = computed(() => placeholders[mode.value]);
 const chatRunning = computed(() => mode.value === "chat" && items.value.some(item => item.kind === "chat" && item.state === "running"));
+function formatMusicModelLabel(model: TextModel) {
+  const tier = resolveMusicVersionTier(model.modelId);
+  return tier && !model.label.includes(tier.shortLabel) ? `${model.label} · ${tier.shortLabel}` : model.label;
+}
 const modelChoices = computed<TextModel[]>(() => mode.value === "chat" ? textModels.value
-  : mediaModels.value.filter(model => mode.value === "music" ? model.protocol === "newApiMusicAsync" && model.music?.operations.includes("generate")
-    : model.type === mode.value));
+  : mediaModels.value
+    .filter(model => mode.value === "music" ? model.protocol === "newApiMusicAsync" && model.music?.operations.includes("generate") : model.type === mode.value)
+    .map(model => mode.value === "music" ? { ...model, label: formatMusicModelLabel(model) } : model));
 const filteredModelChoices = computed<TextModel[]>(() => {
   if (!modelQuery.value.trim()) return modelChoices.value;
   return filterAndRankModels([{ id: "cloud", label: "", models: modelChoices.value }], modelQuery.value).map(entry => entry.model);
@@ -234,7 +240,7 @@ onBeforeUnmount(() => {
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐。
 function musicInput(model: MediaModel, text: string) {
-  const custom = model.music?.simpleMode === false || model.music?.customOnly;
+  const custom = model.music?.simpleMode === false || model.music?.customOnly || (model.music?.sources?.max ?? 0) > 0;
   return custom
     ? { op: "generate", modelId: model.modelId, mode: "custom", title: text.slice(0, 40), style: text.slice(0, 1000), instrumental: true }
     : { op: "generate", modelId: model.modelId, mode: "simple", prompt: text };

@@ -94,7 +94,7 @@ import axios from "axios";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import { IconArrowUp, IconCheck, IconChevronDown, IconChevronLeft, IconMovie, IconMusic, IconPencil, IconPhoto, IconPlus, IconSparkles, IconStack2, IconTrash } from "@tabler/icons-vue";
-import { musicInputSchema } from "@coda/music";
+import { musicInputSchema, resolveMusicVersionTier } from "@coda/music";
 import { imageGenerationSchema, videoGenerationSchema } from "@coda/media/validation";
 import workspaceMedia from "@/components/workspaceMedia.vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -126,7 +126,7 @@ const { directory, focusTask } = defineProps<{ directory: string; focusTask?: st
 const emit = defineEmits<{ back: [] }>();
 
 type TaskResult = { code: number; data: unknown; message: string };
-type MediaModel = { modelId: string; label: string; type: "image" | "video" | "audio"; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean } };
+type MediaModel = { modelId: string; label: string; type: "image" | "video" | "audio"; music?: { operations: string[]; simpleMode?: boolean; customOnly?: boolean; sources?: { max?: number } } };
 type TaskRecord = { requestId: string; state: State; kind?: "music"; mediaType: string; prompt?: string; result?: TaskResult; createdAt: number };
 type Item = StudioEntry;
 type MusicInput = { op: "generate"; modelId: string; mode: "simple"; prompt: string }
@@ -140,7 +140,7 @@ const stateText: Record<State, string> = { submitting: "提交中…", queued: "
 const modeOptions: { label: string; value: Mode; icon: typeof IconPhoto }[] = [
   { label: "图片", value: "image", icon: IconPhoto }, { label: "视频", value: "video", icon: IconMovie }, { label: "音乐", value: "music", icon: IconMusic },
 ];
-const placeholders: Record<Mode, string> = { image: "描述要生成的图片", video: "描述要生成的视频", music: "描述想要的音乐风格与内容" };
+const placeholders: Record<Mode, string> = { image: "描述要生成的图片", video: "描述要生成的视频", music: "描述想要的歌曲主题、风格或情绪" };
 const headers = { "x-coda-desktop": "1", "x-coda-workspace": "1" };
 const journalPath = "shared/mobileStudioRequests.json";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -673,8 +673,13 @@ async function persistStates(scope: Context, updates: Item[]) {
 }
 
 // 音乐看 music 能力，图片与视频按媒体类型（不列音乐模型）。
-const modelChoices = computed(() => models.value.filter(model => mode.value === "music"
-  ? model.music?.operations.includes("generate") : model.type === mode.value && !model.music));
+const modelChoices = computed(() => models.value
+  .filter(model => mode.value === "music" ? model.music?.operations.includes("generate") : model.type === mode.value && !model.music)
+  .map(model => {
+    if (mode.value !== "music") return model;
+    const tier = resolveMusicVersionTier(model.modelId);
+    return tier && !model.label.includes(tier.shortLabel) ? { ...model, label: `${model.label} · ${tier.shortLabel}` } : model;
+  }));
 function syncModelChoice(list = modelChoices.value) {
   if (modelManuallyPicked && list.some(model => model.modelId === modelId.value)) return;
   const preferred = savedModels.value[mode.value];
@@ -933,7 +938,7 @@ onBeforeUnmount(() => {
 
 // 音乐用简单模式；模型只支持自定义创作时，以描述作为风格、截取开头作为标题生成纯音乐（与 Coda Cloud 一致）。
 function musicInput(model: MediaModel, text: string): MusicInput {
-  return model.music?.simpleMode === false || model.music?.customOnly
+  return model.music?.simpleMode === false || model.music?.customOnly || (model.music?.sources?.max ?? 0) > 0
     ? { op: "generate", modelId: model.modelId, mode: "custom", title: text.slice(0, 40), style: text.slice(0, 1000), instrumental: true }
     : { op: "generate", modelId: model.modelId, mode: "simple", prompt: text };
 }

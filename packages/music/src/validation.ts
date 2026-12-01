@@ -52,7 +52,13 @@ export function resolveMusicVariant(model: MusicModelCapabilities, variantId?: s
   return { ...m, version: variant.version };
 }
 
-const sourceBounds = (op: string): [number, number] => op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [0, 0] : [1, 1];
+const sourceBounds = (op: string, mode?: string): [number, number] => op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : op === "generate" ? (mode === "simple" ? [0, 5] : [0, 0]) : ["lyrics", "boost_style", "sounds", "speech"].includes(op) ? [0, 0] : [1, 1];
+
+export function matchStemName(value: string): (typeof stemNames)[number] | undefined {
+  const lower = value.trim().toLowerCase();
+  if (!lower) return undefined;
+  return stemNames.find((name) => name.toLowerCase() === lower);
+}
 
 export const musicInputSchema = baseSchema.superRefine((input, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: "custom", message });
@@ -66,53 +72,84 @@ export const musicInputSchema = baseSchema.superRefine((input, ctx) => {
     const value = values[key];
     if (value === undefined || (typeof value === "string" && !value.trim())) fail(`缺少必填项 ${key}`);
   }
+  const sources = input.sources ?? [];
   const simple = input.op === "generate" && input.mode === "simple";
   if (input.op === "generate") {
     if (!input.mode) fail("缺少创作模式");
     if (simple) {
-      if (!input.prompt?.trim()) fail("请填写创作灵感");
-      for (const key of ["title", "style", "lyrics", "negativeTags", "styleWeight", "weirdnessConstraint", "audioWeight", "variety"]) if (values[key] !== undefined) fail(`简单模式不支持 ${key}`);
+      if (!input.prompt?.trim() && !input.style?.trim() && !input.lyrics?.trim() && !sources.length) fail("请填写创作灵感、风格、歌词或上传参考音频");
+      for (const key of ["title", "negativeTags", "styleWeight", "weirdnessConstraint", "audioWeight", "variety"]) if (values[key] !== undefined) fail(`简单模式不支持 ${key}`);
     } else {
       if (input.prompt !== undefined) fail("自定义模式不支持 prompt");
-      if (!input.title?.trim() || (!input.style?.trim() && !input.lyrics?.trim() && !input.negativeTags?.trim()) || (!input.instrumental && !input.lyrics?.trim())) fail("自定义创作缺少标题、风格或歌词");
+      if (!input.style?.trim() && !input.lyrics?.trim() && !input.negativeTags?.trim()) fail("自定义创作缺少风格、歌词或排除风格");
     }
   }
-  if (input.instrumental) for (const key of ["lyrics", "vocalGender", "audioWeight"]) if (values[key] !== undefined) fail(`纯音乐不支持 ${key}`);
-  if (input.op === "inspire" && !input.style?.trim() && !input.lyrics?.trim()) fail("请填写音乐风格或歌词");
-  const sources = input.sources ?? [];
-  const [min, max] = sourceBounds(input.op);
-  if (sources.length < min || sources.length > max) fail("来源数量不符合操作要求");
-  if (sources.some((s) => s.kind !== sources[0]?.kind || (input.op === "inspire" && s.kind === "work"))) fail("来源类型不符合操作要求");
-  for (const [key, maxLength] of Object.entries({ title: 80, style: 1000, lyrics: 5000, fullLyrics: 5000, negativeTags: 1000, prompt: input.op === "sounds" ? 500 : input.op === "speech" ? 5000 : 3000, stemName: 64 })) {
-    const value = values[key];
-    if (typeof value === "string" && [...value.trim()].length > maxLength) fail(`${key} 超出长度限制`);
+  if (input.op === "speech" && input.mode === "simple") {
+    for (const key of ["style", "lyrics", "variety", "vocalGender", "backgroundMusic"]) if (values[key] !== undefined) fail(`简单语音模式不支持 ${key}`);
   }
-  if (input.op === "replace_section" && input.infillStartS !== undefined && input.infillEndS !== undefined && (input.infillEndS - input.infillStartS < 10 || input.infillEndS - input.infillStartS > 60)) fail("替换片段需为 10–60 秒");
-  if (input.op === "stem_extract" && !stemNames.includes(input.stemName as typeof stemNames[number])) fail("无效分轨名称");
+  if (input.instrumental) {
+    const forbidden = input.op === "generate" ? ["lyrics", "vocalGender", "audioWeight"] : ["lyrics", "vocalGender"];
+    for (const key of forbidden) if (values[key] !== undefined) fail(`纯音乐不支持 ${key}`);
+  }
+  if (input.op === "inspire" && !input.style?.trim() && !input.lyrics?.trim()) fail("请填写音乐风格或歌词");
+  const [min, max] = sourceBounds(input.op, input.mode);
+  if (sources.length < min || sources.length > max) fail("来源数量不符合操作要求");
+  if (sources.some((s) => s.kind !== sources[0]?.kind || ((input.op === "inspire" || input.op === "generate") && s.kind === "work"))) fail("来源类型不符合操作要求");
+  const promptMax = input.op === "sounds" ? 500 : input.op === "speech" ? (input.mode === "simple" ? 3000 : 5000) : 3000;
+  for (const [key, maxLength] of Object.entries({ title: 100, style: 1000, lyrics: 5000, fullLyrics: 5000, negativeTags: 1000, prompt: promptMax, stemName: 64 })) {
+    const value = values[key];
+    if (typeof value === "string" && value.trim().length > maxLength) fail(`${key} 超出长度限制`);
+  }
+  if (input.op === "replace_section" && input.infillStartS !== undefined && input.infillEndS !== undefined && (input.infillEndS <= input.infillStartS || input.infillEndS - input.infillStartS < 10)) fail("替换片段终点须大于起点且间隔至少 10 秒");
+  if (input.op === "stem_extract" && !matchStemName(input.stemName ?? "")) fail("无效分轨名称");
 });
 
 export function musicInputForModelSchema(model: MusicModelCapabilities) {
   const m = musicModelCapabilitiesSchema.parse(model);
   return musicInputSchema.superRefine((input, ctx) => {
     const fail = (message: string) => ctx.addIssue({ code: "custom", message });
+    const values = input as Record<string, unknown>;
     if (input.modelId !== m.modelId || !m.operations.includes(input.op)) fail("模型不支持此操作");
     if (input.variantId !== undefined && !m.variants?.some((variant) => variant.id === input.variantId)) fail("模型不支持所选档位");
-    for (const key of fieldNames) if ((input as Record<string, unknown>)[key] !== undefined && key !== "mode" && !m.supportedParams.includes(key)) fail(`模型不支持 ${key}`);
-    if (m.simpleMode === false && input.op === "generate" && input.mode === "simple") fail("当前模型不支持简单模式，请切换到自定义模式");
-    if (m.customOnly && (input.op !== "generate" || input.mode !== "custom" || !!input.sources?.length || !input.style?.trim())) fail("模型仅支持无来源的自定义创作且需要风格");
-    if (m.customOnly) for (const key of ["negativeTags", "vocalGender", "styleWeight", "weirdnessConstraint", "audioWeight", "variety"]) if ((input as Record<string, unknown>)[key] !== undefined) fail(`模型不支持 ${key}`);
-    if (m.instrumentalOnly && input.instrumental !== true) fail("模型仅支持纯音乐");
+    for (const key of fieldNames) if (values[key] !== undefined && key !== "mode" && !m.supportedParams.includes(key)) fail(`模型不支持 ${key}`);
     const sources = input.sources ?? [];
+    if (input.op === "generate") {
+      if (input.mode === "simple") {
+        if (m.simpleMode === false) fail("当前模型不支持简单模式，请切换到自定义模式");
+        if (m.sources.max > 0) {
+          for (const key of ["vocalGender", "duration", "soundTempo"]) if (values[key] !== undefined) fail(`非自定义模式不支持 ${key}`);
+          if (!input.style?.trim() && !input.lyrics?.trim() && !sources.length) fail("非自定义模式需至少填写风格、歌词或上传参考音频");
+        } else {
+          if (!input.prompt?.trim()) fail("请填写创作灵感");
+          for (const key of ["style", "lyrics"]) if (values[key] !== undefined) fail(`简单模式不支持 ${key}`);
+        }
+      } else if (m.sources.max === 0) {
+        if (!input.title?.trim() || (!input.style?.trim() && !input.lyrics?.trim() && !input.negativeTags?.trim()) || (!input.instrumental && !input.lyrics?.trim())) fail("自定义创作缺少标题、风格或歌词");
+      }
+    }
+    if (input.op === "speech" && input.mode === "simple" && m.simpleMode !== true) fail("当前语音模型不支持简单模式，请切换到文稿模式");
+    if (input.op === "mashup" && m.supportedParams.includes("negativeTags") && (!input.title?.trim() || !input.style?.trim())) fail("当前混搭模型需要填写标题和风格");
+    if (m.customOnly && (input.op !== "generate" || input.mode !== "custom" || !!input.sources?.length || !input.style?.trim())) fail("模型仅支持无来源的自定义创作且需要风格");
+    if (m.customOnly) for (const key of ["negativeTags", "vocalGender", "styleWeight", "weirdnessConstraint", "audioWeight", "variety"]) if (values[key] !== undefined) fail(`模型不支持 ${key}`);
+    if (m.instrumentalOnly && input.instrumental !== true) fail("模型仅支持纯音乐");
     if (sources.length < m.sources.min || sources.length > m.sources.max || sources.some((s) => s.kind === "work" ? !m.sources.work : !m.sources.upload)) fail("来源不符合模型能力");
-    if (input.duration !== undefined && (input.duration > (m.durationMax ?? 360) || ((m.durationInteger || m.customOnly) && !Number.isInteger(input.duration)))) fail("时长不符合模型限制");
+    const minDuration = m.modelFamily === "suno" ? 10 : 1;
+    if (input.duration !== undefined && (input.duration < minDuration || input.duration > (m.durationMax ?? 360) || ((m.durationInteger || m.customOnly) && !Number.isInteger(input.duration)))) fail("时长不符合模型限制");
     if (input.op === "extend") {
       const rule = m.continueAt ?? { required: false, min: 0, minExclusive: true };
       const n = input.continueAt;
       if ((n === undefined && rule.required) || (n !== undefined && (rule.minExclusive ? n <= rule.min : n < rule.min))) fail("续写起点不符合模型限制");
     }
-    if (input.soundKey !== undefined && !m.soundKeys?.includes(input.soundKey)) fail("调性不符合模型限制");
+    if (input.soundKey !== undefined) {
+      const key = input.soundKey.trim().toLowerCase();
+      if (key !== "any" && !m.soundKeys?.some((item) => item.toLowerCase() === key)) fail("调性不符合模型限制");
+    }
     if (input.grabLyrics && !m.grabLyrics) fail("模型不支持提取歌词");
-    if (input.op === "speech" && ((input.prompt && [...input.prompt].length > (m.promptMax ?? 5000)) || (input.title && [...input.title].length > (m.titleMax ?? 80)))) fail("语音文本超出模型限制");
+    if (input.title && input.title.trim().length > (m.titleMax ?? 80)) fail("title 超出长度限制");
+    const effectivePromptMax = input.op === "speech"
+      ? (input.mode === "simple" ? Math.min(3000, m.promptMax ?? 3000) : (m.promptMax ?? 5000))
+      : m.promptMax;
+    if (effectivePromptMax !== undefined && input.prompt && input.prompt.trim().length > effectivePromptMax) fail(input.op === "speech" ? "语音文本超出模型限制" : "prompt 超出长度限制");
   });
 }
 
@@ -131,24 +168,45 @@ export function buildMusicInput(draft: MusicDraft, model: MusicModelCapabilities
   const spec = musicOperations.find((item) => item.op === op)!;
   const allowed = new Set<string>([...spec.required, ...spec.optional].filter((key) => m.supportedParams.includes(key)));
   const simple = op === "generate" && raw.mode === "simple";
+  const richSimpleGenerate = simple && m.sources.max > 0;
+  const simpleSpeech = op === "speech" && raw.mode === "simple";
   if (simple && m.simpleMode === false) throw new Error("当前模型不支持简单模式，请切换到自定义模式");
+  if (simpleSpeech && m.simpleMode !== true) throw new Error("当前语音模型不支持简单模式，请切换到文稿模式");
   const instrumental = allowed.has("instrumental") && (raw.instrumental === true || m.instrumentalOnly === true);
   const output: Record<string, unknown> = { op, modelId: raw.modelId };
   if (raw.variantId !== undefined) output.variantId = raw.variantId;
   if (op === "generate") output.mode = raw.mode === undefined ? "custom" : raw.mode;
+  else if (op === "speech" && (raw.mode === "simple" || raw.mode === "custom")) output.mode = raw.mode;
   for (const key of allowed) {
     if (key === "mode") continue;
-    if (simple && !["prompt", "instrumental", "vocalGender", "soundTempo", "duration"].includes(key)) continue;
+    if (richSimpleGenerate && !["prompt", "style", "lyrics", "instrumental"].includes(key)) continue;
+    if (simple && !richSimpleGenerate && !["prompt", "instrumental", "vocalGender", "soundTempo", "duration"].includes(key)) continue;
     if (!simple && op === "generate" && key === "prompt") continue;
-    if (instrumental && ["lyrics", "vocalGender", "audioWeight"].includes(key)) continue;
+    if (simpleSpeech && ["style", "lyrics", "variety", "vocalGender", "backgroundMusic"].includes(key)) continue;
+    if (instrumental && (op === "generate" ? ["lyrics", "vocalGender", "audioWeight"] : ["lyrics", "vocalGender"]).includes(key)) continue;
     if (m.customOnly && ["negativeTags", "vocalGender", "styleWeight", "weirdnessConstraint", "audioWeight", "variety"].includes(key)) continue;
     let value = raw[key];
     if (key === "instrumental" && (value === undefined || m.instrumentalOnly)) value = instrumental;
     if (typeof value === "string") value = value.trim();
-    if (key === "soundKey" && (value === "Any" || !m.soundKeys?.includes(value as string))) continue;
+    if (key === "soundKey") {
+      if (typeof value !== "string" || !value || value.toLowerCase() === "any") continue;
+      const lowerKey = value.toLowerCase();
+      const canonical = m.soundKeys?.find((item) => item.toLowerCase() === lowerKey);
+      if (!canonical) continue;
+      value = canonical;
+    }
+    if (key === "stemName" && typeof value === "string") {
+      const canonical = matchStemName(value);
+      if (canonical) value = canonical;
+    }
+    if ((key === "infillStartS" || key === "infillEndS") && typeof value === "number" && Number.isFinite(value)) {
+      value = Math.round(value * 100) / 100;
+    }
     if (key === "grabLyrics" && !m.grabLyrics) continue;
     if (value !== undefined && value !== "") output[key] = value;
   }
-  if (raw.sources !== undefined) output.sources = raw.sources;
+  if (raw.sources !== undefined && !(op === "generate" && output.mode === "custom")) {
+    if (!Array.isArray(raw.sources) || raw.sources.length > 0) output.sources = raw.sources;
+  }
   return musicInputForModelSchema(model).parse(output) as MusicInput;
 }

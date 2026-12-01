@@ -3,12 +3,12 @@ import { readResponseTextLimited } from "@coda/identity/oidc";
 import { getDirectMusicCapabilities } from "@coda/music";
 import { parseCodaModelRef } from "@coda/billing";
 import type { MusicOperation } from "@coda/music";
-import { musicTaskBodySchema, validateMusicBodyAgainstCapabilities, type SealedGatewayTask } from "./schemas";
-import { computeRequestHash, normalizeRequestId, parseBodyOrThrow, upstreamResponseError } from "./helpers";
+import { musicTaskBodySchema, validateMusicBodyAgainstCapabilities, type SealedGatewayTask, type ValidatedMusicSubmit } from "./schemas";
+import { computeRequestHash, normalizeRequestId, parseBodyOrThrow, parseRetryAfterHeader, upstreamResponseError } from "./helpers";
 import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import type { GatewayUpstream } from "./upstream";
-import type { GatewayTaskQuery } from "./taskQuery";
+import { extractMusicTextResult, musicFailReasonByCode, type GatewayTaskQuery } from "./taskQuery";
 import type { GatewayMusicSources } from "./musicSources";
 
 // 音乐：音乐任务提交与请求状态查询。
@@ -36,6 +36,13 @@ export function createMusic(
     const respondMusicDuplicate = (usage: NonNullable<Awaited<ReturnType<typeof billing.getUsageByRequest>>>) => {
       const view = billing.viewUsage(usage);
       if (usage.state === "succeeded") {
+        const rec = view.receipt && typeof view.receipt === "object" && !Array.isArray(view.receipt)
+          ? (view.receipt as Record<string, unknown>)
+          : undefined;
+        if (rec && (rec.action === "boost_style" || rec.action === "lyrics") && rec.result && typeof rec.result === "object") {
+          res.json(rec);
+          return;
+        }
         res.json({ id: usage.id, task_id: usage.id, status: "queued" });
         return;
       }
@@ -81,7 +88,7 @@ export function createMusic(
     }
 
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
-    let effectiveAction: MusicOperation;
+    let validatedSubmit: ValidatedMusicSubmit;
     let resolvedDirectUrls: string[] | undefined;
     const directSourceIds = body.direct_source
       ? [body.direct_source.source_id]
@@ -102,7 +109,7 @@ export function createMusic(
         // 分组条目按真实模型核对能力（能力声明里的 modelId 是真实模型）；计费与路由仍用条目 ID。
         const upstreamModelId = parseCodaModelRef(modelId).modelId;
         const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(upstreamModelId, undefined, { directSourceEnabled: musicSources.enabled });
-        effectiveAction = validateMusicBodyAgainstCapabilities(
+        validatedSubmit = validateMusicBodyAgainstCapabilities(
           { ...body, model: upstreamModelId },
           rawMusicCap,
           { directSourceEnabled: musicSources.enabled, upstreamModelId },
@@ -116,7 +123,7 @@ export function createMusic(
         const rawMusicCap = modelSpec?.music
           ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music
           ?? (fallbackCap ? { ...fallbackCap, modelId } : undefined);
-        effectiveAction = validateMusicBodyAgainstCapabilities(
+        validatedSubmit = validateMusicBodyAgainstCapabilities(
           body,
           rawMusicCap,
           { directSourceEnabled: musicSources.enabled, upstreamModelId: resolvedSiteTarget.upstreamModelId },
@@ -125,6 +132,7 @@ export function createMusic(
     } catch (cause) {
       return rejectBeforeDispatch(cause);
     }
+    const effectiveAction: MusicOperation = validatedSubmit.action;
 
     // 端点不支持时按统一规则返回 400 endpoint_not_supported，不预扣、不占用 requestId。
     resolvedSiteTarget = await precheckEndpoint(claims, modelId, "music", resolvedSiteTarget);
@@ -136,6 +144,7 @@ export function createMusic(
           userId: claims.sub,
           tenant: claims.tenant,
           sourceIds: directSourceIds,
+          maxDurationMs: effectiveAction === "cover" || effectiveAction === "extend" ? 480_000 : undefined,
         });
         resolvedDirectUrls = resolved.urls;
       } catch (cause) {
@@ -164,12 +173,12 @@ export function createMusic(
       return;
     }
 
-    const multiSourceAction = effectiveAction === "mashup" || effectiveAction === "inspire";
+    const multiSourceAction = effectiveAction === "mashup" || effectiveAction === "inspire" || effectiveAction === "generate";
     const upstreamBody: Record<string, unknown> = {
       model: modelId,
       action: effectiveAction,
-      ...(body.params !== undefined ? { params: body.params } : {}),
-      ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
+      ...(Object.keys(validatedSubmit.upstreamParams).length > 0 ? { params: validatedSubmit.upstreamParams } : {}),
+      ...(validatedSubmit.upstreamPrompt !== undefined ? { prompt: validatedSubmit.upstreamPrompt } : {}),
       ...(resolvedDirectUrls?.length && !multiSourceAction ? { audio_url: resolvedDirectUrls[0] } : {}),
       ...(resolvedDirectUrls?.length && multiSourceAction ? { audio_urls: resolvedDirectUrls } : {}),
     };
@@ -219,7 +228,17 @@ export function createMusic(
       if (rejected) {
         res.set("X-Partner-No-Charge", "true");
       }
-      throw upstreamResponseError(response.status, "上游拒绝了音乐生成请求", response.headers.get("retry-after"));
+      const upstreamCode = typeof evidence.error?.code === "string" ? evidence.error.code.trim().toLowerCase() : "";
+      const retryAfter = response.headers.get("retry-after");
+      if (response.status >= 400 && response.status < 500 && response.status !== 401 && response.status !== 403 && upstreamCode && Object.hasOwn(musicFailReasonByCode, upstreamCode)) {
+        const mappedStatus = response.status === 429 || upstreamCode === "rate_limited" ? 429 : 400;
+        throw Object.assign(new Error(musicFailReasonByCode[upstreamCode]!), {
+          status: mappedStatus,
+          code: upstreamCode,
+          ...(mappedStatus === 429 ? { retryAfterSeconds: parseRetryAfterHeader(retryAfter) } : {}),
+        });
+      }
+      throw upstreamResponseError(response.status, "上游拒绝了音乐生成请求", retryAfter);
     }
 
     let parsed: Record<string, unknown>;
@@ -280,6 +299,39 @@ export function createMusic(
       reconcileReason: null,
       telemetry: dispatched.telemetry,
     });
+
+    // 同步音乐文本操作（如 boost_style）：上游提交即返回 status: "succeeded" 与结果文本，直接完成结算并返回结果。
+    const rawSubmitStatus = typeof parsed.status === "string"
+      ? parsed.status.trim().toLowerCase()
+      : typeof dataObj.status === "string"
+        ? dataObj.status.trim().toLowerCase()
+        : "";
+    if (
+      (effectiveAction === "boost_style" || effectiveAction === "lyrics")
+      && ["succeeded", "completed", "success", "done"].includes(rawSubmitStatus)
+    ) {
+      const textResult = extractMusicTextResult(parsed.result !== undefined ? parsed.result : dataObj.result);
+      if (textResult) {
+        const syncReceipt = {
+          id: hold.usageId,
+          task_id: hold.usageId,
+          status: "succeeded" as const,
+          action: effectiveAction,
+          result: textResult,
+        };
+        const settled = await billing.settleRequest({
+          userId: claims.sub,
+          requestId,
+          state: "succeeded",
+          count: 1,
+          receipt: syncReceipt,
+        });
+        if (settled?.state === "succeeded") {
+          res.json(syncReceipt);
+          return;
+        }
+      }
+    }
 
     res.json({
       id: hold.usageId,

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `@coda/music` | `./src/index.ts` | 汇总导出 `./src/catalog.ts`（`musicProfiles`、`musicBoundVersions`、`isV6MusicModel`、`getDirectMusicCapabilities`）、`./src/operations.ts`、`./src/validation.ts`、`./src/vision.ts` 与 `./src/types.ts` |
 | `@coda/music/types` | `./src/types.ts` | `MusicOperation`、`MusicDraft`、`MusicSource`、`MusicModelCapabilities`、`MusicInput` 类型定义 |
-| `@coda/music/operations` | `./src/operations.ts` | 15 类音乐操作定义 `musicOperations`、中文说明 `musicOperationDescriptions` 与分轨名称 `stemNames` / `stemLabels` |
+| `@coda/music/operations` | `./src/operations.ts` | 4 大功能分类 `musicCategories`、15 类音乐操作定义 `musicOperations`、中文说明 `musicOperationDescriptions`、`getMusicOperationMeta`、V6 档位元数据 `musicVersionTiers` / `resolveMusicVersionTier` 与分轨名称 `stemNames` / `stemLabels` |
 | `@coda/music/validation` | `./src/validation.ts` | `musicDraftSchema`、`musicModelCapabilitiesSchema`、`musicInputSchema`、`musicInputForModelSchema`、`resolveMusicVariant`、`pairMusicModels`、`buildMusicInput` |
 | `@coda/music/vision` | `./src/vision.ts` | Gemini 视觉模型筛选、画面配乐提示词构造 `buildVisionMusicPrompt`、JSON 结果解析 `parseVisionMusicResponse` 与草稿回填 `applyVisionToMusicDraft` |
 | `@coda/music/lyrics` | `./src/lyrics/index.ts` | 歌词段落识别与格式化 `formatLyrics`（`format.ts`）、中文同音字/拼音替换（`homophone.ts`、`chineseData.ts`）、日文假名/罗马音与同音词替换（`japanese.ts`）、歌词处理流水线 `prepareLyrics` 与 `applySifengTemplate`（`pipeline.ts`）及司凤预设 `sifengStylePresets`（`sifeng.ts`） |

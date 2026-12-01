@@ -192,7 +192,7 @@ import botAvatar from "@/components/bot/botAvatar.vue";
 import chatLocator, { type LocatorItem } from "@/components/bot/chatLocator.vue";
 import { narrowScreen, touchInput } from "@/lib/viewport";
 import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
-import { toolLabel } from "@/components/bot/botToolLabels";
+import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
 
 const browserPanel = defineAsyncComponent(async () => {
@@ -473,7 +473,7 @@ function latestNoticeLabel(parts: readonly ToolPart[]): string {
   if (tool.name === botTools.message) {
     return { running: "正在等回复", failed: "没能发消息", done: "已发消息" }[state];
   }
-  const action = typeof args.action === "string" ? args.action : undefined;
+  const action = toolActionFromArgs(tool.name, tool.args);
   return toolLabel(tool.name, state, action);
 }
 

@@ -13,7 +13,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { botProgressStepThreshold, botProgressTimeThresholdMs, botTools, hostTools, readToolTodoPlan, summarizeBotProgress } from "@coda/bot";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import type { AgentMessage } from "@/components/agent/types";
-import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
+import { formatElapsed, latestToolOutputLine, toolActionFromArgs, toolLabel } from "./botToolLabels";
 
 // 输入框上方的一行纯文字进度：回复进行中显示当前这一步的摘要，正文开始流出后消失；长任务达阈值后附带步数与已耗时。
 const { messages, running, compacting, retryAttempt } = defineProps<{ retryAttempt?: number; messages: AgentMessage[]; running: boolean; compacting: boolean }>();
@@ -117,8 +117,8 @@ function toolSummary(tool: AgentToolCall) {
     }
     if (detail) return detail;
   } catch { /* 结果还不是 JSON，用工具自己的文案 */ }
-  const action = tool.args && typeof tool.args === "object" ? (tool.args as { action?: unknown }).action : undefined;
-  return toolLabel(tool.name, "running", typeof action === "string" ? action : undefined);
+  const action = toolActionFromArgs(tool.name, tool.args);
+  return toolLabel(tool.name, "running", action);
 }
 
 const summary = computed(() => {

@@ -4,6 +4,7 @@ import type { HostToolDefinition, HostToolResult } from "@coda/agent-kernel";
 import type { QuestionAnswer, QuestionContext } from "@coda/tools-scaffold/runtime";
 import { modelChoiceTools, namedByOwner, parsePermissionMode, permissionChoices, requestedModelId, reviewToolCall, withModelId, type IntentCall } from "@coda/bot";
 import type { MediaModel } from "@coda/media/types";
+import { getMusicOperationMeta, resolveMusicVersionTier } from "@coda/music";
 import u from "@/utils";
 import { applyMediaParams, mediaParamFields, videoModeSupported } from "./mediaChoice";
 
@@ -39,21 +40,43 @@ function taskNotCreated(error: unknown) {
 }
 
 type ChoiceModel = MediaModel;
-type ModelPick = { modelId: string; label: string; model: ChoiceModel; values?: QuestionAnswer["values"] };
+type ModelPick = { modelId: string; label: string; model: ChoiceModel; actionLabel: string; values?: QuestionAnswer["values"] };
 const mediaTypes: Record<string, string> = { generateImage: "image", generateVideo: "video", generateAudio: "audio" };
 
-// 这类生成能用的模型：音乐看 music 能力，其他按媒体类型（配音音效不列音乐模型），视频还要声明这次的生成方式；Agent 原本选的排第一，卡上默认选中它。
+function musicOpFromParams(params: unknown) {
+  if (!params || typeof params !== "object") return undefined;
+  const input = (params as { input?: unknown }).input;
+  const op = input && typeof input === "object" ? (input as { op?: unknown }).op : undefined;
+  return typeof op === "string" && op ? op : undefined;
+}
+
+function modelChoiceCacheKey(name: string, params: unknown) {
+  const op = name === "generateMusic" ? musicOpFromParams(params) : undefined;
+  return op ? `${name}:${op}` : name;
+}
+
+// 这类生成能用的模型：音乐按本次操作筛选 music 能力，其他按媒体类型（配音音效不列音乐模型），视频还要声明这次的生成方式；Agent 原本选的排第一，卡上默认选中它。
 function modelOptions(name: string, models: ChoiceModel[], params: unknown, requested?: string) {
   const args = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
-  const candidates = models.filter(model => name === "generateMusic" ? !!model.music
+  const musicOp = name === "generateMusic" ? musicOpFromParams(params) : undefined;
+  const candidates = models.filter(model => name === "generateMusic"
+    ? !!model.music && (model.modelId === requested || !musicOp || !Array.isArray(model.music.operations) || model.music.operations.includes(musicOp as never))
     : model.type === mediaTypes[name] && (!model.music || model.modelId === requested)
       && (name !== "generateVideo" || model.modelId === requested || videoModeSupported(model, args)));
   candidates.sort((left, right) => Number(right.modelId === requested) - Number(left.modelId === requested));
-  // 选项只写模型名；重名时才补供应商，再重名补模型 ID（回答按名称对回模型，必须唯一）。
-  const count = (label: string) => candidates.filter(model => model.label === label).length;
+  // 选项只写模型名（音乐 V6 系列补档位简标）；重名时才补供应商，再重名补模型 ID（回答按名称对回模型，必须唯一）。
+  const baseLabels = candidates.map(model => {
+    if (name === "generateMusic") {
+      const tier = resolveMusicVersionTier(model.modelId);
+      if (tier && !model.label.includes(tier.shortLabel)) return `${model.label} · ${tier.shortLabel}`;
+    }
+    return model.label;
+  });
+  const count = (label: string) => baseLabels.filter(item => item === label).length;
   const labels = new Set<string>();
-  return candidates.map(model => {
-    let label = count(model.label) > 1 && model.providerLabel ? `${model.label} · ${model.providerLabel}` : model.label;
+  return candidates.map((model, index) => {
+    const base = baseLabels[index]!;
+    let label = count(base) > 1 && model.providerLabel ? `${base} · ${model.providerLabel}` : base;
     if (labels.has(label)) label = `${label}（${model.modelId}）`;
     labels.add(label);
     return { modelId: model.modelId, label, model };
@@ -69,16 +92,21 @@ async function chooseModel(
   const listed = await listModels.execute(id, {}, signal, undefined, ctx);
   const options = modelOptions(name, Array.isArray(listed.details) ? listed.details as ChoiceModel[] : [], params, requested);
   if (!options.length) return;
+  const musicMeta = name === "generateMusic" ? getMusicOperationMeta(musicOpFromParams(params)) : undefined;
+  const actionLabel = musicMeta?.label ?? modelChoiceTools[name]!;
   // 每个模型的参数选项按换上该模型后的参数计算，卡上切换模型时直接显示新模型可用的参数。
   const modelParams = Object.fromEntries(options.map(option => [option.label, mediaParamFields(name, option.model, withModelId(name, params, option.modelId))])
     .filter(([, fields]) => fields.length));
   const answer = await question.ask(id, {
-    title: "选择模型", question: `用哪个模型${modelChoiceTools[name]}？`, options: options.map(option => option.label), modelChoice: true,
+    title: musicMeta ? "选择音乐模型" : "选择模型",
+    question: musicMeta ? `用哪个模型进行「${musicMeta.categoryLabel} · ${musicMeta.label}」？` : `用哪个模型${actionLabel}？`,
+    options: options.map(option => option.label),
+    modelChoice: true,
     ...(Object.keys(modelParams).length ? { modelParams } : {}),
   }, signal);
   const pick = answer.skipped ? undefined : options.find(option => option.label === answer.answer);
-  if (!pick) throw new Error(`主人取消了这次${modelChoiceTools[name]}。不要换别的模型或工具重试，先问主人想怎么做。`);
-  return { ...pick, values: answer.values };
+  if (!pick) throw new Error(`主人取消了这次${actionLabel}。不要换别的模型或工具重试，先问主人想怎么做。`);
+  return { ...pick, actionLabel, values: answer.values };
 }
 
 type Execute = HostToolDefinition["execute"];
@@ -125,20 +153,21 @@ export function reviewTools(
       // 生成媒体：主人在对话里时一律先选模型（任何权限模式），选中即授权这次生成；改选了别的模型时换上再执行，并在结果里说明。
       const requested = requestedModelId(tool.name, params);
       if (modelChoiceTools[tool.name] && question && listModels) {
-        if (requested && chosenModels.get(tool.name) === requested) {
+        const cacheKey = modelChoiceCacheKey(tool.name, params);
+        if (requested && chosenModels.get(cacheKey) === requested) {
           return run;
         }
         const pick = await chooseModel(id, tool.name, params, question, listModels, signal, ctx);
         if (pick) {
-          chosenModels.set(tool.name, pick.modelId);
-          words.push(`主人在模型选择卡上选了用「${pick.label}」${modelChoiceTools[tool.name]}`);
+          chosenModels.set(cacheKey, pick.modelId);
+          words.push(`主人在模型选择卡上选了用「${pick.label}」${pick.actionLabel}`);
           // 按主人在卡上选的参数（换模型时已默认换成新模型支持的值）改写请求；模型与参数都没变时原样执行。
           const chosen = applyMediaParams(tool.name, pick.model, withModelId(tool.name, params, pick.modelId), pick.values);
           if (pick.modelId === requested && JSON.stringify(chosen.params) === JSON.stringify(params)) {
             return run;
           }
           const picked = pick.modelId === requested ? `主人在模型选择卡上调整了参数` : `主人在模型选择卡上改选了「${pick.label}」（modelId：${pick.modelId}）`;
-          const note = `${picked}${chosen.summary ? `，参数为「${chosen.summary}」` : ""}，本次按所选模型和参数${modelChoiceTools[tool.name]}`;
+          const note = `${picked}${chosen.summary ? `，参数为「${chosen.summary}」` : ""}，本次按所选模型和参数${pick.actionLabel}`;
           return async (id, signal, onUpdate, ctx) => {
             let raw: HostToolResult;
             try { raw = await tool.execute(id, chosen.params, signal, onUpdate, ctx); }

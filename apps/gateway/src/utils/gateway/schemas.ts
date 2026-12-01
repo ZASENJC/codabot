@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { TenantId } from "@coda/identity/oidc";
 import { maxMediaSize } from "@coda/media/assets";
-import { musicInputForModelSchema, musicInputSchema, musicModelCapabilitiesSchema, musicOperations, resolveDirectMusicUpload } from "@coda/music";
+import { matchStemName, musicInputForModelSchema, musicInputSchema, musicModelCapabilitiesSchema, musicOperations, musicProfiles, resolveDirectMusicUpload } from "@coda/music";
 import type { MusicModelCapabilities, MusicOperation } from "@coda/music";
 import { isValidDurationSeconds, isValidTokenCount, type RequestedMedia } from "@coda/billing";
 
@@ -422,7 +422,7 @@ export const musicTaskBodySchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   prompt: z.string().optional(),
   direct_source: directSourceRefSchema.optional(),
-  direct_sources: z.array(directSourceRefSchema).min(1).max(4).optional(),
+  direct_sources: z.array(directSourceRefSchema).min(1).max(5).optional(),
   source_upload: z.unknown().optional(),
   source_uploads: z.unknown().optional(),
   source_artifact: z.unknown().optional(),
@@ -505,12 +505,20 @@ export const varietyNumberByLabel: Record<string, 0 | 1 | 2 | 3 | 4> = {
   max: 4,
 };
 
+export type ValidatedMusicSubmit = {
+  action: MusicOperation;
+  upstreamParams: Record<string, unknown>;
+  upstreamPrompt?: string;
+};
+
 export function validateMusicBodyAgainstCapabilities(
   body: z.infer<typeof musicTaskBodySchema>,
   rawCapability?: unknown,
   options?: { directSourceEnabled?: boolean; upstreamModelId?: string },
-): MusicOperation {
+): ValidatedMusicSubmit {
   let cap: MusicModelCapabilities | undefined;
+  const profileKey = options?.upstreamModelId ?? body.model;
+  const codeProfile = musicProfiles[profileKey];
   if (rawCapability !== undefined) {
     const parsedCap = musicModelCapabilitiesSchema.safeParse(rawCapability);
     if (!parsedCap.success) {
@@ -521,13 +529,17 @@ export function validateMusicBodyAgainstCapabilities(
       });
     }
     const baseCap = parsedCap.data as MusicModelCapabilities;
+    const effectiveMax = codeProfile?.maxSources !== undefined
+      ? Math.max(baseCap.sources.max, codeProfile.maxSources)
+      : baseCap.sources.max;
     cap = {
       ...baseCap,
       sources: {
         ...baseCap.sources,
+        max: effectiveMax,
         upload: resolveDirectMusicUpload(
           options?.upstreamModelId ?? baseCap.modelId,
-          baseCap,
+          { sources: { ...baseCap.sources, max: effectiveMax } },
           options?.directSourceEnabled === true,
         ),
         work: false,
@@ -535,9 +547,18 @@ export function validateMusicBodyAgainstCapabilities(
     };
   }
   const rawParams = body.params ?? {};
-  const effectiveAction = (body.action ?? "generate") as MusicOperation;
-  const multiSourceAction = effectiveAction === "mashup" || effectiveAction === "inspire";
-  const singleSourceAction = !["generate", "lyrics", "boost_style", "sounds", "speech", "mashup", "inspire"].includes(effectiveAction);
+  const effectiveAction = (body.action ?? (cap?.operations.length === 1 ? cap.operations[0] : undefined) ?? "generate") as MusicOperation;
+  const directSourceIds = body.direct_source
+    ? [body.direct_source.source_id]
+    : body.direct_sources
+      ? body.direct_sources.map(item => item.source_id)
+      : [];
+  const inferredGenerateSimple = effectiveAction === "generate" && (
+    rawParams.custom_mode === false
+    || (rawParams.custom_mode === undefined && (body.prompt !== undefined || directSourceIds.length > 0))
+  );
+  const multiSourceAction = effectiveAction === "mashup" || effectiveAction === "inspire" || inferredGenerateSimple;
+  const singleSourceAction = !["generate", "lyrics", "boost_style", "sounds", "speech", "mashup", "inspire"].includes(effectiveAction) || inferredGenerateSimple;
   if (body.direct_source !== undefined && !singleSourceAction) {
     throw Object.assign(new Error("当前操作不支持单个 direct_source 参数"), {
       status: 400,
@@ -552,11 +573,6 @@ export function validateMusicBodyAgainstCapabilities(
       upstreamNotAccepted: true,
     });
   }
-  const directSourceIds = body.direct_source
-    ? [body.direct_source.source_id]
-    : body.direct_sources
-      ? body.direct_sources.map(item => item.source_id)
-      : [];
   // 未登记精确能力声明或直连上传未开放的模型，严禁携 direct_source(s) 进入预扣与派发。
   if (directSourceIds.length > 0 && (!cap || cap.sources.upload !== true)) {
     throw Object.assign(new Error("当前模型不支持上传音频来源"), {
@@ -648,23 +664,121 @@ export function validateMusicBodyAgainstCapabilities(
       upstreamNotAccepted: true,
     });
   }
-  if (effectiveAction !== "speech" && rawParams.tags !== undefined) {
-    throw Object.assign(new Error("非语音音乐操作不支持 tags 参数"), {
+  const tagsAllowedAction = ["speech", "add_vocals", "add_instrumental", "replace_section", "boost_style"].includes(effectiveAction);
+  if (!tagsAllowedAction && rawParams.tags !== undefined) {
+    throw Object.assign(new Error("当前音乐操作不支持 tags 参数"), {
       status: 400,
       code: "invalid_request",
       upstreamNotAccepted: true,
     });
   }
-  if (effectiveAction === "speech" && rawParams.tags !== undefined && rawParams.style !== undefined && rawParams.tags !== rawParams.style) {
+  if (
+    tagsAllowedAction
+    && rawParams.tags !== undefined
+    && rawParams.style !== undefined
+    && String(rawParams.tags).trim() !== String(rawParams.style).trim()
+  ) {
     throw Object.assign(new Error("tags 与 style 参数不能同时指定不同值"), {
       status: 400,
       code: "invalid_request",
       upstreamNotAccepted: true,
     });
   }
-  const styleVal = effectiveAction === "speech"
+  let styleVal: unknown = tagsAllowedAction
     ? (rawParams.tags !== undefined ? rawParams.tags : rawParams.style)
     : rawParams.style;
+  let promptVal: unknown = body.prompt;
+  let lyricsVal: unknown = rawParams.lyrics;
+  if (effectiveAction === "boost_style" && promptVal !== undefined) {
+    if (styleVal !== undefined && String(styleVal).trim() !== String(promptVal).trim()) {
+      throw Object.assign(new Error("prompt 与 style/tags 参数不能同时指定不同值"), {
+        status: 400,
+        code: "invalid_request",
+        upstreamNotAccepted: true,
+      });
+    }
+    styleVal = promptVal;
+    promptVal = undefined;
+  } else if (effectiveAction === "speech") {
+    if (rawParams.custom_mode === false) {
+      if (lyricsVal !== undefined && (typeof lyricsVal !== "string" || lyricsVal.trim() !== "")) {
+        throw Object.assign(new Error("简单语音模式不支持 lyrics 参数"), {
+          status: 400,
+          code: "invalid_request",
+          upstreamNotAccepted: true,
+        });
+      }
+      lyricsVal = undefined;
+    } else if (lyricsVal !== undefined) {
+      if (typeof lyricsVal !== "string") {
+        throw Object.assign(new Error("lyrics 参数格式无效"), {
+          status: 400,
+          code: "invalid_request",
+          upstreamNotAccepted: true,
+        });
+      }
+      if (typeof promptVal === "string" && promptVal.trim() && lyricsVal.trim() && promptVal.trim() !== lyricsVal.trim()) {
+        throw Object.assign(new Error("prompt 与 lyrics 参数不能同时指定不同值"), {
+          status: 400,
+          code: "invalid_request",
+          upstreamNotAccepted: true,
+        });
+      }
+      if (lyricsVal.trim()) promptVal = lyricsVal;
+      lyricsVal = undefined;
+    }
+  } else if (effectiveAction === "replace_section") {
+    if (lyricsVal !== undefined) {
+      if (typeof lyricsVal !== "string") {
+        throw Object.assign(new Error("lyrics 参数格式无效"), {
+          status: 400,
+          code: "invalid_request",
+          upstreamNotAccepted: true,
+        });
+      }
+      if (typeof promptVal === "string" && promptVal.trim() && lyricsVal.trim() && promptVal.trim() !== lyricsVal.trim()) {
+        throw Object.assign(new Error("prompt 与 lyrics 参数不能同时指定不同值"), {
+          status: 400,
+          code: "invalid_request",
+          upstreamNotAccepted: true,
+        });
+      }
+      if ((promptVal === undefined || (typeof promptVal === "string" && !promptVal.trim())) && lyricsVal.trim()) {
+        promptVal = lyricsVal;
+      }
+      lyricsVal = undefined;
+    }
+  } else if (
+    (effectiveAction === "generate" && !inferredGenerateSimple)
+    || ["cover", "extend", "add_vocals", "mashup"].includes(effectiveAction)
+  ) {
+    if (typeof promptVal === "string") {
+      if (typeof lyricsVal === "string" && lyricsVal.trim() && promptVal.trim() && lyricsVal.trim() !== promptVal.trim()) {
+        throw Object.assign(new Error("prompt 与 lyrics 参数不能同时指定不同值"), {
+          status: 400,
+          code: "invalid_request",
+          upstreamNotAccepted: true,
+        });
+      }
+      if (promptVal.trim() && (lyricsVal === undefined || (typeof lyricsVal === "string" && !lyricsVal.trim()))) {
+        lyricsVal = promptVal;
+      }
+      promptVal = undefined;
+    }
+  }
+  const normalizedStemName = typeof rawParams.stem_name === "string"
+    ? (matchStemName(rawParams.stem_name) ?? rawParams.stem_name)
+    : rawParams.stem_name;
+  let canonicalSoundKey: unknown = rawParams.sound_key;
+  if (typeof rawParams.sound_key === "string") {
+    const trimmedKey = rawParams.sound_key.trim();
+    if (!trimmedKey || trimmedKey.toLowerCase() === "any") {
+      canonicalSoundKey = undefined;
+    } else {
+      const matchedKey = cap?.soundKeys?.find(item => item.toLowerCase() === trimmedKey.toLowerCase());
+      canonicalSoundKey = matchedKey ?? trimmedKey;
+    }
+  }
   const reconstructed: Record<string, unknown> = {
     op: effectiveAction,
     modelId: body.model,
@@ -672,12 +786,12 @@ export function validateMusicBodyAgainstCapabilities(
     ...(rawParams.custom_mode !== undefined
       ? { mode: rawParams.custom_mode ? "custom" : "simple" }
       : effectiveAction === "generate"
-        ? { mode: body.prompt !== undefined ? "simple" : "custom" }
+        ? { mode: inferredGenerateSimple ? "simple" : "custom" }
         : {}),
-    ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
+    ...(promptVal !== undefined ? { prompt: promptVal } : {}),
     ...(rawParams.title !== undefined ? { title: rawParams.title } : {}),
     ...(styleVal !== undefined ? { style: styleVal } : {}),
-    ...(rawParams.lyrics !== undefined ? { lyrics: rawParams.lyrics } : {}),
+    ...(lyricsVal !== undefined ? { lyrics: lyricsVal } : {}),
     ...(rawParams.full_lyrics !== undefined ? { fullLyrics: rawParams.full_lyrics } : {}),
     ...(rawParams.instrumental !== undefined ? { instrumental: rawParams.instrumental } : {}),
     ...(rawParams.negative_tags !== undefined ? { negativeTags: rawParams.negative_tags } : {}),
@@ -690,10 +804,10 @@ export function validateMusicBodyAgainstCapabilities(
     ...(rawParams.continue_at !== undefined ? { continueAt: rawParams.continue_at } : {}),
     ...(rawParams.start_s !== undefined ? { infillStartS: rawParams.start_s } : {}),
     ...(rawParams.end_s !== undefined ? { infillEndS: rawParams.end_s } : {}),
-    ...(rawParams.stem_name !== undefined ? { stemName: rawParams.stem_name } : {}),
+    ...(normalizedStemName !== undefined ? { stemName: normalizedStemName } : {}),
     ...(rawParams.sound_loop !== undefined ? { soundLoop: rawParams.sound_loop } : {}),
     ...(rawParams.sound_tempo !== undefined ? { soundTempo: rawParams.sound_tempo } : {}),
-    ...(rawParams.sound_key !== undefined ? { soundKey: rawParams.sound_key } : {}),
+    ...(canonicalSoundKey !== undefined ? { soundKey: canonicalSoundKey } : {}),
     ...(rawParams.grab_lyrics !== undefined ? { grabLyrics: rawParams.grab_lyrics } : {}),
     ...(rawParams.background_music !== undefined ? { backgroundMusic: rawParams.background_music } : {}),
     ...(directSourceIds.length ? { sources: directSourceIds.map(uploadId => ({ kind: "upload" as const, uploadId })) } : {}),
@@ -706,7 +820,42 @@ export function validateMusicBodyAgainstCapabilities(
       upstreamNotAccepted: true,
     });
   }
-  return effectiveAction;
+  const validated = check.data;
+  // 按已校验的规范字段重建上游参数，消除未声明别名、大小写、隐式 custom_mode 或双字段遮蔽导致的预扣后拒绝。
+  const upstreamParams: Record<string, unknown> = {};
+  if (rawParams.version !== undefined) upstreamParams.version = rawParams.version;
+  if (rawParams.route_preference !== undefined) upstreamParams.route_preference = rawParams.route_preference;
+  if (effectiveAction === "generate") upstreamParams.custom_mode = validated.mode === "custom";
+  else if (effectiveAction === "speech" && validated.mode !== undefined) upstreamParams.custom_mode = validated.mode === "custom";
+  if (validated.title !== undefined) upstreamParams.title = validated.title;
+  if (validated.style !== undefined) upstreamParams[effectiveAction === "speech" ? "tags" : "style"] = validated.style;
+  if (validated.lyrics !== undefined) upstreamParams.lyrics = validated.lyrics;
+  if (validated.fullLyrics !== undefined) upstreamParams.full_lyrics = validated.fullLyrics;
+  if (validated.instrumental !== undefined) upstreamParams.instrumental = validated.instrumental;
+  if (validated.negativeTags !== undefined) upstreamParams.negative_tags = validated.negativeTags;
+  if (validated.vocalGender !== undefined) upstreamParams.vocal_gender = validated.vocalGender;
+  if (validated.styleWeight !== undefined) upstreamParams.style_weight = validated.styleWeight;
+  if (validated.weirdnessConstraint !== undefined) upstreamParams.weirdness_constraint = validated.weirdnessConstraint;
+  if (validated.audioWeight !== undefined) upstreamParams.audio_weight = validated.audioWeight;
+  if (validated.duration !== undefined) upstreamParams.duration = validated.duration;
+  if (validated.variety !== undefined) upstreamParams.variety = ["off", "low", "normal", "high", "max"][validated.variety];
+  if (validated.continueAt !== undefined) upstreamParams.continue_at = validated.continueAt;
+  if (validated.infillStartS !== undefined) upstreamParams.start_s = Math.round(validated.infillStartS * 100) / 100;
+  if (validated.infillEndS !== undefined) upstreamParams.end_s = Math.round(validated.infillEndS * 100) / 100;
+  if (validated.stemName !== undefined) upstreamParams.stem_name = matchStemName(validated.stemName) ?? validated.stemName;
+  if (validated.soundLoop !== undefined) upstreamParams.sound_loop = validated.soundLoop;
+  if (validated.soundTempo !== undefined) upstreamParams.sound_tempo = validated.soundTempo;
+  if (validated.soundKey !== undefined) upstreamParams.sound_key = validated.soundKey;
+  if (validated.grabLyrics !== undefined) upstreamParams.grab_lyrics = validated.grabLyrics;
+  if (validated.backgroundMusic !== undefined) upstreamParams.background_music = validated.backgroundMusic;
+  const upstreamPrompt = effectiveAction === "boost_style"
+    ? validated.style
+    : validated.prompt;
+  return {
+    action: effectiveAction,
+    upstreamParams,
+    ...(upstreamPrompt !== undefined ? { upstreamPrompt } : {}),
+  };
 }
 
 export function validateAsyncMediaResolution(rootResolution: string | undefined, metadata: unknown): boolean {

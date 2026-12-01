@@ -85,9 +85,59 @@ function specsFor(tool: string, model: MediaModel, params: Params): Spec[] {
   }
   if (tool === "generateMusic") {
     const input = (params.input && typeof params.input === "object" ? params.input : {}) as Params;
-    const variants = model.music?.variants ?? [];
-    const spec = listSpec("variantId", "档位", input, variants.map(variant => variant.id), value => variants.find(variant => variant.id === value)?.label ?? String(value));
-    return spec ? [spec] : [];
+    const music = model.music;
+    const variants = music?.variants ?? [];
+    const specs: Spec[] = [];
+    const variantSpec = listSpec("variantId", "档位", input, variants.map(variant => variant.id), value => variants.find(variant => variant.id === value)?.label ?? String(value));
+    if (variantSpec) specs.push(variantSpec);
+    const supported = new Set<string>((music?.supportedParams ?? []) as readonly string[]);
+    const op = typeof input.op === "string" ? input.op : "";
+    const mode = typeof input.mode === "string" ? input.mode : undefined;
+    const sourcesMax = music?.sources?.max ?? 0;
+    const customOnly = music?.customOnly === true;
+    const instrumentalOnly = music?.instrumentalOnly === true;
+    const currentInstrumental = typeof input.instrumental === "boolean" ? input.instrumental : undefined;
+    const hasLyrics = typeof input.lyrics === "string" && input.lyrics.trim().length > 0;
+
+    if (supported.has("instrumental") && !instrumentalOnly && ["generate", "cover", "extend", "mashup", "inspire"].includes(op)) {
+      const canVocal = op !== "generate" || mode === "simple" || sourcesMax > 0 || hasLyrics || currentInstrumental !== true;
+      if (canVocal) {
+        const choices: Choice[] = op === "cover"
+          ? [{ label: "带人声", value: { instrumental: false } }, { label: "纯音乐", value: { instrumental: true } }]
+          : [{ label: unset, value: { instrumental: undefined } }, { label: "带人声", value: { instrumental: false } }, { label: "纯音乐", value: { instrumental: true } }];
+        const current = currentInstrumental === true ? "纯音乐" : currentInstrumental === false ? "带人声" : op === "cover" ? "带人声" : unset;
+        specs.push({ field: "instrumental", title: "人声", choices, current });
+      }
+    }
+    if (supported.has("vocalGender") && !customOnly && !instrumentalOnly && currentInstrumental !== true
+      && !(op === "generate" && mode === "simple" && sourcesMax > 0) && !(op === "speech" && mode === "simple")) {
+      const choices: Choice[] = [
+        { label: unset, value: { vocalGender: undefined } },
+        { label: "女声", value: { vocalGender: "f" } },
+        { label: "男声", value: { vocalGender: "m" } },
+      ];
+      const current = input.vocalGender === "f" ? "女声" : input.vocalGender === "m" ? "男声" : unset;
+      specs.push({ field: "vocalGender", title: "人声性别", choices, current });
+    }
+    if (op === "speech" && mode !== "simple" && supported.has("backgroundMusic")) {
+      const choices: Choice[] = [
+        { label: unset, value: { backgroundMusic: undefined } },
+        { label: "带背景音乐", value: { backgroundMusic: true } },
+        { label: "纯人声", value: { backgroundMusic: false } },
+      ];
+      const current = input.backgroundMusic === true ? "带背景音乐" : input.backgroundMusic === false ? "纯人声" : unset;
+      specs.push({ field: "backgroundMusic", title: "背景音乐", choices, current });
+    }
+    if (op === "sounds" && supported.has("soundLoop")) {
+      const choices: Choice[] = [
+        { label: unset, value: { soundLoop: undefined } },
+        { label: "单次音效", value: { soundLoop: false } },
+        { label: "循环乐段", value: { soundLoop: true } },
+      ];
+      const current = input.soundLoop === false ? "单次音效" : input.soundLoop === true ? "循环乐段" : unset;
+      specs.push({ field: "soundLoop", title: "循环方式", choices, current });
+    }
+    return specs;
   }
   return [];
 }
@@ -122,6 +172,15 @@ export function applyMediaParams(tool: string, model: MediaModel, params: Params
   if (music && model.music) {
     const supported = model.music.supportedParams as readonly string[];
     for (const key of Object.keys(target)) if (!["op", "modelId", "variantId", "mode", "sources"].includes(key) && !supported.includes(key)) drop(key);
+    const op = typeof target.op === "string" ? target.op : "";
+    if (target.instrumental === true) {
+      drop("lyrics");
+      drop("vocalGender");
+      if (op === "generate") drop("audioWeight");
+    }
+    if (op === "generate" && target.mode === "simple" && (model.music.sources?.max ?? 0) > 0) {
+      for (const key of ["vocalGender", "duration", "soundTempo"]) drop(key);
+    }
   }
   if (dropped.length) summary.push(`去掉该模型不支持的 ${dropped.join("、")}`);
   // 未定义的键不进入请求，避免严格校验把 undefined 当成已传参数。

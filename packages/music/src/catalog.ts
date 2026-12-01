@@ -7,10 +7,13 @@ export type MusicProfile = {
   op: MusicOperation;
   params: MusicModelCapabilities["supportedParams"];
   directSource?: boolean;
+  maxSources?: number;
   durationMax?: number;
   customOnly?: boolean;
   instrumentalOnly?: boolean;
   simpleMode?: boolean;
+  promptMax?: number;
+  titleMax?: number;
   continueAt?: { required: boolean; min: number; minExclusive: boolean };
   soundKeys?: string[];
   grabLyrics?: boolean;
@@ -48,10 +51,28 @@ const directSourceOps = new Set<MusicOperation>([
 
 function addProfile(id: string, op: MusicOperation, plugin: "kie" | "ttapi" | "sunoapi") {
   const spec = musicOperations.find(item => item.op === op)!;
-  const params = [...spec.required, ...spec.optional].filter(p => p !== "mode" && !(p === "soundTempo" && op === "generate") && !(p === "grabLyrics" && plugin === "ttapi")) as MusicModelCapabilities["supportedParams"];
-  musicProfiles[id] = { family: "suno", op, params,
-    ...(directSourceOps.has(op) ? { directSource: true } : {}),
+  const params = [...spec.required, ...spec.optional].filter(p =>
+    p !== "mode"
+    && !(p === "soundTempo" && op === "generate")
+    && !(p === "grabLyrics" && plugin === "ttapi")
+    && !(p === "duration" && ((plugin === "sunoapi" && ["extend", "add_vocals", "add_instrumental"].includes(op)) || (plugin === "kie" && ["add_vocals", "add_instrumental"].includes(op))))
+    && !((p === "negativeTags" || p === "instrumental") && plugin === "sunoapi" && op === "mashup")
+    && !(p === "lyrics" && plugin !== "sunoapi" && op === "add_instrumental")
+    && !(["vocalGender", "styleWeight", "weirdnessConstraint", "audioWeight", "variety"].includes(p) && plugin !== "sunoapi" && op === "replace_section"),
+  ) as MusicModelCapabilities["supportedParams"];
+  const isSunoGenerate = plugin === "sunoapi" && op === "generate";
+  musicProfiles[id] = {
+    family: "suno",
+    op,
+    params,
+    ...(directSourceOps.has(op) || isSunoGenerate ? { directSource: true } : {}),
+    ...(isSunoGenerate ? { maxSources: 5 } : {}),
+    ...(params.includes("duration") ? { durationMax: 360 } : {}),
     ...(plugin === "kie" && op === "generate" ? { simpleMode: false } : {}),
+    ...(plugin === "ttapi" && op === "speech" ? { simpleMode: false } : {}),
+    ...(plugin === "sunoapi" && op === "speech" ? { simpleMode: true } : {}),
+    ...(plugin === "sunoapi" && op === "lyrics" ? { promptMax: 200 } : {}),
+    ...(plugin === "sunoapi" && op === "extend" ? { titleMax: 100 } : {}),
     ...(plugin === "ttapi" && op === "extend" ? { continueAt: { required: true, min: 1, minExclusive: false } } : {}),
     ...(op === "sounds" ? { soundKeys: plugin === "ttapi" ? ttapiSoundKeys.filter(key => soundKeys.includes(key)) : soundKeys, grabLyrics: plugin !== "ttapi" } : {}),
   };
@@ -62,12 +83,12 @@ for (const prefix of ["music", "suno"] as const) {
       for (const op of ops) for (const suffix of suffixes) {
         const id = `${prefix}-${family}-${op.replaceAll("_", "-")}${suffix}`;
         addProfile(id, op, suffix === "-2" || suffix === "-02" ? "ttapi" : suffix === "-3" || suffix === "-03" ? "sunoapi" : "kie");
-        if (op === "generate") musicProfiles[id] = { ...musicProfiles[id]!, durationMax: 360 };
         musicBoundVersions[id] = version;
       }
     }
   }
   for (const op of independentOps) for (const suffix of ["-1", "-01", "-3", "-03"]) addProfile(`${prefix}-${op.replaceAll("_", "-")}${suffix}`, op, suffix === "-1" || suffix === "-01" ? "kie" : "sunoapi");
+  for (const suffix of ["-3", "-03"]) addProfile(`${prefix}-speech${suffix}`, "speech", "sunoapi");
   for (const op of ["lyrics", "boost_style", "speech"] as MusicOperation[]) for (const suffix of ["-2", "-02"]) addProfile(`${prefix}-${op.replaceAll("_", "-")}${suffix}`, op, "ttapi");
   for (const op of [...ttapiOps, "lyrics", "boost_style", "speech"] as MusicOperation[]) addProfile(`${prefix}-${op.replaceAll("_", "-")}`, op, "ttapi");
 }
@@ -100,7 +121,7 @@ export function resolveDirectMusicUpload(
   const profile = musicProfiles[modelId];
   if (profile) {
     const op = profile.op;
-    const defaultMax = op === "mashup" ? 2 : op === "inspire" ? 4 : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? 0 : 1;
+    const defaultMax = profile.maxSources ?? (op === "mashup" ? 2 : op === "inspire" ? 4 : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? 0 : 1);
     const max = declaration?.sources.max ?? defaultMax;
     return max > 0 && profile.directSource === true;
   }
@@ -115,7 +136,9 @@ export function getDirectMusicCapabilities(
   const profile = musicProfiles[modelId];
   if (!profile && !declaration) return undefined;
   const op = profile?.op;
-  const bounds = op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : op && !["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [1, 1] : [0, 0];
+  const bounds = profile?.maxSources !== undefined
+    ? [0, profile.maxSources]
+    : op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : op && !["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [1, 1] : [0, 0];
   const min = declaration?.sources.min ?? bounds[0];
   const max = declaration?.sources.max ?? bounds[1];
   // 伙伴作品引用 work 始终关闭；直连上传 upload 对已登记代码档案的模型按 profile.directSource 与网关开关决定，
@@ -131,7 +154,9 @@ export function getDirectMusicCapabilities(
     ...(profile?.durationMax ? { durationMax: profile.durationMax, durationInteger: true } : {}),
     ...(profile?.customOnly ? { customOnly: true } : {}),
     ...(profile?.instrumentalOnly ? { instrumentalOnly: true } : {}),
-    ...(profile?.simpleMode === false ? { simpleMode: false } : {}),
+    ...(profile?.simpleMode !== undefined ? { simpleMode: profile.simpleMode } : {}),
+    ...(profile?.promptMax ? { promptMax: profile.promptMax } : {}),
+    ...(profile?.titleMax ? { titleMax: profile.titleMax } : {}),
     ...(profile?.continueAt ? { continueAt: profile.continueAt } : {}),
     ...(profile?.soundKeys ? { soundKeys: profile.soundKeys } : {}),
     ...(profile?.grabLyrics !== undefined ? { grabLyrics: profile.grabLyrics } : {}),

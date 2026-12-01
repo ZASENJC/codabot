@@ -1,4 +1,5 @@
 import { botTools, harnessTools, hostTools } from "@coda/bot";
+import { getMusicOperationMeta } from "@coda/music";
 
 // 工具的动作与对象：输入框上方的进度和对话里的工具行共用，三种状态的文案由它们拼出。
 const toolActions: Record<string, [verb: string, object: string]> = {
@@ -67,7 +68,23 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   qqOfficial: ["操作", "QQ 官方机器人"],
 };
 
+export function toolActionFromArgs(name: string, args: unknown): string | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const record = args as { action?: unknown; input?: unknown };
+  if (name === "generateMusic" && record.input && typeof record.input === "object") {
+    const op = (record.input as { op?: unknown }).op;
+    if (typeof op === "string" && op) return op;
+  }
+  return typeof record.action === "string" && record.action ? record.action : undefined;
+}
+
 export function toolLabel(name: string, state: "running" | "done" | "failed", action?: string) {
+  if (name === "generateMusic") {
+    const meta = getMusicOperationMeta(action);
+    if (meta) {
+      return { running: `正在${meta.label}`, done: `完成了${meta.label}`, failed: `没能完成${meta.label}` }[state];
+    }
+  }
   if (name === botTools.plugins) {
     if (action === "list") return { running: "正在查看绑定插件", done: "查看了绑定插件", failed: "没能查看绑定插件" }[state];
     if (action === "reset") return { running: "正在恢复全部插件", done: "已恢复全部插件", failed: "没能恢复全部插件" }[state];

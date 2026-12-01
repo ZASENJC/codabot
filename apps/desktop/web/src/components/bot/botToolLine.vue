@@ -45,7 +45,7 @@ import { toast } from "@/components/ui/toast";
 import { fileDataset, openDialogFile, resolveDialogFile } from "@/lib/codaFiles";
 import botAvatar from "./botAvatar.vue";
 import { findBotByRef } from "./botState";
-import { formatElapsed, latestToolOutputLine, toolLabel } from "./botToolLabels";
+import { formatElapsed, latestToolOutputLine, toolActionFromArgs, toolLabel } from "./botToolLabels";
 
 const { tool, directory } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
 defineEmits<{ copy: [content: string] }>();
@@ -121,7 +121,7 @@ const subStatus = computed(() => {
   if (stage && action && stage !== action) return `${stage} · ${action}`;
   return stage || action || "";
 });
-const action = computed(() => text(details.value.action) ?? text(args.value.action));
+const action = computed(() => text(details.value.action) ?? toolActionFromArgs(tool.name, tool.args));
 const icon = computed(() => failed.value ? IconAlertCircle
   : { [botTools.list]: IconUsers, [botTools.read]: IconBook, [botTools.message]: IconMessageForward, [botTools.copy]: IconCopy, [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, [botTools.groupMembers]: IconUsers, codaNotice: IconMessageForward }[tool.name] ?? IconTool);
 const label = computed(() => {

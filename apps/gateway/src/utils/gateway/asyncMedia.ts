@@ -317,6 +317,16 @@ export function createAsyncMedia(ctx: GatewayContext, { authenticateRequest, res
       return;
     }
     if (usage.state === "succeeded" && (mediaType === "video" || unsealedMeta?.mediaType === "music" || mediaType === "music")) {
+      if (
+        suffix === ""
+        && (unsealedMeta?.mediaType === "music" || mediaType === "music")
+        && savedReceipt?.status === "succeeded"
+        && (savedReceipt.action === "boost_style" || savedReceipt.action === "lyrics")
+        && savedReceipt.result && typeof savedReceipt.result === "object"
+      ) {
+        res.json(savedReceipt);
+        return;
+      }
       if (!unsealedMeta || typeof unsealedMeta.upstreamTaskId !== "string" || !unsealedMeta.upstreamTaskId.trim()
         || unsealedMeta.upstreamTaskId !== unsealedMeta.upstreamTaskId.trim() || unsealedMeta.upstreamTaskId.length > 256
         || unsealedMeta.modelId !== usage.modelId || unsealedMeta.channelId !== usage.channelId
