@@ -85,7 +85,7 @@ bun run dev:plugins
 bun run dev
 ```
 
-`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`。Rust 宿主监管从源码运行的 Bun sidecar，Vite 提供前端热更新。
+`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`：Vite 提供前端热更新，Rust 宿主经 `cargo run` 从源码启动（单 Rust 宿主，不再起 Bun sidecar）。
 
 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{tools,nodes,ext,agents,modules}/`，MCP 与技能从源码加载。
 
@@ -162,7 +162,7 @@ bun run build:desktop
 | 命令 | 用途 |
 | --- | --- |
 | `bun run dev:web` | 单独启动桌面统一前端的 Web 开发服务。 |
-| `bun run dev`、`bun run dev:server`、`bun run dev:desktop` | 启动 Tauri、源码 Bun sidecar 与 Vite。 |
+| `bun run dev`、`bun run dev:server`、`bun run dev:desktop` | 启动 Vite 与源码运行的 Tauri 单 Rust 宿主。 |
 | `bun run dev:webWorkbench` | 启动线上 Web 工作台的 Vite 开发服务，默认地址为 `http://localhost:5173`。 |
 | `bun run dev:liteServer` | 启动线上 Web 工作台的 Lite Server，默认监听 `3000`。 |
 | `bun run dev:plugins` | 构建节点、工具、扩展和团队的开发产物。 |
@@ -191,7 +191,7 @@ bun run build:desktop
 <details>
 <summary><strong>桌面与 Android 共用的业务服务</strong></summary>
 
-`createApp()` 由各自的宿主装配。桌面开发使用 Tauri 窗口访问 Rust 网关和受监管的 Bun sidecar。
+`createApp()` 由各自的宿主装配。桌面开发使用 Tauri 窗口访问 Rust 网关与原生路由（不再有 Bun sidecar）；`createApp()` 目前只供 Android 装配。
 
 桌面与安卓的同源下载由 `apps/desktop/web/src/lib/saveFile.ts` 统一拦截。Blob URL 在点击捕获阶段立即开始读取，拿到 Blob 后再打开保存流程，兼容 Markdown 等生产者在 `click()` 返回后立即释放 URL；HTTP 内容仍在用户选址后读取。取消选址不写文件，读取或保存失败继续显示错误。
 
