@@ -492,8 +492,12 @@ impl ModelInputs for GenerateInputs {
                     Ok(id.to_owned())
                 })
                 .transpose()?;
-            let proj = readProjectManifestAllowOffline(&self.directory)
-                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            let proj = readProjectManifestAllowOffline(&self.directory).map_err(|e| {
+                TurnError::new(
+                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+                    e.message,
+                )
+            })?;
             if proj.projectId != self.projectId {
                 return Err(ModelError::Conflict.into());
             }
@@ -778,6 +782,9 @@ fn parseContentParts(raw: Option<&Value>) -> Result<Vec<Content>, Fail> {
 }
 
 fn mapOpenError(err: anyhow::Error) -> Fail {
+    if let Some(te) = err.downcast_ref::<TurnError>() {
+        return te.clone().into();
+    }
     if let Some(me) = err.downcast_ref::<ModelError>() {
         let status = StatusCode::from_u16(me.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
         let msg = match me {
