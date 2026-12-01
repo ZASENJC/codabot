@@ -1,6 +1,8 @@
 # Coda Bot Server (`@coda/server`)
 
-`@coda/server` 是 Tauri 桌面 sidecar 与 Android 复用的本机 Express 应用。宿主调用 `createApp()` 装配 `/api`、`/mcp` 与 `/a2a`，负责监听本机端口和管理应用生命周期。包内提供 Agent 与 Bot 宿主胶水、工作区、插件及设备互联能力。
+`@coda/server` 是 Android 使用的本机 Express 应用。宿主调用 `createApp()` 装配 `/api`、`/mcp` 与 `/a2a`，负责监听本机端口和管理应用生命周期。包内提供 Agent 与 Bot 宿主胶水、工作区、插件及设备互联能力。
+
+自 N5-B（`checkpoint/20261201/singleRustHost/01`）起 Tauri 桌面不再运行本应用，桌面的对应能力（回合、工具与审查、MCP、全部业务路由）由 `crates/codaRuntime` 原生实现；改动桌面行为时改 Rust，不改这里。本应用在 Android 改用 Rust 宿主（N1-H、N5-C）后删除。例外：`src/utils/mcp/operationSpecs.ts` 仍在桌面构建期由 `crates/codaRuntime/build.rs` 读取生成 `appOperations.json`，删除本应用前须先迁走。
 
 ## 目录结构
 
@@ -28,18 +30,18 @@
 
 轉換在既有 TS 工作區鎖內檢查完整 UTF-8 JSONL、所有分支／引用、審計與 Unicode 純量，從最終位元組逐列反投影比對後，才排他地原子新建目的檔。成功列出來源及輸出 SHA-256，來源保留供回退；失敗不覆寫任何一方。這把鎖只管同一服務程序，不能取代操作者停止外部寫入。此工具不處理 pi v1/v2、Coda v1 或不支援的角色，不修復損壞資料；歷史 provider、工具宣告與 metadata 不能用於授權或決定執行路由。
 
-## 桌面对话内核
+## 对话内核
 
-Coda、Work 内置 Harness、团队和临时对话通过 `src/agent/kernel/codacli/` 接入 Rust 内核。宿主提供当轮提示词、工具声明与审查；旧会话在同一把会话锁下转换，完整校验后保留原件并发布 Coda v2。无 Rust 宿主时返回“当前设备暂不支持本机对话，请连接电脑后使用”。
+桌面的 Coda、Work 内置 Harness、团队和临时对话已由 `crates/codaRuntime` 原生承担，不再经过本应用。`src/agent/kernel/codacli/` 是 sidecar 时期经本机控制通道调用 Rust 内核的适配：宿主提供当轮提示词、工具声明与审查；旧会话在同一把会话锁下转换，完整校验后保留原件并发布 Coda v2。Android 没有 Rust 宿主，本机对话返回“当前设备暂不支持本机对话，请连接电脑后使用”，到 N1-H 恢复。
 
 ## 模块边界
 
-- 桌面 Bun 的模型传输由 `utils/ai/modelDrivers.ts` 对接 `@coda/server-kit/ai`，Rust 内核使用受信模型代理。Lite 自行提供协议驱动。
+- 本应用的模型传输由 `utils/ai/modelDrivers.ts` 对接 `@coda/server-kit/ai`；桌面原生回合使用 Rust 受信模型代理。Lite 自行提供协议驱动。
 
 - `src/utils/skills/catalog.ts` 統一解析技能的 YAML 前言、探索已安裝技能，供管理介面、MCP 資源與插件匯出使用。根目錄接受獨立 Markdown，子目錄只認 `SKILL.md`；遵守 `.gitignore`、`.ignore`、`.fdignore`，保留循環以外的符號連結探索。列入目錄不等於允許讀寫：技能編輯與 MCP 讀取仍受原有路徑檢查。執行中會話的資源由宿主提供。
 - 外部 MCP 工具及應用管理工具以 `@coda/agent-kernel` 的 `KernelTool` 定義。`src/agent/kernel/hostTools.ts` 将 C3 工具接入宿主，`kernel/codacli/` 在会话注册时适配工具定义；宿主保留展示名與順序執行策略。MCP 呼叫舊插件時只給原有的受限 RPC 上下文。
 
-- 桌面由 `apps/desktop/shell/src/sidecar.ts` 调用 `@coda/server/app`，Android 由 `apps/desktop/mobile/src/server.ts` 调用。两端按需通过包的公开子路径接入设备互联、MCP、Bot 调度和工作区能力。
+- 唯一调用方是 Android 的 `apps/desktop/mobile/src/server.ts`（桌面原调用方 `apps/desktop/shell/src/sidecar.ts` 已随 N5-B 删除），按需通过包的公开子路径接入设备互联、MCP、Bot 调度和工作区能力。
 - Tauri 桌面的文件写入队列与工作区占用由 Rust 宿主仲裁。Android 的本机队列和占用记录留在移动端进程内。
 - **依赖的内部包**：`@coda/bot`、`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/mcp`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`、`@coda/teams-scaffold`、`@coda/tool-asset-operator`、`@coda/tool-browser`、`@coda/tool-canvas`、`@coda/tools-scaffold`。
 - **明确不做**：不直接导入 `apps/sso/server`、`apps/gateway` 或 `apps/lite/server` 的源码，跨核心只经 HTTP 交互；`createApp()` 只装配应用，不启动端口监听、cluster 或后台 worker；不持有上游站点 Key 或直连上游站点，在线模型调用统一经 SSO `/v1` 网关（离线模式自定义供应商由 `src/utils/desktop/providers.ts` 密封管理）。

@@ -26,6 +26,7 @@
 
 ## 云端与架构
 
+- [项目地图](./projectMap.md)：按源码整理的仓库全景快照，包括目录与模块职责、crate 依赖、路由分布、插件生态、云端服务关系与构建期跨语言内嵌点。
 - [产品系列与模块架构](./productFamily.md)：Coda Bot（主体）、Coda Harness（含 CLI 形态）、Coda for Work、Coda for Science 的定位、代码归属、模块与独立 App 规则、Rust 优先、codacli 内核融合方式，以及后续路线（分类规则现行，路线为规划）。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：当前源码的整体关系、插件接入、Bot 工具调用时序与数据边界。
 - [插件清单与运行规范](./pluginSpecification.md)：四类插件的公共清单契约、文件头格式、运行环境过滤、安装覆盖、内置同步、配置脱敏规则、本次改动摘要与后续模型开发流程。
@@ -62,8 +63,8 @@
 
 | 应用 | 职责 |
 | --- | --- |
-| [apps/desktop/server](../apps/desktop/server/readme.md) | 本机 Express 后端：`/api`、`/mcp`、`/a2a`、内置 Agent 与 Bot 宿主胶水 |
-| [apps/desktop/shell](../apps/desktop/shell/readme.md) | Tauri Rust 桌面外壳，监管 Bun 业务服务 |
+| [apps/desktop/server](../apps/desktop/server/readme.md) | Bun + Express 本机后端（`/api`、`/mcp`、`/a2a`、内置 Agent 与 Bot 宿主胶水），目前只供 Android 使用；桌面对应能力在 `crates/codaRuntime` |
+| [apps/desktop/shell](../apps/desktop/shell/readme.md) | Tauri 2 桌面外壳，单 Rust 宿主：窗口、本机回环网关与原生业务资源的组合根 |
 | [apps/desktop/web](../apps/desktop/web/readme.md) | Vue 3 前端，桌面、Android、设备互联与线上 Web 共用 |
 | [apps/desktop/mobile](../apps/desktop/mobile/readme.md) | Android 客户端 |
 | [apps/gateway](../apps/gateway/readme.md) | 独立进程的 `/v1` 模型与计费网关 |
@@ -90,6 +91,7 @@
 docs/
   readme.md                  文档入口
   docMap.md                  文档地图：阅读顺序与补全顺序
+  projectMap.md              项目地图：仓库结构与模块关系快照
   development.md             开发与扩展指南
   pluginSpecification.md     插件清单与运行规范
   crossDeviceHandoff.md      当前跨端交接与最终模型边界
