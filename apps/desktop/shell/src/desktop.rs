@@ -15,6 +15,20 @@ pub(crate) fn run() {
     let mut context = tauri::generate_context!();
     if cfg!(debug_assertions) {
         context.config_mut().identifier.push_str(".dev");
+        if let Ok(data_dir) = std::env::var("CODA_DATA_DIR") {
+            let trimmed = data_dir.trim();
+            if !trimmed.is_empty() {
+                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                for &b in trimmed.as_bytes() {
+                    hash ^= u64::from(b);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+                context
+                    .config_mut()
+                    .identifier
+                    .push_str(&format!(".{hash:016x}"));
+            }
+        }
     }
     let builder = tauri::Builder::default()
         .manage(child::Backend::new())

@@ -2112,3 +2112,472 @@ fn streamHyperResponse(
     *response.headers_mut() = respHeaders;
     response
 }
+
+// ============================================================================
+// Direct In-Process Relay Client Helpers (no loopback proxy hop, no token leak)
+// ============================================================================
+
+pub struct RelayUpstreamResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Body,
+    pub baseOrigin: String,
+    /// 为真表示本次调用内部已执行过一次 401 令牌刷新重放，调用方不得再次重放同一请求。
+    pub didRetry: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayTransportError {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
+    pub accountInvalid: bool,
+    pub beforeRequestSent: bool,
+}
+
+impl RelayTransportError {
+    fn fromAccount(err: DesktopAccountError) -> Self {
+        let accountInvalid = matches!(err.status(), 401 | 403 | 409);
+        Self {
+            status: err.status(),
+            code: err.code(),
+            message: err.message().to_owned(),
+            accountInvalid,
+            beforeRequestSent: true,
+        }
+    }
+
+    fn fromTls(err: crate::lanTls::client::ClientTlsError) -> Self {
+        Self {
+            status: err.status,
+            code: err.code,
+            message: err.message,
+            accountInvalid: false,
+            beforeRequestSent: err.beforeRequestSent,
+        }
+    }
+}
+
+fn formatHostHeader(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    match url.port() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host.to_owned()),
+    }
+}
+
+fn prepareRelayHeaders(
+    incoming: &HeaderMap,
+    targetUrl: &Url,
+    targetOrigin: &str,
+    token: &Zeroizing<String>,
+    body: &crate::lanTls::client::ProxyRequestBody,
+    method: &Method,
+) -> Result<HeaderMap, RelayTransportError> {
+    let mut headers = sanitizeHyperRequestHeaders(incoming);
+    if let Ok(originVal) = HeaderValue::from_str(targetOrigin) {
+        headers.insert(header::ORIGIN, originVal);
+    }
+    if let Ok(refererVal) = HeaderValue::from_str(&format!("{targetOrigin}/")) {
+        headers.insert(header::REFERER, refererVal);
+    }
+    let hostStr = formatHostHeader(targetUrl).ok_or_else(|| RelayTransportError {
+        status: 400,
+        code: "INVALID_TARGET",
+        message: "目标地址无效".to_owned(),
+        accountInvalid: false,
+        beforeRequestSent: true,
+    })?;
+    let hostVal = HeaderValue::from_str(&hostStr).map_err(|_| RelayTransportError {
+        status: 400,
+        code: "INVALID_TARGET",
+        message: "目标地址无效".to_owned(),
+        accountInvalid: false,
+        beforeRequestSent: true,
+    })?;
+    headers.insert(header::HOST, hostVal);
+
+    let bearer = Zeroizing::new(format!("Bearer {}", token.as_str()));
+    let authVal = HeaderValue::from_str(&bearer).map_err(|_| RelayTransportError {
+        status: 503,
+        code: "CREDENTIAL_INVALID",
+        message: serviceUnavailableMessage.to_owned(),
+        accountInvalid: false,
+        beforeRequestSent: true,
+    })?;
+    headers.insert(header::AUTHORIZATION, authVal);
+
+    match body.bufferedLen() {
+        Some(len) if len > 0 || matches!(*method, Method::POST | Method::PUT | Method::PATCH) => {
+            if let Ok(lenVal) = HeaderValue::from_str(&len.to_string()) {
+                headers.insert(header::CONTENT_LENGTH, lenVal);
+            }
+        }
+        Some(_) => {}
+        None => {
+            if !incoming.contains_key(header::TRANSFER_ENCODING)
+                && let Some(rawLen) = incoming
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                && let Ok(lenVal) = HeaderValue::from_str(rawLen)
+            {
+                headers.insert(header::CONTENT_LENGTH, lenVal);
+            }
+        }
+    }
+    Ok(headers)
+}
+
+impl DesktopAccountAuthority {
+    /// Probe a same-account peer's LAN HTTPS relay endpoint (`/api/cloud/relay/ping`)
+    /// with pinned certificate verification and internal workbench bearer token injection.
+    pub async fn probeRelayLan(
+        &self,
+        origin: &str,
+        deviceId: &str,
+        certificatePem: &str,
+        expectedSnapshot: &DesktopAccountSnapshot,
+        clientHeaders: &HeaderMap,
+        probeTimeout: Duration,
+    ) -> Result<Value, RelayTransportError> {
+        let (_, _, normalizedOrigin) =
+            validateLanOrigin(origin).map_err(RelayTransportError::fromAccount)?;
+        let normalizedDeviceId = deviceId.trim().to_ascii_lowercase();
+        if uuid::Uuid::parse_str(&normalizedDeviceId).is_err() {
+            return Err(RelayTransportError::fromAccount(
+                DesktopAccountError::badRequest("局域网接力设备标识无效"),
+            ));
+        }
+        let expectedServerName = format!("{normalizedDeviceId}.coda.local");
+        let parsedCert =
+            crate::lanTls::cert::parseAndVerifyLanCertPem(certificatePem, &expectedServerName, None)
+                .map_err(|err| {
+                    RelayTransportError::fromAccount(DesktopAccountError::badRequest(err.message()))
+                })?;
+
+        self.assertAccountSnapshot(expectedSnapshot)
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        let (token, snapshot, _) = self
+            .internalAccessToken(
+                DesktopAudience::CodaWorkbench,
+                Some(expectedSnapshot.tenant),
+            )
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        if !sameAccountSnapshot(&snapshot, expectedSnapshot) {
+            return Err(RelayTransportError::fromAccount(
+                DesktopAccountError::conflict("登录账号已变化，请重新操作"),
+            ));
+        }
+
+        let targetUrl = Url::parse(&normalizedOrigin).map_err(|_| {
+            RelayTransportError::fromAccount(DesktopAccountError::badRequest("局域网接力地址无效"))
+        })?;
+        let mut reqHeaders = clientHeaders.clone();
+        reqHeaders.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        if let Ok(devVal) = HeaderValue::from_str(&normalizedDeviceId) {
+            reqHeaders.insert(HeaderName::from_static("x-coda-relay-device"), devVal);
+        }
+        let body = crate::lanTls::client::ProxyRequestBody::Buffered(Bytes::new());
+        let headers = prepareRelayHeaders(
+            &reqHeaders,
+            &targetUrl,
+            &normalizedOrigin,
+            &token,
+            &body,
+            &Method::GET,
+        )?;
+
+        let upstream = crate::lanTls::client::sendHttpsRequest(
+            &targetUrl,
+            crate::lanTls::client::OutboundTlsTarget::Pinned {
+                certDer: parsedCert.der,
+                expectedSha256: parsedCert.sha256,
+                serverName: expectedServerName,
+            },
+            &Method::GET,
+            "/api/cloud/relay/ping",
+            headers,
+            body,
+            probeTimeout,
+            probeTimeout,
+        )
+        .await
+        .map_err(RelayTransportError::fromTls)?;
+
+        let status = upstream.status();
+        if status == StatusCode::UNAUTHORIZED {
+            let hash = sha256Hex(token.as_bytes());
+            let _ = self
+                .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
+                .await;
+        }
+        if !status.is_success() {
+            return Err(RelayTransportError {
+                status: status.as_u16(),
+                code: "LAN_PROBE_REJECTED",
+                message: format!("局域网探测返回状态 {}", status.as_u16()),
+                accountInvalid: false,
+                beforeRequestSent: false,
+            });
+        }
+        let bytes = crate::lanTls::client::readHyperBodyLimited(
+            upstream.into_body(),
+            64 * 1024,
+            probeTimeout,
+        )
+        .await
+        .map_err(RelayTransportError::fromTls)?;
+        serde_json::from_slice::<Value>(&bytes).map_err(|_| RelayTransportError {
+            status: 502,
+            code: "LAN_PROBE_INVALID",
+            message: "局域网探测响应无效".to_owned(),
+            accountInvalid: false,
+            beforeRequestSent: false,
+        })
+    }
+
+    /// Forward an HTTP request directly to a same-account peer over pinned LAN HTTPS,
+    /// injecting the workbench bearer token strictly inside Rust memory.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sendRelayLanRequest(
+        &self,
+        origin: &str,
+        deviceId: &str,
+        certificatePem: &str,
+        expectedSnapshot: &DesktopAccountSnapshot,
+        method: &Method,
+        pathAndQuery: &str,
+        incomingHeaders: &HeaderMap,
+        body: crate::lanTls::client::ProxyRequestBody,
+        connectTimeout: Duration,
+        headerTimeout: Duration,
+    ) -> Result<RelayUpstreamResponse, RelayTransportError> {
+        let (_, _, normalizedOrigin) =
+            validateLanOrigin(origin).map_err(RelayTransportError::fromAccount)?;
+        let normalizedDeviceId = deviceId.trim().to_ascii_lowercase();
+        if uuid::Uuid::parse_str(&normalizedDeviceId).is_err() {
+            return Err(RelayTransportError::fromAccount(
+                DesktopAccountError::badRequest("局域网接力设备标识无效"),
+            ));
+        }
+        let expectedServerName = format!("{normalizedDeviceId}.coda.local");
+        let parsedCert =
+            crate::lanTls::cert::parseAndVerifyLanCertPem(certificatePem, &expectedServerName, None)
+                .map_err(|err| {
+                    RelayTransportError::fromAccount(DesktopAccountError::badRequest(err.message()))
+                })?;
+
+        self.assertAccountSnapshot(expectedSnapshot)
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        let (token, snapshot, _) = self
+            .internalAccessToken(
+                DesktopAudience::CodaWorkbench,
+                Some(expectedSnapshot.tenant),
+            )
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        if !sameAccountSnapshot(&snapshot, expectedSnapshot) {
+            return Err(RelayTransportError::fromAccount(
+                DesktopAccountError::conflict("登录账号已变化，请重新操作"),
+            ));
+        }
+
+        let targetUrl = Url::parse(&normalizedOrigin).map_err(|_| {
+            RelayTransportError::fromAccount(DesktopAccountError::badRequest("局域网接力地址无效"))
+        })?;
+        let headers = prepareRelayHeaders(
+            incomingHeaders,
+            &targetUrl,
+            &normalizedOrigin,
+            &token,
+            &body,
+            method,
+        )?;
+        let upstream = crate::lanTls::client::sendHttpsRequest(
+            &targetUrl,
+            crate::lanTls::client::OutboundTlsTarget::Pinned {
+                certDer: parsedCert.der,
+                expectedSha256: parsedCert.sha256,
+                serverName: expectedServerName,
+            },
+            method,
+            pathAndQuery,
+            headers,
+            body,
+            connectTimeout,
+            headerTimeout,
+        )
+        .await
+        .map_err(RelayTransportError::fromTls)?;
+
+        if upstream.status() == StatusCode::UNAUTHORIZED {
+            let hash = sha256Hex(token.as_bytes());
+            let _ = self
+                .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
+                .await;
+        }
+
+        let idleTimeout = crate::lanTls::client::responseIdleTimeout(upstream.headers());
+        let (status, respHeaders, respBody) =
+            crate::lanTls::client::streamFilteredIncoming(upstream, Some(token), idleTimeout)
+                .map_err(RelayTransportError::fromTls)?;
+        Ok(RelayUpstreamResponse {
+            status,
+            headers: respHeaders,
+            body: respBody,
+            baseOrigin: normalizedOrigin,
+            didRetry: false,
+        })
+    }
+
+    /// Forward an HTTP request through the SSO-configured cloud Relay worker (`workerOrigin`),
+    /// with locked-origin SSRF protection, optional 401 single retry for replayable bodies, and streaming SSE.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sendRelayCloudRequest(
+        &self,
+        method: &Method,
+        pathAndQuery: &str,
+        incomingHeaders: &HeaderMap,
+        mut body: crate::lanTls::client::ProxyRequestBody,
+        expectedSnapshot: &DesktopAccountSnapshot,
+        caVerifier: Arc<dyn ServerCertVerifier>,
+        headerTimeout: Duration,
+        allowAuthRetry: bool,
+    ) -> Result<RelayUpstreamResponse, RelayTransportError> {
+        let relayOrigin = self
+            .relayOrigin()
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        let targetUrl = Url::parse(&relayOrigin).map_err(|_| {
+            RelayTransportError::fromAccount(DesktopAccountError::unavailable(
+                "ORIGIN_INVALID",
+                serviceUnavailableMessage,
+            ))
+        })?;
+        let isLoopback = super::oidcAuthority::isLoopbackUrl(&targetUrl);
+        let allowDevLoopback = cfg!(debug_assertions) && super::oidcAuthority::isNonProduction();
+        if isLoopback && !allowDevLoopback {
+            return Err(RelayTransportError::fromAccount(
+                DesktopAccountError::unavailable("FORBIDDEN_ORIGIN", serviceUnavailableMessage),
+            ));
+        }
+
+        self.assertAccountSnapshot(expectedSnapshot)
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        let (mut token, initialSnap, _) = self
+            .internalAccessToken(
+                DesktopAudience::CodaWorkbench,
+                Some(expectedSnapshot.tenant),
+            )
+            .await
+            .map_err(RelayTransportError::fromAccount)?;
+        if !sameAccountSnapshot(&initialSnap, expectedSnapshot) {
+            return Err(RelayTransportError::fromAccount(
+                DesktopAccountError::conflict("登录账号已变化，请重新操作"),
+            ));
+        }
+
+        let canRetry = allowAuthRetry
+            && body
+                .bufferedLen()
+                .is_some_and(|len| len <= maxReplayableBodyBytes);
+
+        for attempt in 0..2 {
+            let attemptBody = if attempt == 0 && canRetry {
+                body.tryClone().unwrap_or_else(|| {
+                    std::mem::replace(
+                        &mut body,
+                        crate::lanTls::client::ProxyRequestBody::Buffered(Bytes::new()),
+                    )
+                })
+            } else {
+                std::mem::replace(
+                    &mut body,
+                    crate::lanTls::client::ProxyRequestBody::Buffered(Bytes::new()),
+                )
+            };
+            let headers = prepareRelayHeaders(
+                incomingHeaders,
+                &targetUrl,
+                &relayOrigin,
+                &token,
+                &attemptBody,
+                method,
+            )?;
+
+            let upstream = if isLoopback && targetUrl.scheme() == "http" {
+                crate::lanTls::client::sendLoopbackHttpRequest(
+                    &targetUrl,
+                    method,
+                    pathAndQuery,
+                    headers,
+                    attemptBody,
+                    Duration::from_secs(10),
+                    headerTimeout,
+                )
+                .await
+            } else {
+                crate::lanTls::client::sendHttpsRequest(
+                    &targetUrl,
+                    crate::lanTls::client::OutboundTlsTarget::SystemCa {
+                        caVerifier: Arc::clone(&caVerifier),
+                    },
+                    method,
+                    pathAndQuery,
+                    headers,
+                    attemptBody,
+                    Duration::from_secs(10),
+                    headerTimeout,
+                )
+                .await
+            }
+            .map_err(RelayTransportError::fromTls)?;
+
+            if upstream.status() == StatusCode::UNAUTHORIZED && attempt == 0 && canRetry {
+                let hash = sha256Hex(token.as_bytes());
+                let _ = self
+                    .invalidateAccessToken(DesktopAudience::CodaWorkbench, Some(&hash))
+                    .await;
+                let (freshToken, freshSnap, _) = self
+                    .internalAccessToken(
+                        DesktopAudience::CodaWorkbench,
+                        Some(expectedSnapshot.tenant),
+                    )
+                    .await
+                    .map_err(RelayTransportError::fromAccount)?;
+                if !sameAccountSnapshot(&freshSnap, expectedSnapshot) {
+                    return Err(RelayTransportError::fromAccount(
+                        DesktopAccountError::conflict("登录账号已变化，请重新操作"),
+                    ));
+                }
+                token = freshToken;
+                continue;
+            }
+
+            let idleTimeout = crate::lanTls::client::responseIdleTimeout(upstream.headers());
+            let (status, respHeaders, respBody) =
+                crate::lanTls::client::streamFilteredIncoming(upstream, Some(token), idleTimeout)
+                    .map_err(RelayTransportError::fromTls)?;
+            return Ok(RelayUpstreamResponse {
+                status,
+                headers: respHeaders,
+                body: respBody,
+                baseOrigin: relayOrigin,
+                didRetry: attempt > 0,
+            });
+        }
+
+        Err(RelayTransportError {
+            status: 503,
+            code: "UPSTREAM_UNAVAILABLE",
+            message: serviceUnavailableMessage.to_owned(),
+            accountInvalid: false,
+            beforeRequestSent: false,
+        })
+    }
+}

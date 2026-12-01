@@ -5,6 +5,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub mod cert;
+pub mod client;
 mod proxy;
 mod server;
 pub mod store;
