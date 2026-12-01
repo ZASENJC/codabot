@@ -7,6 +7,49 @@ import type { GatewayContext } from "./context";
 import type { GatewayUpstream } from "./upstream";
 import { createSiteAuth } from "./siteAuth";
 
+const musicFailReasonByCode: Record<string, string> = {
+  audio_match_detected: "来源音频匹配到已有发行或版权录音，上游服务拒绝处理，请更换原创或未发行音频",
+  sensitive_words_detected: "内容未通过上游安全审核，请调整歌词或风格描述",
+  content_policy: "内容未通过上游安全审核，请调整歌词或风格描述",
+  upstream_rejected: "上游音乐服务拒绝了本次请求参数",
+  upstream_busy: "上游音乐服务繁忙，请稍后重试",
+  rate_limited: "上游音乐服务请求过频，请稍后重试",
+  upstream_unavailable: "上游音乐服务暂时不可用，请稍后重试",
+  generation_failed: "上游音乐生成失败",
+  invalid_source_url: "来源音频地址无效或无法访问",
+  invalid_request: "音乐请求参数无效",
+  origin_not_ready: "引用的原音乐任务尚未完成",
+  feature_unavailable: "当前操作暂不可用",
+  unsupported_action: "当前模型不支持此音乐操作",
+  model_unavailable: "当前音乐模型暂时不可用",
+  unsupported_version: "当前模型版本不受支持",
+  insufficient_quota: "上游账号额度不足",
+};
+
+function resolveMusicFailure(
+  parsed: Record<string, unknown>,
+  dataObj: Record<string, unknown>,
+  canonicalStatus: "failed" | "cancelled",
+): { code?: string; message: string } {
+  const errorObj = [parsed.error, dataObj.error].find(
+    (item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)),
+  );
+  let code = typeof errorObj?.code === "string" ? errorObj.code.trim().toLowerCase() : "";
+  if (!code) {
+    const rawReason = typeof parsed.fail_reason === "string"
+      ? parsed.fail_reason
+      : typeof dataObj.fail_reason === "string"
+        ? dataObj.fail_reason
+        : "";
+    const match = /^([a-z_]+)\s*:/i.exec(rawReason.trim());
+    if (match?.[1]) code = match[1].toLowerCase();
+  }
+  if (code && Object.hasOwn(musicFailReasonByCode, code)) {
+    return { code, message: musicFailReasonByCode[code]! };
+  }
+  return { message: canonicalStatus === "cancelled" ? "音乐任务已取消" : "音乐任务未完成" };
+}
+
 // 任务查询：解封任务凭据、读取上游任务状态与产物并校验下载来源。
 export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, validateMediaUrlsInPayload }: GatewayUpstream) {
   const { database, sites, identity, billing } = ctx;
@@ -432,12 +475,14 @@ export function createTaskQuery(ctx: GatewayContext, { validateDownloadUrl, vali
         };
       }
       if (canonicalStatus === "failed" || canonicalStatus === "cancelled") {
+        const failure = resolveMusicFailure(parsed, dataObj, canonicalStatus);
         const failReceipt = {
           id: usage.id,
           task_id: usage.id,
           status: canonicalStatus,
           ...(rawAction ? { action: rawAction } : {}),
-          fail_reason: "音乐任务未完成",
+          fail_reason: failure.message,
+          ...(failure.code ? { error: { code: failure.code, message: failure.message } } : {}),
         };
         if (!alreadyTerminal) {
           await billing.settleRequest({

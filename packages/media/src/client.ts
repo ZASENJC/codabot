@@ -204,7 +204,17 @@ export function createMusicClient(transport: MusicTaskTransport) {
         if (item.state === "unknown") throw Object.assign(new Error(item.result?.message || "音乐任务结果待确认，请查询原任务"), { terminal: true, taskId, recoveryAfter: true });
         if (item.result) {
           if (item.result.code === 200 && item.result.data) return Array.isArray(item.result.data) ? { kind: "media", assets: item.result.data } : item.result.data;
-          throw Object.assign(new Error(item.result.message || "音乐生成失败"), { terminal: true, taskId });
+          const terminalState = item.state === "failed" || item.state === "cancelled" ? item.state : undefined;
+          throw Object.assign(
+            new Error(item.result.message || (terminalState === "cancelled" ? "音乐任务已取消" : "音乐生成失败")),
+            { terminal: true, taskId, ...(terminalState ? { state: terminalState } : {}) },
+          );
+        }
+        if (item.state === "failed" || item.state === "cancelled") {
+          throw Object.assign(
+            new Error(item.state === "cancelled" ? "音乐任务已取消" : "音乐生成失败"),
+            { terminal: true, taskId, state: item.state },
+          );
         }
       } catch (error) {
         waitingSignal.throwIfAborted();
@@ -271,7 +281,7 @@ export function createCloudMusicTransport(fetchRequest: typeof fetch = fetch): M
       }));
     },
     async status(projectId, taskId, signal) {
-      const items = await readResult<{ taskId: string; result?: MusicTaskResult }[]>(await fetchRequest("/api/cloud/tasks/status", {
+      const items = await readResult<{ taskId: string; state?: string; result?: MusicTaskResult }[]>(await fetchRequest("/api/cloud/tasks/status", {
         method: "POST", headers, body: JSON.stringify({ projectId, requestIds: [taskId] }), signal,
       }));
       const item = items.find(value => value.taskId === taskId);

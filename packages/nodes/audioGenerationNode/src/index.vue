@@ -266,10 +266,10 @@ function findCoverAsset(audioAsset: (typeof audioAssets.value)[number]) {
   return undefined;
 }
 const showMusicAssets = computed(() => audioAssets.value.length > 0 && audioAssets.value.some(asset => asset.path === outputFile.value?.url));
-const actionableTask = computed(() => data.value.musicHistory.find(task => task.requestId === data.value.musicTaskId && task.state !== "succeeded") ?? (["待查询", "提交中", "failed", "已停止跟踪"].includes(data.value.musicHistory[0]?.state ?? "") ? data.value.musicHistory[0] : undefined));
+const actionableTask = computed(() => data.value.musicHistory.find(task => task.requestId === data.value.musicTaskId && task.state !== "succeeded") ?? (["待查询", "提交中", "failed", "cancelled", "已停止跟踪"].includes(data.value.musicHistory[0]?.state ?? "") ? data.value.musicHistory[0] : undefined));
 const musicContainer = ref<HTMLElement>();
 function pauseOtherPlayers(active?: HTMLAudioElement) { musicContainer.value?.querySelectorAll("audio").forEach(audio => { if (audio !== active) audio.pause(); }); player.value?.pause(); }
-function taskStateLabel(state: string) { return ({ failed: "任务失败", pending: "等待中", running: "生成中", "待查询": "等待查询", "提交中": "提交中" } as Record<string, string>)[state] ?? state; }
+function taskStateLabel(state: string) { return ({ failed: "任务失败", cancelled: "已取消", pending: "等待中", running: "生成中", "待查询": "等待查询", "提交中": "提交中" } as Record<string, string>)[state] ?? state; }
 const { supported: transcriptionSupported, title: transcriptionTitle, processing: transcribing, transcribe, cancel: cancelTranscription, cancelAndWait: cancelTranscriptionAndWait } = useAudioTranscription(outputFile);
 let disposed = false;
 let generationController: AbortController | undefined;
@@ -476,12 +476,13 @@ async function sourceUpload(file: File, requestId: string) {
   if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化");
   const path = await files.uploadFile(file);
   if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化");
-  const result = await ai.musicRequest<Awaited<ReturnType<InstanceType<typeof musicSources>["$props"]["upload"]>>>(directory, "uploads/create", { path, requestId });
+  // ACT: 上传时携带当前操作类型，供宿主对分轨提取类非二次创作操作豁免上传预处理。
+  const result = await ai.musicRequest<Awaited<ReturnType<InstanceType<typeof musicSources>["$props"]["upload"]>>>(directory, "uploads/create", { path, requestId, op: data.value.musicDraft.op });
   if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化");
   return result;
 }
 // ACT: 每次提交都为连线音频经直连网关新建来源上传，避免复用已过期或文件已变化的来源；重复提交会重新上传，最多等待 2 分钟处理完成。
-async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: number): Promise<MusicSource> {
+async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: number, op?: string): Promise<MusicSource> {
   const directory = currentWorkspaceDirectory();
   if (!directory || !nodeAiHost) throw new Error("请先选择工作目录");
   if (connectedAudioUrl.value) {
@@ -492,7 +493,7 @@ async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: num
   }
   await nodeAiHost.prepare(directory);
   const requestId = crypto.randomUUID();
-  let upload = await ai.musicRequest<NodeMusicUpload>(directory, "uploads/create", { path: audio.url, requestId });
+  let upload = await ai.musicRequest<NodeMusicUpload>(directory, "uploads/create", { path: audio.url, requestId, op });
   const deadline = Date.now() + 120000;
   for (;;) {
     if (!await musicIdentityCurrent(identityRevision) || directory !== currentWorkspaceDirectory()) throw new Error("账号或工程已变化，请重新操作");
@@ -836,7 +837,7 @@ async function startMusic() {
     const missing = draft.mode === "custom" ? !draft.style?.trim() || !draft.title?.trim() : !draft.prompt?.trim();
     if (hasVisualReference.value && draft.op === "generate" && (currentVisionKey.value !== data.value.lastVisionKey || missing)) await analyzeVisualForMusic(undefined, true);
     if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化，请重新操作");
-    const submitted = sourceAudio ? { ...draft, sources: [await uploadConnectedAudio(sourceAudio, identityRevision), ...(draft.op === "mashup" ? draft.sources ?? [] : [])] } : draft;
+    const submitted = sourceAudio ? { ...draft, sources: [await uploadConnectedAudio(sourceAudio, identityRevision, draft.op), ...(draft.op === "mashup" ? draft.sources ?? [] : [])] } : draft;
     const input = buildMusicInput(submitted, model.music);
     const { directory } = await files.getWorkspaceFiles().list();
     if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化，请重新操作");
@@ -858,10 +859,20 @@ async function startMusic() {
     }).catch(async error => {
       if (!await musicIdentityCurrent(identityRevision) || data.value.musicTaskId !== requestId) return;
       const task = musicTask(requestId);
-      const evidence = error && typeof error === "object" && "data" in error ? error.data : undefined;
+      const err = error && typeof error === "object"
+        ? (error as { data?: unknown; terminal?: unknown; recoveryAfter?: unknown; state?: unknown; taskId?: unknown })
+        : undefined;
+      const evidence = err?.data;
       const notCreated = !!evidence && typeof evidence === "object" && "taskNotCreated" in evidence && evidence.taskNotCreated === true && "requestId" in evidence && evidence.requestId === requestId;
-      task.state = notCreated ? "failed" : "待查询";
-      if (notCreated) data.value.musicTaskId = undefined;
+      const terminalState = err?.terminal === true && err.recoveryAfter !== true && err.taskId === requestId && (err.state === "failed" || err.state === "cancelled")
+        ? err.state
+        : undefined;
+      if (notCreated || terminalState) {
+        task.state = terminalState ?? "failed";
+        data.value.musicTaskId = undefined;
+      } else {
+        task.state = "待查询";
+      }
       task.error = error instanceof Error ? error.message : String(error);
     }).finally(() => {
       if (generationController === controller) generationController = undefined;
