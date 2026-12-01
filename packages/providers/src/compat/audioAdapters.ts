@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { musicInputForModelSchema, pairMusicModels, resolveMusicVariant } from "@coda/music";
+import { matchStemName, musicInputForModelSchema, pairMusicModels, resolveMusicVariant } from "@coda/music";
 import type { AudioRequest, CompatHttpTransport, CompatModelSpec, EndpointStyle, MediaAsset, MusicAsset, MusicRequest, MusicResult } from "./types";
 import { failure, invalid, malformed, mediaInputToDataOrUrl, resolveModelVendor, resultUrl, safeReason, taskIdSchema } from "./endpoints";
 
@@ -70,7 +70,7 @@ function musicStatus(value: unknown, expectedTaskId?: string) {
     throw failure(`上游音乐生成未成功${reason ? `：${reason}` : ""}`, 400, { upstreamTerminal: true });
   }
   if (["succeeded", "completed", "success"].includes(status)) return true;
-  if (!["queued", "pending", "processing", "in_progress", "running", "submitted", "not_start", "queueing"].includes(status)) malformed("音乐任务返回了异常状态");
+  if (!["queued", "pending", "waiting", "processing", "in_progress", "running", "submitted", "not_start", "queueing", "queuing"].includes(status)) malformed("音乐任务返回了异常状态");
   return false;
 }
 
@@ -281,13 +281,26 @@ export async function executeCompatMusic(transport: CompatHttpTransport, model: 
   const capability = resolveMusicVariant(model.music!, input.variantId);
   const params: Record<string, unknown> = { ...(capability.version ? { version: capability.version } : {}), ...(capability.routePreference ? { route_preference: capability.routePreference } : {}) };
   const names: Record<string, string> = { title: "title", style: input.op === "speech" ? "tags" : "style", lyrics: "lyrics", fullLyrics: "full_lyrics", instrumental: "instrumental", negativeTags: "negative_tags", vocalGender: "vocal_gender", styleWeight: "style_weight", weirdnessConstraint: "weirdness_constraint", audioWeight: "audio_weight", duration: "duration", continueAt: "continue_at", infillStartS: "start_s", infillEndS: "end_s", stemName: "stem_name", soundLoop: "sound_loop", soundTempo: "sound_tempo", soundKey: "sound_key", grabLyrics: "grab_lyrics", backgroundMusic: "background_music" };
-  for (const [key, name] of Object.entries(names)) if ((input as Record<string, unknown>)[key] !== undefined) params[name] = (input as Record<string, unknown>)[key];
+  for (const [key, name] of Object.entries(names)) {
+    let val = (input as Record<string, unknown>)[key];
+    if (val === undefined) continue;
+    if ((key === "infillStartS" || key === "infillEndS") && typeof val === "number" && Number.isFinite(val)) {
+      val = Math.round(val * 100) / 100;
+    } else if (key === "stemName" && typeof val === "string") {
+      val = matchStemName(val) ?? val;
+    } else if (key === "soundKey" && typeof val === "string") {
+      const trimmed = val.trim();
+      if (!trimmed || trimmed.toLowerCase() === "any") continue;
+      val = capability.soundKeys?.find(item => item.toLowerCase() === trimmed.toLowerCase()) ?? trimmed;
+    }
+    params[name] = val;
+  }
   if (input.mode) params.custom_mode = input.mode === "custom";
   if (input.variety !== undefined) params.variety = ["off", "low", "normal", "high", "max"][input.variety];
   const body: Record<string, unknown> = { model: input.modelId, action: input.op, params, ...(input.prompt === undefined ? {} : { prompt: input.prompt }) };
   if (input.sources?.length) {
     const upload = input.sources[0]!.kind === "upload";
-    const plural = input.op === "mashup" || input.op === "inspire";
+    const plural = input.op === "mashup" || input.op === "inspire" || input.op === "generate";
     const directSourcePattern = /^msrc_[0-9a-f]{32}$/;
     const isDirect = upload && input.sources.every(source => source.kind === "upload" && directSourcePattern.test(source.uploadId));
     if (isDirect) {
@@ -309,15 +322,20 @@ export async function executeCompatMusic(transport: CompatHttpTransport, model: 
       body[upload ? (plural ? "source_uploads" : "source_upload") : (plural ? "source_artifacts" : "source_artifact")] = plural ? sources : sources[0];
     }
   }
+  let rawSubmitted: unknown;
   let submitted: ReturnType<typeof musicResponseSchema.safeParse>;
   try {
-    submitted = musicResponseSchema.safeParse(await transport.json("/music/v1/tasks", false, body, request.requestId));
+    rawSubmitted = await transport.json("/music/v1/tasks", false, body, request.requestId);
+    submitted = musicResponseSchema.safeParse(rawSubmitted);
     if (!submitted.success) throw failure("音乐任务提交未返回有效的 task_id", 502);
   } catch (error) {
     if ((error as { submissionOutcome?: string })?.submissionOutcome) throw error;
     throw failure("音乐提交结果未确认", 503, { cause: error, noCharge: false, submissionOutcome: "unknown" });
   }
   await transport.reportTask?.(submitted.data.task_id);
+  if (musicStatus(submitted.data, submitted.data.task_id) && rawSubmitted && typeof rawSubmitted === "object" && "result" in rawSubmitted && (rawSubmitted as { result?: unknown }).result && typeof (rawSubmitted as { result?: unknown }).result === "object") {
+    return unifiedMusicResult(transport, submitted.data.task_id, rawSubmitted);
+  }
   return recoverCompatMusic(transport, model, { taskId: submitted.data.task_id }, false, endpointStyle);
 }
 

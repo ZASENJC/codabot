@@ -3,7 +3,7 @@
 //! `packages/providers/src/compat/{imageAdapters,videoAdapters,audioAdapters,endpoints}.ts`。
 #![allow(non_snake_case, non_upper_case_globals)]
 use super::{
-    musicCatalog::{resolveMusicVariant, validateMusicInputForModel},
+    musicCatalog::{matchStemName, resolveMusicVariant, validateMusicInputForModel},
     storage::{MediaFailure, RawMediaAsset, maxMediaSize},
     validation::resolveModelVendor,
     videoChannels::{
@@ -1576,7 +1576,16 @@ fn parseMusicStatus(raw: &Value, expectedTaskId: Option<&str>) -> Result<(String
     }
     if !matches!(
         status.as_str(),
-        "queued" | "pending" | "processing" | "in_progress" | "running" | "submitted" | "not_start" | "queueing"
+        "queued"
+            | "pending"
+            | "waiting"
+            | "processing"
+            | "in_progress"
+            | "running"
+            | "submitted"
+            | "not_start"
+            | "queueing"
+            | "queuing"
     ) {
         return Err(MediaFailure::badGateway("音乐任务返回了异常状态"));
     }
@@ -2239,7 +2248,34 @@ pub async fn executeCompatMusic(
         ("backgroundMusic", "background_music"),
     ] {
         if let Some(v) = input.get(src) {
-            params.insert(dst.into(), v.clone());
+            if matches!(src, "infillStartS" | "infillEndS")
+                && let Some(n) = v.as_f64()
+                && n.is_finite()
+            {
+                params.insert(dst.into(), json!((n * 100.0).round() / 100.0));
+            } else if src == "stemName"
+                && let Some(s) = v.as_str()
+                && let Some(canonical) = matchStemName(s)
+            {
+                params.insert(dst.into(), json!(canonical));
+            } else if src == "soundKey"
+                && let Some(s) = v.as_str()
+            {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("any") {
+                    let canonical = capability["soundKeys"]
+                        .as_array()
+                        .and_then(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .find(|k| k.eq_ignore_ascii_case(trimmed))
+                        })
+                        .unwrap_or(trimmed);
+                    params.insert(dst.into(), json!(canonical));
+                }
+            } else {
+                params.insert(dst.into(), v.clone());
+            }
         }
     }
     if let Some(mode) = input["mode"].as_str() {
@@ -2279,7 +2315,7 @@ pub async fn executeCompatMusic(
             }
             sourceIds.push(id.to_owned());
         }
-        if matches!(op, "mashup" | "inspire") {
+        if matches!(op, "mashup" | "inspire" | "generate") {
             let refs: Vec<Value> = sourceIds
                 .into_iter()
                 .map(|id| json!({ "source_id": id }))
@@ -2289,12 +2325,13 @@ pub async fn executeCompatMusic(
             body.insert("direct_source".into(), json!({ "source_id": sourceIds[0] }));
         }
     }
-    let submitted = match transport
+    let (submitted, immediateRaw) = match transport
         .json("/music/v1/tasks", false, Some(Value::Object(body)), Some(requestId))
         .await
     {
         Ok(raw) => match parseMusicStatus(&raw, None) {
-            Ok((tid, _)) => tid,
+            Ok((tid, done)) => (tid, if done && raw.get("result").is_some_and(Value::is_object) { Some(raw) } else { None }),
+            Err(err) if err.upstreamTerminal => return Err(err),
             Err(_) => {
                 let mut f = MediaFailure::badGateway("音乐任务提交未返回有效的 task_id");
                 f.submissionOutcome = Some("unknown");
@@ -2311,6 +2348,9 @@ pub async fn executeCompatMusic(
         }
     };
     transport.report(&submitted).await?;
+    if let Some(raw) = immediateRaw {
+        return unifiedMusicResult(transport, &submitted, &raw).await;
+    }
     recoverCompatMusic(transport, model, MusicRecoverId::TaskId(&submitted), endpointStyle).await
 }
 

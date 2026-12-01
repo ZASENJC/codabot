@@ -149,6 +149,88 @@ pub fn action(name: &str) -> Option<&'static str> {
     }
 }
 
+/// 音乐操作的客户友好分类与名称，与 `packages/music/src/operations.ts` 保持一致。
+fn musicOpMeta(op: &str) -> Option<(&'static str, &'static str)> {
+    match op {
+        "generate" => Some(("音乐与音频创作", "歌曲创作")),
+        "sounds" => Some(("音乐与音频创作", "音效采样")),
+        "speech" => Some(("音乐与音频创作", "自然语音")),
+        "lyrics" => Some(("词曲辅助", "自动写歌词")),
+        "boost_style" => Some(("词曲辅助", "优化风格")),
+        "cover" => Some(("改编与续写", "翻唱改编")),
+        "extend" => Some(("改编与续写", "音乐续写")),
+        "add_vocals" => Some(("改编与续写", "添加人声")),
+        "add_instrumental" => Some(("改编与续写", "添加伴奏")),
+        "mashup" => Some(("改编与续写", "双曲混搭")),
+        "replace_section" => Some(("改编与续写", "片段替换")),
+        "inspire" => Some(("改编与续写", "参考创作")),
+        "vocal_separation" => Some(("人声与分轨", "人声分离")),
+        "stem_separation" => Some(("人声与分轨", "全部分轨")),
+        "stem_extract" => Some(("人声与分轨", "提取指定乐器")),
+        _ => None,
+    }
+}
+
+fn musicOp(params: &Value) -> Option<&str> {
+    params
+        .get("input")
+        .and_then(|input| input.get("op"))
+        .and_then(Value::as_str)
+        .filter(|op| !op.is_empty())
+}
+
+fn musicOpSupported(model: &Value, op: &str) -> bool {
+    let Some(operations) = model
+        .get("music")
+        .and_then(|music| music.get("operations"))
+        .and_then(Value::as_array)
+    else {
+        return true;
+    };
+    operations.iter().any(|item| item.as_str() == Some(op))
+}
+
+fn musicVersionTierShort(modelId: &str) -> Option<&'static str> {
+    let upstream = modelId
+        .strip_prefix("custom:")
+        .and_then(|rest| rest.split_once(':').map(|(_, tail)| tail))
+        .unwrap_or(modelId);
+    let lower = upstream.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("music-v6")
+        .or_else(|| lower.strip_prefix("suno-v6"))?;
+    if rest.is_empty() || rest.starts_with('-') {
+        if rest.starts_with("-mini") && rest[5..].chars().next().is_none_or(|c| c == '-') {
+            return Some("轻量快速");
+        }
+        if rest.starts_with("-wild") && rest[5..].chars().next().is_none_or(|c| c == '-') {
+            return Some("创意实验");
+        }
+        return Some("标准版");
+    }
+    if let Some(tail) = rest.strip_prefix("mini") {
+        if tail.is_empty() || tail.starts_with('-') {
+            return Some("轻量快速");
+        }
+    }
+    if let Some(tail) = rest.strip_prefix("wild") {
+        if tail.is_empty() || tail.starts_with('-') {
+            return Some("创意实验");
+        }
+    }
+    None
+}
+
+/// 本轮已选模型缓存键：音乐按操作类型区分，避免歌曲创作与人声分离互相跳过选卡。
+pub fn chosenKey(name: &str, params: &Value) -> String {
+    if name == "generateMusic" {
+        if let Some(op) = musicOp(params) {
+            return format!("generateMusic:{op}");
+        }
+    }
+    name.to_string()
+}
+
 /// requestedModelId：音乐的模型在 input 里，其他生成工具在顶层。
 pub fn requested(name: &str, params: &Value) -> Option<String> {
     let id = if name == "generateMusic" {
@@ -468,11 +550,10 @@ fn specsFor(tool: &str, model: &Value, params: &Obj) -> Vec<Spec> {
         }
         "generateMusic" => {
             let input = spread(get(params, "input"));
-            let variants = list(nullish(
-                nullish(model.get("music")).and_then(|music| music.get("variants")),
-            ))
-            .cloned()
-            .unwrap_or_default();
+            let music = nullish(model.get("music"));
+            let variants = list(nullish(music.and_then(|music| music.get("variants"))))
+                .cloned()
+                .unwrap_or_default();
             let values = variants
                 .iter()
                 .map(|variant| variant.get("id").cloned())
@@ -484,9 +565,176 @@ fn specsFor(tool: &str, model: &Value, params: &Obj) -> Vec<Spec> {
                     .and_then(|variant| nullish(variant.get("label")));
                 found.map_or_else(|| jsString(value), |label| jsString(Some(label)))
             };
-            listSpec("variantId", "档位", &input, Some(values), label)
+            let mut specs: Vec<Spec> = listSpec("variantId", "档位", &input, Some(values), label)
                 .into_iter()
-                .collect()
+                .collect();
+            let supported = list(nullish(music.and_then(|m| m.get("supportedParams"))));
+            let hasParam = |key: &str| {
+                supported.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(key)))
+            };
+            let op = get(&input, "op").and_then(Value::as_str).unwrap_or_default();
+            let mode = get(&input, "mode").and_then(Value::as_str);
+            let sourcesMax = music
+                .and_then(|m| m.get("sources"))
+                .and_then(|s| s.get("max"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let customOnly = music
+                .and_then(|m| m.get("customOnly"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let instrumentalOnly = music
+                .and_then(|m| m.get("instrumentalOnly"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let currentInstrumental = get(&input, "instrumental").and_then(Value::as_bool);
+            let hasLyrics = get(&input, "lyrics")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+
+            if hasParam("instrumental")
+                && !instrumentalOnly
+                && matches!(op, "generate" | "cover" | "extend" | "mashup" | "inspire")
+            {
+                let canVocal = op != "generate"
+                    || mode == Some("simple")
+                    || sourcesMax > 0
+                    || hasLyrics
+                    || currentInstrumental != Some(true);
+                if canVocal {
+                    let choices = if op == "cover" {
+                        vec![
+                            Choice {
+                                label: "带人声".into(),
+                                value: vec![("instrumental".into(), Some(Value::Bool(false)))],
+                            },
+                            Choice {
+                                label: "纯音乐".into(),
+                                value: vec![("instrumental".into(), Some(Value::Bool(true)))],
+                            },
+                        ]
+                    } else {
+                        vec![
+                            Choice {
+                                label: unset.into(),
+                                value: vec![("instrumental".into(), None)],
+                            },
+                            Choice {
+                                label: "带人声".into(),
+                                value: vec![("instrumental".into(), Some(Value::Bool(false)))],
+                            },
+                            Choice {
+                                label: "纯音乐".into(),
+                                value: vec![("instrumental".into(), Some(Value::Bool(true)))],
+                            },
+                        ]
+                    };
+                    let current = match currentInstrumental {
+                        Some(true) => "纯音乐",
+                        Some(false) => "带人声",
+                        None if op == "cover" => "带人声",
+                        None => unset,
+                    }
+                    .into();
+                    specs.push(Spec {
+                        field: "instrumental",
+                        title: "人声",
+                        choices,
+                        current,
+                    });
+                }
+            }
+            if hasParam("vocalGender")
+                && !customOnly
+                && !instrumentalOnly
+                && currentInstrumental != Some(true)
+                && !(op == "generate" && mode == Some("simple") && sourcesMax > 0)
+                && !(op == "speech" && mode == Some("simple"))
+            {
+                let choices = vec![
+                    Choice {
+                        label: unset.into(),
+                        value: vec![("vocalGender".into(), None)],
+                    },
+                    Choice {
+                        label: "女声".into(),
+                        value: vec![("vocalGender".into(), Some(Value::String("f".into())))],
+                    },
+                    Choice {
+                        label: "男声".into(),
+                        value: vec![("vocalGender".into(), Some(Value::String("m".into())))],
+                    },
+                ];
+                let current = match get(&input, "vocalGender").and_then(Value::as_str) {
+                    Some("f") => "女声",
+                    Some("m") => "男声",
+                    _ => unset,
+                }
+                .into();
+                specs.push(Spec {
+                    field: "vocalGender",
+                    title: "人声性别",
+                    choices,
+                    current,
+                });
+            }
+            if op == "speech" && mode != Some("simple") && hasParam("backgroundMusic") {
+                let choices = vec![
+                    Choice {
+                        label: unset.into(),
+                        value: vec![("backgroundMusic".into(), None)],
+                    },
+                    Choice {
+                        label: "带背景音乐".into(),
+                        value: vec![("backgroundMusic".into(), Some(Value::Bool(true)))],
+                    },
+                    Choice {
+                        label: "纯人声".into(),
+                        value: vec![("backgroundMusic".into(), Some(Value::Bool(false)))],
+                    },
+                ];
+                let current = match get(&input, "backgroundMusic").and_then(Value::as_bool) {
+                    Some(true) => "带背景音乐",
+                    Some(false) => "纯人声",
+                    None => unset,
+                }
+                .into();
+                specs.push(Spec {
+                    field: "backgroundMusic",
+                    title: "背景音乐",
+                    choices,
+                    current,
+                });
+            }
+            if op == "sounds" && hasParam("soundLoop") {
+                let choices = vec![
+                    Choice {
+                        label: unset.into(),
+                        value: vec![("soundLoop".into(), None)],
+                    },
+                    Choice {
+                        label: "单次音效".into(),
+                        value: vec![("soundLoop".into(), Some(Value::Bool(false)))],
+                    },
+                    Choice {
+                        label: "循环乐段".into(),
+                        value: vec![("soundLoop".into(), Some(Value::Bool(true)))],
+                    },
+                ];
+                let current = match get(&input, "soundLoop").and_then(Value::as_bool) {
+                    Some(false) => "单次音效",
+                    Some(true) => "循环乐段",
+                    None => unset,
+                }
+                .into();
+                specs.push(Spec {
+                    field: "soundLoop",
+                    title: "循环方式",
+                    choices,
+                    current,
+                });
+            }
+            specs
         }
         _ => Vec::new(),
     }
@@ -578,6 +826,31 @@ fn applyMediaParams(
                 drop(&mut target, &key);
             }
         }
+        let op = get(&target, "op")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if get(&target, "instrumental") == Some(&Value::Bool(true)) {
+            drop(&mut target, "lyrics");
+            drop(&mut target, "vocalGender");
+            if op == "generate" {
+                drop(&mut target, "audioWeight");
+            }
+        }
+        let sourcesMax = model
+            .get("music")
+            .and_then(|m| m.get("sources"))
+            .and_then(|s| s.get("max"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if op == "generate"
+            && get(&target, "mode").and_then(Value::as_str) == Some("simple")
+            && sourcesMax > 0
+        {
+            for key in ["vocalGender", "duration", "soundTempo"] {
+                drop(&mut target, key);
+            }
+        }
     }
     if !dropped.is_empty() {
         summary.push(format!("去掉该模型不支持的 {}", dropped.join("、")));
@@ -604,7 +877,9 @@ struct ModelOption {
 
 pub struct MediaChoices {
     name: String,
-    action: &'static str,
+    action: String,
+    questionText: String,
+    title: &'static str,
     params: Value,
     requested: Option<String>,
     options: Vec<ModelOption>,
@@ -622,14 +897,15 @@ pub struct MediaPick {
 
 impl MediaChoices {
     /// models 为宿主 listMediaModels 返回的目录（受信）；无候选时 Ok(None)。
-    /// 这类生成能用的模型：音乐看 music 能力，其他按媒体类型（配音音效不列音乐模型），视频还要声明这次的生成方式；Agent 原本选的排第一。
+    /// 这类生成能用的模型：音乐按本次操作筛选 music 能力，其他按媒体类型（配音音效不列音乐模型），视频还要声明这次的生成方式；Agent 原本选的排第一。
     pub fn new(name: &str, params: &Value, models: &[Value]) -> Result<Option<Self>> {
-        let Some(action) = action(name) else {
+        let Some(baseAction) = action(name) else {
             return Ok(None);
         };
         let requested = requested(name, params);
         let wanted = requested.clone().map(Value::String);
         let args = spread(Some(params));
+        let op = (name == "generateMusic").then(|| musicOp(params)).flatten();
         let mediaType = match name {
             "generateImage" => "image",
             "generateVideo" => "video",
@@ -640,7 +916,9 @@ impl MediaChoices {
             .iter()
             .filter(|model| {
                 if name == "generateMusic" {
-                    return truthy(model.get("music"));
+                    return truthy(model.get("music"))
+                        && (isRequested(model)
+                            || op.is_none_or(|targetOp| musicOpSupported(model, targetOp)));
                 }
                 model.get("type").and_then(Value::as_str) == Some(mediaType)
                     && (!truthy(model.get("music")) || isRequested(model))
@@ -650,21 +928,34 @@ impl MediaChoices {
             })
             .collect();
         candidates.sort_by_key(|model| !isRequested(model));
-        // 选项只写模型名；重名时才补供应商，再重名补模型 ID（回答按名称对回模型，必须唯一）。
+        // 选项只写模型名（音乐 V6 系列补充档位简标）；重名时补供应商，再重名补模型 ID（回答按名称对回模型，必须唯一）。
+        let baseLabels: Vec<String> = candidates
+            .iter()
+            .map(|model| {
+                let raw = jsString(model.get("label"));
+                let modelId = jsString(model.get("modelId"));
+                if name == "generateMusic" {
+                    if let Some(tier) = musicVersionTierShort(&modelId) {
+                        if !raw.contains(tier) {
+                            return format!("{raw} · {tier}");
+                        }
+                    }
+                }
+                raw
+            })
+            .collect();
         let mut labels: Vec<String> = Vec::new();
         let options = candidates
             .iter()
-            .map(|model| {
-                let name = model.get("label");
-                let count = candidates
-                    .iter()
-                    .filter(|other| strictEq(other.get("label"), name))
-                    .count();
+            .enumerate()
+            .map(|(index, model)| {
+                let base = &baseLabels[index];
+                let count = baseLabels.iter().filter(|other| *other == base).count();
                 let provider = model.get("providerLabel");
                 let mut label = if count > 1 && truthy(provider) {
-                    format!("{} · {}", jsString(name), jsString(provider))
+                    format!("{base} · {}", jsString(provider))
                 } else {
-                    jsString(name)
+                    base.clone()
                 };
                 let modelId = jsString(model.get("modelId"));
                 if labels.contains(&label) {
@@ -681,16 +972,30 @@ impl MediaChoices {
         if options.is_empty() {
             return Ok(None);
         }
+        let (title, actionLabel, questionText) = match op.and_then(musicOpMeta) {
+            Some((category, opLabel)) => (
+                "选择音乐模型",
+                opLabel.to_string(),
+                format!("用哪个模型进行「{category} · {opLabel}」？"),
+            ),
+            None => (
+                "选择模型",
+                baseAction.to_string(),
+                format!("用哪个模型{baseAction}？"),
+            ),
+        };
         Ok(Some(Self {
             name: name.into(),
-            action,
+            action: actionLabel,
+            questionText,
+            title,
             params: params.clone(),
             requested,
             options,
         }))
     }
 
-    /// 卡片请求体：{title:"选择模型", question, options, modelChoice:true, modelParams?}
+    /// 卡片请求体：{title, question, options, modelChoice:true, modelParams?}
     /// 每个模型的参数选项按换上该模型后的参数计算，卡上切换模型时直接显示新模型可用的参数。
     pub fn card(&self) -> Value {
         let mut modelParams: Obj = Vec::new();
@@ -705,11 +1010,8 @@ impl MediaChoices {
             }
         }
         let mut card = Map::new();
-        card.insert("title".into(), "选择模型".into());
-        card.insert(
-            "question".into(),
-            format!("用哪个模型{}？", self.action).into(),
-        );
+        card.insert("title".into(), self.title.into());
+        card.insert("question".into(), self.questionText.clone().into());
         card.insert(
             "options".into(),
             self.options
@@ -788,4 +1090,105 @@ pub fn failureText(note: &str, message: &str, modelId: &str, taskNotCreated: boo
         String::new()
     };
     format!("{note}，但{message}{retry}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sampleMusicModels() -> Vec<Value> {
+        vec![
+            json!({
+                "modelId": "music-v6-generate-3",
+                "label": "Suno V6 歌曲",
+                "type": "audio",
+                "music": {
+                    "operations": ["generate"],
+                    "supportedParams": ["title", "style", "lyrics", "instrumental", "vocalGender", "audioWeight"],
+                    "sources": { "min": 0, "max": 5, "upload": true, "work": false }
+                }
+            }),
+            json!({
+                "modelId": "music-v6mini-generate-3",
+                "label": "Suno V6 Mini 歌曲",
+                "type": "audio",
+                "music": {
+                    "operations": ["generate"],
+                    "supportedParams": ["title", "style", "lyrics", "instrumental", "vocalGender"],
+                    "sources": { "min": 0, "max": 5, "upload": true, "work": false }
+                }
+            }),
+            json!({
+                "modelId": "music-vocal-separation-3",
+                "label": "Suno 人声分离",
+                "type": "audio",
+                "music": {
+                    "operations": ["vocal_separation"],
+                    "supportedParams": [],
+                    "sources": { "min": 1, "max": 1, "upload": true, "work": false }
+                }
+            }),
+        ]
+    }
+
+    #[test]
+    fn musicChoicesFilterByOperationAndStripIncompatibleOnInstrumental() {
+        let models = sampleMusicModels();
+        let params = json!({
+            "input": {
+                "op": "generate",
+                "modelId": "music-v6-generate-3",
+                "mode": "custom",
+                "title": "夜航",
+                "style": "synthwave",
+                "lyrics": "[Verse]\nhello",
+                "vocalGender": "f",
+                "audioWeight": 0.5
+            }
+        });
+        let choices = MediaChoices::new("generateMusic", &params, &models)
+            .expect("choices")
+            .expect("some");
+        let card = choices.card();
+        assert_eq!(card["title"], "选择音乐模型");
+        assert_eq!(card["question"], "用哪个模型进行「音乐与音频创作 · 歌曲创作」？");
+        let options = card["options"].as_array().expect("options");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0], "Suno V6 歌曲 · 标准版");
+        assert_eq!(options[1], "Suno V6 Mini 歌曲 · 轻量快速");
+
+        let pick = choices
+            .pick(&json!({
+                "answer": "Suno V6 Mini 歌曲 · 轻量快速",
+                "values": {
+                    "instrumental": "纯音乐",
+                    "vocalGender": "女声"
+                }
+            }))
+            .expect("pick");
+        assert_eq!(pick.modelId, "music-v6mini-generate-3");
+        let input = &pick.params["input"];
+        assert_eq!(input["instrumental"], true);
+        assert!(input.get("lyrics").is_none());
+        assert!(input.get("vocalGender").is_none());
+        assert!(input.get("audioWeight").is_none());
+    }
+
+    #[test]
+    fn musicChoicesStemCategoryAndChosenKey() {
+        let models = sampleMusicModels();
+        let params = json!({
+            "input": {
+                "op": "vocal_separation",
+                "modelId": "music-vocal-separation-3"
+            }
+        });
+        assert_eq!(chosenKey("generateMusic", &params), "generateMusic:vocal_separation");
+        let choices = MediaChoices::new("generateMusic", &params, &models)
+            .expect("choices")
+            .expect("some");
+        let card = choices.card();
+        assert_eq!(card["question"], "用哪个模型进行「人声与分轨 · 人声分离」？");
+        assert_eq!(card["options"], json!(["Suno 人声分离"]));
+    }
 }

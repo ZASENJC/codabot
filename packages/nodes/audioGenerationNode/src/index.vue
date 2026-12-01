@@ -77,6 +77,7 @@
           </musicComposer>
         </template>
         <template v-else>
+        <p class="speechGuide">语音合成模式：输入文本直接生成朗读或拟真音效，支持导出 WAV / MP3 / PCM / OPUS；可选连线 1 段音频或画面作辅助参考。</p>
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" placeholder="描述您想要的音频效果或输入待朗读文本" expandable />
         <div class="promptFooter">
           <modelSelect
@@ -209,8 +210,8 @@ const effectiveMusicFeatures = computed(() => ({
   sourceUpload: musicFeatures.value.sourceUpload || models.value.some(item => item.music?.sources.upload === true),
 }));
 const audioTabs = computed<{ id: AudioTab; label: string }[]>(() => [
-  { id: "speech", label: "语音" },
-  ...(hasVisualReference.value ? [{ id: "vision" as const, label: "配乐" }] : [{ id: "music" as const, label: "音乐" }, { id: "template" as const, label: "模板" }]),
+  { id: "speech", label: "语音合成" },
+  ...(hasVisualReference.value ? [{ id: "vision" as const, label: "画面配乐" }] : [{ id: "music" as const, label: "音乐创作" }, { id: "template" as const, label: "模板" }]),
 ]);
 watch(hasVisualReference, connected => {
   if (busy.value || data.value.musicTaskId) return;
@@ -459,11 +460,12 @@ async function probeAudioElementDuration(src: string): Promise<number | undefine
 async function sourceUpload(file: File, requestId: string) {
   if (!file.size) throw new Error("不能上传空音频文件");
   if (file.size > maxDirectMusicSourceBytes) throw new Error("来源音频大小不能超过 20 MiB");
+  const opMaxSeconds = data.value.musicDraft.op === "cover" || data.value.musicDraft.op === "extend" ? 480 : maxDirectMusicSourceSeconds;
   const objectUrl = URL.createObjectURL(file);
   try {
     const seconds = await probeAudioElementDuration(objectUrl);
-    if (seconds !== undefined && seconds > maxDirectMusicSourceSeconds) {
-      throw new Error("来源音频时长不能超过 600 秒（10 分钟）");
+    if (seconds !== undefined && seconds > opMaxSeconds) {
+      throw new Error(opMaxSeconds === 480 ? "翻唱和续写的来源音频时长不能超过 8 分钟（480 秒）" : "来源音频时长不能超过 600 秒（10 分钟）");
     }
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -486,9 +488,10 @@ async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: num
   const directory = currentWorkspaceDirectory();
   if (!directory || !nodeAiHost) throw new Error("请先选择工作目录");
   if (connectedAudioUrl.value) {
+    const opMaxSeconds = op === "cover" || op === "extend" ? 480 : maxDirectMusicSourceSeconds;
     const seconds = await probeAudioElementDuration(connectedAudioUrl.value);
-    if (seconds !== undefined && seconds > maxDirectMusicSourceSeconds) {
-      throw new Error("连线音频时长超过 600 秒（10 分钟）上限，请先剪辑后再提交");
+    if (seconds !== undefined && seconds > opMaxSeconds) {
+      throw new Error(opMaxSeconds === 480 ? "翻唱和续写的连线音频时长超过 8 分钟（480 秒）上限，请先剪辑后再提交" : "连线音频时长超过 600 秒（10 分钟）上限，请先剪辑后再提交");
     }
   }
   await nodeAiHost.prepare(directory);
@@ -826,7 +829,7 @@ async function startMusic() {
     const category = musicOperations.find(item => item.op === draft.op)?.category;
     const needsAudio = audioTab.value !== "template" && (category === "remix" || category === "stem");
     const sourceAudio = needsAudio ? connectedAudio.value : undefined;
-    if (needsAudio && !sourceAudio) throw new Error(`请先将音频上传到工作区，并连线到此卡片后再使用${category === "stem" ? "分轨提取" : "改编续写"}`);
+    if (needsAudio && !sourceAudio) throw new Error(`请先将音频上传到工作区，并连线到此卡片后再使用「${category === "stem" ? "人声与分轨" : "改编与续写"}」`);
     if (data.value.sifengDraft.enabled && draft.sources?.length) {
       const base = models.value.find(item => item.modelId === sifengGenerateModelId.value)?.music;
       if (!base || !pairMusicModels(base, model.music)) throw new Error("没有同家族的司凤翻唱模型，请选择匹配模型");
@@ -834,10 +837,14 @@ async function startMusic() {
     refreshMusicIdentity();
     const identityRevision = await captureMusicIdentity();
     if (effectiveVideoDuration.value && draft.duration === undefined) draft.duration = clampMusicDuration(effectiveVideoDuration.value, model.music);
-    const missing = draft.mode === "custom" ? !draft.style?.trim() || !draft.title?.trim() : !draft.prompt?.trim();
+    const missing = draft.mode === "custom"
+      ? !draft.style?.trim() || (model.music.sources.max === 0 && !draft.title?.trim())
+      : model.music.sources.max > 0
+        ? (!draft.style?.trim() && !draft.lyrics?.trim() && !draft.sources?.length)
+        : !draft.prompt?.trim();
     if (hasVisualReference.value && draft.op === "generate" && (currentVisionKey.value !== data.value.lastVisionKey || missing)) await analyzeVisualForMusic(undefined, true);
     if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化，请重新操作");
-    const submitted = sourceAudio ? { ...draft, sources: [await uploadConnectedAudio(sourceAudio, identityRevision, draft.op), ...(draft.op === "mashup" ? draft.sources ?? [] : [])] } : draft;
+    const submitted = sourceAudio ? { ...draft, sources: [await uploadConnectedAudio(sourceAudio, identityRevision, draft.op), ...(draft.op === "mashup" || draft.op === "inspire" ? draft.sources ?? [] : [])] } : draft;
     const input = buildMusicInput(submitted, model.music);
     const { directory } = await files.getWorkspaceFiles().list();
     if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化，请重新操作");
@@ -1264,6 +1271,16 @@ nodeTools.register({
     align-items: center;
     gap: 10px;
     margin-bottom: 12px;
+  }
+
+  .speechGuide {
+    margin: 0 0 10px;
+    padding: 7px 10px;
+    border-radius: var(--uiRadiusSm, 8px);
+    background: var(--uiFillSubtle, var(--el-fill-color-light));
+    color: var(--uiTextSecondary, var(--el-text-color-secondary));
+    font-size: 12px;
+    line-height: 1.5;
   }
 
   .audioModes {

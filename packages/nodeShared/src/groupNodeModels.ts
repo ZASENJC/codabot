@@ -1,3 +1,4 @@
+import { getMusicOperationMeta, resolveMusicVersionTier, type MusicModelCapabilities } from "@coda/music";
 import { buildModelPricingRows, readNodeModelId, type NodeModelPricing } from "@coda/nodes-scaffold/nodeAi";
 
 export { readNodeModelId, type NodeModelPricing };
@@ -21,6 +22,7 @@ export type SelectableModelItem = {
   durationResolutionMap?: readonly { duration: readonly number[]; resolution: readonly string[] }[];
   audio?: boolean | "optional";
   voices?: readonly { title: string; voice: string }[];
+  music?: MusicModelCapabilities;
   category?: string;
   categoryOrder?: number;
   group?: string;
@@ -51,6 +53,21 @@ export function buildModelCapabilityLines(model: SelectableModelItem): string[] 
     const lines: string[] = [];
     if (typeof model.maxReferences === "number") lines.push(model.maxReferences > 0 ? `支持最多 ${model.maxReferences} 张参考图` : "不支持参考图");
     if (model.supportsMask === true) lines.push("支持局部重绘");
+    return lines;
+  }
+  if (model.type === "audio" && model.music) {
+    const lines: string[] = [];
+    const tier = resolveMusicVersionTier(model.modelId);
+    if (tier) lines.push(tier.description);
+    if (model.music.sources.min > 0) {
+      const range = model.music.sources.min === model.music.sources.max
+        ? `${model.music.sources.min}`
+        : `${model.music.sources.min}–${model.music.sources.max}`;
+      lines.push(`需提供 ${range} 段音频作为输入`);
+    } else if (model.music.sources.max > 0 && model.music.sources.upload) {
+      lines.push(`支持上传最多 ${model.music.sources.max} 段参考音频`);
+    }
+    if (model.music.instrumentalOnly) lines.push("仅生成纯音乐");
     return lines;
   }
   if (model.type !== "video" || !Array.isArray(model.mode)) return [];
@@ -116,8 +133,28 @@ export function buildModelTooltipDetail(model: SelectableModelItem): ModelToolti
       specs.push({ label: "视频规格", value: text });
     }
   } else if (type === "audio") {
-    if (model.protocol === "newApiMusicAsync") badges.push("音乐生成");
-    else if (model.protocol === "openaiSpeech") badges.push("语音合成");
+    if (model.music) {
+      const categories = new Set<string>();
+      const opLabels: string[] = [];
+      for (const op of model.music.operations) {
+        const meta = getMusicOperationMeta(op);
+        if (meta) {
+          categories.add(meta.categoryLabel);
+          if (!opLabels.includes(meta.label)) opLabels.push(meta.label);
+        }
+      }
+      for (const category of categories) badges.push(category);
+      if (!categories.size) badges.push("音乐生成");
+      const tier = resolveMusicVersionTier(model.modelId);
+      if (tier) badges.push(tier.label);
+      if (opLabels.length) specs.push({ label: "支持功能", value: opLabels.join("、") });
+      if (model.music.durationMax) specs.push({ label: "最长时长", value: `${model.music.durationMax} 秒` });
+      if (model.music.variants?.length) specs.push({ label: "可用版本", value: model.music.variants.map(item => item.label).join(" / ") });
+    } else if (model.protocol === "newApiMusicAsync") {
+      badges.push("音乐生成");
+    } else if (model.protocol === "openaiSpeech") {
+      badges.push("语音合成");
+    }
     if (model.voices?.length) specs.push({ label: "可选音色", value: model.voices.map(item => item.title).join("、") });
   }
 

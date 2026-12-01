@@ -16,10 +16,11 @@ export function selectVisionModelId(models: readonly { modelId: string }[], pref
   return gemini.find(item => item.modelId === defaultVisionModelId)?.modelId ?? gemini[0]?.modelId ?? "";
 }
 
-export function clampMusicDuration(durationSeconds: number | undefined, model?: Pick<MusicModelCapabilities, "durationMax" | "durationInteger" | "customOnly">): number | undefined {
+export function clampMusicDuration(durationSeconds: number | undefined, model?: Pick<MusicModelCapabilities, "durationMax" | "durationInteger" | "customOnly" | "modelFamily">): number | undefined {
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return undefined;
-  const max = Math.max(1, Math.floor(model?.durationMax ?? 360));
-  return Math.max(1, Math.min(max, Math.round(durationSeconds)));
+  const min = model?.modelFamily === "suno" ? 10 : 1;
+  const max = Math.max(min, Math.floor(model?.durationMax ?? 360));
+  return Math.max(min, Math.min(max, Math.round(durationSeconds)));
 }
 
 export function buildVisionMusicPrompt(options: { durationSeconds?: number; userHint?: string; instrumental?: boolean; mode?: "simple" | "custom"; modelFamily?: string }): { systemPrompt: string; prompt: string } {
@@ -54,7 +55,7 @@ export function parseVisionMusicResponse(text: string): VisionMusicAnalysis {
 export function applyVisionToMusicDraft(draft: MusicDraft, analysis: VisionMusicAnalysis, model: MusicModelCapabilities, durationSeconds?: number): MusicDraft {
   draft.op = "generate";
   draft.modelId = model.modelId;
-  const custom = model.customOnly || model.simpleMode === false || draft.mode === "custom";
+  const custom = model.customOnly || model.simpleMode === false || draft.mode === "custom" || (model.sources.max > 0 && draft.mode !== "simple");
   draft.mode = custom ? "custom" : "simple";
   const instrumental = model.instrumentalOnly ? true : (draft.instrumental ?? false);
   if (model.supportedParams.includes("instrumental")) draft.instrumental = instrumental;
@@ -67,6 +68,14 @@ export function applyVisionToMusicDraft(draft: MusicDraft, analysis: VisionMusic
     if (model.supportedParams.includes("title")) draft.title = (analysis.title || draft.title || "视频配乐").slice(0, model.titleMax ?? 80);
     if (model.supportedParams.includes("style")) draft.style = (analysis.style || analysis.prompt).slice(0, 1000);
     if (!instrumental && model.supportedParams.includes("lyrics")) draft.lyrics = (analysis.lyrics?.trim() || `[Verse]\n${analysis.prompt || analysis.style || analysis.title}`).slice(0, 5000);
+    else delete draft.lyrics;
+  } else if (model.sources.max > 0) {
+    // SunoAPI 非自定义模式要求至少填写 style / lyrics / sources 之一，且不发 title 与 duration。
+    draft.prompt = (analysis.prompt || analysis.title).slice(0, model.promptMax ?? 3000);
+    draft.style = (analysis.style || analysis.prompt || analysis.title).slice(0, 1000);
+    delete draft.title;
+    delete draft.duration;
+    if (!instrumental && analysis.lyrics?.trim()) draft.lyrics = analysis.lyrics.trim().slice(0, 5000);
     else delete draft.lyrics;
   } else {
     const combined = [analysis.prompt, analysis.style ? `风格：${analysis.style}` : ""].filter(Boolean).join("；").slice(0, model.promptMax ?? 3000);

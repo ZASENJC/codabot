@@ -19,6 +19,6 @@ export const musicFields: { key: string; label: string; kind: "text" | "boolean"
   { key: "duration", label: "时长（秒）", kind: "number", min: 1, max: 360 },
   { key: "variety", label: "多样性", kind: "number", min: 0, max: 4 },
   { key: "continueAt", label: "续写起点（秒）", kind: "number", min: 0, step: 0.1 },
-  { key: "infillStartS", label: "片段起点（秒）", kind: "number", min: 0, step: 0.1 },
-  { key: "infillEndS", label: "片段终点（秒）", kind: "number", min: 0, step: 0.1 },
+  { key: "infillStartS", label: "片段起点（秒）", kind: "number", min: 0, step: 0.01 },
+  { key: "infillEndS", label: "片段终点（秒）", kind: "number", min: 0, step: 0.01 },
 ];

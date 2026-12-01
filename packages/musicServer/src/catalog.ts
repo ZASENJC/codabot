@@ -112,7 +112,7 @@ export function createMusicCatalog(partner: Partner) {
         const limited = new Set(matches.flatMap(m => m.action.params.filter(p => p.only_routes.length > 0 && (!routePreference || !p.only_routes.includes(routePreference))).map(p => camel(p.name))));
         const params = (profile?.params ?? declaration!.supportedParams).filter(p => !limited.has(p) && (!declaration || declaration.supportedParams.includes(p)));
         const permittedOps = matches.map(m => m.op).filter((op, i, all) => all.indexOf(op) === i && musicOperations.some(o => o.op === op));
-        const bounds = permittedOps.map(op => op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [0, 0] : [1, 1]);
+        const bounds = permittedOps.map(op => profile?.maxSources !== undefined ? [0, profile.maxSources] : op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [0, 0] : [1, 1]);
         const min = Math.max(...bounds.map(b => b[0]!));
         const max = Math.min(...bounds.map(b => b[1]!));
         if (min > max) return [];
@@ -122,7 +122,9 @@ export function createMusicCatalog(partner: Partner) {
           sources: { min, max, upload: max > 0 && upload && sourceKinds.every(k => k.includes("upload")) && (profile ? true : declaration!.sources.upload), work: max > 0 && status.connected && permittedOps.every(op => workOperations.has(op)) && (profile ? true : declaration!.sources.work) },
           ...(profile?.durationMax ? { durationMax: profile.durationMax, durationInteger: true } : {}),
           ...(profile?.customOnly ? { customOnly: true } : {}), ...(profile?.instrumentalOnly ? { instrumentalOnly: true } : {}),
-          ...(profile?.simpleMode === false ? { simpleMode: false } : {}),
+          ...(profile?.simpleMode !== undefined ? { simpleMode: profile.simpleMode } : {}),
+          ...(profile?.promptMax ? { promptMax: profile.promptMax } : {}),
+          ...(profile?.titleMax ? { titleMax: profile.titleMax } : {}),
           ...(profile?.continueAt ? { continueAt: profile.continueAt } : {}),
           ...(profile?.soundKeys ? { soundKeys: params.includes("soundKey") ? profile.soundKeys : [] } : {}),
           ...(profile?.grabLyrics !== undefined ? { grabLyrics: profile.grabLyrics && params.includes("grabLyrics") } : {}),

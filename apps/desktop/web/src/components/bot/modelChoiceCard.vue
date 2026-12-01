@@ -4,6 +4,16 @@
       <icon-sparkles class="choiceIcon" :size="16" aria-hidden="true" />
       <span class="choiceText">{{ tool.question?.question }}</span>
     </div>
+    <div v-if="musicSummary" class="musicMetaBlock" aria-label="本次音乐任务概要">
+      <p class="musicGuideText">{{ musicSummary.description }}</p>
+      <div class="musicMetaRow">
+        <span class="musicCategoryBadge">{{ musicSummary.categoryLabel }}</span>
+        <span class="musicOpBadge">{{ musicSummary.opLabel }}</span>
+        <span v-for="item in musicSummary.highlights" :key="item.label" class="musicMetaChip" :title="`${item.label}：${item.value}`">
+          {{ item.label }}：{{ item.value }}
+        </span>
+      </div>
+    </div>
     <div v-if="waiting" class="choiceRow">
       <selectBox
         ref="choiceSelect"
@@ -20,16 +30,16 @@
       <!-- 所选模型目录声明的生成参数；换模型时换成新模型的选项与默认值。 -->
       <div v-for="field in paramFields" :key="`${selected}:${field.field}`" class="paramItem">
         <span class="paramTitle">{{ field.title }}</span>
-        <selectBox v-model="paramValues[field.field]" class="paramSelect" popperClass="modelChoicePopper" :disabled="submitting" :aria-label="field.title">
+        <selectBox v-model="paramValues[field.field]" class="paramSelect" popperClass="modelChoicePopper" :disabled="submitting || isParamDisabled(field.field)" :aria-label="field.title">
           <selectOption v-for="option in field.options" :key="option" :label="option" :value="option" />
         </selectBox>
       </div>
-      <actionButton variant="primary" size="medium" compactTouch :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">生成</actionButton>
+      <actionButton variant="primary" size="medium" compactTouch :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">{{ confirmLabel }}</actionButton>
       <actionButton size="medium" compactTouch :loading="cancelling" :disabled="submitting" @click="answer(true)">取消</actionButton>
     </div>
     <span v-else class="choiceState" role="status">{{ stateText }}</span>
     <details v-if="details" class="choiceDetails">
-      <summary>查看要生成的内容</summary>
+      <summary>{{ musicSummary ? "查看完整参数" : "查看要生成的内容" }}</summary>
       <pre tabindex="0" aria-label="要生成的内容">{{ details }}</pre>
     </details>
   </div>
@@ -39,6 +49,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { IconSparkles } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
+import { getMusicOperationMeta, stemLabels } from "@coda/music";
 import { useAgentScope } from "@/components/agent/scope";
 import actionButton from "@/components/ui/actionButton.vue";
 import selectBox from "@/components/ui/selectBox.vue";
@@ -62,6 +73,60 @@ const paramValues = ref<Record<string, string>>({});
 watch(paramFields, fields => {
   paramValues.value = Object.fromEntries(fields.map(field => [field.field, String(field.defaultValue ?? field.options?.[0] ?? "")]));
 }, { immediate: true });
+watch(() => paramValues.value.instrumental, value => {
+  if (value === "纯音乐" && "vocalGender" in paramValues.value) {
+    paramValues.value.vocalGender = "默认";
+  }
+});
+function isParamDisabled(field: string) {
+  return field === "vocalGender" && paramValues.value.instrumental === "纯音乐";
+}
+function truncateSummary(text: string, max = 36) {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+const musicSummary = computed(() => {
+  if (tool.name !== "generateMusic") return undefined;
+  const raw = tool.question?.toolArgs ?? tool.args;
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try { parsed = JSON.parse(raw); } catch { return undefined; }
+  }
+  const input = parsed && typeof parsed === "object" && "input" in parsed
+    ? (parsed as { input?: Record<string, unknown> }).input
+    : undefined;
+  if (!input || typeof input !== "object") return undefined;
+  const meta = getMusicOperationMeta(typeof input.op === "string" ? input.op : undefined);
+  if (!meta) return undefined;
+  const highlights: { label: string; value: string }[] = [];
+  if (typeof input.mode === "string") {
+    const modeLabel = meta.op === "speech"
+      ? (input.mode === "simple" ? "灵感模式" : "文稿模式")
+      : (input.mode === "simple" ? "灵感模式" : "自定义模式");
+    highlights.push({ label: "模式", value: modeLabel });
+  }
+  if (typeof input.title === "string" && input.title.trim()) highlights.push({ label: "名称", value: truncateSummary(input.title, 24) });
+  if (typeof input.style === "string" && input.style.trim()) highlights.push({ label: meta.op === "speech" ? "语气" : "风格", value: truncateSummary(input.style, 32) });
+  if (typeof input.prompt === "string" && input.prompt.trim()) {
+    const label = meta.op === "lyrics" ? "主题" : meta.op === "speech" ? "文稿" : "描述";
+    highlights.push({ label, value: truncateSummary(input.prompt, 36) });
+  }
+  if (typeof input.stemName === "string" && input.stemName.trim()) {
+    const stem = stemLabels[input.stemName as keyof typeof stemLabels] ?? input.stemName;
+    highlights.push({ label: "乐器", value: stem });
+  }
+  if (typeof input.duration === "number") highlights.push({ label: "时长", value: `${input.duration} 秒` });
+  if (typeof input.continueAt === "number") highlights.push({ label: "续写起点", value: `${input.continueAt} 秒` });
+  if (typeof input.infillStartS === "number" && typeof input.infillEndS === "number") {
+    highlights.push({ label: "替换区间", value: `${input.infillStartS}–${input.infillEndS} 秒` });
+  }
+  if (Array.isArray(input.sources) && input.sources.length) highlights.push({ label: "参考音频", value: `${input.sources.length} 段` });
+  return { category: meta.category, categoryLabel: meta.categoryLabel, opLabel: meta.label, description: meta.description, highlights };
+});
+const confirmLabel = computed(() => {
+  if (!musicSummary.value) return "生成";
+  return musicSummary.value.category === "stem" || musicSummary.value.category === "text" ? "开始处理" : "开始创作";
+});
 const cancelling = ref(false);
 let popperFrame = 0;
 let stopPopperTrack: (() => void) | undefined;
@@ -168,6 +233,57 @@ async function answer(cancel: boolean) {
     }
 
     .choiceText { overflow-wrap: anywhere; }
+  }
+
+  .musicMetaBlock {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+
+    .musicGuideText {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+    }
+  }
+
+  .musicMetaRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace6);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+
+    .musicCategoryBadge {
+      padding: 2px var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBrandTint);
+      color: var(--uiBrandText);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .musicOpBadge {
+      padding: 2px var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .musicMetaChip {
+      max-width: 240px;
+      padding: 2px var(--uiSpace6);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
 
   .choiceDetails {

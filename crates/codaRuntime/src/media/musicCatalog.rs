@@ -21,10 +21,13 @@ pub struct MusicProfile {
     pub op: &'static str,
     pub params: Vec<&'static str>,
     pub directSource: bool,
+    pub maxSources: Option<usize>,
     pub durationMax: Option<f64>,
     pub customOnly: bool,
     pub instrumentalOnly: bool,
     pub simpleMode: Option<bool>,
+    pub promptMax: Option<usize>,
+    pub titleMax: Option<usize>,
     pub continueAt: Option<ContinueAtRule>,
     pub soundKeys: Option<Vec<&'static str>>,
     pub grabLyrics: Option<bool>,
@@ -91,7 +94,7 @@ const musicOps: &[OperationSpec] = &[
     OperationSpec {
         op: "speech",
         required: &["prompt"],
-        optional: &["backgroundMusic", "style", "vocalGender", "variety", "title"],
+        optional: &["mode", "backgroundMusic", "style", "vocalGender", "variety", "title"],
     },
     OperationSpec {
         op: "cover",
@@ -137,12 +140,20 @@ const musicOps: &[OperationSpec] = &[
             "infillEndS",
             "fullLyrics",
         ],
-        optional: &["negativeTags"],
+        optional: &[
+            "negativeTags",
+            "vocalGender",
+            "styleWeight",
+            "weirdnessConstraint",
+            "audioWeight",
+            "variety",
+        ],
     },
     OperationSpec {
         op: "add_vocals",
-        required: &["title", "style", "negativeTags", "lyrics"],
+        required: &["title", "style", "negativeTags"],
         optional: &[
+            "lyrics",
             "duration",
             "styleWeight",
             "weirdnessConstraint",
@@ -155,6 +166,7 @@ const musicOps: &[OperationSpec] = &[
         op: "add_instrumental",
         required: &["title", "style", "negativeTags"],
         optional: &[
+            "lyrics",
             "duration",
             "styleWeight",
             "weirdnessConstraint",
@@ -165,8 +177,10 @@ const musicOps: &[OperationSpec] = &[
     },
     OperationSpec {
         op: "mashup",
-        required: &["title", "style"],
+        required: &[],
         optional: &[
+            "title",
+            "style",
             "instrumental",
             "lyrics",
             "negativeTags",
@@ -259,7 +273,7 @@ fn findOpSpec(op: &str) -> Option<&'static OperationSpec> {
 
 fn makeSunoProfile(op: &'static str, plugin: &str) -> MusicProfile {
     let spec = findOpSpec(op).expect("known music op");
-    let params = spec
+    let params: Vec<&'static str> = spec
         .required
         .iter()
         .chain(spec.optional.iter())
@@ -268,6 +282,23 @@ fn makeSunoProfile(op: &'static str, plugin: &str) -> MusicProfile {
             p != "mode"
                 && !(p == "soundTempo" && op == "generate")
                 && !(p == "grabLyrics" && plugin == "ttapi")
+                && !(p == "duration"
+                    && ((plugin == "sunoapi"
+                        && matches!(op, "extend" | "add_vocals" | "add_instrumental"))
+                        || (plugin == "kie" && matches!(op, "add_vocals" | "add_instrumental"))))
+                && !(matches!(p, "negativeTags" | "instrumental")
+                    && plugin == "sunoapi"
+                    && op == "mashup")
+                && !(p == "lyrics" && plugin != "sunoapi" && op == "add_instrumental")
+                && !(matches!(
+                    p,
+                    "vocalGender"
+                        | "styleWeight"
+                        | "weirdnessConstraint"
+                        | "audioWeight"
+                        | "variety"
+                ) && plugin != "sunoapi"
+                    && op == "replace_section")
         })
         .collect();
     let keys = if op == "sounds" {
@@ -283,28 +314,43 @@ fn makeSunoProfile(op: &'static str, plugin: &str) -> MusicProfile {
     } else {
         None
     };
-    let directSource = matches!(
-        op,
-        "cover"
-            | "extend"
-            | "replace_section"
-            | "add_vocals"
-            | "add_instrumental"
-            | "mashup"
-            | "inspire"
-            | "vocal_separation"
-            | "stem_separation"
-            | "stem_extract"
-    );
+    let isSunoGenerate = plugin == "sunoapi" && op == "generate";
+    let directSource = isSunoGenerate
+        || matches!(
+            op,
+            "cover"
+                | "extend"
+                | "replace_section"
+                | "add_vocals"
+                | "add_instrumental"
+                | "mashup"
+                | "inspire"
+                | "vocal_separation"
+                | "stem_separation"
+                | "stem_extract"
+        );
+    let durationMax = params.contains(&"duration").then_some(360.0);
+    let simpleMode = if plugin == "kie" && op == "generate" {
+        Some(false)
+    } else if plugin == "ttapi" && op == "speech" {
+        Some(false)
+    } else if plugin == "sunoapi" && op == "speech" {
+        Some(true)
+    } else {
+        None
+    };
     MusicProfile {
         family: "suno",
         op,
         params,
         directSource,
-        durationMax: None,
+        maxSources: isSunoGenerate.then_some(5),
+        durationMax,
         customOnly: false,
         instrumentalOnly: false,
-        simpleMode: (plugin == "kie" && op == "generate").then_some(false),
+        simpleMode,
+        promptMax: (plugin == "sunoapi" && op == "lyrics").then_some(200),
+        titleMax: (plugin == "sunoapi" && op == "extend").then_some(100),
         continueAt: (plugin == "ttapi" && op == "extend").then_some(ContinueAtRule {
             required: true,
             min: 1.0,
@@ -365,10 +411,13 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
             op,
             params,
             directSource: id == "music-qw-cover",
+            maxSources: None,
             durationMax,
             customOnly: false,
             instrumentalOnly: false,
             simpleMode: None,
+            promptMax: None,
+            titleMax: None,
             continueAt: None,
             soundKeys: None,
             grabLyrics: None,
@@ -396,10 +445,13 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
                 op: "generate",
                 params: vec!["prompt", "title", "style", "lyrics", "instrumental", "duration"],
                 directSource: false,
+                maxSources: None,
                 durationMax: Some(300.0),
                 customOnly: true,
                 instrumentalOnly,
                 simpleMode: None,
+                promptMax: None,
+                titleMax: None,
                 continueAt: None,
                 soundKeys: None,
                 grabLyrics: None,
@@ -446,10 +498,7 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
                             "-3" | "-03" => "sunoapi",
                             _ => "kie",
                         };
-                        let mut p = makeSunoProfile(op, plugin);
-                        if op == "generate" {
-                            p.durationMax = Some(360.0);
-                        }
+                        let p = makeSunoProfile(op, plugin);
                         profiles.insert(id.clone(), p);
                         boundVersions.insert(id, version);
                     }
@@ -466,6 +515,10 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
                 };
                 profiles.insert(id, makeSunoProfile(op, plugin));
             }
+        }
+        for &suffix in &["-3", "-03"] {
+            let id = format!("{prefix}-speech{suffix}");
+            profiles.insert(id, makeSunoProfile("speech", "sunoapi"));
         }
         for &op in &["lyrics", "boost_style", "speech"] {
             for &suffix in &["-2", "-02"] {
@@ -501,13 +554,31 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
     }
 });
 
-pub fn sourceBounds(op: &str) -> (usize, usize) {
+pub fn sourceBounds(op: &str, mode: Option<&str>) -> (usize, usize) {
     match op {
         "mashup" => (2, 2),
         "inspire" => (1, 4),
-        "generate" | "lyrics" | "boost_style" | "sounds" | "speech" => (0, 0),
+        "generate" => {
+            if mode == Some("simple") {
+                (0, 5)
+            } else {
+                (0, 0)
+            }
+        }
+        "lyrics" | "boost_style" | "sounds" | "speech" => (0, 0),
         _ => (1, 1),
     }
+}
+
+pub fn matchStemName(value: &str) -> Option<&'static str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    stemNames
+        .iter()
+        .copied()
+        .find(|name| name.eq_ignore_ascii_case(trimmed))
 }
 
 /// 对照 `packages/music/src/catalog.ts` 的 `getDirectMusicCapabilities`。
@@ -537,7 +608,10 @@ pub fn getDirectMusicCapabilities(
             .filter(|param| declParams.as_ref().is_none_or(|set| set.contains(param)))
             .collect();
         out.insert("supportedParams".into(), json!(supported));
-        let (minB, maxB) = sourceBounds(p.op);
+        let (minB, maxB) = match p.maxSources {
+            Some(m) => (0, m),
+            None => sourceBounds(p.op, None),
+        };
         let min = decl
             .and_then(|d| d.get("sources"))
             .and_then(|s| s.get("min"))
@@ -570,8 +644,14 @@ pub fn getDirectMusicCapabilities(
         if p.instrumentalOnly {
             out.insert("instrumentalOnly".into(), json!(true));
         }
-        if p.simpleMode == Some(false) {
-            out.insert("simpleMode".into(), json!(false));
+        if let Some(sm) = p.simpleMode {
+            out.insert("simpleMode".into(), json!(sm));
+        }
+        if let Some(pm) = p.promptMax {
+            out.insert("promptMax".into(), json!(pm));
+        }
+        if let Some(tm) = p.titleMax {
+            out.insert("titleMax".into(), json!(tm));
         }
         if let Some(rule) = &p.continueAt {
             out.insert(
@@ -879,19 +959,23 @@ pub fn validateMusicInput(value: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
     };
-    let simple = op == "generate" && input.get("mode").and_then(Value::as_str) == Some("simple");
+    let sources = input
+        .get("sources")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mode = input.get("mode").and_then(Value::as_str);
+    let simple = op == "generate" && mode == Some("simple");
     if op == "generate" {
-        if input.get("mode").is_none() {
+        if mode.is_none() {
             return Err("缺少创作模式".into());
         }
         if simple {
-            if !nonEmpty("prompt") {
-                return Err("请填写创作灵感".into());
+            if !nonEmpty("prompt") && !nonEmpty("style") && !nonEmpty("lyrics") && sources.is_empty() {
+                return Err("请填写创作灵感、风格、歌词或上传参考音频".into());
             }
             for k in [
                 "title",
-                "style",
-                "lyrics",
                 "negativeTags",
                 "styleWeight",
                 "weirdnessConstraint",
@@ -906,17 +990,25 @@ pub fn validateMusicInput(value: &Value) -> Result<(), String> {
             if input.contains_key("prompt") {
                 return Err("自定义模式不支持 prompt".into());
             }
-            let instrumental = input.get("instrumental").and_then(Value::as_bool) == Some(true);
-            if !nonEmpty("title")
-                || (!nonEmpty("style") && !nonEmpty("lyrics") && !nonEmpty("negativeTags"))
-                || (!instrumental && !nonEmpty("lyrics"))
-            {
-                return Err("自定义创作缺少标题、风格或歌词".into());
+            if !nonEmpty("style") && !nonEmpty("lyrics") && !nonEmpty("negativeTags") {
+                return Err("自定义创作缺少风格、歌词或排除风格".into());
+            }
+        }
+    }
+    if op == "speech" && mode == Some("simple") {
+        for k in ["style", "lyrics", "variety", "vocalGender", "backgroundMusic"] {
+            if input.contains_key(k) {
+                return Err(format!("简单语音模式不支持 {k}"));
             }
         }
     }
     if input.get("instrumental").and_then(Value::as_bool) == Some(true) {
-        for k in ["lyrics", "vocalGender", "audioWeight"] {
+        let forbidden: &[&str] = if op == "generate" {
+            &["lyrics", "vocalGender", "audioWeight"]
+        } else {
+            &["lyrics", "vocalGender"]
+        };
+        for &k in forbidden {
             if input.contains_key(k) {
                 return Err(format!("纯音乐不支持 {k}"));
             }
@@ -925,29 +1017,30 @@ pub fn validateMusicInput(value: &Value) -> Result<(), String> {
     if op == "inspire" && !nonEmpty("style") && !nonEmpty("lyrics") {
         return Err("请填写音乐风格或歌词".into());
     }
-    let sources = input
-        .get("sources")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let (minS, maxS) = sourceBounds(op);
+    let (minS, maxS) = sourceBounds(op, mode);
     if sources.len() < minS || sources.len() > maxS {
         return Err("来源数量不符合操作要求".into());
     }
     let firstKind = sources.first().and_then(|s| s.get("kind")).and_then(Value::as_str);
     if sources.iter().any(|s| {
         let kind = s.get("kind").and_then(Value::as_str);
-        kind != firstKind || (op == "inspire" && kind == Some("work"))
+        kind != firstKind || (matches!(op, "inspire" | "generate") && kind == Some("work"))
     }) {
         return Err("来源类型不符合操作要求".into());
     }
     let promptLimit = match op {
         "sounds" => 500,
-        "speech" => 5000,
+        "speech" => {
+            if mode == Some("simple") {
+                3000
+            } else {
+                5000
+            }
+        }
         _ => 3000,
     };
     for (k, maxLen) in [
-        ("title", 80usize),
+        ("title", 100usize),
         ("style", 1000),
         ("lyrics", 5000),
         ("fullLyrics", 5000),
@@ -956,7 +1049,7 @@ pub fn validateMusicInput(value: &Value) -> Result<(), String> {
         ("stemName", 64),
     ] {
         if let Some(s) = input.get(k).and_then(Value::as_str)
-            && s.trim().chars().count() > maxLen
+            && s.trim().encode_utf16().count() > maxLen
         {
             return Err(format!("{k} 超出长度限制"));
         }
@@ -966,15 +1059,15 @@ pub fn validateMusicInput(value: &Value) -> Result<(), String> {
             input.get("infillStartS").and_then(Value::as_f64),
             input.get("infillEndS").and_then(Value::as_f64),
         )
-        && (end - start < 10.0 || end - start > 60.0)
+        && (end <= start || end - start < 10.0)
     {
-        return Err("替换片段需为 10–60 秒".into());
+        return Err("替换片段终点须大于起点且间隔至少 10 秒".into());
     }
     if op == "stem_extract"
         && !input
             .get("stemName")
             .and_then(Value::as_str)
-            .is_some_and(|name| stemNames.contains(&name))
+            .is_some_and(|name| matchStemName(name).is_some())
     {
         return Err("无效分轨名称".into());
     }
@@ -990,6 +1083,13 @@ pub fn validateMusicInputForModel(capabilities: &Value, inputValue: &Value) -> R
     let modelId = input["modelId"].as_str().unwrap_or_default().trim();
     let capModelId = cap["modelId"].as_str().unwrap_or_default().trim();
     let op = input["op"].as_str().unwrap_or_default();
+    let mode = input.get("mode").and_then(Value::as_str);
+    let nonEmpty = |k: &str| {
+        input
+            .get(k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
     let ops = cap["operations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if modelId != capModelId || !ops.iter().any(|v| v.as_str() == Some(op)) {
         return Err("模型不支持此操作".into());
@@ -1014,25 +1114,64 @@ pub fn validateMusicInputForModel(capabilities: &Value, inputValue: &Value) -> R
             return Err(format!("模型不支持 {key}"));
         }
     }
-    if cap.get("simpleMode").and_then(Value::as_bool) == Some(false)
-        && op == "generate"
-        && input.get("mode").and_then(Value::as_str) == Some("simple")
-    {
-        return Err("当前模型不支持简单模式，请切换到自定义模式".into());
-    }
     let sources = input
         .get("sources")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let minS = cap["sources"]["min"].as_u64().unwrap_or(0) as usize;
+    let maxS = cap["sources"]["max"].as_u64().unwrap_or(0) as usize;
+    if op == "generate" {
+        if mode == Some("simple") {
+            if cap.get("simpleMode").and_then(Value::as_bool) == Some(false) {
+                return Err("当前模型不支持简单模式，请切换到自定义模式".into());
+            }
+            if maxS > 0 {
+                for k in ["vocalGender", "duration", "soundTempo"] {
+                    if input.contains_key(k) {
+                        return Err(format!("非自定义模式不支持 {k}"));
+                    }
+                }
+                if !nonEmpty("style") && !nonEmpty("lyrics") && sources.is_empty() {
+                    return Err("非自定义模式需至少填写风格、歌词或上传参考音频".into());
+                }
+            } else {
+                if !nonEmpty("prompt") {
+                    return Err("请填写创作灵感".into());
+                }
+                for k in ["style", "lyrics"] {
+                    if input.contains_key(k) {
+                        return Err(format!("简单模式不支持 {k}"));
+                    }
+                }
+            }
+        } else if maxS == 0 {
+            let instrumental = input.get("instrumental").and_then(Value::as_bool) == Some(true);
+            if !nonEmpty("title")
+                || (!nonEmpty("style") && !nonEmpty("lyrics") && !nonEmpty("negativeTags"))
+                || (!instrumental && !nonEmpty("lyrics"))
+            {
+                return Err("自定义创作缺少标题、风格或歌词".into());
+            }
+        }
+    }
+    if op == "speech"
+        && mode == Some("simple")
+        && cap.get("simpleMode").and_then(Value::as_bool) != Some(true)
+    {
+        return Err("当前语音模型不支持简单模式，请切换到文稿模式".into());
+    }
+    if op == "mashup"
+        && supported.contains("negativeTags")
+        && (!nonEmpty("title") || !nonEmpty("style"))
+    {
+        return Err("当前混搭模型需要填写标题和风格".into());
+    }
     let customOnly = cap.get("customOnly").and_then(Value::as_bool) == Some(true);
     if customOnly {
-        let styleNonEmpty = input
-            .get("style")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
+        let styleNonEmpty = nonEmpty("style");
         if op != "generate"
-            || input.get("mode").and_then(Value::as_str) != Some("custom")
+            || mode != Some("custom")
             || !sources.is_empty()
             || !styleNonEmpty
         {
@@ -1056,8 +1195,6 @@ pub fn validateMusicInputForModel(capabilities: &Value, inputValue: &Value) -> R
     {
         return Err("模型仅支持纯音乐".into());
     }
-    let minS = cap["sources"]["min"].as_u64().unwrap_or(0) as usize;
-    let maxS = cap["sources"]["max"].as_u64().unwrap_or(0) as usize;
     let allowWork = cap["sources"]["work"].as_bool().unwrap_or(false);
     let allowUpload = cap["sources"]["upload"].as_bool().unwrap_or(false);
     if sources.len() < minS
@@ -1070,10 +1207,15 @@ pub fn validateMusicInputForModel(capabilities: &Value, inputValue: &Value) -> R
         return Err("来源不符合模型能力".into());
     }
     if let Some(dur) = input.get("duration").and_then(Value::as_f64) {
+        let minDur = if cap.get("modelFamily").and_then(Value::as_str) == Some("suno") {
+            10.0
+        } else {
+            1.0
+        };
         let maxDur = cap.get("durationMax").and_then(Value::as_f64).unwrap_or(360.0);
         let requireInt =
             cap.get("durationInteger").and_then(Value::as_bool) == Some(true) || customOnly;
-        if dur > maxDur || (requireInt && dur.fract() != 0.0) {
+        if dur < minDur || dur > maxDur || (requireInt && dur.fract() != 0.0) {
             return Err("时长不符合模型限制".into());
         }
     }
@@ -1099,33 +1241,54 @@ pub fn validateMusicInputForModel(capabilities: &Value, inputValue: &Value) -> R
             _ => {}
         }
     }
-    if let Some(key) = input.get("soundKey").and_then(Value::as_str)
-        && !cap
-            .get("soundKeys")
-            .and_then(Value::as_array)
-            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(key)))
-    {
-        return Err("调性不符合模型限制".into());
+    if let Some(key) = input.get("soundKey").and_then(Value::as_str) {
+        let trimmedKey = key.trim();
+        if !trimmedKey.eq_ignore_ascii_case("any")
+            && !cap
+                .get("soundKeys")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(trimmedKey)))
+                })
+        {
+            return Err("调性不符合模型限制".into());
+        }
     }
     if input.get("grabLyrics").and_then(Value::as_bool) == Some(true)
         && cap.get("grabLyrics").and_then(Value::as_bool) != Some(true)
     {
         return Err("模型不支持提取歌词".into());
     }
-    if op == "speech" {
-        let promptMax = cap.get("promptMax").and_then(Value::as_u64).unwrap_or(5000) as usize;
-        let titleMax = cap.get("titleMax").and_then(Value::as_u64).unwrap_or(80) as usize;
-        if input
+    let titleMax = cap.get("titleMax").and_then(Value::as_u64).unwrap_or(80) as usize;
+    if input
+        .get("title")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().encode_utf16().count() > titleMax)
+    {
+        return Err("title 超出长度限制".into());
+    }
+    let effectivePromptMax = if op == "speech" {
+        let capPromptMax = cap.get("promptMax").and_then(Value::as_u64).map(|v| v as usize);
+        if mode == Some("simple") {
+            Some(capPromptMax.map_or(3000, |v| v.min(3000)))
+        } else {
+            Some(capPromptMax.unwrap_or(5000))
+        }
+    } else {
+        cap.get("promptMax").and_then(Value::as_u64).map(|v| v as usize)
+    };
+    if let Some(limit) = effectivePromptMax
+        && input
             .get("prompt")
             .and_then(Value::as_str)
-            .is_some_and(|s| s.chars().count() > promptMax)
-            || input
-                .get("title")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.chars().count() > titleMax)
-        {
-            return Err("语音文本超出模型限制".into());
-        }
+            .is_some_and(|s| s.trim().encode_utf16().count() > limit)
+    {
+        return Err(if op == "speech" {
+            "语音文本超出模型限制".into()
+        } else {
+            "prompt 超出长度限制".into()
+        });
     }
     Ok(())
 }
@@ -1134,4 +1297,82 @@ pub fn validateMusicInputForModel(capabilities: &Value, inputValue: &Value) -> R
 pub fn validateMusicDraft(value: &Value) -> Result<(), String> {
     let input = value.as_object().ok_or("音乐输入参数无效")?;
     checkBaseMusicShape(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sunoapiCatalogAndValidation() {
+        let canonical = [
+            "music-v6-generate-3", "music-v6-sounds-3", "music-v6-extend-3", "music-v6-cover-3",
+            "music-v6-add-vocals-3", "music-v6-add-instrumental-3", "music-v6-mashup-3", "music-v6-replace-section-3",
+            "music-v6mini-generate-3", "music-v6mini-sounds-3", "music-v6mini-extend-3", "music-v6mini-cover-3",
+            "music-v6mini-add-vocals-3", "music-v6mini-add-instrumental-3", "music-v6mini-mashup-3", "music-v6mini-replace-section-3",
+            "music-v6wild-generate-3", "music-v6wild-sounds-3", "music-v6wild-extend-3", "music-v6wild-cover-3",
+            "music-v6wild-add-vocals-3", "music-v6wild-add-instrumental-3", "music-v6wild-mashup-3", "music-v6wild-replace-section-3",
+            "music-speech-3", "music-lyrics-3", "music-boost-style-3",
+            "music-vocal-separation-3", "music-stem-separation-3", "music-stem-extract-3",
+        ];
+        for id in canonical {
+            let cap = getDirectMusicCapabilities(id, None, true).unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(cap["sources"]["work"], json!(false));
+            assert!(getDirectMusicCapabilities(&format!("{id}-aitreez"), None, true).is_some());
+        }
+
+        let speech3 = getDirectMusicCapabilities("music-speech-3", None, true).unwrap();
+        assert_eq!(speech3["simpleMode"], json!(true));
+        assert!(validateMusicInputForModel(&speech3, &json!({
+            "op": "speech", "modelId": "music-speech-3", "mode": "simple", "prompt": "Morning brief"
+        })).is_ok());
+        assert!(validateMusicInputForModel(&speech3, &json!({
+            "op": "speech", "modelId": "music-speech-3", "mode": "simple", "prompt": "Morning brief", "style": "warm"
+        })).is_err());
+
+        let speech2 = getDirectMusicCapabilities("music-speech-2", None, true).unwrap();
+        assert!(validateMusicInputForModel(&speech2, &json!({
+            "op": "speech", "modelId": "music-speech-2", "mode": "simple", "prompt": "Morning brief"
+        })).is_err());
+
+        let gen3 = getDirectMusicCapabilities("music-v6-generate-3", None, true).unwrap();
+        assert_eq!(gen3["sources"]["max"], json!(5));
+        assert!(validateMusicInputForModel(&gen3, &json!({
+            "op": "generate", "modelId": "music-v6-generate-3", "mode": "custom", "style": "Pop", "duration": 120
+        })).is_ok());
+        assert!(validateMusicInputForModel(&gen3, &json!({
+            "op": "generate", "modelId": "music-v6-generate-3", "mode": "custom", "style": "Pop", "duration": 5
+        })).is_err());
+        assert!(validateMusicInputForModel(&gen3, &json!({
+            "op": "generate", "modelId": "music-v6-generate-3", "mode": "simple", "prompt": "Only prompt"
+        })).is_err());
+        assert!(validateMusicInputForModel(&gen3, &json!({
+            "op": "generate", "modelId": "music-v6-generate-3", "mode": "simple", "prompt": "Upbeat",
+            "sources": [{ "kind": "upload", "uploadId": "msrc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+        })).is_ok());
+
+        let lyrics3 = getDirectMusicCapabilities("music-lyrics-3", None, true).unwrap();
+        assert!(validateMusicInputForModel(&lyrics3, &json!({
+            "op": "lyrics", "modelId": "music-lyrics-3", "prompt": "a".repeat(200)
+        })).is_ok());
+        assert!(validateMusicInputForModel(&lyrics3, &json!({
+            "op": "lyrics", "modelId": "music-lyrics-3", "prompt": "a".repeat(201)
+        })).is_err());
+
+        let extend3 = getDirectMusicCapabilities("music-v6-extend-3", None, true).unwrap();
+        assert!(validateMusicInputForModel(&extend3, &json!({
+            "op": "extend", "modelId": "music-v6-extend-3", "title": "a".repeat(100),
+            "sources": [{ "kind": "upload", "uploadId": "msrc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+        })).is_ok());
+        assert!(validateMusicInputForModel(&extend3, &json!({
+            "op": "extend", "modelId": "music-v6-extend-3", "duration": 60,
+            "sources": [{ "kind": "upload", "uploadId": "msrc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+        })).is_err());
+
+        let stem3 = getDirectMusicCapabilities("music-stem-extract-3", None, true).unwrap();
+        assert!(validateMusicInputForModel(&stem3, &json!({
+            "op": "stem_extract", "modelId": "music-stem-extract-3", "stemName": "lead vocal",
+            "sources": [{ "kind": "upload", "uploadId": "msrc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+        })).is_ok());
+    }
 }
