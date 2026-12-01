@@ -223,39 +223,54 @@ fn probeMp4(bytes: &[u8]) -> Result<Option<u64>, Fail> {
     let mut offset = 0usize;
     let mut moovRange = None;
     for _ in 0..256 {
-        if offset + 8 > bytes.len() {
+        if offset.checked_add(8).is_none_or(|end| end > bytes.len()) {
             break;
         }
         let rawSize = u32be(bytes, offset).unwrap_or(0) as u64;
         let boxType = &bytes[offset + 4..offset + 8];
         let (size, dataStart) = if rawSize == 1 {
-            let ext = u64be(bytes, offset + 8).unwrap_or(0) as usize;
-            (ext, offset + 16)
+            let ext = u64be(bytes, offset + 8)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"))?;
+            let ds = offset
+                .checked_add(16)
+                .ok_or_else(|| fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"))?;
+            (ext, ds)
         } else if rawSize == 0 {
             (bytes.len() - offset, offset + 8)
         } else {
-            (rawSize as usize, offset + 8)
+            let sz = usize::try_from(rawSize)
+                .map_err(|_| fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"))?;
+            (sz, offset + 8)
         };
-        if size < dataStart - offset || offset + size > bytes.len() {
+        let boxEnd = offset
+            .checked_add(size)
+            .ok_or_else(|| fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"))?;
+        if size < dataStart - offset || boxEnd > bytes.len() {
             return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"));
         }
         if boxType == b"moov" {
-            moovRange = Some((dataStart, offset + size));
+            moovRange = Some((dataStart, boxEnd));
             break;
         }
-        offset += size;
+        offset = boxEnd;
     }
     let Some((mut cur, moovEnd)) = moovRange else {
         return Ok(None);
     };
     let mut durationMs = None;
     for _ in 0..256 {
-        if cur + 8 > moovEnd {
+        if cur.checked_add(8).is_none_or(|end| end > moovEnd) {
             break;
         }
-        let size = u32be(bytes, cur).unwrap_or(0) as usize;
+        let size = u32be(bytes, cur)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0);
         let boxType = &bytes[cur + 4..cur + 8];
-        if size < 8 || cur + size > moovEnd {
+        let Some(childEnd) = cur.checked_add(size) else {
+            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"));
+        };
+        if size < 8 || childEnd > moovEnd {
             break;
         }
         let body = cur + 8;
@@ -277,7 +292,7 @@ fn probeMp4(bytes: &[u8]) -> Result<Option<u64>, Fail> {
             }
         } else if boxType == b"trak" {
             // 扫描 trak 内是否含视频轨 hdlr("vide")，本地预检即提前拦截视频 MP4。
-            let slice = &bytes[body..cur + size];
+            let slice = &bytes[body..childEnd];
             if slice.windows(4).any(|w| w == b"vide") {
                 return Err(fail(
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -285,7 +300,7 @@ fn probeMp4(bytes: &[u8]) -> Result<Option<u64>, Fail> {
                 ));
             }
         }
-        cur += size;
+        cur = childEnd;
     }
     Ok(durationMs)
 }

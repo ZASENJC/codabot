@@ -91,6 +91,22 @@ export function isV6MusicModel(modelId: string) {
   return musicBoundVersions[upstream]?.startsWith("V6") === true;
 }
 
+export function resolveDirectMusicUpload(
+  modelId: string,
+  declaration?: Pick<MusicModelCapabilities, "sources">,
+  directSourceEnabled = false,
+): boolean {
+  if (!directSourceEnabled) return false;
+  const profile = musicProfiles[modelId];
+  if (profile) {
+    const op = profile.op;
+    const defaultMax = op === "mashup" ? 2 : op === "inspire" ? 4 : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? 0 : 1;
+    const max = declaration?.sources.max ?? defaultMax;
+    return max > 0 && profile.directSource === true;
+  }
+  return Boolean(declaration && declaration.sources.max > 0 && declaration.sources.upload === true);
+}
+
 export function getDirectMusicCapabilities(
   modelId: string,
   declaration?: MusicModelCapabilities,
@@ -102,10 +118,9 @@ export function getDirectMusicCapabilities(
   const bounds = op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : op && !["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [1, 1] : [0, 0];
   const min = declaration?.sources.min ?? bounds[0];
   const max = declaration?.sources.max ?? bounds[1];
-  // 伙伴作品引用 work 始终关闭；直连上传 upload 仅在调用方开启网关直连来源且精确模型档案或后台规格显式允许时开启。
-  const canUpload = options?.directSourceEnabled === true
-    && max > 0
-    && (profile ? profile.directSource === true && declaration?.sources.upload !== false : declaration?.sources.upload === true);
+  // 伙伴作品引用 work 始终关闭；直连上传 upload 对已登记代码档案的模型按 profile.directSource 与网关开关决定，
+  // 仅后台自定义声明的模型按声明的 sources.upload 与网关开关决定。
+  const canUpload = resolveDirectMusicUpload(modelId, declaration, options?.directSourceEnabled === true);
   const capability = musicModelCapabilitiesSchema.safeParse({
     ...(declaration ?? {}),
     modelId,

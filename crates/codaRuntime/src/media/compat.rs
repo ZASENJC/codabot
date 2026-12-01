@@ -258,21 +258,27 @@ impl CompatTransport {
         let musicSubmission = !queryOnly && path == "/music/v1/tasks";
         let voided =
             useGatewayMusic && path.starts_with("/api/partner/coda/v1/tasks?") && status == 404 && noCharge;
+        let missingDirectSource = musicSubmission && status == 404 && code == "source_not_found";
         let suffix = if reason.is_empty() {
             String::new()
         } else {
             format!("：{reason}")
         };
-        let mut fail = MediaFailure::new(
-            mappedStatus,
-            format!("站点媒体请求被拒绝（HTTP {status}）{suffix}"),
-        );
+        let message = if missingDirectSource {
+            "来源音频不存在或已失效，请重新上传后再提交".to_owned()
+        } else {
+            format!("站点媒体请求被拒绝（HTTP {status}）{suffix}")
+        };
+        let mut fail = MediaFailure::new(mappedStatus, message);
         fail.upstreamAuth = status == 401;
         if voided {
             fail.code = Some("E_NO_TASK".into());
             fail.noCharge = true;
             fail.upstreamTerminal = true;
         } else if musicSubmission {
+            if missingDirectSource {
+                fail.code = Some("source_not_found".into());
+            }
             fail.noCharge = noCharge;
             fail.submissionOutcome = Some(if noCharge { "rejected" } else { "unknown" });
             if noCharge {
