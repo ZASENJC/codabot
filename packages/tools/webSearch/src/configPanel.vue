@@ -278,53 +278,53 @@ onBeforeUnmount(() => {
 <style scoped lang="scss">
 .webSearchPanel {
   display: grid;
-  gap: var(--uiSpace8, 8px);
+  gap: var(--uiSpace8);
 
   .fullWidth {
     width: 100%;
   }
 
   .fieldHint {
-    margin: var(--uiSpace4, 4px) 0 0;
-    color: var(--uiTextSecondary, #52525b);
-    font-size: var(--uiFontCaption, 11px);
-    line-height: 1.5;
+    margin: var(--uiSpace4) 0 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
   }
 
   .testSection {
     display: grid;
-    gap: var(--uiSpace8, 8px);
-    margin: 0 0 var(--uiSpace12, 12px);
+    gap: var(--uiSpace8);
+    margin: 0 0 var(--uiSpace12);
   }
 
   .testActions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--uiSpace8, 8px);
+    gap: var(--uiSpace8);
   }
 
   .testHint {
-    color: var(--uiTextSecondary, #52525b);
-    font-size: var(--uiFontCaption, 11px);
-    line-height: 1.4;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
   }
 
   .testStatus {
     margin: 0;
-    padding: var(--uiSpace8, 8px) var(--uiSpace12, 12px);
-    border-radius: 8px;
-    font-size: var(--uiFontLabel, 12px);
-    line-height: 1.5;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusSm);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
     &.isSuccess {
-      background: var(--uiSuccessTint, #e8f9eb);
-      color: var(--uiSuccessText, #057836);
+      background: var(--uiSuccessTint);
+      color: var(--uiSuccessText);
     }
 
     &.isError {
-      background: var(--uiDangerTint, #ffeff0);
-      color: var(--uiDangerText, #a6344c);
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
     }
   }
 }
