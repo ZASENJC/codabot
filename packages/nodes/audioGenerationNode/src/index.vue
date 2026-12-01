@@ -60,19 +60,19 @@
               </div>
             </template>
             <template #sources>
-              <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="musicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
+              <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
             </template>
           </musicComposer>
         </section>
         <musicTemplates v-else-if="audioTab === 'template'" :draft="data.musicDraft" :state="data.sifengDraft" :models="models" :loading="modelsLoading" :showSources="!!sourceCapabilities?.sources.max || !!data.musicDraft.sources?.length" :disabled="busy || !!data.musicTaskId || !musicFeaturesReady" :feature="musicFeatures.sifeng" :featureReady="musicFeaturesReady" :netease="musicFeatures.neteaseLyrics" @refreshModels="loadMusicModels" @generate="startMusic().catch(error => showNodeError(error, '音乐生成失败'))" @netease="openNetease().catch(error => showNodeError(error, '工作区读取失败'))" @error="message => showNodeError(message, '司凤化失败')">
           <template #sources>
-            <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="musicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
+            <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
           </template>
         </musicTemplates>
         <template v-else-if="audioTab === 'music'">
           <musicComposer :draft="data.musicDraft" :models="models" :loading="modelsLoading" :showSources="!!sourceCapabilities?.sources.max || !!data.musicDraft.sources?.length" :disabled="busy || !!data.musicTaskId" :sourceAudio="connectedAudioName" @refreshModels="loadMusicModels" @generate="startMusic().catch(error => showNodeError(error, '音乐生成失败'))">
             <template #sources>
-              <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="musicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
+              <musicSources v-if="musicContext" v-model:sources="musicSourcesValue" :capabilities="sourceCapabilities" :disabled="busy || !!data.musicTaskId" :features="effectiveMusicFeatures" :contextKey="musicContext" :request="sourceRequest" :upload="sourceUpload" />
             </template>
           </musicComposer>
         </template>
@@ -202,7 +202,12 @@ const probedVideoDuration = ref<number>();
 const effectiveVideoDuration = computed(() => videoDuration.value ?? probedVideoDuration.value);
 const hasVisualReference = computed(() => refList.value.some(item => item.dataType === "VIDEO" || item.dataType === "IMAGE"));
 const connectedAudio = computed(() => refList.value.find(item => item.dataType === "AUDIO" && item.value)?.value as NodeMediaValue | undefined);
+const connectedAudioUrl = files.useFileUrl(connectedAudio, () => {});
 const connectedAudioName = computed(() => connectedAudio.value?.url.split(/[\\/]/).at(-1));
+const effectiveMusicFeatures = computed(() => ({
+  ...musicFeatures.value,
+  sourceUpload: musicFeatures.value.sourceUpload || models.value.some(item => item.music?.sources.upload === true),
+}));
 const audioTabs = computed<{ id: AudioTab; label: string }[]>(() => [
   { id: "speech", label: "语音" },
   ...(hasVisualReference.value ? [{ id: "vision" as const, label: "配乐" }] : [{ id: "music" as const, label: "音乐" }, { id: "template" as const, label: "模板" }]),
@@ -429,7 +434,40 @@ async function sourceRequest(action: string, input?: Record<string, unknown>) {
   if (!await musicIdentityCurrent(identityRevision) || directory !== currentWorkspaceDirectory()) throw new Error("账号或工程已变化");
   return result;
 }
+const maxDirectMusicSourceBytes = 20 * 1024 * 1024;
+const maxDirectMusicSourceSeconds = 600;
+
+async function probeAudioElementDuration(src: string): Promise<number | undefined> {
+  return new Promise(resolve => {
+    const audio = document.createElement("audio");
+    const finish = (seconds?: number) => {
+      clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.removeAttribute("src");
+      audio.load();
+      resolve(seconds);
+    };
+    const timer = setTimeout(() => finish(undefined), 5000);
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined);
+    audio.onerror = () => finish(undefined);
+    audio.src = src;
+  });
+}
+
 async function sourceUpload(file: File, requestId: string) {
+  if (!file.size) throw new Error("不能上传空音频文件");
+  if (file.size > maxDirectMusicSourceBytes) throw new Error("来源音频大小不能超过 20 MiB");
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const seconds = await probeAudioElementDuration(objectUrl);
+    if (seconds !== undefined && seconds > maxDirectMusicSourceSeconds) {
+      throw new Error("来源音频时长不能超过 600 秒（10 分钟）");
+    }
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
   refreshMusicIdentity();
   const identityRevision = await captureMusicIdentity();
   const directory = currentWorkspaceDirectory();
@@ -442,10 +480,16 @@ async function sourceUpload(file: File, requestId: string) {
   if (!await musicIdentityCurrent(identityRevision)) throw new Error("账号或工程已变化");
   return result;
 }
-// ACT: 每次提交都为连线音频新建来源上传，避免复用已过期或文件已变化的上传；重复提交会重复上传，最多等待 2 分钟处理完成。
+// ACT: 每次提交都为连线音频经直连网关新建来源上传，避免复用已过期或文件已变化的来源；重复提交会重新上传，最多等待 2 分钟处理完成。
 async function uploadConnectedAudio(audio: NodeMediaValue, identityRevision: number): Promise<MusicSource> {
   const directory = currentWorkspaceDirectory();
   if (!directory || !nodeAiHost) throw new Error("请先选择工作目录");
+  if (connectedAudioUrl.value) {
+    const seconds = await probeAudioElementDuration(connectedAudioUrl.value);
+    if (seconds !== undefined && seconds > maxDirectMusicSourceSeconds) {
+      throw new Error("连线音频时长超过 600 秒（10 分钟）上限，请先剪辑后再提交");
+    }
+  }
   await nodeAiHost.prepare(directory);
   const requestId = crypto.randomUUID();
   let upload = await ai.musicRequest<NodeMusicUpload>(directory, "uploads/create", { path: audio.url, requestId });

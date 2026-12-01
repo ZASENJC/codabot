@@ -444,7 +444,10 @@ pub fn projectGatewayMediaModels(result: GatewayModelsResult) -> Result<Vec<Valu
                         continue;
                     };
                     if let Some(Value::Object(sources)) = music.get_mut("sources") {
-                        sources.insert("upload".into(), json!(false));
+                        let max = sources.get("max").and_then(Value::as_u64).unwrap_or(0);
+                        let allowUpload = max > 0
+                            && sources.get("upload").and_then(Value::as_bool) == Some(true);
+                        sources.insert("upload".into(), json!(allowUpload));
                         sources.insert("work".into(), json!(false));
                     }
                     entry.insert("music".into(), Value::Object(music));

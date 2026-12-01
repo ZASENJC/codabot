@@ -115,7 +115,7 @@
       <div class="blockHeader">
         <span class="fieldLabel">来源音频</span>
       </div>
-      <p v-if="sourceOp" class="notice" role="status">{{ sourceAudio ? `使用已连线音频「${sourceAudio}」` : sourceHintText(activeCategory) }}</p>
+      <p v-if="sourceOp" class="notice" role="status">{{ sourceAudio ? (draft.op === 'mashup' ? `已连线第 1 份音频「${sourceAudio}」，请在下方上传并选择第 2 份音频` : `使用已连线音频「${sourceAudio}」`) : sourceHintText(activeCategory) }}</p>
       <slot v-if="showSources && (!sourceOp || draft.op === 'mashup')" name="sources" />
     </div>
 
@@ -221,10 +221,30 @@ const price = computed(() => estimateMediaPrice(selected.value?.pricing));
 const sourceError = computed(() => {
   const cap = selected.value?.music?.sources;
   if (!cap || (sourceOp.value && !props.sourceAudio)) return "";
+  const [opMin, opMax] = draft.value.op === "mashup" ? [2, 2] : draft.value.op === "inspire" ? [1, 4] : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(draft.value.op) ? [0, 0] : [1, 1];
+  const min = Math.max(opMin, cap.min);
+  const max = Math.min(opMax, cap.max);
+  if (min > 0 && !cap.upload && !cap.work) {
+    return "当前模型或账号服务暂未开放来源音频上传，请确认已登录在线账号并选择支持直连来源的模型";
+  }
   const manual = (draft.value.sources ?? []).map(source => source.kind);
   const kinds = sourceOp.value ? ["upload", ...(draft.value.op === "mashup" ? manual : [])] : manual;
-  const [min, max] = draft.value.op === "mashup" ? [2, 2] : draft.value.op === "inspire" ? [1, 4] : ["generate", "lyrics", "boost_style", "sounds", "speech"].includes(draft.value.op) ? [0, 0] : [1, 1];
-  if (kinds.length < Math.max(min, cap.min) || kinds.length > Math.min(max, cap.max) || kinds.some(kind => kind !== kinds[0] || (kind === "upload" ? !cap.upload : !cap.work || draft.value.op === "inspire"))) return "来源数量或类型不符合操作和模型要求";
+  if (kinds.some(kind => kind === "work")) {
+    return "当前直连通道暂不支持历史作品引用，请改用上传音频作为来源";
+  }
+  if (kinds.some(kind => kind !== "upload") || (kinds.length > 0 && !cap.upload)) {
+    return "当前模型暂不支持上传音频作为来源";
+  }
+  if (draft.value.op === "mashup") {
+    if (kinds.length < 2) return sourceOp.value ? "混搭需要 2 份来源音频：已连线 1 份，请在下方再上传并选择 1 份" : "混搭需要 2 份来源音频，请在下方上传并选择 2 份";
+    if (kinds.length > 2) return "混搭最多只能选择 2 份来源音频，请移除多余来源";
+  }
+  if (draft.value.op === "inspire") {
+    if (kinds.length < 1) return "参考创作需要 1–4 份来源音频，请在下方上传并选择音频";
+    if (kinds.length > 4) return "参考创作最多只能选择 4 份来源音频，请移除多余来源";
+  }
+  if (kinds.length < min) return `当前操作至少需要 ${min} 份来源音频`;
+  if (kinds.length > max) return max === 0 ? "当前操作不需要来源音频，请移除已选来源" : `当前操作最多支持 ${max} 份来源音频`;
   return "";
 });
 const visibleFields = computed(() => {

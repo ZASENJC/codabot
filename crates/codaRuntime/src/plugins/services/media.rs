@@ -344,12 +344,15 @@ fn projectGatewayMedia(result: GatewayModelsResult) -> Result<Vec<Value>, HostFa
                     }
                 }
                 if protocol == "newApiMusicAsync" {
-                    // 桌面直连模式下无伙伴账户连接：只保留声明了 music 能力的模型，并关闭上传/作品来源。
+                    // 桌面直连模式下保留网关下发的直连上传能力，继续关闭伙伴作品引用。
                     let Some(Value::Object(mut music)) = spec.get("music").cloned() else {
                         continue;
                     };
                     if let Some(Value::Object(sources)) = music.get_mut("sources") {
-                        sources.insert("upload".into(), json!(false));
+                        let max = sources.get("max").and_then(Value::as_u64).unwrap_or(0);
+                        let allowUpload = max > 0
+                            && sources.get("upload").and_then(Value::as_bool) == Some(true);
+                        sources.insert("upload".into(), json!(allowUpload));
                         sources.insert("work".into(), json!(false));
                     }
                     entry.insert("music".into(), Value::Object(music));

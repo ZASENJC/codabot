@@ -258,21 +258,27 @@ impl CompatTransport {
         let musicSubmission = !queryOnly && path == "/music/v1/tasks";
         let voided =
             useGatewayMusic && path.starts_with("/api/partner/coda/v1/tasks?") && status == 404 && noCharge;
+        let missingDirectSource = musicSubmission && status == 404 && code == "source_not_found";
         let suffix = if reason.is_empty() {
             String::new()
         } else {
             format!("：{reason}")
         };
-        let mut fail = MediaFailure::new(
-            mappedStatus,
-            format!("站点媒体请求被拒绝（HTTP {status}）{suffix}"),
-        );
+        let message = if missingDirectSource {
+            "来源音频不存在或已失效，请重新上传后再提交".to_owned()
+        } else {
+            format!("站点媒体请求被拒绝（HTTP {status}）{suffix}")
+        };
+        let mut fail = MediaFailure::new(mappedStatus, message);
         fail.upstreamAuth = status == 401;
         if voided {
             fail.code = Some("E_NO_TASK".into());
             fail.noCharge = true;
             fail.upstreamTerminal = true;
         } else if musicSubmission {
+            if missingDirectSource {
+                fail.code = Some("source_not_found".into());
+            }
             fail.noCharge = noCharge;
             fail.submissionOutcome = Some(if noCharge { "rejected" } else { "unknown" });
             if noCharge {
@@ -2250,6 +2256,38 @@ pub async fn executeCompatMusic(
     body.insert("params".into(), Value::Object(params));
     if let Some(prompt) = input.get("prompt") {
         body.insert("prompt".into(), prompt.clone());
+    }
+    if let Some(sources) = input.get("sources").and_then(Value::as_array)
+        && !sources.is_empty()
+    {
+        let mut sourceIds = Vec::with_capacity(sources.len());
+        for item in sources {
+            let kind = item.get("kind").and_then(Value::as_str);
+            if kind != Some("upload") {
+                return Err(MediaFailure::bad("当前直连通道仅支持上传音频来源，不支持历史作品引用"));
+            }
+            let Some(id) = item.get("uploadId").and_then(Value::as_str).map(str::trim) else {
+                return Err(MediaFailure::bad("音乐来源标识无效"));
+            };
+            let isDirectId = id.len() == 37
+                && id.starts_with("msrc_")
+                && id.as_bytes()[5..]
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+            if !isDirectId {
+                return Err(MediaFailure::bad("仅支持经模型网关上传的直连音频来源"));
+            }
+            sourceIds.push(id.to_owned());
+        }
+        if matches!(op, "mashup" | "inspire") {
+            let refs: Vec<Value> = sourceIds
+                .into_iter()
+                .map(|id| json!({ "source_id": id }))
+                .collect();
+            body.insert("direct_sources".into(), Value::Array(refs));
+        } else {
+            body.insert("direct_source".into(), json!({ "source_id": sourceIds[0] }));
+        }
     }
     let submitted = match transport
         .json("/music/v1/tasks", false, Some(Value::Object(body)), Some(requestId))
