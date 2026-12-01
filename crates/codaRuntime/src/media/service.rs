@@ -352,6 +352,12 @@ impl NativeMediaTasks {
                     .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 path"))?
                     .to_owned();
                 let siteId = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
+                // 可选操作类型，供分轨提取类非二次创作操作豁免上传预处理（对照 HTTP 路由）。
+                let op = args
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.len() <= 64)
+                    .map(str::to_owned);
                 createInDirectory(
                     workspace,
                     requestId,
@@ -359,6 +365,7 @@ impl NativeMediaTasks {
                     siteId,
                     self.engine.account(),
                     self.ffmpeg.clone(),
+                    op,
                 )
                 .await
                 .map_err(mapRouteFail)

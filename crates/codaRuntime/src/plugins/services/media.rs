@@ -113,6 +113,8 @@ pub(super) fn validate(
             required("requestId", requestId()),
             required("path", text(1, 4096)),
             optional("siteId", Shape::Choice(sites)),
+            // 可选操作类型，供分轨提取类非二次创作操作豁免上传预处理。
+            optional("op", text(1, 64)),
         ],
         "musicBilibiliResolve" => vec![required("input", text(1, 4096))],
         "musicBilibiliExtract" => vec![

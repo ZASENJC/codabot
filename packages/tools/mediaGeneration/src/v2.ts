@@ -100,12 +100,19 @@ const musicConnectionParameters: JsonSchema = {
   properties: { siteId: siteIdSchema },
   additionalProperties: false,
 };
+const musicOps = [
+  "generate", "lyrics", "boost_style", "sounds", "inspire", "speech",
+  "cover", "extend", "replace_section", "add_vocals", "add_instrumental",
+  "mashup", "vocal_separation", "stem_separation", "stem_extract",
+] as const;
+
 const musicSourceCreateParameters: JsonSchema = {
   type: "object",
   properties: {
     requestId: { type: "string", format: "uuid", pattern: uuidPattern },
     path: { type: "string", minLength: 1, maxLength: 4096 },
     siteId: siteIdSchema,
+    op: { type: "string", enum: [...musicOps], description: "Operation this upload is intended for. Uploads are preprocessed for recreation (M/S anti-phase); vocal_separation/stem_separation/stem_extract analyze the audio itself and are exempt, so pass the op when the upload is meant for stem separation." },
   },
   required: ["requestId", "path"],
   additionalProperties: false,
@@ -127,11 +134,6 @@ const musicBilibiliExtractParameters: JsonSchema = {
   additionalProperties: false,
 };
 
-const musicOps = [
-  "generate", "lyrics", "boost_style", "sounds", "inspire", "speech",
-  "cover", "extend", "replace_section", "add_vocals", "add_instrumental",
-  "mashup", "vocal_separation", "stem_separation", "stem_extract",
-] as const;
 
 const musicGenerateParameters: JsonSchema = {
   type: "object",
