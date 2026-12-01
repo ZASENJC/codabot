@@ -1,4 +1,4 @@
-//! JSON 导入，对应 `importMcpServers` 的解析部分。整批通过后交给 Bun 一次写盘。
+//! JSON 导入，对应 `importMcpServers` 的解析部分。整批通过后由 `routes/mcp/servers.rs` 一次写盘。
 use super::{
     McpError,
     config::{self, Server},

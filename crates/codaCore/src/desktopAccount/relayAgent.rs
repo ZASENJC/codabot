@@ -1,7 +1,7 @@
 //! Outbound cloud-relay WebSocket agent (`/__relay/agent`) owned by Rust `DesktopAccountAuthority`.
-//! Acquires `aud="codaWorkbench"` tokens internally without exposing plaintext tokens to Bun,
-//! maintains heartbeat/auth-refresh/reconnect state machine, and forwards `hreq` traffic to
-//! Bun's loopback Express listener with `x-coda-relay-secret` and 4 MiB per-request backpressure.
+//! Acquires `aud="codaWorkbench"` tokens internally without exposing plaintext tokens,
+//! maintains heartbeat/auth-refresh/reconnect state machine, and hands `hreq` traffic to the
+//! in-process `RelayHandler` with 4 MiB per-request backpressure.
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -16,17 +16,14 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::{
     HeaderMap, Method, Request,
     body::{Body as _, Frame},
-    client::conn::http1,
     header::{HeaderName, HeaderValue},
 };
-use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     future::Future,
     io,
-    net::Ipv4Addr,
     pin::Pin,
     sync::{
         Arc,
@@ -53,8 +50,6 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use zeroize::Zeroizing;
 
-const relaySecretHeader: &str = "x-coda-relay-secret";
-const relayEventHeader: &str = "x-coda-relay-event";
 const defaultRelayEventPath: &str = "/__coda_relay_event";
 const chunkFrame: u8 = 1;
 const bodyFrame: u8 = 2;
@@ -67,7 +62,6 @@ const controlAuthIntervalDuration: Duration = Duration::from_secs(4 * 60);
 const controlAuthRetryBaseSecs: u64 = 20;
 const controlAuthRetryMaxSecs: u64 = 80;
 const accountCheckIntervalDuration: Duration = Duration::from_secs(30);
-const localConnectTimeout: Duration = Duration::from_secs(15);
 const eventNotifyTimeout: Duration = Duration::from_secs(5);
 const maxOutboundQueue: usize = 128;
 
@@ -84,29 +78,6 @@ const allowedResponseHeaders: &[&str] = &[
     "x-content-type-options",
     "content-security-policy",
 ];
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct RelayStartConfig {
-    pub localPort: u16,
-    pub localSecret: String,
-    pub deviceId: String,
-    pub deviceName: String,
-    pub platform: String,
-    #[serde(default)]
-    pub appVersion: String,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub primary: bool,
-    #[serde(default)]
-    pub primaryDirectory: String,
-    #[serde(default)]
-    pub lanAddresses: Vec<String>,
-    #[serde(default)]
-    pub lanCertificate: String,
-    #[serde(default)]
-    pub eventPath: Option<String>,
-}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RelayConfigUpdate {
@@ -166,18 +137,8 @@ pub struct RelayDirectConfig {
 }
 
 #[derive(Clone)]
-enum RelayTarget {
-    Loopback {
-        localPort: u16,
-        localSecret: Zeroizing<String>,
-        eventPath: String,
-    },
-    Direct(Arc<dyn RelayHandler>),
-}
-
-#[derive(Clone)]
 struct RuntimeConfig {
-    target: RelayTarget,
+    handler: Arc<dyn RelayHandler>,
     deviceId: String,
     deviceName: String,
     platform: String,
@@ -322,45 +283,7 @@ impl RelayAgent {
         })
     }
 
-    pub async fn start(
-        self: &Arc<Self>,
-        input: RelayStartConfig,
-    ) -> Result<RelayAgentStatus, DesktopAccountError> {
-        if input.localPort == 0 || input.localSecret.trim().is_empty() {
-            return Err(DesktopAccountError::badRequest("接力本机回环监听参数无效"));
-        }
-        if uuid::Uuid::parse_str(input.deviceId.trim()).is_err() {
-            return Err(DesktopAccountError::badRequest("接力设备标识无效"));
-        }
-        let eventPath = input
-            .eventPath
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| p.starts_with('/') && !p.starts_with("//") && !p.contains(".."))
-            .unwrap_or("/__coda_relay_event")
-            .to_owned();
-
-        let runtimeCfg = RuntimeConfig {
-            target: RelayTarget::Loopback {
-                localPort: input.localPort,
-                localSecret: Zeroizing::new(input.localSecret),
-                eventPath,
-            },
-            deviceId: input.deviceId.trim().to_lowercase(),
-            deviceName: input.deviceName,
-            platform: input.platform,
-            appVersion: input.appVersion,
-            enabled: input.enabled || input.primary,
-            primary: input.primary,
-            primaryDirectory: input.primaryDirectory,
-            lanAddresses: input.lanAddresses,
-            lanCertificate: input.lanCertificate,
-        };
-
-        self.startWithConfig(runtimeCfg).await
-    }
-
-    /// 以进程内处理器模式启动接力代理，不再经 Bun loopback 端口中转。
+    /// 以进程内处理器模式启动接力代理。
     pub async fn startDirect(
         self: &Arc<Self>,
         input: RelayDirectConfig,
@@ -370,7 +293,7 @@ impl RelayAgent {
             return Err(DesktopAccountError::badRequest("接力设备标识无效"));
         }
         let runtimeCfg = RuntimeConfig {
-            target: RelayTarget::Direct(handler),
+            handler,
             deviceId: input.deviceId.trim().to_lowercase(),
             deviceName: input.deviceName,
             platform: input.platform,
@@ -992,7 +915,7 @@ impl RelayAgent {
                                                 let eff = cfg.effectiveEnabled();
                                                 let sf = cfg.stateFrame(Some(id));
                                                 let sig = cfg.stateSignature();
-                                                Some((eff, sf, sig, cfg.target.clone()))
+                                                Some((eff, sf, sig, cfg.handler.clone()))
                                             } else {
                                                 None
                                             };
@@ -1003,23 +926,11 @@ impl RelayAgent {
                                                 (false, None, None)
                                             }
                                         };
-                                        if let Some(target) = notifyTarget {
-                                            match target {
-                                                RelayTarget::Loopback { localPort, localSecret, eventPath } => {
-                                                    notifyLocalEvent(
-                                                        localPort,
-                                                        &localSecret,
-                                                        &eventPath,
-                                                        json!({ "type": "config", "enabled": effectiveEnabled }),
-                                                    ).await;
-                                                }
-                                                RelayTarget::Direct(handler) => {
-                                                    let _ = timeout(
-                                                        eventNotifyTimeout,
-                                                        handler.onEvent(RelayEvent::Config { enabled: effectiveEnabled }),
-                                                    ).await;
-                                                }
-                                            }
+                                        if let Some(handler) = notifyTarget {
+                                            let _ = timeout(
+                                                eventNotifyTimeout,
+                                                handler.onEvent(RelayEvent::Config { enabled: effectiveEnabled }),
+                                            ).await;
                                         }
                                         if let Some(sf) = stateFrame {
                                             let _ = outboundTx.try_send(OutboundCommand::Text(sf.to_string()));
@@ -1033,7 +944,7 @@ impl RelayAgent {
                                             cfg.primary = false;
                                             let sf = cfg.stateFrame(None);
                                             let sig = cfg.stateSignature();
-                                            Some((sf, sig, cfg.target.clone()))
+                                            Some((sf, sig, cfg.handler.clone()))
                                         } else {
                                             None
                                         };
@@ -1044,23 +955,11 @@ impl RelayAgent {
                                             (None, None)
                                         }
                                     };
-                                    if let Some(target) = notifyTarget {
-                                        match target {
-                                            RelayTarget::Loopback { localPort, localSecret, eventPath } => {
-                                                notifyLocalEvent(
-                                                    localPort,
-                                                    &localSecret,
-                                                    &eventPath,
-                                                    json!({ "type": "primaryReplaced" }),
-                                                ).await;
-                                            }
-                                            RelayTarget::Direct(handler) => {
-                                                let _ = timeout(
-                                                    eventNotifyTimeout,
-                                                    handler.onEvent(RelayEvent::PrimaryReplaced),
-                                                ).await;
-                                            }
-                                        }
+                                    if let Some(handler) = notifyTarget {
+                                        let _ = timeout(
+                                            eventNotifyTimeout,
+                                            handler.onEvent(RelayEvent::PrimaryReplaced),
+                                        ).await;
                                     }
                                     if let Some(sf) = stateFrame {
                                         let _ = outboundTx.try_send(OutboundCommand::Text(sf.to_string()));
@@ -1081,11 +980,7 @@ impl RelayAgent {
                                     let Some(cfg) = cfgSnapshot else {
                                         continue;
                                     };
-                                    let cfgEventPath = match &cfg.target {
-                                        RelayTarget::Loopback { eventPath, .. } => eventPath.as_str(),
-                                        RelayTarget::Direct(_) => defaultRelayEventPath,
-                                    };
-                                    if isBlockedRelayEventPath(url, cfgEventPath) {
+                                    if isBlockedRelayEventPath(url, defaultRelayEventPath) {
                                         sendErrorResponse(&outboundTx, id, 403, "Forbidden").await;
                                         continue;
                                     }
@@ -1363,33 +1258,8 @@ fn isValidForwardPath(url: &str) -> bool {
     !pathOnly.contains("://")
 }
 
-async fn notifyLocalEvent(port: u16, secret: &str, eventPath: &str, payload: Value) {
-    let body = Bytes::from(payload.to_string());
-    let fut = async move {
-        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.ok()?;
-        let (mut sender, conn) = http1::handshake(TokioIo::new(tcp)).await.ok()?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(eventPath)
-            .header("host", format!("127.0.0.1:{port}"))
-            .header("content-type", "application/json")
-            .header("content-length", body.len().to_string())
-            .header(relaySecretHeader, secret)
-            .header(relayEventHeader, "1")
-            .body(LocalReqBody::Full(Some(body)))
-            .ok()?;
-        let _ = sender.send_request(req).await;
-        Some(())
-    };
-    let _ = timeout(eventNotifyTimeout, fut).await;
-}
-
 enum LocalReqBody {
     Empty,
-    Full(Option<Bytes>),
     Stream {
         rx: mpsc::Receiver<Bytes>,
         requestId: String,
@@ -1407,10 +1277,6 @@ impl hyper::body::Body for LocalReqBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         match self.get_mut() {
             Self::Empty => Poll::Ready(None),
-            Self::Full(slot) => match slot.take() {
-                Some(b) if !b.is_empty() => Poll::Ready(Some(Ok(Frame::data(b)))),
-                _ => Poll::Ready(None),
-            },
             Self::Stream {
                 rx,
                 requestId,
@@ -1565,11 +1431,7 @@ async fn runLocalRequest(
     ackWake: &Arc<Notify>,
     cancel: &CancellationToken,
 ) -> Result<(), bool> {
-    let cfgEventPath = match &cfg.target {
-        RelayTarget::Loopback { eventPath, .. } => eventPath.as_str(),
-        RelayTarget::Direct(_) => defaultRelayEventPath,
-    };
-    if isBlockedRelayEventPath(urlPath, cfgEventPath) {
+    if isBlockedRelayEventPath(urlPath, defaultRelayEventPath) {
         sendErrorResponse(outboundTx, id, 403, "Forbidden").await;
         return Ok(());
     }
@@ -1588,157 +1450,68 @@ async fn runLocalRequest(
         None => LocalReqBody::Empty,
     };
 
-    let (status, respHeaders, mut respBody) = match &cfg.target {
-        RelayTarget::Loopback {
-            localPort,
-            localSecret,
-            ..
-        } => {
-            let localOrigin = format!("http://127.0.0.1:{localPort}");
-            let mut headers = HeaderMap::new();
-            for (rawName, rawVal) in incomingHeaders {
-                let lower = rawName.to_ascii_lowercase();
-                if lower == "host"
-                    || lower == "accept-encoding"
-                    || lower == relaySecretHeader
-                    || lower == relayEventHeader
+    let handler = &cfg.handler;
+    let (status, respHeaders, mut respBody) = {
+        let mut headers = HeaderMap::new();
+        for (rawName, rawVal) in incomingHeaders {
+            let lower = rawName.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "host"
+                    | "accept-encoding"
+                    | "x-coda-relay-secret"
+                    | "x-coda-relay-event"
+                    | "x-coda-relay-control"
+                    | "x-coda-internal-auth"
+                    | "x-coda-vault-proxy-token"
+                    | "x-coda-native-source"
+                    | "x-coda-native-scope"
+                    | "x-coda-trusted-source"
+                    | "x-coda-trusted-scope"
+                    | "x-coda-lan-proxy-secret"
+                    | "x-coda-lan-conn-id"
+                    | "x-coda-lan-tag-device"
+            ) {
+                continue;
+            }
+            if lower == "origin" || lower == "referer" {
+                if !relayOrigin.is_empty()
+                    && (rawVal == relayOrigin
+                        || rawVal
+                            .strip_prefix(relayOrigin)
+                            .is_some_and(|rest| rest.starts_with('/')))
+                    && let (Ok(hn), Ok(hv)) = (
+                        HeaderName::from_bytes(lower.as_bytes()),
+                        HeaderValue::from_str(&rawVal),
+                    )
                 {
-                    continue;
+                    headers.insert(hn, hv);
                 }
-                if lower == "origin" || lower == "referer" {
-                    if !relayOrigin.is_empty()
-                        && (rawVal == relayOrigin
-                            || rawVal
-                                .strip_prefix(relayOrigin)
-                                .is_some_and(|rest| rest.starts_with('/')))
-                    {
-                        let rewritten = format!("{localOrigin}{}", &rawVal[relayOrigin.len()..]);
-                        if let (Ok(hn), Ok(hv)) = (
-                            HeaderName::from_bytes(lower.as_bytes()),
-                            HeaderValue::from_str(&rewritten),
-                        ) {
-                            headers.insert(hn, hv);
-                        }
-                    }
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(lower.as_bytes()),
-                    HeaderValue::from_str(&rawVal),
-                ) {
-                    headers.append(hn, hv);
-                }
+                continue;
             }
-
-            headers.insert(
-                HeaderName::from_static("host"),
-                HeaderValue::from_str(&format!("127.0.0.1:{localPort}")).map_err(|_| false)?,
-            );
-            headers.insert(
-                HeaderName::from_static(relaySecretHeader),
-                HeaderValue::from_str(localSecret.as_str()).map_err(|_| false)?,
-            );
-            headers.insert(
-                HeaderName::from_static("accept-encoding"),
-                HeaderValue::from_static("identity"),
-            );
-
-            let tcp = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Ok(()),
-                res = timeout(localConnectTimeout, TcpStream::connect((Ipv4Addr::LOCALHOST, *localPort))) => {
-                    res.map_err(|_| false)?.map_err(|_| false)?
-                }
-            };
-
-            let (mut sender, conn) = http1::handshake(TokioIo::new(tcp))
-                .await
-                .map_err(|_| false)?;
-            let connCancel = cancel.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = connCancel.cancelled() => {},
-                    _ = conn => {},
-                }
-            });
-
-            let mut reqBuilder = Request::builder().method(method.clone()).uri(urlPath);
-            if let Some(map) = reqBuilder.headers_mut() {
-                *map = headers;
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(lower.as_bytes()),
+                HeaderValue::from_str(&rawVal),
+            ) {
+                headers.append(hn, hv);
             }
-            let req = reqBuilder.body(body).map_err(|_| false)?;
-
-            let response = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Ok(()),
-                res = sender.send_request(req) => res.map_err(|_| false)?,
-            };
-            let (parts, incoming) = response.into_parts();
-            (parts.status.as_u16(), parts.headers, AxumBody::new(incoming))
         }
-        RelayTarget::Direct(handler) => {
-            let mut headers = HeaderMap::new();
-            for (rawName, rawVal) in incomingHeaders {
-                let lower = rawName.to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "host"
-                        | "accept-encoding"
-                        | "x-coda-relay-secret"
-                        | "x-coda-relay-event"
-                        | "x-coda-relay-control"
-                        | "x-coda-internal-auth"
-                        | "x-coda-vault-proxy-token"
-                        | "x-coda-native-source"
-                        | "x-coda-native-scope"
-                        | "x-coda-trusted-source"
-                        | "x-coda-trusted-scope"
-                        | "x-coda-lan-proxy-secret"
-                        | "x-coda-lan-conn-id"
-                        | "x-coda-lan-tag-device"
-                ) {
-                    continue;
-                }
-                if lower == "origin" || lower == "referer" {
-                    if !relayOrigin.is_empty()
-                        && (rawVal == relayOrigin
-                            || rawVal
-                                .strip_prefix(relayOrigin)
-                                .is_some_and(|rest| rest.starts_with('/')))
-                        && let (Ok(hn), Ok(hv)) = (
-                            HeaderName::from_bytes(lower.as_bytes()),
-                            HeaderValue::from_str(&rawVal),
-                        )
-                    {
-                        headers.insert(hn, hv);
-                    }
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(lower.as_bytes()),
-                    HeaderValue::from_str(&rawVal),
-                ) {
-                    headers.append(hn, hv);
-                }
-            }
-            headers.insert(
-                HeaderName::from_static("accept-encoding"),
-                HeaderValue::from_static("identity"),
-            );
-            let mut reqBuilder = Request::builder().method(method.clone()).uri(urlPath);
-            if let Some(map) = reqBuilder.headers_mut() {
-                *map = headers;
-            }
-            let req = reqBuilder.body(AxumBody::new(body)).map_err(|_| false)?;
-            let response = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Ok(()),
-                resp = handler.handle(req, relayOrigin.to_owned()) => resp,
-            };
-            let (parts, respBody) = response.into_parts();
-            (parts.status.as_u16(), parts.headers, respBody)
+        headers.insert(
+            HeaderName::from_static("accept-encoding"),
+            HeaderValue::from_static("identity"),
+        );
+        let mut reqBuilder = Request::builder().method(method.clone()).uri(urlPath);
+        if let Some(map) = reqBuilder.headers_mut() {
+            *map = headers;
         }
+        let req = reqBuilder.body(AxumBody::new(body)).map_err(|_| false)?;
+        let response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            resp = handler.handle(req, relayOrigin.to_owned()) => resp,
+        };
+        let (parts, respBody) = response.into_parts();
+        (parts.status.as_u16(), parts.headers, respBody)
     };
 
     let mut responseHead = serde_json::Map::new();

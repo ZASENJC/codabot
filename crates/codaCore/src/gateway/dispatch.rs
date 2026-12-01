@@ -11,8 +11,6 @@ pub enum ExecutionDevice {
     Local,
     Remote,
     Switching,
-    /// 宿主尚未读到受信的连接状态，此时仍由旧连接路由决定。
-    Unknown,
 }
 
 impl ExecutionDevice {
@@ -20,12 +18,12 @@ impl ExecutionDevice {
         match self {
             Self::Local => true,
             Self::Remote => localWhenConnected(method, path),
-            Self::Unknown | Self::Switching => false,
+            Self::Switching => false,
         }
     }
 }
 
-// 对应桌面 connection.ts 的本机白名单。非规范写法留给连接层完成规范化与拒绝。
+// 连接另一台电脑时仍在本机执行的白名单（沿用 N5-B 前桌面外壳 connection.ts 的规则）。非规范写法留给连接层完成规范化与拒绝。
 fn localWhenConnected(method: &Method, path: &str) -> bool {
     if path.contains(['%', '\\']) || path.split('/').any(|part| part == "." || part == "..") {
         return false;

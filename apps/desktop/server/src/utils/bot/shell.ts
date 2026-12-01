@@ -18,7 +18,7 @@ function clip(text: string) {
 // Windows 需要 Git Bash，找不到时由运行时报错。
 export function createShellTool(home: string | (() => string)): HostToolDefinition {
   const getHome = () => typeof home === "function" ? home() : home;
-  const shellPath = process.platform === "win32" || process.env.CODA_TAURI_SHELL_GROUPS ? process.env.CODA_SHELL_JOB : undefined;
+  const shellPath = process.platform === "win32" ? process.env.CODA_SHELL_JOB : undefined;
   const cache = new Map<string, HostToolDefinition>();
   const resolveTool = (directory: string) => {
     let cached = cache.get(directory);

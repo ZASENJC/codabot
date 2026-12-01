@@ -2,7 +2,6 @@
 #![allow(non_snake_case, non_upper_case_globals)] // Coda 自有名稱統一使用小駝峰。
 pub mod asr;
 pub mod browser;
-pub mod control;
 mod fetch;
 pub mod ffmpeg;
 pub mod fs;
@@ -13,7 +12,6 @@ pub mod routes;
 pub mod secret;
 pub mod service;
 pub mod session;
-pub mod socket;
 mod ws;
 
 pub use routes::{
@@ -22,17 +20,16 @@ pub use routes::{
 };
 
 pub use asr::{
-    AsrAttachment, AsrBridge, AsrContext, AsrWireIn, AsrWireOut, BunAsrBridge, defaultAsrTimeout,
-    isValidAsrLang, maxAsrInputBytes, maxAsrOutputTextBytes, maxPendingAsrCalls,
+    AsrAttachment, AsrBridge, AsrContext, defaultAsrTimeout, isValidAsrLang, maxAsrInputBytes,
+    maxAsrOutputTextBytes, maxPendingAsrCalls,
 };
 pub use browser::{
-    BrowserBridge, BrowserContext, BrowserWireIn, BrowserWireOut, BunBrowserBridge,
-    defaultBrowserTimeout, maxBrowserScreenshotWireBytes, maxPendingBrowserCalls,
+    BrowserBridge, BrowserContext, defaultBrowserTimeout, maxBrowserScreenshotWireBytes,
+    maxPendingBrowserCalls,
 };
 pub use fetch::{publicIp, publicName};
 pub use ffmpeg::{
-    BunFfmpegBridge, FfmpegAttachment, FfmpegBridge, FfmpegContext, FfmpegWireIn, FfmpegWireOut,
-    defaultFfmpegProbeTimeout, defaultFfmpegRunTimeout, filterAllowedOptions,
+    FfmpegAttachment, FfmpegBridge, FfmpegContext, defaultFfmpegProbeTimeout, filterAllowedOptions,
     filterOptionBaseNames, forbiddenInputExtensions, inputFormats, maxPendingFfmpegCalls,
     optionFlags, optionValues, outputFormats, validateProbeArgs,
 };
@@ -40,8 +37,7 @@ pub use fs::{FsLimits, FsMounts, WriteGuard};
 pub use kv::{KvScope, KvStore};
 pub use secret::VaultContext;
 pub use service::{
-    BoxFuture, BunServiceBridge, ServiceBridge, ServiceContext, ServiceWireIn, ServiceWireOut,
-    isAllowedServiceAction, sanitizeFailure,
+    BoxFuture, ServiceBridge, ServiceContext, isAllowedServiceAction, sanitizeFailure,
 };
 pub use session::{
     EmitOutcome, InstanceEventEmitter, InstanceRegistry, InstanceSession, InstanceSubscription,

@@ -5,24 +5,14 @@
   "type": "module",
   "exports": {
     ".": { "types": "./src/index.d.ts" },
-    "./control": { "types": "./src/control.ts", "bun": "./src/control.ts" },
-    "./services": "./src/services.ts",
-    "./serviceBridge": { "types": "./src/serviceBridge.ts", "bun": "./src/serviceBridge.ts" },
-    "./browser": { "types": "./src/browser.ts", "bun": "./src/browser.ts" },
-    "./ffmpegBridge": { "types": "./src/ffmpegBridge.ts", "bun": "./src/ffmpegBridge.ts" },
-    "./asrBridge": { "types": "./src/asrBridge.ts", "bun": "./src/asrBridge.ts" },
-    "./source": "./src/source.ts",
-    "./sandbox": { "types": "./src/sandbox.ts", "bun": "./src/sandbox.ts" },
-    "./bun": { "types": "./src/bun.ts", "bun": "./src/bun.ts" }
+    "./source": "./src/source.ts"
   },
   "scripts": {
     "typecheck": "tsc"
   },
   "dependencies": {
     "@babel/parser": "7.29.8",
-    "@coda/contracts": "workspace:*",
-    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
-    "quickjs-emscripten-core": "0.32.0"
+    "@coda/contracts": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.5.0"

@@ -8,7 +8,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    forward::{ForwardOriginMode, InboundRouter},
+    forward::InboundRouter,
     identity::{getUniqueDeviceId, hostName, isValidDeviceUuid, listLanHttpsAddresses, nodePlatform},
     pairing::{
         certificatePairingBinding, constantTimeEq, deriveManualPairingProofs,
@@ -1733,7 +1733,7 @@ impl NativeLink {
         }
 
         self.inbound
-            .dispatch(req, RequestSource::Paired(device.id), ForwardOriginMode::Strip)
+            .dispatch(req, RequestSource::Paired(device.id))
             .await
     }
 
@@ -1854,11 +1854,7 @@ impl NativeLink {
 
         let scope = format!("{}:{}", verified.tenant.asStr(), verified.userId);
         self.inbound
-            .dispatch(
-                req,
-                RequestSource::Relay(scope),
-                ForwardOriginMode::ForceSameOrigin,
-            )
+            .dispatch(req, RequestSource::Relay(scope))
             .await
     }
 
@@ -1866,7 +1862,7 @@ impl NativeLink {
     // 云端 RelayAgent 请求与控制帧处理（对照 cloudRelay.ts:246-282）
     // =========================================================================
 
-    async fn handleCloudRelayInbound(&self, req: Request, relayOrigin: String) -> Response {
+    async fn handleCloudRelayInbound(&self, req: Request) -> Response {
         let acceptLang = req
             .headers()
             .get(header::ACCEPT_LANGUAGE)
@@ -1922,11 +1918,7 @@ impl NativeLink {
         self.recordConnectedClient(req.headers(), "cloud");
         let scope = format!("{}:{}", tenant.asStr(), user.id);
         self.inbound
-            .dispatch(
-                req,
-                RequestSource::Relay(scope),
-                ForwardOriginMode::RewriteTrusted(&relayOrigin),
-            )
+            .dispatch(req, RequestSource::Relay(scope))
             .await
     }
 
@@ -1991,9 +1983,9 @@ impl RelayHandler for CloudRelayHandler {
     fn handle(
         &self,
         request: Request,
-        relayOrigin: String,
+        _relayOrigin: String,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
-        Box::pin(self.link.handleCloudRelayInbound(request, relayOrigin))
+        Box::pin(self.link.handleCloudRelayInbound(request))
     }
 
     fn onEvent(&self, event: RelayEvent) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {

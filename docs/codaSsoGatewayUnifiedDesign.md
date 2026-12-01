@@ -851,7 +851,7 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 
 | # | 文件 | 改动 |
 | --- | --- | --- |
-| S1 | `packages/ssoData/migrations/m040*`、`m041*` | §9 各表 |
+| S1 | `apps/sso/server/src/migrations/m040*`、`m041*` | §9 各表 |
 | S2 | `packages/ssoData/src/routeEntries.ts`、`groupPolicies.ts`（新） | 归一 + 合成纯函数，替换 `hideSiteGroups` 与 coda 分支 metadata 拼装 |
 | S3 | `packages/ssoData/src/identity.ts`、`billing.ts` | coda 端点来源修正；路由快照写入 `effectiveEndpoints`、`policyRevision` |
 | S4 | 后台 API 与 `adminSchemas.ts` | 策略读写 section |

@@ -45,7 +45,6 @@ pub use oidcAuthority::validateRootOrigin;
 pub use proxy::{RelayTransportError, RelayUpstreamResponse};
 pub use relayAgent::{
     RelayAgent, RelayAgentStatus, RelayConfigUpdate, RelayDirectConfig, RelayEvent, RelayHandler,
-    RelayStartConfig,
 };
 
 pub const clientId: &str = "codaDesktop";

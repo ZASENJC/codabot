@@ -189,16 +189,11 @@ fn hostReserved(name: &str) -> bool {
 
 // 合并注册和按入口选取都经过这一处；即使真正的内置插件被禁用也不释放保留名。
 fn checkSource(name: &str, verifiedPlugin: Option<&str>, rules: &BotToolPolicy) -> Result<()> {
-    // getMediaStatus 在媒体插件中注册、在审查中无条件放行，但旧 builtinToolPlugins 漏列。
-    let owner = if name == "getMediaStatus" {
-        Some("mediaGeneration")
-    } else {
-        rules
-            .builtinToolPlugins
-            .iter()
-            .find(|(_, names)| names.iter().any(|n| n == name))
-            .map(|(id, _)| id.as_str())
-    };
+    let owner = rules
+        .builtinToolPlugins
+        .iter()
+        .find(|(_, names)| names.iter().any(|n| n == name))
+        .map(|(id, _)| id.as_str());
     if hostReserved(name) || owner.is_some() && owner != verifiedPlugin {
         return Err(invalid("工具名称由受信宿主或指定内置插件保留"));
     }

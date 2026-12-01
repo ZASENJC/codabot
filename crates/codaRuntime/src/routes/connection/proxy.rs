@@ -1,6 +1,6 @@
 //! 远端客户端反向代理（直连配对 TLS + 同账号局域网/云端自适应接力）与本机降级错误页。
 //!
-//! 行为对齐 `apps/desktop/server/src/remoteConnection.ts` 与 `apps/desktop/shell/src/connection.ts`：
+//! 行为对齐 `apps/desktop/server/src/remoteConnection.ts`（Android 仍在用；N5-B 前桌面外壳的 `connection.ts` 也是这套规则）：
 //! - 拦截本机专属路径（`/api/desktop/*`、`/api/mobilelink/*`、`/mcp`、`/a2a`），绝不转发给远端；
 //! - 256 KiB 以内请求体可缓冲重放（支持 LAN 握手失败或入口拒绝时零副作用回退云端中继与 401/503 单次重试），
 //!   大于 256 KiB 或分块上传保持流式透传；

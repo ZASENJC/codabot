@@ -69,7 +69,7 @@ pub use guard::{devicePolicy, normalizedPath};
 pub use mobileLink::{NativeLink, NativeLinkConfig};
 pub use plugins::PluginAdminConfig;
 pub use relay::BackendError;
-pub use settings::{MutateOp, SettingsStore, StoreError};
+pub use settings::{SettingsStore, StoreError};
 use serde_json::{Map, Value, json};
 pub use shell::{
     LocalUpdateInfo, MusicPulseFrame, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
@@ -368,31 +368,6 @@ impl Control {
 
     pub fn backgroundPlugins(&self) -> Option<&Arc<crate::plugins::BackgroundPlugins>> {
         self.backgroundPlugins.get()
-    }
-
-    /// 供桌面外壳私有 `/_control/native/media` 重核 Bun 传入的工作目录与配对头像目录边界。
-    pub fn resolveMediaDirectory(
-        &self,
-        raw: &str,
-        restricted: bool,
-        isOwner: bool,
-    ) -> Result<PathBuf, TurnError> {
-        let caller = Caller {
-            source: if restricted {
-                RequestSource::Paired("nativeMediaBridge".into())
-            } else {
-                RequestSource::Local
-            },
-            localOwner: !restricted && isOwner,
-            localClient: !restricted && isOwner,
-            appPage: false,
-            workspacePage: false,
-            desktop: true,
-            agentOperation: false,
-            language: String::new(),
-        };
-        workspace::avatarDirectoryGuard(&self.bots, &caller, raw)?;
-        resolveWorkspace(&self.data, &self.bots, &caller, raw)
     }
 
     /// 注入共享的原生页面控制表，并与 `McpHost` 共用同一份 `Access`（若已装配）。
@@ -745,8 +720,8 @@ impl ControlRoutes {
         &self.control
     }
 
-    /// 经 Bun 转交已认证来源时，判断是否由原生处理。
-    pub fn ownsForBun(&self, method: &Method, path: &str) -> bool {
+    /// 已认证的入站来源（配对设备、接力）是否命中原生路由或对话分派。
+    pub fn ownsVerified(&self, method: &Method, path: &str) -> bool {
         self.lookup(method, path).is_some() || self.dispatch.owns(method, path)
     }
 

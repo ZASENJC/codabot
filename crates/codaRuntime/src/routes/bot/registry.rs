@@ -1107,30 +1107,6 @@ impl BotRegistryStore {
         Ok(saved)
     }
 
-    pub fn bindExclusivePlugin(&self, file: &str, pluginName: &str) -> Result<(), TurnError> {
-        if !isExclusiveToolPlugin(pluginName) {
-            return Ok(());
-        }
-        self.update(|_, _, registry| {
-            let isGroup = registry
-                .bots
-                .get(file)
-                .is_some_and(|meta| meta.members.is_some());
-            if isGroup {
-                return Ok(());
-            }
-            releaseExclusivePluginsFromOthers(registry, file, &[pluginName.to_owned()]);
-            let meta = registry.bots.entry(file.to_owned()).or_default();
-            if let Some(plugins) = &mut meta.plugins
-                && !plugins.tools.iter().any(|t| t == pluginName)
-            {
-                plugins.tools.push(pluginName.to_owned());
-            }
-            Ok(())
-        })?;
-        Ok(())
-    }
-
     pub fn savePersona(
         &self,
         file: &str,

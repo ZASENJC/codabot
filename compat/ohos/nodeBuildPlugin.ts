@@ -16,12 +16,9 @@ const memberReplacements: Record<string, Record<string, string>> = {
   "apps/desktop/server/src/remoteConnection.ts": { "Bun.escapeHTML": "escapeHtml" },
   "apps/desktop/server/src/utils/desktop/index.ts": { "Bun.semver.order": "semverOrder", "Bun.sleep": "sleep" },
   "apps/desktop/server/src/routes/desktop/clipboard/write.ts": { "Bun.Image": "runtimeImage" },
-  "apps/desktop/server/src/utils/media/provider.ts": { "new Bun.Transpiler": "createTranspiler", "Bun.Image": "runtimeImage", "Bun.hash": "hash" },
-  "apps/desktop/server/src/utils/media/priceReference.ts": { "Bun.Image": "runtimeImage", "Bun.spawn": "spawnProcess" },
   "apps/desktop/server/src/utils/plugins/install.ts": { "new Bun.Transpiler": "createTranspiler", "Bun.semver.order": "semverOrder" },
   "apps/desktop/server/src/utils/plugins/tools.ts": { "new Bun.Transpiler": "createTranspiler" },
   "apps/desktop/server/src/utils/plugins/ext.ts": { "Bun.hash": "hash" },
-  "apps/desktop/server/src/utils/plugins/initializeExt.ts": { "Bun.hash": "hash" },
   "apps/desktop/server/src/utils/teams/files.ts": { "new Bun.Transpiler": "createTranspiler" },
   "packages/ffmpeg/src/index.ts": { "Bun.spawn": "spawnProcess", "Bun.which": "which" },
 };

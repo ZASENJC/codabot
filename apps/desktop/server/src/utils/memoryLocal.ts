@@ -46,7 +46,6 @@ end;
 let database: Database | undefined;
 
 function db() {
-  if (process.env.CODA_RUST_MEMORY === "1") throw new Error("桌面记忆库由 Rust 管理");
   if (database) return database;
   const directory = join(dirname(conf.path), "memories");
   mkdirSync(directory, { recursive: true });

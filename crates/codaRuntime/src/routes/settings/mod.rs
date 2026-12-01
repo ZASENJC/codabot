@@ -12,7 +12,7 @@ mod store;
 mod validate;
 mod zod;
 
-pub use store::{MutateOp, SettingsStore, StoreError};
+pub use store::{SettingsStore, StoreError};
 
 use super::{Caller, Control, Fail, Reply, guard};
 use crate::{

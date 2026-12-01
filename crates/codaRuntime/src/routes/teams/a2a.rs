@@ -387,8 +387,8 @@ pub(super) async fn a2aWorkspaceAndModel(
     .map_err(|_| "服务暂时不可用，请稍后再试".to_owned())?
 }
 
-/// 供桌面外壳私有 `/_control/native/a2a/verify` 核验入站 `/a2a` Bearer 令牌；
-/// 明文存储凭据始终留在 Rust 钥匙串内，成功时只向 Bun 返回 SHA-256 `userId`。
+/// 核验入站 `/a2a` Bearer 令牌（`a2aServer.rs` 调用）；明文凭据始终留在 Rust 钥匙串内，
+/// 成功时只返回 SHA-256 `userId`。
 pub async fn verifyIncomingA2aBearer(
     settings: &std::sync::Arc<crate::routes::SettingsStore>,
     vaultProfile: &str,

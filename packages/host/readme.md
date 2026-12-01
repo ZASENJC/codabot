@@ -1,6 +1,6 @@
 # `@coda/host`（C1，線路版本 1）
 
-這是插件後端唯一有副作用的入口。`src/index.d.ts` 只有宣告：一般 Bun/Node 解析不到可執行入口是刻意的。D 以虛擬模組透過本機 socket 呼叫 Rust；F 以 rquickjs 提供同一 `call`、`events`。下例只展示型別，P0 不可執行：
+這是插件後端唯一有副作用的入口。`src/index.d.ts` 只有宣告：一般 Bun/Node 解析不到可執行入口是刻意的。產品由 `crates/codaPluginHost` 以 rquickjs 提供 `call`、`events`（見下方「運行位置」）。下例只展示型別：
 
 ```ts
 import { call } from "@coda/host";
@@ -10,11 +10,13 @@ const items = await call("fs.list", { path: { root: "workspace", relative: "" } 
 
 `@coda/contracts/hostApi` 的 `hostOperations` 是名稱、輸入及成功結果的唯一登記。`HostCall`（`version:1, id, method, input`）與 `HostReply`（相同 id、`state: "ok" | "error"`）以 id 關聯；接收端對照原方法校驗 output。錯誤保留 `status/code/message`。`HostCancel` 由 `AbortSignal` 產生，只取消該插件該 id 的請求並釋放資源，不是能取消別人工作的插件工具。`events(signal)` 僅送該實例的事件；卸載或 signal 中止即關閉訂閱。FS、HTTP 本文和 WS 二進位幀以標準 base64 表示，WS 文字幀保留 UTF-8 文字；fetch 大回應用 `fetch.stream/read/close` 按需讀取。
 
-### D1a：已提供給可信宿主的資料通道，未啟用產品路徑
+### 運行位置
 
-Rust 父程序每次工具呼叫用 `coda_host::Invocation::new(&declared, &granted)` 取交集。`granted` 必須由受信任宿主按插件實例、主人、裝置及本次呼叫選出，不是插件傳入的 JSON。`PendingSocket::open()` 回傳一次性 IPv4 loopback listener 與可序列化的票據；父程序持有 `serve(invocation)` 的 future，撤銷時直接丟棄它（不可讓 spawned task 脫離監管）。票據只走繼承的私有控制管線，不放入請求、日誌、命令列、檔案、環境變數或 WebView。
+- **產品**：桌面由 `crates/codaPluginHost` 在 QuickJS 中提供 `@coda/host` 虛擬模組（`src/module.rs`），插件只能靜態匯入它。每次呼叫由 `crates/codaHost` 的 `coda_host::Invocation` 以「清單宣告 ∩ 受信宿主本次授權」取交集後執行；`granted` 由受信宿主按插件實例、主人、裝置及本次呼叫選出，不是插件傳入的 JSON。
+- **構建**：`@coda/host/source` 的 `scanBackend` 供 `@coda/tools-scaffold/backend` 打包時做靜態匯入檢查，不能代替執行隔離。
+- **已刪除**：N5-B 前 Bun sidecar 用的通道與橋接（`@coda/host/bun` 的 `connectHost`、`./control`、`./serviceBridge`、`./browser`、`./ffmpegBridge`、`./asrBridge`、`./services`，以及 `crates/codaHost` 的 `PendingSocket` 與 `control.rs`），以及開發用沙箱 `@coda/host/sandbox`。服務動作白名單只保留 Rust 一份（`crates/codaHost/src/service.rs` 的 `isAllowedServiceAction`）。
 
-可信 Bun 端用 `import { connectHost } from "@coda/host/bun"`，將 `await connectHost(ticket, lifetimeSignal)` 的 `call/events` 綁進**未來的**虛擬模組。該子路徑不屬插件契約。Rust 與 Bun 用雙隨機數及方向分離的 HMAC-SHA256 雙向驗證；通過後即關閉 listener，連線內以 UTF-8 JSON 每行一幀。連線握手限時 10 秒、已建立的呼叫通道最長 120 秒；每通道最多 256 筆、同時 4 筆、單幀輸入 128 KiB；取消、斷線或撤銷會丟棄在途請求，不會再從 DNS 結果發起 HTTP。已進入作業系統的同步 DNS 可能稍後才返回，期間持續占用同一個程序名額。
+### D1a 階段的資料通道範圍（歷史記錄，現行規則見下方「宿主必須強制的邊界」）
 
 | 本階段能力 | 範圍 |
 |---|---|
@@ -25,12 +27,6 @@ Rust 父程序每次工具呼叫用 `coda_host::Invocation::new(&declared, &gran
 TUN Fake-IP（`198.18.0.0/15`）只是代理映射，不是上游公網位址。v2 仍拒絕該段字面位址。域名若同時解析到 Fake-IP 與公網，只將真實公網候選交給連線；全部都是 Fake-IP，或任一結果是私網／其他保留位址，則整筆拒絕。不為了相容 TUN 而讓代理代為決定插件可接觸的目的地；v1 行為不變。
 
 其他方法、憑證、`requestOrigin` 一律不放行，這版沒有主人授權卡、v2 loader 或 dev supervisor，也未遷移 `webFetch` 或更動 Coda/MCP。不能把這條通道本身當作 JS 沙箱。以下是完整契約的要求，不代表 D1a 已實作其他能力。
-
-### D1b：獨立開發用基礎模組，產品仍是 v1
-
-開發端可用 `@coda/tools-scaffold/backend` 的 `bundleBackend(entry)` 取得一段 ESM，不寫入產品插件目錄。`@coda/host/sandbox` 的 `prepareBackend(code)` 在每次 `validate`、`describe` 或 `execute` 建立新的 QuickJS runtime；只有明確提供的可信 `openInvocation` 實例可以處理非同步宿主請求。外層信號結束後不再回送結果。`@coda/host/source` 的靜態檢查不能代替執行隔離。每個 runtime 限 32 MiB、512 KiB 堆疊、最多 1.5 秒求值預算；8 個 runtime 共用一個 WASM 模組，不是獨立作業系統程序，也不提供搶占式排程。不要用這個開發介面在產品接收未受信任插件。
-
-桌面開發從倉庫根目錄執行 `bun run dev`（`dev:server`、`dev:desktop` 共用此入口），由 Tauri Rust 宿主管理源碼 Bun sidecar，Vite 提供頁面熱更新。以下保留 D1b 當時的驗證範圍。v2 的外部 MCP 驗證來自隔離的垂直試作，不代表已交付 v2 產品路徑。Coda 兩次頁面自動化均未進入對話，單次核准、未授權、內網、真 3xx 與取消未驗。D1b 垂直里程碑尚未完成。
 
 ### 宿主必須強制的邊界（不是設定建議）
 

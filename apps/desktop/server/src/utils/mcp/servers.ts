@@ -8,7 +8,6 @@ import conf from "@/utils/conf";
 import { getRuntimePlatform } from "@/lib/platform";
 import { removeMcpBundle } from "@/utils/mcp/dxt";
 import { redactSecrets } from "@/utils/mcp/operations";
-import { nativeMcp, usesNativeMcp } from "@/utils/mcp/native";
 
 export { mcpServerSchema };
 
@@ -19,9 +18,7 @@ const serverStates = new Map<string, ServerState>();
 
 export async function listMcpServers() {
   // 控制通道不通时只显示配置，不让设置页整体 503。
-  const states = usesNativeMcp()
-    ? new Map(Object.entries(await nativeMcp<Record<string, ServerState>>("status").catch(() => ({}))))
-    : serverStates;
+  const states = serverStates;
   return conf.get("mcpServers", []).map(server => ({
     ...server,
     codaEnabled: server.codaEnabled !== false,
@@ -53,11 +50,6 @@ async function closeServer(id: string) {
   if (entry) await (await entry.pending.catch(() => undefined))?.close().catch(() => {});
 }
 
-/** 配置已写盘后让 Rust 宿主立即关闭过期连接；失败时它仍会定期对照并在调用前重核。 */
-async function reconcileNative() {
-  if (usesNativeMcp()) await nativeMcp("reconcile").catch(error => console.warn("MCP 连接对照失败", error));
-}
-
 export async function closeMcpServers() {
   await Promise.all([...connections.keys()].map(closeServer));
 }
@@ -77,7 +69,6 @@ export async function saveMcpServer(input: McpServerConfig) {
   if (!previous || !server.enabled || connectionRevision(previous) !== connectionRevision(server)) {
     await closeServer(server.id);
   }
-  await reconcileNative();
   return server;
 }
 
@@ -96,7 +87,6 @@ export function saveImportedMcpServers(inputs: McpServerConfig[], bundleId?: str
 }
 
 export async function importMcpServers(source: string) {
-  if (usesNativeMcp()) return saveImportedMcpServers(await nativeMcp<McpServerConfig[]>("parseImport", { source }));
   const invalid = (message: string): never => { throw Object.assign(new Error(message), { status: 400 }); };
   const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
   let parsed: unknown;
@@ -155,7 +145,6 @@ export async function removeMcpServer(id: string) {
   // ACT: 包文件删除失败时保留已停用的配置，用户可重试，Agent 不会重新启动正在删除的服务。
   conf.set("mcpServers", servers.map(server => server.id === id ? { ...server, enabled: false } : server));
   await closeServer(id);
-  await reconcileNative();
   await removeMcpBundle(id);
   conf.set("mcpServers", conf.get("mcpServers", []).filter(server => server.id !== id));
 }
@@ -167,7 +156,6 @@ async function readTools(connection: Connection) {
 
 export async function testMcpServer(input: McpServerConfig) {
   const server = validateServer(input);
-  if (usesNativeMcp()) return nativeMcp<{ serverName?: string; tools: { name: string; description: string }[] }>("test", { server });
   let connection: Connection | undefined;
   try {
     connection = await connectMcpServer(server);
@@ -220,7 +208,6 @@ function toolName(id: string, name: string) {
 }
 
 export async function createMcpAgentTools(scope: "work" | "coda" = "work"): Promise<HostKernelTool[]> {
-  if (usesNativeMcp()) return [];
   const servers = conf.get("mcpServers", []).filter(server => server.enabled && (scope !== "coda" || server.codaEnabled !== false));
   const groups = await Promise.all(servers.map(async server => {
     try {

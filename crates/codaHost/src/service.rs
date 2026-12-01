@@ -2,31 +2,19 @@
 //!
 //! `Invocation::new` leaves services disabled (always 403). Callers that want to expose
 //! host services construct an `Invocation::withServices` with a trusted `ServiceContext`
-//! and a `ServiceBridge` implementation (such as `BunServiceBridge`).
+//! and a `ServiceBridge` implementation (the desktop uses `coda_runtime`'s native plugin services).
 use crate::{failure, forbidden};
 use coda_contracts::{
     HostCapabilitiesServicesItem, HostFailure, HostId, HostServiceInput, HostServiceInputService,
-    JsonValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    collections::{HashMap, HashSet},
-    future::Future,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    time::Duration,
-};
-use tokio::sync::{mpsc, oneshot};
+use std::{collections::HashSet, future::Future, pin::Pin};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-// ACT: 單一 BunServiceBridge 並發在途服務呼叫上限 64；超過立即回 429 BUSY。
+// ACT: 單一服務橋並發在途呼叫上限 64；超過立即回 429 BUSY。
 pub const maxPendingServiceCalls: usize = 64;
-pub const defaultServiceTimeout: Duration = Duration::from_secs(110);
 const maxErrorMessageBytes: usize = 512;
 
 /// Trusted caller identity constructed by the host (A/D) for a single tool invocation.
@@ -45,7 +33,7 @@ pub struct ServiceContext {
 }
 
 /// Transport-agnostic async bridge used by `Invocation::call` to forward approved
-/// `HostCall::Service` requests to Bun's `createServiceRouter`.
+/// `HostCall::Service` requests to the host service router.
 ///
 /// Implementors MUST handle cancellation on `Future` drop (when `Dispatcher` aborts a call)
 /// by propagating cancellation downstream and discarding any late response.
@@ -85,8 +73,8 @@ pub(crate) fn intersectServices(
         .collect()
 }
 
-/// Action allowlist mirrored 1:1 with `packages/host/src/services.ts`.
-/// Unlisted actions are rejected with 403 before reaching the Bun sidecar.
+/// The only service action allowlist (the former TS mirror `packages/host/src/services.ts` was removed with the Bun sidecar).
+/// Unlisted actions are rejected with 403 before reaching the bridge.
 pub fn isAllowedServiceAction(service: HostServiceInputService, action: &str) -> bool {
     let allowed: &[&str] = match service {
         HostServiceInputService::Assets => &[
@@ -420,282 +408,4 @@ pub(crate) fn validateServiceInput(
         return Err(forbidden());
     }
     Ok(())
-}
-
-/// Outbound frames sent from Rust `BunServiceBridge` to the trusted Bun sidecar.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum ServiceWireOut {
-    Call {
-        requestId: String,
-        context: Box<ServiceContext>,
-        service: HostServiceInputService,
-        action: HostId,
-        args: HashMap<String, JsonValue>,
-    },
-    Cancel {
-        requestId: String,
-    },
-}
-
-/// Inbound frames received by Rust `BunServiceBridge` from the trusted Bun sidecar.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum ServiceWireIn {
-    Ok {
-        requestId: String,
-        value: Value,
-    },
-    Error {
-        requestId: String,
-        status: i64,
-        code: String,
-        message: String,
-    },
-}
-
-type PendingResult = Result<Value, HostFailure>;
-
-struct BridgeState {
-    pending: Mutex<HashMap<String, oneshot::Sender<PendingResult>>>,
-    outTx: Mutex<Option<mpsc::Sender<ServiceWireOut>>>,
-    closed: AtomicBool,
-    nextSeq: AtomicU64,
-    timeout: Duration,
-}
-
-impl BridgeState {
-    fn sendOut(&self, frame: ServiceWireOut) -> Result<(), HostFailure> {
-        let tx = {
-            let guard = self.outTx.lock().unwrap_or_else(|e| e.into_inner());
-            guard.clone()
-        };
-        let Some(tx) = tx else {
-            return Err(failure(
-                503,
-                "SERVICE_UNAVAILABLE",
-                "Service bridge disconnected",
-            ));
-        };
-        match tx.try_send(frame) {
-            Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                Err(failure(429, "BUSY", "Service bridge queue is full"))
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(failure(
-                503,
-                "SERVICE_UNAVAILABLE",
-                "Service bridge disconnected",
-            )),
-        }
-    }
-
-    fn sendCancelBestEffort(&self, requestId: String) {
-        let tx = {
-            let guard = self.outTx.lock().unwrap_or_else(|e| e.into_inner());
-            guard.clone()
-        };
-        if let Some(tx) = tx {
-            let _ = tx.try_send(ServiceWireOut::Cancel { requestId });
-        }
-    }
-
-    fn failAll(&self, err: HostFailure) {
-        self.closed.store(true, Ordering::Release);
-        {
-            let mut txGuard = self.outTx.lock().unwrap_or_else(|e| e.into_inner());
-            *txGuard = None;
-        }
-        let waiters: Vec<oneshot::Sender<PendingResult>> = {
-            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.drain().map(|(_, tx)| tx).collect()
-        };
-        for tx in waiters {
-            let _ = tx.send(Err(err.clone()));
-        }
-    }
-}
-
-struct CancelGuard {
-    state: Arc<BridgeState>,
-    requestId: String,
-    completed: bool,
-}
-
-impl Drop for CancelGuard {
-    fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        let removed = {
-            let mut map = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(&self.requestId).is_some()
-        };
-        if removed {
-            self.state.sendCancelBestEffort(self.requestId.clone());
-        }
-    }
-}
-
-/// Concrete `ServiceBridge` forwarding calls to Bun's `createServiceRouter` over a bounded
-/// private control channel. Dropping an in-flight call future immediately removes the waiter
-/// and emits `ServiceWireOut::Cancel` so Bun aborts the `AbortController` and late replies are dropped.
-#[derive(Clone)]
-pub struct BunServiceBridge {
-    state: Arc<BridgeState>,
-}
-
-impl BunServiceBridge {
-    /// Creates a `(BunServiceBridge, mpsc::Receiver<ServiceWireOut>)` pair.
-    /// The transport layer reads `ServiceWireOut` from the receiver and feeds replies via `complete()`.
-    pub fn channel(queueCapacity: usize) -> (Self, mpsc::Receiver<ServiceWireOut>) {
-        Self::channelWithTimeout(queueCapacity, defaultServiceTimeout)
-    }
-
-    pub fn channelWithTimeout(
-        queueCapacity: usize,
-        timeout: Duration,
-    ) -> (Self, mpsc::Receiver<ServiceWireOut>) {
-        // 至少保留 2 × maxPendingServiceCalls 容量，確保滿載在途呼叫時 Cancel 幀仍可非阻塞送達。
-        let cap = queueCapacity.max(maxPendingServiceCalls * 2);
-        let (tx, rx) = mpsc::channel(cap);
-        let state = Arc::new(BridgeState {
-            pending: Mutex::new(HashMap::new()),
-            outTx: Mutex::new(Some(tx)),
-            closed: AtomicBool::new(false),
-            nextSeq: AtomicU64::new(1),
-            timeout,
-        });
-        (Self { state }, rx)
-    }
-
-    /// Delivers a reply frame received from Bun. Late replies for cancelled/timed-out requests
-    /// are silently discarded and return `false`.
-    pub fn complete(&self, frame: ServiceWireIn) -> bool {
-        let (requestId, outcome) = match frame {
-            ServiceWireIn::Ok { requestId, value } => (requestId, Ok(value)),
-            ServiceWireIn::Error {
-                requestId,
-                status,
-                code,
-                message,
-            } => {
-                let normalizedStatus = if (400..=599).contains(&status) {
-                    status
-                } else {
-                    502
-                };
-                let rawCode = HostId::try_from(code.trim())
-                    .unwrap_or_else(|_| fallbackCodeForStatus(normalizedStatus));
-                let err = sanitizeFailure(HostFailure {
-                    status: normalizedStatus,
-                    code: rawCode,
-                    message,
-                });
-                (requestId, Err(err))
-            }
-        };
-        let waiter = {
-            let mut map = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(&requestId)
-        };
-        match waiter {
-            Some(tx) => tx.send(outcome).is_ok(),
-            None => false,
-        }
-    }
-
-    pub fn pendingCount(&self) -> usize {
-        self.state
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
-    }
-
-    /// Closes the bridge (e.g. when the Bun sidecar exits) and fails all in-flight calls with 503.
-    pub fn close(&self) {
-        self.state.failAll(failure(
-            503,
-            "SERVICE_UNAVAILABLE",
-            "Service bridge disconnected",
-        ));
-    }
-}
-
-impl ServiceBridge for BunServiceBridge {
-    fn call<'a>(
-        &'a self,
-        context: &'a ServiceContext,
-        input: HostServiceInput,
-    ) -> BoxFuture<'a, Result<Value, HostFailure>> {
-        let state = self.state.clone();
-        let context = context.clone();
-        Box::pin(async move {
-            if state.closed.load(Ordering::Acquire) {
-                return Err(failure(
-                    503,
-                    "SERVICE_UNAVAILABLE",
-                    "Service bridge disconnected",
-                ));
-            }
-            let seq = state.nextSeq.fetch_add(1, Ordering::Relaxed);
-            let requestId = format!("svc-{seq}");
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut map = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-                if state.closed.load(Ordering::Acquire) {
-                    return Err(failure(
-                        503,
-                        "SERVICE_UNAVAILABLE",
-                        "Service bridge disconnected",
-                    ));
-                }
-                if map.len() >= maxPendingServiceCalls {
-                    return Err(failure(429, "BUSY", "Too many concurrent service calls"));
-                }
-                map.insert(requestId.clone(), tx);
-            }
-
-            let mut guard = CancelGuard {
-                state: state.clone(),
-                requestId: requestId.clone(),
-                completed: false,
-            };
-
-            let frame = ServiceWireOut::Call {
-                requestId,
-                context: Box::new(context),
-                service: input.service,
-                action: input.action,
-                args: input.args,
-            };
-            if let Err(err) = state.sendOut(frame) {
-                // 尚未送出給 Bun，直接移除 waiter 而不發無意義的 Cancel 幀。
-                let mut map = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-                map.remove(&guard.requestId);
-                guard.completed = true;
-                return Err(err);
-            }
-
-            match tokio::time::timeout(state.timeout, rx).await {
-                Ok(Ok(result)) => {
-                    guard.completed = true;
-                    result.map_err(sanitizeFailure)
-                }
-                Ok(Err(_)) => {
-                    guard.completed = true;
-                    Err(failure(
-                        503,
-                        "SERVICE_UNAVAILABLE",
-                        "Service bridge disconnected",
-                    ))
-                }
-                Err(_) => {
-                    // guard drop 時會移除 waiter 並主動送出 Cancel 幀通知 Bun 中止。
-                    Err(failure(504, "TIMEOUT", "Service call timed out"))
-                }
-            }
-        })
-    }
 }

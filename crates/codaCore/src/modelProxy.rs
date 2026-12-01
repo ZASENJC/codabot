@@ -429,44 +429,6 @@ async fn handleUpstreamResponse(
 // Online Model Gateway Router (feature = "desktopAccount")
 // ============================================================================
 
-#[derive(Clone)]
-struct CancelState {
-    proxyToken: Arc<Zeroizing<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CancelInput {
-    requestId: String,
-}
-
-/// Dedicated cancel route mounted once per loopback proxy server so `customRouter` and
-/// `onlineRouter` can be composed independently or merged together without route conflicts.
-pub fn cancelRouter(proxyToken: String) -> Router {
-    let state = CancelState {
-        proxyToken: Arc::new(Zeroizing::new(proxyToken)),
-    };
-    Router::new()
-        .route("/_control/model/cancel", post(handleModelCancel))
-        .with_state(state)
-}
-
-async fn handleModelCancel(State(state): State<CancelState>, req: Request) -> Response {
-    if !verifyControlAuth(req.headers(), &state.proxyToken) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let body = match to_bytes(req.into_body(), maxControlBodyBytes).await {
-        Ok(b) => b,
-        Err(_) => return modelErrorResponse(ModelError::TooLarge, "取消请求体超过大小限制"),
-    };
-    let input: CancelInput = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return modelErrorResponse(ModelError::Invalid, "取消请求参数格式无效"),
-    };
-    let cancelled = ModelCancellationRegistry::global().cancel(&input.requestId);
-    jsonResponse(StatusCode::OK, json!({ "cancelled": cancelled }))
-}
-
 #[cfg(feature = "desktopAccount")]
 #[derive(Clone)]
 struct OnlineModelState {

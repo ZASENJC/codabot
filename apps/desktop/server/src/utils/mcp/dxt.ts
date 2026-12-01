@@ -10,7 +10,6 @@ import { decodeText, skillPath, skillZip } from "@/utils/plugins/install";
 import { saveImportedMcpServers } from "@/utils/mcp/servers";
 import { isWithin } from "@/utils/workspace/files";
 import { getRuntimePlatform } from "@/lib/platform";
-import { nativeMcp, usesNativeMcp } from "@/utils/mcp/native";
 
 export const maxDxtBytes = 50 * 1024 * 1024;
 const textSchema = z.string().max(8192).refine(value => !value.includes("\0"), "内容不能包含空字符");
@@ -153,7 +152,6 @@ function resolveConfig(manifest: Manifest, variables: Variables) {
 type DxtPreview = { name: string; version: string; description: string; userConfig: (z.infer<typeof userOptionSchema> & { key: string })[] };
 
 export async function inspectDxt(fileName: string, content: string): Promise<DxtPreview> {
-  if (usesNativeMcp()) return nativeMcp<DxtPreview>("inspectDxt", { fileName, content });
   const { manifest, userConfig } = readDxt(fileName, content);
   // ACT: 预览只检查模板与声明，不启动包内代码，不要求用户此时已填写必填项。
   resolveConfig(manifest, {
@@ -209,18 +207,7 @@ async function removeBundleDirectory(bundleId: string) {
   await rm(target, { recursive: true, force: false });
 }
 
-async function importNativeDxt(fileName: string, content: string, userConfig: Record<string, UserValue>) {
-  const { server, bundleId } = await nativeMcp<{ server: McpServerConfig; bundleId: string }>("importDxt", { fileName, content, userConfig }, 180_000);
-  try {
-    return { server: saveImportedMcpServers([server], bundleId)[0]! };
-  } catch (error) {
-    await nativeMcp("removeBundle", { bundleId });
-    throw error;
-  }
-}
-
 export async function importDxt(fileName: string, content: string, userConfig: Record<string, UserValue>) {
-  if (usesNativeMcp()) return importNativeDxt(fileName, content, userConfig);
   const { manifest, files, fileModes, userConfig: options } = readDxt(fileName, content);
   const values = dxtUserConfigSchema.parse(userConfig);
   const bundleId = randomUUID();
@@ -254,8 +241,7 @@ export async function importDxt(fileName: string, content: string, userConfig: R
 export async function removeMcpBundle(id: string) {
   const bundleId = conf.get("mcpBundles", {})[id];
   if (!bundleId) return;
-  if (usesNativeMcp()) await nativeMcp("removeBundle", { bundleId });
-  else await removeBundleDirectory(bundleId);
+  await removeBundleDirectory(bundleId);
   const bundles = conf.get("mcpBundles", {});
   if (bundles[id] !== bundleId) return;
   delete bundles[id];

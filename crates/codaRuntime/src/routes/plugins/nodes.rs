@@ -6,7 +6,7 @@
 //! - `PUT /api/nodes/setEnabled`
 //! - `DELETE /api/nodes/uninstall`
 //!
-//! 节点删除时经 N4-D `SettingsStore::mutate(MutateOp::CleanNodeMenu)` 清理节点菜单，
+//! 节点删除时经 `SettingsStore::cleanNodeMenu` 清理节点菜单，
 //! 节点配置读写经 `SettingsStore` 单一写者，不另写 `settings.json`。
 use super::{
     badRequest, forbidden,
@@ -22,7 +22,7 @@ use crate::{
         installer::{maxArtifactBytes, requireNewerVersion},
     },
     routes::{
-        Caller, Control, Fail, MutateOp, Out,
+        Caller, Control, Fail, Out,
         files::{fsPath::fail, sendFile},
         invalidField, strictObject, text,
     },
@@ -586,11 +586,11 @@ pub(super) async fn handleUninstall(
             return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()));
         }
         let _ = fs::remove_file(&markerPath);
-        // 释放节点文件写锁后再触发 CleanNodeMenu（其内部经独立 scope 列出 nodes 目录）。
+        // 释放节点文件写锁后再清理节点菜单（其内部经独立 scope 列出 nodes 目录）。
         drop(guard);
 
-        // 节点菜单清理经 N4-D SettingsStore::mutate(MutateOp::CleanNodeMenu)，不另写 settings.json。
-        settings.mutate(MutateOp::CleanNodeMenu).map_err(|e| {
+        // 节点菜单清理经 SettingsStore 单一写者，不另写 settings.json。
+        settings.cleanNodeMenu().map_err(|e| {
             fail(
                 StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 e.message,

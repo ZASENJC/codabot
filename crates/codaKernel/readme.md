@@ -1,6 +1,6 @@
 # coda-kernel
 
-Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主负责模型选择、权限、存储和向 Bun 转发回合事件。
+Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`Cargo.toml` 对 `coda` 和 `coda-protocol` 固定同一提交，`coda` 关闭默认特性。独立 CLI 的 SQLite、终端审批和凭据存储由独立产品使用。桌面宿主（`crates/codaRuntime`）负责模型选择、权限、存储与回合事件流。
 
 当前 Cargo 依赖从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得，固定于 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`：上游 s6 集成线 `d8227c60`，加上嵌入线的 5 个提交（回合输入队列、逐请求工具声明、生成预检前的压缩决策、中止持久化与工具参数校验），再加上 `coda::media` 媒体引擎导出和 codaKernel/1.1 媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)仍是旧线 `b64bbbcc`，合并后，将两个依赖一起改回 `Waitforw1nd/NoHumanCode` 并更新根锁文件。若上游采用 squash 合并，两者的 `rev` 都要改为合并后经验证的完整 SHA。
 
@@ -9,7 +9,7 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 内核的 `Content`/`Block` 有 `Audio`、`Video`、`Resource` 三种块，只带工作区相对路径与元数据，不内联字节。契约 `KernelContent` 增加同名的 `audio`、`video`、`resource`（`path`、`mimeType` 等），会话存档写 codaKernel/1.1 形状。protocol 与 core 两侧的 JSON 形状不同（protocol 是外部标签与蛇形字段，core 是 `type` 标签与 `mimeType`、`durationMs`），映射集中在 `media.rs`，存档行经内核的 `core_content`/`core_block` 生成。
 
 - **发给上游**：目录只声明 `vision`，本仓库也没有音视频的上游格式，所以三种块一律用 `format_media_placeholder` 投影成占位文本，例如 `[audio: clips/a.wav (audio/wav, 1500ms, intro)]`。预算按 s6 估算：音频 1600 字符、视频 3200、资源 128 + 路径长度。
-- **路径校验**：进程内嵌入时内核不核对路径，宿主在五个来源核对。先用 `validate_media_path` 检查形式，再按工作区边界检查：已存在的部分取真实路径比较，挡住经符号链接越界，悬空链接直接拒绝。五个来源分别是：用户输入（`Kernel::run`）、插话与其余待提交消息（`Store::append`，宿主补写插话时也核对）、工具结果（`CheckedTools` 包住所有工具宿主，进度与终态都核对）、模型回复的助手块（`Store::complete`）、读回的会话历史（`Store::load`）。外壳的逐请求覆盖替换工具正文时同样核对。非法时返回 `INVALID_MEDIA_PATH`，不修正。
+- **路径校验**：进程内嵌入时内核不核对路径，宿主在五个来源核对。先用 `validate_media_path` 检查形式，再按工作区边界检查：已存在的部分取真实路径比较，挡住经符号链接越界，悬空链接直接拒绝。五个来源分别是：用户输入（`Kernel::run`）、插话与其余待提交消息（`Store::append`，宿主补写插话时也核对）、工具结果（`CheckedTools` 包住所有工具宿主，进度与终态都核对）、模型回复的助手块（`Store::complete`）、读回的会话历史（`Store::load`）。宿主的逐请求覆盖替换工具正文时同样核对。非法时返回 `INVALID_MEDIA_PATH`，不修正。
 - **离线 Responses**：直连自定义供应商时，请求体补 `prompt_cache_key`（不超过 64 字符原样使用，过长取 SHA-256 摘要，同一会话同一个键），并带 `X-Session-ID`。在线网关按 `x-coda-session-id` 自己补，这里不重复补。
 
 ## C3 v2 文件
@@ -18,21 +18,21 @@ Tauri 主进程通过本 crate 链接 NoHumanCode 的 `coda::EmbeddedEngine`。`
 
 `Kernel::new(workspace, files, model, tools)` 接受受限的 `ScopedFiles` 和两个宿主回调。`createSession`、`resumeSession` 在 blocking worker 中操作已授权会话子目录。`resumeMemory` 和 `memorySnapshot` 供跨回合的临时会话传递原始 C3；`selectRoot` 从显式空 leaf 分岔。单个会话上限 128 MiB。
 
-`SessionStore::append` 在同一事务中校验期望 leaf、验证整批新行并按原文件 SHA-256 执行 Atomic CAS。B2 租约和统一 WriteQueue 同时有效；Bun 已持有会话锁时，经受信通道传入该异步作用域的队列 ID。失败的提交保留原 leaf、原文件及其他分支。
+`SessionStore::append` 在同一事务中校验期望 leaf、验证整批新行并按原文件 SHA-256 执行 Atomic CAS。B2 租约和统一 WriteQueue 同时有效。失败的提交保留原 leaf、原文件及其他分支。
 
 ## 模型、工具与取消
 
 - `run` 将 C3 的模型、system prompt、输入、思考档位和预算交给 `EmbeddedEngine`。每轮先做 B4 本地预检，在线绑定账号租户与 epoch，离线绑定宿主核准的 `customProviderId` 和本机访问权限。`transport` 通过本代 Rust Router 调用现有模型代理，凭据在 Rust 侧注入。支持 Chat Completions、Anthropic Messages 和 OpenAI Responses。Responses 使用 `store: false`、历史输入项和 `function_call_output`，按输出序号解析文本与思考增量，收到完整成功终态后才交付工具参数与用量。同一工具续轮携回本次运行的加密思考。三种协议共用取消通道。其他协议在请求前返回错误。
 - 传输预检对消息按 pi 的 UTF-16 长度除以 4 向上取整，系统提示和工具声明一并计入。输出预算由剩余窗口和模型目录共同限定，Messages 的思考预算从输出中预留。序列化后的字节限制独立执行。
-- 保留供应商 `magpie` 通过 `kind: "magpie"` 绑定 Bun 读取的当前桥接快照。B4 仅接收 Rust 进程内扩展提供的桥接配置，并复核模型、协议、本机访问权限与 HTTP(S) 回环地址。请求沿用产品 User-Agent、取消、响应脱敏和禁止重定向规则。每次模型请求前复核快照，凭据只用于此次授权。
-- 桌面控制入口位于 `apps/desktop/shell/src/kernel`，与受监管的 Bun 进程共享本代回环代理和随机令牌。`run` 的 NDJSON 携带 C3 事件和宿主回调。每次对话出站前由 `beforeModel` 核对当前宿主状态。Bun 在活动历史上运行进度提示与裁剪投影，单次回复可携带按调用 ID 指定的工具正文覆盖。桌面外壳校验目标唯一且属于本次请求、C3 内容合法、最多 4000 项、每项最多 1024 个块、总字节受 32 MiB 限制，再对副本重新预检。原始工具输出和其他消息保持原样；实发仍要通过内核先对原请求执行的预检。模型先保存工具意图，Bun 再按会话、回合、调用 ID 审查并执行，每个工具回报只对应本次请求。
-- `run_with_input` 为每个运行创建 `TurnInput`。回环接口 `enqueue`、`pending`、`clearQueue` 以会话句柄、会话 ID 与运行 ID 定位队列。`inputDelivered` 在 C3 批量追加成功后通知宿主，`clearQueue` 的终态模式从 `take_remaining()` 交还余项。自定义消息以 `customMessage` 保存名称、正文、显示标志与可选的 `details.value`，模型只读取正文。`setTools` 更新外壳的声明快照；内核在下一次请求前读取，新调用仍经宿主逐项审查。
-- `abort(sessionId, runId)` 等待相应模型或工具收尾及存储提交。已提交用户消息的运行以 assistant 行保存中止内容，`metadata.kernel` 记录 `stopReason: "aborted"` 和 `runId`。历史回放使用内核生成的取消说明。工具批次先补齐已有调用 ID 的结果，再追加中止行。断开页面订阅由 Bun 处理。
-- 活动 run 的 `before_request` 经同一代私有回调向 Bun 询问阈值。首个生成边界由轮前检查负责，工具与插话续轮刷新当前分支，把已选批但尚未落盘的输入计入估算。`purpose: Compaction` 的请求沿用回合的 `run_id`、模型和预算，单独记录摘要用量；CAS 成功后重载分支并重新读取工具声明。C3 压缩事件保留 `active`，私有结束帧另带完成、取消或失败状态。仅成功时从新 C3 压缩行读取摘要并通知宿主。
+- 保留供应商 `magpie` 通过 `kind: "magpie"` 绑定宿主读取的当前桥接快照（`coda_core::modelProxy::MagpieBridge`）。B4 仅接收 Rust 进程内扩展提供的桥接配置，并复核模型、协议、本机访问权限与 HTTP(S) 回环地址。请求沿用产品 User-Agent、取消、响应脱敏和禁止重定向规则。每次模型请求前复核快照，凭据只用于此次授权。
+- 桌面由 `crates/codaRuntime` 在进程内调用本 crate（N5-B 前经外壳 `src/kernel` 的回环控制入口给 Bun 用，已删除）。每次对话出站前由宿主核对当前状态；宿主在活动历史上运行进度提示与裁剪投影（`crates/codaRuntime/src/context/projection.rs`），单次请求可按调用 ID 覆盖工具正文，覆盖目标须唯一且属于本次请求、C3 内容合法，并对副本重新预检（内核另限请求最多 4000 条消息）。原始工具输出和其他消息保持原样；实发仍要通过内核先对原请求执行的预检。模型先保存工具意图，宿主再按会话、回合、调用 ID 审查并执行（`crates/codaRuntime/src/driver`），每个工具回报只对应本次请求。
+- `run_with_input` 为每个运行创建 `TurnInput`。回环接口 `enqueue`、`pending`、`clearQueue` 以会话句柄、会话 ID 与运行 ID 定位队列。`inputDelivered` 在 C3 批量追加成功后通知宿主，`clearQueue` 的终态模式从 `take_remaining()` 交还余项。自定义消息以 `customMessage` 保存名称、正文、显示标志与可选的 `details.value`，模型只读取正文。`setTools` 更新宿主的声明快照；内核在下一次请求前读取，新调用仍经宿主逐项审查。
+- `abort(sessionId, runId)` 等待相应模型或工具收尾及存储提交。已提交用户消息的运行以 assistant 行保存中止内容，`metadata.kernel` 记录 `stopReason: "aborted"` 和 `runId`。历史回放使用内核生成的取消说明。工具批次先补齐已有调用 ID 的结果，再追加中止行。断开页面订阅由宿主处理（`crates/codaRuntime/src/turn`）。
+- 活动 run 的 `before_request` 向宿主询问阈值（`crates/codaRuntime/src/context`）。首个生成边界由轮前检查负责，工具与插话续轮刷新当前分支，把已选批但尚未落盘的输入计入估算。`purpose: Compaction` 的请求沿用回合的 `run_id`、模型和预算，单独记录摘要用量；CAS 成功后重载分支并重新读取工具声明。C3 压缩事件保留 `active`，私有结束帧另带完成、取消或失败状态。仅成功时从新 C3 压缩行读取摘要并通知宿主。
 - `compact` 使用选定分支做一次无工具的全量摘要。成功后 `firstKeptEntryId` 指向新摘要本身，旧行、其他分支及宿主 metadata 仍在原文件中。轮前阈值、轮内触发时机与工具输出裁剪见[记忆与上下文](../../docs/memoryAndContext.md)。
 
 ## 使用范围
 
-Tauri 桌面对话统一使用 codacli。自定义模型与 Magpie 模型按目录声明的 `vision` 处理图片。账号模型沿用网关调用，由上游判断能否接收图片。用户消息与工具结果中的图片每张估算为 1200 token。Bun 按 C3 历史中的引用读取附件、缩放图片，并按预算卸载较早的图片，保存 `codaImageOffload` 供续聊时使用。内联图片上限 20 MiB，模型请求总上限 32 MiB。
+Tauri 桌面对话统一使用 codacli。自定义模型与 Magpie 模型按目录声明的 `vision` 处理图片。账号模型沿用网关调用，由上游判断能否接收图片。用户消息与工具结果中的图片每张估算为 1200 token。宿主（`crates/codaRuntime/src/context/attachment.rs`）按 C3 历史中的引用读取附件、缩放图片，并按预算卸载较早的图片，保存 `codaImageOffload` 供续聊时使用。内联图片上限 20 MiB，模型请求总上限 32 MiB。
 
 宿主负责旧 pi 会话的无损转换、设备来源核对与权限审查。转换成功后，历史中的分段系统提示和工具声明留作归档，发给模型的是本轮提示词与有效工具。压缩摘要使用 `<summary>` 包装。旧会话的转换、只读条件与安装版验证见[产品路线第 7.4 节](../../docs/productFamily.md#74-m4替换-pi)。

@@ -28,16 +28,6 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-pub(crate) enum ForwardOriginMode<'a> {
-    /// 直连配对：清除外部 Origin/Referer。
-    Strip,
-    /// 可信 LAN HTTPS 接力。
-    ForceSameOrigin,
-    /// 云端中继（保留来源字段以与调用方签名一致）。
-    #[allow(dead_code)]
-    RewriteTrusted(&'a str),
-}
-
 pub(crate) struct InboundRouter {
     controlRoutes: OnceLock<Weak<ControlRoutes>>,
     device: Arc<RwLock<ExecutionDevice>>,
@@ -112,7 +102,6 @@ impl InboundRouter {
         &self,
         mut req: Request,
         source: RequestSource,
-        originMode: ForwardOriginMode<'_>,
     ) -> Response {
         let acceptLang = req
             .headers()
@@ -153,10 +142,10 @@ impl InboundRouter {
                     acceptLang.as_deref(),
                 );
             }
-            ExecutionDevice::Local | ExecutionDevice::Unknown => {}
+            ExecutionDevice::Local => {}
         }
 
-        // 统一设备限权守卫：无论后续命中原生路由还是转发给 Bun，都先在此处拦截。
+        // 统一设备限权守卫：命中原生路由或静态资源之前，先在此处拦截。
         if let Err(err) = guard::devicePolicy(
             &source,
             req.method(),
@@ -166,8 +155,7 @@ impl InboundRouter {
             return self.jsonError(err.status, &err.message, acceptLang.as_deref());
         }
 
-        let _ = originMode;
-        if controlRoutes.ownsForBun(req.method(), req.uri().path()) {
+        if controlRoutes.ownsVerified(req.method(), req.uri().path()) {
             let response = controlRoutes.handleVerified(req, source, true).await;
             return mapResponse(response, "", "", None);
         }

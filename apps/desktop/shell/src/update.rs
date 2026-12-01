@@ -318,17 +318,13 @@ impl Updater {
         on_failed: HandoffFailedCallback,
     ) -> Result<String, UpdateFault> {
         let id = uuid::Uuid::new_v4().to_string();
-        app.state::<Backend>().markUpdateHandoff(&id);
         let hooks = PerformHooks {
             on_progress: None,
             on_failed: Some(on_failed),
         };
         match self.perform_with(app, &id, Op::Apply, base, "", hooks) {
             Ok(_) => Ok(id),
-            Err(fault) => {
-                app.state::<Backend>().clearUpdateHandoff(&id);
-                Err(fault.into_route_fault())
-            }
+            Err(fault) => Err(fault.into_route_fault()),
         }
     }
 
@@ -485,7 +481,6 @@ impl Updater {
                 let failed = active.take().and_then(|item| item.on_failed);
                 eprintln!("取消更新：{error}");
                 drop(active);
-                backend.clearUpdateHandoff(id);
                 if let Some(cb) = failed {
                     cb();
                 }
@@ -522,8 +517,6 @@ impl Updater {
             let failed = active.take().and_then(|item| item.on_failed);
             state.reserved.store(false, Ordering::SeqCst);
             drop(active);
-            let backend = app.state::<Backend>();
-            backend.clearUpdateHandoff(id);
             if let Some(cb) = failed {
                 cb();
             }

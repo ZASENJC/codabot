@@ -5,7 +5,7 @@ import type { MemoryWrite, MemoryEntry } from "./memoryLocal";
 export { memoryLimits, searchTerms, type MemoryEntry, type MemoryWrite } from "./memoryLocal";
 
 export function usesNativeMemory() {
-  return process.env.CODA_RUST_MEMORY === "1" || isProviderVaultAuthorityExpected();
+  return isProviderVaultAuthorityExpected();
 }
 
 function call<T>(op: string, args: object = {}) {

@@ -493,7 +493,7 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   browser: ["browser"],
   ffmpeg: ["ffmpeg", "ffprobe", "transcribeAudio"],
   mediaGeneration: [
-    "generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels",
+    "generateImage", "generateVideo", "generateAudio", "generateMusic", "listMediaModels", "getMediaStatus",
     "getMusicStatus", "stopMusic", "recoverMusic", "listMusicWorks", "getMusicConnection",
     "resolveMusicBilibili", "extractMusicBilibili", "createMusicUpload", "sendMusicUpload", "getMusicUpload", "removeMusicUpload",
   ],
