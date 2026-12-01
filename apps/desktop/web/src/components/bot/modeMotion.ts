@@ -4,6 +4,7 @@ import { reducedMotion } from "@/lib/reducedMotion";
 // 曲线读取全局 token（规范 §9.4），不在 JS 里另写。
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const exit = "cubic-bezier(0.4, 0, 0.9, 0.3)";
+const wipingClass = "modeWiping";
 
 // 切换动画的起点：触发按钮中心；
 // launch 表示应用首次冷启动直接落入 Coda，改用快速马赛克模糊渐清晰揭幕、不做中心圆形裁剪；undefined 撤销未用上的起点。
@@ -214,11 +215,35 @@ export function cancelLaunchMosaic() {
   cancelActiveMosaic?.();
 }
 
-function circle(x: number, y: number, radius: number) {
-  return `circle(${radius}px at ${x}px ${y}px)`;
+// 统一转为百分比坐标与半径：Chromium 合成线程的 clip-path: circle(px) 在高分屏（dpr > 1）会错按物理像素缩放导致圆心偏到中左、速度减半，百分比对所有 dpr 与 WebKit/Chromium 均精确。
+function circlePercent(element: Element, x: number, y: number, radiusPx: number) {
+  const rect = element.getBoundingClientRect();
+  const width = rect.width || window.innerWidth || 1;
+  const height = rect.height || window.innerHeight || 1;
+  const xPct = ((x - rect.left) / width) * 100;
+  const yPct = ((y - rect.top) / height) * 100;
+  const refLen = Math.hypot(width, height) / Math.SQRT2 || 1;
+  const rPct = (radiusPx / refLen) * 100;
+  return `circle(${rPct.toFixed(3)}% at ${xPct.toFixed(3)}% ${yPct.toFixed(3)}%)`;
 }
 function farthest(x: number, y: number) {
   return Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+}
+
+let activeAnimation: { element: Element; animation: Animation } | undefined;
+
+export function cancelModeWipe() {
+  const running = activeAnimation;
+  activeAnimation = undefined;
+  if (!running) return;
+  running.animation.cancel();
+  running.element.classList.remove(wipingClass);
+}
+
+export function finishModeWipe(element?: Element) {
+  if (!activeAnimation && element instanceof HTMLElement) {
+    element.classList.remove(wipingClass);
+  }
 }
 
 // 头像、卡牌等带 data-rise 的元素依次从下方浮起。
@@ -233,7 +258,9 @@ export function riseIn(root: Element, delay = 0) {
 // 切入 bot 层：从触发点圆形揭开，再让头像与卡牌依次浮起；首次冷启动（launch）改由快速马赛克模糊渐清晰揭幕。
 export function revealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
+  cancelModeWipe();
   element.getAnimations().forEach(animation => animation.cancel());
+  element.classList.remove(wipingClass);
   if (reducedMotion()) return done();
   if (origin === "launch") {
     // macOS 桌面端由 coda:window-reveal 觸發全窗馬賽克揭幕，不在此重播；其他端直接播放。
@@ -241,19 +268,54 @@ export function revealBotLayer(element: Element, done: () => void) {
     return done();
   }
   riseIn(element, 200);
-  element.animate([{ clipPath: circle(origin.x, origin.y, 0) }, { clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }], { duration: 560, easing: token("--uiEaseStandard") })
-    .finished.then(done, done);
+  element.classList.add(wipingClass);
+  const maxRadius = farthest(origin.x, origin.y);
+  const animation = element.animate(
+    [{ clipPath: circlePercent(element, origin.x, origin.y, 0) }, { clipPath: circlePercent(element, origin.x, origin.y, maxRadius) }],
+    { duration: 560, easing: token("--uiEaseStandard") },
+  );
+  const current = { element, animation };
+  activeAnimation = current;
+  animation.finished.then(
+    () => {
+      if (activeAnimation === current) activeAnimation = undefined;
+      done();
+    },
+    () => {
+      if (activeAnimation === current) activeAnimation = undefined;
+      element.classList.remove(wipingClass);
+      done();
+    },
+  );
 }
 
 // 离开 bot 层：收拢回触发点，露出下层的 harness。
 export function concealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
+  cancelModeWipe();
   element.getAnimations().forEach(animation => animation.cancel());
+  element.classList.remove(wipingClass);
   if (reducedMotion() || origin === "launch") return done();
+  element.classList.add(wipingClass);
+  const maxRadius = farthest(origin.x, origin.y);
   const animation = element.animate(
-    [{ clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }, { clipPath: circle(origin.x, origin.y, 0) }],
+    [{ clipPath: circlePercent(element, origin.x, origin.y, maxRadius) }, { clipPath: circlePercent(element, origin.x, origin.y, 0) }],
     { duration: 440, easing: exit, fill: "forwards" },
   );
-  animation.finished.then(() => { done(); animation.cancel(); }, done);
+  const current = { element, animation };
+  activeAnimation = current;
+  animation.finished.then(
+    () => {
+      if (activeAnimation === current) activeAnimation = undefined;
+      done();
+      animation.cancel();
+      element.classList.remove(wipingClass);
+    },
+    () => {
+      if (activeAnimation === current) activeAnimation = undefined;
+      element.classList.remove(wipingClass);
+      done();
+    },
+  );
 }
 

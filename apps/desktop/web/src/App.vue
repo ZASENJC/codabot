@@ -1,9 +1,9 @@
 <template>
   <mobileCoda v-if="isMobile" />
   <template v-else>
-    <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染。 -->
-    <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || setupGuidePending">
-      <router-view v-if="!onCoda || workspaceInBackground" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
+    <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染；切入 Coda 动画期间暂留当前 Work 页，避免首帧闪空。 -->
+    <div class="harnessLayer" :class="{ background: harnessBackground }" :inert="onCoda || setupGuidePending">
+      <router-view v-if="harnessMounted" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
         </transition>
@@ -59,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
 import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute } from "vue-router";
 import type { updateSnapshot } from "@coda/contracts/desktop";
@@ -73,7 +73,7 @@ import { useMcpControl } from "@/lib/mcpControl";
 import { workbenchAvailable, workRoute } from "@/lib/appMode";
 import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { setupGuidePending } from "@/lib/setupGuide";
-import { concealBotLayer, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
+import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import { toast } from "@/components/ui/toast";
@@ -88,6 +88,8 @@ const botMode = defineAsyncComponent({
       return await import("@/components/bot/botMode.vue");
     } catch (error) {
       initialBotEnter = false;
+      harnessHolding.value = false;
+      cancelModeWipe();
       markInitialBotReady();
       throw error;
     }
@@ -106,25 +108,39 @@ const route = useRoute();
 // 首次导航完成前路由停在 "/"，此时不显示切换按钮。
 const modeReady = computed(() => route.path !== "/");
 const botMounted = ref(false);
+// 切入 Coda 期间（含首次异步加载 botMode 与圆形揭开动画）暂留 Work 层，动画完成后再切回后台或卸载。
+const harnessHolding = ref(false);
+const harnessBackground = computed(() => onCoda.value && !harnessHolding.value);
+const harnessMounted = computed(() => !onCoda.value || workspaceInBackground.value || (harnessHolding.value && Boolean(workRoute.value)));
 let initialBotEnter = !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();
-watch(onCoda, active => {
-  if (active) botMounted.value = true;
-  else if (initialBotEnter) {
+watch(onCoda, (active, previous) => {
+  if (active) {
+    botMounted.value = true;
+    if (previous === false && !isMobile && !initialBotEnter && workRoute.value) harnessHolding.value = true;
+    return;
+  }
+  if (initialBotEnter) {
     initialBotEnter = false;
     markInitialBotReady();
   }
-}, { immediate: true });
+  harnessHolding.value = false;
+}, { immediate: true, flush: "sync" });
 
 function onBotEnter(element: Element, done: () => void) {
-  if (botVisible) return done();
+  const finish = () => {
+    done();
+    harnessHolding.value = false;
+    void nextTick(() => finishModeWipe(element));
+  };
+  if (botVisible) return finish();
   botVisible = true;
   if (initialBotEnter) {
     initialBotEnter = false;
     setModeOrigin("launch");
   }
-  revealBotLayer(element, done);
+  revealBotLayer(element, finish);
   markInitialBotReady();
 }
 
@@ -200,6 +216,7 @@ window.addEventListener("gesturechange", preventGestureZoom, { passive: false })
 // 工作台在捕获阶段先处理自己的快捷键，再在冒泡阶段取消浏览器缩放。
 window.addEventListener("keydown", preventPageZoomShortcut);
 onBeforeUnmount(() => {
+  cancelModeWipe();
   stopDesktopUpdateObservation();
   window.removeEventListener("wheel", preventPageZoom, true);
   window.removeEventListener("gesturestart", preventGestureZoom);
