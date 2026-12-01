@@ -5,13 +5,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build.ts",
+    "build": "bun buildV2.ts",
     "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@coda/host": "workspace:*",
-    "zod": "^4.6.6"
+    "@coda/host": "workspace:*"
   },
   "devDependencies": {
     "@coda/tools-scaffold": "workspace:*"

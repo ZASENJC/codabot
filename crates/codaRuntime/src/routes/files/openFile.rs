@@ -56,6 +56,9 @@ fn opener(op: Op, path: &Path) -> Command {
 }
 
 pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result<Out, Fail> {
+    if cfg!(target_os = "android") {
+        return Err(forbidden("移动端不支持直接打开本地文件"));
+    }
     let directory = text(input, "directory", 1, 4096)?;
     let requested = text(input, "path", 0, 4096)?;
     if !scope.caller.localOwner {

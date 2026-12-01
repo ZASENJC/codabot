@@ -12,8 +12,8 @@
    - 各主文件夹（`apps/`、`crates/`、`packages/`、`compat/`、`brand/`）及各子包/crate 的 `readme.md` 只说明本目录职责、公开入口与常用命令，并链接至本文，不再重复维护独立规则。
 2. **变更闭环铁律**：进行任何功能新增、重构或契约/路由修改前，必须先按 [`docs/docMap.md`](./docMap.md) 阅读本白皮书与目标目录 `readme.md`；修改完成后必须在同一次改动中实时同步对应文档并清理过期描述。
 3. **当前多端运行形态**：
-   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP 与回合由 `crates/codaRuntime` 原生承载；工具插件与受限模块统一运行于 `crates/codaPluginHost` 的 QuickJS 沙箱（v2），**桌面已停用 v1 工具插件**。
-   - **Android 客户端**：当前仍由 `apps/desktop/mobile` 前台服务运行 Bun + `apps/desktop/server` 并加载 v1 工具插件（本机离线对话暂停，连接电脑时代理至桌面 Rust 宿主），待 N1-H / N5-C 迁入原生 Rust 后移除 Bun 侧遗留。
+   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP 与回合由 `crates/codaRuntime` 原生承载；工具插件与受限模块统一运行于 `crates/codaPluginHost` 的 QuickJS 沙箱（v2），**旧版 v1 工具插件与客户端 Bun 后端已全面退役移除**。
+   - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），未连接电脑时运行本机 `Platform::Phone` 纯聊天回合与媒体创作，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。手机本机不加载插件或对外 MCP。
    - **线上 Web 工作台（`apps/lite/server`）**：多用户 OIDC BFF，仅加载声明 `environments` 含 `"web"` 的随包内置节点（`node`）与文件扩展（`ext`），不运行工具或团队插件。
 
 ---
@@ -64,7 +64,7 @@
 1. **路由登记**：在 `crates/codaRuntime/src/routes/mod.rs`（`Route::lookup`）或 `dispatch.rs` 登记方法与路径，并在变更对外 HTTP 契约时同步更新 `packages/contracts/frontendApi.json`。
 2. **统一守卫**：设备限权、来源校验与工作区解析必须复用 `crates/codaRuntime/src/routes/guard.rs`（`guard::devicePolicy`、`guard::localClient`、`guard::appRequest`）与 `routes/workspace.rs`（`resolveWorkspace`）及配对设备保护 `files/pairedGuard.rs`（保护 `~/.coda` 下 `.agent`、`.coda.json`、`bots.json`、`skill` 与头像目录），严禁在单个路由内手写绕过或放宽守卫。
 3. **响应信封与状态码**：保持与 `@coda/server-kit` 一致的 `{ code, data, message }` 信封及状态码语义（401 会话失效、402 积分不足、403 权限不足、404 资源不存在或跨租户隔离、409 状态/版本/租约冲突、429 限流、502 上游响应异常、503 服务不可达；5xx 对外文案统一为「服务暂时不可用，请稍后再试」）。
-4. **Android 同步说明**：若某接口在 Android 端同样使用，在 N1-H / N5-C 完成前须同步维护或保留 `apps/desktop/server/src/routes/` 下的对应处理器，并运行 `bun run --cwd apps/desktop/server routes`。
+4. **移动端白名单同步**：若某接口在未连接电脑的 Android 手机本机同样开放，须核对 `crates/codaRuntime/src/mobile/gateway.rs` 的 `mobileLocalApiAllowlist` 与权限边界。
 
 ### 2.6 构建期跨语言内嵌同步清单（必查项）
 
@@ -76,8 +76,9 @@ Rust 编译期会调用本机 Bun 或通过 `include_str!` 将下列 TypeScript 
 | `packages/bot/src/index.ts` | `crates/codaRuntime/build.rs` → `botCards.json` | 预设角色卡、开场白与内置工具插件映射 |
 | `packages/tools/canvas/src/runtime.ts` | `crates/codaRuntime/build.rs` → `canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
 | `packages/tools/mediaGeneration/src/runtime.ts`、`packages/music/src` | `crates/codaRuntime/build.rs` → `mediaSchemas.json` | 媒体与音乐工具参数 Schema |
-| 模型表与 Work 提示词源 | `crates/codaRuntime/build.rs` → `models.json`、`workPrompt.json` | 内置模型元数据与系统提示词 |
-| `apps/desktop/server/src/utils/mcp/operationSpecs.ts` | `crates/codaRuntime/build.rs` → `appOperations.json` | `appOperation` 管理动作定义（移除 `desktop/server` 前须先迁入共享包） |
+| `packages/contracts/src/modelData.ts`、`packages/bot/src/workPrompt.ts` | `crates/codaRuntime/build.rs` → `models.json`、`workPrompt.json` | 内置模型元数据与 Work 系统提示词 |
+| `packages/bot/src/operationSpecs.ts` | `crates/codaRuntime/build.rs` → `appOperations.json` | `appOperation` 管理动作定义 |
+| `apps/desktop/web/src/lib/browserCapabilities.ts` | `crates/codaRuntime/build.rs` → `browserProbe.js` | 移动端系统 WebView 浏览器能力预检脚本 |
 | `packages/contracts`（Zod Schemas） | `exportContracts.ts` + `cargo-typify` → `crates/codaContracts/src/generated.rs` | 改契约必须重跑导出脚本并一并提交 TS、JSON Schema 与 Rust |
 | `packages/i18n` 语言词条 | `crates/codaRuntime/src/desktop/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
 | `packages/tools/fishPet/src/petSprites.json` | `crates/codaRuntime/src/plugins/services/companion.rs`（`include_str!`） | 巨型单行资源，勿在终端直接整文件输出 |
@@ -117,7 +118,7 @@ Rust 编译期会调用本机 Bun 或通过 `include_str!` 将下列 TypeScript 
 ```sh
 cargo install cargo-typify --version 0.10.1 --locked
 bun packages/contracts/scripts/exportContracts.ts
-bun apps/desktop/server/scripts/exportApiInventory.ts
+bun run --cwd packages/contracts validate:inventory
 cargo build --locked -p coda-contracts
 bun run typecheck
 ```
@@ -128,16 +129,15 @@ bun run typecheck
 
 ## 4. 插件与扩展清单及运行规范
 
-### 4.1 扩展类型全景与双轨产物
+### 4.1 扩展类型全景
 
 | 类型 | 脚手架 / 目录 | 清单版本 | 标识规则 | 构建产物路径 | 运行时目录 | 运行位置 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `tool`（桌面 v2） | `@coda/tools-scaffold` · `packages/tools/*` | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/toolsV2/<name>.tool.js` | `data/toolsV2/<name>.tool.js` | 桌面 `codaPluginHost` QuickJS（唯一启用源） |
-| `tool`（Android v1） | 同上 | `schemaVersion: 1`<br>`apiVersion: 1` | 同上 | `build/tools/<name>.tool.js` | `data/tools/<name>.tool.js` | Android Bun（桌面已停用拒绝加载） |
+| `tool`（v2） | `@coda/tools-scaffold` · `packages/tools/*` | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/toolsV2/<name>.tool.js` | `data/toolsV2/<name>.tool.js` | 桌面 `codaPluginHost` QuickJS（唯一启用源） |
 | `module`（v2） | 受限模块构建 | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | 首行 `/*! codaModule:<JSON> */` ESM | 受管模块目录 | 桌面 `ModuleRuntime`（QuickJS） |
 | `node` | `@coda/nodes-scaffold` · `packages/nodes/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/nodes/<name>.umd.js` | `data/nodes/<name>.umd.js` | Work 画布页面（WebView / 浏览器） |
 | `ext` | `@coda/ext-scaffold` · `packages/ext/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `id`: `/^ext-[a-z][a-zA-Z0-9]*$/` | `build/ext/<id>.umd.js` | `data/ext/<id>.umd.js` | Work 文档页（Dockview） |
-| `team` | `@coda/teams-scaffold` · `packages/teams/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/`（禁保留字） | `build/agents/<name>/` 与 `.agent.zip` | `data/agents/<name>/` | 桌面 `codaRuntime::delegation` / Android Server |
+| `team` | `@coda/teams-scaffold` · `packages/teams/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/`（禁保留字） | `build/agents/<name>/` 与 `.agent.zip` | `data/agents/<name>/` | 桌面 `codaRuntime::delegation` |
 | `skill` | `packages/skills/*` | `SKILL.md` frontmatter | 小驼峰目录与 `name` | `build/skills/<name>/` | `data/skills/<name>/` 或工作区 `skill/` | 流程说明注入，不承载工具代码 |
 
 - 文件名或目录名必须与清单中的 `name`（扩展为 `id`）逐字一致，不一致时拒绝构建或返回 HTTP `400`。
@@ -198,19 +198,17 @@ bun run typecheck
 
 ## 5. 插件开发实操与脚手架规范
 
-### 5.1 工具插件开发（桌面 v2 为主 + Android v1 兼容）
+### 5.1 工具插件开发（v2 单一架构）
 
-内置工具子包位于 `packages/tools/<name>/`，同时维护桌面 v2 与 Android v1 入口（第三方纯桌面插件可直接构建 v2）：
+内置工具子包位于 `packages/tools/<name>/`，统一采用 v2 架构（旧版 v1 `build.ts` / `src/index.ts` 已全面退役移除）：
 
 ```text
 packages/tools/exampleTool/
-  package.json       # scripts 含 "build": "bun build.ts" 与 "build:v2": "bun buildV2.ts"
+  package.json       # scripts 含 "build": "bun buildV2.ts" 与 "build:v2": "bun buildV2.ts"
   tsconfig.json      # extends "../../../tsconfig.base.json"
   readme.md          # 必须包含 7 个标准章节（见 5.3 节）
-  buildV2.ts         # 桌面 v2 构建配置（含 entry: "src/v2.ts"、outDir、capabilities）
+  buildV2.ts         # v2 构建配置（含 entry: "src/v2.ts"、outDir、capabilities）
   src/v2.ts          # 默认导出 ToolPluginV2（仅可使用 @coda/host 与纯 JS）
-  build.ts           # Android v1 构建配置
-  src/index.ts       # Android v1 默认导出 ToolPlugin
   src/exampleCard.vue # 可选：对话结果卡片或配置面板组件
 ```
 
@@ -252,7 +250,7 @@ packages/tools/exampleTool/
 | `crates/codaHost/src/service.rs`、`packages/contracts/src/hostApi.ts` 与 `crates/codaRuntime/src/plugins/services/` | 按需（新增宿主 `service` 能力时） | 双边镜像登记服务动作 Schema 并实现受信处理器，未登记动作一律拒绝 |
 | `crates/codaRuntime/build.rs` | 按需（内嵌 Schema 或卡片时） | 同步编译期内嵌 JSON 产物 |
 | `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `exclusiveBotToolPlugins` | 按需 | 低频工具折叠组、媒体模型选择卡、常驻基础插件、预设推荐、单会话独占连接器（如 QQ/邮箱后台插件另接 `codaRuntime/src/plugins/background/`） |
-| `crates/codaRuntime/src/plugins/installer.rs`（及 Android `apps/desktop/server` 的 `initializeBundled` / `optionalBundledTools`） | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不自动安装的可选内置工具 |
+| `crates/codaRuntime/src/plugins/installer.rs` | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不自动安装的可选内置工具（`optionalBundledTools`） |
 | `packages/tools/readme.md` 及子包 7 章节 `readme.md` | **必须** | 保持集合索引与内联文档同源码一致 |
 
 ### 6.2 新增内置节点、扩展、团队与技能登记表
@@ -268,12 +266,12 @@ packages/tools/exampleTool/
 
 根据本次修改涉及的范围，按顺序显式执行对应检查（不新增测试模块或自检脚本，未执行的步骤在说明中如实列出）：
 
-1. **契约与路由同步**：改了 `packages/contracts` 则执行 3.3 节重生成 `coda-contracts`；改了 `apps/desktop/server/src/routes`（Android 兼容侧）则执行 `bun run --cwd apps/desktop/server routes`。
+1. **契约与路由同步**：改了 `packages/contracts` 则执行 3.3 节重生成 `coda-contracts` 并运行 `bun run --cwd packages/contracts validate:inventory`；改了 `apps/lite/server/src/routes` 则执行 `bun run --cwd apps/lite/server routes`。
 2. **类型与静态检查**：
    - TS 全仓或受影响包：`bun run typecheck`
    - Rust 宿主与模块：`cargo check --workspace --locked`（及受影响 crate 的 `cargo clippy --locked`）
 3. **插件构建验证**：
-   - 开发态全量构建（含 `musicAudio`、v1 与 `toolsV2`）：`bun run dev:plugins`
-   - 生产态分项构建：`bun run build:tools`（同时清空并产出 `build/tools` 与 `build/toolsV2`）、`bun run build:nodes`、`bun run build:ext`、`bun run build:teams`
+   - 开发态全量构建（含 `musicAudio` 与 `toolsV2`）：`bun run dev:plugins`
+   - 生产态分项构建：`bun run build:tools`（清空并产出 `build/toolsV2`）、`bun run build:nodes`、`bun run build:ext`、`bun run build:teams`
 4. **运行与桌面落地验证**：使用临时隔离数据目录（`CODA_DEV_ROOT`）验证启动、接口状态码（`400`/`403`/`409`）、权限审查与 `redactSecrets` 脱敏；涉及客户端交付收尾时，按 [`AGENTS.md`「本地测试与桌面落地」](../AGENTS.md#本地测试与桌面落地) 先征询用户同意再执行桌面构建安装。
 5. **文档实时收口**：核对受影响的主文件夹 `readme.md`、模块 `readme.md`、本白皮书与 [`docs/versionCheckpoints.md`](./versionCheckpoints.md) 已同步更新，且无残留死链或重复规则文档。

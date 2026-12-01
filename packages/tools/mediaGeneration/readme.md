@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `[]` / `false` |
-| 构建产物与运行目录 | v2（桌面）：`build/toolsV2/mediaGeneration.tool.js` / `data/toolsV2/`；v1（Android）：`build/tools/mediaGeneration.tool.js` / `data/tools/` |
+| 构建产物与运行目录 | `build/toolsV2/mediaGeneration.tool.js` / `data/toolsV2/mediaGeneration.tool.js` |
 
 ## 功能职责
 
@@ -57,8 +57,6 @@
 bun run --cwd packages/tools/mediaGeneration typecheck
 bun run --cwd packages/tools/mediaGeneration build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/mediaGeneration.tool.js`。
 
 ## 仓库与许可
 

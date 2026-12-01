@@ -56,8 +56,7 @@
 | --- | --- |
 | [apps/desktop/shell](../apps/desktop/shell/readme.md) | Tauri 2 桌面外壳，单 Rust 宿主：窗口、本机回环网关与原生业务资源的组合根 |
 | [apps/desktop/web](../apps/desktop/web/readme.md) | Vue 3 前端，桌面、Android、设备互联与线上 Web 共用 |
-| [apps/desktop/mobile](../apps/desktop/mobile/readme.md) | Android 客户端 |
-| [apps/desktop/server](../apps/desktop/server/readme.md) | Bun + Express 本机后端，当前仅保留给 Android 使用；桌面对应能力在 `crates/codaRuntime` |
+| [apps/desktop/mobile](../apps/desktop/mobile/readme.md) | Android ARM64 客户端（Kotlin 前台服务 + 进程内单 Rust 宿主） |
 | [apps/desktop/updateServer](../apps/desktop/updateServer/readme.md) | 独立本地更新静态服务 |
 | [apps/sso/server](../apps/sso/server/readme.md) · [apps/sso/web](../apps/sso/web/readme.md) | 三租户统一身份与计费服务端及账户中心前端 |
 | [apps/gateway](../apps/gateway/readme.md) | 独立进程的 `/v1`、`/v1beta` 模型与计费网关 |
@@ -81,7 +80,7 @@
 | 分类 | 包 |
 | --- | --- |
 | 契约与服务端基础 | [contracts](../packages/contracts/readme.md)、[file](../packages/file/readme.md)、[serverKit](../packages/serverKit/readme.md)、[billing](../packages/billing/readme.md)、[ssoData](../packages/ssoData/readme.md)、[identity](../packages/identity/readme.md) |
-| Bot、宿主与 Agent | [bot](../packages/bot/readme.md)、[host](../packages/host/readme.md)、[agentKernel](../packages/agentKernel/readme.md)、[mcp](../packages/mcp/readme.md)、[dshHarness](../packages/dshHarness/readme.md)、[toolScaffold](../packages/toolScaffold/readme.md) 与 [tools](../packages/tools/readme.md)、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)、[skills](../packages/skills/readme.md) |
+| Bot、宿主与 Agent | [bot](../packages/bot/readme.md)、[host](../packages/host/readme.md)、[agentKernel](../packages/agentKernel/readme.md)、[toolScaffold](../packages/toolScaffold/readme.md) 与 [tools](../packages/tools/readme.md)、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)、[skills](../packages/skills/readme.md) |
 | 媒体与音乐 | [media](../packages/media/readme.md)、[providers](../packages/providers/readme.md)、[ffmpeg](../packages/ffmpeg/readme.md)、[music](../packages/music/readme.md)、[musicServer](../packages/musicServer/readme.md)、[musicAudio](../packages/musicAudio/readme.md)、[asr](../packages/asr/readme.md) |
 | 工作台、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[i18n](../packages/i18n/readme.md)（含[回归记录](../packages/i18n/regression.md)）、[modelIcons](../packages/modelIcons/readme.md) |
 

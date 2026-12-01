@@ -20,7 +20,7 @@ pub enum HapticKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum BunPhase {
+pub enum HostPhase {
     Starting,
     Ready,
     Restarting,
@@ -29,8 +29,8 @@ pub enum BunPhase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BunSnapshot {
-    pub phase: BunPhase,
+pub struct HostSnapshot {
+    pub phase: HostPhase,
     pub origin: Option<String>,
     pub activeCount: u32,
     pub error: Option<String>,
@@ -89,7 +89,7 @@ pub fn parseHapticKind(raw: &str) -> Option<HapticKind> {
     }
 }
 
-/// Validates a Bun bootstrap loopback URL (`http://127.0.0.1:<port>/?token=<token>`).
+/// Validates a host bootstrap loopback URL (`http://127.0.0.1:<port>/?token=<token>`).
 pub fn validateLoopbackOrigin(raw: &str) -> Result<Url, MobileError> {
     if raw.is_empty() || raw.len() > 2048 || raw.bytes().any(|b| b <= 0x1f || b == 0x7f) {
         return Err(MobileError::InvalidArgument("本地服务地址格式无效"));
@@ -123,7 +123,7 @@ pub fn validateLoopbackOrigin(raw: &str) -> Result<Url, MobileError> {
     Ok(url)
 }
 
-/// Derives the initial WebView capability probe URL from a validated Bun bootstrap URL.
+/// Derives the initial WebView capability probe URL from a validated host bootstrap URL.
 pub fn probeUrl(origin: &Url) -> Result<Url, MobileError> {
     let mut probe = validateLoopbackOrigin(origin.as_str())?;
     probe.query_pairs_mut().append_pair("probe", "1");
@@ -147,16 +147,16 @@ pub fn isSameLoopbackOrigin(origin: &Url, candidate: &Url) -> bool {
 }
 
 /// Validates a snapshot returned by the native Android plugin before trusted Rust consumes it.
-pub fn validateSnapshot(snapshot: BunSnapshot) -> Result<BunSnapshot, MobileError> {
+pub fn validateSnapshot(snapshot: HostSnapshot) -> Result<HostSnapshot, MobileError> {
     match snapshot.phase {
-        BunPhase::Ready => {
+        HostPhase::Ready => {
             let origin = snapshot
                 .origin
                 .as_deref()
                 .ok_or(MobileError::InvalidArgument("就绪快照缺少本地服务地址"))?;
             validateLoopbackOrigin(origin)?;
         }
-        BunPhase::Starting | BunPhase::Restarting | BunPhase::Error => {
+        HostPhase::Starting | HostPhase::Restarting | HostPhase::Error => {
             if let Some(origin) = snapshot.origin.as_deref() {
                 validateLoopbackOrigin(origin)?;
             }
@@ -167,8 +167,8 @@ pub fn validateSnapshot(snapshot: BunSnapshot) -> Result<BunSnapshot, MobileErro
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BunStateEvent {
-    pub phase: BunPhase,
+pub struct HostStateEvent {
+    pub phase: HostPhase,
     #[serde(default)]
     pub port: Option<u16>,
     #[serde(default)]
@@ -231,7 +231,7 @@ pub fn parseCodaNavAction(url: &Url) -> Option<CodaNavAction> {
     None
 }
 
-/// Validates a one-time export save request against the active Bun loopback origin.
+/// Validates a one-time export save request against the active loopback origin.
 pub fn validateSaveExport(req: &SaveExportRequest, currentOrigin: &Url) -> Result<(), MobileError> {
     validateLoopbackOrigin(currentOrigin.as_str())?;
     Uuid::parse_str(&req.requestId)

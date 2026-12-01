@@ -1,3 +1,10 @@
+export type BiliLoginStatus = {
+  phase: "guest" | "ready" | "expired" | "waitingScan" | "waitingConfirm";
+  account?: { mid: number; name: string };
+  loginId?: string;
+  qrUrl?: string;
+};
+
 export type BiliEyesConfig = {
   cookie: string;
   userAgent: string;

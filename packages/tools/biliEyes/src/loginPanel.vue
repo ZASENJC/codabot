@@ -34,8 +34,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber } from "element-plus";
 import qrCode from "@coda/node-shared/qrCode";
-import type { BiliLoginStatus } from "./biliSession";
-import type { BiliEyesConfig } from "./biliTypes";
+import type { BiliEyesConfig, BiliLoginStatus } from "./biliTypes";
 
 const props = defineProps<{ modelValue: Record<string, unknown>; disabled: boolean; callAction: (action: string, input?: Record<string, unknown>) => Promise<unknown> }>();
 const emit = defineEmits<{ "update:modelValue": [value: Record<string, unknown>] }>();

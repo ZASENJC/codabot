@@ -5,13 +5,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build.ts",
+    "build": "bun buildV2.ts",
     "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
-  },
-  "dependencies": {
-    "@coda/file": "workspace:*",
-    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "vue": "^3.5.42",

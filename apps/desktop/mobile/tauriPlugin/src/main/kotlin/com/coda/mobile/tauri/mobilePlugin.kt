@@ -70,11 +70,11 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
     private var notificationPermissionRequested = false
 
     @Volatile private var activePlugin: mobilePlugin? = null
-    @Volatile private var bunStateObserver: ((phase: String, origin: Uri?) -> Unit)? = null
+    @Volatile private var hostStateObserver: ((phase: String, origin: Uri?) -> Unit)? = null
     @Volatile private var fileChooserActive = false
 
-    fun setBunStateObserver(observer: ((phase: String, origin: Uri?) -> Unit)?) {
-      bunStateObserver = observer
+    fun setHostStateObserver(observer: ((phase: String, origin: Uri?) -> Unit)?) {
+      hostStateObserver = observer
     }
 
     fun setFileChooserActive(active: Boolean) {
@@ -130,20 +130,20 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   private var darkSystemBars = false
   private var lastHapticAt = 0L
 
-  private val bunListener = object : mobileService.listener {
-    override fun onBunReady(origin: Uri) {
+  private val hostListener = object : mobileService.listener {
+    override fun onHostReady(origin: Uri) {
       localOrigin = origin
-      bunStateObserver?.invoke("ready", origin)
+      hostStateObserver?.invoke("ready", origin)
       // 只向事件通道发出端口与阶段，不将一次性启动 token 暴露给任意事件监听器。
       val payload = JSObject().put("phase", "ready").put("port", origin.port)
-      trigger("bunState", payload)
+      trigger("hostState", payload)
     }
 
-    override fun onBunError(message: String, error: Exception?) {
+    override fun onHostError(message: String, error: Exception?) {
       localOrigin = null
-      bunStateObserver?.invoke("error", null)
+      hostStateObserver?.invoke("error", null)
       val payload = JSObject().put("phase", "error").put("error", message)
-      trigger("bunState", payload)
+      trigger("hostState", payload)
     }
 
     override fun onActivityCountChanged(count: Int) {
@@ -159,6 +159,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun load(webView: WebView) {
+    mobileVault.initRuntime(activity.applicationContext)
     activePlugin = this
     this.webView = webView
     mainHandler.post {
@@ -172,7 +173,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
         }
       }, "codaNative")
     }
-    mobileService.attachActivity(activity, bunListener)
+    mobileService.attachActivity(activity, hostListener)
     mobileService.ensureService(activity)
   }
 
@@ -193,7 +194,7 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
       finishSave(activeSave, null, "应用已关闭", resolveInvoke = false)
       activeSave.invoke.reject("应用已关闭")
     }
-    mobileService.detachActivity(bunListener, activity.isFinishing && !activity.isChangingConfigurations)
+    mobileService.detachActivity(hostListener, activity.isFinishing && !activity.isChangingConfigurations)
     mainHandler.removeCallbacksAndMessages(null)
     webView = null
   }
@@ -253,10 +254,10 @@ class mobilePlugin(private val activity: Activity) : Plugin(activity) {
         return@post
       }
       localOrigin = null
-      bunStateObserver?.invoke("restarting", null)
-      trigger("bunState", JSObject().put("phase", "restarting"))
+      hostStateObserver?.invoke("restarting", null)
+      trigger("hostState", JSObject().put("phase", "restarting"))
       val settled = AtomicBoolean(false)
-      mobileService.restartBun(
+      mobileService.restartHost(
         activity,
         onRestarted = {
           if (settled.compareAndSet(false, true)) invoke.resolve()

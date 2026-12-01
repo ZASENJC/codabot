@@ -1,3 +1,4 @@
+#![allow(non_snake_case)]
 use std::{env, fs, path::PathBuf, process::Command};
 
 // 把已有工程契约与只读目录编进宿主，设备运行时无需启动 Bun 来解析清单或加载模板。
@@ -7,12 +8,12 @@ fn main() {
     let manifest = "packages/contracts/src/projectManifest.ts";
     let sources = [
         (
-            "apps/desktop/server/src/utils/ai/modelData.ts",
+            "packages/contracts/src/modelData.ts",
             "modelGroups",
             "models.json",
         ),
         (
-            "apps/desktop/server/src/agent/runtime/prompt.ts",
+            "packages/bot/src/workPrompt.ts",
             "defaultSystemPrompt",
             "workPrompt.json",
         ),
@@ -74,17 +75,18 @@ fn main() {
     );
     fs::write(out.join("mediaSchemas.json"), media.stdout).expect("写入媒体工具声明失败");
     for watch in [
-        "apps/desktop/server/src/utils/mcp/operationSpecs.ts",
+        "packages/bot/src/operationSpecs.ts",
+        "packages/bot/src/index.ts",
         "packages/contracts/src",
         "packages/toolScaffold/src",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(watch).display());
     }
     let ops = Command::new("bun")
-        .current_dir(root.join("apps/desktop/server"))
+        .current_dir(root.join("packages/bot"))
         .args([
             "-e",
-            "import { z } from 'zod'; import { appOperations } from './src/utils/mcp/operationSpecs.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
+            "import { z } from 'zod'; import { appOperations } from './src/operationSpecs.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
         ])
         .output()
         .expect("需要 Bun 构建应用操作声明");
@@ -113,4 +115,20 @@ fn main() {
             .expect("需要 Bun 构建工程清单契约");
         assert!(status.success(), "构建工程清单契约失败");
     }
+    let probePath = "apps/desktop/web/src/lib/browserCapabilities.ts";
+    println!("cargo:rerun-if-changed={}", root.join(probePath).display());
+    let probe = Command::new("bun")
+        .current_dir(&root)
+        .args([
+            "-e",
+            "import { getMissingBrowserFeatures } from './apps/desktop/web/src/lib/browserCapabilities.ts'; process.stdout.write(getMissingBrowserFeatures.toString())",
+        ])
+        .output()
+        .expect("需要 Bun 构建浏览器能力预检脚本");
+    assert!(
+        probe.status.success(),
+        "读取浏览器能力预检脚本失败：{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    fs::write(out.join("browserProbe.js"), probe.stdout).expect("写入浏览器能力预检脚本失败");
 }

@@ -42,7 +42,7 @@ internal object mobilePayload {
     val installedRevision = File(directory, "revision.txt")
     if (
       installedRevision.isFile &&
-      File(directory, "server.js").isFile &&
+      File(directory, "web/index.html").isFile &&
       revision == String(Files.readAllBytes(installedRevision.toPath()), StandardCharsets.UTF_8).trim()
     ) {
       removeProgramDirectory(nextDirectory)

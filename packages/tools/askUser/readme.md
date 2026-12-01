@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，由公共清单固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，由公共清单固定为桌面后端） |
 | `components` | `{ askUser: "src/questionCard.vue" }`（`configComponent: false`） |
-| 构建产物与运行目录 | `build/tools/askUser.tool.js` / `data/tools/askUser.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/askUser.tool.js` / `data/toolsV2/askUser.tool.js` |
 
 ## 功能职责
 
@@ -63,8 +63,6 @@
 bun run --cwd packages/tools/askUser typecheck
 bun run --cwd packages/tools/askUser build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/askUser.tool.js`。
 
 ## 仓库与许可
 

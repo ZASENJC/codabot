@@ -152,8 +152,11 @@ export async function fetchAccountDevices(): Promise<AccountDevicesResponse> {
 
 function reloadTarget(remote: boolean) {
   const next = new URL("/", window.location.origin);
-  const desktop = new URLSearchParams(window.location.search).get("desktop");
+  const current = new URLSearchParams(window.location.search);
+  const desktop = current.get("desktop");
+  const mobile = current.get("mobile");
   if (desktop) next.searchParams.set("desktop", desktop);
+  if (mobile) next.searchParams.set("mobile", mobile);
   if (remote) next.searchParams.set("remote", "1");
   return `${next.pathname}${next.search}`;
 }

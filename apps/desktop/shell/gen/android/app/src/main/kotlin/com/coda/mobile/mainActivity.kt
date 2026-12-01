@@ -64,6 +64,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    com.coda.mobile.tauri.mobileVault.initRuntime(applicationContext)
     mediaPermissionLauncher = registerForActivityResult(
       ActivityResultContracts.RequestMultiplePermissions(),
     ) { grantResults ->
@@ -85,7 +86,7 @@ class MainActivity : TauriActivity() {
       }
     })
 
-    mobilePlugin.setBunStateObserver { phase, _ ->
+    mobilePlugin.setHostStateObserver { phase, _ ->
       mainHandler.post {
         when (phase) {
           "ready" -> {
@@ -143,7 +144,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
-    mobilePlugin.setBunStateObserver(null)
+    mobilePlugin.setHostStateObserver(null)
     finishMedia(false)
     mediaPermissionPending = false
     cancelFileChooser()

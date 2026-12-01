@@ -712,6 +712,10 @@ impl Native {
             mobileLink: mobileLink.clone(),
             device: device.clone(),
             shell: shell.clone(),
+            deviceName: None,
+            deviceUniqueId: None,
+            mobileRestart: false,
+            busyCheck: None,
         })?;
         // N3-B / N3-C / N5-B：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp`、独立监听与原生 stdio 桥接；
         // stdio 入口指向当前可执行文件的隐藏工作模式（`--coda-mcp-stdio`），不再依赖 Bun 与 `mcp/stdio.js`。

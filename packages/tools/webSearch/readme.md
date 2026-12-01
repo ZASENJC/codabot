@@ -13,13 +13,13 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `[]` / `false` |
-| 构建产物与运行目录 | `build/tools/webSearch.tool.js` / `data/tools/webSearch.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/webSearch.tool.js` / `data/toolsV2/webSearch.tool.js` |
 
 ## 功能职责
 
-搜索公开网页并为 Agent 返回标题、来源链接、摘要与发布时间。默认使用免密钥的 DuckDuckGo（`duck-duck-scrape`），支持在插件配置中切换为官方 DeepSeek 搜索（`@deepseek-ai/dsh-web-search-deepseek`）或 Tavily。Tavily 的 Base URL 与 API Key 都取自用户配置：Base URL 默认 `https://api.tavily.com`，可改为代理或 Tavily 兼容服务。
+通过宿主 `search` 服务搜索公开网页并为 Agent 返回标题、来源链接、摘要与发布时间。默认使用免密钥的 DuckDuckGo，支持在插件配置中切换为官方 DeepSeek 搜索或 Tavily。Tavily 的 Base URL 与 API Key 都取自用户配置：Base URL 默认 `https://api.tavily.com`，可改为代理或 Tavily 兼容服务。
 
 ## 接口与能力
 
@@ -55,8 +55,6 @@
 bun run --cwd packages/tools/webSearch typecheck
 bun run --cwd packages/tools/webSearch build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/webSearch.tool.js`。
 
 ## 仓库与许可
 

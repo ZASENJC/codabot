@@ -31,6 +31,9 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+keyring-core = "1"
+rustls-platform-verifier = "0.7"
 tauri = { version = "2", default-features = false, features = ["wry"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]

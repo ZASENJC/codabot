@@ -33,6 +33,9 @@ fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
 }
 impl DesktopHost {
     pub(crate) fn workbench(&self) -> Result<Workbench> {
+        if self.isMobile() {
+            return Ok(Workbench::Missing);
+        }
         let bundled = cfg!(debug_assertions)
             && std::env::var("CODA_WEB_WORKBENCH").as_deref() == Ok("bundled");
         let files = ScopedFiles::openUnleased(&self.data)?;
@@ -217,7 +220,12 @@ impl DesktopHost {
                 bridges,
             }
         };
-        let profile = Profile::new(Platform::Desktop, entry, workbench, memoryEnabled);
+        let platform = if self.isMobile() {
+            Platform::Phone
+        } else {
+            Platform::Desktop
+        };
+        let profile = Profile::new(platform, entry, workbench, memoryEnabled);
         let boundWorkspace = if profile.ownerContext() {
             meta["workspace"]
                 .as_str()
@@ -378,7 +386,7 @@ impl DesktopHost {
             botStoreId: storeId,
             boundWorkspace,
             globalSkills: Some(self.data.join("skills")),
-            userHome: std::env::home_dir(),
+            userHome: self.userHome.get().cloned().or_else(std::env::home_dir),
             restricted: profile.restricted(),
         };
         Ok(Resources {
