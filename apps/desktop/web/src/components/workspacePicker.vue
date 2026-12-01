@@ -76,8 +76,6 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import { toast } from "@/components/ui/toast";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isMobile, isDesktop, isRemoteMobile, isRemoteConnection } from "@/lib/platform";
-import { isWeb } from "@/lib/host";
-import { pickLocalDirectory } from "@/lib/localDirectory";
 
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 type DirectoryListing = {
@@ -103,11 +101,6 @@ async function chooseDirectory(): Promise<string | null> {
   if (selecting.value || loading.value || props.disabled) return null;
   selecting.value = true;
   try {
-    if (isWeb) {
-      const directory = await pickLocalDirectory();
-      if (directory) selectedDirectory.value = directory;
-      return directory;
-    }
     if (isDesktop && !isRemoteConnection) {
       const { data } = await axios.post<{ data: { directory: string | null } }>("/api/desktop/selectDirectory", null, { headers: { "x-coda-desktop": "1" } });
       if (data.data.directory) selectedDirectory.value = data.data.directory;

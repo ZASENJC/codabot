@@ -11,8 +11,6 @@ const appDirectory = resolve(import.meta.dirname, fromSource ? "../../../.." : "
 const app = await createApp({
   dataDirectory: process.env.CODA_DATA_DIR ?? resolve(appDirectory, "data"),
   webRoot: resolve(appDirectory, "build/webWorkbench"),
-  nodesRoot: resolve(appDirectory, "build/nodes"),
-  extRoot: resolve(appDirectory, "build/ext"),
   appVersion,
 }).catch(() => {
   console.error("云端服务启动失败");

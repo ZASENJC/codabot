@@ -213,7 +213,7 @@ function mountMobileStartupError(error: unknown) {
     refreshHarnessState().catch(error => console.error("读取 Harness 状态失败", error)),
   ]);
   app.use(createPinia().use(createPersistedState({ storage: settingsStorage })));
-  void refreshAiModels().catch(() => {});
+  if (!isWeb) void refreshAiModels().catch(() => {});
   app.use(router);
   await router.isReady();
   app.onUnmount(registerAnonymousData());

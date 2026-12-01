@@ -196,24 +196,8 @@ export async function runCookieChange<T>(run: () => Promise<T>): Promise<T> {
 const publicAuthPath = /^\/api\/cloud\/auth\/(?:login|callback|commit)$/;
 const nativeFetch = globalThis.fetch.bind(globalThis);
 
-// 生成相关接口需先经中继改写（本地参考素材上传、结果写回本地文件夹）；中继模块依赖工作区文件，按需加载，
-// 不能在本模块求值时导入，否则会早于下方 fetch 安装创建 axios 实例。
-const relayPaths = new Set(["/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel", "/api/ai/media/tasks/recover", "/api/ai/media/tasks/list", "/api/ai/generate"]);
-
 // 同源 /api 请求统一经会话层：带预期身份头、身份错位时清空页面、会话失效时回到登录；其他地址原样转发。
-const sessionFetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-  const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.origin);
-  if (isWeb && url.origin === location.origin && relayPaths.has(url.pathname)) {
-    const { relayFetch } = await import("./webRelay");
-    if (input instanceof Request) {
-      const method = (init?.method ?? input.method).toUpperCase();
-      const body = init?.body !== undefined ? init.body : !["GET", "HEAD"].includes(method) ? await input.clone().text() : undefined;
-      return relayFetch(url, { method: input.method, headers: input.headers, signal: init?.signal ?? input.signal, ...(body !== undefined ? { body } : {}), ...init }, sendSession);
-    }
-    return relayFetch(url, init, sendSession);
-  }
-  return sendSession(input, init);
-}, { preconnect: nativeFetch.preconnect }) as typeof fetch;
+const sessionFetch = Object.assign(sendSession, { preconnect: nativeFetch.preconnect }) as typeof fetch;
 
 async function sendSession(input: Parameters<typeof fetch>[0], init?: RequestInit) {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.origin);

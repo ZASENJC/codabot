@@ -59,7 +59,7 @@
 import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from "vue";
 import type { Component } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
-import { hostCapabilities } from "@/lib/host";
+import { hostCapabilities, isWeb } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
 import dotBadge from "@/components/ui/dotBadge.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -88,7 +88,7 @@ const settingsTabs: SettingsTab[] = [
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
-      part("canvas", "工作台", () => import("./panels/general/index.vue")),
+      ...(!isWeb ? [part("canvas", "工作台", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),
     ],
   },

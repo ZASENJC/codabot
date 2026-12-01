@@ -35,7 +35,7 @@ export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
     hostVersion: workbenchHostVersion,
     removable: true,
     platforms: ["desktop"] as const,
-    webBundled: true,
+    webBundled: false,
   },
   harness: {
     id: "harness",

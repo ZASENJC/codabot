@@ -270,6 +270,7 @@ export function effectiveCloudSite() {
 }
 
 export async function refreshAiModels() {
+  if (isWeb) return;
   const generation = ++aiModelGeneration;
   aiModelsRequestedAt = Date.now();
   invalidateNodeModels("language");
@@ -361,7 +362,7 @@ export async function refreshAiModels() {
 // 打开模型选择、窗口回到前台时按间隔重拉目录：SSO 后台换绑分组渠道或上下架模型后无需重启即可生效。
 // 打开模型选择时列表为空立即重试；回到前台不论列表是否为空都按间隔节流，避免未登录时每次切回都请求。
 export function ensureAiModelsLoaded() {
-  if (aiModelsInflight) return;
+  if (isWeb || aiModelsInflight) return;
   if (availableModels.value.length && Date.now() - aiModelsRequestedAt < aiModelsStaleMs) return;
   void refreshAiModels().catch(() => {});
 }
@@ -378,14 +379,14 @@ export async function probeMagpieBridgeChange() {
   }
 }
 function refreshAiModelsOnResume() {
-  if (aiModelsInflight || !aiModelsRequestedAt) return;
+  if (isWeb || aiModelsInflight || !aiModelsRequestedAt) return;
   if (Date.now() - aiModelsRequestedAt < aiModelsStaleMs) {
     void probeMagpieBridgeChange();
     return;
   }
   void refreshAiModels().catch(() => {});
 }
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && !isWeb) {
   window.addEventListener("focus", refreshAiModelsOnResume);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") refreshAiModelsOnResume();

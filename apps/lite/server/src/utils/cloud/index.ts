@@ -6,14 +6,12 @@ import type { ProjectAccess, ProjectAction } from "@/utils/cloud/types";
 import { createCloudDatabase } from "@/utils/cloud/database";
 import { createCloudIdentity } from "@/utils/cloud/identity";
 import { createCloudProjects } from "@/utils/cloud/projects";
-import { createCloudSettings } from "@/utils/cloud/settings";
 import { createCloudAssets } from "@/utils/cloud/assets";
 import { cloudAssetLimits } from "@/utils/cloud/limits";
 import { createCloudObjects } from "@/utils/cloud/objectStorage";
 import { createCloudTasks } from "@/utils/cloud/tasks";
 import { createCloudMedia } from "@/utils/cloud/media";
 import { createCloudChat } from "@/utils/cloud/chat";
-import { createCloudAi } from "@/utils/cloud/ai";
 import { createCloudModelCatalog } from "@coda/music-server/modelCatalog";
 import { retireCloudSync, retireCloudWorkspace } from "@/utils/cloud/retireWorkspace";
 import { createCloudRelay } from "@/utils/cloud/relay";
@@ -43,7 +41,6 @@ export async function initialize(app: Application, { dataDirectory }: {
   let stopTasks: (() => Promise<void>) | undefined;
   let stopAssets: (() => Promise<void>) | undefined;
   let stopChat: (() => void) | undefined;
-  let stopAi: (() => void) | undefined;
   try {
     const identity = createCloudIdentity(database.identityStore, database, {
       cloudOrigin: origin,
@@ -55,12 +52,9 @@ export async function initialize(app: Application, { dataDirectory }: {
     const musicCatalog = createMusicCatalog(musicPartner);
     const http = createIdentityHttp(identity, origin);
     const projects = createCloudProjects(database);
-    const settings = createCloudSettings(database);
     const workbenchSettings = createWorkbenchSettings(database);
     const chat = createCloudChat(database, projects, identity, modelCatalog, textEnabled);
     stopChat = chat.stop;
-    const ai = createCloudAi(database, projects, identity, modelCatalog, textEnabled);
-    stopAi = ai.stop;
     const objects = createCloudObjects();
     await retireCloudWorkspace(database, objects);
     await retireCloudSync(database, objects);
@@ -127,7 +121,7 @@ export async function initialize(app: Application, { dataDirectory }: {
     };
 
     const runtime = {
-      identity, http, projects, settings, workbenchSettings, assets, tasks, media, chat, ai, relay,
+      identity, http, projects, workbenchSettings, assets, tasks, media, chat, relay,
       generationEnabled, modelCatalog, musicPartner, musicCatalog, musicUploads, musicSources, musicRuntime, musicBilibili, middleware,
       entitlement: (session: IdentitySession) => identity.entitlement(session),
       logoutSession: async (token: string) => {
@@ -135,7 +129,6 @@ export async function initialize(app: Application, { dataDirectory }: {
         let cleanupSucceeded = true;
         if (current) {
           const settled = await Promise.allSettled([
-            ai.logoutDevice(current.userId, undefined, current.id),
             chat.logoutDevice(current.userId, undefined, current.id),
             tasks.logoutDevice(current),
           ]);
@@ -150,14 +143,14 @@ export async function initialize(app: Application, { dataDirectory }: {
         };
       },
       logoutDevice: async (session: IdentitySession, deviceId: string) => {
-        await Promise.all([ai.logoutDevice(session.userId, deviceId), chat.logoutDevice(session.userId, deviceId), tasks.logoutDevice(session, deviceId)]);
+        await Promise.all([chat.logoutDevice(session.userId, deviceId), tasks.logoutDevice(session, deviceId)]);
         return true;
       },
-      close: async () => { await tasks.stop(); await assets.stop(); chat.stop(); ai.stop(); database.close(); },
+      close: async () => { await tasks.stop(); await assets.stop(); chat.stop(); database.close(); },
     };
     app.locals.cloudRuntime = runtime;
     return runtime;
-  } catch (error) { await stopTasks?.(); await stopAssets?.(); stopChat?.(); stopAi?.(); database.close(); throw error; }
+  } catch (error) { await stopTasks?.(); await stopAssets?.(); stopChat?.(); database.close(); throw error; }
 }
 
 export type CloudRuntime = Awaited<ReturnType<typeof initialize>>;

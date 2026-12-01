@@ -5,7 +5,6 @@ import { isWeb } from "./host";
 import { toValue, type MaybeRefOrGetter } from "vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { registerApiLanguage } from "@/lib/i18n";
-import { localDirectoryAdapter } from "@/lib/localDirectory";
 import { clientId, confirmLeaseAfterRejection } from "@/lib/projectLease";
 
 // 按扩展名判断能否用 workspaceMedia 预览。
@@ -16,8 +15,6 @@ export function isMediaFile(path: string) {
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
 const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
-// 线上 Web 的工程在用户选择的本地文件夹中，请求由浏览器内的适配器直接读写，不经过服务端。
-if (isWeb) client.defaults.adapter = localDirectoryAdapter;
 registerApiLanguage(client);
 client.interceptors.response.use(undefined, async error => {
   if (axios.isAxiosError(error) && !axios.isCancel(error)) {

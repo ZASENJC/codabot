@@ -3,10 +3,9 @@ import { computed, ref, watch } from "vue";
 import axios from "axios";
 import { createManifest, readManifest, writeManifest, blankCanvas, defaultCanvasName, type ProjectManifest, type ProjectOrigin, type SiteId } from "@/lib/projectManifest";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { hostCapabilities, isWeb } from "@/lib/host";
+import { hostCapabilities } from "@/lib/host";
 import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
 import { selectedSite } from "@/lib/cloudClient";
-import { checkLocalDirectory } from "@/lib/localDirectory";
 
 export type Project = {
   directory: string;
@@ -55,10 +54,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     ];
   }
 
-  function profile(value: ProjectManifest, directory: string, previous?: Project, folderName?: string): Project {
+  function profile(value: ProjectManifest, directory: string, previous?: Project): Project {
     return {
       directory,
-      name: previous?.name || folderName || directory.split(/[\\/]/).filter(Boolean).at(-1) || directory,
+      name: previous?.name || directory.split(/[\\/]/).filter(Boolean).at(-1) || directory,
       lastOpenedAt: Date.now(),
       projectId: value.projectId,
       origin: value.origin,
@@ -68,10 +67,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   async function addProject(path: string, name?: string, signal?: AbortSignal, previousDirectory = path) {
-    // 线上 Web 的目录是浏览器本地文件夹句柄键：打开时（用户点击中）申请读写权限，名称取文件夹名。
-    const local = isWeb ? await checkLocalDirectory(path) : undefined;
-    signal?.throwIfAborted();
-    const checkedDirectory = local?.directory ?? await checkDirectory(path, signal);
+    const checkedDirectory = await checkDirectory(path, signal);
     const existing = previousDirectory === checkedDirectory
       ? projectList.value.find(item => item.directory === checkedDirectory)
       : projectList.value.find(item => item.directory === previousDirectory);
@@ -98,7 +94,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       await writeManifest(files, value);
       created = true;
     }
-    const opened = profile(value, checkedDirectory, existing, local?.name);
+    const opened = profile(value, checkedDirectory, existing);
     if (name?.trim()) opened.name = name.trim();
     if (!project.value || project.value.directory === checkedDirectory) manifest.value = value;
     remember(opened, previousDirectory);

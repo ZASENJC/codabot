@@ -8,10 +8,10 @@ import { i18nPlugin } from "@coda/i18n/vite";
 
 const serverOrigin = `http://127.0.0.1:${process.env.CODA_SERVER_PORT || 3000}`;
 
-// web 模式构建线上 Web 工作台：宿主在构建时固定，产物与桌面前端分开存放，绝不包含 Coda Harness。
+// web 模式构建线上 Web 前端：宿主在构建时固定，产物与桌面前端分开存放，绝不包含 Coda for Work 与 Coda Harness。
 export default defineConfig(({ mode }) => {
   // 桌面客户端构建（shell 构建脚本设置 CODA_WEB_WORKBENCH=installed、CODA_WEB_HARNESS=installed）不打包工作台与 Harness：
-  // 各自源码入口换成按需加载本机安装包；线上 Web 不打包也不提供 Harness。
+  // 各自源码入口换成按需加载本机安装包；线上 Web 不打包也不提供工作台与 Harness。
   const isWebBuild = mode === "web";
   const installedWorkbench = !isWebBuild && process.env.CODA_WEB_WORKBENCH === "installed";
   const installedHarness = !isWebBuild && process.env.CODA_WEB_HARNESS === "installed";
@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
     define: {
       "import.meta.env.appVersion": JSON.stringify(appVersion),
       "import.meta.env.VITE_CODA_HOST": JSON.stringify(isWebBuild ? "web" : ""),
-      "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(installedWorkbench ? "installed" : "bundled"),
+      "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(isWebBuild ? "disabled" : installedWorkbench ? "installed" : "bundled"),
       "import.meta.env.VITE_CODA_HARNESS": JSON.stringify(isWebBuild ? "disabled" : installedHarness ? "installed" : "bundled"),
     },
     server: {
@@ -42,12 +42,15 @@ export default defineConfig(({ mode }) => {
     resolve: {
       dedupe: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "element-plus", "axios", "@form-create/element-ui"],
       alias: [
-        ...(installedWorkbench ? [{ find: /^@\/lib\/workbenchSource$/, replacement: fileURLToPath(new URL("./src/lib/workbenchInstalled.ts", import.meta.url)) }] : []),
         ...(isWebBuild
-          ? [{ find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessUnavailable.ts", import.meta.url)) }]
-          : installedHarness
-          ? [{ find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessInstalled.ts", import.meta.url)) }]
-          : []),
+          ? [
+              { find: /^@\/lib\/workbenchSource$/, replacement: fileURLToPath(new URL("./src/lib/workbenchUnavailable.ts", import.meta.url)) },
+              { find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessUnavailable.ts", import.meta.url)) },
+            ]
+          : [
+              ...(installedWorkbench ? [{ find: /^@\/lib\/workbenchSource$/, replacement: fileURLToPath(new URL("./src/lib/workbenchInstalled.ts", import.meta.url)) }] : []),
+              ...(installedHarness ? [{ find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessInstalled.ts", import.meta.url)) }] : []),
+            ]),
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
         { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },
       ],
