@@ -5,6 +5,7 @@
 // 环境：DEEPSEEK_API_KEY（或 CODA_DEEPSEEK_API_KEY_FILE）、可选 DEEPSEEK_MODEL / DEEPSEEK_URL；gh 已登录或 GH_TOKEN。
 import { readFileSync } from "@coda/file";
 import { resolve } from "node:path";
+import { readKernelInfo } from "./cliRelease";
 import { currentRepo, gh, git, listReleases, targetNames, targets, type ReleaseInfo, type TargetName } from "./releaseShared";
 
 const zhMarker = "<!-- lang:zh -->";
@@ -54,11 +55,12 @@ function collectSections(range: string): Sections {
   return { features, fixes };
 }
 
-function render(version: string, sections: Sections, notice?: string) {
+function render(version: string, sections: Sections, notice?: string, footer?: string) {
   const lines = [`## ${version}`];
   if (notice) lines.push("", notice);
   if (sections.features.length) lines.push("", "### Features", ...sections.features.map(item => `- ${item}`));
   if (sections.fixes.length) lines.push("", "### Bug Fixes", ...sections.fixes.map(item => `- ${item}`));
+  if (footer) lines.push("", footer);
   return lines.join("\n");
 }
 
@@ -120,6 +122,10 @@ export async function writeNotes(options: { repo: string; version: string; commi
   const tag = `v${options.version}`;
   const from = previousRef(listReleases(options.repo), tag, options.selected, options.commit);
   const sections = collectSections(from ? `${from}..${options.commit}` : options.commit);
+  const kernel = readKernelInfo();
+  const kernelEn = `Embedded kernel: \`codacli\` ${kernel.version} (\`${kernel.shortCommit}\`)`;
+  const kernelZh = `内置内核：\`codacli\` ${kernel.version}（\`${kernel.shortCommit}\`）`;
+  const fallbackKernel = `${kernelZh}\n\n${kernelEn}`;
   const enNotice = options.manualReinstallNotice ? manualReinstallEn : undefined;
   const zhNotice = options.manualReinstallNotice ? manualReinstallZh : undefined;
   const fallbackNotice = options.manualReinstallNotice ? `${manualReinstallZh}\n\n${manualReinstallEn}` : undefined;
@@ -127,8 +133,8 @@ export async function writeNotes(options: { repo: string; version: string; commi
   const markers = [...baseMarkers, ...(options.manualReinstallNotice ? [manualReinstallMarker] : [])];
   if (!sections.features.length && !sections.fixes.length) {
     return {
-      body: `${render(options.version, sections, fallbackNotice)}\n\n${markers.join("\n")}\n`,
-      bodyWithoutNotice: `${render(options.version, sections)}\n\n${baseMarkers.join("\n")}\n`,
+      body: `${render(options.version, sections, fallbackNotice, fallbackKernel)}\n\n${markers.join("\n")}\n`,
+      bodyWithoutNotice: `${render(options.version, sections, undefined, fallbackKernel)}\n\n${baseMarkers.join("\n")}\n`,
       complete: true,
     };
   }
@@ -136,14 +142,14 @@ export async function writeNotes(options: { repo: string; version: string; commi
   if (typeof result === "string") {
     console.warn(`::warning::DeepSeek 未写出发布说明：${result}`);
     return {
-      body: `${render(options.version, sections, fallbackNotice)}\n\n${[...markers, pendingMarker].join("\n")}\n`,
-      bodyWithoutNotice: `${render(options.version, sections)}\n\n${[...baseMarkers, pendingMarker].join("\n")}\n`,
+      body: `${render(options.version, sections, fallbackNotice, fallbackKernel)}\n\n${[...markers, pendingMarker].join("\n")}\n`,
+      bodyWithoutNotice: `${render(options.version, sections, undefined, fallbackKernel)}\n\n${[...baseMarkers, pendingMarker].join("\n")}\n`,
       complete: false,
       reason: result,
     };
   }
-  const body = [render(options.version, result.en, enNotice), "", zhMarker, "", render(options.version, result.zh, zhNotice), "", ...markers, ""].join("\n");
-  const bodyWithoutNotice = [render(options.version, result.en), "", zhMarker, "", render(options.version, result.zh), "", ...baseMarkers, ""].join("\n");
+  const body = [render(options.version, result.en, enNotice, kernelEn), "", zhMarker, "", render(options.version, result.zh, zhNotice, kernelZh), "", ...markers, ""].join("\n");
+  const bodyWithoutNotice = [render(options.version, result.en, undefined, kernelEn), "", zhMarker, "", render(options.version, result.zh, undefined, kernelZh), "", ...baseMarkers, ""].join("\n");
   return { body, bodyWithoutNotice, complete: true };
 }
 

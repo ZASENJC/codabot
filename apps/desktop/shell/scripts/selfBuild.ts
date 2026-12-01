@@ -10,6 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
 import {
   assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, projectDir, publishConfig, targets, versionPattern, type TargetName,
 } from "./releaseShared";
@@ -191,6 +192,7 @@ async function buildMac() {
     APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
   };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
+  await $`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
   await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
 }
 
@@ -235,6 +237,7 @@ async function buildWindows() {
     "$env:CODA_WINDOWS_SIGNING_PFX_BASE64 = $signingPfx",
     "$env:CODA_WINDOWS_SIGNING_PASSWORD = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signingPassword))",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
+    `Run bun @('apps/desktop/shell/scripts/packCli.ts', 'build', '--target', 'windowsX64', '--appVersion', '${version}', '--outDir', 'build\\desktop\\releases\\windowsX64\\${version}')`,
     "Remove-Item Env:CODA_WINDOWS_SIGNING_PFX_BASE64, Env:CODA_WINDOWS_SIGNING_PASSWORD",
     `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', 'build\\desktop\\releases\\windowsX64\\${version}')`,
   ].join("\r\n");
@@ -310,10 +313,15 @@ if (failed.length) {
   ].join("\n"));
 }
 
+const kernel = readKernelInfo();
 for (const target of selected) {
   const files = readdirSync(join(releasesRoot, target, version));
   for (const installer of targets[target].installers(version)) {
     if (!files.includes(installer)) throw new Error(`${target} 缺少安装包 ${installer}`);
+  }
+  if (isCliTarget(target)) {
+    const cliArchive = cliArchiveName(target, kernel.version);
+    if (!files.includes(cliArchive)) throw new Error(`${target} 缺少 CLI 归档 ${cliArchive}`);
   }
 }
 console.log(`全部平台构建并启动检查通过：${selected.join(", ")}，用时 ${minutes(startedAt)}`);

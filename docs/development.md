@@ -288,7 +288,7 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 
 歸檔內 `version.json`、清單與布局 2 簽名載荷共用 `layoutVersion`（缺省或 1 是現行帶 Bun 的 sidecar 布局，2 是單 Rust 宿主布局，顯式 `null` 與其餘值拒絕）決定必需檔案。1 驗非空的 `app/sidecar.js` 與更新助手；2 驗真實宿主（macOS 為 `Contents/MacOS/coda-desktop`，其他平台為 `bin/launcher[.exe]`）、更新助手、`app/web/index.html`（macOS 另驗 `Contents/Info.plist`），宿主與助手在 Unix 還須帶執行位，不能以空 JS 占位。內置策略編譯進宿主可執行檔，不是獨立檔案，由 tar 摘要與平臺簽名覆蓋。下載後的歸檔掃描（含差分重建後的完整 tar，並拒絕越界或非 Normal 路徑與 Windows 大小寫重複）與安裝助手解包後的目錄檢查共用 `crates/codaCore/src/updateLayout.rs` 的同一份表，`signUpdate.ts`、`release.ts`、`smokeLaunch.ts` 經 `releaseShared.ts` 的 `layoutFiles` 對應（只驗存在）。布局 2 簽名載荷顯式寫入 `layoutVersion: 2`，跨布局在檢查與安裝期一律攔截且跳過跨布局差分補丁；發布切換到布局 2 時發布說明自動附上需手動覆蓋重裝的提示。自 N5-B 起打包腳本已切換產出布局 2（單 Rust 宿主，不含 Bun）。
 
-不上傳的發布預演：先用 `selfBuild.ts <版本> <平台> --skipPublish`（只建置）或使用已保留的快照，再執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取，`release/` 只有選定安裝包及 `SHA256SUMS`，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。 舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
+不上傳的發布預演：先用 `selfBuild.ts <版本> <平台> --skipPublish`（只建置）或使用已保留的快照，再執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取（含選用平台的 CLI 歸檔與 `cli-<CLI版本>.sig.json`），`release/` 包含選定安裝包、CLI 歸檔及 `SHA256SUMS`，`npm/` 為待發布套件目錄，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。 舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組；舊快照未帶 CLI 歸檔時會略過 CLI 分發並印出警告（需強制要求时可加 `--requireCli`）。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
 
 
 | 链路 | 构建位置 | 怎么触发 |
@@ -300,10 +300,28 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 
 1. **启动检查**：每个平台构建后先把应用真正启动一次（[`smokeLaunch.ts`](../apps/desktop/shell/scripts/smokeLaunch.ts)），用临时数据目录，要求应用内版本号与发布版本一致、本机服务返回首页、5 秒后进程仍在。Linux 在干净容器里只按 deb 的依赖声明安装后用虚拟显示启动（[`linuxSmoke.sh`](../apps/desktop/shell/scripts/linuxSmoke.sh)），依赖声明漏掉的运行库会在这里失败。任一平台失败都不发布。
 2. **不回退更新源**：构建前、清单上传前各读一次线上 `stable-<平台>-<架构>-tauri-update.json`，线上已是更高版本时停止（同版本允许重传）。用旧版本号或旧分支误跑时，客户端不会被退回旧版。
-3. **草稿先行**：先建草稿 Release 并上传安装包与 `SHA256SUMS`，R2 按“安装包、完整包、补丁与工作台包 → 签名 → 清单”上传完成后才公开；上传失败只留下草稿。工作台包（`workbench-<版本>.js`、`.css`、`.sig.json`）与平台无关，由 `packWorkbench.ts` 在发布时构建并用同一把更新密钥签名，线上已有同版本签名时跳过；桌面客户端按自己的版本号下载，所以每个发布版本都必须经 `publishRelease.ts` 上传工作台包，否则该版本的客户端没有 Work（详见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)）。
+3. **草稿先行**：先建草稿 Release 并上传安装包、CLI 归档与 `SHA256SUMS`，R2 按“安装包、完整包、补丁、工作台包与 CLI 归档 → 签名（含 `cli-<CLI版本>.sig.json`） → 清单”上传完成后才公开；上传失败只留下草稿。工作台包（`workbench-<版本>.js`、`.css`、`.sig.json`）与平台无关，由 `packWorkbench.ts` 在发布时构建并用同一把更新密钥签名，线上已有同版本签名时跳过；桌面客户端按自己的版本号下载，所以每个发布版本都必须经 `publishRelease.ts` 上传工作台包，否则该版本的客户端没有 Work（详见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)）。
 4. **latest 只给最高版本**：主仓库只有全平台正式版才设 latest，且仓库里不能已有更高的已发布正式版；公开后再核对一次，latest 必须落在最高的全平台正式版上（两次发布同时进行时会各自判断成最新）。重跑的旧版本晚发布也不会抢走 latest。GitHub 备源同理，但预发布版也参与，因为客户端经 `releases/latest/download` 读取。
-5. **SHA256SUMS**：Release 附带一份 `SHA256SUMS`，覆盖本次所有安装包，可用 `shasum -a 256 -c SHA256SUMS`（Linux 为 `sha256sum -c`）核对下载。
-6. **中英文发布说明**：先按提交类型整理出 Features / Bug Fixes，再交给 DeepSeek 一次写出英文与简体中文，正文为英文、`<!-- lang:zh -->` 标记后为中文，格式仍是 `## <版本>` + `### Features` / `### Bug Fixes`，无 emoji。DeepSeek 失败（未配置、余额不足、返回无法解析）时**照常发布**，正文退回提交标题并带 `<!-- notes:pending -->` 标记，同时在仓库唯一一个标题为“发布说明未生成中英文版本”的 issue 中留言写明原因；之后 [Release notes 工作流](../.github/workflows/releaseNotes.yml) 每小时补写，自构建链路可在本机运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry`。补写只改带待补标记的发布，DeepSeek 一失败就停，等下次再试；手写说明时删掉该标记即不再被改动。
+5. **SHA256SUMS**：Release 附带一份 `SHA256SUMS`，覆盖本次所有安装包与桌面 CLI 归档，可用 `shasum -a 256 -c SHA256SUMS`（Linux 为 `sha256sum -c`）核对下载。
+6. **中英文发布说明**：先按提交类型整理出 Features / Bug Fixes，再交给 DeepSeek 一次写出英文与简体中文，正文为英文、`<!-- lang:zh -->` 标记后为中文，格式仍是 `## <版本>` + `### Features` / `### Bug Fixes`，并在各语言部分尾部附上本次链入的 `codacli` 版本与短提交号，无 emoji。DeepSeek 失败（未配置、余额不足、返回无法解析）时**照常发布**，正文退回提交标题并带 `<!-- notes:pending -->` 标记，同时在仓库唯一一个标题为“发布说明未生成中英文版本”的 issue 中留言写明原因；之后 [Release notes 工作流](../.github/workflows/releaseNotes.yml) 每小时补写，自构建链路可在本机运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry`。补写只改带待补标记的发布，DeepSeek 一失败就停，等下次再试；手写说明时删掉该标记即不再被改动。
+
+**Harness CLI 形态分发与 npm 包（`packCli.ts` / `cliRelease.ts`）**
+
+`coda` 终端程序作为 **Coda Harness** 的 CLI 形态随桌面发布链路统一构建（Android 不含 CLI），版本号沿用 `crates/codaKernel/Cargo.toml` 与根 `Cargo.lock` 中锁定的 `codacli` SemVer 版本：
+
+- **本机与各平台构建**：[`packCli.ts`](../apps/desktop/shell/scripts/packCli.ts) 的 `build` 子命令按 `Cargo.lock` 锁定的精确 40 位提交（优先复用本机 Cargo git 缓存，支持 `--offline` / `CARGO_NET_OFFLINE=true`）以 `cargo build --locked --release --bin coda --features standalone` 编译终端二进制并验证 `--version`，打包为 `coda-cli-<CLI版本>-macos-arm64.tar.gz`、`coda-cli-<CLI版本>-win-x64.zip`、`coda-cli-<CLI版本>-linux-x64.tar.gz`；在 `selfBuild.ts` 与 `.github/workflows/debug.yml` 中随三大桌面平台同步产出（Windows 配置签名证书时对 `coda.exe` 做 Authenticode 签名）。
+- **单一信任根签名**：`publishRelease.ts` 调用 `packCli.ts pack` 使用同一把 Ed25519 私钥签名生成 `cli-<CLI版本>.sig.json`（payload 固定 `kind: "cli"`，包含 `version`、`commit`、`codaBotVersion` 及各平台的归档与二进制 `{ file, sha256, size }`，与桌面更新及 `workbench` 签名严格隔离）。部分平台发布或补发平台时，脚本会读取并验签线上同版本同提交的 `cli-<CLI版本>.sig.json`，合并未重构建平台的签名条目。
+- **npm 包目录与首次发布**：`packCli.ts pack` 同时在 `<staging>/npm/` 生成主包 `@codabot/cli`（含轻量跨平台启动器 `bin/coda.mjs` 与 `optionalDependencies`）及三个平台包 `@codabot/cli-darwin-arm64`、`@codabot/cli-win32-x64`、`@codabot/cli-linux-x64`（内含与发布归档字节完全一致的 `bin/coda[.exe]`，可用 `CODA_CLI_NPM_SCOPE` / `CODA_CLI_NPM_NAME` 覆盖包名）。`publishRelease.ts` **绝不自动执行 `npm publish`**；首次或后续发布到 npm 须经用户明确同意后，在三平台产物齐全且验证通过的前提下显式执行（先发三个平台子包再发主包，或对 `packCli.ts pack` 传入 `--publishNpm`）：
+
+```sh
+# 1. 本地预演验证（不访问 GitHub/R2/npm）
+bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台,...> --dryRun /tmp/codaPreview
+
+# 2. 确认三平台归档齐全并取得用户同意后发布 npm 包
+CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
+  bun apps/desktop/shell/scripts/packCli.ts pack --outDir build/desktop/publish/<版本>/cli --npmDir build/desktop/publish/<版本>/npm --publishNpm \
+  build/desktop/releases/macArm64/<版本> build/desktop/releases/windowsX64/<版本> build/desktop/releases/linuxX64/<版本>
+```
 
 **自构建链路发布**
 
@@ -366,12 +384,13 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 两条链路产出相同的文件：
 
-| 平台 | GitHub Release 安装包 | R2 主更新源自动更新文件 |
+| 平台 | GitHub Release 安装包与 CLI | R2 主更新源自动更新文件 |
 | --- | --- | --- |
-| Windows x64 | `coda-<版本号>-Setup.exe` | `stable-win-x64-tauri-*` |
-| macOS Apple Silicon | `macos-arm64-CodaBot.dmg` | `stable-macos-arm64-tauri-*` |
-| Linux x64 | `coda-<版本号>-linux-x64.deb`、`.rpm`、`.flatpak`（三种格式必须齐全，均加入 `SHA256SUMS`） | `stable-linux-x64-tauri-*`（三种格式共用） |
+| Windows x64 | `coda-<版本号>-Setup.exe`、`coda-cli-<CLI版本>-win-x64.zip` | `stable-win-x64-tauri-*`、`coda-cli-<CLI版本>-win-x64.zip` |
+| macOS Apple Silicon | `macos-arm64-CodaBot.dmg`、`coda-cli-<CLI版本>-macos-arm64.tar.gz` | `stable-macos-arm64-tauri-*`、`coda-cli-<CLI版本>-macos-arm64.tar.gz` |
+| Linux x64 | `coda-<版本号>-linux-x64.deb`、`.rpm`、`.flatpak`（三种格式必须齐全）、`coda-cli-<CLI版本>-linux-x64.tar.gz`（均加入 `SHA256SUMS`） | `stable-linux-x64-tauri-*`（三种格式共用）、`coda-cli-<CLI版本>-linux-x64.tar.gz` |
 | Android ARM64 | `coda-<版本号>-android-arm64.apk` | — |
+| 跨平台签名包 | — | `workbench-<版本号>.{js,css,sig.json}`、`cli-<CLI版本>.sig.json` |
 
 首次切换官网 Worker 前，需先发布三个桌面平台各自的 Tauri 清单与安装包。尚缺新清单的平台不会出现在官网的下载列表中。
 
