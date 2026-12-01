@@ -755,7 +755,10 @@ impl Native {
         let nativeBot = true;
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
-        let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
+        let mediaService = coda_runtime::media::NativeMediaTasks::new(
+            mediaEngine.clone(),
+            Some((roots.data.clone(), settings.clone())),
+        );
         coda_runtime::media::installDefaultNativeMedia(mediaService);
         let dshModelAuthority = model.clone();
         let controlCore = Control::new(
