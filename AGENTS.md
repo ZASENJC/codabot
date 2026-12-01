@@ -72,7 +72,7 @@
 
 ## Bot 本体（详见 `docs/botMode.md`）
 
-- bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；harness（界面名 Work，即 Coda for Work；代码里 `appMode` 改名前仍叫 `harness`，不是 Coda Harness）是另一种模式。两者是按路由切换的独立页面（Coda 为 `/coda`），切换不得中断另一边进行中的工作。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），桌面原生回合的装配放 `crates/codaRuntime`，由 Tauri 外壳注入网关、模型和工具权威。N1-G 尚待完整切流验收，交付状态见 `docs/bunFreeDesign.md` 的 N1-G 记录。Bun 宿主胶水放 `apps/desktop/server/src/utils/bot`，Android 在 H 接线前保留既有 `run()` 路径。
+- bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；harness（界面名 Work，即 Coda for Work；代码里 `appMode` 改名前仍叫 `harness`，不是 Coda Harness）是另一种模式。两者是按路由切换的独立页面（Coda 为 `/coda`），切换不得中断另一边进行中的工作。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），桌面原生回合的装配放 `crates/codaRuntime`，由 Tauri 外壳注入网关、模型和工具权威。桌面已完成切流：自 N5-B（`checkpoint/20261201/singleRustHost/01`）起 Tauri 桌面只运行单个 Rust 宿主、不再携带 Bun，macOS 安装版已验证；进度总览见 `docs/bunFreeDesign.md` 开头。Bun 宿主胶水放 `apps/desktop/server/src/utils/bot`，仅供 Android 使用，Android 在 N1-H 接线前保留既有 `run()` 路径。
 - 本体运行在用户自己的设备上，桌面、安卓、设备互联与 Web 接力共用 `apps/desktop/web` 与 `@coda/server/app`。Android 首版只提供 Coda：连接电脑后端时直连代理电脑，未连接时本机对话暂停，待 N1-H 恢复；另有「创作」页经 `/api/ai/media/*` 在 Coda 工作区提交图片、视频、音乐异步任务（不作为对话工具）。Coda 回复与媒体任务在页面断开后继续运行，只有主人点停止才中止；手机本机由前台服务保活 Bun。数据保存在实际执行的本机，云端宿主须用户另行确认。
 - bot 与 Work 的会话互不出现。bot 只经 `workbench` 工具操作最近项目中、通过当前请求工作区校验的工作台，由发起对话的页面在后台执行（主人正在 Work 编辑别的工程或他端占用时拒绝），不直接改工作台 JSON；没有页面的轮次不提供该工具。bot 文件工具只在 `~/.coda` 内读写：写限于当前 Coda 的 `cd-<uuid>/` 与顶层 `shared/`、`assets/`、`skill/`，`.agent/`、`.coda.json`、`bots.json` 只读。
 - bot 的每次工具调用都经 `packages/bot` 的 `reviewToolCall()` 按主人选的权限模式（自动 / 每次询问 / 完全访问）审查：需要授权的操作须主人在授权卡上允许，没有提问通道时直接拒绝；自动模式下主人本轮原话已明确要求的操作可经复核执行，复核失败退回授权；硬性禁止的破坏性命令在任何模式下都不执行。harness 工具、bot 间协作与例行任务工具只对主人开放，统一由 `toolsForSender()` 判定；宿主和插件都不能放宽。
@@ -88,7 +88,7 @@
 
 ## Server（`apps/desktop/server`）
 
-- 技术栈为 Bun、TypeScript、ESM、Express。`src/app.ts` 的 `createApp()` 只负责装配并返回应用，数据目录须在动态加载路由前设置。Tauri 通过受监管的 Bun sidecar 调用 `@coda/server/app`，Android 继续复用该应用。
+- 技术栈为 Bun、TypeScript、ESM、Express。`src/app.ts` 的 `createApp()` 只负责装配并返回应用，数据目录须在动态加载路由前设置。Tauri 桌面自 N5-B 起不再运行 Bun，桌面接口由 `crates/codaRuntime` 原生实现；本应用目前只供 Android 复用，改动桌面行为时改 Rust 原生路由。
 - **一个接口一个文件**：`src/routes/**/*.ts` 中每个文件只注册一个方法与路径（文件内写 `"/"`），路径由文件相对路径生成并加上 `/api` 前缀，`index.ts` 对应所在目录本身；HTTP 方法由注册语句决定。`routes/` 下不放非路由文件。工具放 `utils/<模块>/`，经 `utils.ts` 导出，使用时统一 `import u from "@/utils"`；中间件与响应格式放 `lib/`。不搭 controller/service 分层。
 - 增删、移动接口文件后执行 `bun run --cwd apps/desktop/server routes`（`apps/lite/server` 同理），不手改 `src/router.ts`。改动路径或方法前，先搜索并同步所有调用方。
 - `@/` 指向 `apps/desktop/server/src/`。跨包只经包名和其声明的 exports 引用，不穿透到 `src/`；Node 内置模块用 `node:` 前缀，纯类型引用用 `import type`。代码使用双引号、分号、两空格缩进。
@@ -98,7 +98,7 @@
 
 ## 跨平台与桌面发布（详见 `docs/development.md`）
 
-- **桌面外壳**：桌面只使用 Tauri 2。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`。Rust 宿主监管从源码运行的 Bun sidecar，Vite 提供前端热更新。`bun run build` 与 `bun run build:desktop` 组装当前平台的 Tauri 应用（macOS 同时生成 DMG）。`bun run package` 与 `bun run package:desktop` 经桌面包的 `scripts/release.ts --packageOnly` 生成本机安装包。根 `appVersion.ts` 解析版本（`appVersion` 环境变量优先，默认取根 `package.json` 的 `version`）；`apps/desktop/shell/tauri.conf.json` 定义应用名与 bundle ID，`apps/desktop/shell/scripts/desktopConfig.ts` 汇总桌面构建配置。沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`；Electrobun 用户需手动安装 Tauri 版。WebView 不授予原始系统命令、更新安装或任意路径访问。
+- **桌面外壳**：桌面只使用 Tauri 2。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`：Vite 提供前端热更新，Rust 宿主从源码 `cargo run` 启动（单 Rust 宿主，不再起 Bun sidecar）。`bun run build` 与 `bun run build:desktop` 组装当前平台的 Tauri 应用（macOS 同时生成 DMG）。`bun run package` 与 `bun run package:desktop` 经桌面包的 `scripts/release.ts --packageOnly` 生成本机安装包。根 `appVersion.ts` 解析版本（`appVersion` 环境变量优先，默认取根 `package.json` 的 `version`）；`apps/desktop/shell/tauri.conf.json` 定义应用名与 bundle ID，`apps/desktop/shell/scripts/desktopConfig.ts` 汇总桌面构建配置。沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`；Electrobun 用户需手动安装 Tauri 版。WebView 不授予原始系统命令、更新安装或任意路径访问。
 
 - **单仓单主线**：Windows、macOS、Linux、Android 共用 `dev` 一条主线，不建长期平台分支或平台专属仓库；平台改动用几天内合回的短期功能分支。依赖不兼容时换跨平台依赖、用 `optionalDependencies` + `os` 字段按平台安装，或打补丁（`patchedDependencies`），不为单个平台维护另一份锁文件。
 - **差异收口**：桌面外壳的平台差异收在 `apps/desktop/shell/src/` 对应的 Rust 平台实现，业务只调用平台接口。Server 与 packages 只在系统交互处判断平台，并收在所属模块的单个函数里（能共用的放 `@coda/file` 或 `@coda/server-kit`）；前端只经 `@/lib/platform` 判断。已有散落分支改到该模块时顺带迁移。
