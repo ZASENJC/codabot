@@ -113,4 +113,20 @@ fn main() {
             .expect("需要 Bun 构建工程清单契约");
         assert!(status.success(), "构建工程清单契约失败");
     }
+    let probe_path = "apps/desktop/web/src/lib/browserCapabilities.ts";
+    println!("cargo:rerun-if-changed={}", root.join(probe_path).display());
+    let probe = Command::new("bun")
+        .current_dir(&root)
+        .args([
+            "-e",
+            "import { getMissingBrowserFeatures } from './apps/desktop/web/src/lib/browserCapabilities.ts'; process.stdout.write(getMissingBrowserFeatures.toString())",
+        ])
+        .output()
+        .expect("需要 Bun 构建浏览器能力预检脚本");
+    assert!(
+        probe.status.success(),
+        "读取浏览器能力预检脚本失败：{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    fs::write(out.join("browserProbe.js"), probe.stdout).expect("写入浏览器能力预检脚本失败");
 }

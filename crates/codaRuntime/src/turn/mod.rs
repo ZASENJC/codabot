@@ -41,6 +41,12 @@ pub struct TurnError {
     pub message: String,
     pub code: Option<String>,
 }
+impl std::fmt::Display for TurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for TurnError {}
 impl TurnError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
@@ -343,6 +349,7 @@ pub struct Turns {
     host: Arc<dyn TurnHost>,
     runs: Runs,
     pending: PendingRuns,
+    background: Arc<std::sync::OnceLock<Arc<crate::media::BackgroundActivity>>>,
 }
 impl Turns {
     pub fn new(host: Arc<dyn TurnHost>) -> Self {
@@ -351,7 +358,14 @@ impl Turns {
             runs: Default::default(),
             pending: Default::default(),
             shutdown: Default::default(),
+            background: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+    pub fn setBackground(&self, bg: Arc<crate::media::BackgroundActivity>) {
+        let _ = self.background.set(bg);
+    }
+    pub fn activeCount(&self) -> usize {
+        self.runs.lock().unwrap().len() + self.pending.lock().unwrap().len()
     }
     pub(crate) fn signals(&self) -> TurnSignals {
         let cancelled = self.shutdown.stopped.child_token();
@@ -512,6 +526,18 @@ impl Turns {
         } else {
             None
         };
+        let bgGuard = if entry == Entry::Bot && matches!(context.source, RequestSource::Local) {
+            if let Some(bg) = self.background.get() {
+                match bg.enter().await {
+                    Ok(guard) => Some(guard),
+                    Err(err) => return context.error(err),
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let request = TurnRequest {
             background: None,
             entry,
@@ -521,7 +547,8 @@ impl Turns {
         };
         let signals = self.signals();
         let pending = botKey.map(|key| self.register(key, &context.source, &signals));
-        self.start(request, signals, pending, appendTarget).await
+        self.start(request, signals, pending, appendTarget, bgGuard)
+            .await
     }
     async fn start(
         &self,
@@ -529,6 +556,7 @@ impl Turns {
         signals: TurnSignals,
         pending: Option<Registration>,
         appendTarget: Option<Arc<Running>>,
+        bgGuard: Option<crate::media::tasks::BackgroundActivityGuard>,
     ) -> Response {
         let entry = request.entry;
         let background = request.background.is_some();
@@ -553,6 +581,7 @@ impl Turns {
         let turns = self.clone();
         tokio::spawn(async move {
             let _worker = worker;
+            let _bgGuard = bgGuard;
             turns
                 .serve(request, signals, pending, appendTarget, writer, head)
                 .await;

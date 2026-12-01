@@ -42,7 +42,10 @@ tauri-plugin-dialog = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+coda-core = { path = "../../../crates/codaCore", default-features = false, features = ["desktopAccount", "lanTls", "offlineProviders", "storage"] }
 coda-mobile = { path = "../../../crates/codaMobile" }
+coda-runtime = { path = "../../../crates/codaRuntime" }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 coda-mobile = { path = "../../../crates/codaMobile", features = ["relay"] }

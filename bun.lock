@@ -17,13 +17,7 @@
       "name": "@coda/mobile",
       "dependencies": {
         "@coda/file": "workspace:*",
-        "@coda/server": "workspace:*",
-        "@coda/server-kit": "workspace:*",
         "@coda/web": "workspace:*",
-        "express": "^5.2.1",
-      },
-      "devDependencies": {
-        "@types/express": "^5.0.6",
       },
     },
     "apps/desktop/server": {

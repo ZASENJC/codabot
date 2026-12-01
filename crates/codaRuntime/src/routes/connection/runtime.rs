@@ -15,7 +15,10 @@ use crate::{
         Shell,
         mobileLink::{
             NativeLink,
-            identity::{getUniqueDeviceId, hostName, listLanHttpsAddresses, nodePlatform},
+            identity::{
+                deriveDeterministicDeviceUuid, getUniqueDeviceId, hostName, listLanHttpsAddresses,
+                nodePlatform,
+            },
             pairing::isValidAppVersion,
             store::loadMobileLinkConfig,
         },
@@ -150,6 +153,10 @@ pub struct RemoteClientConfig {
     pub mobileLink: Option<Arc<NativeLink>>,
     pub device: Arc<RwLock<ExecutionDevice>>,
     pub shell: Arc<dyn Shell>,
+    pub deviceName: Option<String>,
+    pub deviceUniqueId: Option<String>,
+    pub mobileRestart: bool,
+    pub busyCheck: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 pub(crate) struct MutableClientState {
@@ -173,7 +180,10 @@ pub struct RemoteClient {
     pub(crate) dataDir: PathBuf,
     pub(crate) vaultProfile: String,
     pub(crate) localDeviceId: String,
+    pub(crate) deviceName: Option<String>,
     pub(crate) appVersion: Option<String>,
+    pub(crate) mobileRestart: bool,
+    pub(crate) busyCheck: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub(crate) settings: Arc<SettingsStore>,
     pub(crate) account: Option<Arc<DesktopAccountAuthority>>,
     pub(crate) mobileLink: Option<Arc<NativeLink>>,
@@ -198,11 +208,18 @@ impl RemoteClient {
             ))
             .map_err(|_| io::Error::other("无法初始化系统 TLS 证书校验器"))?,
         );
-        let localDeviceId = config
-            .mobileLink
-            .as_ref()
-            .map(|link| link.localDeviceId().to_owned())
-            .unwrap_or_else(|| getUniqueDeviceId(&config.dataDir));
+        let localDeviceId = if let Some(ref link) = config.mobileLink {
+            link.localDeviceId().to_owned()
+        } else if let Some(rawId) = config
+            .deviceUniqueId
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            deriveDeterministicDeviceUuid(&format!("env:{rawId}"))
+        } else {
+            getUniqueDeviceId(&config.dataDir)
+        };
         let loaded = loadStoredConnections(&config.dataDir, &config.vaultProfile, &localDeviceId);
         let isRemote = loaded.active.is_some();
         *config.device.write() = if isRemote {
@@ -215,12 +232,21 @@ impl RemoteClient {
             .as_ref()
             .and_then(|c| c.appVersion().map(str::to_owned));
         let appVersion = isValidAppVersion(&config.appVersion).then_some(config.appVersion);
+        let deviceName = config
+            .deviceName
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         Ok(Arc::new(Self {
             dataDir: config.dataDir,
             vaultProfile: config.vaultProfile,
             localDeviceId,
+            deviceName,
             appVersion,
+            mobileRestart: config.mobileRestart,
+            busyCheck: config.busyCheck,
             settings: config.settings,
             account: config.account,
             mobileLink: config.mobileLink,
@@ -266,6 +292,19 @@ impl RemoteClient {
 
     pub fn isRemote(&self) -> bool {
         self.state.lock().active.is_some()
+    }
+
+    pub fn isSwitching(&self) -> bool {
+        let st = self.state.lock();
+        st.changing || st.committing || st.syncingPrimary
+    }
+
+    pub(crate) fn restartValue(&self) -> &'static str {
+        if self.mobileRestart {
+            "mobile"
+        } else {
+            "reload"
+        }
     }
 
     pub fn startHeartbeat(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
@@ -317,7 +356,10 @@ impl RemoteClient {
     }
 
     pub(crate) fn clientMeta(&self) -> ClientMeta {
-        let rawName = format!("Coda Bot {}", hostName());
+        let rawName = self
+            .deviceName
+            .clone()
+            .unwrap_or_else(|| format!("Coda Bot {}", hostName()));
         let trimmed = rawName.trim();
         let clientName: String = if trimmed.is_empty() {
             "Coda Bot".to_owned()
@@ -730,7 +772,7 @@ impl RemoteClient {
         }
         Ok(json!({
             "mode": "local",
-            "restart": "reload",
+            "restart": self.restartValue(),
         }))
     }
 
