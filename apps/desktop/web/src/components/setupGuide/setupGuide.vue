@@ -175,7 +175,7 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <style scoped lang="scss">
-// 与首次分屏选模式同层（1500）：压住两种模式与模式开关，留在 Element Plus 的提示与对话框之下。整层透明，下面就是真实界面。
+// 压住两种模式与模式开关，留在 Element Plus 的提示与对话框之下。整层透明，下面就是真实界面。
 .setupGuide {
   position: fixed;
   inset: 0;

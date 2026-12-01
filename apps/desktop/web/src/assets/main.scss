@@ -418,12 +418,6 @@ html {
       box-shadow: var(--uiGlassRim), var(--uiShadowFloat);
     }
 
-    .modeChooser {
-      background: var(--uiMaterialGlass);
-      -webkit-backdrop-filter: blur(28px) saturate(180%);
-      backdrop-filter: blur(28px) saturate(180%);
-    }
-
     // 取消 Coda 对话底部实色遮块，改为消息列表下沿柔和渐隐，让输入框与卡牌栏直接悬浮在原生玻璃上。
     .agentConversation:has(> .composerDock.covering) {
       > .messageViewport > .messageList {
@@ -545,12 +539,6 @@ html {
         --uiGlassRim: 0 0 0 0 transparent;
         --uiChatBubbleAssistant: var(--uiFillSubtle);
         --uiChatBubbleUser: var(--uiFillDefault);
-      }
-
-      .modeChooser {
-        background: var(--uiBgCanvas);
-        -webkit-backdrop-filter: none;
-        backdrop-filter: none;
       }
 
       .agentConversation:has(> .composerDock.covering) {

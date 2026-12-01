@@ -1,3 +1,4 @@
+import { computed } from "vue";
 import type { WorkbenchHost } from "@coda/workbench";
 import router from "@/router";
 import qrCode from "@/components/qrCode.vue";
@@ -30,7 +31,7 @@ import { hasInsetTitlebar, isCloudRelay, isDesktop, isMobile, isRemoteConnection
 import { forgetLocalDirectory, localDirectorySupported } from "@/lib/localDirectory";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, modeChosen, workbenchAvailable } from "@/lib/appMode";
+import { appMode, workbenchAvailable } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
@@ -42,6 +43,9 @@ import { leaveWorkspace } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
+
+// 首次分屏选模式已移除，保留只读 true 兼容已发布的 v4 工作台签名包，下一次升 workbenchHostVersion 时移除。
+const modeChosen = computed(() => true);
 
 // Work 的前端（首页、独立模块页与工作台，@coda/workbench）只经这里接入：宿主把共享能力交给它，路由与设置只经 loadWorkbench() 取用它的公开入口。
 function createWorkbenchHost(): WorkbenchHost {

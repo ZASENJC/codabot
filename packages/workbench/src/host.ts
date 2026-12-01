@@ -175,6 +175,7 @@ export type WorkbenchHost = {
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<"bot" | "harness">>;
+  // 已移除首次分屏，保留兼容 v4 工作台签名包（恒为 true），下一次升 workbenchHostVersion 时移除。
   modeChosen: Readonly<Ref<boolean>>;
   useMenuCommand(command: "settings", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };

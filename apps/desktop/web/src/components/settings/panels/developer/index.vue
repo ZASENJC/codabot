@@ -30,19 +30,6 @@
 
       <div class="settingRow">
         <div class="settingRowText">
-          <div class="settingRowTitle">首次模式选择</div>
-          <div class="settingRowDesc">当前{{ modeChosen ? "已选择" : "未选择" }}</div>
-        </div>
-        <div class="settingRowControl">
-          <actionButton variant="secondary" size="medium" compactTouch :loading="resettingMode" :disabled="importingStorage || writingStorage" @click="resetMode">
-            <icon-refresh v-if="!resettingMode" :size="16" aria-hidden="true" />
-            <span>重置并重新选择模式</span>
-          </actionButton>
-        </div>
-      </div>
-
-      <div class="settingRow">
-        <div class="settingRowText">
           <div class="settingRowTitle">更新说明</div>
         </div>
         <div class="settingRowControl">
@@ -209,10 +196,8 @@
 <script setup lang="ts">
 import { locale, msg, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { computed, defineAsyncComponent, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 import { useDeveloperStore } from "@/stores/developer";
 import kernelSettings from "./kernelSettings.vue";
-import { modeChosen, resetModeChoice } from "@/lib/appMode";
 import { saveSettings, settings } from "@/stores/settings";
 import { desktopUpdateSnapshot } from "@/stores/desktopUpdate";
 import type { updateSnapshot } from "@coda/contracts/desktop";
@@ -229,8 +214,6 @@ import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
 
 const developerStore = useDeveloperStore();
-const router = useRouter();
-const resettingMode = ref(false);
 const systemPromptDialog = defineAsyncComponent(() => import("./systemPromptDialog.vue"));
 const systemPromptVisible = ref(false);
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
@@ -285,21 +268,6 @@ async function saveCustomUpdateUrl() {
   }
 }
 
-// 清除模式选择后回到首页，由首页上的左右分屏重新选。
-async function resetMode() {
-  if (storageBusy.value) return;
-  resettingMode.value = true;
-  try {
-    await resetModeChoice();
-    loadStorage();
-    await router.replace("/home");
-  } catch {
-    toast.error("重置模式选择失败，请重试");
-  } finally {
-    resettingMode.value = false;
-  }
-}
-
 function confirmDeveloper() {
   developerStore.developerConfirmed = true;
   loadStorage();
@@ -331,7 +299,7 @@ const storageValue = ref("");
 const storageFileInput = ref<HTMLInputElement>();
 const importingStorage = ref(false);
 const writingStorage = ref(false);
-const storageBusy = computed(() => importingStorage.value || writingStorage.value || resettingMode.value);
+const storageBusy = computed(() => importingStorage.value || writingStorage.value);
 const storageMessage = ref<string | MessageDescriptor>("");
 
 function readStorage() {

@@ -103,7 +103,7 @@ async function notifyDesktopReady(failed = false) {
 }
 
 // Web 与浏览器接力先固定页面身份，再启动业务请求；接力会话失效时回到线上 Web 重新进入。
-// 线上 Web 未登录也照常进入（与桌面端一样先分屏选模式），发起请求时再弹登录框；未登录时后台请求的 401 不处理。
+// 线上 Web 未登录也照常进入，发起请求时再弹登录框；未登录时后台请求的 401 不处理。
 async function bootWeb() {
   if (!isWeb && !isCloudRelay) return;
   const leaveSession = () => isCloudRelay ? location.assign("/api/cloud/relay/exit") : location.reload();

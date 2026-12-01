@@ -466,9 +466,7 @@ export async function loadSettings() {
   if (data.code !== 200 || !data.data || typeof data.data !== "object" || Array.isArray(data.data)) {
     throw new Error("读取设置失败");
   }
-  // 登录前在本浏览器选过的模式带入账号设置，登录跳转回来不再重复分屏。
-  const guestMode = readGuestSettings().botModeChoice;
-  settings.value = data.data.botModeChoice || !guestMode ? data.data : { ...data.data, botModeChoice: guestMode };
+  settings.value = data.data;
   // 等初始化引发的监听执行完，再允许自动保存。
   await nextTick();
   settingsReady = true;
