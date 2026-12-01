@@ -242,10 +242,10 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | 层级 | Token | 浅色 | 深色 | 用于 |
 |---|---|---|---|---|
 | e0 平面 | — | 无 | 无 | 停靠面板（面板之间 1px borderDefault 分隔） |
-| eNode | `--uiShadowNode` | `0 1px 2px rgba(24,24,27,.05), 0 6px 16px rgba(24,24,27,.05)` | `0 2px 6px rgba(0,0,0,.36), 0 10px 24px rgba(0,0,0,.32)` | 节点卡片、卡片（取代 1px 边框）、聚焦抬起的输入框 |
-| e1 浮动 | `--uiShadowFloat` | `0 2px 6px rgba(24,24,27,.06), 0 8px 20px rgba(24,24,27,.06)` | `0 4px 12px rgba(0,0,0,.42), 0 12px 28px rgba(0,0,0,.38)` | 画布独立胶囊、小地图、浮动 Agent、选区工具条、提示消息 |
-| e2 菜单 | `--uiShadowMenu` | `0 4px 12px rgba(24,24,27,.08), 0 16px 36px rgba(24,24,27,.10)` | `0 8px 20px rgba(0,0,0,.50), 0 24px 48px rgba(0,0,0,.48)` | 菜单、下拉、弹出层 |
-| e3 对话框 | `--uiShadowDialog` | `0 12px 32px rgba(24,24,27,.14), 0 32px 64px rgba(24,24,27,.14)` | `0 16px 40px rgba(0,0,0,.58), 0 40px 80px rgba(0,0,0,.56)` | 对话框、抽屉 |
+| eNode | `--uiShadowNode` | `0 1px 2px rgba(24,24,27,.03), 0 3px 10px rgba(24,24,27,.03)` | `0 1px 3px rgba(0,0,0,.18), 0 4px 12px rgba(0,0,0,.14)` | 节点卡片、卡片（取代 1px 边框）、聚焦抬起的输入框 |
+| e1 浮动 | `--uiShadowFloat` | `0 1px 3px rgba(24,24,27,.04), 0 4px 12px rgba(24,24,27,.035)` | `0 2px 6px rgba(0,0,0,.20), 0 6px 16px rgba(0,0,0,.16)` | 画布独立胶囊、小地图、浮动 Agent、选区工具条、提示消息 |
+| e2 菜单 | `--uiShadowMenu` | `0 2px 8px rgba(24,24,27,.05), 0 10px 24px rgba(24,24,27,.06)` | `0 4px 12px rgba(0,0,0,.26), 0 12px 28px rgba(0,0,0,.22)` | 菜单、下拉、弹出层 |
+| e3 对话框 | `--uiShadowDialog` | `0 6px 20px rgba(24,24,27,.08), 0 18px 40px rgba(24,24,27,.08)` | `0 8px 24px rgba(0,0,0,.32), 0 22px 48px rgba(0,0,0,.28)` | 对话框、抽屉 |
 | 卡面淡色 | `--uiCardTintMix` | `16%` | `7%` | Coda 卡牌卡面：`color-mix(in srgb, <头像色> var(--uiCardTintMix), var(--uiBgElevated))`，只铺淡淡一层 |
 
 | 材质 | 浅色 | 深色 | 规则 |

@@ -155,10 +155,10 @@ html:root {
   --uiCardTintMix: 16%;
   // 分组牌与展开分组的成员头像色渐变：比单张牌更淡。
   --uiFolderTintMix: 10%;
-  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.05), 0 6px 16px rgba(24, 24, 27, 0.05);
-  --uiShadowFloat: 0 2px 6px rgba(24, 24, 27, 0.06), 0 8px 20px rgba(24, 24, 27, 0.06);
-  --uiShadowMenu: 0 4px 12px rgba(24, 24, 27, 0.08), 0 16px 36px rgba(24, 24, 27, 0.10);
-  --uiShadowDialog: 0 12px 32px rgba(24, 24, 27, 0.14), 0 32px 64px rgba(24, 24, 27, 0.14);
+  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.03), 0 3px 10px rgba(24, 24, 27, 0.03);
+  --uiShadowFloat: 0 1px 3px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.035);
+  --uiShadowMenu: 0 2px 8px rgba(24, 24, 27, 0.05), 0 10px 24px rgba(24, 24, 27, 0.06);
+  --uiShadowDialog: 0 6px 20px rgba(24, 24, 27, 0.08), 0 18px 40px rgba(24, 24, 27, 0.08);
   --uiMaterialGlass: rgba(255, 255, 255, 0.84);
   --uiScrim: rgba(15, 15, 18, 0.36);
   --uiScrimStrong: rgba(10, 10, 12, 0.72);
@@ -293,10 +293,10 @@ html.dark {
   /* 7. 阴影与表面材质（深色） */
   --uiCardTintMix: 7%;
   --uiFolderTintMix: 5%;
-  --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
-  --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
-  --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
-  --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+  --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.14);
+  --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
+  --uiShadowMenu: 0 4px 12px rgba(0, 0, 0, 0.26), 0 12px 28px rgba(0, 0, 0, 0.22);
+  --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
   --uiMaterialGlass: rgba(30, 30, 33, 0.82);
   --uiScrim: rgba(0, 0, 0, 0.56);
   --uiScrimStrong: rgba(0, 0, 0, 0.82);
@@ -417,6 +417,27 @@ html {
     // 主题圆形切换期间由 WebView 短暂承接实色底板，保持 View Transition 圆形扩散边界清晰。
     &.themeTransitioning {
       --uiBgApp: var(--uiBgCanvas);
+    }
+
+    // Coda 与 Work 圆形切换期间：Work 层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
+    .harnessLayer.modeWipingOut {
+      position: fixed;
+      inset: 0;
+      display: block;
+      overflow: hidden;
+      pointer-events: none;
+      isolation: isolate;
+      contain: paint;
+      -webkit-mask-image: radial-gradient(
+        circle at var(--modeWipeX, 0px) var(--modeWipeY, 0px),
+        transparent calc(var(--modeWipeR) - 0.5px),
+        #000 calc(var(--modeWipeR) + 0.5px)
+      );
+      mask-image: radial-gradient(
+        circle at var(--modeWipeX, 0px) var(--modeWipeY, 0px),
+        transparent calc(var(--modeWipeR) - 0.5px),
+        #000 calc(var(--modeWipeR) + 0.5px)
+      );
     }
 
     .floatButton {
