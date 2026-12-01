@@ -130,6 +130,24 @@ impl MemoryStore {
         })
     }
 
+    /// 在构建向量客户端前先复用 `MemoryStore` 自身单飞状态判断：
+    /// 若已有索引任务在跑则直接标记 `indexAgain` 并返回 `None`；若未启用或在退避期内也返回 `None`。
+    pub fn prepareBackgroundIndex(&self) -> MemoryResult<Option<String>> {
+        let mut state = self.lock()?;
+        state.db()?;
+        if !state.settings.enabled
+            || state.settings.model.is_none()
+            || state.failedAt.is_some_and(|t| t.elapsed() < failureBackoff)
+        {
+            return Ok(None);
+        }
+        if state.indexTask.as_ref().is_some_and(|t| !t.is_finished()) {
+            state.indexAgain = true;
+            return Ok(None);
+        }
+        Ok(state.settings.model.clone())
+    }
+
     /// 搜索/新增触发后台补齐。索引互斥，正在执行时只记录一次补扫请求。
     pub fn indexMemories(self: &Arc<Self>, embedder: Arc<dyn MemoryEmbedder>) -> MemoryResult<()> {
         let mut state = self.lock()?;

@@ -13,7 +13,7 @@ import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
-import { reportMissingNotes, writeNotes } from "./releaseNotes";
+import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
   assertRemoteNotNewer, buildEnvironment, gh, git, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, projectDir, publishConfig, releaseArchive,
   remoteFileExists, sha256File, shouldBeLatest, targetNames, targets, type LayoutVersion, type TargetName,
@@ -144,22 +144,25 @@ if (preview) {
 }
 if (!config || !repo) throw new Error("缺少發布設定");
 const { accessKeyId, secretAccessKey, s3Endpoint, bucket, prefix, mirrorRepo } = config;
-const manualReinstallNotice = platforms.some(p => p.layoutVersion === nativeLayout && remoteLayouts.get(p.manifest ?? "") !== nativeLayout);
-const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->`, manualReinstallNotice });
-const notesPath = join(staging, "releaseNotes.md");
-writeAtomicSync(notesPath, notes.body);
-// 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件。
-const androidNotesPath = selected.includes("androidArm64") ? join(staging, `coda-${version}-android-arm64.md`) : undefined;
-if (androidNotesPath) writeAtomicSync(androidNotesPath, `${notes.body.replace(/<!--[\s\S]*?-->/g, "").trim()}\n`);
-
-// 先建草稿：R2 上传失败时不会出现缺文件的公开发布。
+// 先查询是否已有同版本 Release，补发平台时保留已写入的桌面手动重装说明。
 const existing = (() => {
   try {
-    return JSON.parse(gh(["release", "view", tag, "--json", "isDraft"], { repo })) as { isDraft: boolean };
+    return JSON.parse(gh(["release", "view", tag, "--json", "isDraft,body"], { repo })) as { isDraft: boolean; body?: string };
   } catch {
     return undefined;
   }
 })();
+const existingHasManualReinstall = existing?.body?.includes(manualReinstallMarker) ?? false;
+const manualReinstallNotice = existingHasManualReinstall
+  || platforms.some(p => p.layoutVersion === nativeLayout && remoteLayouts.get(p.manifest ?? "") !== nativeLayout);
+const notes = await writeNotes({ repo, version, commit, selected, buildMarker: `<!-- build:${source} -->`, manualReinstallNotice });
+const notesPath = join(staging, "releaseNotes.md");
+writeAtomicSync(notesPath, notes.body);
+// 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件，且不带桌面手动重装提示。
+const androidNotesPath = selected.includes("androidArm64") ? join(staging, `coda-${version}-android-arm64.md`) : undefined;
+if (androidNotesPath) writeAtomicSync(androidNotesPath, `${notes.bodyWithoutNotice.replace(/<!--[\s\S]*?-->/g, "").trim()}\n`);
+
+// 先建草稿：R2 上传失败时不会出现缺文件的公开发布。
 if (existing) {
   if (!existing.isDraft && complete) throw new Error(`${tag} 已公开发布；全平台重发请使用新版本号。`);
   gh(["release", "upload", tag, ...installers, sumsPath, "--clobber"], { repo });

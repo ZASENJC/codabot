@@ -1,6 +1,6 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 use arboard::{Clipboard, Error};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Mutex;
 
 // Linux 剪贴板内容由最后写入的进程托管，Windows 不允许并行打开：保留单个实例并串行访问。
@@ -41,23 +41,4 @@ pub fn writeText(text: &str) -> Result<(), String> {
         clipboard.set_text(text).map(|()| Value::Null)
     })?;
     Ok(())
-}
-
-pub fn handle(frame: &Value) -> Option<Value> {
-    let id = frame.get("id").and_then(Value::as_str)?;
-    let result = match frame.get("op").and_then(Value::as_str) {
-        Some("readText") => readText().map(|text| match text {
-            Some(s) => Value::String(s),
-            None => Value::Null,
-        }),
-        Some("writeText") => match frame.get("text").and_then(Value::as_str) {
-            Some(text) => writeText(text).map(|()| Value::Null),
-            None => Err("缺少剪贴板内容".to_string()),
-        },
-        _ => Err("不支持的剪贴板操作".to_string()),
-    };
-    Some(match result {
-        Ok(value) => json!({ "type": "clipboard", "id": id, "ok": true, "value": value }),
-        Err(message) => json!({ "type": "clipboard", "id": id, "ok": false, "message": message }),
-    })
 }

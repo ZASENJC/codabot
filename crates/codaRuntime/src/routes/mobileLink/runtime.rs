@@ -37,7 +37,7 @@ use coda_core::{
         DesktopAccountAuthority, RelayAgent, RelayConfigUpdate, RelayDirectConfig, RelayEvent,
         RelayHandler,
     },
-    gateway::{ExecutionDevice, GatewayUpstream, sanitizeDeviceRequest},
+    gateway::{ExecutionDevice, sanitizeDeviceRequest},
     lanTls::{
         ConnectionTagHandle, LanInboundHandler, LanTlsError, LanTlsManager, LanTlsProfile,
         LanTlsPublicCert, StartHandlerListenerOptions,
@@ -160,7 +160,6 @@ pub struct NativeLinkConfig {
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub lanTls: Arc<LanTlsManager>,
     pub relayAgent: Option<Arc<RelayAgent>>,
-    pub upstream: Arc<OnceLock<GatewayUpstream>>,
     pub device: Arc<RwLock<ExecutionDevice>>,
     pub staticRoot: PathBuf,
 }
@@ -185,11 +184,7 @@ pub struct NativeLink {
 
 impl NativeLink {
     pub fn new(config: NativeLinkConfig) -> Arc<Self> {
-        let inbound = InboundRouter::new(
-            config.upstream,
-            Arc::clone(&config.device),
-            config.staticRoot,
-        );
+        let inbound = InboundRouter::new(Arc::clone(&config.device), config.staticRoot);
         Arc::new(Self {
             dataDir: config.dataDir,
             localDeviceId: OnceLock::new(),

@@ -21,14 +21,12 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use coda_contracts::KernelToolResult;
-use coda_core::gateway::GatewayUpstream;
 use coda_kernel::embedded::CancellationToken;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
-    time::Duration,
 };
 
 const maxAssetBytes: usize = 20 * 1024 * 1024;
@@ -279,83 +277,6 @@ async fn dispatchNative(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn dispatchLoopback(
-    router: &OperationRouter,
-    method: Method,
-    uri: &str,
-    contentType: Option<&str>,
-    body: Vec<u8>,
-    localClient: bool,
-    lease: Option<&str>,
-    cancel: &CancellationToken,
-) -> Result<DispatchResponse> {
-    let (port, token) = router
-        .upstream
-        .get()
-        .and_then(GatewayUpstream::endpoint)
-        .context("Coda Bot 服务尚未就绪")?;
-    let origin = format!("http://127.0.0.1:{port}");
-    let url = format!("{origin}{uri}");
-    let client = crate::loopback::clientBuilder()?
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let reqMethod = reqwest::Method::from_bytes(method.as_str().as_bytes())
-        .context("无效的请求方法")?;
-    let mut req = client
-        .request(reqMethod, &url)
-        .header("x-coda-workspace", "1")
-        .header("x-coda-agent-operation", "1")
-        .header("x-coda-local-client", if localClient { "1" } else { "0" })
-        .header("origin", &origin)
-        .header("referer", format!("{origin}/"));
-    if let Some(token) = token {
-        req = req.header("x-coda-internal-auth", token);
-    }
-    if let Some(ct) = contentType {
-        req = req.header(header::CONTENT_TYPE, ct);
-    }
-    if let Some(lease) = lease.filter(|s| !s.is_empty()) {
-        req = req.header("x-coda-lease", lease);
-    }
-    if !body.is_empty() {
-        req = req.body(body);
-    }
-    let resp = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => bail!("已中断"),
-        res = req.send() => res.context("应用操作转发失败")?,
-    };
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let contentType = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    let contentLength = resp
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
-    if contentLength.is_some_and(|n| n > maxResponseBytes) {
-        bail!("应用操作响应超过大小上限");
-    }
-    let bytes = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => bail!("已中断"),
-        res = resp.bytes() => res.context("读取应用操作响应失败")?,
-    };
-    if bytes.len() > maxResponseBytes {
-        bail!("应用操作响应超过大小上限");
-    }
-    Ok(DispatchResponse {
-        status,
-        contentType,
-        contentLength,
-        bytes: bytes.to_vec(),
-    })
-}
-
 /// 供 Coda/Work 原生回合与对外 `/mcp` 共用的应用操作执行入口。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn executeAppOperation(
@@ -439,31 +360,17 @@ pub(crate) async fn executeAppOperation(
         (op.path.clone(), Some("application/json"), bytes)
     };
 
-    let resp = if router.control.ownsForBun(&method, &op.path) {
-        dispatchNative(
-            router,
-            method,
-            &uri,
-            contentType,
-            body,
-            source,
-            localClient,
-            lease,
-        )
-        .await?
-    } else {
-        dispatchLoopback(
-            router,
-            method,
-            &uri,
-            contentType,
-            body,
-            localClient,
-            lease,
-            cancel,
-        )
-        .await?
-    };
+    let resp = dispatchNative(
+        router,
+        method,
+        &uri,
+        contentType,
+        body,
+        source,
+        localClient,
+        lease,
+    )
+    .await?;
 
     let rawResult = if op.name == "readAsset" && resp.status.is_success() {
         ensure!(

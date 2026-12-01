@@ -200,13 +200,18 @@ fn proxyHasUserinfo(raw: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    if let Ok(parsed) = url::Url::parse(trimmed) {
+    if trimmed.contains("://")
+        && let Ok(parsed) = url::Url::parse(trimmed)
+    {
         return !parsed.username().is_empty() || parsed.password().is_some();
     }
-    // 兼容无协议前缀的 `user:pass@host:port` 写法。
-    let authority = trimmed
+    // 兼容无协议前缀的 `user:pass@host:port` 与 `//user:pass@host:port` 写法（不经 Url::parse，避免把 `user:` 误判为 scheme）。
+    let withoutScheme = trimmed
         .split_once("://")
-        .map_or(trimmed, |(_, rest)| rest)
+        .map_or(trimmed, |(_, rest)| rest);
+    let authority = withoutScheme
+        .strip_prefix("//")
+        .unwrap_or(withoutScheme)
         .split(['/', '?', '#'])
         .next()
         .unwrap_or("");

@@ -15,11 +15,9 @@ use crate::{
 };
 use access::Access;
 use axum::{
-    Json, Router,
-    extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    extract::Request,
+    http::{HeaderMap, Method, header},
     response::Response,
-    routing::post,
 };
 use coda_core::gateway::{NativeRoutes, PageOrigin};
 use serde_json::{Value, json};
@@ -124,16 +122,6 @@ impl McpHost {
             server: Arc::downgrade(&self.server),
         }
     }
-
-    /// 只挂在外壳某一代的私有代理上，调用方须先核验该代代理令牌；`isLive` 为假时表示该代已撤销并返回 503。
-    pub fn controlRouter(&self, isLive: Arc<dyn Fn() -> bool + Send + Sync>) -> Router {
-        Router::new()
-            .route("/_control/mcpServer/reload", post(reload))
-            .with_state(Control {
-                server: self.server.clone(),
-                isLive,
-            })
-    }
 }
 
 /// 供 `routes::settings` 在不持有 `Arc<McpHost>` 的前提下立即触发对外 MCP 监听对账。
@@ -158,19 +146,6 @@ impl McpReconciler {
     pub(crate) fn access(&self) -> Option<Arc<Access>> {
         self.server.upgrade().map(|server| server.access.clone())
     }
-}
-
-#[derive(Clone)]
-struct Control {
-    server: Arc<McpServer>,
-    isLive: Arc<dyn Fn() -> bool + Send + Sync>,
-}
-
-async fn reload(State(control): State<Control>) -> Result<Json<listener::Status>, StatusCode> {
-    if !(control.isLive)() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    Ok(Json(control.server.reconcile().await))
 }
 
 impl McpServer {

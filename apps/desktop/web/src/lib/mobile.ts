@@ -150,6 +150,14 @@ export async function fetchAccountDevices(): Promise<AccountDevicesResponse> {
   return data;
 }
 
+function reloadTarget(remote: boolean) {
+  const next = new URL("/", window.location.origin);
+  const desktop = new URLSearchParams(window.location.search).get("desktop");
+  if (desktop) next.searchParams.set("desktop", desktop);
+  if (remote) next.searchParams.set("remote", "1");
+  return `${next.pathname}${next.search}`;
+}
+
 export async function changeDeviceConnection(
   action: "connect" | "disconnect",
   body?:
@@ -171,7 +179,7 @@ export async function changeDeviceConnection(
     throw new Error(data?.message || "设备未返回有效的切换方式，请重试");
   }
   if (data.restart === "mobile") window.location.href = "coda://restart";
-  else if (data.restart === "reload") window.location.href = action === "connect" ? "/?remote=1" : "/";
+  else if (data.restart === "reload") window.location.href = reloadTarget(action === "connect");
 }
 
 let syncingPrimary = false;
@@ -200,7 +208,7 @@ export async function syncPrimaryWorkspace(force = false, forceRelay = false): P
     }>("/api/connection/syncPrimary", requestBody, { headers: { "x-coda-workspace": "1" }, timeout: 15000 });
     if (data?.synced) {
       if (data.restart === "mobile") window.location.href = "coda://restart";
-      else if (data.restart === "reload") window.location.href = "/?remote=1";
+      else if (data.restart === "reload") window.location.href = reloadTarget(true);
       return true;
     }
     return false;

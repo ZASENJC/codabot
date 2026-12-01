@@ -347,12 +347,10 @@ pub(super) async fn clearMemories(
 
 pub(super) async fn embeddingModels(control: &Control, caller: &Caller) -> Reply {
     guard::appRequest(caller)?;
-    // 顺带触发后台向量补齐（单飞，不阻塞响应）；Bun 停服时静默跳过。
-    let backend = control.settingsBackend.clone();
-    let lang = caller.language.clone();
-    tokio::spawn(async move {
-        let _ = backend.indexMemories(&lang).await;
-    });
+    // 顺带触发原生单飞后台向量补齐（不阻塞响应）。
+    if let Some(ref model) = control.model {
+        model.spawnIndexMemories(control.memory.clone());
+    }
 
     let relayOnly = matches!(caller.source, RequestSource::Relay(_));
     let mut custom: Vec<Value> = Vec::new();

@@ -7,12 +7,7 @@ mod clipboard;
 #[cfg(desktop)]
 mod desktop;
 #[cfg(desktop)]
-#[path = "processGroup.rs"]
-mod group;
-#[cfg(desktop)]
 mod handoff;
-#[cfg(desktop)]
-mod kernel;
 #[cfg(desktop)]
 mod layout;
 #[cfg(desktop)]

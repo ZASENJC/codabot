@@ -443,4 +443,84 @@ impl DesktopHost {
             .filter(|s| !s.is_empty());
         preferred.map(str::to_owned)
     }
+
+    /// 供原生 `/a2a/:name` 服务端启动一次内存团队运行实例（支持 `inputRequired` 续跑）。
+    pub(crate) async fn openA2aTeam(
+        &self,
+        name: &str,
+        cwd: &Path,
+        modelId: &str,
+        thinkingLevel: Option<&str>,
+    ) -> Result<crate::delegation::team::TeamRun> {
+        let data = self.data.clone();
+        let teamName = name.to_owned();
+        let team = tokio::task::spawn_blocking(move || crate::registry::teams::openLocalTeam(&data, &teamName))
+            .await??
+            .context("团队不存在或已禁用")?;
+        let ctx = mcpContext(None);
+        let dir = self
+            .history(cwd, ".agent/sessions", &ctx)
+            .map_err(|e| anyhow!(e.message))?;
+        let policy = Arc::new(BotPolicy::start()?);
+        let history = History::newMemory(&cwd.to_string_lossy(), None)?;
+        let file = format!("a2a-{}.jsonl", Uuid::new_v4());
+        let exec = Execution::new(self.clone(), cwd.to_path_buf(), file.clone());
+
+        let connSnapshot = self
+            .pageControl
+            .as_ref()
+            .and_then(|pc| {
+                pc.getConnection(None, Some(&cwd.to_string_lossy()))
+                    .ok()
+                    .flatten()
+            });
+        let canvasBinding = self.buildMcpCanvas(cwd, connSnapshot.as_ref(), None);
+        let hasCanvas = canvasBinding.is_some();
+        *exec.mcpCanvas.lock() = canvasBinding;
+
+        let workbench = self.workbench()?;
+        let conf = self.settings()?;
+        let memoryEnabled =
+            conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
+        let mut resources = self.resources(&ctx, cwd, &history, None, &policy, false)?;
+        resources.profile = Profile::new(
+            Platform::Desktop,
+            ProfileEntry::Work {
+                device: Device::Local,
+                localClient: false,
+                child: false,
+                bridges: PageBridges {
+                    canvas: hasCanvas,
+                    question: false,
+                    workbench: false,
+                },
+            },
+            workbench,
+            memoryEnabled,
+        );
+        exec.setInherited(resources);
+        let (tx, mut rx) = mpsc::channel(256);
+        exec.setSink(tx);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+        let children = Arc::new(Children::new(
+            exec,
+            ctx,
+            modelId.to_owned(),
+            thinkingLevel.map(str::to_owned),
+        ));
+        let delegation = Delegation::work(
+            cwd.to_string_lossy().into_owned(),
+            dir,
+            file,
+            json!({
+                "modelId": modelId,
+                "providerId": "newApi",
+                "thinkingLevel": thinkingLevel,
+            }),
+            Vec::new(),
+            children,
+        );
+        crate::delegation::team::TeamRun::new(delegation, team)
+    }
 }

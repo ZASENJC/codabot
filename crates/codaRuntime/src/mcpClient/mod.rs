@@ -6,7 +6,6 @@
 
 pub(crate) mod archive;
 pub(crate) mod config;
-pub mod control;
 pub(crate) mod dxt;
 mod http;
 pub(crate) mod import;
