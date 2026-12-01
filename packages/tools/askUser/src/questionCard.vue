@@ -21,7 +21,7 @@
         </el-checkbox-group>
         <el-radio-group v-else-if="options.length" v-model="selected" class="questionOptions" :disabled="submitting" :aria-label="question">
           <el-radio v-for="option in options" :key="option" :value="option" border>{{ option }}</el-radio>
-          <el-radio value="" border>自行填写</el-radio>
+          <el-radio :value="customChoice" border>自行填写</el-radio>
         </el-radio-group>
         <el-input
           v-model="text"
@@ -83,6 +83,7 @@ for (const component of [
 
 <script setup lang="ts">
 const props = defineProps<{ tool: ToolCall; directory?: string; toolSessionId?: string }>();
+const customChoice = "__codaCustomAnswer__";
 const title = computed(() => props.tool.question?.title || (typeof props.tool.args?.title === "string" ? props.tool.args.title.trim() : "") || "请确认");
 const selected = ref("");
 const selectedMultiple = ref<string[]>([]);
@@ -130,7 +131,10 @@ const options = computed(() => {
   return Array.isArray(values) ? [...new Set(values.filter((value): value is string => typeof value === "string" && value.trim().length > 0))] : [];
 });
 watch([() => props.tool.question?.callId, options, isMultiple], () => {
-  if (!isMultiple.value) return;
+  if (!isMultiple.value) {
+    selected.value = "";
+    return;
+  }
   const rawDefaults = props.tool.question?.defaultValue ?? props.tool.args?.defaultValue;
   const allowed = new Set(options.value);
   selectedMultiple.value = Array.isArray(rawDefaults)
@@ -150,7 +154,7 @@ const answer = computed(() => {
   return typeof toolResult.value?.answer === "string" ? toolResult.value.answer : props.tool.result ?? "";
 });
 const waiting = computed(() => props.tool.status === "running" && !!props.tool.question?.callId && !answer.value);
-const choiceAnswer = computed(() => isMultiple.value ? selectedMultiple.value.join("、") : selected.value);
+const choiceAnswer = computed(() => isMultiple.value ? selectedMultiple.value.join("、") : (selected.value === customChoice ? "" : selected.value));
 const draftAnswer = computed(() => [choiceAnswer.value, text.value.trim()].filter(Boolean).join("\n"));
 const statusText = computed(() => {
   if (props.tool.status === "error") return "待重新生成";
