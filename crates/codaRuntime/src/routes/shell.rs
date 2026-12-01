@@ -134,4 +134,6 @@ pub trait Shell: Send + Sync {
     fn finishUpdateApply(&self, handoffId: String, ok: bool);
     /// 工作台来源模式（开发模式 `Bundled`，正式桌面安装版 `Installed`）。
     fn workbenchSource(&self) -> WorkbenchSource;
+    /// 设备连接模式切换后通知外壳同步主窗口导航的远端标记。
+    fn setRemoteMode(&self, _remote: bool) {}
 }

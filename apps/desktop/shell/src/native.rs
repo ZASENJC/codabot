@@ -16,8 +16,8 @@ use coda_runtime::{
     },
     routes::{
         BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, NativeLink,
-        NativeLinkConfig, SettingsStore, Shell, UpdateFault, UpdateProgressEvent, UpdateTarget,
-        WorkbenchSource,
+        NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell, UpdateFault,
+        UpdateProgressEvent, UpdateTarget, WorkbenchSource,
     },
 };
 use std::io;
@@ -68,9 +68,17 @@ pub struct Native {
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// N4-I：桌面缺省由 Rust 单一 owner 持有配对、接力与 LAN TLS 数据面。
     pub mobileLink: Option<Arc<NativeLink>>,
+    /// 桌面作为客户端连接另一台电脑的原生代理与连接状态管理器。
+    pub remoteClient: Arc<RemoteClient>,
     pub botScheduler: Option<Arc<BotScheduler>>,
     /// N2-C / N4-H2 / N2-E 共享的原生浏览器执行器（桌面缺省装配）。
     pub browser: Option<Arc<coda_runtime::executors::browser::NativeBrowserBridge>>,
+}
+
+impl Native {
+    pub fn isRemote(&self) -> bool {
+        self.remoteClient.isRemote()
+    }
 }
 
 struct PluginRootResolver {
@@ -467,6 +475,9 @@ impl Shell for NativeShell {
     fn workbenchSource(&self) -> WorkbenchSource {
         self.workbenchSource
     }
+    fn setRemoteMode(&self, remote: bool) {
+        self.app.state::<window::Navigation>().set_remote(remote);
+    }
 }
 
 impl Native {
@@ -701,12 +712,13 @@ impl Native {
         // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（寿命绑定单 Rust 宿主）。
         let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
             .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
-        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile));
+        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile.clone()));
         let hostRelayAgent = account.clone().map(|a| {
             let agent = RelayAgent::new(a);
             *relayAgent.lock() = Some(agent.clone());
             agent
         });
+        let remoteAppVersion = appVersion.clone();
         let mobileLink = Some(NativeLink::new(NativeLinkConfig {
             dataDir: roots.data.clone(),
             appVersion,
@@ -725,6 +737,13 @@ impl Native {
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
         coda_runtime::media::installDefaultNativeMedia(mediaService);
         let dshModelAuthority = model.clone();
+        let shell: Arc<dyn Shell> = Arc::new(NativeShell {
+            app: app.clone(),
+            relay: relayAgent.clone(),
+            plugins: plugins.clone(),
+            updateInfo,
+            workbenchSource,
+        });
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -732,13 +751,7 @@ impl Native {
             providers.clone(),
             model,
             mediaEngine,
-            Arc::new(NativeShell {
-                app: app.clone(),
-                relay: relayAgent.clone(),
-                plugins: plugins.clone(),
-                updateInfo,
-                workbenchSource,
-            }),
+            shell.clone(),
             settings.clone(),
             memory,
             mcp.as_ref().map(|host| host.reconciler()),
@@ -747,6 +760,21 @@ impl Native {
             desktopHost.clone(),
             nativeBot,
         );
+        // 恢复已保存的客户端连接（若有则将 `device` 置为 `ExecutionDevice::Remote`，避免拉起本机共享/接力/MCP 监听）。
+        let a2aControl = controlCore.clone();
+        let remoteClient = RemoteClient::open(RemoteClientConfig {
+            dataDir: roots.data.clone(),
+            vaultProfile: lanTlsProfile,
+            appVersion: remoteAppVersion,
+            settings: settings.clone(),
+            account: account.clone(),
+            mobileLink: mobileLink.clone(),
+            device: device.clone(),
+            mcpServer: mcp.as_ref().map(|host| host.reconciler()),
+            shell,
+            a2aShutdown: Arc::new(move || a2aControl.shutdownA2a()),
+        })?;
+        controlCore.setRemoteClient(remoteClient.clone());
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
             .ok()
             .map(|v| v.trim().to_owned())
@@ -836,10 +864,13 @@ impl Native {
             link.attachControlRoutes(&control);
         }
         let publicRoutes: Arc<dyn NativeRoutes> = control.clone();
-        gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
-            g.withNativeRoutes(publicRoutes, move || *selected.read())
-                .withStaticPage(assets.join("web"))
-        })?;
+        let gatewayPort =
+            gateway.ensureStartedWith(tauri::async_runtime::handle().inner(), move |g| {
+                g.withNativeRoutes(publicRoutes, move || *selected.read())
+                    .withStaticPage(assets.join("web"))
+            })?;
+        remoteClient.setLocalGatewayPort(gatewayPort);
+        remoteClient.startHeartbeat(tauri::async_runtime::handle().inner());
         #[cfg(debug_assertions)]
         if let Some(vitePort) = std::env::var("CODA_DEV_VITE_PORT")
             .ok()
@@ -892,6 +923,7 @@ impl Native {
             modules,
             dshHarness,
             mobileLink,
+            remoteClient,
             botScheduler,
             browser,
         })

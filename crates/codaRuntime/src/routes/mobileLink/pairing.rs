@@ -59,6 +59,13 @@ pub(crate) fn randomBase64Url32() -> Result<Zeroizing<String>, ()> {
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
 }
 
+pub(crate) fn randomBase64Url24() -> Result<Zeroizing<String>, ()> {
+    let rng = SystemRandom::new();
+    let mut bytes = Zeroizing::new([0u8; 24]);
+    rng.fill(&mut *bytes).map_err(|_| ())?;
+    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
+}
+
 /// 生成密码学无偏随机 12 位十进制数字配对码（000000000000..=999999999999）。
 pub(crate) fn randomManualCode12() -> Result<Zeroizing<String>, ()> {
     const limit: u64 = 1_000_000_000_000;

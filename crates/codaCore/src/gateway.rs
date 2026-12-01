@@ -267,6 +267,53 @@ fn routeUpstream(
     Ok(())
 }
 
+fn rootRedirectIfNeeded(uri: &Uri, remote: bool) -> Option<String> {
+    if uri.path() != "/" {
+        return None;
+    }
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(
+        uri.query().unwrap_or_default().as_bytes(),
+    )
+    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+    .collect();
+    let hasDesktopOne = pairs.iter().any(|(k, v)| k == "desktop" && v == "1");
+    let hasRemoteOne = pairs.iter().any(|(k, v)| k == "remote" && v == "1");
+    let hasAnyRemote = pairs.iter().any(|(k, _)| k == "remote");
+    let hasAnyMobile = pairs.iter().any(|(k, _)| k == "mobile");
+
+    let needsRedirect = if remote {
+        !hasDesktopOne || !hasRemoteOne || hasAnyMobile
+    } else {
+        hasAnyRemote || hasAnyMobile
+    };
+    if !needsRedirect {
+        return None;
+    }
+
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in &pairs {
+        if k == "desktop" || k == "mobile" || k == "remote" {
+            continue;
+        }
+        serializer.append_pair(k, v);
+    }
+    serializer.append_pair("desktop", "1");
+    if remote {
+        serializer.append_pair("remote", "1");
+    }
+    Some(format!("/?{}", serializer.finish()))
+}
+
+fn redirectResponse(location: &str) -> Response {
+    let mut resp = statusResponse(StatusCode::FOUND);
+    if let Ok(val) = HeaderValue::from_str(location) {
+        resp.headers_mut().insert(header::LOCATION, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Response {
     let upstream = state.upstream.read().unwrap().clone();
     if state.dispatch.is_none() && upstream.is_none() {
@@ -332,6 +379,36 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
                 headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, reqHeaders.clone());
             }
             return resp;
+        }
+        if device == ExecutionDevice::Remote {
+            if validated.foreignReferer {
+                return statusResponse(StatusCode::FORBIDDEN);
+            }
+            if req.method() == Method::GET
+                && let Some(location) = rootRedirectIfNeeded(req.uri(), true)
+            {
+                return redirectResponse(&location);
+            }
+            let page = PageOrigin {
+                fromApp: validated.origin.is_some() || validated.refererSuffix.is_some(),
+            };
+            let response = dispatch
+                .routes
+                .handleRemote(req, &state.publicOrigin, page)
+                .await;
+            return mapResponse(
+                response,
+                &state.publicOrigin,
+                &state.publicOrigin,
+                validated.origin.as_deref(),
+            );
+        }
+        if device == ExecutionDevice::Local
+            && req.method() == Method::GET
+            && !validated.foreignReferer
+            && let Some(location) = rootRedirectIfNeeded(req.uri(), false)
+        {
+            return redirectResponse(&location);
         }
         if upstream.is_none()
             && device == ExecutionDevice::Local

@@ -5,10 +5,10 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 mod forward;
-mod identity;
-mod pairing;
+pub(crate) mod identity;
+pub(crate) mod pairing;
 mod runtime;
-mod store;
+pub(crate) mod store;
 
 pub use runtime::{NativeLink, NativeLinkConfig};
 

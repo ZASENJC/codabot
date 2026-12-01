@@ -72,6 +72,9 @@ impl Navigation {
     pub fn remote(&self) -> bool {
         self.remote.load(Ordering::Acquire)
     }
+    pub fn set_remote(&self, remote: bool) {
+        self.remote.store(remote, Ordering::Release);
+    }
 }
 
 pub enum Event {
