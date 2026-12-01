@@ -15,7 +15,6 @@ const relayLocalOnly: &[&str] = &[
     "/api/desktop",
     "/api/mobilelink",
     "/api/connection",
-    "/api/modules",
     "/api/workspaces/selectdirectory",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
@@ -31,7 +30,6 @@ const pairedLocalOnly: &[&str] = &[
     "/api/settings/personalization",
     "/api/settings/systemprompt",
     "/api/singleagent",
-    "/api/modules",
     "/api/plugins",
     "/api/assets",
     "/api/skills",
@@ -53,6 +51,7 @@ const pluginPrefixes: &[&str] = &[
     "/api/nodes",
     "/api/ext",
     "/api/workbench",
+    "/api/harness",
 ];
 // ACT: TS 清单里这些前缀带大写字母，与已转小写的路径比较永远不匹配；此处统一小写，等于把原本想拦的拦住。
 const botConfig: &[&str] = &[

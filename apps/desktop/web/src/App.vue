@@ -1,9 +1,13 @@
 <template>
   <mobileCoda v-if="isMobile" />
   <template v-else>
-    <!-- Coda 与模块按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他页面不渲染；切入 Coda 动画期间暂留当前模块页，避免首帧闪空。 -->
-    <div class="harnessLayer" :class="{ background: harnessBackground }" :inert="onCoda || setupGuidePending">
-      <router-view v-if="harnessMounted" v-slot="{ Component: currentComponent }" :route="onCoda ? backgroundRoute : undefined">
+    <!-- 工作区单独保活：切到 /coda 或 /harness 时隐藏并保留已打开的工作区，切回 /workspace 时不重建实例；切入 Coda 动画期间暂留以免首帧闪空。 -->
+    <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkspace && !workspaceHolding }" :inert="!onWorkspace || setupGuidePending">
+      <router-view :route="workspaceLayerRoute" />
+    </div>
+    <!-- 其余模块页面（/home、/harness）：切入 Coda 动画期间暂留上一非工作区页面，动画完成后卸载。 -->
+    <div v-if="otherMounted" class="harnessLayer" :class="{ background: onCoda && !otherHolding }" :inert="onCoda || setupGuidePending">
+      <router-view v-slot="{ Component: currentComponent }" :route="otherRoute">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
         </transition>
@@ -114,9 +118,19 @@ watch(() => route.fullPath, () => {
   if (route.path !== "/coda" && route.path !== "/") lastNonCodaRoute.value = { ...route };
 }, { immediate: true, flush: "sync" });
 const harnessHolding = ref(false);
-const harnessBackground = computed(() => onCoda.value && !harnessHolding.value);
-const backgroundRoute = computed(() => workspaceInBackground.value ? workRoute.value : (harnessHolding.value ? lastNonCodaRoute.value : undefined));
-const harnessMounted = computed(() => !onCoda.value || workspaceInBackground.value || (harnessHolding.value && Boolean(lastNonCodaRoute.value)));
+const onWorkspace = computed(() => route.path === "/workspace");
+const workspaceHolding = computed(() => harnessHolding.value && lastNonCodaRoute.value?.path === "/workspace");
+const workspaceLayerRoute = computed(() => {
+  if (onWorkspace.value) return route;
+  if (workspaceInBackground.value) return workRoute.value;
+  if (workspaceHolding.value) return lastNonCodaRoute.value;
+  return undefined;
+});
+const workspaceLayerMounted = computed(() => Boolean(workspaceLayerRoute.value));
+const otherActive = computed(() => !onCoda.value && !onWorkspace.value && route.path !== "/");
+const otherHolding = computed(() => harnessHolding.value && lastNonCodaRoute.value?.path !== "/workspace");
+const otherRoute = computed(() => (otherActive.value ? undefined : (otherHolding.value ? lastNonCodaRoute.value : undefined)));
+const otherMounted = computed(() => otherActive.value || (otherHolding.value && Boolean(lastNonCodaRoute.value)));
 let initialBotEnter = !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();

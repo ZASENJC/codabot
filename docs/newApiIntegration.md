@@ -1,6 +1,6 @@
 # NewAPI 与合作站点接入契约
 
-> 本文定义上游 NewAPI 站点的 **标准接口适配** 与 **Coda 合作站点协议 v1（`codaPartnerV1`）** 契约，并保留关键验证记录。三租户身份、OIDC 签发、积分账本与网关路由总则以 [Cloud SSO 规则](./cloudSso.md) 为准：桌面端、移动端、DSH 与线上 Web 工作台统一持 SSO 签发的访问令牌（`aud="codaGateway"`）请求独立网关 `apps/gateway`（`/v1/*`、`/v1beta/*`），绝不直接持有上游凭据或直连站点生成接口。
+> 本文定义上游 NewAPI 站点的 **标准接口适配** 与 **Coda 合作站点协议 v1（`codaPartnerV1`）** 契约，并保留关键验证记录。三租户身份、OIDC 签发、积分账本与网关路由总则以 [Cloud SSO 规则](./cloudSso.md) 为准：桌面端、移动端与线上 Web 工作台统一持 SSO 签发的访问令牌（`aud="codaGateway"`）请求独立网关 `apps/gateway`（`/v1/*`、`/v1beta/*`），绝不直接持有上游凭据或直连站点生成接口。
 > 本契约不代表任意 NewAPI 部署都已启用全部扩展能力；实施时以目标站点实际部署版本与本文映射规则为准，不猜测缺失能力。
 
 ## 1. 资料来源与优先级
@@ -204,7 +204,7 @@ type SiteEntitlement = {
 
 ### 5.4 当前模型调用边界
 
-- **全客户端经网关统一接入**：桌面端、移动端、DSH 与线上 Web 工作台一律凭 SSO Access Token（`aud="codaGateway"`）经 `apps/gateway`（`/v1/*`、`/v1beta/models/*`）调用文本、向量、重排、审核、图片、语音、视频与音乐接口，不存在客户端直连上游站点的路径；客户端可使用 Bearer、`x-api-key`（Anthropic）或 `x-goog-api-key` / `?key=`（Gemini）向网关鉴权，网关向站点出站时统一替换为 §5.3 的服务端派发鉴权头。
+- **全客户端经网关统一接入**：桌面端、移动端与线上 Web 工作台一律凭 SSO Access Token（`aud="codaGateway"`）经 `apps/gateway`（`/v1/*`、`/v1beta/models/*`）调用文本、向量、重排、审核、图片、语音、视频与音乐接口，不存在客户端直连上游站点的路径；客户端可使用 Bearer、`x-api-key`（Anthropic）或 `x-goog-api-key` / `?key=`（Gemini）向网关鉴权，网关向站点出站时统一替换为 §5.3 的服务端派发鉴权头。
 - **图片生成与编辑**：纯文生图走 `POST /v1/images/generations`（JSON），带参考图或蒙版走 `POST /v1/images/edits`（`multipart/form-data`，总大小 ≤ 50 MiB、单图 ≤ 25 MiB、≤ 16 张参考图，按素材 SHA-256 摘要计算幂等哈希；伙伴会话对编码后的整段 multipart `Buffer` 签名），默认补齐 `response_format=b64_json`，同时返回 Base64 与 URL 时优先采用经校验的 Base64。
 - **媒体下载与异步恢复**：返回外部 URL 的媒体产物必须命中 `CODA_CLOUD_DOWNLOAD_ORIGINS`（coda 租户另含渠道 `downloadOrigins`）HTTPS 白名单并禁止私网与重定向；云端工作台私有对象存储参考素材转为内联 `data:<mime>;base64,...` 提交，不向外部上游暴露预签名地址。只有已取得 `upstreamTaskId` 的异步视频、音频与音乐任务支持只查恢复，结果未知任务绝不自动重发生成。
 

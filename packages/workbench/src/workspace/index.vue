@@ -1,12 +1,12 @@
 <template>
   <main class="workspacePage" :inert="workspaceStore.projectLoadingVisible || refreshing" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px`, '--workspaceHeaderHeight': `calc(${headerHeight + 24}px + var(--windowInsetTop))` }">
-    <div class="workspaceTools" :class="{ workActive: workMode === 'work' }">
+    <div class="workspaceTools" :class="{ harnessActive: harnessOpen }">
       <header ref="workspaceHeader" class="workspaceHeader">
         <div class="headerStart">
           <workspaceMenu />
-          <div v-show="workMode === 'builtin'" class="canvasProjectSelector" />
+          <div v-show="!harnessOpen" class="canvasProjectSelector" />
         </div>
-        <el-segmented :modelValue="topMode" class="panelSwitcher" :options="topOptions" size="small" aria-label="切换工作台、文件与 Harness" :disabled="switchingMode" @change="switchTop">
+        <el-segmented :modelValue="topMode" class="panelSwitcher" :options="topOptions" size="small" aria-label="切换工作台、文件与 Harness" @change="switchTop">
           <template #default="{ item }">
             <span class="panelOption">
               <component :is="item.icon" :size="15" aria-hidden="true" />
@@ -15,7 +15,7 @@
           </template>
         </el-segmented>
         <div class="headerEnd">
-          <el-tooltip v-if="hostCapabilities.agent && (!agentVisible || isNarrowViewport) && workMode === 'builtin'" content="Coda Bot" placement="bottom" :showArrow="false" :hideAfter="0">
+          <el-tooltip v-if="hostCapabilities.agent && (!agentVisible || isNarrowViewport) && !harnessOpen" content="Coda Bot" placement="bottom" :showArrow="false" :hideAfter="0">
             <el-button
               class="agentButton"
               type="primary"
@@ -28,7 +28,7 @@
           </el-tooltip>
         </div>
       </header>
-      <div v-show="workMode === 'builtin'" class="bottomTools">
+      <div v-show="!harnessOpen" class="bottomTools">
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="工作台工具">
             <el-tooltip content="添加节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -99,17 +99,17 @@
       v-model:selectedTool="selectedTool"
       ref="canvasPanelRef"
       class="canvasPanel"
-      :class="{ backgroundPanel: activePanel !== 'canvas' || workMode === 'work' }"
-      :inert="activePanel !== 'canvas' || workMode === 'work'"
-      :aria-hidden="activePanel !== 'canvas' || workMode === 'work'"
-      :active="activePanel === 'canvas' && workMode !== 'work'"
-      :settingsVisible="settingsVisible || workMode === 'work'"
+      :class="{ backgroundPanel: activePanel !== 'canvas' || harnessOpen }"
+      :inert="activePanel !== 'canvas' || harnessOpen"
+      :aria-hidden="activePanel !== 'canvas' || harnessOpen"
+      :active="activePanel === 'canvas' && !harnessOpen"
+      :settingsVisible="settingsVisible || harnessOpen"
       :refreshing="refreshing"
       @refresh="refreshWorkspace" />
     <keep-alive :key="workspaceStore.project?.directory" :max="1">
       <documentPanel
         v-if="activePanel === 'document'"
-        v-show="workMode !== 'work'"
+        v-show="!harnessOpen"
         :key="workspaceStore.project?.directory"
         :ref="setDocumentPanel"
         :readNode="readDocumentNode"
@@ -122,16 +122,14 @@
         :fileAction="performFileAction"
         :saveNode="saveDocumentNode" />
     </keep-alive>
-    <codaWork
-      v-if="workMode === 'work' || (piWorkOpened && isBuiltinHarness(workModule))"
-      v-show="workMode === 'work'"
-      ref="codaWorkRef"
-      class="codaWorkLayer"
-      :embeddedName="workModule"
-      :projectDirectory="workDirectory"
-      @exit="workMode = 'builtin'"
-      @changeHarness="changeWorkHarness" />
-    <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="workMode === 'builtin'" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
+    <embeddedHarness
+      v-if="canUseHarness && (harnessOpen || harnessOpened)"
+      v-show="harnessOpen"
+      ref="harnessRef"
+      class="harnessOverlay"
+      :projectDirectory="workspaceStore.project?.directory ?? ''"
+      @exit="harnessOpen = false" />
+    <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="!harnessOpen" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <!-- 与首页一致的用户/设置入口：自身定位在模式开关正上方；设置由本页自己的 settings 实例承载。 -->
     <userMenu externalSettings @openSettings="openSettingsPanel" />
     <settings v-if="appMode === 'work'" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
@@ -167,19 +165,16 @@ import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSear
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useCanvasTasks } from "@coda/nodes-scaffold/nodeAi";
 import { useHost } from "../host";
-import { isBuiltinHarness, selectedHarness } from "../codaWork";
 import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 
 const {
-  appMode, harnessAvailable, useMenuCommand, workspace: workspaceStore, saveSettings, mcpEnabled, registerWorkspaceControl, setMcpEnabled, waitForControlValue,
+  appMode, harnessAvailable, useMenuCommand, workspace: workspaceStore, saveSettings, registerWorkspaceControl, waitForControlValue,
   hostCapabilities, narrowScreen, anonymousData, acquireLease, releaseLease, leaveWorkspace, staysInBackground,
-  components: { qrCode, userMenu, settings },
+  components: { qrCode, userMenu, settings, embeddedHarness },
 } = useHost();
-// 工作区里的 Harness 覆盖层就是独立模块页，嵌入时由工作台指定模块与工程目录。
-const codaWork = defineAsyncComponent(() => import("../module/index.vue"));
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
 const activePanel = ref<"canvas" | "document">("canvas");
@@ -220,103 +215,31 @@ onMounted(() => {
   });
 });
 onScopeDispose(() => window.removeEventListener("coda:lease-lost", onLeaseLost));
-// 工作台 / Work：Work 覆盖在工作区之上，工作区保持挂载，内置 pi-coding-agent 直接复用工作区上下文，外部本地 harness 经现有 MCP 控制连接操作当前工作区。
-const workMode = ref<"builtin" | "work">("builtin");
-const workModule = ref("");
-const workDirectory = ref("");
-const piWorkOpened = ref(false);
-const switchingMode = ref(false);
-const enabledModuleIds = ref<string[]>([]);
-const codaWorkAvailable = computed(() =>
-  (harnessAvailable ? harnessAvailable.value : true)
-  && (hostCapabilities.agent || (hostCapabilities.modules && enabledModuleIds.value.includes(selectedHarness().module))),
-);
-let codaWorkCheck = 0;
-async function checkCodaWork() {
-  if (!hostCapabilities.modules) {
-    enabledModuleIds.value = [];
-    return;
+// 工作台 / Harness：Harness 覆盖在工作区之上，经宿主转接 `@coda/harness` 并复用当前工程目录。
+const harnessOpen = ref(false);
+const harnessOpened = ref(false);
+const canUseHarness = computed(() => hostCapabilities.agent && harnessAvailable.value);
+watch(canUseHarness, available => {
+  if (!available) {
+    harnessOpen.value = false;
+    harnessOpened.value = false;
   }
-  const request = ++codaWorkCheck;
-  const list = await axios.get<{ code?: number; data?: { id?: string; enabled?: boolean }[] }>("/api/modules/list", { headers: { "x-coda-workspace": "1" } })
-    .then(({ data }) => data?.code === 200 && Array.isArray(data.data) ? data.data : [], () => []);
-  if (request === codaWorkCheck) {
-    enabledModuleIds.value = list.filter(item => item?.enabled === true && typeof item.id === "string").map(item => item.id!);
-  }
-}
-watch(codaWorkAvailable, available => { if (!available) workMode.value = "builtin"; });
-watch(() => workspaceStore.project?.directory, directory => { if (workMode.value === "work") workDirectory.value = directory ?? ""; });
-onMounted(() => {
-  void checkCodaWork();
-  window.addEventListener("coda:modules-updated", checkCodaWork);
 });
-onScopeDispose(() => window.removeEventListener("coda:modules-updated", checkCodaWork));
-
-function resolveWorkModule() {
-  const module = selectedHarness().module;
-  if (isBuiltinHarness(module)) return hostCapabilities.agent ? module : "";
-  if (hostCapabilities.modules && enabledModuleIds.value.includes(module)) return module;
-  return hostCapabilities.agent ? "builtinHarness" : "";
-}
-
-async function ensureWorkMcp(targetModule: string) {
-  if (isBuiltinHarness(targetModule) || mcpEnabled()) return true;
-  // 关闭对话框视为放弃切换；明确选择不开启时仍进入 Work，只是不能控制工作区。
-  const enable = await ElMessageBox.confirm(
-    "Coda Bot Work 通过 MCP 控制当前工作区。开启后，Coda Bot 会在本机 127.0.0.1 启动带访问令牌的 MCP 服务，并把令牌保存在本机运行信息文件中；本机持有该令牌的其他 MCP 客户端也能读取和修改工作区、设置与插件。可随时在「设置 → MCP」关闭。不开启也能使用 Coda Bot Work，但不能控制当前工作区。",
-    "开启 MCP 以控制工作区",
-    { confirmButtonText: "开启并进入 Work", cancelButtonText: "不开启，直接进入", distinguishCancelAndClose: true, type: "warning" },
-  ).then(() => true, action => action === "cancel" ? false : undefined);
-  if (enable === undefined) return false;
-  if (enable) await setMcpEnabled(true);
-  return true;
-}
-
-async function switchMode(value: string | number | boolean) {
-  if (value === workMode.value || switchingMode.value) return;
-  if (value !== "work") {
-    workMode.value = "builtin";
-    return;
-  }
-  const targetModule = resolveWorkModule();
-  if (!targetModule) return;
-  switchingMode.value = true;
-  try {
-    if (!(await ensureWorkMcp(targetModule))) return;
-    workModule.value = targetModule;
-    if (isBuiltinHarness(targetModule)) piWorkOpened.value = true;
-    workDirectory.value = workspaceStore.project?.directory ?? "";
-    workMode.value = "work";
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "开启 MCP 失败");
-  } finally {
-    switchingMode.value = false;
-  }
-}
-
-async function changeWorkHarness(targetModule: string) {
-  if (!targetModule || targetModule === workModule.value || switchingMode.value) return;
-  switchingMode.value = true;
-  try {
-    if (!(await ensureWorkMcp(targetModule))) return;
-    workModule.value = targetModule;
-    if (isBuiltinHarness(targetModule)) piWorkOpened.value = true;
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "开启 MCP 失败");
-  } finally {
-    switchingMode.value = false;
-  }
-}
 const panelOptions = [
   { label: "工作台", value: "canvas", icon: IconVector },
   { label: "文件", value: "document", icon: IconFileText },
 ];
 // 顶部唯一切换：工作台、文件面板与 Harness 覆盖层；离开 Harness 时回到所选面板。
-const topOptions = computed(() => [...panelOptions, ...(codaWorkAvailable.value ? [{ label: "Harness", value: "work", icon: IconTerminal2 }] : [])]);
-const topMode = computed(() => workMode.value === "work" ? "work" : activePanel.value);
+const topOptions = computed(() => [...panelOptions, ...(canUseHarness.value ? [{ label: "Harness", value: "harness", icon: IconTerminal2 }] : [])]);
+const topMode = computed(() => harnessOpen.value ? "harness" : activePanel.value);
 async function switchTop(value: string | number | boolean) {
-  if (value === "work") return switchMode("work");
-  if (workMode.value === "work") workMode.value = "builtin";
+  if (value === "harness") {
+    if (!canUseHarness.value) return;
+    harnessOpened.value = true;
+    harnessOpen.value = true;
+    return;
+  }
+  if (harnessOpen.value) harnessOpen.value = false;
   await switchPanel(value);
 }
 const isNarrowViewport = narrowScreen;
@@ -460,7 +383,7 @@ async function refreshWorkspace() {
 
 const { tasks: canvasTasks } = useCanvasTasks();
 const agentPanel = ref<InstanceType<typeof floatingAgent>>();
-const codaWorkRef = ref<{ isBusy(): boolean }>();
+const harnessRef = ref<{ isBusy(): boolean }>();
 
 // 还有任务在运行时提醒一次，主人仍可退出。带 requestId 的媒体与音乐任务在服务端运行，退出只停止跟踪，重新打开节点后续查原任务；
 // 文本、局部重绘和 Agent 回复依赖这个页面，退出后会中止，如实告知。
@@ -469,7 +392,7 @@ async function confirmLeaveWithTasks() {
   const running = canvasTasks.value.filter(task => task.directory === directory && (task.state === "queued" || task.state === "running"));
   const detached = running.filter(task => task.requestId).length;
   const attached = running.length - detached;
-  const agentBusy = (agentPanel.value?.isBusy() ?? false) || (codaWorkRef.value?.isBusy() ?? false);
+  const agentBusy = (agentPanel.value?.isBusy() ?? false) || (harnessRef.value?.isBusy() ?? false);
   if (!running.length && !agentBusy) return true;
   const stopped = [attached ? `${attached} 个文本或局部重绘任务` : "", agentBusy ? "Agent 的回复" : ""].filter(Boolean).join("和");
   const message = [
@@ -603,7 +526,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     }
   }
 
-  .codaWorkLayer {
+  .harnessOverlay {
     position: absolute;
     inset: 0;
     z-index: 30;
@@ -617,8 +540,8 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     container: workspaceTools / inline-size;
     pointer-events: none;
 
-    // Work 模式只保留顶栏，并位于 Work 层之上。
-    &.workActive {
+    // Harness 覆盖层只保留顶栏，并位于覆盖层之上。
+    &.harnessActive {
       z-index: 40;
       width: 100%;
     }

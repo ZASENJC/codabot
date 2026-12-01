@@ -16,6 +16,7 @@
   "dependencies": {
     "@coda/contracts": "workspace:*",
     "@coda/bot": "workspace:*",
+    "@coda/harness": "workspace:*",
     "@form-create/element-ui": "^3",
     "@markmend/ast": "1.1.0",
     "@tabler/icons-vue": "^3.46.0",

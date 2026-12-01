@@ -273,7 +273,7 @@ function startHarnessMask(
   options: KeyframeAnimationOptions,
 ) {
   if (!document.documentElement.classList.contains("macGlass")) return undefined;
-  const harness = botElement.parentElement?.querySelector<HTMLElement>(":scope > .harnessLayer") ?? undefined;
+  const harness = botElement.parentElement?.querySelector<HTMLElement>(":scope > .harnessLayer:not(.background)") ?? undefined;
   if (!harness) return undefined;
   ensureModeWipeProperty();
   clearLingeringHarness();

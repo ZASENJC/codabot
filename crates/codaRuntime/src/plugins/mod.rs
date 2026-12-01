@@ -20,7 +20,6 @@ pub(crate) mod grant;
 mod installed;
 pub mod installer;
 pub(crate) mod manifest;
-pub mod modules;
 pub mod routes;
 pub(crate) mod services;
 
@@ -35,7 +34,6 @@ pub use installer::{
     recoverInterrupted, setToolEnabled, syncBundledDirectories, syncBundledExt, syncBundledNodes,
     syncBundledV2, uninstallToolV2,
 };
-pub use modules::{ModuleRuntime, ModuleRuntimeConfig};
 pub use routes::LoopbackRouteManager;
 pub(crate) use services::{currentAccountScope, openPluginKv};
 pub use services::{

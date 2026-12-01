@@ -62,7 +62,6 @@ declare module 'vue' {
     HarnessTaskCard: typeof import('./../components/bot/harnessTaskCard.vue')['default']
     IconLoader2: typeof import('@tabler/icons-vue')['IconLoader2']
     IconPlus: typeof import('@tabler/icons-vue')['IconPlus']
-    IconSwitchHorizontal: typeof import('@tabler/icons-vue')['IconSwitchHorizontal']
     ImagePreview: typeof import('./../components/ui/imagePreview.vue')['default']
     InlineAlert: typeof import('./../components/ui/inlineAlert.vue')['default']
     KernelSettings: typeof import('./../components/settings/panels/developer/kernelSettings.vue')['default']

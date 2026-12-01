@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
-import { hostCapabilities, isWeb } from "@/lib/host";
+import { isWeb } from "@/lib/host";
 import { appMode, harnessAvailable, harnessRoute, lastModule, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -14,7 +14,7 @@ const router = createRouter({
       redirect: () => {
         if (isMobile) return "/coda";
         if (appMode.value === "work" && workbenchAvailable.value) return "/home";
-        if (appMode.value === "harness" && harnessAvailable.value) return "/module/builtinHarness";
+        if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
         return "/coda";
       },
     },
@@ -23,27 +23,19 @@ const router = createRouter({
       path: "/coda",
       component: { render: () => null },
     },
-    // Work 的首页、工作区与暂寄居其中的 Harness 模块页都在工作台包里，只经 loadWorkbench() 加载；模块不可用时全局守卫回到 /coda。
+    // Work 的首页与工作区都在工作台包里，只经 loadWorkbench() 加载；模块不可用时全局守卫回到 /coda。
     {
       path: "/home",
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadHomePage()),
     },
+    // Coda Harness 独立包（@coda/harness）只经 loadHarness() 加载；旧 /module/* 深链统一重定向到此。
     {
-      path: "/module/piCodingAgent",
-      redirect: to => ({ path: "/module/builtinHarness", query: to.query, hash: to.hash }),
+      path: "/harness",
+      component: () => import("@/lib/harness").then(({ loadHarness }) => loadHarness()).then(harness => harness.loadHarnessPage()),
     },
     {
-      path: "/module/:name?",
-      beforeEnter: to => {
-        if (hostCapabilities.modules) {
-          return to.params.name ? true : { path: "/module/builtinHarness", replace: true };
-        }
-        if (hostCapabilities.agent) {
-          return to.params.name === "builtinHarness" ? true : { path: "/module/builtinHarness", replace: true };
-        }
-        return { path: "/coda", replace: true };
-      },
-      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadModulePage()),
+      path: "/module/:pathMatch(.*)*",
+      redirect: to => ({ path: "/harness", query: to.query, hash: to.hash }),
     },
     {
       path: "/canvas",
@@ -62,7 +54,7 @@ const router = createRouter({
 router.beforeEach(to => {
   if (to.path === "/") return;
   if (isMobile && to.path !== "/coda") return { path: "/coda", replace: true };
-  if (to.path.startsWith("/module/")) {
+  if (to.path === "/harness" || to.path.startsWith("/module/")) {
     if (!harnessAvailable.value) return { path: "/coda", replace: true };
     useWorkspaceStore().setEditing(false);
     return;
@@ -79,7 +71,7 @@ router.afterEach((to, _from, failure) => {
     appMode.value = "bot";
     return;
   }
-  if (to.path.startsWith("/module/")) {
+  if (to.path === "/harness") {
     appMode.value = "harness";
     lastModule.value = "harness";
     harnessRoute.value = to as RouteLocationNormalizedLoaded;

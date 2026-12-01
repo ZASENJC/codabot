@@ -8,17 +8,20 @@ import { i18nPlugin } from "@coda/i18n/vite";
 
 const serverOrigin = `http://127.0.0.1:${process.env.CODA_SERVER_PORT || 3000}`;
 
-// web 模式构建线上 Web 工作台：宿主在构建时固定，产物与桌面前端分开存放。
+// web 模式构建线上 Web 工作台：宿主在构建时固定，产物与桌面前端分开存放，绝不包含 Coda Harness。
 export default defineConfig(({ mode }) => {
-  // 桌面客户端构建（shell 构建脚本设置 CODA_WEB_WORKBENCH=installed）不打包工作台：lib/workbenchSource.ts 换成按需加载本机安装包的
-  // lib/workbenchInstalled.ts。线上 Web 与开发模式仍直接打包 @coda/workbench。
-  const installedWorkbench = mode !== "web" && process.env.CODA_WEB_WORKBENCH === "installed";
+  // 桌面客户端构建（shell 构建脚本设置 CODA_WEB_WORKBENCH=installed、CODA_WEB_HARNESS=installed）不打包工作台与 Harness：
+  // 各自源码入口换成按需加载本机安装包；线上 Web 不打包也不提供 Harness。
+  const isWebBuild = mode === "web";
+  const installedWorkbench = !isWebBuild && process.env.CODA_WEB_WORKBENCH === "installed";
+  const installedHarness = !isWebBuild && process.env.CODA_WEB_HARNESS === "installed";
   return {
     css: { postcss: postcssConfig },
     define: {
       "import.meta.env.appVersion": JSON.stringify(appVersion),
-      "import.meta.env.VITE_CODA_HOST": JSON.stringify(mode === "web" ? "web" : ""),
+      "import.meta.env.VITE_CODA_HOST": JSON.stringify(isWebBuild ? "web" : ""),
       "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(installedWorkbench ? "installed" : "bundled"),
+      "import.meta.env.VITE_CODA_HARNESS": JSON.stringify(isWebBuild ? "disabled" : installedHarness ? "installed" : "bundled"),
     },
     server: {
       // 独立前端可代理指定后台，嵌入式开发请求始终由 Rust 网关接收。
@@ -40,12 +43,17 @@ export default defineConfig(({ mode }) => {
       dedupe: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "@vue/shared", "element-plus", "axios", "@form-create/element-ui"],
       alias: [
         ...(installedWorkbench ? [{ find: /^@\/lib\/workbenchSource$/, replacement: fileURLToPath(new URL("./src/lib/workbenchInstalled.ts", import.meta.url)) }] : []),
+        ...(isWebBuild
+          ? [{ find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessUnavailable.ts", import.meta.url)) }]
+          : installedHarness
+          ? [{ find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessInstalled.ts", import.meta.url)) }]
+          : []),
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
         { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },
       ],
     },
     build: {
-      outDir: mode === "web" ? "../../../build/webWorkbench" : "../../../build/web",
+      outDir: isWebBuild ? "../../../build/webWorkbench" : "../../../build/web",
       emptyOutDir: true,
     },
     plugins: [
@@ -53,8 +61,8 @@ export default defineConfig(({ mode }) => {
       vue(),
       components({
         globsExclude: ["src/components/settings/panels/**/*Dialog.vue"],
-        // 不打包工作台的桌面构建少用几个组件，不改写声明文件，避免每次构建都弄脏工作树。
-        dts: installedWorkbench ? false : "src/types/components.d.ts",
+        // 省略模块包或 web 构建时少用几个组件，不改写声明文件，避免每次构建都弄脏工作树。
+        dts: isWebBuild || installedWorkbench || installedHarness ? false : "src/types/components.d.ts",
         resolvers: [
           (name) => {
             if (name.startsWith("Icon")) return { name, from: "@tabler/icons-vue" };

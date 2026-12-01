@@ -1,4 +1,4 @@
-import type { Component, InjectionKey, MaybeRefOrGetter, Ref, VNode, WatchSource } from "vue";
+import type { Component, MaybeRefOrGetter, Ref, VNode, WatchSource } from "vue";
 import type { RouteLocationNormalized } from "vue-router";
 import type { ProjectManifest, ProjectOrigin, TenantId } from "@coda/contracts/projectManifest";
 import type { PrimaryEntryId } from "@coda/contracts/productModules";
@@ -48,7 +48,7 @@ export type WorkbenchProject = {
 };
 type OpenedProject = { project: WorkbenchProject; manifest: ProjectManifest; created: boolean };
 
-// 当前工程与最近工程列表（宿主 stores/workspace.ts 的 Pinia store）：Work 首页与模块页新建、打开、移除工程，工作台回写加载状态、清单与名称。
+// 当前工程与最近工程列表（宿主 stores/workspace.ts 的 Pinia store）：Work 首页新建、打开、移除工程，工作台回写加载状态、清单与名称。
 export type WorkbenchWorkspace = {
   project: WorkbenchProject | null;
   readonly projectList: WorkbenchProject[];
@@ -63,14 +63,6 @@ export type WorkbenchWorkspace = {
   setEditing(value: boolean): void;
   loadRelayProjects(): Promise<void>;
   blankCanvas(): object;
-};
-
-// 桌面账号状态（宿主 lib/cloudClient.ts 的 DesktopAccount），DSH 模块页按它选择账号模型。
-export type WorkbenchAccount = {
-  enabled: boolean;
-  signedIn: boolean;
-  tenant?: TenantId;
-  user?: { id: string; username: string; displayName: string; email?: string; tenant?: TenantId };
 };
 
 // 宿主的提示与确认框（components/ui/toast.ts、confirmDialog.ts）。
@@ -109,9 +101,6 @@ export type WorkbenchConfirmDialog = {
 // 宿主组件经 ref 暴露的方法。
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type UserMenuHandle = { openConnect(): void };
-export type AgentHandle = { isBusy(): boolean };
-// 内置 Agent 对话组件的作用域（宿主 components/agent/scope.ts）：独立打开的 pi Agent 用它指定工程目录。
-export type WorkbenchAgentScope = { kind: "project"; directory(): string | undefined };
 
 // 页面控制：工作台挂载后登记，Coda 的工作台调用与对外 MCP 经它操作当前工作区。
 export type WorkbenchControlCall = { type: "call"; callId: string; name: string; args: Record<string, unknown>; directory?: string };
@@ -141,7 +130,7 @@ export type WorkbenchHost = {
   saveSettings(update?: (current: Record<string, unknown>) => Record<string, unknown> | undefined): Promise<unknown>;
   settingsStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void };
   generalSettings: Readonly<Ref<WorkbenchGeneralSettings>>;
-  // 账号模型目录（宿主 stores/settings.ts 的 ResolvedAiModel）；DSH 模块页按分类字段分组展示。
+  // 账号模型目录（宿主 stores/settings.ts 的 ResolvedAiModel）。
   modelChoices: Readonly<Ref<readonly {
     modelId: string;
     label: string;
@@ -160,10 +149,8 @@ export type WorkbenchHost = {
   // 运行环境
   hostCapabilities: {
     readonly agent: boolean;
-    readonly modules: boolean;
     readonly assetLibrary: boolean;
     readonly revealFile: boolean;
-    readonly desktopAccount: boolean;
   };
   isWeb: boolean;
   isMobile: boolean;
@@ -171,27 +158,17 @@ export type WorkbenchHost = {
   isWindowsWindow: boolean;
   isCloudRelay: boolean;
   isRemoteConnection: boolean;
-  hasInsetTitlebar: boolean;
   localDirectorySupported: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
-  harnessAvailable?: Readonly<Ref<boolean>>;
-  // 已移除首次分屏，保留兼容 v4 工作台签名包（恒为 true），下一次升 workbenchHostVersion 时移除。
-  modeChosen: Readonly<Ref<boolean>>;
+  harnessAvailable: Readonly<Ref<boolean>>;
   useMenuCommand(command: "settings", handler: () => void): void;
   anonymousData: { track(event: UsageEvent): void; observeCanvas(read: () => CanvasSnapshot | undefined): () => void };
   // 线上 Web 的登录与本地文件夹授权
   requireLogin(): boolean;
   sessionUser(): unknown;
   forgetLocalDirectory(key: string): Promise<void>;
-  // 桌面账号与账号模型（DSH 模块页）
-  peekDesktopAccount(): WorkbenchAccount | undefined;
-  readAccount(siteId?: TenantId): Promise<WorkbenchAccount>;
-  isStaleAccountError(error: unknown): boolean;
-  selectedSite(): TenantId;
-  selectSite(siteId: TenantId): void;
-  refreshAiModels(): Promise<unknown>;
   // 宿主的提示、确认框与指针跟随动效
   toast: WorkbenchToast;
   confirmDialog: WorkbenchConfirmDialog;
@@ -205,37 +182,28 @@ export type WorkbenchHost = {
   // 单端占用、页面控制与进出工作台
   acquireLease(directory: string, ask?: boolean): Promise<boolean>;
   releaseLease(): Promise<void>;
-  mcpEnabled(): boolean;
-  setMcpEnabled(enabled: boolean): Promise<unknown>;
   registerWorkspaceControl(control: WorkbenchControl): void;
   waitForControlValue<T>(read: WatchSource<T | undefined>, signal: AbortSignal): Promise<T>;
-  agentScopeKey: InjectionKey<WorkbenchAgentScope>;
-  // 切到 Coda 时工作台是否留在后台继续运行（不保存、不释放占用）。
+  // 切到 Coda 或 Harness 时工作台是否留在后台继续运行（不保存、不释放占用）。
   staysInBackground(to: RouteLocationNormalized): boolean;
-  // 失去占用等情况下关闭工作台；在 Coda 时只关闭后台工作台。
+  // 失去占用等情况下关闭工作台；在后台保活模式时只关闭后台工作台。
   leaveWorkspace(): unknown;
   // 主人从工作台菜单退出工程，回到 Work 首页。
   exitProject(): Promise<unknown>;
-  // 工作台、Work 首页与模块页内嵌的宿主界面；Coda 也在用的组件（目录选择、账号、背景、界面基础组件）由宿主提供同一份。
+  // 工作台与 Work 首页内嵌的宿主界面；Coda 与 Harness 也在用的组件及经宿主转接的嵌入 Harness 由宿主提供。
   components: {
     qrCode: Component;
     userMenu: Component;
     settings: Component;
-    accountPanel: Component;
     agent: Component;
+    embeddedHarness: Component;
     mentionThumbnail: Component;
-    messageMarkdown: Component;
     workspacePicker: Component;
     workMark: Component;
     bg: Component;
     actionButton: Component;
-    modalDialog: Component;
     dropdownMenu: Component;
     dropdownItem: Component;
-    selectBox: Component;
-    selectGroup: Component;
-    selectOption: Component;
-    textInput: Component;
   };
 };
 

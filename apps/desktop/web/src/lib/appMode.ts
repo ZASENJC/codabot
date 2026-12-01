@@ -10,6 +10,7 @@ import {
 } from "@coda/contracts/productModules";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
+import { harnessBundleInstalled, harnessDisabled, harnessDownloadable } from "@/lib/harnessState";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { settings } from "@/stores/settings";
 
@@ -64,9 +65,9 @@ export const workbenchEnabled = computed(() => isModuleEnabled("work"));
 // 工作台可用：开关开启且本机有工作台（桌面客户端须已下载与本版本一致的工作台）。
 export const workbenchAvailable = computed(() => workbenchEnabled.value && workbenchInstalled.value);
 
-// M2 独立拆包前，Harness 页面暂寄居在 @coda/workbench 的 /module/* 中。
+// Coda Harness 仅在桌面且非 Web / 非移动端可用；桌面正式构建须已下载与本版本一致的 Harness 包。
 export const harnessInstalled = computed(() =>
-  !isMobile && !isWeb && (hostCapabilities.agent || hostCapabilities.modules) && workbenchInstalled.value,
+  !isMobile && !isWeb && !harnessDisabled && hostCapabilities.agent && (!harnessDownloadable || harnessBundleInstalled.value),
 );
 export const harnessEnabled = computed(() => isModuleEnabled("harness"));
 export const harnessAvailable = computed(() => harnessEnabled.value && harnessInstalled.value);
@@ -107,7 +108,7 @@ export const lastModule = ref<ProductModuleId | undefined>(appMode.value !== "bo
 
 // Work 一侧最后停留的页面：在 Coda 时若它是工作台，工作台留在后台继续运行，切回 Work 时回到这里。由路由在每次导航后更新。
 export const workRoute = shallowRef<RouteLocationNormalizedLoaded>();
-// Harness 一侧最后停留的 /module/* 页面：切回 Harness 时优先回到这里，默认 /module/builtinHarness。
+// Harness 一侧最后停留的页面：切回 Harness 时优先回到这里，默认 /harness。
 export const harnessRoute = shallowRef<RouteLocationNormalizedLoaded>();
 
 // bot 请求在工作台内置 Agent 中打开的会话；对应工程的 Agent 面板取走后清空。

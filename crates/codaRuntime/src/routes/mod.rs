@@ -36,7 +36,6 @@ pub mod mcp;
 mod browser;
 pub mod plugins;
 mod agent;
-pub mod modules;
 
 use crate::{
     desktop::{DesktopHost, Language},
@@ -202,7 +201,8 @@ pub struct Control {
     netease: music::NeteaseCache,
     saveDialog: Arc<desktop::SaveDialog>,
     update: Arc<update::UpdateManager>,
-    workbench: Arc<workbench::WorkbenchManager>,
+    workbench: Arc<workbench::ModuleBundleManager>,
+    harness: Arc<workbench::ModuleBundleManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -217,9 +217,6 @@ pub struct Control {
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
     pluginAdmin: std::sync::OnceLock<PluginAdminConfig>,
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
-    modules: std::sync::OnceLock<Arc<crate::plugins::ModuleRuntime>>,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    dshHarness: std::sync::OnceLock<Arc<crate::dshHarness::DshHarness>>,
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
 }
 impl Control {
@@ -266,6 +263,7 @@ impl Control {
             saveDialog: Default::default(),
             update: Default::default(),
             workbench: Default::default(),
+            harness: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -280,9 +278,6 @@ impl Control {
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            modules: std::sync::OnceLock::new(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            dshHarness: std::sync::OnceLock::new(),
             backgroundPlugins: std::sync::OnceLock::new(),
         })
     }
@@ -332,33 +327,6 @@ impl Control {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn setBrowser(&self, browser: Arc<crate::executors::browser::NativeBrowserBridge>) {
         let _ = self.browser.set(browser);
-    }
-
-    /// 注入受限 v2 独立模块运行时（N2-E 桌面缺省启用）。
-    pub fn setModules(&self, modules: Arc<crate::plugins::ModuleRuntime>) {
-        let _ = self.modules.set(modules);
-    }
-
-    /// 注入桌面原生 DeepSeek Harness 后端（常驻宿主，桌面缺省启用）。
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub fn setDshHarness(&self, dsh: Arc<crate::dshHarness::DshHarness>) {
-        let _ = self.dshHarness.set(dsh);
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub(crate) fn dshHarness(&self) -> Option<&Arc<crate::dshHarness::DshHarness>> {
-        self.dshHarness.get()
-    }
-
-    pub(crate) fn nativeModulesEnabled(&self) -> bool {
-        if self.modules.get().is_some() {
-            return true;
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if self.dshHarness.get().is_some() {
-            return true;
-        }
-        false
     }
 
     /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
@@ -472,7 +440,7 @@ enum Route {
     Desktop(desktop::Op),
     /// N4-C：桌面更新。
     Update(update::Op),
-    /// N4-C：Work 工作台安装与文件分发。
+    /// N4-C：Work 工作台与 Harness 模块安装与文件分发。
     Workbench(workbench::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
@@ -500,8 +468,6 @@ enum Route {
     Plugins(plugins::Op),
     /// N4-G1：Work 提及来源、工作区技能与旧会话批量转换（3 条，其余 13 条已由 N1 原生接管）。
     Agent(agent::Op),
-    /// N2-B2 / N4-H / N2-E：受限 v2 独立模块路由（桌面缺省启用）。
-    Modules(modules::Op),
     /// N5-B：本机桌面设备连接状态路由（`/api/connection/*`）。
     Connection(connection::Op),
     /// N5-B：原生入站 `/a2a/:name` 团队服务端（AgentCard + JSON-RPC 1.0）。
@@ -593,9 +559,6 @@ impl Route {
                     if let Some(op) = agent::Op::lookup(method, other) {
                         return Some(Self::Agent(op));
                     }
-                    if let Some(op) = modules::Op::lookup(method, other) {
-                        return Some(Self::Modules(op));
-                    }
                     if let Some(op) = connection::Op::lookup(method, other) {
                         return Some(Self::Connection(op));
                     }
@@ -630,7 +593,6 @@ impl Route {
                 | Self::Browser(_)
                 | Self::Plugins(_)
                 | Self::Agent(_)
-                | Self::Modules(_)
                 | Self::Connection(_)
                 | Self::A2aServer
         )
@@ -656,7 +618,6 @@ impl Route {
             Self::Browser(op) => op.noStore(),
             Self::Plugins(op) => op.noStore(),
             Self::Agent(op) => op.noStore(),
-            Self::Modules(op) => op.noStore(),
             Self::Connection(_) | Self::A2aServer => true,
             _ => matches!(
                 self,
@@ -708,9 +669,6 @@ impl ControlRoutes {
             return None;
         }
         if matches!(route, Route::Plugins(_)) && !self.control.nativePluginAdminEnabled() {
-            return None;
-        }
-        if matches!(route, Route::Modules(_)) && !self.control.nativeModulesEnabled() {
             return None;
         }
         Some(route)
@@ -829,10 +787,6 @@ impl ControlRoutes {
                 .map(renderOut),
             Route::Agent(op) => self
                 .agentRoute(op, &parts, body, &caller)
-                .await
-                .map(renderOut),
-            Route::Modules(op) => self
-                .modulesRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             Route::Connection(op) => self
@@ -1170,7 +1124,6 @@ impl ControlRoutes {
             | Route::Browser(_)
             | Route::Plugins(_)
             | Route::Agent(_)
-            | Route::Modules(_)
             | Route::Connection(_)
             | Route::A2aServer => Err(unavailable()),
         }

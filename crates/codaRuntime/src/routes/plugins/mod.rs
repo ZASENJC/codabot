@@ -3,7 +3,7 @@
 //! 桌面缺省由 Rust 接管并锁定 `SettingsStore` 的 `toolConfigs`/`nodeConfigs`/`extConfigs` 单一写者，
 //! 不允许半切；Bun 同名路由文件仅为 Android 保留（N1-H/N5-C 删除）。
 //!
-//! 路由清单（不含 `/api/modules/*`）：
+//! 路由清单：
 //! - 工具插件（8）：`/api/tools/{client,get,renderers,action,install,save,setEnabled,uninstall}`
 //! - 导出与桌面安装（2）：`/api/plugins/export`、`/api/desktop/plugins/install`
 //! - 节点（6）：`/api/nodes/{files,get,install,save,setEnabled,uninstall}`
