@@ -454,9 +454,15 @@ export function useNodeAi() {
     return trackTask({
       directory, mediaType: "audio", modelId: input.modelId, requestId: request.requestId, prompt: input.title || input.prompt || input.lyrics || input.op,
       resolveErrorState(error, cancelled) {
-        const evidence = error && typeof error === "object" && "data" in error ? (error as { data?: unknown }).data : undefined;
+        const err = error && typeof error === "object"
+          ? (error as { data?: unknown; terminal?: unknown; recoveryAfter?: unknown; state?: unknown; taskId?: unknown })
+          : undefined;
+        const evidence = err?.data;
         const notCreated = !!evidence && typeof evidence === "object" && "taskNotCreated" in evidence && (evidence as { taskNotCreated?: unknown }).taskNotCreated === true;
         if (notCreated) return { state: "failed", error: error instanceof Error ? error.message : "任务失败" };
+        if (err?.terminal === true && err.recoveryAfter !== true && err.taskId === request.requestId && (err.state === "failed" || err.state === "cancelled")) {
+          return { state: err.state, error: error instanceof Error ? error.message : (err.state === "cancelled" ? "音乐任务已取消" : "任务失败") };
+        }
         if (cancelled) return { state: "unknown", error: "已停止跟踪" };
         return { state: "unknown", error: error instanceof Error ? error.message : "结果待确认" };
       },
