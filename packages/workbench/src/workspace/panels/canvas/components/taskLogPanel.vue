@@ -382,15 +382,29 @@ function stopInteraction(event?: PointerEvent) {
   if (current) saveLayout();
 }
 
-function resizeViewport() {
-  stopInteraction();
+let resizeFrame = 0;
+function syncViewport() {
+  resizeFrame = 0;
   viewport.width = window.innerWidth;
   viewport.height = window.innerHeight;
 }
 
+function resizeViewport() {
+  stopInteraction();
+  if (!visible.value) return;
+  if (!resizeFrame) resizeFrame = requestAnimationFrame(syncViewport);
+}
+
+watch(visible, active => {
+  if (active) syncViewport();
+  else if (resizeFrame) {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = 0;
+  }
+});
 watch([visible, docked], () => stopInteraction());
 watch(docked, saveLayout, { flush: "sync" });
-window.addEventListener("resize", resizeViewport);
+window.addEventListener("resize", resizeViewport, { passive: true });
 
 const { nodes, findNode, fitView, addSelectedNodes, removeSelectedElements } = useVueFlow();
 const { tasks: localTasks, clearFinishedTasks } = useCanvasTasks();
@@ -765,6 +779,7 @@ watch([visible, () => props.polling], ([active, polling]) => {
 });
 
 onBeforeUnmount(() => {
+  if (resizeFrame) cancelAnimationFrame(resizeFrame);
   stopInteraction();
   clearTimeout(cloudTasksTimer);
   window.removeEventListener("resize", resizeViewport);

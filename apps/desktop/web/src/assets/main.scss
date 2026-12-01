@@ -370,11 +370,11 @@ html {
   }
 
   // macOS 原生液态玻璃 / 毛玻璃窗口（Tauri macChrome.js 标记）：
-  // 根容器透出底层 NSGlassEffectView / NSVisualEffectView，并叠加以 Coda 原生底色为主的半透明底板（浅色 72% / 深色 76%），
-  // 兼顾文字对比度与底色稳重感，同时仍能随底部桌面与窗口明暗色彩柔和变化。
+  // 底层半透明色膜（浅色 72% / 深色 76%）由原生 macChrome.rs 叠在 NSGlassEffectView / NSVisualEffectView 之上，
+  // 拖动窗口大小时随原生窗口同步铺满，不露深底缝隙且省去 WebView 整窗半透明叠加重绘；
   // --uiBgElevated 保持实色以保障吸顶遮挡（设置页、滚底按钮）与非模糊控件可读；玻璃浮层改用 --uiGlassSurface / --uiGlassMenu。
   &.macGlass {
-    --uiBgApp: rgba(247, 247, 248, 0.72);
+    --uiBgApp: transparent;
     --uiBgAppNested: transparent;
     --uiBgSurface: rgba(255, 255, 255, 0.78);
     --uiBgNode: rgba(255, 255, 255, 0.88);
@@ -397,7 +397,7 @@ html {
     }
 
     &.dark {
-      --uiBgApp: rgba(24, 24, 26, 0.76);
+      --uiBgApp: transparent;
       --uiBgAppNested: transparent;
       --uiBgSurface: rgba(31, 31, 33, 0.80);
       --uiBgNode: rgba(39, 39, 42, 0.88);
@@ -412,6 +412,11 @@ html {
       --uiGlassRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
       --uiChatBubbleAssistant: rgba(255, 255, 255, 0.065);
       --uiChatBubbleUser: rgba(255, 255, 255, 0.105);
+    }
+
+    // 主题圆形切换期间由 WebView 短暂承接实色底板，保持 View Transition 圆形扩散边界清晰。
+    &.themeTransitioning {
+      --uiBgApp: var(--uiBgCanvas);
     }
 
     .floatButton {
@@ -576,6 +581,38 @@ html {
         -webkit-backdrop-filter: none;
         backdrop-filter: none;
       }
+    }
+  }
+
+  // macOS 拖拽窗口边缘实时缩放期间（NSWindowWillStartLiveResizeNotification）：
+  // 暂停多个浮层同时执行实时 backdrop-filter 离屏模糊采样，减少每帧 GPU 合成耗时，让 WebView 画面紧跟窗口边缘。
+  &.macLiveResizing {
+    .workspacePage .panelSwitcher,
+    .workspacePage .toolMenu,
+    .workspaceMenu .workspaceMenuCard,
+    .canvasMenuGroup .canvasMenu,
+    .canvasControlsCard,
+    .canvasMiniMap,
+    .selectionToolbar,
+    .floatingAgent,
+    .taskLogPanel,
+    .floatButton,
+    .agentConversation .messageInput,
+    .botCard .surface,
+    .detailSlot .detailPanel,
+    .popoverSurface,
+    .dropdownMenuSurface,
+    .selectPopper,
+    .userMenu .flyout,
+    .el-popper.is-light,
+    .el-popper.is-pure,
+    .el-dropdown__popper.el-popper,
+    .el-select__popper.el-popper,
+    .el-popover.el-popper,
+    .modalDialogPanel,
+    .el-message-box {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
     }
   }
 
