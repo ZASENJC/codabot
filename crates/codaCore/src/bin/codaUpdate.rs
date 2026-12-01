@@ -1,7 +1,8 @@
 //! 已安裝外殼的私有更新助手。從自己的位置推導安裝根，頁面不能指定路徑或信任金鑰。
 #![allow(non_snake_case)]
 use coda_core::update::{
-    Feed, Layout as ArchiveLayout, checkTree, deserializeOptionalLayout, verifyRelease,
+    AppTarget, Feed, Layout as ArchiveLayout, checkTree, deserializeOptionalLayout,
+    verifyReleaseForApp,
 };
 use ring::{
     digest,
@@ -57,6 +58,7 @@ struct Layout {
     app: PathBuf,
     cache: PathBuf,
     local: Local,
+    appTarget: AppTarget,
     layout: ArchiveLayout,
     manual: bool,
 }
@@ -119,9 +121,10 @@ impl Layout {
         if resources.file_name() != Some(OsStr::new("Resources")) {
             return Err("資源目錄不符".into());
         }
+        let appTarget = AppTarget::current()?;
         let local: Local = readJson(&resources.join("version.json"))?;
         let layout = ArchiveLayout::parse(local.layoutVersion)?;
-        if local.identifier != "local.coda.desktop"
+        if local.identifier != appTarget.identifier()
             || !matches!(local.channel.as_str(), "stable" | "canary")
             || !validHash(&local.hash)
         {
@@ -137,13 +140,14 @@ impl Layout {
         let installRoot = parent(&app)?;
         let mut manual = false;
         let cache = if mac {
-            if app.file_name() != Some(OsStr::new("Coda Bot.app"))
+            if app.file_name() != Some(OsStr::new(appTarget.topDir("macos")))
                 || !resources.ends_with("Contents/Resources")
             {
-                return Err("不是 Coda Bot.app".into());
+                return Err("不是有效的应用程式目錄".into());
             }
             let data = fs::canonicalize(env::var_os("HOME").ok_or("無法確認使用者家目錄")?)?
-                .join("Library/Application Support/local.coda.desktop");
+                .join("Library/Application Support")
+                .join(&local.identifier);
             let modern = data.join(&local.channel);
             let roots = [
                 modern.clone(),
@@ -190,6 +194,7 @@ impl Layout {
             app,
             cache,
             local,
+            appTarget,
             layout,
             manual,
         })
@@ -213,12 +218,13 @@ impl Layout {
         Ok(self.cache.join(format!("tauri-{hash}.json")))
     }
     fn open(&self, p: &Plan) -> Result<File> {
-        let target = verifyRelease(
+        let target = verifyReleaseForApp(
             p.proof.manifest.as_bytes(),
             p.proof.signature.as_bytes(),
             &self.local.channel,
             &self.local.version,
             Some(self.layout),
+            &self.appTarget,
         )?;
         if target.version() != p.version
             || target.hash() != p.hash
@@ -291,12 +297,8 @@ fn fileDigest(path: &Path) -> Result<digest::Digest> {
     Ok(digest.finish())
 }
 
-fn extract(archive: File, stage: &TempDir) -> Result<PathBuf> {
-    let top = if cfg!(target_os = "macos") {
-        "Coda Bot.app"
-    } else {
-        "CodaBot"
-    };
+fn extract(archive: File, stage: &TempDir, appTarget: &AppTarget) -> Result<PathBuf> {
+    let top = appTarget.topDir(env::consts::OS);
     let mut links = Vec::new();
     for entry in tar::Archive::new(archive).entries()? {
         let mut entry = entry?;
@@ -454,7 +456,7 @@ fn worker(ownerPid: &str) -> Result<()> {
     let stage = tempfile::Builder::new()
         .prefix("codaUpdate-")
         .tempdir_in(parent(&layout.app)?)?;
-    let newApp = extract(layout.open(&plan)?, &stage)?;
+    let newApp = extract(layout.open(&plan)?, &stage, &layout.appTarget)?;
     writeJson(&dir.join("exchange.json"), &newApp, false)?;
     let sub = if cfg!(target_os = "macos") {
         "Contents/Resources"
@@ -577,11 +579,12 @@ fn execute() -> Result<()> {
     match args.as_slice() {
         [cmd] if cmd == "mode" => println!("{}", json!({"manualUpdate":layout.manual})),
         [cmd, base] if cmd == "check" => {
-            let feed = Feed::check(
+            let feed = Feed::checkForApp(
                 base,
                 &layout.local.channel,
                 &layout.local.version,
                 Some(layout.layout),
+                &layout.appTarget,
             )?;
             let release = feed.target();
             let ready = layout
@@ -595,11 +598,12 @@ fn execute() -> Result<()> {
         }
         [cmd, base, v, h, sha] if cmd == "download" => {
             layout.writable()?;
-            let feed = Feed::check(
+            let feed = Feed::checkForApp(
                 base,
                 &layout.local.channel,
                 &layout.local.version,
                 Some(layout.layout),
+                &layout.appTarget,
             )?;
             let release = feed.target();
             if (release.version(), release.hash(), release.tarSha256()) != (v, h, sha)

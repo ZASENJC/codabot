@@ -1,6 +1,6 @@
 use super::{
-    Error, Layout, Result, VerifiedRelease, identifier, inspectArchive, json, platformArch,
-    verifyRelease, version,
+    AppTarget, Error, Layout, Result, VerifiedRelease, inspectArchiveForApp, json, platformArch,
+    verifyReleaseForApp, version,
 };
 use serde::Deserialize;
 use std::{
@@ -20,6 +20,7 @@ const prefixLimit: u64 = 384 * 1024 * 1024;
 pub struct Feed {
     base: Url,
     prefix: String,
+    app: AppTarget,
     agent: ureq::Agent,
     target: VerifiedRelease,
     manifest: Vec<u8>,
@@ -106,6 +107,18 @@ impl Feed {
         installedVersion: &str,
         localLayout: Option<Layout>,
     ) -> Result<Self> {
+        let app = AppTarget::current()?;
+        Self::checkForApp(baseUrl, channel, installedVersion, localLayout, &app)
+    }
+
+    /// 依指定應用身分與產品前綴檢查 Tauri 更新清單。
+    pub fn checkForApp(
+        baseUrl: &str,
+        channel: &str,
+        installedVersion: &str,
+        localLayout: Option<Layout>,
+        app: &AppTarget,
+    ) -> Result<Self> {
         if !matches!(channel, "stable" | "canary") || baseUrl.len() > 2048 {
             return Err(Error::Configuration("更新渠道或來源無效"));
         }
@@ -121,7 +134,7 @@ impl Feed {
             return Err(Error::Configuration("更新來源不是有效的 HTTP(S) 目錄"));
         }
         let (platform, arch) = platformArch()?;
-        let prefix = format!("{channel}-{platform}-{arch}-tauri-");
+        let prefix = app.updatePrefix(channel, platform, arch);
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .https_only(base.scheme() == "https")
@@ -138,13 +151,21 @@ impl Feed {
         };
         let manifest = read("update.json", 65536)?;
         let signature = read("update.sig.json", 16384)?;
-        let target = verifyRelease(&manifest, &signature, channel, installedVersion, localLayout)?;
+        let target = verifyReleaseForApp(
+            &manifest,
+            &signature,
+            channel,
+            installedVersion,
+            localLayout,
+            app,
+        )?;
         if !target.archive().starts_with(&prefix) {
             return Err(Error::Conflict("Tauri 清單引用了其他世代的歸檔"));
         }
         Ok(Self {
             base,
             prefix,
+            app: app.clone(),
             agent,
             target,
             manifest,
@@ -184,7 +205,7 @@ impl Feed {
         let mut archive = regular(path)?;
         self.target.verifyTar(&mut archive)?;
         archive.rewind()?;
-        let info = archiveInfo(&mut archive)?;
+        let info = archiveInfo(&mut archive, &self.app)?;
         if info.version != self.target.version()
             || info.hash != self.target.hash()
             || info.channel != self.target.release.channel
@@ -258,7 +279,7 @@ impl Feed {
                 cache,
             )?;
             progress("applying-patch", 0, None);
-            let info = archiveInfo(regular(file.path())?)?;
+            let info = archiveInfo(regular(file.path())?, &self.app)?;
             if info.channel != self.target.release.channel || info.layout != self.target.layout() {
                 return Err(Error::Conflict("補丁渠道或布局版本不符"));
             }
@@ -391,12 +412,12 @@ struct ArchiveInfo {
     layout: Layout,
 }
 
-fn archiveInfo(tar: impl Read) -> Result<ArchiveInfo> {
-    // 布局版本與該布局的必需檔案（現行布局的 sidecar.js、原生布局的宿主與靜態資源）由 inspectArchive 核對。
-    let archive = inspectArchive(tar, std::env::consts::OS)?;
+fn archiveInfo(tar: impl Read, app: &AppTarget) -> Result<ArchiveInfo> {
+    // 布局版本與該布局的必需檔案（現行布局的 sidecar.js、原生布局的宿主與靜態資源）由 inspectArchiveForApp 核對。
+    let archive = inspectArchiveForApp(tar, std::env::consts::OS, app)?;
     let info: RawArchiveInfo = json(&archive.info, 65536)?;
     if info.updateTrack == "tauri"
-        && info.identifier == identifier
+        && info.identifier == app.identifier()
         && validHash(&info.hash)
         && version(&info.version).is_some()
     {

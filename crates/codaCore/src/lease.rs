@@ -1,16 +1,25 @@
-//! One process-wide workspace authority. Only trusted Rust binds client identities.
+//! One workspace authority across processes for `.coda.json` projects, and in-process for plain folders.
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::storage::{
     DirectoryId, PathKey, ScopedFiles, StorageError, absolute, components, descend, directoryId,
+    isLink,
 };
-use cap_std::{ambient_authority, fs::Dir};
-use parking_lot::Mutex;
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, DirBuilder, OpenOptions},
+};
+use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    fs::File as StdFile,
+    io::{self, Read, Write},
     path::Path,
     sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Leases {
@@ -38,14 +47,89 @@ struct LeaseHolder {
 
 #[derive(Default)]
 struct Workspace {
+    dir: Option<Arc<Dir>>,
     owner: Option<LeaseHolder>,
     revoked: HashSet<Arc<str>>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskLeaseOwner {
+    instance: String,
+    pid: u32,
+    #[serde(default)]
+    appName: String,
+    client: String,
+    #[serde(default)]
+    label: String,
+    expiresAtMs: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskRevoked {
+    instance: String,
+    client: String,
+    expiresAtMs: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskLeaseState {
+    #[serde(default)]
+    owner: Option<DiskLeaseOwner>,
+    #[serde(default)]
+    revoked: Vec<DiskRevoked>,
+}
+
+struct FileLockGuard(StdFile);
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let _ = unlockFile(&self.0);
+    }
+}
+
 static workspaces: LazyLock<Mutex<HashMap<WorkspaceId, Workspace>>> =
     LazyLock::new(Default::default);
+static currentProcessInstanceId: LazyLock<String> =
+    LazyLock::new(|| Uuid::new_v4().simple().to_string());
+static customAppName: LazyLock<RwLock<Option<String>>> = LazyLock::new(Default::default);
+
 const lifetime: Duration = Duration::from_secs(90);
+const revokedLifetimeMs: u64 = 2 * 60 * 60 * 1000;
+const maxRevokedEntries: usize = 64;
+const maxLeaseFileBytes: usize = 256 * 1024;
 const maxLabelBytes: usize = 128;
+const compiledAppName: Option<&str> = option_env!("CODA_APP_NAME");
+
+fn validLabel(text: &str) -> bool {
+    text.len() <= maxLabelBytes && !text.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+pub fn setAppName(name: &str) -> Result<(), StorageError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || !validLabel(trimmed) {
+        return Err(StorageError::Invalid);
+    }
+    *customAppName.write() = Some(trimmed.to_owned());
+    Ok(())
+}
+
+pub fn appName() -> String {
+    if let Some(name) = customAppName.read().as_ref() {
+        return name.clone();
+    }
+    compiledAppName
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && validLabel(s))
+        .unwrap_or("Coda Bot")
+        .to_owned()
+}
+
+pub fn processInstanceId() -> &'static str {
+    &currentProcessInstanceId
+}
 
 fn openWorkspaceDir(workspace: &Path) -> Result<(Arc<Dir>, PathKey, WorkspaceId), StorageError> {
     let abs = absolute(workspace)?;
@@ -60,8 +144,283 @@ fn nonEmptyLabel(label: &str) -> Option<String> {
     (!label.is_empty()).then(|| label.to_owned())
 }
 
-fn assertWriteById(id: &WorkspaceId, client: Option<&str>) -> Result<(), StorageError> {
-    let client = client.filter(|c| !c.is_empty());
+fn currentTimeMs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn expiresAtMsFrom(nowMs: u64) -> u64 {
+    nowMs.saturating_add(lifetime.as_millis() as u64)
+}
+
+fn expiresAt() -> u64 {
+    expiresAtMsFrom(currentTimeMs())
+}
+
+fn isMobileTarget() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+fn isCodaProject(dir: &Dir) -> Result<bool, StorageError> {
+    match dir.symlink_metadata(".coda.json") {
+        Ok(meta) => Ok(meta.is_file() && !isLink(&meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn openCodaDir(dir: &Dir, create: bool) -> Result<Option<Dir>, StorageError> {
+    match dir.symlink_metadata(".coda") {
+        Ok(meta) => {
+            if isLink(&meta) || !meta.is_dir() {
+                return Err(StorageError::Forbidden);
+            }
+            Ok(Some(dir.open_dir_nofollow(".coda")?))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            let mut builder = DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use cap_std::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match dir.create_dir_with(".coda", &builder) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.into()),
+            }
+            let meta = dir.symlink_metadata(".coda")?;
+            if isLink(&meta) || !meta.is_dir() {
+                return Err(StorageError::Forbidden);
+            }
+            Ok(Some(dir.open_dir_nofollow(".coda")?))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn lockFileExclusive(file: &StdFile) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        loop {
+            if unsafe { libc::flock(fd, libc::LOCK_EX) } == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        file.lock()
+    }
+}
+
+fn unlockFile(file: &StdFile) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        file.unlock()
+    }
+}
+
+fn lockCodaLease(codaDir: &Dir) -> Result<FileLockGuard, StorageError> {
+    match codaDir.symlink_metadata("lease.lock") {
+        Ok(meta) if isLink(&meta) || !meta.is_file() => return Err(StorageError::Forbidden),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let mut opts = OpenOptions::new();
+    opts.follow(FollowSymlinks::No)
+        .read(true)
+        .write(true)
+        .create(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = codaDir.open_with("lease.lock", &opts)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || isLink(&meta) || meta.nlink() != 1 {
+        return Err(StorageError::Forbidden);
+    }
+    let stdFile = file.into_std();
+    lockFileExclusive(&stdFile)?;
+    Ok(FileLockGuard(stdFile))
+}
+
+fn readDiskLease(codaDir: &Dir) -> Result<DiskLeaseState, StorageError> {
+    match codaDir.symlink_metadata("lease.json") {
+        Ok(meta) => {
+            if isLink(&meta) || !meta.is_file() {
+                return Err(StorageError::Forbidden);
+            }
+            if meta.len() > maxLeaseFileBytes as u64 {
+                return Err(StorageError::TooLarge);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DiskLeaseState::default()),
+        Err(e) => return Err(e.into()),
+    }
+    let mut opts = OpenOptions::new();
+    opts.follow(FollowSymlinks::No).read(true);
+    let file = codaDir.open_with("lease.json", &opts)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || isLink(&meta) || meta.nlink() != 1 {
+        return Err(StorageError::Forbidden);
+    }
+    let mut bytes = Vec::new();
+    file.take((maxLeaseFileBytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > maxLeaseFileBytes {
+        return Err(StorageError::TooLarge);
+    }
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+fn writeDiskLease(codaDir: &Dir, state: &DiskLeaseState) -> Result<(), StorageError> {
+    if state.owner.is_none() && state.revoked.is_empty() {
+        return match codaDir.remove_file("lease.json") {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        };
+    }
+    let bytes = serde_json::to_vec(state)
+        .map_err(|err| StorageError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))?;
+    let temp = format!(".codaTxn{}", Uuid::new_v4().simple());
+    let mut opts = OpenOptions::new();
+    opts.follow(FollowSymlinks::No).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = codaDir.open_with(&temp, &opts)?;
+    let writeResult = file.write_all(&bytes).and_then(|()| file.flush());
+    drop(file);
+    let commitResult = writeResult.and_then(|()| codaDir.rename(&temp, codaDir, "lease.json"));
+    if commitResult.is_err() {
+        let _ = codaDir.remove_file(&temp);
+    }
+    Ok(commitResult?)
+}
+
+fn isProcessAlive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return false;
+        }
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return true;
+        }
+        let err = io::Error::last_os_error();
+        err.raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+            System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                WaitForSingleObject,
+            },
+        };
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if raw == 0 {
+            let err = io::Error::last_os_error();
+            return err.raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+        let wait = unsafe { WaitForSingleObject(raw, 0) };
+        drop(handle);
+        wait != WAIT_OBJECT_0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+fn ownerActive(holder: &DiskLeaseOwner, nowMs: u64) -> bool {
+    holder.expiresAtMs > nowMs
+        && (holder.instance == processInstanceId() || isProcessAlive(holder.pid))
+}
+
+fn sameHolder(holder: &DiskLeaseOwner, client: &str) -> bool {
+    holder.instance == processInstanceId() && holder.client == client
+}
+
+fn conflictLabel(holder: &DiskLeaseOwner) -> Option<String> {
+    if holder.instance == processInstanceId() {
+        nonEmptyLabel(&holder.label)
+    } else {
+        nonEmptyLabel(&holder.label).or_else(|| nonEmptyLabel(&holder.appName))
+    }
+}
+
+fn pruneRevoked(revoked: &mut Vec<DiskRevoked>, nowMs: u64) {
+    revoked.retain(|entry| entry.expiresAtMs > nowMs);
+    if revoked.len() > maxRevokedEntries {
+        let excess = revoked.len() - maxRevokedEntries;
+        revoked.drain(..excess);
+    }
+}
+
+fn recordRevoked(revoked: &mut Vec<DiskRevoked>, instance: String, client: String, nowMs: u64) {
+    revoked.retain(|entry| !(entry.instance == instance && entry.client == client));
+    revoked.push(DiskRevoked {
+        instance,
+        client,
+        expiresAtMs: nowMs.saturating_add(revokedLifetimeMs),
+    });
+    pruneRevoked(revoked, nowMs);
+}
+
+fn isClientRevoked(revoked: &[DiskRevoked], client: &str, nowMs: u64) -> bool {
+    revoked
+        .iter()
+        .any(|entry| entry.instance == processInstanceId() && entry.client == client && entry.expiresAtMs > nowMs)
+}
+
+fn assertWriteInMemory(id: &WorkspaceId, client: Option<&str>) -> Result<(), StorageError> {
     let now = Instant::now();
     if let Some(entry) = workspaces.lock().get(id) {
         let heldByOther = entry
@@ -76,6 +435,40 @@ fn assertWriteById(id: &WorkspaceId, client: Option<&str>) -> Result<(), Storage
     Ok(())
 }
 
+fn assertWriteByDir(dir: &Dir, id: &WorkspaceId, client: Option<&str>) -> Result<(), StorageError> {
+    let client = client.filter(|c| !c.is_empty());
+    if isCodaProject(dir)? {
+        let diskCheck = (|| -> Result<Option<()>, StorageError> {
+            let Some(codaDir) = openCodaDir(dir, false)? else {
+                return Ok(None);
+            };
+            let _lock = lockCodaLease(&codaDir)?;
+            let disk = readDiskLease(&codaDir)?;
+            let nowMs = currentTimeMs();
+            if let Some(holder) = disk.owner.as_ref()
+                && ownerActive(holder, nowMs)
+                && !client.is_some_and(|c| sameHolder(holder, c))
+            {
+                return Err(StorageError::Lost);
+            }
+            if let Some(c) = client
+                && isClientRevoked(&disk.revoked, c, nowMs)
+            {
+                return Err(StorageError::Lost);
+            }
+            Ok(Some(()))
+        })();
+        match diskCheck {
+            Ok(Some(())) => return Ok(()),
+            Ok(None) => {}
+            Err(StorageError::Lost) => return Err(StorageError::Lost),
+            Err(_) if isMobileTarget() => {}
+            Err(err) => return Err(err),
+        }
+    }
+    assertWriteInMemory(id, client)
+}
+
 impl Leases {
     pub fn open(workspace: &Path, trustedClient: &str) -> Result<Self, StorageError> {
         Self::openWithLabel(workspace, trustedClient, "")
@@ -86,10 +479,7 @@ impl Leases {
         trustedClient: &str,
         label: &str,
     ) -> Result<Self, StorageError> {
-        if trustedClient.is_empty()
-            || label.len() > maxLabelBytes
-            || label.bytes().any(|b| b < 0x20 || b == 0x7f)
-        {
+        if trustedClient.is_empty() || !validLabel(label) {
             return Err(StorageError::Invalid);
         }
         let (dir, rootKey, id) = openWorkspaceDir(workspace)?;
@@ -106,8 +496,8 @@ impl Leases {
     /// allows writes without a `clientId` when no other client holds an active lease;
     /// rejects writes when another client holds an active lease or this `clientId` was revoked.
     pub fn assertWrite(workspace: &Path, clientId: Option<&str>) -> Result<(), StorageError> {
-        let (_, _, id) = openWorkspaceDir(workspace)?;
-        assertWriteById(&id, clientId)
+        let (dir, _, id) = openWorkspaceDir(workspace)?;
+        assertWriteByDir(&dir, &id, clientId)
     }
 
     /// Derive the granted subdirectory from this workspace, not from a caller's path or client ID.
@@ -133,7 +523,7 @@ impl Leases {
     }
 
     pub fn claim(&self) -> Result<u64, StorageError> {
-        match self.claimDetailed(false) {
+        match self.claimSync(false)? {
             LeaseOutcome::Granted { expiresAt } => Ok(expiresAt),
             LeaseOutcome::Held { .. } => Err(StorageError::Held),
             LeaseOutcome::Lost { .. } => Err(StorageError::Lost),
@@ -142,7 +532,7 @@ impl Leases {
 
     /// Not a C1 operation. The host must have the owner's explicit confirmation.
     pub fn takeOver(&self) -> Result<u64, StorageError> {
-        match self.claimDetailed(true) {
+        match self.claimSync(true)? {
             LeaseOutcome::Granted { expiresAt } => Ok(expiresAt),
             LeaseOutcome::Held { .. } => Err(StorageError::Held),
             LeaseOutcome::Lost { .. } => Err(StorageError::Lost),
@@ -151,8 +541,73 @@ impl Leases {
 
     /// Atomically claims or takes over the workspace lease and returns holder label on conflict.
     pub fn claimDetailed(&self, confirmed: bool) -> LeaseOutcome {
+        self.claimSync(confirmed)
+            .unwrap_or(LeaseOutcome::Lost { holderLabel: None })
+    }
+
+    fn claimSync(&self, confirmed: bool) -> Result<LeaseOutcome, StorageError> {
+        if isCodaProject(&self.dir)? {
+            let diskResult = (|| -> Result<LeaseOutcome, StorageError> {
+                let codaDir = openCodaDir(&self.dir, true)?.ok_or(StorageError::NotFound)?;
+                let _lock = lockCodaLease(&codaDir)?;
+                let mut table = workspaces.lock();
+                let entry = table.entry(self.id).or_default();
+                entry.dir = Some(self.dir.clone());
+                let mut disk = readDiskLease(&codaDir)?;
+                let now = Instant::now();
+                let nowMs = currentTimeMs();
+                pruneRevoked(&mut disk.revoked, nowMs);
+                if let Some(holder) = disk.owner.as_ref()
+                    && !sameHolder(holder, &self.client)
+                {
+                    if ownerActive(holder, nowMs) && !confirmed {
+                        return Ok(LeaseOutcome::Held {
+                            holderLabel: conflictLabel(holder),
+                        });
+                    }
+                    let oldInstance = holder.instance.clone();
+                    let oldClient = holder.client.clone();
+                    if oldInstance == processInstanceId() {
+                        entry.revoked.insert(Arc::from(oldClient.as_str()));
+                    }
+                    recordRevoked(&mut disk.revoked, oldInstance, oldClient, nowMs);
+                }
+                disk.revoked.retain(|item| {
+                    !(item.instance == processInstanceId() && item.client == self.client.as_ref())
+                });
+                entry.revoked.remove(&self.client);
+                let nextExpiresMs = expiresAtMsFrom(nowMs);
+                disk.owner = Some(DiskLeaseOwner {
+                    instance: processInstanceId().to_owned(),
+                    pid: std::process::id(),
+                    appName: appName(),
+                    client: self.client.to_string(),
+                    label: self.label.to_string(),
+                    expiresAtMs: nextExpiresMs,
+                });
+                writeDiskLease(&codaDir, &disk)?;
+                entry.owner = Some(LeaseHolder {
+                    client: self.client.clone(),
+                    label: self.label.clone(),
+                    expires: now + lifetime,
+                });
+                Ok(LeaseOutcome::Granted {
+                    expiresAt: nextExpiresMs,
+                })
+            })();
+            match diskResult {
+                Ok(outcome) => return Ok(outcome),
+                Err(_) if isMobileTarget() => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(self.claimMemory(confirmed))
+    }
+
+    fn claimMemory(&self, confirmed: bool) -> LeaseOutcome {
         let mut table = workspaces.lock();
         let entry = table.entry(self.id).or_default();
+        entry.dir = Some(self.dir.clone());
         let now = Instant::now();
         if let Some(holder) = &entry.owner
             && holder.client != self.client
@@ -176,7 +631,7 @@ impl Leases {
     }
 
     pub fn renew(&self) -> Result<u64, StorageError> {
-        match self.renewDetailed() {
+        match self.renewSync()? {
             LeaseOutcome::Granted { expiresAt } => Ok(expiresAt),
             LeaseOutcome::Held { .. } => Err(StorageError::Held),
             LeaseOutcome::Lost { .. } => Err(StorageError::Lost),
@@ -185,6 +640,97 @@ impl Leases {
 
     /// Atomically renews the lease and returns current holder label if lost.
     pub fn renewDetailed(&self) -> LeaseOutcome {
+        self.renewSync()
+            .unwrap_or(LeaseOutcome::Lost { holderLabel: None })
+    }
+
+    fn renewSync(&self) -> Result<LeaseOutcome, StorageError> {
+        if isCodaProject(&self.dir)? {
+            let diskResult = (|| -> Result<LeaseOutcome, StorageError> {
+                let Some(codaDir) = openCodaDir(&self.dir, false)? else {
+                    let mut table = workspaces.lock();
+                    if let Some(entry) = table.get_mut(&self.id)
+                        && entry
+                            .owner
+                            .as_ref()
+                            .is_some_and(|holder| holder.client == self.client)
+                    {
+                        entry.owner = None;
+                    }
+                    return Ok(LeaseOutcome::Lost { holderLabel: None });
+                };
+                let _lock = lockCodaLease(&codaDir)?;
+                let mut table = workspaces.lock();
+                let mut disk = readDiskLease(&codaDir)?;
+                let now = Instant::now();
+                let nowMs = currentTimeMs();
+                pruneRevoked(&mut disk.revoked, nowMs);
+                let Some(holder) = disk.owner.as_mut() else {
+                    if let Some(entry) = table.get_mut(&self.id)
+                        && entry
+                            .owner
+                            .as_ref()
+                            .is_some_and(|h| h.client == self.client)
+                    {
+                        entry.owner = None;
+                    }
+                    return Ok(LeaseOutcome::Lost { holderLabel: None });
+                };
+                if !sameHolder(holder, &self.client) {
+                    let holderLabel = ownerActive(holder, nowMs)
+                        .then(|| conflictLabel(holder))
+                        .flatten();
+                    if let Some(entry) = table.get_mut(&self.id)
+                        && entry
+                            .owner
+                            .as_ref()
+                            .is_some_and(|h| h.client == self.client)
+                    {
+                        entry.owner = None;
+                    }
+                    return Ok(LeaseOutcome::Lost { holderLabel });
+                }
+                if isClientRevoked(&disk.revoked, &self.client, nowMs) {
+                    disk.owner = None;
+                    let _ = writeDiskLease(&codaDir, &disk);
+                    if let Some(entry) = table.get_mut(&self.id)
+                        && entry
+                            .owner
+                            .as_ref()
+                            .is_some_and(|h| h.client == self.client)
+                    {
+                        entry.owner = None;
+                    }
+                    return Ok(LeaseOutcome::Lost { holderLabel: None });
+                }
+                let nextExpiresMs = expiresAtMsFrom(nowMs);
+                holder.expiresAtMs = nextExpiresMs;
+                holder.pid = std::process::id();
+                holder.appName = appName();
+                let holderLabel = holder.label.clone();
+                writeDiskLease(&codaDir, &disk)?;
+                let entry = table.entry(self.id).or_default();
+                entry.dir = Some(self.dir.clone());
+                entry.revoked.remove(&self.client);
+                entry.owner = Some(LeaseHolder {
+                    client: self.client.clone(),
+                    label: Arc::from(holderLabel.as_str()),
+                    expires: now + lifetime,
+                });
+                Ok(LeaseOutcome::Granted {
+                    expiresAt: nextExpiresMs,
+                })
+            })();
+            match diskResult {
+                Ok(outcome) => return Ok(outcome),
+                Err(_) if isMobileTarget() => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(self.renewMemory())
+    }
+
+    fn renewMemory(&self) -> LeaseOutcome {
         let mut table = workspaces.lock();
         let Some(holder) = table.get_mut(&self.id).and_then(|e| e.owner.as_mut()) else {
             return LeaseOutcome::Lost { holderLabel: None };
@@ -201,6 +747,27 @@ impl Leases {
     }
 
     pub fn release(&self) {
+        if matches!(isCodaProject(&self.dir), Ok(true))
+            && let Ok(Some(codaDir)) = openCodaDir(&self.dir, false)
+            && let Ok(_lock) = lockCodaLease(&codaDir)
+        {
+            self.releaseMemory();
+            if let Ok(mut disk) = readDiskLease(&codaDir)
+                && disk
+                    .owner
+                    .as_ref()
+                    .is_some_and(|holder| sameHolder(holder, &self.client))
+            {
+                disk.owner = None;
+                pruneRevoked(&mut disk.revoked, currentTimeMs());
+                let _ = writeDiskLease(&codaDir, &disk);
+            }
+            return;
+        }
+        self.releaseMemory();
+    }
+
+    fn releaseMemory(&self) {
         let mut table = workspaces.lock();
         if let Some(entry) = table.get_mut(&self.id)
             && entry
@@ -215,23 +782,44 @@ impl Leases {
         }
     }
 
-    /// Clears all active workspace leases across the process and returns how many entries were cleared.
+    /// Clears all active workspace leases owned by this process and returns how many entries were cleared.
     pub fn releaseAll() -> usize {
-        let mut table = workspaces.lock();
-        let count = table.len();
-        table.clear();
+        let (count, dirs) = {
+            let mut table = workspaces.lock();
+            let count = table.len();
+            let dirs: Vec<Arc<Dir>> = table
+                .drain()
+                .filter_map(|(_, entry)| entry.owner.and(entry.dir))
+                .collect();
+            (count, dirs)
+        };
+        for dir in dirs {
+            if !matches!(isCodaProject(&dir), Ok(true)) {
+                continue;
+            }
+            let Ok(Some(codaDir)) = openCodaDir(&dir, false) else {
+                continue;
+            };
+            let Ok(_lock) = lockCodaLease(&codaDir) else {
+                continue;
+            };
+            let Ok(mut disk) = readDiskLease(&codaDir) else {
+                continue;
+            };
+            if disk
+                .owner
+                .as_ref()
+                .is_some_and(|holder| holder.instance == processInstanceId())
+            {
+                disk.owner = None;
+                pruneRevoked(&mut disk.revoked, currentTimeMs());
+                let _ = writeDiskLease(&codaDir, &disk);
+            }
+        }
         count
     }
 
     pub(crate) fn allowWrite(&self) -> Result<(), StorageError> {
-        assertWriteById(&self.id, Some(&self.client))
+        assertWriteByDir(&self.dir, &self.id, Some(&self.client))
     }
-}
-
-fn expiresAt() -> u64 {
-    (SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        + lifetime)
-        .as_millis() as u64
 }

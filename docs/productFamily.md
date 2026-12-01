@@ -1,6 +1,6 @@
 # Coda 产品系列与模块架构
 
-> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 补充 S0 规划）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
+> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿，详见 [`scienceDesign.md`](./scienceDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
 
 ## 1. 产品系列
 
@@ -58,7 +58,7 @@ flowchart TB
   class codaCore,runtime,kernel,pluginHost,cli core
 ```
 
-上图是目标形态。现状：只有 Coda Bot 一个 App；桌面上 Work、Harness 的后端已随 N1–N4 全部迁入 `crates/codaRuntime`，N5-B 起桌面只运行单个 Rust 宿主（进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），但仍集中在 `codaRuntime` 一个 crate，尚未按产品拆成可单独链接的 crate（3.3 第 2 条、7.6）；Bun 的 `apps/desktop/server` 只为 Android 保留。独立 App 见 7.6，Science 尚未立项。
+上图是目标形态。现状：只有 Coda Bot 一个 App；桌面上 Work、Harness 的后端已随 N1–N4 全部迁入 `crates/codaRuntime`，N5-B 起桌面只运行单个 Rust 宿主（进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），但仍集中在 `codaRuntime` 一个 crate，尚未按产品拆成可单独链接的 crate（3.3 第 2 条、7.6）；Bun 的 `apps/desktop/server` 只为 Android 保留。独立 App 见 7.6，Science 已完成 S0 立项（见 [`scienceDesign.md`](./scienceDesign.md)），尚未开始编码。
 
 ## 3. 模块与独立 App 规则
 
@@ -172,11 +172,11 @@ flowchart TB
 
 ### 4.5 Coda for Science
 
-- **现状**：尚未正式立项；已完成前期需求梳理（见 7.8）。
+- **现状**：已完成 S0 立项设计（详见 [`scienceDesign.md`](./scienceDesign.md)），尚未开始编码实现。
 - **目标**（D9）：
   - 作为家族产品单独立项开发，仅桌面，两种安装形态同 3.2。
-  - 产品形态以“强对话 + 本地知识库 + 论文独立工作区”为主，先做 MVP 原型再迭代（见 7.8）。
-  - 立项文档先确定目标用户与核心场景、一级界面、与 Coda Bot / Work / Harness 的边界、后端能力清单，再按 3.1–3.3 接入：前端包 `@coda/science`（签名 `kind: "science"`），后端为 Rust crate，能力按“工具化与 MCP”做成工具。
+  - 产品形态以“强对话（异构多模型圆桌） + 本地透明知识库 + 强制论文独立工作区”为主（不做无工作区支持，无工作区对话统一在 Coda Bot 进行；不做 IDE 功能），先做 S1 MVP 再迭代（见 7.8 与 [`scienceDesign.md`](./scienceDesign.md)）。
+  - 按 3.1–3.3 接入：前端包 `@coda/science`（签名 `kind: "science"`），后端为原生 Rust crate，能力按“工具化与 MCP”做成单一工具实现，在 Coda Bot 内经 `"science"` 折叠工具组按需展开。
   - 代码放在本仓库（D14）：前端包 `packages/science`，后端 crate `crates/codaScience`（Cargo 包 `coda-science`），沿用仓库统一版本与发布链路。
 
 ## 5. 代码归属
@@ -224,7 +224,7 @@ flowchart TB
 | M5 | Harness CLI 形态（codacli 终端程序）的统一分发与 npm 包 | 前置 B 完成；首次发布 npm 前经用户同意 | 各平台 `coda` 二进制随统一发布链路发布；npm 包可安装同一份二进制 |
 | M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | 见 7.6 |
 | M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | 线上 Web 只剩 Coda；见 7.7 |
-| S0 | Coda for Science 立项 | 用户确认立项范围 | 立项文档定稿，之后按其自身路线推进；见 7.8 |
+| S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 
@@ -419,21 +419,18 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 2. 核对 `webRelay.ts`、`apps/lite` 的云端素材中继与相关接口是否还有使用者，没有的随本阶段移除，并同步 `docs/cloudRuntime.md`、`AGENTS.md`“云端对象存储”。
 3. 这是生产变更：按 [`productionDeployment.md`](./productionDeployment.md) 的流程发布，执行时间须用户确认。
 
-### 7.8 S0：Coda for Science 立项规划
+### 7.8 S0：Coda for Science 立项摘要
 
-1. **定位与形态**：首期面向社科/文科及重度纯 API 科研用户，以**强对话 + 本地知识库 + 可选工作区**为主（优先深度讨论与结论一键入库，而非仅做全自动编码 Agent）。多模型协同须支持**异构多模型并行讨论与交叉表决**（避免单模型失真与同系模型同质化），并按场景分层选模（深度思辨与风险预判、轻量常规处理、工科与代码交付）。核心体验围绕系统提示词、功能完整度与长上下文管理建设。
-2. **首期 MVP（先出原型再迭代）**：
-   - **论文独立工作区**：一论文一工作区，复用宿主工程清单与占用机制。
-   - **文献入库**：Zotero 联动与 PDF（含 OCR）转 Markdown，沉淀到本地知识库。
-   - **强对话与知识流转**：异构多模型讨论/表决，支持讨论结果一键导出转存知识库。
-   - **科研绘图版本留痕**：图表独立版本管理，将历史图表与原始数据、绘图源码及依赖进度一一绑定。
-3. **后续迭代范围**：
-   - **文献与知识库**：文献检索、论文/书籍翻译管理、文献阅读辅助对话、本地轻量 RAG（含 Obsidian 等外部笔记联动）。
-   - **写作与溯源**：LaTeX 写作与编译、Git 版本管理。
-   - **科研工作流**：可视化研究流程（自定义「数据处理 → 文档撰写」链条，节点关联会话与产物并生成阶段简报）；课题组协同（如外部协作工具或飞书 CLI 接入；涉及多人协作时按 4.3 原则单列评估，不隐式突破本地工程边界）。
-   - **发表闭环**：成文 AI 审稿评定、投稿状态追踪（可结合高速浏览器自动化能力）。
-4. **宿主共用前置**：以下能力属共用底座，归入 Coda Bot 宿主同步补齐，不在 Science 重复实现——对话显式指定工作区、默认思考强度透明可控、消除长耗时请求偶发无回复问题、补齐纯对话场景的功能深度与高速浏览器自动化能力。
-5. **立项交付**：明确一级界面结构；划清与 Coda Bot 宿主（共用对话与多模型讨论）、Work（流程可视化与画布复用边界）、Harness（代码、Git 与终端）的职责切分；输出 `packages/science` 与 `crates/codaScience` 的能力清单、外部依赖边界（Zotero、OCR、LaTeX、本地 RAG 等）与 MCP 工具化方案（遵守 3.1 第 6 条与 3.3 Rust 优先）。
+完整立项边界、双形态对照、Coda Bot 嵌入机制、工作区布局、工具契约与 S1–S3 分期路线唯一以 [`scienceDesign.md`](./scienceDesign.md) 为准，摘要如下：
+
+1. **定位与硬边界（S-D1～S-D3）**：首期面向社科/文科及重度纯 API 科研用户，走**强对话 + 本地透明知识库 + 强制论文独立工作区**路线（**不做无工作区支持**，无工作区对话统一在 Coda Bot 进行；**不做任何代码编辑器或终端等 IDE 功能**，复杂代码交同目录 Coda Harness）。异构多模型协同采用**结构化圆桌研讨（并发盲答 → 交叉评议/表决 → 主持收束）与中途实时打断/`@席位` 插话**结合。
+2. **首期 MVP（S1）**：
+   - **强制论文独立工作区**：一论文一工作区，以本地可读 Markdown 原文为事实源、`rusqlite`（FTS5 + 向量 RRF）为可重建派生索引。
+   - **合规文献获取与入库（S-D4～S-D6）**：内置 `arXiv / bioRxiv / PubMed / OpenAlex` 公开 API 检索与追新工具（配合升级 `@coda/tool-web-search` 按次域名治理参数）；跨课题日常“bio推送 / 文献早报”在 Coda Bot 借力既有 `routine` 定时任务承接，课题定向检索、引文滚雪球与本地 Zotero 只读联动落在 Science；PDF（含扫描件与公式）首期直连网关 `/v1` 多模态模型分页转译为 Markdown。
+   - **强对话与知识流转**：圆桌结论与深度回复一键导出带会话与文献溯源的 Markdown 卡片至 `knowledge/`。
+   - **科研绘图版本留痕**：受审执行绘图脚本，锁定输入数据 SHA-256、脚本快照、环境指纹与产物，前端只展示渲染结果、只读源码 `diff` 与无损回滚。
+3. **双形态与 Coda Bot 嵌入（S-D7）**：模块态按 `Missing | Installed | Enabled` 三态门控，在 Coda Bot 内经 `"science"` 折叠工具组按需展开并由 `crates/codaScience` 100% 原生直调（不依赖前端后台挂载页面）；独立 App 剔除个人伴侣卡牌与社交插件，启动直入论文工作区选择页。
+4. **后续迭代（S2–S3）与宿主前置**：S2 推进期刊 RSS、双语翻译、可视滚雪球、Obsidian 联动、LaTeX 编译、Git 快照与研究流可视化；S3 推进成文 AI 同行评审、投稿追踪与 M6 独立 App 发布。对话显式工作区绑定、思考强度透明可控、长耗时流式保活与高速浏览器自动化归入 Coda Bot 宿主同步补齐。
 
 ## 8. 已定决策
 

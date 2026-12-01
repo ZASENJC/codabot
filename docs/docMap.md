@@ -34,6 +34,7 @@
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
 | 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
 | 产品系列、模块归属、一级入口、模块下载与删除、独立 App、自研内核 | [`docs/productFamily.md`](./productFamily.md) → [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除” → [`docs/moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块” | Coda Bot、Harness（含 CLI 形态）、Work、Science 的定位与代码归属、模块与独立 App 规则、Rust 优先、codacli 融合方式、旧标识冲突、M1–M7 与 S0 路线 |
+| Coda for Science（模块与独立 App、Coda Bot 嵌入、文献信源、圆桌讨论、绘图留痕） | [`docs/productFamily.md`](./productFamily.md) 第 3、4.5 节 → [`docs/scienceDesign.md`](./scienceDesign.md) → [`docs/developerWhitepaper.md`](./developerWhitepaper.md) | 双安装形态边界、`"science"` 折叠工具组与三态门控、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线 |
 | 客户端去 Bun 交接与多平台打包验证 | [`docs/bunFreeHandoff.md`](./bunFreeHandoff.md)（当前进度与交接，接手先读） → [`docs/bunFreeDesign.md`](./bunFreeDesign.md) → `AGENTS.md`“跨平台与桌面发布”“Bot 本体” | 桌面与 Android 单 Rust 宿主现状、多平台构建与真机验收边界、已知问题 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
 | 多语言 | [`packages/i18n/readme.md`](../packages/i18n/readme.md) | 只有用户明确要求时才做 |
@@ -61,5 +62,5 @@
 | --- | --- | --- |
 | **现行唯一规则** | 全仓总纲：`AGENTS.md`<br>客户端 Rust、契约与插件：`docs/developerWhitepaper.md`<br>三租户身份与网关：`docs/cloudSso.md`<br>产品系列归属：`docs/productFamily.md` 第 1–6 节<br>前端视觉：`docs/designSystem.md`<br>模型登记：`docs/modelRegistration.md`（及配套 `manualModelRegistration.md`、`videoChannelRegistration.md`） | 严格按规则执行；各目录 `readme.md` 只写局部入口并链接至唯一规范，不另立重复规则 |
 | **现状与操作说明** | `docs/projectMap.md`、`docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、`docs/corePluginBotArchitecture.md`、`docs/codaSsoGatewayUnifiedDesign.md`、`docs/productionDeployment.md`、`docs/cloudRuntime.md`、`docs/crossDeviceHandoff.md`、`docs/moduleBoundaries.md`、`docs/mediaCompatibilityLayer.md`、`docs/newApiIntegration.md`、各主目录与子包 `readme.md` | 描述当前源码与操作流程，与源码不符时以源码为准并实时更正 |
-| **规划与交接** | `docs/bunFreeHandoff.md`、`docs/bunFreeDesign.md`、`docs/musicDirectSourceDesign.md`、`docs/productFamily.md` 第 7–9 节 | 作为待做阶段与交接依据；与 `AGENTS.md`、白皮书或源码冲突时以现行规则和源码为准 |
+| **规划与交接** | `docs/bunFreeHandoff.md`、`docs/bunFreeDesign.md`、`docs/musicDirectSourceDesign.md`、`docs/scienceDesign.md`、`docs/productFamily.md` 第 7–9 节 | 作为待做阶段与交接依据；与 `AGENTS.md`、白皮书或源码冲突时以现行规则和源码为准 |
 | **历史归档** | `docs/versionCheckpoints.md`、`docs/archive/` | 只用来判断历史来龙去脉与回退位置，**绝不作为现行规则** |

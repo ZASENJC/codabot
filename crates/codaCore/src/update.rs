@@ -6,7 +6,10 @@ use base64::{
 };
 use ring::{digest, signature};
 use serde::{Deserialize, de::DeserializeOwned};
-use std::io::{self, Read};
+use std::{
+    collections::HashMap,
+    io::{self, Read},
+};
 #[path = "download.rs"]
 mod download;
 pub use download::{Feed, Prepared, archiveLimit, writePatch};
@@ -14,12 +17,13 @@ pub use download::{Feed, Prepared, archiveLimit, writePatch};
 mod layout;
 pub use layout::{
     Archive, Layout, Required, bunLayout, checkTree, deserializeOptionalLayout, infoPath,
-    inspectArchive, nativeLayout, required, topDir,
+    inspectArchive, inspectArchiveAnyApp, inspectArchiveForApp, nativeLayout, required, topDir,
 };
 
-const identifier: &str = "local.coda.desktop";
 const officialUrl: &str = "https://dl.codabot.app/desktop";
 const officialKeys: &str = include_str!("../../../apps/desktop/shell/updateKeys.json");
+const compiledAppProduct: Option<&str> = option_env!("CODA_APP_PRODUCT");
+const compiledAppIdentifier: Option<&str> = option_env!("CODA_APP_IDENTIFIER");
 
 #[derive(Debug)]
 pub enum Error {
@@ -49,6 +53,124 @@ impl From<io::Error> for Error {
     }
 }
 type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppTarget {
+    product: &'static str,
+    identifier: String,
+}
+
+fn defaultProductParts(product: &str) -> Result<(&'static str, &'static str)> {
+    match product {
+        "bot" => Ok(("bot", "local.coda.desktop")),
+        "work" => Ok(("work", "local.coda.work")),
+        "harness" => Ok(("harness", "local.coda.harness")),
+        "science" => Ok(("science", "local.coda.science")),
+        _ => Err(Error::Configuration("不支援的應用產品識別")),
+    }
+}
+
+fn validIdentifier(identifier: &str) -> bool {
+    !identifier.is_empty()
+        && identifier.len() <= 128
+        && identifier
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && identifier
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && !identifier.contains("..")
+        && identifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+impl AppTarget {
+    pub fn current() -> Result<Self> {
+        let product = compiledAppProduct
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("bot");
+        let (product, defaultIdentifier) = defaultProductParts(product)?;
+        let identifier = match compiledAppIdentifier {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if !validIdentifier(trimmed) {
+                    return Err(Error::Configuration("應用識別碼無效"));
+                }
+                trimmed
+            }
+            None => defaultIdentifier,
+        };
+        Ok(Self {
+            product,
+            identifier: identifier.to_owned(),
+        })
+    }
+
+    pub fn forProduct(product: &str) -> Result<Self> {
+        let (product, identifier) = defaultProductParts(product)?;
+        Ok(Self {
+            product,
+            identifier: identifier.to_owned(),
+        })
+    }
+
+    pub fn withIdentifier(product: &str, identifier: &str) -> Result<Self> {
+        let (product, _) = defaultProductParts(product)?;
+        let trimmed = identifier.trim();
+        if !validIdentifier(trimmed) {
+            return Err(Error::Configuration("應用識別碼無效"));
+        }
+        Ok(Self {
+            product,
+            identifier: trimmed.to_owned(),
+        })
+    }
+
+    pub fn fromIdentifier(identifier: &str) -> Result<Self> {
+        match identifier {
+            "local.coda.desktop" => Self::forProduct("bot"),
+            "local.coda.work" => Self::forProduct("work"),
+            "local.coda.harness" => Self::forProduct("harness"),
+            "local.coda.science" => Self::forProduct("science"),
+            _ => Err(Error::Configuration("未知的應用識別碼")),
+        }
+    }
+
+    pub fn product(&self) -> &'static str {
+        self.product
+    }
+
+    pub fn identifier(&self) -> &str {
+        &self.identifier
+    }
+
+    pub fn updatePrefix(&self, channel: &str, platform: &str, arch: &str) -> String {
+        if self.product == "bot" {
+            format!("{channel}-{platform}-{arch}-tauri-")
+        } else {
+            format!("{channel}-{}-{platform}-{arch}-tauri-", self.product)
+        }
+    }
+
+    pub fn topDir(&self, os: &str) -> &'static str {
+        match (self.product, os == "macos") {
+            ("bot", true) => "Coda Bot.app",
+            ("bot", false) => "CodaBot",
+            ("work", true) => "Coda for Work.app",
+            ("work", false) => "CodaForWork",
+            ("harness", true) => "Coda Harness.app",
+            ("harness", false) => "CodaHarness",
+            ("science", true) => "Coda for Science.app",
+            ("science", false) => "CodaForScience",
+            (_, true) => "Coda Bot.app",
+            (_, false) => "CodaBot",
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +315,9 @@ pub struct VerifiedRelease {
 }
 
 impl VerifiedRelease {
+    pub fn identifier(&self) -> &str {
+        &self.release.identifier
+    }
     pub fn version(&self) -> &str {
         &self.release.version
     }
@@ -244,19 +369,38 @@ pub fn verifyRelease(
     installedVersion: &str,
     localLayout: Option<Layout>,
 ) -> Result<VerifiedRelease> {
+    let app = AppTarget::current()?;
+    verifyReleaseForApp(
+        document,
+        signature,
+        channel,
+        installedVersion,
+        localLayout,
+        &app,
+    )
+}
+
+pub fn verifyReleaseForApp(
+    document: &[u8],
+    signature: &[u8],
+    channel: &str,
+    installedVersion: &str,
+    localLayout: Option<Layout>,
+    app: &AppTarget,
+) -> Result<VerifiedRelease> {
     let manifest: Manifest = json(document, 64 * 1024)?;
     let release: Release = signed(signature)?;
     let manifestLayout = Layout::parse(manifest.layoutVersion)?;
     let releaseLayout = Layout::parse(release.layoutVersion)?;
     let (platform, arch) = platformArch()?;
-    let prefix = format!("{channel}-{platform}-{arch}-tauri-");
+    let prefix = app.updatePrefix(channel, platform, arch);
     let archive = manifest.artifact.file;
     let current = version(installedVersion).ok_or(Error::Configuration("已安裝版本無效"))?;
     let target = version(&release.version).ok_or(Error::InvalidDocument("更新版本無效"))?;
     if !matches!(channel, "stable" | "canary")
         || manifest.schemaVersion != 1
-        || release.identifier != identifier
-        || manifest.identifier != identifier
+        || release.identifier != app.identifier()
+        || manifest.identifier != app.identifier()
         || release.channel != channel
         || manifest.channel != channel
         || release.platform != platform
@@ -310,7 +454,7 @@ fn verifyBytes(mut reader: impl Read, sha: &str, size: Option<u64>) -> Result<()
         }
         received += count as u64;
         if size.is_some_and(|size| received > size) {
-            return Err(Error::Conflict("工作台檔案過大"));
+            return Err(Error::Conflict("檔案大小超過簽名宣告"));
         }
         context.update(&buffer[..count]);
     }
@@ -326,36 +470,55 @@ fn verifyBytes(mut reader: impl Read, sha: &str, size: Option<u64>) -> Result<()
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Workbench {
-    kind: String,
-    version: String,
-    hostVersion: u32,
-    files: WorkbenchFiles,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModuleSpec<'a> {
+    pub kind: &'a str,
+    pub expectedHostVersion: u32,
+    pub jsName: &'a str,
+    pub cssName: &'a str,
+}
+
+impl<'a> ModuleSpec<'a> {
+    pub fn verify(&self, signature: &[u8], installedVersion: &str) -> Result<VerifiedModule> {
+        verifyModule(
+            signature,
+            self.kind,
+            self.expectedHostVersion,
+            installedVersion,
+            self.jsName,
+            self.cssName,
+        )
+    }
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkbenchFiles {
-    #[serde(rename = "workbench.js")]
-    js: WorkbenchFile,
-    #[serde(rename = "workbench.css")]
-    css: WorkbenchFile,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawModule {
+    kind: String,
+    version: String,
+    hostVersion: u32,
+    files: HashMap<String, ModuleFile>,
 }
-#[derive(Deserialize)]
-struct WorkbenchFile {
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleFile {
     size: u64,
     sha256: String,
 }
 
-pub struct VerifiedWorkbench {
+pub struct VerifiedModule {
+    kind: String,
     version: String,
     hostVersion: u32,
-    files: WorkbenchFiles,
+    js: ModuleFile,
+    css: ModuleFile,
 }
 
-impl VerifiedWorkbench {
+impl VerifiedModule {
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
     pub fn version(&self) -> &str {
         &self.version
     }
@@ -363,42 +526,113 @@ impl VerifiedWorkbench {
         self.hostVersion
     }
     pub fn jsSize(&self) -> u64 {
-        self.files.js.size
+        self.js.size
     }
     pub fn cssSize(&self) -> u64 {
-        self.files.css.size
+        self.css.size
     }
     pub fn jsSha256(&self) -> &str {
-        &self.files.js.sha256
+        &self.js.sha256
     }
     pub fn cssSha256(&self) -> &str {
-        &self.files.css.sha256
+        &self.css.sha256
     }
     /// 檢查兩個檔案都符合宣告後宿主才可切換 current.json。
     pub fn verifyFiles(&self, js: impl Read, css: impl Read) -> Result<()> {
-        verifyBytes(js, &self.files.js.sha256, Some(self.files.js.size))?;
-        verifyBytes(css, &self.files.css.sha256, Some(self.files.css.size))
+        verifyBytes(js, &self.js.sha256, Some(self.js.size))?;
+        verifyBytes(css, &self.css.sha256, Some(self.css.size))
+    }
+}
+
+fn validModuleFileName(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.contains(['/', '\\'])
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+pub fn verifyModule(
+    signature: &[u8],
+    kind: &str,
+    expectedHostVersion: u32,
+    installedVersion: &str,
+    jsName: &str,
+    cssName: &str,
+) -> Result<VerifiedModule> {
+    if !matches!(kind, "workbench" | "harness" | "science") {
+        return Err(Error::Configuration("不支援的模組類型"));
+    }
+    if expectedHostVersion == 0 {
+        return Err(Error::Configuration("模組宿主介面版本無效"));
+    }
+    if !validModuleFileName(jsName) || !validModuleFileName(cssName) || jsName == cssName {
+        return Err(Error::Configuration("模組檔案名稱規格無效"));
+    }
+    let bundle: RawModule = signed(signature)?;
+    let (Some(js), Some(css)) = (bundle.files.get(jsName), bundle.files.get(cssName)) else {
+        return Err(Error::Conflict("模組簽名缺少必要檔案條目"));
+    };
+    if bundle.kind != kind
+        || bundle.hostVersion != expectedHostVersion
+        || version(&bundle.version).is_none()
+        || bundle.version != installedVersion
+        || bundle.files.len() != 2
+        || !(1..=32 * 1024 * 1024).contains(&js.size)
+        || !(1..=8 * 1024 * 1024).contains(&css.size)
+        || !validSha(&js.sha256)
+        || !validSha(&css.sha256)
+    {
+        return Err(Error::Conflict("模組簽名與版本或檔案規格不符"));
+    }
+    Ok(VerifiedModule {
+        kind: bundle.kind,
+        version: bundle.version,
+        hostVersion: bundle.hostVersion,
+        js: js.clone(),
+        css: css.clone(),
+    })
+}
+
+pub struct VerifiedWorkbench(VerifiedModule);
+
+impl VerifiedWorkbench {
+    pub fn version(&self) -> &str {
+        self.0.version()
+    }
+    pub fn hostVersion(&self) -> u32 {
+        self.0.hostVersion()
+    }
+    pub fn jsSize(&self) -> u64 {
+        self.0.jsSize()
+    }
+    pub fn cssSize(&self) -> u64 {
+        self.0.cssSize()
+    }
+    pub fn jsSha256(&self) -> &str {
+        self.0.jsSha256()
+    }
+    pub fn cssSha256(&self) -> &str {
+        self.0.cssSha256()
+    }
+    /// 檢查兩個檔案都符合宣告後宿主才可切換 current.json。
+    pub fn verifyFiles(&self, js: impl Read, css: impl Read) -> Result<()> {
+        self.0.verifyFiles(js, css)
     }
 }
 
 pub fn verifyWorkbench(signature: &[u8], installedVersion: &str) -> Result<VerifiedWorkbench> {
-    let bundle: Workbench = signed(signature)?;
-    let files = bundle.files;
     // 与 @coda/contracts/desktop 的 workbenchHostVersion 同步，v4 移除了旧节点的 AI 接口。
-    if bundle.kind != "workbench"
-        || bundle.hostVersion != 4
-        || version(&bundle.version).is_none()
-        || bundle.version != installedVersion
-        || !(1..=32 * 1024 * 1024).contains(&files.js.size)
-        || !(1..=8 * 1024 * 1024).contains(&files.css.size)
-        || !validSha(&files.js.sha256)
-        || !validSha(&files.css.sha256)
-    {
-        return Err(Error::Conflict("工作台簽名與版本或檔案規格不符"));
-    }
-    Ok(VerifiedWorkbench {
-        version: bundle.version,
-        hostVersion: bundle.hostVersion,
-        files,
-    })
+    verifyModule(
+        signature,
+        "workbench",
+        4,
+        installedVersion,
+        "workbench.js",
+        "workbench.css",
+    )
+    .map(VerifiedWorkbench)
 }
