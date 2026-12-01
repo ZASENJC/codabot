@@ -1,0 +1,1181 @@
+<template>
+  <section class="centerStage" :class="{ leftCollapsed }">
+    <!-- 顶栏：展开左右栏、会话切换、新建会话、固定参考计数 -->
+    <header class="stageTopBar">
+      <div class="barLeft">
+        <button
+          v-if="leftCollapsed"
+          type="button"
+          class="barIconBtn"
+          aria-label="展开文献与知识栏"
+          title="展开左栏"
+          @click="emit('expandLeft')">
+          <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
+        </button>
+
+        <selectBox
+          v-if="sessions.length"
+          :modelValue="activeSessionId"
+          size="small"
+          class="sessionSelect"
+          placeholder="选择研讨会话"
+          ariaLabel="选择当前论文研讨会话"
+          :disabled="streaming"
+          @change="selectSession(String($event))">
+          <selectOption
+            v-for="sess in sessions"
+            :key="sess.sessionId"
+            :label="sess.title"
+            :value="sess.sessionId" />
+        </selectBox>
+
+        <actionButton variant="secondary" size="compact" compactTouch :disabled="streaming" @click="createNewSession">
+          <icon-message-plus :size="14" aria-hidden="true" />
+          <span>新建研讨</span>
+        </actionButton>
+      </div>
+
+      <div class="barRight">
+        <span class="pinnedCountPill" :class="{ active: pinnedRefs.length > 0 }">
+          <icon-pin :size="13" aria-hidden="true" />
+          <span class="tabularNums">固定参考 {{ pinnedRefs.length }}</span>
+        </span>
+
+        <button
+          v-if="rightCollapsed"
+          type="button"
+          class="barIconBtn"
+          aria-label="展开上下文检视抽屉"
+          title="展开右栏"
+          @click="emit('expandRight')">
+          <icon-layout-sidebar-right-expand :size="16" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+
+    <!-- 消息与圆桌研讨流 -->
+    <div ref="scrollViewportRef" class="streamViewport" role="log" aria-label="论文研讨消息流" :aria-busy="loadingHistory">
+      <div v-if="!messages.length && !loadingHistory" class="streamEmpty">
+        <div class="emptyBadge" aria-hidden="true"><icon-messages :size="28" stroke="1.4" /></div>
+        <h3 class="emptyHeading">在论文工作区中展开研讨</h3>
+        <p class="emptyText">
+          支持单模型深度精读、2–4 席位异构多模型圆桌（并发盲答 → 匿名互评表决 → 主持收束）及中途 @席位 定向插话。
+        </p>
+      </div>
+
+      <div v-else class="messagesColumn">
+        <div
+          v-for="msg in messages"
+          :key="msg.id"
+          class="messageItem"
+          :class="msg.role">
+          <!-- 用户消息 -->
+          <div v-if="msg.role === 'user'" class="userBubble">
+            <div v-if="msg.pinnedRefs?.length" class="msgPinnedTags">
+              <span v-for="r in msg.pinnedRefs" :key="`${r.kind}:${r.id}`" class="msgPinnedTag">
+                @{{ r.title }}
+              </span>
+            </div>
+            <div class="userText">{{ msg.content }}</div>
+          </div>
+
+          <!-- 单模型回复 -->
+          <div v-else-if="msg.role === 'assistant'" class="assistantCard">
+            <div class="assistantHead">
+              <div class="modelIdentity">
+                <modelIcon v-if="msg.modelId" :model="msg.modelId" :size="15" />
+                <span class="modelLabel">{{ msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : "学术助手") }}</span>
+                <span v-if="msg.thinkingLevel" class="thinkingBadge">思考:{{ thinkingLevelLabels[msg.thinkingLevel] }}</span>
+              </div>
+
+              <div class="msgActions">
+                <actionButton
+                  v-if="msg.content && !msg.streaming"
+                  variant="ghost"
+                  size="compact"
+                  compactTouch
+                  @click="copyContent(msg.content)">
+                  <icon-copy :size="13" aria-hidden="true" />
+                  <span>复制</span>
+                </actionButton>
+                <actionButton
+                  v-if="msg.content && !msg.streaming"
+                  variant="secondary"
+                  size="compact"
+                  compactTouch
+                  @click="openSaveCardModal({
+                    title: '研讨结论沉淀',
+                    content: msg.content,
+                    entryId: msg.entryId,
+                    seats: msg.modelId ? [{ roleName: '单模型研讨', modelId: msg.modelId, thinkingLevel: msg.thinkingLevel }] : undefined,
+                  })">
+                  <icon-bookmark-plus :size="13" aria-hidden="true" />
+                  <span>沉淀至知识库</span>
+                </actionButton>
+              </div>
+            </div>
+
+            <div v-if="msg.thinking" class="thinkingBlock">
+              <button
+                type="button"
+                class="thinkingToggle"
+                :aria-expanded="!(msg.thinkingCollapsed ?? true)"
+                @click="msg.thinkingCollapsed = !(msg.thinkingCollapsed ?? true)">
+                <component :is="(msg.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
+                <icon-atom :size="13" aria-hidden="true" />
+                <span>思考链</span>
+                <span v-if="msg.thinkingDuration !== undefined" class="tabularNums">{{ msg.thinkingDuration.toFixed(1) }}s</span>
+              </button>
+              <div v-if="!(msg.thinkingCollapsed ?? true)" class="thinkingBody">
+                <messageMarkdown :content="msg.thinking" :streaming="Boolean(msg.streaming && !msg.content)" :directory="directory" />
+              </div>
+            </div>
+
+            <!-- 工具调用状态行 -->
+            <div v-if="msg.tools?.length" class="toolCallsList">
+              <details v-for="tool in msg.tools" :key="tool.id" class="toolStatusRow" :data-status="tool.status">
+                <summary class="toolSummary">
+                  <icon-loader-2 v-if="tool.status === 'running'" :size="13" class="spin" aria-hidden="true" />
+                  <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
+                  <icon-tool v-else :size="13" aria-hidden="true" />
+                  <span class="toolName">{{ tool.name }}</span>
+                  <span class="toolState">{{ toolStateLabel(tool.status) }}</span>
+                </summary>
+                <div class="toolDetailBox">
+                  <pre v-if="tool.args !== undefined" class="toolPre">{{ formatToolPayload(tool.args) }}</pre>
+                  <pre v-if="tool.result !== undefined" class="toolPre">{{ formatToolPayload(tool.result) }}</pre>
+                </div>
+              </details>
+            </div>
+
+            <div v-if="msg.content" class="assistantBody">
+              <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
+            </div>
+            <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="streamingDots" role="status" aria-label="正在生成回复">
+              <span class="dot" /><span class="dot" /><span class="dot" />
+            </div>
+
+            <div v-if="msg.error" class="errorBlock" role="alert">{{ msg.error }}</div>
+            <div v-else-if="msg.cancelled" class="cancelledNote" role="status">已停止生成</div>
+          </div>
+
+          <!-- 异构圆桌回合 -->
+          <roundtableTurnView
+            v-else-if="msg.role === 'roundtable' && msg.roundtable"
+            :directory="directory"
+            :turn="msg.roundtable"
+            @mentionSeat="onMentionSeat"
+            @saveCard="openSaveCardModal" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 底部控制与输入区 -->
+    <composerBox
+      ref="composerRef"
+      :streaming="streaming"
+      :pinnedCount="pinnedRefs.length"
+      :lastRoundtableSeats="lastRoundtableSeats"
+      :canFollowUpLastRound="Boolean(lastRoundtableRound)"
+      @sendSingle="handleSendSingle"
+      @sendRoundtable="handleSendRoundtable"
+      @steer="handleSteer"
+      @followUp="handleFollowUp"
+      @stop="stopActiveStream" />
+
+    <!-- 沉淀至知识库标题确认弹窗 -->
+    <modalDialog v-model="saveCardOpen" width="420px" alignCenter>
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="brand"><icon-bookmark-plus aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">沉淀至知识库</span>
+        <span class="dialogSubtitle">将自动写入 knowledge/&lt;slug&gt;.md 并附带模型、表决与引用文献溯源</span>
+      </template>
+
+      <div class="saveCardForm">
+        <label class="fieldLabel" for="saveCardTitleInput">知识卡片标题</label>
+        <textInput
+          id="saveCardTitleInput"
+          v-model="saveCardDraft.title"
+          maxlength="100"
+          placeholder="输入结论卡片标题"
+          @keydown.enter.prevent="confirmSaveCard" />
+      </div>
+
+      <template #footer>
+        <actionButton variant="primary" size="medium" compactTouch :loading="savingCard" :disabled="!saveCardDraft.title.trim()" @click="confirmSaveCard">
+          确认入库
+        </actionButton>
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="savingCard" @click="saveCardOpen = false">
+          取消
+        </actionButton>
+      </template>
+    </modalDialog>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import {
+  IconAlertCircle,
+  IconAtom,
+  IconBookmarkPlus,
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+  IconLayoutSidebarLeftExpand,
+  IconLayoutSidebarRightExpand,
+  IconLoader2,
+  IconMessagePlus,
+  IconMessages,
+  IconPin,
+  IconTool,
+} from "@tabler/icons-vue";
+import { displayModelId } from "@coda/contracts/customModel";
+import { modelIcon } from "@coda/model-icons";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import {
+  scienceApi,
+  scienceErrorMessage,
+  type PinnedReference,
+  type RoundtableModeratorConfig,
+  type RoundtableSeatConfig,
+  type RoundtableSeatMeta,
+  type RoundtableSeatState,
+  type RoundtableTurnData,
+  type ScienceChatMessage,
+  type ScienceMarkdownItem,
+  type ScienceSessionSummary,
+  type ScienceToolCall,
+} from "../../api";
+import { useScienceHost } from "../../host";
+import { thinkingLevelLabels } from "../../presets";
+import composerBox from "./composerBox.vue";
+import roundtableTurnView from "./roundtableTurnView.vue";
+
+const {
+  availableModels,
+  toast,
+  components: { actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput },
+} = useScienceHost();
+
+const props = defineProps<{
+  directory: string;
+  pinnedRefs: readonly PinnedReference[];
+  leftCollapsed: boolean;
+  rightCollapsed: boolean;
+}>();
+
+const emit = defineEmits<{
+  expandLeft: [];
+  expandRight: [];
+  treeRefresh: [];
+  cardSaved: [item: ScienceMarkdownItem];
+}>();
+
+const sessions = ref<ScienceSessionSummary[]>([]);
+const activeSessionId = ref("");
+const messages = ref<ScienceChatMessage[]>([]);
+const loadingHistory = ref(false);
+const streaming = ref(false);
+const activeStreamKind = ref<"single" | "roundtable" | null>(null);
+const scrollViewportRef = ref<HTMLElement>();
+const composerRef = ref<InstanceType<typeof composerBox>>();
+
+let streamController: AbortController | undefined;
+let historyController: AbortController | undefined;
+let activeRoundId = "";
+
+const saveCardOpen = ref(false);
+const savingCard = ref(false);
+const saveCardDraft = reactive<{
+  title: string;
+  content: string;
+  entryId?: string;
+  seats?: RoundtableSeatMeta[];
+  voteSummary?: string;
+}>({ title: "", content: "" });
+
+const lastRoundtableRound = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const item = messages.value[i]!;
+    if (item.role === "roundtable" && item.roundtable) return item.roundtable;
+  }
+  return undefined;
+});
+
+const lastRoundtableSeats = computed(() =>
+  lastRoundtableRound.value?.seats.map(s => ({ seatId: s.seatId, roleName: s.roleName, modelId: s.modelId })),
+);
+
+watch(
+  () => props.directory,
+  dir => {
+    stopActiveStream();
+    sessions.value = [];
+    activeSessionId.value = "";
+    messages.value = [];
+    if (dir) void loadSessions();
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  streamController?.abort();
+  historyController?.abort();
+});
+
+function scrollToBottom() {
+  void nextTick(() => {
+    const el = scrollViewportRef.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
+
+function modelLabelFor(modelId: string): string {
+  return availableModels.value.find(m => m.id === modelId)?.label || displayModelId(modelId);
+}
+
+async function loadSessions() {
+  historyController?.abort();
+  historyController = new AbortController();
+  try {
+    const list = await scienceApi.listSessions(props.directory, historyController.signal);
+    sessions.value = list;
+    if (list.length) {
+      activeSessionId.value = list[0]!.sessionId;
+      await loadSessionHistory(activeSessionId.value);
+    }
+  } catch (error) {
+    if ((error as { name?: string })?.name === "AbortError") return;
+    toast.error(scienceErrorMessage(error, "读取研讨会话列表失败"));
+  }
+}
+
+async function loadSessionHistory(sessionId: string) {
+  if (!sessionId) return;
+  historyController?.abort();
+  historyController = new AbortController();
+  loadingHistory.value = true;
+  try {
+    const res = await scienceApi.getSessionHistory(props.directory, sessionId, historyController.signal);
+    messages.value = res.messages;
+    scrollToBottom();
+  } catch (error) {
+    if ((error as { name?: string })?.name === "AbortError") return;
+    toast.error(scienceErrorMessage(error, "读取会话记录失败"));
+  } finally {
+    loadingHistory.value = false;
+  }
+}
+
+async function selectSession(sessionId: string) {
+  if (streaming.value || !sessionId || sessionId === activeSessionId.value) return;
+  activeSessionId.value = sessionId;
+  await loadSessionHistory(sessionId);
+}
+
+async function createNewSession() {
+  if (streaming.value) return;
+  try {
+    const created = await scienceApi.createSession({ directory: props.directory });
+    sessions.value = [created, ...sessions.value];
+    activeSessionId.value = created.sessionId;
+    messages.value = [];
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "新建研讨会话失败"));
+  }
+}
+
+async function ensureActiveSession(mode: "single" | "roundtable"): Promise<string> {
+  if (activeSessionId.value) return activeSessionId.value;
+  const created = await scienceApi.createSession({ directory: props.directory, mode });
+  sessions.value = [created, ...sessions.value];
+  activeSessionId.value = created.sessionId;
+  return created.sessionId;
+}
+
+async function handleSendSingle(payload: { prompt: string; modelId: string; thinkingLevel: ThinkingLevel }) {
+  if (streaming.value) return;
+  let sessionId = "";
+  try {
+    sessionId = await ensureActiveSession("single");
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "初始化会话失败"));
+    return;
+  }
+
+  const userMsg: ScienceChatMessage = {
+    id: `u-${Date.now()}`,
+    role: "user",
+    content: payload.prompt,
+    pinnedRefs: props.pinnedRefs.length ? [...props.pinnedRefs] : undefined,
+    createdAt: new Date().toISOString(),
+  };
+  const assistantMsg = reactive<ScienceChatMessage>({
+    id: `a-${Date.now()}`,
+    role: "assistant",
+    content: "",
+    thinking: "",
+    thinkingCollapsed: false,
+    tools: [],
+    modelId: payload.modelId,
+    modelLabel: modelLabelFor(payload.modelId),
+    thinkingLevel: payload.thinkingLevel,
+    streaming: true,
+    createdAt: new Date().toISOString(),
+  });
+  messages.value.push(userMsg, assistantMsg);
+  scrollToBottom();
+
+  streamController?.abort();
+  streamController = new AbortController();
+  streaming.value = true;
+  activeStreamKind.value = "single";
+  const thinkingStarted = performance.now();
+
+  try {
+    const stream = scienceApi.streamChat(
+      {
+        directory: props.directory,
+        sessionId,
+        prompt: payload.prompt,
+        modelId: payload.modelId,
+        thinkingLevel: payload.thinkingLevel,
+        pinnedRefs: [...props.pinnedRefs],
+      },
+      streamController.signal,
+    );
+    for await (const event of stream) {
+      if (event.type === "session" && event.sessionId) {
+        activeSessionId.value = event.sessionId;
+      } else if (event.type === "entry") {
+        assistantMsg.entryId = event.entryId;
+      } else if (event.type === "thinking") {
+        assistantMsg.thinking = event.content ?? `${assistantMsg.thinking ?? ""}${event.delta ?? ""}`;
+        assistantMsg.thinkingDuration = (performance.now() - thinkingStarted) / 1000;
+        if (event.done) assistantMsg.thinkingCollapsed = true;
+      } else if (event.type === "text") {
+        assistantMsg.thinkingCollapsed = true;
+        assistantMsg.content = event.content ?? `${assistantMsg.content}${event.delta ?? ""}`;
+        scrollToBottom();
+      } else if (event.type === "tool") {
+        assistantMsg.tools ??= [];
+        const existing = assistantMsg.tools.find(t => t.id === event.tool.id);
+        if (existing) Object.assign(existing, event.tool);
+        else assistantMsg.tools.push(event.tool);
+        if (event.tool.status === "success") emit("treeRefresh");
+      } else if (event.type === "done") {
+        if (event.entryId) assistantMsg.entryId = event.entryId;
+        if (event.cancelled) assistantMsg.cancelled = true;
+      }
+    }
+  } catch (error) {
+    if ((error as { name?: string })?.name === "AbortError") {
+      assistantMsg.cancelled = true;
+    } else {
+      assistantMsg.error = scienceErrorMessage(error, "对话生成失败");
+    }
+  } finally {
+    assistantMsg.streaming = false;
+    assistantMsg.thinkingCollapsed = true;
+    streaming.value = false;
+    activeStreamKind.value = null;
+    emit("treeRefresh");
+  }
+}
+
+async function handleSendRoundtable(payload: {
+  prompt: string;
+  seats: RoundtableSeatConfig[];
+  moderator: RoundtableModeratorConfig;
+  enablePeerReview: boolean;
+}) {
+  if (streaming.value) return;
+  let sessionId = "";
+  try {
+    sessionId = await ensureActiveSession("roundtable");
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "初始化圆桌会话失败"));
+    return;
+  }
+
+  const userMsg: ScienceChatMessage = {
+    id: `u-${Date.now()}`,
+    role: "user",
+    content: payload.prompt,
+    pinnedRefs: props.pinnedRefs.length ? [...props.pinnedRefs] : undefined,
+    createdAt: new Date().toISOString(),
+  };
+
+  const turn = reactive<RoundtableTurnData>({
+    roundId: `round-${Date.now()}`,
+    status: "blind",
+    enablePeerReview: payload.enablePeerReview,
+    seats: payload.seats.map(s => ({
+      seatId: s.seatId,
+      roleName: s.roleName,
+      modelId: s.modelId,
+      modelLabel: modelLabelFor(s.modelId),
+      thinkingLevel: s.thinkingLevel,
+      status: "thinking",
+      thinking: "",
+      thinkingCollapsed: true,
+      content: "",
+    })),
+    moderator: {
+      modelId: payload.moderator.modelId,
+      modelLabel: modelLabelFor(payload.moderator.modelId),
+      thinkingLevel: payload.moderator.thinkingLevel,
+      status: "pending",
+      thinking: "",
+      thinkingCollapsed: true,
+      content: "",
+    },
+    steers: [],
+    followUps: [],
+  });
+
+  activeRoundId = turn.roundId;
+  messages.value.push(userMsg, {
+    id: `rt-${Date.now()}`,
+    role: "roundtable",
+    content: "",
+    roundtable: turn,
+    createdAt: new Date().toISOString(),
+  });
+  scrollToBottom();
+
+  streamController?.abort();
+  streamController = new AbortController();
+  streaming.value = true;
+  activeStreamKind.value = "roundtable";
+
+  try {
+    const stream = scienceApi.streamRoundtable(
+      {
+        directory: props.directory,
+        sessionId,
+        prompt: payload.prompt,
+        seats: payload.seats,
+        moderator: payload.moderator,
+        enablePeerReview: payload.enablePeerReview,
+        pinnedRefs: [...props.pinnedRefs],
+      },
+      streamController.signal,
+    );
+    for await (const event of stream) {
+      if (event.type === "session" && event.sessionId) {
+        activeSessionId.value = event.sessionId;
+      } else if (event.type === "roundStarted") {
+        turn.roundId = event.roundId;
+        activeRoundId = event.roundId;
+        if (event.entryId) turn.entryId = event.entryId;
+      } else if (event.type === "stageChanged") {
+        turn.status = event.stage;
+        if (event.stage === "synthesis") turn.moderator.status = "thinking";
+        scrollToBottom();
+      } else if (event.type === "seatStatus") {
+        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        if (seat) {
+          seat.status = event.status;
+          if (event.error) seat.error = event.error;
+        }
+      } else if (event.type === "seatThinking") {
+        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        if (seat) {
+          if (event.stage === "review") {
+            seat.reviewThinking = event.content ?? `${seat.reviewThinking ?? ""}${event.delta ?? ""}`;
+          } else {
+            seat.status = "thinking";
+            seat.thinking = event.content ?? `${seat.thinking}${event.delta ?? ""}`;
+          }
+        }
+      } else if (event.type === "seatText") {
+        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        if (seat) {
+          if (event.stage === "review") {
+            if (event.targetLabel) seat.reviewTargetLabel = event.targetLabel;
+            seat.reviewContent = event.content ?? `${seat.reviewContent ?? ""}${event.delta ?? ""}`;
+          } else {
+            seat.status = event.done ? "done" : "streaming";
+            seat.content = event.content ?? `${seat.content}${event.delta ?? ""}`;
+          }
+          scrollToBottom();
+        }
+      } else if (event.type === "seatVote") {
+        const seat = turn.seats.find(s => s.seatId === event.seatId);
+        if (seat) {
+          seat.vote = event.vote;
+          seat.voteReason = event.reason;
+        }
+      } else if (event.type === "moderatorThinking") {
+        turn.status = "synthesis";
+        turn.moderator.status = "thinking";
+        turn.moderator.thinking = event.content ?? `${turn.moderator.thinking}${event.delta ?? ""}`;
+      } else if (event.type === "moderatorText") {
+        turn.status = "synthesis";
+        turn.moderator.status = event.done ? "done" : "streaming";
+        turn.moderator.content = event.content ?? `${turn.moderator.content}${event.delta ?? ""}`;
+        scrollToBottom();
+      } else if (event.type === "moderatorStructured") {
+        turn.moderator.consensus = event.consensus;
+        turn.moderator.divergences = event.divergences;
+        turn.moderator.openQuestions = event.openQuestions;
+      } else if (event.type === "steerAccepted") {
+        if (!turn.steers.some(st => st.id === event.id)) {
+          turn.steers.push({
+            id: event.id,
+            content: event.content,
+            targetSeatId: event.targetSeatId,
+            targetSeatName: event.targetSeatName,
+            createdAt: event.createdAt ?? new Date().toISOString(),
+          });
+        }
+      } else if (event.type === "done") {
+        if (event.entryId) turn.entryId = event.entryId;
+        turn.status = event.cancelled ? "cancelled" : "done";
+        for (const s of turn.seats) {
+          if (s.status === "thinking" || s.status === "streaming") s.status = event.cancelled ? "cancelled" : "done";
+        }
+        if (turn.moderator.status === "thinking" || turn.moderator.status === "streaming") {
+          turn.moderator.status = event.cancelled ? "cancelled" : "done";
+        }
+      }
+    }
+    if (turn.status !== "cancelled" && turn.status !== "error") {
+      turn.status = "done";
+    }
+  } catch (error) {
+    if ((error as { name?: string })?.name === "AbortError") {
+      turn.status = "cancelled";
+    } else {
+      turn.status = "error";
+      turn.error = scienceErrorMessage(error, "圆桌研讨执行失败");
+    }
+  } finally {
+    streaming.value = false;
+    activeStreamKind.value = null;
+    scrollToBottom();
+  }
+}
+
+async function handleSteer(payload: { content: string; targetSeatId?: string; targetSeatName?: string }) {
+  if (!activeSessionId.value) return;
+  try {
+    const res = await scienceApi.steerRoundtable({
+      directory: props.directory,
+      sessionId: activeSessionId.value,
+      roundId: activeRoundId || undefined,
+      content: payload.content,
+      targetSeatId: payload.targetSeatId,
+      targetSeatName: payload.targetSeatName,
+    });
+    if (lastRoundtableRound.value && activeStreamKind.value === "roundtable") {
+      lastRoundtableRound.value.steers.push({
+        id: res.id || `steer-${Date.now()}`,
+        content: payload.content,
+        targetSeatId: payload.targetSeatId,
+        targetSeatName: payload.targetSeatName,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    toast.success(payload.targetSeatName ? `已向 @${payload.targetSeatName} 发送定向插话` : "已发送全局插话");
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "发送插话失败"));
+  }
+}
+
+async function handleFollowUp(payload: { prompt: string; targetSeatId: string; targetSeatName: string }) {
+  const turn = lastRoundtableRound.value;
+  if (!turn || !activeSessionId.value || streaming.value) return;
+  const seat = turn.seats.find(s => s.seatId === payload.targetSeatId) ?? turn.seats[0];
+  if (!seat) return;
+
+  const fu = reactive({
+    id: `fu-${Date.now()}`,
+    prompt: payload.prompt,
+    targetSeatId: payload.targetSeatId,
+    targetSeatName: payload.targetSeatName,
+    modelId: seat.modelId,
+    thinkingLevel: seat.thinkingLevel,
+    status: "streaming" as "streaming" | "done" | "error" | "cancelled",
+    thinking: "",
+    content: "",
+    createdAt: new Date().toISOString(),
+  });
+  turn.followUps.push(fu);
+  scrollToBottom();
+
+  streamController?.abort();
+  streamController = new AbortController();
+  streaming.value = true;
+  activeStreamKind.value = "roundtable";
+
+  try {
+    const stream = scienceApi.streamRoundtableFollowUp(
+      {
+        directory: props.directory,
+        sessionId: activeSessionId.value,
+        roundId: turn.roundId,
+        targetSeatId: payload.targetSeatId,
+        targetSeatName: payload.targetSeatName,
+        prompt: payload.prompt,
+        pinnedRefs: [...props.pinnedRefs],
+      },
+      streamController.signal,
+    );
+    for await (const event of stream) {
+      if (event.type === "followUpThinking" || event.type === "seatThinking") {
+        fu.thinking = event.content ?? `${fu.thinking}${event.delta ?? ""}`;
+      } else if (event.type === "followUpText" || event.type === "seatText") {
+        fu.content = event.content ?? `${fu.content}${event.delta ?? ""}`;
+        scrollToBottom();
+      } else if (event.type === "done") {
+        fu.status = event.cancelled ? "cancelled" : "done";
+      }
+    }
+    if (fu.status === "streaming") fu.status = "done";
+  } catch (error) {
+    if ((error as { name?: string })?.name === "AbortError") fu.status = "cancelled";
+    else {
+      fu.status = "error";
+      toast.error(scienceErrorMessage(error, "席位续答失败"));
+    }
+  } finally {
+    streaming.value = false;
+    activeStreamKind.value = null;
+  }
+}
+
+function stopActiveStream() {
+  if (!streaming.value) return;
+  const kind = activeStreamKind.value;
+  streamController?.abort();
+  if (activeSessionId.value) {
+    if (kind === "roundtable") {
+      void scienceApi.stopRoundtable(props.directory, activeSessionId.value, activeRoundId || undefined).catch(() => {});
+    } else {
+      void scienceApi.stopChat(props.directory, activeSessionId.value).catch(() => {});
+    }
+  }
+}
+
+function onMentionSeat(seat: RoundtableSeatState) {
+  composerRef.value?.fillSeatMention(seat.roleName);
+}
+
+function openSaveCardModal(payload: {
+  title: string;
+  content: string;
+  entryId?: string;
+  seats?: RoundtableSeatMeta[];
+  voteSummary?: string;
+}) {
+  saveCardDraft.title = payload.title;
+  saveCardDraft.content = payload.content;
+  saveCardDraft.entryId = payload.entryId;
+  saveCardDraft.seats = payload.seats;
+  saveCardDraft.voteSummary = payload.voteSummary;
+  saveCardOpen.value = true;
+}
+
+async function confirmSaveCard() {
+  if (!saveCardDraft.title.trim() || savingCard.value) return;
+  savingCard.value = true;
+  try {
+    const paperSlugs = props.pinnedRefs
+      .filter(item => item.kind === "paper")
+      .map(item => item.slug || item.id);
+    const res = await scienceApi.saveKnowledgeCard({
+      directory: props.directory,
+      title: saveCardDraft.title.trim(),
+      content: saveCardDraft.content,
+      sessionId: activeSessionId.value || undefined,
+      entryId: saveCardDraft.entryId,
+      seats: saveCardDraft.seats,
+      voteSummary: saveCardDraft.voteSummary,
+      paperSlugs: paperSlugs.length ? paperSlugs : undefined,
+    });
+    saveCardOpen.value = false;
+    toast.success(`已沉淀知识卡「${res.item.title}」`);
+    emit("treeRefresh");
+    emit("cardSaved", res.item);
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "沉淀知识卡失败"));
+  } finally {
+    savingCard.value = false;
+  }
+}
+
+async function copyContent(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success("已复制");
+  } catch {
+    toast.error("复制失败");
+  }
+}
+
+function toolStateLabel(status: ScienceToolCall["status"]): string {
+  if (status === "running") return "运行中";
+  if (status === "success") return "已完成";
+  if (status === "interrupted") return "已中断";
+  return "失败";
+}
+
+function formatToolPayload(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+defineExpose({
+  isStreaming: () => streaming.value,
+  stopStream: stopActiveStream,
+});
+</script>
+
+<style scoped lang="scss">
+.centerStage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  background: var(--uiBgCanvas);
+  color: var(--uiTextPrimary);
+
+  &.leftCollapsed {
+    :deep(.composerDock) {
+      padding-left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--modeSwitchWidth, 56px) + var(--uiSpace16));
+
+      @media (max-width: 640px) {
+        padding-left: var(--uiSpace16);
+        padding-bottom: calc(var(--uiSpace64) + var(--uiSpace16));
+      }
+    }
+  }
+
+  .stageTopBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    flex-shrink: 0;
+    height: 48px;
+    padding: 0 var(--uiSpace12);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
+
+    .barLeft,
+    .barRight {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+      min-width: 0;
+    }
+
+    .sessionSelect {
+      width: clamp(140px, 22vw, 240px);
+    }
+
+    .barIconBtn {
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      cursor: pointer;
+
+      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    }
+
+    .pinnedCountPill {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 24px;
+      padding: 0 var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+
+      &.active {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+        font-weight: 500;
+      }
+    }
+  }
+
+  .streamViewport {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--uiSpace16);
+  }
+
+  .streamEmpty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 60%;
+    padding: var(--uiSpace32) var(--uiSpace16);
+    text-align: center;
+
+    .emptyBadge {
+      display: grid;
+      place-items: center;
+      width: 56px;
+      height: 56px;
+      margin-bottom: var(--uiSpace12);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+    }
+
+    .emptyHeading {
+      margin: 0 0 var(--uiSpace6);
+      font-size: var(--uiFontTitleSm);
+      font-weight: 600;
+    }
+
+    .emptyText {
+      max-width: 480px;
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+    }
+  }
+
+  .messagesColumn {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    width: min(100%, 960px);
+    margin: 0 auto;
+
+    .messageItem {
+      display: flex;
+      flex-direction: column;
+
+      &.user {
+        align-items: flex-end;
+      }
+
+      .userBubble {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace6);
+        max-width: 82%;
+        padding: var(--uiSpace8) var(--uiSpace12);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillDefault);
+
+        .msgPinnedTags {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--uiSpace4);
+
+          .msgPinnedTag {
+            padding: 0 var(--uiSpace6);
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBgElevated);
+            color: var(--uiBrandText);
+            font-size: var(--uiFontCaption);
+          }
+        }
+
+        .userText {
+          font-size: var(--uiFontBody);
+          line-height: var(--uiLineBody);
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+      }
+
+      .assistantCard {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace8);
+        width: 100%;
+        padding: var(--uiSpace12) var(--uiSpace16);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiBgSurface);
+
+        .assistantHead {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: var(--uiSpace8);
+
+          .modelIdentity {
+            display: inline-flex;
+            align-items: center;
+            gap: var(--uiSpace6);
+
+            .modelLabel {
+              font-size: var(--uiFontBodySm);
+              font-weight: 600;
+            }
+
+            .thinkingBadge {
+              padding: 0 var(--uiSpace6);
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiFillSubtle);
+              color: var(--uiTextTertiary);
+              font-size: var(--uiFontCaption);
+            }
+          }
+
+          .msgActions {
+            display: inline-flex;
+            align-items: center;
+            gap: var(--uiSpace4);
+          }
+        }
+
+        .thinkingBlock {
+          padding: var(--uiSpace6) var(--uiSpace8);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+
+          .thinkingToggle {
+            display: inline-flex;
+            align-items: center;
+            gap: var(--uiSpace4);
+            padding: 0;
+            border: 0;
+            background: transparent;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            cursor: pointer;
+          }
+
+          .thinkingBody {
+            margin-top: var(--uiSpace6);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
+          }
+        }
+
+        .toolCallsList {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+
+          .toolStatusRow {
+            padding: var(--uiSpace4) var(--uiSpace8);
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiFillSubtle);
+            font-size: var(--uiFontLabel);
+
+            .toolSummary {
+              display: flex;
+              align-items: center;
+              gap: var(--uiSpace6);
+              cursor: pointer;
+              color: var(--uiTextSecondary);
+
+              .toolName { font-weight: 600; color: var(--uiTextPrimary); }
+              .toolState { margin-left: auto; font-size: var(--uiFontCaption); }
+              .errIcon { color: var(--uiDangerIcon); }
+            }
+
+            .toolDetailBox {
+              display: flex;
+              flex-direction: column;
+              gap: var(--uiSpace4);
+              margin-top: var(--uiSpace6);
+
+              .toolPre {
+                margin: 0;
+                max-height: 160px;
+                overflow: auto;
+                padding: var(--uiSpace6);
+                border-radius: var(--uiRadiusSm);
+                background: var(--uiBgCanvas);
+                font-family: var(--uiFontMono);
+                font-size: var(--uiFontCaption);
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+              }
+            }
+          }
+        }
+
+        .assistantBody {
+          font-size: var(--uiFontBody);
+          line-height: var(--uiLineBody);
+        }
+
+        .streamingDots {
+          display: inline-flex;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace6) 0;
+
+          .dot {
+            width: 5px;
+            height: 5px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiTextSecondary);
+            animation: sciencePulse 1.2s ease-in-out infinite;
+            &:nth-child(2) { animation-delay: 0.2s; }
+            &:nth-child(3) { animation-delay: 0.4s; }
+          }
+        }
+
+        .errorBlock {
+          padding: var(--uiSpace6) var(--uiSpace12);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiDangerTint);
+          color: var(--uiDangerText);
+          font-size: var(--uiFontLabel);
+        }
+
+        .cancelledNote {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontLabel);
+        }
+      }
+    }
+  }
+}
+
+.saveCardForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+  text-align: left;
+
+  .fieldLabel {
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+  }
+}
+
+.tabularNums { font-variant-numeric: tabular-nums; }
+
+.spin { animation: scienceSpin 1s linear infinite; }
+@keyframes scienceSpin { to { transform: rotate(360deg); } }
+@keyframes sciencePulse {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin, .streamingDots .dot { animation: none; }
+}
+</style>
