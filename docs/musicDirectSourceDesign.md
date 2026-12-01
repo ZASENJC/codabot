@@ -63,7 +63,7 @@
 
 ### 2.2 现有模型网关 `apps/gateway` 与生产环境边界
 
-- `apps/gateway/src/app.ts` 对**全部路径**全局强制执行：安全头（HSTS/CSP/no-store）→ Host/Origin 校验 → IP 限流 → `authenticateRequest`（仅接受 `aud="codaGateway"` + `coda.gateway` scope 的 SSO 访问令牌并实时查库核验）→ 每用户 16 并发槽位。不存在任何免鉴权路由（见 `docs/gatewaySecurity.md`）。
+- `apps/gateway/src/app.ts` 对**全部路径**全局强制执行：安全头（HSTS/CSP/no-store）→ Host/Origin 校验 → IP 限流 → `authenticateRequest`（仅接受 `aud="codaGateway"` + `coda.gateway` scope 的 SSO 访问令牌并实时查库核验）→ 每用户 16 并发槽位。不存在任何免鉴权路由（见 `docs/archive/gatewaySecurity.md`）。
 - 生产机 `生产机` 上，`gateway.codabot.app` 经 Cloudflare 代理并开启浏览器完整性检查（`docs/productionDeployment.md` 已记录非浏览器 HTTP 客户端会被 Cloudflare 以 1010 拒绝）；同时网关以蓝绿双槽容器运行（`<内网地址>` / `.21`），容器间无共享业务磁盘。
 - `apps/gateway/dockerfile` 基于 `oven/bun:1.4.4` 精简镜像，未安装 `ffmpeg`/`ffprobe`。
 - `apps/gateway` 以最小权限 PostgreSQL 角色 `codaGateway` 连接数据库，启动时通过 `assertLeastPrivilege` 校验不得读取 `ssoConfig` 与 SSO 私密列；新增持久化表须通过 SSO 编号迁移建表并在同一迁移中精确授列级权限。
@@ -123,7 +123,7 @@
 
 | 方案 | 结论 | 原因 |
 | --- | --- | --- |
-| **A. 网关私有 R2/S3 桶 + 服务端短时 SigV4 预签名 GET URL（推荐）** | **采用** | 1) 与 上游站点 `music-aitreez-source-audio` 同构，已验证与 SunoAPI/RedpandaAI/KIE/TTAPI 兼容且零出站流量费；2) R2 S3 域名不经过 Cloudflare 1010 浏览器检查；3) 网关零免鉴权入口，完全保持 `docs/gatewaySecurity.md` 防线；4) 蓝绿双槽完全无状态，切槽不中断在途任务拉取；5) 预签名 URL 永不暴露给客户端或写入日志。 |
+| **A. 网关私有 R2/S3 桶 + 服务端短时 SigV4 预签名 GET URL（推荐）** | **采用** | 1) 与 上游站点 `music-aitreez-source-audio` 同构，已验证与 SunoAPI/RedpandaAI/KIE/TTAPI 兼容且零出站流量费；2) R2 S3 域名不经过 Cloudflare 1010 浏览器检查；3) 网关零免鉴权入口，完全保持 `docs/archive/gatewaySecurity.md` 防线；4) 蓝绿双槽完全无状态，切槽不中断在途任务拉取；5) 预签名 URL 永不暴露给客户端或写入日志。 |
 | B. 网关本地磁盘 + `gateway.codabot.app` 签名免鉴权下载路由 | 淘汰 | 1) 打破 `gateway.codabot.app` 全局先鉴权再路由的安全底线；2) `codabot.app` 开启了 Cloudflare 浏览器完整性检查（1010），会拦截上游非浏览器拉取；3) `生产机` 蓝绿槽无共享盘，切槽会令在途任务 404。 |
 | C. 提交 `POST /v1/music/tasks` 时直接用 multipart/base64 内联上传音频 | 淘汰 | 1) 混搭 2 份（40 MiB）/参考创作 4 份（80 MiB）超出 JSON 限额且 base64 膨胀 33%；2) 违反「上传与付费提交分离」原则（上传超时难以区分是否触发付费提交，且重调参数/换模型被迫重复上传）；3) 服务端最终仍需写入对象存储才能产出 `audio_url`，不如独立上传接口清晰。 |
 | D. 复用或冒充伙伴上传 `/api/partner/coda/v1/source-uploads` | 禁止 | 违反 `AGENTS.md` 硬性约束；且 `coda` 租户 `sk-` 与站点 `coda.models` 会话在上游本身即被拒绝。 |
@@ -203,16 +203,16 @@ sources: z.object({ min: z.number().int().nonnegative(), max: z.number().int().n
 
 #### 3.4.4 音乐任务提交扩展：`POST /v1/music/tasks`
 - `musicTaskBodySchema` 新增可选字段（与 `source_upload(s)` / `source_artifact(s)` 严格互斥，后者继续一律拒绝）：
-  - `direct_source?: { source_id: string }`（单来源操作：`cover`、`extend`、`replace_section`、`add_vocals`、`add_instrumental`、`vocal_separation`、`stem_separation`、`stem_extract`）；
-  - `direct_sources?: { source_id: string }[]`（多来源操作：`mashup` 恰好 2 个、`inspire` 1–4 个）。
+  - `direct_source?: { source_id: string }`（单来源操作：`cover`、`extend`、`replace_section`、`add_vocals`、`add_instrumental`、`vocal_separation`、`stem_separation`、`stem_extract`，以及 SunoAPI `-3` `generate` 简单模式单来源）；
+  - `direct_sources?: { source_id: string }[]`（多来源操作：`mashup` 恰好 2 个、`inspire` 1–4 个、SunoAPI `-3` `generate` 简单模式 1–5 个，上限 5 个）。
   - 仍然**禁止客户端传入 `audio_url` / `audio_urls`**（防止客户端把网关当开放代理或向外部传入未审计 URL）。
 - **预扣前校验顺序（关键：零误扣保障）**：
   1. 校验请求体 schema、`direct_source(s)` 与操作/模型能力的匹配（调用 `validateMusicBodyAgainstCapabilities` 将 `direct_source(s)` 还原为 `sources: [{ kind: "upload", uploadId: source_id }]` 复用同一套 `@coda/music` 规则，并额外核对 `cap.sources.upload === true`）；
-  2. 在 `musicDirectSources` 事务行锁内一次性校验全部 `source_id`：必须属于当前 `(claims.sub, claims.tenant)`、`state === 'ready'`、`expiresAt > now()`，符合当前操作大小/时长上限（例如 KIE/SunoAPI 翻唱续写 ≤ 8 分钟、分轨 ≤ 20 MiB），并原子延长 `leaseUntil = GREATEST(leaseUntil, now() + leaseTtl)`（默认 24 小时，防止在途任务拉取前对象被清理）；任何一项不满足立即经 `rejectBeforeDispatch` 返回 `400 source_unavailable`（附 `X-Partner-No-Charge: true`），不预扣；
+  2. 在 `musicDirectSources` 事务行锁内一次性校验全部 `source_id`：必须属于当前 `(claims.sub, claims.tenant)`、`state === 'ready'`、`expiresAt > now()`，符合当前操作大小/时长上限（`cover`/`extend` 强制 ≤ 480 秒即 8 分钟，其余 ≤ 600 秒，超出返 `400 audio_too_long`），并原子延长 `leaseUntil = GREATEST(leaseUntil, now() + leaseTtl)`（默认 24 小时，防止在途任务拉取前对象被清理）；任何一项不满足立即经 `rejectBeforeDispatch` 返回 400（附 `X-Partner-No-Charge: true`），不预扣；
   3. 用含稳定 `direct_source(s)` 的原始请求体计算 `requestHash`（不含动态预签名 URL，确保 `requestId` 幂等重试稳定命中）；
   4. 调用 `precheckEndpoint`（补齐音乐端点预检）与 `billing.holdForRequest` 预扣；
   5. 派发前即时为每个 `objectKey` 生成短时 SigV4 预签名 GET URL，并本地校验 URL 合法性（HTTPS、端口 443、公网 DNS、≤ 2048 字符、无空白/userinfo）；
-  6. 构造 `upstreamBody`：剔除 `direct_source` / `direct_sources`，写入 `audio_url`（单来源）或 `audio_urls`（多来源）发往上游 `POST /music/v1/tasks`；
+  6. 构造 `upstreamBody`：剔除 `direct_source` / `direct_sources`，写入 `audio_url`（单来源）或 `audio_urls`（多来源）发往上游 `POST /music/v1/tasks`；同步返回文本结果的操作（`boost_style`、`lyrics`）经 `extractMusicTextResult` 直接落盘收据并在提交、幂等重复提交及查询时直返结果；
   7. `sealedTask`、`usage.telemetry` 与错误日志中**严禁保存预签名 URL**（只可记录脱敏的 `sourceIds` 供排查）。
 
 ### 3.5 数据库迁移与最小权限角色

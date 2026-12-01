@@ -47,7 +47,7 @@ bun install
 
 ### 桌面开发
 
-首次开发或修改插件后，执行 `bun run dev:plugins`。从仓库根目录执行 `bun run dev` 打开 Tauri 窗口。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`。Rust 宿主监管从源码运行的 Bun sidecar，Vite 提供前端热更新。
+首次开发或修改插件后，执行 `bun run dev:plugins`。从仓库根目录执行 `bun run dev` 打开 Tauri 窗口。`bun run dev`、`bun run dev:server` 和 `bun run dev:desktop` 共用 `apps/desktop/shell/scripts/dev.ts`：单 Rust 宿主从源码 `cargo run` 启动（不再携带 Bun sidecar），Vite 提供前端热更新。
 
 安装 Rust 工具链与平台依赖。Windows x64 需要 MSVC C++ 工具与 WebView2；macOS arm64 需要 Xcode 工具；Linux x64 需要 GTK 与 WebKitGTK 4.1。插件中的音频 WASM 需要 `wasm32-unknown-unknown` 和 wasm-bindgen-cli 0.2.105。账号服务与发布包的 Origin 配置见[开发指南](./docs/development.md)。
 
@@ -57,29 +57,30 @@ bun install
 
 | 改动范围 | 主要入口 |
 | --- | --- |
-| 页面、画布、设置与前端状态 | `apps/desktop/web/src/` |
-| HTTP 接口、Agent 运行时与服务端工具 | `apps/desktop/server/src/` |
-| 桌面宿主、原生交互、安装与更新 | `apps/desktop/shell/` |
+| 页面、画布、设置与前端状态 | `apps/desktop/web/src/`、`packages/workbench/` |
+| 桌面原生路由、Agent 回合、插件宿主与 MCP | `crates/codaRuntime/`、`crates/codaCore/`、`crates/codaHost/`、`crates/codaPluginHost/`、`crates/codaKernel/` |
+| 桌面外壳、窗口、安装与更新 | `apps/desktop/shell/` |
+| Android 本机后端兼容实现 | `apps/desktop/mobile/`、`apps/desktop/server/src/` |
 | 画布节点 | `packages/nodes/`、[节点脚手架](./packages/nodeScaffold/readme.md) |
 | 文档页文件扩展 | `packages/ext/`、[扩展脚手架](./packages/extScaffold/readme.md) |
 | 团队 | `packages/teams/`、[团队脚手架](./packages/teamScaffold/readme.md) |
-| Agent 工具及其交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
+| Agent 工具（桌面 v2 + Android v1）及交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
 | 内部站点模型协议与技能 | `packages/providers/src/`、`packages/skills/` |
 
-修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。开发窗口读取 `build/` 下的构建产物。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
+修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。开发窗口读取 `build/` 下的构建产物（桌面工具取自 `build/toolsV2/`，节点与扩展取自 `build/{nodes,ext}/`）。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
 
-`bun run build:tools`、`build:nodes`、`build:ext`、`build:teams` 只构建到 `build/`，不同步到 `data/`；前三者会先清空对应子目录。不要把生产构建当作开发插件同步。插件清单规则、宿主登记与验证清单见 [插件清单与运行规范](./docs/pluginSpecification.md)。
+`bun run build:tools`（同时产出 `build/toolsV2/` 与 `build/tools/`）、`build:nodes`、`build:ext`、`build:teams` 只构建到 `build/`，不同步到 `data/`；前三者会先清空对应子目录。不要把生产构建当作开发插件同步。Rust 模块边界、契约重生成、插件清单规则与宿主登记见 [开发者规则与架构白皮书](./docs/developerWhitepaper.md)。
 
 ## 数据与工作区边界
 
-- 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{tools,nodes,ext,agents,modules}/`，MCP 与技能从源码加载。
+- 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{toolsV2,tools,nodes,ext,agents}/`，MCP 与技能从源码加载。
 - 前端工作区文件操作统一复用 `apps/desktop/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`，不要重复封装 Axios 或拼接文件接口。文件 `path`、`target` 使用工作区内相对路径，目录参数使用绝对路径。
 - 防抖、保存队列或跨 `await` 的多步操作先获取目录字符串快照，再使用固定目录实例，避免切换项目后写错目录。`readJson<T>` 不校验业务结构，调用方仍须检查文件标记与内容。
 - 全局设置继续使用设置接口及 `u.conf`，不重复创建配置实例；未经需求不要把完整覆盖保存改成部分合并。项目列表由 Pinia 持久化，移除列表项不等于删除工作区文件。写入失败必须向调用方反馈，不能吞掉异常后返回成功。
 
 ## 保持修改集中
 
-开始前先阅读 [AGENTS.md](./AGENTS.md)：命名、Vue 组件、Server 接口、模块边界与文件操作的硬性约定都以它为准，这里不再重复。贡献时额外注意：
+开始前先按 [文档地图](./docs/docMap.md) 阅读 [AGENTS.md](./AGENTS.md) 与目标目录 `readme.md`：命名、Vue 组件、模块边界与文件操作的硬性约定都以 `AGENTS.md` 为准；完成修改后必须在同一次提交中同步更新相关文档并清理过期描述。贡献时额外注意：
 
 - 一次 PR 解决一个明确问题，避免夹带无关重构、格式化或依赖升级；修复共享逻辑中的根因，优先复用已有工具、Store 和依赖。
 - 只实现已经讨论清楚的范围，不擅自添加占位内容或扩展功能；有意的简化用 `ACT:` 注释写清上限与升级方向。

@@ -1,6 +1,6 @@
 # Coda 产品系列与模块架构
 
-> 状态（2026-12-01，第三版：D8–D15 已定）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
+> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 补充 S0 规划）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
 
 ## 1. 产品系列
 
@@ -92,11 +92,11 @@ flowchart TB
 
 ### 3.3 Rust 优先（D13）
 
-1. 客户端各产品的后端与内核尽量用原生 Rust 实现。新产品（Science）与新增能力的后端直接写在 Rust crate 里；只有对应职责尚未迁出 Bun 时才修改 `apps/desktop/server`，且不扩大 Bun 的职责。已有 Bun 代码按 [`clientRefactorMap.md`](./clientRefactorMap.md) 的 N1–N5 迁入 Rust。
+1. 客户端各产品的后端与内核尽量用原生 Rust 实现。新产品（Science）与新增能力的后端直接写在 Rust crate 里；只有对应职责尚未迁出 Bun 时才修改 `apps/desktop/server`，且不扩大 Bun 的职责。已有 Bun 代码按 [`bunFreeDesign.md`](./bunFreeDesign.md)（早期背景见 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md)）的 N1–N5 迁入 Rust。
 2. 产品后端拆成可单独链接的 Rust crate（目录命名按 `AGENTS.md`，如 `crates/codaWork`），这是独立 App 只链接本产品后端的前提。现在放在 `codaRuntime` 里的 Work、Harness 路由在 7.6 拆出。
-3. 例外沿用 `clientRefactorMap.md` 第 1 节的方案 B：宿主无关的纯逻辑 TS（`packages/bot` 的提示词与 `reviewToolCall()`、插件与模块逻辑）在 `codaPluginHost` 的 QuickJS 中运行，保持一份实现；界面仍是 Vue。
+3. 例外沿用 `archive/clientRefactorMap.md` 第 1 节的方案 B：宿主无关的纯逻辑 TS（`packages/bot` 的提示词与 `reviewToolCall()`、插件与模块逻辑）在 `codaPluginHost` 的 QuickJS 中运行，保持一份实现；界面仍是 Vue。
 4. 独立 App 不打包 Bun：开工条件是该产品的后端已能不经 Bun 运行（7.6）。
-5. 服务端（`apps/sso`、`apps/gateway`、`apps/lite`、`apps/relay`）暂不纳入本条（D15），继续按 `clientRefactorMap.md` 第 1 节使用 Bun/TS。
+5. 服务端（`apps/sso`、`apps/gateway`、`apps/lite`、`apps/relay`）暂不纳入本条（D15），继续使用 Bun/TS。
 
 ## 4. 各产品的现状与目标
 
@@ -144,7 +144,7 @@ flowchart TB
     - 在 Coda Bot 内不依赖 DPAPI，凭据统一由 `codaCore` 存入系统钥匙串。
 - **现状**：
   - Tauri 桌面统一使用 codacli，开发者设置显示内核状态并支持批量转换。旧会话在首次续写前校验并转换为 Coda v2，无法无损转换时只读。桌面开发入口同样使用 Rust 宿主。Android 本机对话在 N1-H 恢复前需连接电脑。
-  - 按 `apps`、`packages` 源码统计，适配器外的 pi 包引用由 39 个文件减至 1 个（N0c 之后）：线上 Lite 的 `apps/lite/server/src/utils/cloud/piAi.ts`。路径及保留原因见 [`clientRefactorMap.md` 第 4 节](./clientRefactorMap.md#4-pi-解耦工作流-c)。
+  - 按 `apps`、`packages` 源码统计，适配器外的 pi 包引用由 39 个文件减至 1 个（N0c 之后）：线上 Lite 的 `apps/lite/server/src/utils/cloud/piAi.ts`。路径及保留原因见 [`archive/clientRefactorMap.md` 第 4 节](./archive/clientRefactorMap.md#4-pi-解耦工作流-c)。
 - **目标**：已在 N0a 完成，默认启用 codacli 并移除 pi（第 7 节 M3、M4）。
 
 ### 4.3 Coda for Work
@@ -172,10 +172,11 @@ flowchart TB
 
 ### 4.5 Coda for Science
 
-- **现状**：尚未开始。
+- **现状**：尚未正式立项；已完成前期需求梳理（见 7.8）。
 - **目标**（D9）：
   - 作为家族产品单独立项开发，仅桌面，两种安装形态同 3.2。
-  - 立项文档先确定目标用户与核心场景、一级界面、与 Work 和 Harness 的边界、后端能力清单，再按 3.1–3.3 接入：前端包 `@coda/science`（签名 `kind: "science"`），后端为 Rust crate，能力按“工具化与 MCP”做成工具。
+  - 产品形态以“强对话 + 本地知识库 + 论文独立工作区”为主，先做 MVP 原型再迭代（见 7.8）。
+  - 立项文档先确定目标用户与核心场景、一级界面、与 Coda Bot / Work / Harness 的边界、后端能力清单，再按 3.1–3.3 接入：前端包 `@coda/science`（签名 `kind: "science"`），后端为 Rust crate，能力按“工具化与 MCP”做成工具。
   - 代码放在本仓库（D14）：前端包 `packages/science`，后端 crate `crates/codaScience`（Cargo 包 `coda-science`），沿用仓库统一版本与发布链路。
 
 ## 5. 代码归属
@@ -223,7 +224,7 @@ flowchart TB
 | M5 | Harness CLI 形态（codacli 终端程序）的统一分发与 npm 包 | 前置 B 完成；首次发布 npm 前经用户同意 | 各平台 `coda` 二进制随统一发布链路发布；npm 包可安装同一份二进制 |
 | M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | 见 7.6 |
 | M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | 线上 Web 只剩 Coda；见 7.7 |
-| S0 | Coda for Science 立项 | 用户确认立项范围 | 立项文档定稿，之后按其自身路线推进 |
+| S0 | Coda for Science 立项 | 用户确认立项范围 | 立项文档定稿，之后按其自身路线推进；见 7.8 |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 
@@ -384,7 +385,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 </details>
 
-M4 即 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的 N0，用户于 2026-11-26 同意并定下去 Bun 的目标为 N5。原先只能跑 pi 的 Electrobun、独立 Server 与 Docker 版在 N0 一并删除，因此不再保留 pi 回退版本：
+M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 节的 N0，用户于 2026-11-26 同意并定下去 Bun 的目标为 N5。原先只能跑 pi 的 Electrobun、独立 Server 与 Docker 版在 N0 一并删除，因此不再保留 pi 回退版本：
 
 1. 默认启用 codacli，并在同一阶段删除 pi 适配器与桌面 Server 的 `@earendil-works/pi-*` 依赖（N0a）。
 2. N0c 已结束节点 UMD 的 `legacyNodeAi` 过渡期。宿主接口 v4 的 `ai.run` 在浏览器维护单轮 SSE 与节点私有工具循环，旧 UMD 须改用 `useNode().ai.generate()` 并重建。桌面 Server 与线上 Lite 分别通过现有 `/api/ai/generate` 处理单轮协议传输；线上账号凭据及网关 `/v1` 请求留在服务端。
@@ -417,6 +418,22 @@ M4 即 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的 N0，用户
 1. 线上 Web 不再打包工作台，`/home`、`/workspace` 等 Work 路由在线上 Web 不出现，入口只剩 Coda。用户在浏览器选的工程本来就在本地文件夹里，文件不受影响；可改用桌面版打开。
 2. 核对 `webRelay.ts`、`apps/lite` 的云端素材中继与相关接口是否还有使用者，没有的随本阶段移除，并同步 `docs/cloudRuntime.md`、`AGENTS.md`“云端对象存储”。
 3. 这是生产变更：按 [`productionDeployment.md`](./productionDeployment.md) 的流程发布，执行时间须用户确认。
+
+### 7.8 S0：Coda for Science 立项规划
+
+1. **定位与形态**：首期面向社科/文科及重度纯 API 科研用户，以**强对话 + 本地知识库 + 可选工作区**为主（优先深度讨论与结论一键入库，而非仅做全自动编码 Agent）。多模型协同须支持**异构多模型并行讨论与交叉表决**（避免单模型失真与同系模型同质化），并按场景分层选模（深度思辨与风险预判、轻量常规处理、工科与代码交付）。核心体验围绕系统提示词、功能完整度与长上下文管理建设。
+2. **首期 MVP（先出原型再迭代）**：
+   - **论文独立工作区**：一论文一工作区，复用宿主工程清单与占用机制。
+   - **文献入库**：Zotero 联动与 PDF（含 OCR）转 Markdown，沉淀到本地知识库。
+   - **强对话与知识流转**：异构多模型讨论/表决，支持讨论结果一键导出转存知识库。
+   - **科研绘图版本留痕**：图表独立版本管理，将历史图表与原始数据、绘图源码及依赖进度一一绑定。
+3. **后续迭代范围**：
+   - **文献与知识库**：文献检索、论文/书籍翻译管理、文献阅读辅助对话、本地轻量 RAG（含 Obsidian 等外部笔记联动）。
+   - **写作与溯源**：LaTeX 写作与编译、Git 版本管理。
+   - **科研工作流**：可视化研究流程（自定义「数据处理 → 文档撰写」链条，节点关联会话与产物并生成阶段简报）；课题组协同（如外部协作工具或飞书 CLI 接入；涉及多人协作时按 4.3 原则单列评估，不隐式突破本地工程边界）。
+   - **发表闭环**：成文 AI 审稿评定、投稿状态追踪（可结合高速浏览器自动化能力）。
+4. **宿主共用前置**：以下能力属共用底座，归入 Coda Bot 宿主同步补齐，不在 Science 重复实现——对话显式指定工作区、默认思考强度透明可控、消除长耗时请求偶发无回复问题、补齐纯对话场景的功能深度与高速浏览器自动化能力。
+5. **立项交付**：明确一级界面结构；划清与 Coda Bot 宿主（共用对话与多模型讨论）、Work（流程可视化与画布复用边界）、Harness（代码、Git 与终端）的职责切分；输出 `packages/science` 与 `crates/codaScience` 的能力清单、外部依赖边界（Zotero、OCR、LaTeX、本地 RAG 等）与 MCP 工具化方案（遵守 3.1 第 6 条与 3.3 Rust 优先）。
 
 ## 8. 已定决策
 
@@ -458,7 +475,7 @@ M4 即 [`clientRefactorMap.md`](./clientRefactorMap.md) 第 5 节的 N0，用户
   - `docs/botMode.md` 的术语与分屏说明（M1）。
   - `docs/moduleBoundaries.md`“独立 Harness 模块”、`docs/readme.md` 的包索引（M2）。
   - `packages/workbench/readme.md`（M2）。
-  - `docs/clientRefactorMap.md` 第 4、5、7、8 节；DSH 的终态条目已于本版删除。
+  - 历史重构地图 `docs/archive/clientRefactorMap.md` 已归档；DSH 的终态条目已于本版删除。
   - `docs/cloudRuntime.md`（M7）。
   - M2 删除 DSH 时：`docs/cloudSso.md`、`docs/newApiIntegration.md`、`docs/mediaCompatibilityLayer.md` 中把 DSH 列为网关客户端的条目，`docs/bunFreeHandoff.md` 第 18、21、23 节的 DSH 待办，`packages/dshHarness/readme.md` 随包删除。
   - 根 `README.md` 的“产品系列”表：现状列随 M2、M5–M7 与 S0 更新。

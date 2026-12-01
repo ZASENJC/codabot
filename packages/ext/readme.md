@@ -1,6 +1,6 @@
 # 文档扩展子包目录（`packages/ext`）
 
-本目录存放文档页（Dockview）的 5 个内置文件编辑器、预览器与工作台节点展示扩展子包，统一基于 [`@coda/ext-scaffold`](../extScaffold/readme.md) 构建为 `build/ext/<id>.umd.js` 产物，并遵循 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 新格式清单规范（`schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`、`environments`）。
+本目录存放文档页（Dockview）的 5 个内置文件编辑器、预览器与工作台节点展示扩展子包，统一基于 [`@coda/ext-scaffold`](../extScaffold/readme.md) 构建为 `build/ext/<id>.umd.js` 产物，并遵循 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 清单规范（`schemaVersion: 1`、`type: "ext"`、`apiVersion: 1`、严格 SemVer `version`、`repository`、`license`、`environments`）。
 
 | 子目录 | 扩展 ID (`id`) | 包名 | 版本 | 运行环境 (`environments`) | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- | --- |

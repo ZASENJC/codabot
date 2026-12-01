@@ -46,8 +46,8 @@ bun run dev           # 打开 Tauri 开发窗口，Vite 提供热更新
 `dev:server` 和 `dev:desktop` 与 `dev` 使用同一入口，从源码启动单个 Rust 宿主（桌面不再运行 Bun；Bun 仍用于构建脚本，以及 Android 的本机服务）。类型检查用 `bun run typecheck`。`bun run build` 与 `bun run build:desktop` 组装当前平台的 Tauri 应用（macOS 同时生成 DMG）。`bun run package` 与 `bun run package:desktop` 经桌面包的 `scripts/release.ts --packageOnly` 生成本机安装包。旧 Electrobun 用户请手动安装 Tauri 版。
 
 - [文档目录](./docs/readme.md)：架构、身份与计费、Bot 本体、各应用与包的说明。
+- [开发者规则与架构白皮书](./docs/developerWhitepaper.md)：客户端 Rust 宿主模块、跨语言契约与插件体系唯一技术规范。
 - [开发与扩展指南](./docs/development.md)：源码运行、插件扩展、桌面打包和更新发布。
-- [Coda for Windows v0.0.1b 修复日志](./docs/windowsFixLog.md)：Windows 缺陷修复、Agent 授权验证、安装包校验值和已知限制。
 - [开发规范](./AGENTS.md)与[贡献指南](./CONTRIBUTING.md)。
 
 ## 许可证

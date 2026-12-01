@@ -21,7 +21,7 @@
 
 ## 职责与边界
 
-- P0 新入口：`./hostApi`、`./kernelEvent`、`./sessionFile`、`./apiInventory`；`./pluginManifest` 新增 v2 讀取入口，v1 安裝器不變。見[產生流程](../../docs/clientContracts.md)。
+- C1–C4 跨语言契约入口：`./hostApi`（C1）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4）。修改后须按[白皮书第 3.3 节](../../docs/developerWhitepaper.md#33-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
 - C3 v2 的 `./kernelEvent` 提供嚴格 schema、`prepareKernelWriteText` 與 `prepareKernelToolResult`；後兩者只供新正文的可信生產端，不可用於讀取或遷移。`./sessionFile` 嚴格驗證 v2，舊檔先辨識版本。見[詳細邊界](../agentKernel/readme.md)。
 - 執行時僅依賴 `@coda/identity` 與 Zod，不依賴 `@coda/tools-scaffold` 或任何插件實作包；四個插件腳手架和 [`@coda/server-kit`](../serverKit) 反向依賴本包。
 - [桌面服务](../../apps/desktop/server)、[桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
@@ -39,5 +39,5 @@
 ## 相关规范
 
 - [仓库模块边界](../../AGENTS.md#模块边界)
-- [插件清单与运行规范](../../docs/pluginSpecification.md)
+- [开发者规则与架构白皮书](../../docs/developerWhitepaper.md)
 - [跨端接力：工程清单与素材路径](../../docs/crossDeviceHandoff.md#2-严格工程清单与素材路径)

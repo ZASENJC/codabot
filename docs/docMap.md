@@ -1,13 +1,13 @@
 # 文档地图
 
-新对话不依赖聊天记录。拿到任务后，按本文的顺序读文档、补信息，读到够用就停；文档与源码不一致时以源码为准，并在本次改动中顺手更正文档。
+新对话不依赖聊天记录。拿到任务后，**动手前必须先按本文的顺序阅读对应文档**，读到够用就停；文档与源码不一致时以源码为准，**并在完成本次变更后实时同步修改相应文档、清理过期描述，确保同一规则只有唯一权威来源**。
 
 ## 第 1 步：所有任务先读
 
 按顺序读这三份，再动手：
 
-1. [`AGENTS.md`](../AGENTS.md)：硬性约束（命名、模块边界、权限、桌面落地、输出要求）。它与其他文档冲突时以它为准。
-2. 本文：确定接下来读哪些文档。
+1. [`AGENTS.md`](../AGENTS.md)：全仓最高优先级的唯一硬性总纲（文档先行与实时更新、命名、模块边界、权限、桌面落地、输出要求）。它与其他文档冲突时一律以它为准。
+2. 本文：确定接下来读哪些主文件夹 `readme.md` 与领域唯一规范文档。
 3. [`docs/versionCheckpoints.md`](./versionCheckpoints.md) 的“当前记录”表格最后几行：最近做了什么、验证到哪一步、还有哪些已知限制，以及可回退的标签。
 
 然后用 `git status`、`git log --oneline -10` 确认工作树状态和分支，别在别人未完成的改动上直接继续。
@@ -16,49 +16,50 @@
 
 | 任务 | 依次阅读 | 读完应当知道 |
 | --- | --- | --- |
-| 新增或修改工具插件 | [`docs/pluginSpecification.md`](./pluginSpecification.md) 第 3–9 节 → [`packages/toolScaffold/readme.md`](../packages/toolScaffold/readme.md) 的“最小可运行模板” → 规范第 11 节（流程）与第 12 节（宿主登记） → 参考实现 `packages/tools/webFetch`（纯服务端）或 `packages/tools/askUser`（带组件） | 清单字段、`package.json`/`tsconfig.json`/`src/index.ts` 写法、必须登记的 `reviewToolCall()` 与 `builtinToolPlugins`、验证命令 |
-| 新增或修改节点 | 规范第 3–9 节 → [`packages/nodeScaffold/readme.md`](../packages/nodeScaffold/readme.md) 的“新增节点” → 规范第 12.2 节 → 参考 `packages/nodes/videoNode` | 节点依赖分类、`environments`、节点函数如何让 Agent 调用 |
-| 文件扩展 | 规范第 3–9 节 → [`packages/extScaffold/readme.md`](../packages/extScaffold/readme.md) → 参考 `packages/ext/txt` | `src/metadata.ts` 与 `viteConfig.ts` 的写法 |
-| 团队或技能 | 规范第 2、3、11 节 → [`packages/teamScaffold/readme.md`](../packages/teamScaffold/readme.md) 或 [`packages/skills/readme.md`](../packages/skills/readme.md) | `team.json`、`SKILL.md` frontmatter 的 `metadata.repository` 与 `metadata.license` |
-| Bot、Coda 对话、权限审查 | [`docs/botMode.md`](./botMode.md) → [`docs/memoryAndContext.md`](./memoryAndContext.md) → [`docs/corePluginBotArchitecture.md`](./corePluginBotArchitecture.md) | 工具注册与审查链路、上下文折叠、会话与例行任务 |
-| MCP 或对外工具暴露 | [`packages/mcp/readme.md`](../packages/mcp/readme.md) → `AGENTS.md`“工具化与 MCP” | 一份实现同时对接 Coda、Agent 与 MCP |
-| 桌面 Server 接口 | [`apps/desktop/server/readme.md`](../apps/desktop/server/readme.md) → `AGENTS.md`“Server” | 路由生成（`bun run routes`）、响应格式 |
+| 修改或新增客户端 Rust 模块、原生路由、锁或钥匙串能力 | [`crates/readme.md`](../crates/readme.md) → [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 2–3 章 → 目标 crate 的 `readme.md`（如 [`codaRuntime`](../crates/codaRuntime/readme.md)、[`codaCore`](../crates/codaCore/readme.md)、[`codaHost`](../crates/codaHost/readme.md)） | 7 个 crate 依赖方向、凭据不出 Rust、单一 `Leases`/`WriteQueue`（`Read`/`Write`/`Owner`）、原生路由 `Route::lookup` 与 `guard`/`resolveWorkspace` 守卫、10 处 TS→Rust 编译期内嵌同步点 |
+| 修改跨语言契约（C1 `@coda/host`、C2 插件清单、C3 内核会话、C4 路由清单） | [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 3 章 → [`packages/contracts/readme.md`](../packages/contracts/readme.md) → [`crates/codaContracts/readme.md`](../crates/codaContracts/readme.md) | 契约版本、C1 实时交集门禁、C3 Unicode 纯量与媒体引用块、`exportContracts.ts` + `cargo-typify` 重生成命令与“反序列化不等于授权”红线 |
+| 新增或修改工具插件 | [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 4–6 章 → [`packages/toolScaffold/readme.md`](../packages/toolScaffold/readme.md) → [`packages/host/readme.md`](../packages/host/readme.md) → 参考实现 `packages/tools/webFetch`（纯后端）或 `packages/tools/askUser`（带组件） | 桌面 v2（`src/v2.ts` + `buildV2.ts` + `capabilities` → `build/toolsV2/`）与 Android v1 双轨构建、7 章节子包 `readme.md`、必登的 `reviewToolCall()` / `builtinToolPlugins` / `botToolLabels.ts` 及验证命令 |
+| 新增或修改节点 | [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 4–6 章 → [`packages/nodeScaffold/readme.md`](../packages/nodeScaffold/readme.md) 的“新增节点” → 参考 `packages/nodes/videoNode` | 节点依赖分类、`environments`、宿主接口 v4 `useNode().ai.generate()`、节点函数经 `workbench`/`nodeTools` 供 Agent 调用 |
+| 文件扩展 | [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 4–6 章 → [`packages/extScaffold/readme.md`](../packages/extScaffold/readme.md) → 参考 `packages/ext/txt` | `src/metadata.ts`、`ext-<小驼峰>` 与 `viteConfig.ts` 的写法 |
+| 团队或技能 | [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 4–6 章 → [`packages/teamScaffold/readme.md`](../packages/teamScaffold/readme.md) 或 [`packages/skills/readme.md`](../packages/skills/readme.md) | `team.json`、`SKILL.md` frontmatter 的 `metadata.repository` 与 `metadata.license` |
+| Bot、Coda 对话、权限审查 | [`docs/botMode.md`](./botMode.md) → [`docs/memoryAndContext.md`](./memoryAndContext.md) → [`docs/corePluginBotArchitecture.md`](./corePluginBotArchitecture.md) | 工具注册与审查链路、上下文折叠、会话与例行任务、桌面 Rust 与 Android 双端位置 |
+| MCP 或对外工具暴露 | [`packages/mcp/readme.md`](../packages/mcp/readme.md) → `AGENTS.md`“工具化与 MCP” → [`crates/codaRuntime/readme.md`](../crates/codaRuntime/readme.md) | 一份实现同时对接 Coda、Work 与对外 MCP（桌面 `McpHost`/`NativeMcpSource`，Android `getMcpTools`） |
+| Android 本机 Server 接口 | [`apps/desktop/server/readme.md`](../apps/desktop/server/readme.md) → `AGENTS.md`“Server” | 路由生成（`bun run routes`）、响应格式；桌面行为改 `crates/codaRuntime` |
 | 前端界面 | [`apps/desktop/web/readme.md`](../apps/desktop/web/readme.md) → [`docs/designSystem.md`](./designSystem.md)；Work 工作台另看 [`packages/workbench/readme.md`](../packages/workbench/readme.md) | 组件位置、设计 token 与交互规范；工作台的宿主契约与加载方式 |
 | 生产机 生产部署（旧开发机 已退役） | [`docs/productionDeployment.md`](./productionDeployment.md) → [`docs/cloudSso.md`](./cloudSso.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 生产机 生产现状、蓝绿热更新入口、备份恢复、旧开发机 退役及切流边界 |
-| 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/codaSsoGatewayUnifiedDesign.md`](./codaSsoGatewayUnifiedDesign.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则、合作站点协议（`coda.models` 与 S2S 签名）、19 种端点全协议网关、分组路由策略（端点按分组继承或自定义）与站点模型声明；`docs/archive/` 只作历史参考 |
+| 账号、SSO、网关、计费 | [`docs/cloudSso.md`](./cloudSso.md) → [`docs/codaSsoGatewayUnifiedDesign.md`](./codaSsoGatewayUnifiedDesign.md) → [`docs/newApiIntegration.md`](./newApiIntegration.md) | 三租户规则、合作站点协议（`coda.models` 与 S2S 签名）、19 种端点全协议网关、分组路由策略与站点模型声明；`docs/archive/` 只作历史参考 |
 | 媒体生成与兼容层 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) → [`packages/providers/readme.md`](../packages/providers/readme.md)；Video 03 上游错误与定价另看 [`docs/video03Pricing.md`](./video03Pricing.md)；音乐直连来源见 [`docs/musicDirectSourceDesign.md`](./musicDirectSourceDesign.md) | 固定通用端口、上游映射与未恢复型号、音乐改编续写与分轨提取的直连来源设计与生产发布清单、未实测的付费调用不写成已通过 |
 | 新模型能力登记与核对 | [`docs/modelRegistration.md`](./modelRegistration.md) → 视频与音乐交给 Agent 时看 [`docs/manualModelRegistration.md`](./manualModelRegistration.md) → 视频另看 [`docs/videoChannelRegistration.md`](./videoChannelRegistration.md) | 各类型模型的登记点、SSO 后台待登记与待核对提醒、视频与音乐的 Agent 执行规范、上游能力变化的直接同步与手动同步、视频适配器的步骤与检查清单 |
-| 自定义供应商、Magpie 桥接 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) 第 1 节的离线自定义 Provider 与 Magpie 段落、第 4 节 → `apps/desktop/server/src/utils/desktop/providers.ts`、`magpieBridge.ts` → 设置面板 `apps/desktop/web/src/components/settings/panels/providers.vue` | 供应商的存放与按 `customProviderId` 路由；`~/.coda/magpie.json` 的格式、校验与断开后的模型回退；配套 Magpie 插件不在本仓库，改 UA、文件格式或回环地址校验要同步改插件 |
+| 自定义供应商、Magpie 桥接 | [`docs/mediaCompatibilityLayer.md`](./mediaCompatibilityLayer.md) 第 1、4 节 → `crates/codaCore/src/{offlineProviders,modelProxy}`（Android：`apps/desktop/server/src/utils/desktop/{providers,magpieBridge}.ts`） → 设置面板 `apps/desktop/web/src/components/settings/panels/providers.vue` | 供应商 OS 钥匙串保管与按 `customProviderId` 路由；`~/.coda/magpie.json` 的格式、校验与断开后的模型回退；改 UA、文件格式或回环地址校验要同步改配套 Magpie 插件 |
 | 线上 Web、跨端接力 | [`docs/moduleBoundaries.md`](./moduleBoundaries.md) → [`docs/crossDeviceHandoff.md`](./crossDeviceHandoff.md) → [`docs/cloudRuntime.md`](./cloudRuntime.md) | 双端组装边界、工程清单、对象存储 |
-| 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” → Windows 另看 [`docs/windowsFixLog.md`](./windowsFixLog.md) | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
-| 产品系列、模块归属、一级入口、模块下载与删除、独立 App、自研内核替换 pi | [`docs/productFamily.md`](./productFamily.md) → [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除” → [`docs/moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块” → [`docs/clientRefactorMap.md`](./clientRefactorMap.md) 第 3–4 节 | Coda Bot、Harness（含 CLI 形态）、Work、Science 的定位与代码归属、模块与独立 App 规则、Rust 优先、codacli 融合方式（NoHumanCode 仓库）、旧标识冲突、M1–M7 与 S0 路线、已定决策 |
-| 客户端架构重构（Tauri 外壳、Rust 核心、pi 解耦、去 Bun） | [`docs/bunFreeHandoff.md`](./bunFreeHandoff.md)（当前进度与交接，接手先读） → [`docs/clientRefactorMap.md`](./clientRefactorMap.md) → [`docs/bunFreeDesign.md`](./bunFreeDesign.md)（去 Bun 分批设计） → `AGENTS.md`“跨平台与桌面发布”“Server”“Bot 本体” | 当前进度、阻断项与待决事项；设计原则、终态与过渡架构、先冻结的四份契约、九条工作流的范围与开工条件、阶段里程碑、实施时须同步修改的规范条目 |
-| P0 契約（host、插件 v2、內核、前端 API） | [`docs/clientContracts.md`](./clientContracts.md) → 各包 README、生成的 JSON Schema 與 HTTP 清單 | 已凍結型別、授權邊界、pi 存檔對照、實作留白及重新產生方式 |
+| 构建、打包、桌面落地 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) → [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“本地测试与桌面落地” | 命令作用范围、平台前置条件、环境变量、安装与回滚 |
+| 产品系列、模块归属、一级入口、模块下载与删除、独立 App、自研内核 | [`docs/productFamily.md`](./productFamily.md) → [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除” → [`docs/moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块” | Coda Bot、Harness（含 CLI 形态）、Work、Science 的定位与代码归属、模块与独立 App 规则、Rust 优先、codacli 融合方式、旧标识冲突、M1–M7 与 S0 路线 |
+| 客户端去 Bun 剩余工作（Android N1-H/N5-C、多平台打包） | [`docs/bunFreeHandoff.md`](./bunFreeHandoff.md)（当前进度与交接，接手先读） → [`docs/bunFreeDesign.md`](./bunFreeDesign.md) → `AGENTS.md`“跨平台与桌面发布”“Server”“Bot 本体” | 桌面 N0–N5-B 已完成现状、剩余 Android 接线与打包验收边界、已知问题 |
 | 合并上游或发布版本 | `docs/versionCheckpoints.md` 全文 → `AGENTS.md`“输出要求” | 标签命名、版本说明格式、推送前检查 |
 | 多语言 | [`packages/i18n/readme.md`](../packages/i18n/readme.md) | 只有用户明确要求时才做 |
 
 ## 第 3 步：文档里查不到时
 
-按这个顺序补信息，补到的结论在本次改动中写回对应文档：
+按这个顺序补信息，**补到的结论在本次改动中实时写回对应文档**：
 
-1. **对应包的 `readme.md`**：每个应用和包目录都有，列出职责、入口与常用命令；目录见 [`docs/readme.md`](./readme.md)。
-2. **契约与脚手架源码**：`packages/contracts/src/pluginManifest.ts`（清单规则）、`packages/contracts/src/agent/toolCalls.ts`（工具调用类型）、`packages/toolScaffold/src/runtime.ts`（`ToolPlugin`、`ToolContext`）、各脚手架 `index.ts`。
-3. **一个现有的同类实现**：照着最接近的插件或模块写，不要另起格式。
-4. **宿主登记点**：用 `rg -n "<现有同类插件名>" apps packages --glob '!**/node_modules/**'` 找出它在宿主里被登记的所有位置，新插件按同样的位置登记。
+1. **所属主文件夹与子包的 `readme.md`**：[`apps/readme.md`](../apps/readme.md)、[`crates/readme.md`](../crates/readme.md)、[`packages/readme.md`](../packages/readme.md) 及各子目录 `readme.md`；总目录见 [`docs/readme.md`](./readme.md)。
+2. **契约与脚手架源码**：`packages/contracts/src/{pluginManifest,hostApi,kernelEvent,sessionFile}.ts`、`crates/codaHost/src/`、`packages/toolScaffold/`、各脚手架 `index.ts`。
+3. **一个现有的同类实现**：照着最接近的插件或 Rust 模块写，不要另起格式。
+4. **宿主登记点**：用 `rg -n "<现有同类插件名>" apps crates packages --glob '!**/node_modules/**'` 找出它在宿主里被登记的所有位置，新插件按同样的位置登记。
 5. **历史**：`git log --oneline -- <路径>` 与带说明的 checkpoint 标签（`git show <标签>`）。
 6. 仍无法确定、且会影响行为或数据时，停下来问用户，不要猜。
 
 ## 第 4 步：交付前
 
-- 按 [`docs/pluginSpecification.md`](./pluginSpecification.md) 第 11 节第 9 条或 `AGENTS.md` 的要求完成验证；没执行的步骤如实说明。
-- 行为变化时同步更新相关文档，并在 `docs/versionCheckpoints.md` 追加记录（说明、验证、限制）。
+- 按 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 6.3 节或 `AGENTS.md` 的要求完成验证；没执行的步骤如实说明。
+- **实时同步文档与清理过期内容**：行为、路由、契约或目录变化时，必须同步更新对应主文件夹与模块 `readme.md`、唯一规范文档，并在 `docs/versionCheckpoints.md` 追加记录（说明、验证、限制）；被取代的旧文档及时移入 `docs/archive/`，不留两份冲突规则。
 - 临时脚本、临时插件包和临时数据目录用完删除，不提交；只停止自己启动的进程（按 PID 核对）。
 
-## 文档可信度
+## 文档权威与唯一性
 
-| 级别 | 文档 | 用法 |
+| 级别 | 唯一权威文档 | 用法 |
 | --- | --- | --- |
-| 现行规则 | `AGENTS.md`、`docs/pluginSpecification.md`、`docs/cloudSso.md`、`docs/productFamily.md` 第 1–6 节、各脚手架 README | 按规则执行 |
-| 现状说明 | `docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、`docs/codaSsoGatewayUnifiedDesign.md`、各包 README | 描述当前实现，与源码不符时以源码为准并更正 |
-| 规划与进行中 | `docs/clientRefactorMap.md`、`docs/bunFreeDesign.md`、`docs/musicDirectSourceDesign.md`（音乐直连来源已实现，待合入主线与生产发布）、`docs/productFamily.md` 第 7–9 节（M4 即 N0 已完成，去 Bun 的 N1 进行中，进度见 `clientRefactorMap.md` 第 5.3 节） | 作为重构方向与分工依据；与 `AGENTS.md` 或源码冲突时以它们为准，进入对应阶段时再改规范 |
-| 历史记录 | `docs/versionCheckpoints.md`、`docs/windowsFixLog.md`、`docs/archive/`（含 `legacyRecords.md` 中移出的逐项实测记录） | 只用来判断来龙去脉与回退位置，不作为现行规则 |
+| **现行唯一规则** | 全仓总纲：`AGENTS.md`<br>客户端 Rust、契约与插件：`docs/developerWhitepaper.md`<br>三租户身份与网关：`docs/cloudSso.md`<br>产品系列归属：`docs/productFamily.md` 第 1–6 节<br>前端视觉：`docs/designSystem.md`<br>模型登记：`docs/modelRegistration.md`（及配套 `manualModelRegistration.md`、`videoChannelRegistration.md`） | 严格按规则执行；各目录 `readme.md` 只写局部入口并链接至唯一规范，不另立重复规则 |
+| **现状与操作说明** | `docs/projectMap.md`、`docs/development.md`、`docs/botMode.md`、`docs/memoryAndContext.md`、`docs/corePluginBotArchitecture.md`、`docs/codaSsoGatewayUnifiedDesign.md`、`docs/productionDeployment.md`、`docs/cloudRuntime.md`、`docs/crossDeviceHandoff.md`、`docs/moduleBoundaries.md`、`docs/mediaCompatibilityLayer.md`、`docs/newApiIntegration.md`、各主目录与子包 `readme.md` | 描述当前源码与操作流程，与源码不符时以源码为准并实时更正 |
+| **规划与交接** | `docs/bunFreeHandoff.md`、`docs/bunFreeDesign.md`、`docs/musicDirectSourceDesign.md`、`docs/productFamily.md` 第 7–9 节 | 作为待做阶段与交接依据；与 `AGENTS.md`、白皮书或源码冲突时以现行规则和源码为准 |
+| **历史归档** | `docs/versionCheckpoints.md`、`docs/archive/` | 只用来判断历史来龙去脉与回退位置，**绝不作为现行规则** |

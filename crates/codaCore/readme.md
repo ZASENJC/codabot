@@ -37,11 +37,11 @@ sidecar 時期的代理與控制通道介面已從本 crate 移除（`Gateway::b
 - `vault.fetch(&handle, grantedOrigin, approvedUrl, ReadMethod::Get /* 或 Head */).await?` 只在 Rust 內加 Bearer。`approvedUrl` 必須經受信宿主核准，本 API **不是授權決策者**，不能批准回顯、任意轉送或由不受信者控制的端點。目的服務必然會收到憑證，故須信任它對該用途的處理。禁止重導向、代理、私網及僅 Fake-IP 的解析結果；混合公網與 Fake-IP 只固定真公網，若混入其他保留地址則整筆拒絕。沒有自訂標頭、body、明文讀取或任意傳輸 callback。
 - `FetchResult { status: u16, body: Vec<u8> }` 不含上游標頭；非 2xx 和 HEAD 不返回內容，2xx 限 2 MiB，正文若含原始秘密則拒絕。不能據此推論不受信的上游無法自行另傳或重新編碼它收到的資料。授權時不快取令牌，每次實際送出前重新取用；移除不會收回已傳出的請求。對外只交 `VaultError::{status(),code()}`，不記錄 C1 入參、憑證、Authorization 或原始上游錯誤。
 
-macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service；不支援的平台／無法使用的儲存回報錯誤。沒有舊項目枚舉或搬遷，未接產品登入、插件路由或模型。
+macOS 用 Keychain、Windows 用 Credential Manager、Linux 用 Secret Service；不支援的平台／無法使用的儲存回報錯誤。桌面產品已由 `coda-runtime`（`PluginServices`）接入本 Vault 管理插件外部帳號憑證。
 
 ## B4：受信模型串流
 
-`coda-core` 的 `model` feature 只提供 OpenAI 相容的 `POST …/v1/chat/completions` 串流。沒有新 HTTP 入口，不啟用產品模型或工具。C3 的 `KernelModel`、`KernelContent`、`ToolDescriptor`、`RunOptionsThinkingLevel` 皆取自 `coda-contracts`。
+`coda-core` 的 `model` feature 提供 OpenAI 相容的 `POST …/v1/chat/completions` 受信串流原語，桌面由 `coda-runtime::model::ModelAuthority` 與 `coda-kernel` 接入。C3 的 `KernelModel`、`KernelContent`、`ToolDescriptor`、`RunOptionsThinkingLevel` 皆取自 `coda-contracts`。
 
 - **帳號：**可信的登入適配器從已核驗的當次身分建立 `model::ModelRoute::online(OnlineIdentity { profile, issuer, tenant, subject, session }, configuredGatewayOrigin)?`，只綁定該會話的 `aud=codaGateway`、含 `coda.gateway` 的 access token。issuer 為精確 HTTPS `…/oidc`；網關為單一設定的公網 HTTPS 根，兩者都不是頁面、插件、模型或模型清單提供的值。由正式網關核驗令牌、即時權益及計費；本 feature 不實作登入、刷新或代驗 JWT。
 - **離線：**可信的本機宿主從主人設定取明確 provider 的 `profile, principal, providerId, base`，呼叫 `ModelRoute::custom(DeviceAccess::LocalOwner, profile, principal, providerId, base)?`。`DeviceAccess::Remote` 一律拒絕。Base 不含帳密、query 或 fragment，保留 OpenAI 相容的基底路徑。公網限 HTTPS 並固定核准 IP；明確的本機供應商另支援 HTTP(S) 的 `127.0.0.1`、`[::1]`、`localhost`（固定回環，不查 DNS）。不支援 LAN、系統代理、轉址、重試、清文公網或其他協定。修改 base 要重新綁 key。
@@ -66,7 +66,7 @@ while let Some(chunk) = response.next().await? {
 
 ## B3 後半：公開原生 OIDC 客戶端
 
-啟用 `coda-core` 的 `oidc` feature（自動帶入 `credentials`）。**目前未接管產品登入路徑或既有 `/api/*`，不做舊資料遷移。**
+啟用 `coda-core` 的 `oidc` feature（自動帶入 `credentials`），供行動端 `coda-mobile` 原生 OIDC 登入與接力憑證注入使用（桌面登入與 SSO 權杖輪換由 `desktopAccount::DesktopAccountAuthority` 承擔）。完整客戶端 Rust 規範見 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 - **建立客戶端：**正式環境由受信宿主呼叫 `oidc::OidcClient::new(OidcConfig { profile, issuer, clientId })?`，僅接受精確公網 HTTPS 的 `…/oidc`（禁止 HTTP、回環、私網、重導向與系統代理），端點固定由 `issuer` 推導為 `/authorize`、`/token`、`/jwks`、`/revoke`。僅非 release 建置額外提供 `OidcClient::localDev(config)?`，只允許 `http://127.0.0.1:{>=1024}/oidc` 供本機驗證。
 - **授權碼 + PKCE `S256` 與單次回呼：**`client.beginLogin(AuthRequest { audience, scopes, tenantHint, prompt, timeout }) .await?` 會在本機 `127.0.0.1:0`（埠 `>= 1024`）綁定一次性 HTTP/1.1 回呼監聽，產生 256-bit 隨機 `state`、PKCE `S256` 驗證碼；含 `openid` 時強制產生 `nonce`。`pending.authorizeUrl()` 交由宿主開啟瀏覽器；`pending.complete(cancel).await?` 嚴格比對 `GET`、單一 `Host`、精確 `/oidc/callback`、無重複 query 鍵與 `#`、可選 `iss` 與常數時間 `state`，收到首筆有效回呼（或失敗／超時／取消／拒絕上限 32 次）後立即關閉監聽並釋放埠。`validateLoopbackRedirectUri(uri)?` 僅放行逐字相符的 `http://127.0.0.1:{>=1024}/oidc/callback`。

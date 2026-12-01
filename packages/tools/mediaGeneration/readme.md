@@ -15,7 +15,7 @@
 | `license` | `"MIT"` |
 | `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `[]` / `false` |
-| 构建产物与运行目录 | `build/tools/mediaGeneration.tool.js` / `data/tools/mediaGeneration.tool.js` |
+| 构建产物与运行目录 | v2（桌面）：`build/toolsV2/mediaGeneration.tool.js` / `data/toolsV2/`；v1（Android）：`build/tools/mediaGeneration.tool.js` / `data/tools/` |
 
 ## 功能职责
 
@@ -33,7 +33,7 @@
   - `generateVideo`（当 `allowVideo: true` 时启用）：根据提示词和可选工作区图片、视频、音频、首尾帧及模式、时长、分辨率、声音选项生成视频。
   - `generateAudio`（当 `allowAudio: true` 时启用）：根据文本或提示词及可选工作区参考图片、音频生成音频。
 - **音乐任务与来源工具（当 `allowAudio: true` 且存在 `media.music` 时启用）**：
-  - 任务管理：`generateMusic`（按模型 `music` 能力校验输入并绑定 `requestId` 提交）、`getMusicStatus`、`recoverMusic`、`stopMusic`。
+  - 任务管理：`generateMusic`（覆盖「音乐与音频创作」「词曲辅助」「改编与续写」「人声与分轨」4 大分类 / 15 类操作，按模型 `music` 能力校验输入并绑定 `requestId` 提交；SunoAPI `-3` 模型 `generate` 的 `simple` 模式支持 1–5 段上传音频、`custom` 模式标题可选；声明 `simpleMode: true` 的 `speech` 模型如 `music-speech-3` 支持 `simple`/`custom` 双模式）、`getMusicStatus`、`recoverMusic`、`stopMusic`。
   - 来源操作：`getMusicConnection`、`listMusicWorks`、`createMusicUpload`、`sendMusicUpload`、`getMusicUpload`、`removeMusicUpload`、`resolveMusicBilibili`、`extractMusicBilibili`。
 
 ## 配置规则

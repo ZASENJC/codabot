@@ -1,6 +1,6 @@
 # @coda/mcp
 
-Coda Bot 的独立 MCP 适配包。宿主提供独立的本机 HTTP 监听端口，同时保留现有 Server 的 `/mcp` 路径；stdio 入口只连接正在运行的 Coda Bot，不创建第二个应用进程。使用官方 MCP TypeScript SDK v2 的 Streamable HTTP 会话传输，兼容 2025 年版客户端协议并支持取消工具调用。
+Coda Bot 的 MCP 接入说明与 TypeScript 适配包。Tauri 桌面客户端自 N3/N5-B 起已由原生 Rust（[`crates/codaRuntime`](../../crates/codaRuntime/readme.md) 的 `mcpServer` / `McpHost`、`mcpClient` / `McpClients` 与 `--coda-mcp-stdio`）承载全部内外 MCP 传输与工具包装；本包的 TS 实现保留供 Android（`apps/desktop/server`）与源码开发复用，两侧对外协议、端口顺延、Bearer 凭证与安全边界完全一致。宿主提供独立的本机 HTTP 监听端口，同时保留主入口 `/mcp` 路径；stdio 入口只连接正在运行的 Coda Bot，不创建第二个应用进程。兼容 2025 年版 Streamable HTTP 客户端协议并支持取消工具调用。
 
 已验证 `2025-03-26`、`2025-06-18`、`2025-11-25` 初始化、SDK v2 自动协商回退、HTTP/stdio 工具调用与取消。未启用 2026 年版无会话 HTTP 协议。
 

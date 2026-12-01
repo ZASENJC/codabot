@@ -1,0 +1,28 @@
+# 客户端 Rust 核心模块目录（`crates`）
+
+本目录存放客户端原生 Rust 核心 crate，与桌面外壳 [`apps/desktop/shell`](../apps/desktop/shell/readme.md) 共同登记在根 `Cargo.toml` workspace 下并共用根 `Cargo.lock`（独立 WASM 包 `packages/musicAudio` 除外）。客户端 Rust 开发、锁语义、跨语言契约与内嵌规则唯一以 [`docs/developerWhitepaper.md`](../docs/developerWhitepaper.md) 与 [`AGENTS.md`](../AGENTS.md) 为准。
+
+## 模块职责与依赖层级（自底向上）
+
+| 目录（小驼峰） | Cargo 包名 | 依赖本目录模块 | 核心职责 | 说明文档 |
+| --- | --- | --- | --- | --- |
+| `codaContracts/` | `coda-contracts` | — | C1–C4 跨语言契约生成类型（`generated.rs`，严禁手改） | [codaContracts/readme.md](./codaContracts/readme.md) |
+| `codaCore/` | `coda-core` | `coda-contracts`（可选） | 数据目录、工程租约 `Leases`、单一写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、回环网关、进程组与更新验签 | [codaCore/readme.md](./codaCore/readme.md) |
+| `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |
+| `codaKernel/` | `coda-kernel` | `coda-contracts`、`coda-core` | 进程内嵌入 `NoHumanCode`（`codacli`）引擎，适配 C3 v2 会话树、媒体引用块与模型传输 | [codaKernel/readme.md](./codaKernel/readme.md) |
+| `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）v2 插件与受限模块运行时，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
+| `codaMobile/` | `coda-mobile` | `coda-core`（可选） | 移动端协议校验、Android 前台服务桥与 iOS 登录/接力适配 | [codaMobile/readme.md](./codaMobile/readme.md) |
+| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`host`、`kernel`、`plugin-host` | 桌面全部业务实现：对话回合、审查授权、上下文与记忆、原生工具与执行器、插件编译安装、内外部 MCP、媒体任务及约 205 条原生路由 | [codaRuntime/readme.md](./codaRuntime/readme.md) |
+
+## 开发硬性要求摘要
+
+- **命名**：目录用小驼峰，Cargo 包名用短横线，`.rs` 源文件优先单个小写单词、多词用小驼峰。
+- **安全红线**：凭据明文绝不出 Rust，不提供 `getToken`，钥匙串故障直接报错不降级；反序列化成功不代替语义与权限核验。
+- **跨语言同步**：修改 [`docs/developerWhitepaper.md` 第 2.6 节](../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项) 列出的任一 TS 输入源或 `codaHost` 镜像白名单时，必须同步重编对应 crate 并实时更新文档。
+
+## 常用检查命令
+
+```sh
+cargo check --workspace --locked
+cargo clippy --workspace --locked
+```

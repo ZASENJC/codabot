@@ -1,32 +1,28 @@
 # 工具插件脚手架
 
-`packages/toolScaffold` 提供构建入口、共享类型与浏览器加载器，`packages/tools/<name>` 保存各工具包。服务端逻辑与可选的 Vue 组件统一打包为一个 `.tool.js`，安装、升级和卸载均处理这个文件。
+`packages/toolScaffold` 提供工具插件的构建入口（支持桌面 v2 与 Android v1 双轨打包）、共享类型与浏览器组件加载器，`packages/tools/<name>` 保存各内置工具包。完整的清单契约、C1 宿主能力门禁、沙箱配额与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 每个工具包包含：
 
-- `build.ts`：调用 `createToolConfig(config, import.meta.url)`，声明 `name`、`displayName`、`description`（必填，最多 4000 个字符）、可选 `author`（缺省为空字符串，最多 100 个字符）、可选 `repository`（无凭据的 `https://` 地址，最多 2048 个字符）、可选工具包提示词 `prompt`（最多 20000 个字符）、form-create 的纯 JSON 配置规则 `configRules`（最多 100 项），以及可选的对话组件映射 `components` 与配置面板组件 `configComponent`。工具只在桌面后端运行，不能声明 `environments`（清单解析固定为 `["desktop"]`）。
-- 可选的 `readme.md`：构建时自动读取并嵌入首行元数据的 `readme`，无需在 `build.ts` 配置；缺失时为空字符串，最多 200000 个字符。
-- `src/index.ts`：默认导出 `ToolPlugin`，实现 `validateConfig` 与 `createTools`。
-- 可选的 Vue 组件：通过 `components: { askUser: "src/questionCard.vue" }` 声明工具名到组件入口的映射；一个工具包可提供多个组件。
-- `package.json` 与 `tsconfig.json`：声明自身依赖及构建、类型检查命令。构建器自动读取工具子包的 `package.json.version` 与 `package.json.license` 并通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 严格校验后嵌入元数据：`version` 必须是严格 SemVer 2.0.0（最多 100 个字符），`license` 最多 64 个字符，不在 `build.ts` 重复配置；发布更新时修改 `package.json.version`。
+- **桌面 v2 入口（主线启用）**：`buildV2.ts` 调用 `createToolConfig({ name, entry: "src/v2.ts", outDir: "../../../build/toolsV2", capabilities, ... }, import.meta.url)`，输出首行含 `schemaVersion: 2, apiVersion: 2, backend: "esm"` 的单一内联 ESM 包至 `build/toolsV2/<name>.tool.js`（运行数据目录 `data/toolsV2/`）。`src/v2.ts` 默认导出 `ToolPluginV2`，后端**唯一允许的外部导入为 `@coda/host`**，在桌面 `crates/codaPluginHost` 的 QuickJS 沙箱中受 `crates/codaHost` 门禁运行；桌面端已停用 v1 工具插件。
+- **Android v1 兼容入口**：`build.ts` 调用 `createToolConfig(config, import.meta.url)`（不传 `capabilities`），输出 `schemaVersion: 1, apiVersion: 1` 的 `build/tools/<name>.tool.js`（仅保留给 Android Bun 运行）。`src/index.ts` 默认导出 `ToolPlugin`。
+- **公共声明与组件**：声明 `name`、`displayName`、`description`（必填，最多 4000 字符）、可选 `author`（最多 100 字符）、可选无凭据 `https://` `repository`（最多 2048 字符）、可选静态 `prompt`（最多 20000 字符）、`configRules`（最多 100 项）、可选对话卡片映射 `components` 与配置面板 `configComponent`。工具禁止声明 `environments`（固定 `["desktop"]`）。同目录 `readme.md`（7 个标准章节）自动内联，`version`（严格 SemVer 2.0.0）与 `license` 自动读取自子包 `package.json`。
 
 ## 最小可运行模板
 
-v1 的 `ToolDefinition`、`ToolResult`、`ToolExecutionContext` 與 `ToolSdk` 是腳手架自有型別。既有五參數 `execute(toolCallId, params, signal, onUpdate, context)`、提示詞、串行策略與文字／圖片結果不變，由宿主裝配工具。這不把 v1 變成 v2，也不改產品安裝路徑。
-
-`@coda/tools-scaffold/runtime` 提供 `ToolPluginV2`、`ToolManifestV2` 型別。v2 後端只能使用 `@coda/host` 與內聯純 JS，不能使用 v1 的 `ToolContext`、pi SDK、Node 或 Bun API。開發端可顯式呼叫 `@coda/tools-scaffold/backend` 的 `await bundleBackend(entry)`：掃描所有靜態值依賴、用已讀的來源打包，最後再檢查單一 ESM，只有 `@coda/host` 可保留為外部模組。不產生首行清單，不安裝、不註冊工具。既有 `createToolConfig`、產品安裝與所有內建工具仍僅支援 v1；詳見[插件契約 v2](../../docs/clientContracts.md)。
-
-以脚手架源码（`packages/toolScaffold/index.ts` 与 `src/runtime.ts`）和现有工具（纯服务端参考 `packages/tools/webFetch`，带 Vue 组件参考 `packages/tools/askUser`）为准。旧 `github` 字段已移除、不兼容。
+以脚手架源码（`packages/toolScaffold/index.ts` 与 `src/runtime.ts`）和现有工具（纯后端参考 `packages/tools/webFetch` 的 `src/v2.ts` + `buildV2.ts`，带 Vue 组件参考 `packages/tools/askUser`）为准。旧 `github` 字段已移除、不兼容。
 
 目录结构：
 
 ```text
 packages/tools/exampleTool/
-  build.ts
-  package.json
+  buildV2.ts         桌面 v2 构建入口（声明 capabilities）
+  src/v2.ts          默认导出 ToolPluginV2（仅用 @coda/host 与纯 JS）
+  build.ts           Android v1 兼容构建入口
+  src/index.ts       Android v1 默认导出 ToolPlugin
+  package.json       含 "build" 与 "build:v2" 脚本
   tsconfig.json
-  readme.md          7 个章节，见 docs/pluginSpecification.md 第 11 节
-  src/index.ts       默认导出 ToolPlugin
+  readme.md          7 个标准章节，见 docs/developerWhitepaper.md 第 5.3 节
   src/exampleCard.vue    可选，对话卡片组件
 ```
 
@@ -165,11 +161,11 @@ await createToolConfig({
 
 `import { z } from "zod"` 无需修改：构建时将 `zod` 转为外部模块 `coda:tool-zod`，Server 在加载工具前通过 Bun 虚拟模块提供完整的 Zod 4 导出。仅共享精确的 `zod` 导入，子路径仍随工具打包。共享 Zod 只影响运行时依赖，不影响清单校验：任何工具都必须带现行格式的首行清单才能加载。
 
-新增工具后还需完成宿主登记，清单见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 第 12 节。
+新增工具后还需完成宿主登记，清单见 [`docs/developerWhitepaper.md` 第 6 章](../../docs/developerWhitepaper.md#6-宿主登记清单与交付验证流程)。
 
-在仓库根目录运行 `bun run build:tools` 会清空 `build/tools` 后构建全部工具，不改动 `data/tools`；`dev:desktop` 会先执行 `dev:plugins` 同步开发产物。在“设置 → 插件”中安装内置可选工具或本地 `.tool.js`、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。桌面启动时通过 `initializeBundled` 和 `data/tools/bundled.json` 哈希同步内置工具（登记在 `optionalBundledTools` 中的可选工具在未安装时跳过默认写入，仅在插件列表中按需安装）；用户卸载工具时会写入 `<name>.removed` 标记，后续启动和更新不会自动恢复已卸载的工具。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
+在仓库根目录运行 `bun run build:tools` 会清空 `build/tools` 与 `build/toolsV2` 后同时构建全部工具的 v1 与 v2 产物，不改动 `data/`；`bun run dev:plugins`（`dev:desktop` 前置）同步构建 v1 与 v2 开发产物。桌面端以 `data/toolsV2/` 为唯一启用事实源（启动时经 Rust `syncBundledV2` 同步随包 `app/toolsV2/`，兼容 `.removed`、`disabledOnFirstInstall` 与 `optionalBundledTools`）；Android 端读取 `data/tools/`。非强制覆盖安装同名工具时必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
 
-文件首行 `/*! codaTool:<JSON> */` 包含由 `pluginHeader("tool", metadata)` 生成的 `ToolMetadata`（含 `schemaVersion: 1`、`type: "tool"`、`apiVersion: 1`、公共清单字段与工具专属字段），随单个 `.tool.js` 文件安装和分享。服务端通过 `parseToolMetadata(source, name)` 只解析首行注释而不执行插件脚本；不提供无头部或旧版格式兼容层，缺失或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 均抛出 `PluginManifestError`（HTTP `400`），在已安装列表中通过 `loadError` 显示原因。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
+文件首行 `/*! codaTool:<JSON> */` 包含由 `pluginHeader("tool", metadata)` 生成的清单（v2 为 `schemaVersion: 2, apiVersion: 2, backend: "esm", capabilities`，v1 为 `1 / 1`），随单个 `.tool.js` 文件安装和分享。宿主只解析首行注释而不执行插件脚本；缺失或损坏的文件头、或高于宿主上限的 `schemaVersion`/`apiVersion` 均抛出 `PluginManifestError`（HTTP `400`），在已安装列表中通过 `loadError` 显示原因。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 `configRules` 直接使用 `@form-create/element-ui` 的 `Rule[]`，与节点和扩展配置使用相同格式；`type`、`field`、`title`、`value`、`props`、`options`、`validate` 等遵循库的原生规则。`field` 对应配置属性，`value` 为默认值。规则以 JSON 写入元数据，最多 100 项，不能包含函数或其它非 JSON 值。声明 `sensitive: true` 或 `props.type === "password"` 的规则字段（含 `children` 与 `control[].rule`），以及键名匹配 `cookie`、`token`、`apiKey`、`password`、`secret` 等的字段，在对外 MCP 与管理操作输出中统一由 `redactSecrets` 脱敏为 `"[REDACTED]"`。前端共用配置弹窗，通过 `<form-create>` 渲染，并使用 `copyRules` 隔离表单修改。插件必须在 `validateConfig` 中校验配置，不能仅依赖前端表单限制。
 
@@ -230,13 +226,14 @@ ffmpeg.ffprobe("assets/first.mp4", (error, data) => {
 - `browser`：网页浏览器，操作本机独立 Chrome 或 Edge 并在对话卡片中实时预览与交互。
 - `canvas`：工作台操作，通过 `context.canvas` 提供 `getCanvas`、`findCanvasNodes`、`getCanvasNodes`、`getCanvasEdges`、`getNodeTools`、`addCanvas`、`switchCanvas`、`renameCanvas`、`addNode`、`deleteNodes`、`moveNodes`、`renameNodes`、`connectNodes`、`deleteEdges`、`selectNodes`、`arrangeCanvas`、`fitCanvas` 与 `nodeTools`。
 - `ffmpeg`：FFmpeg 媒体处理，提供 `ffprobe`、`ffmpeg` 与 `transcribeAudio`。
-- `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口（由 `initializeBundled` 的 `disabledOnFirstInstall` 在首次安装且无记录时默认写入 `fishPet.disabled`）。
+- `fishPet`：大肥鱼桌宠，提供伴侣状态联动、Token 投喂升级、互动、台词气泡、对话卡片与本地透明角色桌宠窗口（首次安装且无记录时默认写入 `fishPet.disabled`）。
+- `mailbox`：邮箱收件提醒，支持 Microsoft Outlook / Google Gmail OAuth 授权连接并绑定默认 Coda 私聊投递提醒。
 - `mediaGeneration`：媒体生成，查询已配置媒体模型并生成图片、视频、音频或操作音乐任务保存到当前工作区。
 - `pluginBuilder`：插件构建器，支持 `action: inspect/build/install` 在对话内按 Coda 插件规范构建、静态与干跑校验、打包并可选安装工具插件（`.tool.js`）或流程化技能包（`SKILL.md` + `.skill.zip`），同时在工作区 `plugins/<name>/` 保留完整源码与产物包。
 - `qqOfficial`：QQ 官方机器人，连接 QQ 开放平台官方机器人（支持手机 QQ 扫码登录授权或填写 `AppID` + `AppSecret`），通过官方 WebSocket 网关与 API v2 收发群聊、单聊与频道消息。
 - `skillOperator`：通过 `action: list/read/create/update` 聚合技能目录与读写，支持按 `name`、`scope`、技能相对 `path` 操作正文及资料。默认同名工作区技能优先；新建默认工作区，`SKILL.md` 校验名称和描述，新建不覆盖、修改只针对已有文件。启用后由此工具按需查询目录，保留 `/skill:名称` 调用。
-- `webFetch`：读取网页，使用 Bun 原生 fetch 读取公开网页、文本与 JSON（最多 5 次重定向、2 MiB 响应正文）。
+- `webFetch`：读取网页，提取公开网页、文本与 JSON 静态正文（桌面 v2 仅限公网 HTTPS 且禁重定向）。
 - `webSearch`：联网搜索，默认使用免密钥的 DuckDuckGo，可配置切换 DeepSeek 或 Tavily。
-- `workspace`：工作区文件，提供 `read`、`write`、`edit`、`ls` 与 `downloadImage`，可开启只读模式。
+- `workspace`：工作区文件，提供 `read`、`write`、`edit`、`ls`、`glob`、`grep` 与 `downloadImage`，可开启只读模式。
 
-工具插件是可信的服务端代码，导入后拥有服务器进程权限，**不是沙箱**。`context.resolvePath` 等方法限制现有工作区工具的行为，不能阻止第三方插件自行调用系统 API。仅安装可信来源的工具文件。
+安全边界说明：桌面 v2 工具在 `crates/codaPluginHost` 的受限 QuickJS 运行时内执行，所有副作用受 `crates/codaHost` 的 C1 能力交集与主人授权约束（仍不属于操作系统内核级隔离沙箱）；Android v1 工具直接在 Bun 进程内加载，拥有进程级权限。只安装可信来源或经审查确认能力范围的插件。
