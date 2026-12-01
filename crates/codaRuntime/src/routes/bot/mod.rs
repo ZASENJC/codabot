@@ -12,7 +12,6 @@ mod intro;
 pub mod registry;
 pub mod scheduler;
 
-pub use crud::handlePrivateControl;
 pub use registry::{BotRegistry, BotRegistryStore};
 pub use scheduler::BotScheduler;
 

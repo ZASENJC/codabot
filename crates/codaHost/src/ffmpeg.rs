@@ -3,33 +3,26 @@
 //! `Invocation::new` leaves FFmpeg disabled (always 403). Callers that want to expose
 //! FFmpeg/FFprobe attach an `FfmpegAttachment` (via `Invocation::withFfmpeg` or
 //! `Invocation::attachFfmpeg`) with a trusted `FfmpegContext` and an `FfmpegBridge`
-//! implementation (such as `BunFfmpegBridge`). Every file path, option, and filter graph
-//! is preflighted in Rust against mounted `FsAttachment` roots before forwarding to Bun.
+//! implementation (the desktop uses `coda_runtime::executors::NativeFfmpegBridge`). Every file
+//! path, option, and filter graph is preflighted in Rust against mounted `FsAttachment` roots
+//! before forwarding to the bridge.
 use crate::{
     failure, forbidden,
     fs::{FsAttachment, isValidNumberedSequence},
-    service::{BoxFuture, fallbackCodeForStatus, sanitizeFailure},
+    service::{BoxFuture, sanitizeFailure},
 };
 use coda_contracts::{
-    FileRoot, HostCapabilities, HostFailure, HostFfmpegInput, HostFfmpegInputOperation, HostId,
-    JsonValue, ScopedPath, ScopedPathRelative,
+    FileRoot, HostCapabilities, HostFailure, HostFfmpegInput, HostFfmpegInputOperation, ScopedPath,
+    ScopedPathRelative,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    time::Duration,
-};
-use tokio::sync::{mpsc, oneshot, watch};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::sync::watch;
 
-// ACT: 單一 BunFfmpegBridge 並發在途上限預設 4；超過立即回 429 BUSY。
+// ACT: 單一 FFmpeg 橋並發在途上限預設 4；超過立即回 429 BUSY。
 pub const maxPendingFfmpegCalls: usize = 4;
 pub const defaultFfmpegProbeTimeout: Duration = Duration::from_secs(30);
-pub const defaultFfmpegRunTimeout: Duration = Duration::from_secs(600);
 
 const maxFfmpegSteps: usize = 128;
 const maxProbeArgs: usize = 256;
@@ -468,312 +461,13 @@ pub struct FfmpegContext {
 }
 
 /// Transport-agnostic async bridge used by `Invocation::call` to forward validated
-/// `HostCall::Ffmpeg` requests to the Bun FFmpeg runtime.
+/// `HostCall::Ffmpeg` requests to the host FFmpeg runtime.
 pub trait FfmpegBridge: Send + Sync {
     fn call<'a>(
         &'a self,
         context: &'a FfmpegContext,
         input: HostFfmpegInput,
     ) -> BoxFuture<'a, Result<Value, HostFailure>>;
-}
-
-/// Outbound frames emitted by `BunFfmpegBridge` over the private control channel to Bun.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum FfmpegWireOut {
-    Call {
-        requestId: String,
-        context: Box<FfmpegContext>,
-        operation: HostFfmpegInputOperation,
-        inputs: Vec<ScopedPath>,
-        outputs: Vec<ScopedPath>,
-        options: HashMap<String, JsonValue>,
-    },
-    Cancel {
-        requestId: String,
-    },
-}
-
-/// Inbound reply frames delivered from Bun back to `BunFfmpegBridge::complete`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum FfmpegWireIn {
-    Ok {
-        requestId: String,
-        value: Value,
-    },
-    Error {
-        requestId: String,
-        status: i64,
-        code: String,
-        message: String,
-    },
-}
-
-type PendingResult = Result<Value, HostFailure>;
-
-struct BridgeState {
-    pending: Mutex<HashMap<String, oneshot::Sender<PendingResult>>>,
-    outTx: Mutex<Option<mpsc::Sender<FfmpegWireOut>>>,
-    closed: AtomicBool,
-    nextSeq: AtomicU64,
-    maxConcurrent: usize,
-    probeTimeout: Duration,
-    runTimeout: Duration,
-}
-
-impl BridgeState {
-    fn sendOut(&self, frame: FfmpegWireOut) -> Result<(), HostFailure> {
-        let tx = {
-            let guard = self.outTx.lock().unwrap_or_else(|e| e.into_inner());
-            guard.clone()
-        };
-        let Some(tx) = tx else {
-            return Err(failure(
-                503,
-                "SERVICE_UNAVAILABLE",
-                "FFmpeg bridge disconnected",
-            ));
-        };
-        match tx.try_send(frame) {
-            Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                Err(failure(429, "BUSY", "FFmpeg bridge queue is full"))
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(failure(
-                503,
-                "SERVICE_UNAVAILABLE",
-                "FFmpeg bridge disconnected",
-            )),
-        }
-    }
-
-    fn sendCancelBestEffort(&self, requestId: String) {
-        let tx = {
-            let guard = self.outTx.lock().unwrap_or_else(|e| e.into_inner());
-            guard.clone()
-        };
-        if let Some(tx) = tx {
-            let _ = tx.try_send(FfmpegWireOut::Cancel { requestId });
-        }
-    }
-
-    fn failAll(&self, err: HostFailure) {
-        self.closed.store(true, Ordering::Release);
-        {
-            let mut txGuard = self.outTx.lock().unwrap_or_else(|e| e.into_inner());
-            *txGuard = None;
-        }
-        let waiters: Vec<oneshot::Sender<PendingResult>> = {
-            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.drain().map(|(_, tx)| tx).collect()
-        };
-        for tx in waiters {
-            let _ = tx.send(Err(err.clone()));
-        }
-    }
-}
-
-struct CancelGuard {
-    state: Arc<BridgeState>,
-    requestId: String,
-    completed: bool,
-}
-
-impl Drop for CancelGuard {
-    fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        let removed = {
-            let mut map = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(&self.requestId).is_some()
-        };
-        if removed {
-            self.state.sendCancelBestEffort(self.requestId.clone());
-        }
-    }
-}
-
-/// Concrete `FfmpegBridge` forwarding validated calls to the Bun FFmpeg runtime over a
-/// bounded private control channel. Dropping an in-flight call future (or revoking the
-/// owning `InstanceSession`) immediately removes the waiter and emits `FfmpegWireOut::Cancel`.
-#[derive(Clone)]
-pub struct BunFfmpegBridge {
-    state: Arc<BridgeState>,
-}
-
-impl BunFfmpegBridge {
-    pub fn channel(queueCapacity: usize) -> (Self, mpsc::Receiver<FfmpegWireOut>) {
-        Self::channelWithLimits(
-            queueCapacity,
-            maxPendingFfmpegCalls,
-            defaultFfmpegProbeTimeout,
-            defaultFfmpegRunTimeout,
-        )
-    }
-
-    pub fn channelWithTimeouts(
-        queueCapacity: usize,
-        probeTimeout: Duration,
-        runTimeout: Duration,
-    ) -> (Self, mpsc::Receiver<FfmpegWireOut>) {
-        Self::channelWithLimits(
-            queueCapacity,
-            maxPendingFfmpegCalls,
-            probeTimeout,
-            runTimeout,
-        )
-    }
-
-    pub fn channelWithLimits(
-        queueCapacity: usize,
-        maxConcurrent: usize,
-        probeTimeout: Duration,
-        runTimeout: Duration,
-    ) -> (Self, mpsc::Receiver<FfmpegWireOut>) {
-        let limit = maxConcurrent.max(1);
-        let cap = queueCapacity.max(limit.saturating_mul(4).max(8));
-        let (tx, rx) = mpsc::channel(cap);
-        let state = Arc::new(BridgeState {
-            pending: Mutex::new(HashMap::new()),
-            outTx: Mutex::new(Some(tx)),
-            closed: AtomicBool::new(false),
-            nextSeq: AtomicU64::new(1),
-            maxConcurrent: limit,
-            probeTimeout,
-            runTimeout,
-        });
-        (Self { state }, rx)
-    }
-
-    pub fn complete(&self, frame: FfmpegWireIn) -> bool {
-        let (requestId, outcome) = match frame {
-            FfmpegWireIn::Ok { requestId, value } => (requestId, Ok(value)),
-            FfmpegWireIn::Error {
-                requestId,
-                status,
-                code,
-                message,
-            } => {
-                let normalizedStatus = if (400..=599).contains(&status) {
-                    status
-                } else {
-                    502
-                };
-                let rawCode = HostId::try_from(code.trim())
-                    .unwrap_or_else(|_| fallbackCodeForStatus(normalizedStatus));
-                let err = sanitizeFailure(HostFailure {
-                    status: normalizedStatus,
-                    code: rawCode,
-                    message,
-                });
-                (requestId, Err(err))
-            }
-        };
-        let waiter = {
-            let mut map = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(&requestId)
-        };
-        match waiter {
-            Some(tx) => tx.send(outcome).is_ok(),
-            None => false,
-        }
-    }
-
-    pub fn pendingCount(&self) -> usize {
-        self.state
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
-    }
-
-    pub fn close(&self) {
-        self.state.failAll(failure(
-            503,
-            "SERVICE_UNAVAILABLE",
-            "FFmpeg bridge disconnected",
-        ));
-    }
-}
-
-impl FfmpegBridge for BunFfmpegBridge {
-    fn call<'a>(
-        &'a self,
-        context: &'a FfmpegContext,
-        input: HostFfmpegInput,
-    ) -> BoxFuture<'a, Result<Value, HostFailure>> {
-        let state = self.state.clone();
-        let context = context.clone();
-        Box::pin(async move {
-            if state.closed.load(Ordering::Acquire) {
-                return Err(failure(
-                    503,
-                    "SERVICE_UNAVAILABLE",
-                    "FFmpeg bridge disconnected",
-                ));
-            }
-            let timeout = match input.operation {
-                HostFfmpegInputOperation::Probe => state.probeTimeout,
-                HostFfmpegInputOperation::Run => state.runTimeout,
-            };
-            let seq = state.nextSeq.fetch_add(1, Ordering::Relaxed);
-            let requestId = format!("ffm-{seq}");
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut map = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-                if state.closed.load(Ordering::Acquire) {
-                    return Err(failure(
-                        503,
-                        "SERVICE_UNAVAILABLE",
-                        "FFmpeg bridge disconnected",
-                    ));
-                }
-                if map.len() >= state.maxConcurrent {
-                    return Err(failure(429, "BUSY", "Too many concurrent FFmpeg calls"));
-                }
-                map.insert(requestId.clone(), tx);
-            }
-
-            let mut guard = CancelGuard {
-                state: state.clone(),
-                requestId: requestId.clone(),
-                completed: false,
-            };
-
-            let frame = FfmpegWireOut::Call {
-                requestId,
-                context: Box::new(context),
-                operation: input.operation,
-                inputs: input.inputs,
-                outputs: input.outputs,
-                options: input.options,
-            };
-            if let Err(err) = state.sendOut(frame) {
-                let mut map = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-                map.remove(&guard.requestId);
-                guard.completed = true;
-                return Err(err);
-            }
-
-            match tokio::time::timeout(timeout, rx).await {
-                Ok(Ok(result)) => {
-                    guard.completed = true;
-                    result.map_err(sanitizeFailure)
-                }
-                Ok(Err(_)) => {
-                    guard.completed = true;
-                    Err(failure(
-                        503,
-                        "SERVICE_UNAVAILABLE",
-                        "FFmpeg bridge disconnected",
-                    ))
-                }
-                Err(_) => Err(failure(504, "TIMEOUT", "FFmpeg call timed out")),
-            }
-        })
-    }
 }
 
 /// Host attachment pairing a trusted `FfmpegContext`, capability gate, and `FfmpegBridge`.

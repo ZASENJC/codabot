@@ -5,8 +5,7 @@ pub mod glob;
 pub mod queue;
 
 pub use queue::{
-    LockKind, PathKey, TicketInfo, WriteGuard, WriteQueue, defaultTicketTtl, defaultWaitTimeout,
-    maxConcurrentReaders, maxTicketsPerOwner,
+    LockKind, PathKey, WriteGuard, WriteQueue, defaultWaitTimeout, maxConcurrentReaders,
 };
 
 use crate::lease::Leases;

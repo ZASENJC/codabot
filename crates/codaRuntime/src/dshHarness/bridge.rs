@@ -101,7 +101,7 @@ impl DshModelBridge {
         let bridgeKey = Arc::new(randomToken()?);
         let internalToken = Arc::new(randomToken()?);
         let accountRouter = config.account.as_ref().map(|acc| {
-            accountProxy::router(acc.clone(), None, internalToken.clone())
+            accountProxy::router(acc.clone(), internalToken.clone())
         });
         let customModelRouter = customRouter(
             config.providers.clone(),

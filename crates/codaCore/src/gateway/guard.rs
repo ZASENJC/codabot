@@ -1,4 +1,4 @@
-//! 入口请求的公共验证与响应映射。网关原生分派、旧 Bun 代理，以及之后经已验证连接进入的设备流量共用这一处。
+//! 入口请求的公共验证与响应映射。网关原生分派、开发上游转发，以及经已验证连接进入的设备流量共用这一处。
 #![allow(non_snake_case, non_upper_case_globals)]
 use axum::{
     extract::Request,

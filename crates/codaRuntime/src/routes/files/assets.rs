@@ -1,7 +1,6 @@
 //! 全局素材库（`<data>/assets`），对照 `utils/assets/index.ts` 与 `routes/assets/*`。
 //! 业务方法（`readFile`、`writeFile`、`createDirectory`、`moveAsset`、`removeAsset`、`queryAssets`）
 //! 同时供 HTTP 素材路由（N4-B）与插件 `assets` 服务桥（N2-B）复用，边界由调用方传入的根目录决定。
-//! ACT: Bun 侧未迁移前仍可能持有独立的检索游标，原生改名/删除时只能失效本进程内的原生游标。
 use super::{
     super::{Fail, text},
     Op, Out, Scope, blocking, choice,

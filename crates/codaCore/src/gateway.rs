@@ -1,4 +1,5 @@
-//! Stable loopback origin owned by the desktop shell, with hot-swappable Bun upstream.
+//! Stable loopback origin owned by the desktop shell. Native routes and the bundled static page are
+//! served in-process; development builds may attach the Vite dev server as the only upstream.
 #![allow(non_snake_case, non_upper_case_globals)]
 use axum::{
     Router,
@@ -17,11 +18,9 @@ use std::{
     future::Future,
     io,
     net::Ipv4Addr,
-    num::NonZeroU16,
     sync::{Arc, RwLock},
 };
 use tokio::{net::TcpListener, task::JoinSet};
-use zeroize::Zeroizing;
 
 mod dispatch;
 mod guard;
@@ -29,12 +28,12 @@ mod staticPage;
 use dispatch::Dispatch;
 pub use dispatch::{ExecutionDevice, NativeRoutes, PageOrigin};
 pub use guard::{
-    ValidatedRequest, internalAuthHeader, mapResponse, sanitizeDeviceRequest, trustedScopeHeader,
-    trustedSourceHeader, validateRequest,
+    ValidatedRequest, mapResponse, sanitizeDeviceRequest, trustedScopeHeader, trustedSourceHeader,
+    validateRequest,
 };
 use guard::{statusResponse, unavailableResponse};
 
-/// 断 Bun 期间为已认证入站提供随包静态资源（与公开回环网关共用白名单）。
+/// 为已认证入站提供随包静态资源（与公开回环网关共用白名单）。
 pub async fn serveStaticAsset(
     root: std::path::PathBuf,
     method: &Method,
@@ -53,13 +52,11 @@ pub async fn callLocal(router: Router, request: Request) -> Response {
 
 #[derive(Clone)]
 struct UpstreamTarget {
-    bunPort: u16,
-    bunHost: String,
-    bunOrigin: String,
-    internalAuthToken: Option<Arc<Zeroizing<String>>>,
+    upstreamHost: String,
+    upstreamOrigin: String,
 }
 
-/// Cloneable handle to hot-swap or detach the Bun upstream target while keeping the public port stable.
+/// Cloneable handle to attach or detach the development upstream while keeping the public port stable.
 #[derive(Clone)]
 pub struct GatewayUpstream {
     publicPort: u16,
@@ -67,46 +64,18 @@ pub struct GatewayUpstream {
 }
 
 impl GatewayUpstream {
-    pub fn setUpstream(&self, bunPort: u16, internalAuthToken: Option<String>) -> io::Result<()> {
-        if bunPort == 0 || bunPort == self.publicPort {
-            return Err(io::Error::other("Bun 上游與入口不能使用無效或同一個埠"));
+    pub fn setUpstream(&self, upstreamPort: u16) -> io::Result<()> {
+        if upstreamPort == 0 || upstreamPort == self.publicPort {
+            return Err(io::Error::other("上游與入口不能使用無效或同一個埠"));
         }
-        let token = match internalAuthToken {
-            Some(raw) => {
-                if raw.is_empty() || HeaderValue::from_str(&raw).is_err() {
-                    return Err(io::Error::other("內部認證權杖格式無效"));
-                }
-                Some(Arc::new(Zeroizing::new(raw)))
-            }
-            None => None,
-        };
-        let bunHost = format!("127.0.0.1:{bunPort}");
-        let bunOrigin = format!("http://{bunHost}");
-        *self.target.write().unwrap() = Some(UpstreamTarget {
-            bunPort,
-            bunHost,
-            bunOrigin,
-            internalAuthToken: token,
-        });
+        let upstreamHost = format!("127.0.0.1:{upstreamPort}");
+        let upstreamOrigin = format!("http://{upstreamHost}");
+        *self.target.write().unwrap() = Some(UpstreamTarget { upstreamHost, upstreamOrigin });
         Ok(())
     }
 
     pub fn clearUpstream(&self) {
         *self.target.write().unwrap() = None;
-    }
-
-    /// 当前 Bun 上游的回环端口与内部认证令牌，只给宿主进程内的受信适配器使用。
-    pub fn endpoint(&self) -> Option<(u16, Option<String>)> {
-        self.target.read().unwrap().as_ref().map(|u| {
-            (
-                u.bunPort,
-                u.internalAuthToken.as_ref().map(|t| t.to_string()),
-            )
-        })
-    }
-
-    pub fn currentPort(&self) -> Option<u16> {
-        self.target.read().unwrap().as_ref().map(|u| u.bunPort)
     }
 }
 
@@ -119,23 +88,6 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// `bunPort` comes from the host's private sidecar channel, never from HTTP.
-    pub async fn bind(bunPort: NonZeroU16) -> io::Result<Self> {
-        Self::bindWithAuth(bunPort, None).await
-    }
-
-    /// Binds a loopback listener with an initial Bun upstream and optional internal auth token.
-    pub async fn bindWithAuth(
-        bunPort: NonZeroU16,
-        internalAuthToken: Option<String>,
-    ) -> io::Result<Self> {
-        let gateway = Self::bindDetached().await?;
-        gateway
-            .upstream
-            .setUpstream(bunPort.get(), internalAuthToken)?;
-        Ok(gateway)
-    }
-
     /// Binds a stable loopback listener with no attached upstream yet (returns 503 until attached).
     pub async fn bindDetached() -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -236,26 +188,21 @@ fn routeUpstream(
 ) -> Result<(), StatusCode> {
     let headers = req.headers_mut();
     if validated.origin.is_some() {
-        headers.insert(header::ORIGIN, upstream.bunOrigin.parse().unwrap());
+        headers.insert(header::ORIGIN, upstream.upstreamOrigin.parse().unwrap());
     }
     if let Some(suffix) = &validated.refererSuffix {
         headers.insert(
             header::REFERER,
-            format!("{}{suffix}", upstream.bunOrigin).parse().unwrap(),
+            format!("{}{suffix}", upstream.upstreamOrigin).parse().unwrap(),
         );
     } else if validated.foreignReferer {
         // 旧代理保留不透明的外站 Referer，让桌面或手机继续按各自策略判定。
         headers.insert(header::REFERER, HeaderValue::from_static("about:invalid"));
     }
-    if let Some(ref token) = upstream.internalAuthToken {
-        let value =
-            HeaderValue::from_str(token.as_str()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        headers.insert(internalAuthHeader, value);
-    }
-    headers.insert(header::HOST, upstream.bunHost.parse().unwrap());
+    headers.insert(header::HOST, upstream.upstreamHost.parse().unwrap());
     *req.uri_mut() = Uri::builder()
         .scheme("http")
-        .authority(upstream.bunHost.as_str())
+        .authority(upstream.upstreamHost.as_str())
         .path_and_query(
             req.uri()
                 .path_and_query()
@@ -458,7 +405,7 @@ async fn proxy(State(state): State<Arc<GatewayState>>, mut req: Request) -> Resp
     mapResponse(
         response.map(Body::new),
         &state.publicOrigin,
-        &upstream.bunOrigin,
+        &upstream.upstreamOrigin,
         validated.origin.as_deref(),
     )
 }

@@ -114,28 +114,35 @@ impl MailProvider {
     fn clientConfig(self) -> (String, Option<String>) {
         match self {
             Self::Outlook => (
-                std::env::var("CODA_MAIL_OUTLOOK_CLIENT_ID")
-                    .or_else(|_| std::env::var("codaMailOutlookClientId"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
+                mailSetting(
+                    "CODA_MAIL_OUTLOOK_CLIENT_ID",
+                    option_env!("CODA_MAIL_OUTLOOK_CLIENT_ID"),
+                )
+                .unwrap_or_default(),
                 None,
             ),
-            Self::Gmail => {
-                let id = std::env::var("CODA_MAIL_GMAIL_CLIENT_ID")
-                    .or_else(|_| std::env::var("codaMailGmailClientId"))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                let secret = std::env::var("CODA_MAIL_GMAIL_CLIENT_SECRET")
-                    .or_else(|_| std::env::var("codaMailGmailClientSecret"))
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty());
-                (id, secret)
-            }
+            Self::Gmail => (
+                mailSetting(
+                    "CODA_MAIL_GMAIL_CLIENT_ID",
+                    option_env!("CODA_MAIL_GMAIL_CLIENT_ID"),
+                )
+                .unwrap_or_default(),
+                mailSetting(
+                    "CODA_MAIL_GMAIL_CLIENT_SECRET",
+                    option_env!("CODA_MAIL_GMAIL_CLIENT_SECRET"),
+                ),
+            ),
         }
     }
+}
+
+// 发行方在构建桌面前配置（packages/tools/mailbox/readme.md），启动时的非空环境变量可覆盖构建值。
+fn mailSetting(name: &str, built: Option<&'static str>) -> Option<String> {
+    let clean = |value: &str| Some(value.trim().to_owned()).filter(|value| !value.is_empty());
+    std::env::var(name)
+        .ok()
+        .and_then(|value| clean(&value))
+        .or_else(|| built.and_then(clean))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

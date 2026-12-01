@@ -21,7 +21,6 @@ pub struct Backend {
     gateway: Mutex<GatewayHost>,
     running: AtomicBool,
     generationId: AtomicU64,
-    pendingApplyId: Mutex<Option<String>>,
 }
 
 impl Backend {
@@ -31,7 +30,6 @@ impl Backend {
             gateway: Mutex::new(GatewayHost::new()),
             running: AtomicBool::new(false),
             generationId: AtomicU64::new(0),
-            pendingApplyId: Mutex::new(None),
         }
     }
 
@@ -41,17 +39,6 @@ impl Backend {
 
     pub fn generation(&self) -> u64 {
         self.generationId.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn markUpdateHandoff(&self, id: &str) {
-        *self.pendingApplyId.lock().unwrap() = Some(id.to_owned());
-    }
-
-    pub(crate) fn clearUpdateHandoff(&self, id: &str) {
-        let mut slot = self.pendingApplyId.lock().unwrap();
-        if slot.is_none() || slot.as_deref() == Some(id) {
-            *slot = None;
-        }
     }
 
     pub fn start(&self, app: &AppHandle, layout: Layout) -> io::Result<()> {

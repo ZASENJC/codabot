@@ -71,7 +71,7 @@ pub trait InstanceLifecycle: Send + Sync {
     ) -> coda_host::BoxFuture<'a, ()>;
 }
 
-/// 与旧 `BunServiceBridge` 一致的在途上限与单次超时；长任务服务（question / media）按具名期限放宽。
+/// 服务桥的在途上限与单次超时（沿用 N5-B 前的取值）；长任务服务（question / media）按具名期限放宽。
 pub(crate) const maxPendingServiceCalls: usize = 64;
 const serviceTimeout: Duration = Duration::from_secs(110);
 const questionServiceTimeout: Duration = Duration::from_secs(1800);

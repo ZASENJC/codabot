@@ -168,7 +168,7 @@ try {
   const fileTable = source.match(/const fileErrorStatus:[^{]+\{([^}]+)\}/)![1]!;
   const output = apiInventorySchema.parse({ version: 1, shared: {
     fileErrorStatus: Object.fromEntries([...fileTable.matchAll(/(\w+):\s*(\d+)/g)].map(m => [m[1], Number(m[2])])),
-    fallback: 500, sources: [response, server + "app.ts", server + "lib/desktop.ts", server + "lib/restrictedDevice.ts", server + "utils/mobileLink/index.ts", server + "remoteConnection.ts", mobile, "apps/desktop/shell/src/connection.ts", "apps/desktop/shell/src/updater.ts", "apps/desktop/shell/src/update.rs", updaterFile],
+    fallback: 500, sources: [response, server + "app.ts", server + "lib/desktop.ts", server + "lib/restrictedDevice.ts", server + "utils/mobileLink/index.ts", server + "remoteConnection.ts", mobile, "apps/desktop/shell/src/update.rs", updaterFile],
     notes: ["status/errorCodes are static candidates, not unconditional outcomes. Shared middleware, filesystem/upstream errors and dynamicStatus also apply.",
       "app: verified client and route-specific middleware can reject before dispatch. JSON body parsing 400/413; desktop gate 403/404. Transport/relay may forward the original upstream status and data.code.",
       "Default Express HEAD for GET and automatic OPTIONS are implicit. SSE without event: uses message; comments are keepalives. NDJSON is not SSE."],

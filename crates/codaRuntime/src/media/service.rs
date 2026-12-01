@@ -79,7 +79,7 @@ impl NativeMediaTasks {
             return Err(hostFail(499, "CANCELLED", "已中断"));
         }
         let dirStr = workspace.to_string_lossy().into_owned();
-        let fut = self.callFromBun(&dirStr, restricted, isOwner, action, args);
+        let fut = self.callAction(&dirStr, restricted, isOwner, action, args);
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(hostFail(499, "CANCELLED", "已中断")),
@@ -87,9 +87,8 @@ impl NativeMediaTasks {
         }
     }
 
-    /// 供桌面外壳 `/_control/native/media` 私有控制入口调用：桌面端缺省由 Rust 唯一的 `MediaTaskEngine`
-    /// 承接全部媒体任务请求，确保 `.coda/tasks.json` 单一写者。
-    pub async fn callFromBun(
+    /// 桌面端由 Rust 唯一的 `MediaTaskEngine` 承接全部媒体任务请求，确保 `.coda/tasks.json` 单一写者。
+    pub async fn callAction(
         &self,
         directory: &str,
         restricted: bool,

@@ -556,17 +556,13 @@ impl Native {
         if cfg!(debug_assertions) {
             protected.push(layout.install.join("packages"));
         }
-        // N3-A / N4-H2：桌面缺省启用原生外部 MCP 客户端与 13 条 `/api/mcp/*` 原生管理/页面控制路由，
-        // 锁定 `SettingsStore` 对 `mcpServers`/`mcpBundles` 的单一写者。
-        settings.setMcpAdminOwned(true);
+        // N3-A / N4-H2：桌面缺省启用原生外部 MCP 客户端与 13 条 `/api/mcp/*` 原生管理/页面控制路由。
         let mcpClients = Some(coda_runtime::mcpClient::McpClients::new(
             roots.data.clone(),
             home.clone(),
         ));
         // N2-E：桌面缺省启用原生插件宿主、服务桥、浏览器/ffmpeg/ASR 执行器、后台实例、受限 v2 模块路由与插件管理路由，
-        // 锁定 toolConfigs/nodeConfigs/extConfigs 与 QQ 密钥单一写者并停用 v1 工具插件。
-        settings.setNativePluginsOwned(true);
-        settings.setPluginAdminOwned(true);
+        // 并停用 v1 工具插件。
         let browser = Some(Arc::new(
             coda_runtime::executors::browser::NativeBrowserBridge::new(Arc::new(
                 SettingsBrowserConfig {
@@ -793,8 +789,7 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
-        // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由并锁定 `disabledSkills`/`a2a`/`remoteConnections` 单一写者。
-        settings.enableNativeTeams();
+        // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由。
         let dshProtected = protected.clone();
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
             bundleTools: Some(assets.join("toolsV2")),
@@ -882,7 +877,7 @@ impl Native {
             .and_then(|raw| raw.trim().parse::<u16>().ok())
             .filter(|&p| p > 0)
         {
-            gateway.attachUpstream(vitePort, None)?;
+            gateway.attachUpstream(vitePort)?;
         }
         if let Some(ref link) = mobileLink {
             let link = link.clone();

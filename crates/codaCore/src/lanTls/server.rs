@@ -1,5 +1,5 @@
-//! Rustls 1.2+ HTTPS LAN listener and zero-buffer streaming HTTP/1.1 reverse proxy
-//! to `127.0.0.1:<upstreamPort>`, with dynamic certificate rotation and instant SSE abort.
+//! Rustls 1.2+ HTTPS LAN listener that hands each request to an in-process Rust handler,
+//! with dynamic certificate rotation and instant SSE abort.
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{LanTlsError, LanTlsProfile, LanTlsPublicCert};
@@ -8,8 +8,7 @@ use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response, StatusCode, Uri,
     body::Incoming,
-    client::conn::http1 as clientHttp1,
-    header::{self, HeaderName, HeaderValue},
+    header::{self, HeaderValue},
     server::conn::http1 as serverHttp1,
     service::service_fn,
 };
@@ -33,19 +32,12 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::Semaphore,
-    task::AbortHandle,
-    time::timeout,
-};
+use tokio::{net::TcpListener, sync::Semaphore, task::AbortHandle, time::timeout};
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 const maxActiveConnections: usize = 256;
 const tlsHandshakeTimeout: Duration = Duration::from_secs(10);
-const upstreamConnectTimeout: Duration = Duration::from_secs(10);
 const maxTagsPerConnection: usize = 8;
 const maxTagLen: usize = 128;
 
@@ -91,17 +83,11 @@ impl ResolvesServerCert for DynamicCertResolver {
 struct ActiveConnection {
     abortHandle: AbortHandle,
     tags: Arc<StdMutex<HashSet<String>>>,
-    upstreamDrivers: Arc<StdMutex<Vec<AbortHandle>>>,
 }
 
 impl ActiveConnection {
     fn abortNow(&self) {
         self.abortHandle.abort();
-        if let Ok(mut drivers) = self.upstreamDrivers.lock() {
-            for handle in drivers.drain(..) {
-                handle.abort();
-            }
-        }
     }
 }
 
@@ -109,7 +95,6 @@ struct ConnectionCleanupGuard {
     connId: String,
     closed: Arc<AtomicBool>,
     connections: Arc<StdMutex<HashMap<String, ActiveConnection>>>,
-    upstreamDrivers: Arc<StdMutex<Vec<AbortHandle>>>,
 }
 
 impl Drop for ConnectionCleanupGuard {
@@ -117,11 +102,6 @@ impl Drop for ConnectionCleanupGuard {
         self.closed.store(true, Ordering::Release);
         if let Ok(mut map) = self.connections.lock() {
             map.remove(&self.connId);
-        }
-        if let Ok(mut drivers) = self.upstreamDrivers.lock() {
-            for handle in drivers.drain(..) {
-                handle.abort();
-            }
         }
     }
 }
@@ -146,7 +126,7 @@ impl ConnectionTagHandle {
     }
 }
 
-/// Rust 进程内终结 TLS 后的入站处理器（替代反代给 Bun 的 loopback 链路）。
+/// Rust 进程内终结 TLS 后的入站处理器。
 pub trait LanInboundHandler: Send + Sync {
     fn handle(
         &self,
@@ -155,26 +135,17 @@ pub trait LanInboundHandler: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = axum::response::Response> + Send + '_>>;
 }
 
-pub(crate) enum ListenerTarget {
-    UpstreamProxy {
-        upstreamPort: u16,
-        lanProxySecret: Zeroizing<String>,
-    },
-    InProcess(Arc<dyn LanInboundHandler>),
-}
-
 pub(crate) struct ListenerStartConfig {
     pub profile: LanTlsProfile,
     pub preferredPort: u16,
     pub allowFallbackPort: bool,
-    pub target: ListenerTarget,
+    pub handler: Arc<dyn LanInboundHandler>,
     pub publicCert: LanTlsPublicCert,
     pub certifiedKey: Arc<CertifiedKey>,
 }
 
 pub(crate) struct RunningListener {
     pub port: u16,
-    pub upstreamPort: Option<u16>,
     pub cert: LanTlsPublicCert,
     resolver: Arc<DynamicCertResolver>,
     acceptAbort: AbortHandle,
@@ -232,24 +203,6 @@ impl RunningListener {
 pub(crate) async fn startListener(
     config: ListenerStartConfig,
 ) -> Result<RunningListener, LanTlsError> {
-    let upstreamPort = match &config.target {
-        ListenerTarget::UpstreamProxy {
-            upstreamPort,
-            lanProxySecret,
-        } => {
-            if *upstreamPort == 0 {
-                return Err(LanTlsError::badRequest("上游本地端口无效"));
-            }
-            if lanProxySecret.is_empty()
-                || lanProxySecret.len() > 256
-                || !lanProxySecret.bytes().all(|b| b.is_ascii_graphic())
-            {
-                return Err(LanTlsError::badRequest("局域网代理密钥格式无效"));
-            }
-            Some(*upstreamPort)
-        }
-        ListenerTarget::InProcess(_) => None,
-    };
     if matches!(config.profile, LanTlsProfile::Direct) && config.preferredPort == 0 {
         return Err(LanTlsError::badRequest("直连模式必须指定固定监听端口"));
     }
@@ -277,7 +230,7 @@ pub(crate) async fn startListener(
     let semaphore = Arc::new(Semaphore::new(maxActiveConnections));
     let connections: Arc<StdMutex<HashMap<String, ActiveConnection>>> =
         Arc::new(StdMutex::new(HashMap::new()));
-    let sharedTarget = Arc::new(config.target);
+    let sharedHandler = config.handler;
 
     let connectionsForAccept = Arc::clone(&connections);
     let acceptTask = tokio::spawn(async move {
@@ -298,25 +251,22 @@ pub(crate) async fn startListener(
 
             let acceptor = acceptor.clone();
             let connections = Arc::clone(&connectionsForAccept);
-            let sharedTarget = Arc::clone(&sharedTarget);
+            let sharedHandler = Arc::clone(&sharedHandler);
             let connId = Uuid::new_v4().to_string();
             let closed = Arc::new(AtomicBool::new(false));
             let tags = Arc::new(StdMutex::new(HashSet::<String>::new()));
-            let upstreamDrivers = Arc::new(StdMutex::new(Vec::<AbortHandle>::new()));
 
             let connIdTask = connId.clone();
             let closedTask = Arc::clone(&closed);
             let tagsTask = Arc::clone(&tags);
-            let driversTask = Arc::clone(&upstreamDrivers);
             let connectionsTask = Arc::clone(&connections);
 
             let handle = tokio::spawn(async move {
                 let _permit = permit;
                 let _cleanup = ConnectionCleanupGuard {
-                    connId: connIdTask.clone(),
+                    connId: connIdTask,
                     closed: closedTask,
                     connections: connectionsTask,
-                    upstreamDrivers: Arc::clone(&driversTask),
                 };
 
                 let tlsStream = match timeout(tlsHandshakeTimeout, acceptor.accept(tcpStream)).await
@@ -327,30 +277,10 @@ pub(crate) async fn startListener(
 
                 let io = TokioIo::new(tlsStream);
                 let service = service_fn(move |req: Request<Incoming>| {
-                    let connId = connIdTask.clone();
-                    let target = Arc::clone(&sharedTarget);
+                    let handler = Arc::clone(&sharedHandler);
                     let tags = Arc::clone(&tagsTask);
-                    let upstreamDrivers = Arc::clone(&driversTask);
                     async move {
-                        let resp = match target.as_ref() {
-                            ListenerTarget::UpstreamProxy {
-                                upstreamPort,
-                                lanProxySecret,
-                            } => {
-                                proxyInboundRequest(
-                                    req,
-                                    *upstreamPort,
-                                    lanProxySecret,
-                                    &connId,
-                                    tags,
-                                    upstreamDrivers,
-                                )
-                                .await
-                            }
-                            ListenerTarget::InProcess(handler) => {
-                                serveInProcessRequest(req, handler.as_ref(), tags).await
-                            }
-                        };
+                        let resp = serveInProcessRequest(req, handler.as_ref(), tags).await;
                         Ok::<Response<ProxyBody>, std::convert::Infallible>(resp)
                     }
                 });
@@ -368,7 +298,6 @@ pub(crate) async fn startListener(
                         ActiveConnection {
                             abortHandle: handle.abort_handle(),
                             tags,
-                            upstreamDrivers,
                         },
                     );
                 }
@@ -380,7 +309,6 @@ pub(crate) async fn startListener(
 
     Ok(RunningListener {
         port: boundPort,
-        upstreamPort,
         cert: config.publicCert,
         resolver,
         acceptAbort: acceptTask.abort_handle(),
@@ -512,20 +440,6 @@ fn stripExternalControlHeaders(headers: &mut hyper::HeaderMap) {
     }
 }
 
-fn sanitizeInboundHeaders(
-    headers: &mut hyper::HeaderMap,
-    proxySecret: &str,
-    connId: &str,
-) -> Result<(), ()> {
-    stripExternalControlHeaders(headers);
-
-    let secretVal = HeaderValue::from_str(proxySecret).map_err(|_| ())?;
-    let connVal = HeaderValue::from_str(connId).map_err(|_| ())?;
-    headers.insert(HeaderName::from_static(headerLanProxySecret), secretVal);
-    headers.insert(HeaderName::from_static(headerLanConnId), connVal);
-    Ok(())
-}
-
 async fn serveInProcessRequest(
     mut req: Request<Incoming>,
     handler: &dyn LanInboundHandler,
@@ -550,86 +464,4 @@ async fn serveInProcessRequest(
     let axumReq = req.map(axum::body::Body::new);
     let resp = handler.handle(axumReq, ConnectionTagHandle { tags }).await;
     resp.map(|body| body.map_err(io::Error::other).boxed_unsync())
-}
-
-async fn proxyInboundRequest(
-    mut req: Request<Incoming>,
-    upstreamPort: u16,
-    proxySecret: &str,
-    connId: &str,
-    tags: Arc<StdMutex<HashSet<String>>>,
-    upstreamDrivers: Arc<StdMutex<Vec<AbortHandle>>>,
-) -> Response<ProxyBody> {
-    if isBlockedInternalPath(req.uri().path()) {
-        return staticResponse(StatusCode::NOT_FOUND, "Not Found");
-    }
-
-    if sanitizeInboundHeaders(req.headers_mut(), proxySecret, connId).is_err() {
-        return staticResponse(StatusCode::BAD_REQUEST, "Bad Request");
-    }
-
-    // Normalize request target to origin-form path[?query].
-    let pathAndQuery = req
-        .uri()
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or("/");
-    let Ok(upstreamUri) = pathAndQuery.parse::<Uri>() else {
-        return staticResponse(StatusCode::BAD_REQUEST, "Invalid Request URI");
-    };
-    *req.uri_mut() = upstreamUri;
-
-    let upstreamAddr = SocketAddr::from((Ipv4Addr::LOCALHOST, upstreamPort));
-    let upstreamTcp = match timeout(upstreamConnectTimeout, TcpStream::connect(upstreamAddr)).await
-    {
-        Ok(Ok(stream)) => stream,
-        _ => return staticResponse(StatusCode::BAD_GATEWAY, "Upstream Unavailable"),
-    };
-    let _ = upstreamTcp.set_nodelay(true);
-
-    let (mut sender, conn) =
-        match clientHttp1::handshake::<_, Incoming>(TokioIo::new(upstreamTcp)).await {
-            Ok(pair) => pair,
-            Err(_) => return staticResponse(StatusCode::BAD_GATEWAY, "Upstream Handshake Failed"),
-        };
-
-    let driverHandle = tokio::spawn(async move {
-        let _ = conn.await;
-    })
-    .abort_handle();
-
-    if let Ok(mut drivers) = upstreamDrivers.lock() {
-        drivers.retain(|h| !h.is_finished());
-        drivers.push(driverHandle);
-    }
-
-    let mut upstreamResp = match sender.send_request(req).await {
-        Ok(resp) => resp,
-        Err(_) => return staticResponse(StatusCode::BAD_GATEWAY, "Upstream Request Failed"),
-    };
-
-    // Unconditionally record valid device tags (<= 8 per connection) and strip header on ALL paths.
-    {
-        let tagValues: Vec<String> = upstreamResp
-            .headers()
-            .get_all(headerLanTagDevice)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| isValidDeviceTag(s))
-            .collect();
-        upstreamResp.headers_mut().remove(headerLanTagDevice);
-
-        if !tagValues.is_empty()
-            && let Ok(mut tagSet) = tags.lock()
-        {
-            for tag in tagValues {
-                if tagSet.contains(&tag) || tagSet.len() < maxTagsPerConnection {
-                    tagSet.insert(tag);
-                }
-            }
-        }
-    }
-
-    upstreamResp.map(|body| body.map_err(io::Error::other).boxed_unsync())
 }

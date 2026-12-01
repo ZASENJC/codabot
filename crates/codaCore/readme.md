@@ -8,11 +8,11 @@
 
 1. 外殼 `apps/desktop/shell/src/native.rs` 經 `supervisor::runtime::GatewayHost::ensureStartedWith(handle, |g| g.withNativeRoutes(..).withStaticPage(..))` 以 `Gateway::bindDetached()` 長駐一個入口，作為 WebView 唯一公開入口，頁面一直導向這個 `http://127.0.0.1:<公開埠>`。原生路由（`coda_runtime` 的 `ControlRoutes`）與靜態頁（包內 `web/`）只在開始服務前注入一次；入口已在服務時呼叫會報錯，不沿用舊路由。
 2. 每個請求依宿主注入的 `ExecutionDevice`（`withNativeRoutes` 的設備選擇函式，由連接管理器提供）決定在本機執行或轉給所連電腦；公開請求頭不能改變執行設備或聲明接力身分。
-3. 安裝版沒有上游：原生路由與靜態頁之外的請求回 503。開發建置（`debug_assertions`）在設定 `CODA_DEV_VITE_PORT` 時以 `attachUpstream(vitePort, None)` 把原生路由以外的請求轉給 Vite。宿主退出或更新交接由外殼 `apps/desktop/shell/src/child.rs` 依序排空並 `Leases::releaseAll()`。
+3. 安裝版沒有上游：原生路由與靜態頁之外的請求回 503。開發建置（`debug_assertions`）在設定 `CODA_DEV_VITE_PORT` 時以 `attachUpstream(vitePort)` 把原生路由以外的請求轉給 Vite。宿主退出或更新交接由外殼 `apps/desktop/shell/src/child.rs` 依序排空並 `Leases::releaseAll()`。
 
 入口只有一個固定的數字回環目標，不使用系統代理、不跟隨重新導向、不合成身分憑證。它核對 socket、Host 及非空 Origin；外來 Referer 保留為不可能同源的 `about:invalid`，不會因標頭被刪除而放行。此入口不接受 CONNECT 或 Upgrade，桌面的對外接力 WebSocket 由 Rust `RelayAgent` 持有，收到的請求交本機原生路由處理。
 
-sidecar 時期的介面仍留在本 crate，桌面安裝版不再使用：`Gateway::bind`／`bindWithAuth` 與上游的 `x-coda-internal-auth` 權杖注入（只剩開發時接 Vite，且不帶權杖）、`GenerationResources::shutdownSidecar` 與 `SidecarLeases`、`storageProxy`（`/_control/fs/queue/*`）。
+sidecar 時期的代理與控制通道介面已從本 crate 移除（`Gateway::bind`／`bindWithAuth`、`x-coda-internal-auth`、`bin/gateway.rs`、`GenerationResources`、`SidecarLeases`、`supervisor/policy.rs`、`storageProxy`、`offlineProviders/proxy.rs`、`lanTls/proxy.rs`）；`Gateway` 僅保留 `bindDetached()` 與開發態 Vite `attachUpstream(vitePort)`，`supervisor` 僅保留 `GatewayHost` 與 `processGroup`。
 
 桌面開發統一走倉庫根的 `bun run dev`。
 

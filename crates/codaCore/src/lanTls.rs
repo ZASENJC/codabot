@@ -1,22 +1,20 @@
-//! Keychain-backed LAN TLS authority and Rustls 1.2+ HTTPS reverse proxy for `Relay`
+//! Keychain-backed LAN TLS authority and Rustls 1.2+ HTTPS listeners for `Relay`
 //! (`lanTls.json` -> `lanTlsVault.json`) and `Direct` (`mobileLinkTls.json` ->
 //! `mobileLinkTlsVault.json`). Private keys stay strictly inside the OS keychain and Rust
-//! memory (`Zeroizing`), never exposed to Bun or written to `*Vault.json`.
+//! memory (`Zeroizing`), never written to `*Vault.json`.
 #![allow(non_snake_case, non_upper_case_globals)]
 
 pub mod cert;
 pub mod client;
-mod proxy;
 mod server;
 pub mod store;
 
-pub use proxy::router;
 pub use server::{ConnectionTagHandle, LanInboundHandler};
 pub use store::deriveVaultProfile;
 
 use crate::credentials::VaultError;
 use serde::{Deserialize, Serialize};
-use server::{ListenerStartConfig, ListenerTarget, RunningListener, startListener as spawnListener};
+use server::{ListenerStartConfig, RunningListener, startListener as spawnListener};
 use std::{
     fmt,
     path::PathBuf,
@@ -25,7 +23,6 @@ use std::{
 };
 use store::ensureProfileMaterial;
 use tokio::sync::Mutex;
-use zeroize::Zeroizing;
 
 pub(crate) const serviceUnavailableMessage: &str = "服务暂时不可用，请稍后再试";
 
@@ -152,17 +149,6 @@ pub struct LanTlsPublicCert {
     pub notAfter: u64,
 }
 
-#[derive(Debug, Clone)]
-pub struct StartListenerOptions {
-    pub profile: LanTlsProfile,
-    pub deviceId: Option<String>,
-    pub preferredPort: u16,
-    pub allowFallbackPort: bool,
-    pub upstreamPort: u16,
-    pub lanProxySecret: Zeroizing<String>,
-    pub forceRotate: bool,
-}
-
 #[derive(Clone)]
 pub struct StartHandlerListenerOptions {
     pub profile: LanTlsProfile,
@@ -178,7 +164,6 @@ pub struct LanTlsListenerStatus {
     pub profile: LanTlsProfile,
     pub listening: bool,
     pub port: Option<u16>,
-    pub upstreamPort: Option<u16>,
     pub activeConnections: usize,
     pub cert: Option<LanTlsPublicCert>,
 }
@@ -208,7 +193,6 @@ impl ProfileSlot {
                 profile,
                 listening: true,
                 port: Some(listener.port),
-                upstreamPort: listener.upstreamPort,
                 activeConnections: listener.activeConnectionCount(),
                 cert: Some(listener.cert.clone()),
             },
@@ -216,7 +200,6 @@ impl ProfileSlot {
                 profile,
                 listening: false,
                 port: None,
-                upstreamPort: None,
                 activeConnections: 0,
                 cert: self.cert.clone(),
             },
@@ -273,27 +256,8 @@ impl LanTlsManager {
         Ok(material.publicCert)
     }
 
-    /// Ensure credentials and start (or restart) the Rustls 1.2+ HTTPS listener for `profile`.
-    pub async fn startListener(
-        &self,
-        options: StartListenerOptions,
-    ) -> Result<LanTlsListenerStatus, LanTlsError> {
-        self.startListenerInner(
-            options.profile,
-            options.deviceId.as_deref(),
-            options.preferredPort,
-            options.allowFallbackPort,
-            options.forceRotate,
-            ListenerTarget::UpstreamProxy {
-                upstreamPort: options.upstreamPort,
-                lanProxySecret: options.lanProxySecret,
-            },
-        )
-        .await
-    }
-
     /// Ensure credentials and start (or restart) the Rustls 1.2+ HTTPS listener delivering
-    /// requests directly to an in-process Rust handler (no Bun loopback hop).
+    /// requests directly to an in-process Rust handler.
     pub async fn startHandlerListener(
         &self,
         options: StartHandlerListenerOptions,
@@ -304,7 +268,7 @@ impl LanTlsManager {
             options.preferredPort,
             options.allowFallbackPort,
             options.forceRotate,
-            ListenerTarget::InProcess(options.handler),
+            options.handler,
         )
         .await
     }
@@ -316,7 +280,7 @@ impl LanTlsManager {
         preferredPort: u16,
         allowFallbackPort: bool,
         forceRotate: bool,
-        target: ListenerTarget,
+        handler: Arc<dyn LanInboundHandler>,
     ) -> Result<LanTlsListenerStatus, LanTlsError> {
         let mut slot = self.slot(profile).lock().await;
 
@@ -341,7 +305,7 @@ impl LanTlsManager {
             profile,
             preferredPort,
             allowFallbackPort,
-            target,
+            handler,
             publicCert: material.publicCert.clone(),
             certifiedKey: material.certifiedKey,
         })

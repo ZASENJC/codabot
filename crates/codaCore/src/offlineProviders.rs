@@ -1,9 +1,7 @@
 //! Offline custom provider metadata store, atomic migration from legacy AES-256-GCM
-//! state files into OS keychain via `Vault`, and loopback credentialed proxy.
+//! state files into OS keychain via `Vault`. Credentialed requests go through `modelProxy`.
 //! No public API returns a plaintext API key.
 #![allow(non_snake_case, non_upper_case_globals)]
-
-pub mod proxy;
 
 use crate::credentials::{CredentialHandle, Vault, VaultError};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -25,8 +23,6 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
-
-pub use proxy::{OfflineProviderProxy, ProxyConfig};
 
 const legacyAad: &[u8] = b"desktopOfflineProviders:v1";
 const legacyStateVersion: u32 = 1;

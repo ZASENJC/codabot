@@ -1,4 +1,4 @@
-//! 宿主调用本机回环服务（Bun 私有入口等）用的 HTTP 客户端。
+//! 宿主调用本机回环服务（DSH 进程、配置为回环地址的网易云歌词服务等）用的 HTTP 客户端。
 //! 工作区的 reqwest 开了 `rustls-no-provider`，不显式给出密码套件时建客户端会 panic；
 //! 回环调用只走明文 HTTP，这里给一个不信任任何根证书的 TLS 配置，HTTPS 一律失败。
 #![allow(non_snake_case)]

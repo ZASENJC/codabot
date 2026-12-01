@@ -72,7 +72,7 @@ impl BoundModel {
         }
         let token = Uuid::new_v4().to_string();
         // 此 router 只在进程内发送下方固定请求，不挂载中继控制面。
-        let router = proxy::router(account.clone(), None, Arc::new(token.clone().into()));
+        let router = proxy::router(account.clone(), Arc::new(token.clone().into()));
         Ok(Some(Arc::new(AccountEmbedding {
             turn: self.clone(),
             modelId,
@@ -294,11 +294,8 @@ impl ModelAuthority {
                     return;
                 };
                 let token = Uuid::new_v4().to_string();
-                let router = proxy::router(
-                    authority.account.clone(),
-                    None,
-                    Arc::new(token.clone().into()),
-                );
+                let router =
+                    proxy::router(authority.account.clone(), Arc::new(token.clone().into()));
                 Some(Arc::new(BackgroundAccountEmbedding {
                     account: authority.account.clone(),
                     modelId,

@@ -115,7 +115,7 @@ impl Leases {
         self.scopeInQueue(grantedDirectory, None)
     }
 
-    /// The trusted sidecar passes its current WriteQueue scope for session-file reads and CAS.
+    /// The trusted host passes its current WriteQueue scope for session-file reads and CAS.
     pub fn scopeInQueue(
         &self,
         grantedDirectory: &str,

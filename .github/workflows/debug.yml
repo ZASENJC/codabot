@@ -363,8 +363,6 @@ jobs:
           tar -xf "$inspectionDirectory/app.tar" -C "$inspectionDirectory"
           app="$inspectionDirectory/Coda Bot.app"
           test -x "$app/Contents/MacOS/coda-desktop"
-          test -s "$app/Contents/Resources/app/sidecar.js"
-          test -x "$app/Contents/Resources/bin/bun"
           verifyMacArtifact "$app"
           mountDirectory="$inspectionDirectory/dmg"
           mkdir -p "$mountDirectory"

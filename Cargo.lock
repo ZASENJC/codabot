@@ -920,19 +920,13 @@ dependencies = [
 name = "coda-desktop"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arboard",
  "async-trait",
- "axum",
  "block2",
  "coda-contracts",
  "coda-core",
- "coda-host",
- "coda-kernel",
  "coda-mobile",
  "coda-runtime",
- "futures-util",
- "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -943,19 +937,15 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
- "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "tempfile",
  "tokio",
  "uuid",
  "webview2-com",
- "windows-sys 0.61.2",
- "zeroize",
 ]
 
 [[package]]
@@ -976,7 +966,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.26.2",
- "tokio-util",
  "webpki-roots 1.0.12",
  "zeroize",
 ]

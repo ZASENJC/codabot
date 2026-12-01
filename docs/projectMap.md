@@ -117,8 +117,7 @@ flowchart BT
   runtime --> pluginHost
   shell -->|桌面| runtime
   shell -->|桌面| core
-  shell -->|桌面| host
-  shell -->|桌面| kernel
+  shell -->|桌面| contracts
   shell -->|Android / iOS| mobile
 ```
 
@@ -129,8 +128,8 @@ flowchart BT
 | crate（目录） | 规模 | 职责与关键类型 |
 | --- | --- | --- |
 | `coda-contracts`（`crates/codaContracts`） | 2 文件，约 6.2k 行 | `generated.rs` 由 `packages/contracts/scripts/exportContracts.ts` 生成：`HostCall`、`KernelEvent`、`SessionEntry`、`ToolDescriptor`、`PluginManifestV*` 等约 174 个类型 |
-| `coda-core`（`crates/codaCore`） | 48 文件，约 32k 行 | 按 feature 拆分（见下表）；bin `codaGateway`，另有自动发现的 `codaUpdate`（安装更新助手）与 `pack`（发布打包） |
-| `coda-host`（`crates/codaHost`） | 16 文件，约 9.2k 行 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`socket`、`ws`、`fetch`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
+| `coda-core`（`crates/codaCore`） | 43 文件 | 按 feature 拆分（见下表）；另有 bin `codaUpdate`（安装更新助手）与 `pack`（发布打包） |
+| `coda-host`（`crates/codaHost`） | 14 文件 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.7k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
 | `coda-mobile`（`crates/codaMobile`） | 6 文件，约 3.4k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
@@ -142,15 +141,14 @@ flowchart BT
 | feature | 模块 | 主要类型 / 作用 |
 | --- | --- | --- |
 | `storage` | `lease`、`storage` | `Leases`（工作区占用唯一权威）、`DataRoots`、`ScopedFiles`、`WriteQueue`（写入队列唯一权威） |
-| `storageProxy` | `storageProxy` | `/_control/fs/queue/*` |
 | `credentials` | `credentials`、`origin` | `Vault`（OS 钥匙串，含分片） |
 | `desktopAccount` | `desktopAccount/*` | `DesktopAccountAuthority`（SSO 凭据只在 Rust）、`RelayAgent`（接力出站 WebSocket） |
-| `offlineProviders` | `offlineProviders/*`、`modelProxy` | `OfflineProviderStore`、`OfflineProviderProxy`、`MagpieBridge` |
-| `gateway` | `gateway/*` | `Gateway`（WebView 唯一公开入口）、`NativeRoutes`、静态页 |
-| `lanTls` | `lanTls/*` | `LanTlsManager`（局域网设备互联 HTTPS） |
+| `offlineProviders` | `offlineProviders`、`modelProxy` | `OfflineProviderStore`、`MagpieBridge`、离线自定义模型代理 |
+| `gateway` | `gateway/*` | `Gateway`（WebView 唯一公开入口，`bindDetached` + 开发态 Vite 上游）、`NativeRoutes`、静态页 |
+| `lanTls` | `lanTls/*` | `LanTlsManager`（局域网设备互联 HTTPS）与出站 TLS 客户端 |
 | `model` | `model/*` | `ModelGateway`、`ModelRoute`、`TrustedModelContext` |
 | `oidc` | `oidc/*` | `OidcClient`（移动端用） |
-| `supervisor` | `supervisor/*` | `GatewayHost`、`GenerationResources`（连带开启上面多数 feature） |
+| `supervisor` | `supervisor/*` | `GatewayHost`、`processGroup`（仅依赖 `gateway` + `tokio`） |
 | 常开 | `update`、`download`、`updateLayout` | 更新验签（Ed25519）、布局版本（1 为旧 Bun 布局，2 为纯 Rust 布局）、`verifyWorkbench` |
 
 ### 3.3 `coda-runtime` 模块分区
@@ -436,7 +434,7 @@ Rust 构建要在本机调用 Bun，改下列 TS 源会改变 Rust 产物：
 | `packages/contracts` | `exportContracts.ts` → `crates/codaContracts/src/generated.rs` |
 | `packages/i18n` 词条 | `include_str!` 进 `codaRuntime/src/desktop/locale.rs` |
 | `packages/tools/fishPet/src/petSprites.json` | `include_str!` 进 `codaRuntime/src/plugins/services/companion.rs` |
-| `packages/host/src/services.ts`、`packages/ffmpeg` 白名单 | 手工镜像到 `codaHost/src/{service,ffmpeg}.rs`，改一边要同步另一边 |
+| `packages/contracts/src/hostApi.ts`、`packages/ffmpeg` 白名单 | 手工镜像到 `codaHost/src/{service,ffmpeg}.rs`，改一边要同步另一边 |
 
 ## 11. 进度与遗留
 
@@ -449,15 +447,13 @@ Rust 构建要在本机调用 Bun，改下列 TS 源会改变 Rust 产物：
 | 发版前待办 | 最新安装版手测结论、连接批 P2、正式发版流程（[`bunFreeHandoff.md`](./bunFreeHandoff.md) 第 1 节） |
 | 最近完成 | 音乐直连来源（网关私有桶中继、伪立体声预处理修复）、Work 背景透出修复、产品系列文档第三版统一 |
 
-## 12. 已知遗留
+## 12. 已知遗留与清理记录
 
-整理本文时发现的 10 处过时说明已于 2026-12-02 按源码更正：外壳与 `codaCore` 的 readme（单 Rust 宿主，不再有 sidecar）、根 `README.md` 与 `docs/readme.md`、`apps/desktop/server/readme.md`（只供 Android）、`docs/corePluginBotArchitecture.md`（桌面与 Android 代码位置分列）、`docs/productFamily.md` 第 2 节、`packages/workbench/readme.md`、`packages/tools/readme.md`（15 个，补上 mailbox 与 v1/v2 构建）、`apps/gateway/readme.md`、`packages/ssoData/readme.md`、`apps/sso/server/readme.md`。
+整理本文时发现的 10 处过时说明已于 2026-12-02 按源码更正（`45660468`）；随后本工作区清理了先前登记的 4 项源码遗留：
 
-源码里仍有以下遗留，没有处理：
-
-| 位置 | 情况 |
+| 位置 | 处理 |
 | --- | --- |
-| `apps/desktop/shell/src/{clipboard,protocol,saveFile,updater}.ts` | sidecar 时期给 Bun 的适配文件，没有代码导入；外壳 `package.json` 对 `@coda/server`、`express` 的依赖也只为它们保留 |
-| `crates/codaCore` 的 `Gateway::bind`/`bindWithAuth`、`x-coda-internal-auth` 上游注入、`GenerationResources::shutdownSidecar`、`SidecarLeases`、`storageProxy` | sidecar 时期接口，桌面安装版不再使用（上游只在开发时接 Vite） |
-| `apps/desktop/server/scripts/exportApiInventory.ts` | 状态码来源仍列着已不存在的 `apps/desktop/shell/src/connection.ts`，生成的 `packages/contracts/frontendApi.json` 也带着它 |
-| `packages/bot/src/index.ts` 的 `builtinToolPlugins` | 未列 `getMediaStatus`，Rust 侧在 `crates/codaRuntime/src/tools.rs:192` 已显式兜底 |
+| `apps/desktop/shell` sidecar 遗留 | 已删除 `src/{clipboard,protocol,saveFile,updater}.ts` 与 `src/update/linuxInstaller.ts`，移除 `package.json` 的 `@coda/server`/`express` 等依赖、`Cargo.toml` 冗余依赖及 `desktopConfig.ts` 的 Bun 构建配置 |
+| `crates/codaCore` 与 `crates/codaHost` sidecar 控制面 | 已删除 `codaCore` 的 `bin/gateway.rs`、`storageProxy.rs`、`offlineProviders/proxy.rs`、`lanTls/proxy.rs`、`supervisor/policy.rs` 及 `Gateway::bind`/`bindWithAuth`/`x-coda-internal-auth`/`GenerationResources`/`SidecarLeases`；已删除 `codaHost` 的 `control.rs`、`socket.rs` |
+| `apps/desktop/server/scripts/exportApiInventory.ts` 与 `packages/contracts/frontendApi.json` | 已移除对已不存在的 `apps/desktop/shell/src/{connection,updater}.ts` 的引用 |
+| `packages/bot/src/index.ts` 与 `crates/codaRuntime/src/tools.rs` | `builtinToolPlugins.mediaGeneration` 已补齐 `getMediaStatus`，`codaRuntime/src/tools.rs` 移除显式特判兜底 |
