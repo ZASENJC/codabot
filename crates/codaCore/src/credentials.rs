@@ -195,6 +195,36 @@ impl Vault {
             scope: scopeId(&["lanTls", profile, kind])?,
         })
     }
+    /// 桌面作为客户端保存的配对直连设备令牌（`directConnection.json` / `mobileConnection.json`）。
+    /// 明文令牌仅存于 OS 钥匙串，磁盘文件只保存 43 字符不透明句柄。
+    #[cfg(feature = "lanTls")]
+    pub fn directConnection(profile: &str) -> Result<Self, VaultError> {
+        Ok(Self {
+            scope: scopeId(&["directConnection", profile])?,
+        })
+    }
+    #[cfg(feature = "lanTls")]
+    pub fn bindDirectToken(
+        &self,
+        binding: &str,
+        secret: &str,
+    ) -> Result<CredentialHandle, VaultError> {
+        self.bindRecord(binding, secret)
+    }
+    #[cfg(feature = "lanTls")]
+    pub fn loadDirectToken(
+        &self,
+        handle: &CredentialHandle,
+        binding: &str,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        let raw = self.load(handle, binding)?;
+        let text = String::from_utf8(raw.to_vec()).map_err(|_| VaultError::Unavailable)?;
+        Ok(Zeroizing::new(text))
+    }
+    #[cfg(feature = "lanTls")]
+    pub fn removeDirectToken(&self, handle: &CredentialHandle) -> Result<(), VaultError> {
+        self.remove(handle)
+    }
     pub fn plugin(
         profile: &str,
         principal: &str,

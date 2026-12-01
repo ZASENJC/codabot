@@ -80,12 +80,18 @@ pub(super) async fn handle(
             ) {
                 control.shell.activateWindow();
                 control.shell.accountChanged().await;
+                if let Some(rc) = control.remoteClient() {
+                    rc.onAccountChanged();
+                }
             }
             view(&outcome)?
         }
         Op::Logout => {
             let result = account.logout().await;
             control.shell.accountChanged().await;
+            if let Some(rc) = control.remoteClient() {
+                rc.onAccountChanged();
+            }
             view(&result.map_err(fail)?)?
         }
         Op::Entitlement => {

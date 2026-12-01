@@ -1,5 +1,9 @@
 //! 入口只接收宿主注入的设备选择与服务。公开请求头不能改变执行设备或声明接力身份。
-use axum::{extract::Request, http::Method, response::Response};
+use axum::{
+    extract::Request,
+    http::{Method, StatusCode},
+    response::{IntoResponse, Response},
+};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,26 +25,26 @@ impl ExecutionDevice {
     }
 }
 
-// 对应桌面 connection.ts 的本机白名单。非规范写法留给原连接层完成规范化与拒绝。
+// 对应桌面 connection.ts 的本机白名单。非规范写法留给连接层完成规范化与拒绝。
 fn localWhenConnected(method: &Method, path: &str) -> bool {
     if path.contains(['%', '\\']) || path.split('/').any(|part| part == "." || part == "..") {
         return false;
     }
-    let lower = path.to_ascii_lowercase();
+    let lower = path.trim_end_matches('/').to_ascii_lowercase();
     lower == "/api/connection"
         || lower.starts_with("/api/connection/")
         || lower.starts_with("/api/desktop/account/")
         || lower.starts_with("/api/desktop/providers/")
-        || (method == Method::GET && path == "/api/desktop/update")
+        || (matches!(*method, Method::GET | Method::HEAD) && lower == "/api/desktop/update")
         || (method == Method::POST
             && matches!(
-                path,
+                lower.as_str(),
                 "/api/desktop/ready"
                     | "/api/desktop/devtools"
                     | "/api/desktop/clipboard/read"
                     | "/api/desktop/clipboard/write"
-                    | "/api/desktop/selectSaveFile"
-                    | "/api/desktop/saveFile"
+                    | "/api/desktop/selectsavefile"
+                    | "/api/desktop/savefile"
             ))
 }
 
@@ -59,6 +63,15 @@ pub trait NativeRoutes: Send + Sync {
         request: Request,
         origin: PageOrigin,
     ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>>;
+    /// 当执行设备为 `ExecutionDevice::Remote` 且请求不在本机白名单时，经远端客户端代理处理。
+    fn handleRemote(
+        &self,
+        _request: Request,
+        _publicOrigin: &str,
+        _origin: PageOrigin,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
+        Box::pin(async { StatusCode::NOT_FOUND.into_response() })
+    }
 }
 
 pub(super) struct Dispatch {

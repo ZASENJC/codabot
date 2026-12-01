@@ -62,6 +62,7 @@ use coda_core::{
     offlineProviders::OfflineProviderStore,
 };
 pub use bot::{BotRegistryStore, BotScheduler};
+pub use connection::{RemoteClient, RemoteClientConfig};
 pub use ffmpeg::resolveFfmpegPrograms;
 pub use desktop::{ProtocolRequest, parseProtocolUrl};
 pub use guard::{devicePolicy, normalizedPath};
@@ -194,6 +195,7 @@ pub struct Control {
     mcpServer: Option<McpReconciler>,
     mcpClients: Option<Arc<McpClients>>,
     mobileLink: Option<Arc<mobileLink::NativeLink>>,
+    remoteClient: std::sync::OnceLock<Arc<connection::RemoteClient>>,
     a2aServer: Arc<teams::A2aServer>,
     avatarQueue: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
@@ -256,6 +258,7 @@ impl Control {
             mcpServer,
             mcpClients,
             mobileLink,
+            remoteClient: std::sync::OnceLock::new(),
             a2aServer: Arc::new(teams::A2aServer::default()),
             avatarQueue: Default::default(),
             lyrics: std::sync::OnceLock::new(),
@@ -287,6 +290,15 @@ impl Control {
     /// 停服时取消全部入站 `/a2a` 团队任务并清空内存任务表。
     pub fn shutdownA2a(&self) {
         self.a2aServer.shutdown();
+    }
+
+    /// 注入桌面作为客户端连接另一台电脑的原生运行时。
+    pub fn setRemoteClient(&self, client: Arc<connection::RemoteClient>) {
+        let _ = self.remoteClient.set(client);
+    }
+
+    pub fn remoteClient(&self) -> Option<&Arc<connection::RemoteClient>> {
+        self.remoteClient.get()
     }
 
     /// 注入团队、A2A 与技能原生路由运行配置（开关门控、内置资源路径与安全存储 profile）。
@@ -1271,6 +1283,20 @@ impl NativeRoutes for ControlRoutes {
                 Box::pin(self.serve(route, request, RequestSource::Local, origin.fromApp))
             }
             None => self.inner.handle(request, origin),
+        }
+    }
+    fn handleRemote(
+        &self,
+        request: Request,
+        publicOrigin: &str,
+        _origin: PageOrigin,
+    ) -> Pin<Box<dyn Future<Output = Response> + Send + '_>> {
+        let originOwned = publicOrigin.to_owned();
+        match self.control.remoteClient().cloned() {
+            Some(client) => Box::pin(async move {
+                client.handleRemoteRequest(request, &originOwned).await
+            }),
+            None => Box::pin(async { StatusCode::NOT_FOUND.into_response() }),
         }
     }
 }
