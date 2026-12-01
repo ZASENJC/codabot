@@ -10,11 +10,102 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::LazyLock,
     time::Duration,
 };
 use tempfile::TempDir;
+
+const sensitiveZoteroPathSegments: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".gpg",
+    ".aws",
+    ".coda",
+    ".kube",
+    ".azure",
+    ".gcloud",
+    ".docker",
+    ".git",
+    ".hg",
+    ".svn",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".password-store",
+    ".helm",
+    ".terraform",
+    ".vault-token",
+    ".mozilla",
+    ".chrome",
+    ".env",
+];
+
+fn isValidAttachmentKey(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key != "."
+        && key != ".."
+        && !key.contains("..")
+        && !key.contains(['/', '\\', '\0', ':'])
+        && !key.chars().any(char::is_control)
+}
+
+fn isValidStorageFileName(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0', ':'])
+        || name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn isSensitivePathSegment(seg: &str) -> bool {
+    let lower = seg.trim().to_ascii_lowercase();
+    sensitiveZoteroPathSegments.iter().any(|s| *s == lower) || lower.starts_with(".env.")
+}
+
+fn hasPdfExtension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+fn validatePathNoSensitiveSegments(path: &Path) -> ScienceResult<()> {
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                return Err(ScienceError::forbidden("Zotero 附件路径禁止包含 .."));
+            }
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or_else(|| {
+                    ScienceError::forbidden("Zotero 附件路径包含无效 UTF-8 片段")
+                })?;
+                if isSensitivePathSegment(s) {
+                    return Err(ScienceError::forbidden(format!(
+                        "Zotero 附件路径禁止访问敏感目录或文件：{s}"
+                    )));
+                }
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn validateExternalPdfCandidateSyntax(path: &Path) -> ScienceResult<()> {
+    if !path.is_absolute() {
+        return Err(ScienceError::forbidden("Zotero 外部链接附件必须是绝对路径"));
+    }
+    if !hasPdfExtension(path) {
+        return Err(ScienceError::forbidden("Zotero 外部链接附件仅允许 .pdf 文件"));
+    }
+    validatePathNoSensitiveSegments(path)
+}
 
 static zoteroPrefRegex: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"user_pref\(\s*"extensions\.zotero\.dataDir"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)"#)
@@ -579,6 +670,160 @@ fn loadItems(
     Ok(items)
 }
 
+fn verifyStorageContainer(
+    dataDir: &Path,
+    attachmentKey: &str,
+) -> ScienceResult<(PathBuf, Option<PathBuf>)> {
+    if !isValidAttachmentKey(attachmentKey) {
+        return Err(ScienceError::forbidden("Zotero 附件键名包含非法路径片段"));
+    }
+    let storageBase = dataDir.join("storage");
+    match fs::symlink_metadata(&storageBase) {
+        Ok(meta) => {
+            if isSymlinkMeta(&meta) || !meta.is_dir() {
+                return Err(ScienceError::forbidden("Zotero storage 目录不能是符号链接"));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok((storageBase.join(attachmentKey), None));
+        }
+        Err(err) => return Err(err.into()),
+    }
+    let storageDir = storageBase.join(attachmentKey);
+    match fs::symlink_metadata(&storageDir) {
+        Ok(meta) => {
+            if isSymlinkMeta(&meta) || !meta.is_dir() {
+                return Err(ScienceError::forbidden("Zotero 附件存储目录不能是符号链接"));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok((storageDir, None));
+        }
+        Err(err) => return Err(err.into()),
+    }
+    let canonBase = fs::canonicalize(&storageBase)?;
+    let canonDir = fs::canonicalize(&storageDir)?;
+    if !canonDir.starts_with(&canonBase) {
+        return Err(ScienceError::forbidden("Zotero 附件存储目录越出合法根目录"));
+    }
+    Ok((storageDir, Some(canonDir)))
+}
+
+fn resolveAttachmentChecked(
+    dataDir: &Path,
+    attachmentKey: &str,
+    linkMode: i64,
+    contentType: Option<String>,
+    rawPath: Option<String>,
+) -> ScienceResult<ZoteroAttachment> {
+    if !isValidAttachmentKey(attachmentKey) {
+        return Err(ScienceError::forbidden("Zotero 附件键名包含非法路径片段"));
+    }
+
+    let trimmedRaw = rawPath
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (exists, sizeBytes, resolvedPath) = if matches!(linkMode, 0 | 1) {
+        let (storageDir, canonDirOpt) = verifyStorageContainer(dataDir, attachmentKey)?;
+        let mut candidate: Option<PathBuf> = None;
+
+        if let Some(raw) = trimmedRaw
+            && let Some(fileName) = raw.strip_prefix("storage:")
+        {
+            if !isValidStorageFileName(fileName) {
+                return Err(ScienceError::forbidden("Zotero storage 附件文件名非法"));
+            }
+            candidate = Some(storageDir.join(fileName));
+        } else if canonDirOpt.is_some()
+            && let Ok(rd) = fs::read_dir(&storageDir)
+        {
+            for entry in rd.flatten() {
+                let nameOs = entry.file_name();
+                let Some(nameStr) = nameOs.to_str() else {
+                    continue;
+                };
+                if !isValidStorageFileName(nameStr) {
+                    continue;
+                }
+                let path = entry.path();
+                if let Ok(meta) = fs::symlink_metadata(&path)
+                    && !isSymlinkMeta(&meta)
+                    && meta.is_file()
+                    && hasPdfExtension(&path)
+                {
+                    candidate = Some(path);
+                    break;
+                }
+            }
+        }
+
+        match candidate {
+            Some(path) => match fs::symlink_metadata(&path) {
+                Ok(meta) => {
+                    if isSymlinkMeta(&meta) || !meta.is_file() {
+                        return Err(ScienceError::forbidden("Zotero 附件不能是符号链接"));
+                    }
+                    let canonDir = canonDirOpt
+                        .ok_or_else(|| ScienceError::forbidden("Zotero 附件存储目录无效"))?;
+                    let canonPath = fs::canonicalize(&path)?;
+                    if !canonPath.starts_with(&canonDir) {
+                        return Err(ScienceError::forbidden("Zotero 附件路径越出 storage 目录"));
+                    }
+                    (
+                        true,
+                        Some(meta.len()),
+                        Some(path.to_string_lossy().into_owned()),
+                    )
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    (false, None, Some(path.to_string_lossy().into_owned()))
+                }
+                Err(err) => return Err(err.into()),
+            },
+            None => (false, None, None),
+        }
+    } else if matches!(linkMode, 2) {
+        if let Some(raw) = trimmedRaw {
+            let candidate = PathBuf::from(raw);
+            validateExternalPdfCandidateSyntax(&candidate)?;
+            match fs::symlink_metadata(&candidate) {
+                Ok(meta) => {
+                    if isSymlinkMeta(&meta) || !meta.is_file() {
+                        return Err(ScienceError::forbidden("Zotero 外部链接附件不能是符号链接"));
+                    }
+                    let canonPath = fs::canonicalize(&candidate)?;
+                    validateExternalPdfCandidateSyntax(&canonPath)?;
+                    (
+                        true,
+                        Some(meta.len()),
+                        Some(candidate.to_string_lossy().into_owned()),
+                    )
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    (false, None, Some(candidate.to_string_lossy().into_owned()))
+                }
+                Err(err) => return Err(err.into()),
+            }
+        } else {
+            (false, None, None)
+        }
+    } else {
+        (false, None, None)
+    };
+
+    Ok(ZoteroAttachment {
+        attachmentKey: attachmentKey.to_owned(),
+        linkMode,
+        contentType,
+        rawPath,
+        resolvedPath,
+        exists,
+        sizeBytes,
+    })
+}
+
 fn resolveAttachment(
     dataDir: &Path,
     attachmentKey: String,
@@ -586,58 +831,23 @@ fn resolveAttachment(
     contentType: Option<String>,
     rawPath: Option<String>,
 ) -> ZoteroAttachment {
-    let mut resolved: Option<PathBuf> = None;
-
-    if let Some(raw) = rawPath.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(fileName) = raw.strip_prefix("storage:") {
-            let clean = Path::new(fileName).file_name().and_then(|n| n.to_str());
-            if let Some(name) = clean {
-                resolved = Some(dataDir.join("storage").join(&attachmentKey).join(name));
-            }
-        } else if matches!(linkMode, 2) {
-            let candidate = PathBuf::from(raw);
-            if candidate.is_absolute() {
-                resolved = Some(candidate);
-            }
-        }
-    }
-    if resolved.is_none() && matches!(linkMode, 0 | 1) {
-        let storageDir = dataDir.join("storage").join(&attachmentKey);
-        if let Ok(rd) = fs::read_dir(&storageDir) {
-            for entry in rd.flatten() {
-                let path = entry.path();
-                if path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-                {
-                    resolved = Some(path);
-                    break;
-                }
-            }
-        }
-    }
-
-    let (exists, sizeBytes, resolvedPath) = match resolved {
-        Some(path) => match fs::symlink_metadata(&path) {
-            Ok(meta) if !isSymlinkMeta(&meta) && meta.is_file() => (
-                true,
-                Some(meta.len()),
-                Some(path.to_string_lossy().into_owned()),
-            ),
-            _ => (false, None, Some(path.to_string_lossy().into_owned())),
-        },
-        None => (false, None, None),
-    };
-
-    ZoteroAttachment {
-        attachmentKey,
+    match resolveAttachmentChecked(
+        dataDir,
+        &attachmentKey,
         linkMode,
-        contentType,
-        rawPath,
-        resolvedPath,
-        exists,
-        sizeBytes,
+        contentType.clone(),
+        rawPath.clone(),
+    ) {
+        Ok(att) => att,
+        Err(_) => ZoteroAttachment {
+            attachmentKey,
+            linkMode,
+            contentType,
+            rawPath,
+            resolvedPath: None,
+            exists: false,
+            sizeBytes: None,
+        },
     }
 }
 
@@ -659,6 +869,9 @@ pub fn readZoteroAttachmentPdfBytes(
     attachmentKey: &str,
     maxBytes: usize,
 ) -> ScienceResult<(Vec<u8>, String)> {
+    if !isValidAttachmentKey(attachmentKey) {
+        return Err(ScienceError::forbidden("Zotero 附件键名包含非法路径片段"));
+    }
     let dataDir = detectZoteroDataDir(explicitDir)?;
     let snap = openZoteroSnapshot(&dataDir)?;
     let mut stmt = snap.conn.prepare(
@@ -676,12 +889,23 @@ pub fn readZoteroAttachmentPdfBytes(
             r.get::<_, Option<String>>(3)?,
         ))
     })?;
-    let resp = resolveAttachment(&snap.dataDir, row.0, row.1, row.2, row.3);
+    if !isValidAttachmentKey(&row.0) {
+        return Err(ScienceError::forbidden("Zotero 附件键名包含非法路径片段"));
+    }
+    if !matches!(row.1, 0..=2) {
+        return Err(ScienceError::forbidden("仅支持读取 Zotero 本地存储或外部链接 PDF 附件"));
+    }
+    let resp = resolveAttachmentChecked(&snap.dataDir, &row.0, row.1, row.2, row.3)?;
 
     let pathStr = resp
         .resolvedPath
         .ok_or_else(|| ScienceError::notFound("该 Zotero 附件没有可读的本地文件路径"))?;
     let path = Path::new(&pathStr);
+    if !hasPdfExtension(path) {
+        return Err(ScienceError::forbidden("Zotero 附件仅允许读取 .pdf 文件"));
+    }
+    validatePathNoSensitiveSegments(path)?;
+
     let meta = fs::symlink_metadata(path).map_err(|err| match err.kind() {
         io::ErrorKind::NotFound => ScienceError::notFound("本地 Zotero 附件文件不存在"),
         _ => ScienceError::from(err),
@@ -689,9 +913,26 @@ pub fn readZoteroAttachmentPdfBytes(
     if isSymlinkMeta(&meta) || !meta.is_file() {
         return Err(ScienceError::forbidden("Zotero 附件不能是符号链接"));
     }
+    let canonPath = fs::canonicalize(path)?;
+    if !hasPdfExtension(&canonPath) {
+        return Err(ScienceError::forbidden("Zotero 附件仅允许读取 .pdf 文件"));
+    }
+    validatePathNoSensitiveSegments(&canonPath)?;
+    if matches!(row.1, 0 | 1) {
+        let (_, canonDirOpt) = verifyStorageContainer(&snap.dataDir, &row.0)?;
+        let canonDir = canonDirOpt
+            .ok_or_else(|| ScienceError::notFound("本地 Zotero storage 附件目录不存在"))?;
+        if !canonPath.starts_with(&canonDir) {
+            return Err(ScienceError::forbidden("Zotero 附件路径越出 storage 目录"));
+        }
+    }
     if meta.len() > maxBytes as u64 {
         return Err(ScienceError::tooLarge("Zotero 附件体积超过安全限制"));
     }
     let bytes = fs::read(path)?;
+    let headerSlice = &bytes[..bytes.len().min(1024)];
+    if !headerSlice.windows(5).any(|w| w == b"%PDF-") {
+        return Err(ScienceError::forbidden("目标 Zotero 附件不是有效的 PDF 文档"));
+    }
     Ok((bytes, pathStr))
 }

@@ -839,14 +839,31 @@ impl RoundtableCoordinator {
         blindHeartbeatStop.cancel();
         let _ = blindHeartbeat.await;
 
+        if cancel.is_cancelled() {
+            return Err(ScienceError::cancelled());
+        }
+
         let mut blindOutputs = Vec::new();
+        let mut firstBlindErr: Option<ScienceError> = None;
         for res in blindOutcomes {
-            blindOutputs.push(res?);
+            match res {
+                Ok(record) => blindOutputs.push(record),
+                Err(err) => {
+                    if firstBlindErr.is_none() {
+                        firstBlindErr = Some(err);
+                    }
+                }
+            }
+        }
+        if blindOutputs.is_empty() {
+            return Err(firstBlindErr.unwrap_or_else(|| {
+                ScienceError::badGateway("所有圆桌席位在阶段一均执行失败")
+            }));
         }
 
         // ---------------- 阶段二：匿名交叉评议与表决 ----------------
         let mut critiqueOutputs = Vec::new();
-        if request.enablePeerReview {
+        if request.enablePeerReview && blindOutputs.len() >= 2 {
             if cancel.is_cancelled() {
                 return Err(ScienceError::cancelled());
             }
@@ -865,8 +882,9 @@ impl RoundtableCoordinator {
                 .map(|b| (b.alias.clone(), b.seatId.clone()))
                 .collect();
 
-            let critiqueFuts = request.seats.iter().enumerate().map(|(idx, seat)| {
-                let ownAlias = aliases[idx].clone();
+            let critiqueFuts = request.seats.iter().filter_map(|seat| {
+                let ownBlind = blindOutputs.iter().find(|b| b.seatId == seat.seatId)?;
+                let ownAlias = ownBlind.alias.clone();
                 let seatId = seat.seatId.clone();
                 let label = seat.label.clone();
                 let sysPrompt = roundtableCritiqueSystemPrompt(&seat.label);
@@ -882,7 +900,7 @@ impl RoundtableCoordinator {
                 let chat = Arc::clone(&self.chatClient);
                 let aliasMap = &aliasToSeatId;
                 let cancelRef = cancel;
-                async move {
+                Some(async move {
                     let _ = eventTx.send(RoundtableEvent::SeatStarted {
                         phase: "critique".to_owned(),
                         seatId: seatId.clone(),
@@ -940,15 +958,16 @@ impl RoundtableCoordinator {
                             Err(err)
                         }
                     }
-                }
+                })
             });
 
             let critiqueOutcomes = futures_util::future::join_all(critiqueFuts).await;
             critiqueHeartbeatStop.cancel();
             let _ = critiqueHeartbeat.await;
-            for res in critiqueOutcomes {
-                critiqueOutputs.push(res?);
+            if cancel.is_cancelled() {
+                return Err(ScienceError::cancelled());
             }
+            critiqueOutputs.extend(critiqueOutcomes.into_iter().flatten());
         }
 
         // 若运行中有未消费的定向 `@席位` 插话，先让目标席位定向补答再进主持收束

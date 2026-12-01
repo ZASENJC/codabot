@@ -63,9 +63,9 @@ pub use workspace::{
     ProjectManifestAsset, ScienceProjectMeta, ScienceProjectSummary, ScienceWorkspaceSnapshot,
     WorkspaceItemEntry, createScienceProject, listMarkdownEntries, listPaperMetas,
     listScienceProjects, openScienceProject, parseStrictProjectManifest, readPaperMeta,
-    readProjectManifest, readWorkspaceBytes, readWorkspaceText, requireValidProjectManifest,
-    resolveExistingDirectory, resolveSafeWorkspacePath, writePaperMeta, writeWorkspaceBytes,
-    writeWorkspaceText,
+    readProjectManifest, readWorkspaceBytes, readWorkspaceText, removeWorkspaceDir,
+    requireValidProjectManifest, resolveExistingDirectory, resolveSafeWorkspacePath,
+    writePaperMeta, writeWorkspaceBytes, writeWorkspaceText,
 };
 pub use zotero::{
     ZoteroAttachment, ZoteroCollection, ZoteroItem, ZoteroSearchResponse, ZoteroStatus,
