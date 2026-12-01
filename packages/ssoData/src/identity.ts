@@ -2,7 +2,7 @@ import { createIdentityService } from "@coda/identity/service";
 import { partnerSessionPrefix } from "@coda/identity/partnerSignature";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
 import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
-import { getDirectMusicCapabilities, type MusicModelCapabilities } from "@coda/music";
+import { getDirectMusicCapabilities, resolveDirectMusicUpload, type MusicModelCapabilities } from "@coda/music";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
 import type {
@@ -94,11 +94,14 @@ export function createSessionAccess({
   database,
   sites,
   codaIssuer,
+  musicDirectSourceEnabled = false,
 }: {
   database: SsoDatabase;
   sites: SsoSites;
   codaIssuer: string;
+  musicDirectSourceEnabled?: boolean;
 }) {
+  const directSourceEnabled = musicDirectSourceEnabled === true;
   const store = database.createIdentityStore(sites.siteMap);
   const siteGroups = createSiteGroups(database);
   const siteServices = new Map(sites.sites.map(site => [
@@ -220,8 +223,15 @@ export function createSessionAccess({
       const declaredMusic = baseSpec.type === "audio" ? baseSpec.music as MusicModelCapabilities | undefined : undefined;
       const music = baseSpec.type === "audio" && baseSpec.protocol === "newApiMusicAsync"
         ? declaredMusic
-          ? { ...declaredMusic, sources: { ...declaredMusic.sources, upload: false, work: false } }
-          : getDirectMusicCapabilities(id)
+          ? {
+              ...declaredMusic,
+              sources: {
+                ...declaredMusic.sources,
+                upload: resolveDirectMusicUpload(id, declaredMusic, directSourceEnabled),
+                work: false,
+              },
+            }
+          : getDirectMusicCapabilities(id, undefined, { directSourceEnabled })
         : undefined;
       const spec = baseSpec.type === "audio" && baseSpec.protocol === "newApiMusicAsync"
         ? { ...baseSpec, ...(music ? { music } : { music: undefined }) }
@@ -441,8 +451,15 @@ export function createSessionAccess({
           : null;
         const music = row.mediaType === "music"
           ? declaredMusic
-            ? { ...declaredMusic, sources: { ...declaredMusic.sources, upload: false, work: false } }
-            : getDirectMusicCapabilities(row.modelId)
+            ? {
+                ...declaredMusic,
+                sources: {
+                  ...declaredMusic.sources,
+                  upload: resolveDirectMusicUpload(row.modelId, declaredMusic, directSourceEnabled),
+                  work: false,
+                },
+              }
+            : getDirectMusicCapabilities(row.modelId, undefined, { directSourceEnabled })
           : undefined;
         const pricing = codaPricing({ ...row, billingGroupRatio: discounted?.ratio ?? null, originalGroupRatio: discounted?.originalGroupRatio });
         const modelSpec = {

@@ -33,7 +33,7 @@
 
 - 线上 Web 的工程在浏览器本地文件夹，R2 只作生成中继：页面经 `apps/desktop/web/src/lib/webRelay.ts`（由 `webSession.ts` 对生成接口按需加载）把本地参考素材上传为 `kind:"input"` 素材、任务以素材 ID 引用；结果存为 `kind:"generated"` 素材，页面下载后写入本地 `assets/generated/<assetId>.<ext>` 并登记清单。`input`/`generated` 素材创建 24 小时后由定时清理删除（工程仍有排队或运行中任务时顺延），本地文件是唯一副本。
 
-- 素材字节只经 `apps/lite/server/src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()` 读写：只有这个文件可以创建 `Bun.S3Client`、拼对象键、生成签名和删除对象。其他代码与前端不得直接接触 S3。S3 操作也不放进 `file` 子包。
+- 素材字节只经以下两个各自独立的单入口模块读写，其他代码与前端不得直接接触 S3，S3 操作也不放进 `file` 子包：(1) 线上 Web 工作台素材仅经 `apps/lite/server/src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()`；(2) 模型网关音乐直连来源中继仅经 `apps/gateway/src/utils/gateway/musicSourceStorage.ts` 的 `createMusicSourceStorage()`（网关内只有这一个文件可以创建 `Bun.S3Client`、拼对象键、生成签名和删除对象；使用独立私有桶，不设对象 ACL，任何请求不带 `acl` 参数或 `X-Amz-Acl` 头，不开公开域名或 `r2.dev`，预签名 GET 地址仅在服务端转交上游、不返回客户端也不落库或日志）。
 - 对象键固定为 `users/<userId>/projects/<projectId>/assets/<assetId>`，原始文件名只存为数据库元数据。Bucket 私有，不设对象 ACL，任何请求都不带 `acl` 参数或 `X-Amz-Acl` 头。AWS 需要允许限定在 `users/` 前缀内的 `s3:ListBucket`，否则读不存在的键会得到 403；403 不能当作“对象不存在”。
 - 上传只经 `/api/cloud/assets/upload`：服务端同时校验声明长度和实际字节数；同时上传数限制为每用户 3 个、进程内 3 个，超出返回 429；路由与协调器使用同一套 MIME 归一化。不新增浏览器或桌面直传 S3 的接口，也不为此放宽 Bucket 策略或 CORS。
 - 预览只返回有效期 600 秒、绑定单个对象的签名地址，返回前核对对象存在且大小与记录一致：对象缺失或大小不符返回 409；存储故障（403、5xx 等）返回 503 并保留 cause，不透传 S3 的错误 XML。下载由服务端转发，保留原文件名、`Content-Length`、`Content-Disposition` 和 Range 行为。
@@ -68,7 +68,7 @@
 - **跨端接力是核心能力，不得下线**：工程文件夹始终留在桌面本机，不上传、不在云端保存副本。接力由独立的中继服务 `apps/relay` 承担，只依赖 SSO、不依赖线上 Web，Web 可随时独立下线：桌面登录后经 `apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`（Tauri 桌面建置由 Rust `coda_core::desktopAccount::RelayAgent` 持有出站连接并经 loopback 交由 `cloudRelay.ts` 执行本机转发）带 SSO 工作台访问令牌与中继保持一条 WebSocket（注册、状态与请求都在这条连接上），只在内存中转发；中继直接向 SSO 核验令牌（本地验 ES256，注册、续验与每个写请求调 SSO 实时核验），按令牌里的 SSO 用户 ID 隔离账号，设备列表、开关与设备元数据都在中继。中继地址取自 SSO `/api/sso/account/relay` 的 `workerOrigin`。浏览器接力是线上 Web 的可选入口：只有它用 Web 签发的票据，写请求回 Web 实时核验；Web 下线时只有浏览器入口不可用。接力默认关闭，开启后线上 Web 与手机的页面与接口都交给桌面执行：同账号接力已逐请求核验本人账号，权限等同电脑本机主人，只有必须在电脑本机完成或会切断接力的操作（`lib/restrictedDevice.ts` 的 `relayLocalOnlyPrefixes`：账号与供应商、设备配对、切换电脑自身连接、本机文件对话框、`/mcp`、`/a2a`）除外；离线自定义模型仍不可用，经接力保存的例行任务执行时也只用账号模型；未核验账号的本地配对设备按共享设备规则限权。同一项目同一时刻只在一个客户端编辑（占用记录在桌面 `utils/workspace/lease.ts`，他端接管须用户确认）。不得恢复云端工程副本、R2 工作区或另建云端工程存储。
 - 清单严格校验，不做静默修正。`siteId` 与 `userId` 必须同时为空或同时有效，只用于提示租户或账号不匹配，不作为授权依据。生成素材的本地路径为 `assets/generated/<assetId>.<ext>`，其他素材为 `assets/<assetId>.<ext>`。
 - 新建工程或首次导入旧目录时，分配新的本地 UUID 和 `origin:"desktop"`，不继承已有绑定，本地生成不绑定账号，支持切换账号或离线使用自定义供应商。已知工程缺少清单时报错；目录移动前后的 `projectId` 必须一致。下线前接手到本地的 `origin:"cloud"` 工程照常作为本地工程打开，清单不改写，联网生产仍核对清单绑定，换站或换用户只给提示，不静默改绑或新建。
-- 模型请求只使用 `modelId`；旧的 `[providerId, modelId]` 只读第二项，`providerId` 与 `newApi` 仅作审计。在线任务统一以 SSO Access Token 调用 `/v1`，后台任务以刷新令牌续期；离线或自定义供应商模型由 `apps/desktop/server/src/utils/desktop/providers.ts` 按显式 `customProviderId` 路由。历史伙伴音乐任务只查不重发；伙伴专用的来源上传与作品引用不能用登录凭证冒充，暂不对新任务开放。
+- 模型请求只使用 `modelId`；旧的 `[providerId, modelId]` 只读第二项，`providerId` 与 `newApi` 仅作审计。在线任务统一以 SSO Access Token 调用 `/v1`，后台任务以刷新令牌续期；离线或自定义供应商模型由 `apps/desktop/server/src/utils/desktop/providers.ts` 按显式 `customProviderId` 路由。历史伙伴音乐任务只查不重发；伙伴专用的来源上传与作品引用不能用登录凭证冒充，继续不对新任务开放。音乐改编续写与分轨提取的直连来源统一经模型网关 `/v1/music/sources*`（`aud="codaGateway"`）与独立私有桶中继，见 `docs/musicDirectSourceDesign.md`。
 
 ## Bot 本体（详见 `docs/botMode.md`）
 

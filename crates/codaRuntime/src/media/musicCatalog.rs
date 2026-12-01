@@ -1,6 +1,6 @@
 //! 音乐模型档案与入参校验，完整对照 `packages/music/src/{catalog,operations,validation}.ts`。
 //!
-//! 原则：按精确模型 ID 登记，不按前缀猜；直连模式下 `sources.upload/work` 一律为 false。
+//! 原则：按精确模型 ID 登记，不按前缀猜；伙伴作品引用 `work` 始终为 false，直连上传 `upload` 仅在开启直连来源且精确模型支持时为 true。
 #![allow(non_snake_case, non_upper_case_globals)]
 use serde_json::{Map, Value, json};
 use std::{
@@ -20,6 +20,7 @@ pub struct MusicProfile {
     pub family: &'static str,
     pub op: &'static str,
     pub params: Vec<&'static str>,
+    pub directSource: bool,
     pub durationMax: Option<f64>,
     pub customOnly: bool,
     pub instrumentalOnly: bool,
@@ -282,10 +283,24 @@ fn makeSunoProfile(op: &'static str, plugin: &str) -> MusicProfile {
     } else {
         None
     };
+    let directSource = matches!(
+        op,
+        "cover"
+            | "extend"
+            | "replace_section"
+            | "add_vocals"
+            | "add_instrumental"
+            | "mashup"
+            | "inspire"
+            | "vocal_separation"
+            | "stem_separation"
+            | "stem_extract"
+    );
     MusicProfile {
         family: "suno",
         op,
         params,
+        directSource,
         durationMax: None,
         customOnly: false,
         instrumentalOnly: false,
@@ -349,6 +364,7 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
             family,
             op,
             params,
+            directSource: id == "music-qw-cover",
             durationMax,
             customOnly: false,
             instrumentalOnly: false,
@@ -379,6 +395,7 @@ static catalog: LazyLock<MusicCatalogData> = LazyLock::new(|| {
                 family: if instrumentalOnly { "m3i" } else { "m3" },
                 op: "generate",
                 params: vec!["prompt", "title", "style", "lyrics", "instrumental", "duration"],
+                directSource: false,
                 durationMax: Some(300.0),
                 customOnly: true,
                 instrumentalOnly,
@@ -494,7 +511,11 @@ pub fn sourceBounds(op: &str) -> (usize, usize) {
 }
 
 /// 对照 `packages/music/src/catalog.ts` 的 `getDirectMusicCapabilities`。
-pub fn getDirectMusicCapabilities(modelId: &str, declaration: Option<&Value>) -> Option<Value> {
+pub fn getDirectMusicCapabilities(
+    modelId: &str,
+    declaration: Option<&Value>,
+    directSourceEnabled: bool,
+) -> Option<Value> {
     let profile = catalog.profiles.get(modelId);
     let decl = declaration.and_then(Value::as_object);
     if profile.is_none() && decl.is_none() {
@@ -532,9 +553,12 @@ pub fn getDirectMusicCapabilities(modelId: &str, declaration: Option<&Value>) ->
         if min > max {
             return None;
         }
+        // 与 TS resolveDirectMusicUpload 对齐：已登记代码档案的精确模型按 profile.directSource 与直连开关判定，
+        // 不被站点声明中内联的旧 upload: false 屏蔽。
+        let canUpload = directSourceEnabled && max > 0 && p.directSource;
         out.insert(
             "sources".into(),
-            json!({ "min": min, "max": max, "upload": false, "work": false }),
+            json!({ "min": min, "max": max, "upload": canUpload, "work": false }),
         );
         if let Some(maxDur) = p.durationMax {
             out.insert("durationMax".into(), json!(maxDur));
@@ -566,7 +590,10 @@ pub fn getDirectMusicCapabilities(modelId: &str, declaration: Option<&Value>) ->
             out.insert("grabLyrics".into(), json!(grab));
         }
     } else if let Some(sources) = out.get_mut("sources").and_then(Value::as_object_mut) {
-        sources.insert("upload".into(), json!(false));
+        let max = sources.get("max").and_then(Value::as_u64).unwrap_or(0);
+        let allowUpload =
+            directSourceEnabled && max > 0 && sources.get("upload").and_then(Value::as_bool) == Some(true);
+        sources.insert("upload".into(), json!(allowUpload));
         sources.insert("work".into(), json!(false));
     }
     if let Some(&ver) = catalog.boundVersions.get(modelId) {

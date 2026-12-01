@@ -45,7 +45,13 @@ export const endpointAdapters: readonly EndpointAdapter[] = [
   adapter("audio-generation", [post(/^\/v1\/audio\/generations$/), get(/^\/v1\/audio\/generations\/[^/]+(?:\/artifacts)?$/), post(/^\/v1\/audio\/generations\/[^/]+\/cancel$/)]),
   adapter("openai-video", [post(/^\/v1\/videos$/), get(/^\/v1\/videos\/[^/]+$/)]),
   adapter("video-generation", [post(/^\/v1\/video\/generations$/), get(/^\/v1\/video\/generations\/[^/]+(?:\/artifacts)?$/), post(/^\/v1\/video\/generations\/[^/]+\/cancel$/)]),
-  adapter("music", [post(/^\/v1\/music\/tasks$/), get(/^\/v1\/music\/(?:tasks|requests)\/[^/]+(?:\/artifacts)?$/)]),
+  adapter("music", [
+    post(/^\/v1\/music\/tasks$/),
+    get(/^\/v1\/music\/(?:tasks|requests)\/[^/]+(?:\/artifacts)?$/),
+    post(/^\/v1\/music\/sources$/),
+    get(/^\/v1\/music\/(?:sources|sourceRequests)\/[^/]+$/),
+    post(/^\/v1\/music\/sources\/[^/]+\/delete$/),
+  ]),
   adapter("moderation", [post(/^\/v1\/moderations$/)]),
 ];
 

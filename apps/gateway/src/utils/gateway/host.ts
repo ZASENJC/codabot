@@ -110,6 +110,8 @@ export interface GatewayRateLimit {
   authenticated(sub: string): void;
 }
 
+import type { MusicSourceStorage } from "./musicSourceStorage";
+
 export interface GatewayHost {
   database: GatewayDatabase;
   sites: GatewaySites;
@@ -118,4 +120,5 @@ export interface GatewayHost {
   billing: GatewayBilling;
   rateLimit: GatewayRateLimit;
   env?: NodeJS.ProcessEnv;
+  musicSourceStorage?: MusicSourceStorage | null;
 }

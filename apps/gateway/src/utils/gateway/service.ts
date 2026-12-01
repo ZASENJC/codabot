@@ -10,6 +10,8 @@ import { createImage } from "./image";
 import { createAsyncMedia } from "./asyncMedia";
 import { createAudio } from "./audio";
 import { createMusic } from "./music";
+import { createMusicSources } from "./musicSources";
+import { createMusicSourceStorage } from "./musicSourceStorage";
 import { createRequests } from "./requests";
 import { createReconcile } from "./reconcile";
 import { createRelay } from "./protocols/relay";
@@ -20,13 +22,20 @@ import { createOpenAiExtra } from "./protocols/openaiExtra";
 export type { ChannelRecord } from "./schemas";
 
 // 按依赖顺序组装各功能模块，对外返回的方法与拆分前一致。
-export function createGateway({ env = process.env, ...host }: GatewayHost) {
+export function createGateway({ env = process.env, musicSourceStorage: providedStorage, ...host }: GatewayHost) {
   const globalDownloadOrigins = (env.CODA_CLOUD_DOWNLOAD_ORIGINS ?? "")
     .split(",")
     .map(item => item.trim())
     .filter(Boolean)
     .map(item => assertHttpsOrLoopbackOrigin(item, "CODA_CLOUD_DOWNLOAD_ORIGINS").origin);
-  const ctx: GatewayContext = { ...host, globalDownloadOrigins };
+  const musicSourceStorage = providedStorage !== undefined ? providedStorage : createMusicSourceStorage(env);
+  const forbiddenDownloadOrigins = new Set(musicSourceStorage?.storageOrigins ?? []);
+  for (const origin of globalDownloadOrigins) {
+    if (forbiddenDownloadOrigins.has(origin)) {
+      throw new Error("CODA_CLOUD_DOWNLOAD_ORIGINS 不能包含音乐直连来源的私有对象存储 Origin");
+    }
+  }
+  const ctx: GatewayContext = { ...host, globalDownloadOrigins, forbiddenDownloadOrigins };
 
   const auth = createAuth(ctx);
   const upstream = createUpstream(ctx, auth);
@@ -36,14 +45,15 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
   const { handleEmbeddings } = createEmbeddings(ctx, { ...auth, ...upstream });
   const { handleImageGenerations, handleImageEdits } = createImage(ctx, { ...auth, ...upstream });
   const { handleAudioSpeech, handleSeedAudioCreate, handleSeedAudioStatus } = createAudio(ctx, { ...auth, ...upstream, ...asyncMedia });
-  const { submitMusicTask, getMusicRequestStatus } = createMusic(ctx, { ...auth, ...upstream, ...taskQuery });
+  const musicSources = createMusicSources(ctx, auth, musicSourceStorage);
+  const { submitMusicTask, getMusicRequestStatus } = createMusic(ctx, { ...auth, ...upstream, ...taskQuery, musicSources });
   const { getRequest, getDownloadPolicy } = createRequests(ctx, auth);
   // 设计文档 §7.2 新增协议入口：共用同一套预扣、派发与结算（protocols/relay）。
   const relay = createRelay(ctx, { ...auth, ...upstream });
   const anthropic = createAnthropic({ ...auth, ...upstream }, relay);
   const gemini = createGemini({ ...auth, ...upstream }, relay);
   const openAiExtra = createOpenAiExtra(ctx, auth, relay);
-  const { reconcile, stop } = createReconcile(ctx, taskQuery);
+  const { reconcile, stop } = createReconcile(ctx, taskQuery, musicSources);
 
   return {
     authenticateRequest: auth.authenticateRequest,
@@ -60,6 +70,10 @@ export function createGateway({ env = process.env, ...host }: GatewayHost) {
     handleAudioSpeech,
     handleSeedAudioCreate,
     handleSeedAudioStatus,
+    uploadMusicSource: musicSources.uploadMusicSource,
+    getMusicSource: musicSources.getMusicSource,
+    getMusicSourceByRequest: musicSources.getMusicSourceByRequest,
+    deleteMusicSource: musicSources.deleteMusicSource,
     submitMusicTask,
     getMusicRequestStatus,
     submitAsyncMediaTask: asyncMedia.submitAsyncMediaTask,

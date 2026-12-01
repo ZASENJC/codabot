@@ -1,9 +1,15 @@
+import { formatSafeErrorSummary } from "@coda/server-kit/response";
 import type { SealedGatewayTask } from "./schemas";
 import type { GatewayContext } from "./context";
 import type { GatewayTaskQuery } from "./taskQuery";
+import type { GatewayMusicSources } from "./musicSources";
 
-// 对账：后台逐条核对状态未知的计费记录，进程退出前停止。
-export function createReconcile(ctx: GatewayContext, { resolveTaskCredential, readBoundTask }: GatewayTaskQuery) {
+// 对账：后台逐条核对状态未知的计费记录，并同步推进过期音乐直连来源清理；进程退出前停止。
+export function createReconcile(
+  ctx: GatewayContext,
+  { resolveTaskCredential, readBoundTask }: GatewayTaskQuery,
+  musicSources?: Pick<GatewayMusicSources, "cleanupExpiredSources">,
+) {
   const { database, billing } = ctx;
 
   let stopped = false;
@@ -115,6 +121,11 @@ export function createReconcile(ctx: GatewayContext, { resolveTaskCredential, re
           } catch (error) {
             if ((error as { code?: string }).code !== "task_changed") throw error;
           }
+        }
+        if (!stopped && !controller.signal.aborted && musicSources) {
+          await musicSources.cleanupExpiredSources().catch(error => {
+            console.error("音乐直连来源后台清理失败", formatSafeErrorSummary(error));
+          });
         }
       } finally {
         if (activeAbortController === controller) {
