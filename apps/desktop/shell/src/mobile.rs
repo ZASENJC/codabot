@@ -56,6 +56,7 @@ mod androidShell {
         runtime: tokio::runtime::Runtime,
         runs: Mutex<HashMap<i64, ActiveRun>>,
         lifecycle: Mutex<(i64, bool)>,
+        transitionLock: Mutex<()>,
     }
 
     impl AndroidHostController {
@@ -69,7 +70,26 @@ mod androidShell {
                 runtime,
                 runs: Mutex::new(HashMap::new()),
                 lifecycle: Mutex::new((0, false)),
+                transitionLock: Mutex::new(()),
             })
+        }
+
+        fn runFuture<F, T>(&self, fut: F) -> T
+        where
+            F: std::future::Future<Output = T> + Send,
+            T: Send,
+        {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let handle = self.runtime.handle().clone();
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(move || handle.block_on(fut))
+                        .join()
+                        .expect("Android 宿主异步任务线程异常")
+                })
+            } else {
+                self.runtime.block_on(fut)
+            }
         }
     }
 
@@ -93,6 +113,8 @@ mod androidShell {
                 );
             }
 
+            let transition = self.transitionLock.lock().unwrap_or_else(|e| e.into_inner());
+
             let bridge: Arc<dyn MobilePlatformBridge> = Arc::new(AndroidBridge { runId });
             let hostConfig = MobileHostConfig {
                 dataDir: config.dataDir,
@@ -107,7 +129,7 @@ mod androidShell {
                 bridge,
             };
 
-            let startResult = self.runtime.block_on(async {
+            let startResult = self.runFuture(async {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(std::io::Error::other("本地服务启动已取消"));
                 }
@@ -137,10 +159,12 @@ mod androidShell {
                         }
                     };
                     if stillActive {
+                        drop(transition);
                         let _ = notifyHostReady(runId, host.bootstrapUrl());
                     } else {
-                        self.runtime.block_on(host.shutdown());
+                        self.runFuture(host.shutdown());
                         markRunDone(&done);
+                        drop(transition);
                     }
                 }
                 Err(err) => {
@@ -152,6 +176,7 @@ mod androidShell {
                         !wasCancelled
                     };
                     markRunDone(&done);
+                    drop(transition);
                     if shouldReport {
                         let _ = notifyHostError(runId, &format!("无法启动本地服务：{err}"));
                     }
@@ -160,6 +185,7 @@ mod androidShell {
         }
 
         fn stopHost(&self, runId: i64) {
+            // 先置位取消并唤醒正在 `tokio::select!` 中启动的宿主，再竞争 `transitionLock`，避免与 `startHost` 互锁。
             let (hostToStop, waitDone) = {
                 let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(entry) = runs.get_mut(&runId) {
@@ -177,7 +203,8 @@ mod androidShell {
                 }
             };
             if let Some(host) = hostToStop {
-                self.runtime.block_on(host.shutdown());
+                let _transition = self.transitionLock.lock().unwrap_or_else(|e| e.into_inner());
+                self.runFuture(host.shutdown());
                 if let Some(done) = waitDone {
                     markRunDone(&done);
                 }

@@ -143,7 +143,7 @@ const cargoEnv: Record<string, string | undefined> = {
   CARGO_TARGET_DIR: cargoTargetDir,
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ndkLinker,
   CC_aarch64_linux_android: ndkLinker,
-  AR_aarch64_linux_android: join(dirname(ndkLinker), "llvm-ar"),
+  AR_aarch64_linux_android: join(dirname(ndkLinker), `llvm-ar${exe}`),
   WRY_ANDROID_PACKAGE: "com.coda.mobile",
   WRY_ANDROID_LIBRARY: "coda_desktop_lib",
   WRY_ANDROID_KOTLIN_FILES_OUT_DIR: kotlinGenDir,
@@ -286,7 +286,15 @@ if (!badging.stdout.includes("targetSdkVersion:'34'")) {
   throw new Error("APK targetSdk 不匹配 34");
 }
 
-const unzipList = await runCapture(["unzip", "-Z1", finalApk], buildRoot);
+const unzipList = process.platform === "win32"
+  ? await runCapture([
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [System.IO.Compression.ZipFile]::OpenRead($env:mobileApk); try { $zip.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' } } finally { $zip.Dispose() }",
+    ], buildRoot, { ...process.env, mobileApk: finalApk })
+  : await runCapture(["unzip", "-Z1", finalApk], buildRoot);
 if (unzipList.code !== 0) {
   await rm(finalApk, { force: true });
   throw new Error(`读取 APK 内容清单失败：${unzipList.stderr}`);

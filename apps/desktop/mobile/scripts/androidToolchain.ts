@@ -1,4 +1,5 @@
 import { existsSync, readdir } from "@coda/file";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const mobileRoot = resolve(import.meta.dir, "..");
@@ -19,7 +20,7 @@ export function requireFile(path: string, help: string): string {
 }
 
 export async function findCargoRegistryCrate(prefix: string, relativeSubdir: string): Promise<string> {
-  const cargoHome = process.env.CARGO_HOME || join(process.env.HOME || "", ".cargo");
+  const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
   const registrySrc = join(cargoHome, "registry/src");
   if (!existsSync(registrySrc)) throw new Error(`找不到 Cargo registry 缓存目录：${registrySrc}`);
   for (const indexDir of await readdir(registrySrc, { withFileTypes: true })) {
@@ -37,8 +38,10 @@ export async function findCargoRegistryCrate(prefix: string, relativeSubdir: str
 }
 
 export async function resolveAndroidNdk(sdkRoot: string): Promise<string> {
-  const explicit = process.env.ANDROID_NDK_HOME?.trim() || process.env.NDK_HOME?.trim();
-  if (explicit) return explicit;
+  for (const envName of ["ANDROID_NDK_HOME", "NDK_HOME", "ANDROID_NDK_LATEST_HOME"] as const) {
+    const candidate = process.env[envName]?.trim();
+    if (candidate && existsSync(candidate)) return candidate;
+  }
   const ndkBase = join(sdkRoot, "ndk");
   if (existsSync(ndkBase)) {
     const candidates = (await readdir(ndkBase, { withFileTypes: true }))

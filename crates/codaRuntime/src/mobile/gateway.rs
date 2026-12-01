@@ -318,16 +318,23 @@ async fn dispatchHttp(state: &Arc<GatewayState>, req: &mut Request) -> Response 
                 .handleCreate(ownedReq, acceptLang.as_deref())
                 .await;
         }
-        if let Some(id) = normPath
+        if let Some(rawId) = path
+            .strip_suffix('/')
+            .unwrap_or(&path)
             .strip_prefix("/api/mobile/exports/")
             .filter(|rest| !rest.is_empty() && !rest.contains('/'))
         {
             if method == Method::GET || method == Method::HEAD {
-                return state.exports.handleGet(id, method == Method::HEAD).await;
+                return state.exports.handleGet(rawId, method == Method::HEAD).await;
             }
             if method == Method::DELETE {
-                return state.exports.handleDelete(id).await;
+                return state.exports.handleDelete(rawId).await;
             }
+        }
+        if trimmedLower.starts_with("/api/mobile/exports/")
+            && matches!(method, Method::GET | Method::HEAD | Method::DELETE)
+        {
+            return StatusCode::BAD_REQUEST.into_response();
         }
         if trimmedLower == "/api/mobile/update" && method == Method::GET {
             return handleUpdate(&state.appVersion, acceptLang.as_deref()).await;

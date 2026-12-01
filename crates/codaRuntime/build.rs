@@ -1,3 +1,4 @@
+#![allow(non_snake_case)]
 use std::{env, fs, path::PathBuf, process::Command};
 
 // 把已有工程契约与只读目录编进宿主，设备运行时无需启动 Bun 来解析清单或加载模板。
@@ -113,8 +114,8 @@ fn main() {
             .expect("需要 Bun 构建工程清单契约");
         assert!(status.success(), "构建工程清单契约失败");
     }
-    let probe_path = "apps/desktop/web/src/lib/browserCapabilities.ts";
-    println!("cargo:rerun-if-changed={}", root.join(probe_path).display());
+    let probePath = "apps/desktop/web/src/lib/browserCapabilities.ts";
+    println!("cargo:rerun-if-changed={}", root.join(probePath).display());
     let probe = Command::new("bun")
         .current_dir(&root)
         .args([
