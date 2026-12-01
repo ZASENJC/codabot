@@ -507,6 +507,10 @@ defineExpose({ canEvict });
       scrollbar-gutter: auto;
 
       &::-webkit-scrollbar { display: none; }
+
+      @media (max-width: 1080px) {
+        padding-top: calc(var(--uiSpace16) + 40px + var(--uiSpace8));
+      }
     }
 
     // bot 的回复正文是气泡；工具状态行、任务卡和群成员消息保持各自样式。

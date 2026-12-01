@@ -13,7 +13,7 @@
     <transition v-if="botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
       <botMode v-show="onCoda" :inert="setupGuidePending" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="workbenchAvailable" :inert="setupGuidePending" />
+    <modeSwitch v-if="modeReady" v-show="workbenchAvailable && !onModulePage" :inert="setupGuidePending" />
     <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式）。 -->
     <transition name="chooserFade">
       <setupGuide v-if="setupGuidePending" />
@@ -107,6 +107,7 @@ if (hostCapabilities.mcp) useMcpControl();
 const route = useRoute();
 // 首次导航完成前路由停在 "/"，此时不显示切换按钮。
 const modeReady = computed(() => route.path !== "/");
+const onModulePage = computed(() => !onCoda.value && route.path.startsWith("/module/"));
 const botMounted = ref(false);
 // 切入 Coda 期间（含首次异步加载 botMode 与圆形揭开动画）暂留 Work 层，动画完成后再切回后台或卸载。
 const harnessHolding = ref(false);
