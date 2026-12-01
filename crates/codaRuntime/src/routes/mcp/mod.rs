@@ -18,10 +18,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-const mcpSkillMarkdown: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../packages/mcp/skills/coda/SKILL.md"
-));
+const mcpSkillMarkdown: &str = include_str!("skill.md");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {

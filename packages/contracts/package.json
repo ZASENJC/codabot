@@ -20,9 +20,13 @@
     "./documentFormats": "./src/documentFormats.ts",
     "./agent/toolCalls": "./src/agent/toolCalls.ts",
     "./pluginManifest": "./src/pluginManifest.ts",
-    "./settingsSave": "./src/settingsSave.ts"
+    "./settingsSave": "./src/settingsSave.ts",
+    "./modelData": "./src/modelData.ts"
   },
-  "scripts": { "typecheck": "tsc" },
+  "scripts": {
+    "typecheck": "tsc",
+    "validate:inventory": "bun scripts/validateApiInventory.ts"
+  },
   "dependencies": {
     "@coda/identity": "workspace:*",
     "zod": "^4.6.6"

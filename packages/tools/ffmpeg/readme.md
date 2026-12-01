@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `[]` / `false` |
-| 构建产物与运行目录 | `build/tools/ffmpeg.tool.js` / `data/tools/ffmpeg.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/ffmpeg.tool.js` / `data/toolsV2/ffmpeg.tool.js` |
 
 ## 功能职责
 
@@ -55,8 +55,6 @@
 bun run --cwd packages/tools/ffmpeg typecheck
 bun run --cwd packages/tools/ffmpeg build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/ffmpeg.tool.js`。
 
 ## 仓库与许可
 

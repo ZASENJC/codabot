@@ -13,6 +13,7 @@
 | `@coda/contracts/projectManifest` | [src/projectManifest.ts](./src/projectManifest.ts) | 工程清单类型、严格解析和素材路径生成 |
 | `@coda/contracts/nodeMenu` | [src/nodeMenu.ts](./src/nodeMenu.ts) | 节点菜单的归一化、解析、过滤和序列化 |
 | `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |
+| `@coda/contracts/modelData` | [src/modelData.ts](./src/modelData.ts) | 内置聊天模型元数据表 `modelGroups`（供 `crates/codaRuntime/build.rs` 编译期内嵌） |
 | `@coda/contracts/customModel` | [src/customModel.ts](./src/customModel.ts) | 自定义供应商模型标识的生成、解析与展示 |
 | `@coda/contracts/documentFormats` | [src/documentFormats.ts](./src/documentFormats.ts) | 文档和文本格式、MIME 类型识别与文本解码 |
 | `@coda/contracts/agent/toolCalls` | [src/agent/toolCalls.ts](./src/agent/toolCalls.ts) | 工作台调用、提问卡片、工具调用状态与工具执行结果的共享类型 |
@@ -21,10 +22,10 @@
 
 ## 职责与边界
 
-- P0 新入口：`./hostApi`、`./kernelEvent`、`./sessionFile`、`./apiInventory`；`./pluginManifest` 新增 v2 讀取入口，v1 安裝器不變。見[產生流程](../../docs/clientContracts.md)。
+- P0 新入口：`./hostApi`、`./kernelEvent`、`./sessionFile`、`./apiInventory`（校验脚本 `scripts/validateApiInventory.ts`）；`./pluginManifest` 新增 v2 讀取入口。見[產生流程](../../docs/clientContracts.md)。
 - C3 v2 的 `./kernelEvent` 提供嚴格 schema、`prepareKernelWriteText` 與 `prepareKernelToolResult`；後兩者只供新正文的可信生產端，不可用於讀取或遷移。`./sessionFile` 嚴格驗證 v2，舊檔先辨識版本。見[詳細邊界](../agentKernel/readme.md)。
 - 執行時僅依賴 `@coda/identity` 與 Zod，不依賴 `@coda/tools-scaffold` 或任何插件實作包；四個插件腳手架和 [`@coda/server-kit`](../serverKit) 反向依賴本包。
-- [桌面服务](../../apps/desktop/server)、[桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
+- [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。
 - 工程清单入口只定义结构、解析和路径规则；清单文件的读写由宿主负责。清单中的站点和用户标识只用于提示，不是授权依据。
 - 本包不提供 Agent 运行时或桌面宿主的具体实现；宿主按契约装配相应能力。
 
@@ -35,6 +36,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `bun run typecheck` | 执行本包 TypeScript 类型检查。 |
+| `bun run validate:inventory` | 用 `apiInventorySchema` 校验 `frontendApi.json` 合法性。 |
 
 ## 相关规范
 

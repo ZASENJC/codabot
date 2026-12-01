@@ -7,12 +7,12 @@ fn main() {
     let manifest = "packages/contracts/src/projectManifest.ts";
     let sources = [
         (
-            "apps/desktop/server/src/utils/ai/modelData.ts",
+            "packages/contracts/src/modelData.ts",
             "modelGroups",
             "models.json",
         ),
         (
-            "apps/desktop/server/src/agent/runtime/prompt.ts",
+            "packages/bot/src/workPrompt.ts",
             "defaultSystemPrompt",
             "workPrompt.json",
         ),
@@ -74,17 +74,18 @@ fn main() {
     );
     fs::write(out.join("mediaSchemas.json"), media.stdout).expect("写入媒体工具声明失败");
     for watch in [
-        "apps/desktop/server/src/utils/mcp/operationSpecs.ts",
+        "packages/bot/src/operationSpecs.ts",
+        "packages/bot/src/index.ts",
         "packages/contracts/src",
         "packages/toolScaffold/src",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(watch).display());
     }
     let ops = Command::new("bun")
-        .current_dir(root.join("apps/desktop/server"))
+        .current_dir(root.join("packages/bot"))
         .args([
             "-e",
-            "import { z } from 'zod'; import { appOperations } from './src/utils/mcp/operationSpecs.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
+            "import { z } from 'zod'; import { appOperations } from './src/operationSpecs.ts'; process.stdout.write(JSON.stringify(appOperations.map(item => ({ name: item.name, description: item.description, method: item.method, path: item.path, readOnly: item.readOnly, refresh: item.refresh ?? null, parameters: z.toJSONSchema(item.parameters, { io: 'input', target: 'draft-07' }) }))))",
         ])
         .output()
         .expect("需要 Bun 构建应用操作声明");

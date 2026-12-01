@@ -4,7 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./workPrompt": "./src/workPrompt.ts",
+    "./operationSpecs": "./src/operationSpecs.ts"
   },
-  "scripts": { "typecheck": "tsc" }
+  "scripts": { "typecheck": "tsc" },
+  "dependencies": {
+    "@coda/contracts": "workspace:*",
+    "@coda/tools-scaffold": "workspace:*",
+    "zod": "^4.6.6"
+  }
 }

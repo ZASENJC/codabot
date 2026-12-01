@@ -4,20 +4,15 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "exports": {
-    "./runtime": "./src/runtime.ts"
-  },
   "scripts": {
-    "build": "bun build.ts",
+    "build": "bun buildV2.ts",
     "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@coda/host": "workspace:*",
-    "zod": "^4.6.6"
+    "@coda/host": "workspace:*"
   },
   "devDependencies": {
-    "@coda/contracts": "workspace:*",
     "@coda/tools-scaffold": "workspace:*"
   }
 }

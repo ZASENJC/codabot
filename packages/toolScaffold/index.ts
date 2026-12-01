@@ -1,5 +1,4 @@
-import { constants, copyFile, lstat, mkdir, open, readFile } from "@coda/file";
-import { file, write } from "@coda/file/bun";
+import { mkdir, readFile, writeAtomic } from "@coda/file";
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
@@ -22,15 +21,15 @@ export interface ToolConfig {
   configRules?: Rule[];
   components?: Record<string, string>;
   configComponent?: string;
-  defaultInstalled?: boolean;
-  capabilities?: PluginManifestV2["capabilities"];
+  capabilities: PluginManifestV2["capabilities"];
   entry?: string;
   outDir?: string;
 }
 
 // version 与 license 取自插件 package.json，readme 取自 readme.md；构建时按公共清单规则严格校验。
 export async function createToolConfig(config: ToolConfig, configUrl: string) {
-  const { components, configComponent, defaultInstalled, capabilities, entry, outDir: customOutDir, ...toolConfig } = config;
+  const { components, configComponent, capabilities, entry, outDir: customOutDir, ...toolConfig } = config;
+  if (!capabilities) throw new Error("v2 工具插件必须声明 capabilities");
   if (configComponent !== undefined && (typeof configComponent !== "string" || !configComponent.trim())) throw new Error("工具配置组件入口无效");
   if (components && Object.hasOwn(components, "config")) throw new Error("config 是保留的配置组件名称");
   if (components !== undefined && (!components || Array.isArray(components) || typeof components !== "object" ||
@@ -38,7 +37,7 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     throw new Error("工具组件必须是工具名称到组件入口路径的映射");
   }
   const root = fileURLToPath(new URL(".", configUrl));
-  const entryFile = entry ?? "src/index.ts";
+  const entryFile = entry ?? "src/v2.ts";
   if (typeof entryFile !== "string" || !entryFile.trim() || isAbsolute(entryFile)) throw new Error("工具入口路径无效");
   const entryPath = resolve(root, entryFile);
   const entryRel = relative(root, entryPath);
@@ -70,18 +69,17 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     }),
     ...specific,
   };
-  const metadata = capabilities ? pluginManifestV2Schema.parse({
+  const metadata = pluginManifestV2Schema.parse({
     ...common,
     schemaVersion: 2,
     apiVersion: 2,
     backend: "esm",
     capabilities,
     repository: common.repository || undefined,
-  }) : common;
+  });
   const fileName = `${metadata.name}.tool.js`;
   const buildRoot = fileURLToPath(new URL("../../build", import.meta.url));
-  const defaultOutDir = resolve(buildRoot, "tools");
-  let outDir = defaultOutDir;
+  let outDir = resolve(buildRoot, "toolsV2");
   if (customOutDir !== undefined) {
     if (typeof customOutDir !== "string" || !customOutDir.trim() || isAbsolute(customOutDir)) {
       throw new Error("工具输出目录无效");
@@ -92,7 +90,6 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
       throw new Error("工具输出目录必须位于仓库 build 目录内");
     }
   }
-  const dataDir = fileURLToPath(new URL("../../data/tools", import.meta.url));
   let clientBanner = "";
   const componentEntries = Object.entries(components ?? {});
   if (configComponent) componentEntries.push(["config", configComponent]);
@@ -151,86 +148,9 @@ export async function createToolConfig(config: ToolConfig, configUrl: string) {
     const clientJson = JSON.stringify({ code: chunks[0]!.code, css }).replaceAll("/", "\\u002f");
     clientBanner = `/*! codaToolClient:${clientJson} */\n`;
   }
-  let code: string;
-  if (capabilities) {
-    code = await bundleBackend(entryPath);
-  } else {
-  const result = await Bun.build({
-    plugins: [{
-      name: "toolHost",
-      setup(build) {
-        // ACT: Bun 1.3 的 external 会保留原始路径，用虚拟转发模块保证产物引用宿主。
-        build.onResolve({ filter: /^zod$/ }, () => ({ path: "zod", namespace: "toolHost" }));
-        build.onLoad({ filter: /^zod$/, namespace: "toolHost" }, () => ({
-          contents: 'module.exports = require("coda:tool-zod");',
-          loader: "js",
-        }));
-      },
-    }, {
-      name: "inlineDshVersion",
-      setup(build) {
-        build.onLoad({ filter: /[\\/]@deepseek-ai[\\/]dsh-llm[\\/]lib[\\/]index\.js$/ }, async ({ path }) => {
-          const source = await file(path).text();
-          // ACT: DSH 0.1.5-rc.2 动态读取自身 package.json；改成静态读取供 Bun 内联版本信息。
-          const contents = source.replace("createRequire(import.meta.url)(\"../package.json\")", "require(\"../package.json\")");
-          return { contents, loader: "js" };
-        });
-      },
-    }],
-    entrypoints: [entryPath],
-    outdir: outDir,
-    naming: fileName,
-    target: "bun",
-    format: "esm",
-    packages: "bundle",
-    external: ["coda:tool-zod"],
-    minify: true,
-  });
-  if (!result.success) throw new AggregateError(result.logs, `工具构建失败：${metadata.name}`);
-  code = await result.outputs[0].text();
-  }
-  // Bun 会把 @bun 标记放在 banner 前，构建完成后再写入首行元数据。
+  const code = await bundleBackend(entryPath);
   await mkdir(outDir, { recursive: true });
   const builtPath = resolve(outDir, fileName);
   const bundledSource = `${pluginHeader("tool", metadata)}\n${clientBanner}${code}`;
-  await write(builtPath, bundledSource);
-  if (process.env.NODE_ENV === "dev" && !customOutDir && !capabilities) {
-    const targetPath = resolve(dataDir, fileName);
-    if (defaultInstalled !== false) {
-      await mkdir(dataDir, { recursive: true });
-      // ACT: Windows 的 bun --watch 占用已加载模块，开发同步直接复制覆盖，不使用 rename。
-      await copyFile(builtPath, targetPath);
-    } else {
-      // 可选工具仅更新已安装的普通文件：拒绝符号链接、不带 O_CREAT，核对句柄身份并循环写满全部字节。
-      const pathStat = await lstat(targetPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      });
-      if (pathStat?.isFile()) {
-        const openFlags = typeof constants.O_NOFOLLOW === "number" ? (constants.O_RDWR | constants.O_NOFOLLOW) : "r+";
-        const handle = await open(targetPath, openFlags).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT" || error.code === "ELOOP") return null;
-          throw error;
-        });
-        if (handle) {
-          try {
-            const fdStat = await handle.stat();
-            const sameIdentity = (!pathStat.ino && !fdStat.ino) || (fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino);
-            if (fdStat.isFile() && sameIdentity) {
-              const bytes = Buffer.from(bundledSource, "utf8");
-              await handle.truncate(0);
-              let offset = 0;
-              while (offset < bytes.byteLength) {
-                const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset, offset);
-                if (bytesWritten <= 0) throw new Error(`开发同步写入中断：${targetPath}`);
-                offset += bytesWritten;
-              }
-            }
-          } finally {
-            await handle.close();
-          }
-        }
-      }
-    }
-  }
+  await writeAtomic(builtPath, bundledSource);
 }
