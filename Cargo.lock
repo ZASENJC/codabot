@@ -1100,6 +1100,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-science"
+version = "0.1.0"
+dependencies = [
+ "anydoc",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "coda-contracts",
+ "coda-core",
+ "dunce",
+ "futures-util",
+ "icu_normalizer",
+ "image",
+ "jsonschema",
+ "lopdf",
+ "parking_lot",
+ "pdf-inspector",
+ "quick-xml 0.42.0",
+ "regex",
+ "reqwest 0.13.5",
+ "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "codacli-core"
 version = "0.1.0"
 source = "git+https://github.com/ZASENJC/NoHumanCode?rev=c4110f14de1daf4968206d3e04162fb06fcf4cdb#c4110f14de1daf4968206d3e04162fb06fcf4cdb"

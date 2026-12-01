@@ -11,6 +11,7 @@
 | `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |
 | `codaKernel/` | `coda-kernel` | `coda-contracts`、`coda-core` | 进程内嵌入 `NoHumanCode`（`codacli`）引擎，适配 C3 v2 会话树、媒体引用块与模型传输 | [codaKernel/readme.md](./codaKernel/readme.md) |
 | `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）v2 插件与受限模块运行时，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
+| `codaScience/` | `coda-science` | `coda-contracts`、`coda-core` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、分页多模态 OCR、异构圆桌与绘图留痕） | [codaScience/readme.md](./codaScience/readme.md) |
 | `codaMobile/` | `coda-mobile` | `coda-core`（可选） | 移动端协议校验、Android Keystore 凭据存储与前台服务 JNI 桥、iOS 登录/接力适配 | [codaMobile/readme.md](./codaMobile/readme.md) |
 | `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`host`、`kernel`、`plugin-host` | 桌面与 Android 全部客户端原生业务实现：对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、手机回环网关及约 205 条原生路由 | [codaRuntime/readme.md](./codaRuntime/readme.md) |
 
