@@ -411,7 +411,7 @@ pub(crate) fn relayServerUrl(raw: &str) -> Result<String, &'static str> {
         Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
         None => false,
     };
-    let nonProd = std::env::var("NODE_ENV").as_deref() != Ok("production");
+    let nonProd = cfg!(debug_assertions) && std::env::var("NODE_ENV").as_deref() != Ok("production");
     let allowLoopbackHttp = nonProd && isLoopback && parsed.scheme() == "http";
     if (parsed.scheme() != "https" && !allowLoopbackHttp)
         || !parsed.username().is_empty()
@@ -576,14 +576,26 @@ pub(crate) fn loadStoredConnections(
                         if conn.deviceId == localUniqueDeviceId {
                             removeDirectDeviceTokenQuietly(vaultProfile, &conn.deviceTokenHandle);
                             removeFileQuietly(dataDir, directConnectionFile);
-                        } else {
-                            if migratedFromPlaintext {
-                                let _ = writeJsonAtomic(
-                                    dataDir,
-                                    directConnectionFile,
-                                    &conn.toDiskValue(),
-                                );
+                        } else if migratedFromPlaintext {
+                            match writeJsonAtomic(
+                                dataDir,
+                                directConnectionFile,
+                                &conn.toDiskValue(),
+                            ) {
+                                Ok(_) => savedDirect = Some(conn),
+                                Err(err) => {
+                                    eprintln!(
+                                        "迁移旧配对连接明文令牌覆写失败，放弃该连接：{}",
+                                        err.code()
+                                    );
+                                    removeDirectDeviceTokenQuietly(
+                                        vaultProfile,
+                                        &conn.deviceTokenHandle,
+                                    );
+                                    directReadFailed = true;
+                                }
                             }
+                        } else {
                             savedDirect = Some(conn);
                         }
                     }
@@ -722,19 +734,37 @@ pub(crate) fn loadStoredConnections(
                                 shouldPruneLegacy = true;
                             } else {
                                 let diskVal = conn.toDiskValue();
-                                let finalText = if migratedFromPlaintext {
-                                    writeJsonAtomic(dataDir, connectionFile, &diskVal)
-                                        .unwrap_or(text)
+                                let migratedText = if migratedFromPlaintext {
+                                    match writeJsonAtomic(dataDir, connectionFile, &diskVal) {
+                                        Ok(rewritten) => Some(rewritten),
+                                        Err(err) => {
+                                            eprintln!(
+                                                "迁移旧设备连接明文令牌覆写失败，保持本机独立模式：{}",
+                                                err.code()
+                                            );
+                                            removeDirectDeviceTokenQuietly(
+                                                vaultProfile,
+                                                &conn.deviceTokenHandle,
+                                            );
+                                            manualDisconnect = true;
+                                            None
+                                        }
+                                    }
                                 } else {
-                                    text
+                                    Some(text)
                                 };
-                                if savedDirect.is_none() && !directReadFailed {
-                                    let _ =
-                                        writeJsonAtomic(dataDir, directConnectionFile, &diskVal);
-                                    savedDirect = Some(conn.clone());
+                                if let Some(finalText) = migratedText {
+                                    if savedDirect.is_none() && !directReadFailed {
+                                        let _ = writeJsonAtomic(
+                                            dataDir,
+                                            directConnectionFile,
+                                            &diskVal,
+                                        );
+                                        savedDirect = Some(conn.clone());
+                                    }
+                                    active = Some(RemoteConnection::Direct(conn));
+                                    savedText = Some(finalText);
                                 }
-                                active = Some(RemoteConnection::Direct(conn));
-                                savedText = Some(finalText);
                             }
                         }
                         ParseDirectOutcome::KeychainUnavailable => {

@@ -2122,6 +2122,8 @@ pub struct RelayUpstreamResponse {
     pub headers: HeaderMap,
     pub body: Body,
     pub baseOrigin: String,
+    /// 为真表示本次调用内部已执行过一次 401 令牌刷新重放，调用方不得再次重放同一请求。
+    pub didRetry: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2419,19 +2421,21 @@ impl DesktopAccountAuthority {
                 .await;
         }
 
+        let idleTimeout = crate::lanTls::client::responseIdleTimeout(upstream.headers());
         let (status, respHeaders, respBody) =
-            crate::lanTls::client::streamFilteredIncoming(upstream, Some(token), None)
+            crate::lanTls::client::streamFilteredIncoming(upstream, Some(token), idleTimeout)
                 .map_err(RelayTransportError::fromTls)?;
         Ok(RelayUpstreamResponse {
             status,
             headers: respHeaders,
             body: respBody,
             baseOrigin: normalizedOrigin,
+            didRetry: false,
         })
     }
 
     /// Forward an HTTP request through the SSO-configured cloud Relay worker (`workerOrigin`),
-    /// with locked-origin SSRF protection, 401 single retry for replayable bodies, and streaming SSE.
+    /// with locked-origin SSRF protection, optional 401 single retry for replayable bodies, and streaming SSE.
     #[allow(clippy::too_many_arguments)]
     pub async fn sendRelayCloudRequest(
         &self,
@@ -2442,6 +2446,7 @@ impl DesktopAccountAuthority {
         expectedSnapshot: &DesktopAccountSnapshot,
         caVerifier: Arc<dyn ServerCertVerifier>,
         headerTimeout: Duration,
+        allowAuthRetry: bool,
     ) -> Result<RelayUpstreamResponse, RelayTransportError> {
         let relayOrigin = self
             .relayOrigin()
@@ -2454,7 +2459,8 @@ impl DesktopAccountAuthority {
             ))
         })?;
         let isLoopback = super::oidcAuthority::isLoopbackUrl(&targetUrl);
-        if isLoopback && !super::oidcAuthority::isNonProduction() {
+        let allowDevLoopback = cfg!(debug_assertions) && super::oidcAuthority::isNonProduction();
+        if isLoopback && !allowDevLoopback {
             return Err(RelayTransportError::fromAccount(
                 DesktopAccountError::unavailable("FORBIDDEN_ORIGIN", serviceUnavailableMessage),
             ));
@@ -2476,9 +2482,10 @@ impl DesktopAccountAuthority {
             ));
         }
 
-        let canRetry = body
-            .bufferedLen()
-            .is_some_and(|len| len <= maxReplayableBodyBytes);
+        let canRetry = allowAuthRetry
+            && body
+                .bufferedLen()
+                .is_some_and(|len| len <= maxReplayableBodyBytes);
 
         for attempt in 0..2 {
             let attemptBody = if attempt == 0 && canRetry {
@@ -2552,14 +2559,16 @@ impl DesktopAccountAuthority {
                 continue;
             }
 
+            let idleTimeout = crate::lanTls::client::responseIdleTimeout(upstream.headers());
             let (status, respHeaders, respBody) =
-                crate::lanTls::client::streamFilteredIncoming(upstream, Some(token), None)
+                crate::lanTls::client::streamFilteredIncoming(upstream, Some(token), idleTimeout)
                     .map_err(RelayTransportError::fromTls)?;
             return Ok(RelayUpstreamResponse {
                 status,
                 headers: respHeaders,
                 body: respBody,
                 baseOrigin: relayOrigin,
+                didRetry: attempt > 0,
             });
         }
 

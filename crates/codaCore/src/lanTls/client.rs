@@ -30,7 +30,7 @@ use rustls::{
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use std::{
     fmt, io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -466,6 +466,95 @@ async fn connectAddresses(
     ))
 }
 
+const maxDirectDnsCandidates: usize = 64;
+const nonSseStreamIdleTimeout: Duration = Duration::from_secs(60);
+
+fn isForbiddenDirectIp(ip: IpAddr) -> bool {
+    match origin::canonicalIp(ip) {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// 拨号前单次解析直连目标地址：允许局域网私网与公网地址，拒绝回环、未指定（0.0.0.0/::）与链路本地（169.254/16、fe80::/10）。
+async fn resolveDirectAddresses(
+    host: &str,
+    port: u16,
+    resolveTimeout: Duration,
+) -> Result<Vec<SocketAddr>, ClientTlsError> {
+    if port == 0 {
+        return Err(ClientTlsError::badRequest("连接端口无效"));
+    }
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() {
+        return Err(ClientTlsError::badRequest("连接地址无效"));
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        let canonical = origin::canonicalIp(ip);
+        if isForbiddenDirectIp(canonical) {
+            return Err(ClientTlsError::badRequest(
+                "连接地址不允许访问本机、回环或链路本地地址",
+            ));
+        }
+        return Ok(vec![SocketAddr::new(canonical, port)]);
+    }
+    if trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err(ClientTlsError::badRequest(
+            "连接地址不允许访问本机、回环或链路本地地址",
+        ));
+    }
+    let hostOwned = trimmed.to_owned();
+    let resolved = timeout(
+        resolveTimeout,
+        tokio::task::spawn_blocking(move || {
+            (hostOwned.as_str(), port)
+                .to_socket_addrs()
+                .map(|iter| iter.take(maxDirectDnsCandidates + 1).collect::<Vec<_>>())
+        }),
+    )
+    .await
+    .map_err(|_| ClientTlsError::unavailable("DNS_TIMEOUT", "连接服务器超时", true))?
+    .map_err(|_| ClientTlsError::unavailable("DNS_UNAVAILABLE", "无法解析目标域名", true))?
+    .map_err(|_| ClientTlsError::unavailable("DNS_UNAVAILABLE", "无法解析目标域名", true))?;
+
+    if resolved.is_empty() || resolved.len() > maxDirectDnsCandidates {
+        return Err(ClientTlsError::unavailable(
+            "DNS_UNAVAILABLE",
+            "无法解析目标域名",
+            true,
+        ));
+    }
+    let mut out = Vec::with_capacity(resolved.len());
+    for addr in resolved {
+        let ip = origin::canonicalIp(addr.ip());
+        if isForbiddenDirectIp(ip) {
+            return Err(ClientTlsError::badRequest(
+                "连接地址不允许访问本机、回环或链路本地地址",
+            ));
+        }
+        out.push(SocketAddr::new(ip, port));
+    }
+    Ok(out)
+}
+
+/// 按响应 `Content-Type` 决定流式转发的空闲超时：非 SSE 设 60 秒，SSE 不设（由下游断连 `tx.closed()` 立即回收）。
+pub fn responseIdleTimeout(headers: &HeaderMap) -> Option<Duration> {
+    let isSse = headers
+        .get(hyper::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|ct| ct.trim().eq_ignore_ascii_case("text/event-stream"));
+    if isSse {
+        None
+    } else {
+        Some(nonSseStreamIdleTimeout)
+    }
+}
+
 /// Complete a TLS 1.2+ handshake against a direct pairing endpoint without sending any HTTP data,
 /// verifying either a pinned self-signed Coda direct cert or a public HTTPS CA cert.
 #[cfg_attr(not(feature = "lanTls"), allow(dead_code))]
@@ -490,6 +579,9 @@ pub async fn inspectDirectTlsEndpoint(
         None => None,
     };
 
+    // 拨号前先单次解析并拦截回环/未指定/链路本地地址，再使用已校验 SocketAddr 建连，避免二次解析与换绑窗口。
+    let addresses = resolveDirectAddresses(&host, port, connectTimeout).await?;
+
     let isPublicHost = isPublicHttpsHostname(&host);
     let serverName = ServerName::try_from(host.clone())
         .map_err(|_| ClientTlsError::badRequest("连接地址无效"))?;
@@ -509,11 +601,7 @@ pub async fn inspectDirectTlsEndpoint(
         .with_custom_certificate_verifier(verifier.clone())
         .with_no_client_auth();
 
-    let tcp = timeout(connectTimeout, TcpStream::connect((host.as_str(), port)))
-        .await
-        .map_err(|_| ClientTlsError::unavailable("CONNECT_TIMEOUT", "连接服务器超时", true))?
-        .map_err(|_| ClientTlsError::unavailable("CONNECT_FAILED", "无法连接服务器", true))?;
-    let _ = tcp.set_nodelay(true);
+    let tcp = connectAddresses(&addresses, connectTimeout).await?;
     let peerIp = tcp.peer_addr().ok().map(|a| origin::canonicalIp(a.ip()));
 
     let handshake = timeout(
@@ -531,10 +619,8 @@ pub async fn inspectDirectTlsEndpoint(
                     fingerprint256,
                     shortFingerprint,
                 })) => {
-                    // System-CA reverse proxies must resolve to a public IP (prevent private/loopback SSRF).
-                    if !peerIp.is_some_and(origin::publicIp)
-                        || origin::resolvePublicAddresses(&host, port).await.is_err()
-                    {
+                    // 仅核验本次实际连上的对端 IP 为公网且非 fake-IP，不做第二次 DNS 解析。
+                    if !peerIp.is_some_and(|ip| origin::publicIp(ip) && !origin::isFakeIp(ip)) {
                         return Err(ClientTlsError::badGateway(
                             "服务器 TLS 证书不受信任，请检查连接地址或重新生成配对码",
                             true,
@@ -604,15 +690,8 @@ pub async fn sendHttpsRequest(
                 .dangerous()
                 .with_custom_certificate_verifier(verifier)
                 .with_no_client_auth();
-            let tcp = timeout(connectTimeout, TcpStream::connect((host.as_str(), port)))
-                .await
-                .map_err(|_| {
-                    ClientTlsError::unavailable("CONNECT_TIMEOUT", "连接服务器超时", true)
-                })?
-                .map_err(|_| {
-                    ClientTlsError::unavailable("CONNECT_FAILED", "无法连接服务器", true)
-                })?;
-            let _ = tcp.set_nodelay(true);
+            let addresses = resolveDirectAddresses(&host, port, connectTimeout).await?;
+            let tcp = connectAddresses(&addresses, connectTimeout).await?;
             (tcp, cfg, sni)
         }
         OutboundTlsTarget::SystemCa { caVerifier } => {
@@ -820,18 +899,28 @@ pub fn streamFilteredIncoming(
         let mut tail: Vec<u8> = Vec::with_capacity(holdbackLen);
 
         loop {
-            let pollFut = std::future::poll_fn(|cx| Pin::new(&mut incoming).poll_frame(cx));
-            let nextFrame = match idleTimeout {
-                Some(dur) => match timeout(dur, pollFut).await {
+            let pollNext = async {
+                let pollFut = std::future::poll_fn(|cx| Pin::new(&mut incoming).poll_frame(cx));
+                match idleTimeout {
+                    Some(dur) => match timeout(dur, pollFut).await {
+                        Ok(frame) => Ok(frame),
+                        Err(_) => Err(()),
+                    },
+                    None => Ok(pollFut.await),
+                }
+            };
+            let nextFrame = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                res = pollNext => match res {
                     Ok(frame) => frame,
-                    Err(_) => {
+                    Err(()) => {
                         let _ = tx
                             .send(Err(io::Error::other("upstream stream timed out")))
                             .await;
                         return;
                     }
                 },
-                None => pollFut.await,
             };
             let chunk = match nextFrame {
                 Some(Ok(frame)) => match frame.into_data() {

@@ -23,10 +23,11 @@ use coda_core::desktopAccount::{
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::task::JoinSet;
+use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 const lanProbeTimeout: Duration = Duration::from_millis(1200);
+static lanProbeSlots: Semaphore = Semaphore::const_new(16);
 
 async fn probeLanWithAccount(
     account: Arc<DesktopAccountAuthority>,
@@ -53,6 +54,9 @@ async fn probeLanWithAccount(
         let snap = expectedSnapshot.clone();
         let headers = clientHeaders.clone();
         set.spawn(async move {
+            let Ok(_permit) = lanProbeSlots.acquire().await else {
+                return None;
+            };
             let body = acc
                 .probeRelayLan(&candidate, &devId, &cert, &snap, &headers, lanProbeTimeout)
                 .await
@@ -424,7 +428,12 @@ impl RemoteClient {
         let Some(account) = self.account.clone() else {
             return;
         };
-        let Ok(creds) = self.readCurrentAccountSnapshot().await else {
+        let credsRes = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            res = self.readCurrentAccountSnapshot() => res,
+        };
+        let Ok(creds) = credsRes else {
             let mut st = self.state.lock();
             if matches!(&st.active, Some(RemoteConnection::Relay(r)) if r.deviceId == target.deviceId)
             {
@@ -435,10 +444,12 @@ impl RemoteClient {
             }
             return;
         };
-        if cancel.is_cancelled() {
-            return;
-        }
-        if let Ok(relayUrl) = account.relayOrigin().await
+        let relayOriginRes = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            res = account.relayOrigin() => res,
+        };
+        if let Ok(relayUrl) = relayOriginRes
             && let Ok(validRelay) = relayServerUrl(&relayUrl)
             && validRelay != target.url
         {
@@ -449,9 +460,6 @@ impl RemoteClient {
             {
                 r.url = validRelay;
             }
-        }
-        if cancel.is_cancelled() {
-            return;
         }
 
         let mut trustedCert = target.trustedLanCertificate(&creds);
@@ -485,10 +493,11 @@ impl RemoteClient {
             return;
         }
 
-        let listed = account.listRelayDevices(None, None).await.ok();
-        if cancel.is_cancelled() {
-            return;
-        }
+        let listed = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            res = account.listRelayDevices(None, None) => res.ok(),
+        };
         let sameAccountListed = listed.as_ref().is_some_and(|l| {
             l.signedIn
                 && l.account
@@ -551,11 +560,10 @@ impl RemoteClient {
             }
 
             if dev.online && !dev.enabled {
-                let _ = account
-                    .enableRelayDevice(&target.deviceId, Some(&creds))
-                    .await;
-                if cancel.is_cancelled() {
-                    return;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    _ = account.enableRelayDevice(&target.deviceId, Some(&creds)) => {}
                 }
             }
 

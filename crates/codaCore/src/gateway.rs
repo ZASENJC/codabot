@@ -284,7 +284,7 @@ fn rootRedirectIfNeeded(uri: &Uri, remote: bool) -> Option<String> {
     let needsRedirect = if remote {
         !hasDesktopOne || !hasRemoteOne || hasAnyMobile
     } else {
-        hasAnyRemote || hasAnyMobile
+        !hasDesktopOne || hasAnyRemote || hasAnyMobile
     };
     if !needsRedirect {
         return None;
