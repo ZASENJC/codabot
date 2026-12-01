@@ -35,7 +35,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU16, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -149,9 +149,7 @@ pub struct RemoteClientConfig {
     pub account: Option<Arc<DesktopAccountAuthority>>,
     pub mobileLink: Option<Arc<NativeLink>>,
     pub device: Arc<RwLock<ExecutionDevice>>,
-    pub mcpServer: Option<McpReconciler>,
     pub shell: Arc<dyn Shell>,
-    pub a2aShutdown: Arc<dyn Fn() + Send + Sync>,
 }
 
 pub(crate) struct MutableClientState {
@@ -180,9 +178,9 @@ pub struct RemoteClient {
     pub(crate) account: Option<Arc<DesktopAccountAuthority>>,
     pub(crate) mobileLink: Option<Arc<NativeLink>>,
     pub(crate) device: Arc<RwLock<ExecutionDevice>>,
-    mcpServer: Option<McpReconciler>,
+    mcpServer: OnceLock<McpReconciler>,
     shell: Arc<dyn Shell>,
-    a2aShutdown: Arc<dyn Fn() + Send + Sync>,
+    a2aShutdown: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) caVerifier: Arc<dyn ServerCertVerifier>,
     localGatewayPort: AtomicU16,
     pub(crate) state: SyncMutex<MutableClientState>,
@@ -227,9 +225,9 @@ impl RemoteClient {
             account: config.account,
             mobileLink: config.mobileLink,
             device: config.device,
-            mcpServer: config.mcpServer,
+            mcpServer: OnceLock::new(),
             shell: config.shell,
-            a2aShutdown: config.a2aShutdown,
+            a2aShutdown: OnceLock::new(),
             caVerifier,
             localGatewayPort: AtomicU16::new(0),
             state: SyncMutex::new(MutableClientState {
@@ -256,6 +254,14 @@ impl RemoteClient {
 
     pub fn setLocalGatewayPort(&self, port: u16) {
         self.localGatewayPort.store(port, Ordering::Release);
+    }
+
+    pub fn setMcpServer(&self, mcp: McpReconciler) {
+        let _ = self.mcpServer.set(mcp);
+    }
+
+    pub fn setA2aShutdown(&self, shutdown: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.a2aShutdown.set(shutdown);
     }
 
     pub fn isRemote(&self) -> bool {
@@ -368,6 +374,14 @@ impl RemoteClient {
         let target = Url::parse(rawUrl).map_err(|_| ConnectFail::bad("连接地址无效"))?;
         let targetOrigin = target.origin().ascii_serialization();
         let targetPort = target.port_or_known_default().unwrap_or(443);
+        let isUnspecified = match target.host() {
+            Some(Host::Ipv4(ip)) => ip.is_unspecified(),
+            Some(Host::Ipv6(ip)) => ip.is_unspecified(),
+            _ => false,
+        };
+        if isUnspecified {
+            return Err(ConnectFail::bad("不能连接当前设备自己的服务地址"));
+        }
         let isLocalHost = match target.host() {
             Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
             Some(Host::Ipv4(ip)) => ip.octets()[0] == 127,
@@ -547,40 +561,70 @@ impl RemoteClient {
         let dataDir = self.dataDir.clone();
         let nextDiskClone = nextDiskValue.clone();
         let nextText = tokio::task::spawn_blocking(move || -> Result<Option<String>, ConnectFail> {
-            let saved = match nextDiskClone {
-                Some(ref val) => Some(
+            match nextDiskClone {
+                Some(ref val) => Ok(Some(
                     writeJsonAtomic(&dataDir, connectionFile, val)
                         .map_err(|_| ConnectFail::unavailable("保存设备连接配置失败"))?,
-                ),
+                )),
                 None => {
                     removeFileQuietly(&dataDir, connectionFile);
-                    None
+                    Ok(None)
                 }
-            };
-            if let Some(ref directVal) = nextDirectValue {
-                let _ = writeJsonAtomic(&dataDir, directConnectionFile, directVal);
             }
-            Ok(saved)
         })
         .await
         .map_err(|_| ConnectFail::unavailable("服务暂时不可用，请稍后再试"))??;
 
         let toRemote = value.is_some();
         let previousDevice = *self.device.read();
-        if let Err(err) = self.applyDeviceSwitch(toRemote).await {
-            let rollbackDir = self.dataDir.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Some(prev) = previousText {
-                    let _ = writeRawTextAtomic(&rollbackDir, connectionFile, &prev);
-                } else {
-                    removeFileQuietly(&rollbackDir, connectionFile);
+        *self.device.write() = ExecutionDevice::Switching;
+
+        if toRemote {
+            if let Some(ref link) = self.mobileLink {
+                link.suspendRuntime().await;
+            }
+            if let Some(mcp) = self.mcpServer.get() {
+                mcp.reconcile().await;
+            }
+            if let Some(shutdownA2a) = self.a2aShutdown.get() {
+                shutdownA2a();
+            }
+            Leases::releaseAll();
+
+            if let Some(directVal) = nextDirectValue {
+                let directDir = self.dataDir.clone();
+                if let Err(err) = tokio::task::spawn_blocking(move || {
+                    writeJsonAtomic(&directDir, directConnectionFile, &directVal)
+                })
+                .await
+                .map_err(|_| ConnectFail::unavailable("服务暂时不可用，请稍后再试"))
+                .and_then(|res| {
+                    res.map_err(|_| ConnectFail::unavailable("保存设备连接配置失败"))
+                }) {
+                    let rollbackDir = self.dataDir.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Some(prev) = previousText {
+                            let _ = writeRawTextAtomic(&rollbackDir, connectionFile, &prev);
+                        } else {
+                            removeFileQuietly(&rollbackDir, connectionFile);
+                        }
+                    })
+                    .await;
+                    *self.device.write() = previousDevice;
+                    if previousDevice == ExecutionDevice::Local {
+                        if let Some(ref link) = self.mobileLink {
+                            link.startRuntime().await;
+                        }
+                        if let Some(mcp) = self.mcpServer.get() {
+                            mcp.reconcile().await;
+                        }
+                    }
+                    return Err(err);
                 }
-            })
-            .await;
-            *self.device.write() = previousDevice;
-            return Err(err);
+            }
         }
 
+        // 先更新内存中的 active 等全部连接状态，再切换 ExecutionDevice，消除 Remote/active 空窗期。
         let (newActiveHandle, newSavedHandle) = {
             let mut st = self.state.lock();
             if let Some(RemoteConnection::Direct(ref d)) = value {
@@ -610,6 +654,20 @@ impl RemoteClient {
             (activeH, savedH)
         };
 
+        if toRemote {
+            *self.device.write() = ExecutionDevice::Remote;
+            self.shell.setRemoteMode(true);
+        } else {
+            *self.device.write() = ExecutionDevice::Local;
+            self.shell.setRemoteMode(false);
+            if let Some(ref link) = self.mobileLink {
+                link.startRuntime().await;
+            }
+            if let Some(mcp) = self.mcpServer.get() {
+                mcp.reconcile().await;
+            }
+        }
+
         let vaultProfile = self.vaultProfile.clone();
         let mut staleHandles = Vec::new();
         for old in [oldActiveHandle, oldSavedHandle].into_iter().flatten() {
@@ -629,32 +687,6 @@ impl RemoteClient {
 
         self.publishClientPresence();
         Ok(true)
-    }
-
-    async fn applyDeviceSwitch(&self, toRemote: bool) -> Result<(), ConnectFail> {
-        *self.device.write() = ExecutionDevice::Switching;
-        if toRemote {
-            if let Some(ref link) = self.mobileLink {
-                link.suspendRuntime().await;
-            }
-            if let Some(ref mcp) = self.mcpServer {
-                mcp.reconcile().await;
-            }
-            (self.a2aShutdown)();
-            Leases::releaseAll();
-            *self.device.write() = ExecutionDevice::Remote;
-            self.shell.setRemoteMode(true);
-        } else {
-            *self.device.write() = ExecutionDevice::Local;
-            self.shell.setRemoteMode(false);
-            if let Some(ref link) = self.mobileLink {
-                link.startRuntime().await;
-            }
-            if let Some(ref mcp) = self.mcpServer {
-                mcp.reconcile().await;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn beginManualChange(&self) -> Result<(u64, ChangingResetGuard<'_>), ConnectFail> {

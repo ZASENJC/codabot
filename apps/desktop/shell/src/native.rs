@@ -676,6 +676,46 @@ impl Native {
             desktopHost.setBrowser(b.clone());
         }
         let device = Arc::new(parking_lot::RwLock::new(ExecutionDevice::Local));
+        let relayAgent = Arc::new(parking_lot::Mutex::new(None));
+        let dshAppVersion = appVersion.clone();
+        // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（寿命绑定单 Rust 宿主）。
+        let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
+            .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
+        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile.clone()));
+        let hostRelayAgent = account.clone().map(|a| {
+            let agent = RelayAgent::new(a);
+            *relayAgent.lock() = Some(agent.clone());
+            agent
+        });
+        let remoteAppVersion = appVersion.clone();
+        let mobileLink = Some(NativeLink::new(NativeLinkConfig {
+            dataDir: roots.data.clone(),
+            appVersion,
+            settings: settings.clone(),
+            account: account.clone(),
+            lanTls: lanTlsManager,
+            relayAgent: hostRelayAgent,
+            device: device.clone(),
+            staticRoot: assets.join("web"),
+        }));
+        let shell: Arc<dyn Shell> = Arc::new(NativeShell {
+            app: app.clone(),
+            relay: relayAgent.clone(),
+            plugins: plugins.clone(),
+            updateInfo,
+            workbenchSource,
+        });
+        // 先于 McpHost 恢复已保存的客户端连接并确定 `device` 初值，避免恢复为远端连接时本机 MCP 被短暂拉起或写运行文件。
+        let remoteClient = RemoteClient::open(RemoteClientConfig {
+            dataDir: roots.data.clone(),
+            vaultProfile: lanTlsProfile,
+            appVersion: remoteAppVersion,
+            settings: settings.clone(),
+            account: account.clone(),
+            mobileLink: mobileLink.clone(),
+            device: device.clone(),
+            shell: shell.clone(),
+        })?;
         // N3-B / N3-C / N5-B：桌面缺省经原生注册与 `NativeMcpSource` 提供对外 `/mcp` 与独立监听；
         // 桌面包不再携带 Bun 与 `mcp/stdio.js`，`stdioEntry` 置空（前端自动隐藏 stdio 按钮，HTTP 完整可用）。
         let mcp = if let Some(control) = pageControl.clone() {
@@ -702,33 +742,14 @@ impl Native {
         } else {
             None
         };
+        if let Some(ref host) = mcp {
+            remoteClient.setMcpServer(host.reconciler());
+        }
         let selected = device.clone();
         let inner: Arc<dyn NativeRoutes> = match &mcp {
             Some(mcp) => mcp.routes(routes.clone()),
             None => routes.clone(),
         };
-        let relayAgent = Arc::new(parking_lot::Mutex::new(None));
-        let dshAppVersion = appVersion.clone();
-        // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（寿命绑定单 Rust 宿主）。
-        let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
-            .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
-        let lanTlsManager = Arc::new(LanTlsManager::new(roots.data.clone(), lanTlsProfile.clone()));
-        let hostRelayAgent = account.clone().map(|a| {
-            let agent = RelayAgent::new(a);
-            *relayAgent.lock() = Some(agent.clone());
-            agent
-        });
-        let remoteAppVersion = appVersion.clone();
-        let mobileLink = Some(NativeLink::new(NativeLinkConfig {
-            dataDir: roots.data.clone(),
-            appVersion,
-            settings: settings.clone(),
-            account: account.clone(),
-            lanTls: lanTlsManager,
-            relayAgent: hostRelayAgent,
-            device: device.clone(),
-            staticRoot: assets.join("web"),
-        }));
         // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
         // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
         let nativeBot = true;
@@ -737,13 +758,6 @@ impl Native {
         let mediaService = coda_runtime::media::NativeMediaTasks::new(mediaEngine.clone());
         coda_runtime::media::installDefaultNativeMedia(mediaService);
         let dshModelAuthority = model.clone();
-        let shell: Arc<dyn Shell> = Arc::new(NativeShell {
-            app: app.clone(),
-            relay: relayAgent.clone(),
-            plugins: plugins.clone(),
-            updateInfo,
-            workbenchSource,
-        });
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -751,7 +765,7 @@ impl Native {
             providers.clone(),
             model,
             mediaEngine,
-            shell.clone(),
+            shell,
             settings.clone(),
             memory,
             mcp.as_ref().map(|host| host.reconciler()),
@@ -760,20 +774,8 @@ impl Native {
             desktopHost.clone(),
             nativeBot,
         );
-        // 恢复已保存的客户端连接（若有则将 `device` 置为 `ExecutionDevice::Remote`，避免拉起本机共享/接力/MCP 监听）。
         let a2aControl = controlCore.clone();
-        let remoteClient = RemoteClient::open(RemoteClientConfig {
-            dataDir: roots.data.clone(),
-            vaultProfile: lanTlsProfile,
-            appVersion: remoteAppVersion,
-            settings: settings.clone(),
-            account: account.clone(),
-            mobileLink: mobileLink.clone(),
-            device: device.clone(),
-            mcpServer: mcp.as_ref().map(|host| host.reconciler()),
-            shell,
-            a2aShutdown: Arc::new(move || a2aControl.shutdownA2a()),
-        })?;
+        remoteClient.setA2aShutdown(Arc::new(move || a2aControl.shutdownA2a()));
         controlCore.setRemoteClient(remoteClient.clone());
         let lyricsRoot = std::env::var("CODA_LYRICS_ROOT")
             .ok()

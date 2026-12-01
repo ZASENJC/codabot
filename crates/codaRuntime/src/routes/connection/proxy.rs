@@ -27,7 +27,9 @@ use axum::{
 };
 use coda_core::{
     desktopAccount::sameAccountSnapshot,
-    lanTls::client::{ProxyRequestBody, sendHttpsRequest, streamFilteredIncoming},
+    lanTls::client::{
+        ProxyRequestBody, responseIdleTimeout, sendHttpsRequest, streamFilteredIncoming,
+    },
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -59,7 +61,8 @@ fn matchesPrefix(path: &str, prefix: &str) -> bool {
 }
 
 fn isBlockedLocalPrefixWhenRemote(normPath: &str) -> bool {
-    matchesPrefix(normPath, "/api/desktop")
+    matchesPrefix(normPath, "/api/connection")
+        || matchesPrefix(normPath, "/api/desktop")
         || matchesPrefix(normPath, "/api/mobilelink")
         || matchesPrefix(normPath, "/mcp")
         || matchesPrefix(normPath, "/a2a")
@@ -126,26 +129,43 @@ fn sanitizeProxyRequestHeaders(incoming: &HeaderMap) -> HeaderMap {
     out
 }
 
+fn singleContentLength(headers: &HeaderMap) -> Option<usize> {
+    let mut iter = headers.get_all(header::CONTENT_LENGTH).iter();
+    let first = iter.next()?.to_str().ok()?.trim().parse::<usize>().ok()?;
+    if iter.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 async fn extractProxyBody(
+    method: &Method,
     headers: &HeaderMap,
     body: Body,
 ) -> Result<ProxyRequestBody, StatusCode> {
-    if headers.contains_key(header::TRANSFER_ENCODING) {
-        return Ok(ProxyRequestBody::Stream(body));
-    }
-    let declaredLen = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<usize>().ok());
-    if let Some(len) = declaredLen
-        && len > maxReplayableBodyBytes
+    let hasTe = headers.contains_key(header::TRANSFER_ENCODING);
+    let hasCl = headers.contains_key(header::CONTENT_LENGTH);
+    if !hasTe
+        && let Some(len) = singleContentLength(headers)
+        && len <= maxReplayableBodyBytes
     {
-        return Ok(ProxyRequestBody::Stream(body));
+        let bytes = to_bytes(body, maxReplayableBodyBytes)
+            .await
+            .map_err(|err| {
+                if std::error::Error::source(&err)
+                    .is_some_and(|e| e.is::<http_body_util::LengthLimitError>())
+                {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                }
+            })?;
+        return Ok(ProxyRequestBody::Buffered(bytes));
     }
-    let bytes = to_bytes(body, maxReplayableBodyBytes)
-        .await
-        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-    Ok(ProxyRequestBody::Buffered(bytes))
+    if !hasTe && !hasCl && matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return Ok(ProxyRequestBody::Buffered(bytes::Bytes::new()));
+    }
+    Ok(ProxyRequestBody::Stream(body))
 }
 
 fn escapeHtml(raw: &str) -> String {
@@ -256,6 +276,20 @@ fn finishUpstreamResponse(
                 acceptLang,
             );
         }
+        let Some(normTarget) = guard::normalizedPath(redirect.path()) else {
+            return showConnectionError(
+                "服务器返回了其他地址，请重新连接。",
+                isRoot,
+                acceptLang,
+            );
+        };
+        if isBlockedLocalPrefixWhenRemote(&normTarget) {
+            return showConnectionError(
+                "服务器返回了其他地址，请重新连接。",
+                isRoot,
+                acceptLang,
+            );
+        }
         let mut nextLoc = format!("{localOrigin}{}", redirect.path());
         if let Some(q) = redirect.query() {
             nextLoc.push('?');
@@ -290,9 +324,16 @@ fn finishUpstreamResponse(
                     | "cache-control"
                     | "strict-transport-security"
                     | "referrer-policy"
+                    | "content-security-policy-report-only"
+                    | "access-control-allow-origin"
+                    | "access-control-allow-credentials"
+                    | "access-control-allow-headers"
+                    | "access-control-allow-methods"
+                    | "access-control-expose-headers"
                     | "x-coda-account-proxy-error"
                     | "x-coda-provider-proxy-error"
                     | "x-coda-relay-reject"
+                    | "x-relay-offline"
             );
         if skip {
             continue;
@@ -346,7 +387,7 @@ impl RemoteClient {
         let method = parts.method;
         let isSafeMethod = matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
         let incomingHeaders = parts.headers;
-        let proxyBody = match extractProxyBody(&incomingHeaders, body).await {
+        let proxyBody = match extractProxyBody(&method, &incomingHeaders, body).await {
             Ok(b) => b,
             Err(status) => {
                 let msg = if status == StatusCode::PAYLOAD_TOO_LARGE {
@@ -484,8 +525,9 @@ impl RemoteClient {
         };
 
         let tokenForFilter = (*direct.token).clone();
+        let idleTimeout = responseIdleTimeout(upstream.headers());
         let (status, respHeaders, respBody) =
-            match streamFilteredIncoming(upstream, Some(tokenForFilter), None) {
+            match streamFilteredIncoming(upstream, Some(tokenForFilter), idleTimeout) {
                 Ok(parts) => parts,
                 Err(_) => {
                     return showConnectionError(
@@ -628,6 +670,8 @@ impl RemoteClient {
         }
 
         let canReplay = body.isBuffered();
+        // 每个请求跨 LAN→Cloud 回退、401 刷新与 503 唤醒合计最多重放一次，避免非幂等写请求重复提交。
+        let mut replayed = false;
 
         // 1. 尝试可信局域网直连（失败且未产生写副作用时自动无缝回退云端中继）。
         if let (Some(lanUrl), Some(certPem)) = (initialLanUrl, trustedLanCert) {
@@ -664,7 +708,8 @@ impl RemoteClient {
                         .get("x-coda-relay-reject")
                         .and_then(|v| v.to_str().ok())
                         == Some("1");
-                    if isLanReject && canReplay {
+                    if isLanReject && canReplay && !replayed {
+                        replayed = true;
                         self.clearActiveLanUrl();
                         if upstream.status == StatusCode::UNAUTHORIZED {
                             let stillSame = account
@@ -715,22 +760,23 @@ impl RemoteClient {
                     tokio::spawn(async move {
                         me.refreshConnection().await;
                     });
-                    if !(canReplay && (isSafeMethod || err.beforeRequestSent)) {
+                    if !(canReplay && !replayed && (isSafeMethod || err.beforeRequestSent)) {
                         return showConnectionError(
                             "无法连接服务器，请检查电脑是否运行、网络和防火墙设置。",
                             isRoot,
                             acceptLang,
                         );
                     }
+                    replayed = true;
                     // 允许安全重放：继续走云端中继。
                 }
             }
         }
 
-        // 2. 云端中继（带 401 令牌刷新单次重试 + 503 主动唤醒单次重试）。
-        let mut retriedEnable = false;
+        // 2. 云端中继（与 LAN 回退共用最多 1 次重放额度；非安全方法 503 仅在中继入口明确标明 x-relay-offline: 1 时唤醒重放）。
         loop {
-            let attemptBody = if canReplay && !retriedEnable {
+            let allowRetryThisRound = canReplay && !replayed;
+            let attemptBody = if allowRetryThisRound {
                 body.tryClone().unwrap_or_else(|| {
                     std::mem::replace(&mut body, ProxyRequestBody::Buffered(bytes::Bytes::new()))
                 })
@@ -746,10 +792,14 @@ impl RemoteClient {
                     &snapshot,
                     Arc::clone(&self.caVerifier),
                     upstreamHeaderTimeout,
+                    allowRetryThisRound,
                 )
                 .await
             {
                 Ok(upstream) => {
+                    if upstream.didRetry {
+                        replayed = true;
+                    }
                     if upstream.status == StatusCode::UNAUTHORIZED {
                         return showConnectionError(
                             "登录状态已失效，请切回本机重新登录账号。",
@@ -757,11 +807,17 @@ impl RemoteClient {
                             acceptLang,
                         );
                     }
+                    let isRelayOffline = upstream
+                        .headers
+                        .get("x-relay-offline")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("1");
                     if upstream.status == StatusCode::SERVICE_UNAVAILABLE
-                        && !retriedEnable
                         && canReplay
+                        && !replayed
+                        && (isSafeMethod || isRelayOffline)
                     {
-                        retriedEnable = true;
+                        replayed = true;
                         let enabled = account
                             .enableRelayDevice(&relay.deviceId, Some(&snapshot))
                             .await
@@ -769,6 +825,15 @@ impl RemoteClient {
                         if enabled.is_some_and(|d| d.online) {
                             continue;
                         }
+                        if isRelayOffline {
+                            return showConnectionError(
+                                "这台电脑当前不在线或未开启接力，请确认电脑端 Coda Bot 正在运行。",
+                                isRoot,
+                                acceptLang,
+                            );
+                        }
+                    }
+                    if upstream.status == StatusCode::SERVICE_UNAVAILABLE && isRelayOffline {
                         return showConnectionError(
                             "这台电脑当前不在线或未开启接力，请确认电脑端 Coda Bot 正在运行。",
                             isRoot,
