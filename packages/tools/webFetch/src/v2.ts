@@ -50,12 +50,31 @@ const plugin: ToolPluginV2 = {
         signal.throwIfAborted();
         if (typeof args.url !== "string" || Object.keys(args).length !== 1) throw new Error("网页地址无效");
         const url = args.url.trim();
-        if (!url || url.length > 8192) throw new Error("网页地址无效");
-        const response = await call("fetch", {
-          url,
-          method: "GET",
-          headers: { accept: "text/html, text/plain, application/json, application/xml;q=0.9, */*;q=0.5" },
-        }, AbortSignal.timeout(timeoutMs));
+        if (!url || url.length > 8192 || /\s/.test(url)) throw new Error("网页地址无效");
+        if (/^http:\/\//i.test(url)) {
+          throw new Error("仅支持读取公网 HTTPS 网页地址，不支持 http:// 地址（如本机或内网服务）");
+        }
+        if (!/^https:\/\/[^/\s]+/i.test(url)) {
+          throw new Error("网页地址无效，请提供有效的公网 HTTPS 地址");
+        }
+        let response;
+        try {
+          response = await call("fetch", {
+            url,
+            method: "GET",
+            headers: { accept: "text/html, text/plain, application/json, application/xml;q=0.9, */*;q=0.5" },
+          }, AbortSignal.timeout(timeoutMs));
+        } catch (err) {
+          const code = typeof err === "object" && err !== null && "code" in err ? String((err as { code?: unknown }).code) : "";
+          const status = typeof err === "object" && err !== null && "status" in err ? Number((err as { status?: unknown }).status) : 0;
+          if (code === "FORBIDDEN" || status === 403) {
+            throw new Error("已拦截访问本机、内网或受限网络地址，仅支持读取公网 HTTPS 网页");
+          }
+          if (code === "INVALID_INPUT" || status === 400) {
+            throw new Error("网页地址格式不受支持，仅支持访问公网 HTTPS 网页");
+          }
+          throw err;
+        }
         const type = response.headers["content-type"] ?? "";
         const mime = type.split(";")[0].trim().toLowerCase();
         if (mime && !mime.startsWith("text/") && !/^application\/(?:json|xml|javascript|[\w.-]+\+(?:json|xml))$/.test(mime)) {
