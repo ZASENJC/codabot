@@ -16,8 +16,9 @@
 | 媒体兼容层 | `@coda/providers/compat` | 图片/视频/音频固定通用端口契约、双站点与离线自定义 BaseURL/Key 路由，以及五大核心模型家族（Seedance、海螺、Suno、MiniMax Music、Lyria）、图片与语音官方端口适配转换；详见 [兼容层规范](./mediaCompatibilityLayer.md) |
 | 本地引用读取 | 桌面：`crates/codaRuntime/src/media/`；Android：`apps/desktop/server/src/utils/media/storage.ts` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
 | 持久任务 | `apps/lite/server/src/utils/cloud/tasks.ts` | 云端任务幂等、状态、取消、只查恢复与旧内部令牌冲突阻断，不使用旧内存队列 |
-| Work 前端 | `@coda/workbench` | Work 首页、画布、文件面板与素材库；不导入 `apps/*` 或 `@coda/harness`，宿主经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 注入 `WorkbenchHost`（`workbenchHostVersion = 5`）后按需加载，Coda 只经页面控制接口调用工作台。详见 [工作台包说明](../packages/workbench/readme.md) |
+| Work 前端 | `@coda/workbench` | Work 首页、画布、文件面板与素材库；不导入 `apps/*` 或 `@coda/harness` / `@coda/science`，宿主经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 注入 `WorkbenchHost`（`workbenchHostVersion = 5`）后按需加载，Coda 只经页面控制接口调用工作台。详见 [工作台包说明](../packages/workbench/readme.md) |
 | Harness 前端 | `@coda/harness` | 仅桌面与按需下载（不进线上 Web）：独立编程 Agent 页（`/harness`）及经宿主 `embeddedHarness` 转接进 Work 工作区顶部的覆盖层；宿主经 `apps/desktop/web/src/lib/harness.ts` 的 `loadHarness()` 注入 `HarnessHost`（`harnessHostVersion = 1`）。详见 [Harness 包说明](../packages/harness/readme.md) |
+| Science 前端 | `@coda/science` | 仅桌面与按需下载（不进线上 Web）：论文工作区入口、文献与知识脉络、异构多模型圆桌与对照/图表留痕（`/science`）；宿主经 `apps/desktop/web/src/lib/science.ts` 的 `loadScience()` 注入 `ScienceHost`（`scienceHostVersion = 1`），安装版经 `moduleBundleInstalled.ts` 同时挂载 `codaScienceHost`。详见 [Science 包说明](../packages/science/readme.md) |
 | 跨端接力 | `apps/relay`（Worker）；桌面：`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/`；Android：`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`、`remoteConnection.ts` | 独立中继服务只依赖 SSO：直接核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
 
 核心模块不从 `apps/*`、节点脚手架或工具插件反向导入。宿主通过公开子路径使用核心，节点和工具再通过现有宿主接口调用业务。音频工作台由 `@coda/node-shared/musicAudioWorkbench` 提供，依赖 `@coda/music-audio`；公共音频操作组件将 Worker 与 WASM 内联在节点插件中，并通过工作区接口写入新素材和创建普通音频节点。
@@ -45,6 +46,10 @@
 Coda Harness 已独立为前端包 `packages/harness`（`@coda/harness`，仅桌面与按需下载，不进入线上 Web `--mode web` 构建）；原 DSH 兼容代码（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及 `/api/modules/*`、`ModuleRuntime`）已全面移除。Harness 统一使用基于 codacli 的内置对话与工具能力，在独立页（`/harness`，保留 `/module/*` 重定向）可直接复用宿主的内置 Agent 组件（`components/agent/index.vue`）与 `/api/agent/*` 接口，在顶部切换最近工程或通过目录选择器打开并登记本地工程文件夹。
 
 打开 Work 工程后，当 `hostCapabilities.agent && harnessAvailable` 均成立时，工作区顶部「工作台 | 文件 | Harness」分段可一键切换并由宿主转接渲染 `embeddedHarness`（覆盖在工作区之上，工作区页面保持挂载且复用当前工程目录）；切回「工作台」或「文件」、或在「设置 → 模块」关闭/删除 Harness 时自动收起覆盖层（若在 `/harness` 路由则回到 `/coda`）。用户在 `/workspace` 打开工程后通过一级入口切到 `/coda` 或 `/harness` 时，已打开的工作区均保留在后台保活（不卸载、不释放租约），直到回到 `/workspace` 或退出工程。模块界面的下载、开关与删除由桌面 Rust 宿主 `crates/codaRuntime/src/routes/workbench.rs`（基于 `coda_core::update::verifyModule`）与 `apps/desktop/web/src/components/settings/panels/modules.vue` 统一管理。
+
+## 独立 Science 模块
+
+Coda for Science 前端包 `packages/science`（`@coda/science`，`scienceHostVersion = 1`，签名 `kind: "science"`）同样仅用于桌面（源码打包或经 `CODA_WEB_SCIENCE=installed` 按需下载），**不进入线上 Web（`--mode web`）构建**。宿主在 `apps/desktop/web/src/lib/science.ts` 注入 `ScienceHost`（包含可用模型与视觉/思考档位目录、默认思考强度、`selectDirectory` / `selectPdfFile`、工程租约与 `pendingDirectory` 跳转目标），安装版由 `moduleBundleInstalled.ts` 同时暴露 `codaScienceHost` 全局桥；主路由为 `/science`（`Missing` / `Installed` 下隐藏入口并重定向回 `/coda`），离开、关闭开关或删除前均经 `registerScienceLeaveGuard` 保存并释放租约（切入 `/science` 时亦先经离开守卫保存并释放后台 `/workspace` 租约）。Coda 对话中的 `openInScience` 卡片（`openScience.ts` / `scienceTaskCard.vue`）及「文献情报员」预设（`botPresetIds` 中的 `"literatureScout"`）严格受 `scienceAvailable` 门控；已安装但关闭界面（`Installed`）时仅保留 `"science"` 折叠工具组的后台纯数据能力。
 
 ## local 模式保留的行为
 

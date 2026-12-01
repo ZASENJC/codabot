@@ -21,6 +21,7 @@ const env: NodeJS.ProcessEnv = {
   CODA_DESKTOP_WORKBENCH_ORIGIN: process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? "https://web.codabot.app",
   CODA_WEB_WORKBENCH: "bundled",
   CODA_WEB_HARNESS: "bundled",
+  CODA_WEB_SCIENCE: "bundled",
   appVersion,
   NODE_ENV: "dev",
   ...(vite ? { CODA_DEV_VITE_PORT: String(vite.port) } : {}),

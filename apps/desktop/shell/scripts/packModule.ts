@@ -1,4 +1,4 @@
-// 构建并签名平台无关的前端模块包（workbench / harness）的通用实现：
+// 构建并签名平台无关的前端模块包（workbench / harness / science）的通用实现：
 // 把本次构建的 <kind>.js / <kind>.css 复制为 <输出目录>/<kind>-<版本>.js / .css，并写入 <kind>-<版本>.sig.json。
 import { $ } from "bun";
 import { createHash } from "node:crypto";
@@ -10,7 +10,7 @@ import desktopConfig from "./desktopConfig";
 import { buildEnvironment, projectDir } from "./releaseShared";
 import { loadSigningKey, signPayload } from "./updateSigning";
 
-export async function packModuleBundle<Kind extends "workbench" | "harness", FileName extends string>(options: {
+export async function packModuleBundle<Kind extends "workbench" | "harness" | "science", FileName extends string>(options: {
   kind: Kind;
   label: string;
   packageDir: string;

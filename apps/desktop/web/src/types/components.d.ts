@@ -110,6 +110,7 @@ declare module 'vue' {
     RelayDialog: typeof import('./../components/relayDialog.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    ScienceTaskCard: typeof import('./../components/bot/scienceTaskCard.vue')['default']
     SegmentedRadio: typeof import('./../components/ui/segmentedRadio.vue')['default']
     SelectBox: typeof import('./../components/ui/selectBox.vue')['default']
     SelectGroup: typeof import('./../components/ui/selectGroup.vue')['default']

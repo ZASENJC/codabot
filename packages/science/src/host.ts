@@ -95,6 +95,7 @@ export type ScienceHost = {
   toast: ScienceToast;
   confirmDialog: ScienceConfirmDialog;
   registerLeaveGuard?: (guard: (() => Promise<boolean>) | null) => void;
+  pendingDirectory?: Ref<string | undefined>;
   components: ScienceHostComponents;
 };
 
