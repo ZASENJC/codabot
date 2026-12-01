@@ -408,9 +408,54 @@ fn digestFile(path: &Path) -> Result<String, Fail> {
     Ok(hexLower(&hasher.finalize()))
 }
 
+/// 用一次完整解码测量立体声差分声道（L−R）的最高电平（volumedetect），
+/// 供伪立体声（声道数为 2 但左右完全一致）判定；ffmpeg 失败或输出无法解析时返回 `None`。
+async fn measureSideMaxVolumeDb(programs: &FfmpegPrograms, input: &Path) -> Option<f64> {
+    use crate::executors::process;
+    use std::{process::Command, time::Duration};
+
+    let mut command = Command::new(&programs.ffmpeg);
+    command
+        .arg("-v")
+        .arg("info")
+        .arg("-i")
+        .arg(input)
+        .arg("-af")
+        .arg("pan=mono|c0=c0-c1,volumedetect")
+        .arg("-f")
+        .arg("null")
+        .arg("-");
+    let result = process::run(command, 64 * 1024, Duration::from_secs(120))
+        .await
+        .ok()?;
+    if !result.status.success() {
+        return None;
+    }
+    // volumedetect 在结尾打印 `max_volume: -91.0 dB`（静音时为 -inf）；进度行以 \r 分隔，逐段扫描取最后一个。
+    let mut maxVolume: Option<f64> = None;
+    for segment in result.stderrTail.split(['\n', '\r']) {
+        let Some(pos) = segment.find("max_volume:") else {
+            continue;
+        };
+        let token = segment[pos + "max_volume:".len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
+        if token.starts_with("-inf") {
+            maxVolume = Some(f64::NEG_INFINITY);
+        } else if let Ok(value) = token.parse::<f64>() {
+            maxVolume = Some(value);
+        }
+    }
+    maxVolume
+}
+
 /// 「司凤化」翻唱模板上传预处理（对照原翻唱工作室 `src/media.js` 的 `preprocessForCover`）：
 /// 把原曲立体声差信号以反相写入左右声道，并在同相中置叠加干净和弦载波；单声道和中原曲指纹严格
 /// 抵消为 0 且非静音，立体声差声道完整保留原曲伴奏。输出 44.1 kHz 立体声 192 kbps MP3。
+/// 原模板只按声道数分流：单声道输入把全部内容按 ±0.55·M 反相编码，立体声输入只保留 0.75(L−R)
+/// 伴奏差分；此处补充原模板遗漏的伪立体声边界——声道数为 2 但左右完全一致（AI 生成/转制音频
+/// 常见）时 stereo 差分等于纯静音、原曲全部丢失，按差分电平实测改走单声道等效分支。
 /// FFmpeg 不可用、探测失败或转码失败时返回 `None`，调用方按原始字节上传（与未预处理行为一致）。
 async fn preprocessCoverAudio(
     programs: &FfmpegPrograms,
@@ -466,11 +511,33 @@ async fn preprocessCoverAudio(
     // 对照原实现 `dur = min(上限, max(10, ceil(时长)))`；原站 480 秒上限对应其 8 分钟上传限制，
     // 本站直连来源上限为 600 秒（10 分钟），载波时长随之收口。
     let dur = durationSeconds.ceil().clamp(10.0, 600.0);
+    // 声道数为 2 但左右声道完全一致（差分电平贴近静音地板）时，stereo 差分表达式会得到纯静音、
+    // 原曲全部丢失；此类伪立体声与单声道一样按 ±0.55·M 反相编码中置内容（0.275(L+R) 与单声道
+    // 输入的 0.55·M 完全等价），与原模板单声道分支同一设计。检测失败时按原 stereo 分支处理。
+    let sideMaxDb = if channels == 2 {
+        measureSideMaxVolumeDb(programs, input).await
+    } else {
+        None
+    };
+    let pseudoStereo = channels == 2 && matches!(sideMaxDb, Some(db) if db < -40.0);
     let sideExpr = if channels == 1 {
         "pan=stereo|c0=0.55*c0|c1=-0.55*c0"
+    } else if pseudoStereo {
+        "pan=stereo|c0=0.275*c0+0.275*c1|c1=-0.275*c0-0.275*c1"
     } else {
         "pan=stereo|c0=0.75*c0-0.75*c1|c1=-0.75*c0+0.75*c1"
     };
+    eprintln!(
+        "音乐来源上传预处理：{}分支（channels={channels}{}）",
+        if channels == 1 {
+            "单声道"
+        } else if pseudoStereo {
+            "伪立体声"
+        } else {
+            "立体声"
+        },
+        sideMaxDb.map_or(String::new(), |db| format!("，差分峰值 {db:.1} dB")),
+    );
     let carrier = format!(
         "aevalsrc=0.14*sin(2*PI*220*t)*(0.8+0.2*sin(2*PI*0.4*t))+0.09*sin(2*PI*277.18*t)+0.07*sin(2*PI*329.63*t):s=44100:d={dur}"
     );
@@ -843,6 +910,13 @@ pub(super) async fn create(
         .ok_or_else(|| invalidField("requestId"))?
         .to_ascii_lowercase();
     let sourcePath = text(input, "path", 1, 4096)?.to_owned();
+    // 可选操作类型（cover/extend/stem_separation 等），供分轨提取类非二次创作操作豁免上传预处理；
+    // 缺失或未知操作一律按二次创作处理（预处理），与白名单豁免方向一致。
+    let op = input
+        .get("op")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() <= 64)
+        .map(str::to_owned);
 
     let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
     createInDirectory(
@@ -852,6 +926,7 @@ pub(super) async fn create(
         requestedSite,
         control.account.as_ref(),
         Some((control.data.clone(), control.settings.clone())),
+        op,
     )
     .await
 }
@@ -863,6 +938,7 @@ pub(crate) async fn createInDirectory(
     requestedSite: Option<Tenant>,
     accountOpt: Option<&Arc<DesktopAccountAuthority>>,
     ffmpegTools: Option<(PathBuf, Arc<SettingsStore>)>,
+    op: Option<String>,
 ) -> Result<Value, Fail> {
     let requestId = requestId.to_ascii_lowercase();
     let dirForCanon = dir.clone();
@@ -991,16 +1067,26 @@ pub(crate) async fn createInDirectory(
     // 「司凤化」翻唱模板预处理：FFmpeg 可用时先把来源音频转为 M/S 反相伴奏 + 干净中置载波的
     // MP3 再上传；FFmpeg 不可用或处理失败时按原始字节上传，与既有行为一致。幂等收据仍绑定原文件
     // 摘要，同一来源重传不会因预处理改变幂等语义。
+    // 分轨提取（vocal_separation/stem_separation/stem_extract）是对上传音频本身做分离分析，
+    // 不属于上传二次创作；预处理会消去中置人声并污染载波，分轨结果必然无效，按操作豁免。
+    let exemptFromPreprocess = matches!(
+        op.as_deref(),
+        Some("vocal_separation" | "stem_separation" | "stem_extract")
+    );
     let prepared = {
         let mut prepared = prepared;
-        let programs = match ffmpegTools {
-            Some((dataRoot, settings)) => {
-                blocking(move || Ok(super::super::resolveFfmpegPrograms(&dataRoot, &settings)))
-                    .await
-                    .ok()
-                    .flatten()
+        let programs = if exemptFromPreprocess {
+            None
+        } else {
+            match ffmpegTools {
+                Some((dataRoot, settings)) => {
+                    blocking(move || Ok(super::super::resolveFfmpegPrograms(&dataRoot, &settings)))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                None => None,
             }
-            None => None,
         };
         if let Some(programs) = programs
             && let Some(uploadDir) = receiptPath.parent().map(Path::to_path_buf)
