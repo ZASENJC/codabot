@@ -1,6 +1,6 @@
 # coda-core
 
-`update` 沿用桌面與工作台的既有驗簽協定。可選的 Cargo feature `gateway` 提供本機 HTTP 入口；沒有啟用它時，更新器不需要 axum 或 Tokio。
+`update` 沿用桌面與模組的單一 Ed25519 信任根驗簽協定，透過 `AppTarget` 依產品（`bot`、`work`、`harness`、`science`）綁定 `identifier`、頂層程式目錄（`topDir`、`inspectArchiveForApp`、`inspectArchiveAnyApp`）與更新前綴（`bot` 沿用 `local.coda.desktop` 與 `{channel}-{platform}-{arch}-tauri-`，獨立 App 使用 `local.coda.<product>` 與 `{channel}-{product}-{platform}-{arch}-tauri-`；提供 `verifyReleaseForApp` 與 `Feed::checkForApp`），並以 `ModuleSpec`／`verifyModule` 提供通用前端模組簽名包驗簽（`kind` 僅限 `"workbench" | "harness" | "science"`，`verifyWorkbench` 內部委託給 `verifyModule`）。可選的 Cargo feature `gateway` 提供本機 HTTP 入口；沒有啟用它時，更新器不需要 axum 或 Tokio。
 
 ## 桌面外殼接線
 
@@ -21,8 +21,8 @@ sidecar 時期的代理與控制通道介面已從本 crate 移除（`Gateway::b
 啟用 `coda-core` 的 `storage` feature。以下是同步 Rust API，非同步宿主應在 blocking worker 呼叫。**產品接線**：Tauri 桌面外殼以 `DataRoots::resolve` 統一解析資料目錄，`Leases` 在行程內擔任工作區占用單一權威，檔案寫入佇列由 Rust `storage::WriteQueue` 單一持有（`ScopedFiles` 與 v2 插件 `fs.*` 寫入共用），同一工程不會出現兩套寫入佇列。sidecar 時期經 `/_control/fs/queue/*` 讓 Bun 的 `@coda/file` 共用佇列的做法，桌面已不再使用。
 
 - `storage::DataRoots::resolve(TrustedLayout { install, home, dataOverride, botOverride, xdgDataHome, tauriDev })?` 回傳 `data` 與 `bots`。傳外殼的絕對安裝根、使用者 home，以及可信環境的 `CODA_DATA_DIR`、`CODA_BOT_HOME`、`XDG_DATA_HOME`；不從 cwd 或頁面推導，不建目錄。正式用安裝根下的 `data`；唯讀 Linux 走 XDG，Windows Bot 用 `data/coda`，其他正式桌面用 `~/.coda`。Tauri 開發版為 `install/.tauriDev/{data,bots}`，個別覆蓋優先。
-- `lease::Leases::open(&workspace, trustedClient)?`／`openWithLabel(&workspace, trustedClient, label)?` 綁定已授權的**整個工程**與可信客戶端識別（及選填顯示標籤，上限 128 位元組且不含控制字元）。該工程內的根都從它 `scope(relativeDirectory)?` 取得，`""` 表示工程本身；不要將 `assets/` 等子目錄當獨立工程。非工程的 Bot／插件私有儲存由宿主選其受信根。D 必須先比對 C1 宣告與授權、操作種類及具名根。不把建構權交給不受信程式。
-- `leases.claim()?`、`takeOver()?`、`renew()?` 與原子回傳持有者標籤的 `claimDetailed(confirmed)`、`renewDetailed()` 維護 90 秒租約，`release()` 只釋放自己持有的租約，`Leases::assertWrite(&workspace, clientId)` 提供公開只讀寫入核對（無 `clientId` 且無他端活躍租約時放行；他端持有活躍租約或本端已被撤銷時回 409 `leaseLost`）。只有可信宿主經主人明確同意才可 `takeOver()?`／`claimDetailed(true)`，**不映射到 C1**。接管不等待檔案操作；在鎖內校驗過的在途寫入可以完成，但新主人保存後，排隊舊快照不會覆蓋它。被接管者直到重新 claim 都不可寫。
+- `lease::Leases::open(&workspace, trustedClient)?`／`openWithLabel(&workspace, trustedClient, label)?` 綁定已授權的**整個工程**與可信客戶端識別（及選填顯示標籤，上限 128 位元組且不含控制字元）。當 `workspace` 下已存在一般檔案 `.coda.json`（不跟隨符號連結）時，透過 `.coda/lease.lock` 排他檔案鎖與 `.coda/lease.json` 原子同步跨進程／跨 App 租約（以 `(instance, client)` 區分持有者，他端空標籤時回退顯示記錄的 `appName`，支援依本機 PID 存活加速接手崩潰殘留）；不含 `.coda.json` 的普通目錄僅走進程內記憶體表，**絕不寫入 `.coda/`**。該工程內的根都從它 `scope(relativeDirectory)?` 取得，`""` 表示工程本身；不要將 `assets/` 等子目錄當獨立工程。非工程的 Bot／插件私有儲存由宿主選其受信根。D 必須先比對 C1 宣告與授權、操作種類及具名根。不把建構權交給不受信程式。
+- `leases.claim()?`、`takeOver()?`、`renew()?` 與原子回傳持有者標籤的 `claimDetailed(confirmed)`、`renewDetailed()` 維護 90 秒租約，`release()` 與 `releaseAll()` 只釋放本進程／本客戶端持有的租約（不擦除同機其他 App 的活躍租約），`Leases::assertWrite(&workspace, clientId)` 提供公開只讀寫入核對（無 `clientId` 且無他端活躍租約時放行；他端持有活躍租約或本端已被撤銷時回 409 `leaseLost`）。只有可信宿主經主人明確同意才可 `takeOver()?`／`claimDetailed(true)`（並將原 `(instance, client)` 寫入 `revoked` 保留 2 小時），**不映射到 C1**。接管不等待檔案操作；在鎖內校驗過的在途寫入可以完成，但新主人保存後，排隊舊快照不會覆蓋它。被接管者直到重新 claim 都不可寫。
 - `files.read(relative, maxBytes)? -> Vec<u8>`；`files.write(relative, bytes, mode, expected)? -> ()`。`expected: Option<&[u8;32]>` 是舊位元組的 SHA-256；不比對則傳 `None`。E 以 `WriteMode::Exclusive` 新建會話、`Append` 一次提交一筆含 LF 的完整記錄、`Atomic` 覆蓋完整快照；讀改寫時帶舊雜湊。B 不解析 JSONL，部分尾行的復原屬 E。用 `StorageError::code()` 與 `status()` 對接。
 
 只接受相對檔案，拒絕 `..`、特殊裝置名、反斜線、符號連結與 Windows reparse 點；不以未受限的 pathname 重新開檔，不建父目錄。讀取／追加拒絕多硬連結檔案。Unix 新檔權限上限 `0600`；Windows 繼承目錄 ACL。以實際父目錄身分公平排隊、等待最多 30 秒（`EBUSY`），涵蓋重疊的授權根、大小寫與檔名別名；比 TS 每檔排隊保守，同一目錄的不同檔案及讀者也串行，不同父目錄可並行。

@@ -1,7 +1,7 @@
 //! 更新歸檔的布局版本。`version.json` 的 `layoutVersion` 隨歸檔被已簽名的 tar SHA-256 覆蓋，
 //! 缺省或 1 是現行帶 Bun 的 sidecar 布局，2 是單 Rust 宿主布局（N5-B 起產出），其餘值一律拒絕。
 //! 歸檔掃描（下載後）與解包後的目錄檢查（安裝助手）共用同一份必需檔案表。
-use super::{Error, Result, json};
+use super::{AppTarget, Error, Result, json};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::HashMap,
@@ -55,11 +55,13 @@ pub struct Required {
 }
 
 pub fn topDir(os: &str) -> &'static str {
-    if os == "macos" {
-        "Coda Bot.app"
-    } else {
-        "CodaBot"
-    }
+    AppTarget::current()
+        .map(|app| app.topDir(os))
+        .unwrap_or(if os == "macos" {
+            "Coda Bot.app"
+        } else {
+            "CodaBot"
+        })
 }
 
 /// `version.json` 相對頂層目錄的位置。
@@ -156,11 +158,11 @@ fn matchKey(path: &Path, foldCase: bool) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// 掃描未壓縮 tar（不解包）：找出 `version.json`，依其布局版本逐項核對必需檔案是
-/// 非空的一般檔案（連結、目錄、空檔都不算，重複項及越界路徑一律拒絕）；原生布局在 Unix 上還要有執行位。
-pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
-    let top = Path::new(topDir(os));
-    let foldCase = os == "windows";
+fn prepareLayoutSeen(
+    top: &Path,
+    os: &str,
+    foldCase: bool,
+) -> Result<(String, HashMap<String, Option<Seen>>)> {
     let infoKey = matchKey(&top.join(infoPath(os)), foldCase)
         .ok_or(Error::Configuration("安裝資訊路徑無效"))?;
     let mut seen = HashMap::new();
@@ -171,13 +173,60 @@ pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
             seen.insert(key, None::<Seen>);
         }
     }
+    Ok((infoKey, seen))
+}
+
+fn matchAppByTopDir(firstComponent: &str, os: &str) -> Option<AppTarget> {
+    for product in ["bot", "work", "harness", "science"] {
+        if let Ok(app) = AppTarget::forProduct(product)
+            && app.topDir(os) == firstComponent
+        {
+            return Some(app);
+        }
+    }
+    None
+}
+
+fn inspectArchiveInternal(
+    tar: impl Read,
+    os: &str,
+    fixedApp: Option<&AppTarget>,
+) -> Result<(Option<AppTarget>, Archive)> {
+    let foldCase = os == "windows";
+    let mut detectedApp = fixedApp.cloned();
+    let mut prepared = fixedApp
+        .map(|app| prepareLayoutSeen(Path::new(app.topDir(os)), os, foldCase))
+        .transpose()?;
     let mut info = None;
     for entry in tar::Archive::new(tar).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
-        if !hasOnlyNormal(&path) || !path.starts_with(top) {
+        if !hasOnlyNormal(&path) {
             return Err(Error::InvalidDocument("更新歸檔路徑不在程式目錄內"));
         }
+        let app = match detectedApp.as_ref() {
+            Some(app) => app,
+            None => {
+                let Some(Component::Normal(first)) = path.components().next() else {
+                    return Err(Error::InvalidDocument("更新歸檔路徑不在程式目錄內"));
+                };
+                let Some(firstStr) = first.to_str() else {
+                    return Err(Error::InvalidDocument("更新歸檔路徑不在程式目錄內"));
+                };
+                let Some(matched) = matchAppByTopDir(firstStr, os) else {
+                    return Err(Error::InvalidDocument("更新歸檔路徑不在程式目錄內"));
+                };
+                prepared = Some(prepareLayoutSeen(Path::new(matched.topDir(os)), os, foldCase)?);
+                detectedApp.insert(matched)
+            }
+        };
+        let top = Path::new(app.topDir(os));
+        if !path.starts_with(top) {
+            return Err(Error::InvalidDocument("更新歸檔路徑不在程式目錄內"));
+        }
+        let (infoKey, seen) = prepared
+            .as_mut()
+            .ok_or(Error::Configuration("安裝資訊路徑無效"))?;
         let key = matchKey(&path, foldCase);
         if key.as_deref() == Some(infoKey.as_str()) {
             if info.is_some()
@@ -199,6 +248,11 @@ pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
         }
     }
     let info = info.ok_or(Error::Conflict("更新歸檔缺少安裝資訊"))?;
+    let app = detectedApp.as_ref().ok_or(Error::Conflict("更新歸檔缺少安裝資訊"))?;
+    let top = Path::new(app.topDir(os));
+    let (_, seen) = prepared
+        .as_ref()
+        .ok_or(Error::Configuration("必需檔案路徑無效"))?;
     let layout = Layout::parse(json::<Probe>(&info, 65536)?.layoutVersion)?;
     for file in required(layout, os)? {
         let key = matchKey(&top.join(&file.path), foldCase)
@@ -209,7 +263,27 @@ pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
             return Err(Error::Conflict("更新歸檔缺少該布局必需的檔案"));
         }
     }
-    Ok(Archive { layout, info })
+    Ok((detectedApp, Archive { layout, info }))
+}
+
+/// 掃描未壓縮 tar（不解包）：找出 `version.json`，依其布局版本逐項核對必需檔案是
+/// 非空的一般檔案（連結、目錄、空檔都不算，重複項及越界路徑一律拒絕）；原生布局在 Unix 上還要有執行位。
+pub fn inspectArchive(tar: impl Read, os: &str) -> Result<Archive> {
+    let app = AppTarget::current()?;
+    inspectArchiveForApp(tar, os, &app)
+}
+
+/// 依指定 `AppTarget` 掃描未壓縮 tar 並核對其頂層程式目錄與必需檔案。
+pub fn inspectArchiveForApp(tar: impl Read, os: &str, app: &AppTarget) -> Result<Archive> {
+    let (_, archive) = inspectArchiveInternal(tar, os, Some(app))?;
+    Ok(archive)
+}
+
+/// 按歸檔首個項目頂層目錄識別所屬已知 `AppTarget` 後完成布局與必需檔案核對。
+pub fn inspectArchiveAnyApp(tar: impl Read, os: &str) -> Result<(AppTarget, Archive)> {
+    let (app, archive) = inspectArchiveInternal(tar, os, None)?;
+    let app = app.ok_or(Error::Conflict("更新歸檔缺少安裝資訊"))?;
+    Ok((app, archive))
 }
 
 /// 解包後的檢查：不跟隨連結，每項須是非空一般檔，原生布局在 Unix 上須帶執行位。

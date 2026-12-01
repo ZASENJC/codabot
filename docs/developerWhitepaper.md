@@ -53,7 +53,7 @@
 ### 2.4 存储根、工程租约与 `WriteQueue` 锁规范
 
 1. **数据根唯一解析**：必须经 `coda_core::storage::DataRoots::resolve` 解析 `data` 与 `bots` 根目录，严禁依赖 `std::env::current_dir()` 或未校验的页面入参拼接宿主数据路径。
-2. **工作区租约唯一权威**：桌面由进程内 `coda_core::lease::Leases` 唯一维护 90 秒工程占用租约。写工作区前须经 `Leases::assertWrite(&workspace, clientId)` 核对；他端持有活跃租约时返回 HTTP `409`（`leaseLost`）；强制接管（`takeOver` / `claimDetailed(true)`）仅限可信宿主在主人明确确认后调用，绝不暴露给插件 C1 接口。
+2. **工作区租约唯一权威**：桌面由 `coda_core::lease::Leases` 唯一维护 90 秒工程占用租约——对含常规非软链 `.coda.json` 的工程目录额外经 `.coda/lease.{lock,json}` 系统文件锁与原子状态文件实现同机跨进程／跨独立桌面 App 互斥（含 PID 存活核验与接管撤销记录），普通外部文件夹仅在进程内维护、不创建 `.coda/`。写工作区前须经 `Leases::assertWrite(&workspace, clientId)` 核对；他端持有活跃租约时返回 HTTP `409`（`leaseLost`）；强制接管（`takeOver` / `claimDetailed(true)`）仅限可信宿主在主人明确确认后调用，绝不暴露给插件 C1 接口。
 3. **文件写入队列与三态锁（`WriteQueue`）**：桌面所有受管文件操作（`ScopedFiles`、原生业务路由、历史落盘、v2 插件 `fs.*`）共用同一个 `coda_core::storage::WriteQueue`，锁粒度遵循以下并发规则：
    - `LockKind::Read`：共享读锁，排队等待（上限 30s），与 `Read` 及 `Owner` 兼容。
    - `LockKind::Write`：排他写锁，覆盖写、改名、删除、复制必须持锁；业务路由对冲突写立即返回 `409 EBUSY`（或按原语排队），完整快照使用同目录临时文件 + 原子重命名（`WriteMode::Atomic`），只允许新建时使用 `WriteMode::Exclusive`。
