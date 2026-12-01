@@ -24,3 +24,4 @@ fi
 cd /app
 bun install --frozen-lockfile
 bun run release:desktop "$version" "$mode"
+bun apps/desktop/shell/scripts/packCli.ts build --target linuxX64 --appVersion "$version" --outDir "/app/build/desktop/releases/linuxX64/$version"

@@ -32,6 +32,8 @@ Windows 的 Tauri 主窗不顯示系統標題列。頁內按鈕可最小化、�
 
 沿用既有 Tauri 的 bundle ID `local.coda.desktop`、签名与安装位置。桌面更新只读写 `stable-<平台>-<架构>-tauri-*`；Electrobun 用户需手动安装 Tauri 版。应用数据、账号凭据与工作台签名包继续按原 Tauri 规则管理。
 
+`scripts/cliRelease.ts` 与 `scripts/packCli.ts` 负责 Coda Harness CLI 形态（锁定的 `codacli` 终端程序 `coda`）的本机构建、`kind: "cli"` 更新密钥签名（`cli-<CLI版本>.sig.json`）及 npm 包目录组装（`@codabot/cli` 及平台可选依赖子包），并已接入 `selfBuild.ts`、`linuxRelease.sh`、`publishRelease.ts` 与 CI 发布链路（详见 [`docs/development.md`](../../../docs/development.md)）。
+
 ## 安装约定
 
 - **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录，Linux 系统级只读安装回退到 `<XDG_DATA_HOME 或 ~/.local/share>/coda-bot/data`），由 `coda_core::storage::DataRoots::resolve` 统一解析，更新安装或 `.deb` 覆盖安装均不覆盖用户数据（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。

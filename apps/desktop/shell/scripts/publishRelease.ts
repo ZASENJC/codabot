@@ -13,6 +13,7 @@ import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import officialKeys from "../updateKeys.json";
+import { cliArchiveName, cliSignatureName, isCliTarget, readKernelInfo } from "./cliRelease";
 import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
   assertRemoteNotNewer, buildEnvironment, gh, git, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, projectDir, publishConfig, releaseArchive,
@@ -21,7 +22,14 @@ import {
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { source: { type: "string", default: "selfBuild" }, artifacts: { type: "string" }, commit: { type: "string" }, dryRun: { type: "string" }, previewKey: { type: "string" } },
+  options: {
+    source: { type: "string", default: "selfBuild" },
+    artifacts: { type: "string" },
+    commit: { type: "string" },
+    dryRun: { type: "string" },
+    previewKey: { type: "string" },
+    requireCli: { type: "boolean" },
+  },
 });
 if (positionals.length < 1 || positionals.length > 2) throw new Error("用法：publishRelease.ts <版本> [平台,...] [--dryRun <新目錄> [--previewKey <測試私鑰>]]");
 const version = parseVersion(positionals[0]);
@@ -58,24 +66,32 @@ if (repo) try {
 }
 if (tagCommit && tagCommit !== commit) throw new Error(`${tag} 指向 ${tagCommit.slice(0, 8)}，不是本次构建的 ${commit.slice(0, 8)}；请使用新版本号。`);
 
+const kernel = readKernelInfo();
 const platforms = selected.map(target => {
   let dir = dirOf(target);
   if (!existsSync(dir)) throw new Error(`${target} 的产物目录不存在：${dir}`);
-  let files = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
+  const allFiles = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
   const installers = targets[target].installers(version);
   for (const installer of installers) {
-    if (!files.includes(installer)) throw new Error(`${targets[target].label} 缺少安装包 ${installer}：${dir}`);
+    if (!allFiles.includes(installer)) throw new Error(`${targets[target].label} 缺少安装包 ${installer}：${dir}`);
+  }
+  const expectedCliArchive = isCliTarget(target) ? cliArchiveName(target, kernel.version) : undefined;
+  const cliArchive = expectedCliArchive && allFiles.includes(expectedCliArchive) ? expectedCliArchive : undefined;
+  if (expectedCliArchive && !cliArchive) {
+    if (values.requireCli) throw new Error(`${targets[target].label} 缺少 CLI 归档 ${expectedCliArchive}：${dir}`);
+    console.warn(`::warning::${targets[target].label} 产物目录未包含 CLI 归档 ${expectedCliArchive}，跳过该平台 CLI 分发。`);
   }
   const manifest = targets[target].manifest;
-  if (manifest && !files.includes(manifest)) throw new Error(`${targets[target].label} 缺少更新清单 ${manifest}：${dir}`);
+  if (manifest && !allFiles.includes(manifest)) throw new Error(`${targets[target].label} 缺少更新清单 ${manifest}：${dir}`);
   let layoutVersion: LayoutVersion | undefined;
+  let files: string[];
   if (manifest) {
     const built = JSON.parse(readFileSync(join(dir, manifest), "utf8"));
     if (built.version !== version) throw new Error(`${manifest} 的版本是 ${built.version}，不是 ${version}`);
     layoutVersion = parseLayoutVersion(built.layoutVersion);
     const prefix = manifest.slice(0, -"update.json".length);
-    if (built.artifact?.file !== releaseArchive(manifest) || !files.includes(built.artifact.file)) throw new Error(`${manifest} 的完整包無效`);
-    files = [...installers, manifest, built.artifact.file, ...files.filter(name =>
+    if (built.artifact?.file !== releaseArchive(manifest) || !allFiles.includes(built.artifact.file)) throw new Error(`${manifest} 的完整包無效`);
+    files = [...installers, manifest, built.artifact.file, ...allFiles.filter(name =>
       name.startsWith(prefix) && /^[a-zA-Z0-9]{1,64}\.patch$/.test(name.slice(prefix.length)))];
   } else {
     files = installers;
@@ -83,10 +99,10 @@ const platforms = selected.map(target => {
   if (preview) {
     const copy = join(preview, target);
     mkdirSync(copy);
-    for (const name of files) copyFileSync(join(dir, name), join(copy, name), constants.COPYFILE_EXCL);
+    for (const name of [...files, ...(cliArchive ? [cliArchive] : [])]) copyFileSync(join(dir, name), join(copy, name), constants.COPYFILE_EXCL);
     dir = copy;
   }
-  return { target, dir, files, installers, manifest, layoutVersion };
+  return { target, dir, files, installers, cliArchive, manifest, layoutVersion };
 });
 const manifests = platforms.flatMap(p => p.manifest ?? []);
 const remoteLayouts = preview ? new Map<string, LayoutVersion | undefined>() : await assertRemoteNotNewer(version, manifests);
@@ -110,10 +126,28 @@ if (workbenchFiles.length) {
   console.log(`线上已有 ${workbenchName}，本次不重新上传工作台。`);
 }
 
-// SHA256SUMS 覆盖 Release 里的全部安装包，格式与 sha256sum -c 兼容；补发平台时保留已有条目。
+const cliArchives = platforms.flatMap(platform => platform.cliArchive ? [join(platform.dir, platform.cliArchive)] : []);
+const cliOutDir = join(preview ?? staging, "cli");
+const cliNpmDir = join(preview ?? staging, "npm");
+const cliSigPath = join(cliOutDir, cliSignatureName(kernel.version));
+const cliFiles = cliArchives.length ? [...cliArchives, cliSigPath] : [];
+if (cliArchives.length) {
+  const remoteBase = (process.env.CODA_DESKTOP_UPDATE_URL ?? "https://dl.codabot.app/desktop").replace(/\/+$/, "");
+  const mergeSource = !preview && remoteBase ? `${remoteBase}/${cliSignatureName(kernel.version)}` : undefined;
+  const packArgs = [
+    "--outDir", cliOutDir, "--npmDir", cliNpmDir, "--appVersion", version,
+    ...(mergeSource ? ["--mergeSig", mergeSource] : []),
+    ...cliArchives,
+  ];
+  await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packCli.ts")} pack ${packArgs}`
+    .env({ ...buildEnvironment(), ...signingEnv });
+}
+
+// SHA256SUMS 覆盖 Release 里的全部安装包与 CLI 归档，格式与 sha256sum -c 兼容；补发平台时保留已有条目。
 mkdirSync(staging, { recursive: true });
 const sumsPath = join(staging, "SHA256SUMS");
 const installers = platforms.flatMap(platform => platform.installers.map(installer => join(platform.dir, installer)));
+const releaseAssets = [...installers, ...cliArchives];
 const sums = new Map<string, string>();
 if (repo) try {
   const previous = execFileSync("gh", ["release", "download", tag, "--pattern", "SHA256SUMS", "--output", "-", "--repo", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -124,21 +158,25 @@ if (repo) try {
 } catch {
   // 新发布或旧发布没有 SHA256SUMS。
 }
-for (const path of installers) sums.set(basename(path), await sha256File(path));
+for (const path of releaseAssets) sums.set(basename(path), await sha256File(path));
 writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).join("\n") + "\n");
 
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
 const isManifest = (path: string) => path.endsWith("-tauri-update.json");
 const isSignature = (path: string) => path.endsWith("-tauri-update.sig.json");
 const beforeManifest = [
-  ...all.filter(path => !isManifest(path) && !isSignature(path)), ...workbenchFiles.filter(path => !path.endsWith(".sig.json")),
-  ...workbenchFiles.filter(path => path.endsWith(".sig.json")), ...all.filter(isSignature),
+  ...all.filter(path => !isManifest(path) && !isSignature(path)),
+  ...workbenchFiles.filter(path => !path.endsWith(".sig.json")),
+  ...workbenchFiles.filter(path => path.endsWith(".sig.json")),
+  ...cliFiles.filter(path => !path.endsWith(".sig.json")),
+  ...cliFiles.filter(path => path.endsWith(".sig.json")),
+  ...all.filter(isSignature),
 ];
 if (preview) {
   const desktop = join(preview, "desktop");
   mkdirSync(desktop);
   for (const path of [...beforeManifest, ...all.filter(isManifest)]) copyFileSync(path, join(desktop, basename(path)), constants.COPYFILE_EXCL);
-  for (const path of installers) copyFileSync(path, join(staging, basename(path)), constants.COPYFILE_EXCL);
+  for (const path of releaseAssets) copyFileSync(path, join(staging, basename(path)), constants.COPYFILE_EXCL);
   console.log(`本機預演完成：更新源 ${desktop}，安裝包及 SHA256SUMS 在 ${staging}；未發布。`);
   process.exit(0);
 }
@@ -165,10 +203,10 @@ if (androidNotesPath) writeAtomicSync(androidNotesPath, `${notes.bodyWithoutNoti
 // 先建草稿：R2 上传失败时不会出现缺文件的公开发布。
 if (existing) {
   if (!existing.isDraft && complete) throw new Error(`${tag} 已公开发布；全平台重发请使用新版本号。`);
-  gh(["release", "upload", tag, ...installers, sumsPath, "--clobber"], { repo });
+  gh(["release", "upload", tag, ...releaseAssets, sumsPath, "--clobber"], { repo });
   gh(["release", "edit", tag, "--notes-file", notesPath], { repo });
 } else {
-  gh(["release", "create", tag, ...installers, sumsPath, "--draft", "--target", commit, "--title", `Coda Bot ${tag}`,
+  gh(["release", "create", tag, ...releaseAssets, sumsPath, "--draft", "--target", commit, "--title", `Coda Bot ${tag}`,
     "--notes-file", notesPath, ...(version.includes("-") ? ["--prerelease"] : [])], { repo });
 }
 
@@ -208,7 +246,8 @@ if (!mirrorRepo) {
 }
 
 if (!notes.complete) reportMissingNotes(repo, tag, notes.reason ?? "未知原因");
-console.log(`完成：${tag}，${all.length} 个文件已上传 s3://${bucket}/${prefix}`);
+const uploadedCount = beforeManifest.length + all.filter(isManifest).length + (androidNotesPath ? 1 : 0);
+console.log(`完成：${tag}，${uploadedCount} 个文件已上传 s3://${bucket}/${prefix}`);
 
 function withToken<T>(token: string, run: () => T) {
   const previous = process.env.GH_TOKEN;
