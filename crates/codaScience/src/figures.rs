@@ -3,7 +3,7 @@ use crate::{
     process::{applySanitizedBaseEnv, maxProcessOutputBytes, runSupervisedProcess},
     workspace::{
         ensureWorkspaceDirs, isSymlinkMeta, maxJsonReadBytes, maxWorkspaceReadBytes, nowIsoUtc,
-        readWorkspaceBytes, readWorkspaceText, requireValidProjectManifest,
+        readWorkspaceBytes, readWorkspaceText, removeWorkspaceDir, requireValidProjectManifest,
         resolveExistingDirectory, resolveSafeWorkspacePath, sanitizeSlug, sha256Hex,
         validateRelativeSegments, validateSlug, writeWorkspaceBytes, writeWorkspaceText,
     },
@@ -535,13 +535,14 @@ pub async fn runScienceFigure(
         let sha256 = sha256Hex(&bytes);
         let mut snapshotRelPath = None;
         if request.snapshotInputs && meta.len() <= maxInputSnapshotBytes {
+            let idx = inputBytesForSnapshot.len();
             let safeName = sanitizeSlug(&normRel, "input", 64);
             let ext = Path::new(&normRel)
                 .extension()
                 .and_then(|e| e.to_str())
                 .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
                 .unwrap_or("dat");
-            let snapName = format!("{safeName}.{ext}");
+            let snapName = format!("{idx:02}-{safeName}.{ext}");
             snapshotRelPath = Some(snapName.clone());
             inputBytesForSnapshot.push((snapName, bytes));
         }
@@ -615,13 +616,13 @@ pub async fn runScienceFigure(
     {
         Ok(out) => out,
         Err(err) => {
-            let _ = fs::remove_dir_all(&absVersionDir);
+            let _ = removeWorkspaceDir(&root, clientId, &versionRelDir);
             return Err(err);
         }
     };
 
     if !output.status.success() {
-        let _ = fs::remove_dir_all(&absVersionDir);
+        let _ = removeWorkspaceDir(&root, clientId, &versionRelDir);
         return Err(ScienceError::bad(format!(
             "绘图脚本执行失败（退出码 {:?}）：{}",
             output.status.code(),
@@ -635,7 +636,7 @@ pub async fn runScienceFigure(
         && artifacts.pngRelPath.is_none()
         && artifacts.extraRelPaths.is_empty()
     {
-        let _ = fs::remove_dir_all(&absVersionDir);
+        let _ = removeWorkspaceDir(&root, clientId, &versionRelDir);
         return Err(ScienceError::bad(format!(
             "绘图脚本执行成功但未在 CODA_SCIENCE_OUTPUT_DIR（{versionRelDir}）产出任何图像文件（output.svg / output.pdf / preview.png）"
         )));
