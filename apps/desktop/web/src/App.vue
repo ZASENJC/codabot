@@ -247,6 +247,7 @@ watchEffect(() => {
 
 <style lang="scss">
 // 在 Work 时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
+// Vue Flow 给已初始化节点写内联 visibility: visible，会盖过继承的 hidden；macOS 玻璃窗口下 Coda 底色半透明，须再加 opacity: 0 才不透出画布。
 .harnessLayer {
   display: contents;
 
@@ -256,6 +257,7 @@ watchEffect(() => {
     z-index: -1;
     display: block;
     overflow: hidden;
+    opacity: 0;
     visibility: hidden;
     pointer-events: none;
   }
