@@ -268,8 +268,10 @@ flow.onNodeDragStop(({ nodes }) => {
   if (copy) copy.finish();
   else finishGroupDrag(flow.getNodes.value, nodes);
 });
-const canvasHistory = useCanvasHistory(flow, () =>
-  project.value?.directory && canvasId.value ? JSON.stringify([project.value.directory, canvasId.value]) : ""
+const canvasHistory = useCanvasHistory(
+  flow,
+  () => project.value?.directory && canvasId.value ? JSON.stringify([project.value.directory, canvasId.value]) : "",
+  () => canvasMenuRef.value?.openCanvasList(),
 );
 const { canUndo, canRedo } = canvasHistory;
 provide("batchCanvasHistory", canvasHistory.batch);

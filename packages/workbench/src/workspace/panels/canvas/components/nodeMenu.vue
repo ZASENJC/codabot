@@ -445,6 +445,9 @@ async function handleCommand(command: unknown) {
     try {
       await batchHistory(() => runCommand(command));
     } catch (error) {
+      // 菜单设了 hideOnClick=false，平时由 runCommand 关闭；未进入命令就失败时在此收起，避免与工作台列表重叠。
+      clearConnection();
+      menu.value?.handleClose();
       ElMessage.error(error instanceof Error ? error.message : "工作台操作失败");
     }
     return;
