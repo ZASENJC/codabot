@@ -11,8 +11,8 @@ use coda_runtime::{
     dispatch::NativeDispatch,
     mcpServer::McpHost,
     plugins::{
-        BackgroundPlugins, ModuleRuntime, ModuleRuntimeConfig, NativeServicesConfig,
-        PluginRuntime, PluginRuntimeConfig, PluginServices,
+        BackgroundPlugins, NativeServicesConfig, PluginRuntime, PluginRuntimeConfig,
+        PluginServices,
     },
     routes::{
         BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, NativeLink,
@@ -60,10 +60,6 @@ pub struct Native {
     pub plugins: Option<Arc<PluginRuntime>>,
     /// N2-B2 / N2-E：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，桌面缺省启用）。
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
-    /// N2-B2 / N4-H / N2-E：受限 v2 独立模块运行时（桌面缺省启用）。
-    pub modules: Option<Arc<ModuleRuntime>>,
-    /// 桌面原生 DeepSeek Harness 后端（常驻宿主，桌面缺省启用）。
-    pub dshHarness: Arc<coda_runtime::dshHarness::DshHarness>,
     /// N3-A / N4-H2：外部 MCP 客户端（桌面缺省装配）。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
     /// N4-I：桌面缺省由 Rust 单一 owner 持有配对、接力与 LAN TLS 数据面。
@@ -319,10 +315,9 @@ fn loadLocalUpdateInfo(app: &AppHandle, layout: &Layout, appVersion: &str) -> Lo
     }
 }
 
-fn resolveWorkbenchSource() -> WorkbenchSource {
-    if option_env!("CODA_WEB_WORKBENCH") == Some("bundled")
-        || (cfg!(debug_assertions)
-            && std::env::var("CODA_WEB_WORKBENCH").as_deref() == Ok("bundled"))
+fn resolveModuleSource(baked: Option<&str>, envName: &str) -> WorkbenchSource {
+    if baked == Some("bundled")
+        || (cfg!(debug_assertions) && std::env::var(envName).as_deref() == Ok("bundled"))
     {
         WorkbenchSource::Bundled
     } else {
@@ -336,6 +331,7 @@ struct NativeShell {
     plugins: Option<Arc<PluginRuntime>>,
     updateInfo: LocalUpdateInfo,
     workbenchSource: WorkbenchSource,
+    harnessSource: WorkbenchSource,
 }
 #[async_trait::async_trait]
 impl Shell for NativeShell {
@@ -474,6 +470,9 @@ impl Shell for NativeShell {
     }
     fn workbenchSource(&self) -> WorkbenchSource {
         self.workbenchSource
+    }
+    fn harnessSource(&self) -> WorkbenchSource {
+        self.harnessSource
     }
     fn setRemoteMode(&self, remote: bool) {
         self.app.state::<window::Navigation>().set_remote(remote);
@@ -652,7 +651,10 @@ impl Native {
             &roots.data.join("agents"),
             Some(&bundledAgentsDir),
         );
-        let workbenchSource = resolveWorkbenchSource();
+        let workbenchSource =
+            resolveModuleSource(option_env!("CODA_WEB_WORKBENCH"), "CODA_WEB_WORKBENCH");
+        let harnessSource =
+            resolveModuleSource(option_env!("CODA_WEB_HARNESS"), "CODA_WEB_HARNESS");
         // N3-C / N3-D：桌面缺省启用原生工具注册、页面控制与对外 MCP 原生来源。
         let pageControlCore = coda_runtime::registry::control::PageControl::new();
         let pageControl = Some(pageControlCore.clone());
@@ -674,7 +676,6 @@ impl Native {
         }
         let device = Arc::new(parking_lot::RwLock::new(ExecutionDevice::Local));
         let relayAgent = Arc::new(parking_lot::Mutex::new(None));
-        let dshAppVersion = appVersion.clone();
         // N4-I：桌面缺省启用原生配对、接力与 LAN TLS 数据面（寿命绑定单 Rust 宿主）。
         let lanTlsProfile = lanTls::deriveVaultProfile(&roots.data, isolatedVaultProfile)
             .map_err(|err| io::Error::other(format!("無法初始化區網 TLS 權威：{}", err.code())))?;
@@ -701,6 +702,7 @@ impl Native {
             plugins: plugins.clone(),
             updateInfo,
             workbenchSource,
+            harnessSource,
         });
         // 先于 McpHost 恢复已保存的客户端连接并确定 `device` 初值，避免恢复为远端连接时本机 MCP 被短暂拉起或写运行文件。
         let remoteClient = RemoteClient::open(RemoteClientConfig {
@@ -761,7 +763,6 @@ impl Native {
             Some((roots.data.clone(), settings.clone())),
         );
         coda_runtime::media::installDefaultNativeMedia(mediaService);
-        let dshModelAuthority = model.clone();
         let controlCore = Control::new(
             roots.data.clone(),
             roots.bots.clone(),
@@ -795,7 +796,6 @@ impl Native {
             });
         controlCore.setLyricsRoot(lyricsRoot);
         // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由。
-        let dshProtected = protected.clone();
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
             bundleTools: Some(assets.join("toolsV2")),
             protectedRoots: protected,
@@ -820,49 +820,11 @@ impl Native {
             nodesDir: Some(assets.join("nodes")),
             extDir: Some(assets.join("ext")),
         });
-        // N2-B2 / N4-H / N2-E：桌面缺省启用受限 v2 模块路由（绝不加载未迁移的旧 unrestricted 模块）。
         let vaultProfile = if cfg!(debug_assertions) {
             format!("coda.dev:{}", roots.data.display())
         } else {
             "coda".into()
         };
-        let modules = plugins.as_ref().map(|pluginRuntime| {
-            let rt = ModuleRuntime::start(
-                tauri::async_runtime::handle().inner(),
-                ModuleRuntimeConfig {
-                    dataRoot: roots.data.clone(),
-                    builtinDir: None,
-                    profile: vaultProfile.clone(),
-                    account: account.clone(),
-                },
-                pluginRuntime.clone(),
-            );
-            controlCore.setModules(rt.clone());
-            rt
-        });
-        // DSH 的 MCP 桥与页面、对外 MCP 共用同一份页面控制注册表，不另建。
-        let dshPageControl = pageControlCore.clone();
-        let dshToolSource = coda_runtime::registry::mcpSource::NativeMcpSource::new(
-            roots.data.clone(),
-            roots.bots.clone(),
-            Some(assets.join("toolsV2")),
-            dshProtected,
-            dshPageControl,
-            plugins.clone(),
-            desktopHost.clone(),
-        );
-        let dshHarness = coda_runtime::dshHarness::DshHarness::new(
-            coda_runtime::dshHarness::DshHarnessConfig {
-                dataRoot: roots.data.clone(),
-                account: account.clone(),
-                providers: providers.clone(),
-                modelAuthority: dshModelAuthority,
-                bridgeHomes: homes,
-                appVersion: dshAppVersion,
-                toolSource: dshToolSource,
-            },
-        );
-        controlCore.setDshHarness(dshHarness.clone());
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         desktopHost.setOperationRouter(control.clone());
         if let Some(ref link) = mobileLink {
@@ -925,8 +887,6 @@ impl Native {
             mcpClients,
             plugins,
             backgroundPlugins,
-            modules,
-            dshHarness,
             mobileLink,
             remoteClient,
             botScheduler,

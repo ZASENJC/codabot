@@ -100,7 +100,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
     const opened = profile(value, checkedDirectory, existing, local?.name);
     if (name?.trim()) opened.name = name.trim();
-    manifest.value = value;
+    if (!project.value || project.value.directory === checkedDirectory) manifest.value = value;
     remember(opened, previousDirectory);
     return { project: opened, manifest: value, created } satisfies OpenResult;
   }
@@ -108,6 +108,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function openProject(path: string, previousDirectory = path, signal?: AbortSignal) {
     const opened = await addProject(path, undefined, signal, previousDirectory);
     project.value = opened.project;
+    manifest.value = opened.manifest;
     editing.value = true;
     return opened;
   }

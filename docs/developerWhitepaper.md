@@ -12,7 +12,7 @@
    - 各主文件夹（`apps/`、`crates/`、`packages/`、`compat/`、`brand/`）及各子包/crate 的 `readme.md` 只说明本目录职责、公开入口与常用命令，并链接至本文，不再重复维护独立规则。
 2. **变更闭环铁律**：进行任何功能新增、重构或契约/路由修改前，必须先按 [`docs/docMap.md`](./docMap.md) 阅读本白皮书与目标目录 `readme.md`；修改完成后必须在同一次改动中实时同步对应文档并清理过期描述。
 3. **当前多端运行形态**：
-   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP 与回合由 `crates/codaRuntime` 原生承载；工具插件与受限模块统一运行于 `crates/codaPluginHost` 的 QuickJS 沙箱（v2），**旧版 v1 工具插件与客户端 Bun 后端已全面退役移除**。
+   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP 与回合由 `crates/codaRuntime` 原生承载；v2 工具插件统一运行于 `crates/codaPluginHost` 的 QuickJS 沙箱，**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役移除**。
    - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），未连接电脑时运行本机 `Platform::Phone` 纯聊天回合与媒体创作，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。手机本机不加载插件或对外 MCP。
    - **线上 Web 工作台（`apps/lite/server`）**：多用户 OIDC BFF，仅加载声明 `environments` 含 `"web"` 的随包内置节点（`node`）与文件扩展（`ext`），不运行工具或团队插件。
 
@@ -134,7 +134,7 @@ bun run typecheck
 | 类型 | 脚手架 / 目录 | 清单版本 | 标识规则 | 构建产物路径 | 运行时目录 | 运行位置 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `tool`（v2） | `@coda/tools-scaffold` · `packages/tools/*` | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/toolsV2/<name>.tool.js` | `data/toolsV2/<name>.tool.js` | 桌面 `codaPluginHost` QuickJS（唯一启用源） |
-| `module`（v2） | 受限模块构建 | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | 首行 `/*! codaModule:<JSON> */` ESM | 受管模块目录 | 桌面 `ModuleRuntime`（QuickJS） |
+| `module`（v2，已停用） | 受限模块历史格式（M2 已随 `/api/modules/*` 与 `ModuleRuntime` 移除） | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | 首行 `/*! codaModule:<JSON> */` ESM | — | 仅保留清单 schema，桌面端不再加载 |
 | `node` | `@coda/nodes-scaffold` · `packages/nodes/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/nodes/<name>.umd.js` | `data/nodes/<name>.umd.js` | Work 画布页面（WebView / 浏览器） |
 | `ext` | `@coda/ext-scaffold` · `packages/ext/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `id`: `/^ext-[a-z][a-zA-Z0-9]*$/` | `build/ext/<id>.umd.js` | `data/ext/<id>.umd.js` | Work 文档页（Dockview） |
 | `team` | `@coda/teams-scaffold` · `packages/teams/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/`（禁保留字） | `build/agents/<name>/` 与 `.agent.zip` | `data/agents/<name>/` | 桌面 `codaRuntime::delegation` |

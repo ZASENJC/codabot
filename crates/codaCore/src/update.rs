@@ -625,11 +625,11 @@ impl VerifiedWorkbench {
 }
 
 pub fn verifyWorkbench(signature: &[u8], installedVersion: &str) -> Result<VerifiedWorkbench> {
-    // 与 @coda/contracts/desktop 的 workbenchHostVersion 同步，v4 移除了旧节点的 AI 接口。
+    // 与 @coda/contracts/desktop 的 workbenchHostVersion 同步，v5 移除旧 DSH 兼容字段并新增嵌入 Harness 转接。
     verifyModule(
         signature,
         "workbench",
-        4,
+        5,
         installedVersion,
         "workbench.js",
         "workbench.css",

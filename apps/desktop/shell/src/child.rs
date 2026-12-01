@@ -2,8 +2,8 @@
 //!
 //! 持有 `GatewayHost` 与全部原生资源组合根 `Native`：
 //! - 启动时初始化 `Native` 与稳定回环网关，并通知主窗口打开公开回环地址；
-//! - 退出与更新交接排空时按依赖顺序幂等释放网关、调度器、A2A 任务、活跃回合、DSH、外部 MCP、
-//!   浏览器、模块、后台插件、QuickJS 插件池、LAN TLS / 云端接力、对外 MCP 监听与工作区租约。
+//! - 退出与更新交接排空时按依赖顺序幂等释放网关、调度器、A2A 任务、活跃回合、外部 MCP、
+//!   浏览器、后台插件、QuickJS 插件池、LAN TLS / 云端接力、对外 MCP 监听与工作区租约。
 #![allow(non_snake_case, non_upper_case_globals)]
 use crate::{layout::Layout, native::Native, window};
 use coda_core::{lease::Leases, supervisor::runtime::GatewayHost};
@@ -90,16 +90,11 @@ impl Backend {
                 if let Err(err) = runtime.block_on(native.routes.shutdown()) {
                     shutdownErr = Some(io::Error::other(err.message));
                 }
-                // DSH 先于外部 MCP 客户端停服（避免 DSH 在关闭途中依赖 MCP）。
-                runtime.block_on(native.dshHarness.shutdown());
                 if let Some(mcp) = &native.mcpClients {
                     runtime.block_on(mcp.shutdown());
                 }
                 if let Some(browser) = &native.browser {
                     runtime.block_on(browser.closeAll());
-                }
-                if let Some(modules) = &native.modules {
-                    runtime.block_on(modules.shutdown());
                 }
                 if let Some(bg) = &native.backgroundPlugins {
                     runtime.block_on(bg.shutdown());

@@ -114,17 +114,22 @@ for (const p of platforms.filter(p => p.manifest)) {
   p.files.push(p.manifest!.replace(/\.json$/, ".sig.json"));
 }
 
-// 工作台包与平台无关：每个版本只构建签名一次，客户端按自己的版本号下载。补发平台时线上已有该版本的签名就跳过，不覆盖已发布的工作台。
-const workbenchName = `workbench-${version}`;
+// 工作台包与 Harness 包均与平台无关：每个版本只构建签名一次，客户端按自己的版本号下载。补发平台时线上已有该版本的签名就跳过，不覆盖已发布包。
 const staging = preview ? join(preview, "release") : join(projectDir, "build/desktop/publish", version);
-const workbenchDir = join(preview ?? staging, "workbench");
-const workbenchFiles = !preview && await remoteFileExists(`${workbenchName}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(workbenchDir, `${workbenchName}${suffix}`));
-if (workbenchFiles.length) {
-  await $`bun run ${join(projectDir, "apps/desktop/shell/scripts/packWorkbench.ts")} ${workbenchDir}`
-    .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
-} else {
-  console.log(`线上已有 ${workbenchName}，本次不重新上传工作台。`);
+async function prepareModuleBundle(kind: "workbench" | "harness", label: string, scriptName: string) {
+  const name = `${kind}-${version}`;
+  const dir = join(preview ?? staging, kind);
+  const files = !preview && await remoteFileExists(`${name}.sig.json`) ? [] : [".js", ".css", ".sig.json"].map(suffix => join(dir, `${name}${suffix}`));
+  if (files.length) {
+    await $`bun run ${join(projectDir, "apps/desktop/shell/scripts", scriptName)} ${dir}`
+      .env({ ...buildEnvironment(), ...signingEnv, appVersion: version });
+  } else {
+    console.log(`线上已有 ${name}，本次不重新上传${label}。`);
+  }
+  return files;
 }
+const workbenchFiles = await prepareModuleBundle("workbench", "工作台", "packWorkbench.ts");
+const harnessFiles = await prepareModuleBundle("harness", "Harness", "packHarness.ts");
 
 const cliArchives = platforms.flatMap(platform => platform.cliArchive ? [join(platform.dir, platform.cliArchive)] : []);
 const cliOutDir = join(preview ?? staging, "cli");
@@ -164,10 +169,11 @@ writeAtomicSync(sumsPath, [...sums].map(([name, hash]) => `${hash}  ${name}`).jo
 const all = platforms.flatMap(p => p.files.map(name => join(p.dir, name)));
 const isManifest = (path: string) => path.endsWith("-tauri-update.json");
 const isSignature = (path: string) => path.endsWith("-tauri-update.sig.json");
+const moduleFiles = [...workbenchFiles, ...harnessFiles];
 const beforeManifest = [
   ...all.filter(path => !isManifest(path) && !isSignature(path)),
-  ...workbenchFiles.filter(path => !path.endsWith(".sig.json")),
-  ...workbenchFiles.filter(path => path.endsWith(".sig.json")),
+  ...moduleFiles.filter(path => !path.endsWith(".sig.json")),
+  ...moduleFiles.filter(path => path.endsWith(".sig.json")),
   ...cliFiles.filter(path => !path.endsWith(".sig.json")),
   ...cliFiles.filter(path => path.endsWith(".sig.json")),
   ...all.filter(isSignature),
@@ -210,8 +216,8 @@ if (existing) {
     "--notes-file", notesPath, ...(version.includes("-") ? ["--prerelease"] : [])], { repo });
 }
 
-// 主更新源：先安装包、完整包、补丁与工作台包，再签名，最后切换清单；旧补丁保留供多跳升级。
-// 工作台签名先于平台清单就位，升级到这个版本的客户端总能下载到对应的工作台；GitHub 备源不含工作台。
+// 主更新源：先安装包、完整包、补丁与模块包（工作台与 Harness），再签名，最后切换清单；旧补丁保留供多跳升级。
+// 模块包签名先于平台清单就位，升级到这个版本的客户端总能下载到对应的模块包；GitHub 备源不含模块包。
 function upload(path: string, cacheControl: string) {
   execFileSync("rclone", ["copyto", path, `:s3:${bucket}/${prefix}${basename(path)}`,
     "--s3-provider", "Cloudflare", "--s3-access-key-id", accessKeyId, "--s3-secret-access-key", secretAccessKey,

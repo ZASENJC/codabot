@@ -1,6 +1,6 @@
 # `coda-plugin-host`（`crates/codaPluginHost`）
 
-桌面端基于 `rquickjs`（QuickJS）的受限 JavaScript 运行时宿主，承担两项职责：(1) 运行 v2 工具插件（`ToolPluginV2`）与受限模块（`ModuleRuntime`）；(2) 在进程内沙箱执行 `@coda/bot` 纯策略逻辑。完整插件与内嵌规范见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
+桌面端基于 `rquickjs`（QuickJS）的受限 JavaScript 运行时宿主，承担两项职责：(1) 运行 v2 工具插件（`ToolPluginV2`）；(2) 在进程内沙箱执行 `@coda/bot` 纯策略逻辑。完整插件与内嵌规范见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 ## 模块结构
 

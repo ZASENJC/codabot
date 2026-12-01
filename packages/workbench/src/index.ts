@@ -2,9 +2,8 @@
 export { installWorkbench } from "./host";
 export type { WorkbenchHost, WorkbenchControl, WorkbenchControlCall, WorkspaceFiles, TextSnapshot } from "./host";
 
-// Work 的三个页面：首页（最近工程与本地 harness 入口）、独立模块页（内置 pi Agent 与 DSH）、工程工作区。
+// Work 的两个页面：首页（最近工程）与工程工作区。
 export const loadHomePage = () => import("./home/index.vue");
-export const loadModulePage = () => import("./module/index.vue");
 export const loadWorkspacePage = () => import("./workspace/index.vue");
 // 首页素材库弹窗与插件管理里的文件扩展默认打开方式。
 export const loadAssetLibraryDialog = () => import("./assetLibraryDialog.vue");

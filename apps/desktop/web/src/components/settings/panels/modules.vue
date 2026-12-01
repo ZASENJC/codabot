@@ -1,31 +1,32 @@
 <template>
-  <div class="modules" :aria-busy="loading">
-    <div v-for="item in registeredModules" :key="item.id" class="settingRow">
-      <div class="settingRowText">
-        <span :id="`moduleTitle-${item.id}`" class="settingRowTitle">{{ item.displayName }}</span>
-        <span class="settingRowDesc">{{ moduleDescription(item.id) }}</span>
-        <span v-if="item.id === 'work' && workbenchState?.error && !workbenchState.downloading" class="settingRowDesc workbenchError" role="alert">{{ workbenchState.error }}</span>
-      </div>
-      <div class="settingRowControl">
-        <template v-if="item.id === 'work'">
-          <template v-if="workbenchInstalled">
-            <span v-if="workbenchDownloadable" class="settingTag">v{{ workbenchState?.version }}</span>
+  <div class="modules">
+    <p v-if="isRemoteConnection" class="moduleHint" role="status">当前连接到远程电脑，请在电脑本机管理模块。</p>
+    <template v-else>
+      <div v-for="entry in moduleEntries" :key="entry.id" class="settingRow">
+        <div class="settingRowText">
+          <span :id="`moduleTitle-${entry.id}`" class="settingRowTitle">{{ entry.displayName }}</span>
+          <span class="settingRowDesc">{{ entry.description }}</span>
+          <span v-if="entry.error && !entry.downloading" class="settingRowDesc moduleError" role="alert">{{ entry.error }}</span>
+        </div>
+        <div class="settingRowControl">
+          <template v-if="entry.installed">
+            <span v-if="entry.downloadable && entry.version" class="settingTag">v{{ entry.version }}</span>
             <toggleSwitch
-              :modelValue="workbenchEnabled"
-              :loading="switchingWorkbench"
-              :disabled="workbenchBusy"
-              :aria-labelledby="`moduleTitle-${item.id}`"
-              @change="value => toggleWorkbench(value)" />
+              :modelValue="entry.enabled"
+              :loading="entry.switching"
+              :disabled="entry.busy"
+              :aria-labelledby="`moduleTitle-${entry.id}`"
+              @change="value => toggleModule(entry, value)" />
             <actionButton
-              v-if="workbenchDownloadable"
+              v-if="entry.downloadable"
               variant="danger"
               size="medium"
               iconOnly
               compactTouch
-              :loading="removingWorkbench"
-              :disabled="workbenchBusy"
-              :aria-label="`删除 ${item.displayName}`"
-              @click="removeInstalledWorkbench">
+              :loading="entry.removing"
+              :disabled="entry.busy"
+              :aria-label="`删除 ${entry.displayName}`"
+              @click="removeInstalledModule(entry)">
               <icon-trash :size="16" aria-hidden="true" />
             </actionButton>
           </template>
@@ -34,127 +35,86 @@
             variant="primary"
             size="medium"
             compactTouch
-            :loading="workbenchState?.downloading"
-            :disabled="workbenchBusy"
-            @click="startWorkbenchDownload">
-            {{ workbenchState?.downloading ? "正在下载" : workbenchState?.error ? "重新下载" : "下载" }}
-          </actionButton>
-        </template>
-        <template v-else-if="item.id === 'harness'">
-          <toggleSwitch
-            v-if="workbenchInstalled"
-            :modelValue="harnessEnabled"
-            :loading="switchingHarness"
-            :disabled="switchingHarness"
-            :aria-labelledby="`moduleTitle-${item.id}`"
-            @change="value => toggleHarness(value)" />
-          <span v-else class="settingTag">需先下载工作台包</span>
-        </template>
-      </div>
-    </div>
-    <div class="settingSubTitle">本机独立模块</div>
-    <div class="settingRow">
-      <div class="settingRowText">
-        <span class="settingRowDesc">本机安装的独立模块</span>
-      </div>
-      <div class="settingRowControl">
-        <actionButton variant="secondary" size="medium" compactTouch :loading="loading" :disabled="loading" @click="loadModules">
-          <icon-refresh v-if="!loading" :size="16" aria-hidden="true" />
-          <span>刷新</span>
-        </actionButton>
-      </div>
-    </div>
-    <div v-if="moduleList.length" class="moduleItems" role="list" aria-label="模块列表">
-      <div v-for="item in moduleList" :key="item.id" class="settingRow" role="listitem">
-        <div class="settingRowText">
-          <span class="settingRowTitle">{{ item.label }}</span>
-          <span class="settingRowDesc">{{ item.id }}</span>
-        </div>
-        <div class="settingRowControl">
-          <span class="settingTag">{{ item.enabled ? "已启用" : "已停用" }}</span>
-          <actionButton
-            v-if="item.enabled && workbenchAvailable"
-            variant="secondary"
-            size="medium"
-            compactTouch
-            :disabled="pendingModules.has(item.id)"
-            :aria-label="`打开 ${item.label}`"
-            @click="openModule(item.id)">
-            打开
-          </actionButton>
-          <actionButton
-            v-if="item.enabled"
-            variant="secondary"
-            size="medium"
-            compactTouch
-            :loading="pendingModules.has(item.id)"
-            :disabled="pendingModules.has(item.id)"
-            :aria-label="`停用 ${item.label}`"
-            @click="runModuleAction(item, 'disable')">
-            停用
-          </actionButton>
-          <actionButton
-            v-else
-            variant="secondary"
-            size="medium"
-            compactTouch
-            :loading="pendingModules.has(item.id)"
-            :disabled="pendingModules.has(item.id)"
-            :aria-label="`启用 ${item.label}`"
-            @click="runModuleAction(item, 'enable')">
-            启用
-          </actionButton>
-          <actionButton
-            variant="danger"
-            size="medium"
-            iconOnly
-            compactTouch
-            :loading="pendingModules.has(item.id)"
-            :disabled="pendingModules.has(item.id)"
-            :aria-label="`卸载 ${item.label}`"
-            @click="runModuleAction(item, 'uninstall')">
-            <icon-trash :size="16" aria-hidden="true" />
+            :loading="entry.downloading"
+            :disabled="entry.busy"
+            @click="startDownload(entry)">
+            {{ entry.downloading ? "正在下载" : entry.error ? "重新下载" : "下载" }}
           </actionButton>
         </div>
       </div>
-    </div>
-    <p v-else class="moduleHint" role="status">{{ loading ? "正在读取模块列表…" : "暂无已安装模块" }}</p>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import axios from "axios";
-import { IconRefresh, IconTrash } from "@tabler/icons-vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { IconTrash } from "@tabler/icons-vue";
+import { computed, reactive, watch } from "vue";
 import { productModuleList, type ProductModuleId } from "@coda/contracts/productModules";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import { harnessEnabled, workbenchAvailable, workbenchEnabled } from "@/lib/appMode";
+import { harnessEnabled, harnessInstalled, workbenchEnabled } from "@/lib/appMode";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { removeWorkbench, setHarnessEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
-import { isMobile } from "@/lib/platform";
+import { downloadHarness, harnessDisabled, harnessDownloadable, harnessState, refreshHarnessState } from "@/lib/harnessState";
+import { removeHarness, removeWorkbench, setHarnessEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
+import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
-type HostModule = { id: string; label: string; enabled: boolean };
+type ManagedModuleId = "work" | "harness";
+type ModuleEntry = {
+  id: ManagedModuleId;
+  displayName: string;
+  description: string;
+  installed: boolean;
+  downloadable: boolean;
+  enabled: boolean;
+  version?: string;
+  downloading: boolean;
+  error?: string;
+  switching: boolean;
+  removing: boolean;
+  busy: boolean;
+};
 
 const props = defineProps<{ visible: boolean }>();
-const router = useRouter();
-const headers = { "x-coda-workspace": "1" };
-const lifetime = new AbortController();
-const moduleList = ref<HostModule[]>([]);
-const loading = ref(false);
-const pendingModules = ref(new Set<string>());
-let requestId = 0;
 
-// 按注册表列出已有模块包的产品模块；Science 在有模块包后才出现。
-const registeredModules = computed(() => productModuleList.filter(item => {
-  if (item.id === "work") return true;
-  if (item.id === "harness") return !isMobile && !isWeb && (hostCapabilities.agent || hostCapabilities.modules);
-  return false;
-}));
+const switching = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false });
+const removing = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false });
+
+const moduleActions: Record<ManagedModuleId, {
+  download(): Promise<unknown>;
+  setEnabled(enabled: boolean): Promise<boolean>;
+  remove(): Promise<boolean>;
+  disablePrompt?: { title: string; message: string };
+  removePrompt: { title: string; message: string };
+  errorPrefix: string;
+}> = {
+  work: {
+    download: downloadWorkbench,
+    setEnabled: setWorkbenchEnabled,
+    remove: removeWorkbench,
+    disablePrompt: {
+      title: "关闭 Coda for Work",
+      message: "关闭后 Work 首页与工作台都会隐藏，界面只保留 Coda；Coda 仍可在后台操作工作台。工程文件与会话保留，可随时在这里重新开启。",
+    },
+    removePrompt: {
+      title: "删除 Coda for Work",
+      message: "删除后 Work 首页、工作台与素材库界面都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
+    },
+    errorPrefix: "工作台",
+  },
+  harness: {
+    download: downloadHarness,
+    setEnabled: setHarnessEnabled,
+    remove: removeHarness,
+    removePrompt: {
+      title: "删除 Coda Harness",
+      message: "删除后 Harness 入口与工作区顶部的 Harness 切换都会移除，工程文件与会话保留，可随时在这里重新下载。",
+    },
+    errorPrefix: "Harness",
+  },
+};
 
 function moduleDescription(id: ProductModuleId) {
   if (id === "work") {
@@ -163,155 +123,98 @@ function moduleDescription(id: ProductModuleId) {
       : "Work 首页、画布、文件面板与素材库，下载后使用；未下载时界面不展示 Work。";
   }
   if (id === "harness") {
-    return workbenchInstalled.value
-      ? "面向开发者的编程 Agent（/module/*）。M2 独立拆包前前端随工作台包提供；关闭后界面隐藏 Harness 入口，会话与工程保留。"
-      : "面向开发者的编程 Agent（/module/*）。M2 独立拆包前前端随工作台包提供，请先下载上方 Coda for Work 模块包。";
+    if (!harnessInstalled.value) return "面向开发者的编程 Agent（/harness），下载后使用；未下载时界面不展示 Harness。";
+    return harnessDownloadable
+      ? "面向开发者的编程 Agent（/harness）。关闭后界面隐藏 Harness 入口与工作区顶部的 Harness 切换，工程与会话保留；删除后可随时重新下载。"
+      : "面向开发者的编程 Agent（/harness）已随应用提供。关闭后界面隐藏 Harness 入口与工作区顶部的 Harness 切换，工程与会话保留。";
   }
   return "";
 }
 
-async function loadModules() {
-  const current = ++requestId;
-  loading.value = true;
+const moduleEntries = computed<ModuleEntry[]>(() => productModuleList
+  .filter((item): item is typeof item & { id: ManagedModuleId } => {
+    if (item.id === "work") return true;
+    if (item.id === "harness") return !isMobile && !isWeb && !harnessDisabled && hostCapabilities.agent;
+    return false;
+  })
+  .map(item => {
+    const id = item.id;
+    const state = id === "work" ? workbenchState.value : harnessState.value;
+    const downloading = Boolean(state?.downloading);
+    return {
+      id,
+      displayName: item.displayName,
+      description: moduleDescription(id),
+      installed: id === "work" ? workbenchInstalled.value : harnessInstalled.value,
+      downloadable: id === "work" ? workbenchDownloadable : harnessDownloadable,
+      enabled: id === "work" ? workbenchEnabled.value : harnessEnabled.value,
+      version: state?.version,
+      downloading,
+      error: state?.error,
+      switching: switching[id],
+      removing: removing[id],
+      busy: switching[id] || removing[id] || downloading,
+    };
+  }));
+
+// 下载在服务端后台进行，页面轮询状态；结束时成功给出提示，失败原因显示在对应模块行。
+async function startDownload(entry: ModuleEntry) {
   try {
-    const { data } = await axios.get<{ code: number; data: HostModule[]; message: string }>("/api/modules/list", {
-      headers,
-      signal: lifetime.signal,
-    });
-    if (current !== requestId || lifetime.signal.aborted) return;
-    if (data.code !== 200) throw new Error(data.message || "读取模块列表失败");
-    moduleList.value = data.data;
+    await moduleActions[entry.id].download();
   } catch (err) {
-    if (current === requestId && !lifetime.signal.aborted) {
-      toast.error(axios.isAxiosError<{ message?: string }>(err)
-        ? err.response?.data?.message || "读取模块列表失败"
-        : err instanceof Error ? err.message : "读取模块列表失败");
-    }
-  } finally {
-    if (current === requestId && !lifetime.signal.aborted) loading.value = false;
+    const prefix = moduleActions[entry.id].errorPrefix;
+    toast.error(err instanceof Error ? err.message : `下载${prefix}失败，请重试`);
   }
 }
 
-async function openModule(id: string) {
-  await router.push(`/module/${encodeURIComponent(id)}`);
-}
-
-async function runModuleAction(item: HostModule, action: "enable" | "disable" | "uninstall") {
-  if (pendingModules.value.has(item.id)) return;
-  if (action === "uninstall") {
-    const confirmed = await confirmDialog.confirm(`卸载“${item.label}”？模块数据和用户文件将保留。`, "卸载模块", {
-      confirmButtonText: "卸载", cancelButtonText: "取消", type: "warning",
-    }).then(() => true, () => false);
-    if (!confirmed || lifetime.signal.aborted) return;
-  }
-  pendingModules.value.add(item.id);
-  try {
-    const { data } = await axios.post<{ code: number; message: string }>(
-      "/api/modules/run",
-      { name: item.id, action, input: {} },
-      { headers, signal: lifetime.signal },
-    );
-    if (data.code !== 200) throw new Error(data.message || "模块操作失败");
-    if (action === "uninstall") moduleList.value = moduleList.value.filter(entry => entry.id !== item.id);
-    else item.enabled = action === "enable";
-    window.dispatchEvent(new CustomEvent("coda:modules-updated", { detail: { name: item.id, action } }));
-  } catch (err) {
-    if (!lifetime.signal.aborted) {
-      toast.error(axios.isAxiosError<{ message?: string }>(err)
-        ? err.response?.data?.message || "模块操作失败，请重试"
-        : err instanceof Error ? err.message : "模块操作失败，请重试");
-    }
-  } finally {
-    pendingModules.value.delete(item.id);
-  }
-}
-
-const switchingWorkbench = ref(false);
-const removingWorkbench = ref(false);
-const switchingHarness = ref(false);
-const workbenchBusy = computed(() => switchingWorkbench.value || removingWorkbench.value || Boolean(workbenchState.value?.downloading));
-
-// 下载在服务端后台进行，页面轮询状态；结束时成功给出提示，失败原因显示在这一行。
-async function startWorkbenchDownload() {
-  try {
-    await downloadWorkbench();
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : "下载工作台失败，请重试");
-  }
-}
 watch(() => workbenchState.value?.downloading, (downloading, previous) => {
   if (previous && !downloading && workbenchInstalled.value) toast.success("Coda for Work 已下载");
 });
+watch(() => harnessState.value?.downloading, (downloading, previous) => {
+  if (previous && !downloading && harnessInstalled.value) toast.success("Coda Harness 已下载");
+});
 
-async function removeInstalledWorkbench() {
-  if (workbenchBusy.value) return;
-  const confirmed = await confirmDialog.confirm(
-    "删除后 Work 首页、工作台、素材库界面及内置 Harness 页面都会移除，界面只保留 Coda，Coda 也不再操作工作台。工程文件与会话保留，可随时在这里重新下载。",
-    "删除 Coda for Work",
-    { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
-  ).then(() => true, () => false);
+async function removeInstalledModule(entry: ModuleEntry) {
+  if (entry.busy) return;
+  const actions = moduleActions[entry.id];
+  const confirmed = await confirmDialog.confirm(actions.removePrompt.message, actions.removePrompt.title, {
+    confirmButtonText: "删除", cancelButtonText: "取消", type: "warning",
+  }).then(() => true, () => false);
   if (!confirmed) return;
-  removingWorkbench.value = true;
+  removing[entry.id] = true;
   try {
-    await removeWorkbench();
+    await actions.remove();
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : "删除工作台失败，请重试");
+    toast.error(err instanceof Error ? err.message : `删除${actions.errorPrefix}失败，请重试`);
   } finally {
-    removingWorkbench.value = false;
+    removing[entry.id] = false;
   }
 }
 
-// 关闭前确认：会离开 Work 回到 Coda。前台工作台另有离开确认（含运行中的任务）；后台工作台只保存、释放占用后关闭，不再逐项确认任务。
-async function toggleWorkbench(enabled: boolean) {
-  if (switchingWorkbench.value) return;
-  if (!enabled) {
-    const confirmed = await confirmDialog.confirm(
-      "关闭后 Work 首页与工作台都会隐藏，界面只保留 Coda；Coda 仍可在后台操作工作台。工程文件与会话保留，可随时在这里重新开启。",
-      "关闭 Coda for Work",
-      { confirmButtonText: "关闭", cancelButtonText: "取消", type: "warning" },
-    ).then(() => true, () => false);
+async function toggleModule(entry: ModuleEntry, enabled: boolean) {
+  if (switching[entry.id]) return;
+  const actions = moduleActions[entry.id];
+  if (!enabled && actions.disablePrompt) {
+    const confirmed = await confirmDialog.confirm(actions.disablePrompt.message, actions.disablePrompt.title, {
+      confirmButtonText: "关闭", cancelButtonText: "取消", type: "warning",
+    }).then(() => true, () => false);
     if (!confirmed) return;
   }
-  switchingWorkbench.value = true;
+  switching[entry.id] = true;
   try {
-    await setWorkbenchEnabled(enabled);
+    await actions.setEnabled(enabled);
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : "保存 Work 开关失败，请重试");
+    toast.error(err instanceof Error ? err.message : `保存 ${entry.displayName} 开关失败，请重试`);
   } finally {
-    switchingWorkbench.value = false;
+    switching[entry.id] = false;
   }
-}
-
-async function toggleHarness(enabled: boolean) {
-  if (switchingHarness.value) return;
-  switchingHarness.value = true;
-  try {
-    await setHarnessEnabled(enabled);
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : "保存 Harness 开关失败，请重试");
-  } finally {
-    switchingHarness.value = false;
-  }
-}
-
-function refreshModules() {
-  if (props.visible) void loadModules();
 }
 
 watch(() => props.visible, visible => {
-  if (!visible) return;
-  void loadModules();
+  if (!visible || isRemoteConnection) return;
   void refreshWorkbenchState().catch(() => {});
+  void refreshHarnessState().catch(() => {});
 }, { immediate: true });
-onMounted(() => {
-  window.addEventListener("coda:modules-updated", refreshModules);
-  window.addEventListener("coda:plugin-installed", refreshModules);
-});
-onBeforeUnmount(() => {
-  lifetime.abort();
-  window.removeEventListener("coda:modules-updated", refreshModules);
-  window.removeEventListener("coda:plugin-installed", refreshModules);
-});
 </script>
 
 <style lang="scss" scoped>
@@ -321,13 +224,7 @@ onBeforeUnmount(() => {
   gap: var(--uiSpace8);
   min-width: 0;
 
-  .moduleItems {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .workbenchError {
+  .moduleError {
     color: var(--uiDangerText);
   }
 

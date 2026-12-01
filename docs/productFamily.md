@@ -103,14 +103,11 @@ flowchart TB
 ### 4.1 Coda Bot
 
 - **现状**：
-  - Coda（`/coda`）与 Work（`/home`、`/module/*`、`/workspace`）是按路由切换的两种模式（`apps/desktop/web/src/lib/appMode.ts`）。
-  - 首次启动时分屏选择模式（`components/bot/modeChooser.vue`），之后用模式切换按钮来回切换。
-  - 本机设备另有一次性的设置引导（`components/setupGuide/`，看完记在设置 `setupGuideDone`）；设备互联、接力、线上 Web 与手机不出现引导。
-  - 「设置 → 独立模块」管理工作台的下载、开关与删除，以及模块进程（目前只有 DSH）的启用、停用与卸载（`components/settings/panels/modules.vue`）。
+  - Coda（`/coda`）、Work（`/home`、`/workspace`）与桌面的 Harness（`/harness`）通过左下角一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
+  - 首次启动直接落在 Coda，本机设备另有一次性的设置引导（`components/setupGuide/`，介绍各入口并记在设置 `setupGuideDone`）；设备互联、接力、线上 Web 与手机不出现引导。
+  - 「设置 → 模块」（`components/settings/panels/modules.vue`）按产品模块注册表管理 Coda for Work 与 Coda Harness 模块包的下载、开关与删除；DSH 及 `/api/modules/*` 已随 M2 彻底移除。
 - **目标**：
-  - 用一级入口取代 Coda / Work 二选一。
-  - 去掉首次分屏选择，改由现有的设置引导介绍各入口（D6）；首次启动落在 Coda。
-  - 「设置 → 独立模块」改为「设置 → 模块」，按产品模块注册表列出 Work、Harness 与 Science（有模块包后才出现）；DSH 随 M2 移除。
+  - 后续在有独立模块包后同步展示 Coda for Science（S1–S3）。
 
 ### 4.2 codacli 内核
 
@@ -149,9 +146,8 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench` 已经做到后端常驻、前端按需下载签名包、可开关、可删除（`checkpoint/20261125/workFrontend/01`）。但包内还带着 Harness 的页面：`src/module/`、`src/harnessPicker.vue`、`src/codaWork.ts`。线上 Web 打包了工作台。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 5`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（首页、画布、文件面板与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 目前仍打包工作台。
 - **目标**：
-  - 包内只留 Work 本身，即首页、画布、文件面板与素材库。Harness 页面拆到 Coda Harness（M2）。包名、签名 `kind: "workbench"` 与设置 `settings.workbench.enabled` 已经发布，保留不改。
   - 仅桌面：线上 Web 不再提供 Work（D10，7.7）。
   - 协作先限定为单人跨设备：沿用现有接力与工程占用（`docs/crossDeviceHandoff.md`），以及人与 Agent 的协作。多人协作后续单独立项；它需要团队账户、共享存储或同步、成员权限与团队计费，并会触及“工程不上云”的现行约束，须在该项目里由用户另行决定。
   - 独立 App：Coda for Work（7.6）。
@@ -159,16 +155,14 @@ flowchart TB
 ### 4.4 Coda Harness
 
 - **现状**：
-  - 独立模块页在 `@coda/workbench` 的 `src/module/`：`index.vue` 用于 DSH 与其他本机模块，`piAgent.vue` 复用宿主的内置对话入口。`builtinHarness` 使用 codacli，`piCodingAgent` 旧地址跳转到该页。harness 清单在 `src/codaWork.ts`，所选 harness 存在设置 `codaWork.harness`。
-  - DSH 适配由 `packages/dshHarness` 构建为 `deepseekHarness.module.js`，经 `/api/modules/*` 启用、停用与卸载，Rust 侧另有 `crates/codaRuntime/src/dshHarness/`；模块显示名仍是“Coda Bot Work”。
-  - 工作区顶部「工作台 | 文件 | Work」中的「Work」覆盖层，实际打开的是 harness。
+  - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 1`，签名 `kind: "harness"`）已拆出，通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
+  - DSH 兼容层（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及无其他使用者的 `/api/modules/*` 与 `ModuleRuntime`）已随 M2 彻底移除，harness 统一使用基于 codacli 的内置能力。
+  - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
 - **目标**：
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
-  - 拆出前端包 `packages/harness`（`@coda/harness`），定义 `HarnessHost` 契约，签名包为 `kind: "harness"`（M2）。
-  - 移除 DSH 兼容（D11，M2）：删除 `packages/dshHarness`、`crates/codaRuntime/src/dshHarness/` 与设置里的 DSH 子项；模块进程宿主（`/api/modules/*`）在核对没有其他使用者后一并移除。harness 只剩基于 codacli 的内置 harness，harness 选择随之取消。
-  - 三种形态：Coda Bot 模块、独立 App Coda Harness（7.6）、终端 CLI（codacli 终端程序，7.5）。
-  - 不进线上 Web（D7）。
+  - 三种形态：Coda Bot 模块（已完成 M2）、独立 App Coda Harness（7.6）、终端 CLI（codacli 终端程序，7.5）。
+  - 不进线上 Web（D7，已落实）。
 
 ### 4.5 Coda for Science
 
@@ -185,8 +179,8 @@ flowchart TB
 | --- | --- | --- |
 | Coda Bot 宿主 | `apps/desktop/{shell,server,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime}` | 产品后端也在宿主中常驻；独立 App 共用同一外壳源码与这些 crate（3.2） |
 | Coda Bot 本体与扩展 | `packages/{bot,tools,toolScaffold,teams,teamScaffold,skills,mcp,host}` | 人设与权限审查、工具插件、团队、技能、MCP、插件宿主契约 |
-| Coda for Work | `packages/workbench`（前端包）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：`apps/desktop/server/src/utils/workbench`（下载与验签）、工作区文件接口、`utils/bot/workbench.ts`（Coda 操作工作台）、`crates/codaRuntime` 的工作台路由、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
-| Coda Harness | 暂在 `packages/workbench` 的 `src/module/`、`src/harnessPicker.vue`、`src/codaWork.ts`（M2 拆到 `packages/harness`）；`packages/dshHarness` 与 `crates/codaRuntime/src/dshHarness/`（M2 删除）；CLI 形态在 NoHumanCode 仓库 | 宿主中的常驻部分：`utils/modules` 与 `routes/modules/*`（模块进程宿主，M2 核对后移除）、`/api/agent/*`（内置 Agent，Work 画布浮窗也用） |
+| Coda for Work | `packages/workbench`（前端包）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
+| Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 立项后按 3.1–3.3 接入；目录随立项创建 |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（`codacli/` 为运行时适配，`legacyPi/` 负责旧格式） |
 | 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,billing,ssoData}` | 契约、文件、模型与媒体协议、身份与计费 |
@@ -218,7 +212,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | M0 | 本文：产品分类、代码归属、路线与决策（仅文档） | — | 第三版已完成（2026-12-01） |
 | M1 | 产品模块注册表、一级入口、去掉首次分屏、设置「模块」页、旧标识改名 | 当前工作树中 `apps/desktop/web`、`packages/workbench`、`packages/contracts` 等未提交改动已由所属会话提交 | 一级入口按模块可用性显示；首次启动只走设置引导；Work 的关闭、删除行为不回退；旧设置值可读 |
-| M2 | Harness 前端拆包与签名包；移除 DSH 兼容 | M1 完成 | `@coda/workbench` 不含 harness 页；Harness 可单独下载、关闭、删除；桌面产物不含模块包；仓库不再有 DSH 代码 |
+| M2 | Harness 前端拆包与签名包；移除 DSH 兼容 | M1 完成 | **已完成**：`@coda/harness` 独立成包并可按需下载、关闭、删除；`/harness` 迁移与后台工作区保活完成；桌面产物不含两个模块包；仓库不再有 DSH 与 `/api/modules/*` 兼容代码 |
 | M3 | codacli 融合接入与双跑 | 前置 A（本仓库 pi 收口）与前置 B（codacli 嵌入接口与跨平台）完成 | `settings.agent.kernel` 可切换；旧会话兼容读取并可一键转换；同一批会话双跑对比通过；内置 harness 可用 codacli |
 | M4 | 默认启用 codacli，移除 pi | M3 对比通过，并经用户同意 | 桌面与前端不再依赖 `@earendil-works/pi-*`（线上 Lite 的 `piAi.ts` 除外）；规范同步。2026-11-26 随 N0 完成，见 §7.4 |
 | M5 | Harness CLI 形态（codacli 终端程序）的统一分发与 npm 包 | 前置 B 完成；首次发布 npm 前经用户同意 | 各平台 `coda` 二进制随统一发布链路发布；npm 包可安装同一份二进制 |

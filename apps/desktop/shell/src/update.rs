@@ -459,7 +459,7 @@ impl Updater {
             return;
         }
         if ok && entry.handoff.can_exit(app).is_ok() {
-            // HTTP 已 flush；单 Rust 宿主排空并释放所有原生资源（网关、回合、DSH、MCP、浏览器、插件、TLS/接力、租约）。
+            // HTTP 已 flush；单 Rust 宿主排空并释放所有原生资源（网关、回合、MCP、浏览器、插件、TLS/接力、租约）。
             // 这一步前不送 commit：即使主进程此刻崩溃，worker 收到 EOF 也不能交换。
             let backend = app.state::<Backend>();
             let stopped = backend.stop();

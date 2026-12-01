@@ -8,29 +8,6 @@ function visibleDialogs() {
   return [...document.querySelectorAll<HTMLElement>(".modalDialogOverlay .modalDialogPanel")].filter(item => item.getClientRects().length);
 }
 
-// 从入口按钮以圆形扩展为全屏遮罩，新页面就绪后淡出；导航失败也会移除遮罩。
-export async function expandIntoPage(origin: Element | undefined, navigate: () => Promise<unknown>) {
-  if (!origin || reducedMotion()) return navigate();
-  const rect = origin.getBoundingClientRect();
-  const x = rect.left + rect.width / 2;
-  const y = rect.top + rect.height / 2;
-  const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
-  const cover = document.createElement("div");
-  cover.setAttribute("aria-hidden", "true");
-  Object.assign(cover.style, { position: "fixed", inset: "0", zIndex: "3000", background: "var(--uiBgCanvas)", pointerEvents: "none" });
-  document.body.append(cover);
-  try {
-    await cover.animate([
-      { clipPath: `circle(${rect.width / 2}px at ${x}px ${y}px)` },
-      { clipPath: `circle(${radius}px at ${x}px ${y}px)` },
-    ], { duration: 420, easing, fill: "forwards" }).finished;
-    await navigate();
-    await cover.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing, fill: "forwards" }).finished;
-  } finally {
-    cover.remove();
-  }
-}
-
 const openDuration = 720;
 const closeDuration = 520;
 const dialogCleanups = new WeakMap<HTMLElement, () => void>();

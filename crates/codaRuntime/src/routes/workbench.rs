@@ -1,19 +1,18 @@
-//! N4-C：Work 工作台状态查询、签名包下载安装、删除与静态文件分发（4 条路由）。
+//! 通用前端模块包（`workbench` 与 `harness`）状态查询、签名包下载安装、删除与静态文件分发。
 //!
-//! 单一事实源：磁盘 `<data>/workbench/{current.json, removed, <ver>-<uuid>/}` 是唯一状态来源。
-//! 桌面端仅由本模块写盘（经 `WriteQueue` 与原子写），`DesktopHost::workbench()` 与 Bun 的
-//! `isWorkbenchInstalled`/`isWorkbenchAvailable` 均以磁盘 `current.json` 为准，避免双端缓存漂移。
-//! 验签严格复用 `coda_core::update::verifyWorkbench` 与构建期官方公钥，不另建信任根。
+//! 单一事实源：磁盘 `<data>/<kind>/{current.json, removed, <ver>-<uuid>/}` 是唯一状态来源。
+//! 桌面端仅由本模块写盘（经 `WriteQueue` 与原子写），`DesktopHost::workbench()` 均以磁盘 `current.json` 为准，避免双端缓存漂移。
+//! 验签严格复用 `coda_core::update::ModuleSpec`（`verifyModule`）与构建期官方公钥，不另建信任根。
 use super::{
     Caller, Control, Fail, Out,
     files::{fsPath, sendFile},
     invalidField, queryMap,
-    shell::WorkbenchSource,
+    shell::{Shell, WorkbenchSource},
     update::workbenchSourceUrls,
 };
 use crate::turn::TurnError;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
-use coda_core::update::verifyWorkbench;
+use coda_core::update::ModuleSpec;
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -32,12 +31,98 @@ const maxSignatureBytes: usize = 16 * 1024;
 const signatureTimeout: Duration = Duration::from_secs(30);
 const fileTimeout: Duration = Duration::from_secs(5 * 60);
 
+const workbenchSpec: ModuleSpec<'static> = ModuleSpec {
+    kind: "workbench",
+    expectedHostVersion: 5,
+    jsName: "workbench.js",
+    cssName: "workbench.css",
+};
+
+const harnessSpec: ModuleSpec<'static> = ModuleSpec {
+    kind: "harness",
+    expectedHostVersion: 1,
+    jsName: "harness.js",
+    cssName: "harness.css",
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BundleKind {
+    Workbench,
+    Harness,
+}
+
+impl BundleKind {
+    fn spec(self) -> ModuleSpec<'static> {
+        match self {
+            Self::Workbench => workbenchSpec,
+            Self::Harness => harnessSpec,
+        }
+    }
+
+    fn dirName(self) -> &'static str {
+        match self {
+            Self::Workbench => "workbench",
+            Self::Harness => "harness",
+        }
+    }
+
+    fn sigName(self) -> &'static str {
+        match self {
+            Self::Workbench => "workbench.sig.json",
+            Self::Harness => "harness.sig.json",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Workbench => "工作台",
+            Self::Harness => "Harness",
+        }
+    }
+
+    fn settingsPointer(self) -> &'static str {
+        match self {
+            Self::Workbench => "/settings/workbench/enabled",
+            Self::Harness => "/settings/harness/enabled",
+        }
+    }
+
+    fn reconcileMcp(self) -> bool {
+        matches!(self, Self::Workbench)
+    }
+
+    fn source(self, shell: &dyn Shell) -> WorkbenchSource {
+        match self {
+            Self::Workbench => shell.workbenchSource(),
+            Self::Harness => shell.harnessSource(),
+        }
+    }
+
+    fn shouldAutoInstall(self, data: &Path) -> bool {
+        let settings = readSettingsJson(data);
+        match self {
+            Self::Workbench => {
+                let hasProjects = settings
+                    .get("knownProjects")
+                    .and_then(Value::as_array)
+                    .is_some_and(|list| !list.is_empty());
+                let choseWork = settings
+                    .pointer("/settings/botModeChoice")
+                    .and_then(Value::as_str)
+                    == Some("harness");
+                hasProjects || choseWork
+            }
+            Self::Harness => settings.pointer("/settings/codaWork/harness").is_some(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
-    State,
-    Install,
-    Remove,
-    Files,
+    State(BundleKind),
+    Install(BundleKind),
+    Remove(BundleKind),
+    Files(BundleKind),
 }
 
 impl Op {
@@ -45,12 +130,22 @@ impl Op {
         let get = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
         let post = *method == axum::http::Method::POST;
         Some(match path {
-            "/api/workbench/state" if get => Self::State,
-            "/api/workbench/install" if post => Self::Install,
-            "/api/workbench/remove" if post => Self::Remove,
-            "/api/workbench/files" if get => Self::Files,
+            "/api/workbench/state" if get => Self::State(BundleKind::Workbench),
+            "/api/workbench/install" if post => Self::Install(BundleKind::Workbench),
+            "/api/workbench/remove" if post => Self::Remove(BundleKind::Workbench),
+            "/api/workbench/files" if get => Self::Files(BundleKind::Workbench),
+            "/api/harness/state" if get => Self::State(BundleKind::Harness),
+            "/api/harness/install" if post => Self::Install(BundleKind::Harness),
+            "/api/harness/remove" if post => Self::Remove(BundleKind::Harness),
+            "/api/harness/files" if get => Self::Files(BundleKind::Harness),
             _ => return None,
         })
+    }
+
+    fn kind(self) -> BundleKind {
+        match self {
+            Self::State(k) | Self::Install(k) | Self::Remove(k) | Self::Files(k) => k,
+        }
     }
 }
 
@@ -70,12 +165,12 @@ struct State {
     lastError: Option<String>,
 }
 
-pub(super) struct WorkbenchManager {
+pub(super) struct ModuleBundleManager {
     state: Mutex<State>,
     maintained: OnceCell<()>,
 }
 
-impl Default for WorkbenchManager {
+impl Default for ModuleBundleManager {
     fn default() -> Self {
         Self {
             state: Mutex::new(State {
@@ -89,6 +184,13 @@ impl Default for WorkbenchManager {
     }
 }
 
+fn managerFor(control: &Arc<Control>, kind: BundleKind) -> &Arc<ModuleBundleManager> {
+    match kind {
+        BundleKind::Workbench => &control.workbench,
+        BundleKind::Harness => &control.harness,
+    }
+}
+
 fn validDirName(name: &str) -> bool {
     name.as_bytes()
         .first()
@@ -98,16 +200,16 @@ fn validDirName(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-fn rootDir(data: &Path) -> PathBuf {
-    data.join("workbench")
+fn rootDir(data: &Path, kind: BundleKind) -> PathBuf {
+    data.join(kind.dirName())
 }
 
-fn pointerPath(data: &Path) -> PathBuf {
-    rootDir(data).join("current.json")
+fn pointerPath(data: &Path, kind: BundleKind) -> PathBuf {
+    rootDir(data, kind).join("current.json")
 }
 
-fn removedPath(data: &Path) -> PathBuf {
-    rootDir(data).join("removed")
+fn removedPath(data: &Path, kind: BundleKind) -> PathBuf {
+    rootDir(data, kind).join("removed")
 }
 
 fn readSettingsJson(data: &Path) -> Value {
@@ -117,23 +219,12 @@ fn readSettingsJson(data: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn isWorkbenchEnabled(data: &Path) -> bool {
-    readSettingsJson(data).pointer("/settings/workbench/enabled") != Some(&Value::Bool(false))
+fn isBundleEnabled(data: &Path, kind: BundleKind) -> bool {
+    readSettingsJson(data).pointer(kind.settingsPointer()) != Some(&Value::Bool(false))
 }
 
-fn usedWork(data: &Path) -> bool {
-    let settings = readSettingsJson(data);
-    let hasProjects = settings
-        .get("knownProjects")
-        .and_then(Value::as_array)
-        .is_some_and(|list| !list.is_empty());
-    let choseWork = settings.pointer("/settings/botModeChoice").and_then(Value::as_str)
-        == Some("harness");
-    hasProjects || choseWork
-}
-
-fn readPointerDir(data: &Path) -> Option<String> {
-    let path = pointerPath(data);
+fn readPointerDir(data: &Path, kind: BundleKind) -> Option<String> {
+    let path = pointerPath(data, kind);
     let _guard = fsPath::readLock(&path).ok()?;
     let bytes = fs::read(&path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
@@ -143,18 +234,20 @@ fn readPointerDir(data: &Path) -> Option<String> {
 
 fn verifyDirectory(
     data: &Path,
+    kind: BundleKind,
     dirName: &str,
     appVersion: &str,
 ) -> Option<VerifiedInstalled> {
-    let directory = rootDir(data).join(dirName);
-    let sigPath = directory.join("workbench.sig.json");
-    let jsPath = directory.join("workbench.js");
-    let cssPath = directory.join("workbench.css");
+    let spec = kind.spec();
+    let directory = rootDir(data, kind).join(dirName);
+    let sigPath = directory.join(kind.sigName());
+    let jsPath = directory.join(spec.jsName);
+    let cssPath = directory.join(spec.cssName);
     let sigBytes = {
         let _g = fsPath::readLock(&sigPath).ok()?;
         fs::read(&sigPath).ok()?
     };
-    let verified = verifyWorkbench(&sigBytes, appVersion).ok()?;
+    let verified = spec.verify(&sigBytes, appVersion).ok()?;
     let jsBytes = {
         let _g = fsPath::readLock(&jsPath).ok()?;
         fs::read(&jsPath).ok()?
@@ -176,11 +269,12 @@ fn verifyDirectory(
 
 /// 检查磁盘当前安装（以 `current.json` 为单一事实源；目录名未变时复用内存验签结果）。
 fn readInstalled(
-    manager: &WorkbenchManager,
+    manager: &ModuleBundleManager,
     data: &Path,
+    kind: BundleKind,
     appVersion: &str,
 ) -> Option<VerifiedInstalled> {
-    let Some(dirName) = readPointerDir(data) else {
+    let Some(dirName) = readPointerDir(data, kind) else {
         manager.state.lock().cached = None;
         return None;
     };
@@ -193,7 +287,7 @@ fn readInstalled(
             return Some(cached.clone());
         }
     }
-    let verified = verifyDirectory(data, &dirName, appVersion);
+    let verified = verifyDirectory(data, kind, &dirName, appVersion);
     manager.state.lock().cached = verified.clone();
     verified
 }
@@ -252,34 +346,38 @@ async fn fetchSignature(url: Url) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-async fn fetchBundleFile(url: Url, expectedSize: u64) -> Result<Vec<u8>, String> {
+async fn fetchBundleFile(
+    url: Url,
+    expectedSize: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
     let client = httpClient(false).map_err(|_| "初始化下载客户端失败".to_owned())?;
     let response = client
         .get(url)
         .timeout(fileTimeout)
         .send()
         .await
-        .map_err(|_| "下载工作台失败，请检查网络后重试".to_owned())?;
+        .map_err(|_| format!("下载{label}失败，请检查网络后重试"))?;
     if !response.status().is_success() {
-        return Err(format!("下载工作台失败：HTTP {}", response.status().as_u16()));
+        return Err(format!("下载{label}失败：HTTP {}", response.status().as_u16()));
     }
     let mut out = Vec::with_capacity(expectedSize.min(1024 * 1024) as usize);
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|_| "下载工作台连接中断".to_owned())?;
+        let bytes = chunk.map_err(|_| format!("下载{label}连接中断"))?;
         if (out.len() as u64).saturating_add(bytes.len() as u64) > expectedSize {
-            return Err("工作台文件大小与签名不一致".into());
+            return Err(format!("{label}文件大小与签名不一致"));
         }
         out.extend_from_slice(&bytes);
     }
     if out.len() as u64 != expectedSize {
-        return Err("工作台文件大小与签名不一致".into());
+        return Err(format!("{label}文件大小与签名不一致"));
     }
     Ok(out)
 }
 
-fn removeOtherVersions(data: &Path, keep: Option<&str>) {
-    let root = rootDir(data);
+fn removeOtherVersions(data: &Path, kind: BundleKind, keep: Option<&str>) {
+    let root = rootDir(data, kind);
     let Ok(entries) = fs::read_dir(&root) else {
         return;
     };
@@ -306,43 +404,47 @@ fn removeOtherVersions(data: &Path, keep: Option<&str>) {
 
 async fn installFrom(
     data: PathBuf,
+    kind: BundleKind,
     appVersion: &str,
     baseUrl: &str,
 ) -> Result<(), String> {
+    let label = kind.label();
+    let spec = kind.spec();
     let base = Url::parse(&format!("{}/", baseUrl.trim_end_matches('/')))
         .map_err(|_| "更新源地址无效".to_owned())?;
-    let stem = format!("workbench-{appVersion}");
+    let stem = format!("{}-{appVersion}", spec.kind);
     let sigUrl = base
         .join(&format!("{stem}.sig.json"))
-        .map_err(|_| "工作台签名地址无效".to_owned())?;
+        .map_err(|_| format!("{label}签名地址无效"))?;
     let sigBytes = fetchSignature(sigUrl).await?;
-    let verified = verifyWorkbench(&sigBytes, appVersion)
-        .map_err(|e| format!("工作台签名校验失败：{e}"))?;
+    let verified = spec
+        .verify(&sigBytes, appVersion)
+        .map_err(|e| format!("{label}签名校验失败：{e}"))?;
 
     let jsUrl = base
         .join(&format!("{stem}.js"))
-        .map_err(|_| "工作台脚本地址无效".to_owned())?;
+        .map_err(|_| format!("{label}脚本地址无效"))?;
     let cssUrl = base
         .join(&format!("{stem}.css"))
-        .map_err(|_| "工作台样式地址无效".to_owned())?;
-    let jsBytes = fetchBundleFile(jsUrl, verified.jsSize()).await?;
-    let cssBytes = fetchBundleFile(cssUrl, verified.cssSize()).await?;
+        .map_err(|_| format!("{label}样式地址无效"))?;
+    let jsBytes = fetchBundleFile(jsUrl, verified.jsSize(), label).await?;
+    let cssBytes = fetchBundleFile(cssUrl, verified.cssSize(), label).await?;
     verified
         .verifyFiles(&jsBytes[..], &cssBytes[..])
-        .map_err(|_| "工作台文件校验失败".to_owned())?;
+        .map_err(|_| format!("{label}文件校验失败"))?;
 
     let version = appVersion.to_owned();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let root = rootDir(&data);
-        fs::create_dir_all(&root).map_err(|e| format!("创建工作台目录失败：{e}"))?;
+        let root = rootDir(&data, kind);
+        fs::create_dir_all(&root).map_err(|e| format!("创建{label}目录失败：{e}"))?;
         let dirName = format!("{version}-{}", Uuid::new_v4());
         let dir = root.join(&dirName);
-        fs::create_dir_all(&dir).map_err(|e| format!("创建工作台版本目录失败：{e}"))?;
+        fs::create_dir_all(&dir).map_err(|e| format!("创建{label}版本目录失败：{e}"))?;
         let publish = (|| -> Result<(), String> {
-            let jsPath = dir.join("workbench.js");
-            let cssPath = dir.join("workbench.css");
-            let sigPath = dir.join("workbench.sig.json");
-            let pointer = pointerPath(&data);
+            let jsPath = dir.join(spec.jsName);
+            let cssPath = dir.join(spec.cssName);
+            let sigPath = dir.join(kind.sigName());
+            let pointer = pointerPath(&data, kind);
             {
                 let _g = fsPath::writeLock(&[&jsPath]).map_err(|e| e.error.message)?;
                 fsPath::writeAtomicMode(&jsPath, &jsBytes, true, 0o644)
@@ -371,31 +473,33 @@ async fn installFrom(
             let _ = fs::remove_dir_all(&dir);
             return Err(err);
         }
-        let removed = removedPath(&data);
+        let removed = removedPath(&data, kind);
         if let Ok(_g) = fsPath::writeLock(&[&removed]) {
             let _ = fs::remove_file(&removed);
         }
-        removeOtherVersions(&data, Some(&dirName));
+        removeOtherVersions(&data, kind, Some(&dirName));
         Ok(())
     })
     .await
-    .map_err(|_| "写入工作台失败".to_owned())?
+    .map_err(|_| format!("写入{label}失败"))?
 }
 
-fn startDownload(control: &Arc<Control>) -> Result<(), Fail> {
-    if control.shell.workbenchSource() != WorkbenchSource::Installed {
+fn startDownload(control: &Arc<Control>, kind: BundleKind) -> Result<(), Fail> {
+    let label = kind.label();
+    if kind.source(&*control.shell) != WorkbenchSource::Installed {
         return Err(TurnError::new(
             StatusCode::CONFLICT,
-            "此版本的工作台随应用提供，无需下载",
+            format!("此版本的{label}随应用提供，无需下载"),
         )
         .into());
     }
+    let manager = managerFor(control, kind);
     {
-        let mut st = control.workbench.state.lock();
+        let mut st = manager.state.lock();
         if st.removing {
             return Err(TurnError::new(
                 StatusCode::CONFLICT,
-                "工作台正在删除，请稍后再下载",
+                format!("{label}正在删除，请稍后再下载"),
             )
             .into());
         }
@@ -411,15 +515,15 @@ fn startDownload(control: &Arc<Control>) -> Result<(), Fail> {
         let result = async {
             let local = control.shell.updateInfo();
             if local.version.is_empty() {
-                return Err("应用版本未知，无法下载工作台".to_owned());
+                return Err(format!("应用版本未知，无法下载{label}"));
             }
             let urls = workbenchSourceUrls(&control.data, &local);
             if urls.is_empty() {
-                return Err("没有可用的更新源，无法下载工作台".to_owned());
+                return Err(format!("没有可用的更新源，无法下载{label}"));
             }
             let mut errors = Vec::new();
             for url in urls {
-                match installFrom(control.data.clone(), &local.version, &url).await {
+                match installFrom(control.data.clone(), kind, &local.version, &url).await {
                     Ok(()) => return Ok(()),
                     Err(err) => {
                         let host = Url::parse(&url)
@@ -430,13 +534,13 @@ fn startDownload(control: &Arc<Control>) -> Result<(), Fail> {
                     }
                 }
             }
-            Err(format!("工作台下载失败：{}", errors.join("；")))
+            Err(format!("{label}下载失败：{}", errors.join("；")))
         }
         .await;
 
         let succeeded = result.is_ok();
         {
-            let mut st = control.workbench.state.lock();
+            let mut st = managerFor(&control, kind).state.lock();
             st.downloading = false;
             match result {
                 Ok(()) => {
@@ -449,46 +553,48 @@ fn startDownload(control: &Arc<Control>) -> Result<(), Fail> {
             }
         }
         if succeeded
+            && kind.reconcileMcp()
             && let Some(mcp) = &control.mcpServer
         {
-            // N3 切桌面缺省后，对外 `/mcp` 与原生回合均实时读取磁盘工作台状态，直接对账原生 MCP 即可，不再回调 Bun。
             mcp.reconcile().await;
         }
     });
     Ok(())
 }
 
-async fn maintain(control: &Arc<Control>) {
-    let _ = control
-        .workbench
+async fn maintain(control: &Arc<Control>, kind: BundleKind) {
+    let manager = managerFor(control, kind);
+    let _ = manager
         .maintained
         .get_or_init(|| async {
             let local = control.shell.updateInfo();
             let data = control.data.clone();
             let version = local.version.clone();
-            let manager = control.workbench.clone();
+            let manager = manager.clone();
             let shouldStart = tokio::task::spawn_blocking(move || {
-                if readInstalled(&manager, &data, &version).is_some() {
+                if readInstalled(&manager, &data, kind, &version).is_some() {
                     return false;
                 }
-                let hasAnyPointer = readPointerDir(&data).is_some();
+                let hasAnyPointer = readPointerDir(&data, kind).is_some();
                 if hasAnyPointer {
-                    // 已安装旧版本（与本版本不一致）：即使开关关闭也自动更新，供 Coda 后台使用。
+                    // 已安装旧版本（与本版本不一致）：即使开关关闭也自动更新。
                     return true;
                 }
-                isWorkbenchEnabled(&data) && !removedPath(&data).exists() && usedWork(&data)
+                isBundleEnabled(&data, kind)
+                    && !removedPath(&data, kind).exists()
+                    && kind.shouldAutoInstall(&data)
             })
             .await
             .unwrap_or(false);
             if shouldStart {
-                let _ = startDownload(control);
+                let _ = startDownload(control, kind);
             }
         })
         .await;
 }
 
-async fn stateSnapshot(control: &Arc<Control>) -> Result<Value, Fail> {
-    let source = control.shell.workbenchSource();
+async fn stateSnapshot(control: &Arc<Control>, kind: BundleKind) -> Result<Value, Fail> {
+    let source = kind.source(&*control.shell);
     if source != WorkbenchSource::Installed {
         return Ok(json!({
             "source": source.asStr(),
@@ -496,16 +602,16 @@ async fn stateSnapshot(control: &Arc<Control>) -> Result<Value, Fail> {
             "downloading": false,
         }));
     }
-    maintain(control).await;
+    maintain(control, kind).await;
     let local = control.shell.updateInfo();
     let data = control.data.clone();
     let version = local.version;
-    let manager = control.workbench.clone();
-    let current = tokio::task::spawn_blocking(move || readInstalled(&manager, &data, &version))
+    let manager = managerFor(control, kind).clone();
+    let current = tokio::task::spawn_blocking(move || readInstalled(&manager, &data, kind, &version))
         .await
         .map_err(|_| super::unavailable())?;
     let (downloading, error) = {
-        let st = control.workbench.state.lock();
+        let st = managerFor(control, kind).state.lock();
         (st.downloading, st.lastError.clone())
     };
     let mut out = json!({
@@ -526,47 +632,49 @@ async fn stateSnapshot(control: &Arc<Control>) -> Result<Value, Fail> {
     Ok(out)
 }
 
-async fn handleRemove(control: &Arc<Control>) -> Result<Value, Fail> {
-    if control.shell.workbenchSource() != WorkbenchSource::Installed {
+async fn handleRemove(control: &Arc<Control>, kind: BundleKind) -> Result<Value, Fail> {
+    let label = kind.label();
+    if kind.source(&*control.shell) != WorkbenchSource::Installed {
         return Err(TurnError::new(
             StatusCode::CONFLICT,
-            "此版本的工作台随应用提供，不能删除",
+            format!("此版本的{label}随应用提供，不能删除"),
         )
         .into());
     }
+    let manager = managerFor(control, kind);
     {
-        let mut st = control.workbench.state.lock();
+        let mut st = manager.state.lock();
         if st.downloading {
             return Err(TurnError::new(
                 StatusCode::CONFLICT,
-                "工作台正在下载，请稍后再删除",
+                format!("{label}正在下载，请稍后再删除"),
             )
             .into());
         }
         if st.removing {
-            return Err(TurnError::new(StatusCode::CONFLICT, "工作台正在删除").into());
+            return Err(TurnError::new(StatusCode::CONFLICT, format!("{label}正在删除")).into());
         }
         st.removing = true;
     }
 
-    struct RemoveGuard(Arc<WorkbenchManager>);
+    struct RemoveGuard(Arc<ModuleBundleManager>);
     impl Drop for RemoveGuard {
         fn drop(&mut self) {
             self.0.state.lock().removing = false;
         }
     }
-    let _removeGuard = RemoveGuard(control.workbench.clone());
+    let _removeGuard = RemoveGuard(manager.clone());
 
     let data = control.data.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<(), Fail> {
-        let root = rootDir(&data);
+        let root = rootDir(&data, kind);
         fs::create_dir_all(&root).map_err(fsPath::ioFail)?;
-        let removed = removedPath(&data);
+        let removed = removedPath(&data, kind);
         {
             let _g = fsPath::writeLock(&[&removed])?;
             fsPath::writeAtomicMode(&removed, b"", false, 0o600)?;
         }
-        let pointer = pointerPath(&data);
+        let pointer = pointerPath(&data, kind);
         {
             let _g = fsPath::writeLock(&[&pointer])?;
             match fs::remove_file(&pointer) {
@@ -575,43 +683,47 @@ async fn handleRemove(control: &Arc<Control>) -> Result<Value, Fail> {
                 Err(err) => return Err(fsPath::ioFail(err)),
             }
         }
-        removeOtherVersions(&data, None);
+        removeOtherVersions(&data, kind, None);
         Ok(())
     })
     .await
     .map_err(|_| super::unavailable())?;
 
     if result.is_ok() {
-        control.workbench.state.lock().cached = None;
+        manager.state.lock().cached = None;
     }
     drop(_removeGuard);
     result?;
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if let Some(dsh) = control.dshHarness() {
-        dsh.stopProcess().await;
-    }
-    if let Some(mcp) = &control.mcpServer {
+    if kind.reconcileMcp()
+        && let Some(mcp) = &control.mcpServer
+    {
         mcp.reconcile().await;
     }
-    stateSnapshot(control).await
+    stateSnapshot(control, kind).await
 }
 
-async fn handleFiles(control: &Arc<Control>, parts: &Parts) -> Result<Out, Fail> {
+async fn handleFiles(
+    control: &Arc<Control>,
+    kind: BundleKind,
+    parts: &Parts,
+) -> Result<Out, Fail> {
+    let spec = kind.spec();
+    let label = kind.label();
     let query = queryMap(parts);
     let name = match query.get("name").and_then(Value::as_str) {
-        Some("workbench.js") => "workbench.js",
-        Some("workbench.css") => "workbench.css",
+        Some(n) if n == spec.jsName => spec.jsName,
+        Some(n) if n == spec.cssName => spec.cssName,
         _ => return Err(invalidField("name")),
     };
     let local = control.shell.updateInfo();
     let data = control.data.clone();
     let version = local.version;
-    let manager = control.workbench.clone();
-    let current = tokio::task::spawn_blocking(move || readInstalled(&manager, &data, &version))
+    let manager = managerFor(control, kind).clone();
+    let current = tokio::task::spawn_blocking(move || readInstalled(&manager, &data, kind, &version))
         .await
         .map_err(|_| super::unavailable())?;
     let Some(installed) = current else {
-        return Err(TurnError::new(StatusCode::NOT_FOUND, "工作台尚未下载").into());
+        return Err(TurnError::new(StatusCode::NOT_FOUND, format!("{label}尚未下载")).into());
     };
     let filePath = installed.directory.join(name);
     let mut extra = HeaderMap::new();
@@ -626,21 +738,23 @@ pub(super) async fn handle(
     caller: &Caller,
     parts: &Parts,
 ) -> Result<Out, Fail> {
+    let kind = op.kind();
+    let label = kind.label();
     match op {
-        Op::State => Ok(Out::Data(stateSnapshot(control).await?)),
-        Op::Install => {
+        Op::State(_) => Ok(Out::Data(stateSnapshot(control, kind).await?)),
+        Op::Install(_) => {
             if !caller.localOwner {
-                return Err(TurnError::forbidden("请在电脑本机下载工作台").into());
+                return Err(TurnError::new(StatusCode::FORBIDDEN, format!("请在电脑本机下载{label}")).into());
             }
-            startDownload(control)?;
-            Ok(Out::Data(stateSnapshot(control).await?))
+            startDownload(control, kind)?;
+            Ok(Out::Data(stateSnapshot(control, kind).await?))
         }
-        Op::Remove => {
+        Op::Remove(_) => {
             if !caller.localOwner {
-                return Err(TurnError::forbidden("请在电脑本机删除工作台").into());
+                return Err(TurnError::new(StatusCode::FORBIDDEN, format!("请在电脑本机删除{label}")).into());
             }
-            Ok(Out::Data(handleRemove(control).await?))
+            Ok(Out::Data(handleRemove(control, kind).await?))
         }
-        Op::Files => handleFiles(control, parts).await,
+        Op::Files(_) => handleFiles(control, kind, parts).await,
     }
 }

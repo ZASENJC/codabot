@@ -30,7 +30,6 @@
     <userMenu ref="accountMenu" />
     <homeRail :items="railItems" @select="selectRailItem" />
     <assetLibraryDialog v-if="assetsMounted" v-model="assetsVisible" />
-    <harnessPicker v-model="harnessPickerVisible" @select="openHarness" />
     <workspacePicker ref="relocationPicker" hideTrigger />
     <dropdownMenu ref="projectMenu" trigger="contextmenu" virtualTriggering :virtualRef="projectMenuAnchor" placement="bottom-start" :menuLabel="projectMenuTarget?.name" @command="handleProjectCommand">
       <template #dropdown>
@@ -49,17 +48,15 @@ import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, toRef, watch, type Component } from "vue";
 import { useRouter } from "vue-router";
 import {
-  IconBox, IconCarouselHorizontal, IconEdit, IconFolderOpen,
-  IconLayoutBoard, IconLibraryPhoto, IconTerminal2, IconTrash,
+  IconCarouselHorizontal, IconEdit, IconFolderOpen,
+  IconLayoutBoard, IconLibraryPhoto, IconTrash,
 } from "@tabler/icons-vue";
 import { useHost, type UserMenuHandle, type WorkbenchProject, type WorkspacePickerHandle } from "../host";
 import homeHero from "./homeHero.vue";
 import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
-import harnessPicker from "../harnessPicker.vue";
-import { isBuiltinHarness, isCodaWorkModule, type LocalHarness } from "../codaWork";
-import { drawDialogFrom, expandIntoPage } from "./dockMotion";
+import { drawDialogFrom } from "./dockMotion";
 
 const {
   workspace: workspaceStore, hostCapabilities, isWeb, requireLogin, sessionUser, forgetLocalDirectory, localDirectorySupported,
@@ -67,30 +64,14 @@ const {
   components: { userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
 
-type HostModule = {
-  id: string;
-  label: string;
-  enabled: boolean;
-};
-
 // 素材库首次打开时才加载。
 const assetLibraryDialog = defineAsyncComponent(() => import("../assetLibraryDialog.vue"));
 const assetsVisible = ref(false);
 const assetsMounted = ref(false);
 watch(assetsVisible, open => { if (open) assetsMounted.value = true; });
-const canUseModules = hostCapabilities.modules;
-const moduleHeaders = { "x-coda-workspace": "1" };
-const moduleList = ref<HostModule[]>([]);
-const enabledModules = computed(() => moduleList.value.filter(item => item.enabled));
-const hasLocalHarness = computed(() =>
-  hostCapabilities.agent || (canUseModules && enabledModules.value.some(item => isCodaWorkModule(item.id))),
-);
-let moduleRequestId = 0;
-// 素材库与模块都从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
+// 素材库从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
 const railItems = computed<RailItem[]>(() => [
   ...(hostCapabilities.assetLibrary ? [{ id: "assets", label: "素材库", icon: IconLibraryPhoto, dialog: true, active: assetsVisible.value }] : []),
-  ...(hasLocalHarness.value ? [{ id: "harness", label: "本地 harness", icon: IconTerminal2, dialog: true, active: harnessPickerVisible.value }] : []),
-  ...(canUseModules ? enabledModules.value.filter(item => !isCodaWorkModule(item.id)).map(item => ({ id: `module:${item.id}`, label: item.label, icon: IconBox })) : []),
 ]);
 const router = useRouter();
 const pageLifetime = new AbortController();
@@ -113,88 +94,21 @@ function savedHomeView(): HomeView {
 const homeView = ref<HomeView>(savedHomeView());
 watch(homeView, value => settingsStorage.setItem(homeViewKey, JSON.stringify(value)));
 
-function normalizeModule(raw: unknown): HostModule | null {
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const id = typeof record.id === "string" && record.id.trim()
-    ? record.id.trim()
-    : typeof record.name === "string" && record.name.trim()
-    ? record.name.trim()
-    : "";
-  if (!id) return null;
-  const label = typeof record.label === "string" && record.label.trim()
-    ? record.label.trim()
-    : typeof record.displayName === "string" && record.displayName.trim()
-    ? record.displayName.trim()
-    : id;
-  return { id, label, enabled: record.enabled === true };
-}
-
-async function loadModules() {
-  if (!canUseModules) return;
-  const requestId = ++moduleRequestId;
-  try {
-    const { data } = await axios.get<{ code?: number; data?: unknown }>("/api/modules/list", {
-      headers: moduleHeaders,
-      signal: pageLifetime.signal,
-    });
-    if (requestId !== moduleRequestId || pageLifetime.signal.aborted) return;
-    if (data?.code === 200 && Array.isArray(data.data)) {
-      moduleList.value = data.data.map(normalizeModule).filter((item): item is HostModule => item !== null);
-    } else {
-      moduleList.value = [];
-    }
-  } catch {
-    if (requestId === moduleRequestId && !pageLifetime.signal.aborted) {
-      moduleList.value = [];
-    }
-  }
-}
-
-function refreshHomeModules() {
-  void loadModules();
-}
-
-async function openModule(id: string) {
-  if (!id || pageLifetime.signal.aborted) return;
-  if (isBuiltinHarness(id) ? !hostCapabilities.agent : !canUseModules) return;
-  await router.push(`/module/${encodeURIComponent(id)}`);
-}
-
-// Coda Bot Work 先选择本地 harness，再从同一入口按钮展开进入所选 harness 的模块。
-const harnessPickerVisible = ref(false);
-let harnessOrigin: HTMLElement | undefined;
-function openHarness(harness: LocalHarness) {
-  void expandIntoPage(harnessOrigin?.isConnected ? harnessOrigin : undefined, () => openModule(harness.module));
-}
-
 function selectRailItem(id: string, origin: HTMLElement) {
-  if (id === "harness" || (id.startsWith("module:") && isCodaWorkModule(id.slice(7)))) {
-    harnessOrigin = origin;
-    drawDialogFrom(origin);
-    harnessPickerVisible.value = true;
-    return;
-  }
-  if (id.startsWith("module:")) return void expandIntoPage(origin, () => openModule(id.slice(7)));
   if (id !== "assets") return;
   drawDialogFrom(origin);
   assetsVisible.value = true;
 }
 
 onMounted(() => {
-  void loadModules();
   // 接力页面或远端连接显示主机登记的项目；不能选择本地文件夹的浏览器（如手机）直接打开接力。
   if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
   if (isWeb && !localDirectorySupported && sessionUser()) accountMenu.value?.openConnect();
-  window.addEventListener("coda:modules-updated", refreshHomeModules);
-  window.addEventListener("coda:plugin-installed", refreshHomeModules);
 });
 
 onUnmounted(() => {
   pageLifetime.abort();
   if (router.currentRoute.value.path !== "/workspace") workspaceStore.projectLoading = false;
-  window.removeEventListener("coda:modules-updated", refreshHomeModules);
-  window.removeEventListener("coda:plugin-installed", refreshHomeModules);
 });
 watch([creating, opening], ([creating, opening]) => {
   if (creating || opening) {

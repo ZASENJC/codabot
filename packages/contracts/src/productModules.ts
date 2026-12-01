@@ -1,4 +1,4 @@
-import { workbenchHostVersion } from "./desktop";
+import { harnessHostVersion, workbenchHostVersion } from "./desktop";
 
 export const productIds = ["bot", "work", "harness", "science"] as const;
 export type ProductId = typeof productIds[number];
@@ -43,7 +43,7 @@ export const productModules: Record<ProductModuleId, ProductModuleMeta> = {
     displayName: "Coda Harness",
     bundleKind: "harness",
     settingsKey: "harness",
-    hostVersion: 1,
+    hostVersion: harnessHostVersion,
     removable: true,
     platforms: ["desktop"] as const,
     webBundled: false,
