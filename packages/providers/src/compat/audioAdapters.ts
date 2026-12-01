@@ -286,21 +286,28 @@ export async function executeCompatMusic(transport: CompatHttpTransport, model: 
   if (input.variety !== undefined) params.variety = ["off", "low", "normal", "high", "max"][input.variety];
   const body: Record<string, unknown> = { model: input.modelId, action: input.op, params, ...(input.prompt === undefined ? {} : { prompt: input.prompt }) };
   if (input.sources?.length) {
-    const sources = [];
-    for (const source of input.sources) {
-      if (source.kind === "upload") sources.push({ upload_id: source.uploadId });
-      else {
-        const raw = await transport.json(`/music/v1/tasks/${encodeURIComponent(source.taskId)}`, true);
-        const task = musicTaskDetailsSchema.safeParse(raw);
-        if (!musicStatus(raw, source.taskId) || !task.success) invalid("来源作品不可用");
-        const artifact = musicSourceClips(task.data.result).find(clip => clip.index === source.clip)?.artifact;
-        if (!taskIdSchema.safeParse(artifact).success) invalid("来源作品不可用");
-        sources.push({ task_id: source.taskId, artifact });
-      }
-    }
     const upload = input.sources[0]!.kind === "upload";
     const plural = input.op === "mashup" || input.op === "inspire";
-    body[upload ? (plural ? "source_uploads" : "source_upload") : (plural ? "source_artifacts" : "source_artifact")] = plural ? sources : sources[0];
+    const directSourcePattern = /^msrc_[0-9a-f]{32}$/;
+    const isDirect = upload && input.sources.every(source => source.kind === "upload" && directSourcePattern.test(source.uploadId));
+    if (isDirect) {
+      const directSources = input.sources.map(source => ({ source_id: (source as { kind: "upload"; uploadId: string }).uploadId }));
+      body[plural ? "direct_sources" : "direct_source"] = plural ? directSources : directSources[0];
+    } else {
+      const sources = [];
+      for (const source of input.sources) {
+        if (source.kind === "upload") sources.push({ upload_id: source.uploadId });
+        else {
+          const raw = await transport.json(`/music/v1/tasks/${encodeURIComponent(source.taskId)}`, true);
+          const task = musicTaskDetailsSchema.safeParse(raw);
+          if (!musicStatus(raw, source.taskId) || !task.success) invalid("来源作品不可用");
+          const artifact = musicSourceClips(task.data.result).find(clip => clip.index === source.clip)?.artifact;
+          if (!taskIdSchema.safeParse(artifact).success) invalid("来源作品不可用");
+          sources.push({ task_id: source.taskId, artifact });
+        }
+      }
+      body[upload ? (plural ? "source_uploads" : "source_upload") : (plural ? "source_artifacts" : "source_artifact")] = plural ? sources : sources[0];
+    }
   }
   let submitted: ReturnType<typeof musicResponseSchema.safeParse>;
   try {

@@ -12,7 +12,7 @@ use crate::{
         Fail,
         music::{
             manifest::{ProjectOrigin, accountFail, readProject},
-            upload::createInDirectory,
+            upload::{createInDirectory, removeInDirectory, statusInDirectory},
             works,
         },
     },
@@ -357,19 +357,27 @@ impl NativeMediaTasks {
                 .await
                 .map_err(mapRouteFail)
             }
-            "musicUploadContent" | "musicUploadStatus" | "musicUploadRemove" => {
+            "musicUploadContent" | "musicUploadStatus" => {
                 let requestId = args
                     .get("requestId")
                     .and_then(Value::as_str)
                     .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
                     .to_owned();
-                let cloudAction = match action {
-                    "musicUploadContent" => WorkbenchCloudAction::MusicUploadContent,
-                    "musicUploadStatus" => WorkbenchCloudAction::MusicUploadStatus,
-                    _ => WorkbenchCloudAction::MusicUploadRemove,
-                };
-                self.musicCloudCall(&workspace, cloudAction, json!({ "requestId": requestId }))
+                let siteId = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
+                statusInDirectory(workspace, requestId, siteId, self.engine.account())
                     .await
+                    .map_err(mapRouteFail)
+            }
+            "musicUploadRemove" => {
+                let requestId = args
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| hostFail(400, "INVALID_INPUT", "缺少 requestId"))?
+                    .to_owned();
+                let siteId = parseTenantOpt(args.get("siteId").and_then(Value::as_str))?;
+                removeInDirectory(workspace, requestId, siteId, self.engine.account())
+                    .await
+                    .map_err(mapRouteFail)
             }
             "musicBilibiliResolve" => {
                 let link = args

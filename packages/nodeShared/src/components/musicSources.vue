@@ -1,10 +1,10 @@
 <template>
   <section class="musicSources">
-    <p v-if="capabilities?.sources.max && !features.sourceUpload && !features.workSources" class="sourceHint" role="status">当前账号暂不支持使用来源音频。</p>
+    <p v-if="capabilities?.sources.max && !features.sourceUpload && !features.workSources" class="sourceHint" role="status">当前账号或模型服务暂未开放来源音频上传。</p>
     <div v-if="features.sourceUpload || features.workSources || features.bilibiliAudio" class="sourceToolbar">
       <label v-if="features.sourceUpload" class="sourceActionBtn" :class="{ disabled: disabled || busy }">
         <span>上传音频</span>
-        <input type="file" accept="audio/*" hidden :disabled="disabled || busy" @change="uploadFile" />
+        <input type="file" accept="audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/aac,audio/ogg,audio/opus,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus" hidden :disabled="disabled || busy" @change="uploadFile" />
       </label>
       <button v-if="features.workSources" type="button" class="sourceActionBtn" :disabled="disabled || busy" @click="loadWorks">读取本人作品</button>
       <div v-if="features.bilibiliAudio" class="bilibiliInline">
@@ -22,8 +22,8 @@
       <div v-for="item in uploads" :key="item.requestId" class="sourceItemRow">
         <span class="sourceItemText">
           <strong>{{ item.name || item.requestId }}</strong>
-          <span class="sourceMeta">{{ item.state }}</span>
-          <span v-if="item.expiresAt" class="sourceMeta">{{ new Date(item.expiresAt).toLocaleString() }}</span>
+          <span class="sourceMeta">{{ stateLabel(item.state) }}</span>
+          <span v-if="item.expiresAt" class="sourceMeta">有效期至 {{ new Date(item.expiresAt).toLocaleString() }}</span>
           <span v-if="item.error" class="sourceErrorInline">{{ item.error }}</span>
         </span>
         <div class="sourceItemActions">
@@ -45,7 +45,7 @@
     </div>
     <div v-if="sources.length" class="selectedSourceList">
       <div v-for="(source, index) in sources" :key="index" class="selectedSourceChip">
-        <span>{{ source.kind === 'upload' ? source.uploadId : `${source.taskId} / ${source.clip}` }}</span>
+        <span>{{ sourceLabel(source) }}</span>
         <button type="button" :disabled="disabled || busy" @click="emit('update:sources', sources.filter((_, i) => i !== index))">移除选择</button>
       </div>
     </div>
@@ -94,15 +94,53 @@ async function run(fn: (current: () => boolean) => Promise<void>) {
   try { await fn(current); } catch (cause) { if (current()) error.value = cause instanceof Error ? cause.message : String(cause); }
   finally { if (current()) busy.value = false; }
 }
+const maxSourceUploadBytes = 20 * 1024 * 1024;
+const maxSourceUploadSeconds = 600;
+function stateLabel(state: MusicUpload["state"]) {
+  return ({ unknown: "待确认", awaiting_content: "待上传", processing: "处理中", ready: "已就绪", failed: "失败", deleted: "已删除", expired: "已过期" })[state] ?? state;
+}
+function sourceLabel(source: MusicSource) {
+  if (source.kind !== "upload") return `${source.taskId} / ${source.clip}`;
+  return uploads.value.find(item => item.uploadId === source.uploadId)?.name || source.uploadId;
+}
+async function checkLocalAudioFile(file: File): Promise<void> {
+  if (!file.size) throw new Error("不能上传空音频文件");
+  if (file.size > maxSourceUploadBytes) throw new Error("来源音频大小不能超过 20 MiB");
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const seconds = await new Promise<number | undefined>(resolve => {
+      const audio = document.createElement("audio");
+      const finish = (value?: number) => {
+        clearTimeout(timer);
+        audio.onloadedmetadata = null;
+        audio.onerror = null;
+        audio.removeAttribute("src");
+        audio.load();
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(undefined), 5000);
+      audio.preload = "metadata";
+      audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined);
+      audio.onerror = () => finish(undefined);
+      audio.src = objectUrl;
+    });
+    if (seconds !== undefined && seconds > maxSourceUploadSeconds) {
+      throw new Error("来源音频时长不能超过 600 秒（10 分钟）");
+    }
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 function update(item: UploadRecord) { const previous = uploads.value.find(row => row.requestId === item.requestId); uploads.value = [...uploads.value.filter(row => row.requestId !== item.requestId), { ...item, bilibili: item.bilibili ?? previous?.bilibili }]; save(); }
 function select(source: MusicSource) {
   const cap = props.capabilities?.sources;
-  if (!cap || (source.kind === "upload" ? !cap.upload : !cap.work)) { error.value = "当前模型不支持此来源"; return; }
-  if (props.sources.length >= cap.max || props.sources.some(item => item.kind !== source.kind)) { error.value = "来源数量或类型不符合当前模型要求"; return; }
+  if (!cap || (source.kind === "upload" ? !cap.upload : !cap.work)) { error.value = source.kind === "work" ? "当前通道不支持历史作品引用" : "当前模型暂不支持上传音频来源"; return; }
+  if (props.sources.some(item => item.kind !== source.kind)) { error.value = "不能混合不同类型的来源音频"; return; }
+  if (props.sources.length >= cap.max) { error.value = `来源数量已达当前模型上限（最多 ${cap.max} 份）`; return; }
   if (props.sources.some(item => JSON.stringify(item) === JSON.stringify(source))) { error.value = "来源已选择"; return; }
   emit("update:sources", [...props.sources, source]);
 }
-function uploadFile(event: Event) { const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ""; if (!file) return; void run(async current => { const requestId = crypto.randomUUID(); update({ requestId, name: file.name, state: "unknown", bytes: file.size }); const item = await props.upload(file, requestId); if (!current()) return; update(item); if (item.state === "awaiting_content") { const result = await props.request("uploads/content", { requestId }) as MusicUpload; if (current()) update(result); } }); }
+function uploadFile(event: Event) { const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ""; if (!file) return; void run(async current => { await checkLocalAudioFile(file); if (!current()) return; const requestId = crypto.randomUUID(); update({ requestId, name: file.name, state: "unknown", bytes: file.size }); const item = await props.upload(file, requestId); if (!current()) return; update(item); if (item.state === "awaiting_content") { const result = await props.request("uploads/content", { requestId }) as MusicUpload; if (current()) update(result); } }); }
 function query(requestId: string) { void run(async current => { const result = await props.request("uploads/status", { requestId }) as MusicUpload; if (current()) update(result); }); }
 function continueUpload(requestId: string) { void run(async current => { const result = await props.request("uploads/content", { requestId }) as MusicUpload; if (current()) update(result); }); }
 function remove(requestId: string) { void run(async current => { const result = await props.request("uploads/remove", { requestId }) as MusicUpload; if (!current()) return; update(result); if (result.state === "deleted" && result.uploadId) emit("update:sources", props.sources.filter(source => source.kind !== "upload" || source.uploadId !== result.uploadId)); }); }

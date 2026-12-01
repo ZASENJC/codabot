@@ -6,6 +6,7 @@ export type MusicProfile = {
   family: string;
   op: MusicOperation;
   params: MusicModelCapabilities["supportedParams"];
+  directSource?: boolean;
   durationMax?: number;
   customOnly?: boolean;
   instrumentalOnly?: boolean;
@@ -20,7 +21,7 @@ export const musicProfiles: Record<string, MusicProfile> = {
   "music-lyria3pro-generate": { family: "l3p", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental", "duration", "soundTempo"], durationMax: 240 },
   "music-lyria35-generate": { family: "l35", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental", "duration", "soundTempo"], durationMax: 240 },
   "music-qw-generate": { family: "qw", op: "generate", params: ["prompt", "title", "style", "lyrics", "instrumental"] },
-  "music-qw-cover": { family: "qw", op: "cover", params: ["prompt", "title", "style", "lyrics", "instrumental"] },
+  "music-qw-cover": { family: "qw", op: "cover", params: ["prompt", "title", "style", "lyrics", "instrumental"], directSource: true },
 };
 for (const id of ["music-music3", "music-music3-generate", "music-v3", "music-v3-generate", "music-music3-instrumental", "music-v3-instrumental", "music-minimax", "music-minimax-generate", "music-minimax-instrumental"]) {
   const instrumentalOnly = id.endsWith("-instrumental");
@@ -32,10 +33,24 @@ const ttapiOps: MusicOperation[] = ["generate", "sounds", "extend", "cover", "in
 const independentOps: MusicOperation[] = ["lyrics", "boost_style", "vocal_separation", "stem_separation", "stem_extract"];
 const soundKeys = ["Cm", "C#m", "Dm", "D#m", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "A#m", "Bm", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const ttapiSoundKeys = ["C", "C#", "Cm", "C#m", "D", "D#", "Dm", "D#m", "F", "F#", "Fm", "F#m", "G", "G#", "Gm", "G#m", "A", "A#", "Am", "A#m", "B", "B#", "Bm", "B#m"];
+const directSourceOps = new Set<MusicOperation>([
+  "cover",
+  "extend",
+  "replace_section",
+  "add_vocals",
+  "add_instrumental",
+  "mashup",
+  "inspire",
+  "vocal_separation",
+  "stem_separation",
+  "stem_extract",
+]);
+
 function addProfile(id: string, op: MusicOperation, plugin: "kie" | "ttapi" | "sunoapi") {
   const spec = musicOperations.find(item => item.op === op)!;
   const params = [...spec.required, ...spec.optional].filter(p => p !== "mode" && !(p === "soundTempo" && op === "generate") && !(p === "grabLyrics" && plugin === "ttapi")) as MusicModelCapabilities["supportedParams"];
   musicProfiles[id] = { family: "suno", op, params,
+    ...(directSourceOps.has(op) ? { directSource: true } : {}),
     ...(plugin === "kie" && op === "generate" ? { simpleMode: false } : {}),
     ...(plugin === "ttapi" && op === "extend" ? { continueAt: { required: true, min: 1, minExclusive: false } } : {}),
     ...(op === "sounds" ? { soundKeys: plugin === "ttapi" ? ttapiSoundKeys.filter(key => soundKeys.includes(key)) : soundKeys, grabLyrics: plugin !== "ttapi" } : {}),
@@ -76,18 +91,28 @@ export function isV6MusicModel(modelId: string) {
   return musicBoundVersions[upstream]?.startsWith("V6") === true;
 }
 
-export function getDirectMusicCapabilities(modelId: string, declaration?: MusicModelCapabilities): MusicModelCapabilities | undefined {
+export function getDirectMusicCapabilities(
+  modelId: string,
+  declaration?: MusicModelCapabilities,
+  options?: { directSourceEnabled?: boolean },
+): MusicModelCapabilities | undefined {
   const profile = musicProfiles[modelId];
   if (!profile && !declaration) return undefined;
   const op = profile?.op;
   const bounds = op === "mashup" ? [2, 2] : op === "inspire" ? [1, 4] : op && !["generate", "lyrics", "boost_style", "sounds", "speech"].includes(op) ? [1, 1] : [0, 0];
+  const min = declaration?.sources.min ?? bounds[0];
+  const max = declaration?.sources.max ?? bounds[1];
+  // 伙伴作品引用 work 始终关闭；直连上传 upload 仅在调用方开启网关直连来源且精确模型档案或后台规格显式允许时开启。
+  const canUpload = options?.directSourceEnabled === true
+    && max > 0
+    && (profile ? profile.directSource === true && declaration?.sources.upload !== false : declaration?.sources.upload === true);
   const capability = musicModelCapabilitiesSchema.safeParse({
     ...(declaration ?? {}),
     modelId,
     modelFamily: profile?.family ?? declaration!.modelFamily,
     operations: profile ? [profile.op] : declaration!.operations,
     supportedParams: profile ? profile.params.filter(param => !declaration || declaration.supportedParams.includes(param)) : declaration!.supportedParams,
-    sources: { min: declaration?.sources.min ?? bounds[0], max: declaration?.sources.max ?? bounds[1], upload: false, work: false },
+    sources: { min, max, upload: canUpload, work: false },
     ...(profile?.durationMax ? { durationMax: profile.durationMax, durationInteger: true } : {}),
     ...(profile?.customOnly ? { customOnly: true } : {}),
     ...(profile?.instrumentalOnly ? { instrumentalOnly: true } : {}),

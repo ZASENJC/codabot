@@ -192,8 +192,18 @@ pub(super) async fn handle(
             let directory = text(&input, "directory", 1, 4096)?;
             let siteId = optionalTenant(&input)?;
             let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let _ = readProject(&dir, siteId, control.account.as_ref()).await?;
-            publicMusicConfig()
+            let (_manifest, effectiveSite) =
+                readProject(&dir, siteId, control.account.as_ref()).await?;
+            let models = control
+                .media
+                .listMediaModels(None, Some(effectiveSite), false, false)
+                .await;
+            let sourceUpload = models.iter().any(|m| {
+                m["type"].as_str() == Some("audio")
+                    && m.get("customProviderId").is_none()
+                    && m["music"]["sources"]["upload"].as_bool() == Some(true)
+            });
+            publicMusicConfig(sourceUpload)
         }
         Op::ConnectionStatus => {
             let directory = text(&input, "directory", 1, 4096)?;
@@ -285,33 +295,19 @@ pub(super) async fn handle(
                 .await
                 .map_err(accountFail)?
         }
-        Op::UploadContent | Op::UploadStatus | Op::UploadRemove => {
+        Op::UploadContent | Op::UploadStatus => {
             let directory = text(&input, "directory", 1, 4096)?;
             let siteId = optionalTenant(&input)?;
             let requestId = requireUuid(&input, "requestId")?.to_owned();
-            let dir = resolveCanonicalWorkspace(control, caller, directory).await?;
-            let (manifest, effectiveSite) =
-                readProject(&dir, siteId, control.account.as_ref()).await?;
-            if manifest.origin == ProjectOrigin::Cloud && manifest.siteId.is_none() {
-                return Err(conflict("工程尚未绑定，请先联网准备工程"));
-            }
-            let action = match op {
-                Op::UploadContent => WorkbenchCloudAction::MusicUploadContent,
-                Op::UploadStatus => WorkbenchCloudAction::MusicUploadStatus,
-                Op::UploadRemove => WorkbenchCloudAction::MusicUploadRemove,
-                _ => return Err(super::unavailable()),
-            };
-            authority(control)?
-                .workbenchCloudJson(
-                    effectiveSite,
-                    action,
-                    json!({
-                        "requestId": requestId,
-                        "projectId": manifest.projectId,
-                    }),
-                )
-                .await
-                .map_err(accountFail)?
+            let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+            upload::statusInDirectory(dir, requestId, siteId, control.account.as_ref()).await?
+        }
+        Op::UploadRemove => {
+            let directory = text(&input, "directory", 1, 4096)?;
+            let siteId = optionalTenant(&input)?;
+            let requestId = requireUuid(&input, "requestId")?.to_owned();
+            let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
+            upload::removeInDirectory(dir, requestId, siteId, control.account.as_ref()).await?
         }
         Op::LyricsAsset => return Err(super::unavailable()),
     };

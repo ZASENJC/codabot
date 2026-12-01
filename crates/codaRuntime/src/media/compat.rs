@@ -2251,6 +2251,38 @@ pub async fn executeCompatMusic(
     if let Some(prompt) = input.get("prompt") {
         body.insert("prompt".into(), prompt.clone());
     }
+    if let Some(sources) = input.get("sources").and_then(Value::as_array)
+        && !sources.is_empty()
+    {
+        let mut sourceIds = Vec::with_capacity(sources.len());
+        for item in sources {
+            let kind = item.get("kind").and_then(Value::as_str);
+            if kind != Some("upload") {
+                return Err(MediaFailure::bad("当前直连通道仅支持上传音频来源，不支持历史作品引用"));
+            }
+            let Some(id) = item.get("uploadId").and_then(Value::as_str).map(str::trim) else {
+                return Err(MediaFailure::bad("音乐来源标识无效"));
+            };
+            let isDirectId = id.len() == 37
+                && id.starts_with("msrc_")
+                && id.as_bytes()[5..]
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+            if !isDirectId {
+                return Err(MediaFailure::bad("仅支持经模型网关上传的直连音频来源"));
+            }
+            sourceIds.push(id.to_owned());
+        }
+        if matches!(op, "mashup" | "inspire") {
+            let refs: Vec<Value> = sourceIds
+                .into_iter()
+                .map(|id| json!({ "source_id": id }))
+                .collect();
+            body.insert("direct_sources".into(), Value::Array(refs));
+        } else {
+            body.insert("direct_source".into(), json!({ "source_id": sourceIds[0] }));
+        }
+    }
     let submitted = match transport
         .json("/music/v1/tasks", false, Some(Value::Object(body)), Some(requestId))
         .await
