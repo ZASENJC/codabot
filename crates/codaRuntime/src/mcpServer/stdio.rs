@@ -26,7 +26,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     ffi::OsString,
-    fs::File,
+    fs::OpenOptions,
     io::Read,
     path::{Path, PathBuf},
     sync::Arc,
@@ -45,7 +45,6 @@ const connectTimeout: Duration = Duration::from_secs(30);
 const httpConnectTimeout: Duration = Duration::from_secs(15);
 const callTimeout: Duration = Duration::from_secs(30 * 60);
 const closeTimeout: Duration = Duration::from_secs(2);
-const redirectLimit: usize = 10;
 
 enum CliAction {
     Help,
@@ -232,7 +231,17 @@ fn resolveTarget(options: &CliOptions) -> Result<Target, String> {
 }
 
 fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
-    let file = File::open(path).map_err(|err| format!("无法读取运行信息文件：{err}"))?;
+    let mut open = OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // 避免遇到命名管道（FIFO）时在 open() 阻塞，后续由 `is_file()` 立即拒绝。
+        open.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = open
+        .open(path)
+        .map_err(|err| format!("无法读取运行信息文件：{err}"))?;
     let meta = file
         .metadata()
         .map_err(|err| format!("无法读取运行信息文件属性：{err}"))?;
@@ -242,6 +251,7 @@ fn readRuntimeFile(path: &Path) -> Result<RuntimeInfo, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        // SAFETY: POSIX getuid() 无入参且恒成功，仅读取当前进程真实用户 ID。
         let currentUid = unsafe { libc::getuid() };
         if (meta.mode() & 0o077) != 0 || meta.uid() != currentUid {
             return Err(
@@ -273,6 +283,7 @@ fn ensureProcessAlive(pid: u32) -> Result<(), String> {
         .ok()
         .filter(|&value| value > 0)
         .ok_or_else(|| "运行信息文件中的进程号无效".to_owned())?;
+    // SAFETY: raw 已校验为正 pid_t，信号 0 仅探测进程是否存在，不投递任何信号。
     if unsafe { libc::kill(raw, 0) } == 0 {
         return Ok(());
     }
@@ -290,12 +301,15 @@ fn ensureProcessAlive(pid: u32) -> Result<(), String> {
         Foundation::{CloseHandle, STILL_ACTIVE},
         System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
+    // SAFETY: 仅以最小查询权限请求指定 PID 的进程句柄；非零句柄必由下方 CloseHandle 关闭。
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle == 0 {
         return Err(format!("Coda Bot 进程（PID {pid}）未在运行"));
     }
     let mut exitCode: u32 = 0;
+    // SAFETY: handle 已判非零且有效，exitCode 为可写有效栈变量指针。
     let ok = unsafe { GetExitCodeProcess(handle, &mut exitCode) };
+    // SAFETY: handle 为上方 OpenProcess 返回的有效非零句柄，且仅在此关闭一次。
     unsafe {
         CloseHandle(handle);
     }
@@ -338,17 +352,7 @@ fn buildHttpClient(local: bool) -> Result<reqwest::Client, String> {
         .tls_backend_preconfigured(tls)
         .connect_timeout(httpConnectTimeout)
         .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let sameOrigin = attempt
-                .previous()
-                .first()
-                .is_some_and(|first| first.origin() == attempt.url().origin());
-            if sameOrigin && attempt.previous().len() <= redirectLimit {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }));
+        .redirect(reqwest::redirect::Policy::none());
     if local {
         // 本机回环连接不走环境代理，避免代理环境变量劫持 `127.0.0.1`。
         builder = builder.no_proxy();
@@ -545,25 +549,27 @@ impl BridgeHandler {
         tokio::select! {
             biased;
             _ = ct.cancelled() => {
-                let _ = self
-                    .upstream
-                    .notify_cancelled(CancelledNotificationParam::new(
+                let _ = tokio::time::timeout(
+                    closeTimeout,
+                    self.upstream.notify_cancelled(CancelledNotificationParam::new(
                         Some(requestId),
                         Some("Cancelled by client".to_owned()),
-                    ))
-                    .await;
+                    )),
+                )
+                .await;
                 Err(ErrorData::internal_error("This operation was aborted", None))
             }
             outcome = response => match outcome {
                 Ok(result) => result.map_err(|err| self.mapServiceError(err)),
                 Err(()) => {
-                    let _ = self
-                        .upstream
-                        .notify_cancelled(CancelledNotificationParam::new(
+                    let _ = tokio::time::timeout(
+                        closeTimeout,
+                        self.upstream.notify_cancelled(CancelledNotificationParam::new(
                             Some(requestId),
                             Some("Request timed out".to_owned()),
-                        ))
-                        .await;
+                        )),
+                    )
+                    .await;
                     Err(ErrorData::internal_error("MCP 工具调用超时（30 分钟）", None))
                 }
             }
@@ -783,16 +789,14 @@ impl ServerHandler for BridgeHandler {
         request: CustomRequest,
         _context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
-        let known = [
-            "initialize",
-            "ping",
-            "tools/list",
-            "tools/call",
-            "resources/list",
-            "resources/read",
-            "resources/templates/list",
-        ];
-        Err(if known.contains(&request.method.as_str()) {
+        let method = request.method.as_str();
+        let known = matches!(method, "initialize" | "ping" | "tools/list" | "tools/call")
+            || (self.hasResources
+                && matches!(
+                    method,
+                    "resources/list" | "resources/read" | "resources/templates/list"
+                ));
+        Err(if known {
             ErrorData::invalid_params(format!("Invalid params for {}", request.method), None)
         } else {
             unknownMethod()
