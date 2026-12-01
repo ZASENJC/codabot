@@ -2,7 +2,7 @@
 
 本目录是内置 Agent 工具插件的容器目录，下辖 15 个基于 [`@coda/tools-scaffold`](../toolScaffold/readme.md) 构建的独立工具子包。所有工具子包均遵循 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 清单与安全规范（严格 SemVer `version`、无凭据 `https://` `repository`、`license`，固定 `environments: ["desktop"]`，源码不声明 `environments`）。
 
-每个子包有两种构建：`build:v2` 输出桌面主线使用的 v2 包到 `build/toolsV2/`（`schemaVersion: 2, apiVersion: 2`，入口 `src/v2.ts`，I/O 只经 `@coda/host`，桌面在 `crates/codaPluginHost` 的 QuickJS 中运行，以 `<data>/toolsV2` 为唯一启用事实源）；`build` 输出 v1 的 `build/tools/<name>.tool.js`（`schemaVersion: 1, apiVersion: 1`，入口 `src/index.ts`，在 Bun 中运行，现只供 Android）。完整规范与宿主登记见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
+每个子包的 `build` 与 `build:v2` 均执行 `bun buildV2.ts`，输出 v2 包到 `build/toolsV2/<name>.tool.js`（`schemaVersion: 2, apiVersion: 2`，入口 `src/v2.ts`，I/O 只经 `@coda/host`，在 `crates/codaPluginHost` 的 QuickJS 中运行，以 `<data>/toolsV2` 为唯一启用事实源；旧版 v1 工具入口与 `build/tools/` 构建已全面退役移除）。完整规范与宿主登记见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 | 子目录 (`name`) | 包名 | 版本 | 许可 | 职责 | 文档 |
 | --- | --- | --- | --- | --- | --- |

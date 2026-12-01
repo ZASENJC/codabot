@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `{ qqOfficial: "src/officialCard.vue" }` / `true`（`src/connectionPanel.vue`） |
-| 构建产物与运行目录 | `build/tools/qqOfficial.tool.js` / `data/tools/qqOfficial.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/qqOfficial.tool.js` / `data/toolsV2/qqOfficial.tool.js` |
 
 ## 功能职责
 
@@ -63,8 +63,6 @@
 bun run --cwd packages/tools/qqOfficial typecheck
 bun run --cwd packages/tools/qqOfficial build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/qqOfficial.tool.js`。
 
 ## 仓库与许可
 

@@ -27,7 +27,7 @@
 
 ## 与其他应用和包的边界
 
-- **调用方**：桌面与安卓共用的 `apps/desktop/server`（`utils/mobileLink/cloudRelay.ts`、`remoteConnection.ts`、`utils/desktop/account.ts`），以及线上 Web 的浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`）。中继地址由 SSO 后台配置，客户端经 `/api/sso/account/relay` 的 `workerOrigin` 读取。
+- **调用方**：桌面与安卓客户端共用的 Rust 宿主（`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/`），以及线上 Web 的浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`）。中继地址由 SSO 后台配置，客户端经 `/api/sso/account/relay` 的 `workerOrigin` 读取。
 - **出站**：只访问配置的 `SSO_ORIGIN`（公钥与实时核验）和 `WORKBENCH_ORIGIN`（浏览器票据续签），都是固定 HTTPS 根地址，不跟随重定向。
 - **依赖**：无 `@coda/*` 包，本目录不设 `package.json`，只用 Cloudflare Workers 运行时与 Web Crypto。与仓库内其他应用源码互不导入，只经 HTTP / WebSocket 交互。
 - **不做的事**：不保存任何工程内容，请求与响应只在内存中按帧转发；不签发令牌或浏览器票据。

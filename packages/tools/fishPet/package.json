@@ -5,21 +5,19 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./companion": "./src/companionEngine.ts",
     "./types": "./src/fishPetTypes.ts"
   },
   "scripts": {
-    "build": "bun build.ts",
+    "build": "bun buildV2.ts",
     "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@coda/file": "workspace:*",
     "element-plus": "^2.13.6",
-    "vue": "^3.5.32",
-    "zod": "^4.6.6"
+    "vue": "^3.5.32"
   },
   "devDependencies": {
+    "@coda/file": "workspace:*",
     "@coda/host": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
     "@silvia-odwyer/photon-node": "0.3.4"

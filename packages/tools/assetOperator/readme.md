@@ -13,9 +13,9 @@
 | `author` | `"Coda Bot"` |
 | `repository` | `"https://github.com/ZASENJC/codabot"` |
 | `license` | `"MIT"` |
-| `environments` | `["desktop"]`（工具插件不在 `build.ts` 声明，固定为桌面后端） |
+| `environments` | `["desktop"]`（工具插件不在 `buildV2.ts` 声明，固定为桌面后端） |
 | `components` / `configComponent` | `[]` / `false` |
-| 构建产物与运行目录 | `build/tools/assetOperator.tool.js` / `data/tools/assetOperator.tool.js` |
+| 构建产物与运行目录 | `build/toolsV2/assetOperator.tool.js` / `data/toolsV2/assetOperator.tool.js` |
 
 ## 功能职责
 
@@ -23,7 +23,7 @@
 
 ## 接口与能力
 
-注册单个顺序执行工具 `assetOperator`（请求参数 Schema 定义于 `./src/runtime.ts` 并经 `@coda/tool-asset-operator/runtime` 导出）：
+`src/v2.ts` 注册单个顺序执行工具 `assetOperator`（经 `@coda/host` 转发宿主 `assets` 服务）：
 
 | `action` | 用途 | 参数与约束 |
 | --- | --- | --- |
@@ -55,8 +55,6 @@
 bun run --cwd packages/tools/assetOperator typecheck
 bun run --cwd packages/tools/assetOperator build
 ```
-
-开发模式下设置 `NODE_ENV=dev` 构建会自动复制同步至 `data/tools/assetOperator.tool.js`。
 
 ## 仓库与许可
 

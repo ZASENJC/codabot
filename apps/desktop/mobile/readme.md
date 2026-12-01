@@ -8,7 +8,7 @@
   - **账号接力**：在电脑的“设置 → 设备互联”中可开启接力并设为**该账号的主工作区**（可选指定主工作区目录）。其他电脑或手机登录同一账号后自动同步并接力连接在线的主工作区，也可在“连接电脑 → 账号接力”中选择同一账号下的任意在线设备。接力链路具备**内网/云端自适应切换**：当手机与电脑处于同一局域网时自动走内网接力直连（端口 `43124`），手机外出离开内网时自动无缝切换到云端 Relay。**接力严格鉴权**：仅限同一登录账号可用，且在接力链路上仅能使用当前登录账号有权限的模型（经 SSO `/v1` 网关核验，屏蔽并拒绝本机离线自定义供应商模型）。
   - **本地扫码或配对码直连（仅本地链路）**：在电脑“设置 → 设备互联”开启“允许其他设备连接”后，手机通过扫描二维码或输入局域网地址 + 12 位数字配对码完成本地配对直连。
   - 同账号接力连接后客户端经 `connection.proxy` 透明代理到目标机器后端，直接展示并续写目标机器上的 Coda 主会话历史记录、群聊与分组，同步识别并展示已登录的账号与额度。界面仍是手机 Coda（不提供 Work），能力等同在电脑本机使用 Coda：对话使用电脑上的全部工具，可在手机上新建、删除、分组 Coda，切换权限模式与个性化，批准手机发起回合的授权卡；只有账号与供应商、设备配对、切换电脑自身连接等须在电脑本机完成，离线自定义模型不可用（手机保存的例行任务到点后同样只用账号模型）。电脑本机正在回复的 Coda 不能从手机追加或代答，需等本轮结束后再发送，反之亦然。已连接电脑时手机本机不再按首版接口白名单过滤，请求原样交给电脑，权限由电脑按连接身份判定。仅本地配对直连未核验同一登录账号身份，仍按受限设备限权，会话隔离在独立的 `devices/` 线程中。
-- **未连接电脑**：手机运行本机 `@coda/server/app`，可以登录、设置模型供应商和使用「创作」页生成媒体。N0 起本机对话暂停，计划在 N1-H 接入原生内核后恢复。登录与桌面相同：点「前往浏览器登录」后在系统浏览器的 SSO 页面完成账密、双重验证与人机验证，浏览器回调手机本机端口，由本机服务经 PKCE S256 换取 OIDC 令牌，回到应用自动同步；应用内不提供账密表单。账号与自定义供应商凭据密封保存在应用私有目录；手机本机不启动插件、MCP、例行任务调度器或本地终端工具。
+- **未连接电脑**：手机运行进程内单 Rust 宿主（`crates/codaRuntime/src/mobile/` + `apps/desktop/shell/src/mobile.rs`），支持登录、设置模型供应商、本机纯对话（`Platform::Phone`，工具目录为空，不支持群聊协作）与「创作」页媒体生成。登录与桌面相同：点「前往浏览器登录」后在系统浏览器的 SSO 页面完成账密、双重验证与人机验证，浏览器回调手机本机端口，由本机宿主经 PKCE S256 换取 OIDC 令牌，回到应用自动同步；应用内不提供账密表单。账号、离线自定义供应商与设备互联凭据经 `keyring-core` + `tauriPlugin/.../mobileVault.kt` 使用 Android Keystore（AES-256-GCM）硬件密封保存在 `<filesDir>/data/keystoreVault/`，Keystore 异常硬返 503，绝不降级明文，原有加密文件同签名升级时自动迁入；手机本机不启动插件、MCP、例行任务调度器或本地终端工具。
 
 ## 界面与操作
 
@@ -35,21 +35,21 @@
 
 构建必须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`、`CODA_DESKTOP_GATEWAY_ORIGIN`、`CODA_DESKTOP_WORKBENCH_ORIGIN`，与桌面主线一致使用 `https://auth.codabot.app`、`https://gateway.codabot.app`、`https://web.codabot.app`。业务代码不硬编码域名。
 
-使用官方 **Bun 1.4.4 Android** 运行时，仅构建 `arm64-v8a`。打包参考社区 [minapk](https://github.com/jjtseng93/minapk) 的原生库目录启动方式；通过 Gradle 与 Android SDK 构建，不依赖其终端环境。Bun 运行时随 APK 安装到原生库目录，JS、WASM 和页面复制到应用程序目录，设置与工作区保存在独立的数据目录。来源和许可证见 [thirdParty.md](thirdParty.md)。
+采用进程内单 Rust 原生宿主（`libcoda_desktop_lib.so`）与 Tauri 2 Android 外壳（`apps/desktop/shell/gen/android` + `tauriPlugin`），仅构建 `arm64-v8a`，不再携带 `libbun.so` 或 JS 服务端脚本；前端静态页与资源通过 `assets/payload/web` 释放到应用程序目录，设置与工作区保存在独立的数据目录（`<filesDir>/data` 与 `<filesDir>/.coda`）。来源和许可证见 [thirdParty.md](thirdParty.md)。
 
 启动时先用系统 WebView 加载独立的本地能力预检页面，通过后直接进入 Coda Bot。检测项与网页入口共用 `@coda/web/browserCapabilities`，检查 12 项 JavaScript 与 CSS 能力，避免旧内核在加载业务依赖时先白屏。
 
-APK 不再内置备用浏览器内核（原 GeckoView 约占安装包 62%）。系统 WebView 无法初始化、无法完成预检或缺少能力时显示启动错误，列出缺少的能力，提示到应用商店更新「Android System WebView」或 Chrome 后重新打开，不继续进入业务页面。页面初始化失败时：已接力电脑的手机先自动重试 2 次，仍失败就切回本机模式（记为主动断开，不再自动同步回同一台电脑）；本机模式失败显示错误页，附可复制的最近日志，建议覆盖安装最新版，仍不行再卸载重装。原生层 Bun 启动失败同样显示标题、原因与可长按复制的日志。不添加旧内核 polyfill；安装了新版 Chrome 或另一份 WebView APK，也不代表系统已切换到该版本。本机页面和后端可在离线时启动，在线模型仍需网络。
+APK 不再内置备用浏览器内核（原 GeckoView 约占安装包 62%）。系统 WebView 无法初始化、无法完成预检或缺少能力时显示启动错误，列出缺少的能力，提示到应用商店更新「Android System WebView」或 Chrome 后重新打开，不继续进入业务页面。页面初始化失败时：已接力电脑的手机先自动重试 2 次，仍失败就切回本机模式（记为主动断开，不再自动同步回同一台电脑）；本机模式失败显示错误页，附可复制的最近日志，建议覆盖安装最新版，仍不行再卸载重装。原生宿主启动失败同样显示标题、原因与可长按复制的日志。不添加旧内核 polyfill；安装了新版 Chrome 或另一份 WebView APK，也不代表系统已切换到该版本。本机页面和宿主可在离线时启动，在线模型仍需网络。
 
 ## 后台生成
 
-Bun 由 `native/src/mobileService.kt` 持有，不随 Activity 结束。本机对话暂停期间，手机上的媒体提交与状态恢复入口在第一个异步准备前持有共享请求租约，经标准输出发出 `CODA_MOBILE_PREPARE=<请求序号>`，原生确认 Service 已进入 `dataSync` 前台状态后，经 stdin 返回 `prepared` 确认才执行原有业务。Activity 每次 `onResume()` 都确保 Service 存在；只在 Activity 前台可见或服务已在前台时允许新任务。无法启动前台服务或握手超过 5 秒会明确返回 503，不调用模型；失联不会被当作空闲。通知仍为「Coda 正在后台生成」，Android 13 起首次后台工作时申请一次通知权限，拒绝不影响前台服务运行。
+Rust 宿主由 `tauriPlugin/.../mobileService.kt` 持有并在进程内运行，不随 Activity 结束。本机对话回合（`POST /api/bot`、`POST /api/bot/intro`）与媒体提交/状态恢复入口（`POST /api/ai/media/generate`、`POST /api/ai/media/tasks/recover`）在首次准备前持有请求租约，经 JNI 同步调用 `mobileService.prepareForeground(runId)`，原生确认 Service 已进入 `dataSync` 前台状态后才执行模型/媒体请求；Activity 每次 `onResume()` 都确保 Service 存在，只在 Activity 前台可见或服务已在前台时允许新任务。无法启动前台服务或确认超过 5 秒会明确返回 503，不调用模型；失联不会被当作空闲。通知仍为「Coda 正在后台生成」，Android 13 起首次后台工作时申请一次通知权限，拒绝不影响前台服务运行。
 
-Activity 结束或任务被划掉时，原生通过 stdin 发出带递增版本的 `lifecycle` 消息。Bun 先关闭新任务入口，再在同一事件循环内确认请求租约和现有回复/媒体任务计数都为 0，输出 `CODA_MOBILE_IDLE=<生命周期版本>`；原生仅在版本仍匹配、界面仍关闭时停止 Bun 和 Service。重新打开会递增版本并重新开放入口，旧的空闲确认失效。`CODA_MOBILE_ACTIVITY=<数量>` 仍每秒补报异步任务完成，但仅负责通知，缓存的 0 不再有停止进程权限。请求租约直到处理函数真正结束才释放，覆盖媒体请求断流后的准备与落盘。连接电脑时工作在电脑上运行，不走本机任务握手。
+Activity 结束或任务被划掉时，原生通过 JNI 调用 `nativeSetLifecycle(revision, false)` 更新递增生命周期版本。Rust 宿主先关闭新任务入口，并在每 1 秒定时轮询与活跃计数变化时通过 `reportActivityCount(runId, count, revision, acceptingWork)` 回报媒体与对话活跃数；原生仅在版本仍匹配、界面仍关闭且确认活跃数为 0 时停止宿主和 Service。重新打开会递增版本并重新开放入口，旧的空闲确认失效。请求租约直到处理函数/流式响应真正结束才释放，覆盖断流后的准备与落盘。连接电脑时工作在电脑上运行，不走本机任务握手。
 
 接力电脑时，聊天流断开（切到后台、锁屏、划掉应用、网络切换）只停止推送，回复在电脑上照常跑完；回到对话后页面读取会话续上，运行期间每 2 秒刷新一次，不再逐字流式显示。连接电脑时工作在电脑上运行，手机不需要前台服务。
 
-Activity 回到前台时启动普通 Service；锁屏亮起或刚从其他应用切回时系统可能仍判定应用在后台并拒绝启动（`BackgroundServiceStartNotAllowedException`），此时不再让 Activity 崩溃（旧版会连带杀掉 Bun 与进行中的任务），改在窗口获得焦点后补启动。
+Activity 回到前台时启动普通 Service；锁屏亮起或刚从其他应用切回时系统可能仍判定应用在后台并拒绝启动（`BackgroundServiceStartNotAllowedException`），此时不再让 Activity 崩溃，改在窗口获得焦点后补启动。
 
 自动同步主工作区（首次启动、未主动断开时切回前台、或新完成账号登录后识别到同账号在线电脑）会切换连接并重启手机入口。用户主动断开远程连接切回本机模式后，状态持久化在应用私有数据目录 `mobileConnection.json`（`manualDisconnect: true`），跨 Bun 重启、随机端口变更、前台刷新与进入会话均不再自动重连远程，直至用户在界面上显式点击连接/同步或重新完成一次账号登录。手机宿主经 `createRemoteConnection` 的 `reserveSwitch`/`releaseSwitch` 互斥：本机仍有请求租约、回复或媒体任务时返回 `reason: "busy"` 不切换；预留期间新任务入口返回 503，`/syncPrimary` 结束即释放（已切换时连接已改写，之后的接口都转发到电脑，本机任务入口不再可达）。手动连接与断开不受后台自动同步阻塞，并递增切换代次使在途自动同步失效。
 
@@ -61,7 +61,7 @@ Activity 回到前台时启动普通 Service；锁屏亮起或刚从其他应用
 
 ## 构建
 
-脚本支持 Windows 与 macOS，需要 Bun、JDK 17 或更新版本，以及已接受许可的 Android SDK 目录。`setup` 自动安装 Platform 37.1 和 Build Tools 36.0.0；Windows 用 PowerShell 解压，macOS 用系统 `unzip`。Windows 在仓库根目录执行：
+脚本支持 Windows 与 macOS，需要 Rust（`aarch64-linux-android` target）、Bun、JDK 17 或更新版本，以及已接受许可的 Android SDK（含 Platform 37.1、Build Tools 36.0.0 与 Android NDK，未设置 `ANDROID_NDK_HOME` 时自动扫描 `$ANDROID_HOME/ndk/`）。Windows 在仓库根目录执行：
 
 ```powershell
 # 本机已有的 SDK / JDK；其他机器按实际安装路径调整。
@@ -114,9 +114,9 @@ androidRelease=1 bun run --cwd apps/desktop/mobile build
 
 macOS 的 `/usr/bin/java` 只是占位程序，未注册 JDK 时无法运行，需显式设置 `JAVA_HOME`。
 
-`setup` 显式下载固定版本 ARM64 Android Bun 和 Gradle 9.6.0，校验 SHA256 后分别缓存到 `build/mobile/runtime`、`build/mobile/gradle`；随后由 AGP 9.4.0 自动安装所需 SDK，并准备构建依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK 或缓存时先重新执行 `setup`。
+`setup` 下载固定版本 Gradle 9.6.0 并校验 SHA256 后缓存到 `build/mobile/gradle`，执行 `cargo fetch --locked` 并通过 AGP `:app:prepareDependencies` 准备 Android 构建与 Kotlin/rustls 依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK、NDK 或缓存时先重新执行 `setup` 并安装对应 NDK。
 
-`build` 准备音频 WASM、共用前端和移动端所需服务依赖，再构建手机聊天宿主。APK payload 只保留 `server.js`、共享代码块、`web` 与文档读取所需依赖，不再复制节点、可执行工具、扩展、技能或 MCP stdio；构建机上的 anydoc 原生平台包（如 `anydoc-darwin-arm64`）在 Android 上无法加载，打包时删除，只保留 `anydoc-wasm` 回退。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
+`build` 先构建音频 WASM 与统一前端页面（`build/web`），再交叉编译 `libcoda_desktop_lib.so`（`aarch64-linux-android`）并生成 Wry/Tauri Kotlin 桥接。APK payload 只保留静态前端资源 `web/` 与 `revision.txt`，不再打包 `libbun.so`、`server.js`、node_modules、节点或插件。`revision.txt` 标识本次资源快照，更新原子替换程序资源，保留用户数据。发行包沿用 R8 优化与资源裁剪。
 
 输出：`build/mobile/codaMobile.apk`。包名为 `com.coda.mobile`，最低 Android 8 / API 26，目标 API 34。
 
@@ -173,7 +173,7 @@ CI 使用 Windows 2025 自带 JDK 17 和已接受许可的 Android SDK 目录；
 $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 & $adb devices -l
 & $adb -s <设备序列号> install --no-incremental -r build/mobile/codaMobile.apk
-& $adb -s <设备序列号> shell am start -W -n com.coda.mobile/.mobileActivity
+& $adb -s <设备序列号> shell am start -W -n com.coda.mobile/.MainActivity
 ```
 
 设备序列号以 `adb devices` 输出为准；仅支持运行 ARM64 原生库的设备，不再提供 x86_64 APK。
@@ -193,13 +193,11 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 & $adb -s <设备序列号> shell am force-stop com.coda.mobile
 ```
 
-本机开发先执行 `bun run build:musicAudio` 和 `bun run --cwd apps/desktop/web build` 准备前端资源，再运行 `bun run --cwd apps/desktop/mobile dev`，打开终端打印的完整 URL。开发数据单独保存在 `build/mobile/data`。
-
 ## 当前范围
 
-- 复用真实 Coda Bot 前后端和聊天组件；Bun 仅监听本机随机端口，应用会话鉴权覆盖页面、接口和流式请求。
+- 复用真实 Coda Bot 前端聊天组件与进程内单 Rust 宿主；Rust 本机网关仅监听 `127.0.0.1` 随机端口，启动票据换 `HttpOnly; SameSite=Strict` Cookie 覆盖页面、接口和流式请求。
 - 在线模型仍需要联网、当前站点账号和有效权益；本地安装不等于离线运行云端模型。
 - 文件、终端、构建、插件和 FFmpeg 等执行全部交给已连接电脑；不在手机上提供这些工具。
 - 有后台工作时由前台服务保活；部分厂商系统仍会清理后台，需要用户关闭电池优化或允许自启动。
-- Bun Android 仍为实验性支持。MuMu 的验证不能代替 ARM64 真机验证；真实手机上的系统 WebView 预检提示、离线启动、相机、文件导入导出、内存、媒体编解码及前台服务后台行为仍需单独确认。
+- MuMu 等模拟器的验证不能代替 ARM64 真机验证；真实手机上的系统 WebView 预检提示、离线启动、相机、文件导入导出、内存、媒体编解码及前台服务后台行为仍需单独确认。
 - 支持 Windows、macOS 本地构建和 GitHub Actions APK 构建与签名，不包含应用商店上架流程。

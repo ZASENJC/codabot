@@ -1,12 +1,12 @@
 # `coda-runtime`（`crates/codaRuntime`）
 
-Tauri 桌面客户端的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host` 与 `coda-plugin-host`，对外提供对话回合、工具与插件宿主、内外部 MCP、媒体任务引擎及约 205 条原生 HTTP 路由，由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host` 与 `coda-plugin-host`，对外提供对话回合、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及约 205 条原生 HTTP 路由，由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 ## 模块分区
 
 | 分区 | 目录 / 文件 | 核心职责 |
 | --- | --- | --- |
-| **宿主组合与路由入口** | `src/desktop/`、`src/dispatch.rs`、`src/routes/`、`src/loopback.rs` | `DesktopHost`、`routesWithRegistry`、`NativeDispatch`（对话流式端点）与 `ControlRoutes`（全部 `/api/*` 业务路由） |
+| **宿主组合与路由入口** | `src/desktop/`、`src/mobile/`、`src/dispatch.rs`、`src/routes/`、`src/loopback.rs` | `DesktopHost`、`MobileHost`（Android 单进程宿主与回环网关）、`routesWithRegistry`、`NativeDispatch`（对话流式端点）与 `ControlRoutes`（全部 `/api/*` 业务路由） |
 | **对话回合与历史** | `src/turn/`、`src/driver/`、`src/events/`、`src/steering.rs`、`src/profile.rs`、`src/history/`、`src/management/` | Coda / Work / 临时会话共用的回合驱动、NDJSON 事件流、插话队列、C3 v2 历史树（`LockKind::Owner` 会话占有锁 + 原文件 SHA-256 CAS + 旧会话转换） |
 | **权限审查与页面交互** | `src/policy/`、`src/approval/`、`src/interactions.rs` | 调用 `PolicyWorker` 执行 `reviewToolCall`、签发一次性执行许可 `TurnApproval`、结算主人授权卡/提问卡/模型选择卡与工作台页面桥调用 |
 | **模型、上下文与记忆** | `src/model/`、`src/context/`、`src/memory/` | `ModelAuthority` 逐次复核模型授权并记录 `dailyUsage.json`；请求前消息裁剪投影、Token 估算与压缩；基于 `rusqlite` 的作用域隔离记忆库 `MemoryStore` 与向量混合检索 |
@@ -18,7 +18,7 @@ Tauri 桌面客户端的全部原生业务运行时核心，整合 `coda-core`�
 ## 路由与编译期内嵌要点
 
 - **新增或修改路由**：统一在 `src/routes/mod.rs`（`Route::lookup`）或 `src/dispatch.rs` 登记，必须复用 `routes/guard.rs`（`devicePolicy`、`localClient`、`appRequest`）、`routes/workspace.rs`（`resolveWorkspace`）及 `routes/files/pairedGuard.rs`，不得手写绕过守卫。
-- **构建期内嵌（`build.rs`）**：编译期读取 `packages/bot`、`packages/tools/{canvas,mediaGeneration}`、`packages/music`、`packages/i18n` 及 `apps/desktop/server/src/utils/mcp/operationSpecs.ts` 生成 JSON 资源内嵌；修改上述 TS 源后必须重编本 crate（完整映射见 [`docs/developerWhitepaper.md` 第 2.6 节](../../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项)）。
+- **构建期内嵌（`build.rs`）**：编译期读取 `packages/bot`（含 `workPrompt.ts` 与 `operationSpecs.ts`）、`packages/contracts/src/modelData.ts`、`packages/tools/{canvas,mediaGeneration}`、`packages/music`、`packages/i18n` 及 `apps/desktop/web/src/lib/browserCapabilities.ts` 生成内嵌资源；修改上述 TS 源后必须重编本 crate（完整映射见 [`docs/developerWhitepaper.md` 第 2.6 节](../../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项)）。
 
 ## 常用命令
 

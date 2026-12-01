@@ -19,7 +19,7 @@
 ## 职责与边界
 
 - **内部依赖**：`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/providers`（以及第三方库 `zod`）。
-- **使用方**：`apps/desktop/server`（`src/utils/music/*`、`src/utils/modelCatalog/index.ts`）与 `apps/lite/server`（`src/utils/cloud/*`、`src/utils/music/*`、`src/utils.ts`）。
+- **使用方**：`apps/lite/server`（`src/utils/cloud/*`、`src/utils/music/*`、`src/utils.ts`）。
 - **明确不做**：
   - 不直接注册 Express 路由、不读写业务数据库或 S3 对象存储，也不保存上游站点密钥。
   - 新音乐生成、伙伴来源上传与作品列表接口已迁移至统一网关或停用，`partner.request()` 对上述写路径或旧列表路径直接返回 501，仅保留历史任务的 `GET` / `HEAD` 查询。

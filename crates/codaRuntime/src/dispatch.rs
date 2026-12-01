@@ -131,6 +131,10 @@ impl NativeDispatch {
         &self.single
     }
 
+    pub fn turns(&self) -> &Turns {
+        &self.turns
+    }
+
     /// 仅供已认证设备适配器调用；此方法不读取 HTTP 中的身份、设备或转发来源标记。
     pub async fn handleVerified(
         &self,

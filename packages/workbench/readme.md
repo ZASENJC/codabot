@@ -1,6 +1,6 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页、独立模块页（内置 Harness 与 DSH）、画布工作台、文件面板与素材库。画布从 `apps/desktop/web/src/pages/workspace` 拆出，首页与模块页从 `pages/home`、`pages/module` 搬入。本包不导入任何 `apps/*` 源码；需要的共享能力（工作区文件、当前工程、设置、账号、单端占用、页面控制、剪贴板、提示框与宿主界面组件等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、模块进程、插件、工作区文件）常驻宿主：桌面在 `crates/codaRuntime`，Android 在 `apps/desktop/server`。Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页、独立模块页（内置 Harness 与 DSH）、画布工作台、文件面板与素材库。画布从 `apps/desktop/web/src/pages/workspace` 拆出，首页与模块页从 `pages/home`、`pages/module` 搬入。本包不导入任何 `apps/*` 源码；需要的共享能力（工作区文件、当前工程、设置、账号、单端占用、页面控制、剪贴板、提示框与宿主界面组件等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、模块进程、插件、工作区文件）常驻客户端 Rust 宿主（`crates/codaRuntime`）。Coda 同样在用，不随本包删除。
 
 本包属于产品系列中的 **Coda for Work**。其中 `src/module/`、`src/harnessPicker.vue` 与 `src/codaWork.ts` 属于 **Coda Harness**，计划拆到独立的 `@coda/harness`，拆出之前暂留本包；其中 DSH 相关的页面与 harness 选择按 D11 删除（见 [`docs/productFamily.md`](../../docs/productFamily.md) 第 4.3、4.4、7.2 节）。
 
@@ -58,7 +58,7 @@
 ## 签名包、下载与删除
 
 - **发布**：`apps/desktop/shell/scripts/publishRelease.ts` 调用 `packWorkbench.ts` 构建本包，用桌面更新的同一把 Ed25519 私钥签名，生成 `workbench-<版本>.js`、`.css` 与 `.sig.json`。签名 payload 是 `workbenchReleasePayload`（`kind: "workbench"`、版本、宿主接口版本、两个文件的 SHA-256 与大小），带 `kind` 字段，不能与平台更新签名互相冒用。三个文件先于平台清单上传到主源 `dl.codabot.app/desktop`；同一版本线上已有签名时不再重传。GitHub 备源不含工作台。
-- **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签用 `crates/codaCore/src/update.rs` 的 `verifyWorkbench`；Android 仍为 `apps/desktop/server/src/utils/workbench`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
+- **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签用 `crates/codaCore/src/update.rs` 的 `verifyWorkbench`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
 - **自动下载**：已安装但版本不一致时（应用升级后）在后台更新，开关关闭时也更新（Coda 仍在后台用它）；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 独立模块」手动下载。
 - **删除**：先按离开守卫离开 Work，再删除安装目录并留下 `removed` 标记，之后不再自动下载；工程、会话与设置保留。工作台未下载或已删除时界面只剩 Coda，Coda 与对外 MCP 的工作台、文档工具也停用（服务端 `isWorkbenchInstalled()`、前端 `workbenchInstalled`）。
 

@@ -22,7 +22,7 @@
 
 - **调用方**：线上 Web 工作台前端（`apps/desktop/web` 的 web 构建产物 `build/webWorkbench`），以及接力中继服务 `apps/relay` 的浏览器票据续签请求。跨端接力本身不经本服务：浏览器入口的设备列表、开关与进入都由本服务代表当前会话调用中继服务。
 - **依赖的 `@coda/*` 包**：`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`。
-- **边界与不做事项**：与 `apps/sso/server`、`apps/gateway`、`apps/desktop/server` 源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 SSO `/v1` 网关，不持有上游站点 Key；不加载本机文件系统、插件安装与 Agent 本机工具。
+- **边界与不做事项**：与 `apps/sso/server`、`apps/gateway` 及客户端源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 SSO `/v1` 网关，不持有上游站点 Key；不加载本机文件系统、插件安装与 Agent 本机工具。
 
 ## 开发与构建命令
 

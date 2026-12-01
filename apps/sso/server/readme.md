@@ -20,9 +20,9 @@
 
 ## 与其他应用和包的边界
 
-- **调用方**：SSO 前端页面（`apps/sso/web`）调用 `/api/sso/*`；桌面端（`apps/desktop/server`）、轻量工作台（`apps/lite/server`）及 NewAPI 站点作为 OIDC 客户端调用 `/oidc/*`；支付渠道回调 `/api/sso/pay/ezpay/notify`、`/api/sso/pay/alipay/notify`、`/api/sso/pay/wechat/notify`、`/api/sso/pay/stripe/webhook`。
+- **调用方**：SSO 前端页面（`apps/sso/web`）调用 `/api/sso/*`；客户端（桌面与 Android 单 Rust 宿主，`crates/codaCore` 的 `desktopAccount`）、轻量工作台（`apps/lite/server`）及 NewAPI 站点作为 OIDC 客户端调用 `/oidc/*`；支付渠道回调 `/api/sso/pay/ezpay/notify`、`/api/sso/pay/alipay/notify`、`/api/sso/pay/wechat/notify`、`/api/sso/pay/stripe/webhook`。
 - **依赖的 `@coda/*` 包**：`@coda/billing`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/providers`、`@coda/server-kit`、`@coda/sso-data`。
-- **边界与不做事项**：与 `apps/gateway`、`apps/desktop/server`、`apps/lite/server` 源码互不导入，只经 HTTP 交互；**不提供 `/v1` 模型网关接口**（由 `apps/gateway` 独立进程提供）；数据库只用 Bun 内置 `SQL` 连接 PostgreSQL，密码、签名与加密只用 `Bun.password` 与 `node:crypto`，不引入 ORM 或第三方 OIDC 库。
+- **边界与不做事项**：与 `apps/gateway`、`apps/lite/server` 及客户端源码互不导入，只经 HTTP 交互；**不提供 `/v1` 模型网关接口**（由 `apps/gateway` 独立进程提供）；数据库只用 Bun 内置 `SQL` 连接 PostgreSQL，密码、签名与加密只用 `Bun.password` 与 `node:crypto`，不引入 ORM 或第三方 OIDC 库。
 
 ## 开发与构建命令
 

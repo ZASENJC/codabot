@@ -58,22 +58,22 @@ bun install
 | 改动范围 | 主要入口 |
 | --- | --- |
 | 页面、画布、设置与前端状态 | `apps/desktop/web/src/`、`packages/workbench/` |
-| 桌面原生路由、Agent 回合、插件宿主与 MCP | `crates/codaRuntime/`、`crates/codaCore/`、`crates/codaHost/`、`crates/codaPluginHost/`、`crates/codaKernel/` |
+| 客户端原生路由、Agent 回合、插件宿主与 MCP | `crates/codaRuntime/`、`crates/codaCore/`、`crates/codaHost/`、`crates/codaPluginHost/`、`crates/codaKernel/` |
 | 桌面外壳、窗口、安装与更新 | `apps/desktop/shell/` |
-| Android 本机后端兼容实现 | `apps/desktop/mobile/`、`apps/desktop/server/src/` |
+| Android 客户端壳与原生桥接 | `apps/desktop/mobile/`、`crates/codaMobile/`、`crates/codaRuntime/src/mobile/` |
 | 画布节点 | `packages/nodes/`、[节点脚手架](./packages/nodeScaffold/readme.md) |
 | 文档页文件扩展 | `packages/ext/`、[扩展脚手架](./packages/extScaffold/readme.md) |
 | 团队 | `packages/teams/`、[团队脚手架](./packages/teamScaffold/readme.md) |
-| Agent 工具（桌面 v2 + Android v1）及交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
+| Agent 工具（v2）及交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
 | 内部站点模型协议与技能 | `packages/providers/src/`、`packages/skills/` |
 
-修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。开发窗口读取 `build/` 下的构建产物（桌面工具取自 `build/toolsV2/`，节点与扩展取自 `build/{nodes,ext}/`）。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
+修改插件时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。开发窗口读取 `build/` 下的构建产物（工具取自 `build/toolsV2/`，节点与扩展取自 `build/{nodes,ext}/`）。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
 
-`bun run build:tools`（同时产出 `build/toolsV2/` 与 `build/tools/`）、`build:nodes`、`build:ext`、`build:teams` 只构建到 `build/`，不同步到 `data/`；前三者会先清空对应子目录。不要把生产构建当作开发插件同步。Rust 模块边界、契约重生成、插件清单规则与宿主登记见 [开发者规则与架构白皮书](./docs/developerWhitepaper.md)。
+`bun run build:tools`（产出 `build/toolsV2/`）、`build:nodes`、`build:ext`、`build:teams` 只构建到 `build/`，不同步到 `data/`；前三者会先清空对应子目录。不要把生产构建当作开发插件同步。Rust 模块边界、契约重生成、插件清单规则与宿主登记见 [开发者规则与架构白皮书](./docs/developerWhitepaper.md)。
 
 ## 数据与工作区边界
 
-- 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{toolsV2,tools,nodes,ext,agents}/`，MCP 与技能从源码加载。
+- 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。插件产物取自 `build/{toolsV2,nodes,ext,agents}/`，技能从源码加载。
 - 前端工作区文件操作统一复用 `apps/desktop/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`，不要重复封装 Axios 或拼接文件接口。文件 `path`、`target` 使用工作区内相对路径，目录参数使用绝对路径。
 - 防抖、保存队列或跨 `await` 的多步操作先获取目录字符串快照，再使用固定目录实例，避免切换项目后写错目录。`readJson<T>` 不校验业务结构，调用方仍须检查文件标记与内容。
 - 全局设置继续使用设置接口及 `u.conf`，不重复创建配置实例；未经需求不要把完整覆盖保存改成部分合并。项目列表由 Pinia 持久化，移除列表项不等于删除工作区文件。写入失败必须向调用方反馈，不能吞掉异常后返回成功。
@@ -97,9 +97,8 @@ bun install
 
 | 命令 | 适用情况 |
 | --- | --- |
-| `bun run --cwd apps/desktop/server routes` | 服务端路由文件新增、移动、重命名或删除后生成注册文件。 |
+| `cargo check --workspace --locked` | 检查全部客户端 Rust crate 与 Tauri 宿主类型与编译。 |
 | `bun run --cwd apps/desktop/web typecheck` | 检查 Web 的 TypeScript 与 Vue 类型。 |
-| `bun run --cwd apps/desktop/server typecheck` | 检查业务 Server 类型。 |
 | `bun run typecheck` | 完成对应环境准备后，检查各工作区类型；适合共享接口或跨包改动。 |
 | `bun run --cwd apps/desktop/web build` | 验证 Web 构建，输出到 `build/web/`。 |
 | `bun run build`、`bun run build:desktop` | 组装当前平台的 Tauri 应用，macOS 同时生成 DMG。 |

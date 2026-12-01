@@ -18,9 +18,9 @@
 
 ## 与其他应用和包的边界
 
-- **调用方**：桌面端（Rust 宿主，令牌由 `crates/codaCore` 的 `desktopAccount` 注入）、Android（`apps/desktop/server`）与轻量工作台（`apps/lite/server`）携带 SSO 签发的 Access Token（`aud="codaGateway"` 且含 `coda.gateway` scope）通过 HTTP 调用 `/v1/*` 与 `/v1beta/*`；令牌可放在 Bearer、Anthropic `x-api-key`、Gemini `x-goog-api-key` 或 `?key=`，由 `protocols/registry.ts` 按协议决定。
+- **调用方**：客户端（桌面与 Android 单 Rust 宿主，令牌由 `crates/codaCore` 的 `desktopAccount` 注入）与轻量工作台（`apps/lite/server`）携带 SSO 签发的 Access Token（`aud="codaGateway"` 且含 `coda.gateway` scope）通过 HTTP 调用 `/v1/*` 与 `/v1beta/*`；令牌可放在 Bearer、Anthropic `x-api-key`、Gemini `x-goog-api-key` 或 `?key=`，由 `protocols/registry.ts` 按协议决定。
 - **依赖的 `@coda/*` 包**：`@coda/billing`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/providers`、`@coda/server-kit`、`@coda/sso-data`。
-- **边界与不做事项**：与 `apps/sso/server`、`apps/desktop/server`、`apps/lite/server` 源码互不导入，只经 HTTP 交互；通过 `@coda/sso-data` 以最小权限角色 `codaGateway` 直连 SSO 已初始化的 PostgreSQL，**不建表、不执行数据库迁移、不生成密钥**，且若连接角色可读签名私钥、密码哈希、TOTP 密钥、客户端密钥或 `ssoConfig` 表则拒绝启动。
+- **边界与不做事项**：与 `apps/sso/server`、`apps/lite/server` 及客户端源码互不导入，只经 HTTP 交互；通过 `@coda/sso-data` 以最小权限角色 `codaGateway` 直连 SSO 已初始化的 PostgreSQL，**不建表、不执行数据库迁移、不生成密钥**，且若连接角色可读签名私钥、密码哈希、TOTP 密钥、客户端密钥或 `ssoConfig` 表则拒绝启动。
 
 ## 开发与构建命令
 

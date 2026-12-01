@@ -367,7 +367,7 @@ async fn assemble(
     }
     let mut allowedTools = input.allowedTools;
     let mut metadata = BTreeMap::new();
-    if !discovered.nativeWorkspace {
+    if !discovered.nativeWorkspace && !input.profile.chatOnly() {
         native(
             &mut discovered.catalog,
             Source::Plugin("workspace".into()),
@@ -658,7 +658,7 @@ async fn assemble(
             )?;
         }
     }
-    if !input.profile.restricted() && input.file.is_some() {
+    if !input.profile.restricted() && !input.profile.chatOnly() && input.file.is_some() {
         native(
             &mut discovered.catalog,
             Source::Host,
@@ -672,7 +672,8 @@ async fn assemble(
             &mut metadata,
         )?;
     }
-    if let Some((store, context)) = input.memory
+    if !input.profile.chatOnly()
+        && let Some((store, context)) = input.memory
         && conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false))
     {
         native(

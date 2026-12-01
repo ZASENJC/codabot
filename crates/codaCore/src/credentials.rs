@@ -4,9 +4,9 @@ use crate::origin;
 #[cfg(target_os = "ios")]
 use apple_native_keyring_store::protected::{AccessPolicy, Cred};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use keyring::Entry;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 use keyring_core::Entry;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use ring::{
@@ -88,7 +88,7 @@ impl fmt::Display for VaultError {
     }
 }
 impl std::error::Error for VaultError {}
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl From<keyring::Error> for VaultError {
     fn from(e: keyring::Error) -> Self {
         match e {
@@ -99,7 +99,7 @@ impl From<keyring::Error> for VaultError {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 impl From<keyring_core::Error> for VaultError {
     fn from(e: keyring_core::Error) -> Self {
         match e {

@@ -2,6 +2,10 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "android")]
+pub mod androidService;
+#[cfg(target_os = "android")]
+pub mod androidVault;
 #[cfg(target_os = "ios")]
 pub mod ios;
 #[cfg(feature = "relay")]

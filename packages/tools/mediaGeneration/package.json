@@ -8,7 +8,7 @@
     "./runtime": "./src/runtime.ts"
   },
   "scripts": {
-    "build": "bun build.ts",
+    "build": "bun buildV2.ts",
     "build:v2": "bun buildV2.ts",
     "typecheck": "tsc"
   },

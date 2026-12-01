@@ -55,7 +55,11 @@ const autoRecoveryCooldown: Duration = Duration::from_secs(30);
 
 /// 移动端前台服务保活回调；桌面端不安装，保持原路径无额外开销。
 pub trait BackgroundActivityHost: Send + Sync {
-    fn acquire(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
+    fn acquire(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), crate::turn::TurnError>> + Send + '_>,
+    >;
     fn changed(&self);
 }
 
@@ -70,21 +74,31 @@ impl BackgroundActivity {
         *self.host.write() = Some(host);
     }
 
+    pub fn notifyChanged(&self) {
+        if let Some(h) = self.host.read().clone() {
+            h.changed();
+        }
+    }
+
     pub fn pendingCount(&self) -> usize {
         self.pendingRequests.load(Ordering::Acquire)
     }
 
-    pub async fn enter(self: &Arc<Self>) -> BackgroundActivityGuard {
+    pub async fn enter(
+        self: &Arc<Self>,
+    ) -> Result<BackgroundActivityGuard, crate::turn::TurnError> {
         let host = self.host.read().clone();
+        let tracked = host.is_some();
+        let guard = BackgroundActivityGuard {
+            activity: Arc::clone(self),
+            tracked,
+        };
         if let Some(ref h) = host {
             self.pendingRequests.fetch_add(1, Ordering::AcqRel);
             h.changed();
-            h.acquire().await;
+            h.acquire().await?;
         }
-        BackgroundActivityGuard {
-            activity: Arc::clone(self),
-            tracked: host.is_some(),
-        }
+        Ok(guard)
     }
 }
 
@@ -97,9 +111,7 @@ impl Drop for BackgroundActivityGuard {
     fn drop(&mut self) {
         if self.tracked {
             self.activity.pendingRequests.fetch_sub(1, Ordering::AcqRel);
-            if let Some(h) = self.activity.host.read().clone() {
-                h.changed();
-            }
+            self.activity.notifyChanged();
         }
     }
 }
@@ -1129,30 +1141,34 @@ impl MediaTaskEngine {
         parentCancel: Option<&CancellationToken>,
     ) -> Result<ActiveReservation, MediaFailure> {
         let key = (dir.to_path_buf(), requestId.to_owned());
-        let mut guard = self.activeTasks.lock();
-        if guard.contains_key(&key) {
-            return Err(MediaFailure::conflict("任务正在处理中，请稍后再查询"));
-        }
-        let id = self.nextTaskSeq.fetch_add(1, Ordering::AcqRel);
-        let token = match parentCancel {
-            Some(parent) => parent.child_token(),
-            None => CancellationToken::new(),
-        };
-        guard.insert(
-            key,
-            ActiveTask {
-                token: token.clone(),
+        let reservation = {
+            let mut guard = self.activeTasks.lock();
+            if guard.contains_key(&key) {
+                return Err(MediaFailure::conflict("任务正在处理中，请稍后再查询"));
+            }
+            let id = self.nextTaskSeq.fetch_add(1, Ordering::AcqRel);
+            let token = match parentCancel {
+                Some(parent) => parent.child_token(),
+                None => CancellationToken::new(),
+            };
+            guard.insert(
+                key,
+                ActiveTask {
+                    token: token.clone(),
+                    id,
+                },
+            );
+            ActiveReservation {
+                engine: Arc::clone(self),
+                dir: dir.to_path_buf(),
+                requestId: requestId.to_owned(),
                 id,
-            },
-        );
-        Ok(ActiveReservation {
-            engine: Arc::clone(self),
-            dir: dir.to_path_buf(),
-            requestId: requestId.to_owned(),
-            id,
-            token,
-            armed: true,
-        })
+                token,
+                armed: true,
+            }
+        };
+        self.background.notifyChanged();
+        Ok(reservation)
     }
 
     /// 若预留最初未链接父取消令牌，或需要独立取消令牌（例如复用既有任务），按需替换 `activeTasks` 中的令牌。
@@ -1173,9 +1189,16 @@ impl MediaTaskEngine {
 
     fn releaseActive(&self, dir: &Path, requestId: &str, expectedId: u64) {
         let key = (dir.to_path_buf(), requestId.to_owned());
-        let mut guard = self.activeTasks.lock();
-        if guard.get(&key).is_some_and(|t| t.id == expectedId) {
-            guard.remove(&key);
+        let removed = {
+            let mut guard = self.activeTasks.lock();
+            if guard.get(&key).is_some_and(|t| t.id == expectedId) {
+                guard.remove(&key).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.background.notifyChanged();
         }
     }
 
@@ -1202,7 +1225,20 @@ impl MediaTaskEngine {
         reservation.disarm();
         tokio::spawn(async move {
             let _reservationGuard = bgReservation;
-            let bgGuard = engine.background.enter().await;
+            let bgGuard = match engine.background.enter().await {
+                Ok(guard) => Some(guard),
+                Err(err) => {
+                    let _ = engine
+                        .finalizeTaskOutcome(
+                            &directory,
+                            &requestId,
+                            Err(MediaFailure::unavailable(err.message)),
+                            &cancel,
+                        )
+                        .await;
+                    return;
+                }
+            };
             let outcome = engine
                 .runLocalTask(&directory, &project, &requestId, recovery, allowCustom, &cancel)
                 .await;
