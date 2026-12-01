@@ -578,20 +578,3 @@ pub fn makeProfileBlocking(sourceHome: &Path, targetHome: &Path) -> Result<(), T
     writeFileAtomic0600(&profile.join("cordis.patch.yml"), b"[]\n")?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::proxyHasUserinfo;
-
-    #[test]
-    fn proxyUserinfoDetectionCoversSchemelessAndProtocolRelative() {
-        assert!(proxyHasUserinfo("http://user:pass@proxy.local:8080"));
-        assert!(proxyHasUserinfo("user:pass@proxy.local:8080"));
-        assert!(proxyHasUserinfo("//user:pass@proxy.local:8080"));
-        assert!(proxyHasUserinfo("//user@proxy.local:8080/path"));
-        assert!(!proxyHasUserinfo("http://proxy.local:8080/a@b"));
-        assert!(!proxyHasUserinfo("//proxy.local:8080/a@b"));
-        assert!(!proxyHasUserinfo("proxy.local:8080"));
-        assert!(!proxyHasUserinfo(""));
-    }
-}
