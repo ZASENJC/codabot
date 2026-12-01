@@ -1,0 +1,657 @@
+<template>
+  <div class="composerDock">
+    <!-- 模式切换与显式思考强度栏 -->
+    <div class="modeAndThinkingBar">
+      <div class="modeSegmented" role="tablist" aria-label="研讨模式切换">
+        <button
+          type="button"
+          class="modeTabBtn"
+          role="tab"
+          :aria-selected="mode === 'single'"
+          :disabled="streaming"
+          @click="mode = 'single'">
+          单模型对话
+        </button>
+        <button
+          type="button"
+          class="modeTabBtn"
+          role="tab"
+          :aria-selected="mode === 'roundtable'"
+          :disabled="streaming"
+          @click="mode = 'roundtable'">
+          异构圆桌研讨
+        </button>
+      </div>
+
+      <template v-if="mode === 'single'">
+        <selectBox
+          :modelValue="singleModelId"
+          size="small"
+          filterable
+          class="singleModelSelect"
+          placeholder="选择模型"
+          ariaLabel="选择单模型对话模型"
+          :disabled="streaming"
+          @change="selectSingleModel(String($event))">
+          <template #prefix>
+            <modelIcon v-if="singleModelId" :model="singleModelId" :size="14" />
+          </template>
+          <selectOption
+            v-for="m in availableModels"
+            :key="m.id"
+            :label="m.label"
+            :value="m.id" />
+        </selectBox>
+
+        <!-- 透明思考强度胶囊（显式展示当前实际生效档位，绝不隐式隐藏） -->
+        <div class="thinkingPills" role="radiogroup" aria-label="思考强度档位">
+          <span class="thinkingBarLabel">思考强度</span>
+          <button
+            v-for="lvl in activeModelThinkingLevels"
+            :key="lvl"
+            type="button"
+            class="thinkingPill"
+            role="radio"
+            :aria-checked="singleThinkingLevel === lvl"
+            :disabled="streaming"
+            @click="singleThinkingLevel = lvl">
+            {{ thinkingLevelLabels[lvl] }}
+          </button>
+        </div>
+      </template>
+    </div>
+
+    <!-- 圆桌席位配置条 -->
+    <seatConfigBar
+      v-if="mode === 'roundtable'"
+      v-model:seats="roundtableSeats"
+      v-model:moderator="roundtableModerator"
+      v-model:enablePeerReview="enablePeerReview"
+      :disabled="streaming" />
+
+    <!-- 运行中实时插话 / 收束后 @席位提示条 -->
+    <div v-if="streaming" class="steerHintBar" role="status">
+      <span class="pulseDot" aria-hidden="true" />
+      <span class="steerBannerText">
+        {{
+          mode === "roundtable"
+            ? "圆桌运行中：输入框保持开放，发送普通消息即全局插话，或 @席位名 定向插话"
+            : "模型生成中：可随时输入追加指令或点击停止"
+        }}
+      </span>
+      <div v-if="mode === 'roundtable'" class="quickMentionChips">
+        <button
+          v-for="seat in activeMentionSeats"
+          :key="seat.seatId"
+          type="button"
+          class="quickMentionBtn"
+          @click="insertSeatMention(seat.roleName)">
+          @{{ seat.roleName }}
+        </button>
+      </div>
+    </div>
+
+    <div v-else-if="detectedTargetSeat" class="followUpBanner" role="status">
+      <icon-at :size="14" aria-hidden="true" />
+      <span>将仅唤醒「{{ detectedTargetSeat.roleName }}」针对最近圆桌单独续答（不重跑其余席位）</span>
+    </div>
+
+    <!-- 输入主框（带 @席位自动补全浮层） -->
+    <div class="inputShell">
+      <div v-if="mentionMenuOpen && filteredMentionSeats.length" class="mentionAutocomplete" role="listbox" aria-label="选择要 @ 的圆桌席位">
+        <button
+          v-for="(seat, idx) in filteredMentionSeats"
+          :key="seat.seatId"
+          type="button"
+          class="mentionCandidate"
+          :class="{ active: idx === mentionHighlightIndex }"
+          role="option"
+          :aria-selected="idx === mentionHighlightIndex"
+          @mousedown.prevent="applyMentionCandidate(seat.roleName)">
+          <span class="mentionRole">@{{ seat.roleName }}</span>
+          <span class="mentionModel">{{ displayModelId(seat.modelId) }}</span>
+        </button>
+      </div>
+
+      <textarea
+        ref="textareaRef"
+        v-model="draft"
+        class="composerTextarea"
+        rows="2"
+        :placeholder="inputPlaceholder"
+        aria-label="学术研讨消息输入框"
+        @input="onTextInput"
+        @keydown="onTextareaKeydown" />
+
+      <div class="composerBottomActions">
+        <span class="pinnedNotice" :class="{ hasPinned: pinnedCount > 0 }">
+          {{ pinnedCount > 0 ? `已附带 ${pinnedCount} 份固定参考上下文` : "可在左栏勾选固定文献或知识卡作为上下文" }}
+        </span>
+
+        <div class="sendButtons">
+          <actionButton
+            v-if="streaming"
+            variant="danger"
+            size="medium"
+            compactTouch
+            aria-label="停止生成"
+            @click="emit('stop')">
+            <icon-player-stop-filled :size="14" aria-hidden="true" />
+            <span>停止</span>
+          </actionButton>
+
+          <actionButton
+            variant="primary"
+            size="medium"
+            compactTouch
+            :disabled="!canSend"
+            @click="submit">
+            <icon-arrow-up :size="15" aria-hidden="true" />
+            <span>{{ streaming ? "发送插话" : detectedTargetSeat ? "定向续答" : mode === "roundtable" ? "发起圆桌" : "发送" }}</span>
+          </actionButton>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
+import { IconArrowUp, IconAt, IconPlayerStopFilled } from "@tabler/icons-vue";
+import { displayModelId } from "@coda/contracts/customModel";
+import { modelIcon } from "@coda/model-icons";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
+import { useScienceHost } from "../../host";
+import {
+  pickDistinctModelsForPreset,
+  resolveActiveThinkingLevel,
+  resolveModelThinkingLevels,
+  roundtablePresets,
+  thinkingLevelLabels,
+} from "../../presets";
+import seatConfigBar from "./seatConfigBar.vue";
+
+const {
+  availableModels,
+  defaultModelId,
+  defaultThinkingLevel,
+  components: { actionButton, selectBox, selectOption },
+} = useScienceHost();
+
+const props = defineProps<{
+  streaming: boolean;
+  pinnedCount: number;
+  lastRoundtableSeats?: readonly { seatId: string; roleName: string; modelId: string }[];
+  canFollowUpLastRound?: boolean;
+}>();
+
+const emit = defineEmits<{
+  sendSingle: [payload: { prompt: string; modelId: string; thinkingLevel: ThinkingLevel }];
+  sendRoundtable: [payload: {
+    prompt: string;
+    seats: RoundtableSeatConfig[];
+    moderator: RoundtableModeratorConfig;
+    enablePeerReview: boolean;
+  }];
+  steer: [payload: { content: string; targetSeatId?: string; targetSeatName?: string }];
+  followUp: [payload: { prompt: string; targetSeatId: string; targetSeatName: string }];
+  stop: [];
+}>();
+
+const mode = ref<"single" | "roundtable">("single");
+const draft = ref("");
+const textareaRef = ref<HTMLTextAreaElement>();
+
+const singleModelId = ref("");
+const singleThinkingLevel = ref<ThinkingLevel>("medium");
+
+const initialPreset = pickDistinctModelsForPreset(
+  roundtablePresets[0]!,
+  availableModels.value,
+  defaultModelId.value,
+  defaultThinkingLevel.value,
+);
+const roundtableSeats = ref<RoundtableSeatConfig[]>(initialPreset.seats);
+const roundtableModerator = ref<RoundtableModeratorConfig>(initialPreset.moderator);
+const enablePeerReview = ref<boolean>(initialPreset.enablePeerReview);
+
+const mentionMenuOpen = ref(false);
+const mentionQuery = ref("");
+const mentionHighlightIndex = ref(0);
+
+const selectedSingleModel = computed(() => availableModels.value.find(item => item.id === singleModelId.value));
+const activeModelThinkingLevels = computed(() => resolveModelThinkingLevels(selectedSingleModel.value));
+
+watch(
+  [availableModels, defaultModelId, defaultThinkingLevel],
+  ([models, defId, defThinking]) => {
+    if (!singleModelId.value || (models.length && !models.some(m => m.id === singleModelId.value))) {
+      const nextId = (defId && models.some(m => m.id === defId) ? defId : models[0]?.id) ?? "";
+      singleModelId.value = nextId;
+    }
+    singleThinkingLevel.value = resolveActiveThinkingLevel(selectedSingleModel.value, singleThinkingLevel.value, defThinking);
+
+    if (models.length && roundtableSeats.value.every(s => !s.modelId || !models.some(m => m.id === s.modelId))) {
+      const nextPreset = pickDistinctModelsForPreset(roundtablePresets[0]!, models, defId, defThinking);
+      roundtableSeats.value = nextPreset.seats;
+      roundtableModerator.value = nextPreset.moderator;
+    }
+  },
+  { immediate: true },
+);
+
+function selectSingleModel(modelId: string) {
+  singleModelId.value = modelId;
+  singleThinkingLevel.value = resolveActiveThinkingLevel(
+    availableModels.value.find(m => m.id === modelId),
+    singleThinkingLevel.value,
+    defaultThinkingLevel.value,
+  );
+}
+
+const activeMentionSeats = computed(() => {
+  if (props.lastRoundtableSeats?.length && (props.streaming || props.canFollowUpLastRound)) {
+    return props.lastRoundtableSeats;
+  }
+  return roundtableSeats.value;
+});
+
+const filteredMentionSeats = computed(() => {
+  const q = mentionQuery.value.trim().toLowerCase();
+  return activeMentionSeats.value.filter(seat => !q || seat.roleName.toLowerCase().includes(q));
+});
+
+const detectedTargetSeat = computed(() => {
+  if (props.streaming || !props.canFollowUpLastRound || !props.lastRoundtableSeats?.length) return null;
+  const match = /^[@＠](\S+)/.exec(draft.value.trimStart());
+  if (!match) return null;
+  const name = match[1]!;
+  return props.lastRoundtableSeats.find(s => s.roleName === name) ?? null;
+});
+
+const inputPlaceholder = computed(() => {
+  if (props.streaming) {
+    return mode.value === "roundtable"
+      ? "输入追加条件（全局插话），或 @席位名 定向插话… (Enter 发送)"
+      : "输入追加说明… (Enter 发送)";
+  }
+  if (mode.value === "roundtable") {
+    return "输入研究问题发起 2–4 席位异构圆桌；收束后可输入 @席位名 定向追问… (Enter 发送，Shift+Enter 换行)";
+  }
+  return "输入学术问题、文献研读或绘图分析需求… (Enter 发送，Shift+Enter 换行)";
+});
+
+const canSend = computed(() => {
+  const text = draft.value.trim();
+  if (!text) return false;
+  if (props.streaming) return true;
+  if (detectedTargetSeat.value) return true;
+  if (mode.value === "single") return Boolean(singleModelId.value);
+  return roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
+});
+
+function detectInlineTargetSeat(text: string) {
+  const match = /^[@＠](\S+)/.exec(text.trimStart());
+  if (!match) return undefined;
+  const name = match[1]!;
+  return activeMentionSeats.value.find(s => s.roleName === name);
+}
+
+function updateMentionState() {
+  const el = textareaRef.value;
+  if (!el) {
+    mentionMenuOpen.value = false;
+    return;
+  }
+  const cursor = el.selectionStart ?? draft.value.length;
+  const before = draft.value.slice(0, cursor);
+  const match = /(?:^|\s)[@＠]([^\s@＠]*)$/.exec(before);
+  if (match && (mode.value === "roundtable" || props.canFollowUpLastRound)) {
+    mentionQuery.value = match[1] ?? "";
+    mentionMenuOpen.value = true;
+    mentionHighlightIndex.value = 0;
+  } else {
+    mentionMenuOpen.value = false;
+  }
+}
+
+function onTextInput() {
+  updateMentionState();
+}
+
+function applyMentionCandidate(roleName: string) {
+  const el = textareaRef.value;
+  const cursor = el?.selectionStart ?? draft.value.length;
+  const before = draft.value.slice(0, cursor);
+  const after = draft.value.slice(cursor);
+  const replaced = before.replace(/([@＠])([^\s@＠]*)$/, `@${roleName} `);
+  draft.value = `${replaced}${after}`;
+  mentionMenuOpen.value = false;
+  void nextTick(() => {
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(replaced.length, replaced.length);
+  });
+}
+
+function insertSeatMention(roleName: string) {
+  const prefix = `@${roleName} `;
+  const cleaned = draft.value.replace(/^[@＠]\S*\s*/, "");
+  draft.value = `${prefix}${cleaned}`;
+  mentionMenuOpen.value = false;
+  void nextTick(() => textareaRef.value?.focus());
+}
+
+function onTextareaKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (mentionMenuOpen.value && filteredMentionSeats.value.length) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      mentionHighlightIndex.value = (mentionHighlightIndex.value + 1) % filteredMentionSeats.value.length;
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      mentionHighlightIndex.value = (mentionHighlightIndex.value - 1 + filteredMentionSeats.value.length) % filteredMentionSeats.value.length;
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      const picked = filteredMentionSeats.value[mentionHighlightIndex.value];
+      if (picked) applyMentionCandidate(picked.roleName);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      mentionMenuOpen.value = false;
+      return;
+    }
+  }
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    submit();
+  }
+}
+
+function submit() {
+  if (!canSend.value) return;
+  const prompt = draft.value.trim();
+  draft.value = "";
+  mentionMenuOpen.value = false;
+
+  if (props.streaming) {
+    const target = detectInlineTargetSeat(prompt);
+    emit("steer", {
+      content: prompt,
+      targetSeatId: target?.seatId,
+      targetSeatName: target?.roleName,
+    });
+    return;
+  }
+
+  if (detectedTargetSeat.value) {
+    const target = detectedTargetSeat.value;
+    const stripped = prompt.replace(/^[@＠]\S+\s*/, "").trim() || prompt;
+    emit("followUp", {
+      prompt: stripped,
+      targetSeatId: target.seatId,
+      targetSeatName: target.roleName,
+    });
+    return;
+  }
+
+  if (mode.value === "single") {
+    emit("sendSingle", {
+      prompt,
+      modelId: singleModelId.value,
+      thinkingLevel: singleThinkingLevel.value,
+    });
+    return;
+  }
+
+  emit("sendRoundtable", {
+    prompt,
+    seats: roundtableSeats.value.map(item => ({ ...item, roleName: item.roleName.trim() || item.seatId })),
+    moderator: { ...roundtableModerator.value },
+    enablePeerReview: enablePeerReview.value,
+  });
+}
+
+defineExpose({
+  fillSeatMention: insertSeatMention,
+  focus: () => textareaRef.value?.focus(),
+});
+</script>
+
+<style scoped lang="scss">
+.composerDock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  flex-shrink: 0;
+  padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace12);
+  border-top: 1px solid var(--uiBorderDefault);
+  background: var(--uiBgCanvas);
+
+  .modeAndThinkingBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+
+    .modeSegmented {
+      display: inline-flex;
+      gap: var(--uiSpace2);
+      padding: var(--uiSpace2);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+
+      .modeTabBtn {
+        height: 26px;
+        padding: 0 var(--uiSpace12);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+        font-weight: 500;
+        cursor: pointer;
+
+        &:disabled { opacity: 0.4; cursor: not-allowed; }
+        &[aria-selected="true"] {
+          background: var(--uiBgElevated);
+          box-shadow: var(--uiShadowFloat);
+          color: var(--uiTextPrimary);
+        }
+      }
+    }
+
+    .singleModelSelect {
+      width: 210px;
+    }
+
+    .thinkingPills {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace4);
+
+      .thinkingBarLabel {
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        margin-right: var(--uiSpace2);
+      }
+
+      .thinkingPill {
+        height: 24px;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        cursor: pointer;
+
+        &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &[aria-checked="true"] {
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-weight: 600;
+        }
+        &:disabled { opacity: 0.4; cursor: not-allowed; }
+      }
+    }
+  }
+
+  .steerHintBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace6) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiInfoTint);
+    color: var(--uiInfoText);
+    font-size: var(--uiFontLabel);
+
+    .pulseDot {
+      width: 7px;
+      height: 7px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiInfoIcon);
+    }
+
+    .steerBannerText {
+      flex: 1 1 200px;
+    }
+
+    .quickMentionChips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--uiSpace4);
+
+      .quickMentionBtn {
+        height: 22px;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBgElevated);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontCaption);
+        font-weight: 600;
+        cursor: pointer;
+        &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
+      }
+    }
+  }
+
+  .followUpBanner {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace4) var(--uiSpace12);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+    font-size: var(--uiFontLabel);
+  }
+
+  .inputShell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillDefault);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+    &:focus-within {
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiShadowNode);
+    }
+
+    .mentionAutocomplete {
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + var(--uiSpace6));
+      z-index: var(--uiZPopover);
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      min-width: 220px;
+      max-width: 320px;
+      padding: var(--uiSpace6);
+      border-radius: var(--uiRadiusLg);
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiShadowMenu);
+
+      .mentionCandidate {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--uiSpace8);
+        height: 32px;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusMd);
+        background: transparent;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
+        cursor: pointer;
+
+        &.active,
+        &:hover { background: var(--uiFillDefault); }
+
+        .mentionRole { font-weight: 600; color: var(--uiBrandText); }
+        .mentionModel { color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
+      }
+    }
+
+    .composerTextarea {
+      width: 100%;
+      min-height: 48px;
+      max-height: 200px;
+      padding: 0;
+      border: 0;
+      outline: none;
+      resize: vertical;
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font-family: inherit;
+      font-size: var(--uiFontBody);
+      line-height: var(--uiLineBody);
+      caret-color: var(--uiBrand);
+
+      &::placeholder { color: var(--uiTextTertiary); }
+    }
+
+    .composerBottomActions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--uiSpace8);
+
+      .pinnedNotice {
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+
+        &.hasPinned {
+          color: var(--uiBrandText);
+          font-weight: 500;
+        }
+      }
+
+      .sendButtons {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+      }
+    }
+  }
+}
+</style>

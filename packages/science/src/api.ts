@@ -1,0 +1,696 @@
+import axios from "axios";
+import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import type { DiffLine, LiteratureSource } from "./presets";
+
+const scienceHeaders = { "x-coda-workspace": "1" } as const;
+
+export type ApiEnvelope<T> = {
+  code: number;
+  data: T;
+  message: string;
+};
+
+export type PaperParseStatus = "ready" | "ocrRunning" | "metadataOnly";
+
+export type ScienceProjectSummary = {
+  directory: string;
+  title: string;
+  name?: string;
+  projectId?: string;
+  topicSeed?: string;
+  literatureCount: number;
+  knowledgeCount: number;
+  figureCount: number;
+  manuscriptCount?: number;
+  updatedAt: number | string;
+  missing?: boolean;
+};
+
+export type CreateScienceProjectRequest = {
+  directory: string;
+  parentDirectory?: string;
+  title: string;
+  topicSeed?: string;
+};
+
+export type SciencePaperOcrProgress = {
+  currentPage: number;
+  totalPages: number;
+  status: "running" | "completed" | "failed" | "cancelled";
+  error?: string;
+};
+
+export type SciencePaper = {
+  slug: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  pmcid?: string;
+  openAlexId?: string;
+  sourceType: LiteratureSource | "zotero" | "localPdf" | "manual";
+  abstractText?: string;
+  parseStatus: PaperParseStatus;
+  hasPdf: boolean;
+  pdfHash?: string;
+  pageCount?: number;
+  ocrProgress?: SciencePaperOcrProgress;
+  addedAt?: string;
+};
+
+export type RoundtableSeatMeta = {
+  seatId?: string;
+  roleName: string;
+  modelId: string;
+  thinkingLevel?: ThinkingLevel;
+};
+
+export type ScienceMarkdownItem = {
+  path: string;
+  slug: string;
+  title: string;
+  kind: "knowledge" | "manuscript";
+  updatedAt?: number | string;
+  createdAt?: string;
+  citedPapers?: string[];
+  sourceSessionId?: string;
+  sourceEntryId?: string;
+  seats?: RoundtableSeatMeta[];
+  voteSummary?: string;
+};
+
+export type FigureIntegrityDetail = {
+  path: string;
+  expectedSha256: string;
+  actualSha256?: string;
+  status: "verified" | "modified" | "missing";
+  bytes?: number;
+};
+
+export type FigureIntegrityStatus = {
+  status: "verified" | "modified" | "missing";
+  checkedAt?: string;
+  details?: FigureIntegrityDetail[];
+};
+
+export type ScienceFigureSummary = {
+  figId: string;
+  title: string;
+  currentVersion: string;
+  versionCount: number;
+  integrityStatus: "verified" | "modified" | "missing";
+  updatedAt?: string;
+};
+
+export type FigureVersionRecord = {
+  version: string;
+  createdAt: string;
+  summary?: string;
+  sessionId?: string;
+  entryId?: string;
+  interpreter?: string;
+  packages?: Record<string, string> | string[];
+  scriptPath?: string;
+  scriptLanguage?: string;
+  scriptContent?: string;
+  svgFile?: string;
+  previewFile?: string;
+  pdfFile?: string;
+  integrity?: FigureIntegrityStatus;
+  inputs?: Array<{ path: string; sha256: string; bytes?: number }>;
+};
+
+export type FigureDetail = {
+  figId: string;
+  title: string;
+  currentVersion: string;
+  versions: FigureVersionRecord[];
+  integrity: FigureIntegrityStatus;
+  baseVersion?: string;
+  targetVersion?: string;
+  scriptDiff?: DiffLine[];
+  scriptContent?: string;
+};
+
+export type ScienceWorkspaceTree = {
+  directory: string;
+  title: string;
+  literature: SciencePaper[];
+  knowledge: ScienceMarkdownItem[];
+  figures: ScienceFigureSummary[];
+  manuscripts: ScienceMarkdownItem[];
+};
+
+export type ZoteroStatus = {
+  detected: boolean;
+  dataDir?: string;
+  localApiAvailable?: boolean;
+  collectionCount?: number;
+  itemCount?: number;
+  message?: string;
+};
+
+export type ZoteroCollection = {
+  key: string;
+  name: string;
+  parentKey?: string | null;
+  itemCount?: number;
+};
+
+export type ZoteroItem = {
+  key: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  itemType?: string;
+  hasPdf: boolean;
+  pdfPath?: string;
+  pdfName?: string;
+  abstractText?: string;
+  tags?: string[];
+};
+
+export type PublicLiteratureItem = {
+  id: string;
+  source: LiteratureSource;
+  title: string;
+  authors: string[];
+  year?: number;
+  publishedAt?: string;
+  venue?: string;
+  category?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  pmcid?: string;
+  openAlexId?: string;
+  citedByCount?: number;
+  abstractText?: string;
+  isOpenAccess?: boolean;
+  oaUrl?: string;
+  landingUrl?: string;
+};
+
+export type LiteratureFeedRequest = {
+  source: LiteratureSource;
+  category?: string;
+  journal?: string;
+  query?: string;
+  cursor?: string;
+  limit?: number;
+  directory?: string;
+};
+
+export type LiteratureFeedResponse = {
+  items: PublicLiteratureItem[];
+  nextCursor?: string;
+  total?: number;
+};
+
+export type LiteratureSearchRequest = {
+  sources: LiteratureSource[];
+  query: string;
+  category?: string;
+  yearFrom?: number;
+  yearTo?: number;
+  limit?: number;
+  openAccessOnly?: boolean;
+};
+
+export type ImportLiteratureRequest = {
+  directory: string;
+  source: "public" | "zotero" | "localPdf";
+  item?: PublicLiteratureItem;
+  zoteroKey?: string;
+  zoteroDataDir?: string;
+  localPdfPath?: string;
+  runOcr?: boolean;
+  visionModelId?: string;
+};
+
+export type TopicRadarConfig = {
+  directory: string;
+  keywords: string[];
+  sources: LiteratureSource[];
+  categories: string[];
+  lastCheckedAt?: string;
+};
+
+export type PinnedReference = {
+  kind: "paper" | "knowledge" | "manuscript";
+  id: string;
+  title: string;
+  path?: string;
+  slug?: string;
+};
+
+export type RoundtableSeatConfig = {
+  seatId: string;
+  roleName: string;
+  modelId: string;
+  thinkingLevel: ThinkingLevel;
+};
+
+export type RoundtableModeratorConfig = {
+  modelId: string;
+  thinkingLevel: ThinkingLevel;
+};
+
+export type RoundtableVote = "approve" | "reserve" | "reject";
+
+export type RoundtableSeatState = {
+  seatId: string;
+  roleName: string;
+  modelId: string;
+  modelLabel?: string;
+  thinkingLevel: ThinkingLevel;
+  status: "pending" | "thinking" | "streaming" | "done" | "error" | "cancelled";
+  thinking: string;
+  thinkingDuration?: number;
+  thinkingCollapsed?: boolean;
+  content: string;
+  error?: string;
+  reviewTargetLabel?: string;
+  reviewThinking?: string;
+  reviewContent?: string;
+  vote?: RoundtableVote;
+  voteReason?: string;
+};
+
+export type RoundtableModeratorState = {
+  modelId: string;
+  modelLabel?: string;
+  thinkingLevel: ThinkingLevel;
+  status: "pending" | "thinking" | "streaming" | "done" | "error" | "cancelled";
+  thinking: string;
+  thinkingCollapsed?: boolean;
+  content: string;
+  consensus?: string[];
+  divergences?: Array<{ topic: string; positions: string[]; assessment?: string }>;
+  openQuestions?: string[];
+  error?: string;
+};
+
+export type RoundtableSteerItem = {
+  id: string;
+  content: string;
+  targetSeatId?: string;
+  targetSeatName?: string;
+  createdAt: string;
+};
+
+export type RoundtableFollowUpItem = {
+  id: string;
+  prompt: string;
+  targetSeatId: string;
+  targetSeatName: string;
+  modelId: string;
+  thinkingLevel: ThinkingLevel;
+  status: "streaming" | "done" | "error" | "cancelled";
+  thinking: string;
+  thinkingCollapsed?: boolean;
+  content: string;
+  error?: string;
+  createdAt: string;
+};
+
+export type RoundtableTurnData = {
+  roundId: string;
+  entryId?: string;
+  status: "blind" | "review" | "synthesis" | "done" | "cancelled" | "error";
+  enablePeerReview: boolean;
+  seats: RoundtableSeatState[];
+  moderator: RoundtableModeratorState;
+  steers: RoundtableSteerItem[];
+  followUps: RoundtableFollowUpItem[];
+  error?: string;
+};
+
+export type ScienceToolCall = {
+  id: string;
+  name: string;
+  status: "running" | "success" | "error" | "interrupted";
+  args?: unknown;
+  result?: unknown;
+};
+
+export type ScienceChatMessage = {
+  id: string;
+  entryId?: string;
+  role: "user" | "assistant" | "roundtable";
+  content: string;
+  thinking?: string;
+  thinkingDuration?: number;
+  thinkingCollapsed?: boolean;
+  tools?: ScienceToolCall[];
+  modelId?: string;
+  modelLabel?: string;
+  thinkingLevel?: ThinkingLevel;
+  pinnedRefs?: PinnedReference[];
+  roundtable?: RoundtableTurnData;
+  streaming?: boolean;
+  cancelled?: boolean;
+  error?: string;
+  createdAt: string;
+};
+
+export type ScienceSessionSummary = {
+  sessionId: string;
+  title: string;
+  mode?: "single" | "roundtable";
+  updatedAt: string | number;
+  messageCount?: number;
+};
+
+export type ScienceChatStreamEvent =
+  | { type: "session"; sessionId: string }
+  | { type: "entry"; entryId: string; role?: string }
+  | { type: "thinking"; delta?: string; content?: string; done?: boolean }
+  | { type: "text"; delta?: string; content?: string; done?: boolean }
+  | { type: "tool"; tool: ScienceToolCall }
+  | { type: "error"; message: string; code?: string }
+  | { type: "done"; cancelled?: boolean; entryId?: string };
+
+export type RoundtableStreamEvent =
+  | { type: "session"; sessionId: string }
+  | { type: "roundStarted"; roundId: string; entryId?: string }
+  | { type: "stageChanged"; stage: "blind" | "review" | "synthesis" }
+  | { type: "seatThinking"; seatId: string; delta?: string; content?: string; stage?: "blind" | "review"; done?: boolean }
+  | { type: "seatText"; seatId: string; delta?: string; content?: string; stage?: "blind" | "review"; targetLabel?: string; done?: boolean }
+  | { type: "seatVote"; seatId: string; vote: RoundtableVote; reason?: string }
+  | { type: "seatStatus"; seatId: string; status: RoundtableSeatState["status"]; error?: string }
+  | { type: "moderatorThinking"; delta?: string; content?: string; done?: boolean }
+  | { type: "moderatorText"; delta?: string; content?: string; done?: boolean }
+  | { type: "moderatorStructured"; consensus?: string[]; divergences?: Array<{ topic: string; positions: string[]; assessment?: string }>; openQuestions?: string[] }
+  | { type: "steerAccepted"; id: string; content: string; targetSeatId?: string; targetSeatName?: string; createdAt?: string }
+  | { type: "followUpThinking"; followUpId?: string; seatId: string; delta?: string; content?: string }
+  | { type: "followUpText"; followUpId?: string; seatId: string; delta?: string; content?: string }
+  | { type: "error"; message: string; code?: string }
+  | { type: "done"; cancelled?: boolean; entryId?: string };
+
+export type OcrStreamEvent =
+  | { type: "progress"; currentPage: number; totalPages: number; status?: SciencePaperOcrProgress["status"] }
+  | { type: "pageDone"; page: number; totalPages: number; markdownSnippet?: string }
+  | { type: "error"; message: string }
+  | { type: "done"; cancelled?: boolean; fulltext?: string };
+
+export type SaveKnowledgeCardRequest = {
+  directory: string;
+  title: string;
+  slug?: string;
+  content: string;
+  sessionId?: string;
+  entryId?: string;
+  seats?: RoundtableSeatMeta[];
+  voteSummary?: string;
+  paperSlugs?: string[];
+};
+
+export function scienceErrorMessage(error: unknown, fallback: string): string {
+  if (axios.isAxiosError<{ message?: string }>(error)) {
+    return error.response?.data?.message || error.message || fallback;
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+function unwrapEnvelope<T>(payload: ApiEnvelope<T> | T): T {
+  if (payload && typeof payload === "object" && "code" in payload && "data" in payload) {
+    const envelope = payload as ApiEnvelope<T>;
+    if (envelope.code !== 200) {
+      throw new Error(envelope.message || `请求失败（${envelope.code}）`);
+    }
+    return envelope.data;
+  }
+  return payload as T;
+}
+
+async function scienceGet<T>(url: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  const { data } = await axios.get<ApiEnvelope<T>>(url, {
+    params,
+    headers: scienceHeaders,
+    signal,
+  });
+  return unwrapEnvelope(data);
+}
+
+async function sciencePost<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const { data } = await axios.post<ApiEnvelope<T>>(url, body ?? {}, {
+    headers: scienceHeaders,
+    signal,
+  });
+  return unwrapEnvelope(data);
+}
+
+// 兼容 application/x-ndjson 与 text/event-stream (SSE) 的流式读取器。
+export async function* readScienceStream<T extends { type: string; message?: string }>(
+  url: string,
+  body: unknown,
+  signal: AbortSignal,
+): AsyncGenerator<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      ...scienceHeaders,
+      "Content-Type": "application/json",
+      Accept: "application/x-ndjson, text/event-stream, application/json",
+    },
+    body: JSON.stringify(body ?? {}),
+    signal,
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => null) as { message?: string } | null;
+    throw new Error(errorBody?.message || `请求失败（${response.status}）`);
+  }
+
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("application/json")) {
+    const json = await response.json() as ApiEnvelope<T> | T;
+    yield unwrapEnvelope(json);
+    return;
+  }
+
+  if (!response.body) {
+    throw new Error("未收到流式响应");
+  }
+
+  const isSse = contentType.includes("text/event-stream");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let sseEventName = "";
+  let sseDataLines: string[] = [];
+
+  const parseJsonEvent = (raw: string): T | null => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "[DONE]") return null;
+    const parsed = JSON.parse(trimmed) as T;
+    if (parsed.type === "error") {
+      throw new Error(parsed.message || "流式处理失败");
+    }
+    return parsed;
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      buffer += value ?? "";
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+
+      if (isSse) {
+        for (const line of lines) {
+          if (line === "") {
+            if (sseDataLines.length) {
+              const rawPayload = sseDataLines.join("\n");
+              sseDataLines = [];
+              const parsed = parseJsonEvent(rawPayload);
+              if (parsed) {
+                if (!parsed.type && sseEventName) {
+                  (parsed as { type: string }).type = sseEventName;
+                }
+                yield parsed;
+                if (parsed.type === "done") return;
+              }
+            }
+            sseEventName = "";
+            continue;
+          }
+          if (line.startsWith(":")) continue;
+          if (line.startsWith("event:")) {
+            sseEventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            sseDataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (done) {
+          if (buffer.startsWith("data:")) sseDataLines.push(buffer.slice(5).trimStart());
+          if (sseDataLines.length) {
+            const parsed = parseJsonEvent(sseDataLines.join("\n"));
+            if (parsed) yield parsed;
+          }
+          return;
+        }
+      } else {
+        if (done && buffer.trim()) {
+          lines.push(buffer);
+          buffer = "";
+        }
+        for (const line of lines) {
+          const parsed = parseJsonEvent(line);
+          if (!parsed) continue;
+          yield parsed;
+          if (parsed.type === "done") return;
+        }
+        if (done) return;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export const scienceApi = {
+  // 工程列表与工作区初始化
+  listProjects: (signal?: AbortSignal) =>
+    scienceGet<ScienceProjectSummary[]>("/api/science/projects", undefined, signal),
+  createProject: (payload: CreateScienceProjectRequest, signal?: AbortSignal) =>
+    sciencePost<ScienceProjectSummary>("/api/science/projects/create", payload, signal),
+  openProject: (directory: string, signal?: AbortSignal) =>
+    sciencePost<ScienceProjectSummary>("/api/science/projects/open", { directory }, signal),
+  removeProject: (directory: string, signal?: AbortSignal) =>
+    sciencePost<{ removed: boolean }>("/api/science/projects/remove", { directory }, signal),
+  getWorkspaceTree: (directory: string, signal?: AbortSignal) =>
+    scienceGet<ScienceWorkspaceTree>("/api/science/workspace/tree", { directory }, signal),
+
+  // Zotero 只读桥接
+  getZoteroStatus: (dataDir?: string, signal?: AbortSignal) =>
+    scienceGet<ZoteroStatus>("/api/science/zotero/status", dataDir ? { dataDir } : undefined, signal),
+  getZoteroCollections: (dataDir?: string, signal?: AbortSignal) =>
+    scienceGet<ZoteroCollection[]>("/api/science/zotero/collections", dataDir ? { dataDir } : undefined, signal),
+  getZoteroItems: (params: { dataDir?: string; collectionKey?: string; query?: string }, signal?: AbortSignal) =>
+    scienceGet<ZoteroItem[]>("/api/science/zotero/items", params, signal),
+  syncZoteroItems: (
+    payload: { directory: string; dataDir?: string; itemKeys: string[]; runOcr?: boolean; visionModelId?: string },
+    signal?: AbortSignal,
+  ) => sciencePost<{ imported: SciencePaper[]; skipped?: number }>("/api/science/zotero/sync", payload, signal),
+
+  // 公开文献检索、订阅收件箱、雪球与入库 OCR
+  fetchFeed: (payload: LiteratureFeedRequest, signal?: AbortSignal) =>
+    sciencePost<LiteratureFeedResponse>("/api/science/literature/feed", payload, signal),
+  searchLiterature: (payload: LiteratureSearchRequest, signal?: AbortSignal) =>
+    sciencePost<{ items: PublicLiteratureItem[] }>("/api/science/literature/search", payload, signal),
+  snowballLiterature: (
+    payload: { directory?: string; paperSlug?: string; doi?: string; openAlexId?: string; direction: "citedBy" | "references" },
+    signal?: AbortSignal,
+  ) => sciencePost<{ items: PublicLiteratureItem[] }>("/api/science/literature/snowball", payload, signal),
+  importLiterature: (payload: ImportLiteratureRequest, signal?: AbortSignal) =>
+    sciencePost<{ paper: SciencePaper; jobId?: string }>("/api/science/literature/import", payload, signal),
+  getPaperDetail: (directory: string, slug: string, signal?: AbortSignal) =>
+    scienceGet<{ paper: SciencePaper; fulltext?: string; hasPdf: boolean }>("/api/science/literature/paper", { directory, slug }, signal),
+  paperPdfUrl: (directory: string, slug: string, page?: number) => {
+    const base = `/api/science/literature/pdf?directory=${encodeURIComponent(directory)}&slug=${encodeURIComponent(slug)}`;
+    return page && page > 0 ? `${base}#page=${page}` : base;
+  },
+  streamPaperOcr: (
+    payload: { directory: string; slug: string; visionModelId: string; startPage?: number; endPage?: number },
+    signal: AbortSignal,
+  ) => readScienceStream<OcrStreamEvent>("/api/science/literature/ocr", payload, signal),
+  cancelPaperOcr: (directory: string, slug: string) =>
+    sciencePost<{ cancelled: boolean }>("/api/science/literature/ocr/cancel", { directory, slug }),
+
+  // 课题文献雷达
+  getRadarConfig: (directory: string, signal?: AbortSignal) =>
+    scienceGet<TopicRadarConfig>("/api/science/radar/config", { directory }, signal),
+  saveRadarConfig: (payload: TopicRadarConfig, signal?: AbortSignal) =>
+    sciencePost<TopicRadarConfig>("/api/science/radar/config", payload, signal),
+  refreshRadar: (directory: string, signal?: AbortSignal) =>
+    sciencePost<{ items: PublicLiteratureItem[]; newCount: number }>("/api/science/literature/radar/refresh", { directory }, signal),
+
+  // 知识卡与文稿
+  readKnowledge: (directory: string, path: string, signal?: AbortSignal) =>
+    scienceGet<{ path: string; content: string; revision?: string }>("/api/science/knowledge/read", { directory, path }, signal),
+  saveKnowledge: (payload: { directory: string; path: string; content: string; expectedRevision?: string }, signal?: AbortSignal) =>
+    sciencePost<{ path: string; revision?: string }>("/api/science/knowledge/save", payload, signal),
+  saveKnowledgeCard: (payload: SaveKnowledgeCardRequest, signal?: AbortSignal) =>
+    sciencePost<{ item: ScienceMarkdownItem; path: string }>("/api/science/knowledge/saveCard", payload, signal),
+
+  // 会话、单模型对话与异构圆桌
+  listSessions: (directory: string, signal?: AbortSignal) =>
+    scienceGet<ScienceSessionSummary[]>("/api/science/sessions", { directory }, signal),
+  createSession: (payload: { directory: string; title?: string; mode?: "single" | "roundtable" }, signal?: AbortSignal) =>
+    sciencePost<ScienceSessionSummary>("/api/science/sessions/create", payload, signal),
+  getSessionHistory: (directory: string, sessionId: string, signal?: AbortSignal) =>
+    scienceGet<{ session: ScienceSessionSummary; messages: ScienceChatMessage[] }>("/api/science/sessions/history", { directory, sessionId }, signal),
+  streamChat: (
+    payload: {
+      directory: string;
+      sessionId: string;
+      prompt: string;
+      modelId: string;
+      thinkingLevel: ThinkingLevel;
+      pinnedRefs: PinnedReference[];
+    },
+    signal: AbortSignal,
+  ) => readScienceStream<ScienceChatStreamEvent>("/api/science/chat/stream", payload, signal),
+  stopChat: (directory: string, sessionId: string) =>
+    sciencePost<{ stopped: boolean }>("/api/science/chat/stop", { directory, sessionId }),
+  streamRoundtable: (
+    payload: {
+      directory: string;
+      sessionId: string;
+      prompt: string;
+      seats: RoundtableSeatConfig[];
+      moderator: RoundtableModeratorConfig;
+      enablePeerReview: boolean;
+      pinnedRefs: PinnedReference[];
+    },
+    signal: AbortSignal,
+  ) => readScienceStream<RoundtableStreamEvent>("/api/science/roundtable/start", payload, signal),
+  steerRoundtable: (
+    payload: {
+      directory: string;
+      sessionId: string;
+      roundId?: string;
+      content: string;
+      targetSeatId?: string;
+      targetSeatName?: string;
+    },
+    signal?: AbortSignal,
+  ) => sciencePost<{ accepted: boolean; id?: string }>("/api/science/roundtable/steer", payload, signal),
+  streamRoundtableFollowUp: (
+    payload: {
+      directory: string;
+      sessionId: string;
+      roundId: string;
+      targetSeatId: string;
+      targetSeatName: string;
+      prompt: string;
+      pinnedRefs: PinnedReference[];
+    },
+    signal: AbortSignal,
+  ) => readScienceStream<RoundtableStreamEvent>("/api/science/roundtable/followUp", payload, signal),
+  stopRoundtable: (directory: string, sessionId: string, roundId?: string) =>
+    sciencePost<{ stopped: boolean }>("/api/science/roundtable/stop", { directory, sessionId, roundId }),
+
+  // 科研绘图版本留痕
+  getFigureDetail: (
+    directory: string,
+    figId: string,
+    options?: { baseVersion?: string; targetVersion?: string },
+    signal?: AbortSignal,
+  ) => scienceGet<FigureDetail>("/api/science/figures/detail", { directory, figId, ...options }, signal),
+  figureAssetUrl: (directory: string, figId: string, version: string, file: string) =>
+    `/api/science/figures/asset?directory=${encodeURIComponent(directory)}&figId=${encodeURIComponent(figId)}&version=${encodeURIComponent(version)}&file=${encodeURIComponent(file)}`,
+  activateFigureVersion: (directory: string, figId: string, version: string, signal?: AbortSignal) =>
+    sciencePost<{ currentVersion: string }>("/api/science/figures/activate", { directory, figId, version }, signal),
+  rerunFigureVersion: (directory: string, figId: string, baseVersion: string, notes?: string, signal?: AbortSignal) =>
+    sciencePost<{ version: FigureVersionRecord; currentVersion: string }>("/api/science/figures/rerun", { directory, figId, baseVersion, notes }, signal),
+};
