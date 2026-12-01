@@ -61,7 +61,7 @@ export function createMusic(
 
     const rejectBeforeDispatch = async (cause: unknown): Promise<void> => {
       const status = (cause as { status?: number })?.status;
-      if (![400, 401, 402, 403, 409].includes(status ?? 0)) throw cause;
+      if (![400, 401, 402, 403, 404, 409].includes(status ?? 0)) throw cause;
       const result = await billing.rejectUnstartedRequest({
         userId: claims.sub, tenant: claims.tenant, requestId, requestHash, modelId, mediaType: "music",
       });
@@ -105,7 +105,7 @@ export function createMusic(
         effectiveAction = validateMusicBodyAgainstCapabilities(
           { ...body, model: upstreamModelId },
           rawMusicCap,
-          { directSourceEnabled: musicSources.enabled },
+          { directSourceEnabled: musicSources.enabled, upstreamModelId },
         );
       } else {
         resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
@@ -119,7 +119,7 @@ export function createMusic(
         effectiveAction = validateMusicBodyAgainstCapabilities(
           body,
           rawMusicCap,
-          { directSourceEnabled: musicSources.enabled },
+          { directSourceEnabled: musicSources.enabled, upstreamModelId: resolvedSiteTarget.upstreamModelId },
         );
       }
     } catch (cause) {

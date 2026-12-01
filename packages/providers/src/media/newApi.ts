@@ -153,9 +153,13 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
       const status = taskChanged ? 503 : rejected ? ([401, 402, 403, 404].includes(response.status) || (partner && response.status === 410) ? response.status : 400) : response.status === 429 ? 429 : response.status >= 500 ? 503 : 502;
       const musicSubmission = !queryOnly && path === "/music/v1/tasks";
       const voided = (partner || useGatewayMusic) && path.startsWith("/api/partner/coda/v1/tasks?") && response.status === 404 && noCharge;
-      throw failure(`站点媒体请求被拒绝（HTTP ${response.status}）${!partner && reason ? `：${reason}` : ""}`, status, {
+      const missingDirectSource = musicSubmission && response.status === 404 && code === "source_not_found";
+      const message = missingDirectSource
+        ? "来源音频不存在或已失效，请重新上传后再提交"
+        : `站点媒体请求被拒绝（HTTP ${response.status}）${!partner && reason ? `：${reason}` : ""}`;
+      throw failure(message, status, {
         httpStatus: response.status, upstreamAuth: response.status === 401,
-        ...(voided ? { code: "E_NO_TASK", noCharge: true, upstreamTerminal: true } : musicSubmission ? { noCharge, submissionOutcome: noCharge ? "rejected" : "unknown", ...(noCharge ? { upstreamRejected: true } : {}) } : rejected && !queryOnly ? { upstreamRejected: true } : {}),
+        ...(voided ? { code: "E_NO_TASK", noCharge: true, upstreamTerminal: true } : musicSubmission ? { ...(missingDirectSource ? { code: "source_not_found" } : {}), noCharge, submissionOutcome: noCharge ? "rejected" : "unknown", ...(noCharge ? { upstreamRejected: true } : {}) } : rejected && !queryOnly ? { upstreamRejected: true } : {}),
       });
     }
     return response;

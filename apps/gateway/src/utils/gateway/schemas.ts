@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { TenantId } from "@coda/identity/oidc";
 import { maxMediaSize } from "@coda/media/assets";
-import { musicInputForModelSchema, musicInputSchema, musicModelCapabilitiesSchema, musicOperations } from "@coda/music";
+import { musicInputForModelSchema, musicInputSchema, musicModelCapabilitiesSchema, musicOperations, resolveDirectMusicUpload } from "@coda/music";
 import type { MusicModelCapabilities, MusicOperation } from "@coda/music";
 import { isValidDurationSeconds, isValidTokenCount, type RequestedMedia } from "@coda/billing";
 
@@ -508,7 +508,7 @@ export const varietyNumberByLabel: Record<string, 0 | 1 | 2 | 3 | 4> = {
 export function validateMusicBodyAgainstCapabilities(
   body: z.infer<typeof musicTaskBodySchema>,
   rawCapability?: unknown,
-  options?: { directSourceEnabled?: boolean },
+  options?: { directSourceEnabled?: boolean; upstreamModelId?: string },
 ): MusicOperation {
   let cap: MusicModelCapabilities | undefined;
   if (rawCapability !== undefined) {
@@ -525,7 +525,11 @@ export function validateMusicBodyAgainstCapabilities(
       ...baseCap,
       sources: {
         ...baseCap.sources,
-        upload: options?.directSourceEnabled === true && baseCap.sources.max > 0 && baseCap.sources.upload === true,
+        upload: resolveDirectMusicUpload(
+          options?.upstreamModelId ?? baseCap.modelId,
+          baseCap,
+          options?.directSourceEnabled === true,
+        ),
         work: false,
       },
     };
@@ -553,6 +557,14 @@ export function validateMusicBodyAgainstCapabilities(
     : body.direct_sources
       ? body.direct_sources.map(item => item.source_id)
       : [];
+  // 未登记精确能力声明或直连上传未开放的模型，严禁携 direct_source(s) 进入预扣与派发。
+  if (directSourceIds.length > 0 && (!cap || cap.sources.upload !== true)) {
+    throw Object.assign(new Error("当前模型不支持上传音频来源"), {
+      status: 400,
+      code: "invalid_request",
+      upstreamNotAccepted: true,
+    });
+  }
   const allowedParamKeys = new Set([
     "version",
     "route_preference",

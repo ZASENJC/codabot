@@ -29,7 +29,13 @@ export function createGateway({ env = process.env, musicSourceStorage: providedS
     .filter(Boolean)
     .map(item => assertHttpsOrLoopbackOrigin(item, "CODA_CLOUD_DOWNLOAD_ORIGINS").origin);
   const musicSourceStorage = providedStorage !== undefined ? providedStorage : createMusicSourceStorage(env);
-  const ctx: GatewayContext = { ...host, globalDownloadOrigins };
+  const forbiddenDownloadOrigins = new Set(musicSourceStorage?.storageOrigins ?? []);
+  for (const origin of globalDownloadOrigins) {
+    if (forbiddenDownloadOrigins.has(origin)) {
+      throw new Error("CODA_CLOUD_DOWNLOAD_ORIGINS 不能包含音乐直连来源的私有对象存储 Origin");
+    }
+  }
+  const ctx: GatewayContext = { ...host, globalDownloadOrigins, forbiddenDownloadOrigins };
 
   const auth = createAuth(ctx);
   const upstream = createUpstream(ctx, auth);

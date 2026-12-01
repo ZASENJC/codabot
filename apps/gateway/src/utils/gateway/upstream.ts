@@ -28,7 +28,7 @@ const gatewayUserAgent = "coda-gateway (+https://codabot.app)";
 
 // 上游分发：分组固定映射核验、站点选路、下载地址白名单、同步请求未知结算与重复请求回放。
 export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: GatewayAuth) {
-  const { database, billing, globalDownloadOrigins } = ctx;
+  const { database, billing, globalDownloadOrigins, forbiddenDownloadOrigins } = ctx;
   const { siteRequestHeaders, assertSiteResponse } = createSiteAuth(ctx.sites);
   const breaker = createUpstreamBreaker();
 
@@ -62,6 +62,9 @@ export function createUpstream(ctx: GatewayContext, { resolveSiteTarget }: Gatew
     let parsed: URL;
     try { parsed = new URL(rawUrl); }
     catch { throw Object.assign(new Error("上游返回的媒体地址无效"), { status: 502, code: "invalid_media_url" }); }
+    if (forbiddenDownloadOrigins.has(parsed.origin)) {
+      throw Object.assign(new Error("上游返回的媒体地址不在允许的下载来源白名单内"), { status: 502, code: "media_origin_not_allowed" });
+    }
     const allowed = new Set([...globalDownloadOrigins, ...allowedOrigins]);
     if (!allowed.has(parsed.origin) || parsed.username || parsed.password) {
       throw Object.assign(new Error("上游返回的媒体地址不在允许的下载来源白名单内"), { status: 502, code: "media_origin_not_allowed" });

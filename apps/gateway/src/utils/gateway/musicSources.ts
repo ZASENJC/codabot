@@ -101,7 +101,7 @@ function parseUploadMultipart(raw: Buffer, boundary: string): { requestId?: stri
       file = part.content;
       continue;
     }
-    failSource(`不支持的上传字段 ${part.name}`, 400, "invalid_request");
+    failSource("multipart 包含不支持的字段", 400, "invalid_request");
   }
   if (!file) failSource("缺少待上传的音频文件字段 file", 400, "invalid_request");
   return { requestId, file };
@@ -144,24 +144,51 @@ export function createMusicSources(
   async function uploadMusicSource(req: Request, res: ExpressResponse): Promise<void> {
     const claims = await authenticateRequest(req);
     const activeStorage = requireEnabled();
-
     const boundary = extractMultipartBoundary(req.headers["content-type"]);
-    const rawBuffer = await readMultipartRequestBuffer(req, maxMultipartBodyBytes);
-    const parsed = parseUploadMultipart(rawBuffer, boundary);
 
-    const headerKey = req.get("idempotency-key")?.trim();
-    if (headerKey && parsed.requestId && headerKey !== parsed.requestId) {
-      failSource("Idempotency-Key 与 request_id 不一致", 400, "invalid_request");
+    const declaredLength = Number(req.headers["content-length"]);
+    if (Number.isFinite(declaredLength) && declaredLength > maxMultipartBodyBytes) {
+      failSource("上传内容总大小超出上限", 413, "payload_too_large");
     }
-    const requestId = (parsed.requestId ?? headerKey ?? "").trim();
-    if (!uuidPattern.test(requestId)) {
-      failSource("缺少有效的 UUID 格式 request_id", 400, "invalid_request");
-    }
-    const normalizedRequestId = requestId.toLowerCase();
-    res.locals.gatewayRequestId = normalizedRequestId;
 
+    // 先抢占并发槽位并做小时配额快速拒绝，再读取请求体，避免慢速或超限上传占用内存。
     const releaseSlot = acquireUploadSlot(claims.sub);
     try {
+      const preHeaderKey = req.get("idempotency-key")?.trim();
+      const fastHourlyRows = await database.sql`
+        SELECT COUNT(*)::int AS "count"
+        FROM "musicDirectSources"
+        WHERE "userId" = ${claims.sub}::uuid
+          AND "createdAt" > now() - interval '1 hour'
+      ` as { count: number }[];
+      if ((fastHourlyRows[0]?.count ?? 0) >= quotaLimits.hourlyCountPerUser) {
+        let isExistingReplay = false;
+        if (preHeaderKey && uuidPattern.test(preHeaderKey)) {
+          const hit = await database.sql`
+            SELECT 1 FROM "musicDirectSources"
+            WHERE "userId" = ${claims.sub}::uuid AND "requestId" = ${preHeaderKey.toLowerCase()}
+            LIMIT 1
+          ` as unknown[];
+          isExistingReplay = hit.length > 0;
+        }
+        if (!isExistingReplay) {
+          failSource("每小时音乐来源上传次数已达上限（20 次），请稍后再试", 429, "quota_exceeded", { retryAfterSeconds: 60 });
+        }
+      }
+
+      const rawBuffer = await readMultipartRequestBuffer(req, maxMultipartBodyBytes);
+      const parsed = parseUploadMultipart(rawBuffer, boundary);
+
+      if (preHeaderKey && parsed.requestId && preHeaderKey.toLowerCase() !== parsed.requestId.toLowerCase()) {
+        failSource("Idempotency-Key 与 request_id 不一致", 400, "invalid_request");
+      }
+      const requestId = (parsed.requestId ?? preHeaderKey ?? "").trim();
+      if (!uuidPattern.test(requestId)) {
+        failSource("缺少有效的 UUID 格式 request_id", 400, "invalid_request");
+      }
+      const normalizedRequestId = requestId.toLowerCase();
+      res.locals.gatewayRequestId = normalizedRequestId;
+
       const inspected = inspectDirectMusicAudio(parsed.file);
       const sha256 = createHash("sha256").update(parsed.file).digest("hex");
       const byteLength = parsed.file.byteLength;
@@ -258,11 +285,11 @@ export function createMusicSources(
       try {
         await activeStorage.write(newObjectKey, parsed.file, inspected.mimeType);
       } catch (error) {
+        // 写入失败时不置 cleanedAt，由后台 cleanupExpiredSources 再次确认清理可能残留的孤儿对象。
         await database.sql`
           UPDATE "musicDirectSources"
           SET "state" = 'failed',
               "errorCode" = 'storage_write_failed',
-              "cleanedAt" = now(),
               "updatedAt" = now()
           WHERE "id" = ${newSourceId} AND "state" = 'uploading'
         `.catch(() => {});
@@ -409,8 +436,11 @@ export function createMusicSources(
           FOR UPDATE
         ` as DirectSourceRow[];
         const row = rows[0];
+        if (!row) {
+          // 跨用户、跨租户或不存在的资源统一返回 404，不泄露存在性（AGENTS.md 状态码语义）。
+          failSource("来源音频不存在或无权使用", 404, "source_not_found");
+        }
         if (
-          !row ||
           row.state !== "ready" ||
           row.cleanedAt !== null ||
           toDateMs(row.expiresAt) <= Date.now() ||
@@ -418,8 +448,7 @@ export function createMusicSources(
           Number(row.bytes) > maxDirectSourceBytes ||
           (row.durationMs !== null && (row.durationMs <= 0 || row.durationMs > maxDirectSourceDurationMs))
         ) {
-          // 跨用户、不存在、已删、已过期统一返回 source_unavailable，不泄露存在性。
-          failSource("来源音频不可用或已过期，请重新上传", 400, "source_unavailable");
+          failSource("来源音频已过期或不可用，请重新上传", 400, "source_unavailable");
         }
         await tx`
           UPDATE "musicDirectSources"

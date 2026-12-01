@@ -2,7 +2,7 @@ import { createIdentityService } from "@coda/identity/service";
 import { partnerSessionPrefix } from "@coda/identity/partnerSignature";
 import type { OidcAccessTokenClaims } from "@coda/identity/oidc";
 import { compileBillingExpr, resolveTaskUsagePricing, resolveTokenPricing } from "@coda/identity/billingExpr";
-import { getDirectMusicCapabilities, type MusicModelCapabilities } from "@coda/music";
+import { getDirectMusicCapabilities, resolveDirectMusicUpload, type MusicModelCapabilities } from "@coda/music";
 import { resolveUpstreamCompatModel } from "@coda/providers/compat";
 import { declaredEndpointsOf, preferredEndpointFromProtocol } from "@coda/identity/endpoints";
 import type {
@@ -227,7 +227,7 @@ export function createSessionAccess({
               ...declaredMusic,
               sources: {
                 ...declaredMusic.sources,
-                upload: directSourceEnabled && declaredMusic.sources.max > 0 && declaredMusic.sources.upload === true,
+                upload: resolveDirectMusicUpload(id, declaredMusic, directSourceEnabled),
                 work: false,
               },
             }
@@ -455,7 +455,7 @@ export function createSessionAccess({
                 ...declaredMusic,
                 sources: {
                   ...declaredMusic.sources,
-                  upload: directSourceEnabled && declaredMusic.sources.max > 0 && declaredMusic.sources.upload === true,
+                  upload: resolveDirectMusicUpload(row.modelId, declaredMusic, directSourceEnabled),
                   work: false,
                 },
               }

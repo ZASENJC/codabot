@@ -76,7 +76,12 @@ function parseStorageEndpoint(raw: string, allowLoopbackHttp: boolean): { url: U
   throw new Error("CODA_GATEWAY_MUSIC_S3_ENDPOINT 必须是可信 HTTPS 根地址");
 }
 
-function assertValidUpstreamSourceUrl(rawUrl: string, allowLoopbackHttp: boolean): void {
+function assertValidUpstreamSourceUrl(
+  rawUrl: string,
+  expectedEndpoint: URL,
+  bucket: string,
+  allowLoopbackHttp: boolean,
+): void {
   if (!rawUrl || rawUrl.length > maxPresignedUrlLength) {
     throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "storage_presign_invalid" });
   }
@@ -93,6 +98,21 @@ function assertValidUpstreamSourceUrl(rawUrl: string, allowLoopbackHttp: boolean
     throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "storage_presign_invalid" });
   }
   if (parsed.username || parsed.password || parsed.host.includes("@")) {
+    throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "storage_presign_invalid" });
+  }
+  const expectedHost = expectedEndpoint.host.toLowerCase();
+  const virtualHost = `${bucket.toLowerCase()}.${expectedHost}`;
+  const actualHost = parsed.host.toLowerCase();
+  const isPathStyle = actualHost === expectedHost;
+  const isVirtualStyle = actualHost === virtualHost;
+  if (!isPathStyle && !isVirtualStyle) {
+    throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "storage_presign_invalid" });
+  }
+  const encodedBucket = encodeURIComponent(bucket);
+  const validPath = isVirtualStyle
+    ? parsed.pathname.startsWith("/directSources/")
+    : parsed.pathname.startsWith(`/${bucket}/directSources/`) || parsed.pathname.startsWith(`/${encodedBucket}/directSources/`);
+  if (!validPath) {
     throw Object.assign(new Error("服务暂时不可用，请稍后再试"), { status: 503, code: "storage_presign_invalid" });
   }
   const loopback = isLoopbackHost(parsed.hostname);
@@ -121,6 +141,7 @@ function isMissingObjectError(error: unknown): boolean {
 }
 
 export type MusicSourceStorage = {
+  storageOrigins: readonly string[];
   objectKey(tenant: TenantId, userId: string, sourceId: string): string;
   write(key: string, bytes: Uint8Array, mimeType: string): Promise<void>;
   presignGet(key: string, expiresInSeconds?: number): string;
@@ -182,10 +203,21 @@ export function createMusicSourceStorage(env: NodeJS.ProcessEnv = process.env): 
     }
   }
 
+  const virtualOrigin = (() => {
+    try {
+      return new URL(`${endpoint.protocol}//${bucket}.${endpoint.host}`).origin;
+    } catch {
+      return null;
+    }
+  })();
+  const storageOrigins = virtualOrigin && virtualOrigin !== endpoint.origin
+    ? [endpoint.origin, virtualOrigin]
+    : [endpoint.origin];
+
   function presignGet(key: string, expiresInSeconds = directSourcePresignTtlSeconds): string {
     const ttl = Math.max(60, Math.min(directSourcePresignTtlSeconds, Math.floor(expiresInSeconds)));
     const signedUrl = file(key).presign({ method: "GET", expiresIn: ttl });
-    assertValidUpstreamSourceUrl(signedUrl, allowLoopbackHttp);
+    assertValidUpstreamSourceUrl(signedUrl, endpoint, bucket, allowLoopbackHttp);
     return signedUrl;
   }
 
@@ -202,5 +234,5 @@ export function createMusicSourceStorage(env: NodeJS.ProcessEnv = process.env): 
     }
   }
 
-  return { objectKey, write, presignGet, remove };
+  return { storageOrigins, objectKey, write, presignGet, remove };
 }

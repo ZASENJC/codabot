@@ -553,12 +553,9 @@ pub fn getDirectMusicCapabilities(
         if min > max {
             return None;
         }
-        let declUploadAllowed = decl
-            .and_then(|d| d.get("sources"))
-            .and_then(|s| s.get("upload"))
-            .and_then(Value::as_bool)
-            != Some(false);
-        let canUpload = directSourceEnabled && max > 0 && p.directSource && declUploadAllowed;
+        // 与 TS resolveDirectMusicUpload 对齐：已登记代码档案的精确模型按 profile.directSource 与直连开关判定，
+        // 不被站点声明中内联的旧 upload: false 屏蔽。
+        let canUpload = directSourceEnabled && max > 0 && p.directSource;
         out.insert(
             "sources".into(),
             json!({ "min": min, "max": max, "upload": canUpload, "work": false }),
