@@ -28,7 +28,7 @@ await createTeamConfig(import.meta.url, {
 });
 ```
 
-`createTeamConfig` 从 `build.ts` 同目录读取 `team.json`、`readme.md` 与 `package.json`，将 `schemaVersion: 1`、`type: "team"`、`apiVersion: 1`、`package.json.version`（严格 SemVer 2.0.0）与 `package.json.license` 合并写入发布产物中的 `team.json`，输出项目根目录 `build/agents/<name>/` 和 `build/agents/<name>.agent.zip`。`teamSchema` 复用 `@coda/contracts/pluginManifest` 的 `parsePluginManifest` 严格校验新格式公共字段（`displayName` 与 `description` 必填，`repository` 为无凭据 `https://` 地址，旧 `github` 字段已移除、不兼容，且团队不声明 `environments`，固定仅在桌面后端运行），不再保留旧版清单兼容层。构建同时检查清单、资源引用、委派环及路径，不发布 `package.json`、源码依赖或构建脚本。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
+`createTeamConfig` 从 `build.ts` 同目录读取 `team.json`、`readme.md` 与 `package.json`，将 `schemaVersion: 1`、`type: "team"`、`apiVersion: 1`、`package.json.version`（严格 SemVer 2.0.0）与 `package.json.license` 合并写入发布产物中的 `team.json`，输出项目根目录 `build/agents/<name>/` 和 `build/agents/<name>.agent.zip`。`teamSchema` 复用 `@coda/contracts/pluginManifest` 的 `parsePluginManifest` 严格校验新格式公共字段（`displayName` 与 `description` 必填，`repository` 为无凭据 `https://` 地址，旧 `github` 字段已移除、不兼容，且团队不声明 `environments`，固定仅在桌面后端运行），不再保留旧版清单兼容层。构建同时检查清单、资源引用、委派环及路径，不发布 `package.json`、源码依赖或构建脚本。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 以 `packages/teamScaffold/src/runtime.ts` 与 `packages/teams/storyboardTeam` 为准，可通过 `teamSchema` 与 `validateTeamResources` 校验的 `package.json` 与 `team.json` 清单示例如下：
 

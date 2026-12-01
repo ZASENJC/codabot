@@ -7,11 +7,9 @@
 | 项 | 值 |
 | --- | --- |
 | 分支 | `refactor/rust-tauri`（整合线，尚未合入 `dev`） |
-| 提交 | `0b1cc7d6`（2026-12-02）；领先 `dev` 699 个提交，落后 1 个（`f35061ba`，仅文档） |
+| 提交 | `772788eb` + 工作区未提交改动（2026-12-02，已含 sidecar 清理、音乐能力与选卡完善、原生用量记账等） |
 | 版本 | `0.0.2-dev.17`（根 `package.json`） |
-| 受控文件 | 2605 个：Rust 471 个约 20.7 万行，TypeScript 1218 个约 15.5 万行，Vue 257 个约 9.9 万行，SQL 49 个 |
-| 不计入 | 工作树里 16 个未提交改动（模型选择、`/api/ai/generate`、`askUser` 卡片、`webFetch` v2 等，属其他会话进行中的工作） |
-| 阶段 | 去 Bun 的 N0–N5-B 已完成：Tauri 桌面只运行一个 Rust 宿主，不带 Bun；Android 仍由 Bun 提供服务端（见第 10 节） |
+| 阶段 | 去 Bun 的 N0–N5-B 与 sidecar 遗留清理已完成：Tauri 桌面只运行一个 Rust 宿主，不带 Bun；Android 仍由 Bun 提供服务端（见第 11 节） |
 
 ## 1. 全景
 
@@ -158,7 +156,7 @@ flowchart BT
 | 组合与入口 | `desktop`、`dispatch`、`routes`、`loopback` | `DesktopHost`、`routesWithRegistry` 组合；`NativeDispatch` 分派对话端点；`ControlRoutes` 包住全部业务路由 |
 | 回合 | `turn`、`driver`、`events`、`steering`、`profile` | `Turns`/`SingleSessions` 持有回合；`Driver` 执行单个 C3 回合；NDJSON 事件流；插话队列；回合来源与身份 |
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
-| 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
+| 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
 | 工具 | `tools`/`tools.rs`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；原生工具注册、`PageControl`、`NativeMcpSource`、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、`ModuleRuntime`、安装器、编译器；以 `<data>/toolsV2` 为唯一启用事实源 |
@@ -331,7 +329,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | mailbox | mailbox | `mailboxPanel.vue`；Microsoft/Google OAuth |
 | fishPet | fishPet | `fishPetCard.vue`；桌宠窗口 |
 
-v1 与 v2：v1 是 `src/index.ts` 的 `ToolPlugin`，由宿主注入 `ToolContext`，产物 `build/tools/`，在 Bun 中运行（现只剩 Android）；v2 是 `src/v2.ts` 的 `ToolPluginV2`，I/O 只能经 `@coda/host`，单个 ESM bundle，产物 `build/toolsV2/`，在 `codaPluginHost` 的 QuickJS 中运行。节点、扩展、团队仍是 v1 格式。规则见 [`pluginSpecification.md`](./pluginSpecification.md)、[`clientContracts.md`](./clientContracts.md)。
+v1 与 v2：v1 是 `src/index.ts` 的 `ToolPlugin`，由宿主注入 `ToolContext`，产物 `build/tools/`，在 Bun 中运行（现只剩 Android）；v2 是 `src/v2.ts` 的 `ToolPluginV2`，I/O 只能经 `@coda/host`，单个 ESM bundle，产物 `build/toolsV2/`，在 `codaPluginHost` 的 QuickJS 中运行。节点、扩展、团队仍是 v1 格式。统一规范见 [`developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ### 6.3 节点、扩展、团队、技能
 
@@ -347,7 +345,7 @@ v1 与 v2：v1 是 `src/index.ts` 的 `ToolPlugin`，由宿主注入 `ToolContex
 
 | 包 | 职责 |
 | --- | --- |
-| `@coda/host`（`packages/host`） | 插件后端唯一有副作用的入口；生产由 `codaPluginHost` 提供虚拟模块，开发用 quickjs-emscripten 沙箱 |
+| `@coda/host`（`packages/host`） | 插件后端唯一有副作用的入口声明（`.`）与静态导入检查（`./source`）；运行时由 `codaPluginHost` 注入虚拟模块 |
 | `@coda/agent-kernel` | C3 v2 内核接口类型（只有 `.d.ts`） |
 | `@coda/mcp` | TS 版 MCP 适配，桌面已由 Rust 取代，只留给 Android 与源码开发 |
 | `@coda/dsh-harness` | DeepSeek Harness 模块构建，计划在 M2 删除 |

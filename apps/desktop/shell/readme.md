@@ -8,7 +8,7 @@
 
 `coda-desktop` crate 拆為共用程式庫（`coda_desktop_lib`，`crate-type = ["staticlib", "cdylib", "rlib"]`）與薄桌面執行檔：
 
-- `src/lib.rs` 公開全平台共用導航政策與頁面世代接口 `navigation`（`src/navigation.rs`：`NavigationPolicy`、`PagePhase`、`loopback_url`），透過 `#[cfg(desktop)]`／`#[cfg(mobile)]` 隔離桌面與行動端模組，並以 `#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run()` 分派啟動入口；`Cargo.toml` 按目標拆分依賴，行動端不連結 `coda-core`、`coda-host`、`single-instance`、`deep-link`、`dialog`、`tray-icon`、Windows／Unix 桌面原生依賴。
+- `src/lib.rs` 公開全平台共用導航政策與頁面世代接口 `navigation`（`src/navigation.rs`：`NavigationPolicy`、`PagePhase`、`loopback_url`），透過 `#[cfg(desktop)]`／`#[cfg(mobile)]` 隔離桌面與行動端模組，並以 `#[cfg_attr(mobile, tauri::mobile_entry_point)] pub fn run()` 分派啟動入口；`Cargo.toml` 按目標拆分依賴，桌面直接依賴 `coda-core`、`coda-runtime`、`coda-contracts`，行動端改連 `coda-mobile` 且不連結桌面原生依賴。
 - `src/main.rs` 保留 Windows 子系統屬性，先依序處理三種隱藏工作模式（`coda_runtime::plugins::tryRunCompilerWorker` 插件編譯、`docExtract::tryRunDocExtractWorker` 文件抽取、`mcpServer::tryRunStdioWorker` 對外 MCP stdio），否則呼叫 `coda_desktop_lib::run()`；`src/desktop.rs` 承接桌面 Tauri 2 宿主啟動、`CODA_UPDATE_TRANSACTION` 早期移除與退出守衛；`src/mobile.rs` 為行動端最小啟動骨架（供 H 在行動工作流掛接 Android 前台服務插件與 iOS 瘦客戶端）。
 - `src/layout.rs` 從執行檔推算資源與安裝根（安裝版資源在 macOS `Resources/app`、其他平台 `app/`），並統一透過 `coda_core::storage::DataRoots::resolve` 解析資料目錄與 Bot 工作區（覆寫環境變數若為相對路徑先依當前目錄轉絕對）。
 - `src/child.rs` 的 `Backend` 持有 `coda_core::supervisor::runtime::GatewayHost` 與組合根 `Native`：啟動時建立 `Native` 與穩定回環網關，通知主視窗打開公開回環位址；退出與更新交接時按依賴順序冪等釋放網關、排程器、A2A 任務、活躍回合、DSH、外部 MCP、瀏覽器、模組、背景插件、QuickJS 插件池、LAN TLS／雲端接力、對外 MCP 監聽，最後 `Leases::releaseAll()`。N5-B 已移除 Bun sidecar 的啟動、控制通道、心跳與重啟。

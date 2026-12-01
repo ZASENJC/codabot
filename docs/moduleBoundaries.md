@@ -14,10 +14,10 @@
 | 站点协议 | `@coda/providers/media/newApi`、`@coda/providers/chat` | 服务端内部 NewAPI 图片/视频/音频与文本协议，不读取用户供应商配置 |
 | 模型声明 | `@coda/providers/compat` 的 `modelCatalogEntrySchema` | SSO 站点声明与客户端目录共用的严格校验；工作台只消费 SSO 的 `modelSpec`，上游模型配置仅由 SSO 读取 |
 | 媒体兼容层 | `@coda/providers/compat` | 图片/视频/音频固定通用端口契约、双站点与离线自定义 BaseURL/Key 路由，以及五大核心模型家族（Seedance、海螺、Suno、MiniMax Music、Lyria）、图片与语音官方端口适配转换；详见 [兼容层规范](./mediaCompatibilityLayer.md) |
-| 本地引用读取 | `apps/desktop/server/src/utils/media/storage.ts` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
+| 本地引用读取 | 桌面：`crates/codaRuntime/src/media/`；Android：`apps/desktop/server/src/utils/media/storage.ts` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
 | 持久任务 | `apps/lite/server/src/utils/cloud/tasks.ts` | 云端任务幂等、状态、取消、只查恢复与旧内部令牌冲突阻断，不使用旧内存队列 |
 | Work 前端 | `@coda/workbench` | Work 首页、独立模块页（内置 Harness（codacli）与 DSH）、画布、文件面板与素材库；不导入 `apps/*`，宿主经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 注入 `WorkbenchHost` 后按需加载，Coda 只经页面控制接口调用工作台。详见 [工作台包说明](../packages/workbench/readme.md) |
-| 跨端接力 | `apps/relay`（Worker）、`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`、`remoteConnection.ts` | 独立中继服务只依赖 SSO：直接核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
+| 跨端接力 | `apps/relay`（Worker）；桌面：`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/`；Android：`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`、`remoteConnection.ts` | 独立中继服务只依赖 SSO：直接核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
 
 核心模块不从 `apps/*`、节点脚手架或工具插件反向导入。宿主通过公开子路径使用核心，节点和工具再通过现有宿主接口调用业务。音频工作台由 `@coda/node-shared/musicAudioWorkbench` 提供，依赖 `@coda/music-audio`；公共音频操作组件将 Worker 与 WASM 内联在节点插件中，并通过工作区接口写入新素材和创建普通音频节点。
 
@@ -33,14 +33,9 @@
 
 云端任务由 SQLite 持久化，按用户、工程和 `requestId` 幂等；视频及音乐任务可按原任务标识只查恢复，不重发付费 POST。同身份显式接管须校验身份与工程权限。含未处理旧 relay 令牌的任务停止调度和恢复，手动恢复与重复生成返回 HTTP 409，批量状态接口以每项 `result.code=409` 表示冲突；密封记录中的原结果保留，已成功或取消的任务仍可读取原结果。桌面客户端的 pending 轮询只是视图状态，不是旧 `taskQueue` 内存任务引擎；明确未创建任务的响应携带 `taskNotCreated` 和对应 `requestId`，其他未决情况保留原标识。
 
-## 工程来源与桌面接手
+## 工程位置与跨端接力边界
 
-> 2026-11-03 起线上工程、桌面接手与显式上传已下线，工程只保存在本地设备，R2 只作 24 小时生成中继；以下为下线前的历史记录，现行规则见 [crossDeviceHandoff.md](./crossDeviceHandoff.md)。
-
-- `apps/lite/server/src/utils/cloud/projects.ts` 是工程能力的唯一闸门：所有项目、素材、任务、对话调用都必须传入 `{ channel, action }`，由它按 `projects.origin` 判定。渠道只能来自服务端实际状态（Bearer 设备令牌为 `device`，Cookie 会话为 `web`），不读取客户端自报的头。
-- `desktop` 来源工程的 `read` 对网页与设备开放，`manage` 两端拒绝，`produce`/`export` 仅设备开放；`cloud` 来源沿用个人工程规则。`POST /tasks/status` 是读语义，网页仍可读桌面工程的任务状态。
-- 本机受限代理 `apps/desktop/server/src/utils/desktop/account.ts` 的 `cloudFetch` 按固定动作映射方法与路径，携带 `aud=codaWorkbench` 的 SSO Access Token，令牌不进入页面，不能传任意 URL。文本、媒体、音乐生成及模型目录统一经 SSO `/v1`；本机管理任务记录与生成素材，SSO 不保存媒体字节。上传与下载也使用 DNS 固定、来源白名单和禁止重定向的共享安全出站工具。生成前的 `prepareCloudProject` 在本机核对 SSO 账号并绑定清单；显式导出素材时同步云端工程记录。
-- 桌面清单类型与严格解析由 `@coda/contracts/projectManifest` 提供，`apps/desktop/web/src/lib/projectManifest.ts` 复用公开入口并负责读写，接手与云端读取在 `apps/desktop/web/src/lib/cloudClient.ts`；不另建同步服务或第二份文件封装。generated 固定下载到 `assets/generated/<assetId>.<ext>`，input/export 使用既定 `assets/<assetId>.<ext>`；工作台只保存在本地。
+线上工程副本、桌面接手与显式上传已于 2026-11-03 下线：工程只保存在本地设备，线上 Web 仅将私有 R2 作为 24 小时生成中继。工程清单（`@coda/contracts/projectManifest`）、素材路径与跨端接力的唯一现行规则见 [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)，历史机制归档见 [历史实现与验证记录](./archive/legacyRecords.md#双端模块边界)。
 
 ## 独立 Harness 模块
 

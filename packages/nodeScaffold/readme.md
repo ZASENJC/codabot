@@ -514,11 +514,11 @@ export default createNodeConfig({
 /*! codaNode:{"schemaVersion":1,"type":"node","apiVersion":1,"displayName":"示例节点","description":"示例节点功能说明","version":"0.0.1","author":"Coda Bot","repository":"https:\u002f\u002fgithub.com\u002fZASENJC\u002fcodabot","license":"MIT","readme":"# 示例节点\n...","environments":["desktop","web"],"configRules":[]} */
 ```
 
-`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空（省略 `description` 时首行清单不写该键，解析后为空字符串）；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。新节点无需改宿主即可加载；如需自定义菜单默认顺序、设置页图标或匿名统计，见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md) 第 12 节。
+`name` 是节点的唯一标识，决定文件名和 VueFlow 注册名；`displayName` 是插件管理显示的名称。`description`、`author`、`repository` 可以省略或留空（省略 `description` 时首行清单不写该键，解析后为空字符串）；`repository` 非空时必须是不含账号密码的 `https://` 地址（旧 `github` 字段已移除、不兼容）。`environments` 声明支持的运行环境（`"desktop"`、`"web"`），缺省为 `["desktop"]`。新节点无需改宿主即可加载；如需自定义菜单默认顺序、设置页图标或匿名统计，见 [`docs/developerWhitepaper.md` 第 6.2 节](../../docs/developerWhitepaper.md#62-新增内置节点扩展团队与技能登记表)。
 
 版本和许可证由每个节点子包的 `package.json`（`version` 与可选 `license`）维护，例如 `"version": "0.0.1"`、`"license": "MIT"`，发布新版本时修改该字段，无需在 Vite 配置重复填写。构建要求 `version` 为严格 SemVer 2.0.0，并监听 `package.json` 与 `readme.md` 的变化。
 
-构建通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 与 `pluginHeader("node", metadata)` 把 `schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、`displayName`、`description`、`version`、`author`、`repository`、`license`、`readme`、`environments` 和 `configRules` 写入 UMD 第一行的 `/*! codaNode:<JSON> */` 注释，无需额外清单文件。服务端通过 `@coda/server-kit/plugins` 的 `parseNodeMetadata` 只解析首行 JSON，不执行节点代码，且不做无头部或旧版格式兼容层：缺少或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 会直接报错（HTTP `400`），在已安装列表中写入 `loadError`。非强制安装同名节点时要求新版本严格高于已安装版本，否则返回 HTTP `409`。详情见 [`docs/pluginSpecification.md`](../../docs/pluginSpecification.md)。
+构建通过 `@coda/contracts/pluginManifest` 的 `createPluginManifest` 与 `pluginHeader("node", metadata)` 把 `schemaVersion: 1`、`type: "node"`、`apiVersion: 1`、`displayName`、`description`、`version`、`author`、`repository`、`license`、`readme`、`environments` 和 `configRules` 写入 UMD 第一行的 `/*! codaNode:<JSON> */` 注释，无需额外清单文件。服务端只解析首行 JSON，不执行节点代码，且不做无头部或旧版格式兼容层：缺少或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 会直接报错（HTTP `400`），在已安装列表中写入 `loadError`。非强制安装同名节点时要求新版本严格高于已安装版本，否则返回 HTTP `409`。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
 需要额外 alias、插件等配置时，在该节点的 `vite.config.ts` 中用 Vite 的 `mergeConfig` 合并。保持共享配置中的 UMD 格式、输出目录和所有共享依赖的 external/globals 设置。
 

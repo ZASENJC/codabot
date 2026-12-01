@@ -12,11 +12,12 @@
 
 - **内部依赖**：无任何 `@coda/*` 或第三方运行时依赖。
 - **使用方**：
-  - `apps/desktop/server`（`src/utils/bot/*`、`src/routes/bot/create.ts`）：装配 Bot 会话系统提示词、工具集过滤、工具授权拦截、跨 Bot 协作、例行任务转达与新建头像分配。
-  - `apps/desktop/web`（`src/components/bot/*`、`src/components/agent/toolMessage.vue`）：渲染授权卡选项、Bot 协作与工作台工具进度展示。
+  - 桌面宿主（`crates/codaPluginHost` 的 `PolicyWorker` 构建期内嵌本包为 `botPolicy.js`，由 `crates/codaRuntime/src/policy` 在 QuickJS 中调用；`crates/codaRuntime/build.rs` 另提取预设角色卡与工具映射）：执行发送者权限过滤、工具调用自动审查、开场白与系统提示词生成。修改本包后须重编上述 Rust crate。
+  - Android 宿主（`apps/desktop/server` 的 `src/utils/bot/*`、`src/routes/bot/create.ts`）：在 Bun 端装配会话提示词、工具过滤与授权拦截。
+  - 前端（`apps/desktop/web` 的 `src/components/bot/*`、`src/components/agent/toolMessage.vue`）：渲染授权卡选项、Bot 协作与工作台工具进度展示。
 - **明确不做**：
   - 不读写磁盘、不访问网络，也不导入任何 `apps/*` 模块。
-  - 不直接维护 `~/.coda` 工作区、`cd-<uuid>` 专属目录、`bots.json` 登记文件、例行任务定时器或会话文件锁（由宿主 `apps/desktop/server/src/utils/bot` 负责）。
+  - 不直接维护 `~/.coda` 工作区、`cd-<uuid>` 专属目录、`bots.json` 登记文件、例行任务定时器或会话文件锁（桌面由 `crates/codaRuntime`，Android 由 `apps/desktop/server/src/utils/bot` 负责）。
   - 不另建 Agent 运行时；会话执行由宿主复用内置 Agent 的 `run()` 并注入 `profile` 完成。
   - 不允许宿主或插件放宽 `toolsForSender()` 的发送者边界（只有主人能让 bot 用工具；QQ 等连接器里不是主人的发送者一个工具也拿不到，只能聊天）与 `reviewToolCall()` 的授权审查结论（权限模式只能由主人在页面上切换）。
 
