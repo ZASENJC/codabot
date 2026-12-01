@@ -5,9 +5,9 @@ import { reducedMotion } from "@/lib/reducedMotion";
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const exit = "cubic-bezier(0.4, 0, 0.9, 0.3)";
 
-// 切换动画的起点：触发按钮中心；covered 表示首页分屏已经铺满画面，只让卡牌浮起；
+// 切换动画的起点：触发按钮中心；
 // launch 表示应用首次冷启动直接落入 Coda，改用快速马赛克模糊渐清晰揭幕、不做中心圆形裁剪；undefined 撤销未用上的起点。
-type Origin = { x: number; y: number } | "covered" | "launch";
+type Origin = { x: number; y: number } | "launch";
 let pendingOrigin: Origin | undefined;
 export function setModeOrigin(origin: Origin | Element | undefined) {
   if (origin instanceof Element) {
@@ -240,8 +240,7 @@ export function revealBotLayer(element: Element, done: () => void) {
     if (!isMacWindow) playLaunchMosaic();
     return done();
   }
-  riseIn(element, origin === "covered" ? 80 : 200);
-  if (origin === "covered") return done();
+  riseIn(element, 200);
   element.animate([{ clipPath: circle(origin.x, origin.y, 0) }, { clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }], { duration: 560, easing: token("--uiEaseStandard") })
     .finished.then(done, done);
 }
@@ -250,7 +249,7 @@ export function revealBotLayer(element: Element, done: () => void) {
 export function concealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
   element.getAnimations().forEach(animation => animation.cancel());
-  if (reducedMotion() || origin === "covered" || origin === "launch") return done();
+  if (reducedMotion() || origin === "launch") return done();
   const animation = element.animate(
     [{ clipPath: circle(origin.x, origin.y, farthest(origin.x, origin.y)) }, { clipPath: circle(origin.x, origin.y, 0) }],
     { duration: 440, easing: exit, fill: "forwards" },

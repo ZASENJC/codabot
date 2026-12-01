@@ -19,7 +19,7 @@
 
 - 文件与工程：`useWorkspaceFiles`、`workspace`（当前工程 Pinia store：当前工程、最近工程列表、清单与加载状态，新建、打开、重命名、移除工程，`loadRelayProjects`、`blankCanvas`）、`prepareCloudProject`。
 - 文本 AI：`ai.run(input, signal)` 提供文本生成、流式正文与思考，以及顺序执行的节点私有工具。
-- 设置与环境：`settings`、`saveSettings`、`settingsStorage`、`generalSettings`、`modelChoices`、`effectiveCloudSite`、主题、`hostCapabilities`、平台、接力与视口标记、`appMode`、`modeChosen`、菜单命令、匿名统计。
+- 设置与环境：`settings`、`saveSettings`、`settingsStorage`、`generalSettings`、`modelChoices`、`effectiveCloudSite`、主题、`hostCapabilities`、平台、接力与视口标记、`appMode`、`modeChosen`（已移除首次分屏，保留只读 `true` 兼容已发布的 v4 工作台签名包）、菜单命令、匿名统计。
 - 账号与线上 Web：`requireLogin`、`sessionUser`、`forgetLocalDirectory`、`localDirectorySupported`；DSH 模块页用的 `peekDesktopAccount`、`readAccount`、`isStaleAccountError`、`selectedSite`、`selectSite`、`refreshAiModels`。
 - 剪贴板与下载：`readClipboardFiles`、`readClipboardText`、`writeClipboardImage`、`writeClipboardText`、`saveFile`。
 - 占用与控制：`acquireLease`、`releaseLease`、`registerWorkspaceControl`、`waitForControlValue`、MCP 开关、内置 Agent 的作用域 `agentScopeKey`。harness 清单与选择在本包 `src/codaWork.ts`。

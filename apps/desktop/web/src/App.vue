@@ -2,7 +2,7 @@
   <mobileCoda v-if="isMobile" />
   <template v-else>
     <!-- Coda 与 Work 按路由切换。在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），其他 Work 页面不渲染。 -->
-    <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || choosing || setupGuidePending">
+    <div class="harnessLayer" :class="{ background: onCoda }" :inert="onCoda || setupGuidePending">
       <router-view v-if="!onCoda || workspaceInBackground" v-slot="{ Component: currentComponent }" :route="onCoda ? workRoute : undefined">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
@@ -11,13 +11,10 @@
     </div>
     <!-- Coda 页首次进入时挂载，之后在 Work 中隐藏保留，进行中的回复和工作台调用不中断。显式标注 persisted 避免构建期省略导致异步组件首次挂载触发两次 @enter。 -->
     <transition v-if="botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
-      <botMode v-show="botActive" :inert="setupGuidePending" />
+      <botMode v-show="onCoda" :inert="setupGuidePending" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="!choosing && workbenchAvailable" :inert="setupGuidePending" />
-    <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式），看完或跳过后再分屏选模式（工作台可用时）。 -->
-    <transition name="chooserFade">
-      <modeChooser v-if="choosing" />
-    </transition>
+    <modeSwitch v-if="modeReady" v-show="workbenchAvailable" :inert="setupGuidePending" />
+    <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式）。 -->
     <transition name="chooserFade">
       <setupGuide v-if="setupGuidePending" />
     </transition>
@@ -74,7 +71,7 @@ import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { workbenchAvailable, workRoute } from "@/lib/appMode";
-import { modeChoosing, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { concealBotLayer, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -97,7 +94,6 @@ const botMode = defineAsyncComponent({
   },
 });
 const modeSwitch = defineAsyncComponent(() => import("@/components/bot/modeSwitch.vue"));
-const modeChooser = defineAsyncComponent(() => import("@/components/bot/modeChooser.vue"));
 const setupGuide = defineAsyncComponent(() => import("@/components/setupGuide/setupGuide.vue"));
 const ffmpegRequired = defineAsyncComponent(() => import("@/components/settings/ffmpegRequired.vue"));
 const updateBox = defineAsyncComponent(() => import("@/components/updateBox.vue"));
@@ -106,19 +102,14 @@ const webLogin = defineAsyncComponent(() => import("@/components/webLogin.vue"))
 const feedbackDialog = defineAsyncComponent(() => import("@/components/feedback/feedbackDialog.vue"));
 if (hostCapabilities.mcp) useMcpControl();
 
-// 本设备还没选过模式时，先左右分屏选模式。
 const route = useRoute();
-// 首次导航完成前路由停在 "/"，此时不显示分屏和切换按钮。
+// 首次导航完成前路由停在 "/"，此时不显示切换按钮。
 const modeReady = computed(() => route.path !== "/");
-// 工作台关闭或未下载时只有 Coda：不分屏选模式，也不显示模式开关（见 lib/modeRoute.ts 的 modeChoosing）。
-// 设置引导期间先不分屏：引导要在下面切换并显示真实的 Coda 与 Work。
-const choosing = computed(() => modeChoosing.value && !setupGuidePending.value);
-const botActive = computed(() => onCoda.value && !choosing.value);
 const botMounted = ref(false);
-let initialBotEnter = !isMobile && botActive.value;
+let initialBotEnter = !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();
-watch(botActive, active => {
+watch(onCoda, active => {
   if (active) botMounted.value = true;
   else if (initialBotEnter) {
     initialBotEnter = false;
@@ -263,7 +254,7 @@ watchEffect(() => {
   }
 }
 
-// 选好模式后分屏页淡出，露出已经铺满画面的那一层。
+// 设置引导结束后淡出，露出下层真实界面。
 .chooserFade-leave-active { transition: opacity 280ms var(--uiEaseStandard); }
 .chooserFade-leave-to { opacity: 0; }
 

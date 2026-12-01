@@ -89,7 +89,6 @@ declare module 'vue' {
     MobileStudio: typeof import('./../components/mobile/mobileStudio.vue')['default']
     MobileUpdate: typeof import('./../components/mobile/mobileUpdate.vue')['default']
     ModalDialog: typeof import('./../components/ui/modalDialog.vue')['default']
-    ModeChooser: typeof import('./../components/bot/modeChooser.vue')['default']
     ModelChoiceCard: typeof import('./../components/bot/modelChoiceCard.vue')['default']
     ModelDetails: typeof import('./../components/modelDetails.vue')['default']
     ModelPopover: typeof import('./../components/modelPopover.vue')['default']

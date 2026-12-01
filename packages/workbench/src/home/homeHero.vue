@@ -30,11 +30,11 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { IconLoader2, IconPlus } from "@tabler/icons-vue";
 import { useHost } from "../host";
 
-const { modeChosen, isWeb, localDirectorySupported, components: { actionButton, workMark } } = useHost();
+const { isWeb, localDirectorySupported, components: { actionButton, workMark } } = useHost();
 
 // 还没有项目时的首页，与 Coda 新建页同一版式：正中是标记和名称框。工作区必选：加号和回车都先选工作区，选好即创建；名称留空时用工作区文件夹名称。
 defineProps<{ busy?: boolean }>();
@@ -43,12 +43,12 @@ const name = ref("");
 const nameInput = ref<HTMLInputElement>();
 const relayOnly = isWeb && !localDirectorySupported;
 
-// 选模式的分屏盖在上面时无法聚焦，选好后再让焦点落到名称框；不支持本地目录时打开接力弹窗，不自动聚焦免得弹出软键盘。
-watch(modeChosen, async chosen => {
-  if (!chosen || relayOnly) return;
+// 不支持本地目录时打开接力弹窗，不自动聚焦免得弹出软键盘。
+onMounted(async () => {
+  if (relayOnly) return;
   await nextTick();
   nameInput.value?.focus({ preventScroll: true });
-}, { immediate: true });
+});
 </script>
 
 <style scoped lang="scss">

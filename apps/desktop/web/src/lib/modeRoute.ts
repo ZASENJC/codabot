@@ -2,7 +2,7 @@ import { computed, ref, watch } from "vue";
 import { isNavigationFailure, loadRouteLocation } from "vue-router";
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
-import { modeChosen, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
+import { workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { saveSettings } from "@/stores/settings";
 import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
 import { hostCapabilities } from "@/lib/host";
@@ -11,11 +11,6 @@ import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { useWorkspaceStore } from "@/stores/workspace";
 
 export const onCoda = computed(() => router.currentRoute.value.path === "/coda");
-// 首次分屏选模式只在页面启动时已有可用的工作台时出现；启动后才下载或开启的，主人用左下角按钮切换，不在 Coda 上突然弹出分屏。
-const chooserOffered = ref<boolean>();
-router.afterEach(() => { chooserOffered.value ??= workbenchAvailable.value; });
-// 分屏期间工作台被关闭或删除时，分屏随之退出，只留 Coda。
-export const modeChoosing = computed(() => router.currentRoute.value.path !== "/" && !modeChosen.value && chooserOffered.value === true && workbenchAvailable.value);
 // 在 Coda 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
 export const workspaceInBackground = computed(() => onCoda.value && hostCapabilities.agent && workRoute.value?.path === "/workspace");
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。

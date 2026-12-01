@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
 import { hostCapabilities, isWeb } from "@/lib/host";
-import { appMode, modeChosen, workbenchAvailable, workRoute } from "@/lib/appMode";
+import { appMode, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { isLocalDirectoryAuthorized } from "@/lib/localDirectory";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
@@ -8,9 +8,9 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     {
-      // 启动时回到上次的模式；还没选过模式时进入首页，由分屏选择。
+      // 启动时回到本页上次的模式；没有记录时默认进入 Coda。
       path: "/",
-      redirect: () => isMobile || !workbenchAvailable.value || modeChosen.value && appMode.value === "bot" ? "/coda" : "/home",
+      redirect: () => isMobile || !workbenchAvailable.value || appMode.value === "bot" ? "/coda" : "/home",
     },
     {
       // Coda 页常驻在 App 中（首次进入时挂载），路由只决定显示哪个模式；线上 Web 显示连接电脑引导。
