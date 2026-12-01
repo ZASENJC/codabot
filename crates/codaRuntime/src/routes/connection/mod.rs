@@ -6,9 +6,12 @@
 //! - 凭据仅存于 OS 钥匙串与 Rust `Zeroizing` 内存，不落明文磁盘，不进日志或页面。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod direct;
 mod proxy;
+mod relay;
 mod runtime;
 mod store;
+mod sync;
 
 pub use runtime::{RemoteClient, RemoteClientConfig};
 
