@@ -1,0 +1,697 @@
+use crate::{
+    error::{ScienceError, ScienceResult},
+    sources::normalizeDoi,
+    workspace::isSymlinkMeta,
+};
+use regex::Regex;
+use reqwest::{Client, redirect::Policy};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
+use tempfile::TempDir;
+
+static zoteroPrefRegex: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"user_pref\(\s*"extensions\.zotero\.dataDir"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)"#)
+        .expect("static zotero pref regex")
+});
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroCollection {
+    pub collectionKey: String,
+    pub name: String,
+    pub parentKey: Option<String>,
+    pub itemCount: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroAttachment {
+    pub attachmentKey: String,
+    pub linkMode: i64,
+    pub contentType: Option<String>,
+    pub rawPath: Option<String>,
+    pub resolvedPath: Option<String>,
+    pub exists: bool,
+    pub sizeBytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroItem {
+    pub itemKey: String,
+    pub itemType: String,
+    pub title: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub venue: Option<String>,
+    #[serde(default)]
+    pub doi: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub abstractText: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub collections: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<ZoteroAttachment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroStatus {
+    pub available: bool,
+    pub dataDir: Option<String>,
+    pub runningLocalApi: bool,
+    pub collectionCount: usize,
+    pub itemCount: usize,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroSearchResponse {
+    pub dataDir: String,
+    pub runningLocalApi: bool,
+    pub collections: Vec<ZoteroCollection>,
+    pub items: Vec<ZoteroItem>,
+}
+
+fn unescapeJsString(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn readCustomDataDirFromPrefs(profilesRoot: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(profilesRoot).ok()?;
+    for entry in entries.flatten() {
+        let prefs = entry.path().join("prefs.js");
+        if !prefs.is_file() {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&prefs) else {
+            continue;
+        };
+        if let Some(cap) = zoteroPrefRegex.captures(&content) {
+            let unescaped = unescapeJsString(&cap[1]);
+            let candidate = PathBuf::from(unescaped);
+            if candidate.is_absolute() && candidate.join("zotero.sqlite").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn detectZoteroDataDir(explicitDir: Option<&Path>) -> ScienceResult<PathBuf> {
+    if let Some(dir) = explicitDir {
+        if !dir.is_absolute() {
+            return Err(ScienceError::bad("Zotero 数据目录必须是绝对路径"));
+        }
+        let canon = dunce::canonicalize(dir)
+            .map_err(|_| ScienceError::notFound("指定的 Zotero 数据目录不存在"))?;
+        if !canon.join("zotero.sqlite").is_file() {
+            return Err(ScienceError::notFound("指定目录下未找到 zotero.sqlite"));
+        }
+        return Ok(canon);
+    }
+
+    let home = std::env::home_dir()
+        .ok_or_else(|| ScienceError::notFound("无法解析用户主目录以探测 Zotero"))?;
+
+    let profileRoots = {
+        let mut roots = Vec::with_capacity(2);
+        #[cfg(target_os = "macos")]
+        roots.push(home.join("Library/Application Support/Zotero/Profiles"));
+        #[cfg(target_os = "linux")]
+        roots.push(home.join(".zotero/zotero"));
+        #[cfg(windows)]
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            roots.push(PathBuf::from(appdata).join("Zotero/Zotero/Profiles"));
+        }
+        roots
+    };
+
+    for profilesDir in profileRoots {
+        if let Some(found) = readCustomDataDirFromPrefs(&profilesDir) {
+            return Ok(dunce::canonicalize(found)?);
+        }
+    }
+
+    let defaultDir = home.join("Zotero");
+    if defaultDir.join("zotero.sqlite").is_file() {
+        return Ok(dunce::canonicalize(defaultDir)?);
+    }
+
+    Err(ScienceError::notFound(
+        "未探测到本机 Zotero 数据目录（已检查配置目录与 ~/Zotero）",
+    ))
+}
+
+struct ZoteroSnapshot {
+    _tempDir: TempDir,
+    conn: Connection,
+    dataDir: PathBuf,
+}
+
+fn openZoteroSnapshot(dataDir: &Path) -> ScienceResult<ZoteroSnapshot> {
+    let tempDir = TempDir::new()?;
+    let srcDb = dataDir.join("zotero.sqlite");
+    if !srcDb.is_file() {
+        return Err(ScienceError::notFound("未找到 zotero.sqlite"));
+    }
+    let dstDb = tempDir.path().join("zotero.sqlite");
+    fs::copy(&srcDb, &dstDb)?;
+    for suffix in ["-wal", "-shm"] {
+        let srcSide = dataDir.join(format!("zotero.sqlite{suffix}"));
+        if srcSide.is_file() {
+            let dstSide = tempDir.path().join(format!("zotero.sqlite{suffix}"));
+            let _ = fs::copy(&srcSide, &dstSide);
+        }
+    }
+    let conn = Connection::open_with_flags(&dstDb, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    Ok(ZoteroSnapshot {
+        _tempDir: tempDir,
+        conn,
+        dataDir: dataDir.to_path_buf(),
+    })
+}
+
+/// 仅限对本机 `127.0.0.1:23119` 做 800ms 只读状态探测，确认 Zotero 本地接口是否运行。
+pub async fn probeZoteroLocalApi() -> bool {
+    let Ok(client) = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(Duration::from_millis(800))
+        .build()
+    else {
+        return false;
+    };
+    for path in ["/api/ping", "/connector/ping"] {
+        let url = format!("http://127.0.0.1:23119{path}");
+        if let Ok(resp) = client.get(&url).send().await
+            && resp.status().is_success()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub async fn zoteroStatus(explicitDir: Option<&Path>) -> ZoteroStatus {
+    let runningLocalApi = probeZoteroLocalApi().await;
+    let Ok(dataDir) = detectZoteroDataDir(explicitDir) else {
+        return ZoteroStatus {
+            available: false,
+            dataDir: None,
+            runningLocalApi,
+            collectionCount: 0,
+            itemCount: 0,
+            message: Some("未发现本机 Zotero 数据目录".to_owned()),
+        };
+    };
+    let dirStr = dataDir.to_string_lossy().into_owned();
+    let snap = tokio::task::spawn_blocking(move || -> ScienceResult<(usize, usize)> {
+        let s = openZoteroSnapshot(&dataDir)?;
+        let cols: usize = s
+            .conn
+            .query_row("select count(*) from collections", [], |r| r.get(0))?;
+        let items: usize = s.conn.query_row(
+            "select count(*) from items i join itemTypes t on t.itemTypeID = i.itemTypeID where i.itemID not in (select itemID from deletedItems) and t.typeName not in ('attachment', 'note', 'annotation')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((cols, items))
+    })
+    .await;
+
+    match snap {
+        Ok(Ok((collectionCount, itemCount))) => ZoteroStatus {
+            available: true,
+            dataDir: Some(dirStr),
+            runningLocalApi,
+            collectionCount,
+            itemCount,
+            message: None,
+        },
+        Ok(Err(err)) => ZoteroStatus {
+            available: false,
+            dataDir: Some(dirStr),
+            runningLocalApi,
+            collectionCount: 0,
+            itemCount: 0,
+            message: Some(err.message),
+        },
+        Err(_) => ZoteroStatus {
+            available: false,
+            dataDir: Some(dirStr),
+            runningLocalApi,
+            collectionCount: 0,
+            itemCount: 0,
+            message: Some("读取 Zotero 快照任务失败".to_owned()),
+        },
+    }
+}
+
+pub async fn queryZoteroLibrary(
+    explicitDir: Option<&Path>,
+    collectionKey: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+) -> ScienceResult<ZoteroSearchResponse> {
+    let dataDir = detectZoteroDataDir(explicitDir)?;
+    let runningLocalApi = probeZoteroLocalApi().await;
+    let colFilter = collectionKey
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let queryFilter = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let cappedLimit = limit.clamp(1, 200);
+    let dataDirClone = dataDir.clone();
+
+    let (collections, items) = tokio::task::spawn_blocking(move || {
+        let snap = openZoteroSnapshot(&dataDirClone)?;
+        let cols = loadCollections(&snap.conn)?;
+        let items = loadItems(
+            &snap.conn,
+            &snap.dataDir,
+            colFilter.as_deref(),
+            queryFilter.as_deref(),
+            cappedLimit,
+        )?;
+        Ok::<_, ScienceError>((cols, items))
+    })
+    .await
+    .map_err(|_| ScienceError::internal("读取 Zotero 快照失败"))??;
+
+    Ok(ZoteroSearchResponse {
+        dataDir: dataDir.to_string_lossy().into_owned(),
+        runningLocalApi,
+        collections,
+        items,
+    })
+}
+
+fn loadCollections(conn: &Connection) -> ScienceResult<Vec<ZoteroCollection>> {
+    let mut idToKey: HashMap<i64, String> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("select collectionID, key from collections")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            idToKey.insert(row.get(0)?, row.get(1)?);
+        }
+    }
+
+    let mut stmt = conn.prepare(
+        "select c.collectionID, c.key, c.collectionName, c.parentCollectionID,
+                (select count(*) from collectionItems ci
+                 join items i on i.itemID = ci.itemID
+                 join itemTypes t on t.itemTypeID = i.itemTypeID
+                 where ci.collectionID = c.collectionID
+                   and i.itemID not in (select itemID from deletedItems)
+                   and t.typeName not in ('attachment', 'note', 'annotation'))
+         from collections c
+         order by c.collectionName collate nocase",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let parentId: Option<i64> = row.get(3)?;
+        let count: i64 = row.get(4)?;
+        out.push(ZoteroCollection {
+            collectionKey: row.get(1)?,
+            name: row.get(2)?,
+            parentKey: parentId.and_then(|id| idToKey.get(&id).cloned()),
+            itemCount: usize::try_from(count.max(0)).unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+fn fieldsTableName(conn: &Connection) -> &'static str {
+    let hasFieldsCombined: bool = conn
+        .query_row(
+            "select exists(select 1 from sqlite_master where type in ('table','view') and name = 'fieldsCombined')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if hasFieldsCombined {
+        "fieldsCombined"
+    } else {
+        "fields"
+    }
+}
+
+fn loadItems(
+    conn: &Connection,
+    dataDir: &Path,
+    collectionKey: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+) -> ScienceResult<Vec<ZoteroItem>> {
+    let fieldsTbl = fieldsTableName(conn);
+    let mut itemRows: Vec<(i64, String, String)> = Vec::new();
+
+    if let Some(ck) = collectionKey {
+        let mut stmt = conn.prepare(
+            "select i.itemID, i.key, t.typeName
+             from items i
+             join itemTypes t on t.itemTypeID = i.itemTypeID
+             join collectionItems ci on ci.itemID = i.itemID
+             join collections c on c.collectionID = ci.collectionID
+             where c.key = ?
+               and i.itemID not in (select itemID from deletedItems)
+               and t.typeName not in ('attachment', 'note', 'annotation')
+             order by i.dateModified desc",
+        )?;
+        let mut rows = stmt.query([ck])?;
+        while let Some(row) = rows.next()? {
+            itemRows.push((row.get(0)?, row.get(1)?, row.get(2)?));
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "select i.itemID, i.key, t.typeName
+             from items i
+             join itemTypes t on t.itemTypeID = i.itemTypeID
+             where i.itemID not in (select itemID from deletedItems)
+               and t.typeName not in ('attachment', 'note', 'annotation')
+             order by i.dateModified desc",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            itemRows.push((row.get(0)?, row.get(1)?, row.get(2)?));
+        }
+    }
+
+    let queryLower = query.map(|q| q.to_ascii_lowercase());
+    let mut items = Vec::new();
+
+    let fieldSql = format!(
+        "select f.fieldName, v.value
+         from itemData id
+         join {fieldsTbl} f on f.fieldID = id.fieldID
+         join itemDataValues v on v.valueID = id.valueID
+         where id.itemID = ?"
+    );
+    let mut fieldStmt = conn.prepare(&fieldSql)?;
+    let mut creatorStmt = conn.prepare(
+        "select c.firstName, c.lastName, c.fieldMode
+         from itemCreators ic
+         join creators c on c.creatorID = ic.creatorID
+         where ic.itemID = ?
+         order by ic.orderIndex asc",
+    )?;
+    let mut attachStmt = conn.prepare(
+        "select ai.key, ia.linkMode, ia.contentType, ia.path
+         from itemAttachments ia
+         join items ai on ai.itemID = ia.itemID
+         where ia.parentItemID = ?
+           and ai.itemID not in (select itemID from deletedItems)",
+    )?;
+    let mut tagStmt = conn.prepare(
+        "select t.name
+         from itemTags it
+         join tags t on t.tagID = it.tagID
+         where it.itemID = ?
+         order by t.name",
+    )?;
+    let mut colStmt = conn.prepare(
+        "select c.key
+         from collectionItems ci
+         join collections c on c.collectionID = ci.collectionID
+         where ci.itemID = ?",
+    )?;
+
+    for (itemId, itemKey, itemType) in itemRows {
+        let mut fieldsMap: HashMap<String, String> = HashMap::new();
+        {
+            let mut rows = fieldStmt.query([itemId])?;
+            while let Some(row) = rows.next()? {
+                let k: String = row.get(0)?;
+                let v: String = row.get(1)?;
+                fieldsMap.insert(k, v);
+            }
+        }
+        let title = fieldsMap
+            .get("title")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| itemKey.clone());
+        let authors: Vec<String> = creatorStmt
+            .query_map([itemId], |row| {
+                let first: Option<String> = row.get(0)?;
+                let last: Option<String> = row.get(1)?;
+                let mode: Option<i64> = row.get(2)?;
+                Ok((first, last, mode))
+            })?
+            .filter_map(|r| r.ok())
+            .filter_map(|(first, last, mode)| {
+                let f = first.unwrap_or_default().trim().to_owned();
+                let l = last.unwrap_or_default().trim().to_owned();
+                if mode == Some(1) || f.is_empty() {
+                    (!l.is_empty()).then_some(l)
+                } else if l.is_empty() {
+                    Some(f)
+                } else {
+                    Some(format!("{f} {l}"))
+                }
+            })
+            .collect();
+
+        let dateStr = fieldsMap.get("date").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let year = dateStr.as_deref().and_then(extractYear);
+        let venue = ["publicationTitle", "proceedingsTitle", "bookTitle", "university"]
+            .iter()
+            .find_map(|k| fieldsMap.get(*k))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let doi = fieldsMap.get("DOI").and_then(|s| normalizeDoi(s));
+        let url = fieldsMap.get("url").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let abstractText = fieldsMap
+            .get("abstractNote")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
+        let tags: Vec<String> = tagStmt
+            .query_map([itemId], |r| r.get::<_, String>(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        if let Some(q) = queryLower.as_deref() {
+            let haystack = format!(
+                "{} {} {} {} {} {}",
+                title.to_ascii_lowercase(),
+                authors.join(" ").to_ascii_lowercase(),
+                venue.as_deref().unwrap_or("").to_ascii_lowercase(),
+                doi.as_deref().unwrap_or("").to_ascii_lowercase(),
+                abstractText.as_deref().unwrap_or("").to_ascii_lowercase(),
+                tags.join(" ").to_ascii_lowercase(),
+            );
+            if !q.split_whitespace().all(|tok| haystack.contains(tok)) {
+                continue;
+            }
+        }
+
+        let collections: Vec<String> = colStmt
+            .query_map([itemId], |r| r.get::<_, String>(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        let attachments = attachStmt
+            .query_map([itemId], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .map(|(attachKey, linkMode, contentType, rawPath)| {
+                resolveAttachment(
+                    dataDir,
+                    attachKey,
+                    linkMode,
+                    contentType,
+                    rawPath,
+                )
+            })
+            .collect();
+
+        items.push(ZoteroItem {
+            itemKey,
+            itemType,
+            title,
+            authors,
+            year,
+            date: dateStr,
+            venue,
+            doi,
+            url,
+            abstractText,
+            tags,
+            collections,
+            attachments,
+        });
+        if items.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(items)
+}
+
+fn resolveAttachment(
+    dataDir: &Path,
+    attachmentKey: String,
+    linkMode: i64,
+    contentType: Option<String>,
+    rawPath: Option<String>,
+) -> ZoteroAttachment {
+    let mut resolved: Option<PathBuf> = None;
+
+    if let Some(raw) = rawPath.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(fileName) = raw.strip_prefix("storage:") {
+            let clean = Path::new(fileName).file_name().and_then(|n| n.to_str());
+            if let Some(name) = clean {
+                resolved = Some(dataDir.join("storage").join(&attachmentKey).join(name));
+            }
+        } else if matches!(linkMode, 2) {
+            let candidate = PathBuf::from(raw);
+            if candidate.is_absolute() {
+                resolved = Some(candidate);
+            }
+        }
+    }
+    if resolved.is_none() && matches!(linkMode, 0 | 1) {
+        let storageDir = dataDir.join("storage").join(&attachmentKey);
+        if let Ok(rd) = fs::read_dir(&storageDir) {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                {
+                    resolved = Some(path);
+                    break;
+                }
+            }
+        }
+    }
+
+    let (exists, sizeBytes, resolvedPath) = match resolved {
+        Some(path) => match fs::symlink_metadata(&path) {
+            Ok(meta) if !isSymlinkMeta(&meta) && meta.is_file() => (
+                true,
+                Some(meta.len()),
+                Some(path.to_string_lossy().into_owned()),
+            ),
+            _ => (false, None, Some(path.to_string_lossy().into_owned())),
+        },
+        None => (false, None, None),
+    };
+
+    ZoteroAttachment {
+        attachmentKey,
+        linkMode,
+        contentType,
+        rawPath,
+        resolvedPath,
+        exists,
+        sizeBytes,
+    }
+}
+
+fn extractYear(raw: &str) -> Option<i32> {
+    let bytes = raw.as_bytes();
+    for i in 0..=bytes.len().saturating_sub(4) {
+        if bytes[i..i + 4].iter().all(u8::is_ascii_digit)
+            && let Ok(y) = raw[i..i + 4].parse::<i32>()
+            && (1500..=2100).contains(&y)
+        {
+            return Some(y);
+        }
+    }
+    None
+}
+
+pub fn readZoteroAttachmentPdfBytes(
+    explicitDir: Option<&Path>,
+    attachmentKey: &str,
+    maxBytes: usize,
+) -> ScienceResult<(Vec<u8>, String)> {
+    let dataDir = detectZoteroDataDir(explicitDir)?;
+    let snap = openZoteroSnapshot(&dataDir)?;
+    let mut stmt = snap.conn.prepare(
+        "select ai.key, ia.linkMode, ia.contentType, ia.path
+         from itemAttachments ia
+         join items ai on ai.itemID = ia.itemID
+         where ai.key = ?
+           and ai.itemID not in (select itemID from deletedItems)",
+    )?;
+    let row = stmt.query_row([attachmentKey], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let resp = resolveAttachment(&snap.dataDir, row.0, row.1, row.2, row.3);
+
+    let pathStr = resp
+        .resolvedPath
+        .ok_or_else(|| ScienceError::notFound("该 Zotero 附件没有可读的本地文件路径"))?;
+    let path = Path::new(&pathStr);
+    let meta = fs::symlink_metadata(path).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => ScienceError::notFound("本地 Zotero 附件文件不存在"),
+        _ => ScienceError::from(err),
+    })?;
+    if isSymlinkMeta(&meta) || !meta.is_file() {
+        return Err(ScienceError::forbidden("Zotero 附件不能是符号链接"));
+    }
+    if meta.len() > maxBytes as u64 {
+        return Err(ScienceError::tooLarge("Zotero 附件体积超过安全限制"));
+    }
+    let bytes = fs::read(path)?;
+    Ok((bytes, pathStr))
+}
