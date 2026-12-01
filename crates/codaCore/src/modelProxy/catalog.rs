@@ -33,6 +33,8 @@ struct Gateway {
 #[derive(Deserialize)]
 pub struct CatalogModel {
     pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
     pub vision: Option<bool>,
     #[serde(default)]
     pub efforts: Vec<String>,

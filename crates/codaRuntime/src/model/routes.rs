@@ -126,7 +126,23 @@ impl ModelAuthority {
             upstream: upstream.into(),
             group: meta["group"].as_str().map(str::to_owned),
         };
-        Ok(resolved(model, target, identity, upstream, None))
+        let usageMeta = crate::routes::usage::UsageModelInfo {
+            modelId: id.clone(),
+            label: spec
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_owned(),
+            vendor: ["vendor", "category", "group"]
+                .iter()
+                .find_map(|k| meta[*k].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .unwrap_or("站点模型")
+                .to_owned(),
+            pricing: meta.get("pricing").cloned(),
+        };
+        Ok(resolved(model, usageMeta, target, identity, upstream, None))
     }
     async fn custom(
         &self,
@@ -203,7 +219,21 @@ impl ModelAuthority {
             createdAt: view.createdAt,
             updatedAt: view.updatedAt,
         };
-        Ok(resolved(model, target, identity, id, Some(view)))
+        let usageMeta = crate::routes::usage::UsageModelInfo {
+            modelId: model.modelId.clone(),
+            label: if entry.label.trim().is_empty() {
+                id.to_owned()
+            } else {
+                entry.label.trim().to_owned()
+            },
+            vendor: if view.name.trim().is_empty() {
+                provider.to_owned()
+            } else {
+                view.name.trim().to_owned()
+            },
+            pricing: None,
+        };
+        Ok(resolved(model, usageMeta, target, identity, id, Some(view)))
     }
     fn magpie(&self, id: &str, inputs: &dyn ModelInputs) -> Result<ResolvedModel> {
         let source = self
@@ -249,8 +279,21 @@ impl ModelAuthority {
             deviceAccess: "localOwner".into(),
             bridge: bridge.clone(),
         };
+        let usageMeta = crate::routes::usage::UsageModelInfo {
+            modelId: model.modelId.clone(),
+            label: entry
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_owned(),
+            vendor: "Magpie".to_owned(),
+            pricing: None,
+        };
         Ok(resolved(
             model,
+            usageMeta,
             target,
             Identity::Magpie {
                 bridge,
@@ -265,6 +308,8 @@ impl ModelAuthority {
 #[derive(Deserialize)]
 struct TextSpec {
     id: String,
+    #[serde(default)]
+    label: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     protocol: String,
@@ -334,6 +379,7 @@ fn levels(
 }
 fn resolved(
     model: ModelDescription,
+    usageMeta: crate::routes::usage::UsageModelInfo,
     target: Target,
     identity: Identity,
     upstream: &str,
@@ -352,6 +398,7 @@ fn resolved(
     };
     ResolvedModel {
         description: model,
+        usageMeta,
         identity,
         grant,
         upstream: upstream.into(),
