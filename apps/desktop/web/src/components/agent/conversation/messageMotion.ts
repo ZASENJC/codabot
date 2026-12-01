@@ -118,7 +118,7 @@ export function useMessageMotion(options: {
       }
     };
     const onViewportResize = () => {
-      if (atLatestMessage.value) syncBottom();
+      if (options.active() && atLatestMessage.value) syncBottom();
     };
     element.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("coda:viewport-resize", onViewportResize);

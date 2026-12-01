@@ -4,9 +4,9 @@
     <div class="waveformPanel" :class="{ unavailable: !duration || failed }">
       <div class="waveformTrack">
         <slot name="track" :duration="duration" :currentTime="currentTime" :peaks="peaks">
-          <template v-if="peaks.length">
+          <template v-if="waveformPath">
             <svg v-for="played in [false, true]" :key="String(played)" class="waveform" :class="{ played }" :style="played ? { clipPath: `inset(0 ${100 - progress}% 0 0)` } : undefined" viewBox="0 0 512 100" preserveAspectRatio="none" aria-hidden="true">
-              <rect v-for="(peak, index) in peaks" :key="index" :x="index * 4 + 1" :y="50 - Math.max(2, peak * 78) / 2" width="2" :height="Math.max(2, peak * 78)" rx="1" />
+              <path :d="waveformPath" />
             </svg>
           </template>
           <span v-else class="waveformStatus">{{ failed ? '无法播放音频' : waveformLoading ? '正在读取波形…' : '当前音频无法显示波形' }}</span>
@@ -58,6 +58,19 @@ const failed = ref(false);
 const volume = ref(100);
 const muted = ref(false);
 const progress = computed(() => duration.value ? Math.min(100, Math.max(0, currentTime.value / duration.value * 100)) : 0);
+const waveformPath = computed(() => {
+  const list = peaks.value;
+  if (!list.length) return "";
+  let path = "";
+  for (let index = 0; index < list.length; index++) {
+    const height = Math.max(2, list[index]! * 78);
+    const body = Math.max(0, height - 2);
+    const x = index * 4 + 1;
+    const top = 50 - height / 2 + 1;
+    path += `M${x} ${top.toFixed(2)}a1 1 0 0 1 2 0v${body.toFixed(2)}a1 1 0 0 1-2 0Z`;
+  }
+  return path;
+});
 let animationFrame = 0;
 let disposed = false;
 

@@ -75,9 +75,13 @@ export function changeTheme(theme: string, point = { x: innerWidth / 2, y: inner
     updateUiSettings({ theme });
     return;
   }
-  document.startViewTransition(async () => {
+  root.classList.add("themeTransitioning");
+  const transition = document.startViewTransition(async () => {
     updateUiSettings({ theme });
     await nextTick();
+  });
+  void transition.finished.finally(() => {
+    root.classList.remove("themeTransitioning");
   });
 }
 

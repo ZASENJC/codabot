@@ -43,6 +43,9 @@
   window.addEventListener("coda:window-fullscreen", event => {
     document.documentElement?.classList.toggle("macFullscreen", Boolean(event.detail));
   });
+  window.addEventListener("coda:mac-live-resize", event => {
+    document.documentElement?.classList.toggle("macLiveResizing", Boolean(event.detail));
+  });
   send("sync");
 
   const noDragSelector = ".electrobun-webkit-app-region-no-drag, button, a, input, textarea, select, label, summary, [role='button'], [role='link'], [role='menuitem'], [role='tab'], [role='checkbox'], [role='radio'], [role='switch'], [role='option'], [contenteditable=''], [contenteditable='true']";

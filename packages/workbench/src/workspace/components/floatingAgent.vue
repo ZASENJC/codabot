@@ -208,12 +208,26 @@ function stopInteraction(event?: PointerEvent) {
   if (current) saveLayout();
 }
 
-function resizeViewport() {
-  stopInteraction();
+let resizeFrame = 0;
+function syncViewport() {
+  resizeFrame = 0;
   viewport.width = window.innerWidth;
   viewport.height = window.innerHeight;
 }
 
+function resizeViewport() {
+  stopInteraction();
+  if (!shown.value) return;
+  if (!resizeFrame) resizeFrame = requestAnimationFrame(syncViewport);
+}
+
+watch(shown, visibleNow => {
+  if (visibleNow) syncViewport();
+  else if (resizeFrame) {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = 0;
+  }
+});
 watch([visible, docked, narrowScreen], () => stopInteraction());
 watch(docked, saveLayout, { flush: "sync" });
 watch(
@@ -221,8 +235,9 @@ watch(
   (value) => emit("resize", value),
   { immediate: true }
 );
-window.addEventListener("resize", resizeViewport);
+window.addEventListener("resize", resizeViewport, { passive: true });
 onBeforeUnmount(() => {
+  if (resizeFrame) cancelAnimationFrame(resizeFrame);
   stopInteraction();
   window.removeEventListener("resize", resizeViewport);
 });

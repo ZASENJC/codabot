@@ -62,7 +62,7 @@
           :error="nodeErrors[type]"
           :loading="nodeLoads.has(type) || (nodeListLoading && !nodeTypes[type] && !nodeErrors[type])" />
       </template>
-      <background :gap="20" :size="1" patternColor="var(--uiBorderDefault)" />
+      <div class="canvasDots vue-flow__container" :style="canvasDotsStyle" aria-hidden="true" />
       <canvasEmpty
         v-if="active && !settingsVisible && project?.directory && canvasReady && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
@@ -158,7 +158,6 @@ import {
   type NodeTypesObject,
   type XYPosition,
 } from "@vue-flow/core";
-import { Background } from "@vue-flow/background";
 import { useCanvasTools } from "./useCanvasTools";
 import type { CanvasContext } from "@coda/tool-canvas/runtime";
 import { loadNodeComponent, rejectObsoleteNodeAi } from "./loadNodeComponent";
@@ -277,6 +276,17 @@ const { canUndo, canRedo } = canvasHistory;
 provide("batchCanvasHistory", canvasHistory.batch);
 const getNodeTools = useNodeToolsContext();
 const { addNodes, addEdges, removeEdges, findEdge, findNode, toObject, viewport, screenToFlowCoordinate } = flow;
+// 以 CSS radial-gradient 平铺替代全屏 SVG pattern，拉动窗口大小时不触发整窗 SVG 重光栅化。
+const canvasDotsStyle = computed(() => {
+  const { x, y, zoom } = viewport.value;
+  const gap = Math.max(1, 20 * zoom);
+  const radius = Math.max(0.5, 0.5 * zoom);
+  return {
+    backgroundImage: `radial-gradient(circle, var(--uiBorderDefault) ${radius.toFixed(2)}px, transparent ${(radius + 0.35).toFixed(2)}px)`,
+    backgroundSize: `${gap.toFixed(2)}px ${gap.toFixed(2)}px`,
+    backgroundPosition: `${(x % gap).toFixed(2)}px ${(y % gap).toFixed(2)}px`,
+  };
+});
 provide("copyNodeToClipboard", async (node: Parameters<typeof copyNodeToClipboard>[0]) => {
   const directory = project.value?.directory;
   if (!directory) throw new Error("请先选择工作目录");
@@ -1404,6 +1414,11 @@ const defaultEdgeOptions = markRaw({
   }
 
   // 桌面 WebKit 在框选时可能触发原生文本选择绘制；工作台内容除少数输入控件外整体不可选。
+  .canvasDots {
+    z-index: 0;
+    pointer-events: none;
+  }
+
   :deep(.vue-flow) {
     user-select: none;
   }
