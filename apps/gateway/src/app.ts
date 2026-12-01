@@ -10,6 +10,7 @@ import { createAccessTokenVerifier } from "@coda/sso-data/accessToken";
 import { createSsoBilling } from "@coda/sso-data/billing";
 import buildRoute from "./core";
 import { createGateway, type Gateway } from "./utils/gateway";
+import { createMusicSourceStorage } from "./utils/gateway/musicSourceStorage";
 import { errorFormatFor, type ErrorFormat } from "./utils/gateway/protocols/registry";
 
 // 网关独立进程：以最小权限角色连接 SSO 已初始化的 PostgreSQL，令牌、会话与积分账本都逐请求实时查库，不经 SSO 进程转发。
@@ -34,11 +35,18 @@ export async function createApp(env = process.env) {
       user: createWindowCounter({ windowMs: 60_000, maxEntries: 20_000 }),
     };
     const issuer = `${sites.ssoOrigin}/oidc`;
+    const musicSourceStorage = createMusicSourceStorage(env);
     const gateway = createGateway({
       database,
       sites,
       env,
-      identity: createSessionAccess({ database, sites, codaIssuer: issuer }),
+      musicSourceStorage,
+      identity: createSessionAccess({
+        database,
+        sites,
+        codaIssuer: issuer,
+        musicDirectSourceEnabled: musicSourceStorage !== null,
+      }),
       oidc: createAccessTokenVerifier({ database, issuer }),
       billing: createSsoBilling(database),
       rateLimit: {
@@ -153,6 +161,10 @@ function withRequestSlots(gateway: Gateway): Gateway {
     handleAudioSpeech: wrap(gateway.handleAudioSpeech),
     handleSeedAudioCreate: wrap(gateway.handleSeedAudioCreate),
     handleSeedAudioStatus: wrap(gateway.handleSeedAudioStatus),
+    uploadMusicSource: wrap(gateway.uploadMusicSource),
+    getMusicSource: wrap(gateway.getMusicSource),
+    getMusicSourceByRequest: wrap(gateway.getMusicSourceByRequest),
+    deleteMusicSource: wrap(gateway.deleteMusicSource),
     submitMusicTask: wrap(gateway.submitMusicTask),
     getMusicRequestStatus: wrap(gateway.getMusicRequestStatus),
     submitAsyncMediaTask: wrap(gateway.submitAsyncMediaTask),

@@ -650,7 +650,7 @@ pub fn buildCustomMediaModelEntry(
                     "sampleRates".into(),
                     json!([8000, 16000, 22050, 24000, 32000, 44100, 48000]),
                 );
-            } else if let Some(mut music) = getDirectMusicCapabilities(upstreamModelId, None) {
+            } else if let Some(mut music) = getDirectMusicCapabilities(upstreamModelId, None, false) {
                 let vendor =
                     resolveModelVendor(upstreamModelId, "audio", Some("newApiMusicAsync"), None);
                 entry.insert("protocol".into(), json!("newApiMusicAsync"));

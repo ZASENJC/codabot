@@ -412,11 +412,17 @@ export const seedAudioStatusBodySchema = z.object({
 
 export const musicOpEnum = z.enum(musicOperations.map(item => item.op) as [string, ...string[]]);
 
+const directSourceRefSchema = z.strictObject({
+  source_id: z.string().regex(/^msrc_[0-9a-f]{32}$/, "直连来源标识格式无效"),
+});
+
 export const musicTaskBodySchema = z.object({
   model: z.string().trim().min(1).max(256),
   action: musicOpEnum.optional(),
   params: z.record(z.string(), z.unknown()).optional(),
   prompt: z.string().optional(),
+  direct_source: directSourceRefSchema.optional(),
+  direct_sources: z.array(directSourceRefSchema).min(1).max(4).optional(),
   source_upload: z.unknown().optional(),
   source_uploads: z.unknown().optional(),
   source_artifact: z.unknown().optional(),
@@ -430,7 +436,10 @@ export const musicTaskBodySchema = z.object({
     data.source_uploads === undefined &&
     data.source_artifact === undefined &&
     data.source_artifacts === undefined,
-  { message: "当前网关音乐接口暂不支持上传音频或历史作品引用" },
+  { message: "伙伴专用的来源上传与历史作品引用暂不对新任务开放，请改用网关直连来源" },
+).refine(
+  data => !(data.direct_source !== undefined && data.direct_sources !== undefined),
+  { message: "direct_source 与 direct_sources 不能同时提供" },
 );
 
 export const musicTaskUpstreamResultSchema = z.object({
@@ -496,7 +505,11 @@ export const varietyNumberByLabel: Record<string, 0 | 1 | 2 | 3 | 4> = {
   max: 4,
 };
 
-export function validateMusicBodyAgainstCapabilities(body: z.infer<typeof musicTaskBodySchema>, rawCapability?: unknown): MusicOperation {
+export function validateMusicBodyAgainstCapabilities(
+  body: z.infer<typeof musicTaskBodySchema>,
+  rawCapability?: unknown,
+  options?: { directSourceEnabled?: boolean },
+): MusicOperation {
   let cap: MusicModelCapabilities | undefined;
   if (rawCapability !== undefined) {
     const parsedCap = musicModelCapabilitiesSchema.safeParse(rawCapability);
@@ -507,10 +520,39 @@ export function validateMusicBodyAgainstCapabilities(body: z.infer<typeof musicT
         upstreamNotAccepted: true,
       });
     }
-    cap = parsedCap.data as MusicModelCapabilities;
+    const baseCap = parsedCap.data as MusicModelCapabilities;
+    cap = {
+      ...baseCap,
+      sources: {
+        ...baseCap.sources,
+        upload: options?.directSourceEnabled === true && baseCap.sources.max > 0 && baseCap.sources.upload === true,
+        work: false,
+      },
+    };
   }
   const rawParams = body.params ?? {};
   const effectiveAction = (body.action ?? "generate") as MusicOperation;
+  const multiSourceAction = effectiveAction === "mashup" || effectiveAction === "inspire";
+  const singleSourceAction = !["generate", "lyrics", "boost_style", "sounds", "speech", "mashup", "inspire"].includes(effectiveAction);
+  if (body.direct_source !== undefined && !singleSourceAction) {
+    throw Object.assign(new Error("当前操作不支持单个 direct_source 参数"), {
+      status: 400,
+      code: "invalid_request",
+      upstreamNotAccepted: true,
+    });
+  }
+  if (body.direct_sources !== undefined && !multiSourceAction) {
+    throw Object.assign(new Error("当前操作不支持多来源 direct_sources 参数"), {
+      status: 400,
+      code: "invalid_request",
+      upstreamNotAccepted: true,
+    });
+  }
+  const directSourceIds = body.direct_source
+    ? [body.direct_source.source_id]
+    : body.direct_sources
+      ? body.direct_sources.map(item => item.source_id)
+      : [];
   const allowedParamKeys = new Set([
     "version",
     "route_preference",
@@ -642,6 +684,7 @@ export function validateMusicBodyAgainstCapabilities(body: z.infer<typeof musicT
     ...(rawParams.sound_key !== undefined ? { soundKey: rawParams.sound_key } : {}),
     ...(rawParams.grab_lyrics !== undefined ? { grabLyrics: rawParams.grab_lyrics } : {}),
     ...(rawParams.background_music !== undefined ? { backgroundMusic: rawParams.background_music } : {}),
+    ...(directSourceIds.length ? { sources: directSourceIds.map(uploadId => ({ kind: "upload" as const, uploadId })) } : {}),
   };
   const check = (cap ? musicInputForModelSchema(cap) : musicInputSchema).safeParse(reconstructed);
   if (!check.success) {

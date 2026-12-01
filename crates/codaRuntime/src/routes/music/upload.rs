@@ -1,5 +1,6 @@
-//! 音乐来源上传创建（`/api/ai/music/uploads/create`），对照 `utils/desktop/music.ts` 与 `utils/desktop/upload.ts`。
-//! 复用工作区边界、配对来源内部文件保护、WriteQueue 独占写锁与账号工作台受信上传，支持按 `requestId` 幂等重入。
+//! 音乐直连来源上传、状态查询与删除（`/api/ai/music/uploads/{create,content,status,remove}`）。
+//! 复用工作区边界、配对来源内部文件保护、WriteQueue 独占写锁与账号模型网关受信代发（`aud="codaGateway"`），
+//! 不经过伙伴音乐通道，不暴露访问令牌，支持按 `requestId` 幂等重入。
 use super::{
     super::{
         Caller, Control, Fail, invalidField,
@@ -12,7 +13,7 @@ use super::{
 };
 use axum::http::StatusCode;
 use coda_core::{
-    desktopAccount::WorkbenchCloudAction,
+    desktopAccount::{DesktopAccountAuthority, DesktopAccountSnapshot, GatewayMediaResponse},
     oidc::Tenant,
     storage::{LockKind, PathKey, WriteQueue},
 };
@@ -23,9 +24,13 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::Arc,
 };
+use uuid::Uuid;
 
-const maxUploadBytes: u64 = 200 * 1024 * 1024;
+const maxDirectUploadBytes: u64 = 20 * 1024 * 1024;
+const maxDirectDurationMs: u64 = 600_000;
+const maxGatewayReplyBytes: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,14 +43,26 @@ struct UploadReceipt {
     path: String,
     sha256: String,
     state: ReceiptState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sourceId: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fileName: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ReceiptState {
+    #[serde(alias = "creating")]
     Uploading,
-    Creating,
     Created,
+}
+
+fn isDirectSourceId(raw: &str) -> bool {
+    raw.len() == 37
+        && raw.starts_with("msrc_")
+        && raw.as_bytes()[5..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
 }
 
 fn validReceipt(receipt: &UploadReceipt) -> bool {
@@ -56,6 +73,10 @@ fn validReceipt(receipt: &UploadReceipt) -> bool {
             .sha256
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && receipt
+            .sourceId
+            .as_deref()
+            .is_none_or(isDirectSourceId)
 }
 
 fn extensionMime(path: &Path) -> &'static str {
@@ -65,17 +86,6 @@ fn extensionMime(path: &Path) -> &'static str {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "avif" => "image/avif",
-        "bmp" => "image/bmp",
-        "tif" | "tiff" => "image/tiff",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "mov" => "video/quicktime",
-        "ogv" => "video/ogg",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
@@ -83,15 +93,13 @@ fn extensionMime(path: &Path) -> &'static str {
         "aac" => "audio/aac",
         "m4a" => "audio/mp4",
         "opus" => "audio/opus",
-        "pcm" => "audio/pcm",
         _ => "application/octet-stream",
     }
 }
 
-fn normalizeMediaMime(raw: &str) -> String {
+fn normalizeAudioMime(raw: &str) -> String {
     let base = raw.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     match base.as_str() {
-        "image/jpg" | "image/pjpeg" => "image/jpeg".to_owned(),
         "audio/mp3" => "audio/mpeg".to_owned(),
         "audio/x-wav" | "audio/wave" => "audio/wav".to_owned(),
         "audio/x-flac" => "audio/flac".to_owned(),
@@ -99,60 +107,22 @@ fn normalizeMediaMime(raw: &str) -> String {
     }
 }
 
-fn isSupportedMediaMime(mime: &str) -> bool {
+fn isSupportedMusicSourceMime(mime: &str) -> bool {
     matches!(
         mime,
-        "image/png"
-            | "image/jpeg"
-            | "image/webp"
-            | "image/gif"
-            | "image/avif"
-            | "image/bmp"
-            | "image/tiff"
-            | "video/mp4"
-            | "video/webm"
-            | "video/quicktime"
-            | "video/ogg"
-            | "audio/mpeg"
+        "audio/mpeg"
             | "audio/wav"
             | "audio/ogg"
-            | "audio/webm"
+            | "audio/opus"
             | "audio/flac"
             | "audio/aac"
             | "audio/mp4"
-            | "audio/opus"
-            | "audio/pcm"
     )
 }
 
-/// 对照 `packages/media/src/assets.ts` 的 `detectMimeType`。
-fn detectMimeType(bytes: &[u8], fallback: &str) -> String {
-    let header = &bytes[..bytes.len().min(16)];
-    let mime = normalizeMediaMime(fallback);
-    if header.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
-        return "image/png".to_owned();
-    }
-    if header.len() >= 3 && header[0] == 255 && header[1] == 216 && header[2] == 255 {
-        return "image/jpeg".to_owned();
-    }
-    if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
-        return "image/gif".to_owned();
-    }
-    if header.len() >= 12 && header.starts_with(b"RIFF") && &header[8..12] == b"WEBP" {
-        return "image/webp".to_owned();
-    }
-    if header.len() >= 10
-        && header.starts_with(b"BM")
-        && header[6] == 0
-        && header[7] == 0
-        && header[8] == 0
-        && header[9] == 0
-    {
-        return "image/bmp".to_owned();
-    }
-    if header.starts_with(&[73, 73, 42, 0]) || header.starts_with(&[77, 77, 0, 42]) {
-        return "image/tiff".to_owned();
-    }
+fn detectAudioMime(bytes: &[u8], fallback: &str) -> String {
+    let header = &bytes[..bytes.len().min(32)];
+    let mime = normalizeAudioMime(fallback);
     if header.len() >= 12 && header.starts_with(b"RIFF") && &header[8..12] == b"WAVE" {
         return "audio/wav".to_owned();
     }
@@ -160,9 +130,7 @@ fn detectMimeType(bytes: &[u8], fallback: &str) -> String {
         return "audio/flac".to_owned();
     }
     if header.starts_with(b"OggS") {
-        return if mime.starts_with("video/") {
-            "video/ogg"
-        } else if mime == "audio/opus" {
+        return if mime == "audio/opus" {
             "audio/opus"
         } else {
             "audio/ogg"
@@ -180,31 +148,209 @@ fn detectMimeType(bytes: &[u8], fallback: &str) -> String {
     {
         return "audio/mpeg".to_owned();
     }
-    if header.len() >= 8 && &header[4..8] == b"ftyp" {
-        let rest = &header[8..];
-        if rest.windows(4).any(|w| w == b"avif" || w == b"avis") {
-            return "image/avif".to_owned();
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        let brand = &header[8..12];
+        if matches!(brand, b"avif" | b"avis" | b"heic" | b"qt  ") {
+            return "application/octet-stream".to_owned();
         }
-        let brand = rest.get(..4);
-        if matches!(brand, Some(b"M4A " | b"M4B ")) || mime.starts_with("audio/") {
-            return "audio/mp4".to_owned();
-        }
-        return if brand == Some(b"qt  ") {
-            "video/quicktime"
-        } else {
-            "video/mp4"
-        }
-        .to_owned();
-    }
-    if header.starts_with(&[26, 69, 223, 163]) {
-        return if mime.starts_with("audio/") {
-            "audio/webm"
-        } else {
-            "video/webm"
-        }
-        .to_owned();
+        return "audio/mp4".to_owned();
     }
     mime
+}
+
+fn u16le(b: &[u8], o: usize) -> Option<u16> {
+    let s = b.get(o..o + 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn u32le(b: &[u8], o: usize) -> Option<u32> {
+    let s = b.get(o..o + 4)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn u32be(b: &[u8], o: usize) -> Option<u32> {
+    let s = b.get(o..o + 4)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn u64be(b: &[u8], o: usize) -> Option<u64> {
+    let s = b.get(o..o + 8)?;
+    Some(u64::from_be_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
+}
+
+fn probeWavDurationMs(bytes: &[u8]) -> Option<u64> {
+    let mut offset = 12usize;
+    let mut byteRate = 0u64;
+    let mut dataLen = 0u64;
+    for _ in 0..1024 {
+        let id = bytes.get(offset..offset + 4)?;
+        let size = u32le(bytes, offset + 4)? as usize;
+        let body = offset + 8;
+        if id == b"fmt " && size >= 16 {
+            byteRate = u32le(bytes, body + 8)? as u64;
+        } else if id == b"data" {
+            dataLen = (size as u64).min(bytes.len().saturating_sub(body) as u64);
+        }
+        let next = body.checked_add(size)?.checked_add(size & 1)?;
+        if next <= offset || next > bytes.len() {
+            break;
+        }
+        offset = next;
+    }
+    if byteRate == 0 || dataLen == 0 {
+        return None;
+    }
+    Some(dataLen.saturating_mul(1000) / byteRate)
+}
+
+fn probeFlacDurationMs(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() < 42 || (bytes[4] & 0x7f) != 0 {
+        return None;
+    }
+    let s = &bytes[8..42];
+    let sampleRate = ((s[10] as u64) << 12) | ((s[11] as u64) << 4) | ((s[12] as u64) >> 4);
+    let totalSamples =
+        (((s[13] & 0x0f) as u64) << 32) | (u32be(s, 14)? as u64);
+    if sampleRate == 0 || totalSamples == 0 {
+        return None;
+    }
+    Some(totalSamples.saturating_mul(1000) / sampleRate)
+}
+
+fn probeMp4(bytes: &[u8]) -> Result<Option<u64>, Fail> {
+    let mut offset = 0usize;
+    let mut moovRange = None;
+    for _ in 0..256 {
+        if offset + 8 > bytes.len() {
+            break;
+        }
+        let rawSize = u32be(bytes, offset).unwrap_or(0) as u64;
+        let boxType = &bytes[offset + 4..offset + 8];
+        let (size, dataStart) = if rawSize == 1 {
+            let ext = u64be(bytes, offset + 8).unwrap_or(0) as usize;
+            (ext, offset + 16)
+        } else if rawSize == 0 {
+            (bytes.len() - offset, offset + 8)
+        } else {
+            (rawSize as usize, offset + 8)
+        };
+        if size < dataStart - offset || offset + size > bytes.len() {
+            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "M4A 音频容器结构损坏"));
+        }
+        if boxType == b"moov" {
+            moovRange = Some((dataStart, offset + size));
+            break;
+        }
+        offset += size;
+    }
+    let Some((mut cur, moovEnd)) = moovRange else {
+        return Ok(None);
+    };
+    let mut durationMs = None;
+    for _ in 0..256 {
+        if cur + 8 > moovEnd {
+            break;
+        }
+        let size = u32be(bytes, cur).unwrap_or(0) as usize;
+        let boxType = &bytes[cur + 4..cur + 8];
+        if size < 8 || cur + size > moovEnd {
+            break;
+        }
+        let body = cur + 8;
+        if boxType == b"mvhd" && size >= 28 {
+            let version = bytes[body];
+            if version == 0 {
+                if let (Some(ts), Some(dur)) = (u32be(bytes, body + 12), u32be(bytes, body + 16))
+                    && ts > 0
+                    && dur > 0
+                {
+                    durationMs = Some((dur as u64).saturating_mul(1000) / (ts as u64));
+                }
+            } else if version == 1 && size >= 40
+                && let (Some(ts), Some(dur)) = (u32be(bytes, body + 20), u64be(bytes, body + 24))
+                && ts > 0
+                && dur > 0
+            {
+                durationMs = Some(dur.saturating_mul(1000) / (ts as u64));
+            }
+        } else if boxType == b"trak" {
+            // 扫描 trak 内是否含视频轨 hdlr("vide")，本地预检即提前拦截视频 MP4。
+            let slice = &bytes[body..cur + size];
+            if slice.windows(4).any(|w| w == b"vide") {
+                return Err(fail(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "不支持视频文件作为音乐来源，请先提取音频",
+                ));
+            }
+        }
+        cur += size;
+    }
+    Ok(durationMs)
+}
+
+fn probeOggDurationMs(bytes: &[u8]) -> Result<Option<u64>, Fail> {
+    if bytes.len() < 28 || &bytes[0..4] != b"OggS" || bytes[4] != 0 {
+        return Ok(None);
+    }
+    let segCount = bytes[26] as usize;
+    let payloadStart = 27 + segCount;
+    if payloadStart > bytes.len() {
+        return Ok(None);
+    }
+    let payloadLen: usize = bytes[27..payloadStart].iter().map(|&n| n as usize).sum();
+    let payload = bytes.get(payloadStart..payloadStart + payloadLen).unwrap_or(&[]);
+    let (sampleRate, preSkip) = if payload.len() >= 30 && payload[0] == 1 && &payload[1..7] == b"vorbis" {
+        (u32le(payload, 12).unwrap_or(0) as u64, 0u64)
+    } else if payload.len() >= 19 && &payload[0..8] == b"OpusHead" {
+        (48_000u64, u16le(payload, 10).unwrap_or(0) as u64)
+    } else {
+        return Err(fail(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "仅支持单音轨 OGG Vorbis 或 Opus 音频",
+        ));
+    };
+    if sampleRate == 0 {
+        return Ok(None);
+    }
+    let serial = u32le(bytes, 14).unwrap_or(0);
+    let scanStart = bytes.len().saturating_sub(65536);
+    for pos in (scanStart..=bytes.len().saturating_sub(27)).rev() {
+        if &bytes[pos..pos + 4] == b"OggS"
+            && bytes[pos + 4] == 0
+            && u32le(bytes, pos + 14) == Some(serial)
+        {
+            let lo = u32le(bytes, pos + 6).unwrap_or(u32::MAX);
+            let hi = u32le(bytes, pos + 10).unwrap_or(u32::MAX);
+            if lo == u32::MAX && hi == u32::MAX {
+                continue;
+            }
+            let granule = ((hi as u64) << 32) | (lo as u64);
+            let samples = granule.saturating_sub(preSkip);
+            return Ok(Some(samples.saturating_mul(1000) / sampleRate));
+        }
+    }
+    Ok(None)
+}
+
+fn precheckAudioDuration(mimeType: &str, bytes: &[u8]) -> Result<(), Fail> {
+    let durationMs = match mimeType {
+        "audio/wav" => probeWavDurationMs(bytes),
+        "audio/flac" => probeFlacDurationMs(bytes),
+        "audio/mp4" => probeMp4(bytes)?,
+        "audio/ogg" | "audio/opus" => probeOggDurationMs(bytes)?,
+        _ => None,
+    };
+    if let Some(ms) = durationMs
+        && ms > maxDirectDurationMs
+    {
+        return Err(fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "来源音频时长不能超过 600 秒（10 分钟）",
+        ));
+    }
+    Ok(())
 }
 
 fn hexLower(bytes: &[u8]) -> String {
@@ -215,18 +361,6 @@ fn hexLower(bytes: &[u8]) -> String {
         out.push(digits[(byte & 0x0f) as usize] as char);
     }
     out
-}
-
-fn contentUuid(projectId: &str, normalizedPath: &str, kind: &str, digestHex: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(format!("coda-desktop-upload\0{projectId}\0{normalizedPath}\0{kind}\0{digestHex}"));
-    let sum = hasher.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&sum[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x80;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let h = hexLower(&bytes);
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 fn digestFile(path: &Path) -> Result<String, Fail> {
@@ -258,42 +392,43 @@ fn digestFile(path: &Path) -> Result<String, Fail> {
 struct PreparedUpload {
     fileName: String,
     mimeType: String,
-    clientRef: String,
     bytes: Vec<u8>,
 }
 
-fn prepareUpload(
-    target: &Path,
-    projectId: &str,
-    normalizedPath: &str,
-) -> Result<PreparedUpload, Fail> {
+fn prepareUpload(target: &Path) -> Result<PreparedUpload, Fail> {
     let before = fs::symlink_metadata(target).map_err(ioFail)?;
     if !before.is_file() || before.is_symlink() {
         return Err(forbidden("只能上传工作区内的普通文件"));
     }
     if before.len() == 0 {
-        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "不能上传空文件"));
+        return Err(fail(StatusCode::BAD_REQUEST, "不能上传空音频文件"));
     }
-    if before.len() > maxUploadBytes {
-        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "文件大小超出上传限制"));
-    }
-    let mut file = File::open(target).map_err(ioFail)?;
-    let headerLen = before.len().min(64) as usize;
-    let mut header = vec![0u8; headerLen];
-    file.read_exact(&mut header).map_err(ioFail)?;
-    let mimeType = normalizeMediaMime(&detectMimeType(&header, extensionMime(target)));
-    if !isSupportedMediaMime(&mimeType) {
+    if before.len() > maxDirectUploadBytes {
         return Err(fail(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "只支持可识别的图片、视频和音频文件",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "来源音频大小不能超过 20 MiB",
         ));
     }
+    let mut file = File::open(target).map_err(ioFail)?;
     let mut bytes = Vec::with_capacity(before.len() as usize);
-    bytes.extend_from_slice(&header);
     file.read_to_end(&mut bytes).map_err(ioFail)?;
-    if bytes.len() as u64 > maxUploadBytes {
-        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "文件大小超出上传限制"));
+    if bytes.is_empty() {
+        return Err(fail(StatusCode::BAD_REQUEST, "不能上传空音频文件"));
     }
+    if bytes.len() as u64 > maxDirectUploadBytes {
+        return Err(fail(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "来源音频大小不能超过 20 MiB",
+        ));
+    }
+    let mimeType = normalizeAudioMime(&detectAudioMime(&bytes, extensionMime(target)));
+    if !isSupportedMusicSourceMime(&mimeType) {
+        return Err(fail(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "仅支持 MP3、WAV、FLAC、M4A、AAC、OGG 音频文件",
+        ));
+    }
+    precheckAudioDuration(&mimeType, &bytes)?;
     let after = fs::symlink_metadata(target).map_err(ioFail)?;
     if !after.is_file()
         || after.is_symlink()
@@ -302,18 +437,44 @@ fn prepareUpload(
     {
         return Err(conflict("文件在上传准备期间发生变化，请重试"));
     }
-    let digest = hexLower(&Sha256::digest(&bytes));
-    let clientRef = contentUuid(projectId, normalizedPath, "input", &digest);
     let fileName = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "upload".to_owned());
+        .unwrap_or_else(|| "audio".to_owned());
     Ok(PreparedUpload {
         fileName,
         mimeType,
-        clientRef,
         bytes,
     })
+}
+
+fn safeExtensionForMime(mime: &str) -> &'static str {
+    match mime {
+        "audio/mpeg" => "mp3",
+        "audio/wav" => "wav",
+        "audio/flac" => "flac",
+        "audio/mp4" => "m4a",
+        "audio/aac" => "aac",
+        "audio/opus" => "opus",
+        _ => "ogg",
+    }
+}
+
+fn buildMultipartUpload(requestId: &str, mimeType: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+    let boundary = format!("codaMusicSrc{}", Uuid::new_v4().simple());
+    let ext = safeExtensionForMime(mimeType);
+    let mut body = Vec::with_capacity(bytes.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"request_id\"\r\n\r\n{requestId}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"source.{ext}\"\r\n\
+             Content-Type: {mimeType}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
 /// 逐段确保 `.coda/musicUploads` 存在，仅对尚不存在的目录加写锁并拒绝软链接。
@@ -369,6 +530,159 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| super::super::unavailable())?
 }
 
+struct AccountUploadContext<'a> {
+    project: super::manifest::DesktopProject,
+    effectiveSiteId: Tenant,
+    userId: String,
+    snapshot: DesktopAccountSnapshot,
+    account: &'a Arc<DesktopAccountAuthority>,
+}
+
+async fn resolveAccountContext<'a>(
+    directory: &Path,
+    requestedSite: Option<Tenant>,
+    accountOpt: Option<&'a Arc<DesktopAccountAuthority>>,
+) -> Result<AccountUploadContext<'a>, Fail> {
+    let project = readManifestAllowOffline(directory).await?;
+    if project.origin == ProjectOrigin::Cloud
+        && (project.boundSiteId.is_none() || project.userId.is_none())
+    {
+        return Err(conflict("工程尚未完成站点绑定，不能进行联网生产"));
+    }
+    if project.origin == ProjectOrigin::Cloud
+        && requestedSite.is_some()
+        && requestedSite != Some(project.siteId)
+    {
+        return Err(conflict("工程已绑定其他站点"));
+    }
+    let account = accountOpt.ok_or_else(|| {
+        fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "客户端 SSO 服务地址不能为空",
+        )
+    })?;
+    let current = account.currentAccount().await.map_err(accountFail)?;
+    let Some(user) = current.user.filter(|_| current.signedIn) else {
+        return Err(fail(StatusCode::UNAUTHORIZED, "尚未登录账号"));
+    };
+    let Some(snapshot) = current.snapshot else {
+        return Err(fail(StatusCode::UNAUTHORIZED, "尚未登录账号"));
+    };
+    let effectiveSiteId = if project.origin == ProjectOrigin::Cloud {
+        if snapshot.tenant != project.siteId {
+            return Err(forbidden("当前登录账号不属于所选租户，请切换租户重新登录"));
+        }
+        if project.userId.as_deref() != Some(user.id.as_str()) {
+            return Err(conflict("工程绑定的账号已切换，请切回原账号"));
+        }
+        project.siteId
+    } else {
+        let effective = requestedSite.unwrap_or(snapshot.tenant);
+        if snapshot.tenant != effective {
+            return Err(forbidden("当前登录账号不属于所选租户，请切换租户重新登录"));
+        }
+        effective
+    };
+    Ok(AccountUploadContext {
+        project,
+        effectiveSiteId,
+        userId: user.id,
+        snapshot,
+        account,
+    })
+}
+
+fn parseGatewaySourceResponse(
+    resp: GatewayMediaResponse,
+    fallbackRequestId: &str,
+    fileName: Option<&str>,
+) -> Result<Value, Fail> {
+    if !(200..300).contains(&resp.status) {
+        let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+        if status.is_server_error() {
+            return Err(fail(status, "服务暂时不可用，请稍后再试"));
+        }
+        let message = serde_json::from_slice::<Value>(&resp.body)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .or_else(|| v.get("message").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "音乐来源请求失败".to_owned());
+        return Err(fail(status, message));
+    }
+    let parsed: Value = serde_json::from_slice(&resp.body)
+        .map_err(|_| fail(StatusCode::BAD_GATEWAY, "服务暂时不可用，请稍后再试"))?;
+    let Some(sourceId) = parsed
+        .get("source_id")
+        .and_then(Value::as_str)
+        .filter(|s| isDirectSourceId(s))
+    else {
+        return Err(fail(StatusCode::BAD_GATEWAY, "服务暂时不可用，请稍后再试"));
+    };
+    let requestId = parsed
+        .get("request_id")
+        .and_then(Value::as_str)
+        .filter(|s| isValidUuid(s))
+        .unwrap_or(fallbackRequestId);
+    let rawState = parsed.get("state").and_then(Value::as_str).unwrap_or("unknown");
+    let state = match rawState {
+        "uploading" => "processing",
+        "ready" | "failed" | "deleted" | "expired" => rawState,
+        _ => "unknown",
+    };
+    let bytes = parsed.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+    let mut out = Map::new();
+    out.insert("requestId".into(), json!(requestId));
+    out.insert("uploadId".into(), json!(sourceId));
+    out.insert("state".into(), json!(state));
+    out.insert("bytes".into(), json!(bytes));
+    if let Some(name) = fileName.filter(|s| !s.is_empty()) {
+        out.insert("name".into(), json!(name));
+    }
+    if let Some(mime) = parsed.get("mime_type").and_then(Value::as_str) {
+        out.insert("mimeType".into(), json!(mime));
+    }
+    if let Some(durationMs) = parsed.get("duration_ms").and_then(Value::as_u64) {
+        out.insert("durationMs".into(), json!(durationMs));
+    }
+    if let Some(expiresSec) = parsed.get("expires_at").and_then(Value::as_i64)
+        && expiresSec > 0
+    {
+        out.insert("expiresAt".into(), json!(expiresSec.saturating_mul(1000)));
+    }
+    if let Some(errorCode) = parsed.get("error_code").and_then(Value::as_str) {
+        out.insert("error".into(), json!(errorCode));
+    }
+    Ok(Value::Object(out))
+}
+
+fn readReceiptOpt(directory: &Path, requestId: &str) -> Result<Option<UploadReceipt>, Fail> {
+    let receiptPath = fsPath::resolve(
+        directory,
+        &format!(".coda/musicUploads/{requestId}.json"),
+        true,
+    )?;
+    let Some(info) = fsPath::lstat(&receiptPath)? else {
+        return Ok(None);
+    };
+    if !info.is_file() || info.is_symlink() {
+        return Ok(None);
+    }
+    let Ok(raw) = fs::read_to_string(&receiptPath) else {
+        return Ok(None);
+    };
+    let Ok(parsed) = serde_json::from_str::<UploadReceipt>(&raw) else {
+        return Ok(None);
+    };
+    Ok(validReceipt(&parsed).then_some(parsed))
+}
+
 pub(super) async fn create(
     control: &Control,
     caller: &Caller,
@@ -384,7 +698,7 @@ pub(super) async fn create(
         .and_then(Value::as_str)
         .filter(|s| isValidUuid(s))
         .ok_or_else(|| invalidField("requestId"))?
-        .to_owned();
+        .to_ascii_lowercase();
     let sourcePath = text(input, "path", 1, 4096)?.to_owned();
 
     let dir = fsPath::workspaceRoot(&control.data, &control.bots, caller, directory)?;
@@ -403,54 +717,18 @@ pub(crate) async fn createInDirectory(
     requestId: String,
     sourcePath: String,
     requestedSite: Option<Tenant>,
-    accountOpt: Option<&std::sync::Arc<coda_core::desktopAccount::DesktopAccountAuthority>>,
+    accountOpt: Option<&Arc<DesktopAccountAuthority>>,
 ) -> Result<Value, Fail> {
+    let requestId = requestId.to_ascii_lowercase();
     let dirForCanon = dir.clone();
     let directory = blocking(move || fsPath::canonical(&dirForCanon)).await?;
-    let project = readManifestAllowOffline(&directory).await?;
-    if project.origin == ProjectOrigin::Cloud
-        && (project.boundSiteId.is_none() || project.userId.is_none())
-    {
-        return Err(conflict("工程尚未完成站点绑定，不能进行联网生产"));
-    }
-    if project.origin == ProjectOrigin::Cloud
-        && requestedSite.is_some()
-        && requestedSite != Some(project.siteId)
-    {
-        return Err(conflict("工程已绑定其他站点"));
-    }
-
-    let account = accountOpt.ok_or_else(|| {
-        fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "客户端 SSO 服务地址不能为空",
-        )
-    })?;
-    let current = account.currentAccount().await.map_err(accountFail)?;
-    let (effectiveSiteId, userId) = if project.origin == ProjectOrigin::Cloud {
-        let Some(user) = current.user.filter(|_| current.signedIn) else {
-            return Err(fail(StatusCode::UNAUTHORIZED, "尚未登录账号"));
-        };
-        if current.tenant != Some(project.siteId) {
-            return Err(forbidden("当前登录账号不属于所选租户，请切换租户重新登录"));
-        }
-        if project.userId.as_deref() != Some(user.id.as_str()) {
-            return Err(conflict("工程绑定的账号已切换，请切回原账号"));
-        }
-        (project.siteId, user.id)
-    } else {
-        let Some(user) = current.user.filter(|_| current.signedIn) else {
-            return Err(fail(StatusCode::UNAUTHORIZED, "尚未登录账号"));
-        };
-        let activeTenant = current
-            .tenant
-            .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "尚未登录账号"))?;
-        let effective = requestedSite.unwrap_or(activeTenant);
-        if activeTenant != effective {
-            return Err(forbidden("当前登录账号不属于所选租户，请切换租户重新登录"));
-        }
-        (effective, user.id)
-    };
+    let AccountUploadContext {
+        project,
+        effectiveSiteId,
+        userId,
+        snapshot,
+        account,
+    } = resolveAccountContext(&directory, requestedSite, accountOpt).await?;
 
     let normalized = sourcePath.replace('\\', "/");
     let dirClone = directory.clone();
@@ -471,20 +749,25 @@ pub(crate) async fn createInDirectory(
 
     let targetClone = target.clone();
     let sha256 = blocking(move || digestFile(&targetClone)).await?;
+    let fileName = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
     let expected = UploadReceipt {
         directory: directory.to_string_lossy().into_owned(),
         projectId: project.projectId.clone(),
         siteId: effectiveSiteId,
         userId,
         requestId: requestId.clone(),
-        path: normalized.clone(),
+        path: normalized,
         sha256: sha256.clone(),
         state: ReceiptState::Uploading,
+        sourceId: None,
+        fileName: fileName.clone(),
     };
 
     let receiptClone = receiptPath.clone();
     let expectedClone = expected.clone();
-    let alreadyExists = blocking(move || -> Result<bool, Fail> {
+    let existingReceipt = blocking(move || -> Result<Option<UploadReceipt>, Fail> {
         let Some(info) = fsPath::lstat(&receiptClone)? else {
             let encoded = serde_json::to_vec(&expectedClone)
                 .map_err(|_| super::super::unavailable())?;
@@ -496,7 +779,7 @@ pub(crate) async fn createInDirectory(
             if !validReceipt(&saved) || saved != expectedClone {
                 return Err(conflict("音乐来源收据回读不一致"));
             }
-            return Ok(false);
+            return Ok(None);
         };
         if !info.is_file() || info.is_symlink() {
             return Err(conflict("音乐来源收据不是普通文件"));
@@ -518,83 +801,74 @@ pub(crate) async fn createInDirectory(
         if !sameBase {
             return Err(conflict("该请求标识已绑定其他文件或工程"));
         }
-        Ok(true)
+        Ok(Some(previous))
     })
     .await?;
 
-    if alreadyExists {
-        return account
-            .workbenchCloudJson(
-                effectiveSiteId,
-                WorkbenchCloudAction::MusicUploadStatus,
-                json!({
-                    "projectId": project.projectId,
-                    "requestId": requestId,
-                }),
+    if let Some(previous) = existingReceipt {
+        let queryPath = match previous.sourceId.as_deref().filter(|s| isDirectSourceId(s)) {
+            Some(id) => format!("/v1/music/sources/{id}"),
+            None => format!("/v1/music/sourceRequests/{requestId}"),
+        };
+        let resp = account
+            .gatewayMediaRequest(
+                &snapshot,
+                "GET",
+                &queryPath,
+                None,
+                None,
+                None,
+                true,
+                maxGatewayReplyBytes,
             )
             .await
-            .map_err(accountFail);
+            .map_err(accountFail)?;
+        if resp.status == 404 && previous.sourceId.is_none() {
+            return Ok(json!({
+                "requestId": requestId,
+                "name": previous.fileName.or(fileName).unwrap_or_default(),
+                "state": "unknown",
+                "bytes": 0,
+                "error": "未查询到已创建的来源记录，请使用新请求重新上传",
+            }));
+        }
+        return parseGatewaySourceResponse(resp, &requestId, previous.fileName.as_deref().or(fileName.as_deref()));
     }
 
     let targetClone = target.clone();
-    let projectIdClone = project.projectId.clone();
-    let normalizedClone = normalized.clone();
-    let prepared =
-        blocking(move || prepareUpload(&targetClone, &projectIdClone, &normalizedClone)).await?;
-    let asset = account
-        .workbenchCloudUpload(
-            effectiveSiteId,
-            &[
-                ("projectId", project.projectId.as_str()),
-                ("name", prepared.fileName.as_str()),
-                ("mimeType", prepared.mimeType.as_str()),
-                ("kind", "input"),
-                ("clientRef", prepared.clientRef.as_str()),
-            ],
-            prepared.bytes,
-        )
-        .await
-        .map_err(accountFail)?;
-    let assetId = asset
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| fail(StatusCode::BAD_GATEWAY, "服务暂时不可用，请稍后再试"))?
-        .to_owned();
-
+    let prepared = blocking(move || prepareUpload(&targetClone)).await?;
     let targetClone = target.clone();
     let currentSha = blocking(move || digestFile(&targetClone)).await?;
     if currentSha != sha256 {
         return Err(conflict("上传期间来源文件发生变化，请使用新请求标识"));
     }
 
-    let creatingReceipt = UploadReceipt {
-        state: ReceiptState::Creating,
-        ..expected.clone()
-    };
-    let receiptClone = receiptPath.clone();
-    blocking(move || -> Result<(), Fail> {
-        let encoded =
-            serde_json::to_vec(&creatingReceipt).map_err(|_| super::super::unavailable())?;
-        fsPath::writeAtomic(&receiptClone, &encoded, false)
-    })
-    .await?;
-
-    let result = account
-        .workbenchCloudJson(
-            effectiveSiteId,
-            WorkbenchCloudAction::MusicUploadCreate,
-            json!({
-                "projectId": project.projectId,
-                "requestId": requestId,
-                "assetId": assetId,
-            }),
+    let (contentType, multipartBody) =
+        buildMultipartUpload(&requestId, &prepared.mimeType, &prepared.bytes);
+    let resp = account
+        .gatewayMediaRequest(
+            &snapshot,
+            "POST",
+            "/v1/music/sources",
+            Some(&contentType),
+            Some(multipartBody),
+            Some(&requestId),
+            false,
+            maxGatewayReplyBytes,
         )
         .await
         .map_err(accountFail)?;
+    let view = parseGatewaySourceResponse(resp, &requestId, Some(&prepared.fileName))?;
+    let sourceId = view
+        .get("uploadId")
+        .and_then(Value::as_str)
+        .filter(|s| isDirectSourceId(s))
+        .map(str::to_owned);
 
     let createdReceipt = UploadReceipt {
         state: ReceiptState::Created,
+        sourceId,
+        fileName: Some(prepared.fileName),
         ..expected
     };
     let receiptClone = receiptPath.clone();
@@ -605,5 +879,124 @@ pub(crate) async fn createInDirectory(
     })
     .await?;
 
-    Ok(result)
+    Ok(view)
+}
+
+pub(crate) async fn statusInDirectory(
+    dir: PathBuf,
+    requestId: String,
+    requestedSite: Option<Tenant>,
+    accountOpt: Option<&Arc<DesktopAccountAuthority>>,
+) -> Result<Value, Fail> {
+    let requestId = requestId.to_ascii_lowercase();
+    if !isValidUuid(&requestId) {
+        return Err(invalidField("requestId"));
+    }
+    let dirForCanon = dir.clone();
+    let directory = blocking(move || fsPath::canonical(&dirForCanon)).await?;
+    let AccountUploadContext {
+        effectiveSiteId,
+        userId,
+        snapshot,
+        account,
+        ..
+    } = resolveAccountContext(&directory, requestedSite, accountOpt).await?;
+
+    let dirClone = directory.clone();
+    let reqIdClone = requestId.clone();
+    let receipt = blocking(move || readReceiptOpt(&dirClone, &reqIdClone)).await?;
+    let matchedReceipt = receipt.filter(|r| r.siteId == effectiveSiteId && r.userId == userId);
+    let queryPath = match matchedReceipt
+        .as_ref()
+        .and_then(|r| r.sourceId.as_deref())
+        .filter(|s| isDirectSourceId(s))
+    {
+        Some(id) => format!("/v1/music/sources/{id}"),
+        None => format!("/v1/music/sourceRequests/{requestId}"),
+    };
+    let resp = account
+        .gatewayMediaRequest(
+            &snapshot,
+            "GET",
+            &queryPath,
+            None,
+            None,
+            None,
+            true,
+            maxGatewayReplyBytes,
+        )
+        .await
+        .map_err(accountFail)?;
+    let fileName = matchedReceipt.as_ref().and_then(|r| r.fileName.as_deref());
+    parseGatewaySourceResponse(resp, &requestId, fileName)
+}
+
+pub(crate) async fn removeInDirectory(
+    dir: PathBuf,
+    requestId: String,
+    requestedSite: Option<Tenant>,
+    accountOpt: Option<&Arc<DesktopAccountAuthority>>,
+) -> Result<Value, Fail> {
+    let requestId = requestId.to_ascii_lowercase();
+    if !isValidUuid(&requestId) {
+        return Err(invalidField("requestId"));
+    }
+    let dirForCanon = dir.clone();
+    let directory = blocking(move || fsPath::canonical(&dirForCanon)).await?;
+    let AccountUploadContext {
+        effectiveSiteId,
+        userId,
+        snapshot,
+        account,
+        ..
+    } = resolveAccountContext(&directory, requestedSite, accountOpt).await?;
+
+    let dirClone = directory.clone();
+    let reqIdClone = requestId.clone();
+    let receipt = blocking(move || readReceiptOpt(&dirClone, &reqIdClone)).await?;
+    let matchedReceipt = receipt.filter(|r| r.siteId == effectiveSiteId && r.userId == userId);
+    let fileName = matchedReceipt.as_ref().and_then(|r| r.fileName.clone());
+    let sourceId = match matchedReceipt
+        .as_ref()
+        .and_then(|r| r.sourceId.as_deref())
+        .filter(|s| isDirectSourceId(s))
+    {
+        Some(id) => id.to_owned(),
+        None => {
+            let lookup = account
+                .gatewayMediaRequest(
+                    &snapshot,
+                    "GET",
+                    &format!("/v1/music/sourceRequests/{requestId}"),
+                    None,
+                    None,
+                    None,
+                    true,
+                    maxGatewayReplyBytes,
+                )
+                .await
+                .map_err(accountFail)?;
+            let view = parseGatewaySourceResponse(lookup, &requestId, fileName.as_deref())?;
+            view.get("uploadId")
+                .and_then(Value::as_str)
+                .filter(|s| isDirectSourceId(s))
+                .ok_or_else(|| fail(StatusCode::BAD_GATEWAY, "服务暂时不可用，请稍后再试"))?
+                .to_owned()
+        }
+    };
+
+    let resp = account
+        .gatewayMediaRequest(
+            &snapshot,
+            "POST",
+            &format!("/v1/music/sources/{sourceId}/delete"),
+            None,
+            None,
+            None,
+            false,
+            maxGatewayReplyBytes,
+        )
+        .await
+        .map_err(accountFail)?;
+    parseGatewaySourceResponse(resp, &requestId, fileName.as_deref())
 }

@@ -20,12 +20,14 @@ export function createSsoIdentity({
   database,
   sites,
   codaProvider,
+  musicDirectSourceEnabled = false,
 }: {
   database: SsoDatabase;
   sites: SsoSites;
   codaProvider: CodaIdentityProvider;
+  musicDirectSourceEnabled?: boolean;
 }) {
-  const access = createSessionAccess({ database, sites, codaIssuer: codaProvider.issuer });
+  const access = createSessionAccess({ database, sites, codaIssuer: codaProvider.issuer, musicDirectSourceEnabled });
   const { store, resolveTenantByIssuer } = access;
   const codaService = createIdentityService({ provider: codaProvider, store, sessionTtlSeconds: 7 * 24 * 3600 });
 

@@ -9,9 +9,21 @@ import type { GatewayContext } from "./context";
 import type { GatewayAuth } from "./auth";
 import type { GatewayUpstream } from "./upstream";
 import type { GatewayTaskQuery } from "./taskQuery";
+import type { GatewayMusicSources } from "./musicSources";
 
 // 音乐：音乐任务提交与请求状态查询。
-export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveSiteTarget, dispatchUpstream, resolveTaskCredential, readBoundTask }: GatewayAuth & GatewayUpstream & GatewayTaskQuery) {
+export function createMusic(
+  ctx: GatewayContext,
+  {
+    authenticateRequest,
+    resolveSiteTarget,
+    precheckEndpoint,
+    dispatchUpstream,
+    resolveTaskCredential,
+    readBoundTask,
+    musicSources,
+  }: GatewayAuth & GatewayUpstream & GatewayTaskQuery & { musicSources: GatewayMusicSources },
+) {
   const { database, billing } = ctx;
 
   async function submitMusicTask(req: Request, res: ExpressResponse) {
@@ -19,6 +31,7 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
     const body = parseBodyOrThrow(musicTaskBodySchema, req.body, "缺少或无效的音乐任务请求参数");
     const modelId = body.model;
     const requestId = normalizeRequestId(req, body.request_id ?? body.requestId);
+    res.locals.gatewayRequestId = requestId;
     const requestHash = computeRequestHash(req, modelId, body as Record<string, unknown>);
     const respondMusicDuplicate = (usage: NonNullable<Awaited<ReturnType<typeof billing.getUsageByRequest>>>) => {
       const view = billing.viewUsage(usage);
@@ -69,6 +82,13 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
 
     let resolvedSiteTarget: Awaited<ReturnType<typeof resolveSiteTarget>> | undefined;
     let effectiveAction: MusicOperation;
+    let resolvedDirectUrls: string[] | undefined;
+    const directSourceIds = body.direct_source
+      ? [body.direct_source.source_id]
+      : body.direct_sources
+        ? body.direct_sources.map(item => item.source_id)
+        : [];
+
     try {
       if (claims.tenant === "coda") {
         const price = await billing.getModelPrice(modelId);
@@ -81,18 +101,46 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
         const rawSpec = price.specs?.modelSpec && typeof price.specs.modelSpec === "object" ? (price.specs.modelSpec as Record<string, unknown>) : undefined;
         // 分组条目按真实模型核对能力（能力声明里的 modelId 是真实模型）；计费与路由仍用条目 ID。
         const upstreamModelId = parseCodaModelRef(modelId).modelId;
-        const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(upstreamModelId);
-        effectiveAction = validateMusicBodyAgainstCapabilities({ ...body, model: upstreamModelId }, rawMusicCap);
+        const rawMusicCap = price.specs?.music ?? rawSpec?.music ?? getDirectMusicCapabilities(upstreamModelId, undefined, { directSourceEnabled: musicSources.enabled });
+        effectiveAction = validateMusicBodyAgainstCapabilities(
+          { ...body, model: upstreamModelId },
+          rawMusicCap,
+          { directSourceEnabled: musicSources.enabled },
+        );
       } else {
         resolvedSiteTarget = await resolveSiteTarget(claims, modelId);
         const modelSpec = resolvedSiteTarget.modelMetadata?.modelSpec && typeof resolvedSiteTarget.modelMetadata.modelSpec === "object"
           ? (resolvedSiteTarget.modelMetadata.modelSpec as Record<string, unknown>)
           : undefined;
-        const rawMusicCap = modelSpec?.music ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music ?? getDirectMusicCapabilities(resolvedSiteTarget.upstreamModelId);
-        effectiveAction = validateMusicBodyAgainstCapabilities(body, rawMusicCap);
+        const fallbackCap = getDirectMusicCapabilities(resolvedSiteTarget.upstreamModelId, undefined, { directSourceEnabled: musicSources.enabled });
+        const rawMusicCap = modelSpec?.music
+          ?? (resolvedSiteTarget.modelMetadata as Record<string, unknown> | undefined)?.music
+          ?? (fallbackCap ? { ...fallbackCap, modelId } : undefined);
+        effectiveAction = validateMusicBodyAgainstCapabilities(
+          body,
+          rawMusicCap,
+          { directSourceEnabled: musicSources.enabled },
+        );
       }
     } catch (cause) {
       return rejectBeforeDispatch(cause);
+    }
+
+    // 端点不支持时按统一规则返回 400 endpoint_not_supported，不预扣、不占用 requestId。
+    resolvedSiteTarget = await precheckEndpoint(claims, modelId, "music", resolvedSiteTarget);
+
+    // 在预扣积分前完成全部直连来源校验、续租与 6 小时预签名地址生成，避免无效来源在预扣后锁住积分。
+    if (directSourceIds.length > 0) {
+      try {
+        const resolved = await musicSources.resolveForTask({
+          userId: claims.sub,
+          tenant: claims.tenant,
+          sourceIds: directSourceIds,
+        });
+        resolvedDirectUrls = resolved.urls;
+      } catch (cause) {
+        return rejectBeforeDispatch(cause);
+      }
     }
 
     let hold: Awaited<ReturnType<typeof billing.holdForRequest>>;
@@ -116,11 +164,14 @@ export function createMusic(ctx: GatewayContext, { authenticateRequest, resolveS
       return;
     }
 
+    const multiSourceAction = effectiveAction === "mashup" || effectiveAction === "inspire";
     const upstreamBody: Record<string, unknown> = {
       model: modelId,
       action: effectiveAction,
       ...(body.params !== undefined ? { params: body.params } : {}),
       ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
+      ...(resolvedDirectUrls?.length && !multiSourceAction ? { audio_url: resolvedDirectUrls[0] } : {}),
+      ...(resolvedDirectUrls?.length && multiSourceAction ? { audio_urls: resolvedDirectUrls } : {}),
     };
 
     let dispatched: Awaited<ReturnType<typeof dispatchUpstream>>;

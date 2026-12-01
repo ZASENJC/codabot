@@ -65,7 +65,12 @@ export async function initialize(app: Application, env = process.env) {
       turnstile,
       bootstrapAdminEmail: env.CODA_SSO_BOOTSTRAP_ADMIN_EMAIL,
     });
-    const identity = createSsoIdentity({ database, sites, codaProvider });
+    const identity = createSsoIdentity({
+      database,
+      sites,
+      codaProvider,
+      musicDirectSourceEnabled: env.CODA_GATEWAY_MUSIC_SOURCE_ENABLED === "1",
+    });
     const http = createSsoHttp(identity, sites.ssoOrigin);
     const federation = createSsoFederation({ database, identity, http, ssoOrigin: sites.ssoOrigin });
     const oidc = createSsoOidc({ database, ssoOrigin: sites.ssoOrigin, identity });

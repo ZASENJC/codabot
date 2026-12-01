@@ -1,6 +1,6 @@
 # 音乐生成节点「改编续写」与分轨提取直连来源设计
 
-> 状态：第一阶段调研与设计完成（2026-12-01），**待用户拍板产品、计费与基础设施决策后进入第二阶段实现**。
+> 状态：第二阶段实现已完成（2026-12-01，已按用户拍板全部 5 项推荐方案落地至分支 `claude/music-direct-source-844855`，待主线审查合入与生产发布）。
 > 适用范围：macOS 单 Rust 桌面宿主（`apps/desktop/shell`、`crates/codaCore`、`crates/codaRuntime`）、模型网关（`apps/gateway`）、共享目录与节点前端（`packages/music`、`packages/ssoData`、`packages/providers`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/tools/mediaGeneration`）。Android（`apps/desktop/server`）暂不改动，记为后续。
 
 ---
@@ -196,10 +196,10 @@ sources: z.object({ min: z.number().int().nonnegative(), max: z.number().int().n
 
 #### 3.4.2 查询直连来源（幂等恢复）
 - `GET /v1/music/sources/:sourceId`：按 `(userId, tenant, sourceId)` 查询；不存在或跨用户/跨租户一律返回 `404 source_not_found`。
-- `GET /v1/music/sources?request_id=<UUID>`：用于上传响应丢失时的幂等恢复；不存在或跨用户/跨租户返回 `404 source_not_found`。
+- `GET /v1/music/sourceRequests/:requestId`：按 `(userId, tenant, requestId)` 查询（与 `GET /v1/music/requests/:requestId` 对称，遵守单文件单方法单路径且避免与 `:sourceId` 冲突）；不存在或跨用户/跨租户返回 `404 source_not_found`。
 
 #### 3.4.3 删除直连来源
-- `DELETE /v1/music/sources/:sourceId`：仅操作本人同租户记录；将其置为 `state = 'deleted'`（立即禁止被新任务引用；若无活跃租约则尝试同步删除 R2 对象并置 `cleanedAt`，有在途租约则等待租约结束后由定时任务物理删除）；不存在或跨用户/跨租户按规范返 `404`（或与幂等删除一致的 204，按 `AGENTS.md` 状态码语义建议跨用户/不存在返 `404`，本人重复删除幂等返 `200 { source_id, state: "deleted" }`）。
+- `POST /v1/music/sources/:sourceId/delete`：仅操作本人同租户记录（单文件单方法，与 `cancel` 路由一致）；将其置为 `state = 'deleted'`（立即禁止被新任务引用；若无活跃租约则尝试同步删除 R2 对象并置 `cleanedAt`，有在途 24 小时租约则保留对象直至租约结束后由定时任务物理删除）；不存在或跨用户/跨租户返 `404 source_not_found`，本人重复删除幂等返 `200`。
 
 #### 3.4.4 音乐任务提交扩展：`POST /v1/music/tasks`
 - `musicTaskBodySchema` 新增可选字段（与 `source_upload(s)` / `source_artifact(s)` 严格互斥，后者继续一律拒绝）：
@@ -319,32 +319,62 @@ sources: z.object({ min: z.number().int().nonnegative(), max: z.number().int().n
 
 ---
 
-## 4. 待用户拍板的产品、计费与基础设施决定
+## 4. 已定决策（2026-12-01 用户拍板）
 
-因上游 上游站点 无非伙伴上传接口、必须由 Coda 网关自行托管临时来源音频，以下 5 项涉及成本、存储架构、规范边界与产品范围，需用户拍板后再进入第二阶段实现：
+用户确认全部 5 项按推荐方案实施，以下规则已固化为第二阶段实现基线：
 
-1. **对象存储承载方案与 `AGENTS.md` 边界**
-   - **选项 A（推荐）**：为 `apps/gateway` 新建独立私有 R2 桶（如 `coda-music-source`，禁公网/r2.dev/ACL，通过 `CODA_GATEWAY_MUSIC_S3_*` 配置），并修订 `AGENTS.md` 明确网关音乐直连来源为第二个受控 `Bun.S3Client` 单入口。与 Web 中继桶 `coda-r2` 完全隔离，不影响 `deploy.py` 对 `coda-r2` 的检查。
-   - **选项 B**：复用现有 `coda-r2` 桶的独立前缀（如 `gatewayMusicSources/`），共用已有 R2 账号与桶，免建新桶；但与 `apps/lite/server` 共享桶边界，且上线前须核对 `生产机` 备份/发布门槛是否受影响。
+1. **存储承载与 `AGENTS.md` 边界**：模型网关使用独立私有 R2 桶（例如 `coda-music-source`，禁用公开域 / `r2.dev` / ACL），通过 `CODA_GATEWAY_MUSIC_S3_*` 配置；`AGENTS.md`「云端对象存储」已同步修订，将 `apps/gateway/src/utils/gateway/musicSourceStorage.ts` 登记为第二个、也是网关唯一的受控 `Bun.S3Client` 单入口。
+2. **计费与开放租户**：来源上传免费，仅在音乐生成或分轨任务提交时按模型定价扣费；`coda`、`siteA`、`siteB` 三租户正常活跃账号全部开放；强制配额：单文件 ≤ 20 MiB、时长 ≤ 600 秒、单用户并发 2（进程全局 8）、每小时 20 次、每日 200 MiB、单用户活跃容量 100 MiB、全局活跃容量 10 GiB。
+3. **留存与预签名有效期**：来源对象默认留存 24 小时，被任务引用时续租 24 小时（租约未到期不物理删除）；交给上游的 SigV4 预签名 GET 地址有效期 6 小时（21600 秒），永不返回客户端，也不写入 `sealedTask`、`usage` 或日志。
+4. **开放模型、分轨与节点交互**：`packages/music/src/catalog.ts` 与 `crates/codaRuntime/src/media/musicCatalog.rs` 中全部已核实支持 `audio_url(s)` 的精确模型（含改编续写 6 类与分轨提取 3 类、`inspire` 及 `music-qw-cover`，以及 `-aitreez` 别名）均按精确 ID 登记 `directSource: true`；`music-music3*`、`music-lyria*` 与离线自定义供应商继续关闭。节点 `in` 端口仍限 1 个音频连线，`musicSources` 组件开放直连「上传音频」按钮用于混搭补传第 2 首、参考创作与司凤模板翻唱；`sources` 保持 `{ min, max, upload, work }` 结构（`work` 恒为 `false`）确保旧版桌面与 Android 客户端不丢模型。
+5. **时长与格式校验**：网关采用纯 TypeScript 模块 `musicAudioInspect.ts` 做魔数识别与常见容器（WAV / FLAC / OGG / M4A / MP3 / ADTS AAC）时长解析，不在网关镜像安装 `ffmpeg`；桌面端（Rust `upload.rs` 与前端节点组件）同步增加本地预检提示。
 
-2. **上传计费方式与开放租户**
-   - **选项 A（推荐）**：**上传本身免费**（上游不收上传费，仅生成/分轨按次计费），对 `coda`、`siteA`、`siteB` 三个租户的正常活跃账号全部开放，通过严格配额防滥用（单文件 ≤ 20 MiB、时长 ≤ 600 秒、每用户并发 2、每小时 20 次、每日 200 MiB、单用户活跃上限 100 MiB、全局活跃上限 10 GiB）。R2 零出站流量费，短期留存下存储与 Class A/B 请求成本极低。
-   - **选项 B**：仅向 `coda` 租户（或 `coda` + `siteA`）开放，不向其他站点租户免费提供中转存储；或要求 `coda` 租户钱包余额 > 0 才允许上传。
-   - **选项 C**：对 `coda` 租户每次上传单独象征性扣分（需额外定义定价、预扣、退款与账本流水类型）。
+---
 
-3. **来源音频留存时长与预签名 URL 有效期**
-   - **选项 A（推荐，对齐云端中继原则）**：来源对象在私有 R2 留存 **24 小时**（被任务引用时自动延长租约至任务提交后 24 小时，租约期内不物理删除；到期且无租约后由网关定时清理）；交给上游的 SigV4 预签名 GET URL 有效期 **1 小时**（或 **6 小时**，足以覆盖 SunoAPI 同步转存与 KIE/TTAPI 队列拉取）。
-   - **选项 B（对齐原全音复用体验）**：来源对象留存 **14 天**，预签名 URL 有效期 **24 小时**（适合用户在画布多次复用已上传来源，但存储占用相对更高）。
+## 5. 生产发布清单（`生产机` 上线前按序执行，本分支未执行生产操作）
 
-4. **开放的模型、操作与节点交互范围**
-   - **模型与分轨范围**：
-     - **选项 A（推荐）**：对 `packages/music/src/catalog.ts` 中全部已通过 上游站点 源码核实支持 `audio_url(s)` 的精确模型开放直连来源（包含当前 AITREEZ 线上在售的全部 29 个 `suno-*-03-aitreez` 模型中的 **6 类改编续写 + 3 类分轨提取**，以及 `music-kie` / `music-sunoapi` / `music-ttapi` / `music-qw-cover` 的对应模型），`music-music3*` / `music-lyria*` 及自定义离线供应商继续关闭。
-     - **选项 B**：首期仅开放当前 AITREEZ 线上在售的 `-03-aitreez` 改编续写 6 类（暂缓分轨或暂缓非 `-03-aitreez` 渠道）。
-   - **混搭（`mashup`）第 2 份来源与 `musicSources` 上传按钮**：
-     - 当前节点 `in` 连线端口限制「图片或音频限 1 个」，而 `mashup` 需要 2 份来源音频（`inspire` 需要 1–4 份，司凤模板翻唱也需要上传来源）。
-     - **选项 A（推荐）**：保持节点 `in` 端口限 1 个音频连线不变，同时开放 `musicSources` 组件的「上传音频」按钮走直连通道——这样单来源改编/分轨直接连线卡片即可零点击使用，`mashup` / `inspire` / 司凤模板也可补充上传来源，体验完整。
-     - **选项 B**：仅通过连线音频支持单来源操作，把音频连线端口放宽到最多 2 个给 `mashup`（或暂不开放 `mashup` 与 `musicSources` 手工上传按钮）。
+以下操作须在代码合入主线并获用户批准上线后，按 `docs/productionDeployment.md` 受控流程执行：
 
-5. **网关音频时长校验方式**
-   - **选项 A（推荐，零新容器依赖）**：网关不安装 `ffprobe`，以纯 TypeScript 实现文件魔数 + 常见容器（WAV/FLAC/OGG/M4A/MP3）轻量时长解析；能解析出时长且超限（> 600 秒，翻唱/续写 > 480 秒）直接 422 拦截，无法静态确定时长的合法流式音频放行（同时桌面端上传前可做本地时长预检提示）。
-   - **选项 B**：在 `apps/gateway/dockerfile` 中安装 `ffmpeg/ffprobe`，复刻旧 `apps/lite/server` 的子进程内存限额探测方案（校验最严格，但显著增大网关容器镜像体积与运维攻击面）。
+1. **Cloudflare R2 建私有桶与兜底生命周期**：
+   - 在 Cloudflare R2 新建独立私有桶 `coda-music-source`（与 Web 中继桶 `coda-r2` 物理隔离）；
+   - 确认**未绑定自定义域名**、**禁用 `r2.dev` 公开开发地址**、**不配置公开访问策略与对象 ACL**；
+   - 为桶创建专用最小权限 R2 API Token（仅限 `coda-music-source` 桶的对象读/写/删）；
+   - 配置 R2 生命周期规则：对 `directSources/` 前缀设置 **7 天自动过期删除**（作为数据库/定时清理的兜底，不替代网关 24 小时过期 + 24 小时租约清理）；
+   - 上线前实测验证：对桶内测试对象执行匿名 `GET` 必须返回 `403`/`404`，随后清理测试对象。
+2. **同步配置双槽环境变量（`0600` 权限，不入库、不打印）**：
+   - 修改 `生产机` 上 `<服务器路径>` 与 `compose.green.json`（双槽一致），透传下方变量至 `gateway` 与 `sso`；
+   - `<服务器路径>` 新增：
+     - `CODA_GATEWAY_MUSIC_SOURCE_ENABLED=1`
+     - `CODA_GATEWAY_MUSIC_S3_ENDPOINT=https://<accountId>.r2.cloudflarestorage.com`
+     - `CODA_GATEWAY_MUSIC_S3_BUCKET=coda-music-source`
+     - `CODA_GATEWAY_MUSIC_S3_ACCESS_KEY_ID=<keyId>`
+     - `CODA_GATEWAY_MUSIC_S3_SECRET_ACCESS_KEY=<secret>`
+     - `CODA_GATEWAY_MUSIC_S3_REGION=auto`
+   - `<服务器路径>` 新增：
+     - `CODA_GATEWAY_MUSIC_SOURCE_ENABLED=1`（确保 SSO `/api/sso/account/entitlement` 与网关 `/v1/models` 下发一致的 `sources.upload`）。
+3. **应用数据库迁移（受控维护窗口）**：
+   - 本次新增迁移 `apps/sso/server/src/migrations/m045MusicDirectSources.sql`（新建表 `"musicDirectSources"`、3 条索引，并仅向最小权限角色 `"codaGateway"` 授予列级 `SELECT`/`INSERT`/`UPDATE`，不授 `DELETE`）。
+   - **严禁传 `--compatible` 绕过门闸**：先在隔离网络基于生产 PostgreSQL 快照预演迁移及 `codaGateway` 最小权限启动自检（`assertLeastPrivilege`），注意 `生产机` 当前 `web` 容器停用对 `deploy.py` 探针的影响，再在受控维护窗口执行冷备 → 停旧槽 → 新槽 SSO 执行 `m045` → 启动新槽 Gateway（核验 `assertLeastPrivilege` 与 S3 初始化通过）→ 切流观察。
+4. **Nginx 请求体上限与超时核对**：
+   - 检查 `<服务器路径>`（及 `nginxBlue.conf` / `nginxProduction.conf` 模板）的 `gateway.codabot.app` 块，确认 `client_max_body_size` 至少为 `50m`（与现行 `/v1/images/edits` 50 MiB 及 `/v1/music/sources` 20 MiB + 64 KiB 一致），代理超时保持统一的 `360s`。
+5. **`AGENTS.md` 规范改动**：
+   - 已在本分支同步修订 `AGENTS.md`「云端对象存储」与「工程清单与工程位置」两处：登记 `apps/gateway/src/utils/gateway/musicSourceStorage.ts` 为模型网关唯一的受控 `Bun.S3Client` 入口，保持与 `apps/lite/server` 同等严格的私有桶、禁 ACL 与单入口约束；伙伴来源上传与作品引用继续保持关闭。
+
+---
+
+## 6. 实现自查与本地联调记录（2026-12-01）
+
+- **静态检查与构建**：
+  - 路由生成：`bun run --cwd apps/gateway routes` 更新 `apps/gateway/src/router.ts`，新增 4 条 `/v1/music/{sources,sourceRequests}` 路由无冲突。
+  - TypeScript 类型检查（11 个包/应用全部通过）：`packages/music`、`packages/ssoData`、`packages/providers`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/workbench`、`apps/gateway`、`apps/sso/server`、`apps/desktop/web`、`apps/desktop/server`、`apps/lite/server`。
+  - 生产构建：`apps/gateway` 与 `apps/sso/server` 构建通过；`packages/nodes/audioGenerationNode` `vite build` 因本干净工作树未预编 `packages/musicAudio` WASM（`dist/coda_audio_tools.js`）报错，按单次尝试规则未另编 WASM。
+  - Rust 检查（`CARGO_TARGET_DIR=<本机外置卷>/Code/codaWorktrees/targets/musicSource`）：`cargo check --locked -p coda-core -p coda-runtime -p coda-desktop`、`cargo clippy --locked -p coda-core -p coda-runtime -p coda-desktop --all-targets -- -D warnings`、`cargo clippy --locked -p coda-desktop --target aarch64-linux-android -- -D warnings` 全部零错误、零警告；`cargo build --locked -p coda-desktop --bin coda-desktop` 编译通过。
+- **隔离本地 E2E 联调（真实 PostgreSQL 16 + 真实 SSO + 真实网关 + 本地 S3 桩 + 本地音乐上游桩，测完已全量清理）**：
+  - `m001`–`m045MusicDirectSources` 迁移全量执行成功；网关以最小权限角色 `codaGateway` 通过 `assertLeastPrivilege` 启动。
+  - 全部 10 项网关场景实测通过：① `/v1/models` 精确下发 `cover`/`vocal_separation`/`mashup` `upload: true, work: false` 且 `music-music3-generate` `upload: false`；② WAV 上传返回 201 `msrc_*` 且无 URL/桶/键泄露，私有 S3 桩匿名 GET 返回 403；③ 同 `request_id` 同内容重放返回 200 同 ID，不同内容返回 409，`/v1/music/sourceRequests/:requestId` 与 `/v1/music/sources/:sourceId` 查询 200；④ 非音频 415、601 秒 WAV 422、伙伴 `source_upload` / 手工 `audio_url` / 缺失 `direct_source` 均 400 且余额零变动、零 `held` 预扣、零 `unknown` 记录；⑤ 跨用户访问 `GET`/`DELETE` 返回 404、跨用户提交任务返回 400 + `X-Partner-No-Charge: true` 且零扣分；⑥ `cover` 任务提交成功，上游桩收到 `audio_url`（`X-Amz-Expires=21600`）并从 S3 桩拉回精确一致 SHA-256 的 WAV，24 小时租约已落库，`sealedTask`/`telemetry` 与客户端响应无预签名 URL，查询任务成功并精确结算 0.46 积分；⑦ `vocal_separation` 分轨提取端到端通过；⑧ `mashup` 2 份 `direct_sources` 正确发送 `audio_urls`（2 项）并拉回两份精确 WAV；⑨ 删除已续租来源保持 S3 对象且立即禁新任务引用，删除未续租来源立即清除 S3 对象；⑩ 每小时 20 次上限第 21 次返回 429 + `Retry-After`。
+- **未实测项与已知限制**：
+  - 尝试独立拉起 `coda-desktop` 调试二进制做无头桌面 HTTP 联调时，因未能发现监听端口超时退出，按单次尝试规则停止未重试；未在真实 Tauri 窗口中目视点测 `audioGenerationNode` 连线音频提交与 `musicComposer.vue` 文案展示（Rust 上传/兼容序列化/能力保留已通过 `cargo check`、严格 `clippy` 与代码核对，前端已通过 `vue-tsc` 校验）。
+  - 本地上游拉取与对象存储分别使用本地 HTTP 音乐桩与本地 HTTP S3 桩验证（本机 `<合作方测试栈>` 上游站点 的 `ValidatePublicSourceURL` 会拒绝回环地址）；真实 Cloudflare R2 私有桶、真实 AITREEZ 线上渠道（`-03-aitreez`）及真实付费翻唱/分轨均未实测。
+  - 纯 TypeScript 时长解析对缺少 Xing/VBRI/mvhd 等元数据的极端流式文件可能返回 `durationMs = null`（此时放行由上游最终把关）；MP3 与 ADTS AAC 的桌面 Rust 预检目前仅校验魔数与大小，精确时长由网关 `musicAudioInspect.ts` 校验。
+  - Android（`apps/desktop/server`）暂未接入网关直连来源，记为后续。
+
