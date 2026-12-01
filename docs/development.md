@@ -65,7 +65,7 @@ Windows 安装器负责注册协议；macOS 需要将应用放入 `/Applications
 | 运行时与包管理 | Bun 1.4.4、Bun Workspaces；桌面业务服务由 Rust 宿主监管。 |
 | 前端 | Vue 3、Vite、TypeScript、Pinia、Element Plus、Vue Flow |
 | 服务端 | Bun、Express 5、Zod |
-| Agent | Coda CLI（codacli）内核与宿主工具、工具插件、Markdown 技能与记忆 |
+| Agent | codacli 内核与宿主工具、工具插件、Markdown 技能与记忆 |
 | 桌面 | Tauri 2、Rust、系统 WebView |
 | 3D 与媒体 | Three.js、FFmpeg、内置站点模型协议 |
 
