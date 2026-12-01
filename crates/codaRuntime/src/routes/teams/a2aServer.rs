@@ -32,7 +32,7 @@ use std::{
     collections::HashMap,
     sync::Arc,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -43,6 +43,23 @@ const maxConcurrentTasks: usize = 4;
 const maxHistoryEntries: usize = 32;
 const maxHistoryBytes: usize = 128 * 1024;
 const maxMessageIdLen: usize = 128;
+
+enum ExecResult {
+    Task(Value),
+    RpcError {
+        code: i64,
+        message: String,
+        task: Value,
+    },
+}
+
+enum Delivery {
+    Once(oneshot::Sender<ExecResult>),
+    Stream {
+        tx: mpsc::Sender<Result<Bytes, std::io::Error>>,
+        rpcId: Value,
+    },
+}
 
 #[derive(Clone)]
 struct StoredTask {
@@ -56,13 +73,13 @@ struct StoredTask {
     historyBytes: usize,
     artifacts: Vec<Value>,
     runner: Option<Arc<TeamRun>>,
-    activeCancel: Option<CancellationToken>,
+    activeRun: Option<(u64, CancellationToken)>,
     updatedSeq: u64,
 }
 
 impl StoredTask {
     fn isTerminal(&self) -> bool {
-        self.activeCancel.is_none()
+        self.activeRun.is_none()
             && matches!(
                 self.state.as_str(),
                 "TASK_STATE_COMPLETED" | "TASK_STATE_FAILED" | "TASK_STATE_CANCELED"
@@ -116,10 +133,7 @@ impl A2aServerInner {
     }
 
     fn runningCount(&self) -> usize {
-        self.tasks
-            .values()
-            .filter(|t| t.activeCancel.is_some())
-            .count()
+        self.tasks.values().filter(|t| t.activeRun.is_some()).count()
     }
 
     /// 任务数达到上限时按更新时间淘汰最旧的终态任务；若无终态任务可淘汰则返回 false。
@@ -162,7 +176,7 @@ impl A2aServer {
         let mut guard = self.inner.lock();
         guard.generation.cancel();
         for task in guard.tasks.values() {
-            if let Some(ref cancel) = task.activeCancel {
+            if let Some((_, ref cancel)) = task.activeRun {
                 cancel.cancel();
             }
         }
