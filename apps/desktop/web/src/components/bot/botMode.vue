@@ -407,6 +407,15 @@ onBeforeUnmount(() => clearInterval(poll));
   overflow: hidden;
   background: var(--uiBgApp);
   outline: none;
+  transition: background-color var(--uiDurationBase) var(--uiEaseStandard);
+
+  // 圆形切换期间使用实色底板并隔离合成层，避免 macOS 玻璃窗口下底层工作台提前透出及子层裁切边角伪影。
+  &.modeWiping {
+    background: var(--uiBgCanvas);
+    isolation: isolate;
+    contain: paint;
+    transition: none;
+  }
 
   @media (max-width: 760px) { --heroSize: 90px; }
 
