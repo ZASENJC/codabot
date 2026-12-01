@@ -89,10 +89,10 @@
   --uiRadiusLg: 18px;
   --uiRadiusFull: 9999px;
 
-  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.05), 0 6px 16px rgba(24, 24, 27, 0.05);
-  --uiShadowFloat: 0 2px 6px rgba(24, 24, 27, 0.06), 0 8px 20px rgba(24, 24, 27, 0.06);
-  --uiShadowMenu: 0 4px 12px rgba(24, 24, 27, 0.08), 0 16px 36px rgba(24, 24, 27, 0.10);
-  --uiShadowDialog: 0 12px 32px rgba(24, 24, 27, 0.14), 0 32px 64px rgba(24, 24, 27, 0.14);
+  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.03), 0 3px 10px rgba(24, 24, 27, 0.03);
+  --uiShadowFloat: 0 1px 3px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.035);
+  --uiShadowMenu: 0 2px 8px rgba(24, 24, 27, 0.05), 0 10px 24px rgba(24, 24, 27, 0.06);
+  --uiShadowDialog: 0 6px 20px rgba(24, 24, 27, 0.08), 0 18px 40px rgba(24, 24, 27, 0.08);
 
   --uiZCanvasOverlay: 10;
   --uiZCanvasControls: 20;
@@ -165,10 +165,10 @@
   --uiScrimStrong: rgba(0, 0, 0, 0.82);
   --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
-  --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
-  --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
-  --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
-  --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+  --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.14);
+  --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
+  --uiShadowMenu: 0 4px 12px rgba(0, 0, 0, 0.26), 0 12px 28px rgba(0, 0, 0, 0.22);
+  --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -215,10 +215,10 @@
     --uiScrim: rgba(0, 0, 0, 0.56);
     --uiScrimStrong: rgba(0, 0, 0, 0.82);
     --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    --uiShadowNode: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 24px rgba(0, 0, 0, 0.32);
-    --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
-    --uiShadowMenu: 0 8px 20px rgba(0, 0, 0, 0.50), 0 24px 48px rgba(0, 0, 0, 0.48);
-    --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+    --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.14);
+    --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
+    --uiShadowMenu: 0 4px 12px rgba(0, 0, 0, 0.26), 0 12px 28px rgba(0, 0, 0, 0.22);
+    --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
   }
 }
 

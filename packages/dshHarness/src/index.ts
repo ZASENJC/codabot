@@ -166,8 +166,8 @@ const view = `<!doctype html>
   --uiRadiusMd: 12px;
   --uiRadiusLg: 18px;
   --uiRadiusFull: 9999px;
-  --uiShadowFloat: 0 2px 6px rgba(24, 24, 27, 0.06), 0 8px 20px rgba(24, 24, 27, 0.06);
-  --uiShadowDialog: 0 12px 32px rgba(24, 24, 27, 0.14), 0 32px 64px rgba(24, 24, 27, 0.14);
+  --uiShadowFloat: 0 1px 3px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.035);
+  --uiShadowDialog: 0 6px 20px rgba(24, 24, 27, 0.08), 0 18px 40px rgba(24, 24, 27, 0.08);
   --uiScrim: rgba(15, 15, 18, 0.36);
   --uiFontSans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI VariableText", "Segoe UI", system-ui, sans-serif;
   --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -191,8 +191,8 @@ const view = `<!doctype html>
     --uiDangerText: #F7A3AD;
     --uiSuccessTint: #153320;
     --uiSuccessText: #8ED09C;
-    --uiShadowFloat: 0 4px 12px rgba(0, 0, 0, 0.42), 0 12px 28px rgba(0, 0, 0, 0.38);
-    --uiShadowDialog: 0 16px 40px rgba(0, 0, 0, 0.58), 0 40px 80px rgba(0, 0, 0, 0.56);
+    --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
+    --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
     --uiScrim: rgba(0, 0, 0, 0.56);
   }
 }
