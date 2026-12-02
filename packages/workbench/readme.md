@@ -57,7 +57,7 @@
 ## 签名包、下载与删除
 
 - **发布**：`apps/desktop/shell/scripts/publishRelease.ts` 调用 `packWorkbench.ts`（底层复用 `packModule.ts`）构建本包，用桌面更新的同一把 Ed25519 私钥签名，生成 `workbench-<版本>.js`、`.css` 与 `.sig.json`。签名 payload 是 `workbenchReleasePayload`（`kind: "workbench"`、版本、宿主接口版本、两个文件的 SHA-256 与大小），带 `kind` 字段，不能与平台更新或其他模块包签名互相冒用。三个文件先于平台清单上传到主源 `dl.codabot.app/desktop`；同一版本线上已有签名时不再重传。GitHub 备源不含模块包。
-- **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签用 `crates/codaCore/src/update.rs` 的 `verifyModule` / `verifyWorkbench`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
+- **下载**（桌面在 `crates/codaRuntime/src/routes/workbench.rs`，验签复用 `crates/codaWork/src/lib.rs` 的 `workbenchSpec` 与 `crates/codaCore/src/update.rs` 的 `ModuleSpec::verify` / `verifyModule`）：用构建时写入的更新公钥验签，核对版本与 Coda 一致、宿主接口版本一致，按签名里的大小与哈希下载两个文件（不跟随重定向），写入 `<数据目录>/workbench/<版本>-<uuid>/` 后才切换 `current.json`；失败时原有安装不受影响。每次进程启动首次读取时重新验签并核对文件哈希，被改动的安装视为未安装。
 - **自动下载**：已安装但版本不一致时（应用升级后）在后台更新，开关关闭时也更新（Coda 仍在后台用它）；没装过时，只有用过 Work（有最近工程或首次选了 Work）且没删除过、开关开着才自动下载，新装用户需在「设置 → 模块」手动下载。
 - **删除**：先按离开守卫离开 Work，再删除安装目录并留下 `removed` 标记，之后不再自动下载；工程、会话与设置保留。工作台未下载或已删除时界面只剩 Coda（若已装 Harness 则仍保留 Harness），Coda 与对外 MCP 的工作台、文档工具也停用（服务端 `isWorkbenchInstalled()`、前端 `workbenchInstalled`）。
 

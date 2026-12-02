@@ -249,16 +249,27 @@ fn managerFor(control: &Arc<Control>, kind: BundleKind) -> &Arc<ModuleBundleMana
     }
 }
 
+#[cfg(any(feature = "work", feature = "science"))]
+fn isBundleInstalled(data: &Path, kind: BundleKind, appVersion: &str) -> bool {
+    if removedPath(data, kind).exists() {
+        return false;
+    }
+    let Some(dirName) = readPointerDir(data, kind) else {
+        return false;
+    };
+    verifyDirectory(data, kind, &dirName, appVersion).is_some()
+}
+
+/// 供 `DesktopHost::workbench()` 与路由共用的磁盘签名包校验：复用 `coda_work::workbenchSpec` 单一真值。
+#[cfg(feature = "work")]
+pub(crate) fn isWorkbenchInstalled(data: &Path, appVersion: &str) -> bool {
+    isBundleInstalled(data, BundleKind::Workbench, appVersion)
+}
+
 /// 供 `DesktopHost::science()` 与路由共用的磁盘签名包校验：需存在 `current.json`、未标记 `removed` 且双文件验签通过。
 #[cfg(feature = "science")]
 pub(crate) fn isScienceInstalled(data: &Path, appVersion: &str) -> bool {
-    if removedPath(data, BundleKind::Science).exists() {
-        return false;
-    }
-    let Some(dirName) = readPointerDir(data, BundleKind::Science) else {
-        return false;
-    };
-    verifyDirectory(data, BundleKind::Science, &dirName, appVersion).is_some()
+    isBundleInstalled(data, BundleKind::Science, appVersion)
 }
 
 #[cfg(feature = "science")]

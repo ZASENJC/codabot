@@ -80,68 +80,50 @@ impl DesktopHost {
     }
 
     pub(crate) fn workbench(&self) -> Result<Workbench> {
-        if self.isMobile() {
+        #[cfg(not(feature = "work"))]
+        {
             return Ok(Workbench::Missing);
         }
-        let runtimeVal = if cfg!(debug_assertions) {
-            std::env::var("CODA_WEB_WORKBENCH").ok()
-        } else {
-            None
-        };
-        let mode = runtimeVal
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                option_env!("CODA_WEB_WORKBENCH")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-        let bundled = match mode {
-            Some("bundled") => true,
-            Some("installed") => false,
-            Some("disabled") => return Ok(Workbench::Missing),
-            _ => cfg!(debug_assertions) && cfg!(feature = "work"),
-        };
-        let files = ScopedFiles::openUnleased(&self.data)?;
-        if !bundled {
-            let Some(bytes) = optional(&files, "workbench/current.json", 16384)? else {
-                return Ok(Workbench::Missing);
-            };
-            let record: Value = serde_json::from_slice(&bytes)?;
-            let dir = record["directory"]
-                .as_str()
-                .filter(|v| {
-                    v.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-                        && v.bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
-                })
-                .context("工作台安装记录无效")?;
-            let read =
-                |file: &str, limit: usize| files.read(&format!("workbench/{dir}/{file}"), limit);
-            let signature = read("workbench.sig.json", 1024 * 1024)?;
-            let Ok(verified) = coda_core::update::verifyWorkbench(&signature, &self.appVersion)
-            else {
-                return Ok(Workbench::Missing);
-            };
-            if verified
-                .verifyFiles(
-                    &read("workbench.js", 32 * 1024 * 1024)?[..],
-                    &read("workbench.css", 8 * 1024 * 1024)?[..],
-                )
-                .is_err()
-            {
+        #[cfg(feature = "work")]
+        {
+            if self.isMobile() {
                 return Ok(Workbench::Missing);
             }
-        }
-        Ok(
-            if self.settings()?.pointer("/settings/workbench/enabled") == Some(&Value::Bool(false))
-            {
-                Workbench::Background
+            let runtimeVal = if cfg!(debug_assertions) {
+                std::env::var("CODA_WEB_WORKBENCH").ok()
             } else {
-                Workbench::Enabled
-            },
-        )
+                None
+            };
+            let mode = runtimeVal
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    option_env!("CODA_WEB_WORKBENCH")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            let bundled = match mode {
+                Some("bundled") => true,
+                Some("installed") => false,
+                Some("disabled") => return Ok(Workbench::Missing),
+                _ => cfg!(debug_assertions),
+            };
+            let installed = bundled
+                || crate::routes::workbench::isWorkbenchInstalled(&self.data, &self.appVersion);
+            if !installed {
+                return Ok(Workbench::Missing);
+            }
+            Ok(
+                if self.settings()?.pointer("/settings/workbench/enabled")
+                    == Some(&Value::Bool(false))
+                {
+                    Workbench::Background
+                } else {
+                    Workbench::Enabled
+                },
+            )
+        }
     }
     pub(super) async fn bindModel(
         &self,

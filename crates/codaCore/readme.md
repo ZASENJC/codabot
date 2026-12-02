@@ -1,6 +1,6 @@
 # coda-core
 
-`update` 沿用桌面與模組的單一 Ed25519 信任根驗簽協定，透過 `AppTarget` 依產品（`bot`、`work`、`harness`、`science`）綁定 `identifier`、頂層程式目錄（`topDir`、`inspectArchiveForApp`、`inspectArchiveAnyApp`）與更新前綴（`bot` 沿用 `local.coda.desktop` 與 `{channel}-{platform}-{arch}-tauri-`，獨立 App 使用 `local.coda.<product>` 與 `{channel}-{product}-{platform}-{arch}-tauri-`；提供 `verifyReleaseForApp` 與 `Feed::checkForApp`），並以 `ModuleSpec`／`verifyModule` 提供通用前端模組簽名包驗簽（`kind` 僅限 `"workbench" | "harness" | "science"`，`verifyWorkbench` 內部委託給 `verifyModule`）。可選的 Cargo feature `gateway` 提供本機 HTTP 入口；沒有啟用它時，更新器不需要 axum 或 Tokio。
+`update` 沿用桌面與模組的單一 Ed25519 信任根驗簽協定，透過 `AppTarget` 依產品（`bot`、`work`、`harness`、`science`）綁定 `identifier`、頂層程式目錄（`topDir`、`inspectArchiveForApp`、`inspectArchiveAnyApp`）與更新前綴（`bot` 沿用 `local.coda.desktop` 與 `{channel}-{platform}-{arch}-tauri-`，獨立 App 使用 `local.coda.<product>` 與 `{channel}-{product}-{platform}-{arch}-tauri-`；提供 `verifyReleaseForApp` 與 `Feed::checkForApp`），並以 `ModuleSpec`／`verifyModule` 提供通用前端模組簽名包驗簽（`kind` 僅限 `"workbench" | "harness" | "science"`，具體模組的 `expectedHostVersion` 由各業務 crate 的 `ModuleSpec` 單一宣告）。可選的 Cargo feature `gateway` 提供本機 HTTP 入口；沒有啟用它時，更新器不需要 axum 或 Tokio。
 
 ## 桌面外殼接線
 

@@ -147,7 +147,7 @@ flowchart BT
 | `model` | `model/*` | `ModelGateway`、`ModelRoute`、`TrustedModelContext` |
 | `oidc` | `oidc/*` | `OidcClient`（移动端用） |
 | `supervisor` | `supervisor/*` | `GatewayHost`、`processGroup`（仅依赖 `gateway` + `tokio`） |
-| 常开 | `update`、`download`、`updateLayout` | 更新验签（Ed25519）、布局版本（1 为旧 Bun 布局，2 为纯 Rust 布局）、`verifyWorkbench` |
+| 常开 | `update`、`download`、`updateLayout` | 更新验签（Ed25519）、布局版本（1 为旧 Bun 布局，2 为纯 Rust 布局）、通用模块验签 `ModuleSpec` / `verifyModule` |
 
 ### 3.3 `coda-runtime` 模块分区
 
