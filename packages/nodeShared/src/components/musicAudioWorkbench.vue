@@ -297,13 +297,13 @@ onBeforeUnmount(() => { unmounted = true; void dispose().catch(cause => { emit("
 <style scoped lang="scss">
 .musicAudioWorkbench {
   display: grid;
-  gap: var(--uiSpace12, 12px);
+  gap: var(--uiSpace12);
   min-width: 0;
-  color: var(--uiTextPrimary, var(--el-text-color-primary));
-  font-size: var(--uiFontBodySm, 12px);
-  line-height: var(--uiLineBodySm, 18px);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
 
-  .meta { margin: 0; color: var(--uiTextSecondary, var(--el-text-color-secondary)); font-size: var(--uiFontCaption, 11px); }
+  .meta { margin: 0; color: var(--uiTextSecondary); font-size: var(--uiFontCaption); }
   .visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
   .sourceBar {
@@ -311,57 +311,57 @@ onBeforeUnmount(() => { unmounted = true; void dispose().catch(cause => { emit("
     flex-wrap: wrap;
     align-items: flex-end;
     justify-content: space-between;
-    gap: var(--uiSpace12, 12px);
+    gap: var(--uiSpace12);
 
-    .sourceInfo { display: grid; gap: 2px; min-width: 0; }
-    .sourceName { overflow: hidden; font-size: var(--uiFontBody, 13px); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-    .sourceActions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--uiSpace8, 8px); }
+    .sourceInfo { display: grid; gap: var(--uiSpace2); min-width: 0; }
+    .sourceName { overflow: hidden; font-size: var(--uiFontBody); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .sourceActions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--uiSpace8); }
   }
 
   .statusArea {
     display: grid;
-    gap: var(--uiSpace8, 8px);
+    gap: var(--uiSpace8);
 
     .notice:empty { display: none; }
-    .notice { margin: 0; color: var(--uiTextSecondary, var(--el-text-color-secondary)); }
-    .progressRow { display: flex; align-items: center; gap: var(--uiSpace8, 8px); progress { flex: 1; min-width: 0; accent-color: var(--uiBrandFill, var(--el-color-primary)); } }
-    .queue { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; li { display: flex; justify-content: space-between; gap: var(--uiSpace8, 8px); } }
+    .notice { margin: 0; color: var(--uiTextSecondary); }
+    .progressRow { display: flex; align-items: center; gap: var(--uiSpace8); progress { flex: 1; min-width: 0; accent-color: var(--uiBrand); } }
+    .queue { display: grid; gap: var(--uiSpace4); margin: 0; padding: 0; list-style: none; li { display: flex; justify-content: space-between; gap: var(--uiSpace8); } }
   }
 
   .alert {
     margin: 0;
     padding: 6px 12px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiDangerTint, var(--el-color-danger-light-9));
-    color: var(--uiDangerText, var(--el-color-danger));
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
 
-    &.warning { background: var(--uiWarningTint, var(--el-color-warning-light-9)); color: var(--uiWarningText, var(--el-color-warning)); }
+    &.warning { background: var(--uiWarningTint); color: var(--uiWarningText); }
   }
 
   .panel {
     display: grid;
-    gap: var(--uiSpace12, 12px);
+    gap: var(--uiSpace12);
     min-width: 0;
     margin: 0;
-    padding: var(--uiSpace16, 16px);
+    padding: var(--uiSpace16);
     border: 0;
-    border-radius: var(--uiRadiusMd, 12px);
-    background: var(--uiFillSubtle, var(--el-fill-color-lighter));
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
 
     // 浮动使 legend 作为普通网格项参与布局，而不是嵌在边框上。
-    legend, h3 { float: left; width: 100%; margin: 0; padding: 0; font-size: var(--uiFontLabel, 12px); font-weight: 600; }
+    legend, h3 { float: left; width: 100%; margin: 0; padding: 0; font-size: var(--uiFontLabel); font-weight: 600; }
   }
 
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--uiSpace12, 12px); }
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--uiSpace8, 8px); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--uiSpace12); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--uiSpace8); }
 
   .field {
     display: grid;
-    gap: 4px;
+    gap: var(--uiSpace4);
     min-width: 0;
 
     &.inline { min-width: 120px; }
-    .fieldLabel { color: var(--uiTextSecondary, var(--el-text-color-secondary)); font-size: var(--uiFontCaption, 11px); font-weight: 500; }
+    .fieldLabel { color: var(--uiTextSecondary); font-size: var(--uiFontCaption); font-weight: 500; }
   }
 
   input:not([type="checkbox"]):not([type="range"]):not([type="file"]),
@@ -369,67 +369,76 @@ onBeforeUnmount(() => { unmounted = true; void dispose().catch(cause => { emit("
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
-    height: 30px;
+    height: 32px;
     padding: 0 12px;
     border: 0;
-    border-radius: var(--uiRadiusFull, 9999px);
-    background: var(--uiFillDefault, var(--el-fill-color));
+    border-radius: var(--uiRadiusControl);
+    background: var(--uiFillDefault);
     color: inherit;
+    caret-color: var(--uiBrand);
     font: inherit;
-    transition: background-color var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease), box-shadow var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-    &:hover:not(:disabled) { background: var(--uiFillStrong, var(--el-fill-color-dark)); }
-    &:focus-visible { outline: none; background: var(--uiBgElevated, var(--el-bg-color)); box-shadow: var(--uiShadowNode, var(--el-box-shadow-lighter)); }
+    &:hover:not(:disabled) { background: var(--uiFillStrong); }
+    &:focus,
+    &:focus-visible { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
   }
 
-  input[type="range"] { width: 100%; accent-color: var(--uiBrandFill, var(--el-color-primary)); }
-  .check { display: inline-flex; align-items: center; gap: 6px; input { accent-color: var(--uiBrandFill, var(--el-color-primary)); } }
+  input[type="range"] { width: 100%; accent-color: var(--uiBrand); }
+  .check { display: inline-flex; align-items: center; gap: var(--uiSpace6); input { accent-color: var(--uiBrand); } }
 
   .button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 30px;
+    height: 32px;
     padding: 0 14px;
     border: 0;
-    border-radius: var(--uiRadiusFull, 9999px);
-    background: var(--uiFillDefault, var(--el-fill-color));
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
     color: inherit;
     font: inherit;
     font-weight: 500;
     text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover:not(:disabled):not(.disabled) { background: var(--uiFillStrong, var(--el-fill-color-dark)); }
-    &.primary { background: var(--uiBrandFill, var(--el-color-primary)); color: #FFFFFF; }
-    &.primary:hover:not(:disabled) { background: var(--uiBrandFillHover, var(--el-color-primary-light-3)); }
-    &.primary:active:not(:disabled) { background: var(--uiBrandFillPressed, var(--el-color-primary-dark-2)); }
+    &:hover:not(:disabled):not(.disabled) { background: var(--uiFillStrong); }
+    &:focus-visible:not(:disabled):not(.disabled) { outline: none; background: var(--uiBrandTintStrong); }
+    &.primary { background: var(--uiBrandFill); color: var(--uiTextOnBrand); box-shadow: var(--uiBrandRim); }
+    &.primary:hover:not(:disabled) { background: var(--uiBrandFillHover); }
+    &.primary:active:not(:disabled),
+    &.primary:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandFillPressed); }
     &:disabled, &.disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
   fieldset:disabled .button { opacity: 0.4; cursor: not-allowed; }
-  :focus-visible { outline: 2px solid var(--uiBrandFill, var(--el-color-primary)); outline-offset: 2px; }
+  :focus-visible { outline: none; }
 
   .preview { width: 100%; }
-  .waveScroll { overflow-x: auto; border-radius: var(--uiRadiusSm, 8px); background: var(--uiBgElevated, var(--el-bg-color)); }
-  .axis { display: flex; justify-content: space-between; gap: 4px; padding: 0 4px 4px; color: var(--uiTextTertiary, var(--el-text-color-placeholder)); font-size: var(--uiFontCaption, 11px); }
-  svg { display: block; height: 120px; min-width: 100%; color: var(--uiBrand, var(--el-color-primary)); }
+  .waveScroll {
+    overflow-x: auto;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgElevated);
+    &:focus-visible { background: var(--uiBrandTint); }
+  }
+  .axis { display: flex; justify-content: space-between; gap: var(--uiSpace4); padding: 0 var(--uiSpace4) var(--uiSpace4); color: var(--uiTextTertiary); font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; }
+  svg { display: block; height: 120px; min-width: 100%; color: var(--uiBrand); }
   .wave { fill: none; stroke: currentColor; stroke-width: 1; }
   .selection { fill: currentColor; opacity: 0.16; }
   .envelope { fill: none; stroke: currentColor; stroke-width: 2; stroke-dasharray: 5 4; }
   .historyRow { justify-content: flex-end; }
 
-  figure { display: grid; gap: var(--uiSpace8, 8px); margin: 0; min-width: 0; svg { height: 200px; } }
-  .spectrumLayout { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 4px; }
-  .frequencyAxis { position: relative; height: 200px; font-size: var(--uiFontCaption, 11px); span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; } }
+  figure { display: grid; gap: var(--uiSpace8); margin: 0; min-width: 0; svg { height: 200px; } }
+  .spectrumLayout { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--uiSpace4); }
+  .frequencyAxis { position: relative; height: 200px; font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; } }
   .spectrumBody { min-width: 0; }
-  .timeAxis { position: relative; height: 2em; font-size: var(--uiFontCaption, 11px); span { position: absolute; transform: translateX(-50%); white-space: nowrap; } }
+  .timeAxis { position: relative; height: 2em; font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; span { position: absolute; transform: translateX(-50%); white-space: nowrap; } }
 
   .results {
     display: grid;
-    gap: var(--uiSpace8, 8px);
+    gap: var(--uiSpace8);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -438,11 +447,11 @@ onBeforeUnmount(() => { unmounted = true; void dispose().catch(cause => { emit("
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: var(--uiSpace8, 8px);
-      padding: 8px 8px 8px 14px;
-      border-radius: var(--uiRadiusMd, 12px);
-      background: var(--uiBgElevated, var(--el-bg-color));
-      box-shadow: var(--uiShadowNode, var(--el-box-shadow-lighter));
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace8) var(--uiSpace8) var(--uiSpace8) 14px;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       cursor: grab;
 
       &:active { cursor: grabbing; }
@@ -451,6 +460,6 @@ onBeforeUnmount(() => { unmounted = true; void dispose().catch(cause => { emit("
   }
 }
 
-@media (max-width: 540px) { .musicAudioWorkbench { overflow-wrap: anywhere; .panel { padding: var(--uiSpace12, 12px); } } }
+@media (max-width: 540px) { .musicAudioWorkbench { overflow-wrap: anywhere; .panel { padding: var(--uiSpace12); } } }
 @media (prefers-reduced-motion: reduce) { .musicAudioWorkbench * { transition: none; animation: none; } }
 </style>

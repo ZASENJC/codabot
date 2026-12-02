@@ -346,7 +346,7 @@ function handleMentionKey(event: KeyboardEvent) {
 <style scoped lang="scss">
 .promptInputWrap {
   position: relative;
-  margin: 12px 0 16px;
+  margin: var(--uiSpace12) 0 var(--uiSpace16);
 
   .expandButton {
     position: absolute;
@@ -356,7 +356,8 @@ function handleMentionKey(event: KeyboardEvent) {
     width: 24px;
     height: 24px;
     padding: 4px;
-    color: var(--el-text-color-secondary);
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextSecondary);
   }
 
   &:has(.expandButton) .promptInput {
@@ -369,15 +370,15 @@ function handleMentionKey(event: KeyboardEvent) {
 
 .promptInput,
 :global(.textNodeMentions) {
-  --chat-primary: var(--el-color-primary);
-  --chat-text: var(--el-text-color-primary);
-  --chat-text-secondary: var(--el-text-color-regular);
-  --chat-text-placeholder: var(--el-text-color-placeholder);
-  --chat-box: var(--el-bg-color-overlay);
-  --chat-card: var(--el-fill-color-light);
-  --chat-highlight: var(--el-color-primary-light-3);
-  --chat-highlight-card: var(--el-fill-color);
-  --chat-box-shadow: var(--el-box-shadow-light);
+  --chat-primary: var(--uiBrand);
+  --chat-text: var(--uiTextPrimary);
+  --chat-text-secondary: var(--uiTextSecondary);
+  --chat-text-placeholder: var(--uiTextTertiary);
+  --chat-box: var(--uiBgElevated);
+  --chat-card: var(--uiFillSubtle);
+  --chat-highlight: var(--uiBrand);
+  --chat-highlight-card: var(--uiFillDefault);
+  --chat-box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   --chat-rect-padding: 0px;
 }
 
@@ -394,6 +395,7 @@ function handleMentionKey(event: KeyboardEvent) {
 .promptInput {
   display: block;
   cursor: text;
+  caret-color: var(--uiBrand);
   -webkit-user-select: text;
   user-select: text;
 
@@ -405,14 +407,14 @@ function handleMentionKey(event: KeyboardEvent) {
   &:deep(.imageReference) {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--uiSpace4);
     margin: 0 3px;
-    padding: 2px 6px 2px 2px;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: var(--el-border-radius-base);
-    background: var(--el-fill-color-light);
-    color: var(--el-text-color-primary);
-    font-size: 12px;
+    padding: 2px var(--uiSpace6) 2px 2px;
+    border: 0;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontLabel);
     line-height: 18px;
     white-space: nowrap;
     vertical-align: middle;
@@ -426,7 +428,7 @@ function handleMentionKey(event: KeyboardEvent) {
       height: 18px;
       flex-shrink: 0;
       object-fit: cover;
-      border-radius: 3px;
+      border-radius: var(--uiRadiusSm);
       pointer-events: none;
     }
   }

@@ -527,7 +527,7 @@ fn show_splash_window(mtm: MainThreadMarker, appearance: i32) -> bool {
         let m = w.max(h);
         let strength = if dark { 0.38 } else { 0.30 };
         let warm = launch_splash_glow(
-            &coda_color(0xFF3D24, strength),
+            &coda_color(if dark { 0xD14D41 } else { 0xC03E35 }, strength),
             CGRect::new(
                 CGPoint::new(-0.3 * m, -0.34 * m),
                 CGSize::new(0.92 * m, 0.92 * m),
@@ -569,12 +569,12 @@ fn show_splash_window(mtm: MainThreadMarker, appearance: i32) -> bool {
     let size = (w * 0.1).clamp(52.0, 104.0);
     let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightSemibold });
     let text_color = if dark {
-        coda_color(0xF4F4F5, 1.0)
+        coda_color(0xCECDC3, 1.0)
     } else {
-        coda_color(0x18181B, 1.0)
+        coda_color(0x191816, 1.0)
     };
     let kern = NSNumber::new_f64(-0.045 * size);
-    let dot_color = coda_color(0xFF3D24, 1.0);
+    let dot_color = coda_color(if dark { 0xD14D41 } else { 0xC03E35 }, 1.0);
     let text = unsafe {
         let keys: [&NSString; 3] = [
             NSFontAttributeName,

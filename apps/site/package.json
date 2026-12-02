@@ -2,6 +2,9 @@
   "name": "@coda/site",
   "private": true,
   "type": "module",
+  "dependencies": {
+    "@coda/tokens": "workspace:*"
+  },
   "scripts": {
     "build": "rm -rf dist && bun build src/index.html src/en/index.html src/404.html src/en/404.html --root src --outdir dist --public-path / --minify --asset-naming 'assets/[name]-[hash].[ext]' --chunk-naming 'assets/[name]-[hash].[ext]' && cp -R public/. dist/",
     "dev": "bun run build && bunx wrangler@4 dev --ip 127.0.0.1 --port 5191",

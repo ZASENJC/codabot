@@ -47,5 +47,5 @@ onBeforeUnmount(() => events.close());
 </script>
 
 <style lang="scss" scoped>
-.installationHint { margin-bottom: 12px; }
+.installationHint { margin-bottom: var(--uiSpace12); }
 </style>

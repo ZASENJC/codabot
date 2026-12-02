@@ -1,8 +1,9 @@
 <template>
   <div class="assetBrowser" role="region" aria-label="素材库">
     <aside class="browserSidebar" aria-label="素材目录">
+      <div class="sidebarTitle">素材库</div>
       <button class="allAssets" :class="{ active: folder === '.' }" type="button" :disabled="navigationLocked" @click="navigateTo('.')">
-        <icon-layout-grid :size="19" aria-hidden="true" />
+        <icon-layout-grid :size="16" aria-hidden="true" />
         <span>全部素材</span>
         <span class="assetCount">{{ allFiles.length }}</span>
       </button>
@@ -11,7 +12,7 @@
         <el-tree class="directoryTree" :data="directoryTree" nodeKey="path" :props="{ label: 'name' }" :icon="IconChevronRight" :currentNodeKey="folder === '.' ? undefined : folder" :expandOnClickNode="false" defaultExpandAll highlightCurrent emptyText="" @nodeClick="selectDirectory">
           <template #default="{ data, node }">
             <span class="directoryEntry" :title="data.name" :aria-disabled="navigationLocked" @contextmenu.prevent.stop="emit('menu', $event, data.source)">
-              <component :is="node.expanded && !node.isLeaf ? IconFolderOpen : IconFolder" :size="17" aria-hidden="true" />
+              <component :is="node.expanded && !node.isLeaf ? IconFolderOpen : IconFolder" :size="16" aria-hidden="true" />
               <span>{{ data.name }}</span>
             </span>
           </template>
@@ -51,8 +52,8 @@
       <form v-if="newFolderParent !== undefined" class="newFolderRow" @submit.prevent="emit('saveFolder')">
         <icon-folder-plus :size="20" aria-hidden="true" />
         <el-input ref="folderInput" v-model="newFolderName" class="folderNameInput" aria-label="新文件夹名称" :disabled="folderSaving" @keydown.esc.prevent.stop="emit('cancelFolder')" />
-        <el-button type="primary" nativeType="submit" :loading="folderSaving" :disabled="!newFolderName.trim()">创建</el-button>
-        <el-button text :disabled="folderSaving" @click="emit('cancelFolder')">取消</el-button>
+        <actionButton variant="ink" size="medium" nativeType="submit" :loading="folderSaving" :disabled="!newFolderName.trim()">创建</actionButton>
+        <actionButton variant="ghost" size="medium" :disabled="folderSaving" @click="emit('cancelFolder')">取消</actionButton>
       </form>
 
       <el-scrollbar v-loading="loading" class="assetScroll" aria-label="素材列表">
@@ -94,7 +95,7 @@ import { IconChevronRight, IconDots, IconFile, IconFolder, IconFolderOpen, IconF
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import { useHost } from "../../../../host";
 
-const { components: { mentionThumbnail } } = useHost();
+const { components: { actionButton, mentionThumbnail } } = useHost();
 
 type AssetEntry = { name: string; path: string; type: "file" | "directory"; children?: AssetEntry[]; draft?: boolean };
 type MediaKind = "image" | "audio" | "video";
@@ -203,56 +204,81 @@ watch(allEntries, () => {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  color: var(--el-text-color-primary);
-
-  button:focus-visible {
-    outline: 2px solid var(--el-color-primary);
-    outline-offset: -2px;
-  }
+  color: var(--uiTextPrimary);
 
   .browserSidebar {
     display: flex;
-    flex: 0 0 210px;
+    flex: 0 0 188px;
     flex-direction: column;
+    gap: var(--uiSpace2);
+    box-sizing: border-box;
+    width: 188px;
     min-width: 0;
-    padding: 2px 12px 2px 2px;
+    padding: var(--uiSpace16) var(--uiSpace12);
+    background: var(--uiFillSubtle);
+    border-right: 1px solid var(--uiBorderSubtle);
+
+    .sidebarTitle {
+      padding: 0 var(--uiSpace12) var(--uiSpace12);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontTitle);
+      font-weight: 600;
+      line-height: var(--uiLineTitle);
+      letter-spacing: -0.012em;
+    }
 
     .allAssets {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: var(--uiSpace8);
+      box-sizing: border-box;
       width: 100%;
-      padding: 10px 12px;
+      height: 34px;
+      padding: 0 var(--uiSpace12);
       border: 0;
-      border-radius: var(--el-border-radius-base);
-      color: var(--el-text-color-regular);
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
       background: transparent;
       font: inherit;
-      font-size: 14px;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &.active {
-        color: var(--el-color-primary);
-        background: var(--el-color-primary-light-9);
+      &:hover:not(.active) {
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
       }
 
-      &:hover { background: var(--el-fill-color-light); }
-      &.active:hover { background: var(--el-color-primary-light-9); }
+      &.active {
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
+      }
 
       .assetCount {
         margin-left: auto;
-        font-size: 12px;
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        font-weight: 400;
         font-variant-numeric: tabular-nums;
-        opacity: 0.75;
       }
     }
 
     .directoryHeading {
       display: flex;
       justify-content: space-between;
-      margin: 14px 12px 6px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
+      margin: var(--uiSpace12) var(--uiSpace12) var(--uiSpace4);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      font-variant-numeric: tabular-nums;
     }
 
     .directoryScroll {
@@ -260,27 +286,57 @@ watch(allEntries, () => {
       min-height: 0;
 
       .directoryTree {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace2);
         background: transparent;
-        --el-tree-node-hover-bg-color: var(--el-fill-color);
+        --el-tree-node-hover-bg-color: var(--uiFillSubtle);
 
-        :deep(.el-tree-node__content) {
-          height: 38px;
-          border-radius: var(--el-border-radius-base);
+        :deep(.el-tree-node__children) {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace2);
+          margin-top: var(--uiSpace2);
         }
 
+        :deep(.el-tree-node__content) {
+          height: 34px;
+          border-radius: var(--uiRadiusFull);
+          color: var(--uiTextSecondary);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover {
+            background: var(--uiFillSubtle);
+            color: var(--uiTextPrimary);
+          }
+        }
+
+        :deep(.el-tree-node:focus > .el-tree-node__content) {
+          background: transparent;
+        }
+
+        :deep(.el-tree-node:focus-visible > .el-tree-node__content) {
+          outline: none;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        // D53：选中态只换中性底板与字重，严禁品牌红淡底或左侧竖条。
         :deep(.el-tree-node.is-current > .el-tree-node__content) {
-          color: var(--el-color-primary);
-          background: var(--el-color-primary-light-9);
+          background: var(--uiFillDefault);
+          color: var(--uiTextPrimary);
+          font-weight: 600;
         }
 
         .directoryEntry {
           display: flex;
           flex: 1;
           align-items: center;
-          gap: 8px;
+          gap: var(--uiSpace8);
           min-width: 0;
-          padding-right: 10px;
-          font-size: 13px;
+          padding-right: var(--uiSpace10);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
 
           svg { flex-shrink: 0; }
           span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -295,18 +351,21 @@ watch(allEntries, () => {
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    background: var(--uiBgElevated);
 
     .browserHeader {
-      padding: 0 20px;
+      padding: var(--uiSpace16) var(--uiSpace20) 0;
 
       .breadcrumb {
         display: flex;
         align-items: center;
-        gap: 7px;
+        gap: var(--uiSpace6);
         min-height: 20px;
+        padding-right: 36px;
         overflow-x: auto;
-        color: var(--el-text-color-placeholder);
-        font-size: 12px;
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
 
         svg { flex-shrink: 0; }
 
@@ -314,17 +373,20 @@ watch(allEntries, () => {
           flex-shrink: 0;
           max-width: 180px;
           overflow: hidden;
-          padding: 2px 0;
+          padding: 2px var(--uiSpace4);
           border: 0;
-          color: var(--el-text-color-secondary);
+          border-radius: var(--uiRadiusSm);
+          color: var(--uiTextSecondary);
           background: transparent;
           font: inherit;
           text-overflow: ellipsis;
           white-space: nowrap;
           cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-          &:hover { color: var(--el-color-primary); }
-          &[aria-current="page"] { color: var(--el-text-color-primary); }
+          &:hover { color: var(--uiTextPrimary); background: var(--uiFillSubtle); }
+          &[aria-current="page"] { color: var(--uiTextPrimary); font-weight: 500; }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         }
       }
 
@@ -332,8 +394,8 @@ watch(allEntries, () => {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 20px;
-        margin-top: 12px;
+        gap: var(--uiSpace16);
+        margin-top: var(--uiSpace8);
 
         .directoryTitle {
           min-width: 0;
@@ -341,41 +403,43 @@ watch(allEntries, () => {
           .titleLine {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: var(--uiSpace6);
 
             h2 {
               overflow: hidden;
               margin: 0;
-              font-size: 18px;
+              color: var(--uiTextPrimary);
+              font-size: var(--uiFontTitle);
               font-weight: 600;
-              line-height: 1.5;
+              line-height: var(--uiLineTitle);
+              letter-spacing: -0.012em;
               text-overflow: ellipsis;
               white-space: nowrap;
             }
 
-            .directoryMore { flex-shrink: 0; padding: 6px; }
+            .directoryMore { flex-shrink: 0; padding: var(--uiSpace6); }
           }
 
-          p { margin: 5px 0 0; color: var(--el-text-color-secondary); font-size: 12px; }
+          p { margin: 4px 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: var(--uiLineLabel); }
         }
 
         .headerActions {
           display: flex;
           flex-shrink: 0;
           align-items: center;
-          gap: 12px;
+          gap: var(--uiSpace8);
 
-          .searchInput { width: 230px; }
+          .searchInput { width: 200px; }
           .createButton { margin-left: 0; }
         }
       }
 
       .filterRow {
         display: flex;
-        gap: 8px;
+        gap: var(--uiSpace4);
         overflow-x: auto;
         scrollbar-width: none;
-        margin-top: 20px;
+        margin-top: var(--uiSpace12);
         padding-bottom: 0;
 
         &::-webkit-scrollbar { display: none; }
@@ -384,19 +448,23 @@ watch(allEntries, () => {
           display: inline-flex;
           flex-shrink: 0;
           align-items: center;
-          gap: 8px;
-          padding: 9px 12px;
+          gap: var(--uiSpace6);
+          height: 30px;
+          padding: 0 var(--uiSpace12);
           border: 0;
-          border-radius: var(--uiRadiusSm);
-          color: var(--el-text-color-secondary);
+          border-radius: var(--uiRadiusFull);
+          color: var(--uiTextSecondary);
           background: transparent;
           font: inherit;
-          font-size: 13px;
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
           cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-          span { opacity: 0.6; font-size: 12px; font-variant-numeric: tabular-nums; }
-          &:hover { color: var(--el-text-color-primary); }
-          &.active { color: var(--el-text-color-primary); background: var(--el-fill-color); font-weight: 600; }
+          span { color: var(--uiTextTertiary); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; }
+          &:hover:not(.active) { color: var(--uiTextPrimary); background: var(--uiFillSubtle); }
+          &.active { color: var(--uiTextPrimary); background: var(--uiFillDefault); font-weight: 600; }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         }
       }
     }
@@ -405,16 +473,15 @@ watch(allEntries, () => {
       display: flex;
       flex-shrink: 0;
       align-items: center;
-      gap: 10px;
-      margin: 16px 20px 0;
-      padding: 12px;
+      gap: var(--uiSpace8);
+      margin: var(--uiSpace12) var(--uiSpace20) 0;
+      padding: var(--uiSpace12);
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
 
-      > svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
-      .folderNameInput { max-width: 320px; }
-      :deep(.el-button + .el-button) { margin-left: 0; }
+      > svg { flex-shrink: 0; color: var(--uiTextSecondary); }
+      .folderNameInput { flex: 1; max-width: 320px; }
     }
 
     .assetScroll {
@@ -423,9 +490,9 @@ watch(allEntries, () => {
 
       .assetGrid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-        gap: 16px;
-        padding: 20px;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: var(--uiSpace12);
+        padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace20);
 
         .assetCard {
           min-width: 0;
@@ -433,20 +500,23 @@ watch(allEntries, () => {
           border: 0;
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
-          box-shadow: var(--uiShadowNode);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
           .assetOpen {
             display: block;
             width: 100%;
             padding: 0;
             border: 0;
+            border-radius: inherit;
             color: inherit;
             background: transparent;
             font: inherit;
             text-align: left;
             cursor: default;
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
             &[type="button"] { cursor: pointer; }
+            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 
             .assetVisual {
               position: relative;
@@ -455,16 +525,16 @@ watch(allEntries, () => {
               justify-content: center;
               aspect-ratio: 4 / 3;
               overflow: hidden;
-              color: var(--el-text-color-placeholder);
-              background: var(--el-fill-color-light);
+              color: var(--uiTextTertiary);
+              background: var(--uiFillSubtle);
 
-              &.folderVisual, &.videoVisual, &.audioVisual { color: var(--el-text-color-secondary); }
+              &.folderVisual, &.videoVisual, &.audioVisual { color: var(--uiTextSecondary); }
 
               .assetImage {
                 width: 100%;
                 height: 100%;
 
-                .imageError { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--el-text-color-placeholder); }
+                .imageError { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--uiTextTertiary); }
               }
 
               .assetVideo {
@@ -482,35 +552,36 @@ watch(allEntries, () => {
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                width: 43px;
-                height: 43px;
+                width: 40px;
+                height: 40px;
                 border: 0;
-                border-radius: 50%;
+                border-radius: var(--uiRadiusFull);
                 background: var(--uiMaterialGlass);
+                box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
                 svg { margin-left: 2px; }
               }
 
               .mediaBadge {
                 position: absolute;
-                bottom: 9px;
-                left: 10px;
-                padding: 3px 7px;
-                border-radius: var(--uiRadiusSm);
-                color: var(--el-text-color-regular);
-                background: color-mix(in srgb, var(--el-bg-color-overlay) 90%, transparent);
-                font-size: 12px;
-                line-height: 15px;
+                bottom: var(--uiSpace8);
+                left: var(--uiSpace8);
+                padding: 2px var(--uiSpace8);
+                border-radius: var(--uiRadiusFull);
+                color: var(--uiTextPrimary);
+                background: color-mix(in oklch, var(--uiBgElevated) 90%, transparent);
+                font-size: var(--uiFontCaption);
+                line-height: var(--uiLineCaption);
               }
             }
 
             .assetName {
               display: block;
               overflow: hidden;
-              padding: 13px 13px 0;
-              font-size: 14px;
+              padding: var(--uiSpace12) var(--uiSpace12) 0;
+              font-size: var(--uiFontBodySm);
               font-weight: 500;
-              line-height: 20px;
+              line-height: var(--uiLineBodySm);
               text-overflow: ellipsis;
               white-space: nowrap;
             }
@@ -520,11 +591,11 @@ watch(allEntries, () => {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 6px;
-            padding: 1px 7px 7px 13px;
+            gap: var(--uiSpace6);
+            padding: 2px var(--uiSpace6) var(--uiSpace8) var(--uiSpace12);
 
-            .assetDetails { min-width: 0; overflow: hidden; color: var(--el-text-color-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-            .moreButton { flex-shrink: 0; width: 27px; height: 27px; padding: 4px; color: var(--el-text-color-secondary); }
+            .assetDetails { min-width: 0; overflow: hidden; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); text-overflow: ellipsis; white-space: nowrap; }
+            .moreButton { flex-shrink: 0; width: 28px; height: 28px; padding: 0; color: var(--uiTextSecondary); }
           }
         }
       }
@@ -534,32 +605,32 @@ watch(allEntries, () => {
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 14px;
-        min-height: 250px;
-        padding: 40px 20px;
-        color: var(--el-text-color-placeholder);
-        font-size: 13px;
+        gap: var(--uiSpace12);
+        min-height: 240px;
+        padding: var(--uiSpace40) var(--uiSpace20);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontBodySm);
       }
     }
   }
 }
 
-@media (max-width: 1000px) {
+@media (max-width: 820px) {
   .assetBrowser {
-    .browserSidebar { flex-basis: 180px; }
     .browserMain {
       .browserHeader {
-        padding: 0 20px;
         .headingRow {
-          align-items: flex-start;
+          align-items: stretch;
           flex-direction: column;
-          gap: 14px;
-          .headerActions { width: 100%; .searchInput { flex: 1; width: auto; } }
+          gap: var(--uiSpace10);
+
+          .headerActions {
+            width: 100%;
+
+            .searchInput { flex: 1; width: auto; }
+          }
         }
-        .filterRow { margin-top: 18px; }
       }
-      .newFolderRow { margin-right: 20px; margin-left: 20px; }
-      .assetScroll .assetGrid { gap: 14px; padding: 20px; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); }
     }
   }
 }
@@ -567,17 +638,40 @@ watch(allEntries, () => {
 @media (max-width: 640px) {
   .assetBrowser {
     flex-direction: column;
+
     .browserSidebar {
       flex: 0 0 auto;
-      padding: 10px 12px;
-      .allAssets { padding: 9px 10px; }
-      .directoryHeading { margin: 12px 10px 6px; }
-      .directoryScroll { flex: 0 1 auto; max-height: 120px; }
+      width: 100%;
+      padding: var(--uiSpace12) var(--uiSpace16) 0;
+      border-right: 0;
+      background: transparent;
+
+      .sidebarTitle { padding: 0 0 var(--uiSpace8); }
+      .directoryHeading { margin: var(--uiSpace8) var(--uiSpace4) var(--uiSpace4); }
+      .directoryScroll { flex: 0 1 auto; max-height: 112px; }
     }
+
     .browserMain {
-      .browserHeader { padding: 14px 14px 0; }
-      .newFolderRow { gap: 6px; margin-right: 14px; margin-left: 14px; padding: 8px; > svg { display: none; } }
-      .assetScroll .assetGrid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; padding: 16px 14px; }
+      .browserHeader {
+        padding: var(--uiSpace12) var(--uiSpace16) 0;
+
+        .breadcrumb { padding-right: 0; }
+      }
+
+      .newFolderRow {
+        gap: var(--uiSpace6);
+        margin-right: var(--uiSpace16);
+        margin-left: var(--uiSpace16);
+        padding: var(--uiSpace8);
+
+        > svg { display: none; }
+      }
+
+      .assetScroll .assetGrid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--uiSpace12);
+        padding: var(--uiSpace16);
+      }
     }
   }
 }

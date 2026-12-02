@@ -12,7 +12,7 @@
       <actionButton
         v-for="choice in tool.question?.options"
         :key="choice"
-        :variant="choice === permissionChoices.allow ? 'primary' : 'secondary'"
+        :variant="choice === permissionChoices.allow ? 'ink' : 'secondary'"
         :loading="submitting === choice"
         :disabled="!!submitting"
         @click="answer(choice)">

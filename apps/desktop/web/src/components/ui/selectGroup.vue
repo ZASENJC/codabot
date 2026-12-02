@@ -68,14 +68,15 @@ provide(selectGroupContextKey, {
   flex-direction: column;
 
   &:not(:last-of-type) {
-    padding-bottom: var(--uiSpace12);
+    // 叠加 .selectList 的 2px gap 后：上方 6px + 分割线 1px + 下方 4px + 2px = 精确 6·1·6 净距。
+    padding-bottom: 11px;
 
     &::after {
       content: "";
       position: absolute;
       left: var(--uiMenuItemPaddingX);
       right: var(--uiMenuItemPaddingX);
-      bottom: var(--uiSpace6);
+      bottom: var(--uiSpace4);
       height: 1px;
       background: var(--uiBorderSubtle);
       pointer-events: none;
@@ -107,5 +108,6 @@ provide(selectGroupContextKey, {
 .selectGroupList {
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace2);
 }
 </style>

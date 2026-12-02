@@ -191,10 +191,9 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
 .sifengPanel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter, #ddd3));
-  font-size: 12px;
+  gap: var(--uiSpace10);
+  padding-top: var(--uiSpace10);
+  font-size: var(--uiFontLabel);
 
   button,
   input {
@@ -202,9 +201,9 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
   }
 
   .fieldLabel {
-    color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
-    font-size: 12px;
-    line-height: 16px;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
     font-weight: 500;
     white-space: nowrap;
   }
@@ -212,21 +211,21 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
   .sifengPresetBlock {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--uiSpace6);
 
     .presetHeaderRow {
       display: flex;
       flex-wrap: wrap;
       align-items: flex-end;
       justify-content: space-between;
-      gap: 8px 12px;
+      gap: var(--uiSpace8) var(--uiSpace12);
     }
 
     .presetHint {
       margin: 0;
-      color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
-      font-size: 12px;
-      line-height: 1.5;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
     }
   }
 
@@ -234,28 +233,33 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
   }
 
   .actionButton {
     height: 30px;
-    padding: 0 11px;
+    padding: 0 12px;
     border: 0;
-    border-radius: var(--uiRadiusSm, 8px);
-    color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-    background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextPrimary);
+    background: var(--uiFillDefault);
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) {
-      background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+      background: var(--uiFillStrong);
+    }
+
+    &:focus-visible:not(:disabled) {
+      outline: none;
+      background: var(--uiBrandTintStrong);
     }
 
     &:disabled {
       cursor: not-allowed;
-      opacity: 0.45;
+      opacity: 0.4;
     }
   }
 
@@ -263,37 +267,42 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
-    gap: 10px 14px;
+    gap: var(--uiSpace10) 14px;
   }
 
   .sifengTuningGrid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 12px;
+    gap: var(--uiSpace10) var(--uiSpace12);
   }
 
   .sifengField {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--uiSpace6);
     min-width: 0;
 
     > input {
       box-sizing: border-box;
       width: 100%;
       height: 30px;
-      padding: 0 10px;
+      padding: 0 12px;
       border: 0;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-      background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
-      transition: background-color 140ms ease;
+      border-radius: var(--uiRadiusControl);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillDefault);
+      caret-color: var(--uiBrand);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:hover:not(:disabled),
+      &:hover:not(:disabled) {
+        background: var(--uiFillStrong);
+      }
+
       &:focus,
       &:focus-visible {
         outline: none;
-        background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
@@ -303,53 +312,59 @@ onBeforeUnmount(() => { loadRevision++; loading.value = false; });
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px;
+    gap: var(--uiSpace2);
     width: fit-content;
     max-width: 100%;
-    padding: 3px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
 
     button {
       flex: 0 0 auto;
-      padding: 5px 11px;
+      padding: 5px 12px;
       border: 0;
-      border-radius: 6px;
+      border-radius: var(--uiRadiusFull);
       white-space: nowrap;
-      color: var(--uiTextSecondary, var(--el-text-color-regular, #666));
+      color: var(--uiTextSecondary);
       background: transparent;
       font-weight: 500;
       cursor: pointer;
-      transition: background-color 140ms ease, color 140ms ease;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) {
-        color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible:not(:disabled) {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
       }
 
       &[aria-pressed="true"] {
-        color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-        background: var(--uiBgElevated, var(--el-bg-color, #fff));
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        color: var(--uiTextPrimary);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
 
       &:disabled {
         cursor: not-allowed;
-        opacity: 0.45;
+        opacity: 0.4;
       }
     }
   }
 
   .statusNote {
     margin: 0;
-    color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
+    color: var(--uiTextSecondary);
   }
 
   .sifengError {
     margin: 0;
     padding: 6px 10px;
-    border-radius: var(--uiRadiusSm, 8px);
-    color: var(--uiDangerText, var(--el-color-danger, #c45656));
-    background: var(--uiDangerTint, #ffeff0);
+    border-radius: var(--uiRadiusSm);
+    color: var(--uiDangerText);
+    background: var(--uiDangerTint);
   }
 }
 </style>

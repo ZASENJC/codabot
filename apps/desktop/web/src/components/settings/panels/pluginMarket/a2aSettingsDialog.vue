@@ -28,7 +28,7 @@
     </form>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">关闭</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !loaded || (enabled && (!directory.trim() || !selectedModel))" @click="save">保存</actionButton>
+      <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="loading || !loaded || (enabled && (!directory.trim() || !selectedModel))" @click="save">保存</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -137,7 +137,7 @@ function rotate() {
 }
 .directoryField {
   display: flex;
-  gap: 8px;
+  gap: var(--uiSpace8);
   width: 100%;
   :deep(.workspaceButton) { flex-shrink: 0; max-width: 180px; }
 }
@@ -145,7 +145,7 @@ function rotate() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--uiSpace8);
   width: 100%;
 }
 .a2aHint {
@@ -154,5 +154,5 @@ function rotate() {
   font-size: var(--uiFontLabel);
   line-height: var(--uiLineLabel);
 }
-.settingsError { margin-top: 12px; }
+.settingsError { margin-top: var(--uiSpace12); }
 </style>

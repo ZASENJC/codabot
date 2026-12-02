@@ -1,21 +1,32 @@
 <template>
-  <popoverPanel v-model:visible="open" :disabled="disabled" trigger="click" placement="top-end" :width="264" :offset="10" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="botPermissionPopper" panelLabel="权限模式">
+  <popoverPanel v-model:visible="open" :disabled="disabled" trigger="click" :placement="capsule ? 'top-start' : 'top-end'" :width="264" :offset="10" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="botPermissionPopper" panelLabel="权限模式">
     <template #reference>
-      <actionButton class="permissionButton" :class="mode" iconOnly compactTouch :disabled="disabled" :aria-label="`权限：${permissionModeLabels[mode].label}`" :title="`权限：${permissionModeLabels[mode].label}`" :aria-busy="saving">
+      <actionButton
+        class="permissionButton"
+        :class="[mode, { capsule }]"
+        :iconOnly="!capsule"
+        compactTouch
+        :disabled="disabled"
+        :aria-label="`权限：${permissionModeLabels[mode].label}`"
+        :title="`权限：${permissionModeLabels[mode].label}`"
+        :aria-busy="saving">
         <!-- 18px 时盾牌外沿约 15px、线宽 1.5px，与旁边的上下文用量圆环一致。 -->
-        <component :is="icons[mode]" :size="18" aria-hidden="true" />
+        <component :is="icons[mode]" :size="capsule ? 14 : 18" aria-hidden="true" />
+        <span v-if="capsule" class="permissionCapsuleLabel">{{ permissionModeLabels[mode].label }}</span>
       </actionButton>
     </template>
-    <div class="permissionMenu" role="radiogroup" aria-label="权限模式">
+    <div class="permissionMenu" role="radiogroup" aria-label="权限模式" @mouseleave="activeOption = undefined">
       <button
         v-for="item in permissionModes"
         :key="item"
         type="button"
         role="radio"
         class="permissionOption"
-        :class="item"
+        :class="[item, { active: activeOption === item }]"
         :aria-checked="item === mode"
         :disabled="saving"
+        @mouseenter="activeOption = item"
+        @focus="activeOption = item"
         @click="choose(item)">
         <component :is="icons[item]" class="optionIcon" :size="16" aria-hidden="true" />
         <span class="optionText">
@@ -29,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { IconCheck, IconShieldCheck, IconShieldOff, IconShieldQuestion } from "@tabler/icons-vue";
 import { parsePermissionMode, permissionModeLabels, permissionModes, type PermissionMode } from "@coda/bot";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -39,11 +50,16 @@ import { saveSettings, settings } from "@/stores/settings";
 import { errorMessage } from "./botState";
 
 // Coda 的权限模式：存在应用设置 botPermissionMode，所有 Coda 共用，服务端每次工具调用时读取，切换后下一次调用即生效。
-const { disabled } = defineProps<{ disabled: boolean }>();
+const { disabled, capsule } = defineProps<{ disabled: boolean; capsule?: boolean }>();
 const icons = { auto: IconShieldCheck, ask: IconShieldQuestion, full: IconShieldOff };
 const open = ref(false);
 const saving = ref(false);
+const activeOption = ref<PermissionMode>();
 const mode = computed(() => parsePermissionMode(settings.value.botPermissionMode));
+
+watch(open, visible => {
+  if (!visible) activeOption.value = undefined;
+});
 
 async function choose(value: PermissionMode) {
   open.value = false;
@@ -69,9 +85,30 @@ async function choose(value: PermissionMode) {
   border-radius: var(--uiRadiusFull);
   color: var(--uiTextSecondary);
 
+  &.capsule {
+    width: auto;
+    height: 24px;
+    gap: var(--uiSpace4);
+    padding: 0 var(--uiSpace10);
+    background: var(--uiFillSubtle);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+
+    &:hover:not(:disabled) {
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
+
+    .permissionCapsuleLabel {
+      white-space: nowrap;
+    }
+  }
+
   &.full { color: var(--uiWarningIcon); }
   &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-  @media (max-width: 640px) { width: 40px; height: 40px; }
+  @media (max-width: 640px) {
+    &:not(.capsule) { width: 40px; height: 40px; }
+  }
 }
 
 .botPermissionPopper .permissionMenu {
@@ -94,8 +131,9 @@ async function choose(value: PermissionMode) {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover:not(:disabled) { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &[aria-checked="true"] { background: var(--uiFillSubtle); }
+    &.active:not(:disabled) { background: var(--uiFillDefault); }
+    &:focus-visible { outline: none; }
     &:disabled { opacity: 0.5; cursor: default; }
 
     .optionIcon { flex-shrink: 0; margin-top: 2px; color: var(--uiTextSecondary); }

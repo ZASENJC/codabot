@@ -102,7 +102,7 @@ function toggle() {
     border-radius: var(--uiRadiusFull);
     background: var(--uiFillStrong);
     box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
   }
 
   .switchThumb {
@@ -115,7 +115,7 @@ function toggle() {
     background: var(--uiBorderControl);
     color: var(--uiTextOnBrand);
     transform: scale(0.75);
-    transition: transform var(--uiDurationInstant) var(--uiEaseStandard), background-color var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy), background-color var(--uiDurationFast) var(--uiEaseStandard);
   }
 
   &.loading .switchThumb {

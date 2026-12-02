@@ -38,7 +38,7 @@ export const guideSteps: GuideStep[] = [
     spotlight: ".modeSwitch",
     eyebrow: "欢迎使用 Coda",
     title: "Coda Bot 与产品入口",
-    lead: "Coda Bot 是全天候的个人 Agent 主体，可按需搭配 Coda for Work 与 Coda Harness 等模块。账号、模型与素材共用，左下角随时切换一级入口。",
+    lead: "Coda Bot 是全天候的个人 Agent 主体，可按需搭配 Coda for Work 与 Coda Harness 等模块。账号、模型与素材共用，左侧随时切换一级入口。",
     tone: "brand",
   },
   {

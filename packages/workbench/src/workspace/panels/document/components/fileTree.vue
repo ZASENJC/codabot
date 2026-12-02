@@ -187,6 +187,7 @@ const treeVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(
     getScrollElement: () => treeContent.value ?? null,
     getItemKey: (index: number) => treeRows.value[index]!.item.key,
     estimateSize: () => rowHeight.value,
+    gap: 2,
     overscan: 6,
     rangeExtractor: range => {
       const indexes = defaultRangeExtractor(range);
@@ -850,10 +851,10 @@ function loadChildren(item: FileTreeItem): Promise<void> {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-regular);
+  background: var(--uiBgSurface);
+  color: var(--uiTextPrimary);
 
-  .dropTarget { outline: 1px solid var(--el-color-primary); outline-offset: -1px; background: var(--el-color-primary-light-9); }
+  .dropTarget { border-radius: var(--uiRadiusSm); background: var(--uiBrandTint); }
 
   .treeHeader {
     display: flex;
@@ -927,10 +928,12 @@ function loadChildren(item: FileTreeItem): Promise<void> {
       width: 100%;
       height: v-bind('`${rowHeight}px`');
       box-sizing: border-box;
+      border-radius: var(--uiRadiusSm);
       cursor: pointer;
       user-select: none;
-      &:hover { background: var(--el-fill-color-light); }
-      &.current { background: var(--el-color-primary-light-9); }
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      &:hover { background: var(--uiFillSubtle); }
+      &.current { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       :deep(.el-checkbox) { height: 28px; margin-right: 7px; }
       .expandIcon {
         display: flex;
@@ -958,7 +961,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
         &:hover, &:focus-visible { outline: none; background: var(--uiFillStrong); }
       }
     }
-    &:focus-visible .treeRow.focused { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
+    &:focus-visible .treeRow.focused { background: var(--uiBrandTintStrong); }
 
     .fileItem {
       display: flex;

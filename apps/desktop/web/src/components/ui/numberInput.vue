@@ -1,7 +1,7 @@
 <template>
   <div
     class="numberInput"
-    :class="[positionClass, { disabled }, attrs.class]"
+    :class="[positionClass, sizeClass, { disabled }, attrs.class]"
     :style="rootStyle">
     <button
       v-if="controlsPosition === 'both'"
@@ -85,6 +85,7 @@ const props = withDefaults(defineProps<{
   max?: number;
   step?: number;
   precision?: number;
+  size?: "small" | "medium";
   disabled?: boolean;
   controlsPosition?: "both" | "right";
   placeholder?: string;
@@ -93,6 +94,7 @@ const props = withDefaults(defineProps<{
   min: -Infinity,
   max: Infinity,
   step: 1,
+  size: "medium",
   disabled: false,
   controlsPosition: "both",
   allowEmpty: false,
@@ -114,6 +116,7 @@ const inputAttrs = computed(() => {
 });
 
 const positionClass = computed(() => (props.controlsPosition === "right" ? "controlsRight" : "controlsBoth"));
+const sizeClass = computed(() => (props.size === "small" ? "sizeSmall" : undefined));
 const resolvedPrecision = computed(() => (
   props.precision !== undefined && Number.isInteger(props.precision) && props.precision >= 0
     ? props.precision
@@ -286,10 +289,32 @@ defineExpose({ focus: () => inputEl.value?.focus() });
   box-sizing: border-box;
   width: 140px;
   height: 32px;
-  border-radius: var(--uiRadiusFull);
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   overflow: hidden;
-  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationInstant) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+  &.sizeSmall {
+    height: 28px;
+    border-radius: var(--uiRadiusSm);
+
+    .inputField {
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
+
+    .stepButton {
+      width: 24px;
+    }
+
+    .rightControls {
+      width: 24px;
+
+      .stepButton {
+        width: 100%;
+      }
+    }
+  }
 
   &:hover:not(.disabled):not(:focus-within) {
     background: var(--uiFillStrong);
@@ -297,7 +322,7 @@ defineExpose({ focus: () => inputEl.value?.focus() });
 
   &:focus-within:not(.disabled) {
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 
   &.disabled {
@@ -353,7 +378,7 @@ defineExpose({ focus: () => inputEl.value?.focus() });
     color: var(--uiTextSecondary);
     cursor: pointer;
     touch-action: manipulation;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) {
       background: var(--uiFillSubtle);
@@ -387,16 +412,24 @@ defineExpose({ focus: () => inputEl.value?.focus() });
   @media (max-width: 640px), (pointer: coarse) {
     height: 40px;
 
-    .inputField {
-      font-size: 16px;
-      line-height: 24px;
+    &.sizeSmall {
+      height: 40px;
+      border-radius: var(--uiRadiusControl);
     }
 
-    .stepButton {
+    .inputField,
+    &.sizeSmall .inputField {
+      font-size: max(16px, var(--uiFontBody));
+      line-height: var(--uiLineBody);
+    }
+
+    .stepButton,
+    &.sizeSmall .stepButton {
       width: 36px;
     }
 
-    .rightControls {
+    .rightControls,
+    &.sizeSmall .rightControls {
       width: 32px;
 
       .stepButton {
@@ -410,6 +443,28 @@ defineExpose({ focus: () => inputEl.value?.focus() });
 
     .stepButton {
       transition: none;
+    }
+  }
+}
+
+:global([data-density="dense"]) .numberInput {
+  height: 28px;
+  border-radius: var(--uiRadiusSm);
+
+  .inputField {
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
+
+  .stepButton {
+    width: 24px;
+  }
+
+  .rightControls {
+    width: 24px;
+
+    .stepButton {
+      width: 100%;
     }
   }
 }

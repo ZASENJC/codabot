@@ -316,7 +316,7 @@
                 </a>
               </div>
               <div class="accountActions">
-                <actionButton variant="secondary" size="medium" compactTouch :loading="busy" @click="poll">检查登录结果</actionButton>
+                <actionButton variant="ink" size="medium" compactTouch :loading="busy" @click="poll">检查登录结果</actionButton>
                 <actionButton size="medium" compactTouch :disabled="busy" @click="logout">取消登录</actionButton>
               </div>
             </section>
@@ -327,7 +327,7 @@
                   <span id="loginEntryTitle" class="settingRowTitle">{{ siteName("coda") }}</span>
                 </div>
                 <div class="settingRowControl">
-                  <actionButton variant="secondary" size="medium" compactTouch :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
+                  <actionButton variant="ink" size="medium" compactTouch :loading="busy" :disabled="!codaSite?.available" @click="codaSite && quickLogin(codaSite)">
                     {{ codaSite?.available ? "登录" : "暂时不可用" }}
                   </actionButton>
                 </div>
@@ -972,14 +972,15 @@ onBeforeUnmount(() => {
     }
   }
 
-  // 移动端卡片与表单版式
+  // 移动端卡片与表单版式（全局卡片统一 12px 圆角 + 棱线，D43、D46）
   .mobileCard {
     display: flex;
     flex-direction: column;
     width: 100%;
     min-width: 0;
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim);
     overflow: hidden;
   }
 
@@ -1029,7 +1030,7 @@ onBeforeUnmount(() => {
         background: var(--uiBgElevated);
         color: var(--uiTextPrimary);
         font-weight: 600;
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
 
       &:focus-visible {
@@ -1126,12 +1127,16 @@ onBeforeUnmount(() => {
   }
 
   .mobilePrimaryBtn {
-    background: var(--uiBrandFill);
-    color: #FFFFFF;
+    background: var(--uiInkFill);
+    color: var(--uiTextOnInk);
+
+    &:hover:not(:disabled) {
+      background: var(--uiInkFillHover);
+    }
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandFillPressed);
+      background: var(--uiInkFillPressed);
     }
   }
 
@@ -1184,7 +1189,7 @@ onBeforeUnmount(() => {
         overflow: hidden;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBrandFill);
-        color: #FFFFFF;
+        color: var(--uiTextOnBrand);
         font-size: var(--uiFontHeading);
         font-weight: 600;
         cursor: pointer;
@@ -1518,15 +1523,21 @@ onBeforeUnmount(() => {
     display: inline-flex;
     align-items: center;
     gap: var(--uiSpace6);
+    padding-inline: var(--uiSpace2);
+    border-radius: var(--uiRadiusSm);
     color: var(--uiBrandText);
     font-size: var(--uiFontBodySm);
     font-weight: 500;
     line-height: var(--uiLineBodySm);
     text-decoration: none;
 
-    &:hover,
+    &:hover {
+      text-decoration: underline;
+    }
+
     &:focus-visible {
       outline: 0;
+      background: var(--uiBrandTintStrong);
       text-decoration: underline;
     }
   }

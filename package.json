@@ -38,6 +38,7 @@
     "apps/sso/*",
     "apps/gateway",
     "apps/lite/*",
+    "apps/site",
     "packages/*",
     "packages/nodes/*",
     "packages/tools/*",

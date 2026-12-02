@@ -51,27 +51,27 @@ async function retry() {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
   .stateHeader {
     display: flex;
     align-items: center;
     gap: 8px;
-    strong { flex: 1; min-width: 0; font-size: 13px; color: var(--uiTextPrimary); overflow-wrap: anywhere; }
-    .stateLabel { font-size: 12px; color: var(--uiTextSecondary); }
+    strong { flex: 1; min-width: 0; font-size: var(--uiFontBodySm); color: var(--uiTextPrimary); overflow-wrap: anywhere; }
+    .stateLabel { font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
     .stateActions {
       display: flex;
       .el-button { width: 28px; height: 28px; margin: 0; padding: 0; }
     }
   }
-  &.failed .stateLabel { color: var(--uiDangerIcon); font-weight: 500; }
+  &.failed .stateLabel { color: var(--uiDangerText); font-weight: 500; }
   p {
     margin: 10px 0 0;
     padding: 8px 10px;
     border-radius: var(--uiRadiusSm);
     background: var(--uiDangerTint);
-    color: var(--uiDangerIcon);
-    font-size: 12px;
+    color: var(--uiDangerText);
+    font-size: var(--uiFontLabel);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

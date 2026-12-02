@@ -12,7 +12,7 @@
         @focusout="resume">
         <img class="noticeAvatar" :src="codaAvatar" width="32" height="32" alt="" />
         <p class="noticeText">Oops！Coda 遇到了些问题</p>
-        <actionButton variant="primary" size="medium" compactTouch class="reportButton" @click="openFeedback(feedbackNotice)">报告给开发者</actionButton>
+        <actionButton variant="ink" size="medium" compactTouch class="reportButton" @click="openFeedback(feedbackNotice)">报告给开发者</actionButton>
         <button type="button" class="closeButton" aria-label="关闭报错通知" title="关闭" @click="dismissFeedbackNotice">
           <icon-x :size="16" aria-hidden="true" />
         </button>
@@ -64,8 +64,9 @@ onBeforeUnmount(pause);
   padding: var(--uiSpace8);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
   pointer-events: auto;
 
   .noticeAvatar {
@@ -111,7 +112,7 @@ onBeforeUnmount(pause);
 
 // 新内容到达：位移用弹簧，透明度用 OutExpo；离开只淡出（§9.2、§9.3）。
 .feedbackNotice-enter-active {
-  transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+  transition: transform var(--uiDurationSpringPlayful) var(--uiSpringPlayful), opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 }
 .feedbackNotice-leave-active {
   transition: opacity var(--uiDurationFast) var(--uiEaseExit);
@@ -129,7 +130,7 @@ onBeforeUnmount(pause);
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .feedbackNotice { background: var(--uiBgElevated); backdrop-filter: none; }
+  .feedbackNotice { background: var(--uiBgElevated); backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
 
 // 窄屏铺满宽度，文字放不下时按钮换到下一行。
@@ -138,7 +139,7 @@ onBeforeUnmount(pause);
   .feedbackNotice {
     flex-wrap: wrap;
     max-width: none;
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
 
     .noticeText { flex: 1; min-width: 0; white-space: normal; }
     .reportButton.actionButton { order: 1; width: 100%; height: 40px; }

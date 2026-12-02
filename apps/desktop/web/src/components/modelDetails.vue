@@ -129,7 +129,7 @@ function formatTokenCount(value: number) {
       border-radius: var(--uiRadiusSm);
       background: var(--uiBrandTint);
       color: var(--uiBrandText);
-      font-size: 11px;
+      font-size: var(--uiFontCaption);
       line-height: 18px;
       font-weight: 500;
     }
@@ -150,7 +150,7 @@ function formatTokenCount(value: number) {
         border-radius: var(--uiRadiusSm);
         background: var(--uiFillDefault);
         color: var(--uiTextSecondary);
-        font-size: 11px;
+        font-size: var(--uiFontCaption);
         line-height: 18px;
       }
     }
@@ -171,7 +171,8 @@ function formatTokenCount(value: number) {
 
     .sectionTitle {
       color: var(--uiTextTertiary);
-      font-size: 11px;
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
       font-weight: 500;
     }
 
@@ -206,8 +207,8 @@ function formatTokenCount(value: number) {
           border-radius: var(--uiRadiusFull);
           background: var(--uiBrandTint);
           color: var(--uiBrandText);
-          font-size: 10px;
-          line-height: 16px;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           font-weight: 500;
           vertical-align: 1px;
           white-space: nowrap;

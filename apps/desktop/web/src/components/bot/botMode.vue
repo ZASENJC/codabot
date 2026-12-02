@@ -29,14 +29,14 @@
           </ol>
           <div class="actions">
             <actionButton variant="secondary" size="medium" compactTouch href="https://codabot.app/#download" target="_blank" rel="noopener noreferrer">下载桌面版</actionButton>
-            <actionButton variant="primary" size="medium" compactTouch @click="relayVisible = requireLogin()">连接电脑</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch @click="relayVisible = requireLogin()">连接电脑</actionButton>
           </div>
         </section>
         <section class="edition" aria-labelledby="liteEditionTitle">
           <h2 id="liteEditionTitle">Coda Cloud</h2>
           <p>无需安装，登录后直接在线使用账号可用的模型：对话聊天，异步生成图片、视频与音乐；仅一个会话。</p>
           <div class="actions">
-            <actionButton variant="primary" size="medium" compactTouch @click="enterLite">进入 Coda Cloud</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch @click="enterLite">进入 Coda Cloud</actionButton>
           </div>
         </section>
         <relayDialog v-model="relayVisible" />
@@ -440,7 +440,7 @@ onBeforeUnmount(() => clearInterval(poll));
   top: var(--appTop);
   bottom: auto;
   height: var(--appHeight);
-  z-index: 1000;
+  z-index: var(--uiZModeLayer);
   display: grid;
   // 列宽锁定视口：卡牌再多也只在卡牌栏里横向滚动，不把对话区和卡牌栏撑出屏幕。
   grid-template-columns: minmax(0, 1fr);
@@ -500,7 +500,7 @@ onBeforeUnmount(() => clearInterval(poll));
 
   // 卡牌栏让位给打印口：沉下用 Exit 曲线；收起小票后等小票撕走（Slow）再用弹簧弹回。
   .botDock {
-    transition: transform var(--uiDurationSpring) var(--uiEaseSpring) var(--uiDurationSlow), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--uiDurationSlow);
+    transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle) var(--uiDurationSlow), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--uiDurationSlow);
 
     &.docked {
       opacity: 0;
@@ -529,12 +529,13 @@ onBeforeUnmount(() => clearInterval(poll));
       gap: var(--uiSpace12);
       width: min(360px, 100%);
       padding: var(--uiSpace24);
-      border: 1px solid var(--uiBorderSubtle);
-      border-radius: var(--uiRadiusLg);
+      border: none;
+      border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       text-align: left;
 
-      &:first-child { border-color: var(--uiBrand); box-shadow: var(--uiShadowFloat); }
+      &:first-child { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
       p { max-width: none; }
 
       .steps {

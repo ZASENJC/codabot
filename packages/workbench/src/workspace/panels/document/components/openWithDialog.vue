@@ -7,7 +7,7 @@
     <div class="openWithBody">
       <p class="resourceName" :title="resourceName">{{ resourceName }}</p>
       <el-radio-group v-model="selectedId" class="extensionOptions" aria-label="文件扩展">
-        <el-radio v-for="option in options" :key="option.id" :value="option.id" class="extensionOption" border>
+        <el-radio v-for="option in options" :key="option.id" :value="option.id" class="extensionOption">
           <span class="optionInfo">
             <span class="optionName">{{ option.displayName }}</span>
             <span class="optionDetails">{{ option.id }}<span v-if="option.version"> · v{{ option.version }}</span></span>
@@ -17,16 +17,21 @@
       <el-checkbox v-model="makeDefault">对此类文件设为默认</el-checkbox>
     </div>
     <template #footer>
-      <el-button @click="cancel">取消</el-button>
-      <el-button type="primary" :disabled="!selectedId" @click="confirm">打开</el-button>
+      <div class="dialogFooterActions">
+        <actionButton variant="secondary" size="medium" @click="cancel">取消</actionButton>
+        <actionButton variant="ink" size="medium" :disabled="!selectedId" @click="confirm">打开</actionButton>
+      </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef } from "vue";
-import { ElButton, ElCheckbox, ElDialog, ElRadio, ElRadioGroup } from "element-plus";
+import { ElCheckbox, ElDialog, ElRadio, ElRadioGroup } from "element-plus";
 import { IconFile } from "@tabler/icons-vue";
+import { useHost } from "../../../../host";
+
+const { components: { actionButton } } = useHost();
 
 type ExtensionOption = { id: string; displayName: string; version: string };
 type ExtensionChoice = { id: string; makeDefault: boolean };
@@ -78,15 +83,31 @@ defineExpose({ choose });
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
+    gap: var(--uiSpace8);
     max-height: 360px;
     overflow: auto;
 
     .extensionOption {
       height: auto;
       margin: 0;
-      padding: 12px;
+      padding: var(--uiSpace12);
+      border: 0;
       border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiFillDefault);
+      }
+
+      &.is-checked {
+        background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      }
+
+      &:has(:focus-visible) {
+        background: var(--uiBrandTintStrong);
+      }
 
       :deep(.el-radio__label) {
         min-width: 0;
@@ -99,10 +120,17 @@ defineExpose({ choose });
         gap: 4px;
         overflow-wrap: anywhere;
 
-        .optionName { font-weight: 500; }
-        .optionDetails { color: var(--uiTextSecondary); font-size: 12px; }
+        .optionName { font-weight: 500; color: var(--uiTextPrimary); }
+        .optionDetails { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
       }
     }
   }
+}
+
+.dialogFooterActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--uiSpace8);
 }
 </style>

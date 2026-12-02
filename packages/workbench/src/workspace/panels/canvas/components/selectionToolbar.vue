@@ -65,10 +65,13 @@ const toolbarStyle = computed(() => {
   const { x, y, zoom } = flow.viewport.value;
   const width = toolbar.value?.$el.offsetWidth ?? 0;
   const height = toolbar.value?.$el.offsetHeight ?? 0;
-  const left = Math.max(width / 2 + 8, Math.min(x + (bounds.x + bounds.width / 2) * zoom, flow.dimensions.value.width - width / 2 - 8));
+  const halfWidth = width / 2;
+  const idealLeft = x + (bounds.x + bounds.width / 2) * zoom;
+  const maxLeft = Math.max(halfWidth + 8, flow.dimensions.value.width - halfWidth - 8);
+  const left = `min(${maxLeft}px, max(calc(max(8px, var(--modeSwitchRailOffset, 0px)) + ${halfWidth}px), ${idealLeft}px))`;
   // ACT: 顶部导航约占 56px，留出 8px 间隔；高度变化时再按导航实际尺寸定位。
   const top = Math.max(height + 64, Math.min(y + bounds.y * zoom - 12 - (hasGroup.value ? 30 * zoom : 0), flow.dimensions.value.height - 8));
-  return { left: `${left}px`, top: `${top}px` };
+  return { left, top: `${top}px` };
 });
 
 async function duplicateNodes(selection: GraphNode[], signal: AbortSignal, withEdges = true, positions?: Map<string, XYPosition>) {
@@ -305,7 +308,7 @@ defineExpose({ operate, startDragCopy, busy });
 <style scoped lang="scss">
 .selectionToolbar {
   position: absolute;
-  z-index: 6;
+  z-index: var(--uiZCanvasOverlay);
   width: max-content;
   height: 40px;
   box-sizing: border-box;
@@ -314,7 +317,7 @@ defineExpose({ operate, startDragCopy, busy });
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   transform: translate(-50%, -100%);
 
   .toolbarActions {
@@ -330,7 +333,7 @@ defineExpose({ operate, startDragCopy, busy });
       margin: 0;
       padding: 0 10px;
       border-radius: var(--uiRadiusFull);
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
       font-weight: 500;
 
       &:hover:not(:disabled) {

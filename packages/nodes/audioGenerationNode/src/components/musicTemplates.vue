@@ -65,65 +65,69 @@ watch(() => [expanded.value, props.featureReady, props.feature, props.disabled, 
 <style scoped lang="scss">
 .musicTemplates {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
 
   .templateCard {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--uiSpace12);
 
     .templateIntroBar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px 10px;
+      gap: var(--uiSpace8) var(--uiSpace10);
       width: 100%;
-      padding: 0 0 10px;
+      padding: var(--uiSpace8) var(--uiSpace10);
       border: 0;
-      border-bottom: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter));
-      background: transparent;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
       color: inherit;
       font: inherit;
       text-align: left;
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiFillDefault);
+      }
 
       &:focus-visible {
-        outline: 2px solid var(--uiBrandFill, var(--el-color-primary));
-        outline-offset: 2px;
-        border-radius: var(--uiRadiusSm, 8px);
+        outline: none;
+        background: var(--uiBrandTintStrong);
       }
 
       .templateTitleGroup {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: var(--uiSpace6);
 
         .templateTitle {
-          color: var(--uiTextPrimary, var(--el-text-color-primary));
-          font-size: 13px;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
           font-weight: 600;
         }
 
         .templateBadge {
-          padding: 1px 7px;
-          border-radius: 6px;
-          background: var(--uiBrandTint, var(--el-color-primary-light-9));
-          color: var(--uiBrandText, var(--el-color-primary));
-          font-size: 11px;
+          padding: 1px var(--uiSpace8);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: var(--uiFontCaption);
           font-weight: 500;
         }
       }
 
       .templateDescription {
         flex: 1;
-        color: var(--uiTextSecondary, var(--el-text-color-secondary));
-        font-size: 12px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
       }
 
       .templateChevron {
         flex-shrink: 0;
-        color: var(--uiTextSecondary, var(--el-text-color-secondary));
-        transition: transform 140ms ease;
+        color: var(--uiTextSecondary);
+        transition: transform var(--uiDurationFast) var(--uiEaseStandard);
       }
 
       &[aria-expanded="true"] .templateChevron {

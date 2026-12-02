@@ -22,7 +22,7 @@
             <strong>{{ primaryAccountDevice ? `已识别主工作区「${primaryAccountDevice.name}」` : onlineAccountDevices.length === 1 ? `已识别电脑「${onlineAccountDevices[0]!.name}」` : `已识别 ${onlineAccountDevices.length} 台同账号在线电脑` }}</strong>
             <span>{{ primaryAccountDevice ? '可直接接力同步主工作区会话（内网自动直连，外出走 Relay）' : '可直接接力连接并同步电脑上的 Coda 会话' }}</span>
           </div>
-          <actionButton variant="primary" size="medium" compactTouch :loading="quickConnecting" @click="quickConnectAccountDevice">
+          <actionButton variant="ink" size="medium" compactTouch :loading="quickConnecting" @click="quickConnectAccountDevice">
             {{ primaryAccountDevice ? '同步主工作区' : onlineAccountDevices.length === 1 ? '连接同步' : '选择连接' }}
           </actionButton>
         </div>
@@ -117,7 +117,7 @@
           <botAvatar v-else neutral :size="88" />
           <label for="mobileBotName">名称</label><textInput id="mobileBotName" v-model="newName" :maxlength="40" :disabled="creating" aria-label="Coda 名称" />
           <label>模型</label><modelPopover v-model="newModel" v-model:reasoningEffort="newThinking" :disabled="creating" :fallback="botLastModel" @picked="rememberBotModel" />
-          <actionButton variant="primary" size="medium" nativeType="submit" :disabled="!newName.trim()" :loading="creating">创建</actionButton>
+          <actionButton variant="ink" size="medium" nativeType="submit" :disabled="!newName.trim()" :loading="creating">创建</actionButton>
         </form>
       </section>
     </transition>
@@ -733,13 +733,13 @@ onBeforeUnmount(() => {
   .mobileIconButton {
     display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
     width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--uiRadiusFull);
-    background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiShadowFloat); cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+    background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
     &:active:not(:disabled) { background: var(--uiFillDefault); transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
-  .mobileGroup { margin-bottom: var(--uiSpace24); border-radius: var(--uiRadiusLg); overflow: hidden; background: var(--uiBgElevated); }
+  .mobileGroup { margin-bottom: var(--uiSpace24); border-radius: var(--uiRadiusMd); overflow: hidden; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim); }
   @at-root .mobileRow {
     display: flex; align-items: center; gap: var(--uiSpace12); width: 100%; min-height: 60px; padding: var(--uiSpace16);
     border: 0; background: transparent; color: var(--uiTextPrimary); font: inherit; font-size: var(--uiFontTitle); text-align: start; cursor: pointer;
@@ -765,14 +765,14 @@ onBeforeUnmount(() => {
     .updateButton { color: var(--uiBrand); }
     .badgeDot {
       position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: var(--uiRadiusFull); background: var(--uiDangerIcon);
-      &.isRunning { background: var(--uiSuccessIcon); animation: studioPulse 1.6s var(--uiEaseStandard) infinite; }
+      &.isRunning { background: var(--uiSuccessIcon); animation: studioPulse var(--uiDurationPulse) var(--uiEaseStandard) infinite; }
     }
   }
   .listScroll {
     flex: 1; min-height: 0; overflow: auto; padding: 0 var(--uiSpace16) var(--uiSpace16); overscroll-behavior: contain;
     .syncBanner {
       display: flex; align-items: center; gap: var(--uiSpace12); margin-bottom: var(--uiSpace12); padding: var(--uiSpace12) var(--uiSpace16);
-      border-radius: var(--uiRadiusLg); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
+      border-radius: var(--uiRadiusMd); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       > svg { flex-shrink: 0; color: var(--uiBrand); }
       .syncBannerText {
         display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0;
@@ -799,7 +799,7 @@ onBeforeUnmount(() => {
     &[data-sort-id] .groupHeading { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
     // 拖动中的分组浮起跟随手指，插入位置用品牌色细线标出。
     &.isDragging {
-      position: relative; z-index: 2; border-radius: var(--uiRadiusLg); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat);
+      position: relative; z-index: 2; border-radius: var(--uiRadiusMd); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       .groupHeading { color: var(--uiTextPrimary); }
     }
     &.isDropBefore, &.isDropAfter { position: relative; }
@@ -830,17 +830,17 @@ onBeforeUnmount(() => {
       }
     }
     .conversationSearch {
-      display: flex; align-items: center; flex: 1; gap: var(--uiSpace8); min-width: 0; height: 48px; padding: 0 var(--uiSpace16); background: var(--uiBgElevated); border-radius: var(--uiRadiusFull); box-shadow: var(--uiShadowFloat);
+      display: flex; align-items: center; flex: 1; gap: var(--uiSpace8); min-width: 0; height: 48px; padding: 0 var(--uiSpace16); background: var(--uiBgElevated); border-radius: var(--uiRadiusFull); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
       input { flex: 1; min-width: 0; border: 0; background: transparent; color: inherit; caret-color: var(--uiBrand); font-size: var(--uiFontTitle); outline: none; }
-      &:focus-within { box-shadow: var(--uiShadowNode); background: var(--uiBgElevated); }
+      &:focus-within { box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); background: var(--uiBgElevated); }
     }
   }
   .mobileChatPage { background: var(--uiBgCanvas); }
   .chatHeader {
     .chatIdentity {
-      display: flex; align-items: center; gap: var(--uiSpace8); min-width: 0; min-height: 44px; padding: var(--uiSpace6) var(--uiSpace12); border: 0; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); color: inherit; font: inherit; cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+      display: flex; align-items: center; gap: var(--uiSpace8); min-width: 0; min-height: 44px; padding: var(--uiSpace6) var(--uiSpace12); border: 0; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); color: inherit; font: inherit; cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
       strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--uiFontTitle); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
       &:active { transform: scale(0.96); transition-duration: var(--uiDurationInstant); }
@@ -861,10 +861,10 @@ onBeforeUnmount(() => {
   .botChat .chatBody {
     width: 100%;
     .messageContent .messageMarkdown, .messageContent .messageText { font-size: var(--uiFontTitle); line-height: 1.65; }
-    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown { max-width: 94%; padding: var(--uiSpace12) var(--uiSpace16); background: var(--uiFillDefault); }
+    .chatEntry.assistant > .chatDetail > .messageContent > .messageMarkdown { max-width: 94%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusMd); background: var(--uiFillDefault); }
     .chatEntry.user .chatDetail {
-      max-width: 88%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusLg); background: var(--uiBrandFill); color: var(--uiTextOnBrand);
-      .messageText, .messageMarkdown { color: var(--uiTextOnBrand); }
+      max-width: 88%; padding: var(--uiSpace12) var(--uiSpace16); border-radius: var(--uiRadiusMd); background: var(--uiInkFill); color: var(--uiTextOnInk);
+      .messageText, .messageMarkdown { color: var(--uiTextOnInk); }
     }
     .messageRow { padding-inline: var(--uiSpace16); }
     .messageActions { min-height: 24px; }
@@ -874,7 +874,7 @@ onBeforeUnmount(() => {
     display: inline-flex;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--uiRadiusFull);
     background: transparent;
     cursor: pointer;
 
@@ -887,10 +887,10 @@ onBeforeUnmount(() => {
       justify-content: center;
       width: 28px;
       height: 28px;
-      border-radius: 50%;
+      border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
       color: var(--uiTextSecondary);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     }
   }
   .mobileDetail { background: var(--uiBgCanvas); .detailScroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--uiSpace16); } .detailHero { display: flex; flex-direction: column; align-items: center; gap: var(--uiSpace16); padding: var(--uiSpace24) 0 var(--uiSpace32); h1 { margin: 0; font-size: var(--uiFontHeading); font-weight: 600; } } }

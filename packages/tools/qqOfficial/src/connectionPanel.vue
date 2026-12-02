@@ -9,7 +9,7 @@
       </el-form-item>
       <template v-if="draft.authMode === 'qr'">
         <div class="actions">
-          <el-button type="primary" @click="perform('startQr', { config: draft })">开始扫码授权</el-button>
+          <el-button class="inkPrimaryButton" @click="perform('startQr', { config: draft })">开始扫码授权</el-button>
           <el-button @click="perform('refreshQr')">刷新二维码</el-button>
           <el-button v-if="draft.appId || status?.boundCredentials?.appId" @click="perform('connect', { config: draft })">重连已授权机器人</el-button>
           <el-button @click="perform('status')">测试状态</el-button>
@@ -33,7 +33,7 @@
             @update:modelValue="setField('appSecret', $event)" />
         </el-form-item>
         <div class="actions">
-          <el-button type="primary" @click="perform('connect', { config: draft })">保存并连接</el-button>
+          <el-button class="inkPrimaryButton" @click="perform('connect', { config: draft })">保存并连接</el-button>
           <el-button @click="perform('status')">测试状态</el-button>
           <el-button @click="perform('disconnect')">断开</el-button>
         </div>
@@ -365,16 +365,93 @@ onMounted(() => {
 onBeforeUnmount(stopPolling);
 </script>
 
-<style scoped>
-.qqOfficialPanel { display: grid; gap: 12px; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.actions :deep(.el-button + .el-button) { margin-left: 0; }
-.qrImage { display: block; width: 200px; height: 200px; object-fit: contain; margin-top: 16px; border-radius: 8px; }
-.boundHint { margin: 8px 0 0; font-size: 12px; opacity: 0.8; }
-.connectionStatus { margin: 12px 0; }
-.errorText { margin: 0 0 8px; color: var(--el-color-danger, #f56c6c); }
-.modelSelect { width: 100%; }
-.modelHint { margin: 6px 0 0; font-size: 12px; line-height: 1.5; opacity: 0.75; }
-.stickerRule { display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 8px; width: 100%; }
-.stickerRule .stickerPathInput { grid-column: 1 / -1; }
+<style scoped lang="scss">
+.qqOfficialPanel {
+  display: grid;
+  gap: var(--uiSpace12);
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+
+    :deep(.el-button) {
+      border-radius: var(--uiRadiusFull);
+    }
+
+    :deep(.el-button + .el-button) {
+      margin-left: 0;
+    }
+
+    :deep(.inkPrimaryButton.el-button) {
+      border: 0 !important;
+      background: var(--uiInkFill) !important;
+      color: var(--uiTextOnInk) !important;
+      box-shadow: none !important;
+
+      &:hover:not(.is-disabled) {
+        background: var(--uiInkFillHover) !important;
+        color: var(--uiTextOnInk) !important;
+      }
+
+      &:active:not(.is-disabled),
+      &:focus-visible:not(.is-disabled) {
+        outline: none;
+        background: var(--uiInkFillPressed) !important;
+        color: var(--uiTextOnInk) !important;
+      }
+    }
+  }
+
+  .qrImage {
+    display: block;
+    width: 200px;
+    height: 200px;
+    object-fit: contain;
+    margin-top: var(--uiSpace16);
+    padding: var(--uiSpace6);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiBgFixedWhite);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+
+  .boundHint {
+    margin: var(--uiSpace8) 0 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+  }
+
+  .connectionStatus {
+    margin: var(--uiSpace12) 0;
+    color: var(--uiTextPrimary);
+  }
+
+  .errorText {
+    margin: 0 0 var(--uiSpace8);
+    color: var(--uiDangerText);
+  }
+
+  .modelSelect {
+    width: 100%;
+  }
+
+  .modelHint {
+    margin: var(--uiSpace6) 0 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: 1.5;
+  }
+
+  .stickerRule {
+    display: grid;
+    grid-template-columns: auto 1fr 1fr;
+    align-items: center;
+    gap: var(--uiSpace8);
+    width: 100%;
+
+    .stickerPathInput {
+      grid-column: 1 / -1;
+    }
+  }
+}
 </style>

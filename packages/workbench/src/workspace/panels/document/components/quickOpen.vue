@@ -9,7 +9,18 @@
       <p class="status" role="status">{{ loading ? '正在读取工作区…' : `已找到 ${results.length} 个文件与节点` }}{{ results.length > 100 ? '，仅展示前 100 个匹配，请缩小范围' : '' }}</p>
       <el-alert v-if="error" :title="error" type="warning" :closable="false" />
       <div class="resultList" role="listbox" aria-label="快速打开结果">
-        <button v-for="(item, index) in results.slice(0, 100)" :key="item.key" class="resultItem" :class="{ selected: selected === index }" role="option" :aria-selected="selected === index" @click="choose(index)">
+        <button
+          v-for="(item, index) in results.slice(0, 100)"
+          :key="item.key"
+          type="button"
+          class="resultItem"
+          :class="{ selected: selected === index }"
+          role="option"
+          tabindex="-1"
+          :aria-selected="selected === index"
+          @mouseenter="selected = index"
+          @pointermove="onPointerMove($event, index)"
+          @click="choose(index)">
           <img v-if="icon(item)" :src="icon(item)" alt="" />
           <span class="label">{{ item.selection.label }}</span><small>{{ item.path }}</small>
         </button>
@@ -41,6 +52,13 @@ const error = ref("");
 const input = ref<InputInstance>();
 const entries = shallowRef<Entry[]>([]);
 let controller: AbortController | undefined;
+let lastPointer: { x: number; y: number } | undefined;
+
+function onPointerMove(event: PointerEvent, index: number) {
+  if (lastPointer && lastPointer.x === event.clientX && lastPointer.y === event.clientY) return;
+  lastPointer = { x: event.clientX, y: event.clientY };
+  selected.value = index;
+}
 const results = computed(() => {
   const words = query.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   return entries.value.filter(item => words.every(word => `${item.selection.label} ${item.path}`.toLocaleLowerCase().includes(word)))
@@ -114,6 +132,9 @@ defineExpose({ open });
     line-height: var(--uiLineLabel);
   }
   .resultList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
     max-height: 50vh;
     overflow: auto;
     margin-top: 8px;
@@ -128,11 +149,13 @@ defineExpose({ open });
       padding: 6px var(--uiMenuItemPaddingX);
       text-align: left;
       background: transparent;
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font-size: var(--uiFontBodySm);
       line-height: var(--uiLineBodySm);
       cursor: pointer;
-      &.selected, &:hover { background: var(--uiFillDefault); }
+      &:focus-visible { outline: none; }
+      &[aria-selected="true"] { background: var(--uiFillDefault); }
       img { width: 16px; height: 16px; object-fit: contain; }
       .label { flex-shrink: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--uiTextSecondary); }

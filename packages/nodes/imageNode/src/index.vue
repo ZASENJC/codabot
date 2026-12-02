@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="uploading || editor?.busy || inpaintPrompt?.creating || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || panorama?.busy"
     :topVisible="node.selected"
     :bottomVisible="node.selected && (lightingVisible || multiAngleVisible || editor?.mode === 'inpaint')"
     :bottomWidth="660"
@@ -236,10 +237,11 @@ function showError(error: unknown, fallback: string) {
     min-height: calc(144px * var(--nodeCardScale, 1));
     height: auto;
     padding: 0;
-    color: var(--el-text-color-placeholder);
+    border-radius: var(--uiRadiusSm);
+    color: var(--uiTextTertiary);
 
     &:hover {
-      color: var(--el-color-primary);
+      color: var(--uiBrandText);
     }
   }
 }

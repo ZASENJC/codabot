@@ -64,7 +64,7 @@
         <actionButton variant="secondary" size="medium" compactTouch :loading="saving" @click="saveConfig">
           保存雷达规则
         </actionButton>
-        <actionButton variant="primary" size="medium" compactTouch :loading="refreshing" @click="refreshNow">
+        <actionButton variant="ink" size="medium" compactTouch :loading="refreshing" @click="refreshNow">
           <icon-refresh v-if="!refreshing" :size="15" aria-hidden="true" />
           <span>保存并拉取未读新稿</span>
         </actionButton>
@@ -310,6 +310,7 @@ async function importPaper(item: PublicLiteratureItem) {
         color: var(--uiTextTertiary);
         cursor: pointer;
         &:hover { color: var(--uiDangerText); background: var(--uiDangerTint); }
+        &:focus-visible { outline: none; color: var(--uiDangerText); background: var(--uiDangerTintHover); }
       }
     }
   }
@@ -341,7 +342,7 @@ async function importPaper(item: PublicLiteratureItem) {
   .newPapersBlock {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace16);
 
     .newPapersHeader {
       color: var(--uiTextSecondary);
@@ -352,11 +353,11 @@ async function importPaper(item: PublicLiteratureItem) {
     .newPapersList {
       display: flex;
       flex-direction: column;
-      gap: var(--uiSpace8);
+      gap: var(--uiSpace12);
       max-height: 240px;
       overflow-y: auto;
       margin: 0;
-      padding: 0;
+      padding: var(--uiSpace2);
       list-style: none;
 
       .newPaperCard {
@@ -365,8 +366,8 @@ async function importPaper(item: PublicLiteratureItem) {
         gap: var(--uiSpace4);
         padding: var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
-        background: var(--uiBgSurface);
-        box-shadow: var(--uiShadowNode);
+        background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
         .paperRowTop {
           display: flex;

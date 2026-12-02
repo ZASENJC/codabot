@@ -60,7 +60,7 @@ const statusIcon = computed(() => statusIcons[props.type]);
   box-sizing: border-box;
   width: 100%;
   padding: var(--uiSpace8) var(--uiSpace12);
-  border-radius: var(--uiRadiusSm);
+  border-radius: var(--uiRadiusMd);
   background: var(--alertBg);
   color: var(--alertText);
   font-size: var(--uiFontBodySm);
@@ -126,16 +126,15 @@ const statusIcon = computed(() => statusIcons[props.type]);
     color: var(--alertText);
     cursor: pointer;
     touch-action: manipulation;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
       background: var(--uiFillDefault);
     }
 
     &:focus-visible {
-      outline: 2px solid var(--alertIcon);
-      outline-offset: 1px;
-      background: var(--uiFillDefault);
+      outline: none;
+      background: var(--uiFillStrong);
     }
 
     &:active {
@@ -152,6 +151,10 @@ const statusIcon = computed(() => statusIcons[props.type]);
         transform: translate(-50%, -50%);
         content: "";
       }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
     }
   }
 }

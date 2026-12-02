@@ -1,0 +1,126 @@
+/* 供 apps/sso/web 与 apps/site 引入：在未显式指定亮/暗主题时跟随系统深色偏好（与 tokens.css Flexoki Black 深色保持完全一致）。 */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not([data-theme="light"]):not(.dark):not([data-theme="dark"]) {
+    color-scheme: dark;
+
+    --uiBgCanvas: #100F0F;
+    --uiBgSurface: #1C1B1A;
+    --uiBgNode: #1C1B1A;
+    --uiBgElevated: #282726;
+    --uiBgFixedWhite: #FFFFFF;
+    --uiFillSubtle: rgba(255, 252, 240, 0.04);
+    --uiFillDefault: rgba(255, 252, 240, 0.07);
+    --uiFillStrong: rgba(255, 252, 240, 0.11);
+    --uiCanvasDot: #282726;
+    --uiTerminalBg: #100F0F;
+
+    --uiTextPrimary: #CECDC3;
+    --uiTextSecondary: #9F9D96;
+    --uiTextTertiary: #878580;
+    --uiTextDisabled: #575653;
+    --uiBorderControl: #6F6E69;
+    --uiBorderDefault: #403E3C;
+    --uiBorderSubtle: #343331;
+    --uiTickIdle: #403E3C;
+    --uiTickActive: #9F9D96;
+
+    --uiInkFill: #CECDC3;
+    --uiInkFillHover: #E6E4D9;
+    --uiInkFillPressed: #B7B5AC;
+    --uiTextOnInk: #100F0F;
+
+    --uiBrand: #D14D41;
+    --uiBrandFill: #AF3029;
+    --uiBrandFillHover: #C03E35;
+    --uiBrandFillPressed: #942822;
+    --uiBrandRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.2);
+    --uiTextOnBrand: #FFFFFF;
+    --uiBrandText: #E8705F;
+    --uiBrandTint: #2C1514;
+    --uiBrandTintStrong: #3E1715;
+
+    --uiDangerTint: #2C1514;
+    --uiDangerTintHover: #3E1715;
+    --uiDangerText: #F89A8A;
+    --uiDangerIcon: #D14D41;
+    --uiWarningTint: #382811;
+    --uiWarningText: #E4B572;
+    --uiWarningIcon: #D49838;
+    --uiSuccessTint: #153320;
+    --uiSuccessText: #8ED09C;
+    --uiSuccessIcon: #62BB78;
+    --uiInfoTint: #152D42;
+    --uiInfoText: #8CC3FC;
+    --uiInfoIcon: #60AAF3;
+
+    --uiDiffAddTint: #172E20;
+    --uiDiffAddStrong: #214630;
+    --uiDiffAddText: #93DDA4;
+    --uiDiffDelTint: #2C1514;
+    --uiDiffDelStrong: #4A1E1B;
+    --uiDiffDelText: #F89A8A;
+
+    --uiOnNodeSolid: #18181B;
+    --uiNode0Tint: #422B13;
+    --uiNode0Text: #F4C89D;
+    --uiNode0Mid: #B67F46;
+    --uiNode0Selected: #342619;
+    --uiNode1Tint: #3A2F0F;
+    --uiNode1Text: #E4CF98;
+    --uiNode1Mid: #A4893E;
+    --uiNode1Selected: #2F2816;
+    --uiNode2Tint: #303313;
+    --uiNode2Text: #D0D79F;
+    --uiNode2Mid: #8B9348;
+    --uiNode2Selected: #292B19;
+    --uiNode3Tint: #23361D;
+    --uiNode3Text: #B9DDAE;
+    --uiNode3Mid: #6D9B5F;
+    --uiNode3Selected: #212C1F;
+    --uiNode4Tint: #143829;
+    --uiNode4Text: #A4E1C3;
+    --uiNode4Mid: #4A9F7B;
+    --uiNode4Selected: #182E26;
+    --uiNode5Tint: #073835;
+    --uiNode5Text: #97E1DA;
+    --uiNode5Mid: #2CA097;
+    --uiNode5Selected: #102E2D;
+    --uiNode6Tint: #07373F;
+    --uiNode6Text: #96DFEE;
+    --uiNode6Mid: #2C9CB0;
+    --uiNode6Selected: #102D33;
+    --uiNode7Tint: #143446;
+    --uiNode7Text: #A2D9FC;
+    --uiNode7Mid: #4995C1;
+    --uiNode7Selected: #182B37;
+    --uiNode8Tint: #22304A;
+    --uiNode8Text: #B9D2FE;
+    --uiNode8Mid: #6A8CC9;
+    --uiNode8Selected: #20293A;
+    --uiNode9Tint: #2E2C48;
+    --uiNode9Text: #CCCBFE;
+    --uiNode9Mid: #8783C6;
+    --uiNode9Selected: #282638;
+    --uiNode10Tint: #382943;
+    --uiNode10Text: #E0C4F6;
+    --uiNode10Mid: #9F7BB9;
+    --uiNode10Selected: #2E2535;
+    --uiNode11Tint: #40263A;
+    --uiNode11Text: #F1BFE5;
+    --uiNode11Mid: #B274A4;
+    --uiNode11Selected: #322330;
+
+    --uiCardTintMix: 7%;
+    --uiFolderTintMix: 5%;
+    --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.09), inset 0 0 0 0.5px rgba(255, 252, 240, 0.05);
+    --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.32), 0 4px 12px rgba(0, 0, 0, 0.22);
+    --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.36), 0 6px 16px rgba(0, 0, 0, 0.26);
+    --uiShadowMenu: 0 4px 14px rgba(0, 0, 0, 0.44), 0 14px 30px rgba(0, 0, 0, 0.34);
+    --uiShadowDialog: 0 10px 28px rgba(0, 0, 0, 0.52), 0 24px 52px rgba(0, 0, 0, 0.42);
+    --uiMaterialGlass: rgba(28, 27, 26, 0.82);
+    --uiGlassMenu: var(--uiBgElevated);
+    --uiScrim: rgba(0, 0, 0, 0.58);
+    --uiScrimStrong: rgba(0, 0, 0, 0.82);
+    --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%239F9D96' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+}

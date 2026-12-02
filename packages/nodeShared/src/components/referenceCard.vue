@@ -112,12 +112,14 @@ function readDuration(event: Event) {
   width: 48px;
   height: 48px;
   overflow: hidden;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: var(--el-border-radius-base, 8px);
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-secondary);
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  color: var(--uiTextSecondary);
   cursor: grab;
   user-select: none;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:active {
     cursor: grabbing;
@@ -128,8 +130,8 @@ function readDuration(event: Event) {
   }
 
   &:focus-visible {
-    outline: 2px solid var(--el-color-primary);
-    outline-offset: -2px;
+    outline: none;
+    background: var(--uiBrandTintStrong);
   }
 
   .preview {
@@ -146,19 +148,21 @@ function readDuration(event: Event) {
     height: 18px;
     padding: 0;
     margin: 0;
+    border-radius: var(--uiRadiusFull);
   }
 
   .indexBadge {
     position: absolute;
     top: 2px;
     left: 2px;
-    min-width: 13px;
-    padding: 0 2px;
-    border-radius: 3px;
-    background: var(--el-bg-color-overlay);
-    color: var(--el-text-color-primary);
+    min-width: 14px;
+    padding: 0 3px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBgElevated);
+    color: var(--uiTextPrimary);
     font-size: 9px;
-    line-height: 13px;
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
     text-align: center;
   }
 
@@ -170,12 +174,13 @@ function readDuration(event: Event) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 2px;
+    gap: var(--uiSpace2);
     padding: 2px 3px;
-    background: color-mix(in srgb, var(--el-bg-color-overlay) 85%, transparent);
-    color: var(--el-text-color-primary);
+    background: color-mix(in oklch, var(--uiBgElevated) 85%, transparent);
+    color: var(--uiTextPrimary);
     font-size: 9px;
     line-height: 12px;
+    font-variant-numeric: tabular-nums;
   }
 }
 </style>

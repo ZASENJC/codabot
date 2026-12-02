@@ -121,9 +121,16 @@ defineExpose({ preview });
     vertical-align: middle;
     overflow-wrap: anywhere;
     cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover,
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+    }
 
     svg { flex-shrink: 0; }
-    .inlineMentionThumbnail { width: 24px; height: 24px; border-radius: 3px; }
+    .inlineMentionThumbnail { width: 24px; height: 24px; border-radius: var(--uiRadiusSm); }
     .mentionLabel { min-width: 0; }
   }
 }

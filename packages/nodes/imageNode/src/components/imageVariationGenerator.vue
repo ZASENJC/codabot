@@ -111,13 +111,13 @@ async function generate() {
 
 <style scoped lang="scss">
 .variationFooter {
-  display: flex; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter);
+  display: flex; align-items: center; gap: var(--uiSpace8); margin-top: var(--uiSpace16);
   .modelSelect { flex: 1; min-width: 0; }
   .sizeButton { max-width: 180px; overflow: hidden; }
   > .el-button { margin-left: 0; flex-shrink: 0; }
 }
 .variationSettings {
-  display: grid; gap: 12px;
-  label { display: grid; gap: 6px; font-size: 12px; }
+  display: grid; gap: var(--uiSpace12);
+  label { display: grid; gap: var(--uiSpace6); font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
 }
 </style>

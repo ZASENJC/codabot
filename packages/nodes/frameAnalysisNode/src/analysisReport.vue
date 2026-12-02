@@ -144,37 +144,37 @@ watch(() => props.result.overview, overview => {
 
 <style scoped lang="scss">
 .analysisReport {
-  color: var(--el-text-color-regular);
+  color: var(--uiTextPrimary);
 
   .reportToolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 10px 16px;
-    margin: 0 0 12px;
+    gap: var(--uiSpace10) var(--uiSpace16);
+    margin: 0 0 var(--uiSpace12);
 
     .reportFacts {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px 18px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
+      gap: var(--uiSpace8) 18px;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
       font-variant-numeric: tabular-nums;
 
-      span { display: inline-flex; align-items: center; gap: 6px; }
-      .shotCount { color: var(--el-text-color-primary); font-weight: 500; }
+      span { display: inline-flex; align-items: center; gap: var(--uiSpace6); }
+      .shotCount { color: var(--uiTextPrimary); font-weight: 500; }
     }
 
     .downloadButton { margin: 0; text-decoration: none; }
   }
 
-  > .el-alert { margin-bottom: 12px; }
+  > .el-alert { margin-bottom: var(--uiSpace12); }
 
   .reportTabs {
-    :deep(.el-tabs__header) { margin-bottom: 16px; }
-    :deep(.el-tabs__nav-wrap::after) { height: 1px; background: var(--el-border-color-lighter); }
+    :deep(.el-tabs__header) { margin-bottom: var(--uiSpace16); }
+    :deep(.el-tabs__nav-wrap::after) { height: 1px; background: var(--uiBorderSubtle); }
     &.singleView :deep(.el-tabs__header) { display: none; }
   }
 
@@ -183,40 +183,39 @@ watch(() => props.result.overview, overview => {
     --sceneDetailHeight: min(44vh, 420px);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
+    gap: var(--uiSpace16);
 
     .sceneNavigation {
-      border-bottom: 1px solid var(--el-border-color-lighter);
-
       .sceneList {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
         align-content: start;
-        gap: 6px;
-        padding: 0 8px 10px 0;
+        gap: var(--uiSpace6);
+        padding: 0 var(--uiSpace8) var(--uiSpace8) 0;
 
         .sceneItem {
           min-width: 0;
-          padding: 10px;
-          border: 1px solid transparent;
-          border-radius: var(--el-border-radius-base);
+          padding: var(--uiSpace10);
+          border: 0;
+          border-radius: var(--uiRadiusMd);
           background: transparent;
-          color: var(--el-text-color-primary);
+          color: var(--uiTextPrimary);
           font: inherit;
           text-align: left;
           cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-          &:hover { background: var(--el-fill-color-light); }
-          &.selected { border-color: var(--el-color-primary-light-5); background: var(--el-color-primary-light-9); }
-          &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+          &:hover { background: var(--uiFillDefault); }
+          &.selected { background: var(--uiBrandTint); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 
           .sceneItemHeading {
-            display: flex; align-items: center; justify-content: space-between; gap: 8px;
-            .sceneNumber { font-size: 13px; font-weight: 600; }
-            .sceneDuration { font-size: 12px; color: var(--el-text-color-secondary); }
+            display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8);
+            .sceneNumber { font-size: var(--uiFontBodySm); font-weight: 600; font-variant-numeric: tabular-nums; }
+            .sceneDuration { font-size: var(--uiFontLabel); color: var(--uiTextSecondary); font-variant-numeric: tabular-nums; }
           }
-          .sceneRange { display: block; margin-top: 6px; font-size: 11px; color: var(--el-text-color-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
-          .sceneCaption { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 8px; font-size: 12px; color: var(--el-text-color-regular); }
+          .sceneRange { display: block; margin-top: var(--uiSpace6); font-size: var(--uiFontCaption); color: var(--uiTextSecondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+          .sceneCaption { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--uiSpace8); font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
         }
       }
     }
@@ -224,13 +223,13 @@ watch(() => props.result.overview, overview => {
     .sceneDetailScroll { min-width: 0; }
 
     .sceneDetail {
-      padding: 0 8px 4px 0;
+      padding: 0 var(--uiSpace8) var(--uiSpace4) 0;
 
       .sceneHeading {
-        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 0 0 12px;
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--uiSpace12); margin: 0 0 var(--uiSpace12);
         .sceneTitle {
-          h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
-          > span { color: var(--el-text-color-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+          h3 { margin: 0 0 var(--uiSpace6); font-size: var(--uiFontTitleSm); font-weight: 600; color: var(--uiTextPrimary); }
+          > span { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; }
         }
       }
 
@@ -242,47 +241,48 @@ watch(() => props.result.overview, overview => {
         min-height: 160px;
         overflow: hidden;
         border: 0;
-        border-radius: var(--uiRadiusMd, 12px);
-        background: var(--uiFillSubtle, var(--el-fill-color-light));
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
         img, video { display: block; width: 100%; height: 100%; object-fit: contain; }
-        .previewMessage { margin: 0; padding: 24px; text-align: center; color: var(--el-text-color-secondary); font-size: 13px; }
+        .previewMessage { margin: 0; padding: var(--uiSpace24); text-align: center; color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
       }
 
       &.hasAnnotation .previewStage { height: clamp(180px, 28vh, 260px); }
 
       .sceneAnnotation {
-        margin-top: 16px;
+        margin-top: var(--uiSpace16);
         overflow-wrap: anywhere;
 
         .annotationFacts {
-          display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
-          span { padding: 4px 8px; border-radius: var(--el-border-radius-small); background: var(--el-fill-color-light); color: var(--el-text-color-secondary); font-size: 12px; }
+          display: flex; flex-wrap: wrap; gap: var(--uiSpace8); margin-bottom: var(--uiSpace12);
+          span { padding: 4px var(--uiSpace8); border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
         }
-        p { margin: 0; font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
+        p { margin: 0; font-size: var(--uiFontBody); line-height: 1.8; white-space: pre-wrap; }
         .movementDetail {
-          display: flex; flex-direction: column; gap: 6px;
-          margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter);
-          .detailLabel { font-size: 12px; color: var(--el-text-color-secondary); }
+          display: flex; flex-direction: column; gap: var(--uiSpace6);
+          margin-top: var(--uiSpace16); padding-top: var(--uiSpace16); border-top: 1px solid var(--uiBorderSubtle);
+          .detailLabel { font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
         }
       }
     }
   }
 
   .overviewBody {
-    padding: 2px 8px 8px 0;
+    padding: var(--uiSpace2) var(--uiSpace8) var(--uiSpace8) 0;
     overflow-wrap: anywhere;
 
-    h3 { margin: 0; color: var(--el-text-color-primary); font-size: 14px; font-weight: 600; }
-    p { margin: 0; font-size: 14px; line-height: 1.9; white-space: pre-wrap; }
+    h3 { margin: 0; color: var(--uiTextPrimary); font-size: var(--uiFontTitleSm); font-weight: 600; }
+    p { margin: 0; font-size: var(--uiFontBody); line-height: 1.9; white-space: pre-wrap; }
     .overviewLead {
-      padding: 0 0 20px;
-      h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+      padding: 0 0 var(--uiSpace20);
+      h3 { display: flex; align-items: center; gap: var(--uiSpace8); margin-bottom: var(--uiSpace10); }
     }
     .overviewSection {
-      display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
-      padding: 18px 0; border-top: 1px solid var(--el-border-color-lighter);
-      .focusQuestion { margin-bottom: 10px; padding-left: 12px; border-left: 2px solid var(--el-border-color); color: var(--el-text-color-secondary); }
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--uiSpace8);
+      padding: 18px 0; border-top: 1px solid var(--uiBorderSubtle);
+      .focusQuestion { margin-bottom: var(--uiSpace10); padding-left: var(--uiSpace12); border-left: 2px solid var(--uiBorderDefault); color: var(--uiTextSecondary); }
     }
   }
 }

@@ -203,9 +203,9 @@
         <actionButton variant="secondary" size="medium" :disabled="saving" @click="editorVisible = false">取消</actionButton>
         <template v-if="creationMode === 'quick'">
           <actionButton variant="secondary" size="medium" :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</actionButton>
-          <actionButton primary size="medium" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</actionButton>
+          <actionButton variant="ink" size="medium" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</actionButton>
         </template>
-        <actionButton v-else primary size="medium" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</actionButton>
+        <actionButton v-else variant="ink" size="medium" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</actionButton>
       </template>
     </modalDialog>
   </div>

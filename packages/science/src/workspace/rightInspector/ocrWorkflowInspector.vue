@@ -22,7 +22,7 @@
             placeholder="历史审校记录"
             ariaLabel="切换历史 OCR 审校工作流"
             @update:modelValue="onSelectHistory">
-            <selectOption value="" label="＋ 新建审校工作流" />
+            <selectOption value="" label="新建审校工作流" />
             <selectOption
               v-for="item in historyList"
               :key="item.workflowId"
@@ -257,7 +257,7 @@
         <div class="runActionBar">
           <actionButton
             v-if="!running"
-            variant="primary"
+            variant="brand"
             size="medium"
             compactTouch
             :disabled="!canRun"
@@ -438,7 +438,10 @@
                 <p class="annReason">{{ prop.reason }}</p>
                 <div class="votesGrid">
                   <div v-for="v in prop.votes" :key="`${prop.id}-${v.seatId}`" class="voteItem" :data-approve="v.approve">
-                    <span class="voteMark">{{ v.approve ? "✓" : "✕" }}</span>
+                    <span class="voteMark" aria-hidden="true">
+                      <icon-check v-if="v.approve" :size="12" />
+                      <icon-x v-else :size="12" />
+                    </span>
                     <span class="voteRole">{{ v.role }}</span>
                     <span class="voteReason">{{ v.reason }}</span>
                   </div>
@@ -481,7 +484,7 @@
               placeholder="文件名（如 ocr-final）"
               aria-label="导出文件名" />
             <actionButton
-              variant="primary"
+              variant="ink"
               size="compact"
               compactTouch
               :loading="exporting"
@@ -504,11 +507,13 @@ import {
   IconAlertCircle,
   IconAlertTriangle,
   IconArrowRight,
+  IconCheck,
   IconCircleCheck,
   IconDeviceFloppy,
   IconPlayerPlay,
   IconPlayerStop,
   IconPlus,
+  IconX,
 } from "@tabler/icons-vue";
 import {
   isAbortError,
@@ -974,12 +979,17 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  background: var(--uiBgCanvas);
   color: var(--uiTextPrimary);
+
+  input[type="checkbox"] {
+    accent-color: var(--uiBrand);
+  }
 
   .workflowHeader {
     flex-shrink: 0;
-    padding: var(--uiSpace10) var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace4);
+    background: var(--uiBgSurface);
 
     .headerTitleRow {
       display: flex;
@@ -996,27 +1006,30 @@ onBeforeUnmount(() => {
 
         .panelTitle {
           margin: 0;
-          font-size: 13px;
+          font-size: var(--uiFontTitleSm);
+          line-height: var(--uiLineTitleSm);
           font-weight: 600;
+          letter-spacing: -0.006em;
         }
 
         .engineBadge {
           display: inline-flex;
           align-items: center;
-          gap: 4px;
-          padding: 2px 8px;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace2) var(--uiSpace8);
           border-radius: var(--uiRadiusFull);
-          font-size: 11px;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           font-weight: 500;
 
           &.ok {
-            color: #15803d;
-            background: rgba(22, 163, 74, 0.12);
+            color: var(--uiSuccessText);
+            background: var(--uiSuccessTint);
           }
 
           &.warn {
-            color: #b45309;
-            background: rgba(217, 119, 6, 0.12);
+            color: var(--uiWarningText);
+            background: var(--uiWarningTint);
           }
         }
       }
@@ -1037,7 +1050,7 @@ onBeforeUnmount(() => {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace12);
+    padding: var(--uiSpace16) var(--uiSpace12);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
@@ -1046,11 +1059,11 @@ onBeforeUnmount(() => {
   .cardBlock {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace10);
-    border: 1px solid var(--uiBorderSubtle);
-    border-radius: var(--uiRadiusMedium);
-    background: var(--uiBgElevated, var(--uiBgSurface));
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
     .blockHead {
       display: flex;
@@ -1060,32 +1073,42 @@ onBeforeUnmount(() => {
       flex-wrap: wrap;
 
       .blockTitle {
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
         font-weight: 600;
         color: var(--uiTextSecondary);
       }
 
       .sourceTabs {
         display: inline-flex;
-        gap: 2px;
-        padding: 2px;
+        gap: var(--uiSpace2);
+        padding: var(--uiSpace2);
         border-radius: var(--uiRadiusFull);
-        background: var(--uiFillSubtle);
+        background: var(--uiFillDefault);
 
         .sourceTabBtn {
           border: 0;
           background: transparent;
           color: var(--uiTextSecondary);
-          font-size: 11px;
-          padding: 4px 10px;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-weight: 500;
+          height: 24px;
+          padding: 0 var(--uiSpace10);
           border-radius: var(--uiRadiusFull);
           cursor: pointer;
           white-space: nowrap;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard);
 
+          &:hover:not(:disabled) { color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:disabled { opacity: 0.4; cursor: not-allowed; }
           &[aria-selected="true"] {
-            background: var(--uiBgSurface);
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
             color: var(--uiTextPrimary);
-            font-weight: 500;
           }
         }
       }
@@ -1108,33 +1131,63 @@ onBeforeUnmount(() => {
       .paramItem {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 12px;
+        gap: var(--uiSpace6);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
         color: var(--uiTextSecondary);
 
         .numInput {
-          width: 64px;
-          padding: 4px 8px;
-          border: 1px solid var(--uiBorderDefault);
-          border-radius: var(--uiRadiusSmall);
-          background: var(--uiBgSurface);
+          width: 68px;
+          height: 28px;
+          padding: 0 var(--uiSpace10);
+          border: 0;
+          border-radius: var(--uiRadiusControl);
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
-          font-size: 12px;
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          font-variant-numeric: tabular-nums;
+          caret-color: var(--uiBrand);
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+          &:hover:not(:disabled) { background: var(--uiFillStrong); }
+          &:focus {
+            outline: none;
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          }
+          &:disabled { opacity: 0.4; cursor: not-allowed; }
         }
       }
     }
 
     .baseTextInput {
       width: 100%;
+      box-sizing: border-box;
       resize: vertical;
-      padding: var(--uiSpace8);
-      border: 1px solid var(--uiBorderDefault);
-      border-radius: var(--uiRadiusSmall);
-      background: var(--uiBgSurface);
+      padding: var(--uiSpace8) var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
-      font-size: 12px;
-      line-height: 1.55;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
       font-family: inherit;
+      caret-color: var(--uiBrand);
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+      &::placeholder { color: var(--uiTextTertiary); }
+      &:hover:not(:disabled) { background: var(--uiFillStrong); }
+      &:focus {
+        outline: none;
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
 
@@ -1142,57 +1195,62 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace10);
-    border: 1px solid var(--uiBorderSubtle);
-    border-radius: var(--uiRadiusSmall);
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
-    transition: border-color 0.15s ease;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &.enabled {
-      border-color: var(--uiBrandBorder, var(--uiBorderDefault));
-      background: var(--uiBgSurface);
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .stepCheckRow {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: 12px;
+      gap: var(--uiSpace8);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
       font-weight: 500;
       cursor: pointer;
 
       .stepIndex {
         width: 18px;
         height: 18px;
-        border-radius: 50%;
-        background: var(--uiFillMuted);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 11px;
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
         font-weight: 600;
+        font-variant-numeric: tabular-nums;
       }
 
       .stepLabel {
         flex: 1;
+        min-width: 0;
       }
 
       .stepTag {
-        font-size: 11px;
-        padding: 1px 7px;
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        padding: var(--uiSpace2) var(--uiSpace8);
         border-radius: var(--uiRadiusFull);
-        background: var(--uiFillSubtle);
+        background: var(--uiFillDefault);
         color: var(--uiTextSecondary);
         white-space: nowrap;
 
         &.base {
-          color: #b45309;
-          background: rgba(245, 158, 11, 0.14);
+          color: var(--uiWarningText);
+          background: var(--uiWarningTint);
         }
 
         &.opt {
-          color: #1d4ed8;
-          background: rgba(59, 130, 246, 0.12);
+          color: var(--uiInfoText);
+          background: var(--uiInfoTint);
         }
       }
     }
@@ -1200,8 +1258,8 @@ onBeforeUnmount(() => {
     .stepBody {
       display: flex;
       flex-direction: column;
-      gap: var(--uiSpace6);
-      padding-left: 24px;
+      gap: var(--uiSpace8);
+      padding-left: var(--uiSpace24);
 
       .stepRow {
         display: flex;
@@ -1210,7 +1268,8 @@ onBeforeUnmount(() => {
         gap: var(--uiSpace8);
 
         .fieldLabel {
-          font-size: 12px;
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
           color: var(--uiTextSecondary);
           white-space: nowrap;
         }
@@ -1224,8 +1283,9 @@ onBeforeUnmount(() => {
       .subCheck {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 11px;
+        gap: var(--uiSpace6);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
         color: var(--uiTextSecondary);
         cursor: pointer;
       }
@@ -1233,16 +1293,17 @@ onBeforeUnmount(() => {
       .seatList {
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: var(--uiSpace6);
 
         .seatConfigRow {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 8px;
+          gap: var(--uiSpace8);
 
           .seatName {
-            font-size: 11px;
+            font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
             color: var(--uiTextSecondary);
             white-space: nowrap;
           }
@@ -1259,18 +1320,18 @@ onBeforeUnmount(() => {
   .warnBox {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    padding: 8px 10px;
-    border-radius: var(--uiRadiusSmall);
-    border: 1px solid rgba(217, 119, 6, 0.35);
-    background: rgba(245, 158, 11, 0.12);
-    color: #92400e;
-    font-size: 12px;
-    line-height: 1.5;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace10) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
     svg {
       flex-shrink: 0;
-      margin-top: 2px;
+      margin-top: 1px;
+      color: var(--uiWarningIcon);
     }
 
     &.prominent {
@@ -1281,12 +1342,18 @@ onBeforeUnmount(() => {
   .errorBox {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: var(--uiRadiusSmall);
-    background: rgba(239, 68, 68, 0.1);
-    color: #b91c1c;
-    font-size: 12px;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+
+    svg {
+      flex-shrink: 0;
+      color: var(--uiDangerIcon);
+    }
   }
 
   .runActionBar {
@@ -1294,50 +1361,63 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: var(--uiSpace10);
     flex-wrap: wrap;
-    padding-top: 4px;
+    padding-top: var(--uiSpace4);
 
     .progressText {
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
       color: var(--uiTextSecondary);
+      font-variant-numeric: tabular-nums;
     }
   }
 
   .resultTabs {
     display: flex;
-    gap: 4px;
-    border-bottom: 1px solid var(--uiBorderSubtle);
-    padding-bottom: var(--uiSpace8);
+    flex-wrap: wrap;
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
 
     .resTabBtn {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      border: 1px solid transparent;
+      gap: var(--uiSpace6);
+      height: 28px;
+      padding: 0 var(--uiSpace10);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
       background: transparent;
       color: var(--uiTextSecondary);
-      font-size: 12px;
-      padding: 5px 10px;
-      border-radius: var(--uiRadiusSmall);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard);
 
+      &:hover { color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
-        background: var(--uiFillSubtle);
-        border-color: var(--uiBorderDefault);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
         color: var(--uiTextPrimary);
-        font-weight: 500;
       }
 
       .countPill {
-        font-size: 11px;
-        padding: 1px 6px;
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-variant-numeric: tabular-nums;
+        padding: 0 var(--uiSpace6);
         border-radius: var(--uiRadiusFull);
-        background: rgba(245, 158, 11, 0.14);
-        color: #92400e;
+        background: var(--uiWarningTint);
+        color: var(--uiWarningText);
 
         &.ok {
-          background: rgba(22, 163, 74, 0.14);
-          color: #15803d;
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
         }
       }
     }
@@ -1346,109 +1426,123 @@ onBeforeUnmount(() => {
   .resultPane {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace10);
+    gap: var(--uiSpace12);
 
     .legendBar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: var(--uiSpace8);
       flex-wrap: wrap;
-      font-size: 11px;
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
       color: var(--uiTextSecondary);
+      font-variant-numeric: tabular-nums;
 
       .legendItem {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: var(--uiSpace6);
 
         .swatch {
-          width: 10px;
-          height: 10px;
-          border-radius: 2px;
+          width: 8px;
+          height: 8px;
+          border-radius: var(--uiRadiusFull);
 
-          &.red {
-            background: rgba(239, 68, 68, 0.35);
-            border: 1px solid #dc2626;
-          }
-
-          &.yellow {
-            background: rgba(250, 204, 21, 0.45);
-            border: 1px solid #ca8a04;
-          }
+          &.red { background: var(--uiDangerIcon); }
+          &.yellow { background: var(--uiWarningIcon); }
         }
       }
 
       .batchBtns {
         display: inline-flex;
-        gap: 6px;
+        gap: var(--uiSpace6);
 
         .miniActionBtn {
-          border: 1px solid var(--uiBorderDefault);
-          background: var(--uiBgSurface);
+          height: 24px;
+          padding: 0 var(--uiSpace10);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
-          font-size: 11px;
-          padding: 3px 8px;
-          border-radius: var(--uiRadiusSmall);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-weight: 500;
           cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover { background: var(--uiFillStrong); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
         }
       }
     }
 
     .annotatedCanvas {
-      padding: var(--uiSpace10);
-      border: 1px solid var(--uiBorderSubtle);
-      border-radius: var(--uiRadiusSmall);
-      background: var(--uiBgSurface);
-      font-size: 13px;
-      line-height: 1.75;
+      padding: var(--uiSpace16);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      font-size: var(--uiFontProse);
+      line-height: var(--uiLineProse);
+      text-wrap: pretty;
+      text-autospace: normal;
       white-space: pre-wrap;
       word-break: break-word;
-      max-height: 260px;
+      max-height: 280px;
       overflow-y: auto;
 
       .ocrMarkRed {
-        background: rgba(239, 68, 68, 0.22);
-        border-bottom: 2px solid #dc2626;
-        color: inherit;
-        padding: 1px 2px;
-        border-radius: 2px;
+        background: var(--uiDangerTint);
+        border-bottom: 1.5px solid var(--uiDangerIcon);
+        color: var(--uiDangerText);
+        padding: 0 var(--uiSpace2);
+        border-radius: 3px;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &.focused {
-          outline: 2px solid #dc2626;
+          background: var(--uiDangerTintHover);
+          font-weight: 600;
         }
 
         &.accepted {
-          background: rgba(22, 163, 74, 0.16);
-          border-bottom-color: #16a34a;
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
+          border-bottom-color: var(--uiSuccessIcon);
         }
 
         &.rejected {
-          opacity: 0.55;
+          background: var(--uiFillSubtle);
+          color: var(--uiTextTertiary);
+          border-bottom-color: transparent;
           text-decoration: line-through;
         }
       }
 
       .ocrMarkYellow {
-        background: rgba(250, 204, 21, 0.34);
-        border-bottom: 2px solid #ca8a04;
-        color: inherit;
-        padding: 1px 2px;
-        border-radius: 2px;
+        background: var(--uiWarningTint);
+        border-bottom: 1.5px solid var(--uiWarningIcon);
+        color: var(--uiWarningText);
+        padding: 0 var(--uiSpace2);
+        border-radius: 3px;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &.focused {
-          outline: 2px solid #ca8a04;
+          background: color-mix(in oklch, var(--uiWarningIcon) 28%, var(--uiWarningTint));
+          font-weight: 600;
         }
 
         &.accepted {
-          background: rgba(22, 163, 74, 0.16);
-          border-bottom-color: #16a34a;
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
+          border-bottom-color: var(--uiSuccessIcon);
         }
 
         &.rejected {
-          opacity: 0.55;
+          background: var(--uiFillSubtle);
+          color: var(--uiTextTertiary);
+          border-bottom-color: transparent;
           text-decoration: line-through;
         }
       }
@@ -1458,133 +1552,147 @@ onBeforeUnmount(() => {
     .proposalList {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: var(--uiSpace12);
     }
 
     .annCard,
     .proposalCard {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px 10px;
-      border-radius: var(--uiRadiusSmall);
-      border: 1px solid var(--uiBorderSubtle);
-      background: var(--uiBgSurface);
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &.focused {
-        border-color: var(--uiBrandBorder, #3b82f6);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       }
 
       .annTop,
       .propTop {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: var(--uiSpace8);
         flex-wrap: wrap;
 
         .sevBadge,
         .verdictTag {
-          font-size: 11px;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           font-weight: 600;
-          padding: 1px 7px;
+          padding: var(--uiSpace2) var(--uiSpace8);
           border-radius: var(--uiRadiusFull);
+          font-variant-numeric: tabular-nums;
 
           &[data-sev="red"] {
-            background: rgba(239, 68, 68, 0.16);
-            color: #b91c1c;
+            background: var(--uiDangerTint);
+            color: var(--uiDangerText);
           }
 
           &[data-sev="yellow"] {
-            background: rgba(250, 204, 21, 0.28);
-            color: #854d0e;
+            background: var(--uiWarningTint);
+            color: var(--uiWarningText);
           }
 
           &[data-verdict="unanimous"] {
-            background: rgba(22, 163, 74, 0.15);
-            color: #15803d;
+            background: var(--uiSuccessTint);
+            color: var(--uiSuccessText);
           }
 
           &[data-verdict="majority"] {
-            background: rgba(59, 130, 246, 0.15);
-            color: #1d4ed8;
+            background: var(--uiInfoTint);
+            color: var(--uiInfoText);
           }
 
           &[data-verdict="contested"] {
-            background: rgba(245, 158, 11, 0.18);
-            color: #92400e;
+            background: var(--uiWarningTint);
+            color: var(--uiWarningText);
           }
         }
 
         .annPage,
         .propBy {
-          font-size: 11px;
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           color: var(--uiTextSecondary);
+          font-variant-numeric: tabular-nums;
           flex: 1;
         }
 
         .annActions {
           display: inline-flex;
-          gap: 4px;
+          gap: var(--uiSpace4);
         }
       }
 
       .annDiff {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: var(--uiSpace6);
         flex-wrap: wrap;
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
 
         .quoteOld {
-          padding: 1px 5px;
-          border-radius: 3px;
-          background: rgba(239, 68, 68, 0.12);
+          padding: var(--uiSpace2) var(--uiSpace6);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiDiffDelTint);
+          color: var(--uiDiffDelText);
           text-decoration: line-through;
         }
 
         .quoteNew {
-          padding: 1px 5px;
-          border-radius: 3px;
-          background: rgba(22, 163, 74, 0.14);
+          padding: var(--uiSpace2) var(--uiSpace6);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiDiffAddTint);
+          color: var(--uiDiffAddText);
           font-weight: 500;
         }
       }
 
       .annReason {
         margin: 0;
-        font-size: 11px;
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
         color: var(--uiTextSecondary);
-        line-height: 1.5;
       }
 
       .votesGrid {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding-top: 4px;
-        border-top: 1px dashed var(--uiBorderSubtle);
+        gap: var(--uiSpace4);
+        padding: var(--uiSpace8);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
 
         .voteItem {
           display: flex;
-          align-items: baseline;
-          gap: 6px;
-          font-size: 11px;
+          align-items: center;
+          gap: var(--uiSpace6);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
 
           .voteMark {
-            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            flex-shrink: 0;
           }
 
           &[data-approve="true"] .voteMark {
-            color: #16a34a;
+            color: var(--uiSuccessIcon);
           }
 
           &[data-approve="false"] .voteMark {
-            color: #dc2626;
+            color: var(--uiDangerIcon);
           }
 
           .voteRole {
             font-weight: 500;
             white-space: nowrap;
+            color: var(--uiTextPrimary);
           }
 
           .voteReason {
@@ -1595,56 +1703,66 @@ onBeforeUnmount(() => {
     }
 
     .tinyBtn {
-      border: 1px solid var(--uiBorderDefault);
-      background: transparent;
+      height: 24px;
+      padding: 0 var(--uiSpace10);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
       color: var(--uiTextSecondary);
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: var(--uiRadiusSmall);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
 
       &.accept.active {
-        background: rgba(22, 163, 74, 0.16);
-        border-color: #16a34a;
-        color: #15803d;
-        font-weight: 500;
+        background: var(--uiSuccessTint);
+        color: var(--uiSuccessText);
+        font-weight: 600;
       }
 
       &.reject.active {
-        background: rgba(100, 116, 139, 0.16);
+        background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
       }
     }
 
     .voteStatsBar {
       display: flex;
-      gap: 6px;
+      gap: var(--uiSpace6);
       flex-wrap: wrap;
 
       .statChip {
-        font-size: 11px;
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
         font-weight: 500;
-        padding: 3px 8px;
+        font-variant-numeric: tabular-nums;
+        padding: var(--uiSpace4) var(--uiSpace10);
         border-radius: var(--uiRadiusFull);
 
         &.unanimous {
-          background: rgba(22, 163, 74, 0.14);
-          color: #15803d;
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
         }
 
         &.majority {
-          background: rgba(59, 130, 246, 0.14);
-          color: #1d4ed8;
+          background: var(--uiInfoTint);
+          color: var(--uiInfoText);
         }
 
         &.contested {
-          background: rgba(245, 158, 11, 0.16);
-          color: #92400e;
+          background: var(--uiWarningTint);
+          color: var(--uiWarningText);
         }
 
         &.applied {
-          background: var(--uiFillSubtle);
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
         }
       }
@@ -1653,7 +1771,7 @@ onBeforeUnmount(() => {
     .exportControls {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--uiSpace8);
       flex-wrap: wrap;
 
       .compactSelect {
@@ -1667,12 +1785,14 @@ onBeforeUnmount(() => {
 
     .finalPreview {
       margin: 0;
-      padding: var(--uiSpace10);
-      border: 1px solid var(--uiBorderSubtle);
-      border-radius: var(--uiRadiusSmall);
-      background: var(--uiBgSurface);
-      font-size: 12px;
-      line-height: 1.7;
+      padding: var(--uiSpace16);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      font-size: var(--uiFontProse);
+      line-height: var(--uiLineProse);
+      text-wrap: pretty;
+      text-autospace: normal;
       white-space: pre-wrap;
       word-break: break-word;
       max-height: 360px;
@@ -1684,14 +1804,14 @@ onBeforeUnmount(() => {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      gap: 8px;
+      gap: var(--uiSpace8);
     }
 
     .emptySubHint {
       margin: 0;
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
       color: var(--uiTextSecondary);
-      line-height: 1.5;
     }
   }
 }

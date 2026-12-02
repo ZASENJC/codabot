@@ -1,5 +1,5 @@
 <template>
-  <section class="centerStage" :class="{ leftCollapsed }">
+  <section class="centerStage">
     <!-- 顶栏：展开左右栏、会话切换、新建会话、固定参考计数 -->
     <header class="stageTopBar">
       <div class="barLeft">
@@ -162,8 +162,9 @@
             <div v-if="msg.content" class="assistantBody">
               <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
             </div>
-            <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="streamingDots" role="status" aria-label="正在生成回复">
-              <span class="dot" /><span class="dot" /><span class="dot" />
+            <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="thinkingPulse" role="status" aria-label="正在生成回复">
+              <span class="pulseCore" aria-hidden="true" />
+              <span class="pulseLabel">正在推演回复…</span>
             </div>
 
             <div v-if="msg.error" class="errorBlock" role="alert">{{ msg.error }}</div>
@@ -213,7 +214,7 @@
       </div>
 
       <template #footer>
-        <actionButton variant="primary" size="medium" compactTouch :loading="savingCard" :disabled="!saveCardDraft.title.trim()" @click="confirmSaveCard">
+        <actionButton variant="ink" size="medium" compactTouch :loading="savingCard" :disabled="!saveCardDraft.title.trim()" @click="confirmSaveCard">
           确认入库
         </actionButton>
         <actionButton variant="secondary" size="medium" compactTouch :disabled="savingCard" @click="saveCardOpen = false">
@@ -862,28 +863,7 @@ defineExpose({
   min-width: 0;
   height: 100%;
   min-height: 0;
-  background: var(--uiBgCanvas);
   color: var(--uiTextPrimary);
-
-  :deep(.composerDock) {
-    padding-left: max(var(--uiSpace20), calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--modeSwitchWidth, 0px) + var(--uiSpace16) - 321px));
-
-    @media (max-width: 640px) {
-      padding-left: var(--uiSpace16);
-      padding-bottom: calc(var(--uiSpace64) + var(--uiSpace16));
-    }
-  }
-
-  &.leftCollapsed {
-    :deep(.composerDock) {
-      padding-left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--modeSwitchWidth, 56px) + var(--uiSpace16));
-
-      @media (max-width: 640px) {
-        padding-left: var(--uiSpace16);
-        padding-bottom: calc(var(--uiSpace64) + var(--uiSpace16));
-      }
-    }
-  }
 
   .stageTopBar {
     display: flex;
@@ -892,9 +872,8 @@ defineExpose({
     gap: var(--uiSpace8);
     flex-shrink: 0;
     height: 48px;
-    padding: 0 var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
-    background: var(--uiBgSurface);
+    padding: 0 var(--uiSpace16);
+    background: transparent;
 
     .barLeft,
     .barRight {
@@ -1033,11 +1012,12 @@ defineExpose({
       .assistantCard {
         display: flex;
         flex-direction: column;
-        gap: var(--uiSpace8);
+        gap: var(--uiSpace12);
         width: 100%;
-        padding: var(--uiSpace12) var(--uiSpace16);
+        padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
-        background: var(--uiBgSurface);
+        background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
         .assistantHead {
           display: flex;
@@ -1142,23 +1122,51 @@ defineExpose({
         }
 
         .assistantBody {
-          font-size: var(--uiFontBody);
-          line-height: var(--uiLineBody);
+          font-size: var(--uiFontProse);
+          line-height: var(--uiLineProse);
+          text-wrap: pretty;
+          text-autospace: normal;
         }
 
-        .streamingDots {
+        .thinkingPulse {
           display: inline-flex;
-          gap: var(--uiSpace4);
+          align-items: center;
+          gap: var(--uiSpace8);
           padding: var(--uiSpace6) 0;
 
-          .dot {
-            width: 5px;
-            height: 5px;
+          .pulseCore {
+            position: relative;
+            width: 6px;
+            height: 6px;
             border-radius: var(--uiRadiusFull);
-            background: var(--uiTextSecondary);
-            animation: sciencePulse 1.2s ease-in-out infinite;
-            &:nth-child(2) { animation-delay: 0.2s; }
-            &:nth-child(3) { animation-delay: 0.4s; }
+            background: var(--uiBrand);
+            animation: sciencePulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+            &::after {
+              position: absolute;
+              inset: -4px;
+              border-radius: var(--uiRadiusFull);
+              background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
+              animation: sciencePulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+              content: "";
+            }
+          }
+
+          .pulseLabel {
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+            color: var(--uiTextTertiary);
+            background: linear-gradient(
+              90deg,
+              var(--uiTextTertiary) 0%,
+              var(--uiTextPrimary) 50%,
+              var(--uiTextTertiary) 100%
+            );
+            background-size: 200% 100%;
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+            animation: scienceShimmer var(--uiDurationShimmer) linear infinite;
           }
         }
 
@@ -1196,11 +1204,29 @@ defineExpose({
 
 .spin { animation: scienceSpin 1s linear infinite; }
 @keyframes scienceSpin { to { transform: rotate(360deg); } }
-@keyframes sciencePulse {
-  0%, 100% { opacity: 0.3; }
-  50% { opacity: 1; }
+@keyframes sciencePulseCore {
+  0%, 100% { transform: scale(0.9); opacity: 0.8; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+@keyframes sciencePulseHalo {
+  0% { transform: scale(0.7); opacity: 0.55; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+@keyframes scienceShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .spin, .streamingDots .dot { animation: none; }
+  .spin,
+  .thinkingPulse .pulseCore,
+  .thinkingPulse .pulseCore::after,
+  .thinkingPulse .pulseLabel {
+    animation: none;
+  }
+
+  .thinkingPulse .pulseLabel {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
 }
 </style>
