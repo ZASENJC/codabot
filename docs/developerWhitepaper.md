@@ -117,7 +117,7 @@
 1. **同一审查与单次许可链**：所有内置工具调用必须先通过 `toolsForSender()` 与 `packages/bot` 的 `reviewToolCall()`（`PolicyWorker`）审查并消费一次性 `ApprovedCall`，未经审查不得直接执行。
 2. **共享宿主安全原语**：
    - 文件读写必须走 `ScopedFiles`、`Leases` 与 `WriteQueue`，严格遵守工作区边界与受保护路径写守卫（保护 `.agent`、`.coda.json`、`bots.json`、全局 `skill/` 与其他 `cd-<uuid>/`）。
-   - 出站网络（如 `webFetch`、`webSearch`、`biliEyes`、`workspace` 图片下载）必须复用宿主禁重定向、DNS 全结果核验与固定公网 IP（阻断私网/回环/链路本地/云元数据 SSRF）的受信客户端。
+   - 出站网络（如 `webFetch`、`webSearch`、`biliEyes`、`files`（原 `workspace`）图片下载）必须复用宿主禁重定向、DNS 全结果核验与固定公网 IP（阻断私网/回环/链路本地/云元数据 SSRF）的受信客户端。
    - 子进程与浏览器统一复用 `NativeFfmpegBridge`（参数与滤镜白名单）、`NativeAsrBridge` 与 `NativeBrowserBridge`；外部凭据统一密封于系统钥匙串 `Vault`（输出经 `redactSecrets` 脱敏）。
    - 执行器必须响应 `CancellationToken` 取消与具名挂钟超时上限。
 3. **管理面与磁盘状态兼容契约**：内置工具在 `/api/tools/{get,save,setEnabled,uninstall,action}` 中与自定义 v2 插件合并呈现，沿用相同的磁盘状态路径——启停标记 `<data>/tools/<id>.disabled`、卸载标记 `<data>/tools/<id>.removed`、非机密配置 `<data>/toolData/<id>/config.json`、私有键值 `<data>/toolData/<id>/kv.json` 及原有钥匙串键名，确保老用户升级零配置丢失；Agent 发起的 `pluginBuilder` 与 `appOperation` 硬性禁止修改、覆盖或卸载任何内置工具。

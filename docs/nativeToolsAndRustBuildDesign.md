@@ -37,7 +37,7 @@ N0–N5 已将桌面端（Tauri 2）与 Android 移动端的**安装包运行时
 
 | 原插件名 (`id`) | 原 `v2.ts` 行数 | 暴露的 Agent 工具名 | 直接复用的既有 Rust 原生能力 | 配置项 / 钥匙串凭据 / 特殊动作 | 目标原生模块 |
 | --- | ---: | --- | --- | --- | --- |
-| `workspace` | 637 | `read`、`write`、`edit`、`ls`、`glob`、`grep`、`downloadImage` | `ScopedFiles`、`Leases`、`WriteQueue`、受 SSRF 保护的公网 HTTPS 下载器 | `readOnly`（只读开关） | `builtinTools/workspace.rs` |
+| `workspace`（R3a 改名 **`files`**） | 637 | `read`、`write`、`edit`、`ls`、`glob`、`grep`、`downloadImage` | `ScopedFiles`、`Leases`、`WriteQueue`、受 SSRF 保护的公网 HTTPS 下载器 | `readOnly`（只读开关）；R3a 一次性迁移旧 `workspace` 磁盘状态与 `bots.json` 绑定 | `builtinTools/files.rs` |
 | `ffmpeg` | 382 | `ffprobe`、`ffmpeg` | `executors::NativeFfmpegBridge`、`NativeAsrBridge`、`ScopedFiles` | 无配置项；严格复用宿主参数与滤镜白名单 | `builtinTools/ffmpeg.rs` |
 | `mediaGeneration` | 380 | `listMediaModels`、`generateImage`、`generateVideo`、`generateAudio`、`musicGenerate`、`musicTask`、`musicConnection`、`musicSourceCreate`、`musicBilibiliResolve`、`musicBilibiliExtract` | `MediaTaskEngine`（原 `MediaTasks` 15 个动作） | `allowImage`、`allowVideo`、`allowAudio` | `builtinTools/mediaGeneration.rs` |
 | `pluginBuilder` | 157 | `pluginBuilder` | `plugins::services::builder`、`plugins::compiler`（`oxc`）、`plugins::installer`、`SkillService` | `allowInstall`；生成的自定义插件仍输出为 `.tool.js` 装入 `<data>/toolsV2` | `builtinTools/pluginBuilder.rs` |
@@ -64,7 +64,7 @@ N0–N5 已将桌面端（Tauri 2）与 Android 移动端的**安装包运行时
   3. 对外 `/mcp`（`McpHost` / `NativeMcpSource` 与 stdio MCP）。
 - **权限与安全边界零放宽**：
   - 每次工具调用仍必须先经 `packages/bot` 的 `reviewToolCall()`（`PolicyWorker`）审查并消费一次性 `ApprovedCall`，**绝不因后端从 QuickJS 迁入原生 Rust 而跳过审查、意图复核、参数脱敏或工作区边界检查**。
-  - 原 C1 门禁承担的物理隔离约束（如 `webFetch`/`biliEyes`/`webSearch` 的出站域名白名单与禁私网重定向、`workspace`/`ffmpeg` 的受保护目录写守卫与 `WriteQueue` 锁、单次调用挂钟超时与 `CancellationToken` 取消传播）在各原生工具执行器内复用同一套 `codaCore` / `codaRuntime` 原语强制执行。
+  - 原 C1 门禁承担的物理隔离约束（如 `webFetch`/`biliEyes`/`webSearch` 的出站域名白名单与禁私网重定向、`files`（原 `workspace`）/`ffmpeg` 的受保护目录写守卫与 `WriteQueue` 锁、单次调用挂钟超时与 `CancellationToken` 取消传播）在各原生工具执行器内复用同一套 `codaCore` / `codaRuntime` 原语强制执行。
 
 ### 2.3 管理面与老用户磁盘状态 100% 兼容
 
@@ -72,7 +72,11 @@ N0–N5 已将桌面端（Tauri 2）与 Android 移动端的**安装包运行时
 
 - **启停与卸载标记**：继续读写 `<data>/tools/<id>.disabled` 与 `<data>/tools/<id>.removed`（主人可在设置页停用、卸载与重新安装恢复内置工具；Agent 发起的 `pluginBuilder` 与 `appOperation` 仍硬性禁止修改、覆盖或卸载任何内置工具）。
 - **配置文件与钥匙串凭据**：非敏感配置继续存于 `<data>/toolData/<id>/config.json`（经 `WriteQueue` 原子写），敏感字段（`biliEyes` Cookie、`qqOfficial` `appSecret`、`webSearch` API Key、`mailbox` OAuth 令牌）继续沿用原钥匙串键空间存取，KV 状态继续读写 `<data>/toolData/<id>/kv.json`。
-- **移除冗余随包同步**：删除启动时将 15 个内置 `.tool.js` 复制同步到 `<data>/toolsV2` 的逻辑；启动迁移步骤自动清理 `<data>/toolsV2` 中与 15 个内置 ID 同名且哈希匹配历史内置版本的遗留 `.tool.js` 文件（若检测到用户曾手工放入非官方哈希文件则保留备份并拒绝遮蔽内置保留名）。
+- **移除冗余随包同步**：删除启动时将 15 个内置 `.tool.js` 复制同步到 `<data>/toolsV2` 的逻辑；启动迁移步骤自动清理 `<data>/toolsV2` 中与 15 个内置 ID 同名（含历史名 `workspace.tool.js`）且哈希匹配历史内置版本的遗留 `.tool.js` 文件（若检测到用户曾手工放入非官方哈希文件则保留备份并拒绝遮蔽内置保留名）。
+- **R3a `workspace` → `files` 改名与一次性迁移**：
+  - 将原内置文件工具 ID `"workspace"` 正式更名为 **`"files"`**（对应 `builtinTools/files.rs`），把 `"workspace"` 标识完整腾给 Coda for Work 新立项的团队协作空间（`/workspace`、`apps/workspace`、`builtinTools/workspace/` 及 `"workspace"` 折叠工具组）。
+  - 宿主代码同步替换：更新 `packages/bot/src/index.ts`（`coreBotToolPlugins`、`builtinToolPlugins`）与 `crates/codaRuntime/src/`（`tools.rs`、`plugins/{installer,executor,mod}.rs`、`desktop/catalog*.rs`、`registry/{mcpSource,collab/manage}.rs`）中的插件 ID `"workspace"` → `"files"`；**以下非插件 ID 语义保持不变**：C1 `FileRoot::Workspace`（`{ root: "workspace", relative }`）、会话头 `"workspace": cwd`、Skill 作用域 `"workspace"` 与前端 `useWorkspaceStore`。
+  - 老用户磁盘一次性幂等迁移（**强顺序守卫**：必须在挂载新 `"workspace"` 协作空间工具之前执行，通过迁移标记防重跑并校验旧 `config.json` 含 `readOnly` 特征，杜绝与新协作空间串台）：启动时将 `<data>/toolData/workspace/` 原子迁至 `<data>/toolData/files/`、将 `<data>/tools/workspace.{disabled,removed}` 迁至 `<data>/tools/files.{disabled,removed}`、清理历史内置 `<data>/toolsV2/workspace.tool.js`，并经 `WriteQueue` 原子更新 `~/.coda/bots.json` 中各 Bot `plugins[]` 内的 `"workspace"` → `"files"`。
 
 ---
 
@@ -195,6 +199,6 @@ xtask = "run --package coda-task --"
 | --- | --- | --- | --- |
 | **R1** | `build.rs` 去 Bun 与 `codaBundler` | 新建 `crates/codaBundler`（`oxc` 转译打包）；抽离静态 `.json` 真相源；改写 `packages/bot/buildPolicy.rs` 与 `crates/codaRuntime/build.rs`，清零 `Command::new("bun")`（`canvas`/`media` 暂读已提交静态 Schema，R3 完成后直接内聚） | 在 `PATH` 屏蔽 `bun` 与 `node` 的纯 Rust 环境下，`cargo check --workspace --locked`、`cargo clippy --workspace --locked`、`cargo build -p coda-desktop` 直接通过，内嵌策略与契约字节行为一致 |
 | **R2** | 内置工具 `.vue` 懒加载收口与画布契约抽离 | 将 `@coda/tool-canvas/runtime` 抽入 `@coda/contracts/canvas`；把 9 个 `.vue` 组件迁入 `apps/desktop/web/src/components/builtinTools/` 并接入 `registry.ts` 按需懒加载；保留第三方自定义插件 `/api/tools/renderers` 回退；移除 8 个内置 `buildV2.ts` 的 `components`/`configComponent` UMD 打包 | 前端 `typecheck` 与 `vite build` 通过；对话内提问卡、浏览器实时画面、画布节点聚焦卡、大肥鱼卡、QQ 卡及 4 个插件设置面板均按需异步加载正常，网络面板不再请求内置工具的 `/api/tools/client` |
-| **R3** | 15 个内置工具全量原生 Rust 化与退役 `packages/tools/*` | **R3a（7 个纯后端工具）**：原生实现 `workspace`、`ffmpeg`、`mediaGeneration`、`pluginBuilder`、`assetOperator`、`webFetch`、`skillOperator`。<br>**R3b（8 个带面板/后台服务工具 + 清理）**：原生实现 `askUser`、`browser`、`canvas`、`fishPet`、`biliEyes`、`mailbox`、`webSearch`、`qqOfficial`；接入统一管理路由与老用户配置/钥匙串兼容；彻底删除 `packages/tools/*` 15 个包与 `build/toolsV2` | Coda 对话、Work/Harness/Science 回合及对外 `/mcp` 逐工具实测通过；`reviewToolCall()` 审查与 SSRF/路径写守卫行为不变；已有 `<data>/toolData/*` 配置、`.disabled`/`.removed` 与钥匙串凭据原位继承；自定义 `.tool.js` 插件通过原生 `pluginBuilder` 构建安装照常运行 |
+| **R3** | 15 个内置工具全量原生 Rust 化与退役 `packages/tools/*` | **R3a（7 个纯后端工具）**：原生实现 **`files`**（由原 `workspace` 改名至 `builtinTools/files.rs`，同步替换宿主插件 ID 引用并落地老用户 `toolData`/`disabled`/`removed`/`bots.json` 一次性迁移，保留 C1 `FileRoot::Workspace` 等目录语义不变）、`ffmpeg`、`mediaGeneration`、`pluginBuilder`、`assetOperator`、`webFetch`、`skillOperator`。<br>**R3b（8 个带面板/后台服务工具 + 清理）**：原生实现 `askUser`、`browser`、`canvas`、`fishPet`、`biliEyes`、`mailbox`、`webSearch`、`qqOfficial`；接入统一管理路由与老用户配置/钥匙串兼容；彻底删除 `packages/tools/*` 15 个包与 `build/toolsV2` | Coda 对话、Work/Harness/Science 回合及对外 `/mcp` 逐工具实测通过；`reviewToolCall()` 审查与 SSRF/路径写守卫行为不变；已有 `<data>/toolData/*` 配置、`.disabled`/`.removed` 与钥匙串凭据原位继承（含旧 `workspace` → `files` 一次性迁移与 `bots.json` 绑定更新）；自定义 `.tool.js` 插件通过原生 `pluginBuilder` 构建安装照常运行 |
 | **R4** | `crates/codaTask`（`cargo xtask`）接管客户端脚本 | 新建 `crates/codaTask` 与 `.cargo/config.toml` `xtask` 别名；全量迁移桌面与移动端开发、构建、多产品打包、模块包与 CLI 打包、更新签名、冒烟启动、自构建与发布脚本，删除 `apps/desktop/{shell,mobile}/scripts/*.ts` | `cargo xtask dev`、`cargo xtask package`（含独立 App）、`cargo xtask pack-module`、`cargo xtask pack-cli`、`cargo xtask sign-update` 与 `cargo xtask smoke-launch` 实测通过；产出的更新归档与签名经 `codaUpdate` 验签解包一致；Windows 在 `ssh Windows 构建机` 验证通过 |
 | **R5** | 前端脚本、构建容器与 CI 全链路去 Bun 收口 | 清理 `desktopDev.ts`、`packages/file` 旧分支、`compat/ohos` 失效脚本及客户端 `@types/bun` / `bun` 脚本；切换前端工作区命令、`linuxContainer.dockerfile` 与 `.github/workflows/{debug,release,releaseNotes}.yml`；同步刷新 `AGENTS.md`、`developerWhitepaper.md`、`development.md`、`CONTRIBUTING.md` 与各目录 `readme.md` | 在未安装 `bun` 的洁净环境中走通「依赖安装 → 前端构建 → Rust 编译 → Tauri 安装包打包签名 → `smoke-launch` 启动检查 → 真实回合调用内置原生工具」全流程；全仓客户端目录与 CI 工作流零 `bun` 调用残留 |
