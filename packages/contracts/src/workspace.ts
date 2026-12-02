@@ -16,7 +16,7 @@ export const workspaceAgentScopes = [
   "doc:read",
   "doc:draft",
   "todo:write",
-  "survey:read",
+  "survey:summary",
 ] as const;
 export type WorkspaceAgentScope = (typeof workspaceAgentScopes)[number];
 
