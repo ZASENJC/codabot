@@ -15,7 +15,7 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 pub mod background;
 pub(crate) mod compiler;
-mod executor;
+pub(crate) mod executor;
 pub(crate) mod grant;
 mod installed;
 pub mod installer;
@@ -254,6 +254,10 @@ impl PluginRuntime {
 
     pub(crate) fn config(&self) -> &PluginRuntimeConfig {
         &self.config
+    }
+
+    pub(crate) fn skills(&self) -> &Arc<SkillService> {
+        &self.skills
     }
 
     pub fn profile(&self) -> &str {
@@ -1124,16 +1128,12 @@ impl PluginRuntime {
         Ok(loaded.handle.attachSession(invocation))
     }
 
-    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待后续按业务接入，
-    /// 缺失的根对插件表现为不可用。所有写/删/改名/ffmpeg 输出经同一份保护清单守卫拦截。
-    fn mounts(
+    pub(crate) fn workspaceMounts(
         &self,
-        declared: &coda_contracts::HostCapabilities,
-        id: &str,
         context: &TrustedContext,
         workspaceAccess: Option<&WorkspaceAccess>,
+        mountWorkspace: bool,
     ) -> Result<FsMounts, HostFailure> {
-        let wants = |root: FileRoot| declared.fs.iter().any(|item| item.root == root);
         let mut mounts = FsMounts::new();
         if context.restricted {
             return Ok(mounts);
@@ -1166,12 +1166,29 @@ impl PluginRuntime {
         };
         mounts = mounts.withWriteGuard(guard);
         if let (true, Some(dir), Some(client)) = (
-            wants(FileRoot::Workspace),
+            mountWorkspace,
             &context.workspace,
             &context.leaseClient,
         ) {
             let lease = Leases::open(dir, client).map_err(storageFailure)?;
             mounts.insertLeased(FileRoot::Workspace, &lease, "")?;
+        }
+        Ok(mounts)
+    }
+
+    /// ACT: 已挂 workspace、pluginData、assets、skills；bot、shared、temporary 根待后续按业务接入，
+    /// 缺失的根对插件表现为不可用。所有写/删/改名/ffmpeg 输出经同一份保护清单守卫拦截。
+    fn mounts(
+        &self,
+        declared: &coda_contracts::HostCapabilities,
+        id: &str,
+        context: &TrustedContext,
+        workspaceAccess: Option<&WorkspaceAccess>,
+    ) -> Result<FsMounts, HostFailure> {
+        let wants = |root: FileRoot| declared.fs.iter().any(|item| item.root == root);
+        let mut mounts = self.workspaceMounts(context, workspaceAccess, wants(FileRoot::Workspace))?;
+        if context.restricted {
+            return Ok(mounts);
         }
         if wants(FileRoot::PluginData) {
             let dir = self.config.dataRoot.join("toolData").join(id);
