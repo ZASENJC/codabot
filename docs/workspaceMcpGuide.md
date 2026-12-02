@@ -114,7 +114,7 @@ export CODA_WS_AGENT_TOKEN="coda_ws_agent_REPLACE_ME"
 
 ### 3.4 Coda Harness / Coda Bot 本机接入
 
-- **直接内置调用**：若已在 Coda Bot / Coda Harness 所在主机登录或绑定该协作空间，无需另配远端 MCP，直接由内置 `"workspace"` 折叠工具组提供（Bot 通过 `loadTools({ group: "workspace" })` 展开）。
+- **直接内置调用**：若已在 Coda Bot / Coda Harness 所在主机登录或绑定该协作空间，无需另配远端 MCP，直接由内置 `"workspace"` 折叠工具组提供（Bot 通过 `loadTools({ groups: ["workspace"] })` 展开）。
 - **接入另一个协作空间或本机外部 MCP 客户端**：在「设置 → 扩展 → MCP 服务」新增 HTTP 类型服务，URL 填 `https://<your-worker>.<your-subdomain>.workers.dev/mcp`，请求头填入 `Authorization: Bearer coda_ws_agent_...`，保存时凭据将密封写入本机 OS 钥匙串。
 
 ### 3.5 `curl` 直接验证 JSON-RPC 2.0 请求

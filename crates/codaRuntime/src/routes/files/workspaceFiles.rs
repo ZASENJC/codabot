@@ -129,11 +129,11 @@ fn mkdir(scope: &Scope, directory: &str, requested: &str, recursive: bool) -> Re
     fsPath::protectRoot(&root, &path)?;
     if recursive {
         fsPath::assertAncestorsIdle(&path)?;
-        fsPath::assertLease(&root, scope.lease.as_deref())?;
+        fsPath::assertLease(&root, scope.leaseFor(&root))?;
         mkdirRecursive(&root, requested)?;
     } else {
         let _guard = fsPath::writeLock(&[&path])?;
-        fsPath::assertLease(&root, scope.lease.as_deref())?;
+        fsPath::assertLease(&root, scope.leaseFor(&root))?;
         let path = fsPath::resolve(&root, requested, false)?;
         fsPath::protectRoot(&root, &path)?;
         fs::create_dir(&path).map_err(ioFail)?;
@@ -145,7 +145,7 @@ fn remove(scope: &Scope, directory: &str, requested: &str, recursive: bool) -> R
     let (root, path) = scope.file(directory, requested, false)?;
     fsPath::protectRoot(&root, &path)?;
     let _guard = fsPath::writeLock(&[&path])?;
-    fsPath::assertLease(&root, scope.lease.as_deref())?;
+    fsPath::assertLease(&root, scope.leaseFor(&root))?;
     let info = fs::symlink_metadata(&path).map_err(ioFail)?;
     let removed = match (info.is_dir(), recursive) {
         (true, true) => fs::remove_dir_all(&path),
@@ -177,7 +177,7 @@ fn transfer(
         }
     }
     let _guard = fsPath::writeLock(&[&source, &target])?;
-    fsPath::assertLease(&root, scope.lease.as_deref())?;
+    fsPath::assertLease(&root, scope.leaseFor(&root))?;
     if op == Op::FileRename {
         fsPath::rename(&source, &target)?;
         return Ok(Out::Data(Value::Null));
@@ -338,7 +338,7 @@ pub(super) async fn write(
         let (root, path) = scope.file(&directory, &requested, false)?;
         fsPath::protectRoot(&root, &path)?;
         let _guard = fsPath::writeLock(&[&path])?;
-        fsPath::assertLease(&root, scope.lease.as_deref())?;
+        fsPath::assertLease(&root, scope.leaseFor(&root))?;
         if let Some(extension) = extension.filter(|_| audio) {
             audio::validate(&scope.data, &bytes, &extension)?;
         }

@@ -448,7 +448,7 @@ impl DesktopHost {
         };
         let fileGrant = FileGrant {
             workspace: cwd.to_owned(),
-            clientId: self.client(ctx).into(),
+            clientId: self.workspaceClient(cwd, ctx).into(),
             botStoreId: storeId,
             boundWorkspace,
             globalSkills: Some(self.data.join("skills")),
@@ -477,7 +477,7 @@ impl DesktopHost {
                 HistoryDirectory::open(
                     dir.to_str().context("无效工作区")?,
                     ".agent/sessions",
-                    self.client(ctx),
+                    self.workspaceClient(&dir, ctx),
                 )?
                 .read(file)?
                 .work

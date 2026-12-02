@@ -166,8 +166,9 @@ impl TemporaryDriver for DesktopHost {
         {
             return Err(invalid("工作目录已变化"));
         }
-        let lease = Leases::open(&s.cwd, self.client(context)).map_err(|e| public(e.into()))?;
-        Leases::assertWrite(&s.cwd, Some(self.client(context))).map_err(|e| public(e.into()))?;
+        let client = self.workspaceClient(&s.cwd, context);
+        let lease = Leases::open(&s.cwd, client).map_err(|e| public(e.into()))?;
+        Leases::assertWrite(&s.cwd, Some(client)).map_err(|e| public(e.into()))?;
         lease.claim().map_err(|e| public(e.into()))?;
         let files = lease.scope("").map_err(|e| public(e.into()))?;
         let model = self
@@ -210,7 +211,7 @@ impl TemporaryDriver for DesktopHost {
             },
             fileGrant: FileGrant {
                 workspace: s.cwd.clone(),
-                clientId: self.client(context).into(),
+                clientId: client.into(),
                 botStoreId: None,
                 boundWorkspace: None,
                 globalSkills: None,

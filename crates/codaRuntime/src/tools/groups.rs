@@ -25,7 +25,7 @@ fn loadTool(groups: &[ToolGroup]) -> Result<Registration> {
             "required": ["groups"], "additionalProperties": false
         }
     })).map_err(|_| invalid("展开工具的描述无效"))?;
-    Ok(Registration { source: Source::LoadTools, descriptor, guidelines: vec!["When the work needs a collapsed tool, expand its group with loadTools first and call the tool in the next step. Do not re-expand loaded groups or expand groups just to try them.".into()] }.withRules(None))
+    Ok(Registration { source: Source::LoadTools, descriptor, guidelines: vec!["When the work needs a collapsed tool, expand its group with loadTools first and call the tool in the next step. Do not re-expand loaded groups or expand groups just to try them. Only pass group names listed in loadTools; if a needed group is not listed, it is not enabled or bound for this session.".into()] }.withRules(None))
 }
 
 fn intersectGroups(groups: &[ToolGroup], tools: &[Registration]) -> Vec<ToolGroup> {

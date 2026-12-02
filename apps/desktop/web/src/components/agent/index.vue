@@ -39,6 +39,7 @@ import axios from "axios";
 import { translate } from "@coda/i18n/vue";
 import { toast } from "@/components/ui/toast";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { clientId } from "@/lib/projectLease";
 import { harnessSession } from "@/lib/appMode";
 import type { AgentConversation, AgentHistory } from "./types";
 import type { AgentEvent, AgentSubAgent } from "@coda/contracts/agent/types";
@@ -155,7 +156,7 @@ async function newConversation() {
   try {
     const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/create", {
       directory,
-    }, { headers: { "x-coda-workspace": "1" } });
+    }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
     if (data.code !== 200) throw new Error(data.message || "新建对话失败");
     if (currentRequest !== requestId) return;
     const session = data.data;
@@ -244,7 +245,7 @@ async function renameConversation(file: string, value: string) {
   try {
     const { data } = await axios.patch<{ code: number; data: { name: string }; message?: string }>("/api/agent/rename", {
       directory, sessionFile: file, name: nextName,
-    }, { headers: { "x-coda-workspace": "1" } });
+    }, { headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() } });
     if (data.code !== 200) throw new Error(data.message || "重命名对话失败");
     if (currentRequest !== requestId) return;
     if (item) item.name = data.data.name;
