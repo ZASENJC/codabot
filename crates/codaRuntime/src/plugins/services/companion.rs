@@ -49,7 +49,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 const overlayHtml: &str = include_str!("overlay.html");
-const spriteJson: &str = include_str!("../../../../../packages/tools/fishPet/src/petSprites.json");
+const spriteJson: &str = include_str!("../../../assets/petSprites.json");
 const moods: &[&str] = &[
     "idle",
     "thinking",
