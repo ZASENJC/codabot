@@ -6,13 +6,22 @@ pub(super) struct Discovery {
     pub nativeRegistry: bool,
     pub plugins: Option<Arc<PluginRuntime>>,
 }
+#[derive(Clone)]
+pub(super) struct ReadyBuiltinPlugin {
+    pub plugin: &'static dyn crate::builtinTools::BuiltinToolPlugin,
+    pub config: Arc<serde_json::Map<String, Value>>,
+    pub tools: Vec<crate::builtinTools::BuiltinToolSpec>,
+}
+
 pub(super) struct Discovered {
     pub catalog: ToolCatalog,
     /// 原生宿主已加载并启用的 v2 插件；其工具已并入 `catalog.tools`。
     pub native: Vec<ReadyPlugin>,
-    /// `workspace` 已由原生 v2 插件宿主接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
+    /// 原生 Rust 内置工具插件（`builtinTools::BuiltinToolRegistry`）；其工具已并入 `catalog.tools`。
+    pub builtin: Vec<ReadyBuiltinPlugin>,
+    /// `workspace` 已由原生 v2 插件或原生内置工具接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
     pub nativeWorkspace: bool,
-    /// `mediaGeneration` 由 N3-D 原生媒体注册表接管（桌面缺省；仅当未由 v2 插件接管时）。
+    /// `mediaGeneration` 由 N3-D 原生媒体注册表接管（桌面缺省；仅当未由 v2 插件与原生内置工具接管时）。
     pub nativeMedia: bool,
 }
 impl Discovered {
@@ -24,24 +33,34 @@ impl Discovered {
             .collect()
     }
 }
-/// 将原生插件的工具按插件名有序并入目录（插件在前、宿主工具在后）。
+/// 将原生插件与原生内置工具按插件名有序并入目录（插件在前、宿主工具在后）。
 fn mergeNative(result: &mut Discovered) {
-    let mut pending: std::collections::VecDeque<_> = result
-        .native
-        .iter()
-        .map(|p| {
-            let tools: Vec<_> = p
-                .tools
-                .iter()
-                .map(|descriptor| Registration {
-                    source: Source::Plugin(p.id.clone()),
-                    descriptor: descriptor.clone(),
-                    guidelines: vec![],
-                })
-                .collect();
-            (p.id.clone(), tools)
-        })
-        .collect();
+    let mut byPlugin: BTreeMap<String, Vec<Registration>> = BTreeMap::new();
+    for p in &result.native {
+        let tools = p
+            .tools
+            .iter()
+            .map(|descriptor| Registration {
+                source: Source::Plugin(p.id.clone()),
+                descriptor: descriptor.clone(),
+                guidelines: vec![],
+            })
+            .collect();
+        byPlugin.insert(p.id.clone(), tools);
+    }
+    for p in &result.builtin {
+        let tools = p
+            .tools
+            .iter()
+            .map(|spec| Registration {
+                source: Source::Plugin(p.plugin.id().to_owned()),
+                descriptor: spec.descriptor.clone(),
+                guidelines: spec.guidelines.clone(),
+            })
+            .collect();
+        byPlugin.insert(p.plugin.id().to_owned(), tools);
+    }
+    let mut pending: std::collections::VecDeque<_> = byPlugin.into_iter().collect();
     let mut merged = Vec::new();
     for tool in std::mem::take(&mut result.catalog.tools) {
         let key = match &tool.source {
@@ -77,6 +96,7 @@ impl Discovery {
         let mut result = Discovered {
             catalog,
             native: Vec::new(),
+            builtin: Vec::new(),
             nativeWorkspace: false,
             nativeMedia: false,
         };
@@ -84,6 +104,65 @@ impl Discovery {
             return Ok(result);
         }
         let mut owned = std::collections::BTreeSet::new();
+        if self.plugins.is_some() {
+            for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+                let id = plugin.id();
+                if id == "workspace" {
+                    result.nativeWorkspace = true;
+                }
+                owned.insert(id.to_owned());
+                match crate::builtinTools::isRemoved(&self.roots.data, id) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(message) => {
+                        result.catalog.plugins.insert(id.to_owned(), PluginState::Failed(message));
+                        continue;
+                    }
+                }
+                match crate::builtinTools::isDisabled(&self.roots.data, id) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(message) => {
+                        result.catalog.plugins.insert(id.to_owned(), PluginState::Failed(message));
+                        continue;
+                    }
+                }
+                let merged = crate::builtinTools::mergeRuleDefaults(
+                    &plugin.configRules(),
+                    conf.pointer(&format!("/toolConfigs/{id}")),
+                );
+                match plugin.validateConfig(merged) {
+                    Err(message) => {
+                        result
+                            .catalog
+                            .plugins
+                            .insert(id.to_owned(), PluginState::Failed(message));
+                    }
+                    Ok(validated) => {
+                        let readOnly = id == "workspace"
+                            && validated
+                                .get("readOnly")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                        let configArc = Arc::new(validated);
+                        let specs = plugin.describeTools(&configArc);
+                        result.catalog.plugins.insert(
+                            id.to_owned(),
+                            PluginState::Ready {
+                                prompt: plugin.prompt().to_owned(),
+                                readOnly,
+                                builtin: true,
+                            },
+                        );
+                        result.builtin.push(ReadyBuiltinPlugin {
+                            plugin,
+                            config: configArc,
+                            tools: specs,
+                        });
+                    }
+                }
+            }
+        }
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
                 if item.id == "workspace" {

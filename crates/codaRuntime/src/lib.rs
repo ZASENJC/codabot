@@ -5,6 +5,7 @@
 //! 编排放在这里；C3 适配留在 `codaKernel`，存储、授权代理与进程原语留在 `codaCore`。
 //! 各批次只在自己的子模块内实现，跨模块接口经本文件的 `pub mod` 公开。
 pub mod approval;
+pub mod builtinTools;
 pub mod context;
 pub mod delegation;
 pub mod desktop;

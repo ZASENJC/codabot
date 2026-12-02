@@ -145,6 +145,7 @@ pub struct PluginServices {
     pub native: Option<Arc<NativeServices>>,
     pub extension: Option<Arc<dyn InvocationExtension>>,
     pub lifecycle: Option<Arc<dyn InstanceLifecycle>>,
+    pub profile: String,
 }
 
 impl PluginServices {
@@ -160,6 +161,7 @@ impl PluginServices {
             native: None,
             extension: None,
             lifecycle: None,
+            profile: "default".into(),
         }
     }
 
@@ -167,6 +169,7 @@ impl PluginServices {
     pub fn native(config: NativeServicesConfig) -> Self {
         let routes = Arc::new(super::routes::LoopbackRouteManager::new());
         let native = NativeServices::new(&config, routes.clone());
+        let profile = config.profile.clone();
         let storage = Arc::new(storage::InstanceStorage {
             root: config.dataRoot.join("pluginKv"),
             profile: config.profile,
@@ -176,6 +179,7 @@ impl PluginServices {
         services.native = Some(native.clone());
         services.extension = Some(storage);
         services.lifecycle = Some(native);
+        services.profile = profile;
         services
     }
 

@@ -194,9 +194,80 @@ fn collectInstalledTools(
     canManage: bool,
 ) -> Result<Vec<ListedTool>, Fail> {
     let dataRoot = &control.data;
-    let names = scanInstalledToolNames(dataRoot);
     let mut list = Vec::new();
+    for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+        let name = plugin.id().to_owned();
+        match crate::builtinTools::isRemoved(dataRoot, &name) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(msg) => {
+                list.push(ListedTool {
+                    name: name.clone(),
+                    json: fallbackToolJson(&name, &msg, false, true),
+                    enabled: false,
+                    loadError: msg,
+                    components: Vec::new(),
+                    configComponent: false,
+                    revision: String::new(),
+                });
+                continue;
+            }
+        }
+        let enabledFlag = toolIsDisabled(dataRoot, &name).map(|d| !d).unwrap_or(false);
+        let configRules = plugin.configRules();
+        let saved = savedConfigs.get(&name);
+        let config = if canManage {
+            Value::Object(crate::builtinTools::mergeRuleDefaults(&configRules, saved))
+        } else {
+            json!({})
+        };
+        let components: Vec<String> = plugin
+            .components()
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect();
+        let configComponent = plugin.configComponent();
+        let revision = format!("builtin:{}:{}", plugin.id(), plugin.version());
+        let mut obj = Map::new();
+        obj.insert("schemaVersion".into(), json!(2));
+        obj.insert("apiVersion".into(), json!(2));
+        obj.insert("type".into(), json!("tool"));
+        obj.insert("name".into(), json!(plugin.id()));
+        obj.insert("displayName".into(), json!(plugin.displayName()));
+        obj.insert("description".into(), json!(plugin.description()));
+        obj.insert("version".into(), json!(plugin.version()));
+        obj.insert("author".into(), json!(plugin.author()));
+        obj.insert("repository".into(), json!(plugin.repository()));
+        obj.insert("license".into(), json!(plugin.license()));
+        obj.insert("readme".into(), json!(plugin.readme()));
+        obj.insert("environments".into(), json!(["desktop"]));
+        obj.insert("prompt".into(), json!(plugin.prompt()));
+        obj.insert("components".into(), json!(components));
+        obj.insert("configComponent".into(), json!(configComponent));
+        obj.insert("configRules".into(), Value::Array(configRules));
+        obj.insert("installed".into(), json!(true));
+        obj.insert("enabled".into(), json!(enabledFlag));
+        obj.insert("config".into(), config);
+        obj.insert("revision".into(), json!(revision));
+        obj.insert("loadError".into(), json!(""));
+        obj.insert("builtin".into(), json!(true));
+        obj.insert("optional".into(), json!(false));
+        list.push(ListedTool {
+            name,
+            json: obj,
+            enabled: enabledFlag,
+            loadError: String::new(),
+            components,
+            configComponent,
+            revision,
+        });
+    }
+
+    let names = scanInstalledToolNames(dataRoot);
     for name in names {
+        if crate::builtinTools::BuiltinToolRegistry::contains(&name) {
+            continue;
+        }
         let enabledFlag = toolIsDisabled(dataRoot, &name).map(|d| !d).unwrap_or(false);
         let resolved = match resolveInstalledToolBytes(control, &name) {
             Ok(Some(item)) => item,
@@ -451,7 +522,8 @@ pub(super) async fn handleRenderers(control: &Control) -> Result<Out, Fail> {
     let renderers: Vec<Value> = collectInstalledTools(control, &empty, false)?
         .into_iter()
         .filter(|tool| {
-            tool.enabled
+            !crate::builtinTools::BuiltinToolRegistry::contains(&tool.name)
+                && tool.enabled
                 && tool.loadError.is_empty()
                 && (!tool.components.is_empty() || tool.configComponent)
                 && !tool.revision.is_empty()
@@ -588,12 +660,21 @@ pub(super) async fn handleAction(
         }
     }
 
-    let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
-        return Err(notFound("工具不存在"));
-    };
-    let toolBytes = match kind {
-        ToolSourceKind::V2(bytes) => bytes,
-        ToolSourceKind::V1(_) => return Err(badRequest(v1RetiredHint)),
+    let revBytes = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(&name) {
+        if crate::builtinTools::isRemoved(&control.data, &name)
+            .map_err(|msg| fail(StatusCode::CONFLICT, msg))?
+        {
+            return Err(notFound("工具不存在"));
+        }
+        format!("builtin:{}:{}", plugin.id(), plugin.version()).into_bytes()
+    } else {
+        let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
+            return Err(notFound("工具不存在"));
+        };
+        match kind {
+            ToolSourceKind::V2(bytes) => bytes,
+            ToolSourceKind::V1(_) => return Err(badRequest(v1RetiredHint)),
+        }
     };
 
     let settingsMap = control
@@ -606,7 +687,7 @@ pub(super) async fn handleAction(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let mut revHasher = Sha256::new();
-    revHasher.update(&toolBytes);
+    revHasher.update(&revBytes);
     revHasher.update(b":");
     revHasher.update(serde_json::to_vec(&configSlice).unwrap_or_default());
     let configRevision = format!("{:x}", revHasher.finalize());
@@ -725,11 +806,19 @@ async fn saveBackground(
     rawConfig: &Map<String, Value>,
 ) -> Result<Out, Fail> {
     let runtime = pluginRuntime(control)?;
-    let Some((kind, _)) = resolveInstalledToolBytes(control, name)? else {
-        return Err(notFound("工具不存在"));
-    };
-    if matches!(kind, ToolSourceKind::V1(_)) {
-        return Err(badRequest(v1RetiredHint));
+    if crate::builtinTools::BuiltinToolRegistry::contains(name) {
+        if crate::builtinTools::isRemoved(&control.data, name)
+            .map_err(|msg| fail(StatusCode::CONFLICT, msg))?
+        {
+            return Err(notFound("工具不存在"));
+        }
+    } else {
+        let Some((kind, _)) = resolveInstalledToolBytes(control, name)? else {
+            return Err(notFound("工具不存在"));
+        };
+        if matches!(kind, ToolSourceKind::V1(_)) {
+            return Err(badRequest(v1RetiredHint));
+        }
     }
     let mut input = rawConfig.clone();
     let mut newSecret = String::new();
@@ -879,12 +968,18 @@ pub(super) async fn handleInstall(
         return Err(badRequest("请选择内置工具名称、本地文件或填写远端地址（三者互斥）"));
     }
 
-    if name.is_some() {
-        // ACT: 当前 optionalBundledTools 为空，保留错误语义与旧 installBundledTool 一致。
-        return Err(badRequest("仅支持安装插件列表中提供的内置可选工具"));
-    }
-
-    let data = if let Some(remoteUrl) = url {
+    let data = if let Some(builtinName) = name {
+        if crate::builtinTools::BuiltinToolRegistry::get(builtinName).is_some() {
+            let outcome =
+                installer::reinstallBuiltinTool(&control.data, builtinName, caller.agentOperation)
+                    .await
+                    .map_err(mapInstallerError)?;
+            unloadBackgroundAfterInstall(control, &outcome).await?;
+            outcomeToJson(outcome)
+        } else {
+            return Err(badRequest("仅支持安装插件列表中提供的内置可选工具"));
+        }
+    } else if let Some(remoteUrl) = url {
         installRemote(control, remoteUrl, fileName, force, caller.agentOperation).await?
     } else {
         let fname = fileName.unwrap();
@@ -958,12 +1053,21 @@ pub(super) async fn handleSave(
 
     let runtime = pluginRuntime(control)?;
 
-    let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
-        return Err(notFound("工具不存在"));
-    };
-    let toolBytes = match kind {
-        ToolSourceKind::V2(bytes) => bytes,
-        ToolSourceKind::V1(_) => return Err(badRequest(v1RetiredHint)),
+    let revBytes = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(&name) {
+        if crate::builtinTools::isRemoved(&control.data, &name)
+            .map_err(|msg| fail(StatusCode::CONFLICT, msg))?
+        {
+            return Err(notFound("工具不存在"));
+        }
+        format!("builtin:{}:{}", plugin.id(), plugin.version()).into_bytes()
+    } else {
+        let Some((kind, _)) = resolveInstalledToolBytes(control, &name)? else {
+            return Err(notFound("工具不存在"));
+        };
+        match kind {
+            ToolSourceKind::V2(bytes) => bytes,
+            ToolSourceKind::V1(_) => return Err(badRequest(v1RetiredHint)),
+        }
     };
 
     let settingsMap = control
@@ -1035,7 +1139,7 @@ pub(super) async fn handleSave(
             .map(Value::Object)
             .unwrap_or_else(|_| json!({}));
         let mut revHasher = Sha256::new();
-        revHasher.update(&toolBytes);
+        revHasher.update(&revBytes);
         revHasher.update(b":");
         revHasher.update(serde_json::to_vec(&parsed).unwrap_or_default());
         let configRevision = format!("{:x}", revHasher.finalize());
@@ -1092,6 +1196,7 @@ pub(super) async fn handleSetEnabled(
 
     // 旧 v1 插件拒绝启用（桌面已停用 v1）。
     if *enabled
+        && !crate::builtinTools::BuiltinToolRegistry::contains(&name)
         && let Some((ToolSourceKind::V1(_), _)) = resolveInstalledToolBytes(control, &name)?
     {
         return Err(badRequest(v1RetiredHint));

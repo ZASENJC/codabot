@@ -534,9 +534,23 @@ fn removeGroupThreadsSync(home: &Path, file: &str) -> Result<(), TurnError> {
     Ok(())
 }
 
-/// 禁用 `fishPet` 工具插件：桌面优先检查 `toolsV2/fishPet.tool.js` 并写 `toolsV2/fishPet.disabled`，
-/// 旧 `tools/fishPet.tool.js` 存在时兼容补写旧标记。
+/// 禁用 `fishPet` 工具插件：原生注册时直接写 `tools/fishPet.disabled`，
+/// 否则桌面优先检查 `toolsV2/fishPet.tool.js` 并写 `toolsV2/fishPet.disabled`。
 fn disableFishPetMarker(dataDir: &Path) {
+    if crate::builtinTools::BuiltinToolRegistry::contains("fishPet") {
+        if matches!(crate::builtinTools::isRemoved(dataDir, "fishPet"), Ok(false)) {
+            let dir = dataDir.join("tools");
+            let _ = fs::create_dir_all(&dir);
+            let marker = dir.join("fishPet.disabled");
+            if !marker.exists() {
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&marker);
+            }
+        }
+        return;
+    }
     for folder in ["toolsV2", "tools"] {
         let dir = dataDir.join(folder);
         let toolFile = dir.join("fishPet.tool.js");
