@@ -7,9 +7,9 @@
 | 产品 | 定位 | 现状 |
 | --- | --- | --- |
 | **Coda Bot** | 全平台个人 Agent，本仓库的主应用。本体 Coda 在自己的工作区里直接回答问题、动手做事；遇到消耗算力、改动全局技能或素材库、操作浏览器等重要操作时，先弹出授权卡，由你确认后才执行。 | 桌面、Android 与线上 Web（Coda Cloud 与跨端接力入口） |
-| **Coda for Work** | 工作台画布、工作管理与 workspace。用画布节点串起文本、图片、视频和音频生成；工作台里的 Agent 可联网搜索、读取网页、操作浏览器、处理本地文件，并用 FFmpeg 做本地媒体处理。 | 仅桌面：以模块提供，在「设置 → 模块」下载、关闭或删除，已退出线上 Web（源码完成，待生产发布）；独立桌面 App 构建档与 `coda-work` 已落地（待首次对外发布） |
-| **Coda Harness** | 面向专业开发者的编程 Agent，同时照顾 vibe coding 用户；另有终端 CLI 形态 | 已独立拆包（`@coda/harness`），可在「设置 → 模块」下载、关闭或删除，并已移除 DSH 兼容；CLI 分发与 `@codabot/cli` 包构建已接入统一发布链路；独立桌面 App 构建档与 `coda-harness` 已落地（待首次对外发布） |
-| **Coda for Science** | 面向科研工作者：异构多模型圆桌讨论、本地知识库、文献入库与论文独立工作区 | 已完成立项设计（S0），待开发 |
+| **Coda for Work** | 工作台画布、工作管理与 workspace。用画布节点串起文本、图片、视频和音频生成；工作台里的 Agent 可联网搜索、读取网页、操作浏览器、处理本地文件，并用 FFmpeg 做本地媒体处理。 | 仅桌面：以模块提供，在「设置 → 模块」下载、关闭或删除，已退出线上 Web（已上线生产）；独立桌面 App 待单独立项开发（共用构建档与 `coda-work` 底座已就绪） |
+| **Coda Harness** | 面向专业开发者的编程 Agent，同时照顾 vibe coding 用户；另有终端 CLI 形态 | 已独立拆包（`@coda/harness`），可在「设置 → 模块」下载、关闭或删除，并已移除 DSH 兼容；CLI 分发与 `@codabot/cli` 包构建已接入统一发布链路（首次发布 npm 暂缓）；独立桌面 App 待单独立项开发（共用构建档与 `coda-harness` 底座已就绪） |
+| **Coda for Science** | 面向科研工作者：异构多模型圆桌讨论、本地知识库、文献入库与论文独立工作区 | 已完成立项设计（S0）与首期 MVP（S1）：`@coda/science` 模块包、`coda-science` 原生后端与独立桌面 App 已落地 |
 
 除 Coda Bot 外，各产品只做桌面版，既可以作为模块装进 Coda Bot，也将提供独立桌面 App。在 Coda Bot 里，Coda 与已装模块之间来回切换，不会中断另一边正在进行的工作。所有产品共用自研 Agent 内核 codacli。产品划分、安装形态与路线见 [`docs/productFamily.md`](./docs/productFamily.md)。
 
@@ -43,7 +43,7 @@ bun run dev:plugins   # 首次或修改插件后执行
 bun run dev           # 打开 Tauri 开发窗口，Vite 提供热更新
 ```
 
-`dev:server` 和 `dev:desktop` 与 `dev` 使用同一入口，从源码启动单个 Rust 宿主（桌面不再运行 Bun；Bun 仍用于构建脚本，以及 Android 的本机服务）。类型检查用 `bun run typecheck`。`bun run build` 与 `bun run build:desktop` 组装当前平台的 Tauri 应用（macOS 同时生成 DMG）。`bun run package` 与 `bun run package:desktop` 经桌面包的 `scripts/release.ts --packageOnly` 生成本机安装包。旧 Electrobun 用户请手动安装 Tauri 版。
+`dev:server` 和 `dev:desktop` 与 `dev` 使用同一入口，从源码启动单个 Rust 宿主（客户端桌面与 Android 均不再打包或运行 Bun；Bun 仅用于构建脚本与云端服务端）。类型检查用 `bun run typecheck`。`bun run build` 与 `bun run build:desktop` 组装当前平台的 Tauri 应用（macOS 同时生成 DMG）。`bun run package` 与 `bun run package:desktop` 经桌面包的 `scripts/release.ts --packageOnly` 生成本机安装包。旧 Electrobun 用户请手动安装 Tauri 版。
 
 - [文档目录](./docs/readme.md)：架构、身份与计费、Bot 本体、各应用与包的说明。
 - [开发者规则与架构白皮书](./docs/developerWhitepaper.md)：客户端 Rust 宿主模块、跨语言契约与插件体系唯一技术规范。
