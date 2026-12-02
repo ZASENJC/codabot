@@ -9,22 +9,28 @@ use crate::{
     desktop::DesktopHost,
     dispatch::NativeDispatch,
     history::HistoryDirectory,
-    plugins::{PluginRuntime, currentAccountScope, openPluginKv},
+    plugins::{PluginRuntime, currentAccountScope, openPluginKv, services::outbound},
     routes::SettingsStore,
 };
 use axum::body::to_bytes;
-use coda_contracts::{HostFailure, HostId};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use coda_contracts::{HostFailure, HostId, HostServiceInput, HostServiceInputService};
 use coda_core::{
     credentials::{CredentialHandle, PluginHttpMethod, SocketAuthExchange, Vault},
     desktopAccount::DesktopAccountAuthority,
     lease::Leases,
     storage::{FileKind, ScopedFiles, WriteMode},
 };
+use coda_host::ServiceContext;
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
+use ring::{
+    aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
+    rand::{SecureRandom, SystemRandom},
+};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -65,6 +71,7 @@ struct QqMeta {
 
 #[derive(Clone, Debug, Default)]
 struct QqRuntimeConfig {
+    authMode: String,
     appId: String,
     sandbox: bool,
     ownerOpenid: String,
@@ -93,7 +100,19 @@ struct ConnectionStatus {
     phase: String,
     appId: String,
     sandbox: bool,
+    selfId: Option<String>,
+    selfNickname: Option<String>,
     lastError: Option<String>,
+}
+
+struct QrBindSession {
+    taskId: String,
+    key: Zeroizing<[u8; 32]>,
+    authUrl: String,
+    qrDataUrl: String,
+    createdAtMs: u64,
+    expired: bool,
+    cancel: CancellationToken,
 }
 
 struct RunningGateway {
@@ -115,6 +134,8 @@ pub(crate) struct QqOfficialBackground {
     isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     status: Mutex<ConnectionStatus>,
     gateway: tokio::sync::Mutex<Option<RunningGateway>>,
+    qrSession: tokio::sync::Mutex<Option<QrBindSession>>,
+    qrPollLock: tokio::sync::Mutex<()>,
 }
 
 fn isAllowedQqGatewayHost(host: &str) -> bool {
@@ -217,6 +238,351 @@ fn readLegacyCredentialsFile(dir: &Path) -> Option<LegacyQqCredentials> {
     Some(parsed)
 }
 
+fn encodeUriComponent(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(*byte as char),
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn renderQrSvgDataUrl(text: &str) -> Result<String, HostFailure> {
+    const ecCodewordsL: [usize; 11] = [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18];
+    const numBlocksL: [usize; 11] = [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4];
+    const totalCodewords: [usize; 11] = [0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346];
+    const alignmentPositions: [&[usize]; 11] = [
+        &[],
+        &[],
+        &[6, 18],
+        &[6, 22],
+        &[6, 26],
+        &[6, 30],
+        &[6, 34],
+        &[6, 22, 38],
+        &[6, 24, 42],
+        &[6, 26, 46],
+        &[6, 28, 50],
+    ];
+    const formatCoords: [(usize, usize); 15] = [
+        (8, 0),
+        (8, 1),
+        (8, 2),
+        (8, 3),
+        (8, 4),
+        (8, 5),
+        (8, 7),
+        (8, 8),
+        (7, 8),
+        (5, 8),
+        (4, 8),
+        (3, 8),
+        (2, 8),
+        (1, 8),
+        (0, 8),
+    ];
+    let mut gfExp = [0u8; 512];
+    let mut gfLog = [0u8; 256];
+    let mut gfVal = 1u16;
+    for (i, slot) in gfExp.iter_mut().enumerate().take(255) {
+        *slot = gfVal as u8;
+        gfLog[gfVal as usize] = i as u8;
+        gfVal = (gfVal << 1) ^ if (gfVal & 0x80) != 0 { 0x11d } else { 0 };
+    }
+    for i in 255..512 {
+        gfExp[i] = gfExp[i - 255];
+    }
+    let gfMul = |a: u8, b: u8| -> u8 {
+        if a == 0 || b == 0 {
+            0
+        } else {
+            gfExp[usize::from(gfLog[usize::from(a)]) + usize::from(gfLog[usize::from(b)])]
+        }
+    };
+
+    let data = text.as_bytes();
+    let mut version = 1usize;
+    while version <= 10 {
+        let dataCap = totalCodewords[version] - ecCodewordsL[version] * numBlocksL[version];
+        let lenBits = if version <= 9 { 8 } else { 16 };
+        if 4 + lenBits + data.len() * 8 <= dataCap * 8 {
+            break;
+        }
+        version += 1;
+    }
+    if version > 10 {
+        return Err(fail(500, "INTERNAL", "二维码内容超出最大容量限制"));
+    }
+    let numBlocks = numBlocksL[version];
+    let ecPerBlock = ecCodewordsL[version];
+    let totalCw = totalCodewords[version];
+    let totalDataCw = totalCw - ecPerBlock * numBlocks;
+
+    let mut bits = Vec::with_capacity(totalDataCw * 8);
+    let pushBits = |buf: &mut Vec<u8>, val: usize, len: usize| {
+        for i in (0..len).rev() {
+            buf.push(((val >> i) & 1) as u8);
+        }
+    };
+    pushBits(&mut bits, 0b0100, 4);
+    let sliceLen = data.len().min(totalDataCw.saturating_sub(2));
+    pushBits(&mut bits, sliceLen, if version <= 9 { 8 } else { 16 });
+    for &byte in &data[..sliceLen] {
+        pushBits(&mut bits, usize::from(byte), 8);
+    }
+    let remTerm = (totalDataCw * 8).saturating_sub(bits.len()).min(4);
+    pushBits(&mut bits, 0, remTerm);
+    while !bits.len().is_multiple_of(8) {
+        bits.push(0);
+    }
+    let mut codewords = Vec::with_capacity(totalDataCw);
+    for chunk in bits.chunks(8) {
+        let mut byte = 0u8;
+        for &bit in chunk {
+            byte = (byte << 1) | bit;
+        }
+        codewords.push(byte);
+    }
+    let mut padByte = 0xecu8;
+    while codewords.len() < totalDataCw {
+        codewords.push(padByte);
+        padByte ^= 0xec ^ 0x11;
+    }
+
+    let mut generator = vec![1u8];
+    for &gf in gfExp.iter().take(ecPerBlock) {
+        let mut next = vec![0u8; generator.len() + 1];
+        for (j, &g) in generator.iter().enumerate() {
+            next[j] ^= g;
+            next[j + 1] ^= gfMul(g, gf);
+        }
+        generator = next;
+    }
+
+    let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(numBlocks);
+    let mut ecBlocks: Vec<Vec<u8>> = Vec::with_capacity(numBlocks);
+    let shortLen = totalDataCw / numBlocks;
+    let numShort = numBlocks - (totalDataCw % numBlocks);
+    let mut offset = 0usize;
+    for b in 0..numBlocks {
+        let len = shortLen + if b < numShort { 0 } else { 1 };
+        let block = codewords[offset..offset + len].to_vec();
+        offset += len;
+        let mut rem = vec![0u8; ecPerBlock];
+        for &cw in &block {
+            let factor = cw ^ rem[0];
+            rem.copy_within(1.., 0);
+            rem[ecPerBlock - 1] = 0;
+            for j in 0..ecPerBlock {
+                rem[j] ^= gfMul(generator[j + 1], factor);
+            }
+        }
+        blocks.push(block);
+        ecBlocks.push(rem);
+    }
+
+    let mut finalCw = Vec::with_capacity(totalCw);
+    for i in 0..=shortLen {
+        for block in &blocks {
+            if i < block.len() {
+                finalCw.push(block[i]);
+            }
+        }
+    }
+    for i in 0..ecPerBlock {
+        for ecBlock in &ecBlocks {
+            finalCw.push(ecBlock[i]);
+        }
+    }
+
+    let matrixSize = version * 4 + 17;
+    let mut grid = vec![vec![0u8; matrixSize]; matrixSize];
+    let mut isFunction = vec![vec![0u8; matrixSize]; matrixSize];
+    let setModule = |grid: &mut [Vec<u8>], isFunc: &mut [Vec<u8>], r: usize, c: usize, val: bool| {
+        grid[r][c] = u8::from(val);
+        isFunc[r][c] = 1;
+    };
+    let drawFinder = |grid: &mut [Vec<u8>], isFunc: &mut [Vec<u8>], r: isize, c: isize| {
+        for dy in -1isize..=7 {
+            for dx in -1isize..=7 {
+                let y = r + dy;
+                let x = c + dx;
+                if y >= 0 && (y as usize) < matrixSize && x >= 0 && (x as usize) < matrixSize {
+                    let inOuter = (0..=6).contains(&dy)
+                        && (0..=6).contains(&dx)
+                        && (dy == 0 || dy == 6 || dx == 0 || dx == 6);
+                    let inInner = (2..=4).contains(&dy) && (2..=4).contains(&dx);
+                    setModule(grid, isFunc, y as usize, x as usize, inOuter || inInner);
+                }
+            }
+        }
+    };
+    drawFinder(&mut grid, &mut isFunction, 0, 0);
+    drawFinder(&mut grid, &mut isFunction, 0, (matrixSize - 7) as isize);
+    drawFinder(&mut grid, &mut isFunction, (matrixSize - 7) as isize, 0);
+    for i in 8..(matrixSize - 8) {
+        setModule(&mut grid, &mut isFunction, 6, i, i.is_multiple_of(2));
+        setModule(&mut grid, &mut isFunction, i, 6, i.is_multiple_of(2));
+    }
+    for &r in alignmentPositions[version] {
+        for &c in alignmentPositions[version] {
+            if (r == 6 && c == 6)
+                || (r == 6 && c == matrixSize - 7)
+                || (r == matrixSize - 7 && c == 6)
+            {
+                continue;
+            }
+            for dy in -2isize..=2 {
+                for dx in -2isize..=2 {
+                    setModule(
+                        &mut grid,
+                        &mut isFunction,
+                        (r as isize + dy) as usize,
+                        (c as isize + dx) as usize,
+                        dy.abs().max(dx.abs()) != 1,
+                    );
+                }
+            }
+        }
+    }
+    for (i, row) in isFunction.iter_mut().enumerate().take(9) {
+        if i != 6 {
+            row[8] = 1;
+        }
+    }
+    for (i, cell) in isFunction[8].iter_mut().enumerate().take(9) {
+        if i != 6 {
+            *cell = 1;
+        }
+    }
+    for i in 0..8 {
+        isFunction[8][matrixSize - 1 - i] = 1;
+        isFunction[matrixSize - 1 - i][8] = 1;
+    }
+    setModule(&mut grid, &mut isFunction, matrixSize - 8, 8, true);
+    if version >= 7 {
+        let mut rem = version;
+        for _ in 0..12 {
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1f25);
+        }
+        let vBits = (version << 12) | rem;
+        for i in 0..18 {
+            let bit = ((vBits >> i) & 1) != 0;
+            let a = matrixSize - 11 + (i % 3);
+            let b = i / 3;
+            setModule(&mut grid, &mut isFunction, a, b, bit);
+            setModule(&mut grid, &mut isFunction, b, a, bit);
+        }
+    }
+
+    let mut bitIdx = 0usize;
+    let mut right = (matrixSize - 1) as isize;
+    while right >= 1 {
+        if right == 6 {
+            right = 5;
+        }
+        for vert in 0..matrixSize {
+            for j in 0..2 {
+                let c = (right - j as isize) as usize;
+                let upward = ((right + 1) & 2) == 0;
+                let r = if upward { matrixSize - 1 - vert } else { vert };
+                if isFunction[r][c] == 0 {
+                    let bit = if bitIdx < finalCw.len() * 8 {
+                        (finalCw[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1
+                    } else {
+                        0
+                    };
+                    bitIdx += 1;
+                    grid[r][c] = bit ^ u8::from((r + c).is_multiple_of(2));
+                }
+            }
+        }
+        right -= 2;
+    }
+
+    let dataBits = 0b01000usize;
+    let mut rem = dataBits;
+    for _ in 0..10 {
+        rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+    }
+    let fmt = ((dataBits << 10) | rem) ^ 0x5412;
+    for (i, &(r, c)) in formatCoords.iter().enumerate() {
+        let bit = ((fmt >> i) & 1) as u8;
+        grid[r][c] = bit;
+        if i < 8 {
+            grid[8][matrixSize - 1 - i] = bit;
+        } else {
+            grid[matrixSize - 15 + i][8] = bit;
+        }
+    }
+
+    let pad = 2usize;
+    let viewSize = matrixSize + pad * 2;
+    let mut d = String::new();
+    for (r, row) in grid.iter().enumerate() {
+        let mut c = 0usize;
+        while c < row.len() {
+            if row[c] == 0 {
+                c += 1;
+                continue;
+            }
+            let mut len = 1usize;
+            while c + len < row.len() && row[c + len] != 0 {
+                len += 1;
+            }
+            use std::fmt::Write as _;
+            let _ = write!(d, "M{},{}h{}v1h-{}z", c + pad, r + pad, len, len);
+            c += len;
+        }
+    }
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {viewSize} {viewSize}\" width=\"200\" height=\"200\"><rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\"/><path d=\"{d}\" fill=\"#18181B\"/></svg>"
+    );
+    Ok(format!("data:image/svg+xml;utf8,{}", encodeUriComponent(&svg)))
+}
+
+fn decryptQrBindSecret(encryptedBase64: &str, key: &[u8; 32]) -> Result<Zeroizing<String>, HostFailure> {
+    let payload = STANDARD
+        .decode(encryptedBase64.trim())
+        .map_err(|_| fail(502, "UPSTREAM_ERROR", "授权返回的加密密钥格式无效"))?;
+    if payload.len() < 29 {
+        return Err(fail(502, "UPSTREAM_ERROR", "授权返回的加密密钥长度无效"));
+    }
+    let unbound = UnboundKey::new(&AES_256_GCM, key)
+        .map_err(|_| fail(500, "INTERNAL", "QQ 扫码解密密钥无效"))?;
+    let aead = LessSafeKey::new(unbound);
+    let mut nonceBytes = [0u8; 12];
+    nonceBytes.copy_from_slice(&payload[..12]);
+    let mut buf = payload[12..].to_vec();
+    let plaintext = aead
+        .open_in_place(Nonce::assume_unique_for_key(nonceBytes), Aad::empty(), &mut buf)
+        .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 扫码授权密钥解密失败"))?;
+    let secret = std::str::from_utf8(plaintext)
+        .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 扫码授权密钥编码无效"))?
+        .trim()
+        .to_owned();
+    if secret.is_empty() {
+        return Err(fail(502, "UPSTREAM_ERROR", "QQ 扫码未返回有效的机器人密钥"));
+    }
+    Ok(Zeroizing::new(secret))
+}
+
 impl QqOfficialBackground {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -240,12 +606,16 @@ impl QqOfficialBackground {
             isLocal,
             status: Mutex::new(ConnectionStatus {
                 connected: false,
-                phase: "disconnected".into(),
+                phase: "idle".into(),
                 appId: String::new(),
                 sandbox: false,
+                selfId: None,
+                selfNickname: None,
                 lastError: None,
             }),
             gateway: tokio::sync::Mutex::new(None),
+            qrSession: tokio::sync::Mutex::new(None),
+            qrPollLock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -261,7 +631,12 @@ impl QqOfficialBackground {
 
     fn readConfig(&self) -> QqRuntimeConfig {
         let Ok(root) = self.settings.read() else {
-            return QqRuntimeConfig::default();
+            return QqRuntimeConfig {
+                authMode: "qr".into(),
+                autoReplyProbability: 100,
+                redactSecrets: true,
+                ..Default::default()
+            };
         };
         let Some(cfg) = root
             .get("toolConfigs")
@@ -269,7 +644,12 @@ impl QqOfficialBackground {
             .and_then(|c| c.get("qqOfficial"))
             .and_then(Value::as_object)
         else {
-            return QqRuntimeConfig::default();
+            return QqRuntimeConfig {
+                authMode: "qr".into(),
+                autoReplyProbability: 100,
+                redactSecrets: true,
+                ..Default::default()
+            };
         };
         let getStr = |k: &str| {
             cfg.get(k)
@@ -278,7 +658,12 @@ impl QqOfficialBackground {
                 .unwrap_or_default()
                 .to_owned()
         };
+        let authMode = match cfg.get("authMode").and_then(Value::as_str) {
+            Some("credentials") => "credentials".to_owned(),
+            _ => "qr".to_owned(),
+        };
         QqRuntimeConfig {
+            authMode,
             appId: getStr("appId"),
             sandbox: cfg.get("sandbox").and_then(Value::as_bool).unwrap_or(false),
             ownerOpenid: getStr("ownerOpenid"),
@@ -390,12 +775,15 @@ impl QqOfficialBackground {
         ) else {
             return;
         };
+        let st = self.status.lock().clone();
         let payload = json!({
             "appId": meta.appId,
             "sandbox": meta.sandbox,
             "accountHandle": meta.accessHandle.as_deref().unwrap_or(""),
             "connected": connected,
             "phase": phase,
+            "selfId": st.selfId,
+            "selfNickname": st.selfNickname,
             "updatedAt": nowMs(),
         });
         let _ = kv.setValue("qqOfficial.state", payload).await;
@@ -592,7 +980,7 @@ impl QqOfficialBackground {
         })
         .await
         .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "QQ 凭据保存任务中断"))??;
-        self.syncKvState(&meta, false, "disconnected", scopeForKv.as_deref())
+        self.syncKvState(&meta, false, "idle", scopeForKv.as_deref())
             .await;
         Ok(meta)
     }
@@ -776,6 +1164,9 @@ impl QqOfficialBackground {
     }
 
     pub(crate) async fn stop(&self) {
+        if let Some(qr) = self.qrSession.lock().await.take() {
+            qr.cancel.cancel();
+        }
         let running = self.gateway.lock().await.take();
         if let Some(gw) = running {
             gw.cancel.cancel();
@@ -783,7 +1174,611 @@ impl QqOfficialBackground {
         }
         let mut st = self.status.lock();
         st.connected = false;
-        st.phase = "disconnected".into();
+        st.phase = "idle".into();
+    }
+
+    async fn stopGatewayOnly(&self) {
+        let running = self.gateway.lock().await.take();
+        if let Some(gw) = running {
+            gw.cancel.cancel();
+            let _ = gw.task.await;
+        }
+        let mut st = self.status.lock();
+        st.connected = false;
+        st.phase = "idle".into();
+    }
+
+    fn buildStatusPayload(
+        &self,
+        cfg: &QqRuntimeConfig,
+        meta: Option<&QqMeta>,
+        qrExtra: Option<(&str, &str, &str, Option<&str>)>,
+    ) -> Value {
+        let st = self.status.lock().clone();
+        let effectiveAppId = if !st.appId.is_empty() {
+            st.appId.clone()
+        } else if !cfg.appId.is_empty() {
+            cfg.appId.clone()
+        } else {
+            meta.map(|m| m.appId.clone()).unwrap_or_default()
+        };
+        let hasSecret = meta.is_some_and(|m| !m.secretHandle.is_empty());
+        let effectiveOwner = if !cfg.ownerOpenid.is_empty() {
+            cfg.ownerOpenid.clone()
+        } else {
+            meta.map(|m| m.ownerOpenid.clone()).unwrap_or_default()
+        };
+        let boundCredentials = (!effectiveAppId.is_empty() || hasSecret).then(|| {
+            let mut obj = json!({
+                "appId": effectiveAppId,
+                "hasSecret": hasSecret,
+            });
+            if !effectiveOwner.is_empty() {
+                obj["ownerOpenid"] = json!(effectiveOwner);
+            }
+            obj
+        });
+        let account = st.selfId.as_ref().map(|id| {
+            json!({
+                "id": id,
+                "nickname": st.selfNickname.as_deref().unwrap_or("QQ官方机器人"),
+            })
+        });
+        if let Some((phase, qrDataUrl, authUrl, msg)) = qrExtra {
+            let mut out = json!({
+                "authMode": "qr",
+                "phase": phase,
+                "connected": false,
+                "appId": effectiveAppId,
+                "sandbox": cfg.sandbox,
+                "boundCredentials": boundCredentials,
+                "account": account,
+            });
+            if !qrDataUrl.is_empty() {
+                out["qrDataUrl"] = json!(qrDataUrl);
+            }
+            if !authUrl.is_empty() {
+                out["authUrl"] = json!(authUrl);
+            }
+            if let Some(m) = msg {
+                out["message"] = json!(m);
+            }
+            return out;
+        }
+        let phase = if st.connected {
+            "ready"
+        } else if st.phase == "connecting" {
+            "connecting"
+        } else if st.lastError.is_some() && meta.is_some() && !st.phase.eq_ignore_ascii_case("idle") {
+            "error"
+        } else {
+            "idle"
+        };
+        let mut out = json!({
+            "authMode": cfg.authMode,
+            "phase": phase,
+            "connected": st.connected,
+            "appId": effectiveAppId,
+            "sandbox": if !st.appId.is_empty() { st.sandbox } else { cfg.sandbox },
+            "lastError": st.lastError,
+            "boundCredentials": boundCredentials,
+            "account": account,
+        });
+        if let Some(err) = st.lastError.as_deref()
+            && !st.connected
+        {
+            out["message"] = json!(err);
+        }
+        out
+    }
+
+    pub(crate) fn statusSnapshot(&self) -> Value {
+        let cfg = self.readConfig();
+        let meta = self.readMeta();
+        self.buildStatusPayload(&cfg, meta.as_ref(), None)
+    }
+
+    pub(crate) fn botHome(&self) -> Option<PathBuf> {
+        self.desktopHost.ensureBotHome().ok()
+    }
+
+    pub(crate) fn updateConfigFields(
+        &self,
+        patch: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<Map<String, Value>, HostFailure> {
+        let mut updated = Map::new();
+        let res = self.settings.update(|root| {
+            let toolConfigs = root
+                .entry("toolConfigs".to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !toolConfigs.is_object() {
+                *toolConfigs = Value::Object(Map::new());
+            }
+            if let Some(configsObj) = toolConfigs.as_object_mut() {
+                let entry = configsObj
+                    .entry("qqOfficial".to_owned())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !entry.is_object() {
+                    *entry = Value::Object(Map::new());
+                }
+                if let Some(qqObj) = entry.as_object_mut() {
+                    patch(qqObj);
+                    qqObj.insert("appSecret".into(), Value::String(String::new()));
+                    updated = qqObj.clone();
+                }
+            }
+            Ok(())
+        });
+        res.map_err(|e| fail(i64::from(e.status), "STORAGE_UNAVAILABLE", e.message))?;
+        if let Some(mut meta) = self.readMeta()
+            && let Some(owner) = updated.get("ownerOpenid").and_then(Value::as_str)
+        {
+            meta.ownerOpenid = owner.trim().to_owned();
+            let _ = self.saveMeta(&meta);
+        }
+        Ok(updated)
+    }
+
+    fn saveValidatedSettings(&self, rawConfig: &Map<String, Value>) -> Result<Map<String, Value>, HostFailure> {
+        let mut sanitized = rawConfig.clone();
+        sanitized.insert("appSecret".into(), Value::String(String::new()));
+        let validated = if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get("qqOfficial") {
+            let merged = crate::builtinTools::mergeRuleDefaults(
+                &plugin.configRules(),
+                Some(&Value::Object(sanitized)),
+            );
+            plugin
+                .validateConfig(merged)
+                .map_err(|msg| fail(400, "INVALID_INPUT", msg))?
+        } else {
+            sanitized
+        };
+        let toSave = validated.clone();
+        self.updateConfigFields(|qqObj| {
+            *qqObj = toSave;
+        })
+    }
+
+    async fn waitForGatewayReady(&self, maxWait: Duration) {
+        let deadline = tokio::time::Instant::now() + maxWait;
+        loop {
+            {
+                let st = self.status.lock();
+                if st.connected || st.lastError.is_some() || st.phase == "idle" {
+                    break;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn startQrSession(
+        self: &Arc<Self>,
+        rawConfig: Option<&Map<String, Value>>,
+        notifyOwner: bool,
+        accountScope: Option<String>,
+    ) -> Result<Value, HostFailure> {
+        if let Some(cfgObj) = rawConfig {
+            let mut next = cfgObj.clone();
+            next.insert("authMode".into(), json!("qr"));
+            self.saveValidatedSettings(&next)?;
+        }
+        self.stopGatewayOnly().await;
+        if let Some(mut meta) = self.readMeta() {
+            meta.explicitlyStopped = true;
+            let _ = self.saveMeta(&meta);
+        }
+        if let Some(oldQr) = self.qrSession.lock().await.take() {
+            oldQr.cancel.cancel();
+        }
+
+        let mut keyBytes = Zeroizing::new([0u8; 32]);
+        SystemRandom::new()
+            .fill(&mut *keyBytes)
+            .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "无法生成 QQ 扫码随机密钥"))?;
+        let keyB64 = Zeroizing::new(STANDARD.encode(*keyBytes));
+
+        let client = outbound::trusted()?;
+        let bodyBytes = serde_json::to_vec(&json!({ "key": *keyB64 }))
+            .map_err(|_| fail(500, "INTERNAL", "无法构造 QQ 扫码请求"))?;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(10),
+            client
+                .post("https://q.qq.com/lite/create_bind_task")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .body(bodyBytes)
+                .send(),
+        )
+        .await
+        .map_err(|_| fail(504, "TIMEOUT", "创建 QQ 官方机器人扫码授权任务超时"))?
+        .map_err(|_| {
+            fail(
+                503,
+                "SERVICE_UNAVAILABLE",
+                "创建 QQ 官方机器人扫码授权任务失败，可改用填写 AppID + AppSecret 连接",
+            )
+        })?;
+        if !resp.status().is_success() {
+            return Err(fail(
+                502,
+                "UPSTREAM_ERROR",
+                format!(
+                    "创建 QQ 官方机器人扫码授权任务失败（HTTP {}），可改用填写 AppID + AppSecret 连接",
+                    resp.status().as_u16()
+                ),
+            ));
+        }
+        let rawBody = outbound::body(resp, 64 * 1024).await?;
+        let parsed: Value = serde_json::from_slice(&rawBody)
+            .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 扫码授权任务响应无效"))?;
+        let retcode = parsed["retcode"].as_i64().unwrap_or(-1);
+        let taskId = parsed["data"]["task_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if retcode != 0 || taskId.is_none() {
+            let detail = parsed["msg"].as_str().unwrap_or("未返回 task_id");
+            return Err(fail(
+                502,
+                "UPSTREAM_ERROR",
+                format!("创建扫码授权任务失败：{detail}，可改用填写 AppID + AppSecret 连接"),
+            ));
+        }
+        let taskId = taskId.unwrap_or_default();
+        let authUrl = format!(
+            "https://q.qq.com/qqbot/openclaw/connect.html?task_id={}&source=coda&_wv=2",
+            encodeUriComponent(&taskId)
+        );
+        let qrDataUrl = renderQrSvgDataUrl(&authUrl)?;
+        let sessionCancel = CancellationToken::new();
+        {
+            let mut slot = self.qrSession.lock().await;
+            *slot = Some(QrBindSession {
+                taskId: taskId.clone(),
+                key: keyBytes,
+                authUrl: authUrl.clone(),
+                qrDataUrl: qrDataUrl.clone(),
+                createdAtMs: nowMs(),
+                expired: false,
+                cancel: sessionCancel.clone(),
+            });
+        }
+        if notifyOwner {
+            let this = self.clone();
+            let scopeForBg = accountScope.clone();
+            tokio::spawn(async move {
+                for _ in 0..155 {
+                    tokio::select! {
+                        _ = sessionCancel.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                    if sessionCancel.is_cancelled() || !this.runtime.isPluginEnabled("qqOfficial") {
+                        break;
+                    }
+                    match this.pollQrOnce(true, scopeForBg.clone()).await {
+                        Ok(Some(statusVal)) => {
+                            let phase = statusVal["phase"].as_str().unwrap_or("");
+                            if phase != "waitingScan" {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) => {}
+                    }
+                }
+            });
+        }
+
+        let cfg = self.readConfig();
+        let meta = self.readMeta();
+        Ok(self.buildStatusPayload(
+            &cfg,
+            meta.as_ref(),
+            Some(("waitingScan", &qrDataUrl, &authUrl, None)),
+        ))
+    }
+
+    async fn pollQrOnce(
+        self: &Arc<Self>,
+        notifyOwner: bool,
+        accountScope: Option<String>,
+    ) -> Result<Option<Value>, HostFailure> {
+        let _pollGuard = self.qrPollLock.lock().await;
+        let snapshot = {
+            let mut slot = self.qrSession.lock().await;
+            let Some(session) = slot.as_mut() else {
+                return Ok(None);
+            };
+            if session.expired || nowMs().saturating_sub(session.createdAtMs) > 5 * 60_000 {
+                session.expired = true;
+                return Ok(Some(self.buildStatusPayload(
+                    &self.readConfig(),
+                    self.readMeta().as_ref(),
+                    Some((
+                        "expired",
+                        &session.qrDataUrl,
+                        &session.authUrl,
+                        Some("二维码已过期，请刷新二维码重新扫描"),
+                    )),
+                )));
+            }
+            (
+                session.taskId.clone(),
+                session.key.clone(),
+                session.authUrl.clone(),
+                session.qrDataUrl.clone(),
+            )
+        };
+        let (taskId, keyBytes, authUrl, qrDataUrl) = snapshot;
+
+        let client = outbound::trusted()?;
+        let reqBytes = serde_json::to_vec(&json!({ "task_id": taskId }))
+            .map_err(|_| fail(500, "INTERNAL", "无法构造 QQ 扫码轮询请求"))?;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(10),
+            client
+                .post("https://q.qq.com/lite/poll_bind_result")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .body(reqBytes)
+                .send(),
+        )
+        .await
+        .map_err(|_| fail(504, "TIMEOUT", "轮询 QQ 扫码授权结果超时"))?
+        .map_err(|_| fail(503, "SERVICE_UNAVAILABLE", "轮询 QQ 扫码授权结果失败"))?;
+        if !resp.status().is_success() {
+            return Err(fail(
+                502,
+                "UPSTREAM_ERROR",
+                format!("轮询 QQ 扫码授权结果失败（HTTP {}）", resp.status().as_u16()),
+            ));
+        }
+        let bodyBytes = outbound::body(resp, 64 * 1024).await?;
+        let parsed: Value = serde_json::from_slice(&bodyBytes)
+            .map_err(|_| fail(502, "UPSTREAM_ERROR", "QQ 扫码轮询响应无效"))?;
+        if parsed["retcode"].as_i64().unwrap_or(-1) != 0 {
+            let msg = parsed["msg"].as_str().unwrap_or("查询扫码状态失败");
+            return Err(fail(502, "UPSTREAM_ERROR", msg.to_owned()));
+        }
+        let status = parsed["data"]["status"].as_i64().unwrap_or(0);
+        if status == 3 {
+            let mut slot = self.qrSession.lock().await;
+            if let Some(session) = slot.as_mut()
+                && session.taskId == taskId
+            {
+                session.expired = true;
+            }
+            let cfg = self.readConfig();
+            let meta = self.readMeta();
+            return Ok(Some(self.buildStatusPayload(
+                &cfg,
+                meta.as_ref(),
+                Some((
+                    "expired",
+                    &qrDataUrl,
+                    &authUrl,
+                    Some("二维码已过期，请刷新二维码重新扫描"),
+                )),
+            )));
+        }
+        if status == 2 {
+            let appId = parsed["data"]["bot_appid"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| fail(502, "UPSTREAM_ERROR", "扫码授权已完成，但未返回机器人 AppID"))?
+                .to_owned();
+            let encrypted = parsed["data"]["bot_encrypt_secret"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| fail(502, "UPSTREAM_ERROR", "扫码授权已完成，但未返回加密密钥"))?;
+            let appSecret = decryptQrBindSecret(encrypted, &keyBytes)?;
+            let scannedOwner = parsed["data"]["user_openid"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+
+            if let Some(taken) = self.qrSession.lock().await.take() {
+                taken.cancel.cancel();
+            }
+            let cfg = self.readConfig();
+            let effectiveOwner = if !cfg.ownerOpenid.is_empty() {
+                cfg.ownerOpenid.clone()
+            } else {
+                scannedOwner
+            };
+            let mut meta = self
+                .bindSecretInVault(
+                    appId.clone(),
+                    appSecret,
+                    cfg.sandbox,
+                    effectiveOwner.clone(),
+                    accountScope.clone(),
+                    true,
+                )
+                .await?;
+            meta.explicitlyStopped = false;
+            self.saveMeta(&meta)?;
+            self.updateConfigFields(|qqObj| {
+                qqObj.insert("authMode".into(), json!("qr"));
+                qqObj.insert("appId".into(), json!(appId));
+                if !effectiveOwner.is_empty() {
+                    qqObj.insert("ownerOpenid".into(), json!(effectiveOwner));
+                }
+            })?;
+            self.startGateway(meta.clone(), accountScope.clone()).await?;
+            if notifyOwner && !effectiveOwner.is_empty() {
+                self.waitForGatewayReady(Duration::from_secs(12)).await;
+                let apiOrigin = apiOriginFor(meta.sandbox);
+                let vault = self.openVault(accountScope.as_deref())?;
+                if let Some(ah) = self
+                    .readMeta()
+                    .and_then(|m| m.accessHandle)
+                    .and_then(|s| CredentialHandle::fromWire(&s).ok())
+                {
+                    let _ = self
+                        .sendQqReply(
+                            &vault,
+                            &ah,
+                            apiOrigin,
+                            "c2c",
+                            &effectiveOwner,
+                            "",
+                            "咕噜噜~ QQ 官方机器人已在当前 Coda 会话完成单会话绑定，主动发送测试成功！",
+                        )
+                        .await;
+                }
+            }
+            let nextCfg = self.readConfig();
+            return Ok(Some(self.buildStatusPayload(&nextCfg, Some(&meta), None)));
+        }
+
+        let cfg = self.readConfig();
+        let meta = self.readMeta();
+        Ok(Some(self.buildStatusPayload(
+            &cfg,
+            meta.as_ref(),
+            Some(("waitingScan", &qrDataUrl, &authUrl, None)),
+        )))
+    }
+
+    pub(crate) async fn startQrFromTool(
+        self: &Arc<Self>,
+        accountScope: Option<String>,
+    ) -> Result<Value, HostFailure> {
+        self.startQrSession(None, true, accountScope).await
+    }
+
+    pub(crate) async fn connectFromTool(
+        self: &Arc<Self>,
+        accountScope: Option<String>,
+        appId: Option<String>,
+        appSecret: Option<String>,
+        ownerOpenid: Option<String>,
+        sandbox: Option<bool>,
+    ) -> Result<Value, HostFailure> {
+        let mut input = Map::new();
+        if let Some(id) = appId {
+            input.insert("appId".into(), Value::String(id));
+        }
+        if let Some(secret) = appSecret {
+            input.insert("appSecret".into(), Value::String(secret));
+        }
+        if let Some(owner) = ownerOpenid {
+            input.insert("ownerOpenid".into(), Value::String(owner));
+        }
+        if let Some(sb) = sandbox {
+            input.insert("sandbox".into(), Value::Bool(sb));
+        }
+        let mut res = self.manage("connect", &input).await?;
+        let st = self.status.lock().clone();
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("selfId".into(), json!(st.selfId));
+            obj.insert("selfNickname".into(), json!(st.selfNickname));
+        }
+        if st.connected {
+            return Ok(res);
+        }
+        if let Some(scope) = accountScope
+            && st.appId.is_empty()
+        {
+            let _ = scope;
+        }
+        Ok(res)
+    }
+
+    pub(crate) async fn apiRequest(
+        &self,
+        accountScope: Option<&str>,
+        method: PluginHttpMethod,
+        endpointPath: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Value), HostFailure> {
+        let mut meta = self
+            .readMeta()
+            .filter(|m| m.accountScope.as_deref() == accountScope && !m.secretHandle.is_empty())
+            .ok_or_else(|| {
+                fail(
+                    400,
+                    "INVALID_INPUT",
+                    "尚未连接 QQ 官方机器人，请先扫码授权或执行 action=\"connect\"",
+                )
+            })?;
+        let apiOrigin = apiOriginFor(meta.sandbox);
+        let url = if endpointPath.starts_with("https://") {
+            endpointPath.to_owned()
+        } else {
+            format!("{apiOrigin}{endpointPath}")
+        };
+        let vault = self.openVault(accountScope)?;
+        let secretHandle = CredentialHandle::fromWire(&meta.secretHandle)
+            .map_err(|_| fail(500, "INTERNAL", "QQ 密钥句柄无效"))?;
+        let mut accessHandle = match meta
+            .accessHandle
+            .as_deref()
+            .and_then(|raw| CredentialHandle::fromWire(raw).ok())
+        {
+            Some(ah) => ah,
+            None => {
+                let (fresh, _) = vault
+                    .exchangeQqAppToken(&secretHandle, &meta.appId, apiOrigin)
+                    .await
+                    .map_err(|e| fail(i64::from(e.status()), e.code(), "获取 QQ 访问令牌失败"))?;
+                meta.accessHandle = Some(fresh.toWire());
+                let _ = self.saveMeta(&meta);
+                fresh
+            }
+        };
+        let mut headers = HashMap::new();
+        headers.insert("accept".to_owned(), "application/json".to_owned());
+        if body.is_some() {
+            headers.insert("content-type".to_owned(), "application/json".to_owned());
+        }
+        let mut res = vault
+            .fetchPlugin(
+                &accessHandle,
+                apiOrigin,
+                &url,
+                method,
+                &headers,
+                body,
+                maxQqResponseBytes,
+            )
+            .await
+            .map_err(|e| fail(i64::from(e.status()), e.code(), "QQ API 请求失败"))?;
+        if res.status == 401 {
+            let oldAccess = accessHandle;
+            let (fresh, _) = vault
+                .exchangeQqAppToken(&secretHandle, &meta.appId, apiOrigin)
+                .await
+                .map_err(|e| fail(i64::from(e.status()), e.code(), "刷新 QQ 访问令牌失败"))?;
+            meta.accessHandle = Some(fresh.toWire());
+            if self.saveMeta(&meta).is_ok() {
+                let _ = vault.remove(&oldAccess);
+            }
+            accessHandle = fresh;
+            res = vault
+                .fetchPlugin(
+                    &accessHandle,
+                    apiOrigin,
+                    &url,
+                    method,
+                    &headers,
+                    body,
+                    maxQqResponseBytes,
+                )
+                .await
+                .map_err(|e| fail(i64::from(e.status()), e.code(), "QQ API 请求失败"))?;
+        }
+        let parsed = serde_json::from_slice::<Value>(&res.body).unwrap_or(Value::Null);
+        Ok((res.status, parsed))
     }
 
     pub(crate) async fn manage(
@@ -795,29 +1790,61 @@ impl QqOfficialBackground {
         let accountScope = currentAccountScope(self.account.as_deref()).await;
         match action {
             "status" => {
-                let st = self.status.lock().clone();
-                Ok(json!({
-                    "connected": st.connected,
-                    "phase": st.phase,
-                    "appId": st.appId,
-                    "sandbox": st.sandbox,
-                    "lastError": st.lastError,
-                }))
+                if let Some(qrStatus) = self.pollQrOnce(false, accountScope).await? {
+                    return Ok(qrStatus);
+                }
+                let meta = self.readMeta();
+                Ok(self.buildStatusPayload(&cfg, meta.as_ref(), None))
             }
-            "disconnect" => {
+            "startQr" => {
+                let rawConfig = input.get("config").and_then(Value::as_object);
+                self.startQrSession(rawConfig, false, accountScope).await
+            }
+            "refreshQr" => self.startQrSession(None, false, accountScope).await,
+            "cancelQr" | "disconnect" => {
                 self.stop().await;
-                if let Some(mut meta) = self.readMeta() {
+                if action == "disconnect"
+                    && let Some(mut meta) = self.readMeta()
+                {
                     meta.explicitlyStopped = true;
                     let _ = self.saveMeta(&meta);
-                    self.syncKvState(&meta, false, "disconnected", accountScope.as_deref())
+                    self.syncKvState(&meta, false, "idle", accountScope.as_deref())
                         .await;
                 }
-                Ok(json!({ "connected": false, "phase": "disconnected" }))
+                let nextCfg = self.readConfig();
+                let meta = self.readMeta();
+                Ok(self.buildStatusPayload(&nextCfg, meta.as_ref(), None))
+            }
+            "listModels" => {
+                if self.runtime.nativeServices().is_none() {
+                    return Ok(Value::Array(Vec::new()));
+                }
+                let ctx = ServiceContext {
+                    instanceId: "qqOfficial".into(),
+                    pluginId: "qqOfficial".into(),
+                    callId: Uuid::new_v4().to_string(),
+                    workspaceId: None,
+                    codaId: None,
+                    isOwner: true,
+                    restricted: false,
+                    accountScope,
+                };
+                let serviceInput = HostServiceInput {
+                    service: HostServiceInputService::ModelCatalog,
+                    action: HostId::try_from("list").expect("static id"),
+                    args: HashMap::new(),
+                };
+                self.runtime
+                    .services()
+                    .service
+                    .call(&ctx, serviceInput)
+                    .await
+                    .or_else(|_| Ok(Value::Array(Vec::new())))
             }
             "autoStart" => {
                 self.autoStart().await;
-                let st = self.status.lock().clone();
-                Ok(json!({ "connected": st.connected, "phase": st.phase }))
+                let meta = self.readMeta();
+                Ok(self.buildStatusPayload(&cfg, meta.as_ref(), None))
             }
             "bindSecret" => {
                 let appId = input
@@ -857,18 +1884,16 @@ impl QqOfficialBackground {
             }
             "applyConfig" => {
                 let Some(mut meta) = self.readMeta() else {
-                    return Ok(json!({ "applied": true, "connected": false }));
+                    return Ok(json!({ "applied": true, "connected": false, "phase": "idle" }));
                 };
                 if !cfg.appId.is_empty() && cfg.appId != meta.appId {
                     // appId 更换但未绑定新密钥：停用旧连接，等待重新绑定。
                     self.stop().await;
-                    return Ok(json!({ "applied": true, "connected": false }));
+                    return Ok(json!({ "applied": true, "connected": false, "phase": "idle" }));
                 }
                 let sandboxChanged = meta.sandbox != cfg.sandbox;
                 meta.sandbox = cfg.sandbox;
-                if !cfg.ownerOpenid.is_empty() {
-                    meta.ownerOpenid = cfg.ownerOpenid.clone();
-                }
+                meta.ownerOpenid = cfg.ownerOpenid.clone();
                 self.saveMeta(&meta)?;
                 let sameRunning = {
                     let guard = self.gateway.lock().await;
@@ -885,11 +1910,50 @@ impl QqOfficialBackground {
                 Ok(json!({
                     "applied": true,
                     "connected": st.connected,
-                    "phase": st.phase,
+                    "phase": if st.connected { "ready" } else { st.phase.as_str() },
                 }))
             }
             "connect" => {
-                let mut effectiveCfg = cfg;
+                if let Some(qr) = self.qrSession.lock().await.take() {
+                    qr.cancel.cancel();
+                }
+                let nestedCfg = input.get("config").and_then(Value::as_object);
+                let mut effectiveCfg = cfg.clone();
+                let mut inputSecret = input
+                    .get("appSecret")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "[REDACTED]")
+                    .map(str::to_owned);
+                let mut hasOwnerPatch = false;
+                if let Some(obj) = nestedCfg {
+                    if let Some(mode) = obj.get("authMode").and_then(Value::as_str)
+                        && matches!(mode, "qr" | "credentials")
+                    {
+                        effectiveCfg.authMode = mode.to_owned();
+                    }
+                    if let Some(appId) = obj.get("appId").and_then(Value::as_str)
+                        && !appId.trim().is_empty()
+                    {
+                        effectiveCfg.appId = appId.trim().to_owned();
+                    }
+                    if let Some(sb) = obj.get("sandbox").and_then(Value::as_bool) {
+                        effectiveCfg.sandbox = sb;
+                    }
+                    if let Some(owner) = obj.get("ownerOpenid").and_then(Value::as_str) {
+                        effectiveCfg.ownerOpenid = owner.trim().to_owned();
+                        hasOwnerPatch = true;
+                    }
+                    if inputSecret.is_none()
+                        && let Some(sec) = obj
+                            .get("appSecret")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != "[REDACTED]")
+                    {
+                        inputSecret = Some(sec.to_owned());
+                    }
+                }
                 if let Some(appId) = input.get("appId").and_then(Value::as_str)
                     && !appId.trim().is_empty()
                 {
@@ -898,15 +1962,14 @@ impl QqOfficialBackground {
                 if let Some(sandbox) = input.get("sandbox").and_then(Value::as_bool) {
                     effectiveCfg.sandbox = sandbox;
                 }
-                let meta = if let Some(secret) = input
-                    .get("appSecret")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(owner) = input.get("ownerOpenid").and_then(Value::as_str) {
+                    effectiveCfg.ownerOpenid = owner.trim().to_owned();
+                    hasOwnerPatch = true;
+                }
+                let mut meta = if let Some(secret) = inputSecret {
                     self.bindSecretInVault(
                         effectiveCfg.appId.clone(),
-                        Zeroizing::new(secret.to_owned()),
+                        Zeroizing::new(secret),
                         effectiveCfg.sandbox,
                         effectiveCfg.ownerOpenid.clone(),
                         accountScope.clone(),
@@ -923,21 +1986,48 @@ impl QqOfficialBackground {
                                     || effectiveCfg.appId == m.appId)
                         })
                         .ok_or_else(|| {
-                            fail(400, "INVALID_INPUT", "缺少已绑定的 QQ 机器人凭据")
+                            fail(
+                                400,
+                                "INVALID_INPUT",
+                                "请先填写 AppID 与 AppSecret，或使用「登录授权连接」扫码绑定",
+                            )
                         })?
                 };
-                let mut meta = meta;
+                if let Some(obj) = nestedCfg {
+                    let mut savedMap = obj.clone();
+                    if savedMap
+                        .get("appId")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty())
+                    {
+                        savedMap.insert("appId".into(), json!(meta.appId));
+                    }
+                    self.saveValidatedSettings(&savedMap)?;
+                } else if input.contains_key("appId")
+                    || input.contains_key("sandbox")
+                    || hasOwnerPatch
+                {
+                    let appIdSave = meta.appId.clone();
+                    let ownerSave = effectiveCfg.ownerOpenid.clone();
+                    let sandboxSave = effectiveCfg.sandbox;
+                    self.updateConfigFields(|qqObj| {
+                        qqObj.insert("appId".into(), json!(appIdSave));
+                        qqObj.insert("sandbox".into(), json!(sandboxSave));
+                        if hasOwnerPatch {
+                            qqObj.insert("ownerOpenid".into(), json!(ownerSave));
+                        }
+                    })?;
+                }
                 meta.sandbox = effectiveCfg.sandbox;
+                if hasOwnerPatch {
+                    meta.ownerOpenid = effectiveCfg.ownerOpenid.clone();
+                }
                 meta.explicitlyStopped = false;
                 self.saveMeta(&meta)?;
-                self.startGateway(meta, accountScope).await?;
-                let st = self.status.lock().clone();
-                Ok(json!({
-                    "connected": st.connected,
-                    "phase": st.phase,
-                    "appId": st.appId,
-                    "sandbox": st.sandbox,
-                }))
+                self.startGateway(meta.clone(), accountScope).await?;
+                self.waitForGatewayReady(Duration::from_secs(12)).await;
+                let latestCfg = self.readConfig();
+                Ok(self.buildStatusPayload(&latestCfg, Some(&meta), None))
             }
             _ => Err(fail(400, "INVALID_INPUT", "未知 QQ 管理动作")),
         }
@@ -997,10 +2087,10 @@ impl QqOfficialBackground {
                     {
                         let mut st = self.status.lock();
                         st.connected = false;
-                        st.phase = "reconnecting".into();
+                        st.phase = "connecting".into();
                         st.lastError = Some(err.message.clone());
                     }
-                    self.syncKvState(&meta, false, "reconnecting", accountScope.as_deref())
+                    self.syncKvState(&meta, false, "connecting", accountScope.as_deref())
                         .await;
                 }
             }
@@ -1016,9 +2106,9 @@ impl QqOfficialBackground {
         {
             let mut st = self.status.lock();
             st.connected = false;
-            st.phase = "disconnected".into();
+            st.phase = "idle".into();
         }
-        self.syncKvState(&meta, false, "disconnected", accountScope.as_deref())
+        self.syncKvState(&meta, false, "idle", accountScope.as_deref())
             .await;
     }
 
@@ -1181,22 +2271,35 @@ impl QqOfficialBackground {
                                     meta.sessionId = Some(sid.to_owned());
                                     let _ = self.saveMeta(meta);
                                 }
+                                let selfId = packet["d"]["user"]["id"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned);
+                                let selfNickname = packet["d"]["user"]["username"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned);
                                 {
                                     let mut st = self.status.lock();
                                     st.connected = true;
-                                    st.phase = "connected".into();
+                                    st.phase = "ready".into();
+                                    st.selfId = selfId.or_else(|| st.selfId.take());
+                                    st.selfNickname =
+                                        selfNickname.or_else(|| st.selfNickname.take());
                                     st.lastError = None;
                                 }
-                                self.syncKvState(meta, true, "connected", accountScope)
+                                self.syncKvState(meta, true, "ready", accountScope)
                                     .await;
                             } else if eventType == "RESUMED" {
                                 {
                                     let mut st = self.status.lock();
                                     st.connected = true;
-                                    st.phase = "connected".into();
+                                    st.phase = "ready".into();
                                     st.lastError = None;
                                 }
-                                self.syncKvState(meta, true, "connected", accountScope)
+                                self.syncKvState(meta, true, "ready", accountScope)
                                     .await;
                             } else {
                                 let this = self.clone();
@@ -1565,12 +2668,15 @@ impl QqOfficialBackground {
             "dms" => format!("{apiOrigin}/dms/{encoded}/messages"),
             _ => format!("{apiOrigin}/channels/{encoded}/messages"),
         };
-        let body = serde_json::to_vec(&json!({
+        let mut payload = json!({
             "msg_type": 0,
             "content": text,
-            "msg_id": replyToMessageId,
-        }))
-        .map_err(|_| fail(400, "INVALID_INPUT", "无法构造 QQ 回复正文"))?;
+        });
+        if !replyToMessageId.is_empty() {
+            payload["msg_id"] = json!(replyToMessageId);
+        }
+        let body = serde_json::to_vec(&payload)
+            .map_err(|_| fail(400, "INVALID_INPUT", "无法构造 QQ 回复正文"))?;
         let mut headers = HashMap::new();
         headers.insert("content-type".to_owned(), "application/json".to_owned());
         headers.insert("accept".to_owned(), "application/json".to_owned());

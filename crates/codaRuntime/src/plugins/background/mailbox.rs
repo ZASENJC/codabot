@@ -90,7 +90,7 @@ impl MailProvider {
         }
     }
 
-    fn apiOrigin(self) -> &'static str {
+    pub(crate) fn apiOrigin(self) -> &'static str {
         match self {
             Self::Outlook => outlookApiOrigin,
             Self::Gmail => gmailApiOrigin,
@@ -201,6 +201,11 @@ struct PendingOauth {
     file: String,
     callback: Arc<HostOauthCallback>,
     cancel: CancellationToken,
+}
+
+pub(crate) struct MailboxAccountInfo {
+    pub provider: MailProvider,
+    pub address: String,
 }
 
 struct MailMessage {
@@ -1062,6 +1067,177 @@ impl MailboxBackground {
         });
     }
 
+    async fn refreshAccessTokenLocked(
+        &self,
+        meta: &mut MailboxMeta,
+        vault: &Vault,
+        accountScope: Option<&str>,
+    ) -> Result<CredentialHandle, HostFailure> {
+        let (clientId, clientSecret) = meta.provider.clientConfig();
+        if clientId.is_empty() {
+            return Err(fail(400, "INVALID_INPUT", "此版本尚未配置该邮箱的 OAuth 应用"));
+        }
+        let refreshHandle = CredentialHandle::fromWire(&meta.refreshHandle)
+            .map_err(|_| fail(500, "INTERNAL", "邮箱刷新凭据句柄无效"))?;
+        let refreshed = vault
+            .exchangeOauthRefresh(
+                &refreshHandle,
+                meta.provider.tokenUrl(),
+                &clientId,
+                clientSecret.as_deref(),
+                meta.provider.apiOrigin(),
+            )
+            .await
+            .map_err(|e| fail(i64::from(e.status()), e.code(), "邮箱令牌刷新失败"))?;
+        if refreshed.invalidGrant {
+            meta.expired = true;
+            self.saveMeta(meta)?;
+            return Err(fail(401, "UNAUTHORIZED", "邮箱授权已失效，请重新连接"));
+        }
+        let oldRefresh = refreshed.rotatedRefreshHandle.as_ref().map(|_| refreshHandle);
+        if let Some(rotated) = refreshed.rotatedRefreshHandle {
+            meta.refreshHandle = rotated.toWire();
+        }
+        let Some(accessHandle) = refreshed.accessHandle else {
+            return Err(fail(502, "UPSTREAM_ERROR", "邮箱令牌刷新失败"));
+        };
+        let oldAccess = meta
+            .accessHandle
+            .as_deref()
+            .and_then(|raw| CredentialHandle::fromWire(raw).ok());
+        meta.accessHandle = Some(accessHandle.toWire());
+        // 先原子落盘新 meta，确认持久化成功后再删除旧钥匙串句柄，避免写盘失败丢失刷新令牌。
+        self.saveMeta(meta)?;
+        if let Some(old) = oldRefresh {
+            let _ = vault.remove(&old);
+        }
+        if let Some(old) = oldAccess {
+            let _ = vault.remove(&old);
+        }
+        self.syncPluginKv(Some(meta), accountScope).await;
+        Ok(accessHandle)
+    }
+
+    async fn resolveActiveMeta(
+        &self,
+        accountScope: Option<&str>,
+        expectedFile: Option<&str>,
+    ) -> Result<(String, MailboxMeta), HostFailure> {
+        let Some(defaultFile) = self.defaultMainCodaFile() else {
+            return Err(fail(404, "NOT_FOUND", "主 Coda 会话不存在"));
+        };
+        if expectedFile.is_some_and(|file| file != defaultFile) {
+            return Err(fail(403, "FORBIDDEN", "邮箱仅供本机主 Coda 私聊使用"));
+        }
+        let Some(meta) = self
+            .migrateLegacyIfNeeded(&defaultFile, accountScope)
+            .await?
+        else {
+            return Err(fail(
+                400,
+                "INVALID_INPUT",
+                "邮箱尚未连接，请先在「设置 → 扩展 → 插件 → 邮箱」中完成授权连接",
+            ));
+        };
+        if meta.file != defaultFile || meta.accountScope.as_deref() != accountScope {
+            return Err(fail(
+                403,
+                "FORBIDDEN",
+                "邮箱绑定与当前主 Coda 会话不一致，请断开后重新连接",
+            ));
+        }
+        if meta.expired {
+            return Err(fail(
+                401,
+                "UNAUTHORIZED",
+                "邮箱授权已失效，请先在「设置 → 扩展 → 插件 → 邮箱」中重新授权连接",
+            ));
+        }
+        Ok((defaultFile, meta))
+    }
+
+    pub(crate) async fn connectedAccount(
+        &self,
+        accountScope: Option<&str>,
+        expectedFile: Option<&str>,
+    ) -> Result<MailboxAccountInfo, HostFailure> {
+        let _guard = self.opLock.lock().await;
+        let (_, meta) = self.resolveActiveMeta(accountScope, expectedFile).await?;
+        Ok(MailboxAccountInfo {
+            provider: meta.provider,
+            address: meta.address,
+        })
+    }
+
+    pub(crate) async fn fetchApiJson(
+        &self,
+        accountScope: Option<&str>,
+        expectedFile: Option<&str>,
+        url: &str,
+    ) -> Result<Value, HostFailure> {
+        let _guard = self.opLock.lock().await;
+        let (_, mut meta) = self.resolveActiveMeta(accountScope, expectedFile).await?;
+        let vault = self.openVault(accountScope)?;
+        let handle = match meta
+            .accessHandle
+            .as_deref()
+            .and_then(|raw| CredentialHandle::fromWire(raw).ok())
+        {
+            Some(existing) => existing,
+            None => {
+                self.refreshAccessTokenLocked(&mut meta, &vault, accountScope)
+                    .await?
+            }
+        };
+        let (mut status, mut body) = self.apiGetJson(&vault, meta.provider, &handle, url).await?;
+        if status == 401 {
+            let refreshed = self
+                .refreshAccessTokenLocked(&mut meta, &vault, accountScope)
+                .await?;
+            (status, body) = self
+                .apiGetJson(&vault, meta.provider, &refreshed, url)
+                .await?;
+        }
+        if !(200..300).contains(&status) {
+            return Err(fail(
+                502,
+                "UPSTREAM_ERROR",
+                format!("邮箱上游接口返回异常状态（HTTP {status}）"),
+            ));
+        }
+        if !body.is_object() {
+            return Err(fail(502, "UPSTREAM_ERROR", "邮箱上游接口返回了无效 JSON"));
+        }
+        Ok(body)
+    }
+
+    pub(crate) async fn updateRule(
+        &self,
+        accountScope: Option<&str>,
+        rule: MailRule,
+    ) -> Result<(), HostFailure> {
+        let _guard = self.opLock.lock().await;
+        if let Ok(kv) = openPluginKv(
+            &self.dataRoot.join("pluginKv"),
+            &self.profile,
+            "mailbox",
+            "mailbox",
+            accountScope,
+        ) && let Ok(ruleVal) = serde_json::to_value(&rule)
+        {
+            kv.setValue("mailbox.rule", ruleVal)
+                .await
+                .map_err(|e| fail(e.status, e.code.as_str(), "保存邮箱通知规则失败"))?;
+        }
+        if let Some(mut meta) = self.readMeta()
+            && meta.accountScope.as_deref() == accountScope
+        {
+            meta.rule = rule;
+            self.saveMeta(&meta)?;
+        }
+        Ok(())
+    }
+
     async fn syncNow(
         &self,
         defaultFile: &str,
@@ -1080,49 +1256,14 @@ impl MailboxBackground {
         if let Some(updatedRule) = self.readRuleOverride(accountScope).await {
             meta.rule = updatedRule;
         }
-        let (clientId, clientSecret) = meta.provider.clientConfig();
+        let (clientId, _) = meta.provider.clientConfig();
         if clientId.is_empty() {
             return Ok(());
         }
         let vault = self.openVault(accountScope)?;
-        let refreshHandle = CredentialHandle::fromWire(&meta.refreshHandle)
-            .map_err(|_| fail(500, "INTERNAL", "邮箱刷新凭据句柄无效"))?;
-        let refreshed = vault
-            .exchangeOauthRefresh(
-                &refreshHandle,
-                meta.provider.tokenUrl(),
-                &clientId,
-                clientSecret.as_deref(),
-                meta.provider.apiOrigin(),
-            )
-            .await
-            .map_err(|e| fail(i64::from(e.status()), e.code(), "邮箱令牌刷新失败"))?;
-        if refreshed.invalidGrant {
-            meta.expired = true;
-            self.saveMeta(&meta)?;
-            return Err(fail(401, "UNAUTHORIZED", "邮箱授权已失效，请重新连接"));
-        }
-        let oldRefresh = refreshed.rotatedRefreshHandle.as_ref().map(|_| refreshHandle);
-        if let Some(rotated) = refreshed.rotatedRefreshHandle {
-            meta.refreshHandle = rotated.toWire();
-        }
-        let Some(accessHandle) = refreshed.accessHandle else {
-            return Err(fail(502, "UPSTREAM_ERROR", "邮箱令牌刷新失败"));
-        };
-        let oldAccess = meta
-            .accessHandle
-            .as_deref()
-            .and_then(|raw| CredentialHandle::fromWire(raw).ok());
-        meta.accessHandle = Some(accessHandle.toWire());
-        // 先原子落盘新 meta，确认持久化成功后再删除旧钥匙串句柄，避免写盘失败丢失刷新令牌。
-        self.saveMeta(&meta)?;
-        if let Some(old) = oldRefresh {
-            let _ = vault.remove(&old);
-        }
-        if let Some(old) = oldAccess {
-            let _ = vault.remove(&old);
-        }
-        self.syncPluginKv(Some(&meta), accountScope).await;
+        let accessHandle = self
+            .refreshAccessTokenLocked(&mut meta, &vault, accountScope)
+            .await?;
 
         for _ in 0..4 {
             let fetched = match meta.provider {

@@ -247,12 +247,22 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
     }
 }
 
+mod biliEyes;
+mod fishPet;
+mod mailbox;
+mod qqOfficial;
+
 pub struct BuiltinToolRegistry;
 
 // 下一波 R3a / R3b 原生内置工具模块挂载位置：
 // R3a（7 个）：workspace, ffmpeg, mediaGeneration, pluginBuilder, assetOperator, webFetch, skillOperator
 // R3b（8 个）：askUser, browser, canvas, fishPet, biliEyes, mailbox, webSearch, qqOfficial
-const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[];
+const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
+    &fishPet::plugin,
+    &biliEyes::plugin,
+    &mailbox::plugin,
+    &qqOfficial::plugin,
+];
 
 impl BuiltinToolRegistry {
     pub fn all() -> &'static [&'static dyn BuiltinToolPlugin] {
