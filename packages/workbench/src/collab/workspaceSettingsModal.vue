@@ -1,0 +1,973 @@
+<template>
+  <collabModal
+    :modelValue="modelValue"
+    width="840px"
+    wide
+    bare
+    @update:modelValue="emit('update:modelValue', $event)">
+    <div class="settingsSplit">
+      <aside class="settingsNav" aria-label="空间设置分类">
+        <div class="navHeader">空间设置</div>
+        <nav class="navItems">
+          <button
+            v-for="item in navItems"
+            :key="item.id"
+            type="button"
+            class="navBtn"
+            :class="{ active: activePane === item.id }"
+            @click="activePane = item.id">
+            <component :is="item.icon" :size="16" aria-hidden="true" />
+            <span>{{ item.label }}</span>
+          </button>
+        </nav>
+      </aside>
+
+      <section class="settingsContent">
+        <header class="paneHeader">
+          <h2 class="paneTitle">{{ currentNavLabel }}</h2>
+          <button type="button" class="closeBtn" aria-label="关闭设置" @click="emit('update:modelValue', false)">
+            <icon-x :size="16" aria-hidden="true" />
+          </button>
+        </header>
+
+        <div class="paneScroll">
+          <!-- 1. 成员与邀请码 -->
+          <div v-if="activePane === 'members'" class="paneStack">
+            <div v-if="workspace.mode !== 'online'" class="infoBox">
+              <icon-device-desktop :size="16" aria-hidden="true" />
+              <span>当前为离线本地协作空间，仅包含本地所有者（localOwner）。部署或连接在线 Cloudflare Worker 后可管理多人角色与生成邀请码。</span>
+            </div>
+
+            <section class="blockCard">
+              <h3>团队成员（{{ members.length }}）</h3>
+              <ul class="memberList">
+                <li v-for="m in members" :key="m.id" class="memberRow">
+                  <div class="memberInfo">
+                    <strong>{{ m.displayName }}</strong>
+                    <span class="subMeta">{{ m.id }} · {{ m.status === "active" ? "正常" : "已停用" }}</span>
+                  </div>
+                  <div class="memberControls">
+                    <select
+                      :value="m.role"
+                      class="miniSelect"
+                      :disabled="!canAdmin || workspace.mode !== 'online' || readOnly"
+                      @change="changeMemberRole(m, ($event.target as HTMLSelectElement).value as WorkspaceRole)">
+                      <option value="owner">所有者 (owner)</option>
+                      <option value="admin">管理员 (admin)</option>
+                      <option value="editor">编辑者 (editor)</option>
+                      <option value="viewer">只读 (viewer)</option>
+                    </select>
+                    <button
+                      v-if="canAdmin && workspace.mode === 'online' && !readOnly"
+                      type="button"
+                      class="secBtn"
+                      @click="toggleMemberStatus(m)">
+                      {{ m.status === "active" ? "停用" : "恢复" }}
+                    </button>
+                  </div>
+                </li>
+              </ul>
+            </section>
+
+            <section v-if="workspace.mode === 'online'" class="blockCard">
+              <h3>生成团队邀请码</h3>
+              <form v-if="canAdmin && !readOnly" class="inlineForm" @submit.prevent="generateInvite">
+                <select v-model="inviteForm.role" class="textInput">
+                  <option value="editor">编辑者 (editor)</option>
+                  <option value="viewer">只读成员 (viewer)</option>
+                  <option value="admin">管理员 (admin)</option>
+                </select>
+                <input v-model.number="inviteForm.maxUses" type="number" min="1" class="textInput short" placeholder="可用次数" title="可用次数" />
+                <input v-model.number="inviteForm.expiresHours" type="number" min="1" class="textInput short" placeholder="有效期(小时)" title="有效期(小时)" />
+                <button type="submit" class="inkBtn" :disabled="inviteBusy">
+                  <icon-plus :size="14" aria-hidden="true" />
+                  <span>生成邀请码</span>
+                </button>
+              </form>
+
+              <div v-if="newInviteCode" class="secretHighlight">
+                <div class="secretRow">
+                  <span>新邀请码（仅展示一次，请立即发给团队成员）：</span>
+                  <code>{{ newInviteCode }}</code>
+                </div>
+                <button type="button" class="secBtn" @click="copyText(newInviteCode, '邀请码已复制')">
+                  <icon-copy :size="14" aria-hidden="true" />
+                  <span>复制邀请码</span>
+                </button>
+              </div>
+
+              <ul v-if="invites.length" class="inviteList">
+                <li v-for="inv in invites" :key="inv.id" class="inviteRow">
+                  <div>
+                    <strong>{{ inv.role }}</strong>
+                    <span class="subMeta"> · 已用 {{ inv.usedCount }}/{{ inv.maxUses ?? "不限" }}</span>
+                    <span v-if="inv.revokedAt" class="revokedTag">已吊销</span>
+                  </div>
+                  <button
+                    v-if="canAdmin && !inv.revokedAt && !readOnly"
+                    type="button"
+                    class="dangerBtn"
+                    @click="handleRevokeInvite(inv)">
+                    吊销
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </div>
+
+          <!-- 2. 远端与本机 MCP 接入配置 -->
+          <div v-else-if="activePane === 'mcp'" class="paneStack">
+            <div class="infoBox">
+              <icon-key :size="16" aria-hidden="true" />
+              <span>所有外部 MCP 写入均强制进入运维知识库审稿箱（待审核）或写入 TODO，物理上无法越权直发正式知识库或导出调研原始 IP。</span>
+            </div>
+
+            <div v-if="workspace.mode !== 'online'" class="infoBox">
+              <icon-terminal-2 :size="16" aria-hidden="true" />
+              <span>离线本地空间通过 Coda 本机内置 MCP 通道（<code>/mcp</code> 或 <code>--coda-mcp-stdio</code>）直接接入，无需额外签发远端 Token。</span>
+            </div>
+
+            <template v-else>
+              <section v-if="canAdmin && !readOnly" class="blockCard">
+                <h3>签发远端受限 Agent Token</h3>
+                <form class="tokenForm" @submit.prevent="generateAgentToken">
+                  <input
+                    v-model="tokenForm.name"
+                    type="text"
+                    class="textInput"
+                    placeholder="Token 用途备注（如：prod-ci-runbook-bot）"
+                    required />
+                  <div class="scopeGrid">
+                    <label v-for="scope in allAgentScopes" :key="scope" class="scopeCheck">
+                      <input v-model="tokenForm.scopes" type="checkbox" :value="scope" />
+                      <code>{{ scope }}</code>
+                    </label>
+                  </div>
+                  <div class="formEnd">
+                    <button type="submit" class="inkBtn" :disabled="tokenBusy || !tokenForm.name.trim() || !tokenForm.scopes.length">
+                      <icon-plus :size="14" aria-hidden="true" />
+                      <span>创建 Agent Token</span>
+                    </button>
+                  </div>
+                </form>
+
+                <div v-if="newPlainToken" class="secretHighlight">
+                  <div class="secretRow">
+                    <strong>新 Agent Token（仅此时展示完整密钥，请妥善保存）：</strong>
+                    <code>{{ newPlainToken }}</code>
+                  </div>
+                  <div class="copyRow">
+                    <button type="button" class="secBtn" @click="copyText(newPlainToken, '已复制 Token')">
+                      <icon-copy :size="14" aria-hidden="true" />
+                      <span>复制 Token</span>
+                    </button>
+                    <button type="button" class="inkBtn" @click="copyText(mcpSnippet, '已复制 Claude Code / Cursor MCP JSON')">
+                      <icon-copy :size="14" aria-hidden="true" />
+                      <span>一键复制 mcpServers JSON 配置</span>
+                    </button>
+                  </div>
+                  <pre class="snippetPre"><code>{{ mcpSnippet }}</code></pre>
+                </div>
+              </section>
+
+              <section class="blockCard">
+                <h3>已签发 Agent Tokens（{{ agentTokens.length }}）</h3>
+                <p v-if="!agentTokens.length" class="subMeta">暂无远端 Agent Token</p>
+                <ul v-else class="inviteList">
+                  <li v-for="tk in agentTokens" :key="tk.id" class="inviteRow">
+                    <div class="tokenMeta">
+                      <strong>{{ tk.name }}</strong>
+                      <div class="scopeLine">
+                        <span v-for="sc in tk.scopes" :key="sc" class="scopePill">{{ sc }}</span>
+                      </div>
+                      <span class="subMeta">
+                        {{ tk.lastUsedAt ? `最近调用：${formatTime(tk.lastUsedAt)}` : "尚未使用" }}
+                        <span v-if="tk.revokedAt" class="revokedTag">已吊销</span>
+                      </span>
+                    </div>
+                    <button
+                      v-if="canAdmin && !tk.revokedAt && !readOnly"
+                      type="button"
+                      class="dangerBtn"
+                      @click="handleRevokeToken(tk)">
+                      吊销
+                    </button>
+                  </li>
+                </ul>
+              </section>
+            </template>
+          </div>
+
+          <!-- 3. 域名切换与存储状态 -->
+          <div v-else-if="activePane === 'domain'" class="paneStack">
+            <section class="blockCard">
+              <h3>空间连接与存储状态</h3>
+              <div class="kvList">
+                <div class="kvRow">
+                  <span>部署模式</span>
+                  <strong>{{ workspace.mode === "online" ? "在线 Cloudflare Worker" : "离线本地目录" }}</strong>
+                </div>
+                <div class="kvRow">
+                  <span>{{ workspace.mode === "online" ? "当前 Worker 域名" : "本地目录路径" }}</span>
+                  <code class="monoPath">{{ workspace.mode === "online" ? workspace.workerOrigin : workspace.localDirectory }}</code>
+                </div>
+                <div class="kvRow">
+                  <span>媒体与附件存储</span>
+                  <strong>{{ workspace.mode === "local" ? "本地 assets/ 目录" : (workspace.r2Enabled ? "Cloudflare R2 已启用" : "纯文本降级模式（未绑定 R2）") }}</strong>
+                </div>
+                <div class="kvRow">
+                  <span>只读离线缓存</span>
+                  <strong>{{ workspace.offlineCacheReady ? "已就绪" : "尚未同步" }}</strong>
+                </div>
+              </div>
+            </section>
+
+            <section v-if="workspace.mode === 'online' && canAdmin" class="blockCard">
+              <h3>切换自定义域名 (Custom Domain)</h3>
+              <p class="subMeta">国内团队可在 Cloudflare 控制台为 Worker 绑定自有域名后在此无损切换，自动验证 /api/health 并保留钥匙串成员凭据。</p>
+              <form class="inlineForm" @submit.prevent="switchOrigin">
+                <input
+                  v-model="newOriginInput"
+                  type="url"
+                  class="textInput"
+                  placeholder="https://workspace.your-domain.com"
+                  required />
+                <button type="submit" class="inkBtn" :disabled="switchingOrigin || !newOriginInput.trim()">
+                  <span>{{ switchingOrigin ? "校验并切换中…" : "切换访问域名" }}</span>
+                </button>
+              </form>
+            </section>
+
+            <section class="blockCard">
+              <h3>危险操作</h3>
+              <button type="button" class="dangerBtn" @click="confirmRemoveSpace">
+                <icon-trash :size="15" aria-hidden="true" />
+                <span>从本机列表移除此协作空间记录</span>
+              </button>
+            </section>
+          </div>
+
+          <!-- 4. 便携归档包与只读离线缓存 -->
+          <div v-else class="paneStack">
+            <section class="blockCard">
+              <h3>导出便携归档包 (.codaWorkspace.zip)</h3>
+              <p class="subMeta">打包当前空间全部文档 Markdown、TODO 便签、运维知识库、调研问卷与附件资源，支持本地与在线 Worker 无损迁移。</p>
+              <button type="button" class="inkBtn" :disabled="exportingZip" @click="handleExportArchive">
+                <icon-download :size="15" aria-hidden="true" />
+                <span>{{ exportingZip ? "打包导出中…" : "导出 .codaWorkspace.zip" }}</span>
+              </button>
+            </section>
+
+            <section class="blockCard">
+              <h3>导入归档包还原至当前空间</h3>
+              <p class="subMeta">选择本地 .codaWorkspace.zip 归档包还原或导入空间快照。</p>
+              <div class="inlineForm">
+                <input type="file" accept=".zip,application/zip" @change="onArchiveFileChange" />
+                <button type="button" class="secBtn" :disabled="importingZip || !archiveFile || readOnly" @click="handleImportArchive">
+                  <icon-file-upload :size="15" aria-hidden="true" />
+                  <span>{{ importingZip ? "导入还原中…" : "导入归档包" }}</span>
+                </button>
+              </div>
+            </section>
+
+            <section v-if="workspace.mode === 'online'" class="blockCard">
+              <h3>本地只读离线缓存</h3>
+              <p class="subMeta">拉取当前在线空间的 SQLite 只读镜像（含文档、知识库与 TODO），在断网或 Worker 不可达时仍可随时只读查阅。</p>
+              <button type="button" class="inkBtn" :disabled="syncingCache || readOnly" @click="handleSyncCache">
+                <icon-refresh :size="15" aria-hidden="true" />
+                <span>{{ syncingCache ? "同步镜像中…" : "立即同步本地只读离线缓存" }}</span>
+              </button>
+            </section>
+          </div>
+        </div>
+      </section>
+    </div>
+  </collabModal>
+</template>
+
+<script setup lang="ts">
+import { computed, reactive, ref, watch, type Component } from "vue";
+import { workspaceAgentScopes, type WorkspaceAgentScope } from "@coda/contracts/workspace";
+import {
+  IconArchive,
+  IconCopy,
+  IconDeviceDesktop,
+  IconDownload,
+  IconFileUpload,
+  IconKey,
+  IconPlus,
+  IconRefresh,
+  IconTerminal2,
+  IconTrash,
+  IconUsers,
+  IconWorld,
+  IconX,
+} from "@tabler/icons-vue";
+import { useHost } from "../host";
+import collabModal from "./collabModal.vue";
+import {
+  base64ToBlob,
+  createAgentToken,
+  createInvite,
+  exportArchive,
+  fileToBase64,
+  formatWorkspaceError,
+  importArchive,
+  listAgentTokens,
+  listInvites,
+  listMembers,
+  removeWorkspace,
+  revokeAgentToken,
+  revokeInvite,
+  switchWorkspaceOrigin,
+  syncOfflineCache,
+  updateMember,
+  type WorkspaceAgentToken,
+  type WorkspaceInvite,
+  type WorkspaceMember,
+  type WorkspaceRole,
+  type WorkspaceSummary,
+} from "./api";
+
+type SettingsPane = "members" | "mcp" | "domain" | "archive";
+
+const props = defineProps<{
+  modelValue: boolean;
+  workspace: WorkspaceSummary;
+  readOnly: boolean;
+}>();
+
+const emit = defineEmits<{
+  "update:modelValue": [value: boolean];
+  workspaceUpdated: [workspace: WorkspaceSummary];
+  removed: [workspaceId: string];
+  imported: [];
+}>();
+
+const { confirmDialog, saveFile, toast, writeClipboardText } = useHost();
+
+const activePane = ref<SettingsPane>("members");
+const navItems: { id: SettingsPane; label: string; icon: Component }[] = [
+  { id: "members", label: "成员与邀请码", icon: IconUsers },
+  { id: "mcp", label: "MCP 与 Agent Token", icon: IconKey },
+  { id: "domain", label: "域名与存储状态", icon: IconWorld },
+  { id: "archive", label: "归档与离线缓存", icon: IconArchive },
+];
+
+const currentNavLabel = computed(() => navItems.find(i => i.id === activePane.value)?.label || "空间设置");
+const canAdmin = computed(() => ["owner", "admin"].includes(props.workspace.role));
+
+const members = ref<WorkspaceMember[]>([]);
+const invites = ref<WorkspaceInvite[]>([]);
+const newInviteCode = ref("");
+const inviteBusy = ref(false);
+const inviteForm = reactive<{ role: WorkspaceRole; maxUses: number; expiresHours: number }>({
+  role: "editor",
+  maxUses: 5,
+  expiresHours: 72,
+});
+
+const allAgentScopes = workspaceAgentScopes;
+const agentTokens = ref<WorkspaceAgentToken[]>([]);
+const newPlainToken = ref("");
+const tokenBusy = ref(false);
+const tokenForm = reactive<{ name: string; scopes: WorkspaceAgentScope[] }>({
+  name: "",
+  scopes: ["kb:read", "kb:propose"],
+});
+
+const newOriginInput = ref(props.workspace.workerOrigin || "");
+const switchingOrigin = ref(false);
+const exportingZip = ref(false);
+const importingZip = ref(false);
+const syncingCache = ref(false);
+const archiveFile = ref<File | null>(null);
+
+const mcpSnippet = computed(() => {
+  const origin = (props.workspace.workerOrigin || "https://your-workspace.workers.dev").replace(/\/+$/, "");
+  return JSON.stringify(
+    {
+      mcpServers: {
+        codaWorkspace: {
+          url: `${origin}/mcp`,
+          headers: {
+            Authorization: `Bearer ${newPlainToken.value || "coda_ws_agent_..."}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+});
+
+async function loadSettingsData() {
+  const wid = props.workspace.workspaceId;
+  newOriginInput.value = props.workspace.workerOrigin || "";
+  try {
+    const mRes = await listMembers({ workspaceId: wid });
+    members.value = mRes.members;
+  } catch {
+    members.value = [];
+  }
+  if (props.workspace.mode === "online") {
+    try {
+      const iRes = await listInvites({ workspaceId: wid });
+      invites.value = iRes.invites;
+    } catch {
+      invites.value = [];
+    }
+    try {
+      const tRes = await listAgentTokens({ workspaceId: wid });
+      agentTokens.value = tRes.tokens;
+    } catch {
+      agentTokens.value = [];
+    }
+  }
+}
+
+watch(() => props.modelValue, open => {
+  if (open) {
+    newInviteCode.value = "";
+    newPlainToken.value = "";
+    void loadSettingsData();
+  }
+});
+
+async function changeMemberRole(member: WorkspaceMember, role: WorkspaceRole) {
+  try {
+    const res = await updateMember({
+      workspaceId: props.workspace.workspaceId,
+      memberId: member.id,
+      role,
+    });
+    const idx = members.value.findIndex(m => m.id === member.id);
+    if (idx >= 0) members.value.splice(idx, 1, res.member);
+    toast.success("已更新成员角色");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "更新角色失败"));
+  }
+}
+
+async function toggleMemberStatus(member: WorkspaceMember) {
+  const nextStatus = member.status === "active" ? "revoked" : "active";
+  try {
+    const res = await updateMember({
+      workspaceId: props.workspace.workspaceId,
+      memberId: member.id,
+      status: nextStatus,
+    });
+    const idx = members.value.findIndex(m => m.id === member.id);
+    if (idx >= 0) members.value.splice(idx, 1, res.member);
+    toast.success(nextStatus === "active" ? "已恢复成员访问" : "已停用成员");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "更新成员状态失败"));
+  }
+}
+
+async function generateInvite() {
+  if (inviteBusy.value) return;
+  inviteBusy.value = true;
+  try {
+    const res = await createInvite({
+      workspaceId: props.workspace.workspaceId,
+      role: inviteForm.role,
+      maxUses: inviteForm.maxUses || 1,
+      expiresHours: inviteForm.expiresHours || 72,
+    });
+    newInviteCode.value = res.inviteCode || res.code || "";
+    const listRes = await listInvites({ workspaceId: props.workspace.workspaceId });
+    invites.value = listRes.invites;
+    toast.success("邀请码已生成");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "生成邀请码失败"));
+  } finally {
+    inviteBusy.value = false;
+  }
+}
+
+async function handleRevokeInvite(inv: WorkspaceInvite) {
+  try {
+    await revokeInvite({ workspaceId: props.workspace.workspaceId, inviteId: inv.id });
+    inv.revokedAt = Date.now();
+    toast.success("已吊销邀请码");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "吊销邀请码失败"));
+  }
+}
+
+async function generateAgentToken() {
+  if (tokenBusy.value || !tokenForm.name.trim() || !tokenForm.scopes.length) return;
+  tokenBusy.value = true;
+  try {
+    const res = await createAgentToken({
+      workspaceId: props.workspace.workspaceId,
+      name: tokenForm.name.trim(),
+      scopes: [...tokenForm.scopes],
+    });
+    newPlainToken.value = res.token || res.plainToken || "";
+    tokenForm.name = "";
+    const listRes = await listAgentTokens({ workspaceId: props.workspace.workspaceId });
+    agentTokens.value = listRes.tokens;
+    toast.success("Agent Token 已签发");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "签发 Agent Token 失败"));
+  } finally {
+    tokenBusy.value = false;
+  }
+}
+
+async function handleRevokeToken(tk: WorkspaceAgentToken) {
+  try {
+    await revokeAgentToken({ workspaceId: props.workspace.workspaceId, tokenId: tk.id });
+    tk.revokedAt = Date.now();
+    toast.success("已吊销 Agent Token");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "吊销 Token 失败"));
+  }
+}
+
+async function switchOrigin() {
+  if (switchingOrigin.value || !newOriginInput.value.trim()) return;
+  switchingOrigin.value = true;
+  try {
+    const { workspace } = await switchWorkspaceOrigin({
+      workspaceId: props.workspace.workspaceId,
+      newWorkerOrigin: newOriginInput.value.trim().replace(/\/+$/, ""),
+    });
+    emit("workspaceUpdated", workspace);
+    toast.success("已切换 Worker 自定义域名");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "切换域名失败，请确认目标 HTTPS 与 /api/health 可用"));
+  } finally {
+    switchingOrigin.value = false;
+  }
+}
+
+async function confirmRemoveSpace() {
+  const ok = await confirmDialog.confirm(
+    `确定将「${props.workspace.name}」从本机列表移除吗？实际空间数据不会被删除。`,
+    "移除协作空间记录",
+    { confirmButtonText: "确认移除", cancelButtonText: "取消", type: "warning" },
+  ).then(() => true, () => false);
+  if (!ok) return;
+  try {
+    await removeWorkspace({ workspaceId: props.workspace.workspaceId });
+    emit("update:modelValue", false);
+    emit("removed", props.workspace.workspaceId);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "移除空间失败"));
+  }
+}
+
+async function handleExportArchive() {
+  if (exportingZip.value) return;
+  exportingZip.value = true;
+  try {
+    const { zipBase64, fileName } = await exportArchive({ workspaceId: props.workspace.workspaceId });
+    const blob = base64ToBlob(zipBase64, "application/zip");
+    await saveFile(blob, fileName || `${props.workspace.name}.codaWorkspace.zip`);
+    toast.success("便携归档包导出完成");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导出归档包失败"));
+  } finally {
+    exportingZip.value = false;
+  }
+}
+
+function onArchiveFileChange(event: Event) {
+  archiveFile.value = (event.target as HTMLInputElement).files?.[0] ?? null;
+}
+
+async function handleImportArchive() {
+  if (!archiveFile.value || importingZip.value) return;
+  importingZip.value = true;
+  try {
+    const zipBase64 = await fileToBase64(archiveFile.value);
+    await importArchive({
+      workspaceId: props.workspace.workspaceId,
+      zipBase64,
+    });
+    archiveFile.value = null;
+    toast.success("归档包已导入并刷新空间数据");
+    emit("imported");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导入归档包失败"));
+  } finally {
+    importingZip.value = false;
+  }
+}
+
+async function handleSyncCache() {
+  if (syncingCache.value) return;
+  syncingCache.value = true;
+  try {
+    const { workspace } = await syncOfflineCache({ workspaceId: props.workspace.workspaceId });
+    emit("workspaceUpdated", workspace);
+    toast.success("只读离线缓存已同步至本地");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "同步离线缓存失败"));
+  } finally {
+    syncingCache.value = false;
+  }
+}
+
+async function copyText(text: string, msg: string) {
+  await writeClipboardText(text);
+  toast.success(msg);
+}
+
+function formatTime(ts: number): string {
+  return new Date(ts).toLocaleString("zh-CN", { hour12: false });
+}
+</script>
+
+<style scoped lang="scss">
+.settingsSplit {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  height: min(640px, 85vh);
+}
+
+.settingsNav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16) var(--uiSpace10, 10px);
+  border-right: 1px solid var(--uiBorderSubtle);
+  background: var(--uiFillSubtle);
+}
+
+.navHeader {
+  padding: 0 var(--uiSpace10, 10px);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontLabel);
+  font-weight: 600;
+}
+
+.navItems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+}
+
+.navBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  height: 34px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  text-align: left;
+  cursor: pointer;
+
+  &:hover:not(.active) {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextPrimary);
+  }
+
+  &.active {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    font-weight: 600;
+  }
+}
+
+.settingsContent {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--uiBgElevated);
+}
+
+.paneHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace12);
+}
+
+.paneTitle {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontTitle);
+  font-weight: 600;
+}
+
+.closeBtn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+}
+
+.paneScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--uiSpace4) var(--uiSpace20) var(--uiSpace20);
+}
+
+.paneStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.infoBox {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+  font-size: var(--uiFontLabel);
+}
+
+.blockCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+
+  h3 {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitleSm);
+    font-weight: 600;
+  }
+}
+
+.memberList,
+.inviteList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memberRow,
+.inviteRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace8) var(--uiSpace10, 10px);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+}
+
+.memberInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.memberControls {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.subMeta {
+  margin: 0;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+}
+
+.revokedTag {
+  margin-left: var(--uiSpace6);
+  padding: 1px var(--uiSpace6);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+}
+
+.inlineForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.textInput,
+.miniSelect {
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 var(--uiSpace10, 10px);
+  border: 0;
+  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+}
+
+.textInput {
+  flex: 1 1 160px;
+
+  &.short { flex: 0 1 96px; }
+}
+
+.tokenForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace10, 10px);
+}
+
+.scopeGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.scopeCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  padding: var(--uiSpace4) var(--uiSpace10, 10px);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillSubtle);
+  font-size: var(--uiFontCaption);
+  cursor: pointer;
+
+  input { accent-color: var(--uiBrand); }
+}
+
+.formEnd {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.secretHighlight {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiSuccessTint);
+  color: var(--uiSuccessText);
+  font-size: var(--uiFontLabel);
+}
+
+.secretRow,
+.copyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.snippetPre {
+  margin: 0;
+  padding: var(--uiSpace10, 10px);
+  overflow-x: auto;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+}
+
+.tokenMeta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+}
+
+.scopeLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace4);
+}
+
+.scopePill {
+  padding: 1px var(--uiSpace6);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgElevated);
+  color: var(--uiTextSecondary);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+}
+
+.kvList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+}
+
+.kvRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+  font-size: var(--uiFontBodySm);
+
+  span { color: var(--uiTextSecondary); }
+  .monoPath { font-family: var(--uiFontMono); font-size: var(--uiFontCaption); }
+}
+
+.inkBtn,
+.secBtn,
+.dangerBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  align-self: flex-start;
+  height: 32px;
+  padding: 0 var(--uiSpace14, 14px);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  font-weight: 500;
+  cursor: pointer;
+
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
+}
+
+.inkBtn { background: var(--uiInkFill, var(--uiTextPrimary)); color: var(--uiTextOnInk, var(--uiBgCanvas)); }
+.secBtn { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+.dangerBtn { background: var(--uiDangerTint); color: var(--uiDangerText); }
+
+@media (max-width: 680px) {
+  .settingsSplit {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+
+  .settingsNav {
+    border-right: 0;
+    border-bottom: 1px solid var(--uiBorderSubtle);
+  }
+
+  .navItems {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+</style>
