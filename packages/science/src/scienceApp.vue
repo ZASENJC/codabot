@@ -118,6 +118,7 @@ async function handleExitToEntry() {
 }
 
 function onLeaseLost(event: Event) {
+  if (leaseLost || !activeProject.value) return;
   leaseLost = true;
   leaseReleased = true;
   workspaceRef.value?.stopStream();
