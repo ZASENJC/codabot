@@ -176,7 +176,7 @@ MVP 明确区分「本地空间」与「在线空间」，不做复杂双向离�
    - **原生安全交互卡（按 `R-D2` 收口于 `builtinTools/workspace/`，直交本机 Rust 内存）**：所有敏感字段（Cloudflare API Token、`ADMIN_SECRET`、成员邀请 Token）均由 `workspaceCfPreflight` / `workspaceCfDeploy` 唤起位于 `apps/desktop/web/src/components/builtinTools/workspace/cfDeployCard.vue` 的按需懒加载对话卡片（经 `apps/desktop/web/src/components/builtinTools/registry.ts` 动态 `import()` 挂载，与 `openWorkspaceCard.vue` 同目录，零 UMD 桥接与 `/api/tools/client` 请求）。用户提交后直接经本机受控路由传入 `crates/codaWork` 内存，**完全不写入会话消息体、不发送给任何模型供应商**。
    - **历史回放契约（对齐白皮书 §5.1）**：卡片接收 `{ tool: ToolCall, directory?: string }`；在重开历史会话回放时仅有脱敏后的 `args/result`，组件仅展示执行结果摘要与状态徽章，**绝不渲染可提交表单或回填任何凭据**。
 2. **凭据生命周期最小化**：
-   - 部署期使用的 **Cloudflare API Token** 仅驻留 Rust 进程内存（带单次部署会话 ID 与 10 分钟自动过期超时），部署成功、失败中止或用户关闭卡片时立即从内存擦除，**绝不落盘**。
+   - 部署期使用的 **Cloudflare API Token** 仅驻留 Rust 进程内存（带单次部署会话 ID 与 15 分钟自动过期超时，`workspaceCfPreflight` 卡片同样预留 15 分钟网页建令牌操作窗口），部署成功、失败中止或用户关闭卡片时立即从内存擦除，**绝不落盘**。
    - 初始化完成后签发的协作空间 **Owner 成员 Token** 与后续导入的成员 Token，直接经 `coda_core` 写入系统 OS 钥匙串（`vaultState` 仅存非机密元数据与 opaque handle），明文永不回传前端页面。
 3. **误贴防线**：引导提示词明确提醒用户「切勿在聊天框直接粘贴 API Token」；前端聊天输入框在引导模式激活期间若检测到疑似 Cloudflare Token 格式，可弹出本地拦截提示引导改走安全卡片。
 
@@ -208,10 +208,10 @@ sequenceDiagram
 ```
 
 预检与收尾阶段内置处理 Cloudflare 真实使用中的高频卡点：
-- **Token 最小权限清单**：仅要求 `Account: Workers Scripts (Edit)`、`Account: D1 (Edit)`、`Account: Account Settings (Read)`，启用附件时加选 `Account: Workers R2 Storage (Edit)`。
-- **`workers.dev` 子域未激活检测**：调用 `/accounts/:id/workers/subdomain` 检测；新账号未注册子域时，返回明确错误码 `CF_SUBDOMAIN_NOT_REGISTERED`，由 Bot 指引用户前往 Cloudflare 控制台一键激活后再继续。
-- **R2 未开通自动降级**：检测 R2 权限或开通状态失败时，不阻断部署，由 Bot 告知用户「当前账号未开通 R2，可先以纯文本模式部署，后续开通 R2 后随时补绑」。
-- **国内网络自定义域名提醒**：部署至默认 `*.workers.dev` 成功后，Bot 主动提示国内团队在 Cloudflare 控制台为该 Worker 绑定自有自定义域名（Custom Domain），并提供桌面端「切换 Worker 域名」快捷入口（核验 HTTPS 证书与 `/api/health` 连通性后无缝切换，保留钥匙串凭据）。
+- **Token 最小权限清单与误填识别**：卡片内置新手 3 步自定义令牌指引与直达外链，仅要求 `Account: Workers Scripts (Edit)`、`Account: D1 (Edit)`、`Account: Account Settings (Read)`，启用附件时加选 `Account: Workers R2 Storage (Edit)`；前端与后端双重识别 37 位十六进制 `Global API Key` 误填（`CF_GLOBAL_API_KEY_NOT_SUPPORTED`）与缺失 `Workers Scripts` / `D1` 写入权限，并在原预检卡内保留一键重试。
+- **`workers.dev` 子域未激活检测**：调用 `/accounts/:id/workers/subdomain` 检测；新账号未注册子域时，返回明确错误码 `CF_SUBDOMAIN_NOT_REGISTERED` 与直达外链，激活后可在同一预检卡内直接重试。
+- **R2 未开通自动降级**：检测 R2 权限或开通状态失败时，不阻断部署，自动降级为纯文本模式并告知后续开通 R2 后可随时补绑。
+- **新 Worker 边缘路由传播重试与国内网络兼容**：上传 Worker 并开启 `workers.dev` 路由后，客户端流式推送实时步骤并对 `/api/bootstrap` 自动执行指数退避重试（消除新子域边缘传播初期的瞬态 `404`/`502`/`503`）且开启 `rotateOwnerToken` 保证半程重试幂等自愈；TUN Fake-IP 环境下 `coda_core::origin` 优先通过 `https://1.1.1.1/dns-query`（不可达时回退 `https://223.5.5.5/resolve`）执行无污染 DoH 解析，部署至默认 `*.workers.dev` 成功后主动提示国内团队按需绑定自定义域名。
 
 ### 4.3 双轨部署与无模型兜底
 

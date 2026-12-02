@@ -22,7 +22,9 @@ pub use archive::{
     exportWorkspaceZip, importWorkspaceZip, maxArchiveBytes, maxArchiveEntries, readZipBounded,
     validateArchiveEntryPath, writeZipAtomic,
 };
-pub use cfDeployer::{CfAccountInfo, CfDeployParams, CfDeployResult, CfDeployer, CfPreflightResult};
+pub use cfDeployer::{
+    CfAccountInfo, CfDeployParams, CfDeployProgress, CfDeployResult, CfDeployer, CfPreflightResult,
+};
 pub use error::{WorkError, WorkResult};
 pub use fts::{buildFtsMatchQuery, extractMetaText, tokenizeForFts};
 pub use localStore::{

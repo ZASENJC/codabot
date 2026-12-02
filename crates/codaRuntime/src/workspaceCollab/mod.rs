@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-const cfCardWaitTimeout: Duration = Duration::from_secs(600);
+const cfCardWaitTimeout: Duration = Duration::from_secs(900);
 
 /// 管理对话中 `workspaceCfPreflight` 与 `cfDeployCard.vue` 之间的内存态一次性回调通道。
 /// 密钥仅由前端卡片直接提交至本机 `/api/workspace/cf/preflight`，通道只传递脱敏后的 `CfPreflightResult`。
@@ -157,7 +157,25 @@ impl CfDeployCardBridge for HostCfDeployCardBridge {
         params: CfDeployParams,
         cancel: &CancellationToken,
     ) -> WorkResult<CfDeployResult> {
-        deployer.deploy(adapter, sessionId, params, cancel).await
+        let sink = self.update.clone();
+        deployer
+            .deployWithProgress(adapter, sessionId, params, cancel, move |progress| {
+                if let Some(update) = &sink {
+                    let payload = json!({
+                        "deploying": true,
+                        "step": progress.step,
+                        "totalSteps": progress.totalSteps,
+                        "message": progress.message,
+                    });
+                    if let Ok(partial) = toolResult(json!({
+                        "content": [{ "type": "text", "text": payload.to_string() }],
+                        "details": payload,
+                    })) {
+                        update(partial);
+                    }
+                }
+            })
+            .await
     }
 }
 
