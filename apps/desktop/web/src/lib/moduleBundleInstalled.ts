@@ -26,7 +26,7 @@ export async function loadInstalledModuleBundle<T>(options: {
 }): Promise<T> {
   const { elementPlus, ElFocusTrap } = await ensureElementPlus();
   const sharedHost = { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons };
-  Object.assign(window, { codaWorkbenchHost: sharedHost, codaScienceHost: sharedHost });
+  Object.assign(window, { codaWorkbenchHost: sharedHost, codaHarnessHost: sharedHost, codaScienceHost: sharedHost });
   const style = Object.assign(document.createElement("link"), { rel: "stylesheet", href: options.cssHref });
   const script = Object.assign(document.createElement("script"), { src: options.jsHref });
   try {

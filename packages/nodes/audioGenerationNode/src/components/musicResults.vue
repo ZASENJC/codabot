@@ -37,10 +37,10 @@ function onPlay() { emit("play", (instance?.proxy?.$el as HTMLElement | undefine
   .resultHeader {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: var(--uiSpace8);
     min-width: 0;
-    margin-bottom: 8px;
-    font-size: 12px;
+    margin-bottom: var(--uiSpace8);
+    font-size: var(--uiFontLabel);
 
     strong {
       flex: 1;
@@ -52,46 +52,54 @@ function onPlay() { emit("play", (instance?.proxy?.$el as HTMLElement | undefine
 
     button {
       flex-shrink: 0;
-      padding: 4px 8px;
+      padding: 4px 10px;
       border: 0;
-      border-radius: 6px;
-      color: var(--uiBrandText, var(--el-color-primary));
-      background: var(--uiBrandTint, var(--el-color-primary-light-9));
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiBrandText);
+      background: var(--uiBrandTint);
       font-weight: 500;
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+      }
     }
 
     .number {
-      color: var(--uiTextSecondary, var(--el-text-color-secondary));
+      color: var(--uiTextSecondary);
+      font-variant-numeric: tabular-nums;
     }
 
     .cover {
       width: 32px;
       height: 32px;
-      border-radius: 6px;
+      border-radius: var(--uiRadiusSm);
       object-fit: cover;
     }
   }
 }
 
 .musicResult {
-  padding: 10px;
+  padding: var(--uiSpace10);
   border: 0;
-  border-radius: var(--uiRadiusSm, 8px);
-  background: var(--uiFillSubtle, var(--el-fill-color-light));
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
   @include resultHeader;
 }
 
 .textResults {
   display: grid;
-  gap: 8px;
-  margin-top: 8px;
+  gap: var(--uiSpace8);
+  margin-top: var(--uiSpace8);
 
   article {
-    padding: 10px;
+    padding: var(--uiSpace10);
     border: 0;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillSubtle, var(--el-fill-color-light));
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
     @include resultHeader;
 
     pre {

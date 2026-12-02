@@ -10,6 +10,7 @@
   "dependencies": {
     "@coda/identity": "workspace:*",
     "@coda/node-shared": "workspace:*",
+    "@coda/tokens": "workspace:*",
     "vue": "^3.5.42"
   },
   "devDependencies": {

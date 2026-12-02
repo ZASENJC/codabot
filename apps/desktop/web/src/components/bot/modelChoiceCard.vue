@@ -34,7 +34,7 @@
           <selectOption v-for="option in field.options" :key="option" :label="option" :value="option" />
         </selectBox>
       </div>
-      <actionButton variant="primary" size="medium" compactTouch :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">{{ confirmLabel }}</actionButton>
+      <actionButton variant="brand" size="medium" compactTouch :loading="submitting && !cancelling" :disabled="!selected || submitting" @click="answer(false)">{{ confirmLabel }}</actionButton>
       <actionButton size="medium" compactTouch :loading="cancelling" :disabled="submitting" @click="answer(true)">取消</actionButton>
     </div>
     <span v-else class="choiceState" role="status">{{ stateText }}</span>

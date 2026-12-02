@@ -198,29 +198,30 @@ function mediaError() {
 .audioPlayer {
   width: 100%;
   min-width: 0;
-  color: var(--el-text-color-primary);
+  color: var(--uiTextPrimary);
 
   audio { display: none; }
   .waveformPanel {
     padding: 10px 14px;
-    border-radius: var(--el-border-radius-base);
-    background: var(--el-fill-color-light);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
     &.unavailable { opacity: 0.65; }
 
     .waveformTrack {
       position: relative;
       height: 96px;
-      .waveform { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--el-text-color-placeholder); &.played { fill: var(--el-color-primary); } }
-      .waveformStatus { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--el-text-color-secondary); }
+      .waveform { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--uiTextTertiary); &.played { fill: var(--uiBrand); } }
+      .waveformStatus { position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--uiFontLabel); color: var(--uiTextSecondary); }
       .playhead {
         position: absolute;
         top: 0;
         bottom: 0;
         width: 2px;
         transform: translateX(-50%);
-        background: var(--el-color-primary);
+        background: var(--uiBrand);
         pointer-events: none;
-        &::before { content: ""; position: absolute; top: 0; left: 50%; width: 8px; height: 8px; border-radius: 3px; background: inherit; transform: translate(-50%, -2px); }
+        &::before { content: ""; position: absolute; top: 0; left: 50%; width: 8px; height: 8px; border-radius: var(--uiRadiusFull); background: inherit; transform: translate(-50%, -2px); }
       }
       .seekInput {
         position: absolute;
@@ -238,23 +239,23 @@ function mediaError() {
         &:disabled::-webkit-slider-thumb { pointer-events: none; }
         &:disabled::-moz-range-thumb { pointer-events: none; }
       }
-      &:has(.seekInput:focus-visible) { outline: 2px solid var(--el-color-primary); outline-offset: 5px; border-radius: 3px; }
+      &:has(.seekInput:focus-visible) { border-radius: var(--uiRadiusSm); background: var(--uiBrandTint); }
     }
   }
   .playerControls {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px 2px 0;
-    .playButton { width: 30px; height: 30px; color: var(--el-color-primary); border-color: var(--el-color-primary-light-8); background: var(--el-color-primary-light-9); }
-    .timeLabel { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--el-text-color-secondary); > span:first-child { color: var(--el-text-color-primary); } .timeSeparator { opacity: 0.5; } }
+    gap: var(--uiSpace10);
+    padding: var(--uiSpace10) var(--uiSpace2) 0;
+    .playButton { width: 30px; height: 30px; border: 0; border-radius: var(--uiRadiusFull); color: var(--uiBrandText); background: var(--uiBrandTint); }
+    .timeLabel { display: flex; align-items: center; gap: var(--uiSpace6); white-space: nowrap; font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; color: var(--uiTextSecondary); > span:first-child { color: var(--uiTextPrimary); } .timeSeparator { opacity: 0.5; } }
     .volumeControl {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: var(--uiSpace4);
       margin-left: auto;
-      .volumeButton { width: 26px; height: 26px; padding: 4px; }
-      .volumeInput { width: 56px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--el-color-primary); }
+      .volumeButton { width: 26px; height: 26px; padding: var(--uiSpace4); border-radius: var(--uiRadiusFull); }
+      .volumeInput { width: 56px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--uiBrand); }
     }
   }
 }

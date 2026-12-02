@@ -2,41 +2,125 @@
   <permissionCard v-if="tool.question?.permission" :key="tool.question.callId" :tool="tool" />
   <component v-if="renderer" :is="renderer" :key="resultTool.question?.callId ?? tool.id" :tool="resultTool" :todoPlan="todoPlan" :messageStreaming="messageStreaming" :directory="directory" :toolSessionId="toolSessionId" @copy="emit('copy', $event)" />
   <span v-if="rendererError" class="rendererError" role="alert">工具界面加载失败，请停止后重试：{{ rendererError }}</span>
-  <div v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)" class="messageReasoning toolCall">
-    <button
-      type="button"
-      class="reasoningToggle"
-      :aria-expanded="!collapsed"
-      @click="collapsed = !collapsed">
-      <component :is="collapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
-      <span class="toolHeader" :data-status="tool.status">
-        <icon-tool :size="14" />
-        <span class="toolName">{{ renderer ? "操作工具" : tool.name || "工具调用" }}</span>
-        <span class="toolState">{{ tool.name === 'subAgent' && tool.status === 'success' ? '调用已返回' : toolStatusLabels[tool.status] }}</span>
-      </span>
-    </button>
-    <div v-if="!collapsed" class="toolDetails">
-      <template v-for="(data, index) in [args, result]" :key="index">
-        <template v-if="data">
-          <span class="toolLabel">
-            {{ index === 0 ? "参数" : "结果" }}
-            <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
-              <icon-copy :size="14" aria-hidden="true" />
-            </actionButton>
+  <template v-if="scope.kind !== 'bot' && !botLineTools.has(tool.name)">
+    <div v-if="harnessDiff" class="harnessDiffCard" :data-status="tool.status">
+      <div class="diffHeader">
+        <button
+          type="button"
+          class="diffHeaderToggle"
+          :aria-expanded="!diffCollapsed"
+          @click="diffCollapsed = !diffCollapsed">
+          <component :is="diffCollapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+          <icon-file-diff class="headerIcon" :size="14" aria-hidden="true" />
+          <span class="diffPath" :title="harnessDiff.path">{{ harnessDiff.path }}</span>
+        </button>
+        <div class="diffMeta">
+          <span class="diffCounts" :aria-label="`新增 ${harnessDiff.added} 行，删除 ${harnessDiff.removed} 行`">
+            <span v-if="harnessDiff.added > 0 || harnessDiff.removed === 0" class="diffAdded">+{{ harnessDiff.added }}</span>
+            <span v-if="harnessDiff.removed > 0" class="diffRemoved">-{{ harnessDiff.removed }}</span>
           </span>
-          <messageMarkdown v-if="data.markdown" class="toolData" :class="{ toolError: index === 1 && tool.status === 'error' }" :content="data.markdown" :directory="directory" :codeOptions="toolCodeOptions" />
-          <pre v-else class="toolData toolPlain" :class="{ toolError: index === 1 && tool.status === 'error' }" tabindex="0" :aria-label="index === 0 ? '工具参数' : '工具结果'">{{ data.content }}</pre>
-        </template>
-      </template>
+          <span v-if="formattedDuration && !inTimeline" class="toolDuration">{{ formattedDuration }}</span>
+          <span v-if="tool.status !== 'success'" class="cardStatus" :data-status="tool.status">{{ toolStatusLabels[tool.status] }}</span>
+          <actionButton iconOnly compactTouch aria-label="复制代码变更" title="复制代码变更" @click="emit('copy', harnessDiff.copyText)">
+            <icon-copy :size="14" aria-hidden="true" />
+          </actionButton>
+        </div>
+      </div>
+      <div v-if="!diffCollapsed" class="diffBody" tabindex="0" :aria-label="`${harnessDiff.path} 代码变更`">
+        <div v-for="(line, lineIndex) in harnessDiff.lines" :key="lineIndex" class="diffLine" :class="line.kind">
+          <span class="diffPrefix" aria-hidden="true">{{ line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ' }}</span>
+          <span class="diffCode"><template v-for="(seg, segIndex) in line.segments" :key="segIndex"><mark v-if="seg.strong" :class="line.kind === 'add' ? 'diffMarkAdd' : 'diffMarkDel'">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="!line.segments.length || (line.segments.length === 1 && line.segments[0]!.text === '')">&#8203;</template></span>
+        </div>
+        <div v-if="harnessDiff.truncated" class="diffTruncated">仅展示前 {{ harnessDiff.lines.length }} 行变更</div>
+      </div>
+      <div v-if="tool.status === 'error' && result" class="cardErrorFooter" role="alert">{{ result.content }}</div>
     </div>
-  </div>
+    <div v-else-if="harnessTerminal" class="harnessTerminalCard" :data-status="tool.status">
+      <div class="terminalHeader">
+        <button
+          type="button"
+          class="terminalHeaderToggle"
+          :aria-expanded="!terminalCollapsed"
+          @click="terminalCollapsed = !terminalCollapsed">
+          <component :is="terminalCollapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+          <icon-terminal-2 class="headerIcon" :size="14" aria-hidden="true" />
+          <span class="terminalCommand" :title="harnessTerminal.command">{{ harnessTerminal.command || tool.name }}</span>
+        </button>
+        <div class="terminalMeta">
+          <span
+            v-if="harnessTerminal.exitCode !== undefined"
+            class="terminalExitCode"
+            :class="harnessTerminal.exitCode === 0 ? 'success' : 'error'">
+            exit {{ harnessTerminal.exitCode }}
+          </span>
+          <span v-else-if="tool.status === 'running'" class="cardStatus" data-status="running">{{ toolStatusLabels.running }}</span>
+          <span v-if="formattedDuration && !inTimeline" class="toolDuration">{{ formattedDuration }}</span>
+          <actionButton
+            v-if="harnessTerminal.output || harnessTerminal.command"
+            iconOnly
+            compactTouch
+            aria-label="复制终端输出"
+            title="复制终端输出"
+            @click="emit('copy', harnessTerminal.output || harnessTerminal.command)">
+            <icon-copy :size="14" aria-hidden="true" />
+          </actionButton>
+        </div>
+      </div>
+      <pre v-if="!terminalCollapsed" class="terminalOutput" tabindex="0" aria-label="终端输出">{{ harnessTerminal.output || (tool.status === 'running' ? '正在执行…' : '(无输出)') }}</pre>
+    </div>
+    <div v-else-if="inTimeline" class="messageReasoning toolCall inTimeline">
+      <div class="toolDetails">
+        <template v-for="(data, index) in [args, result]" :key="index">
+          <template v-if="data">
+            <span class="toolLabel">
+              {{ index === 0 ? "参数" : "结果" }}
+              <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
+                <icon-copy :size="14" aria-hidden="true" />
+              </actionButton>
+            </span>
+            <messageMarkdown v-if="data.markdown" class="toolData" :class="{ toolError: index === 1 && tool.status === 'error' }" :content="data.markdown" :directory="directory" :codeOptions="toolCodeOptions" />
+            <pre v-else class="toolData toolPlain" :class="{ toolError: index === 1 && tool.status === 'error' }" tabindex="0" :aria-label="index === 0 ? '工具参数' : '工具结果'">{{ data.content }}</pre>
+          </template>
+        </template>
+      </div>
+    </div>
+    <div v-else class="messageReasoning toolCall">
+      <button
+        type="button"
+        class="reasoningToggle"
+        :aria-expanded="!collapsed"
+        @click="collapsed = !collapsed">
+        <component :is="collapsed ? IconChevronRight : IconChevronDown" class="expandIcon" :size="14" aria-hidden="true" />
+        <span class="toolHeader" :data-status="tool.status">
+          <icon-tool :size="14" aria-hidden="true" />
+          <span class="toolName">{{ renderer ? "操作工具" : tool.name || "工具调用" }}</span>
+          <span class="toolState">{{ tool.name === 'subAgent' && tool.status === 'success' ? '调用已返回' : toolStatusLabels[tool.status] }}</span>
+          <span v-if="formattedDuration" class="toolDuration">{{ formattedDuration }}</span>
+        </span>
+      </button>
+      <div v-if="!collapsed" class="toolDetails">
+        <template v-for="(data, index) in [args, result]" :key="index">
+          <template v-if="data">
+            <span class="toolLabel">
+              {{ index === 0 ? "参数" : "结果" }}
+              <actionButton v-if="!data.markdown" iconOnly compactTouch :aria-label="index === 0 ? '复制工具参数' : '复制工具结果'" :title="index === 0 ? '复制工具参数' : '复制工具结果'" @click="emit('copy', data.content)">
+                <icon-copy :size="14" aria-hidden="true" />
+              </actionButton>
+            </span>
+            <messageMarkdown v-if="data.markdown" class="toolData" :class="{ toolError: index === 1 && tool.status === 'error' }" :content="data.markdown" :directory="directory" :codeOptions="toolCodeOptions" />
+            <pre v-else class="toolData toolPlain" :class="{ toolError: index === 1 && tool.status === 'error' }" tabindex="0" :aria-label="index === 0 ? '工具参数' : '工具结果'">{{ data.content }}</pre>
+          </template>
+        </template>
+      </div>
+    </div>
+  </template>
   <!-- 结果里的音视频与资源引用不随折叠隐藏：沿用对话里的工作区链接，音视频可播放，其他文件显示为链接。 -->
   <messageMarkdown v-if="mediaMarkdown" class="toolMedia" :content="mediaMarkdown" :directory="directory" />
 </template>
 
 <script setup lang="ts">
 import { computed, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
-import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
+import { IconChevronDown, IconChevronRight, IconCopy, IconFileDiff, IconTerminal2, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { toolMediaMarkdown } from "@coda/contracts/agent/toolCalls";
 import { botTools, harnessTools, hostTools, readToolTodoPlan, scienceTools, workspaceTools, type TodoPlanPayload } from "@coda/bot";
@@ -52,6 +136,7 @@ import botChoiceCard from "@/components/bot/botChoiceCard.vue";
 import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { isKnownBuiltinToolName, loadBuiltinToolComponent } from "@/components/builtinTools/registry";
 import { useAgentScope } from "./scope";
+import { extractDiffData, extractTerminalData, formatDurationMs } from "./harnessToolMeta";
 
 // bot 之间的协作与原生宿主/科研/协作空间工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
@@ -66,7 +151,15 @@ const hostLineTools = new Set<string>([
   ...Object.values(workspaceTools).filter(name => !workspaceCardTools.has(name)),
 ]);
 
-const { tool, todoPlan, messageStreaming, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; todoPlan?: TodoPlanPayload; messageStreaming?: boolean; directory?: string; toolSessionId?: string }>();
+const { tool, todoPlan, messageStreaming, directory, toolSessionId, durationMs, inTimeline } = defineProps<{
+  tool: AgentToolCall;
+  todoPlan?: TodoPlanPayload;
+  messageStreaming?: boolean;
+  directory?: string;
+  toolSessionId?: string;
+  durationMs?: number;
+  inTimeline?: boolean;
+}>();
 const emit = defineEmits<{ copy: [content: string] }>();
 // bot 的对话里工具有自己的界面（任务卡、提问表单）就用它，其余都显示为一行状态，不用通用的工具行。
 const scope = useAgentScope();
@@ -133,8 +226,14 @@ onErrorCaptured(error => {
   return false;
 });
 const collapsed = defineModel<boolean>("collapsed", { default: true });
+const diffCollapsed = ref(false);
+const terminalCollapsed = ref(false);
 const toolStatusLabels = { running: "调用中…", success: "已完成", error: "调用失败", interrupted: "已中断" };
 const toolCodeOptions = { maxHeight: 240, lineNumbers: false };
+const isHarnessSurface = computed(() => scope.surface === "harness");
+const harnessDiff = computed(() => (isHarnessSurface.value && !renderer.value ? extractDiffData(tool) : undefined));
+const harnessTerminal = computed(() => (isHarnessSurface.value && !renderer.value && !harnessDiff.value ? extractTerminalData(tool) : undefined));
+const formattedDuration = computed(() => formatDurationMs(durationMs));
 const args = computed(() => formatToolData(tool.args));
 const result = computed(() => formatToolData(tool.result));
 const mediaMarkdown = computed(() => tool.media ? toolMediaMarkdown(tool.media) : "");
@@ -160,19 +259,310 @@ function formatToolData(value: unknown) {
 
 .toolMedia {
   min-width: 0;
-  margin-top: 4px;
+  margin-top: var(--uiSpace4);
+}
+
+.harnessDiffCard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
+  .diffHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    min-height: 36px;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    background: var(--uiFillSubtle);
+
+    .diffHeaderToggle {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+      padding: var(--uiSpace4);
+      border: none;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillDefault);
+      }
+
+      .expandIcon,
+      .headerIcon {
+        flex-shrink: 0;
+        color: var(--uiTextSecondary);
+      }
+
+      .diffPath {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--uiTextPrimary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontMonoSize);
+        line-height: var(--uiLineMono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .diffMeta {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: var(--uiSpace8);
+
+      .diffCounts {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+
+        .diffAdded { color: var(--uiDiffAddText); }
+        .diffRemoved { color: var(--uiDiffDelText); }
+      }
+    }
+  }
+
+  .diffBody {
+    max-height: 320px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: var(--uiSpace6) 0;
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontMonoSize);
+    line-height: var(--uiLineMono);
+    font-variant-numeric: tabular-nums slashed-zero;
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillSubtle);
+    }
+
+    .diffLine {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--uiSpace8);
+      min-width: max-content;
+      padding: 1px var(--uiSpace12);
+      white-space: pre;
+
+      &.context { color: var(--uiTextSecondary); }
+
+      &.add {
+        background: var(--uiDiffAddTint);
+        color: var(--uiDiffAddText);
+      }
+
+      &.del {
+        background: var(--uiDiffDelTint);
+        color: var(--uiDiffDelText);
+      }
+
+      .diffPrefix {
+        flex-shrink: 0;
+        width: 1ch;
+        opacity: 0.72;
+        user-select: none;
+      }
+
+      .diffCode {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .diffMarkAdd,
+      .diffMarkDel {
+        padding: 0 2px;
+        border-radius: var(--uiSpace2);
+        color: inherit;
+      }
+
+      .diffMarkAdd { background: var(--uiDiffAddStrong); }
+      .diffMarkDel { background: var(--uiDiffDelStrong); }
+    }
+
+    .diffTruncated {
+      padding: var(--uiSpace6) var(--uiSpace12);
+      color: var(--uiTextTertiary);
+      font-family: var(--uiFontSans);
+      font-size: var(--uiFontCaption);
+    }
+  }
+
+  .cardErrorFooter {
+    padding: var(--uiSpace8) var(--uiSpace12);
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.harnessTerminalCard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiTerminalBg);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
+  .terminalHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    min-height: 36px;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    background: var(--uiFillSubtle);
+
+    .terminalHeaderToggle {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: var(--uiSpace6);
+      min-width: 0;
+      padding: var(--uiSpace4);
+      border: none;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillDefault);
+      }
+
+      .expandIcon,
+      .headerIcon {
+        flex-shrink: 0;
+        color: var(--uiTextSecondary);
+      }
+
+      .terminalCommand {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--uiTextPrimary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontMonoSize);
+        line-height: var(--uiLineMono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .terminalMeta {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: var(--uiSpace8);
+
+      .terminalExitCode {
+        display: inline-flex;
+        align-items: center;
+        height: 20px;
+        padding: 0 var(--uiSpace8);
+        border-radius: var(--uiRadiusFull);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+
+        &.success {
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
+        }
+
+        &.error {
+          background: var(--uiDangerTint);
+          color: var(--uiDangerText);
+        }
+      }
+    }
+  }
+
+  .terminalOutput {
+    margin: 0;
+    max-height: 280px;
+    padding: var(--uiSpace10) var(--uiSpace12);
+    overflow: auto;
+    overscroll-behavior: contain;
+    color: var(--uiTextPrimary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontMonoSize);
+    line-height: var(--uiLineMono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillSubtle);
+    }
+  }
+}
+
+.toolDuration {
+  flex-shrink: 0;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+  font-variant-numeric: tabular-nums;
+}
+
+.cardStatus {
+  flex-shrink: 0;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
+
+  &[data-status="error"],
+  &[data-status="interrupted"] {
+    color: var(--uiDangerText);
+  }
 }
 
 .toolCall {
   min-width: 0;
 
+  &.inTimeline .toolDetails {
+    padding: var(--uiSpace4) 0 0;
+  }
+
   .reasoningToggle {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
     width: 100%;
     min-height: 28px;
-    padding: 4px 8px;
+    padding: var(--uiSpace4) var(--uiSpace8);
     border: none;
     border-radius: var(--uiRadiusSm);
     background: var(--uiFillSubtle);
@@ -181,7 +571,7 @@ function formatToolData(value: unknown) {
     line-height: var(--uiLineLabel);
     text-align: left;
     cursor: pointer;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover,
     &:focus-visible {
@@ -197,8 +587,9 @@ function formatToolData(value: unknown) {
 
   .toolHeader {
     display: flex;
+    flex: 1;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
     min-width: 0;
     color: var(--uiTextSecondary);
 
@@ -213,15 +604,19 @@ function formatToolData(value: unknown) {
       font-size: var(--uiFontLabel);
     }
 
+    .toolDuration {
+      margin-left: auto;
+    }
+
     &[data-status="error"] .toolState { color: var(--uiDangerText); }
   }
 
   .toolDetails {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--uiSpace4);
     min-width: 0;
-    padding: 6px 0 4px 20px;
+    padding: var(--uiSpace6) 0 var(--uiSpace4) var(--uiSpace20);
     font-size: var(--uiFontLabel);
 
     .toolLabel {
@@ -232,10 +627,10 @@ function formatToolData(value: unknown) {
     }
 
     .toolData {
-      margin: 0 0 6px;
+      margin: 0 0 var(--uiSpace6);
       font-family: var(--uiFontMono);
-      font-size: var(--uiFontLabel);
-      line-height: 1.5;
+      font-size: var(--uiFontMonoSize);
+      line-height: var(--uiLineMono);
 
       :deep([data-stream-markdown="code-block"]) {
         margin: 0;
@@ -256,7 +651,7 @@ function formatToolData(value: unknown) {
         min-width: 0;
         max-width: 100%;
         max-height: 240px;
-        padding: 12px;
+        padding: var(--uiSpace12);
         overflow: auto;
         overscroll-behavior: contain;
         white-space: pre;
@@ -266,6 +661,11 @@ function formatToolData(value: unknown) {
         background: var(--uiFillSubtle);
         border: none;
         border-radius: var(--uiRadiusSm);
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFillDefault);
+        }
 
         &.toolError {
           background: var(--uiDangerTint);

@@ -257,8 +257,8 @@ function onChange(event: Event) {
       width: var(--thumbSize);
       height: var(--thumbSize);
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowFloat);
+      background: var(--uiBgFixedWhite);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       transform: translate(-50%, -50%);
       transition: transform var(--uiDurationInstant) var(--uiEaseStandard);
     }

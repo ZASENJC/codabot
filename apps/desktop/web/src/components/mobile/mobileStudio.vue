@@ -41,7 +41,7 @@
       </div>
       <div class="inputBar">
         <textarea ref="input" v-model="prompt" class="promptInput" rows="1" maxlength="8000" :placeholder="placeholders[mode]" aria-label="描述" :disabled="sending || leaving || sessionSaving || !draftReady" @input="onPromptInput" />
-        <actionButton class="sendButton" variant="primary" size="medium" iconOnly nativeType="submit" :loading="sending" :disabled="!ready || loading || !!querying || !!storageError || !prompt.trim() || !modelId" aria-label="开始生成" title="开始生成">
+        <actionButton class="sendButton" variant="brand" size="medium" iconOnly nativeType="submit" :loading="sending" :disabled="!ready || loading || !!querying || !!storageError || !prompt.trim() || !modelId" aria-label="开始生成" title="开始生成">
           <icon-arrow-up :size="18" aria-hidden="true" />
         </actionButton>
       </div>
@@ -62,7 +62,7 @@
         <p>卸载应用或清除应用存储数据会删除本地创作内容，重要作品请点击「保存到手机」导出备份。连接电脑创作时，生成记录与素材保存在所连接电脑的工作区，未发送草稿保存在手机本机。</p>
       </div>
       <template #footer>
-        <actionButton variant="primary" size="medium" :loading="confirmingNotice" @click="confirmNotice">我知道了</actionButton>
+        <actionButton variant="ink" size="medium" :loading="confirmingNotice" @click="confirmNotice">我知道了</actionButton>
       </template>
     </modalDialog>
 
@@ -82,7 +82,7 @@
         </li>
       </ul>
       <template #footer>
-        <actionButton variant="primary" size="medium" :disabled="sessionLocked" :loading="sessionSaving" @click="createSession">新建会话</actionButton>
+        <actionButton variant="ink" size="medium" :disabled="sessionLocked" :loading="sessionSaving" @click="createSession">新建会话</actionButton>
       </template>
     </modalDialog>
   </section>
@@ -1241,9 +1241,9 @@ watch(() => [directory, backend.value], () => {
       max-width: 88%;
       margin: 0;
       padding: var(--uiSpace12) var(--uiSpace16);
-      border-radius: var(--uiRadiusLg);
-      background: var(--uiBrandFill);
-      color: var(--uiTextOnBrand);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiInkFill);
+      color: var(--uiTextOnInk);
       font-size: var(--uiFontTitle);
       line-height: 1.65;
       white-space: pre-wrap;
@@ -1260,7 +1260,7 @@ watch(() => [directory, backend.value], () => {
       justify-self: start;
       margin: 0;
       padding: var(--uiSpace12) var(--uiSpace16);
-      border-radius: var(--uiRadiusLg);
+      border-radius: var(--uiRadiusMd);
       background: var(--uiFillDefault);
       color: var(--uiTextSecondary);
       font-size: var(--uiFontBody);
@@ -1282,14 +1282,14 @@ watch(() => [directory, backend.value], () => {
       gap: var(--uiSpace4);
       margin: 0;
 
-      :deep(.workspaceMedia) img, :deep(.workspaceMedia) video { border-radius: var(--uiRadiusLg); }
+      :deep(.workspaceMedia) img, :deep(.workspaceMedia) video { border-radius: var(--uiRadiusMd); }
       :deep(.workspaceMedia) audio { width: min(100%, 360px); }
     }
   }
 
   // 新任务按 §9.3 到达：位移走弹簧，透明度走 OutExpo，避免过冲。
   .studioArrive-enter-active {
-    transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+    transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle), opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 
   .studioArrive-enter-from {
@@ -1331,12 +1331,12 @@ watch(() => [directory, backend.value], () => {
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       color: var(--uiTextSecondary);
       font: inherit;
       font-size: var(--uiFontBody);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
       &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
@@ -1348,7 +1348,7 @@ watch(() => [directory, backend.value], () => {
       flex: 1;
       min-width: 0;
 
-      :deep(.selectTrigger) { min-height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiShadowFloat); }
+      :deep(.selectTrigger) { min-height: 44px; border-radius: var(--uiRadiusFull); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
     }
 
     .inputBar {
@@ -1358,10 +1358,10 @@ watch(() => [directory, backend.value], () => {
       padding: var(--uiSpace6) var(--uiSpace6) var(--uiSpace6) var(--uiSpace16);
       border-radius: var(--uiRadiusLg);
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       transition: box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:focus-within { box-shadow: var(--uiShadowNode); }
+      &:focus-within { box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
     }
 
     .promptInput {

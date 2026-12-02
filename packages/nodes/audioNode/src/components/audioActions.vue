@@ -252,34 +252,34 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
 <style scoped lang="scss">
 .audioEditPanel {
   position: fixed;
-  z-index: 2000;
+  z-index: var(--uiZFloatingPanel);
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12, 12px);
+  gap: var(--uiSpace12);
   box-sizing: border-box;
   width: min(900px, calc(100vw - 24px));
   max-height: 84vh;
-  padding: 20px;
-  border-radius: var(--uiRadiusLg, 18px);
-  background: var(--uiBgElevated, var(--el-bg-color-overlay));
-  box-shadow: var(--uiShadowDialog, var(--el-box-shadow-dark));
-  color: var(--uiTextPrimary, var(--el-text-color-primary));
+  padding: var(--uiSpace20);
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  color: var(--uiTextPrimary);
 
   .dragBar { display: none; }
 
   .panelHeader {
     display: flex;
     align-items: center;
-    gap: var(--uiSpace8, 8px);
+    gap: var(--uiSpace8);
     min-width: 0;
     cursor: move;
     user-select: none;
     touch-action: none;
 
-    .headerIcon { flex-shrink: 0; color: var(--uiBrand, var(--el-color-primary)); }
-    h2 { margin: 0; font-size: var(--uiFontTitleSm, 15px); line-height: var(--uiLineTitleSm, 22px); font-weight: 600; white-space: nowrap; }
-    .sourceLabel { flex: 1; min-width: 0; overflow: hidden; color: var(--uiTextSecondary, var(--el-text-color-secondary)); font-size: var(--uiFontBodySm, 12px); text-overflow: ellipsis; white-space: nowrap; }
-    .headerActions { display: flex; gap: 4px; }
+    .headerIcon { flex-shrink: 0; color: var(--uiBrand); }
+    h2 { margin: 0; font-size: var(--uiFontTitleSm); line-height: var(--uiLineTitleSm); font-weight: 600; white-space: nowrap; }
+    .sourceLabel { flex: 1; min-width: 0; overflow: hidden; color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); text-overflow: ellipsis; white-space: nowrap; }
+    .headerActions { display: flex; gap: var(--uiSpace4); }
   }
 
   .iconButton {
@@ -289,45 +289,47 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
     height: 30px;
     padding: 0;
     border: 0;
-    border-radius: var(--uiRadiusFull, 9999px);
+    border-radius: var(--uiRadiusFull);
     background: transparent;
-    color: var(--uiTextSecondary, var(--el-text-color-secondary));
+    color: var(--uiTextSecondary);
     cursor: pointer;
-    transition: background-color var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover:not(:disabled) { background: var(--uiFillDefault, var(--el-fill-color)); color: var(--uiTextPrimary, var(--el-text-color-primary)); }
+    &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+    &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
 
   .toolTabs {
     display: inline-flex;
     align-self: flex-start;
-    gap: 2px;
-    padding: 3px;
-    border-radius: var(--uiRadiusFull, 9999px);
-    background: var(--uiFillDefault, var(--el-fill-color));
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
 
     button {
       height: 28px;
       padding: 0 14px;
       border: 0;
-      border-radius: var(--uiRadiusFull, 9999px);
+      border-radius: var(--uiRadiusFull);
       background: transparent;
-      color: var(--uiTextSecondary, var(--el-text-color-regular));
+      color: var(--uiTextSecondary);
       font: inherit;
-      font-size: var(--uiFontBodySm, 12px);
+      font-size: var(--uiFontBodySm);
       font-weight: 500;
       cursor: pointer;
-      transition: background-color var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease), color var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover:not(:disabled) { color: var(--uiTextPrimary, var(--el-text-color-primary)); }
-      &[aria-pressed="true"] { background: var(--uiBgElevated, var(--el-bg-color)); color: var(--uiTextPrimary, var(--el-text-color-primary)); box-shadow: var(--uiShadowNode, var(--el-box-shadow-lighter)); }
+      &:hover:not(:disabled) { color: var(--uiTextPrimary); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &[aria-pressed="true"] { background: var(--uiBgElevated); color: var(--uiTextPrimary); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
 
   .panelBody { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  button:focus-visible { outline: 2px solid var(--uiBrandFill, var(--el-color-primary)); outline-offset: 2px; }
+  button:focus-visible { outline: none; }
 
   @media (max-width: 760px) {
     left: 0 !important;
@@ -335,33 +337,33 @@ async function persistOutput(current: WorkspaceFiles, file: AudioFile, token: nu
     bottom: 0;
     width: 100%;
     max-height: 90dvh;
-    padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
-    border-radius: var(--uiRadiusLg, 18px) var(--uiRadiusLg, 18px) 0 0;
+    padding: var(--uiSpace12) var(--uiSpace16) calc(var(--uiSpace16) + env(safe-area-inset-bottom));
+    border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
 
-    .dragBar { display: block; align-self: center; width: 36px; height: 4px; border-radius: var(--uiRadiusFull, 9999px); background: var(--uiBorderDefault, var(--el-border-color)); }
+    .dragBar { display: block; align-self: center; width: 36px; height: 4px; border-radius: var(--uiRadiusFull); background: var(--uiFillStrong); }
     .panelHeader { cursor: default; }
   }
 }
 
 .audioEditBall {
   position: fixed;
-  left: 24px;
-  z-index: 2000;
+  left: max(24px, var(--modeSwitchRailOffset, 24px));
+  z-index: var(--uiZFloatingPanel);
   display: grid;
   place-items: center;
   width: 48px;
   height: 48px;
   padding: 0;
   border: 0;
-  border-radius: var(--uiRadiusFull, 9999px);
-  background: var(--uiBgElevated, var(--el-bg-color-overlay));
-  box-shadow: var(--uiShadowFloat, var(--el-box-shadow));
-  color: var(--uiBrand, var(--el-color-primary));
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  color: var(--uiBrand);
   cursor: pointer;
-  transition: background-color var(--uiDurationFast, 140ms) var(--uiEaseStandard, ease);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &:hover { background: var(--uiFillStrong, var(--el-fill-color-dark)); }
-  &:focus-visible { outline: 2px solid var(--uiBrandFill, var(--el-color-primary)); outline-offset: 2px; }
+  &:hover { background: var(--uiFillStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 }
 
 @media (prefers-reduced-motion: reduce) { .audioEditPanel *, .audioEditBall { transition: none; } }

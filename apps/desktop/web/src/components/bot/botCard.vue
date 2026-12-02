@@ -137,7 +137,7 @@ const label = computed(() => {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  transition: transform 420ms var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseStandard);
+  transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle), opacity var(--uiDurationBase) var(--uiEaseStandard);
 
   @media (max-width: 760px) {
     --cardW: 62px;
@@ -151,8 +151,8 @@ const label = computed(() => {
     inset: 0;
     border-radius: inherit;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
-    transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform 420ms var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseStandard);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard), transform var(--uiDurationSpringGentle) var(--uiSpringGentle), opacity var(--uiDurationBase) var(--uiEaseStandard);
   }
 
   // 牌背与卡面同样是圆角卡片：deck 铺满整张牌并继承圆角，两张牌背再从它继承。
@@ -168,7 +168,7 @@ const label = computed(() => {
   }
 
   // bot 牌的卡面铺一层头像色，只是淡淡一层，不抢头像和名字。
-  &.tinted .surface { background: color-mix(in srgb, var(--cardTint) var(--uiCardTintMix), var(--uiBgElevated)); }
+  &.tinted .surface { background: color-mix(in oklch, var(--cardTint) var(--uiCardTintMix), var(--uiBgElevated)); }
 
   .cardFace, .cardName { position: relative; }
 
@@ -204,9 +204,9 @@ const label = computed(() => {
   .runningDot {
     width: 7px;
     height: 7px;
-    border-radius: 50%;
+    border-radius: var(--uiRadiusFull);
     background: var(--uiBrand);
-    animation: runningPulse 1.2s ease-in-out infinite;
+    animation: runningPulse var(--uiDurationPulse) var(--uiEaseInOut) infinite;
   }
 
   .timerMark { color: var(--uiTextTertiary); }
@@ -221,7 +221,8 @@ const label = computed(() => {
 
   &:focus-visible {
     outline: none;
-    .surface { box-shadow: 0 0 0 2px var(--uiBrand), var(--uiShadowNode); }
+    transform: translateY(-6px);
+    .surface { background: var(--uiBrandTintStrong); box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
   }
 
   // 已抽出的牌：浮在牌堆之上，下方一枚指示条。
@@ -229,7 +230,7 @@ const label = computed(() => {
     transform: translateY(-14px);
     color: var(--uiTextPrimary);
 
-    .surface { box-shadow: var(--uiShadowFloat); }
+    .surface { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
 
     &::after {
       content: "";
@@ -302,7 +303,7 @@ const label = computed(() => {
     height: 18px;
     border-radius: var(--uiRadiusFull);
     background: var(--uiBrandFill);
-    color: #FFFFFF;
+    color: var(--uiTextOnBrand);
   }
 
   // 一起拖动时，拖影右上角显示张数。
@@ -318,7 +319,7 @@ const label = computed(() => {
     padding: 0 var(--uiSpace6);
     border-radius: var(--uiRadiusFull);
     background: var(--uiBrandFill);
-    color: #FFFFFF;
+    color: var(--uiTextOnBrand);
     font-size: var(--uiFontLabel);
     font-weight: 600;
     line-height: 22px;
@@ -351,7 +352,7 @@ const label = computed(() => {
       text-align: center;
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
       &[aria-busy="true"] { color: var(--uiTextTertiary); }
     }
   }
@@ -365,7 +366,7 @@ const label = computed(() => {
       box-shadow: none;
     }
 
-    .plus { transition: transform 420ms var(--uiEaseSpring); }
+    .plus { transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy); }
 
     &:hover {
       color: var(--uiTextPrimary);

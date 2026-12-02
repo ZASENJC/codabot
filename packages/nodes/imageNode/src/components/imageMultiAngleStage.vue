@@ -315,9 +315,10 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 300px;
   overflow: hidden;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 14px;
-  background: radial-gradient(ellipse at 45% 35%, var(--el-bg-color-overlay), var(--el-fill-color-light));
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: radial-gradient(ellipse at 45% 35%, var(--uiBgElevated), var(--uiFillSubtle));
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
   canvas {
     display: block;
@@ -329,7 +330,7 @@ onBeforeUnmount(() => {
   .directionLabel {
     position: absolute;
     pointer-events: none;
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     font-size: 10px;
   }
   .stageHint {
@@ -337,9 +338,9 @@ onBeforeUnmount(() => {
     left: 50%;
     transform: translateX(-50%);
     max-width: calc(100% - 24px);
-    padding: 3px 8px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--el-bg-color-overlay), transparent 15%);
+    padding: 3px 10px;
+    border-radius: var(--uiRadiusFull);
+    background: color-mix(in oklch, var(--uiBgElevated), transparent 15%);
     text-align: center;
     white-space: nowrap;
   }
@@ -350,13 +351,14 @@ onBeforeUnmount(() => {
     height: 36px;
     padding: 7px;
     transform: translate(-50%, -50%);
-    border: 1px solid #38bdf8;
-    border-radius: 10px;
+    border: 1.5px solid var(--uiInfoIcon);
+    border-radius: var(--uiRadiusSm);
     background: transparent;
-    color: #0284c7;
-    box-shadow: 0 0 0 4px #38bdf81a;
+    color: var(--uiInfoText);
+    box-shadow: 0 0 0 4px color-mix(in oklch, var(--uiInfoIcon) 14%, transparent);
     cursor: grab;
     touch-action: none;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     svg { display: block; width: 100%; height: 100%; pointer-events: none; }
     span {
@@ -365,21 +367,21 @@ onBeforeUnmount(() => {
       left: 50%;
       margin-top: 5px;
       transform: translateX(-50%);
-      padding: 2px 5px;
-      border-radius: 4px;
-      background: var(--el-bg-color-overlay);
-      color: var(--el-text-color-secondary);
+      padding: 2px 6px;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBgElevated);
+      color: var(--uiTextSecondary);
       font-size: 10px;
       white-space: nowrap;
     }
     &.cameraViewHandle {
       left: 30px;
       top: 30px;
-      background: color-mix(in srgb, var(--el-bg-color-overlay), transparent 10%);
+      background: color-mix(in oklch, var(--uiBgElevated), transparent 10%);
     }
     &:active { cursor: grabbing; }
-    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
-    &:disabled { cursor: default; opacity: 0.5; }
+    &:focus-visible { outline: none; background: var(--uiInfoTint); }
+    &:disabled { cursor: not-allowed; opacity: 0.4; }
   }
   .imageStatus,
   .stageFallback {
@@ -389,8 +391,8 @@ onBeforeUnmount(() => {
     top: 50%;
     transform: translateY(-50%);
     text-align: center;
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
+    font-size: var(--uiFontLabel);
+    color: var(--uiTextSecondary);
     pointer-events: none;
   }
 }

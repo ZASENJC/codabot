@@ -97,7 +97,7 @@ const closeLabel = computed(() => translate("关闭"));
   padding: 10px 14px;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   color: var(--uiTextSecondary);
   font-family: var(--uiFontSans);
   font-size: var(--uiFontBodySm);
@@ -158,13 +158,16 @@ const closeLabel = computed(() => translate("关闭"));
     min-width: 0;
 
     &.isClickable {
+      margin: -2px -4px;
+      padding: 2px 4px;
       cursor: pointer;
       border-radius: var(--uiRadiusSm);
       touch-action: manipulation;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:focus-visible {
-        outline: 2px solid var(--uiBrandText);
-        outline-offset: 2px;
+        outline: none;
+        background: var(--uiFillDefault);
       }
     }
 
@@ -202,7 +205,7 @@ const closeLabel = computed(() => translate("关闭"));
     color: currentColor;
     cursor: pointer;
     touch-action: manipulation;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
       background: var(--uiFillDefault);
@@ -232,15 +235,25 @@ const closeLabel = computed(() => translate("关闭"));
 }
 
 .toastList-enter-active {
-  transition: opacity var(--uiDurationBase) var(--uiEaseEnter), transform var(--uiDurationBase) var(--uiEaseEnter);
+  transition:
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo),
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+
+  &.error {
+    transition:
+      opacity var(--uiDurationBase) var(--uiEaseOutExpo),
+      transform var(--uiDurationSpringPlayful) var(--uiSpringPlayful);
+  }
 }
 
 .toastList-leave-active {
-  transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationFast) var(--uiEaseExit);
+  transition:
+    opacity var(--uiDurationFast) var(--uiEaseExit),
+    transform var(--uiDurationFast) var(--uiEaseExit);
 }
 
 .toastList-move {
-  transition: transform var(--uiDurationBase) var(--uiEaseStandard);
+  transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 }
 
 .toastList-enter-from,
@@ -250,6 +263,8 @@ const closeLabel = computed(() => translate("关闭"));
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .toastItem .toastBody.isClickable,
+  .toastItem .toastCloseButton,
   .toastList-enter-active,
   .toastList-leave-active,
   .toastList-move {

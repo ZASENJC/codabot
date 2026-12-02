@@ -13,7 +13,8 @@
     :aria-selected="isSelected"
     :aria-disabled="effectiveDisabled || undefined"
     @mousedown.prevent
-    @mouseenter="onMouseEnter"
+    @mouseenter="onPointerEnter"
+    @pointermove="onPointerMove"
     @click="onClick">
     <span ref="contentRef" class="selectOptionContent">
       <slot>{{ resolvedLabel }}</slot>
@@ -81,9 +82,20 @@ function syncSlotLabel() {
   }
 }
 
-function onMouseEnter() {
-  if (effectiveDisabled.value) return;
-  selectContext?.highlightOption(optionId);
+function onPointerEnter(event: MouseEvent) {
+  if (effectiveDisabled.value) {
+    selectContext?.highlightFromPointer(null, event);
+    return;
+  }
+  selectContext?.highlightFromPointer(optionId, event);
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (effectiveDisabled.value) {
+    selectContext?.highlightFromPointer(null, event);
+    return;
+  }
+  selectContext?.highlightFromPointer(optionId, event);
 }
 
 function onClick() {
@@ -138,6 +150,7 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace6) var(--uiMenuItemPaddingX);
   border-radius: var(--uiRadiusMd);
   background: transparent;
+  box-shadow: none;
   color: var(--uiTextPrimary);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
@@ -145,11 +158,10 @@ onBeforeUnmount(() => {
   user-select: none;
   touch-action: manipulation;
   transition:
-    background-color var(--uiDurationInstant) var(--uiEaseStandard),
-    color var(--uiDurationInstant) var(--uiEaseStandard);
+    background-color var(--uiDurationFast) var(--uiEaseStandard),
+    color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &.isHighlighted:not(.isDisabled),
-  &:hover:not(.isDisabled) {
+  &.isHighlighted:not(.isDisabled) {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
   }
@@ -159,15 +171,18 @@ onBeforeUnmount(() => {
     color: var(--uiTextPrimary);
     font-weight: 400;
 
-    &.isHighlighted:not(.isDisabled),
-    &:hover:not(.isDisabled) {
+    &.isHighlighted:not(.isDisabled) {
       background: var(--uiFillDefault);
     }
   }
 
   &.isDisabled {
-    opacity: 0.4;
+    color: var(--uiTextDisabled);
     cursor: not-allowed;
+
+    .selectOptionCheck {
+      color: var(--uiTextDisabled);
+    }
   }
 
   @media (max-width: 640px), (pointer: coarse) {

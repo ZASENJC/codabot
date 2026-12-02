@@ -346,7 +346,8 @@ async function createNote(kind: "knowledge" | "manuscript") {
 .leftRail {
   display: flex;
   flex-direction: column;
-  width: 320px;
+  width: 100%;
+  min-width: 0;
   height: 100%;
   min-height: 0;
   background: var(--uiBgSurface);
@@ -359,7 +360,6 @@ async function createNote(kind: "knowledge" | "manuscript") {
     flex-shrink: 0;
     height: 48px;
     padding: 0 var(--uiSpace8);
-    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .workspaceTitleBox {
       display: flex;
@@ -381,6 +381,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
         font-family: var(--uiFontMono);
+        font-variant-numeric: tabular-nums slashed-zero;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -411,8 +412,9 @@ async function createNote(kind: "knowledge" | "manuscript") {
     flex-direction: column;
     gap: var(--uiSpace6);
     flex-shrink: 0;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    margin: 0 var(--uiSpace8) var(--uiSpace4);
+    padding: var(--uiSpace8) var(--uiSpace10);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
     .pinnedHeader {
@@ -456,7 +458,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
         max-width: 100%;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
         .chipFocus {
           display: inline-flex;
@@ -472,8 +474,10 @@ async function createNote(kind: "knowledge" | "manuscript") {
           font-size: var(--uiFontCaption);
           cursor: pointer;
 
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+
           .chipText {
-            max-width: 150px;
+            max-width: 136px;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -493,6 +497,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
           cursor: pointer;
 
           &:hover { background: var(--uiDangerTint); color: var(--uiDangerText); }
+          &:focus-visible { outline: none; background: var(--uiDangerTintHover); color: var(--uiDangerText); }
         }
       }
     }
@@ -502,8 +507,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    // 为左下角宿主悬浮的用户菜单与一级入口胶囊留出安全间距
-    padding: var(--uiSpace8) var(--uiSpace8) calc(var(--uiSpace64) + var(--uiSpace48));
+    padding: var(--uiSpace12) var(--uiSpace8) var(--uiSpace16);
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace16);
@@ -516,12 +520,15 @@ async function createNote(kind: "knowledge" | "manuscript") {
 
     .groupHeader {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: var(--uiSpace6);
+      gap: var(--uiSpace4) var(--uiSpace6);
       padding: 0 var(--uiSpace4);
 
       .groupTitle {
+        flex: 1 1 auto;
+        min-width: 0;
         color: var(--uiTextSecondary);
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
@@ -591,7 +598,14 @@ async function createNote(kind: "knowledge" | "manuscript") {
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillSubtle); }
-        &.active { background: var(--uiFillDefault); }
+        &:has(.rowMainBtn:focus-visible) { background: var(--uiFillDefault); }
+        &.active {
+          background: var(--uiFillDefault);
+
+          .rowTitle {
+            font-weight: 600;
+          }
+        }
 
         .pinCheck {
           display: inline-flex;
@@ -667,10 +681,11 @@ async function createNote(kind: "knowledge" | "manuscript") {
             .tabularNums { font-variant-numeric: tabular-nums; }
             .monoSlug {
               font-family: var(--uiFontMono);
+              font-variant-numeric: tabular-nums slashed-zero;
               overflow: hidden;
               text-overflow: ellipsis;
               white-space: nowrap;
-              max-width: 140px;
+              max-width: 120px;
             }
 
             .statusBadge {
@@ -698,6 +713,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
               background: var(--uiFillDefault);
               color: var(--uiTextSecondary);
               font-family: var(--uiFontMono);
+              font-variant-numeric: tabular-nums slashed-zero;
             }
 
             .integrityDot {

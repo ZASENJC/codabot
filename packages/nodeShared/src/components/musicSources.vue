@@ -31,7 +31,10 @@
           <button v-if="features.bilibiliAudio && item.bilibili && item.state === 'unknown'" type="button" :disabled="disabled || busy" @click="continueExtract(item)">继续原提取</button>
           <button v-if="item.state === 'awaiting_content'" type="button" :disabled="disabled || busy" @click="continueUpload(item.requestId)">继续上传</button>
           <button v-if="item.state === 'ready' && item.uploadId" type="button" class="primaryMiniBtn" :disabled="disabled || busy" @click="select({ kind: 'upload', uploadId: item.uploadId })">选择</button>
-          <button type="button" class="dangerMiniBtn" :disabled="disabled || busy" @click="remove(item.requestId)">删除上传</button>
+          <button type="button" class="dangerMiniBtn" :disabled="disabled || busy" @click="remove(item.requestId)">
+            <icon-trash :size="12" aria-hidden="true" />
+            <span>删除上传</span>
+          </button>
         </div>
       </div>
     </div>
@@ -54,6 +57,7 @@
 </template>
 <script setup lang="ts">
 import { onScopeDispose, ref, watch } from "vue";
+import { IconTrash } from "@tabler/icons-vue";
 import type { MusicSource, MusicModelCapabilities } from "@coda/music";
 
 type MusicUpload = { name?: string; requestId: string; uploadId?: string; state: "unknown" | "awaiting_content" | "processing" | "ready" | "failed" | "deleted" | "expired"; bytes: number; mimeType?: string; durationMs?: number; expiresAt?: number; error?: string };
@@ -154,8 +158,8 @@ watch(bilibiliInput, () => { video.value = undefined; });
 .musicSources {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  font-size: 12px;
+  gap: var(--uiSpace8);
+  font-size: var(--uiFontLabel);
 
   button,
   input {
@@ -164,14 +168,14 @@ watch(bilibiliInput, () => { video.value = undefined; });
 
   .sourceHint {
     margin: 0;
-    color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
+    color: var(--uiTextSecondary);
   }
 
   .sourceToolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--uiSpace8);
   }
 
   .sourceActionBtn {
@@ -179,25 +183,30 @@ watch(bilibiliInput, () => { video.value = undefined; });
     align-items: center;
     justify-content: center;
     height: 30px;
-    padding: 0 11px;
+    padding: 0 12px;
     border: 0;
-    border-radius: var(--uiRadiusSm, 8px);
-    color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-    background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextPrimary);
+    background: var(--uiFillDefault);
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
     user-select: none;
-    transition: background-color 140ms ease;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled):not(.disabled) {
-      background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+      background: var(--uiFillStrong);
+    }
+
+    &:focus-visible:not(:disabled):not(.disabled) {
+      outline: none;
+      background: var(--uiBrandTintStrong);
     }
 
     &:disabled,
     &.disabled {
       cursor: not-allowed;
-      opacity: 0.45;
+      opacity: 0.4;
     }
   }
 
@@ -205,29 +214,34 @@ watch(bilibiliInput, () => { video.value = undefined; });
     display: flex;
     flex: 1 1 220px;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
     min-width: 0;
 
     input {
       flex: 1;
       min-width: 0;
       height: 30px;
-      padding: 0 10px;
+      padding: 0 12px;
       border: 0;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-      background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
-      transition: background-color 140ms ease;
+      border-radius: var(--uiRadiusControl);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillDefault);
+      caret-color: var(--uiBrand);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
       &::placeholder {
-        color: var(--uiTextTertiary, var(--el-text-color-placeholder, #999));
+        color: var(--uiTextTertiary);
       }
 
-      &:hover:not(:disabled),
+      &:hover:not(:disabled) {
+        background: var(--uiFillStrong);
+      }
+
       &:focus,
       &:focus-visible {
         outline: none;
-        background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
@@ -235,7 +249,7 @@ watch(bilibiliInput, () => { video.value = undefined; });
   .sourceList {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--uiSpace6);
   }
 
   .sourceItemRow {
@@ -243,16 +257,16 @@ watch(bilibiliInput, () => { video.value = undefined; });
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 6px 10px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillSubtle, var(--el-fill-color-light, #fafafa));
+    gap: var(--uiSpace8);
+    padding: 8px 10px;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
 
     .sourceItemText {
       display: inline-flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
+      gap: var(--uiSpace6);
       flex: 1;
       min-width: 0;
       overflow-wrap: anywhere;
@@ -262,13 +276,13 @@ watch(bilibiliInput, () => { video.value = undefined; });
       }
 
       .sourceMeta {
-        color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
-        font-size: 11px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
       }
 
       .sourceErrorInline {
-        color: var(--uiDangerText, var(--el-color-danger, #c45656));
-        font-size: 11px;
+        color: var(--uiDangerText);
+        font-size: var(--uiFontCaption);
       }
     }
 
@@ -276,38 +290,69 @@ watch(bilibiliInput, () => { video.value = undefined; });
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 4px;
+      gap: var(--uiSpace4);
 
       button {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
         height: 24px;
-        padding: 0 8px;
+        padding: 0 10px;
         border: 0;
-        border-radius: 6px;
-        color: var(--uiTextSecondary, var(--el-text-color-regular, #666));
-        background: var(--uiFillDefault, var(--el-fill-color, #f0f0f0));
-        font-size: 11px;
+        border-radius: var(--uiRadiusFull);
+        color: var(--uiTextSecondary);
+        background: var(--uiFillDefault);
+        font-size: var(--uiFontCaption);
         font-weight: 500;
         white-space: nowrap;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover:not(:disabled) {
-          color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-          background: var(--uiFillStrong, var(--el-fill-color-dark, #e0e0e0));
+          color: var(--uiTextPrimary);
+          background: var(--uiFillStrong);
+        }
+
+        &:focus-visible:not(:disabled) {
+          outline: none;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
         }
 
         &.primaryMiniBtn {
-          color: var(--uiBrandText, var(--el-color-primary));
-          background: var(--uiBrandTint, var(--el-color-primary-light-9));
+          color: var(--uiTextOnInk);
+          background: var(--uiInkFill);
+
+          &:hover:not(:disabled) {
+            color: var(--uiTextOnInk);
+            background: var(--uiInkFillHover);
+          }
+
+          &:active:not(:disabled),
+          &:focus-visible:not(:disabled) {
+            color: var(--uiTextOnInk);
+            background: var(--uiInkFillPressed);
+          }
         }
 
         &.dangerMiniBtn {
-          color: var(--uiDangerText, var(--el-color-danger));
-          background: var(--uiDangerTint, var(--el-color-danger-light-9));
+          color: var(--uiDangerText);
+          background: var(--uiDangerTint);
+
+          svg {
+            color: var(--uiDangerIcon);
+          }
+
+          &:hover:not(:disabled),
+          &:focus-visible:not(:disabled) {
+            color: var(--uiDangerText);
+            background: var(--uiDangerTintHover);
+          }
         }
 
         &:disabled {
           cursor: not-allowed;
-          opacity: 0.45;
+          opacity: 0.4;
         }
       }
     }
@@ -316,32 +361,38 @@ watch(bilibiliInput, () => { video.value = undefined; });
   .selectedSourceList {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--uiSpace6);
   }
 
   .selectedSourceChip {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 4px 8px 4px 10px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiBrandTint, var(--el-color-primary-light-9));
-    color: var(--uiBrandText, var(--el-color-primary));
-    font-size: 11px;
+    gap: var(--uiSpace8);
+    padding: 4px 6px 4px 10px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+    font-size: var(--uiFontCaption);
     font-weight: 500;
 
     button {
-      padding: 2px 6px;
+      padding: 2px 8px;
       border: 0;
-      border-radius: 4px;
-      color: var(--uiBrandText, var(--el-color-primary));
-      background: var(--uiBgElevated, var(--el-bg-color, #fff));
-      font-size: 11px;
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiBrandText);
+      background: var(--uiBgElevated);
+      font-size: var(--uiFontCaption);
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:focus-visible:not(:disabled) {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+      }
 
       &:disabled {
         cursor: not-allowed;
-        opacity: 0.45;
+        opacity: 0.4;
       }
     }
   }
@@ -349,9 +400,9 @@ watch(bilibiliInput, () => { video.value = undefined; });
   .sourceErrorBox {
     margin: 0;
     padding: 6px 10px;
-    border-radius: var(--uiRadiusSm, 8px);
-    color: var(--uiDangerText, var(--el-color-danger, #c45656));
-    background: var(--uiDangerTint, #ffeff0);
+    border-radius: var(--uiRadiusSm);
+    color: var(--uiDangerText);
+    background: var(--uiDangerTint);
   }
 }
 </style>

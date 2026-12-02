@@ -1,5 +1,16 @@
 <template>
-  <div class="segmentedRadio" :class="{ block }" role="radiogroup" :aria-disabled="disabled || undefined">
+  <div
+    ref="groupRef"
+    class="segmentedRadio"
+    :class="{ block, hasThumb: thumbReady }"
+    role="radiogroup"
+    :aria-disabled="disabled || undefined">
+    <span
+      v-if="thumbReady"
+      class="segmentThumb"
+      :class="{ animate: thumbAnimated }"
+      :style="thumbStyle"
+      aria-hidden="true" />
     <button
       v-for="(option, index) in options"
       :key="String(option.value)"
@@ -27,7 +38,7 @@ export interface SegmentedRadioOption<T extends string | number = string> {
 </script>
 
 <script setup lang="ts" generic="T extends string | number = string, O extends SegmentedRadioOption<T> = SegmentedRadioOption<T>">
-import { computed, type ComponentPublicInstance } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance, type CSSProperties } from "vue";
 
 const props = withDefaults(defineProps<{
   modelValue: T;
@@ -48,7 +59,77 @@ const emit = defineEmits<{
   change: [value: T];
 }>();
 
+const groupRef = ref<HTMLElement | null>(null);
 const buttonRefs = new Map<T, HTMLButtonElement>();
+const thumbRect = ref<{ x: number; width: number } | null>(null);
+const thumbAnimated = ref(false);
+const thumbReady = computed(() => thumbRect.value !== null);
+const thumbStyle = computed<CSSProperties | undefined>(() => (
+  thumbRect.value
+    ? {
+        width: `${thumbRect.value.width}px`,
+        transform: `translate3d(${thumbRect.value.x}px, 0, 0)`,
+      }
+    : undefined
+));
+
+let resizeObserver: ResizeObserver | undefined;
+let enableAnimFrame1: number | undefined;
+let enableAnimFrame2: number | undefined;
+
+function cancelAnimFrames() {
+  if (typeof cancelAnimationFrame === "undefined") return;
+  if (enableAnimFrame1 !== undefined) {
+    cancelAnimationFrame(enableAnimFrame1);
+    enableAnimFrame1 = undefined;
+  }
+  if (enableAnimFrame2 !== undefined) {
+    cancelAnimationFrame(enableAnimFrame2);
+    enableAnimFrame2 = undefined;
+  }
+}
+
+function scheduleEnableAnimation() {
+  cancelAnimFrames();
+  if (typeof requestAnimationFrame === "undefined") {
+    if (thumbRect.value) thumbAnimated.value = true;
+    return;
+  }
+  enableAnimFrame1 = requestAnimationFrame(() => {
+    enableAnimFrame1 = undefined;
+    enableAnimFrame2 = requestAnimationFrame(() => {
+      enableAnimFrame2 = undefined;
+      if (thumbRect.value) thumbAnimated.value = true;
+    });
+  });
+}
+
+function measureThumb(allowAnimate = false) {
+  const container = groupRef.value;
+  const activeButton = buttonRefs.get(props.modelValue);
+  if (!container || !activeButton || activeButton.offsetWidth <= 0) {
+    cancelAnimFrames();
+    thumbRect.value = null;
+    thumbAnimated.value = false;
+    return;
+  }
+  const nextX = activeButton.offsetLeft;
+  const nextWidth = activeButton.offsetWidth;
+  const prev = thumbRect.value;
+  if (prev && prev.x === nextX && prev.width === nextWidth) {
+    if (!thumbAnimated.value && allowAnimate) thumbAnimated.value = true;
+    return;
+  }
+  if (allowAnimate && prev) {
+    cancelAnimFrames();
+    thumbAnimated.value = true;
+    thumbRect.value = { x: nextX, width: nextWidth };
+    return;
+  }
+  thumbAnimated.value = false;
+  thumbRect.value = { x: nextX, width: nextWidth };
+  scheduleEnableAnimation();
+}
 
 function setButtonRef(el: Element | ComponentPublicInstance | null, value: T) {
   if (el instanceof HTMLButtonElement) {
@@ -118,10 +199,38 @@ function onKeydown(event: KeyboardEvent, index: number) {
   selectOption(targetOption);
   buttonRefs.get(targetOption.value)?.focus();
 }
+
+watch(
+  () => props.modelValue,
+  () => measureThumb(true),
+  { flush: "post" },
+);
+
+watch(
+  [() => props.options, () => props.block],
+  () => measureThumb(false),
+  { flush: "post" },
+);
+
+onMounted(() => {
+  measureThumb(false);
+  if (typeof ResizeObserver !== "undefined" && groupRef.value) {
+    resizeObserver = new ResizeObserver(() => measureThumb(false));
+    resizeObserver.observe(groupRef.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  cancelAnimFrames();
+  resizeObserver?.disconnect();
+  resizeObserver = undefined;
+});
 </script>
 
 <style scoped lang="scss">
 .segmentedRadio {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: var(--uiSpace2);
@@ -141,14 +250,33 @@ function onKeydown(event: KeyboardEvent, index: number) {
     }
   }
 
+  .segmentThumb {
+    position: absolute;
+    top: var(--uiSpace2);
+    bottom: var(--uiSpace2);
+    left: 0;
+    z-index: 0;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    pointer-events: none;
+
+    &.animate {
+      transition:
+        transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+        width var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
+    }
+  }
+
   .segmentItem {
     position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: 1 0 auto;
     box-sizing: border-box;
-    height: 28px;
+    height: 100%;
     margin: 0;
     padding: 0 var(--uiSpace12);
     border: 0;
@@ -162,15 +290,13 @@ function onKeydown(event: KeyboardEvent, index: number) {
     white-space: nowrap;
     cursor: pointer;
     touch-action: manipulation;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), box-shadow var(--uiDurationInstant) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled):not(.active) {
       color: var(--uiTextPrimary);
     }
 
     &.active {
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowFloat);
       color: var(--uiTextPrimary);
     }
 
@@ -197,15 +323,40 @@ function onKeydown(event: KeyboardEvent, index: number) {
         content: "";
       }
     }
+  }
 
-    @media (prefers-reduced-motion: reduce) {
+  &:not(.hasThumb) .segmentItem.active:not(:focus-visible) {
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .segmentThumb.animate,
+    .segmentItem {
       transition: none;
     }
   }
 }
 
-:global(html.dark) .segmentedRadio .segmentItem.active:not(:focus-visible) {
-  background: var(--uiFillStrong);
-  box-shadow: none;
+:global(html.dark) .segmentedRadio {
+  .segmentThumb {
+    background: var(--uiFillStrong);
+    box-shadow: var(--uiSurfaceRim);
+  }
+
+  &:not(.hasThumb) .segmentItem.active:not(:focus-visible) {
+    background: var(--uiFillStrong);
+    box-shadow: var(--uiSurfaceRim);
+  }
+}
+
+:global([data-density="dense"]) .segmentedRadio {
+  height: 28px;
+
+  .segmentItem {
+    padding: 0 var(--uiSpace10);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
 }
 </style>

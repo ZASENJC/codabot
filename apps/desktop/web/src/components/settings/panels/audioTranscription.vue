@@ -53,7 +53,7 @@
       </div>
       <div class="settingRowControl pathControl">
         <textInput id="whisperModel" v-model="draft.modelPath" class="pathInput" :disabled="!canConfigure || saving" :spellcheck="false" />
-        <actionButton variant="primary" size="medium" compactTouch nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</actionButton>
+        <actionButton variant="ink" size="medium" compactTouch nativeType="submit" :disabled="!canConfigure || loading || !changed" :loading="saving">保存</actionButton>
       </div>
     </div>
 
@@ -132,10 +132,18 @@ async function save() {
   }
 
   .resourceLink {
+    padding-inline: var(--uiSpace2);
+    border-radius: var(--uiRadiusSm);
     color: var(--uiBrandText);
     text-decoration: none;
 
     &:hover {
+      text-decoration: underline;
+    }
+
+    &:focus-visible {
+      outline: 0;
+      background: var(--uiBrandTintStrong);
       text-decoration: underline;
     }
   }

@@ -14,43 +14,55 @@
           :key="seat.seatId"
           class="seatAnswerCard"
           :data-status="seat.status">
-          <div class="seatHeader">
-            <button
-              type="button"
-              class="seatMentionBtn"
-              :style="{ background: `var(--uiNode${(idx * 3) % 12}Tint)`, color: `var(--uiNode${(idx * 3) % 12}Text)` }"
-              :title="`点击向输入框填入 @${seat.roleName} `"
-              @click="emit('mentionSeat', seat)">
-              <span>@{{ seat.roleName }}</span>
-            </button>
+          <div class="seatTopArea">
+            <div class="seatHeader">
+              <button
+                type="button"
+                class="seatMentionBtn"
+                :style="seatBadgeStyleByIndex(idx)"
+                :title="`点击向输入框填入 @${seat.roleName} `"
+                @click="emit('mentionSeat', seat)">
+                <span>@{{ seat.roleName }}</span>
+              </button>
 
-            <div class="seatModelMeta">
-              <modelIcon :model="seat.modelId" :size="14" />
-              <span class="modelName" :title="seat.modelId">{{ seat.modelLabel || displayModelId(seat.modelId) }}</span>
-              <span class="thinkingBadge">思考:{{ thinkingLevelLabels[seat.thinkingLevel] }}</span>
+              <div class="seatModelMeta">
+                <modelIcon :model="seat.modelId" :size="14" />
+                <span class="modelName" :title="seat.modelId">{{ seat.modelLabel || displayModelId(seat.modelId) }}</span>
+                <span class="thinkingBadge">思考:{{ thinkingLevelLabels[seat.thinkingLevel] }}</span>
+              </div>
+
+              <div class="seatRightTools">
+                <span class="seatStatePill" :data-status="seat.status">
+                  <icon-loader-2 v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" aria-hidden="true" />
+                  <icon-check v-else-if="seat.status === 'done'" :size="12" aria-hidden="true" />
+                  <icon-alert-circle v-else-if="seat.status === 'error'" :size="12" aria-hidden="true" />
+                  <span>{{ seatStatusText(seat.status) }}</span>
+                </span>
+                <button
+                  v-if="seat.content && seat.status === 'done'"
+                  type="button"
+                  class="saveCardMiniBtn"
+                  title="沉淀本席回复至知识库"
+                  @click="emit('saveCard', {
+                    title: `${seat.roleName}观点沉淀`,
+                    content: seat.content,
+                    entryId: turn.entryId,
+                    seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
+                  })">
+                  <icon-bookmark-plus :size="13" aria-hidden="true" />
+                  <span>沉淀</span>
+                </button>
+              </div>
             </div>
 
-            <div class="seatRightTools">
-              <span class="seatStatePill" :data-status="seat.status">
-                <icon-loader-2 v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" aria-hidden="true" />
-                <icon-check v-else-if="seat.status === 'done'" :size="12" aria-hidden="true" />
-                <icon-alert-circle v-else-if="seat.status === 'error'" :size="12" aria-hidden="true" />
-                <span>{{ seatStatusText(seat.status) }}</span>
-              </span>
-              <button
-                v-if="seat.content && seat.status === 'done'"
-                type="button"
-                class="saveCardMiniBtn"
-                title="沉淀本席回复至知识库"
-                @click="emit('saveCard', {
-                  title: `${seat.roleName}观点沉淀`,
-                  content: seat.content,
-                  entryId: turn.entryId,
-                  seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
-                })">
-                <icon-bookmark-plus :size="13" aria-hidden="true" />
-                <span>沉淀</span>
-              </button>
+            <div
+              v-if="isSeatActive(seat.status)"
+              class="seatProgressTrack"
+              :data-status="seat.status"
+              aria-hidden="true">
+              <span
+                class="seatProgressFill"
+                :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }" />
             </div>
           </div>
 
@@ -73,8 +85,9 @@
           <div v-if="seat.content" class="seatMarkdown">
             <messageMarkdown :content="seat.content" :streaming="seat.status === 'streaming'" :directory="directory" />
           </div>
-          <div v-else-if="seat.status === 'pending' || seat.status === 'thinking'" class="seatWaiting">
-            <span class="dot" /><span class="dot" /><span class="dot" />
+          <div v-else-if="seat.status === 'pending' || seat.status === 'thinking'" class="thinkingPulse" role="status">
+            <span class="pulseCore" aria-hidden="true" />
+            <span class="pulseLabel">{{ seat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
           </div>
 
           <div v-if="seat.error" class="seatError" role="alert">{{ seat.error }}</div>
@@ -90,32 +103,92 @@
         <span class="stageSub">隐去模型名作盲评挑刺与可行性表决</span>
       </header>
 
-      <div class="reviewGrid">
-        <div
-          v-for="(seat, idx) in reviewSeats"
-          :key="`${seat.seatId}:review`"
-          class="reviewCard">
-          <div class="reviewHead">
-            <button
-              type="button"
-              class="seatMentionBtn"
-              :style="{ background: `var(--uiNode${(idx * 3) % 12}Tint)`, color: `var(--uiNode${(idx * 3) % 12}Text)` }"
-              @click="emit('mentionSeat', seat)">
-              @{{ seat.roleName }}
-            </button>
-            <span v-if="seat.reviewTargetLabel" class="targetScheme">评议 {{ seat.reviewTargetLabel }}</span>
-            <span v-if="seat.vote" class="votePill" :data-vote="seat.vote">
-              <icon-check v-if="seat.vote === 'approve'" :size="12" aria-hidden="true" />
-              <icon-alert-triangle v-else-if="seat.vote === 'reserve'" :size="12" aria-hidden="true" />
-              <icon-x v-else :size="12" aria-hidden="true" />
-              <span>{{ voteLabel(seat.vote) }}</span>
-            </span>
+      <div class="reviewSummaryCard">
+        <div class="voteDistributionBlock" aria-label="匿名表决比例分布">
+          <div class="voteDistBar" role="img" :aria-label="voteBarAriaLabel">
+            <span
+              v-if="voteCounts.approve > 0"
+              class="voteSeg approve"
+              :style="{ flex: voteCounts.approve }" />
+            <span
+              v-if="voteCounts.reserve > 0"
+              class="voteSeg reserve"
+              :style="{ flex: voteCounts.reserve }" />
+            <span
+              v-if="voteCounts.reject > 0"
+              class="voteSeg reject"
+              :style="{ flex: voteCounts.reject }" />
           </div>
 
-          <div v-if="seat.reviewContent" class="reviewContent">
-            <messageMarkdown :content="seat.reviewContent" :streaming="turn.status === 'review'" :directory="directory" />
+          <div class="voteLegendRow tabularNums">
+            <span class="legendItem">
+              <span class="legendDot approve" aria-hidden="true" />
+              <span>赞成 {{ voteCounts.approve }}</span>
+            </span>
+            <span class="legendItem">
+              <span class="legendDot reserve" aria-hidden="true" />
+              <span>保留 {{ voteCounts.reserve }}</span>
+            </span>
+            <span class="legendItem">
+              <span class="legendDot reject" aria-hidden="true" />
+              <span>反对 {{ voteCounts.reject }}</span>
+            </span>
+            <span class="legendTotal">
+              {{ totalVotes > 0 ? `共 ${totalVotes} / ${turn.seats.length} 票` : "匿名盲评进行中" }}
+            </span>
           </div>
-          <p v-if="seat.voteReason" class="voteReason">{{ seat.voteReason }}</p>
+        </div>
+
+        <div v-if="reviewSeats.length" class="reviewRowsList" role="list" aria-label="匿名评审意见列表">
+          <div
+            v-for="seat in reviewSeats"
+            :key="`${seat.seatId}:review`"
+            class="reviewRow"
+            :class="{ expanded: isReviewExpanded(seat.seatId) }"
+            role="listitem">
+            <div class="reviewRowHead">
+              <button
+                type="button"
+                class="seatMentionBtn"
+                :style="seatBadgeStyleById(seat.seatId)"
+                :title="`点击向输入框填入 @${seat.roleName} `"
+                @click="emit('mentionSeat', seat)">
+                @{{ seat.roleName }}
+              </button>
+
+              <button
+                type="button"
+                class="reviewRowToggle"
+                :aria-expanded="isReviewExpanded(seat.seatId)"
+                @click="toggleReviewExpanded(seat.seatId)">
+                <span v-if="seat.reviewTargetLabel" class="targetScheme">评议 {{ seat.reviewTargetLabel }}</span>
+                <span v-if="seat.vote" class="votePill" :data-vote="seat.vote">
+                  <icon-check v-if="seat.vote === 'approve'" :size="12" aria-hidden="true" />
+                  <icon-alert-triangle v-else-if="seat.vote === 'reserve'" :size="12" aria-hidden="true" />
+                  <icon-x v-else :size="12" aria-hidden="true" />
+                  <span>{{ voteLabel(seat.vote) }}</span>
+                </span>
+                <span class="reviewSnippet">{{ reviewSnippet(seat) }}</span>
+                <icon-chevron-down
+                  class="reviewChevron"
+                  :class="{ open: isReviewExpanded(seat.seatId) }"
+                  :size="14"
+                  aria-hidden="true" />
+              </button>
+            </div>
+
+            <div v-if="isReviewExpanded(seat.seatId)" class="reviewRowDetail">
+              <div v-if="seat.reviewContent" class="reviewContent">
+                <messageMarkdown :content="seat.reviewContent" :streaming="turn.status === 'review'" :directory="directory" />
+              </div>
+              <p v-if="seat.voteReason" class="voteReason">{{ seat.voteReason }}</p>
+            </div>
+          </div>
+        </div>
+
+        <div v-else-if="turn.status === 'review'" class="thinkingPulse" role="status">
+          <span class="pulseCore" aria-hidden="true" />
+          <span class="pulseLabel">各席位正在交叉盲评与表决…</span>
         </div>
       </div>
     </section>
@@ -132,21 +205,24 @@
     <!-- 阶段三：主持结构化收束卡片 -->
     <section v-if="hasSynthesisPhase" class="synthesisCard" aria-label="阶段三：主持结构化收束">
       <header class="synthesisHeader">
-        <div class="modIdentity">
-          <span class="stageIndex brand">阶段 3 · 主持收束</span>
-          <modelIcon :model="turn.moderator.modelId" :size="15" />
-          <span class="modName">{{ turn.moderator.modelLabel || displayModelId(turn.moderator.modelId) }}</span>
-          <span class="thinkingBadge">思考:{{ thinkingLevelLabels[turn.moderator.thinkingLevel] }}</span>
+        <div class="synthesisTitleCol">
+          <div class="modIdentity">
+            <span class="stageIndex brand">阶段 3 · 主持收束</span>
+            <modelIcon :model="turn.moderator.modelId" :size="15" />
+            <span class="modName">{{ turn.moderator.modelLabel || displayModelId(turn.moderator.modelId) }}</span>
+            <span class="thinkingBadge">思考:{{ thinkingLevelLabels[turn.moderator.thinkingLevel] }}</span>
+          </div>
+          <h4 class="synthesisTitle">主持结构化收束</h4>
         </div>
 
         <actionButton
           v-if="turn.moderator.content || turn.moderator.consensus?.length"
-          variant="primary"
+          variant="ink"
           size="compact"
           compactTouch
           @click="saveSynthesisCard">
           <icon-bookmark-plus :size="14" aria-hidden="true" />
-          <span>沉淀至知识库</span>
+          <span>沉淀为知识卡</span>
         </actionButton>
       </header>
 
@@ -165,39 +241,43 @@
         </div>
       </div>
 
-      <!-- 若后端给出结构化三段式字段，优先渲染结构化对照区块 -->
+      <!-- 若后端给出结构化三段式字段，优先渲染双栏共识/分歧 + 下方全宽待查证假设 -->
       <div v-if="hasStructuredSynthesis" class="structuredBlocks">
-        <div v-if="turn.moderator.consensus?.length" class="synthBlock">
-          <h5 class="blockLabel">核心共识</h5>
-          <ul class="bulletList">
-            <li v-for="(point, i) in turn.moderator.consensus" :key="i">{{ point }}</li>
-          </ul>
-        </div>
+        <div
+          v-if="turn.moderator.consensus?.length || turn.moderator.divergences?.length"
+          class="structuredSplitGrid">
+          <div v-if="turn.moderator.consensus?.length" class="synthBlock">
+            <h5 class="blockLabel">核心共识</h5>
+            <ul class="bulletList">
+              <li v-for="(point, i) in turn.moderator.consensus" :key="i">{{ point }}</li>
+            </ul>
+          </div>
 
-        <div v-if="turn.moderator.divergences?.length" class="synthBlock">
-          <h5 class="blockLabel">关键分歧对照表</h5>
-          <div class="divergenceTableWrap">
-            <table class="divergenceTable">
-              <thead>
-                <tr>
-                  <th>分歧议题</th>
-                  <th>各席立场</th>
-                  <th>审慎评估</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(div, i) in turn.moderator.divergences" :key="i">
-                  <td>{{ div.topic }}</td>
-                  <td>{{ div.positions.join(" / ") }}</td>
-                  <td>{{ div.assessment || "待验证" }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div v-if="turn.moderator.divergences?.length" class="synthBlock">
+            <h5 class="blockLabel">关键分歧</h5>
+            <div class="divergenceTableWrap">
+              <table class="divergenceTable">
+                <thead>
+                  <tr>
+                    <th>分歧议题</th>
+                    <th>各席立场</th>
+                    <th>审慎评估</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(div, i) in turn.moderator.divergences" :key="i">
+                    <td>{{ div.topic }}</td>
+                    <td>{{ div.positions.join(" / ") }}</td>
+                    <td>{{ div.assessment || "待验证" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
         <div v-if="turn.moderator.openQuestions?.length" class="synthBlock">
-          <h5 class="blockLabel">待查证文献与数据假设</h5>
+          <h5 class="blockLabel">待查证文献与假设</h5>
           <ul class="bulletList">
             <li v-for="(q, i) in turn.moderator.openQuestions" :key="i">{{ q }}</li>
           </ul>
@@ -210,6 +290,13 @@
           :streaming="turn.moderator.status === 'streaming'"
           :directory="directory" />
       </div>
+      <div
+        v-else-if="turn.moderator.status === 'thinking' && !turn.moderator.thinking && !hasStructuredSynthesis"
+        class="thinkingPulse"
+        role="status">
+        <span class="pulseCore" aria-hidden="true" />
+        <span class="pulseLabel">主持正在综合各席观点与表决…</span>
+      </div>
 
       <div v-if="turn.moderator.error" class="seatError" role="alert">{{ turn.moderator.error }}</div>
     </section>
@@ -218,7 +305,7 @@
     <section v-if="turn.followUps.length" class="followUpList" aria-label="定向席位续答">
       <div v-for="fu in turn.followUps" :key="fu.id" class="followUpCard">
         <div class="followUpHead">
-          <span class="followUpTag">@{{ fu.targetSeatName }} 定向续答</span>
+          <span class="followUpTag" :style="seatBadgeStyleById(fu.targetSeatId)">@{{ fu.targetSeatName }} 定向续答</span>
           <modelIcon :model="fu.modelId" :size="14" />
           <span class="modelName">{{ displayModelId(fu.modelId) }}</span>
           <span class="thinkingBadge">思考:{{ thinkingLevelLabels[fu.thinkingLevel] }}</span>
@@ -241,8 +328,9 @@
         <div v-if="fu.content" class="followUpBody">
           <messageMarkdown :content="fu.content" :streaming="fu.status === 'streaming'" :directory="directory" />
         </div>
-        <div v-else-if="fu.status === 'streaming'" class="seatWaiting">
-          <span class="dot" /><span class="dot" /><span class="dot" />
+        <div v-else-if="fu.status === 'streaming'" class="thinkingPulse" role="status">
+          <span class="pulseCore" aria-hidden="true" />
+          <span class="pulseLabel">正在定向续答…</span>
         </div>
         <div v-if="fu.error" class="seatError" role="alert">{{ fu.error }}</div>
       </div>
@@ -254,7 +342,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -271,7 +359,7 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { RoundtableSeatMeta, RoundtableSeatState, RoundtableTurnData, RoundtableVote } from "../../api";
 import { useScienceHost } from "../../host";
-import { thinkingLevelLabels } from "../../presets";
+import { roundtableSeatColorIndex, thinkingLevelLabels } from "../../presets";
 
 const {
   components: { actionButton, messageMarkdown },
@@ -293,12 +381,28 @@ const emit = defineEmits<{
   }];
 }>();
 
+const expandedReviews = ref(new Set<string>());
+
 const reviewSeats = computed(() =>
   props.turn.seats.filter(seat => seat.reviewContent || seat.vote || seat.voteReason),
 );
 
 const hasReviewPhase = computed(
   () => props.turn.status === "review" || props.turn.status === "synthesis" || props.turn.status === "done" || reviewSeats.value.length > 0,
+);
+
+const voteCounts = computed(() => {
+  const counts = { approve: 0, reserve: 0, reject: 0 };
+  for (const seat of props.turn.seats) {
+    if (seat.vote) counts[seat.vote] += 1;
+  }
+  return counts;
+});
+
+const totalVotes = computed(() => voteCounts.value.approve + voteCounts.value.reserve + voteCounts.value.reject);
+
+const voteBarAriaLabel = computed(() =>
+  `赞成 ${voteCounts.value.approve} 票，保留 ${voteCounts.value.reserve} 票，反对 ${voteCounts.value.reject} 票`,
 );
 
 const hasSynthesisPhase = computed(
@@ -316,6 +420,43 @@ const hasStructuredSynthesis = computed(() =>
   ),
 );
 
+function isSeatActive(status: RoundtableSeatState["status"]): boolean {
+  return status === "pending" || status === "thinking" || status === "streaming";
+}
+
+function seatBadgeStyleByIndex(idx: number) {
+  const colorIdx = roundtableSeatColorIndex(idx);
+  return {
+    "--seatBg": `var(--uiNode${colorIdx}Tint)`,
+    "--seatColor": `var(--uiNode${colorIdx}Text)`,
+  };
+}
+
+function seatBadgeStyleById(seatId: string) {
+  const idx = props.turn.seats.findIndex(seat => seat.seatId === seatId);
+  return seatBadgeStyleByIndex(idx >= 0 ? idx : 0);
+}
+
+function isReviewExpanded(seatId: string): boolean {
+  return expandedReviews.value.has(seatId);
+}
+
+function toggleReviewExpanded(seatId: string) {
+  const next = new Set(expandedReviews.value);
+  if (next.has(seatId)) next.delete(seatId);
+  else next.add(seatId);
+  expandedReviews.value = next;
+}
+
+function reviewSnippet(seat: RoundtableSeatState): string {
+  const raw = (seat.voteReason || seat.reviewContent || "")
+    .replace(/[#>*`[\]()_~]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) return "点击展开评审详情";
+  return raw.length > 72 ? `${raw.slice(0, 72)}…` : raw;
+}
+
 function seatStatusText(status: RoundtableSeatState["status"]): string {
   if (status === "pending") return "等待中";
   if (status === "thinking") return "思考中";
@@ -332,12 +473,9 @@ function voteLabel(vote: RoundtableVote): string {
 }
 
 function saveSynthesisCard() {
-  const voteCounts = { approve: 0, reserve: 0, reject: 0 };
-  for (const s of props.turn.seats) {
-    if (s.vote) voteCounts[s.vote] += 1;
-  }
+  const counts = voteCounts.value;
   const voteSummary = props.turn.enablePeerReview
-    ? `赞成 ${voteCounts.approve} / 保留 ${voteCounts.reserve} / 反对 ${voteCounts.reject}`
+    ? `赞成 ${counts.approve} / 保留 ${counts.reserve} / 反对 ${counts.reject}`
     : "无互评表决";
 
   const sections: string[] = [];
@@ -352,7 +490,7 @@ function saveSynthesisCard() {
     );
   }
   if (props.turn.moderator.openQuestions?.length) {
-    sections.push(`## 待查证文献与数据假设\n${props.turn.moderator.openQuestions.map(q => `- ${q}`).join("\n")}`);
+    sections.push(`## 待查证文献与假设\n${props.turn.moderator.openQuestions.map(q => `- ${q}`).join("\n")}`);
   }
   if (props.turn.moderator.content) {
     sections.push(props.turn.moderator.content);
@@ -377,13 +515,13 @@ function saveSynthesisCard() {
 .roundtableTurn {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace16);
+  gap: var(--uiSpace24);
   width: 100%;
 
   .stageSection {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace16);
   }
 
   .stageHeader {
@@ -402,6 +540,7 @@ function saveSynthesisCard() {
     .stageSub {
       color: var(--uiTextTertiary);
       font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
     }
   }
 
@@ -414,6 +553,7 @@ function saveSynthesisCard() {
     background: var(--uiFillDefault);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
     font-weight: 600;
 
     &.brand {
@@ -429,21 +569,47 @@ function saveSynthesisCard() {
   }
 
   .seatAnswerCard,
-  .reviewCard,
-  .synthesisCard,
+  .reviewSummaryCard,
   .followUpCard {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace12);
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+
+  .seatTopArea {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+  }
+
+  .seatProgressTrack {
+    position: relative;
+    width: 100%;
+    height: 3px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    overflow: hidden;
+
+    .seatProgressFill {
+      display: block;
+      height: 100%;
+      width: 38%;
+      border-radius: var(--uiRadiusFull);
+      transform-origin: left center;
+      animation: seatProgressFlow var(--uiDurationShimmer) var(--uiEaseInOut) infinite;
+    }
+
+    &[data-status="streaming"] .seatProgressFill {
+      width: 72%;
+      animation: seatProgressStream var(--uiDurationShimmer) var(--uiEaseInOut) infinite;
+    }
   }
 
   .seatHeader,
-  .reviewHead,
-  .synthesisHeader,
   .followUpHead {
     display: flex;
     flex-wrap: wrap;
@@ -454,29 +620,36 @@ function saveSynthesisCard() {
   .seatMentionBtn {
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
     height: 22px;
     padding: 0 var(--uiSpace8);
     border: 0;
     border-radius: var(--uiRadiusFull);
+    background: var(--seatBg, var(--uiFillDefault));
+    color: var(--seatColor, var(--uiTextPrimary));
     font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
     font-weight: 600;
     cursor: pointer;
+    transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover { opacity: 0.88; }
-    &:focus-visible { outline: none; box-shadow: var(--uiShadowNode); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   }
 
   .seatModelMeta,
   .modIdentity {
     display: inline-flex;
     align-items: center;
-    gap: var(--uiSpace4);
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
     min-width: 0;
 
     .modelName,
     .modName {
       color: var(--uiTextPrimary);
       font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
       font-weight: 600;
       max-width: 150px;
       overflow: hidden;
@@ -491,6 +664,7 @@ function saveSynthesisCard() {
     background: var(--uiFillSubtle);
     color: var(--uiTextTertiary);
     font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
   }
 
   .seatRightTools {
@@ -503,11 +677,13 @@ function saveSynthesisCard() {
       display: inline-flex;
       align-items: center;
       gap: var(--uiSpace4);
-      padding: 0 var(--uiSpace6);
+      padding: 0 var(--uiSpace8);
+      height: 20px;
       border-radius: var(--uiRadiusFull);
       background: var(--uiFillSubtle);
       color: var(--uiTextSecondary);
       font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
 
       &[data-status="thinking"],
       &[data-status="streaming"] {
@@ -529,7 +705,7 @@ function saveSynthesisCard() {
       align-items: center;
       gap: var(--uiSpace2);
       height: 22px;
-      padding: 0 var(--uiSpace6);
+      padding: 0 var(--uiSpace8);
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiFillDefault);
@@ -538,14 +714,24 @@ function saveSynthesisCard() {
       cursor: pointer;
 
       &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     }
+  }
+
+  .seatMarkdown,
+  .synthesisMarkdown,
+  .followUpBody {
+    font-size: var(--uiFontProse);
+    line-height: var(--uiLineProse);
+    text-wrap: pretty;
+    text-autospace: normal;
   }
 
   .thinkingBlock {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace4);
-    padding: var(--uiSpace6) var(--uiSpace8);
+    padding: var(--uiSpace8) var(--uiSpace10);
     border-radius: var(--uiRadiusSm);
     background: var(--uiFillSubtle);
 
@@ -553,74 +739,247 @@ function saveSynthesisCard() {
       display: inline-flex;
       align-items: center;
       gap: var(--uiSpace4);
-      padding: 0;
+      padding: var(--uiSpace2) var(--uiSpace4);
       border: 0;
+      border-radius: var(--uiRadiusSm);
       background: transparent;
       color: var(--uiTextSecondary);
       font-size: var(--uiFontCaption);
       cursor: pointer;
+
+      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     }
 
     .thinkingBody {
       color: var(--uiTextSecondary);
       font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
     }
   }
 
-  .seatWaiting {
+  .thinkingPulse {
     display: inline-flex;
     align-items: center;
-    gap: var(--uiSpace4);
-    padding: var(--uiSpace8) 0;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace6) 0;
 
-    .dot {
-      width: 5px;
-      height: 5px;
+    .pulseCore {
+      position: relative;
+      width: 6px;
+      height: 6px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiTextTertiary);
-      animation: sciencePulse 1.2s ease-in-out infinite;
+      background: var(--uiBrand);
+      animation: rtPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
 
-      &:nth-child(2) { animation-delay: 0.2s; }
-      &:nth-child(3) { animation-delay: 0.4s; }
+      &::after {
+        position: absolute;
+        inset: -4px;
+        border-radius: var(--uiRadiusFull);
+        background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
+        animation: rtPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+        content: "";
+      }
+    }
+
+    .pulseLabel {
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      color: var(--uiTextTertiary);
+      background: linear-gradient(
+        90deg,
+        var(--uiTextTertiary) 0%,
+        var(--uiTextPrimary) 50%,
+        var(--uiTextTertiary) 100%
+      );
+      background-size: 200% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: rtShimmer var(--uiDurationShimmer) linear infinite;
     }
   }
 
-  .reviewGrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: var(--uiSpace8);
+  /* 阶段二：紧凑单卡（横向分布条 + 可展开评审意见行） */
+  .reviewSummaryCard {
+    .voteDistributionBlock {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace8);
 
-    .targetScheme {
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
+      .voteDistBar {
+        display: flex;
+        gap: var(--uiSpace2);
+        width: 100%;
+        height: 8px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillSubtle);
+        overflow: hidden;
+
+        .voteSeg {
+          height: 100%;
+          min-width: 8px;
+          border-radius: var(--uiRadiusFull);
+          transition: flex var(--uiDurationBase) var(--uiEaseStandard);
+
+          &.approve { background: var(--uiSuccessIcon); }
+          &.reserve { background: var(--uiWarningIcon); }
+          &.reject { background: var(--uiDangerIcon); }
+        }
+      }
+
+      .voteLegendRow {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--uiSpace12);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+
+        .legendItem {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace6);
+
+          .legendDot {
+            width: 7px;
+            height: 7px;
+            border-radius: var(--uiRadiusFull);
+
+            &.approve { background: var(--uiSuccessIcon); }
+            &.reserve { background: var(--uiWarningIcon); }
+            &.reject { background: var(--uiDangerIcon); }
+          }
+        }
+
+        .legendTotal {
+          margin-left: auto;
+          color: var(--uiTextTertiary);
+        }
+      }
     }
 
-    .votePill {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-      margin-left: auto;
-      padding: var(--uiSpace2) var(--uiSpace8);
-      border-radius: var(--uiRadiusFull);
-      font-size: var(--uiFontCaption);
-      font-weight: 600;
+    .reviewRowsList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
 
-      &[data-vote="approve"] { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
-      &[data-vote="reserve"] { background: var(--uiWarningTint); color: var(--uiWarningText); }
-      &[data-vote="reject"] { background: var(--uiDangerTint); color: var(--uiDangerText); }
-    }
+      .reviewRow {
+        display: flex;
+        flex-direction: column;
+        border-radius: var(--uiRadiusMd);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    .voteReason {
-      margin: 0;
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontLabel);
+        &.expanded {
+          background: var(--uiFillSubtle);
+        }
+
+        .reviewRowHead {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace8);
+          min-height: 36px;
+          padding: var(--uiSpace4) var(--uiSpace8);
+          border-radius: var(--uiRadiusMd);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover {
+            background: var(--uiFillSubtle);
+          }
+
+          &:has(.reviewRowToggle:focus-visible) {
+            background: var(--uiFillDefault);
+          }
+
+          .reviewRowToggle {
+            display: flex;
+            align-items: center;
+            gap: var(--uiSpace8);
+            flex: 1;
+            min-width: 0;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            color: inherit;
+            text-align: left;
+            cursor: pointer;
+
+            &:focus-visible { outline: none; }
+
+            .targetScheme {
+              flex-shrink: 0;
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontCaption);
+              line-height: var(--uiLineCaption);
+              white-space: nowrap;
+            }
+
+            .votePill {
+              display: inline-flex;
+              align-items: center;
+              gap: var(--uiSpace4);
+              flex-shrink: 0;
+              padding: var(--uiSpace2) var(--uiSpace8);
+              border-radius: var(--uiRadiusFull);
+              font-size: var(--uiFontCaption);
+              line-height: var(--uiLineCaption);
+              font-weight: 600;
+
+              &[data-vote="approve"] { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
+              &[data-vote="reserve"] { background: var(--uiWarningTint); color: var(--uiWarningText); }
+              &[data-vote="reject"] { background: var(--uiDangerTint); color: var(--uiDangerText); }
+            }
+
+            .reviewSnippet {
+              flex: 1;
+              min-width: 0;
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontBodySm);
+              line-height: var(--uiLineBodySm);
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+
+            .reviewChevron {
+              flex-shrink: 0;
+              color: var(--uiTextTertiary);
+              transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+
+              &.open {
+                transform: rotate(180deg);
+              }
+            }
+          }
+        }
+
+        .reviewRowDetail {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace8);
+          padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace12);
+
+          .reviewContent {
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+          }
+
+          .voteReason {
+            margin: 0;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+          }
+        }
+      }
     }
   }
 
   .steerTimeline {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace4);
+    gap: var(--uiSpace6);
 
     .steerPill {
       display: flex;
@@ -631,19 +990,47 @@ function saveSynthesisCard() {
       background: var(--uiInfoTint);
       color: var(--uiInfoText);
       font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
 
       .steerKind { font-weight: 600; flex-shrink: 0; }
       .steerText { min-width: 0; overflow-wrap: anywhere; }
     }
   }
 
+  /* 阶段三：主持结构化收束（高一级表面 bgElevated + shadowMenu，零顶沿细线、零头部底线） */
   .synthesisCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    padding: var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
 
     .synthesisHeader {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
       justify-content: space-between;
-      padding-bottom: var(--uiSpace8);
-      border-bottom: 1px solid var(--uiBorderSubtle);
+      gap: var(--uiSpace12);
+
+      .synthesisTitleCol {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace6);
+        min-width: 0;
+
+        .synthesisTitle {
+          margin: 0;
+          font-family: var(--uiFontSerif);
+          font-size: var(--uiFontTitle);
+          line-height: var(--uiLineTitle);
+          font-weight: 600;
+          letter-spacing: -0.012em;
+          color: var(--uiTextPrimary);
+          text-wrap: balance;
+        }
+      }
     }
 
     .structuredBlocks {
@@ -651,15 +1038,25 @@ function saveSynthesisCard() {
       flex-direction: column;
       gap: var(--uiSpace12);
 
+      .structuredSplitGrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: var(--uiSpace12);
+      }
+
       .synthBlock {
         display: flex;
         flex-direction: column;
-        gap: var(--uiSpace6);
+        gap: var(--uiSpace8);
+        padding: var(--uiSpace12);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
 
         .blockLabel {
           margin: 0;
           color: var(--uiTextPrimary);
           font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
           font-weight: 600;
         }
 
@@ -669,24 +1066,30 @@ function saveSynthesisCard() {
           color: var(--uiTextSecondary);
           font-size: var(--uiFontBodySm);
           line-height: var(--uiLineBodySm);
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
         }
 
         .divergenceTableWrap {
           overflow-x: auto;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiFillSubtle);
-          padding: var(--uiSpace6);
 
           .divergenceTable {
             width: 100%;
             border-collapse: collapse;
             font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
 
             th,
             td {
               padding: var(--uiSpace6) var(--uiSpace8);
               text-align: left;
               border-bottom: 1px solid var(--uiBorderSubtle);
+              vertical-align: top;
+            }
+
+            tbody tr:last-child td {
+              border-bottom: 0;
             }
 
             th {
@@ -702,14 +1105,15 @@ function saveSynthesisCard() {
   .followUpList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
 
     .followUpTag {
       padding: var(--uiSpace2) var(--uiSpace8);
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBrandTint);
-      color: var(--uiBrandText);
+      background: var(--seatBg, var(--uiFillDefault));
+      color: var(--seatColor, var(--uiTextPrimary));
       font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
       font-weight: 600;
     }
 
@@ -719,16 +1123,18 @@ function saveSynthesisCard() {
   }
 
   .seatError {
-    padding: var(--uiSpace6) var(--uiSpace8);
+    padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusSm);
     background: var(--uiDangerTint);
     color: var(--uiDangerText);
     font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   .roundCancelledNotice {
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 }
 
@@ -742,15 +1148,43 @@ function saveSynthesisCard() {
   to { transform: rotate(360deg); }
 }
 
-@keyframes sciencePulse {
-  0%, 100% { opacity: 0.3; }
-  50% { opacity: 1; }
+@keyframes seatProgressFlow {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+
+@keyframes seatProgressStream {
+  0%, 100% { transform: scaleX(0.86); opacity: 0.85; }
+  50% { transform: scaleX(1); opacity: 1; }
+}
+
+@keyframes rtPulseCore {
+  0%, 100% { transform: scale(0.9); opacity: 0.8; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes rtPulseHalo {
+  0% { transform: scale(0.7); opacity: 0.55; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+
+@keyframes rtShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .spin,
-  .seatWaiting .dot {
+  .seatProgressTrack .seatProgressFill,
+  .thinkingPulse .pulseCore,
+  .thinkingPulse .pulseCore::after,
+  .thinkingPulse .pulseLabel {
     animation: none;
+  }
+
+  .thinkingPulse .pulseLabel {
+    background: none;
+    -webkit-text-fill-color: currentColor;
   }
 }
 </style>

@@ -26,6 +26,7 @@
           tabindex="-1"
           :aria-selected="activeIndex === index"
           @mouseenter="activeIndex = index"
+          @pointermove="onPointerMove($event, index)"
           @click="selectNode(index)">
           <span class="nodeLabel">{{ item.label }}</span>
           <span class="nodeType">{{ item.node.type === 'canvasGroup' ? '分组' : item.node.type?.replace(/^remote-/, '') }}</span>
@@ -49,6 +50,13 @@ const query = ref("");
 const activeIndex = ref(0);
 const searchInput = ref<InputInstance>();
 const resultList = ref<HTMLElement>();
+let lastPointer: { x: number; y: number } | undefined;
+
+function onPointerMove(event: PointerEvent, index: number) {
+  if (lastPointer && lastPointer.x === event.clientX && lastPointer.y === event.clientY) return;
+  lastPointer = { x: event.clientX, y: event.clientY };
+  activeIndex.value = index;
+}
 const results = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase();
   return flow.getNodes.value.filter(node => !node.hidden).map(node => ({
@@ -98,6 +106,9 @@ defineExpose({ open });
   gap: 12px;
 
   .resultList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
     max-height: min(360px, 50vh);
     overflow-y: auto;
 
@@ -112,6 +123,7 @@ defineExpose({ open });
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: transparent;
+      box-shadow: none;
       color: var(--uiTextPrimary);
       font: inherit;
       font-size: var(--uiFontBodySm);
@@ -119,7 +131,8 @@ defineExpose({ open });
       text-align: left;
       cursor: pointer;
 
-      &:hover, &[aria-selected="true"] { background: var(--uiFillDefault); }
+      &:focus-visible { outline: none; }
+      &[aria-selected="true"] { background: var(--uiFillDefault); }
       .nodeLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .nodeType { flex-shrink: 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
     }

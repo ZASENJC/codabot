@@ -69,7 +69,7 @@ async function setUp() {
   align-items: center;
   gap: var(--uiSpace16);
   padding: var(--uiSpace16) var(--uiSpace20);
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
 
   .workbenchMark { flex-shrink: 0; }
@@ -112,7 +112,8 @@ async function setUp() {
     border: none;
     border-radius: var(--uiRadiusFull);
     background: var(--uiBrandFill);
-    color: #FFFFFF;
+    box-shadow: var(--uiBrandRim);
+    color: var(--uiTextOnBrand);
     font: inherit;
     font-size: var(--uiFontBodySm);
     font-weight: 500;

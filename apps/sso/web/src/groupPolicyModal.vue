@@ -177,7 +177,9 @@
                   @click="toggleModelFilter(modelId, false)"
                 >
                   <span>{{ modelId }}</span>
-                  <span aria-hidden="true">×</span>
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+                  </svg>
                 </button>
               </div>
             </div>
@@ -301,7 +303,7 @@
           </button>
           <button
             type="submit"
-            class="primaryButton"
+            class="inkButton"
             :disabled="saving || Boolean(validationError)"
             :aria-busy="saving"
           >
@@ -998,13 +1000,6 @@ function submitReset() {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);
-  padding-top: var(--uiSpace16);
-  border-top: 1px solid var(--uiBorderSubtle);
-}
-
-.policyBlock:first-of-type {
-  padding-top: 0;
-  border-top: 0;
 }
 
 .policyBlockHeader {

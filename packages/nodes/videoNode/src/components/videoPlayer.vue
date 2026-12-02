@@ -26,7 +26,7 @@
       <el-slider class="progressSlider" :modelValue="currentTime" :min="0" :max="duration || 1" :step="0.01" :disabled="!ready || !duration" :formatTooltip="formatTime" aria-label="视频播放进度" @input="seek" />
       <span class="durationLabel"><span class="timeSeparator">/</span>{{ formatTime(duration) }}</span>
       <div class="volumeControl">
-        <el-popover trigger="hover" placement="top" :width="40" :popperStyle="{ minWidth: '40px', padding: '8px 0', borderRadius: 'var(--el-border-radius-base)' }" :showArrow="false" :showAfter="80" :hideAfter="150" :disabled="!ready">
+        <el-popover trigger="hover" placement="top" :width="40" :popperStyle="{ minWidth: '40px', padding: '8px 0', borderRadius: 'var(--uiRadiusLg)' }" :showArrow="false" :showAfter="80" :hideAfter="150" :disabled="!ready">
           <template #reference>
             <el-button class="playerButton volumeButton" text circle :icon="muted || !volume ? IconVolumeOff : IconVolume" :disabled="!ready" :aria-pressed="muted || !volume" :aria-label="muted || !volume ? '取消静音' : '静音视频'" title="音量 · 点击切换静音" @click="toggleMute" />
           </template>
@@ -276,8 +276,8 @@ async function captureFrame(command: "current" | "first" | "last") {
   align-items: center;
   justify-content: center;
   container-type: inline-size;
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-fill-color-darker);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillStrong);
   .videoPreview {
     display: block;
     width: 100%;
@@ -285,14 +285,14 @@ async function captureFrame(command: "current" | "first" | "last") {
     max-height: var(--nodeMediaMaxHeight, 240px);
     min-height: 0;
     object-fit: contain;
-    border-radius: var(--el-border-radius-base);
+    border-radius: var(--uiRadiusSm);
     pointer-events: none;
 
     &:fullscreen {
       height: 100%;
       max-height: none;
       border-radius: 0;
-      background: #000;
+      background: var(--uiOnNodeSolid);
       pointer-events: auto;
       cursor: default;
     }
@@ -308,26 +308,27 @@ async function captureFrame(command: "current" | "first" | "last") {
     align-items: center;
     gap: 2px 3px;
     padding: 8px 8px 4px;
-    border-radius: 0 0 var(--el-border-radius-base) var(--el-border-radius-base);
-    background: linear-gradient(transparent, color-mix(in srgb, var(--el-bg-color-overlay) 85%, transparent));
-    color: var(--el-text-color-primary);
+    border-radius: 0 0 var(--uiRadiusSm) var(--uiRadiusSm);
+    background: linear-gradient(transparent, color-mix(in oklch, var(--uiBgElevated) 85%, transparent));
+    color: var(--uiTextPrimary);
     cursor: default;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 120ms ease;
+    transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
     .playerButton {
       width: 28px;
       height: 28px;
       margin: 0;
       padding: 0;
+      border-radius: var(--uiRadiusFull);
       font-size: 15px;
-      &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
     }
     .playButton { grid-area: play; }
     .volumeControl {
       grid-area: volume;
-      .volumeButton { color: var(--el-text-color-regular); }
+      .volumeButton { color: var(--uiTextPrimary); }
     }
     .captureMenu { grid-area: capture; }
     .currentTime, .durationLabel {
@@ -339,8 +340,8 @@ async function captureFrame(command: "current" | "first" | "last") {
     .currentTime { grid-area: current; text-align: right; }
     .durationLabel {
       grid-area: duration;
-      color: var(--el-text-color-secondary);
-      .timeSeparator { margin-right: 3px; color: var(--el-text-color-placeholder); }
+      color: var(--uiTextSecondary);
+      .timeSeparator { margin-right: 3px; color: var(--uiTextTertiary); }
     }
     .progressSlider {
       grid-area: progress;
@@ -365,9 +366,9 @@ async function captureFrame(command: "current" | "first" | "last") {
     @container (min-width: 320px) {
       grid-template-columns: 28px auto minmax(32px, 1fr) auto 28px 28px;
       grid-template-areas: "play current progress duration volume capture";
-      gap: 6px;
+      gap: var(--uiSpace6);
       padding: 8px 8px 4px;
-      .currentTime, .durationLabel { font-size: 11px; }
+      .currentTime, .durationLabel { font-size: var(--uiFontCaption); }
       .durationLabel .timeSeparator { display: none; }
     }
     @media (prefers-reduced-motion: reduce) { transition: none; }
@@ -381,10 +382,10 @@ async function captureFrame(command: "current" | "first" | "last") {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding-bottom: 4px;
+  gap: var(--uiSpace8);
+  padding-bottom: var(--uiSpace4);
 
-  .volumeValue { color: var(--el-text-color-secondary); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
+  .volumeValue { color: var(--uiTextSecondary); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
   .volumeSlider {
     --el-slider-height: 2px;
     --el-slider-button-size: 8px;

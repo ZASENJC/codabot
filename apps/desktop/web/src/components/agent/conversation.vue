@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="agentConversation">
+  <div ref="root" class="agentConversation" :class="{ harnessSurface: scope.surface === 'harness' }">
     <messageList
       ref="list"
       :messages="messages"
@@ -235,7 +235,14 @@ function mergeMessage(previous: AgentMessage, next: AgentMessage): AgentMessage 
           ...(old.tool.question.skipped ? { skipped: true } : {}),
         }
         : rawQuestion;
-      return { ...part, id: old.id, collapsed: old.collapsed ?? part.collapsed, tool: { ...part.tool, question } };
+      return {
+        ...part,
+        id: old.id,
+        collapsed: old.collapsed ?? part.collapsed,
+        startedAt: part.startedAt ?? old.startedAt,
+        durationMs: part.durationMs ?? old.durationMs,
+        tool: { ...part.tool, question },
+      };
     }
     return { ...part, id: old.id };
   });
@@ -863,10 +870,11 @@ onBeforeUnmount(() => {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 6px;
-    margin: 0 12px 8px;
+    gap: var(--uiSpace6);
+    margin: 0 var(--uiSpace12) var(--uiSpace8);
     color: var(--uiTextSecondary);
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
     .spinIcon {
       flex-shrink: 0;

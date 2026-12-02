@@ -27,7 +27,7 @@
           <selectOption v-if="customUpdateUrl" label="自定义源" value="custom" />
         </selectBox>
         <dotBadge :hidden="!hasDesktopUpdate">
-          <actionButton primary size="medium" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
+          <actionButton variant="ink" size="medium" :loading="checking" :disabled="sourceSaving" @click="openUpdate">
             {{ snapshot?.installFailure ? "查看更新失败原因" : snapshot?.updateReady ? "更新已就绪" : snapshot?.updating || action === "download" ? "查看更新进度" : "检查更新" }}
           </actionButton>
         </dotBadge>
@@ -57,6 +57,32 @@
           </template>
           <img class="qqCommunityQr" :src="qqCommunityQr" width="597" height="685" alt="Coda Bot QQ 交流群二维码，群号 1131025199" />
         </popoverPanel>
+      </div>
+    </div>
+
+    <div class="settingSubTitle">字体与开源声明</div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">中文字体 · MiSans</div>
+        <div class="settingRowDesc">
+          本软件界面中文使用小米官方 MiSans 字体（全球免费商用），遵循《MiSans 字体知识产权许可协议》，保留官方原版字形文件且不作二次修改。
+        </div>
+      </div>
+      <div class="settingRowControl">
+        <span class="settingTag">MiSans 许可协议</span>
+      </div>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <div class="settingRowTitle">西文与数字字体 · Google Sans / Google Sans Flex</div>
+        <div class="settingRowDesc">
+          本软件界面西文与数字使用开源字体 Google Sans / Google Sans Flex，依据 SIL Open Font License 1.1 许可协议免费商用与分发。
+        </div>
+      </div>
+      <div class="settingRowControl">
+        <span class="settingTag">SIL OFL 1.1</span>
       </div>
     </div>
   </div>
@@ -152,15 +178,16 @@ function getUpdateError(error: unknown) {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace4);
-    padding: 0 0 var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    padding: 0 0 var(--uiSpace16);
 
     .brandTitle {
       margin: 0;
       color: var(--uiTextPrimary);
+      font-family: var(--uiFontDisplayFamily);
       font-size: var(--uiFontHeading);
       font-weight: 600;
       line-height: var(--uiLineHeading);
+      letter-spacing: -0.018em;
     }
 
     .brandMeta {

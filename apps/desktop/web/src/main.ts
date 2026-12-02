@@ -6,6 +6,7 @@ import { IconAlertTriangle } from "@tabler/icons-vue";
 import { createPinia } from "pinia";
 import { createPersistedState } from "pinia-plugin-persistedstate";
 import App from "./App.vue";
+import "@coda/tokens/tokens.css";
 import "@/assets/main.scss";
 
 import router from "@/router";

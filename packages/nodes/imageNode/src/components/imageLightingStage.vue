@@ -362,9 +362,10 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 260px;
   overflow: hidden;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 14px;
-  background: radial-gradient(ellipse at 50% 35%, var(--el-bg-color-overlay), var(--el-fill-color-light));
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: radial-gradient(ellipse at 50% 35%, var(--uiBgElevated), var(--uiFillSubtle));
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
   canvas {
     display: block;
@@ -376,7 +377,7 @@ onBeforeUnmount(() => {
   .directionLabel {
     position: absolute;
     pointer-events: none;
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     font-size: 10px;
   }
   .stageHint {
@@ -394,12 +395,13 @@ onBeforeUnmount(() => {
     height: 34px;
     padding: 0;
     transform: translate(-50%, -50%);
-    border: 1px solid color-mix(in srgb, var(--lightColor), #64748b 35%);
-    border-radius: 50%;
+    border: 1.5px solid color-mix(in oklch, var(--lightColor), var(--uiBorderControl) 35%);
+    border-radius: var(--uiRadiusFull);
     background: transparent;
-    box-shadow: 0 0 16px color-mix(in srgb, var(--lightColor), transparent 70%);
+    box-shadow: 0 0 16px color-mix(in oklch, var(--lightColor), transparent 70%);
     cursor: grab;
     touch-action: none;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     span {
       position: absolute;
@@ -407,10 +409,10 @@ onBeforeUnmount(() => {
       left: 50%;
       margin-top: 5px;
       transform: translateX(-50%);
-      padding: 2px 5px;
-      border-radius: 4px;
-      background: var(--el-bg-color-overlay);
-      color: var(--el-text-color-secondary);
+      padding: 2px 6px;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBgElevated);
+      color: var(--uiTextSecondary);
       font-size: 10px;
       white-space: nowrap;
       pointer-events: auto;
@@ -418,13 +420,13 @@ onBeforeUnmount(() => {
     &.activeLight {
       z-index: 1;
       border-width: 2px;
-      box-shadow: 0 0 0 4px color-mix(in srgb, var(--lightColor), transparent 80%), 0 0 20px color-mix(in srgb, var(--lightColor), transparent 55%);
+      box-shadow: 0 0 0 4px color-mix(in oklch, var(--lightColor), transparent 80%), 0 0 20px color-mix(in oklch, var(--lightColor), transparent 55%);
 
-      span { color: var(--el-text-color-primary); }
+      span { color: var(--uiTextPrimary); }
     }
     &:active { cursor: grabbing; }
-    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
-    &:disabled { cursor: default; opacity: 0.5; }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:disabled { cursor: not-allowed; opacity: 0.4; }
   }
   .imageError,
   .stageFallback {
@@ -434,8 +436,8 @@ onBeforeUnmount(() => {
     top: 50%;
     transform: translateY(-50%);
     text-align: center;
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
+    font-size: var(--uiFontLabel);
+    color: var(--uiTextSecondary);
     pointer-events: none;
   }
 }

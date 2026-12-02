@@ -58,9 +58,9 @@
     <template #footer>
       <template v-if="draft">
         <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="draft = undefined">返回</actionButton>
-        <actionButton variant="primary" size="medium" compactTouch nativeType="submit" form="botTimerForm" :loading="saving" :disabled="!canSave">保存</actionButton>
+        <actionButton variant="ink" size="medium" compactTouch nativeType="submit" form="botTimerForm" :loading="saving" :disabled="!canSave">保存</actionButton>
       </template>
-      <actionButton v-else variant="primary" size="medium" compactTouch @click="edit()">
+      <actionButton v-else variant="ink" size="medium" compactTouch @click="edit()">
         <icon-plus :size="16" aria-hidden="true" />
         <span>新建例行任务</span>
       </actionButton>
@@ -283,7 +283,7 @@ async function remove(timer: BotTimer) {
     height: 32px;
     padding: 0 var(--uiSpace12);
     border: 0;
-    border-radius: var(--uiRadiusFull);
+    border-radius: var(--uiRadiusControl);
     outline: none;
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
@@ -299,7 +299,7 @@ async function remove(timer: BotTimer) {
 
     &:focus:not(:disabled) {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     &:disabled {

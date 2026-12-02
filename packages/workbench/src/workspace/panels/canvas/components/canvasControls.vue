@@ -11,7 +11,7 @@
     :nodeColor="getMiniMapNodeColor"
     nodeStrokeColor="transparent"
     :nodeStrokeWidth="0"
-    maskColor="color-mix(in srgb, var(--uiBgCanvas) 60%, transparent)" />
+    maskColor="color-mix(in oklch, var(--uiBgCanvas) 60%, transparent)" />
   <panel class="canvasControlsPanel" :class="{ collapsedMode: collapsible }" position="bottom-left">
     <transition name="controlsFold" @after-leave="onCapsulesHidden">
       <div v-show="!collapsible || toolsExpanded" class="canvasControlsCapsules" :class="{ floatingCapsules: floatingUp, foldingInPlace: collapsible && !floatingUp }">
@@ -161,8 +161,8 @@ const showMap = ref(false);
 const zoomMenuVisible = ref(false);
 const flow = useVueFlow();
 const { viewport, dimensions, zoomTo, zoomIn, zoomOut, fitView, getNodes, updateNode } = flow;
-// 画布实际宽度（含窗口缩窄或右侧停靠 Agent 挤压）≤1040px 时，不往上挤，直接在原位折叠成一颗圆钮。
-const collapsible = computed(() => (dimensions.value.width || window.innerWidth) <= 1040);
+// 画布实际宽度（含窗口缩窄或右侧停靠 Agent 挤压）≤940px 时，不往上挤，直接在原位折叠成一颗圆钮（兼容独立应用 68px 左边距不与居中底部胶囊碰撞）。
+const collapsible = computed(() => (dimensions.value.width || window.innerWidth) <= 940);
 const toolsExpanded = ref(false);
 const floatingUp = ref(false);
 function onCapsulesHidden() {
@@ -281,12 +281,12 @@ async function undoArrange() {
 </script>
 
 <style lang="scss" scoped>
-// 左下角是全局的一级入口胶囊，工具栏固定排在它右边 8px 的原位，窄宽度下原位折叠而不往上挤。
+// 左下角在独立应用下让开 44px 用户菜单按钮，在 Coda Bot 专用左侧切换轨模式下由宿主将 --userMenuCanvasOffset 设为 16px。
 .canvasControlsPanel.vue-flow__panel {
   position: absolute;
   display: flex;
   align-items: center;
-  margin: 16px 16px max(var(--uiSpace16), env(safe-area-inset-bottom)) calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--modeSwitchWidth, 44px) + var(--uiSpace8));
+  margin: 16px 16px max(var(--uiSpace16), env(safe-area-inset-bottom)) var(--userMenuCanvasOffset, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace8)));
 }
 
 .canvasMiniMap.vue-flow__minimap {
@@ -298,7 +298,7 @@ async function undoArrange() {
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   overflow: hidden;
 
   :deep(svg) {
@@ -344,7 +344,7 @@ async function undoArrange() {
     bottom: calc(100% + var(--uiSpace8));
     flex-wrap: wrap;
     width: max-content;
-    max-width: calc(100cqw - var(--modeSwitchWidth, 44px) - 40px);
+    max-width: calc(100cqw - 44px - 40px);
     transform-origin: left bottom;
   }
 }
@@ -369,7 +369,7 @@ async function undoArrange() {
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 }
 
 .canvasControls {
@@ -414,7 +414,7 @@ async function undoArrange() {
 .zoomMenu {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--uiSpace2);
 
   .zoomInput {
     width: 100%;

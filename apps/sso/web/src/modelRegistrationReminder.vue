@@ -25,7 +25,7 @@
       </header>
 
       <p class="dialogMessage">
-        这些模型来自 Coda 渠道的定价同步或站点（AITREEZ、🍑Code）的分组观察，能力声明还没有显式登记。视频和音乐必须先登记，才能按正确参数调用；其余模型在用通用声明，请逐个核对。
+        这些模型来自 Coda 渠道的定价同步或站点（AITREEZ、XPeach）的分组观察，能力声明还没有显式登记。视频和音乐必须先登记，才能按正确参数调用；其余模型在用通用声明，请逐个核对。
       </p>
       <p class="mutedText specPathText">
         视频与音乐登记规范：<code>{{ manualSpecPath }}</code>；全部类型的判定规则：<code>{{ generalSpecPath }}</code>。「复制给 Agent」会把规范路径和需登记清单一起复制，可直接发给 Agent 执行。
@@ -58,7 +58,7 @@
         <button type="button" class="ghostButton" @click="emit('close')">稍后提醒</button>
         <button type="button" class="ghostButton" @click="copyChecklist">复制登记清单</button>
         <button v-if="requiredCount" type="button" class="ghostButton" @click="copyAgentTask">复制给 Agent</button>
-        <button type="button" class="primaryButton" @click="emit('acknowledge')">知道了</button>
+        <button type="button" class="inkButton" @click="emit('acknowledge')">知道了</button>
       </div>
     </div>
   </div>
@@ -218,7 +218,7 @@ function handleKeydown(event: KeyboardEvent) {
   flex-direction: column;
   gap: var(--uiSpace2);
   padding: var(--uiSpace8) var(--uiSpace12);
-  border-radius: var(--uiRadiusSm);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
 
   .reminderItemHead {

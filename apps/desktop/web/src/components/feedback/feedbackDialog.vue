@@ -111,7 +111,7 @@
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="sending" @click="visible = false">取消</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="sending" :disabled="!description.trim() || processingImages" @click="submit">提交反馈</actionButton>
+      <actionButton variant="ink" size="medium" compactTouch :loading="sending" :disabled="!description.trim() || processingImages" @click="submit">提交反馈</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -515,8 +515,9 @@ async function submit() {
   align-items: center;
   justify-content: center;
   gap: var(--uiSpace24);
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim);
   opacity: 0;
   pointer-events: none;
 

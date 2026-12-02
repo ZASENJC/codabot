@@ -65,7 +65,7 @@
               <span v-else class="noProjectHint">暂无工作区，请先新建论文工作区后再导入</span>
 
               <actionButton
-                variant="primary"
+                variant="ink"
                 size="medium"
                 compactTouch
                 :loading="loading"
@@ -224,7 +224,7 @@ async function importPaper(item: PublicLiteratureItem) {
 .scienceDrawerOverlay {
   position: fixed;
   inset: 0;
-  z-index: var(--uiZPopover);
+  z-index: var(--uiZModeOverlay);
   display: flex;
   justify-content: flex-end;
   background: var(--uiScrim);
@@ -237,7 +237,7 @@ async function importPaper(item: PublicLiteratureItem) {
   height: 100%;
   padding-top: var(--windowInsetTop, 0px);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowDialog);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   color: var(--uiTextPrimary);
 
   .drawerHeader {
@@ -246,7 +246,6 @@ async function importPaper(item: PublicLiteratureItem) {
     justify-content: space-between;
     gap: var(--uiSpace12);
     padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .drawerTitleGroup {
       display: flex;
@@ -259,6 +258,7 @@ async function importPaper(item: PublicLiteratureItem) {
       font-size: var(--uiFontTitle);
       line-height: var(--uiLineTitle);
       font-weight: 600;
+      letter-spacing: -0.012em;
     }
 
     .drawerSubtitle {
@@ -289,7 +289,7 @@ async function importPaper(item: PublicLiteratureItem) {
     flex-direction: column;
     gap: var(--uiSpace12);
     padding: var(--uiSpace12) var(--uiSpace20);
-    border-bottom: 1px solid var(--uiBorderDefault);
+    background: var(--uiFillSubtle);
 
     .sourcePills {
       display: flex;
@@ -405,7 +405,7 @@ async function importPaper(item: PublicLiteratureItem) {
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
       .itemTop {
         display: flex;
@@ -473,6 +473,7 @@ async function importPaper(item: PublicLiteratureItem) {
         color: var(--uiTextTertiary);
         font-size: var(--uiFontCaption);
         font-family: var(--uiFontMono);
+        font-variant-numeric: tabular-nums slashed-zero;
       }
     }
   }
@@ -480,7 +481,7 @@ async function importPaper(item: PublicLiteratureItem) {
 
 .drawerSlide-enter-active {
   transition: opacity var(--uiDurationBase) var(--uiEaseEnter);
-  .scienceDrawerPanel { transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
+  .scienceDrawerPanel { transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle); }
 }
 
 .drawerSlide-leave-active {

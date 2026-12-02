@@ -2,8 +2,8 @@
   <section class="markdownEditor" :aria-label="translate('文档编辑')" @keydown="handleShortcut" @paste.capture="pasteImages" @dragover="dragImages" @drop.capture="dropImages">
     <div class="editorSurface" :inert="context.loading">
       <div class="modeToolbar" role="group" :aria-label="translate('编辑模式')">
-        <el-button text size="small" :type="mode === 'rich' ? 'primary' : undefined" :aria-pressed="mode === 'rich'" @click="setMode('rich')">{{ translate("富文本") }}</el-button>
-        <el-button text size="small" :type="mode === 'source' ? 'primary' : undefined" :aria-pressed="mode === 'source'" @click="setMode('source')">{{ translate("原文") }}</el-button>
+        <el-button text size="small" :class="{ activeMode: mode === 'rich' }" :aria-pressed="mode === 'rich'" @click="setMode('rich')">{{ translate("富文本") }}</el-button>
+        <el-button text size="small" :class="{ activeMode: mode === 'source' }" :aria-pressed="mode === 'source'" @click="setMode('source')">{{ translate("原文") }}</el-button>
         <span class="attachmentStatus" aria-live="polite">{{ importing ? translate("正在导入图片…") : translate("粘贴截图或拖入图片") }}</span>
       </div>
       <p v-if="largeDocument" class="largeDocumentNotice" role="status">{{ translate("超过 50,000 字符或 1,000 行的文档默认使用原文；可手动开启富文本，加载和编辑可能较慢。") }}</p>
@@ -566,15 +566,15 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
     min-width: 0;
     height: 100%;
     overflow: hidden;
-    background: var(--el-bg-color-overlay);
+    background: var(--uiBgSurface);
 
     .largeDocumentNotice {
       flex-shrink: 0;
       margin: 0;
-      padding: 7px 12px;
-      color: var(--el-text-color-secondary);
-      background: var(--el-fill-color-light);
-      font-size: 12px;
+      padding: var(--uiSpace8) var(--uiSpace12);
+      color: var(--uiTextSecondary);
+      background: var(--uiFillSubtle);
+      font-size: var(--uiFontLabel);
       line-height: 1.5;
     }
 
@@ -582,18 +582,28 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
       display: flex;
       align-items: center;
       flex-shrink: 0;
-      gap: 4px;
+      gap: var(--uiSpace4);
       min-height: 36px;
-      padding: 2px 12px;
-      border-bottom: 1px solid var(--el-border-color-lighter);
+      padding: var(--uiSpace4) var(--uiSpace12);
+      background: var(--uiBgCanvas);
 
-      :deep(.el-button) { margin-left: 0; }
+      :deep(.el-button) {
+        margin-left: 0;
+        border-radius: var(--uiRadiusFull);
+        color: var(--uiTextSecondary);
+
+        &.activeMode {
+          background: var(--uiFillStrong) !important;
+          color: var(--uiTextPrimary) !important;
+          font-weight: 500;
+        }
+      }
 
       .attachmentStatus {
         margin-left: auto;
         overflow: hidden;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
         white-space: nowrap;
         text-overflow: ellipsis;
       }
@@ -605,15 +615,16 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
       min-width: 0;
       min-height: 0;
       width: 100%;
-      padding: 16px 20px;
+      padding: var(--uiSpace16) var(--uiSpace20);
       border: 0;
       outline: none;
       resize: none;
       overflow: auto;
       background: transparent;
-      color: var(--el-text-color-primary);
+      color: var(--uiTextPrimary);
+      caret-color: var(--uiBrand);
       font-family: var(--uiFontMono);
-      font-size: 14px;
+      font-size: var(--uiFontBody);
       line-height: 24px;
       tab-size: 2;
     }
@@ -623,15 +634,15 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
       flex-shrink: 0;
       align-items: center;
       flex-wrap: wrap;
-      padding: 8px;
-      border-bottom: 1px solid var(--el-border-color-lighter);
+      padding: var(--uiSpace6) var(--uiSpace8);
+      background: var(--uiBgCanvas);
 
       :deep(.el-button) {
-        gap: 4px;
+        gap: var(--uiSpace4);
         margin-left: 0;
 
         > span {
-          gap: 4px;
+          gap: var(--uiSpace4);
         }
       }
 
@@ -639,11 +650,11 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
         display: flex;
         flex-shrink: 0;
         align-items: center;
-        gap: 2px;
-        padding: 0 7px;
+        gap: var(--uiSpace2);
+        padding: 0 var(--uiSpace6);
 
         + .toolbarGroup {
-          border-left: 1px solid var(--el-border-color-lighter);
+          border-left: 1px solid var(--uiBorderSubtle);
         }
 
         [aria-expanded="true"] .menuChevron {
@@ -654,11 +665,11 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
       .toolButton,
       .dropdownButton {
         height: 32px;
-        border-radius: 7px;
+        border-radius: var(--uiRadiusSm);
 
         &.active {
-          color: var(--el-color-primary);
-          background: var(--el-color-primary-light-9);
+          color: var(--uiTextPrimary) !important;
+          background: var(--uiFillStrong) !important;
         }
       }
 
@@ -668,7 +679,7 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
       }
 
       .dropdownButton {
-        padding: 0 5px;
+        padding: 0 var(--uiSpace6);
       }
     }
 
@@ -677,7 +688,7 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
       flex: 1;
       min-height: 0;
       overflow: auto;
-      padding: 32px clamp(24px, 5vw, 64px) 48px;
+      padding: var(--uiSpace32) clamp(24px, 5vw, 64px) var(--uiSpace48);
 
       :deep(.tiptap) {
         box-sizing: border-box;
@@ -685,8 +696,9 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
         min-height: 100%;
         cursor: text;
         outline: none;
-        color: var(--el-text-color-primary);
-        font-size: 15px;
+        color: var(--uiTextPrimary);
+        caret-color: var(--uiBrand);
+        font-size: var(--uiFontProse);
         line-height: 1.8;
         overflow-wrap: anywhere;
 
@@ -728,51 +740,53 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
           margin: 0.2em 0;
         }
         a {
-          color: var(--el-color-primary);
+          color: var(--uiBrandText);
           text-decoration: underline;
         }
         mark {
-          padding: 1px 2px;
-          border-radius: 3px;
-          background: var(--el-color-warning-light-7);
-          color: inherit;
+          padding: 1px var(--uiSpace4);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiWarningTint);
+          color: var(--uiWarningText);
         }
         blockquote {
           margin: 1em 0;
           padding-left: 1em;
-          border-left: 3px solid var(--el-border-color);
-          color: var(--el-text-color-secondary);
+          border-left: 3px solid var(--uiBorderDefault);
+          color: var(--uiTextSecondary);
         }
         code {
-          padding: 2px 5px;
-          border-radius: 4px;
-          background: var(--el-fill-color);
-          font-family: monospace;
+          padding: 2px var(--uiSpace6);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillDefault);
+          font-family: var(--uiFontMono);
           font-size: 0.9em;
         }
         pre {
-          padding: 14px 18px;
-          border-radius: 8px;
-          background: var(--el-fill-color-light);
+          padding: var(--uiSpace16) var(--uiSpace20);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
           overflow-x: auto;
           code {
             padding: 0;
+            border-radius: 0;
             background: none;
           }
         }
         hr {
           margin: 1.5em 0;
           border: 0;
-          border-top: 1px solid var(--el-border-color);
+          border-top: 1px solid var(--uiBorderSubtle);
         }
         img {
           display: block;
           max-width: 100%;
           height: auto;
-          border-radius: 6px;
+          border-radius: var(--uiRadiusSm);
         }
         .ProseMirror-selectednode {
-          outline: 2px solid var(--el-color-primary);
+          background: var(--uiBrandTint);
+          border-radius: var(--uiRadiusSm);
         }
         ul[data-type="taskList"] {
           padding-left: 0;
@@ -780,7 +794,7 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
           li {
             display: flex;
             align-items: flex-start;
-            gap: 8px;
+            gap: var(--uiSpace8);
             > label {
               flex: 0 0 auto;
               padding-top: 3px;
@@ -791,7 +805,7 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
               min-width: 0;
             }
             input {
-              accent-color: var(--el-color-primary);
+              accent-color: var(--uiBrand);
               cursor: pointer;
             }
           }
@@ -805,17 +819,17 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
           th {
             position: relative;
             min-width: 40px;
-            padding: 6px 10px;
-            border: 1px solid var(--el-border-color);
+            padding: var(--uiSpace6) var(--uiSpace10);
+            border: 1px solid var(--uiBorderDefault);
             vertical-align: top;
           }
           th {
-            background: var(--el-fill-color-light);
+            background: var(--uiFillSubtle);
             font-weight: 600;
             text-align: left;
           }
           .selectedCell {
-            background: var(--el-color-primary-light-9);
+            background: var(--uiBrandTint);
           }
         }
       }
@@ -826,21 +840,23 @@ onBeforeUnmount(() => { lifetime.abort(new Error("编辑器已关闭")); editor.
 .findPanel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--uiSpace8);
 
   .findActions {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--uiSpace2);
 
     > span {
       flex: 1;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
+      font-variant-numeric: tabular-nums;
     }
     :deep(.el-button) {
       margin-left: 0;
-      padding: 5px;
+      padding: var(--uiSpace4);
+      border-radius: var(--uiRadiusFull);
     }
   }
 }

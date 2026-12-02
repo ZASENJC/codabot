@@ -1,241 +1,29 @@
+/* 语义 Token 由 main.ts 经 @coda/tokens/tokens.css 与 @coda/tokens/autoDark.css 统一注入。
+   本文件仅保留 SSO 数据可视化色板与轻量页面基础样式。 */
 :root {
-  color-scheme: light;
-  --uiFontScale: 1;
-  --uiBgCanvas: #F7F7F8;
-  --uiBgSurface: #FFFFFF;
-  --uiBgNode: #FFFFFF;
-  --uiBgElevated: #FFFFFF;
-  /* 固定白底，深浅色主题都不变，深色块不覆盖。 */
-  --uiBgFixedWhite: #FFFFFF;
-  --uiFillSubtle: rgba(24, 24, 27, 0.035);
-  --uiFillDefault: rgba(24, 24, 27, 0.06);
-  --uiFillStrong: rgba(24, 24, 27, 0.09);
-
-  --uiTextPrimary: #18181B;
-  --uiTextSecondary: #52525B;
-  --uiTextTertiary: #6B6B74;
-  --uiTextDisabled: #A1A1AA;
-  --uiOnNodeSolid: #18181B;
-  --uiBorderControl: #85858E;
-  --uiBorderDefault: #E0E0E4;
-  --uiBorderSubtle: #ECECEF;
-
-  --uiBrand: #FF3D24;
-  --uiBrandFill: #D02E19;
-  --uiTextOnBrand: #FFFFFF;
-  --uiBrandFillHover: #BD2815;
-  --uiBrandFillPressed: #B32512;
-  --uiBrandText: #D02E19;
-  --uiBrandTint: #FFF4F2;
-  --uiBrandTintStrong: #FEE9E5;
-
-  --uiDangerTint: #FFEFF0;
-  --uiDangerTintHover: #FEDFE2;
-  --uiDangerText: #A6344C;
-  --uiDangerIcon: #D14A65;
-  --uiWarningTint: #FEF2E1;
-  --uiWarningText: #855904;
-  --uiWarningIcon: #AB7302;
-  --uiSuccessTint: #E8F9EB;
-  --uiSuccessText: #057836;
-  --uiSuccessIcon: #059A46;
-  --uiInfoTint: #EBF5FF;
-  --uiInfoText: #0465AF;
-  --uiInfoIcon: #0683DF;
   // 数据图表序列色（dataviz 参考调色板前三位，已按本页背景校验）。只给图表用，不作界面色。
   --vizSeries1: #2a78d6;
   --vizSeries2: #eb6834;
   --vizSeries3: #1baf7a;
-  --uiMaterialGlass: rgba(255, 255, 255, 0.84);
-  --uiScrim: rgba(15, 15, 18, 0.36);
-  --uiScrimStrong: rgba(10, 10, 12, 0.72);
-  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%2352525B' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-
-  --uiFontSans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI VariableText", "Segoe UI", system-ui, "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-  --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  --uiFontCaption: calc(11px * var(--uiFontScale));
-  --uiLineCaption: calc(16px * var(--uiFontScale));
-  --uiFontLabel: calc(12px * var(--uiFontScale));
-  --uiLineLabel: calc(16px * var(--uiFontScale));
-  --uiFontBodySm: calc(13px * var(--uiFontScale));
-  --uiLineBodySm: calc(20px * var(--uiFontScale));
-  --uiFontBody: calc(14px * var(--uiFontScale));
-  --uiLineBody: calc(22px * var(--uiFontScale));
-  --uiFontTitleSm: calc(14px * var(--uiFontScale));
-  --uiLineTitleSm: calc(20px * var(--uiFontScale));
-  --uiFontTitle: calc(16px * var(--uiFontScale));
-  --uiLineTitle: calc(24px * var(--uiFontScale));
-  --uiFontHeading: calc(20px * var(--uiFontScale));
-  --uiLineHeading: calc(28px * var(--uiFontScale));
-  --uiFontDisplay: calc(28px * var(--uiFontScale));
-  --uiLineDisplay: calc(36px * var(--uiFontScale));
-
-  --uiSpace2: 2px;
-  --uiSpace4: 4px;
-  --uiSpace6: 6px;
-  --uiSpace8: 8px;
-  --uiSpace12: 12px;
-  --uiSpace16: 16px;
-  --uiSpace20: 20px;
-  --uiSpace24: 24px;
-  --uiSpace32: 32px;
-  --uiSpace40: 40px;
-  --uiSpace48: 48px;
-  --uiSpace64: 64px;
-  --uiMenuItemPaddingX: 9px;
-
-  --uiRadiusSm: 8px;
-  --uiRadiusMd: 12px;
-  --uiRadiusLg: 18px;
-  --uiRadiusFull: 9999px;
-
-  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.03), 0 3px 10px rgba(24, 24, 27, 0.03);
-  --uiShadowFloat: 0 1px 3px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.035);
-  --uiShadowMenu: 0 2px 8px rgba(24, 24, 27, 0.05), 0 10px 24px rgba(24, 24, 27, 0.06);
-  --uiShadowDialog: 0 6px 20px rgba(24, 24, 27, 0.08), 0 18px 40px rgba(24, 24, 27, 0.08);
-
-  --uiZCanvasOverlay: 10;
-  --uiZCanvasControls: 20;
-  --uiZFloatingPanel: 30;
-  --uiZSticky: 40;
-  --uiZDrag: 50;
-  --uiZPopover: 2050;
-  --uiZNotification: 2100;
-
-  --uiDurationInstant: 80ms;
-  --uiDurationFast: 140ms;
-  --uiDurationBase: 200ms;
-  --uiDurationSlow: 280ms;
-  --uiEaseStandard: cubic-bezier(0.2, 0, 0, 1);
-  --uiEaseEnter: cubic-bezier(0, 0, 0, 1);
-  --uiEaseExit: cubic-bezier(0.3, 0, 1, 1);
-  --uiDurationSpring: 560ms;
-  --uiEaseSpring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --uiEaseOutExpo: cubic-bezier(0.16, 1, 0.3, 1);
 
   font-family: var(--uiFontSans);
   color: var(--uiTextPrimary);
   background: var(--uiBgCanvas);
+  text-autospace: normal;
 }
 
-:root[data-theme="dark"], html.dark {
-  color-scheme: dark;
-  --uiBgCanvas: #0D0D0F;
-  --uiBgSurface: #161618;
-  --uiBgNode: #1E1E21;
-  --uiBgElevated: #1E1E21;
-  --uiFillSubtle: rgba(255, 255, 255, 0.05);
-  --uiFillDefault: rgba(255, 255, 255, 0.08);
-  --uiFillStrong: rgba(255, 255, 255, 0.12);
-
-  --uiTextPrimary: #F4F4F5;
-  --uiTextSecondary: #B4B4BC;
-  --uiTextTertiary: #9A9AA3;
-  --uiTextDisabled: #5C5C64;
-  --uiBorderControl: #6E6E77;
-  --uiBorderDefault: #2E2E33;
-  --uiBorderSubtle: #222225;
-
-  --uiBrand: #FF3D24;
-  --uiBrandFill: #D02E19;
-  --uiBrandFillHover: #DA311B;
-  --uiBrandFillPressed: #C62B17;
-  --uiBrandText: #FF806B;
-  --uiBrandTint: #3B1C17;
-  --uiBrandTintStrong: #4C221B;
-
-  --uiDangerTint: #3B1D22;
-  --uiDangerTintHover: #4D252B;
-  --uiDangerText: #F7A3AD;
-  --uiDangerIcon: #EA808F;
-  --uiWarningTint: #382811;
-  --uiWarningText: #E4B572;
-  --uiWarningIcon: #D49838;
-  --uiSuccessTint: #153320;
-  --uiSuccessText: #8ED09C;
-  --uiSuccessIcon: #62BB78;
-  --uiInfoTint: #152D42;
-  --uiInfoText: #8CC3FC;
-  --uiInfoIcon: #60AAF3;
+:root[data-theme="dark"],
+html.dark {
   --vizSeries1: #3987e5;
   --vizSeries2: #d95926;
   --vizSeries3: #199e70;
-  --uiMaterialGlass: rgba(30, 30, 33, 0.82);
-  --uiScrim: rgba(0, 0, 0, 0.56);
-  --uiScrimStrong: rgba(0, 0, 0, 0.82);
-  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-
-  --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.14);
-  --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
-  --uiShadowMenu: 0 4px 12px rgba(0, 0, 0, 0.26), 0 12px 28px rgba(0, 0, 0, 0.22);
-  --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]):not([data-theme="dark"]) {
-    color-scheme: dark;
-    --uiBgCanvas: #0D0D0F;
-    --uiBgSurface: #161618;
-    --uiBgNode: #1E1E21;
-    --uiBgElevated: #1E1E21;
-    --uiFillSubtle: rgba(255, 255, 255, 0.05);
-    --uiFillDefault: rgba(255, 255, 255, 0.08);
-    --uiFillStrong: rgba(255, 255, 255, 0.12);
-    --uiTextPrimary: #F4F4F5;
-    --uiTextSecondary: #B4B4BC;
-    --uiTextTertiary: #9A9AA3;
-    --uiTextDisabled: #5C5C64;
-    --uiBorderControl: #6E6E77;
-    --uiBorderDefault: #2E2E33;
-    --uiBorderSubtle: #222225;
-    --uiBrand: #FF3D24;
-    --uiBrandFill: #D02E19;
-    --uiBrandFillHover: #DA311B;
-    --uiBrandFillPressed: #C62B17;
-    --uiBrandText: #FF806B;
-    --uiBrandTint: #3B1C17;
-    --uiBrandTintStrong: #4C221B;
-    --uiDangerTint: #3B1D22;
-    --uiDangerTintHover: #4D252B;
-    --uiDangerText: #F7A3AD;
-    --uiDangerIcon: #EA808F;
-    --uiWarningTint: #382811;
-    --uiWarningText: #E4B572;
-    --uiWarningIcon: #D49838;
-    --uiSuccessTint: #153320;
-    --uiSuccessText: #8ED09C;
-    --uiSuccessIcon: #62BB78;
-    --uiInfoTint: #152D42;
-    --uiInfoText: #8CC3FC;
-    --uiInfoIcon: #60AAF3;
+  :root:not(.light):not([data-theme="light"]):not([data-theme="dark"]):not(.dark) {
     --vizSeries1: #3987e5;
     --vizSeries2: #d95926;
     --vizSeries3: #199e70;
-    --uiMaterialGlass: rgba(30, 30, 33, 0.82);
-    --uiScrim: rgba(0, 0, 0, 0.56);
-    --uiScrimStrong: rgba(0, 0, 0, 0.82);
-    --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.14);
-    --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
-    --uiShadowMenu: 0 4px 12px rgba(0, 0, 0, 0.26), 0 12px 28px rgba(0, 0, 0, 0.22);
-    --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
-  }
-}
-
-:lang(zh-TW), :lang(zh-HK) { --uiFontSans: "PingFang TC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei UI", "Noto Sans CJK TC", sans-serif; }
-:lang(ja) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", sans-serif; }
-:lang(ko) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif; }
-:lang(ar), :lang(fa), :lang(ur) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "SF Arabic", "Tahoma", "Noto Naskh Arabic", sans-serif; }
-:lang(th) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Thonburi", "Leelawadee UI", "Noto Sans Thai", sans-serif; }
-:lang(hi), :lang(mr) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Kohinoor Devanagari", "Nirmala UI", "Noto Sans Devanagari", sans-serif; }
-
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --uiDurationInstant: 0ms;
-    --uiDurationFast: 0ms;
-    --uiDurationBase: 0ms;
-    --uiDurationSlow: 0ms;
-    --uiDurationSpring: 0ms;
   }
 }
 
@@ -301,20 +89,37 @@ button:disabled, input:disabled, select:disabled, textarea:disabled {
   cursor: not-allowed;
 }
 
+.inkButton {
+  background: var(--uiInkFill);
+  color: var(--uiTextOnInk);
+}
+
+.inkButton:hover:not(:disabled) {
+  background: var(--uiInkFillHover);
+  color: var(--uiTextOnInk);
+}
+
+.inkButton:active:not(:disabled),
+.inkButton:focus-visible:not(:disabled) {
+  background: var(--uiInkFillPressed);
+  color: var(--uiTextOnInk);
+}
+
 .primaryButton {
   background: var(--uiBrandFill);
-  color: #FFFFFF;
+  color: var(--uiTextOnBrand);
+  box-shadow: var(--uiBrandRim);
 }
 
 .primaryButton:hover:not(:disabled) {
   background: var(--uiBrandFillHover);
-  color: #FFFFFF;
+  color: var(--uiTextOnBrand);
 }
 
 .primaryButton:active:not(:disabled),
 .primaryButton:focus-visible:not(:disabled) {
   background: var(--uiBrandFillPressed);
-  color: #FFFFFF;
+  color: var(--uiTextOnBrand);
 }
 
 .dangerButton {
@@ -358,11 +163,11 @@ input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   width: 100%;
   min-width: 0;
   border: none;
-  border-radius: var(--uiRadiusFull);
+  border-radius: var(--uiRadiusControl);
   color: var(--uiTextPrimary);
   background-color: var(--uiFillDefault);
   caret-color: var(--uiBrand);
-  padding: var(--uiSpace8) var(--uiSpace16);
+  padding: var(--uiSpace8) var(--uiSpace12);
   min-height: 40px;
   font-size: var(--uiFontBody);
   line-height: var(--uiLineTitleSm);
@@ -404,7 +209,7 @@ input:not([type="checkbox"]):not([type="radio"]):focus, select:focus, textarea:f
 input:not([type="checkbox"]):not([type="radio"]):focus-visible, select:focus-visible, textarea:focus-visible {
   outline: none;
   background-color: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 }
 
 input:not([type="checkbox"]):not([type="radio"])[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] {
@@ -468,9 +273,9 @@ fieldset {
 }
 
 h1, h2, h3, p { margin: 0; }
-h1 { color: var(--uiTextPrimary); font-size: var(--uiFontHeading); font-weight: 600; line-height: var(--uiLineHeading); }
-h2 { color: var(--uiTextPrimary); font-size: var(--uiFontTitle); font-weight: 600; line-height: var(--uiLineTitle); }
-h3 { color: var(--uiTextPrimary); font-size: var(--uiFontTitleSm); font-weight: 600; line-height: var(--uiLineTitleSm); }
+h1 { color: var(--uiTextPrimary); font-family: var(--uiFontDisplayFamily); font-size: var(--uiFontHeading); font-weight: 600; line-height: var(--uiLineHeading); letter-spacing: -0.018em; text-wrap: balance; }
+h2 { color: var(--uiTextPrimary); font-size: var(--uiFontTitle); font-weight: 600; line-height: var(--uiLineTitle); letter-spacing: -0.012em; text-wrap: balance; }
+h3 { color: var(--uiTextPrimary); font-size: var(--uiFontTitleSm); font-weight: 600; line-height: var(--uiLineTitleSm); letter-spacing: -0.006em; }
 a { color: var(--uiBrandText); text-decoration: none; overflow-wrap: anywhere; }
 a:hover { outline: none; text-decoration: underline; }
 a:focus-visible,
@@ -529,10 +334,10 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 }
 
 .panelCard {
-  background: var(--uiBgSurface);
-  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgNode);
+  border-radius: var(--uiRadiusMd);
   padding: var(--uiSpace24);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace20);
@@ -604,7 +409,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 .accountNav .activeAccountLink:hover,
 .accountNav .activeAccountLink:focus-visible {
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   color: var(--uiTextPrimary);
   font-weight: 600;
 }
@@ -630,7 +435,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
 .segmentedBar .activeSegment {
   background: var(--uiBgElevated);
   color: var(--uiTextPrimary);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   font-weight: 600;
 }
 
@@ -676,7 +481,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   max-width: min(420px, calc(100vw - var(--uiSpace48)));
   padding: var(--uiSpace12) var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
-  box-shadow: var(--uiShadowMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
   display: flex;
@@ -744,11 +549,12 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   border: none;
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
   color: var(--uiTextPrimary);
   cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 }
 
 .floatButton:hover:not(:disabled) {
@@ -789,7 +595,7 @@ ul, ol { padding: 0; margin: 0; list-style: none; }
   background: var(--uiBgElevated);
   border-radius: var(--uiRadiusLg);
   padding: var(--uiSpace20);
-  box-shadow: var(--uiShadowDialog);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);

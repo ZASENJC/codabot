@@ -42,9 +42,9 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
 .projectCard {
   position: relative;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowNode);
-  transition: transform var(--uiDurationSpring) var(--uiEaseSpring);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
   // 卡片是可拿起的实体：悬停上浮时在下方补上等高的感应区，指针停在底边也不会来回抖动。
   &:hover {
@@ -126,11 +126,18 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
     border: 0;
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
     color: var(--uiTextSecondary);
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+    @media (prefers-reduced-transparency: reduce) {
+      background: var(--uiBgElevated);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
 
     &:hover:not(:disabled) { background: var(--uiBgElevated); color: var(--uiTextPrimary); }
     &.danger { color: var(--uiDangerIcon); }
@@ -142,6 +149,10 @@ const emit = defineEmits<{ open: []; rename: []; remove: []; menu: [event: Mouse
   @media (hover: none), (any-pointer: coarse) {
     &:hover { transform: none; }
     .cardActions { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
   }
 }
 </style>

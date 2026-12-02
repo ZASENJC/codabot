@@ -50,7 +50,7 @@
           @focus="onInputFocus"
           @click="onInputClick"
           @keydown.enter.exact.prevent="send" />
-        <actionButton class="sendButton" variant="primary" iconOnly size="medium" compactTouch nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId || chatRunning" aria-label="发送" title="发送">
+        <actionButton class="sendButton" variant="ink" iconOnly size="medium" compactTouch nativeType="submit" :loading="sending" :disabled="!prompt.trim() || !modelId || chatRunning" aria-label="发送" title="发送">
           <icon-arrow-up :size="16" aria-hidden="true" />
         </actionButton>
       </div>
@@ -401,7 +401,7 @@ void load();
 
         &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
         &.on { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
         &:disabled { cursor: not-allowed; opacity: 0.6; }
       }
     }

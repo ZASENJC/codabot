@@ -369,10 +369,11 @@ onBeforeUnmount(finishClose);
 
   &[role="button"] {
     cursor: zoom-in;
+    transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 
     &:focus-visible {
-      outline: 2px solid var(--uiBrand);
-      outline-offset: 2px;
+      outline: none;
+      opacity: 0.86;
     }
   }
 }
@@ -456,6 +457,7 @@ onBeforeUnmount(finishClose);
     overflow-x: auto;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     transform: translateX(-50%);
     transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
@@ -474,7 +476,7 @@ onBeforeUnmount(finishClose);
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); }
-      &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
       &:disabled { color: var(--uiTextDisabled); cursor: wait; }
     }
   }
@@ -492,12 +494,13 @@ onBeforeUnmount(finishClose);
     border: 0;
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     color: var(--uiTextPrimary);
     cursor: pointer;
-    transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSlow) var(--uiEaseOutExpo);
 
-    &:hover { color: var(--uiBrandText); }
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+    &:hover { background: var(--uiFillDefault); color: var(--uiBrandText); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
   }
 
   &.isEntering,

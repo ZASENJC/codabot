@@ -37,7 +37,7 @@
 
   <authStage v-else-if="pageRoute.name === 'admin'" title="管理后台" lead="需要已启用双重验证的管理员账号。" titleId="adminDeniedTitle">
     <div class="buttonRow">
-      <button type="button" class="primaryButton" @click="openAccount('overview')">返回账户中心</button>
+      <button type="button" class="inkButton" @click="openAccount('overview')">返回账户中心</button>
     </div>
   </authStage>
 
@@ -253,12 +253,12 @@ onMounted(async () => {
   img {
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgFixedWhite);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .loadingMark img { animation: loadingPulse 1.4s var(--uiEaseStandard) infinite alternate; }
+  .loadingMark img { animation: loadingPulse var(--uiDurationPulse) var(--uiEaseStandard) infinite alternate; }
 }
 
 @keyframes loadingPulse {

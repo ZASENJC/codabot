@@ -1,8 +1,12 @@
 <template>
-  <div class="scienceWorkspace" :class="{ narrow: effectiveNarrow }" :aria-busy="loadingTree && !tree">
+  <div
+    ref="workspaceRef"
+    class="scienceWorkspace"
+    :class="{ narrow: effectiveNarrow, standalone: Boolean(host.isStandaloneApp), isResizing: resizingSide !== null }"
+    :aria-busy="loadingTree && !tree">
     <!-- 桌面停靠左栏 / 窄屏抽屉 -->
     <template v-if="!effectiveNarrow">
-      <div v-show="!leftCollapsed" class="leftDockWrap">
+      <div v-show="!leftCollapsed" class="leftDockWrap" :style="{ width: `${effectiveColumnWidths.left}px` }">
         <leftRailPanel
           :directory="directory"
           :tree="tree"
@@ -20,6 +24,25 @@
           @selectFigure="onSelectFigure"
           @openOcrWorkflow="onOpenOcrWorkflow" />
       </div>
+      <div
+        v-show="!leftCollapsed"
+        class="columnResizer"
+        :class="{ active: resizingSide === 'left' }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整左侧文献栏宽度（双击恢复默认）"
+        :aria-valuemin="minLeftWidth"
+        :aria-valuemax="maxLeftWidth"
+        :aria-valuenow="effectiveColumnWidths.left"
+        tabindex="0"
+        title="拖拽调整左栏宽度，双击恢复默认"
+        @pointerdown="onResizerPointerDown('left', $event)"
+        @pointermove="onResizerPointerMove"
+        @pointerup="finishResize"
+        @pointercancel="finishResize"
+        @lostpointercapture="finishResize()"
+        @dblclick="resetColumnWidth('left')"
+        @keydown="onResizerKeydown('left', $event)" />
     </template>
     <div
       v-else-if="leftDrawerOpen"
@@ -68,7 +91,26 @@
 
     <!-- 桌面停靠右栏 / 窄屏抽屉 -->
     <template v-if="!effectiveNarrow">
-      <div v-show="!rightCollapsed" class="rightDockWrap">
+      <div
+        v-show="!rightCollapsed"
+        class="columnResizer"
+        :class="{ active: resizingSide === 'right' }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整右侧检视栏宽度（双击恢复默认）"
+        :aria-valuemin="minRightWidth"
+        :aria-valuemax="maxRightWidth"
+        :aria-valuenow="effectiveColumnWidths.right"
+        tabindex="0"
+        title="拖拽调整右栏宽度，双击恢复默认"
+        @pointerdown="onResizerPointerDown('right', $event)"
+        @pointermove="onResizerPointerMove"
+        @pointerup="finishResize"
+        @pointercancel="finishResize"
+        @lostpointercapture="finishResize()"
+        @dblclick="resetColumnWidth('right')"
+        @keydown="onResizerKeydown('right', $event)" />
+      <div v-show="!rightCollapsed" class="rightDockWrap" :style="{ width: `${effectiveColumnWidths.right}px` }">
         <rightInspectorPanel
           ref="rightInspectorRef"
           v-model:activeTab="inspectorTab"
@@ -154,6 +196,54 @@ const leftDrawerOpen = ref(false);
 const rightDrawerOpen = ref(false);
 const mediaNarrow = ref(false);
 
+const columnWidthStorageKey = "coda.science.columnWidths";
+const defaultLeftWidth = 264;
+const minLeftWidth = 200;
+const maxLeftWidth = 460;
+const defaultRightWidth = 420;
+const minRightWidth = 300;
+const maxRightWidth = 760;
+const minCenterWidth = 360;
+
+type ResizeSide = "left" | "right";
+const workspaceRef = ref<HTMLElement>();
+const containerWidth = ref(0);
+const resizingSide = ref<ResizeSide | null>(null);
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function loadSavedColumnWidths() {
+  const fallback = { left: defaultLeftWidth, right: defaultRightWidth };
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(columnWidthStorageKey);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as { left?: unknown; right?: unknown } | null;
+    const left = typeof parsed?.left === "number" && Number.isFinite(parsed.left)
+      ? clamp(Math.round(parsed.left), minLeftWidth, maxLeftWidth)
+      : defaultLeftWidth;
+    const right = typeof parsed?.right === "number" && Number.isFinite(parsed.right)
+      ? clamp(Math.round(parsed.right), minRightWidth, maxRightWidth)
+      : defaultRightWidth;
+    return { left, right };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveColumnWidths(left: number, right: number) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(columnWidthStorageKey, JSON.stringify({ left: Math.round(left), right: Math.round(right) }));
+  } catch { /* 忽略本地存储配额异常 */ }
+}
+
+const initialColumnWidths = loadSavedColumnWidths();
+const leftWidth = ref(initialColumnWidths.left);
+const rightWidth = ref(initialColumnWidths.right);
+
 const inspectorTab = ref<InspectorTab>("paper");
 const selectedPaperSlug = ref<string | null>(null);
 const selectedMarkdown = ref<ScienceMarkdownItem | null>(null);
@@ -164,11 +254,135 @@ const rightInspectorRef = ref<InstanceType<typeof rightInspectorPanel>>();
 
 let treeController: AbortController | undefined;
 let narrowQuery: MediaQueryList | undefined;
+let workspaceObserver: ResizeObserver | undefined;
+let activeResize: { side: ResizeSide; pointerId: number; target: HTMLElement; startX: number; startWidth: number } | null = null;
 let initialSelectionDone = false;
 
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
 const effectiveLeftCollapsed = computed(() => (effectiveNarrow.value ? !leftDrawerOpen.value : leftCollapsed.value));
 const effectiveRightCollapsed = computed(() => (effectiveNarrow.value ? !rightDrawerOpen.value : rightCollapsed.value));
+
+const effectiveColumnWidths = computed(() => {
+  let left = clamp(leftWidth.value, minLeftWidth, maxLeftWidth);
+  let right = clamp(rightWidth.value, minRightWidth, maxRightWidth);
+  if (effectiveNarrow.value || containerWidth.value <= 0) {
+    return { left, right };
+  }
+  const leftOpen = !leftCollapsed.value;
+  const rightOpen = !rightCollapsed.value;
+  const resizerTotal = (leftOpen ? 1 : 0) + (rightOpen ? 1 : 0);
+  const available = Math.max(0, containerWidth.value - minCenterWidth - resizerTotal);
+  if (leftOpen && !rightOpen) {
+    left = Math.max(minLeftWidth, Math.min(left, available));
+  } else if (!leftOpen && rightOpen) {
+    right = Math.max(minRightWidth, Math.min(right, available));
+  } else if (leftOpen && rightOpen && left + right > available) {
+    const excess = left + right - available;
+    const leftSlack = Math.max(0, left - minLeftWidth);
+    const rightSlack = Math.max(0, right - minRightWidth);
+    const totalSlack = leftSlack + rightSlack;
+    if (totalSlack > 0) {
+      const takeLeft = Math.min(leftSlack, Math.round(excess * (leftSlack / totalSlack)));
+      const takeRight = Math.min(rightSlack, excess - takeLeft);
+      left -= takeLeft;
+      right -= takeRight;
+      const remainder = left + right - available;
+      if (remainder > 0) {
+        const extraRight = Math.min(Math.max(0, right - minRightWidth), remainder);
+        right -= extraRight;
+        const extraLeft = Math.min(Math.max(0, left - minLeftWidth), remainder - extraRight);
+        left -= extraLeft;
+      }
+    }
+  }
+  return { left: Math.round(left), right: Math.round(right) };
+});
+
+function maxAllowedWidth(side: ResizeSide) {
+  const total = containerWidth.value || workspaceRef.value?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1280);
+  if (side === "left") {
+    const other = !rightCollapsed.value ? effectiveColumnWidths.value.right : 0;
+    const resizers = 1 + (!rightCollapsed.value ? 1 : 0);
+    return Math.max(minLeftWidth, Math.min(maxLeftWidth, Math.floor(total - minCenterWidth - other - resizers)));
+  }
+  const other = !leftCollapsed.value ? effectiveColumnWidths.value.left : 0;
+  const resizers = 1 + (!leftCollapsed.value ? 1 : 0);
+  return Math.max(minRightWidth, Math.min(maxRightWidth, Math.floor(total - minCenterWidth - other - resizers)));
+}
+
+function syncCompressedWidths() {
+  const effective = effectiveColumnWidths.value;
+  if (!leftCollapsed.value && leftWidth.value !== effective.left) leftWidth.value = effective.left;
+  if (!rightCollapsed.value && rightWidth.value !== effective.right) rightWidth.value = effective.right;
+}
+
+function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
+  if (activeResize) return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  event.preventDefault();
+  syncCompressedWidths();
+  const target = event.currentTarget as HTMLElement;
+  try { target.setPointerCapture(event.pointerId); } catch { /* 忽略模拟事件无捕获指针场景 */ }
+  const startWidth = side === "left" ? effectiveColumnWidths.value.left : effectiveColumnWidths.value.right;
+  activeResize = { side, pointerId: event.pointerId, target, startX: event.clientX, startWidth };
+  resizingSide.value = side;
+}
+
+function onResizerPointerMove(event: PointerEvent) {
+  if (!activeResize || event.pointerId !== activeResize.pointerId) return;
+  const delta = event.clientX - activeResize.startX;
+  if (activeResize.side === "left") {
+    leftWidth.value = clamp(Math.round(activeResize.startWidth + delta), minLeftWidth, maxAllowedWidth("left"));
+  } else {
+    rightWidth.value = clamp(Math.round(activeResize.startWidth - delta), minRightWidth, maxAllowedWidth("right"));
+  }
+}
+
+function finishResize(event?: PointerEvent) {
+  if (!activeResize) return;
+  if (event && event.pointerId !== activeResize.pointerId) return;
+  try {
+    if (activeResize.target.hasPointerCapture(activeResize.pointerId)) {
+      activeResize.target.releasePointerCapture(activeResize.pointerId);
+    }
+  } catch { /* 忽略已释放指针 */ }
+  activeResize = null;
+  resizingSide.value = null;
+  saveColumnWidths(leftWidth.value, rightWidth.value);
+}
+
+function resetColumnWidth(side: ResizeSide) {
+  if (side === "left") {
+    leftWidth.value = clamp(defaultLeftWidth, minLeftWidth, maxAllowedWidth("left"));
+  } else {
+    rightWidth.value = clamp(defaultRightWidth, minRightWidth, maxAllowedWidth("right"));
+  }
+  saveColumnWidths(leftWidth.value, rightWidth.value);
+}
+
+function onResizerKeydown(side: ResizeSide, event: KeyboardEvent) {
+  const step = event.shiftKey ? 48 : 16;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    syncCompressedWidths();
+    const delta = event.key === "ArrowRight" ? step : -step;
+    if (side === "left") {
+      leftWidth.value = clamp(effectiveColumnWidths.value.left + delta, minLeftWidth, maxAllowedWidth("left"));
+    } else {
+      rightWidth.value = clamp(effectiveColumnWidths.value.right - delta, minRightWidth, maxAllowedWidth("right"));
+    }
+    saveColumnWidths(leftWidth.value, rightWidth.value);
+    return;
+  }
+  if (event.key === "Home" || event.key === "0") {
+    event.preventDefault();
+    resetColumnWidth(side);
+  }
+}
+
+watch([effectiveNarrow, leftCollapsed, rightCollapsed], () => {
+  if (activeResize) finishResize();
+});
 
 const activeTreeKind = computed<"paper" | "markdown" | "figure" | null>(() => {
   if (inspectorTab.value === "paper" && selectedPaperSlug.value) return "paper";
@@ -205,12 +419,24 @@ onMounted(() => {
     syncNarrowMedia();
     narrowQuery.addEventListener("change", syncNarrowMedia);
   }
+  if (workspaceRef.value) {
+    containerWidth.value = workspaceRef.value.clientWidth;
+    if (typeof ResizeObserver !== "undefined") {
+      workspaceObserver = new ResizeObserver(([entry]) => {
+        if (entry) containerWidth.value = Math.round(entry.contentRect.width);
+      });
+      workspaceObserver.observe(workspaceRef.value);
+    }
+  }
   window.addEventListener("keydown", onWindowKeydown);
 });
 
 onBeforeUnmount(() => {
+  activeResize = null;
+  resizingSide.value = null;
   treeController?.abort();
   narrowQuery?.removeEventListener("change", syncNarrowMedia);
+  workspaceObserver?.disconnect();
   window.removeEventListener("keydown", onWindowKeydown);
 });
 
@@ -439,15 +665,81 @@ defineExpose({
   width: 100%;
   height: var(--appHeight);
   padding-top: var(--windowInsetTop, 0px);
-  background: var(--uiBgCanvas);
+  padding-left: var(--modeSwitchRailOffset, 0px);
   color: var(--uiTextPrimary);
   overflow: hidden;
 
+  &.isResizing {
+    cursor: col-resize;
+    user-select: none;
+
+    :deep(iframe),
+    :deep(embed),
+    :deep(object) {
+      pointer-events: none;
+    }
+  }
+
   .leftDockWrap {
     flex-shrink: 0;
+    min-width: 0;
     height: 100%;
     min-height: 0;
-    border-right: 1px solid var(--uiBorderDefault);
+    overflow: hidden;
+  }
+
+  &.standalone :deep(.leftRail .railScroll) {
+    padding-bottom: calc(var(--uiSpace64) + var(--uiSpace48));
+  }
+
+  .columnResizer {
+    position: relative;
+    z-index: 4;
+    flex-shrink: 0;
+    width: 1px;
+    height: 100%;
+    background: var(--uiBorderDefault);
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0 -4px;
+      cursor: col-resize;
+    }
+
+    &::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: -1px;
+      width: 3px;
+      background: transparent;
+      pointer-events: none;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    &:hover::after {
+      background: var(--uiBorderControl);
+    }
+
+    &.active::after,
+    &:focus-visible::after {
+      background: var(--uiBrand);
+    }
+
+    &:focus-visible {
+      outline: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      &::after {
+        transition: none;
+      }
+    }
   }
 
   .centerDockWrap {
@@ -474,15 +766,16 @@ defineExpose({
 
   .rightDockWrap {
     flex-shrink: 0;
+    min-width: 0;
     height: 100%;
     min-height: 0;
-    border-left: 1px solid var(--uiBorderDefault);
+    overflow: hidden;
   }
 
   .drawerBackdrop {
     position: fixed;
     inset: var(--windowInsetTop, 0px) 0 0;
-    z-index: var(--uiZFloatingPanel);
+    z-index: var(--uiZModeOverlay);
     display: flex;
     background: var(--uiScrim);
 
@@ -492,15 +785,16 @@ defineExpose({
       height: 100%;
       max-width: calc(100vw - var(--uiSpace32));
       background: var(--uiBgSurface);
-      box-shadow: var(--uiShadowDialog);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
       overflow: hidden;
 
       :deep(.leftRail) {
+        width: min(280px, calc(100vw - var(--uiSpace32)));
         max-width: 100%;
       }
 
       :deep(.rightInspector) {
-        width: min(560px, calc(100vw - var(--uiSpace32)));
+        width: min(480px, calc(100vw - var(--uiSpace32)));
         max-width: 100%;
       }
     }

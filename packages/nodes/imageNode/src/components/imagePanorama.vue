@@ -102,11 +102,11 @@ function close(done: () => void) {
 </script>
 
 <style scoped lang="scss">
-:global(.panoramaDialog .el-dialog__header) { padding-bottom: 16px; }
+:global(.panoramaDialog .el-dialog__header) { padding-bottom: var(--uiSpace16); }
 .panoramaHeader {
-  display: flex; align-items: center; gap: 8px; min-height: 24px; padding-right: 24px; color: var(--el-text-color-primary);
-  strong { font-size: 15px; font-weight: 600; }
-  span { margin-left: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
+  display: flex; align-items: center; gap: var(--uiSpace8); min-height: 24px; padding-right: var(--uiSpace24); color: var(--uiTextPrimary);
+  strong { font-size: var(--uiFontTitleSm); font-weight: 600; }
+  span { margin-left: var(--uiSpace4); color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
 }
 .panoramaPanel { height: min(70vh, 760px); min-height: 0; }
 </style>

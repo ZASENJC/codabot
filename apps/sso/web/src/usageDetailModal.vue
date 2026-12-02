@@ -296,7 +296,7 @@
       </div>
 
       <footer v-if="item.resolvable" class="usageDetailFooter">
-        <button type="button" class="primaryButton" @click="emit('resolve', item)">人工处置此记录</button>
+        <button type="button" class="inkButton" @click="emit('resolve', item)">人工处置此记录</button>
       </footer>
     </div>
   </div>
@@ -435,8 +435,7 @@ function handleKeydown(event: KeyboardEvent) {
     align-items: center;
     justify-content: space-between;
     gap: var(--uiSpace12);
-    padding: var(--uiSpace16) var(--uiSpace20);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace12);
 
     .usageDetailTitleGroup {
       display: flex;
@@ -492,7 +491,7 @@ function handleKeydown(event: KeyboardEvent) {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace16);
-    padding: var(--uiSpace20);
+    padding: var(--uiSpace4) var(--uiSpace20) var(--uiSpace20);
     overflow-y: auto;
     max-height: calc(min(85vh, calc(100dvh - var(--uiSpace32))) - 64px);
   }
@@ -842,8 +841,7 @@ function handleKeydown(event: KeyboardEvent) {
     }
 
     .conditionBlock {
-      padding-top: var(--uiSpace12);
-      border-top: 1px solid var(--uiBorderSubtle);
+      padding-top: var(--uiSpace4);
 
       .conditionRow {
         display: flex;
@@ -873,7 +871,6 @@ function handleKeydown(event: KeyboardEvent) {
 
   .usageDetailFooter {
     padding: var(--uiSpace12) var(--uiSpace20) var(--uiSpace20);
-    border-top: 1px solid var(--uiBorderSubtle);
 
     button {
       width: 100%;

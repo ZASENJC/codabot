@@ -163,47 +163,49 @@ function duration(milliseconds: number) {
 .neteaseDialog {
   width: min(640px, calc(100vw - 24px));
   max-height: 84vh;
-  padding: 20px;
+  padding: var(--uiSpace20);
   overflow: auto;
   border: 0;
-  border-radius: var(--uiRadiusLg, 18px);
-  background: var(--uiBgElevated, var(--el-bg-color-overlay, #fff));
-  color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-  box-shadow: var(--uiShadowDialog, 0 12px 32px rgba(0, 0, 0, 0.24));
-  font-size: 13px;
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  font-size: var(--uiFontBodySm);
 
   &::backdrop {
-    background: var(--uiScrim, rgba(15, 15, 18, 0.36));
+    background: var(--uiScrim);
   }
 
   h2 {
-    margin: 0 0 6px;
-    font-size: 16px;
+    margin: 0 0 var(--uiSpace12);
+    font-size: var(--uiFontTitle);
+    line-height: var(--uiLineTitle);
     font-weight: 600;
   }
 
   h3 {
-    margin: 0 0 8px;
-    font-size: 14px;
+    margin: 0 0 var(--uiSpace8);
+    font-size: var(--uiFontTitleSm);
+    line-height: var(--uiLineTitleSm);
     font-weight: 600;
   }
 
   p {
-    margin: 0 0 12px;
-    color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
-    font-size: 12px;
-    line-height: 1.5;
+    margin: 0 0 var(--uiSpace12);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   form {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-bottom: 12px;
+    gap: var(--uiSpace6);
+    margin-bottom: var(--uiSpace12);
 
     label {
-      color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
-      font-size: 12px;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
       font-weight: 500;
     }
   }
@@ -214,66 +216,85 @@ function duration(milliseconds: number) {
   }
 
   button {
-    height: 30px;
-    padding: 0 12px;
+    height: 32px;
+    padding: 0 14px;
     border: 0;
-    border-radius: var(--uiRadiusSm, 8px);
-    color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-    background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
-    font-size: 12px;
+    border-radius: var(--uiRadiusFull);
+    color: var(--uiTextPrimary);
+    background: var(--uiFillDefault);
+    font-size: var(--uiFontLabel);
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) {
-      background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+      background: var(--uiFillStrong);
+    }
+
+    &:focus-visible:not(:disabled) {
+      outline: none;
+      background: var(--uiBrandTintStrong);
     }
 
     &:disabled {
       cursor: not-allowed;
-      opacity: 0.45;
+      opacity: 0.4;
     }
   }
 
   button[type="submit"] {
-    color: #ffffff;
-    background: var(--uiBrandFill, var(--el-color-primary));
+    color: var(--uiTextOnInk);
+    background: var(--uiInkFill);
 
     &:hover:not(:disabled) {
-      background: var(--uiBrandFillHover, var(--el-color-primary-light-3));
+      background: var(--uiInkFillHover);
+    }
+
+    &:active:not(:disabled),
+    &:focus-visible:not(:disabled) {
+      outline: none;
+      background: var(--uiInkFillPressed);
     }
   }
 
   .searchRow {
     display: flex;
-    gap: 8px;
+    gap: var(--uiSpace8);
     align-items: center;
 
     input {
       flex: 1;
       min-width: 0;
-      height: 30px;
-      padding: 0 10px;
+      height: 32px;
+      padding: 0 12px;
       border: 0;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: var(--uiTextPrimary, var(--el-text-color-primary, #222));
-      background: var(--uiFillDefault, var(--el-fill-color, #f5f5f5));
+      border-radius: var(--uiRadiusControl);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillDefault);
+      caret-color: var(--uiBrand);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:hover:not(:disabled),
+      &:hover:not(:disabled) {
+        background: var(--uiFillStrong);
+      }
+
       &:focus,
       &:focus-visible {
         outline: none;
-        background: var(--uiFillStrong, var(--el-fill-color-dark, #e5e5e5));
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
 
   .songList {
-    display: grid;
-    gap: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
     max-height: 280px;
     overflow: auto;
-    margin: 0 0 12px;
+    margin: 0 0 var(--uiSpace12);
     padding: 0;
     list-style: none;
 
@@ -281,19 +302,19 @@ function duration(milliseconds: number) {
       display: grid;
       grid-template-columns: 1fr auto;
       align-items: center;
-      gap: 2px 10px;
-      padding: 8px 10px;
-      border-radius: var(--uiRadiusSm, 8px);
-      background: var(--uiFillSubtle, var(--el-fill-color-light, #fafafa));
+      gap: 2px var(--uiSpace10);
+      padding: var(--uiSpace8) var(--uiSpace10);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
 
       strong {
-        font-size: 13px;
+        font-size: var(--uiFontBodySm);
         font-weight: 500;
       }
 
       span {
-        font-size: 12px;
-        color: var(--uiTextSecondary, var(--el-text-color-secondary, #888));
+        font-size: var(--uiFontLabel);
+        color: var(--uiTextSecondary);
       }
 
       button {
@@ -306,27 +327,36 @@ function duration(milliseconds: number) {
   .lyricsPreview {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-top: 12px;
-    border-top: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter, #eee));
+    gap: var(--uiSpace8);
+    padding-top: var(--uiSpace12);
 
     pre {
       margin: 0;
-      padding: 10px;
+      padding: var(--uiSpace12);
       max-height: 220px;
       overflow: auto;
-      border-radius: var(--uiRadiusSm, 8px);
-      background: var(--uiFillSubtle, var(--el-fill-color-light, #fafafa));
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
       font: inherit;
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
       line-height: 1.6;
       white-space: pre-wrap;
     }
 
     button {
       align-self: flex-end;
-      color: #ffffff;
-      background: var(--uiBrandFill, var(--el-color-primary));
+      color: var(--uiTextOnInk);
+      background: var(--uiInkFill);
+
+      &:hover:not(:disabled) {
+        background: var(--uiInkFillHover);
+      }
+
+      &:active:not(:disabled),
+      &:focus-visible:not(:disabled) {
+        outline: none;
+        background: var(--uiInkFillPressed);
+      }
     }
   }
 }

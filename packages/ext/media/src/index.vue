@@ -110,22 +110,22 @@ watch([pcmData, sampleRate, channels, format], ([data, rate, count, sampleFormat
 
 <style scoped lang="scss">
 .mediaDocument {
-  display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0;
+  display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--uiBgCanvas);
   .pcmToolbar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--el-border-color-lighter);
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--uiSpace12); padding: var(--uiSpace12) var(--uiSpace16); background: var(--uiBgSurface);
     label {
-      display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--el-text-color-primary);
+      display: flex; align-items: center; gap: var(--uiSpace8); font-size: var(--uiFontLabel); color: var(--uiTextPrimary);
       .el-select { width: 170px; }
     }
-    p { flex-basis: 100%; margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
+    p { flex-basis: 100%; margin: 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
   }
   .mediaPreview {
-    display: flex; flex: 1; min-height: 0; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; overflow: auto;
-    video { display: block; max-width: 100%; max-height: 100%; background: #000; }
+    display: flex; flex: 1; min-height: 0; flex-direction: column; align-items: center; justify-content: center; gap: var(--uiSpace16); padding: var(--uiSpace24); overflow: auto;
+    video { display: block; max-width: 100%; max-height: 100%; background: var(--uiOnNodeSolid); border-radius: var(--uiRadiusSm); }
     audio { width: min(100%, 640px); flex-shrink: 0; }
-    .audioLabel { max-width: 100%; margin: 0; overflow-wrap: anywhere; color: var(--el-text-color-primary); }
-    .mediaStatus { color: var(--el-text-color-secondary); font-size: 14px; }
-    .mediaError { max-width: 640px; overflow-wrap: anywhere; color: var(--el-color-danger); font-size: 14px; }
+    .audioLabel { max-width: 100%; margin: 0; overflow-wrap: anywhere; color: var(--uiTextPrimary); }
+    .mediaStatus { color: var(--uiTextSecondary); font-size: var(--uiFontBody); }
+    .mediaError { max-width: 640px; overflow-wrap: anywhere; color: var(--uiDangerText); font-size: var(--uiFontBody); }
   }
 }
 </style>

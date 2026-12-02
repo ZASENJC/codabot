@@ -41,7 +41,7 @@
     <!-- 紧凑摘要条（收起态仍透明展示模型与思考档位） -->
     <div v-if="!expanded" class="compactSummaryRow">
       <span v-for="(seat, idx) in seats" :key="seat.seatId" class="summaryChip">
-        <span class="seatDot" :style="{ background: `var(--uiNode${(idx * 3) % 12}Mid)` }" />
+        <span class="seatDot" :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }" />
         <span class="chipRole">@{{ seat.roleName || `席位${idx + 1}` }}</span>
         <modelIcon v-if="seat.modelId" :model="seat.modelId" :size="13" />
         <span class="chipModel">{{ modelDisplayLabel(seat.modelId) }}</span>
@@ -60,7 +60,12 @@
     <div v-else class="expandedSeatGrid">
       <div v-for="(seat, idx) in seats" :key="seat.seatId" class="seatCard">
         <div class="seatCardHead">
-          <span class="seatColorTag" :style="{ background: `var(--uiNode${(idx * 3) % 12}Tint)`, color: `var(--uiNode${(idx * 3) % 12}Text)` }">
+          <span
+            class="seatColorTag"
+            :style="{
+              background: `var(--uiNode${roundtableSeatColorIndex(idx)}Tint)`,
+              color: `var(--uiNode${roundtableSeatColorIndex(idx)}Text)`,
+            }">
             席位 {{ idx + 1 }}
           </span>
           <input
@@ -188,6 +193,7 @@ import {
   resolveActiveThinkingLevel,
   resolveModelThinkingLevels,
   roundtablePresets,
+  roundtableSeatColorIndex,
   thinkingLevelLabels,
   type RoundtablePreset,
 } from "../../presets";
@@ -339,6 +345,10 @@ function removeSeat(index: number) {
           width: 1px;
           height: 1px;
 
+          &:focus-visible + .toggleTrack {
+            background: var(--uiBrandTintStrong);
+          }
+
           &:checked + .toggleTrack {
             background: var(--uiBrand);
             box-shadow: none;
@@ -362,7 +372,7 @@ function removeSeat(index: number) {
             height: 12px;
             border-radius: var(--uiRadiusFull);
             background: var(--uiBorderControl);
-            transition: transform var(--uiDurationInstant) var(--uiEaseStandard);
+            transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
           }
         }
       }
@@ -380,6 +390,9 @@ function removeSeat(index: number) {
         font-size: var(--uiFontCaption);
         font-weight: 500;
         cursor: pointer;
+
+        &:hover { background: var(--uiFillDefault); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 
         .chevronIcon {
           transition: transform var(--uiDurationFast) var(--uiEaseStandard);
@@ -437,20 +450,21 @@ function removeSeat(index: number) {
   .expandedSeatGrid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
     margin-top: var(--uiSpace4);
 
     .seatCard {
       display: flex;
       flex-direction: column;
-      gap: var(--uiSpace6);
-      padding: var(--uiSpace8);
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
       &.moderatorCard {
         background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
 
       .seatCardHead {
@@ -469,6 +483,7 @@ function removeSeat(index: number) {
           border-radius: var(--uiRadiusFull);
           font-size: var(--uiFontCaption);
           font-weight: 600;
+          font-variant-numeric: tabular-nums;
         }
 
         .moderatorBadge {
@@ -484,17 +499,23 @@ function removeSeat(index: number) {
         .roleNameInput {
           flex: 1;
           min-width: 0;
-          height: 22px;
-          padding: 0 var(--uiSpace6);
+          height: 24px;
+          padding: 0 var(--uiSpace8);
           border: 0;
           border-radius: var(--uiRadiusSm);
-          background: var(--uiFillSubtle);
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
           font-size: var(--uiFontCaption);
           font-weight: 600;
           caret-color: var(--uiBrand);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-          &:focus { outline: none; background: var(--uiFillDefault); }
+          &:hover:not(:disabled) { background: var(--uiFillStrong); }
+          &:focus {
+            outline: none;
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+          }
         }
 
         .removeSeatBtn {
@@ -510,6 +531,7 @@ function removeSeat(index: number) {
           cursor: pointer;
 
           &:hover:not(:disabled) { background: var(--uiDangerTint); color: var(--uiDangerText); }
+          &:focus-visible { outline: none; background: var(--uiDangerTintHover); color: var(--uiDangerText); }
         }
       }
 

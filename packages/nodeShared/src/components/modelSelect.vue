@@ -316,11 +316,11 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     height: 28px !important;
-    padding-inline: var(--uiMenuItemPaddingX, 9px) !important;
-    font-size: var(--uiFontCaption, 11px) !important;
-    line-height: var(--uiLineCaption, 16px) !important;
+    padding-inline: var(--uiMenuItemPaddingX) !important;
+    font-size: var(--uiFontCaption) !important;
+    line-height: var(--uiLineCaption) !important;
     font-weight: 500;
-    color: var(--uiTextTertiary, var(--el-text-color-secondary)) !important;
+    color: var(--uiTextTertiary) !important;
     overflow-x: auto;
     overflow-y: hidden;
     white-space: nowrap;
@@ -333,14 +333,14 @@ onBeforeUnmount(() => {
   }
 
   .el-select-dropdown__item {
-    padding-left: var(--uiMenuItemPaddingX, 9px) !important;
+    padding-left: var(--uiMenuItemPaddingX) !important;
     overflow: hidden;
     text-overflow: clip;
 
     .modelOptionRow {
       display: flex;
       align-items: center;
-      gap: var(--uiSpace8, 8px);
+      gap: var(--uiSpace8);
       width: 100%;
       min-width: 0;
       height: 100%;
@@ -372,48 +372,48 @@ onBeforeUnmount(() => {
 
 .codaModelDetailPopover {
   position: fixed;
-  z-index: var(--uiZNotification, 2100);
+  z-index: var(--uiZNotification);
   width: 248px;
   max-height: calc(100dvh - 28px);
-  padding: 12px 14px;
+  padding: var(--uiSpace12) 14px;
   box-sizing: border-box;
   overflow-x: hidden;
   overflow-y: auto;
   border: 0;
-  border-radius: var(--uiRadiusMd, 12px);
-  background: var(--uiBgElevated, var(--el-bg-color-overlay));
-  box-shadow: var(--uiShadowFloat, var(--el-box-shadow-light));
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   pointer-events: auto;
 
   .modelDetailCard {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    font-size: 12px;
-    line-height: 1.5;
-    color: var(--el-text-color-regular);
+    gap: var(--uiSpace10);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    color: var(--uiTextPrimary);
 
     .modelDetailHeader {
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 8px;
+      gap: var(--uiSpace8);
 
       .modelDetailTitle {
         min-width: 0;
-        color: var(--el-text-color-primary);
-        font-size: 13px;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
         font-weight: 600;
         overflow-wrap: anywhere;
       }
 
       .modelTypeBadge {
         flex-shrink: 0;
-        padding: 1px 6px;
-        border-radius: var(--el-border-radius-small);
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
-        font-size: 11px;
+        padding: 1px var(--uiSpace6);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+        font-size: var(--uiFontCaption);
         font-weight: 500;
       }
     }
@@ -421,14 +421,14 @@ onBeforeUnmount(() => {
     .modelBadgeList {
       display: flex;
       flex-wrap: wrap;
-      gap: 4px;
+      gap: var(--uiSpace4);
 
       .modelCapabilityBadge {
-        padding: 1px 6px;
-        border-radius: var(--el-border-radius-small);
-        background: var(--el-fill-color);
-        color: var(--el-text-color-secondary);
-        font-size: 11px;
+        padding: 1px var(--uiSpace6);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
       }
     }
 
@@ -452,14 +452,14 @@ onBeforeUnmount(() => {
     .modelDetailSection {
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      padding-top: 8px;
-      border-top: 1px solid var(--el-border-color-lighter);
+      gap: var(--uiSpace4);
+      padding-top: var(--uiSpace8);
+      border-top: 1px solid var(--uiBorderSubtle);
 
       .sectionTitle {
-        margin-bottom: 2px;
-        color: var(--el-text-color-secondary);
-        font-size: 11px;
+        margin-bottom: var(--uiSpace2);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
         font-weight: 500;
       }
 
@@ -467,22 +467,22 @@ onBeforeUnmount(() => {
         display: flex;
         align-items: baseline;
         justify-content: space-between;
-        gap: 10px;
+        gap: var(--uiSpace10);
 
         .detailLabel {
           flex-shrink: 0;
-          color: var(--el-text-color-secondary);
+          color: var(--uiTextSecondary);
         }
 
         .detailValue {
           min-width: 0;
-          color: var(--el-text-color-primary);
+          color: var(--uiTextPrimary);
           text-align: right;
           overflow-wrap: anywhere;
           font-variant-numeric: tabular-nums;
 
           &.pricingValue {
-            color: var(--el-color-primary);
+            color: var(--uiBrandText);
             font-weight: 500;
           }
         }

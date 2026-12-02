@@ -182,7 +182,7 @@
           <textInput v-model="storageValue" type="textarea" dir="ltr" :rows="5" :disabled="storageBusy" :aria-label="`${entry.key} 的值`" />
           <div class="settingRowControl">
             <actionButton variant="secondary" size="medium" compactTouch :disabled="storageBusy" @click="editingKey = null">取消</actionButton>
-            <actionButton variant="secondary" size="medium" compactTouch :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch :loading="writingStorage" :disabled="storageBusy" @click="writeStorage(entry, storageValue)">保存</actionButton>
           </div>
         </div>
       </div>

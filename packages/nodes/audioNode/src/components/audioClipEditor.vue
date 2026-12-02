@@ -247,19 +247,20 @@ function updatePlayback(time: number | undefined) {
     position: absolute; inset: 0;
     .timeRuler {
       position: relative; height: 28px; cursor: crosshair;
-      span { position: absolute; top: 2px; transform: translateX(-50%); color: var(--el-text-color-secondary); font-size: 10px; font-variant-numeric: tabular-nums; &::after { content: ""; position: absolute; top: 17px; left: 50%; height: 6px; border-left: 1px solid var(--el-border-color); } &:first-child { transform: none; } &:last-child { transform: translateX(-100%); } }
+      span { position: absolute; top: 2px; transform: translateX(-50%); color: var(--uiTextSecondary); font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; &::after { content: ""; position: absolute; top: 17px; left: 50%; height: 6px; border-left: 1px solid var(--uiBorderDefault); } &:first-child { transform: none; } &:last-child { transform: translateX(-100%); } }
     }
     .segmentTrack {
       position: relative; height: 120px;
       .segmentItem {
-        position: absolute; top: 0; bottom: 0; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; padding: 8px 10px; border: 1px solid var(--el-color-primary-light-5); border-radius: 4px; text-align: left; color: var(--el-color-primary); background: var(--el-color-primary-light-9); cursor: pointer;
-        .segmentName, .segmentDuration { position: relative; z-index: 1; max-width: 100%; overflow: hidden; white-space: nowrap; font-size: 11px; }
+        position: absolute; top: 0; bottom: 0; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; padding: 8px 10px; border: 0; border-radius: var(--uiRadiusSm); text-align: left; color: var(--uiBrandText); background: var(--uiBrandTint); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--uiBrand) 26%, transparent); cursor: pointer; transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+        .segmentName, .segmentDuration { position: relative; z-index: 1; max-width: 100%; overflow: hidden; white-space: nowrap; font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; }
         .segmentWaveform { position: absolute; top: 30px; left: 0; width: 100%; height: 58px; fill: currentColor; opacity: 0.5; pointer-events: none; }
-        &.selected { border: 2px solid var(--el-color-primary); background: var(--el-color-primary-light-8); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -3px; } &:disabled { cursor: default; opacity: 0.65; }
+        &.selected { background: var(--uiBrandTintStrong); box-shadow: inset 0 0 0 1.5px var(--uiBrand); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:disabled { cursor: default; opacity: 0.4; }
       }
     }
-    .playhead { position: absolute; top: 22px; bottom: 0; width: 1px; background: var(--el-color-danger); pointer-events: none; &::before { content: ""; position: absolute; top: -4px; left: -4px; width: 9px; height: 9px; background: inherit; clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); } }
+    .playhead { position: absolute; top: 22px; bottom: 0; width: 1px; background: var(--uiDangerIcon); pointer-events: none; &::before { content: ""; position: absolute; top: -4px; left: -4px; width: 9px; height: 9px; background: inherit; clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); } }
     .cursorInput {
       position: absolute; inset: 0 -6px; width: calc(100% + 12px); height: 100%; margin: 0; opacity: 0; appearance: none; pointer-events: none; touch-action: none;
       // ACT: 仅游标附近的滑块接收拖动，其余区域用于选择片段。
@@ -267,8 +268,8 @@ function updatePlayback(time: number | undefined) {
       &::-moz-range-thumb { width: 12px; height: 148px; border: 0; pointer-events: auto; cursor: ew-resize; }
       &:disabled::-webkit-slider-thumb, &:disabled::-moz-range-thumb { pointer-events: none; }
     }
-    &:has(.cursorInput:focus-visible) { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
+    &:has(.cursorInput:focus-visible) { border-radius: var(--uiRadiusSm); background: var(--uiBrandTint); }
   }
-  .editActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; .el-button { margin: 0; } }
+  .editActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--uiSpace8); margin-top: var(--uiSpace12); .el-button { margin: 0; } }
 }
 </style>

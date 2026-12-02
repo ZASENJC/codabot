@@ -13,7 +13,7 @@
     <transition name="spotFade">
       <div v-if="spot" :key="current.id" class="spotlight" :style="spotStyle" aria-hidden="true" />
     </transition>
-    <div class="cardRegion" :style="{ height: `${region.height}px`, transform: `translateY(${region.top}px)` }">
+    <div class="cardRegion" :data-side="region.side" :style="regionStyle">
       <transition name="cardRise" appear>
         <section class="guideCard" aria-labelledby="setupGuideTitle">
           <guideHero class="hero" :step="current.id" :compact="compact" />
@@ -98,6 +98,11 @@ const finishing = ref(false);
 const current = computed(() => guideSteps[index.value]);
 const last = computed(() => index.value === guideSteps.length - 1);
 const { spot, region, compact, spotPadding } = useGuideSpotlight(() => current.value.spotlight, () => dragStrip.value?.offsetHeight ?? 0);
+const regionStyle = computed(() => ({
+  width: `${region.value.width}px`,
+  height: `${region.value.height}px`,
+  transform: `translate(${region.value.left}px, ${region.value.top}px)`,
+}));
 const spotStyle = computed(() => spot.value && {
   width: `${spot.value.width}px`,
   height: `${spot.value.height}px`,
@@ -105,7 +110,7 @@ const spotStyle = computed(() => spot.value && {
   borderRadius: `max(calc(${spot.value.radius} + ${spotPadding}px), var(--uiRadiusMd))`,
 });
 
-// 进入引导时的模式，看完后回到这里。模式切换与主人点左下角按钮相同：从按钮处圆形揭开或收拢。
+// 进入引导时的模式，看完后回到这里。模式切换与主人点左侧一级入口按钮相同：从按钮处圆形揭开或收拢。
 // 切换排队执行：快速翻页或导航途中跳过时，每次都等上一次导航完成、appMode 更新后再判断，最后停在最后一次要的模式。
 let startMode: AppMode | undefined;
 let modeQueue = Promise.resolve();
@@ -179,7 +184,7 @@ function onKeydown(event: KeyboardEvent) {
 .setupGuide {
   position: fixed;
   inset: 0;
-  z-index: 1500;
+  z-index: var(--uiZModeOverlay);
   isolation: isolate;
   // clip 而非 hidden：hidden 的容器仍可被聚焦与点击滚动。
   overflow: clip;
@@ -199,7 +204,7 @@ function onKeydown(event: KeyboardEvent) {
   .scrim {
     position: absolute;
     inset: 0;
-    background: color-mix(in srgb, var(--uiScrim) 55%, transparent);
+    background: color-mix(in oklch, var(--uiScrim) 55%, transparent);
     opacity: 0;
     transition: opacity var(--uiDurationSlow) var(--uiEaseStandard);
 
@@ -221,25 +226,29 @@ function onKeydown(event: KeyboardEvent) {
       inset: 0;
       border-radius: inherit;
       box-shadow:
-        0 0 0 2px color-mix(in srgb, var(--uiBrand) 64%, transparent),
-        0 0 28px 4px color-mix(in srgb, var(--uiBrand) 30%, transparent);
+        0 0 0 2px color-mix(in oklch, var(--uiBrand) 64%, transparent),
+        0 0 28px 4px color-mix(in oklch, var(--uiBrand) 30%, transparent);
       animation: spotBreath 1.8s var(--uiEaseInOut) infinite alternate;
     }
   }
 
-  // 引导窗放在高亮目标上方或下方空间更大的一侧，换页时整块平移过去。
+  // 引导窗放在高亮目标右侧（左侧窄轨目标）或上方/下方空间更大的一侧，换页时整块平移过去。
   .cardRegion {
     position: absolute;
     top: 0;
-    right: 0;
     left: 0;
     z-index: 2;
     // 单格网格铺满区域，引导窗的 max-height: 100% 才能按区域高度收住。
     display: grid;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
+    box-sizing: border-box;
     padding: 0 var(--uiSpace24);
     transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+
+    &[data-side="right"] {
+      padding: 0 var(--uiSpace24) 0 0;
+    }
   }
 
   .guideCard {
@@ -251,7 +260,7 @@ function onKeydown(event: KeyboardEvent) {
     overflow: clip;
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowDialog);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   }
 
   .hero { flex-shrink: 0; }
@@ -266,7 +275,7 @@ function onKeydown(event: KeyboardEvent) {
     border: none;
     border-radius: var(--uiRadiusFull);
     // 白色玻璃下垫一层暗色，天幕偏亮（如第 2 页的品牌色）时小号白字仍有足够对比度。
-    background: color-mix(in srgb, var(--uiBgFixedWhite) 16%, color-mix(in srgb, var(--uiOnNodeSolid) 24%, transparent));
+    background: color-mix(in oklch, var(--uiBgFixedWhite) 16%, color-mix(in oklch, var(--uiOnNodeSolid) 24%, transparent));
     -webkit-backdrop-filter: blur(18px) saturate(170%);
     backdrop-filter: blur(18px) saturate(170%);
     color: var(--uiBgFixedWhite);
@@ -276,7 +285,7 @@ function onKeydown(event: KeyboardEvent) {
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover:not(:disabled), &:focus-visible { outline: none; background: color-mix(in srgb, var(--uiBgFixedWhite) 24%, color-mix(in srgb, var(--uiOnNodeSolid) 24%, transparent)); }
+    &:hover:not(:disabled), &:focus-visible { outline: none; background: color-mix(in oklch, var(--uiBgFixedWhite) 24%, color-mix(in oklch, var(--uiOnNodeSolid) 24%, transparent)); }
     &:disabled { cursor: default; opacity: 0.6; }
   }
 
@@ -337,7 +346,7 @@ function onKeydown(event: KeyboardEvent) {
     flex-direction: column;
     gap: var(--uiSpace12);
     padding: var(--uiSpace16) var(--uiSpace20);
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
     .exampleTitle {
@@ -452,17 +461,19 @@ function onKeydown(event: KeyboardEvent) {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
 
-    &:hover, &:focus-visible { background: var(--uiFillStrong); }
+    &:hover { background: var(--uiFillStrong); }
+    &:focus-visible { background: var(--uiBrandTintStrong); }
   }
 
-  // 继续键是参考图里的深色胶囊：用正文主色作底，与 Work 标记同一种实心中性色块，不占用品牌色。
+  // 常规高频主操作走墨色双轨（D44），油墨红专留给工作台「下载并启用」。
   .nextButton {
     grid-column: 3;
     justify-self: end;
-    background: var(--uiTextPrimary);
-    color: var(--uiBgElevated);
+    background: var(--uiInkFill);
+    color: var(--uiTextOnInk);
 
-    &:hover:not(:disabled), &:focus-visible { background: color-mix(in srgb, var(--uiTextPrimary) 84%, var(--uiBgElevated)); }
+    &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+    &:active:not(:disabled), &:focus-visible { background: var(--uiInkFillPressed); }
   }
 
   .dots {
@@ -505,7 +516,13 @@ function onKeydown(event: KeyboardEvent) {
   }
 
   @media (max-width: 560px) {
-    .cardRegion { padding: 0 var(--uiSpace12); }
+    .cardRegion {
+      padding: 0 var(--uiSpace12);
+
+      &[data-side="right"] {
+        padding: 0 var(--uiSpace12) 0 0;
+      }
+    }
     .guideBody { padding: 0 var(--uiSpace24) var(--uiSpace8); }
     .pageTitle { font-size: calc(var(--uiFontDisplay) * 1.05); }
     .guideFooter { padding: var(--uiSpace12) var(--uiSpace20) var(--uiSpace20); }
@@ -546,7 +563,7 @@ function onKeydown(event: KeyboardEvent) {
   .setupGuide .skipButton {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    background: color-mix(in srgb, var(--uiBgFixedWhite) 16%, var(--uiOnNodeSolid));
+    background: color-mix(in oklch, var(--uiBgFixedWhite) 16%, var(--uiOnNodeSolid));
   }
 }
 

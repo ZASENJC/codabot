@@ -130,6 +130,7 @@
           noMatchText="没有匹配的模型"
           placement="top-start"
           :popperClass="`codaModelSelectPopper ${popperId}`"
+          :isInsidePopper="isInsideDetail"
           @update:modelValue="selectedModel = String($event)"
           @change="handleModelChange"
           @visibleChange="handleVisibleChange">
@@ -206,20 +207,19 @@
         </selectBox>
       </div>
       <!-- 思考强度只在侧边详情卡里调，输入框上不单独放选择框。 -->
-      <!-- 侧边详情挂在下拉弹层内，点档位、拖滑动条都算弹层内操作，下拉框不会收起。 -->
+      <!-- 侧边详情直接挂载到 body（避免被带 backdrop-filter 与 overflow-y 的 selectPopper 形成 fixed 包含块并裁切），通过 isInsidePopper 通知 selectBox 保持下拉展开。 -->
       <popoverPanel
         v-if="modelOpen && hoveredDetail && activeRowEl"
         v-model:visible="detailVisible"
         :virtualRef="activeRowEl"
         virtualTriggering
         trigger="manual"
-        :appendTo="`.selectPopper.${popperId}`"
         placement="left-start"
         :fallbackPlacements="['right-start', 'left-start']"
-        :offset="10"
+        :offset="14"
         :width="256"
         :popperStyle="{ padding: '0' }"
-        popperClass="codaModelDetailPopover"
+        :popperClass="`codaModelDetailPopover ${popperId}`"
         panelLabel="模型详情与思考强度">
         <div
           ref="detailPanelRef"
@@ -261,7 +261,7 @@ const emit = defineEmits<{ picked: [pick: ModelPick] }>();
 // compact：平时只露出模型图标，指向或聚焦时向右展开显示当前模型，点击打开选择弹层。
 // fallback：当前模型不可用时优先换成的模型与思考强度，不算主人亲手选。
 const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; compact?: boolean; circle?: boolean; limits?: boolean; fallback?: { modelId: string; thinkingLevel: string } }>(), { active: true, disabled: false, compact: false, circle: false, limits: false, fallback: undefined });
-// 侧边详情要挂进本实例的下拉弹层，用唯一类名定位。
+// 侧边详情与下拉弹层用唯一类名配对，便于 isInsidePopper 判断弹层内交互。
 const popperId = `codaModelPopper${useId().replace(/[^\w-]/g, "")}`;
 const tokenStep = 1024;
 const rootRef = ref<HTMLElement>();
@@ -395,15 +395,23 @@ function pickLimit(key: "context" | "output", value: number | number[]) {
   pickModel(model.modelId, key === "context" ? { contextWindow: next } : { maxOutputTokens: next });
 }
 
-// 拖动滑动条时指针可能移出详情卡，松开前不收起。
+// 拖动滑动条时指针可能移出详情卡，松开或被系统中断前不收起。
+function clearDetailPin() {
+  detailPinned = false;
+  window.removeEventListener("pointerup", unpinDetail);
+  window.removeEventListener("pointercancel", unpinDetail);
+}
+
 function pinDetail() {
+  clearDetailPin();
   detailPinned = true;
   keepDetailOpen();
   window.addEventListener("pointerup", unpinDetail, { once: true });
+  window.addEventListener("pointercancel", unpinDetail, { once: true });
 }
 
 function unpinDetail(event: PointerEvent) {
-  detailPinned = false;
+  clearDetailPin();
   if (!detailPanelRef.value?.contains(event.target as Node)) scheduleHideDetail();
 }
 
@@ -546,12 +554,18 @@ function handleSelectKeydown(event: KeyboardEvent) {
   target.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function isInsideDetail(target: Node) {
+  if (detailPanelRef.value?.contains(target)) return true;
+  const element = target instanceof Element ? target : target.parentElement;
+  return Boolean(element?.closest(`.codaModelDetailPopover.${popperId}`));
+}
+
 function scheduleHideDetail() {
   cancelHideDetail();
   if (detailPinned) return;
   hideTimer = setTimeout(() => {
     detailVisible.value = false;
-  }, 80);
+  }, 140);
 }
 
 function handleModelChange(value: SelectValue) {
@@ -568,9 +582,25 @@ async function releaseCompactFocus() {
   if (focused instanceof HTMLElement && rootRef.value?.contains(focused)) focused.blur();
 }
 
+let initialDetailFrame = 0;
+
+function showSelectedDetailOnOpen() {
+  cancelAnimationFrame(initialDetailFrame);
+  initialDetailFrame = requestAnimationFrame(() => {
+    if (!modelOpen.value || hoveredModel.value || !selectedModelChoice.value) return;
+    const selectedRow = document.querySelector<HTMLElement>(`.codaModelSelectPopper.${popperId} .selectOption.isSelected`);
+    if (!selectedRow) return;
+    activeRowEl.value = selectedRow;
+    hoveredModel.value = selectedModelChoice.value;
+    detailVisible.value = true;
+  });
+}
+
 function handleVisibleChange(visible: boolean) {
   modelOpen.value = visible;
   if (!visible) {
+    cancelAnimationFrame(initialDetailFrame);
+    clearDetailPin();
     searchQuery.value = "";
     void releaseCompactFocus();
     cancelHideDetail();
@@ -579,7 +609,10 @@ function handleVisibleChange(visible: boolean) {
     activeRowEl.value = undefined;
   } else {
     ensureAiModelsLoaded();
-    void nextTick(refreshOverflowAnimations);
+    void nextTick(() => {
+      refreshOverflowAnimations();
+      showSelectedDetailOnOpen();
+    });
   }
 }
 
@@ -615,7 +648,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cancelHideDetail();
-  window.removeEventListener("pointerup", unpinDetail);
+  cancelAnimationFrame(initialDetailFrame);
+  clearDetailPin();
   cancelAnimationFrame(overflowFrame);
   resizeObserver?.disconnect();
 });
@@ -672,7 +706,7 @@ onBeforeUnmount(() => {
       &.isFocused:not(.isDisabled),
       &:focus-within:not(.isDisabled) {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
 
@@ -767,6 +801,7 @@ onBeforeUnmount(() => {
   &:focus-within,
   &.expanded {
     background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim);
     clip-path: inset(0 0 0 0 round var(--uiRadiusFull));
   }
 
@@ -809,6 +844,7 @@ onBeforeUnmount(() => {
   .modelSelectInput .selectTrigger {
     min-height: 32px;
     padding: 4px 12px;
+    border-radius: var(--uiRadiusControl);
     background: var(--uiFillDefault);
     box-shadow: none;
 
@@ -820,7 +856,7 @@ onBeforeUnmount(() => {
     &.isFocused:not(.isDisabled),
     &:focus-within:not(.isDisabled) {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
   }
 }
@@ -916,7 +952,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-// 详情仍在选择弹层内，跟随模型行定位，并响应滚动、窗口与卡片尺寸变化。
+// 详情挂在 body 上跟随模型行定位，避免被带 backdrop-filter 与 overflow-y 的选择弹层裁切。
 .codaModelDetailPopover {
   .modelDetailContent {
     max-height: calc(100dvh - 28px);
@@ -949,9 +985,9 @@ onBeforeUnmount(() => {
     border-radius: var(--uiRadiusFull);
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
     &.isActive { background: var(--uiFillDefault); }
     &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
@@ -967,7 +1003,7 @@ onBeforeUnmount(() => {
     min-height: 40px;
     padding: var(--uiSpace6) var(--uiSpace12);
     border: 0;
-    border-radius: var(--uiRadiusFull);
+    border-radius: var(--uiRadiusControl);
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
     font: inherit;
@@ -1000,7 +1036,7 @@ onBeforeUnmount(() => {
       }
     }
 
-    &:focus-visible { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+    &:focus-visible { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
     &:active:not(:disabled) { background: var(--uiFillStrong); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }
@@ -1028,7 +1064,7 @@ onBeforeUnmount(() => {
   padding: 24px 0 env(safe-area-inset-bottom);
   border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowDialog);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   overflow: hidden;
 
   &::before {
@@ -1045,6 +1081,9 @@ onBeforeUnmount(() => {
   }
 
   .mobileModelListPane {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
     height: 100%;
     min-height: 0;
     overflow-y: auto;
@@ -1059,15 +1098,15 @@ onBeforeUnmount(() => {
       align-items: center;
       gap: var(--uiSpace6);
       min-height: 36px;
-      margin-bottom: var(--uiSpace6);
+      margin-bottom: var(--uiSpace4);
       padding: 0 var(--uiSpace12);
-      border-radius: var(--uiRadiusFull);
+      border-radius: var(--uiRadiusControl);
       background: var(--uiFillDefault);
       color: var(--uiTextSecondary);
 
       &:focus-within {
         background: var(--uiBgSurface);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
 
       > svg {
@@ -1120,8 +1159,12 @@ onBeforeUnmount(() => {
     }
 
     .mobileModelGroup {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+
       & + .mobileModelGroup {
-        margin-top: var(--uiSpace8);
+        margin-top: var(--uiSpace6);
         padding-top: var(--uiSpace8);
         border-top: 1px solid var(--uiBorderSubtle);
       }
@@ -1199,6 +1242,7 @@ onBeforeUnmount(() => {
         font-weight: 500;
       }
 
+      &:focus-visible { outline: none; background: var(--uiFillSubtle); }
       &:active { background: var(--uiFillDefault); transform: scale(0.98); }
     }
   }
