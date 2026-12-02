@@ -330,7 +330,7 @@ pub(super) async fn execRoutine(ctx: &CollabContext, args: &Value) -> Result<Val
             Ok(json!({ "action": "remove", "timers": timers }))
         }
         "save" => {
-            let title = optTrimmedString(args, "title", 60)?;
+            let title = optTrimmedString(args, "title", 40)?;
             let prompt = optTrimmedString(args, "prompt", 4000)?;
             if title.is_none() || prompt.is_none() || args.get("schedule").is_none() {
                 bail!("保存例行任务需要 title、prompt 和 schedule");

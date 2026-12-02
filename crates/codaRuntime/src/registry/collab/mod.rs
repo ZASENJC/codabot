@@ -100,25 +100,23 @@ pub(crate) fn buildCollabDescriptors(ctx: &CollabContext) -> Vec<Value> {
     list
 }
 
-#[async_trait]
-impl ApprovedExecutor for CollabExecutor {
-    async fn execute(
+impl CollabExecutor {
+    async fn dispatch(
         &self,
-        call: ApprovedCall,
-        cancel: CancellationToken,
+        call: &ApprovedCall,
+        cancel: &CancellationToken,
         update: UpdateSink,
-    ) -> Result<KernelToolResult> {
-        call.checkActive()?;
+    ) -> Result<Value> {
         let params = call.params();
-        let details = match call.name() {
+        Ok(match call.name() {
             "listBots" => messaging::execListBots(&self.ctx).await?,
-            "readBotChat" => messaging::execReadBotChat(&self.ctx, params, &cancel).await?,
+            "readBotChat" => messaging::execReadBotChat(&self.ctx, params, cancel).await?,
             "messageBot" => {
-                messaging::execMessageBot(&self.ctx, call.toolCallId(), params, &cancel, update)
+                messaging::execMessageBot(&self.ctx, call.toolCallId(), params, cancel, update)
                     .await?
             }
             "postToGroup" => messaging::execPostToGroup(&self.ctx, params)?,
-            "waitGroup" => messaging::execWaitGroup(&self.ctx, params, &cancel).await?,
+            "waitGroup" => messaging::execWaitGroup(&self.ctx, params, cancel).await?,
             "copyBotFile" => manage::execCopyBotFile(&self.ctx, params).await?,
             "routine" => manage::execRoutine(&self.ctx, params).await?,
             "botGroupMembers" => manage::execBotGroupMembers(&self.ctx, params).await?,
@@ -128,11 +126,33 @@ impl ApprovedExecutor for CollabExecutor {
             "botWorkspace" => manage::execBotWorkspace(&self.ctx, params).await?,
             "todoPlan" => manage::execTodoPlan(params)?,
             other => bail!("未知的协作工具：{other}"),
+        })
+    }
+}
+
+#[async_trait]
+impl ApprovedExecutor for CollabExecutor {
+    async fn execute(
+        &self,
+        call: ApprovedCall,
+        cancel: CancellationToken,
+        update: UpdateSink,
+    ) -> Result<KernelToolResult> {
+        call.checkActive()?;
+        let result = match self.dispatch(&call, &cancel, update).await {
+            Ok(details) => json!({
+                "content": [{ "type": "text", "text": details.to_string() }],
+                "details": details,
+            }),
+            // 业务失败作为工具错误结果交还模型更正：宿主 Err 会被内核丢掉原因，
+            // 只记一个裸 TOOL_EXECUTION 并结束整轮。取消或权限已变更仍返回 Err，由内核收尾。
+            Err(error) if !cancel.is_cancelled() && call.checkActive().is_ok() => json!({
+                "content": [{ "type": "text", "text": format!("{error:#}") }],
+                "isError": true,
+            }),
+            Err(error) => return Err(error),
         };
-        toolResult(json!({
-            "content": [{ "type": "text", "text": details.to_string() }],
-            "details": details,
-        }))
+        toolResult(result)
     }
 }
 

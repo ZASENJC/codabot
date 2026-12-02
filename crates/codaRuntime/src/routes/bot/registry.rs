@@ -1450,9 +1450,17 @@ pub(crate) fn parseTimerInput(map: &Map<String, Value>) -> Result<BotTimerInput,
         .filter(|s| (1..=256).contains(&utf16Len(s)))
         .ok_or_else(invalid)?
         .to_owned();
-    let scheduleVal = map.get("schedule").ok_or_else(invalid)?;
-    let schedule: BotSchedule = serde_json::from_value(scheduleVal.clone()).map_err(|_| invalid())?;
-    validateSchedule(&schedule).map_err(|_| invalid())?;
+    let invalidSchedule = || {
+        TurnError::bad(
+            "schedule 只能是以下之一：{\"kind\":\"daily\",\"time\":\"HH:mm\"}、\
+             {\"kind\":\"once\",\"at\":\"带时区的 RFC 3339 时间\"}、\
+             {\"kind\":\"interval\",\"minutes\":5 到 10080 的整数}",
+        )
+    };
+    let scheduleVal = map.get("schedule").ok_or_else(invalidSchedule)?;
+    let schedule: BotSchedule =
+        serde_json::from_value(scheduleVal.clone()).map_err(|_| invalidSchedule())?;
+    validateSchedule(&schedule).map_err(|_| invalidSchedule())?;
     Ok(BotTimerInput {
         id,
         title,
