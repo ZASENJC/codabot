@@ -22,6 +22,15 @@ const relayLocalOnly: &[&str] = &[
     "/api/science/zotero/items",
     "/api/science/zotero/sync",
     "/api/science/figures/rerun",
+    "/api/workspace/createlocal",
+    "/api/workspace/openlocal",
+    "/api/workspace/connectonline",
+    "/api/workspace/switchorigin",
+    "/api/workspace/remove",
+    "/api/workspace/cf",
+    "/api/workspace/agenttokens/create",
+    "/api/workspace/agenttokens/revoke",
+    "/api/workspace/archive",
 ];
 // 本地配对设备未核验账号身份，按此清单限权。
 const pairedLocalOnly: &[&str] = &[
@@ -55,6 +64,22 @@ const pairedLocalOnly: &[&str] = &[
     "/api/science/zotero/items",
     "/api/science/zotero/sync",
     "/api/science/figures/rerun",
+    "/api/workspace/createlocal",
+    "/api/workspace/openlocal",
+    "/api/workspace/connectonline",
+    "/api/workspace/switchorigin",
+    "/api/workspace/remove",
+    "/api/workspace/cf",
+    "/api/workspace/agenttokens/create",
+    "/api/workspace/agenttokens/revoke",
+    "/api/workspace/archive",
+    "/api/workspace/members/update",
+    "/api/workspace/invites/create",
+    "/api/workspace/invites/revoke",
+    "/api/workspace/kb/review",
+    "/api/workspace/docs/delete",
+    "/api/workspace/todos/delete",
+    "/api/workspace/docs/share",
 ];
 const pluginPrefixes: &[&str] = &[
     "/api/agents",

@@ -210,6 +210,18 @@ pub(super) async fn create(
         )
         .into());
     }
+    if presetId.as_deref() == Some("workspaceDeployer")
+        && !matches!(
+            control.desktopHost.workbench(),
+            Ok(crate::profile::Workbench::Enabled)
+        )
+    {
+        return Err(TurnError::new(
+            StatusCode::CONFLICT,
+            "Coda for Work 未启用或尚未下载，请先在「设置 → 模块」中启用后再创建该预设",
+        )
+        .into());
+    }
     let persona = optTrimmed(input, "persona", 1, maxPersonaLength)?;
     let cardPath = optTrimmed(input, "cardPath", 1, 1024)?;
     let avatar = match input.get("avatar") {

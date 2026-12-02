@@ -203,6 +203,15 @@ impl Profile {
         }
     }
 
+    /// 仅当前电脑本机前端发起的主人交互回合（非账号接力、非手机配对、非例行或外部连接器）或本地 MCP。
+    pub fn isLocalHost(&self) -> bool {
+        matches!(self.entry, Entry::Mcp)
+            || (self.device() == Some(Device::Local)
+                && self.localClient()
+                && !self.restricted()
+                && self.sender().owner)
+    }
+
     pub fn localClient(&self) -> bool {
         if self.restricted() {
             return false;

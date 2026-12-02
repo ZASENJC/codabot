@@ -147,7 +147,7 @@ impl Live {
                 crate::builtinTools::isEnabled(&self.probe.roots.data, id),
                 "插件已停用"
             );
-            if id == "workspace" && matches!(name, "write" | "edit" | "downloadImage") {
+            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
                 ensure!(
                     self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
                     "工作区已只读"
@@ -162,7 +162,7 @@ impl Live {
             gate.runtime
                 .verify(instance, *generation)
                 .map_err(anyhow::Error::msg)?;
-            if id == "workspace" && matches!(name, "write" | "edit" | "downloadImage") {
+            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
                 ensure!(
                     self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
                     "工作区已只读"
@@ -176,11 +176,21 @@ impl Live {
             ) {
                 ensure!(builtin, "内置工具发行身份已变更");
             }
-            if id == "workspace" && matches!(name, "write" | "edit" | "downloadImage") {
+            if id == "files" && matches!(name, "write" | "edit" | "downloadImage") {
                 ensure!(
                     self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
                     "工作区已只读"
                 );
+            }
+        }
+        if matches!(&source, Source::Plugin(id) if id == "workspace")
+            && let Some(check) = &self.checkWorkbench
+        {
+            let wb = check()?;
+            if name == "openInWorkspace" {
+                ensure!(wb == Workbench::Enabled, "Coda for Work 界面已关闭或尚未下载");
+            } else {
+                ensure!(wb != Workbench::Missing, "Coda for Work 尚未下载或已删除");
             }
         }
         if name == "memory" {

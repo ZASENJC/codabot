@@ -437,6 +437,48 @@ impl WorkspaceAdapter {
         })
     }
 
+    pub async fn connectRemoteByToken(
+        &self,
+        workerOrigin: &str,
+        memberToken: Zeroizing<String>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<WorkspaceSummary> {
+        let info = self
+            .remote
+            .inspectOverviewWithToken(workerOrigin, &memberToken, cancel)
+            .await?;
+        let rec = self.vault.saveRemoteWorkspace(
+            SaveRemoteWorkspaceInput {
+                workspaceId: info.workspaceId.clone(),
+                name: info.name.clone(),
+                workerOrigin: workerOrigin.to_owned(),
+                role: info.role,
+                r2Enabled: info.r2Enabled,
+            },
+            memberToken,
+        )?;
+        match self.getOverview(&rec.workspaceId, cancel).await {
+            Ok(overview) => Ok(overview.workspace),
+            Err(_) => Ok(WorkspaceSummary {
+                workspaceId: rec.workspaceId,
+                name: rec.name,
+                mode: WorkspaceMode::Online,
+                role: rec.role,
+                localDirectory: None,
+                workerOrigin: Some(rec.workerOrigin),
+                r2Enabled: rec.r2Enabled,
+                pendingKbCount: 0,
+                todoOpenCount: 0,
+                docCount: 0,
+                surveyCount: 0,
+                offlineCacheReady: false,
+                offlineReadOnly: false,
+                createdAt: rec.createdAt,
+                updatedAt: rec.updatedAt,
+            }),
+        }
+    }
+
     pub async fn bootstrapAndSaveRemote(
         &self,
         workerOrigin: &str,
@@ -728,7 +770,7 @@ impl WorkspaceAdapter {
                     "title": input.title,
                     "contentMd": input.contentMd,
                     "contentJson": input.contentJson,
-                    "meta": input.meta.unwrap_or_else(|| json!({})),
+                    "metaJson": input.meta.unwrap_or_else(|| json!({})),
                 });
                 self.remote
                     .createDoc(&self.vault, workspaceId, &body, cancel)
@@ -753,7 +795,7 @@ impl WorkspaceAdapter {
                     "title": input.title,
                     "contentMd": input.contentMd,
                     "contentJson": input.contentJson,
-                    "meta": input.meta,
+                    "metaJson": input.meta,
                     "changeSummary": input.changeSummary,
                 });
                 self.remote
@@ -1005,7 +1047,7 @@ impl WorkspaceAdapter {
                     "baseRevision": input.baseRevision,
                     "proposedTitle": input.proposedTitle,
                     "proposedMd": input.proposedMd,
-                    "meta": input.meta.unwrap_or_else(|| json!({})),
+                    "metaJson": input.meta.unwrap_or_else(|| json!({})),
                     "sourceKind": input.sourceKind,
                     "sourceDetail": input.sourceDetail.unwrap_or_default(),
                 });
@@ -1035,7 +1077,7 @@ impl WorkspaceAdapter {
                     "reviewNote": input.reviewNote,
                     "editedTitle": input.editedTitle,
                     "editedMd": input.editedMd,
-                    "editedMeta": input.editedMeta,
+                    "editedMetaJson": input.editedMeta,
                     "confirmHighRiskSecrets": input.confirmHighRiskSecrets,
                 });
                 self.remote
@@ -1230,7 +1272,7 @@ impl WorkspaceAdapter {
                     "title": input.title,
                     "introMd": input.introMd,
                     "introJson": input.introJson,
-                    "fields": input.fields,
+                    "schema": input.fields,
                     "publicSlug": input.publicSlug,
                     "isOpen": input.isOpen,
                     "startsAt": input.startsAt,
@@ -1442,7 +1484,7 @@ impl WorkspaceAdapter {
             }
             WorkspaceTarget::Remote(_) => {
                 let body = json!({
-                    "memberId": memberId,
+                    "id": memberId,
                     "role": role.map(WorkspaceRole::asStr),
                     "status": status,
                     "displayName": displayName,
@@ -1489,7 +1531,7 @@ impl WorkspaceAdapter {
                         &json!({
                             "role": role.asStr(),
                             "maxUses": maxUses,
-                            "expiresHours": expiresHours,
+                            "expiresInHours": expiresHours,
                         }),
                         cancel,
                     )

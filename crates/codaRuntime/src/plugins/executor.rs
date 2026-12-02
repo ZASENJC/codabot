@@ -312,7 +312,7 @@ impl ApprovedExecutor for PluginExecutor {
         self.runtime
             .verify(&self.plugin.instanceId, self.plugin.generation)
             .map_err(|message| anyhow!(message))?;
-        if self.plugin.builtin && self.plugin.id == "workspace" {
+        if self.plugin.builtin && self.plugin.id == "files" {
             return self.executeWorkspace(approved, cancel).await;
         }
         let Value::Object(args) = approved.params().clone() else {
