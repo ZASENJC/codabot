@@ -107,7 +107,11 @@
                 @{{ r.title }}
               </span>
             </div>
-            <div class="userText">{{ msg.content }}</div>
+            <template v-if="userQuoteParts.get(msg.id)">
+              <div v-if="userQuoteParts.get(msg.id)!.text" class="userText">{{ userQuoteParts.get(msg.id)!.text }}</div>
+              <blockquote class="userQuote">{{ userQuoteParts.get(msg.id)!.quote }}</blockquote>
+            </template>
+            <div v-else class="userText">{{ msg.content }}</div>
           </div>
 
           <!-- 单模型回复 -->
@@ -215,7 +219,11 @@
               </div>
             </div>
 
-            <div v-if="msg.content" class="assistantBody">
+            <div
+              v-if="msg.content"
+              class="assistantBody"
+              :data-quote-kind="msg.streaming ? undefined : 'reply'"
+              :data-quote-title="msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : '学术助手')">
               <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
             </div>
             <div v-else-if="msg.streaming && !msg.thinking && !msg.tools?.length" class="thinkingPulse" role="status" aria-label="正在生成回复">
@@ -323,6 +331,7 @@ import {
 } from "../../api";
 import { useScienceHost } from "../../host";
 import { thinkingLevelLabels } from "../../presets";
+import { quoteActionPrompts, quoteMarkdown, quoteSourceLabel, splitTrailingQuote, type ScienceQuote } from "../../quote";
 import composerBox from "./composerBox.vue";
 import roundtableTurnView from "./roundtableTurnView.vue";
 import scienceChatLocator, { type ScienceLocatorItem } from "./scienceChatLocator.vue";
@@ -462,7 +471,19 @@ const saveCardDraft = reactive<{
   entryId?: string;
   seats?: RoundtableSeatMeta[];
   voteSummary?: string;
-}>({ title: "", content: "" });
+  paperSlugs?: string[];
+  linkSession: boolean;
+}>({ title: "", content: "", linkSession: true });
+
+const userQuoteParts = computed(() => {
+  const parts = new Map<string, NonNullable<ReturnType<typeof splitTrailingQuote>>>();
+  for (const msg of messages.value) {
+    if (msg.role !== "user") continue;
+    const split = splitTrailingQuote(msg.content);
+    if (split) parts.set(msg.id, split);
+  }
+  return parts;
+});
 
 const lastRoundtableRound = computed(() => {
   for (let i = messages.value.length - 1; i >= 0; i--) {
@@ -1012,12 +1033,16 @@ function openSaveCardModal(payload: {
   entryId?: string;
   seats?: RoundtableSeatMeta[];
   voteSummary?: string;
+  paperSlugs?: string[];
+  linkSession?: boolean;
 }) {
   saveCardDraft.title = payload.title;
   saveCardDraft.content = payload.content;
   saveCardDraft.entryId = payload.entryId;
   saveCardDraft.seats = payload.seats;
   saveCardDraft.voteSummary = payload.voteSummary;
+  saveCardDraft.paperSlugs = payload.paperSlugs;
+  saveCardDraft.linkSession = payload.linkSession ?? true;
   saveCardOpen.value = true;
 }
 
@@ -1025,14 +1050,14 @@ async function confirmSaveCard() {
   if (!saveCardDraft.title.trim() || savingCard.value) return;
   savingCard.value = true;
   try {
-    const paperSlugs = props.pinnedRefs
+    const paperSlugs = saveCardDraft.paperSlugs ?? props.pinnedRefs
       .filter(item => item.kind === "paper")
       .map(item => item.slug || item.id);
     const res = await scienceApi.saveKnowledgeCard({
       directory: props.directory,
       title: saveCardDraft.title.trim(),
       content: saveCardDraft.content,
-      sessionId: activeSessionId.value || undefined,
+      sessionId: saveCardDraft.linkSession ? activeSessionId.value || undefined : undefined,
       entryId: saveCardDraft.entryId,
       seats: saveCardDraft.seats,
       voteSummary: saveCardDraft.voteSummary,
@@ -1075,9 +1100,31 @@ function formatToolPayload(value: unknown): string {
   }
 }
 
+function quoteSelection(quote: ScienceQuote) {
+  composerRef.value?.attachQuote(quote);
+}
+
+function quickAskQuote(quote: ScienceQuote, action: keyof typeof quoteActionPrompts) {
+  if (composerRef.value?.sendQuickQuote(quote, quoteActionPrompts[action])) return;
+  toast.info(streaming.value ? "当前回复仍在生成，已把引用放进输入框" : "请先选择模型，已把引用放进输入框");
+}
+
+// 划词存卡：文献来源写入 citedPapers；只有引自对话回复时才关联当前会话。
+function saveQuoteAsCard(quote: ScienceQuote) {
+  openSaveCardModal({
+    title: `${quoteSourceLabel(quote)}摘录`.slice(0, 100),
+    content: quoteMarkdown(quote),
+    paperSlugs: quote.paperSlug ? [quote.paperSlug] : quote.kind === "reply" ? undefined : [],
+    linkSession: quote.kind === "reply",
+  });
+}
+
 defineExpose({
   isStreaming: () => streaming.value,
   stopStream: stopActiveStream,
+  quoteSelection,
+  quickAskQuote,
+  saveQuoteAsCard,
 });
 </script>
 
@@ -1296,6 +1343,20 @@ defineExpose({
         .userText {
           font-size: var(--uiFontBody);
           line-height: var(--uiLineBody);
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+
+        .userQuote {
+          max-height: calc(var(--uiLineBodySm) * 8);
+          margin: 0;
+          padding: var(--uiSpace2) var(--uiSpace10);
+          overflow-y: auto;
+          border-left: 2px solid var(--uiBorderControl);
+          color: var(--uiTextSecondary);
+          font-family: var(--uiFontSerif);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
           white-space: pre-wrap;
           overflow-wrap: anywhere;
         }

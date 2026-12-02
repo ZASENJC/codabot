@@ -166,6 +166,8 @@
           @treeRefresh="loadTree" />
       </div>
     </div>
+
+    <selectionQuoteMenu :root="workspaceRef" @action="onQuoteAction" />
   </div>
 </template>
 
@@ -182,9 +184,11 @@ import {
   type ScienceWorkspaceTree,
 } from "../api";
 import { useScienceHost } from "../host";
+import type { ScienceQuote, ScienceQuoteAction } from "../quote";
 import centerStagePanel from "./centerStage/centerStagePanel.vue";
 import leftRailPanel from "./leftRail/leftRailPanel.vue";
 import rightInspectorPanel, { type InspectorTab } from "./rightInspector/rightInspectorPanel.vue";
+import selectionQuoteMenu from "./selectionQuoteMenu.vue";
 
 const host = useScienceHost();
 const {
@@ -795,6 +799,22 @@ function onOpenOcrFromMarkdown(path: string) {
 async function onCardSaved(item: ScienceMarkdownItem) {
   await loadTree();
   await onSelectMarkdown(item);
+}
+
+function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
+  const stage = centerStageRef.value;
+  if (!stage) return;
+  if (action === "saveCard") {
+    stage.saveQuoteAsCard(quote);
+    return;
+  }
+  // 窄屏下抽屉盖住输入框，提问前先收起。
+  if (effectiveNarrow.value) {
+    leftDrawerOpen.value = false;
+    rightDrawerOpen.value = false;
+  }
+  if (action === "ask") stage.quoteSelection(quote);
+  else stage.quickAskQuote(quote, action);
 }
 
 defineExpose({
