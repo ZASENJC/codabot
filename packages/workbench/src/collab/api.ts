@@ -7,7 +7,7 @@ import type {
   KbProposalSourceKind,
   KbProposalStatus,
   PublicShareConfig,
-  RunbookMeta,
+  RunbookMeta as ContractRunbookMeta,
   SecretScanFlag,
   SurveyFieldOption,
   SurveyFieldSchema,
@@ -40,7 +40,7 @@ export type {
   KbProposalSourceKind,
   KbProposalStatus,
   PublicShareConfig,
-  RunbookMeta,
+  RunbookMeta as ContractRunbookMeta,
   SecretScanFlag,
   SurveyFieldOption,
   SurveyFieldSchema,
@@ -64,6 +64,10 @@ export type {
   WorkspaceTodoStatus,
 };
 
+export interface RunbookMeta extends ContractRunbookMeta {
+  serviceName?: string;
+}
+
 export interface WorkspaceSummary extends ContractWorkspaceSummary {
   todoOpenCount?: number;
   docCount?: number;
@@ -71,11 +75,13 @@ export interface WorkspaceSummary extends ContractWorkspaceSummary {
   createdAt?: number;
 }
 
-export interface WorkspaceDocument extends ContractWorkspaceDocument {
+export interface WorkspaceDocument extends Omit<ContractWorkspaceDocument, "meta"> {
+  meta?: RunbookMeta | null;
   createdAt?: number;
 }
 
-export interface KbProposal extends ContractKbProposal {
+export interface KbProposal extends Omit<ContractKbProposal, "meta"> {
+  meta?: RunbookMeta | null;
   publishedDocId?: string | null;
 }
 
@@ -537,7 +543,20 @@ export function updateMember(input: {
   status?: "active" | "revoked";
   displayName?: string;
 }): Promise<{ member: WorkspaceMember }> {
-  return unwrap(axios.post("/api/workspace/members/update", input, { headers: requestHeaders }));
+  return unwrap(
+    axios.post(
+      "/api/workspace/members/update",
+      {
+        workspaceId: input.workspaceId,
+        id: input.memberId,
+        memberId: input.memberId,
+        role: input.role,
+        status: input.status,
+        displayName: input.displayName,
+      },
+      { headers: requestHeaders },
+    ),
+  );
 }
 
 export function listInvites(input: { workspaceId: string }): Promise<{ invites: WorkspaceInvite[] }> {
@@ -550,15 +569,40 @@ export function createInvite(input: {
   maxUses?: number;
   expiresHours?: number;
 }): Promise<CreateInviteResult> {
-  return unwrap(axios.post("/api/workspace/invites/create", input, { headers: requestHeaders }));
+  return unwrap(
+    axios.post(
+      "/api/workspace/invites/create",
+      {
+        workspaceId: input.workspaceId,
+        role: input.role,
+        maxUses: input.maxUses,
+        expiresInHours: input.expiresHours,
+        expiresHours: input.expiresHours,
+      },
+      { headers: requestHeaders },
+    ),
+  );
 }
 
 export function revokeInvite(input: { workspaceId: string; inviteId: string }): Promise<{ revoked: boolean }> {
-  return unwrap(axios.post("/api/workspace/invites/revoke", input, { headers: requestHeaders }));
+  return unwrap(
+    axios.post(
+      "/api/workspace/invites/revoke",
+      {
+        workspaceId: input.workspaceId,
+        id: input.inviteId,
+        inviteId: input.inviteId,
+      },
+      { headers: requestHeaders },
+    ),
+  );
 }
 
-export function listAgentTokens(input: { workspaceId: string }): Promise<{ tokens: WorkspaceAgentToken[] }> {
-  return unwrap(axios.post("/api/workspace/agentTokens/list", input, { headers: requestHeaders }));
+export async function listAgentTokens(input: { workspaceId: string }): Promise<{ tokens: WorkspaceAgentToken[] }> {
+  const raw = await unwrap<{ agentTokens?: WorkspaceAgentToken[]; tokens?: WorkspaceAgentToken[] }>(
+    axios.post("/api/workspace/agentTokens/list", input, { headers: requestHeaders }),
+  );
+  return { tokens: raw.agentTokens ?? raw.tokens ?? [] };
 }
 
 export function createAgentToken(input: {
@@ -570,7 +614,17 @@ export function createAgentToken(input: {
 }
 
 export function revokeAgentToken(input: { workspaceId: string; tokenId: string }): Promise<{ revoked: boolean }> {
-  return unwrap(axios.post("/api/workspace/agentTokens/revoke", input, { headers: requestHeaders }));
+  return unwrap(
+    axios.post(
+      "/api/workspace/agentTokens/revoke",
+      {
+        workspaceId: input.workspaceId,
+        id: input.tokenId,
+        tokenId: input.tokenId,
+      },
+      { headers: requestHeaders },
+    ),
+  );
 }
 
 export function uploadAttachment(input: {
@@ -599,7 +653,21 @@ export function importArchive(input: {
   name?: string;
   zipBase64: string;
 }): Promise<{ workspace?: WorkspaceSummary; imported?: boolean }> {
-  return unwrap(axios.post("/api/workspace/archive/import", input, { headers: requestHeaders }));
+  return unwrap(
+    axios.post(
+      "/api/workspace/archive/import",
+      {
+        targetWorkspaceId: input.workspaceId,
+        workspaceId: input.workspaceId,
+        createLocalDir: input.directory,
+        directory: input.directory,
+        createLocalName: input.name,
+        name: input.name,
+        zipBase64: input.zipBase64,
+      },
+      { headers: requestHeaders },
+    ),
+  );
 }
 
 export function syncOfflineCache(input: { workspaceId: string }): Promise<{ workspace: WorkspaceSummary }> {
