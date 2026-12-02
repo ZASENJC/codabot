@@ -88,11 +88,17 @@ impl WorkspaceAdapter {
         {
             return Err(WorkError::bad("workspaceId 格式无效"));
         }
-        Ok(self
+        let rawDir = self
             .dataRoot
             .join("workspaceCache")
-            .join(workspaceId)
-            .join("cache.db"))
+            .join(workspaceId);
+        let resolvedDir = dunce::canonicalize(&rawDir).unwrap_or_else(|_| {
+            dunce::canonicalize(&self.dataRoot)
+                .unwrap_or_else(|_| self.dataRoot.clone())
+                .join("workspaceCache")
+                .join(workspaceId)
+        });
+        Ok(resolvedDir.join("cache.db"))
     }
 
     fn hasOfflineCache(&self, workspaceId: &str) -> bool {
@@ -133,11 +139,9 @@ impl WorkspaceAdapter {
             .exportSnapshot(&self.vault, workspaceId, cancel)
             .await?;
 
+        let rawCacheDir = self.dataRoot.join("workspaceCache").join(workspaceId);
+        fs::create_dir_all(&rawCacheDir)?;
         let dbPath = self.cacheDbPath(workspaceId)?;
-        let parent = dbPath
-            .parent()
-            .ok_or_else(|| WorkError::internal("缓存目录无效"))?;
-        fs::create_dir_all(parent)?;
         if let Ok(meta) = fs::symlink_metadata(&dbPath) {
             if meta.file_type().is_symlink() {
                 return Err(WorkError::forbidden("拒绝写入符号链接离线缓存库"));
@@ -404,6 +408,9 @@ impl WorkspaceAdapter {
         displayName: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceSummary> {
+        if inviteCode.trim().eq_ignore_ascii_case("[REDACTED]") {
+            return Err(WorkError::bad("邀请码不能为脱敏占位符 [REDACTED]"));
+        }
         let redeemed = self
             .remote
             .redeemInvite(workerOrigin, inviteCode, displayName, cancel)
@@ -443,6 +450,9 @@ impl WorkspaceAdapter {
         memberToken: Zeroizing<String>,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceSummary> {
+        if memberToken.trim().eq_ignore_ascii_case("[REDACTED]") {
+            return Err(WorkError::bad("成员访问令牌不能为脱敏占位符 [REDACTED]"));
+        }
         let info = self
             .remote
             .inspectOverviewWithToken(workerOrigin, &memberToken, cancel)
@@ -507,6 +517,9 @@ impl WorkspaceAdapter {
         rotateOwnerToken: bool,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceSummary> {
+        if adminSecret.trim().eq_ignore_ascii_case("[REDACTED]") {
+            return Err(WorkError::bad("ADMIN_SECRET 不能为脱敏占位符 [REDACTED]"));
+        }
         let boot = self
             .remote
             .bootstrapWorker(
@@ -1681,7 +1694,7 @@ impl WorkspaceAdapter {
                 })
             }
             WorkspaceTarget::Remote(rec) => {
-                let snapshot = self
+                let mut snapshot = self
                     .remote
                     .exportSnapshot(&self.vault, workspaceId, cancel)
                     .await?;
@@ -1695,6 +1708,26 @@ impl WorkspaceAdapter {
                         {
                             assetBytes.insert(att.id.clone(), bytes);
                         }
+                    }
+                }
+                for att in &mut snapshot.attachments {
+                    if !att.storageKey.starts_with("assets/") {
+                        let safeId: String = att
+                            .id
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                            .collect();
+                        let ext: String = Path::new(&att.fileName)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("bin")
+                            .chars()
+                            .filter(char::is_ascii_alphanumeric)
+                            .take(12)
+                            .collect();
+                        let base = if safeId.is_empty() { "att" } else { &safeId };
+                        let suffix = if ext.is_empty() { "bin" } else { &ext };
+                        att.storageKey = format!("assets/{base}.{suffix}");
                     }
                 }
                 exportWorkspaceZip(&snapshot, |att| {
@@ -1730,14 +1763,19 @@ impl WorkspaceAdapter {
             .vault
             .getRemoteWorkspace(workspaceId)?
             .ok_or_else(|| WorkError::notFound("目标在线协作空间不存在"))?;
-        let (snapshot, assets) = importWorkspaceZip(zipBytes)?;
+        let (mut snapshot, assets) = importWorkspaceZip(zipBytes)?;
+        let pendingAttachments = if rec.r2Enabled {
+            std::mem::take(&mut snapshot.attachments)
+        } else {
+            Vec::new()
+        };
         let res = self
             .remote
             .importSnapshot(&self.vault, workspaceId, &snapshot, cancel)
             .await?;
         let mut uploadedAssets = 0usize;
         if rec.r2Enabled {
-            for att in &snapshot.attachments {
+            for att in &pendingAttachments {
                 if let Some(bytes) = assets.get(&att.storageKey)
                     && self
                         .remote

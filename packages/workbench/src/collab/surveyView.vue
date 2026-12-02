@@ -413,8 +413,8 @@
         <label class="radioCard">
           <input v-model="exportIpMode" type="radio" value="hash" />
           <div>
-            <strong>仅导出 IP 哈希指纹 (hash)</strong>
-            <span>用于去重统计而不暴露真实 IP 地址</span>
+            <strong>掩码脱敏与哈希指纹 (hash)</strong>
+            <span>输出 IPv4 /24、IPv6 /48 掩码及哈希指纹，去重统计不暴露精确 IP</span>
           </div>
         </label>
         <label class="radioCard">
@@ -590,7 +590,7 @@ function syncDraftFromSurvey(sv: WorkspaceSurvey) {
   draft.spaceId = sv.spaceId;
   draft.title = sv.title;
   draft.introMd = sv.introMd || "";
-  draft.fields = structuredClone(sv.fields ?? []);
+  draft.fields = JSON.parse(JSON.stringify(sv.fields ?? [])) as SurveyFieldSchema[];
   draft.publicSlug = sv.publicSlug || sv.id;
   draft.isOpen = Boolean(sv.isOpen);
   draft.startsDate = sv.startsAt ? new Date(sv.startsAt).toISOString().slice(0, 16) : "";
@@ -719,9 +719,9 @@ async function saveSurveyDesign() {
       privacyNotice: draft.privacyNotice,
       allowAttachment: props.r2Enabled && draft.allowAttachment,
       maxFileBytes: draft.maxFileBytes,
-      turnstileSiteKey: draft.turnstileSiteKey.trim() || null,
+      turnstileSiteKey: draft.turnstileSiteKey.trim(),
       linkedReportDocId: draft.linkedReportDocId ?? null,
-      ...(draft.revision !== undefined ? { expectedRevision: draft.revision } : {}),
+      ...(draft.id ? { expectedRevision: draft.revision ?? activeSurvey.value?.revision ?? 1 } : {}),
     });
     const idx = surveys.value.findIndex(s => s.id === survey.id);
     if (idx >= 0) surveys.value.splice(idx, 1, survey);
@@ -1302,6 +1302,11 @@ onBeforeUnmount(() => {
     font-family: var(--uiFontMono);
     font-size: var(--uiFontCaption);
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  button {
+    flex-shrink: 0;
     white-space: nowrap;
   }
 }

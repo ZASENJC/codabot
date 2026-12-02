@@ -429,7 +429,10 @@ export async function proposeKbEntry(
     }
   }
 
-  const secretScanFlags = scanSecrets(`${params.proposedTitle}\n${params.proposedMd}`);
+  const secretScanFlags = [
+    ...scanSecrets(params.proposedTitle).map(f => ({ ...f, line: 0 })),
+    ...scanSecrets(params.proposedMd),
+  ];
   const id = newId("kbp");
   const now = Date.now();
   const metaJson = safeJsonStringify(params.metaJson, "{}");

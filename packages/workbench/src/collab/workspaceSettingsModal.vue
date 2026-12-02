@@ -124,7 +124,7 @@
 
             <div v-if="workspace.mode !== 'online'" class="infoBox">
               <icon-terminal-2 :size="16" aria-hidden="true" />
-              <span>离线本地空间通过 Coda 本机内置 MCP 通道（<code>/mcp</code> 或 <code>--coda-mcp-stdio</code>）直接接入，无需额外签发远端 Token。</span>
+              <span>离线本地空间通过 Coda 本机内置 MCP 通道（<code>/mcp</code> 或 <code>--coda-mcp-stdio</code>）直接接入，内置暴露写作规范资源 <code>coda://workspace/ops-kb-skill</code>，无需额外签发远端 Token。</span>
             </div>
 
             <template v-else>

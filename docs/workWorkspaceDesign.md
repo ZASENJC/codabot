@@ -1,6 +1,6 @@
 # Coda for Work 协作空间（Workspace）立项与架构设计
 
-> 状态：W0 立项定稿（2026-12-02，决策 `W-D1`～`W-D11` 已拍板并已对齐 R0 原生内置工具与去 Bun 契约）；本文档为设计立项定稿，**尚未开始 W1 代码实施**。
+> 状态：W1a + W1b + W2 数据流转已落地并完成端到端实测验收（2026-12-02，标签 `checkpoint/20261202/workWorkspace/01`；决策 `W-D1`～`W-D11` 已拍板并对齐 R1/R2/R3a 原生内置工具与去 Bun 契约；W3 按需演进待后续立项）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、原生内置工具与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，内置工具原生化与客户端构建链去 Bun 路线服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，三租户 SSO 隔离红线服从 [`docs/cloudSso.md`](./cloudSso.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda for Work 协作空间（Workspace）** 立项范围、路由重构、离线/自定义 Cloudflare Worker 双部署形态、Coda Bot 对话式安全部署引导、统一数据模型、MCP 体系与 W1–W3 分期路线的唯一设计文档。
 
 ---
@@ -419,9 +419,9 @@ W1 验收必须同步交付两份文档资产（不作为事后补写）：
 | **W2（离线流转与运维深化）** | 标准便携归档包（`.codaWorkspace.zip`）本地 ↔ 在线导入导出、在线空间只读离线缓存镜像、运维知识库过期巡检联动 Coda Bot `routine` 定时提醒、调研表单可选 Cloudflare Turnstile 防刷开关 | W1b 完成 | 离线空间一键导出导入在线 Worker 完整还原文档/TODO/附件；断网可读已缓存知识库；过期 Runbook 按定时任务推送提醒 |
 | **W3（按需演进扩展）** | 可选开启 Durable Objects + Yjs 在线文档多人同屏实时协同（不破坏 W1 表结构）、混合向量检索、可选 Coda SSO 跨租户成员绑定 | W2 完成并按实际团队反馈立项触发 | 异步模式与实时模式平滑切换、无数据迁移破坏 |
 
-### 9.2 W1 实施时必须同步修改的现行规范条目
+### 9.2 W1 实施时已同步完成的现行规范条目
 
-W0 仅完成立项设计定稿，现行代码尚未变更；进入 W1 实施并落地路由破坏性迁移与新增 `apps/workspace` 时，须在同一次改动中实时同步以下文档：
+W1 落地路由破坏性迁移、新增 `apps/workspace` 与 `"workspace"` 协作空间工具组时，已同步更新以下文档：
 
 - [`AGENTS.md`](../AGENTS.md)：「模块边界 · 产品系列」「工作台、Harness 与 Science 模块包」「工具化与 MCP」——将 Work 路由由 `/home`、`/workspace` 更新为 `/work`、`/workbench`、`/workspace`，登记 `apps/workspace` Worker 模板归属与 `"workspace"` 协作空间折叠工具组。
 - [`docs/productFamily.md`](./productFamily.md)：§4.3、§5 代码归属表（新增 `apps/workspace`）、§6 命名与标识表（更新 Work 路由约定）与 §7 进度状态。

@@ -127,10 +127,10 @@ pub(super) async fn handle(
         }
         Op::SurveysExportCsv => {
             let surveyId = reqStr(input, "surveyId", 128)?;
-            let ipMode = match optStr(input, "ipMode", 16)?.unwrap_or("hash") {
-                "raw" => SurveyIpExportMode::Raw,
-                "hash" | "masked" => SurveyIpExportMode::Hash,
-                "none" | "omit" => SurveyIpExportMode::None,
+            let ipMode = match optStr(input, "ipMode", 16)?.unwrap_or("masked") {
+                "raw" | "full" => SurveyIpExportMode::Raw,
+                "hash" | "masked" | "subnet" => SurveyIpExportMode::Hash,
+                "none" | "omit" | "drop" => SurveyIpExportMode::None,
                 _ => return Err(invalidField("ipMode")),
             };
             let csv = adapter

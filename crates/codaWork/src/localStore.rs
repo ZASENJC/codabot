@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -118,6 +119,11 @@ fn checkNotSymlink(path: &Path) -> WorkResult<()> {
 fn writeAtomicViaQueue(root: &Path, relPath: &str, bytes: &[u8]) -> WorkResult<()> {
     let parts = validateRelativeSafe(relPath)?;
     let canonRoot = ensureSafeDir(root)?;
+    if parts.len() > 1 {
+        let parentRel = parts[..parts.len() - 1].join("/");
+        let unleased = ScopedFiles::openUnleased(&canonRoot)?;
+        unleased.mkdir(&parentRel, true)?;
+    }
     let mut lockTarget = canonRoot.clone();
     for part in &parts {
         lockTarget.push(part);
@@ -132,10 +138,6 @@ fn writeAtomicViaQueue(root: &Path, relPath: &str, bytes: &[u8]) -> WorkResult<(
         None,
     )?;
     let scoped = ScopedFiles::openUnleasedScoped(&canonRoot, &scopeId)?;
-    if parts.len() > 1 {
-        let parentRel = parts[..parts.len() - 1].join("/");
-        scoped.mkdir(&parentRel, true)?;
-    }
     scoped.write(relPath, bytes, WriteMode::Atomic, None)?;
     Ok(())
 }
@@ -1262,8 +1264,14 @@ impl LocalWorkspaceStore {
                 return Err(docConflictError(&doc));
             }
         }
-        let scanInput = format!("{title}\n{}", input.proposedMd);
-        let flags = scanSecrets(&scanInput);
+        let mut flags: Vec<_> = scanSecrets(title)
+            .into_iter()
+            .map(|mut f| {
+                f.line = 0;
+                f
+            })
+            .collect();
+        flags.extend(scanSecrets(&input.proposedMd));
         let flagsJson = serde_json::to_string(&flags)?;
         let meta = input.meta.unwrap_or_else(|| json!({}));
         let metaJson = serde_json::to_string(&meta)?;
@@ -1371,7 +1379,14 @@ impl LocalWorkspaceStore {
             .editedMd
             .unwrap_or_else(|| proposal.proposedMd.clone());
         let finalMeta = input.editedMeta.unwrap_or_else(|| proposal.meta.clone());
-        let finalFlags = scanSecrets(&format!("{finalTitle}\n{finalMd}"));
+        let mut finalFlags: Vec<_> = scanSecrets(&finalTitle)
+            .into_iter()
+            .map(|mut f| {
+                f.line = 0;
+                f
+            })
+            .collect();
+        finalFlags.extend(scanSecrets(&finalMd));
         if hasHighSeveritySecretFlags(&finalFlags) && !input.confirmHighRiskSecrets {
             return Err(WorkError::conflictWithData(
                 "HIGH_RISK_SECRETS_CONFIRM_REQUIRED",
@@ -1942,7 +1957,21 @@ impl LocalWorkspaceStore {
     }
 
     pub fn importSurveyCsv(&self, surveyId: &str, csvText: &str) -> WorkResult<usize> {
-        let _ = self.getSurvey(surveyId)?;
+        let survey = self.getSurvey(surveyId)?;
+        let mut labelToFieldId = HashMap::new();
+        if let Some(arr) = survey.fields.as_array() {
+            for item in arr {
+                if let (Some(fid), Some(flabel)) = (
+                    item.get("id").and_then(Value::as_str),
+                    item.get("label").and_then(Value::as_str),
+                ) {
+                    let trimmed = flabel.trim();
+                    if !trimmed.is_empty() {
+                        labelToFieldId.insert(trimmed.to_owned(), fid.to_owned());
+                    }
+                }
+            }
+        }
         let rows = parseCsvRows(csvText);
         if rows.len() < 2 {
             return Err(WorkError::bad("CSV 至少需要包含表头与一行数据"));
@@ -1958,6 +1987,9 @@ impl LocalWorkspaceStore {
             }
             let mut answers = Map::new();
             let mut submittedAt = now;
+            let mut submitterIp: Option<String> = None;
+            let mut submitterIpHash: Option<String> = None;
+            let mut submitterCountry: Option<String> = None;
             for (idx, colName) in headers.iter().enumerate() {
                 let key = colName.trim();
                 if key.is_empty() {
@@ -1970,19 +2002,55 @@ impl LocalWorkspaceStore {
                     }
                     continue;
                 }
-                if matches!(
-                    key,
-                    "id" | "submitterIp" | "submitterIpHash" | "submitterCountry" | "flaggedInvalid" | "isInvalid"
-                ) {
+                if matches!(key, "submitterIp" | "ip" | "clientIp") {
+                    if !val.is_empty() {
+                        submitterIp = Some(val.to_owned());
+                    }
                     continue;
                 }
-                answers.insert(key.to_owned(), Value::String(val.to_owned()));
+                if key == "submitterIpHash" {
+                    if !val.is_empty() {
+                        submitterIpHash = Some(val.to_owned());
+                    }
+                    continue;
+                }
+                if matches!(key, "submitterCountry" | "country") {
+                    if !val.is_empty() {
+                        submitterCountry = Some(val.to_owned());
+                    }
+                    continue;
+                }
+                if matches!(key, "id" | "flaggedInvalid" | "isInvalid") {
+                    continue;
+                }
+                let mappedKey = labelToFieldId
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| key.to_owned());
+                answers.insert(mappedKey, Value::String(val.to_owned()));
+            }
+            if submitterIpHash.is_none()
+                && let Some(ref ipRaw) = submitterIp
+            {
+                let mut hasher = Sha256::new();
+                hasher.update(surveyId.as_bytes());
+                hasher.update(b":");
+                hasher.update(ipRaw.as_bytes());
+                submitterIpHash = Some(format!("{:x}", hasher.finalize()));
             }
             let id = format!("sr_{}", Uuid::new_v4().simple());
             let answersJson = serde_json::to_string(&Value::Object(answers))?;
             tx.execute(
-                "INSERT INTO surveyResponses (id, surveyId, answersJson, isInvalid, submittedAt) VALUES (?1, ?2, ?3, 0, ?4)",
-                params![&id, surveyId, &answersJson, submittedAt],
+                "INSERT INTO surveyResponses (id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, isInvalid, submittedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+                params![
+                    &id,
+                    surveyId,
+                    &answersJson,
+                    &submitterIp,
+                    &submitterIpHash,
+                    &submitterCountry,
+                    submittedAt,
+                ],
             )?;
             imported += 1;
         }
@@ -2441,6 +2509,7 @@ pub fn formatSurveyCsv(
             headerCols.push("submitterCountry".to_owned());
         }
         SurveyIpExportMode::Hash => {
+            headerCols.push("submitterIpMasked".to_owned());
             headerCols.push("submitterIpHash".to_owned());
             headerCols.push("submitterCountry".to_owned());
         }
@@ -2462,6 +2531,12 @@ pub fn formatSurveyCsv(
                 cols.push(resp.submitterCountry.clone().unwrap_or_default());
             }
             SurveyIpExportMode::Hash => {
+                let masked = resp
+                    .submitterIp
+                    .as_deref()
+                    .and_then(maskIpSubnet)
+                    .unwrap_or_default();
+                cols.push(masked);
                 cols.push(resp.submitterIpHash.clone().unwrap_or_default());
                 cols.push(resp.submitterCountry.clone().unwrap_or_default());
             }
@@ -2478,6 +2553,23 @@ pub fn formatSurveyCsv(
         out.push_str(&formatCsvRow(&cols));
     }
     out
+}
+
+fn maskIpSubnet(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.parse::<IpAddr>().ok()? {
+        IpAddr::V4(v4) => {
+            let masked = Ipv4Addr::from(u32::from(v4) & 0xffff_ff00);
+            Some(format!("{masked}/24"))
+        }
+        IpAddr::V6(v6) => {
+            let masked = Ipv6Addr::from(u128::from(v6) & 0xffff_ffff_ffff_0000_0000_0000_0000_0000);
+            Some(format!("{masked}/48"))
+        }
+    }
 }
 
 pub fn docConflictError(current: &DocumentRecord) -> WorkError {
