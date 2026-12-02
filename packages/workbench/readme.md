@@ -64,4 +64,4 @@
 ## 开关与现状
 
 - 启用/关闭开关在「设置 → 模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（服务端 `isWorkbenchAvailable()`、前端 `workbenchAvailable`）：关闭后宿主路由不再放行 `/work`、`/workbench` 与 `/workspace`（若桌面 Harness 可用，仍放行 `/harness`），不显示本包 Work 页面，在 Work 中打开工程与协作空间（Coda 的 `openInHarness` / `openInWorkspace`、对外 MCP 的 `openProject` / `openWorkspace`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档、画布与 9 个协作空间数据工具。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
-- 宿主设置里的画布快捷键、节点菜单与插件管理仍在宿主，只经公开入口取用本包。
+- 宿主「设置 → 通用 → Coda for Work」提供「显示画布」（`settings.general.workCanvasVisible`，缺省开启）与「显示协作空间」（`settings.general.workCollabVisible`，缺省开启）开关，两者至少保留一项开启；关闭其中一项前会先按离开守卫安全离开对应页面（`/workbench` 或 `/workspace`），`/work` 首页随之隐藏顶部双轨切换胶囊并直接展示剩余视图（关闭画布时同时隐藏首页素材库入口与画布专属设置项），路由与快捷打开入口同步拦截被隐藏页面。画布快捷键、节点菜单与插件管理仍在宿主，只经公开入口取用本包。

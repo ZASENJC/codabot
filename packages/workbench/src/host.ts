@@ -110,6 +110,8 @@ export type WorkbenchControl = {
 };
 
 export type WorkbenchGeneralSettings = {
+  workCanvasVisible?: boolean;
+  workCollabVisible?: boolean;
   nodeMenu: NodeMenuItem[];
   canvasCompositingEnabled: boolean;
   canvasEdgeAnimationEnabled: boolean;

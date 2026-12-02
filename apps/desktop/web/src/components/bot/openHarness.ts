@@ -3,6 +3,7 @@ import { isNavigationFailure } from "vue-router";
 import router from "@/router";
 import { toast } from "@/components/ui/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { generalSettings } from "@/stores/settings";
 import { acquireLease } from "@/lib/projectLease";
 import { harnessSession, workbenchAvailable } from "@/lib/appMode";
 import { enterMode, workspaceInBackground } from "@/lib/modeRoute";
@@ -11,6 +12,10 @@ import { enterMode, workspaceInBackground } from "@/lib/modeRoute";
 export async function openHarness(target: { directory: string; sessionFile?: string }) {
   if (!workbenchAvailable.value) {
     toast.warning("工作台已关闭或尚未下载，可在「设置 → 模块」中开启或下载");
+    return;
+  }
+  if (!generalSettings.value.workCanvasVisible) {
+    toast.warning("画布显示已关闭，可在「设置 → 通用 → Coda for Work」中开启");
     return;
   }
   const workspaceStore = useWorkspaceStore();

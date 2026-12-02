@@ -103,7 +103,7 @@ const settingsTabs: SettingsTab[] = [
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
-      ...(canUseWorkSettings ? [part("canvas", "工作台", () => import("./panels/general/index.vue"))] : []),
+      ...(canUseWorkSettings ? [part("canvas", "Coda for Work", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),
     ],
   },

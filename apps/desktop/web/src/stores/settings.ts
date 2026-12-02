@@ -95,7 +95,14 @@ export const generalSettings = computed(() => {
     const binding = typeof value === "string" ? normalizeShortcut(value) : undefined;
     return binding !== undefined && isShortcutAllowed(field, binding) ? [[field.id, binding] as const] : [];
   }));
+  const rawCanvasVisible = general.workCanvasVisible !== false;
+  const rawCollabVisible = general.workCollabVisible !== false;
+  // 至少保留画布或协作空间中的一项显示；若异常配置把两项都置为 false，自动兜底保留画布显示。
+  const workCanvasVisible = rawCanvasVisible || !rawCollabVisible;
+  const workCollabVisible = rawCollabVisible;
   return {
+    workCanvasVisible,
+    workCollabVisible,
     nodeMenu: normalizeNodeMenu(general.nodeMenu),
     canvasCompositingEnabled: general.canvasCompositingEnabled === true,
     canvasEdgeAnimationEnabled: general.canvasEdgeAnimationEnabled !== false,

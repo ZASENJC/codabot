@@ -136,8 +136,8 @@ const moduleActions: Record<ManagedModuleId, {
 function moduleDescription(id: ProductModuleId) {
   if (id === "work") {
     return workbenchInstalled.value
-      ? "Work 首页、画布、文件面板与素材库。关闭后界面隐藏 Work 入口，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
-      : "Work 首页、画布、文件面板与素材库，下载后使用；未下载时界面不展示 Work。";
+      ? "Work 首页、画布工作台、文件面板、协作空间与素材库。关闭后界面隐藏 Work 入口，Coda 仍可在后台操作工作台；删除后 Coda 也不再操作。工程与会话保留。"
+      : "Work 首页、画布工作台、文件面板、协作空间与素材库，下载后使用；未下载时界面不展示 Work。";
   }
   if (id === "harness") {
     if (!harnessInstalled.value) return "面向开发者的编程 Agent（/harness），下载后使用；未下载时界面不展示 Harness。";
