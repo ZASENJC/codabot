@@ -56,6 +56,7 @@
         "@coda/node-text": "workspace:*",
         "@coda/node-video": "workspace:*",
         "@coda/nodes-scaffold": "workspace:*",
+        "@coda/science": "workspace:*",
         "@coda/tool-ask-user": "workspace:*",
         "@coda/tool-browser": "workspace:*",
         "@coda/tool-canvas": "workspace:*",

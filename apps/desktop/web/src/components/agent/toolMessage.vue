@@ -39,11 +39,12 @@ import { computed, defineAsyncComponent, onErrorCaptured, ref, shallowRef, watch
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { toolMediaMarkdown } from "@coda/contracts/agent/toolCalls";
-import { botTools, harnessTools, hostTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
+import { botTools, harnessTools, hostTools, readToolTodoPlan, scienceTools, type TodoPlanPayload } from "@coda/bot";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import harnessTaskCard from "@/components/bot/harnessTaskCard.vue";
+import scienceTaskCard from "@/components/bot/scienceTaskCard.vue";
 import botToolLine from "@/components/bot/botToolLine.vue";
 import permissionCard from "@/components/bot/permissionCard.vue";
 import modelChoiceCard from "@/components/bot/modelChoiceCard.vue";
@@ -52,9 +53,12 @@ import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { useAgentScope } from "./scope";
 import { ensureElementPlus } from "@/lib/elementPlus";
 
-// bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
+// bot 之间的协作与原生宿主/科研工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
-const hostLineTools = new Set<string>(Object.values(hostTools));
+const hostLineTools = new Set<string>([
+  ...Object.values(hostTools),
+  ...Object.values(scienceTools).filter(name => name !== scienceTools.openInScience),
+]);
 const questionCard = defineAsyncComponent(async () => {
   await ensureElementPlus();
   return import("@coda/tool-ask-user/questionCard");
@@ -87,6 +91,7 @@ watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(
   const hasPluginQuestion = Boolean(resultTool.value.question && !resultTool.value.question.botChoice);
   if (isMobile) { renderer.value = hasPluginQuestion ? questionCard : botToolLine; return; }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
+  if (name === scienceTools.openInScience) { renderer.value = scienceTaskCard; return; }
   if (botLineTools.has(name) || (scope.kind === "bot" && hostLineTools.has(name))) { renderer.value = botToolLine; return; }
   if (scope.kind === "bot" && !hasPluginQuestion) renderer.value = botToolLine;
   try {

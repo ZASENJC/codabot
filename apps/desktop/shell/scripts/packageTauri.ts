@@ -29,6 +29,7 @@ const env: NodeJS.ProcessEnv = {
   CARGO_TARGET_DIR: target,
   CODA_WEB_WORKBENCH: profile.workbenchMode,
   CODA_WEB_HARNESS: profile.harnessMode,
+  CODA_WEB_SCIENCE: profile.scienceMode,
 };
 async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } | undefined> {
   const output = await $`security find-identity -v -p codesigning`.nothrow().text();

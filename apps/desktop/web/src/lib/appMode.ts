@@ -12,6 +12,7 @@ import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
 import { appProduct, isStandaloneApp } from "@/lib/appProduct";
 import { harnessBundleInstalled, harnessDisabled, harnessDownloadable } from "@/lib/harnessState";
+import { scienceBundleInstalled, scienceDisabled, scienceDownloadable } from "@/lib/scienceState";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { settings } from "@/stores/settings";
 
@@ -73,10 +74,12 @@ export const harnessInstalled = computed(() =>
 export const harnessEnabled = computed(() => isStandaloneApp ? appProduct === "harness" : isModuleEnabled("harness"));
 export const harnessAvailable = computed(() => harnessEnabled.value && harnessInstalled.value);
 
-// Science 在有模块包之前始终为不可用，不展示一级入口与设置条目。
-export const scienceInstalled = computed(() => false);
+// Coda for Science 仅在桌面且非 Web / 非移动端可用；桌面正式构建须已下载与本版本一致的 Science 包。
+export const scienceInstalled = computed(() =>
+  !isMobile && !isWeb && !scienceDisabled && hostCapabilities.agent && (!scienceDownloadable || scienceBundleInstalled.value),
+);
 export const scienceEnabled = computed(() => isStandaloneApp ? appProduct === "science" : isModuleEnabled("science"));
-export const scienceAvailable = computed(() => false);
+export const scienceAvailable = computed(() => scienceEnabled.value && scienceInstalled.value);
 
 export function isModuleInstalled(id: ProductModuleId): boolean {
   if (id === "work") return workbenchInstalled.value;
@@ -113,6 +116,10 @@ export const lastModule = ref<ProductModuleId | undefined>(appMode.value !== "bo
 export const workRoute = shallowRef<RouteLocationNormalizedLoaded>();
 // Harness 一侧最后停留的页面：切回 Harness 时优先回到这里，默认 /harness。
 export const harnessRoute = shallowRef<RouteLocationNormalizedLoaded>();
+// Science 一侧最后停留的页面：切回 Science 时优先回到这里，默认 /science。
+export const scienceRoute = shallowRef<RouteLocationNormalizedLoaded>();
 
 // bot 请求在工作台内置 Agent 中打开的会话；对应工程的 Agent 面板取走后清空。
 export const harnessSession = shallowRef<{ directory: string; file: string }>();
+// bot 或对外 MCP 请求在 Coda for Science 中直接打开的论文工作区目录；Science 页面取走后清空。
+export const pendingScienceDirectory = ref<string | undefined>();

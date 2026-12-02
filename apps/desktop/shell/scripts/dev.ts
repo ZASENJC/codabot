@@ -14,11 +14,13 @@ await Promise.all([mkdir(resolve(data, "devHome"), { recursive: true }), mkdir(b
 const profile = desktopConfig.app;
 const workbenchMode = profile.product === "bot" ? "bundled" : profile.workbenchMode;
 const harnessMode = profile.product === "bot" ? "bundled" : profile.harnessMode;
+const scienceMode = profile.product === "bot" ? "bundled" : profile.scienceMode;
 const viteEnv: NodeJS.ProcessEnv = {
   ...process.env,
   ...productEnv(profile),
   CODA_WEB_WORKBENCH: workbenchMode,
   CODA_WEB_HARNESS: harnessMode,
+  CODA_WEB_SCIENCE: scienceMode,
 };
 Object.assign(process.env, viteEnv);
 const vite = process.env.CODA_DEV_NO_VITE === "1" ? undefined : await startDesktopVite();
@@ -33,6 +35,7 @@ const env: NodeJS.ProcessEnv = {
   CODA_DESKTOP_WORKBENCH_ORIGIN: process.env.CODA_DESKTOP_WORKBENCH_ORIGIN ?? "https://web.codabot.app",
   CODA_WEB_WORKBENCH: workbenchMode,
   CODA_WEB_HARNESS: harnessMode,
+  CODA_WEB_SCIENCE: scienceMode,
   appVersion,
   NODE_ENV: "dev",
   ...(vite ? { CODA_DEV_VITE_PORT: String(vite.port) } : {}),

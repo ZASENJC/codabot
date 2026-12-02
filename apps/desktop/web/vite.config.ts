@@ -8,10 +8,10 @@ import { i18nPlugin } from "@coda/i18n/vite";
 
 const serverOrigin = `http://127.0.0.1:${process.env.CODA_SERVER_PORT || 3000}`;
 
-// web 模式构建线上 Web 前端：宿主在构建时固定，产物与桌面前端分开存放，绝不包含 Coda for Work 与 Coda Harness。
+// web 模式构建线上 Web 前端：宿主在构建时固定，产物与桌面前端分开存放，绝不包含 Coda for Work、Coda Harness 与 Coda for Science。
 export default defineConfig(({ mode }) => {
-  // 桌面客户端构建（shell 构建脚本设置 CODA_WEB_WORKBENCH=installed、CODA_WEB_HARNESS=installed）不打包工作台与 Harness：
-  // 各自源码入口换成按需加载本机安装包；线上 Web 不打包也不提供工作台与 Harness；独立 App 按 CODA_APP_PRODUCT 只内嵌自身前端。
+  // 桌面客户端构建（shell 构建脚本设置 CODA_WEB_WORKBENCH=installed、CODA_WEB_HARNESS=installed、CODA_WEB_SCIENCE=installed）
+  // 不打包工作台、Harness 与 Science：各自源码入口换成按需加载本机安装包；线上 Web 均不打包也不提供；独立 App 按 CODA_APP_PRODUCT 只内嵌自身前端。
   const isWebBuild = mode === "web";
   const rawProduct = process.env.CODA_APP_PRODUCT?.trim();
   const appProduct = isWebBuild ? "bot"
@@ -29,10 +29,18 @@ export default defineConfig(({ mode }) => {
     : process.env.CODA_WEB_HARNESS === "bundled" ? "bundled"
     : appProduct === "work" || appProduct === "science" ? "disabled"
     : "bundled";
+  const scienceMode = isWebBuild ? "disabled"
+    : process.env.CODA_WEB_SCIENCE === "disabled" ? "disabled"
+    : process.env.CODA_WEB_SCIENCE === "installed" ? "installed"
+    : process.env.CODA_WEB_SCIENCE === "bundled" ? "bundled"
+    : appProduct === "work" || appProduct === "harness" ? "disabled"
+    : "bundled";
   const installedWorkbench = workbenchMode === "installed";
   const disabledWorkbench = workbenchMode === "disabled";
   const installedHarness = harnessMode === "installed";
   const disabledHarness = harnessMode === "disabled";
+  const installedScience = scienceMode === "installed";
+  const disabledScience = scienceMode === "disabled";
   return {
     css: { postcss: postcssConfig },
     define: {
@@ -41,6 +49,7 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.VITE_CODA_PRODUCT": JSON.stringify(appProduct),
       "import.meta.env.VITE_CODA_WORKBENCH": JSON.stringify(workbenchMode),
       "import.meta.env.VITE_CODA_HARNESS": JSON.stringify(harnessMode),
+      "import.meta.env.VITE_CODA_SCIENCE": JSON.stringify(scienceMode),
     },
     server: {
       // 独立前端可代理指定后台，嵌入式开发请求始终由 Rust 网关接收。
@@ -71,6 +80,11 @@ export default defineConfig(({ mode }) => {
           : installedHarness
           ? [{ find: /^@\/lib\/harnessSource$/, replacement: fileURLToPath(new URL("./src/lib/harnessInstalled.ts", import.meta.url)) }]
           : []),
+        ...(disabledScience
+          ? [{ find: /^@\/lib\/scienceSource$/, replacement: fileURLToPath(new URL("./src/lib/scienceUnavailable.ts", import.meta.url)) }]
+          : installedScience
+          ? [{ find: /^@\/lib\/scienceSource$/, replacement: fileURLToPath(new URL("./src/lib/scienceInstalled.ts", import.meta.url)) }]
+          : []),
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
         { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },
       ],
@@ -85,7 +99,7 @@ export default defineConfig(({ mode }) => {
       components({
         globsExclude: ["src/components/settings/panels/**/*Dialog.vue"],
         // 省略模块包或 web 构建时少用几个组件，不改写声明文件，避免每次构建都弄脏工作树。
-        dts: isWebBuild || installedWorkbench || disabledWorkbench || installedHarness || disabledHarness ? false : "src/types/components.d.ts",
+        dts: isWebBuild || installedWorkbench || disabledWorkbench || installedHarness || disabledHarness || installedScience || disabledScience ? false : "src/types/components.d.ts",
         resolvers: [
           (name) => {
             if (name.startsWith("Icon")) return { name, from: "@tabler/icons-vue" };

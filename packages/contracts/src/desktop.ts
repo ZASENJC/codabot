@@ -64,7 +64,13 @@ export const harnessFileNames = ["harness.js", "harness.css"] as const;
 export type harnessFileName = typeof harnessFileNames[number];
 export const harnessFileLimits: Record<harnessFileName, number> = { "harness.js": 32 * 1024 * 1024, "harness.css": 8 * 1024 * 1024 };
 
-export type moduleReleasePayload<Kind extends string = "workbench" | "harness", FileName extends string = string> = {
+// scienceHostVersion 是 Coda for Science 宿主注入接口（packages/science/src/host.ts 的 ScienceHost）的版本，接口变化时加一。
+export const scienceHostVersion = 1;
+export const scienceFileNames = ["science.js", "science.css"] as const;
+export type scienceFileName = typeof scienceFileNames[number];
+export const scienceFileLimits: Record<scienceFileName, number> = { "science.js": 32 * 1024 * 1024, "science.css": 8 * 1024 * 1024 };
+
+export type moduleReleasePayload<Kind extends string = "workbench" | "harness" | "science", FileName extends string = string> = {
   kind: Kind;
   version: string;
   hostVersion: number;
@@ -72,6 +78,7 @@ export type moduleReleasePayload<Kind extends string = "workbench" | "harness", 
 };
 export type workbenchReleasePayload = moduleReleasePayload<"workbench", workbenchFileName>;
 export type harnessReleasePayload = moduleReleasePayload<"harness", harnessFileName>;
+export type scienceReleasePayload = moduleReleasePayload<"science", scienceFileName>;
 
 function parseModuleReleasePayload<Kind extends string, FileName extends string>(
   text: string,
@@ -101,6 +108,10 @@ export function parseWorkbenchReleasePayload(text: string): workbenchReleasePayl
 
 export function parseHarnessReleasePayload(text: string): harnessReleasePayload {
   return parseModuleReleasePayload(text, "harness", harnessFileNames, harnessFileLimits, "Harness");
+}
+
+export function parseScienceReleasePayload(text: string): scienceReleasePayload {
+  return parseModuleReleasePayload(text, "science", scienceFileNames, scienceFileLimits, "Science");
 }
 
 export type updateSnapshot = {

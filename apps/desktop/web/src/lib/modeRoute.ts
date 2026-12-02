@@ -3,9 +3,10 @@ import { isNavigationFailure, loadRouteLocation } from "vue-router";
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { appProduct } from "@/lib/appProduct";
-import { harnessAvailable, harnessRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
+import { harnessAvailable, harnessRoute, scienceAvailable, scienceRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { saveSettings } from "@/stores/settings";
 import { deleteHarness } from "@/lib/harnessState";
+import { deleteScience } from "@/lib/scienceState";
 import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
 import { hostCapabilities } from "@/lib/host";
 import { currentWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
@@ -14,12 +15,14 @@ import { useWorkspaceStore } from "@/stores/workspace";
 
 export const onCoda = computed(() => router.currentRoute.value.path === "/coda");
 export const onHarness = computed(() => router.currentRoute.value.path === "/harness");
+export const onScience = computed(() => router.currentRoute.value.path === "/science");
 // 在 Coda 或 Harness 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
 export const workspaceInBackground = computed(() => (onCoda.value || onHarness.value) && hostCapabilities.agent && workRoute.value?.path === "/workspace");
-// 自动更新检查：Coda Bot 需回到 /coda 且无后台工作台；独立 Work App 需在 /home 且无后台工作台；独立 Harness App 在 /harness 即可。
+// 自动更新检查：Coda Bot 需回到 /coda 且无后台工作台；独立 Work App 需在 /home 且无后台工作台；独立 Harness / Science App 在自身主路由即可。
 export const canAutoUpdateLeave = computed(() => {
   if (appProduct === "work") return router.currentRoute.value.path === "/home" && !workspaceInBackground.value;
   if (appProduct === "harness") return router.currentRoute.value.path === "/harness";
+  if (appProduct === "science") return router.currentRoute.value.path === "/science";
   return onCoda.value && !workspaceInBackground.value;
 });
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。
@@ -27,20 +30,22 @@ const codaProject = ref<string>();
 router.afterEach((to, _from, failure) => {
   if (!failure && to.path === "/workspace") codaProject.value = undefined;
 });
-// 从 Coda 或 Harness 直接去 Work 的其他页面（如 /home）时后台工作区随之关闭：先保存并释放占用；保存失败时回到工作区，由它的离开守卫处理。
+// 从 Coda 或 Harness 直接去 Work 的其他页面（如 /home）或切到 Science 时，后台工作区随之关闭：先保存并释放占用；保存失败时回到工作区，由它的离开守卫处理。
 router.beforeEach(async (to, from) => {
   const inBackgroundOrigin = from.path === "/coda" || from.path === "/harness";
   const keepsBackground = to.path === "/workspace" || to.path === "/coda" || to.path === "/harness";
   if (!inBackgroundOrigin || !hostCapabilities.agent || workRoute.value?.path !== "/workspace" || keepsBackground) return;
   try { await currentWorkspaceControl()?.flushSave(); } catch { return "/workspace"; }
   await releaseLease();
+  if (to.path !== "/home") leaveWorkspace();
 });
 
-// 切换一级入口：去 Coda，回到 Work 最后停留的页面，或进入 Harness 页面。
+// 切换一级入口：去 Coda，回到 Work 最后停留的页面，或进入 Harness / Science 页面。
 export function enterMode(mode: AppMode) {
   if (mode === "bot") return router.push("/coda");
   if (mode === "work") return router.push(workRoute.value?.fullPath ?? "/home");
   if (mode === "harness") return router.push(harnessRoute.value?.fullPath ?? "/harness");
+  if (mode === "science") return router.push(scienceRoute.value?.fullPath ?? "/science");
   return router.push("/coda");
 }
 
@@ -77,6 +82,30 @@ export async function leaveHarness() {
   return true;
 }
 
+let scienceLeaveGuard: (() => Promise<boolean>) | null = null;
+export function registerScienceLeaveGuard(guard: (() => Promise<boolean>) | null) {
+  scienceLeaveGuard = guard;
+}
+
+// 关闭或删除 Science 前离开 /science 回到 Coda（由 scienceApp.vue 的离开守卫确认停流、保存并释放占用）；导航被取消时返回 false。
+export async function leaveScience() {
+  if (appProduct === "science") {
+    return scienceLeaveGuard ? await scienceLeaveGuard() : true;
+  }
+  if (router.currentRoute.value.path === "/") {
+    scienceRoute.value = undefined;
+    return true;
+  }
+  if (onScience.value) {
+    if (isNavigationFailure(await router.push("/coda"))) return false;
+    scienceRoute.value = undefined;
+    return true;
+  }
+  if (scienceLeaveGuard && !(await scienceLeaveGuard())) return false;
+  scienceRoute.value = undefined;
+  return true;
+}
+
 // 设置里的 Work 开关。关闭时先离开 Work，离开成功后才保存；保存失败原样抛出。
 export async function setWorkbenchEnabled(enabled: boolean) {
   if (!enabled && !await leaveWork()) return false;
@@ -99,6 +128,17 @@ export async function setHarnessEnabled(enabled: boolean) {
   return true;
 }
 
+// 设置里的 Science 开关。关闭时先按离开守卫退出 /science 回到 Coda，离开成功后才保存；保存失败原样抛出。
+export async function setScienceEnabled(enabled: boolean) {
+  if (!enabled && !await leaveScience()) return false;
+  await saveSettings(current => {
+    const raw = current.science;
+    const science = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    return { science: { ...science, enabled } };
+  });
+  return true;
+}
+
 // Work 界面不可用（关闭或删除）后从前台工作台回到 Coda 或 Harness 时不留在后台：离开守卫已保存并释放占用，这里关掉它。
 // Coda 自己在后台打开的工作台不经过这里，照常留在后台。
 router.afterEach((to, from, failure) => {
@@ -116,6 +156,10 @@ watch(harnessAvailable, enabled => {
   if (!enabled) void leaveHarness().catch(error => toast.error(error instanceof Error ? `Harness 未能关闭：${error.message}` : "Harness 未能关闭，请重试"));
 });
 
+watch(scienceAvailable, enabled => {
+  if (!enabled) void leaveScience().catch(error => toast.error(error instanceof Error ? `Science 未能关闭：${error.message}` : "Science 未能关闭，请重试"));
+});
+
 // 删除本机下载的工作台：与关闭相同，先离开 Work，离开成功后才删除；删除失败原样抛出。
 export async function removeWorkbench() {
   if (!await leaveWork()) return false;
@@ -127,6 +171,13 @@ export async function removeWorkbench() {
 export async function removeHarness() {
   if (!await leaveHarness()) return false;
   await deleteHarness();
+  return true;
+}
+
+// 删除本机下载的 Science：与关闭相同，先按离开守卫退出 /science 回到 Coda，离开成功后才删除；删除失败原样抛出。
+export async function removeScience() {
+  if (!await leaveScience()) return false;
+  await deleteScience();
   return true;
 }
 

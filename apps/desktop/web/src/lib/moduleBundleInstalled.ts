@@ -20,12 +20,13 @@ function attach(element: HTMLLinkElement | HTMLScriptElement, errorMessage: stri
 export async function loadInstalledModuleBundle<T>(options: {
   cssHref: string;
   jsHref: string;
-  globalKey: "codaWorkbench" | "codaHarness";
+  globalKey: "codaWorkbench" | "codaHarness" | "codaScience";
   errorMessage: string;
   validate(mod: T | undefined): boolean;
 }): Promise<T> {
   const { elementPlus, ElFocusTrap } = await ensureElementPlus();
-  Object.assign(window, { codaWorkbenchHost: { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons } });
+  const sharedHost = { vue, vueRouter, elementPlus, elementPlusFocusTrap: { ElFocusTrap }, axios, i18n, modelIcons };
+  Object.assign(window, { codaWorkbenchHost: sharedHost, codaScienceHost: sharedHost });
   const style = Object.assign(document.createElement("link"), { rel: "stylesheet", href: options.cssHref });
   const script = Object.assign(document.createElement("script"), { src: options.jsHref });
   try {

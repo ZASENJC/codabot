@@ -54,14 +54,16 @@ import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
 import { toast } from "@/components/ui/toast";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
-import { harnessEnabled, harnessInstalled, workbenchEnabled } from "@/lib/appMode";
+import { harnessEnabled, harnessInstalled, scienceEnabled, scienceInstalled, workbenchEnabled } from "@/lib/appMode";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { downloadHarness, harnessDisabled, harnessDownloadable, harnessState, refreshHarnessState } from "@/lib/harnessState";
-import { removeHarness, removeWorkbench, setHarnessEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
+import type { ModuleBundleState } from "@/lib/moduleBundleState";
+import { removeHarness, removeScience, removeWorkbench, setHarnessEnabled, setScienceEnabled, setWorkbenchEnabled } from "@/lib/modeRoute";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
+import { downloadScience, refreshScienceState, scienceDisabled, scienceDownloadable, scienceState } from "@/lib/scienceState";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
 
-type ManagedModuleId = "work" | "harness";
+type ManagedModuleId = "work" | "harness" | "science";
 type ModuleEntry = {
   id: ManagedModuleId;
   displayName: string;
@@ -79,8 +81,8 @@ type ModuleEntry = {
 
 const props = defineProps<{ visible: boolean }>();
 
-const switching = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false });
-const removing = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false });
+const switching = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false });
+const removing = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false });
 
 const moduleActions: Record<ManagedModuleId, {
   download(): Promise<unknown>;
@@ -114,6 +116,20 @@ const moduleActions: Record<ManagedModuleId, {
     },
     errorPrefix: "Harness",
   },
+  science: {
+    download: downloadScience,
+    setEnabled: setScienceEnabled,
+    remove: removeScience,
+    disablePrompt: {
+      title: "关闭 Coda for Science",
+      message: "关闭后 Science 入口与论文工作区页面都会隐藏；Coda Bot 中的科研检索与已设置的每日文献早报仍可运行。本地论文目录与设置保留，可随时在这里重新开启。",
+    },
+    removePrompt: {
+      title: "删除 Coda for Science",
+      message: "删除后 Science 入口、论文工作区界面与 Coda Bot 中的科研工具组都会停用；本地论文文件夹、文献、笔记与绘图留痕均保留，可随时在这里重新下载。",
+    },
+    errorPrefix: "Science",
+  },
 };
 
 function moduleDescription(id: ProductModuleId) {
@@ -128,29 +144,47 @@ function moduleDescription(id: ProductModuleId) {
       ? "面向开发者的编程 Agent（/harness）。关闭后界面隐藏 Harness 入口与工作区顶部的 Harness 切换，工程与会话保留；删除后可随时重新下载。"
       : "面向开发者的编程 Agent（/harness）已随应用提供。关闭后界面隐藏 Harness 入口与工作区顶部的 Harness 切换，工程与会话保留。";
   }
+  if (id === "science") {
+    if (!scienceInstalled.value) return "面向科研工作者的强对话与论文独立工作区（/science），下载后使用；未下载时界面不展示 Science 与科研工具组。";
+    return scienceDownloadable
+      ? "面向科研工作者的异构多模型圆桌、本地文献知识库与科研绘图留痕（/science）。关闭后隐藏界面但保留文献推送，删除后停用科研工具组；本地论文目录保留，可随时重新下载。"
+      : "面向科研工作者的异构多模型圆桌、本地文献知识库与科研绘图留痕（/science）已随应用提供。关闭后隐藏界面入口，论文工作区与文献推送保留。";
+  }
   return "";
 }
+
+const moduleStatusReaders: Record<ManagedModuleId, () => {
+  state: ModuleBundleState | undefined;
+  installed: boolean;
+  downloadable: boolean;
+  enabled: boolean;
+}> = {
+  work: () => ({ state: workbenchState.value, installed: workbenchInstalled.value, downloadable: workbenchDownloadable, enabled: workbenchEnabled.value }),
+  harness: () => ({ state: harnessState.value, installed: harnessInstalled.value, downloadable: harnessDownloadable, enabled: harnessEnabled.value }),
+  science: () => ({ state: scienceState.value, installed: scienceInstalled.value, downloadable: scienceDownloadable, enabled: scienceEnabled.value }),
+};
 
 const moduleEntries = computed<ModuleEntry[]>(() => productModuleList
   .filter((item): item is typeof item & { id: ManagedModuleId } => {
     if (item.id === "work") return true;
     if (item.id === "harness") return !isMobile && !isWeb && !harnessDisabled && hostCapabilities.agent;
+    if (item.id === "science") return !isMobile && !isWeb && !scienceDisabled && hostCapabilities.agent;
     return false;
   })
   .map(item => {
     const id = item.id;
-    const state = id === "work" ? workbenchState.value : harnessState.value;
-    const downloading = Boolean(state?.downloading);
+    const status = moduleStatusReaders[id]();
+    const downloading = Boolean(status.state?.downloading);
     return {
       id,
       displayName: item.displayName,
       description: moduleDescription(id),
-      installed: id === "work" ? workbenchInstalled.value : harnessInstalled.value,
-      downloadable: id === "work" ? workbenchDownloadable : harnessDownloadable,
-      enabled: id === "work" ? workbenchEnabled.value : harnessEnabled.value,
-      version: state?.version,
+      installed: status.installed,
+      downloadable: status.downloadable,
+      enabled: status.enabled,
+      version: status.state?.version,
       downloading,
-      error: state?.error,
+      error: status.state?.error,
       switching: switching[id],
       removing: removing[id],
       busy: switching[id] || removing[id] || downloading,
@@ -172,6 +206,9 @@ watch(() => workbenchState.value?.downloading, (downloading, previous) => {
 });
 watch(() => harnessState.value?.downloading, (downloading, previous) => {
   if (previous && !downloading && harnessInstalled.value) toast.success("Coda Harness 已下载");
+});
+watch(() => scienceState.value?.downloading, (downloading, previous) => {
+  if (previous && !downloading && scienceInstalled.value) toast.success("Coda for Science 已下载");
 });
 
 async function removeInstalledModule(entry: ModuleEntry) {
@@ -214,6 +251,7 @@ watch(() => props.visible, visible => {
   if (!visible || isRemoteConnection) return;
   void refreshWorkbenchState().catch(() => {});
   void refreshHarnessState().catch(() => {});
+  void refreshScienceState().catch(() => {});
 }, { immediate: true });
 </script>
 
