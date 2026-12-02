@@ -1,6 +1,8 @@
 # 工具插件脚手架
 
-`packages/toolScaffold` 提供 v2 工具插件的构建入口、共享类型与浏览器组件加载器，`packages/tools/<name>` 保存各内置工具包。完整的清单契约、C1 宿主能力门禁、沙箱配额与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+`packages/toolScaffold` 提供 v2 工具插件（`ToolPluginV2`）的类型声明、过渡期构建入口与自定义插件浏览器组件回退加载器（`@coda/tools-scaffold/client`）。
+
+> **职责与迁移边界（2026-12-02 R0 定稿）**：客户端**内置工具**统一迁入 `crates/codaRuntime` 原生 Rust 实现、专属 `.vue` 卡片与配置面板迁入 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（**严禁再在 `packages/tools/*` 新建 TS 内置工具包**；既有 15 个内置包按 [`docs/nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入后退役）。本包后续专用于自定义/第三方 v2 工具插件类型与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 每个工具包包含：
 

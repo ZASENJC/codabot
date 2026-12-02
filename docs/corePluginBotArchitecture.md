@@ -1,6 +1,6 @@
 # 新版本内核、插件与 Bot 架构关系图
 
-最初依据 2026-11-08 的源码整理，2026-12-02 按 `refactor/rust-tauri` 更新代码位置：桌面的回合、工具注册、审查与对外 MCP 已全部由 Rust `crates/codaRuntime` 承担（N1–N5-B），`apps/desktop/server` 的 Bun 实现只为 Android 保留。图示的逻辑关系两侧一致，代码位置以各表为准；图示不代表已安装客户端或线上部署版本。
+最初依据 2026-11-08 的源码整理，2026-12-02 按单 Rust 宿主主线与 R0 立项同步更新：桌面与 Android 客户端均已切换为进程内单 Rust 宿主（`crates/codaRuntime`，旧 `apps/desktop/server` 已移除）；客户端内置工具统一收敛至 `crates/codaRuntime` 原生实现（专属 `.vue` 视图在 `apps/desktop/web` 按需懒加载，既有 `packages/tools/*` 按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 迁完退役），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
 
 Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。产品层面的划分（Coda Bot、Coda Harness、Coda for Work、Coda for Science，以及共用内核 codacli）见 [产品系列与模块架构](./productFamily.md)；本文只描述内核与插件的关系。“共享 Agent 内核”是自研内核 codacli（N0a 起取代 pi），桌面经 `crates/codaKernel` 进程内链接。
 
@@ -31,13 +31,13 @@ flowchart TB
   class tools,nodes,teams plugin
 ```
 
-| 层级 | 负责什么 | 桌面（Rust） | Android（Bun） |
+| 层级 | 负责什么 | 桌面（Rust） | Android（Rust 手机本机 / 连接电脑） |
 | --- | --- | --- | --- |
-| Bot 核心 | 人设、提示词、发送者权限与工具审查规则 | `packages/bot`，构建期内嵌进 `crates/codaPluginHost`，由 `crates/codaRuntime/src/policy` 在 QuickJS 中执行 | `packages/bot` |
-| Bot 宿主 | 登记、独立目录、协作、定时任务；把身份与工具装配为 profile | `crates/codaRuntime` 的 `profile.rs`、`routes/bot/`（`BotRegistryStore`、`BotScheduler`）、`registry/collab/` | `apps/desktop/server/src/utils/bot` |
-| 共享执行内核 | 运行模型循环，维护会话、上下文、取消和流式输出 | codacli（`crates/codaKernel`）+ `crates/codaRuntime` 的 `turn`、`driver`、`history`、`context` | `apps/desktop/server/src/agent` |
-| 工具装配 | 加载已启用插件，注入宿主 context；Bot 再应用绑定与审查 | `crates/codaRuntime` 的 `registry/tools.rs`、`tools.rs`、`desktop/catalog/`、`plugins/`（`PluginRuntime`） | `createAgentTools` → `createBotProfile` |
-| 扩展能力 | 工具、节点、团队各自实现具体业务 | `packages/tools`、`packages/nodes`、`packages/teams` | 同左 |
+| Bot 核心 | 人设、提示词、发送者权限与工具审查规则 | `packages/bot`，构建期内嵌进 `crates/codaPluginHost`，由 `crates/codaRuntime/src/policy` 在 QuickJS 中执行 | 同左（连接电脑时走桌面宿主） |
+| Bot 宿主 | 登记、独立目录、协作、定时任务；把身份与工具装配为 profile | `crates/codaRuntime` 的 `profile.rs`、`routes/bot/`（`BotRegistryStore`、`BotScheduler`）、`registry/collab/` | 未连电脑运行 `crates/codaRuntime/src/mobile/`（`Platform::Phone` 纯聊天，不含群聊协作） |
+| 共享执行内核 | 运行模型循环，维护会话、上下文、取消和流式输出 | codacli（`crates/codaKernel`）+ `crates/codaRuntime` 的 `turn`、`driver`、`history`、`context` | 同左（`mobile` 回环网关驱动） |
+| 工具装配 | 汇聚原生内置工具与自定义 v2 插件，Bot 再应用绑定与审查 | `crates/codaRuntime` 的 `registry/tools.rs`、`builtinTools`（R3 全量迁入）与 `plugins/`（`PluginRuntime` 自定义 v2） | 手机本机工具目录为空；连接电脑时代理至桌面 |
+| 扩展能力 | 内置原生工具、自定义工具插件、画布节点、团队各自实现业务 | `codaRuntime::builtinTools`（及 R3 前遗留 `packages/tools`）、`data/toolsV2`、`packages/nodes`、`packages/teams` | 手机本机不加载插件 |
 
 `packages/bot` 不访问磁盘或网络，模型循环由宿主中的共享运行时执行。本仓库没有独立的 `packages/kernel`，内核能力在 NoHumanCode 仓库实现。文档编辑器与预览器属于前端扩展，由 Work 页面加载，详见下方插件接入表。
 
@@ -60,28 +60,29 @@ SSO 独立负责登录、OIDC 与账号管理，为在线模型访问签发令�
 
 ```mermaid
 flowchart LR
-  external["外部 Agent / DSH"] --> server["本机 MCP 服务"]
-  server --> adapter["NativeMcpSource<br/>（Android：getMcpTools）"]
-  adapter --> shared["共享工具插件实现"]
+  external["外部 Agent / MCP 客户端"] --> server["本机 MCP 服务"]
+  server --> adapter["NativeMcpSource"]
+  adapter --> shared["共享工具注册（ToolCatalog）"]
 
   work["Coda / Work Agent"] --> client["MCP 客户端"]
   client --> remote["外部 MCP 服务"]
 ```
 
-对外 MCP 与 Coda/Work 回合共用同一份工具注册，走自己的凭证与工作区校验：桌面由 `crates/codaRuntime/src/mcpServer`（`McpHost`，含 `/mcp`、独立监听与 stdio）经 `registry/mcpSource.rs` 的 `NativeMcpSource` 包装 `registry/tools.rs`；Android 仍由 `createAgentTools` 与 `getMcpTools` 提供。外部 MCP 客户端在桌面是 `mcpClient`（`McpClients`）。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
+对外 MCP 与 Coda/Work 回合共用同一份工具注册，走自己的凭证与工作区校验：桌面由 `crates/codaRuntime/src/mcpServer`（`McpHost`，含 `/mcp`、独立监听与 stdio）经 `registry/mcpSource.rs` 的 `NativeMcpSource` 包装 `registry/tools.rs`（Android 手机本机工具目录为空，`/mcp*` 返回 403）。外部 MCP 客户端在桌面是 `mcpClient`（`McpClients`）。Coda 与 Work 均可加载外部 MCP，服务可单独关闭 Coda 可用；Coda 调用继续经过工具审查。Bot、Work 和 MCP 的可用工具受各自上下文限制。
 
 
 ## 插件怎样接入
 
 | 类型 | 定义与构建 | 运行时接法 | 与 Bot 的关系 |
 | --- | --- | --- | --- |
-| 工具插件 | `packages/tools` + `toolScaffold`；v2 产物在 `build/toolsV2/`（桌面），v1 产物 `.tool.js` 只供 Android | `createTools` 返回工具定义，宿主统一注册；桌面 v2 在 `crates/codaPluginHost` 的 QuickJS 中运行，I/O 只经 `@coda/host` | Bot 按绑定过滤，并包装发送者权限与调用审查；未绑定时默认可用全部已启用插件 |
+| 内置工具（原生） | `crates/codaRuntime/src/builtinTools/` + `apps/desktop/web/src/components/builtinTools/`（既有 `packages/tools/*` 按 R1–R3 迁入退役） | 原生注册至 `ToolCatalog`，专属 `.vue` 卡片/配置面板在前端按需懒加载 | Bot 按绑定过滤，统一经 `toolsForSender` 与 `reviewToolCall` 审查 |
+| 自定义工具插件（v2） | `pluginBuilder` / `@coda/tools-scaffold`，单文件 `.tool.js` 存于 `data/toolsV2/` | `createTools` 返回工具定义，在 `crates/codaPluginHost` QuickJS 中运行，I/O 只经 `@coda/host` C1 门禁 | 同上；安装带宿主能力的插件须主人授权写入 `grants.json` |
 | 节点插件 | `packages/nodes` + `nodeScaffold`，产物 `.umd.js` | Work 页面加载 UI，注册节点函数 | Bot 通过 `workbench` 向页面发出操作，再调用实际节点函数 |
 | 团队 | `packages/teams` + `teamScaffold`，产物 `.agent.zip` | 统一 `runTeam` 供 Coda、Work 与 MCP 使用，Work 另有 `subAgent`；成员按团队清单获得能力 | Bot 团队调用受插件绑定与工具审查约束；Bot 之间的 `messageBot` 协作是另一条链路 |
 | 文档扩展 | `packages/ext` + `extScaffold` | 前端通过宿主 context 加载编辑器、预览器 | 属于界面扩展；文档操作使用既有工具与页面控制链路 |
 | Skill | `packages/skills` 及宿主支持的技能目录 | 作为流程说明和领域规则加载 | 可按单个 Bot 的技能绑定过滤；不承担工具执行实现 |
 
-工具插件可同时提供服务端工具、聊天结果组件与配置组件；浏览器只加载对应客户端部分，服务端执行与配置由宿主管理。`qqOfficial`、`biliEyes`、`fishPet` 等能力留在工具插件中。
+内置工具与自定义工具插件均可提供后端工具、对话结果卡片与配置面板（内置工具 `.vue` 视图由 `apps/desktop/web` 动态 `import()` 懒加载，自定义第三方插件回退经 `/api/tools/renderers` 与 `/api/tools/client` 下发客户端脚本，绝不暴露后端代码与凭据）。`qqOfficial`、`biliEyes`、`fishPet`、`mailbox` 等内置能力在 `codaRuntime` 内生实现并保持可独立启停、配置与卸载。
 
 一个插件可以提供多个工具。宿主向插件注入工作目录、该插件配置、专属数据目录及文件等能力，不把应用全局设置直接交给插件。插件机制和 shell 均不等于操作系统级沙箱。
 
@@ -128,7 +129,7 @@ sequenceDiagram
   runtime-->>ui: NDJSON 流式事件
 ```
 
-该时序描述经审查包装的插件工具。“宿主 reviewTools”在桌面对应 `crates/codaRuntime` 的 `policy`（QuickJS 中的 `reviewToolCall`）、`approval`（一次性执行许可）与 `interactions`（授权卡、提问卡）；Android 对应 `apps/desktop/server/src/utils/bot/review.ts`。运行时另行装配记忆、工具组展开等内部工具，其边界由各自实现负责。
+该时序描述经审查包装的工具调用。“宿主 reviewTools”对应 `crates/codaRuntime` 的 `policy`（QuickJS 中的 `reviewToolCall`）、`approval`（一次性执行许可）与 `interactions`（授权卡、提问卡）。运行时另行装配记忆、工具组展开等内部工具，其边界由各自实现负责。
 
 媒体生成还有专门的模型选择流程：用户在场时，宿主先提供模型选择卡，选中同时授权本次生成；无提问通道时走普通审查。自动模式的原话复核失败会退回授权流程；硬性禁止不因“完全访问”而放行。
 
@@ -156,22 +157,22 @@ flowchart LR
 
 | 项目 | 当前源码 | 图示处理 |
 | --- | --- | --- |
-| 外部 MCP 供 Coda/Work 共用 | 桌面 `mcpClient` 的 `McpClients` 由 Coda 与 Work 回合共用，并遵守各服务的 Coda 开关（Android：`createBotProfile` 加载） | Coda 与 Work 共用 MCP 客户端 |
-| 团队统一 `runTeam` 入口 | 桌面由 `registry/tools.rs` 登记、`delegation/team.rs` 执行；Work 另有子任务（Android：`createAgentTools` 注册，无 Bot profile 时另加 `subAgent`） | 两种入口复用团队执行实现 |
-| 一份工具实现供 Coda、Work、MCP 使用 | 桌面三者共用 `registry/tools.rs` 与 `ToolCatalog`（Android：同一 `createAgentTools`）；可用工具还受配置、页面和调用上下文限制 | 表示工具实现复用，不表示所有入口能力完全相同 |
+| 外部 MCP 供 Coda/Work 共用 | 桌面 `mcpClient` 的 `McpClients` 由 Coda 与 Work 回合共用，并遵守各服务的 Coda 开关 | Coda 与 Work 共用 MCP 客户端 |
+| 团队统一 `runTeam` 入口 | 桌面由 `registry/tools.rs` 登记、`delegation/team.rs` 执行；Work 另有 `subAgent` | 两种入口复用团队执行实现 |
+| 一份工具实现供 Coda、Work、MCP 使用 | 桌面三者共用 `registry/tools.rs` 与 `ToolCatalog`；可用工具还受配置、页面和调用上下文限制 | 表示工具实现复用，不表示所有入口能力完全相同 |
 | Bot 与 MCP 权限 | Bot 使用发送者过滤、插件绑定和调用审查；MCP 使用自身开关、凭证、目标目录与页面校验 | 不把 Bot 授权卡串到对外 MCP 请求中 |
 
 ## 源码索引
 
-| 关系 | 桌面（Rust，`crates/codaRuntime/src/`） | Android（Bun，`apps/desktop/server/src/`） |
-| --- | --- | --- |
-| Bot HTTP 入口与回合 | [dispatch.rs](../crates/codaRuntime/src/dispatch.rs)、[turn/](../crates/codaRuntime/src/turn/mod.rs)、[driver/](../crates/codaRuntime/src/driver/mod.rs) | [routes/bot/index.ts](../apps/desktop/server/src/routes/bot/index.ts) |
-| Bot profile、绑定过滤、跨 Bot 协作 | [profile.rs](../crates/codaRuntime/src/profile.rs)、[registry/collab/](../crates/codaRuntime/src/registry/mod.rs)、[routes/bot/](../crates/codaRuntime/src/routes/mod.rs) | [utils/bot/index.ts](../apps/desktop/server/src/utils/bot/index.ts) |
-| Bot 纯策略与权限规则 | [packages/bot](../packages/bot/readme.md)，经 [policy/](../crates/codaRuntime/src/policy/mod.rs) 在 QuickJS 中执行 | [packages/bot](../packages/bot/readme.md) |
-| 工具统一注册 | [registry/tools.rs](../crates/codaRuntime/src/registry/tools.rs)、[tools.rs](../crates/codaRuntime/src/tools.rs)、[plugins/](../crates/codaRuntime/src/plugins/mod.rs) | [agent/tools/index.ts](../apps/desktop/server/src/agent/tools/index.ts) |
-| 调用审查、授权卡与模型选择 | [approval/](../crates/codaRuntime/src/approval/mod.rs)、[interactions.rs](../crates/codaRuntime/src/interactions.rs) | [utils/bot/review.ts](../apps/desktop/server/src/utils/bot/review.ts) |
-| 工作台页面桥接 | [interactions.rs](../crates/codaRuntime/src/interactions.rs)、[registry/control.rs](../crates/codaRuntime/src/registry/control.rs)（`PageControl`） | [utils/bot/workbench.ts](../apps/desktop/server/src/utils/bot/workbench.ts) |
-| 对外 MCP 复用工具注册 | [mcpServer/](../crates/codaRuntime/src/mcpServer/mod.rs)、[registry/mcpSource.rs](../crates/codaRuntime/src/registry/mcpSource.rs) | [utils/mcp/tools.ts](../apps/desktop/server/src/utils/mcp/tools.ts) |
-| 工具、节点、团队与界面扩展规范 | [工具](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) | 同左 |
+| 关系 | 客户端宿主（Rust，`crates/codaRuntime/src/`） |
+| --- | --- |
+| Bot HTTP 入口与回合 | [dispatch.rs](../crates/codaRuntime/src/dispatch.rs)、[turn/](../crates/codaRuntime/src/turn/mod.rs)、[driver/](../crates/codaRuntime/src/driver/mod.rs)（Android 本机见 `mobile/`） |
+| Bot profile、绑定过滤、跨 Bot 协作 | [profile.rs](../crates/codaRuntime/src/profile.rs)、[registry/collab/](../crates/codaRuntime/src/registry/mod.rs)、[routes/bot/](../crates/codaRuntime/src/routes/mod.rs) |
+| Bot 纯策略与权限规则 | [packages/bot](../packages/bot/readme.md)，经 [policy/](../crates/codaRuntime/src/policy/mod.rs) 在 QuickJS 中执行 |
+| 工具统一注册（原生内置工具 + 自定义 v2 插件） | [registry/tools.rs](../crates/codaRuntime/src/registry/tools.rs)、[tools.rs](../crates/codaRuntime/src/tools.rs)、[plugins/](../crates/codaRuntime/src/plugins/mod.rs)（及 R3 迁入的 `builtinTools/`） |
+| 调用审查、授权卡与模型选择 | [approval/](../crates/codaRuntime/src/approval/mod.rs)、[interactions.rs](../crates/codaRuntime/src/interactions.rs) |
+| 工作台页面桥接 | [interactions.rs](../crates/codaRuntime/src/interactions.rs)、[registry/control.rs](../crates/codaRuntime/src/registry/control.rs)（`PageControl`） |
+| 对外 MCP 复用工具注册 | [mcpServer/](../crates/codaRuntime/src/mcpServer/mod.rs)、[registry/mcpSource.rs](../crates/codaRuntime/src/registry/mcpSource.rs) |
+| 内置工具、自定义插件、节点、团队与扩展规范 | [白皮书](./developerWhitepaper.md)、[原生工具与构建去 Bun 设计](./nativeToolsAndRustBuildDesign.md)、[工具脚手架](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) |
 
 详细行为参见 [Coda 本体与模块入口](./botMode.md)、[记忆与上下文](./memoryAndContext.md)、[跨端接力](./crossDeviceHandoff.md) 与 [Cloud SSO](./cloudSso.md)。
