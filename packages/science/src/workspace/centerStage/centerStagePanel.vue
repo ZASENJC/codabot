@@ -36,9 +36,14 @@
       </div>
 
       <div class="barRight">
-        <span class="pinnedCountPill" :class="{ active: pinnedRefs.length > 0 }">
+        <span
+          class="pinnedCountPill"
+          :class="{ active: pinnedRefs.length > 0 }"
+          :title="`固定参考 ${pinnedRefs.length}`"
+          :aria-label="`固定参考 ${pinnedRefs.length}`">
           <icon-pin :size="13" aria-hidden="true" />
-          <span class="tabularNums">固定参考 {{ pinnedRefs.length }}</span>
+          <span class="pinnedLabel">固定参考</span>
+          <span class="tabularNums">{{ pinnedRefs.length }}</span>
         </span>
 
         <actionButton
@@ -56,8 +61,8 @@
           v-if="rightCollapsed"
           type="button"
           class="barIconBtn"
-          aria-label="展开上下文检视抽屉"
-          title="展开右栏"
+          :aria-label="swapped ? '展开功能区' : '展开上下文检视抽屉'"
+          :title="swapped ? '展开功能区' : '展开右栏'"
           @click="emit('expandRight')">
           <icon-layout-sidebar-right-expand :size="16" aria-hidden="true" />
         </button>
@@ -297,6 +302,7 @@ const props = defineProps<{
   pinnedRefs: readonly PinnedReference[];
   leftCollapsed: boolean;
   rightCollapsed: boolean;
+  swapped?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -977,15 +983,18 @@ defineExpose({
   color: var(--uiTextPrimary);
 
   .stageTopBar {
+    container-type: inline-size;
+    container-name: stageTopBar;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace6) var(--uiSpace8);
     flex-shrink: 0;
     width: min(100%, 784px);
-    height: 44px;
+    min-height: 44px;
     margin: 0 auto;
-    padding: 0 var(--uiSpace12);
+    padding: var(--uiSpace4) var(--uiSpace12);
     box-sizing: border-box;
     background: transparent;
 
@@ -995,15 +1004,28 @@ defineExpose({
       align-items: center;
       gap: var(--uiSpace6);
       min-width: 0;
+      max-width: 100%;
+    }
+
+    .barLeft {
+      flex: 1 1 auto;
+    }
+
+    .barRight {
+      flex-shrink: 0;
     }
 
     .sessionSelect {
-      width: clamp(148px, 24vw, 248px);
+      flex: 0 1 200px;
+      width: auto;
+      min-width: 96px;
+      max-width: 248px;
     }
 
     .barIconBtn {
       display: grid;
       place-items: center;
+      flex-shrink: 0;
       width: 28px;
       height: 28px;
       border: 0;
@@ -1021,17 +1043,30 @@ defineExpose({
       display: inline-flex;
       align-items: center;
       gap: var(--uiSpace4);
+      flex-shrink: 0;
       height: 24px;
       padding: 0 var(--uiSpace8);
       border-radius: var(--uiRadiusFull);
       background: transparent;
       color: var(--uiTextTertiary);
       font-size: var(--uiFontCaption);
+      line-height: 1;
+      white-space: nowrap;
 
       &.active {
         background: var(--uiBrandTint);
         color: var(--uiBrandText);
         font-weight: 500;
+      }
+    }
+
+    @container stageTopBar (max-width: 520px) {
+      .pinnedCountPill {
+        padding: 0 var(--uiSpace6);
+
+        .pinnedLabel {
+          display: none;
+        }
       }
     }
   }
