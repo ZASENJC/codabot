@@ -340,7 +340,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
 .leftRail {
   display: flex;
   flex-direction: column;
-  width: 288px;
+  width: 320px;
   height: 100%;
   min-height: 0;
   background: var(--uiBgSurface);

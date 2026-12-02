@@ -671,3 +671,129 @@ pub fn findDoiInText(text: &str) -> Option<String> {
         .find(text)
         .and_then(|m| normalizeDoi(m.as_str()))
 }
+
+fn extractArxivIdFromText(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    if let Some(pos) = lower.find("10.48550/arxiv.") {
+        let rest = raw.get(pos + "10.48550/arxiv.".len()..)?.trim_end_matches('/');
+        if !rest.is_empty() {
+            return Some(rest.to_owned());
+        }
+    }
+    for prefix in ["arxiv.org/abs/", "arxiv.org/pdf/"] {
+        if let Some(pos) = lower.find(prefix) {
+            let rest = raw
+                .get(pos + prefix.len()..)?
+                .trim_end_matches('/')
+                .trim_end_matches(".pdf");
+            if !rest.is_empty() {
+                return Some(rest.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 当上游 `export.arxiv.org` 对当前出口 IP 返回 403 / 429 / 5xx 时，
+/// 透明回退至 OpenAlex 的官方 arXiv 源（`S4306400194`）检索并还原 `arxiv` 候选结构。
+pub async fn searchArxivViaOpenalex(
+    outbound: &ScienceOutbound,
+    query: &SourceSearchQuery,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> ScienceResult<Vec<PaperCandidate>> {
+    let mut filters = vec!["locations.source.id:S4306400194".to_owned()];
+    if let Some(author) = query
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        filters.push(format!("raw_author_name.search:{}", author.replace(',', " ")));
+    }
+    match (query.yearFrom, query.yearTo) {
+        (Some(yf), Some(yt)) => filters.push(format!("publication_year:{yf}-{yt}")),
+        (Some(yf), None) => filters.push(format!("publication_year:>{}", yf - 1)),
+        (None, Some(yt)) => filters.push(format!("publication_year:<{}", yt + 1)),
+        (None, None) => {}
+    }
+    if let Some(days) = query.sinceDays {
+        let start = (Utc::now() - Duration::days(i64::from(days.clamp(1, 3650))))
+            .format("%Y-%m-%d")
+            .to_string();
+        filters.push(format!("from_publication_date:{start}"));
+    }
+
+    let qText = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let catText = query
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let searchParam = match (qText, catText) {
+        (Some(q), Some(c)) => Some(format!("{q} {c}")),
+        (Some(q), None) => Some(q.to_owned()),
+        (None, Some(c)) => Some(c.to_owned()),
+        (None, None) => None,
+    };
+
+    let sort = match query.sortBy.as_deref() {
+        Some("date") => "publication_date:desc",
+        _ if query.sinceDays.is_some() => "publication_date:desc",
+        _ if searchParam.is_some() => "relevance_score:desc",
+        _ => "publication_date:desc",
+    };
+
+    let mut url = Url::parse(openalexWorksEndpoint)?;
+    {
+        let mut qp = url.query_pairs_mut();
+        if let Some(ref s) = searchParam {
+            qp.append_pair("search", s);
+        }
+        qp.append_pair("filter", &filters.join(","))
+            .append_pair("sort", sort)
+            .append_pair("per-page", &limit.clamp(1, 50).to_string());
+    }
+
+    let resp: OpenalexListResponse = outbound.getApiJson(url.as_str(), cancel).await?;
+    let mut out = Vec::with_capacity(resp.results.len());
+    for work in resp.results {
+        let Some(mut cand) = workToCandidate(work) else {
+            continue;
+        };
+        let detectedArxivId = cand
+            .doi
+            .as_deref()
+            .and_then(extractArxivIdFromText)
+            .or_else(|| cand.landingUrl.as_deref().and_then(extractArxivIdFromText))
+            .or_else(|| cand.pdfUrl.as_deref().and_then(extractArxivIdFromText));
+        cand.source = "arxiv".to_owned();
+        if let Some(aid) = detectedArxivId {
+            let directPdf = sanitizeHttpsUrl(Some(&format!("https://arxiv.org/pdf/{aid}")));
+            let directAbs = sanitizeHttpsUrl(Some(&format!("https://arxiv.org/abs/{aid}")));
+            cand.sourceId = aid.clone();
+            cand.canonicalKey = computeCanonicalKey(
+                cand.doi.as_deref(),
+                Some(&aid),
+                cand.pmid.as_deref(),
+                cand.openalexId.as_deref(),
+                "arxiv",
+                &aid,
+            );
+            cand.arxivId = Some(aid);
+            cand.pdfUrl = directPdf.clone().or(cand.pdfUrl);
+            cand.oaUrl = cand.pdfUrl.clone().or(cand.oaUrl);
+            cand.landingUrl = directAbs.or(cand.landingUrl);
+            cand.isOpenAccess = true;
+        }
+        if cand.venue.is_none() {
+            cand.venue = Some("arXiv".to_owned());
+        }
+        out.push(cand);
+    }
+    Ok(out)
+}

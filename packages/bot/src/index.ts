@@ -740,7 +740,7 @@ export const botPresets: readonly BotPreset[] = [
   },
   {
     id: "literatureScout",
-    label: "文献情报员",
+    label: "文献追踪",
     defaultName: "文献情报员",
     description: "追踪 arXiv / bioRxiv / PubMed / OpenAlex 前沿文献、定时推送科研早报并沉淀至论文工作区",
     avatar: "silverBlueCurlyHair",
@@ -754,7 +754,7 @@ export const botPresets: readonly BotPreset[] = [
     intro: {
       greeting: "我是你的科研文献情报员。告诉我关注方向，或先点下面快捷入口，我帮你接好每日学术信源早报。",
       suggestions: [
-        "配置每日学术早报（arXiv / bioRxiv / PubMed / 顶刊推送）",
+        "配置每日学术早报（arXiv / bioRxiv / PubMed）",
         "用 arXiv 和 OpenAlex 检索一下我关心方向的最新论文",
         "查看本机 Zotero 文献库连接与最近收录",
         "筛好几篇文献后建一个新论文工作区继续深挖",

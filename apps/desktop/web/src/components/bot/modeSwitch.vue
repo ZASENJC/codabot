@@ -192,6 +192,11 @@ useMenuCommand("newCoda", () => {
 
     .entryButton {
       height: 36px;
+      padding: 0 var(--uiSpace10);
+
+      &:not(.active) span {
+        display: none;
+      }
     }
   }
 }

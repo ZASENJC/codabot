@@ -41,6 +41,17 @@
           <span class="tabularNums">固定参考 {{ pinnedRefs.length }}</span>
         </span>
 
+        <actionButton
+          v-if="openInHarness && harnessAvailable && !isStandaloneApp"
+          variant="secondary"
+          size="compact"
+          compactTouch
+          :disabled="streaming"
+          @click="openInHarness?.(directory)">
+          <icon-terminal-2 :size="14" aria-hidden="true" />
+          <span>在 Harness 中打开</span>
+        </actionButton>
+
         <button
           v-if="rightCollapsed"
           type="button"
@@ -228,6 +239,7 @@ import {
   IconMessagePlus,
   IconMessages,
   IconPin,
+  IconTerminal2,
   IconTool,
 } from "@tabler/icons-vue";
 import { displayModelId } from "@coda/contracts/customModel";
@@ -254,6 +266,9 @@ import roundtableTurnView from "./roundtableTurnView.vue";
 
 const {
   availableModels,
+  harnessAvailable,
+  isStandaloneApp,
+  openInHarness,
   toast,
   components: { actionButton, messageMarkdown, modalDialog, selectBox, selectOption, textInput },
 } = useScienceHost();
@@ -848,6 +863,15 @@ defineExpose({
   min-height: 0;
   background: var(--uiBgCanvas);
   color: var(--uiTextPrimary);
+
+  :deep(.composerDock) {
+    padding-left: max(var(--uiSpace20), calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--modeSwitchWidth, 0px) + var(--uiSpace16) - 321px));
+
+    @media (max-width: 640px) {
+      padding-left: var(--uiSpace16);
+      padding-bottom: calc(var(--uiSpace64) + var(--uiSpace16));
+    }
+  }
 
   &.leftCollapsed {
     :deep(.composerDock) {

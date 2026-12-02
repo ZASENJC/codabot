@@ -2,8 +2,8 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    mapScienceError, requireAuthorizedWriteLease, requireDesktopLocalOwner,
-    requireDirectoryField, resolveAuthorizedDir,
+    mapScienceError, requireAuthorizedWriteLease, requireDesktopLocalOwner, requireDirectoryField,
+    resolveAuthorizedDir, resolvePageAssetDir,
 };
 use crate::{
     routes::{Caller, Control, Fail, Out, files::sendFile, trimmed, unavailable},
@@ -244,7 +244,7 @@ pub(super) async fn asset(
         return Err(TurnError::forbidden("图表资产文件名非法").into());
     }
 
-    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let dir = resolvePageAssetDir(control, caller, rawDir)?;
     let relPath = format!("figures/{figId}/{version}/{file}");
     let targetPath = resolveSafeWorkspacePath(&dir, &relPath, false).map_err(mapScienceError)?;
 

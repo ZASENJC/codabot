@@ -25,13 +25,14 @@
       </div>
 
       <div class="fieldGroup">
-        <span class="fieldLabel">工作区目录</span>
+        <label class="fieldLabel" for="scienceProjectDirectory">工作区目录</label>
         <div class="directoryRow">
-          <div class="directoryPreview" :title="resolvedDirectory || '尚未选择本地文件夹'">
-            <icon-folder :size="16" class="folderIcon" aria-hidden="true" />
-            <span v-if="resolvedDirectory" class="pathText">{{ resolvedDirectory }}</span>
-            <span v-else class="pathPlaceholder">请选择父文件夹或空文件夹…</span>
-          </div>
+          <textInput
+            id="scienceProjectDirectory"
+            v-model="selectedPath"
+            class="directoryInput"
+            placeholder="选择或粘贴本地文件夹路径（如 /Users/.../Papers）"
+            :disabled="creating" />
           <actionButton
             variant="secondary"
             size="medium"
@@ -41,6 +42,10 @@
             @click="pickDirectory">
             选择文件夹
           </actionButton>
+        </div>
+        <div v-if="resolvedDirectory" class="resolvedPreview" :title="resolvedDirectory">
+          <icon-folder :size="14" class="folderIcon" aria-hidden="true" />
+          <span class="pathText">{{ resolvedDirectory }}</span>
         </div>
         <label class="checkboxRow">
           <input v-model="createSubfolder" type="checkbox" class="nativeCheck" :disabled="creating" />
@@ -107,9 +112,10 @@ const creating = ref(false);
 const errorMessage = ref("");
 
 const resolvedDirectory = computed(() => {
-  if (!selectedPath.value) return "";
-  if (!createSubfolder.value) return selectedPath.value;
-  return joinWorkspacePath(selectedPath.value, sanitizeFolderSlug(title.value));
+  const base = selectedPath.value.trim();
+  if (!base) return "";
+  if (!createSubfolder.value) return base;
+  return joinWorkspacePath(base, sanitizeFolderSlug(title.value));
 });
 
 const canSubmit = computed(() => Boolean(title.value.trim() && resolvedDirectory.value && !creating.value));
@@ -143,7 +149,7 @@ async function submitCreate() {
   try {
     const project = await scienceApi.createProject({
       directory: resolvedDirectory.value,
-      parentDirectory: createSubfolder.value ? selectedPath.value : undefined,
+      parentDirectory: createSubfolder.value ? selectedPath.value.trim() : undefined,
       title: title.value.trim(),
       topicSeed: topicSeed.value.trim() || undefined,
     });
@@ -193,38 +199,31 @@ async function submitCreate() {
     align-items: center;
     gap: var(--uiSpace8);
 
-    .directoryPreview {
-      display: flex;
-      align-items: center;
-      gap: var(--uiSpace8);
+    .directoryInput {
       flex: 1;
       min-width: 0;
-      height: 32px;
-      padding: 0 var(--uiSpace12);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
-      color: var(--uiTextPrimary);
-      font-size: var(--uiFontLabel);
-      line-height: var(--uiLineLabel);
+    }
+  }
 
-      .folderIcon {
-        flex-shrink: 0;
-        color: var(--uiTextSecondary);
-      }
+  .resolvedPreview {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    min-width: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
-      .pathText {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-family: var(--uiFontMono);
-      }
+    .folderIcon {
+      flex-shrink: 0;
+      color: var(--uiTextTertiary);
+    }
 
-      .pathPlaceholder {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--uiTextTertiary);
-      }
+    .pathText {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--uiFontMono);
     }
   }
 

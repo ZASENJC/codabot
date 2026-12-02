@@ -556,47 +556,72 @@ pub async fn importPaperIntoWorkspace(
                 .strip_prefix("arxiv:")
                 .or_else(|| rawId.trim().strip_prefix("arXiv:"))
                 .unwrap_or(rawId.trim())
+                .trim_end_matches(".pdf")
                 .to_owned();
             if cleanId.is_empty() {
                 return Err(ScienceError::bad("arXiv ID 不能为空"));
             }
-            let ob = outbound.ok_or_else(|| ScienceError::unavailable("缺少出站客户端以查询 arXiv"))?;
-            let q = crate::sources::SourceSearchQuery {
-                sources: vec![crate::sources::AcademicSource::Arxiv],
-                query: Some(cleanId.clone()),
-                limit: Some(1),
-                ..Default::default()
+            let baseId = match cleanId.rfind('v') {
+                Some(idx)
+                    if idx > 0
+                        && cleanId[idx + 1..].bytes().all(|b| b.is_ascii_digit())
+                        && !cleanId[idx + 1..].is_empty() =>
+                {
+                    &cleanId[..idx]
+                }
+                _ => cleanId.as_str(),
             };
-            let res = crate::sources::arxiv::search(ob, &q, 1, cancel).await?;
-            if let Some(found) = res.into_iter().next() {
+            let ob = outbound.ok_or_else(|| ScienceError::unavailable("缺少出站客户端以查询 arXiv"))?;
+            let doiLookup = lookupByDoi(ob, &format!("10.48550/arXiv.{baseId}"), cancel).await;
+            if let Ok(mut found) = doiLookup {
+                let pdfUrl = sanitizeHttpsUrl(Some(&format!("https://arxiv.org/pdf/{cleanId}")));
+                found.source = "arxiv".to_owned();
+                found.sourceId = cleanId.clone();
+                found.arxivId = Some(cleanId.clone());
+                found.pdfUrl = pdfUrl.clone().or(found.pdfUrl);
+                found.oaUrl = found.pdfUrl.clone();
+                found.landingUrl = sanitizeHttpsUrl(Some(&format!("https://arxiv.org/abs/{cleanId}")));
+                found.isOpenAccess = true;
                 candidateOpt = Some(found);
             } else {
-                let pdfUrl = sanitizeHttpsUrl(Some(&format!("https://arxiv.org/pdf/{cleanId}.pdf")));
-                candidateOpt = Some(PaperCandidate {
-                    source: "arxiv".to_owned(),
-                    sourceId: cleanId.clone(),
-                    canonicalKey: format!("arxiv:{}", cleanId.to_ascii_lowercase()),
-                    arxivId: Some(cleanId.clone()),
-                    doi: None,
-                    pmid: None,
-                    pmcid: None,
-                    openalexId: None,
-                    title: format!("arXiv:{cleanId}"),
-                    abstractText: None,
-                    authors: Vec::new(),
-                    year: None,
-                    publishedAt: None,
-                    updatedAt: None,
-                    venue: Some("arXiv".to_owned()),
-                    categories: Vec::new(),
-                    citationCount: None,
-                    referencedWorks: Vec::new(),
-                    isOpenAccess: true,
-                    oaUrl: pdfUrl.clone(),
-                    pdfUrl,
-                    fulltextXmlUrl: None,
-                    landingUrl: sanitizeHttpsUrl(Some(&format!("https://arxiv.org/abs/{cleanId}"))),
-                });
+                let q = crate::sources::SourceSearchQuery {
+                    sources: vec![crate::sources::AcademicSource::Arxiv],
+                    query: Some(baseId.to_owned()),
+                    limit: Some(1),
+                    ..Default::default()
+                };
+                if let Ok(res) = crate::sources::arxiv::search(ob, &q, 1, cancel).await
+                    && let Some(found) = res.into_iter().next()
+                {
+                    candidateOpt = Some(found);
+                } else {
+                    let pdfUrl = sanitizeHttpsUrl(Some(&format!("https://arxiv.org/pdf/{cleanId}")));
+                    candidateOpt = Some(PaperCandidate {
+                        source: "arxiv".to_owned(),
+                        sourceId: cleanId.clone(),
+                        canonicalKey: format!("arxiv:{}", baseId.to_ascii_lowercase()),
+                        arxivId: Some(cleanId.clone()),
+                        doi: Some(format!("10.48550/arxiv.{baseId}")),
+                        pmid: None,
+                        pmcid: None,
+                        openalexId: None,
+                        title: format!("arXiv:{cleanId}"),
+                        abstractText: None,
+                        authors: Vec::new(),
+                        year: None,
+                        publishedAt: None,
+                        updatedAt: None,
+                        venue: Some("arXiv".to_owned()),
+                        categories: Vec::new(),
+                        citationCount: None,
+                        referencedWorks: Vec::new(),
+                        isOpenAccess: true,
+                        oaUrl: pdfUrl.clone(),
+                        pdfUrl,
+                        fulltextXmlUrl: None,
+                        landingUrl: sanitizeHttpsUrl(Some(&format!("https://arxiv.org/abs/{cleanId}"))),
+                    });
+                }
             }
         }
         PaperImportSource::Zotero {
