@@ -170,7 +170,7 @@ fn checkWebUrl(value: Option<&Value>) -> Result<(), Fail> {
     Ok(())
 }
 
-/// 严格对齐 `packages/tools/browser/src/protocol.ts` 的 `browserInputSchema`。
+/// 严格对齐 `apps/desktop/web/src/components/builtinTools/browser/browserTypes.ts` 的 `BrowserInput` 契约。
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn validateBrowserInput(raw: &Value) -> Result<Value, Fail> {
     let Some(map) = raw.as_object() else {

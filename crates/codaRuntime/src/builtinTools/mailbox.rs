@@ -1,7 +1,7 @@
 //! 原生内置工具 `mailbox`（R3b-Connectors）：
 //! 复用 `plugins::background::mailbox::MailboxBackground` 共享同一份 OAuth 令牌刷新、
 //! `coda_core::credentials::Vault` 凭据库、`nativeMailboxMeta.json` 与插件 `KvStore` 状态，
-//! 对齐原 `packages/tools/mailbox` 的 `search` / `read` / `setRule` 与逐次主人提问确认。
+//! 原生实现 `search` / `read` / `setRule` 与逐次主人提问确认。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{BuiltinCallContext, BuiltinManageContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec};
