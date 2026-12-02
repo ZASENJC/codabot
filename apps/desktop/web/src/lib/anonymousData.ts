@@ -12,7 +12,7 @@ type CanvasSnapshot = { nodes: readonly { type?: string }[]; edgeCount: number }
 // 收集端 apps/telemetry/src/worker.ts 只接受登记过的事件与节点类型；新增时两边同时改。
 const reportUrl = "https://telemetry.codabot.app/report";
 const nodeTypes = ["textNode", "imageNode", "videoNode", "audioNode", "imageGenerationNode", "videoGenerationNode", "audioGenerationNode", "director3dNode", "canvasGroup"];
-const pageEvents: Record<string, string> = { "/coda": "page.coda", "/home": "page.home", "/workspace": "page.workspace" };
+const pageEvents: Record<string, string> = { "/coda": "page.coda", "/work": "page.home", "/workbench": "page.workspace" };
 // 客户端类型与浏览器标识也用于问题反馈（lib/feedback.ts），两个收集端登记的取值一致。
 export const clientKind = isDesktop ? "desktop" : isMobile ? "mobile" : isWeb ? "web" : isCloudRelay ? "relay" : "browser";
 export function browserLabel(ua = navigator.userAgent): string {
@@ -106,7 +106,8 @@ export function registerAnonymousData() {
 
   function recordPage() {
     if (!collecting) return;
-    const event = pageEvents[router.currentRoute.value.path];
+    const path = router.currentRoute.value.path;
+    const event = pageEvents[path] ?? (path === "/workspace" || path.startsWith("/workspace/") ? "page.workspace" : undefined);
     if (event) events[event] = (events[event] ?? 0) + 1;
   }
 

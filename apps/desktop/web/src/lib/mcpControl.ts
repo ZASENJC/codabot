@@ -139,10 +139,10 @@ export function useMcpControl() {
             const openedDirectory = workspaceStore.project?.directory;
             calls.set(request.callId, controller);
             callSignal.throwIfAborted();
-            await router.push("/workspace");
+            await router.push("/workbench");
             await waitForControlValue(() => workspaceControl.value, callSignal);
             callSignal.throwIfAborted();
-            if (router.currentRoute.value.path !== "/workspace" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
+            if (router.currentRoute.value.path !== "/workbench" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
             result = getState();
           } else if (request.name === "openScienceProject" || request.name === "openInScience") {
             if (!scienceAvailable.value) throw new Error("Coda for Science 已关闭或尚未下载，不能打开论文工作区");

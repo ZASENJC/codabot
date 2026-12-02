@@ -157,6 +157,7 @@ export type WorkbenchHost = {
   isWindowsWindow: boolean;
   isCloudRelay: boolean;
   isRemoteConnection: boolean;
+  isStandaloneWorkApp: boolean;
   narrowScreen: Readonly<Ref<boolean>>;
   touchInput: Readonly<Ref<boolean>>;
   appMode: Readonly<Ref<PrimaryEntryId>>;
@@ -185,8 +186,14 @@ export type WorkbenchHost = {
   staysInBackground(to: RouteLocationNormalized): boolean;
   // 失去占用等情况下关闭工作台；在后台保活模式时只关闭后台工作台。
   leaveWorkspace(): unknown;
-  // 主人从工作台菜单退出工程，回到 Work 首页。
+  // 主人从工作台菜单退出工程，回到 Work 首页（/work）。
   exitProject(): Promise<unknown>;
+  // Coda Bot openInWorkspace 卡片或外部命令传入的待进入协作空间 ID。
+  pendingWorkspaceId: Ref<string | undefined>;
+  // 唤起 Cloudflare Worker 部署引导：Coda Bot 下写入待激活引导意图并切回 /coda；独立 Work App 下由页面内浮窗 Agent 承接。
+  startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent">;
+  // 关闭或卸载 Work 模块前触发协作空间未保存检查，与 Science 离开守卫对称。
+  registerCollabLeaveGuard(guard: (() => Promise<boolean>) | null): void;
   // 工作台与 Work 首页内嵌的宿主界面；Coda 与 Harness 也在用的组件及经宿主转接的嵌入 Harness 由宿主提供。
   components: {
     qrCode: Component;

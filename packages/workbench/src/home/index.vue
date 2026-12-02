@@ -106,12 +106,12 @@ onMounted(() => {
 
 onUnmounted(() => {
   pageLifetime.abort();
-  if (router.currentRoute.value.path !== "/workspace") workspaceStore.projectLoading = false;
+  if (router.currentRoute.value.path !== "/workbench") workspaceStore.projectLoading = false;
 });
 watch([creating, opening], ([creating, opening]) => {
   if (creating || opening) {
     workspaceStore.projectLoading = true;
-  } else if (router.currentRoute.value.path !== "/workspace") {
+  } else if (router.currentRoute.value.path !== "/workbench") {
     workspaceStore.projectLoading = false;
   }
 }, { flush: "sync" });
@@ -139,10 +139,18 @@ function handleProjectCommand(command: unknown) {
   else if (command === "remove") removeProject(project);
 }
 
-async function enterWorkspace() {
+async function enterWorkbench() {
   if (pageLifetime.signal.aborted) return;
-  await router.push("/workspace");
+  await router.push("/workbench");
 }
+
+async function enterCollabWorkspace(workspaceId?: string) {
+  if (pageLifetime.signal.aborted) return;
+  const target = workspaceId?.trim();
+  await router.push(target ? `/workspace/${encodeURIComponent(target)}` : "/workspace");
+}
+
+defineExpose({ enterCollabWorkspace });
 
 async function openProject(project: WorkbenchProject) {
   if (creating.value || opening.value || !requireLogin()) return;
@@ -166,7 +174,7 @@ async function openProject(project: WorkbenchProject) {
       workspaceStore.setEditing(false);
       return;
     }
-    await enterWorkspace();
+    await enterWorkbench();
   } catch (err) {
     workspaceStore.setEditing(false);
     toast.error(axios.isAxiosError<{ message?: string }>(err)
@@ -212,7 +220,7 @@ async function createProject(name?: string) {
       workspaceStore.setEditing(false);
       return;
     }
-    await enterWorkspace();
+    await enterWorkbench();
   } catch (err) {
     workspaceStore.setEditing(false);
     toast.error(axios.isAxiosError<{ message?: string }>(err)

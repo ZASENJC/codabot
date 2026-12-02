@@ -2,9 +2,10 @@
 export { installWorkbench } from "./host";
 export type { WorkbenchHost, WorkbenchControl, WorkbenchControlCall, WorkspaceFiles, TextSnapshot } from "./host";
 
-// Work 的两个页面：首页（最近工程）与工程工作区。
+// Work 的三个页面：首页（/work）、画布工作台（/workbench）与团队协作空间（/workspace/:id?）。
 export const loadHomePage = () => import("./home/index.vue");
-export const loadWorkspacePage = () => import("./workspace/index.vue");
+export const loadWorkbenchPage = () => import("./workspace/index.vue");
+export const loadWorkspacePage = () => import("./collab/index.vue");
 // 首页素材库弹窗与插件管理里的文件扩展默认打开方式。
 export const loadAssetLibraryDialog = () => import("./assetLibraryDialog.vue");
 export const loadExtensionAssociationsDialog = () => import("./extensionAssociationsDialog.vue");
