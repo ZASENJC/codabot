@@ -2,7 +2,7 @@
 //   GET /                        → 按 Cookie / Accept-Language 分流中文首页或 302 到 /en/（爬虫保持 200 中文页）
 //   GET /api/latest              → 各平台最新安装包的版本、大小与下载地址
 //   GET /download/<平台>          → 302 到 dl.codabot.app 上该平台的最新安装包
-// 版本来源与 apps/desktop/shell/scripts/releaseShared.ts 的平台表一致：桌面平台读 stable-*-tauri-update.json，
+// 版本来源与 apps/desktop/shell/scripts/releaseShared.ts 的平台表一致：桌面平台优先读 stable-*-tauri-update.json，尚无新清单时回退旧清单，
 // Android 没有更新清单，按 coda-<版本>-android-arm64.apk 的文件名取最高版本。
 
 // ACT: 只声明用到的 R2 与 Assets 接口，避免为一个文件引入 600 KB 的生成类型；用到更多接口时改用 `wrangler types`。
@@ -28,10 +28,11 @@ const langCookieName = "codaLang";
 const langCookieMaxAge = 60 * 60 * 24 * 365;
 const crawlerPattern = /bot|crawl|spider|slurp|mediapartners|facebookexternalhit|twitterbot|discordbot|slackbot|telegrambot|whatsapp|linkedinbot|applebot|bingpreview/i;
 const versionPattern = /^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)?$/;
-const platforms: Record<PlatformId, { manifest?: string; installer: (version: string) => string }> = {
-  macArm64: { manifest: "stable-macos-arm64-tauri-update.json", installer: () => "macos-arm64-CodaBot.dmg" },
-  windowsX64: { manifest: "stable-win-x64-tauri-update.json", installer: v => `coda-${v}-Setup.exe` },
-  linuxX64: { manifest: "stable-linux-x64-tauri-update.json", installer: v => `coda-${v}-linux-x64.deb` },
+// ACT: 优先读 Tauri 清单，该平台尚未发布 Tauri 版时回退旧清单；三大桌面平台均发布 Tauri 版后可删除回退项。
+const platforms: Record<PlatformId, { manifests?: readonly string[]; installer: (version: string) => string }> = {
+  macArm64: { manifests: ["stable-macos-arm64-tauri-update.json", "stable-macos-arm64-update.json"], installer: () => "macos-arm64-CodaBot.dmg" },
+  windowsX64: { manifests: ["stable-win-x64-tauri-update.json", "stable-win-x64-update.json"], installer: v => `coda-${v}-Setup.exe` },
+  linuxX64: { manifests: ["stable-linux-x64-tauri-update.json", "stable-linux-x64-update.json"], installer: v => `coda-${v}-linux-x64.deb` },
   androidArm64: { installer: v => `coda-${v}-android-arm64.apk` },
 };
 const androidPattern = /^desktop\/coda-(.+)-android-arm64\.apk$/;
@@ -163,11 +164,14 @@ function compareVersions(a: string, b: string): number {
   return Number(left.pre[1] ?? 0) - Number(right.pre[1] ?? 0);
 }
 
-async function manifestVersion(bucket: R2Bucket, name: string): Promise<string | undefined> {
-  const object = await bucket.get(prefix + name);
-  if (!object) return undefined;
-  const version = (JSON.parse(await object.text()) as { version?: unknown }).version;
-  return typeof version === "string" && versionPattern.test(version) ? version : undefined;
+async function manifestVersion(bucket: R2Bucket, names: readonly string[]): Promise<string | undefined> {
+  for (const name of names) {
+    const object = await bucket.get(prefix + name);
+    if (!object) continue;
+    const version = (JSON.parse(await object.text()) as { version?: unknown }).version;
+    if (typeof version === "string" && versionPattern.test(version)) return version;
+  }
+  return undefined;
 }
 
 async function latestAndroid(bucket: R2Bucket): Promise<string | undefined> {
@@ -187,7 +191,7 @@ async function latestAndroid(bucket: R2Bucket): Promise<string | undefined> {
 // 清单里的版本对应的安装包必须真的在桶里：清单先于安装包消失或文件名规则变化时，宁可不给按钮也不给坏链接。
 async function installer(bucket: R2Bucket, id: PlatformId, format: LinuxPackageFormat = "deb"): Promise<Installer | undefined> {
   const platform = platforms[id];
-  const version = platform.manifest ? await manifestVersion(bucket, platform.manifest) : await latestAndroid(bucket);
+  const version = platform.manifests ? await manifestVersion(bucket, platform.manifests) : await latestAndroid(bucket);
   if (!version) return undefined;
   const file = id === "linuxX64" ? `coda-${version}-linux-x64.${format}` : platform.installer(version);
   const object = await bucket.head(prefix + file);
