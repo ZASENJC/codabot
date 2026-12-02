@@ -862,6 +862,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-bundler"
+version = "0.1.0"
+dependencies = [
+ "oxc",
+ "serde_json",
+]
+
+[[package]]
 name = "coda-contracts"
 version = "0.1.0"
 dependencies = [
@@ -1027,6 +1035,7 @@ name = "coda-plugin-host"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "coda-bundler",
  "coda-contracts",
  "coda-host",
  "encoding_rs",
@@ -1058,6 +1067,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "coda-bundler",
  "coda-contracts",
  "coda-core",
  "coda-harness",

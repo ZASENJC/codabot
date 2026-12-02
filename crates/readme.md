@@ -6,6 +6,7 @@
 
 | 目录（小驼峰） | Cargo 包名 | 依赖本目录模块 | 核心职责 | 说明文档 |
 | --- | --- | --- | --- | --- |
+| `codaBundler/` | `coda-bundler` | — | 编译期纯 Rust `oxc` TS 转译、浏览器预检函数提取与 `@coda/bot` 白名单 ESM 打包（供 `build.rs` 消除对 Bun 的调用） | [codaBundler/readme.md](./codaBundler/readme.md) |
 | `codaContracts/` | `coda-contracts` | — | C1–C4 跨语言契约生成类型（`generated.rs`，严禁手改） | [codaContracts/readme.md](./codaContracts/readme.md) |
 | `codaCore/` | `coda-core` | `coda-contracts`（可选） | 数据目录、工程租约 `Leases`、单一写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、回环网关、进程组与更新验签 | [codaCore/readme.md](./codaCore/readme.md) |
 | `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |

@@ -27,7 +27,7 @@
 ## 路由与编译期内嵌要点
 
 - **新增或修改路由**：统一在 `src/routes/mod.rs`（`Route::lookup`）或 `src/dispatch.rs` 登记，必须复用 `routes/guard.rs`（`devicePolicy`、`localClient`、`appRequest`）、`routes/workspace.rs`（`resolveWorkspace`）及 `routes/files/pairedGuard.rs`，不得手写绕过守卫。
-- **构建期内嵌（`build.rs`）**：严禁新增 `Command::new("bun")` 调用；当前内嵌源及 R1–R3 切 `coda-bundler`（`oxc`）+ 静态 `.json` 收口映射唯一见 [`docs/developerWhitepaper.md` 第 2.6 节](../../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项)，修改任一内嵌源后必须重编本 crate。
+- **构建期内嵌（`build.rs`）**：严禁新增 `Command::new("bun")` 调用；`build.rs` 已完全去 Bun 化，统一通过 `coda-bundler`（`oxc`）编译期转译内嵌脚本并校验读取静态 `.json` 真相源（其中 `canvasOperations.json`、`mediaSchemas.json` 位于 `crates/codaRuntime/data/`，待 R3 原生化后内聚），完整映射见 [`docs/developerWhitepaper.md` 第 2.6 节](../../docs/developerWhitepaper.md#26-构建期跨语言内嵌同步清单必查项)，修改任一内嵌源后必须重编本 crate。
 
 ## 常用命令
 

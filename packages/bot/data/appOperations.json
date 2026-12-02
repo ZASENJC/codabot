@@ -1,0 +1,1201 @@
+[
+  {
+    "name": "listNodes",
+    "description": "List installed nodes with metadata, descriptions and enabled state.",
+    "method": "GET",
+    "path": "/api/nodes/get",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "setNodeEnabled",
+    "description": "Enable or disable an installed node.",
+    "method": "PUT",
+    "path": "/api/nodes/setEnabled",
+    "readOnly": false,
+    "refresh": {
+      "type": "node",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "installNode",
+    "description": "Install a node UMD from fileName/source, or download it from url; force explicitly allows overwriting. Download and version checks use the existing install endpoint.",
+    "method": "POST",
+    "path": "/api/nodes/install",
+    "readOnly": false,
+    "refresh": {
+      "type": "node"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20971520
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "format": "uri"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "uninstallNode",
+    "description": "Uninstall a node plugin. Workspace workbenches and node outputs are kept.",
+    "method": "DELETE",
+    "path": "/api/nodes/uninstall",
+    "readOnly": false,
+    "refresh": {
+      "type": "node",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listTools",
+    "description": "List tools in the plugin list with installed, enabled, description and config. Credentials are redacted in the output.",
+    "method": "GET",
+    "path": "/api/tools/get",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "setToolEnabled",
+    "description": "Enable or disable a tool; enabling runs the tool's config validation.",
+    "method": "PUT",
+    "path": "/api/tools/setEnabled",
+    "readOnly": false,
+    "refresh": {
+      "type": "tool",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 96,
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveToolConfig",
+    "description": "Save a tool's complete config, validated against that tool's config rules. Never write back redaction placeholders.",
+    "method": "PUT",
+    "path": "/api/tools/save",
+    "readOnly": false,
+    "refresh": {
+      "type": "tool",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 96,
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "config": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/__schema0"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "config"
+      ],
+      "additionalProperties": false,
+      "definitions": {
+        "__schema0": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/__schema0"
+              }
+            },
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/__schema0"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "installTool",
+    "description": "Install a built-in optional tool from the plugin list by name, a .tool.js from fileName/source, or download from url; force explicitly allows overwriting.",
+    "method": "POST",
+    "path": "/api/tools/install",
+    "readOnly": false,
+    "refresh": {
+      "type": "tool"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20971520
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "format": "uri"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 96,
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 104,
+          "pattern": "^[a-z][a-zA-Z0-9]*\\.tool\\.js$"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "uninstallTool",
+    "description": "Uninstall a tool and delete its config.",
+    "method": "DELETE",
+    "path": "/api/tools/uninstall",
+    "readOnly": false,
+    "refresh": {
+      "type": "tool",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 96,
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listSkills",
+    "description": "List metadata of globally installed skills. For workspace skills use skillOperator.",
+    "method": "GET",
+    "path": "/api/skills/get",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listSkillFiles",
+    "description": "List the files and main file path of a global skill.",
+    "method": "GET",
+    "path": "/api/skills/list",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "readSkillFile",
+    "description": "Read a UTF-8 file of a global skill; omit path to read the main SKILL.md.",
+    "method": "GET",
+    "path": "/api/skills/read",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "createSkillFile",
+    "description": "Create an empty file inside an installed skill without overwriting existing files. For a new skill use installSkill or skillOperator.",
+    "method": "POST",
+    "path": "/api/skills/create",
+    "readOnly": false,
+    "refresh": {
+      "type": "skill",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveSkillFile",
+    "description": "Save an existing skill file. The main SKILL.md must keep the same frontmatter name and a valid description.",
+    "method": "PUT",
+    "path": "/api/skills/save",
+    "readOnly": false,
+    "refresh": {
+      "type": "skill",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 20971520
+        }
+      },
+      "required": [
+        "name",
+        "content"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "moveSkillFile",
+    "description": "Move or rename a file inside a skill without overwriting an existing target.",
+    "method": "PUT",
+    "path": "/api/skills/move",
+    "readOnly": false,
+    "refresh": {
+      "type": "skill",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "target"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "installSkill",
+    "description": "Install a skill file or archive from fileName/base64, or download from url; force explicitly allows overwriting.",
+    "method": "POST",
+    "path": "/api/skills/install",
+    "readOnly": false,
+    "refresh": {
+      "type": "skill"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "fileName": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "base64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 27962028,
+          "format": "base64",
+          "contentEncoding": "base64",
+          "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "format": "uri"
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "uninstallSkill",
+    "description": "Uninstall a global skill and its files. Workspace skills with the same name are unaffected.",
+    "method": "DELETE",
+    "path": "/api/skills/uninstall",
+    "readOnly": false,
+    "refresh": {
+      "type": "skill",
+      "nameField": "name"
+    },
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listTeams",
+    "description": "List installed local teams and remote A2A teams with descriptions and enabled state.",
+    "method": "GET",
+    "path": "/api/agents/get",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "readTeam",
+    "description": "Read a local team's member instructions and private resource files.",
+    "method": "GET",
+    "path": "/api/agents/read",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "setTeamEnabled",
+    "description": "Enable or disable a local team or remote A2A team.",
+    "method": "PUT",
+    "path": "/api/agents/setEnabled",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveTeamFile",
+    "description": "Save an editable instruction, skill or knowledge file of a local team.",
+    "method": "PUT",
+    "path": "/api/agents/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 20971520
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "content"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "installTeam",
+    "description": "Install a team package from fileName/base64, or download from url; force explicitly allows overwriting.",
+    "method": "POST",
+    "path": "/api/agents/install",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "fileName": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "base64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 27962028,
+          "format": "base64",
+          "contentEncoding": "base64",
+          "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "format": "uri"
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "uninstallTeam",
+    "description": "Uninstall a local team or remove a remote A2A team connection.",
+    "method": "DELETE",
+    "path": "/api/agents/uninstall",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "connectRemoteTeam",
+    "description": "Connect a remote A2A team and register its AgentCard.",
+    "method": "POST",
+    "path": "/api/agents/connect",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "cardUrl": {
+          "type": "string",
+          "maxLength": 4096,
+          "format": "uri"
+        },
+        "token": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "name",
+        "cardUrl"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listAssets",
+    "description": "List the file and folder tree of the global asset library (not the workspace assets directory).",
+    "method": "GET",
+    "path": "/api/assets/list",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "createAssetDirectory",
+    "description": "Create a folder in the global asset library; path is relative to the library.",
+    "method": "POST",
+    "path": "/api/assets/mkdir",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "renameAsset",
+    "description": "Move or rename a file or folder in the global asset library without overwriting an existing target.",
+    "method": "POST",
+    "path": "/api/assets/rename",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "path",
+        "target"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "removeAsset",
+    "description": "Delete a file or empty folder from the global asset library. Never deletes recursively.",
+    "method": "DELETE",
+    "path": "/api/assets/remove",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "readAsset",
+    "description": "Read a global asset file up to 20 MB; returns base64 and MIME type.",
+    "method": "GET",
+    "path": "/api/assets/read",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveAsset",
+    "description": "Upload a file up to 20 MB as base64 to the global asset library. Never overwrites; the parent folder must exist.",
+    "method": "PUT",
+    "path": "/api/assets/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "base64": {
+          "type": "string",
+          "maxLength": 27962028,
+          "format": "base64",
+          "contentEncoding": "base64",
+          "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+        }
+      },
+      "required": [
+        "path",
+        "base64"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "readDailyUsage",
+    "description": "Read text-model usage initiated from this machine on one day (local date YYYY-MM-DD): requests and tokens per vendor and model, with estimated usd from catalog prices (1 credit = 1 USD; excludes media generation; custom providers are unpriced and counted in unpricedTokens). Local owner only; shared devices and relay sessions get 403.",
+    "method": "GET",
+    "path": "/api/usage/daily",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": [
+        "date"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "listAgentSessions",
+    "description": "List built-in Agent conversations in the target workspace. directory is injected from the current workspace or target.directory.",
+    "method": "GET",
+    "path": "/api/agent/list",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "createAgentSession",
+    "description": "Create a new built-in Agent conversation in the target workspace without starting generation. directory is injected from the current workspace or target.directory.",
+    "method": "POST",
+    "path": "/api/agent/create",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "getAgentSession",
+    "description": "Read a built-in Agent conversation history; sessionFile comes from listAgentSessions. directory is injected from the current workspace or target.directory.",
+    "method": "GET",
+    "path": "/api/agent/get",
+    "readOnly": true,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sessionFile": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        }
+      },
+      "required": [
+        "directory",
+        "sessionFile"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "renameAgentSession",
+    "description": "Rename a built-in Agent conversation. directory is injected from the current workspace or target.directory.",
+    "method": "PATCH",
+    "path": "/api/agent/rename",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sessionFile": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "directory",
+        "sessionFile",
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveBotModel",
+    "description": "Immediately save a Coda card's model, thinking level, and context and output limits, shared by later direct chats and group handoffs; omitted optional fields reset to defaults. Returns a conflict while the card is replying; never starts generation.",
+    "method": "POST",
+    "path": "/api/bot/model/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "thinkingLevel": {
+          "type": "string",
+          "enum": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ]
+        },
+        "contextWindow": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 10485760
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 1048576
+        },
+        "file": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        }
+      },
+      "required": [
+        "modelId",
+        "file"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveBotPersona",
+    "description": "Set, import from a character card file (PNG/JSON/MD/TXT), or reset a Coda session's persona; optionally rename the session to match.",
+    "method": "POST",
+    "path": "/api/bot/persona/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "set",
+            "import",
+            "reset"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "persona": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "renameToCard": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveBotAvatar",
+    "description": "Set or reset a single Coda session's avatar: a built-in animated avatar, a local image path, or PNG/JPEG/WebP/GIF data in dataBase64. action reset restores the default avatar.",
+    "method": "POST",
+    "path": "/api/bot/avatar/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "set",
+            "reset"
+          ]
+        },
+        "avatar": {
+          "type": "string",
+          "enum": [
+            "codaAvatar",
+            "pinkShortHair",
+            "lavenderPonytail",
+            "mintDoubleBuns",
+            "peachHimeCut",
+            "creamYellowShortHair",
+            "iceBlueSideBraid",
+            "skyBlueWavyHair",
+            "silverBlueCurlyHair",
+            "lilacSingleBun",
+            "periwinkleLowTwintails",
+            "fishMaid"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6990636
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "saveBotWorkspace",
+    "description": "Bind or unbind a single Coda session's default folder workspace. directory null or empty string unbinds and restores the default ~/.coda/cd-<uuid>.",
+    "method": "POST",
+    "path": "/api/bot/workspace/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        },
+        "directory": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "addBotGroupMembers",
+    "description": "Add members to an existing Coda group chat. members lists the single Coda session files to add; a group holds at most 12 members.",
+    "method": "POST",
+    "path": "/api/bot/members/save",
+    "readOnly": false,
+    "refresh": null,
+    "parameters": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[\\w-]+\\.jsonl$"
+        },
+        "members": {
+          "minItems": 1,
+          "maxItems": 12,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[\\w-]+\\.jsonl$"
+          }
+        }
+      },
+      "required": [
+        "file",
+        "members"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
