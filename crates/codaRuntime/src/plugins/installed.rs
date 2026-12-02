@@ -29,6 +29,17 @@ pub(crate) fn installedTool(
     bundle: Option<&Path>,
     id: &str,
 ) -> Result<Option<(String, bool)>> {
+    if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(id) {
+        let removed = crate::builtinTools::isRemoved(data, id).map_err(anyhow::Error::msg)?;
+        let disabled = crate::builtinTools::isDisabled(data, id).map_err(anyhow::Error::msg)?;
+        if removed || disabled {
+            return Ok(None);
+        }
+        return Ok(Some((
+            format!("builtin:{}:{}", plugin.id(), plugin.version()),
+            true,
+        )));
+    }
     ensure!(
         id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             && id.bytes().all(|b| b.is_ascii_alphanumeric()),

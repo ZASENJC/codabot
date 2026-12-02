@@ -141,6 +141,19 @@ impl Live {
             (active.snapshot.revision, item.source.clone())
         };
         if let Source::Plugin(ref id) = source
+            && crate::builtinTools::BuiltinToolRegistry::contains(id)
+        {
+            ensure!(
+                crate::builtinTools::isEnabled(&self.probe.roots.data, id),
+                "插件已停用"
+            );
+            if id == "workspace" && matches!(name, "write" | "edit" | "downloadImage") {
+                ensure!(
+                    self.probe.roots.mode(&self.probe.roots.conf()?)? == WorkspaceMode::ReadWrite,
+                    "工作区已只读"
+                );
+            }
+        } else if let Source::Plugin(ref id) = source
             && let Some((gate, (instance, generation))) = self
                 .native
                 .as_ref()
