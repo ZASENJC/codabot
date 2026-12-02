@@ -6,12 +6,13 @@
 
 | 目录 | 定位 | 运行时与职责 | 说明文档 |
 | --- | --- | --- | --- |
-| `desktop/` | 客户端核心 | Tauri 2 单 Rust 桌面外壳、全端统一 Vue 3 前端、Android 客户端、本地更新测试服及 Android 兼容用 Bun Server | [desktop/readme.md](./desktop/readme.md) |
+| `desktop/` | 客户端核心 | Tauri 2 单 Rust 桌面外壳、全端统一 Vue 3 前端、Android 进程内单 Rust 客户端与本地更新测试服 | [desktop/readme.md](./desktop/readme.md) |
 | `sso/` | 身份与计费核心 | 三租户注册登录、2FA、OIDC 签发、积分账本与充值服务端及纯前端账户中心 | [sso/readme.md](./sso/readme.md) |
 | `gateway/` | 模型与计费网关 | 独立进程 `/v1`、`/v1beta` 在线模型实时核验、路由与计费转发 | [gateway/readme.md](./gateway/readme.md) |
-| `lite/` | 线上 Web 核心 | 线上 Web 工作台后端（OIDC BFF + R2 24h 素材中继）及容器编排 | [lite/readme.md](./lite/readme.md) |
+| `lite/` | 线上 Web 核心 | 线上 Web 后端（OIDC BFF + R2 24h 生成结果中继）及容器编排 | [lite/readme.md](./lite/readme.md) |
 | `relay/` | 跨端接力中继 | Cloudflare Worker + Durable Object（仅依赖 SSO，不保存工程副本） | [relay/readme.md](./relay/readme.md) |
 | `site/` | 官网与下载分发 | Cloudflare Worker（静态页、语言分流、只读 R2 更新包下载） | [site/readme.md](./site/readme.md) |
+| `workspace/` | 自建协作空间模板 | 用户自部署 Cloudflare Worker（D1 + 可选 R2，零 `@coda/*` 依赖，提供 TODO/文档/知识库/调研与 `/mcp`） | [workspace/readme.md](./workspace/readme.md) |
 | `feedback/` | 问题反馈收集 | Cloudflare Worker + D1，按错误同步私有仓库 Issue | [feedback/readme.md](./feedback/readme.md) |
 | `telemetry/` | 匿名使用统计 | Cloudflare Worker + D1（可在隐私设置中关闭） | [telemetry/readme.md](./telemetry/readme.md) |
 
