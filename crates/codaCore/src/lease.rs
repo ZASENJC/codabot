@@ -571,6 +571,23 @@ impl Leases {
                         entry.revoked.insert(Arc::from(oldClient.as_str()));
                     }
                     recordRevoked(&mut disk.revoked, oldInstance, oldClient, nowMs);
+                } else if disk.owner.is_none()
+                    && let Some(memHolder) = &entry.owner
+                    && memHolder.client != self.client
+                {
+                    if memHolder.expires > now && !confirmed {
+                        return Ok(LeaseOutcome::Held {
+                            holderLabel: Some(memHolder.label.to_string()),
+                        });
+                    }
+                    let oldClient = memHolder.client.to_string();
+                    entry.revoked.insert(memHolder.client.clone());
+                    recordRevoked(
+                        &mut disk.revoked,
+                        processInstanceId().to_owned(),
+                        oldClient,
+                        nowMs,
+                    );
                 }
                 disk.revoked.retain(|item| {
                     !(item.instance == processInstanceId() && item.client == self.client.as_ref())

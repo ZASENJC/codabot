@@ -201,6 +201,15 @@ pub(super) async fn create(
         Some(Value::String(s)) if findBotPreset(Some(s.as_str())).is_some() => Some(s.clone()),
         Some(_) => return Err(invalidField("preset")),
     };
+    if presetId.as_deref() == Some("literatureScout")
+        && !matches!(control.scienceState(), crate::profile::ScienceState::Enabled)
+    {
+        return Err(TurnError::new(
+            StatusCode::CONFLICT,
+            "Coda for Science 未启用或尚未下载，请先在「设置 → 模块」中启用后再创建该预设",
+        )
+        .into());
+    }
     let persona = optTrimmed(input, "persona", 1, maxPersonaLength)?;
     let cardPath = optTrimmed(input, "cardPath", 1, 1024)?;
     let avatar = match input.get("avatar") {

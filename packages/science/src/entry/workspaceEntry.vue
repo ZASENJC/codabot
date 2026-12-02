@@ -202,6 +202,7 @@ const {
   exitToBot,
   selectDirectory,
   acquireLease,
+  releaseLease,
   toast,
   confirmDialog,
   components: { actionButton },
@@ -269,12 +270,15 @@ async function enterProject(project: ScienceProjectSummary) {
   }
 
   enteringDirectory.value = project.directory;
+  let leaseAcquired = false;
   try {
-    const opened = await scienceApi.openProject(project.directory, lifetime.signal);
-    const leased = await acquireLease(opened.directory);
+    const leased = await acquireLease(project.directory);
     if (!leased) return;
+    leaseAcquired = true;
+    const opened = await scienceApi.openProject(project.directory, lifetime.signal);
     emit("enterWorkspace", opened);
   } catch (error) {
+    if (leaseAcquired) await releaseLease().catch(() => {});
     toast.error(scienceErrorMessage(error, "无法打开论文工作区，请重试"));
   } finally {
     enteringDirectory.value = "";
@@ -284,14 +288,17 @@ async function enterProject(project: ScienceProjectSummary) {
 async function openExistingWorkspace() {
   if (busy.value) return;
   openingFolder.value = true;
+  let leaseAcquired = false;
   try {
     const dir = await selectDirectory();
     if (!dir) return;
-    const opened = await scienceApi.openProject(dir, lifetime.signal);
-    const leased = await acquireLease(opened.directory);
+    const leased = await acquireLease(dir);
     if (!leased) return;
+    leaseAcquired = true;
+    const opened = await scienceApi.openProject(dir, lifetime.signal);
     emit("enterWorkspace", opened);
   } catch (error) {
+    if (leaseAcquired) await releaseLease().catch(() => {});
     toast.error(scienceErrorMessage(error, "打开已有论文工作区失败"));
   } finally {
     openingFolder.value = false;

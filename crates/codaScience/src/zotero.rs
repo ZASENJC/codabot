@@ -303,8 +303,20 @@ fn openZoteroSnapshot(dataDir: &Path) -> ScienceResult<ZoteroSnapshot> {
 }
 
 /// 仅限对本机 `127.0.0.1:23119` 做 800ms 只读状态探测，确认 Zotero 本地接口是否运行。
+/// 工作区 `reqwest` 启用了 `rustls-no-provider`，须显式传入空根证书的 `ring` TLS 配置避免建客户端时 panic。
 pub async fn probeZoteroLocalApi() -> bool {
+    let Ok(tls) = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map(|b| {
+        b.with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth()
+    }) else {
+        return false;
+    };
     let Ok(client) = Client::builder()
+        .tls_backend_preconfigured(tls)
         .no_proxy()
         .redirect(Policy::none())
         .timeout(Duration::from_millis(800))

@@ -74,6 +74,11 @@ impl std::error::Error for ScienceError {}
 
 impl From<StorageError> for ScienceError {
     fn from(err: StorageError) -> Self {
+        if matches!(err, StorageError::NotFound)
+            || matches!(&err, StorageError::Io(ioErr) if ioErr.kind() == io::ErrorKind::NotFound)
+        {
+            return Self::notFound("找不到目标文件或目录");
+        }
         let message = match err {
             StorageError::Lost => "工程已被其他客户端占用，本次写入被拒绝".to_owned(),
             StorageError::Held => "工程正在被其他客户端编辑".to_owned(),

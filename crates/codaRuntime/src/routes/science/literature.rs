@@ -2,10 +2,10 @@
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    candidateToPublicJson, isDesktopLocalOwner, mapScienceError, ndjsonResponse,
-    paperMetaToApiJson, publicItemToCandidate, relayIdentityFor, requireAuthorizedWriteLease,
-    requireDesktopLocalOwner, requireDirectoryField, requireModelAuthority, resolveAuthorizedDir,
-    sendNdjsonEvent,
+    candidateToPublicJson, isDesktopLocalOwner, isPageAssetLocalOwner, mapScienceError,
+    ndjsonResponse, paperMetaToApiJson, publicItemToCandidate, relayIdentityFor,
+    requireAuthorizedWriteLease, requireDesktopLocalOwner, requireDirectoryField,
+    requireModelAuthority, resolveAuthorizedDir, resolvePageAssetDir, sendNdjsonEvent,
 };
 use crate::{
     routes::{Caller, Control, Fail, Out, files::sendFile, invalidField, trimmed, unavailable},
@@ -139,10 +139,27 @@ fn validateExternalPdfPath(rawPath: &str) -> Result<PathBuf, Fail> {
 pub(super) async fn feed(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Result<Value, Fail> {
-    let srcRaw = trimmed(input, "source", 1, 64)?;
-    let source = parseAcademicSource(srcRaw)?;
+    let mut sources = Vec::new();
+    if let Some(arr) = input.get("sources").and_then(Value::as_array) {
+        for val in arr {
+            if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                sources.push(parseAcademicSource(raw)?);
+            }
+        }
+    }
+    if sources.is_empty() {
+        let srcRaw = trimmed(input, "source", 1, 64)?;
+        sources.push(parseAcademicSource(srcRaw)?);
+    }
+    let subscriptionId = input
+        .get("subscriptionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let category = input
         .get("category")
         .and_then(Value::as_str)
@@ -171,6 +188,15 @@ pub(super) async fn feed(
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, 50))
         .unwrap_or(25);
+    let sinceDays = input
+        .get("sinceDays")
+        .and_then(Value::as_u64)
+        .map(|n| (n as u32).clamp(1, 365))
+        .or(Some(14));
+    let markSeen = input
+        .get("markSeen")
+        .and_then(Value::as_bool)
+        .unwrap_or(cursorOffset == 0);
 
     let wsDir = match input
         .get("directory")
@@ -188,23 +214,28 @@ pub(super) async fn feed(
 
     let resp = match wsDir {
         Some(ref dir) => {
+            let leaseOwned = if markSeen {
+                requireAuthorizedWriteLease(dir, lease)?
+            } else {
+                None
+            };
             let target = FeedTarget::Workspace {
                 workspace: dir,
-                clientId: None,
+                clientId: leaseOwned.as_deref(),
             };
             runLiteratureFeed(
                 &outbound,
                 &target,
                 LiteratureFeedRequest {
-                    subscriptionId: None,
-                    sources: vec![source],
+                    subscriptionId,
+                    sources,
                     query,
                     category,
                     journal,
                     issn: None,
-                    sinceDays: Some(14),
+                    sinceDays,
                     limit: Some(fetchLimit),
-                    markSeen: false,
+                    markSeen,
                 },
                 &cancel,
             )
@@ -219,15 +250,15 @@ pub(super) async fn feed(
                 &outbound,
                 &target,
                 LiteratureFeedRequest {
-                    subscriptionId: None,
-                    sources: vec![source],
+                    subscriptionId,
+                    sources,
                     query,
                     category,
                     journal,
                     issn: None,
-                    sinceDays: Some(14),
+                    sinceDays,
                     limit: Some(fetchLimit),
-                    markSeen: false,
+                    markSeen,
                 },
                 &cancel,
             )
@@ -254,6 +285,9 @@ pub(super) async fn feed(
         "items": sliced,
         "nextCursor": nextCursor,
         "total": total,
+        "totalNew": resp.totalNew,
+        "filteredSeenCount": resp.filteredSeenCount,
+        "subscriptionId": resp.subscriptionId,
     }))
 }
 
@@ -519,8 +553,8 @@ pub(super) async fn pdf(
     let rawDir = requireDirectoryField(input, "directory")?;
     let slug = trimmed(input, "slug", 1, 96)?.to_owned();
     validateSlug(&slug, "slug").map_err(mapScienceError)?;
-    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let isLocal = isDesktopLocalOwner(caller);
+    let dir = resolvePageAssetDir(control, caller, rawDir)?;
+    let isLocal = isPageAssetLocalOwner(caller);
 
     let meta = tokio::task::spawn_blocking(move || readPaperMeta(&dir, &slug).map(|m| (dir, m)))
         .await

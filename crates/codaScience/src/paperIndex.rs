@@ -1,9 +1,8 @@
 use crate::{
     error::{ScienceError, ScienceResult},
     workspace::{
-        ensureWorkspaceDirs, maxWorkspaceReadBytes, nowIsoUtc, readWorkspaceText, rejectLink,
-        resolveExistingDirectory, sha256Hex, splitFrontmatter, validateRelativeSegments,
-        validateSlug,
+        maxWorkspaceReadBytes, nowIsoUtc, readWorkspaceText, rejectLink, resolveExistingDirectory,
+        sha256Hex, splitFrontmatter, validateRelativeSegments, validateSlug,
     },
 };
 use async_trait::async_trait;
@@ -198,9 +197,13 @@ fn buildSchemaSql() -> &'static str {
 
 fn openIndexDb(workspace: &Path) -> ScienceResult<(Connection, bool)> {
     let root = resolveExistingDirectory(workspace)?;
-    ensureWorkspaceDirs(&root, None, &[".coda", ".coda/science"])?;
-    let scienceDir = root.join(".coda").join("science");
-    rejectLink(&root.join(".coda"))?;
+    let codaDir = root.join(".coda");
+    let scienceDir = codaDir.join("science");
+    rejectLink(&codaDir)?;
+    fs::create_dir_all(&codaDir)?;
+    rejectLink(&codaDir)?;
+    rejectLink(&scienceDir)?;
+    fs::create_dir_all(&scienceDir)?;
     rejectLink(&scienceDir)?;
     for name in [
         "index.db",

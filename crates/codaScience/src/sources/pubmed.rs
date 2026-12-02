@@ -13,6 +13,7 @@ use url::Url;
 
 const pubmedEsearchEndpoint: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi";
 const pubmedEfetchEndpoint: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi";
+const europePmcSearchEndpoint: &str = "https://www.ebi.ac.uk/europepmc/webservices/rest/search";
 
 #[derive(Debug, Deserialize)]
 struct EsearchResponse {
@@ -24,6 +25,42 @@ struct EsearchResponse {
 struct EsearchResult {
     #[serde(default)]
     idlist: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EpmcMedResponse {
+    #[serde(default)]
+    resultList: EpmcMedResultList,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct EpmcMedResultList {
+    #[serde(default)]
+    result: Vec<EpmcMedEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EpmcMedEntry {
+    #[serde(default)]
+    pmid: Option<String>,
+    #[serde(default)]
+    pmcid: Option<String>,
+    #[serde(default)]
+    doi: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    abstractText: Option<String>,
+    #[serde(default)]
+    authorString: Option<String>,
+    #[serde(default)]
+    pubYear: Option<String>,
+    #[serde(default)]
+    firstPublicationDate: Option<String>,
+    #[serde(default)]
+    journalTitle: Option<String>,
+    #[serde(default)]
+    isOpenAccess: Option<String>,
 }
 
 pub async fn search(
@@ -96,7 +133,13 @@ pub async fn search(
         }
     }
 
-    let esearch: EsearchResponse = outbound.getApiJson(searchUrl.as_str(), cancel).await?;
+    let esearch: EsearchResponse = match outbound.getApiJson(searchUrl.as_str(), cancel).await {
+        Ok(res) => res,
+        Err(err) if matches!(err.status, 403 | 429 | 500..=599) => {
+            return searchPubmedViaEuropePmc(outbound, query, limit, cancel).await;
+        }
+        Err(err) => return Err(err),
+    };
     let pmids: Vec<String> = esearch
         .esearchresult
         .idlist
@@ -114,10 +157,157 @@ pub async fn search(
         .append_pair("retmode", "xml")
         .append_pair("id", &pmids.join(","));
 
-    let xml = outbound
+    match outbound
         .getApiText(fetchUrl.as_str(), Some("application/xml, text/xml"), cancel)
-        .await?;
-    parsePubmedXml(&xml)
+        .await
+    {
+        Ok(xml) => parsePubmedXml(&xml),
+        Err(err) if matches!(err.status, 403 | 429 | 500..=599) => {
+            searchPubmedViaEuropePmc(outbound, query, limit, cancel).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn searchPubmedViaEuropePmc(
+    outbound: &ScienceOutbound,
+    query: &SourceSearchQuery,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> ScienceResult<Vec<PaperCandidate>> {
+    let mut clauses = vec!["SRC:MED".to_owned()];
+    if let Some(q) = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push(format!("({q})"));
+    }
+    if let Some(journal) = query
+        .journal
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push(format!("JOURNAL:\"{}\"", journal.replace('"', "")));
+    }
+    if let Some(cat) = query
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push(format!("KW:\"{}\"", cat.replace('"', "")));
+    }
+    if let Some(author) = query
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push(format!("AUTH:\"{}\"", author.replace('"', "")));
+    }
+    match (query.yearFrom, query.yearTo) {
+        (Some(yf), Some(yt)) => clauses.push(format!("PUB_YEAR:[{yf} TO {yt}]")),
+        (Some(yf), None) => clauses.push(format!("PUB_YEAR:[{yf} TO 3000]")),
+        (None, Some(yt)) => clauses.push(format!("PUB_YEAR:[1900 TO {yt}]")),
+        (None, None) => {}
+    }
+
+    let mut url = Url::parse(europePmcSearchEndpoint)?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("query", &clauses.join(" AND "))
+            .append_pair("resultType", "core")
+            .append_pair("pageSize", &limit.clamp(1, 50).to_string())
+            .append_pair("format", "json");
+        if matches!(query.sortBy.as_deref(), Some("date")) || query.sinceDays.is_some() {
+            qp.append_pair("sort", "P_PDATE_D desc");
+        }
+    }
+
+    let resp: EpmcMedResponse = outbound.getApiJson(url.as_str(), cancel).await?;
+    let mut out = Vec::with_capacity(resp.resultList.result.len());
+    for entry in resp.resultList.result {
+        let Some(pmid) = entry.pmid.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(title) = entry
+            .title
+            .as_deref()
+            .map(collapseWhitespace)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let doi = entry.doi.as_deref().and_then(normalizeDoi);
+        let pmcid = entry.pmcid.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let authors: Vec<String> = entry
+            .authorString
+            .as_deref()
+            .map(|s| {
+                s.trim_end_matches('.')
+                    .split(',')
+                    .map(collapseWhitespace)
+                    .filter(|a| !a.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let year = entry
+            .pubYear
+            .as_deref()
+            .and_then(|y| y.trim().parse::<i32>().ok());
+        let fulltextXmlUrl = pmcid.as_deref().and_then(|id| {
+            sanitizeHttpsUrl(Some(&format!(
+                "https://www.ebi.ac.uk/europepmc/webservices/rest/{id}/fullTextXML"
+            )))
+        });
+        let landingUrl = sanitizeHttpsUrl(Some(&format!("https://pubmed.ncbi.nlm.nih.gov/{pmid}/")));
+        let canonicalKey = computeCanonicalKey(
+            doi.as_deref(),
+            None,
+            Some(&pmid),
+            None,
+            "pubmed",
+            &pmid,
+        );
+        let isOpenAccess = entry.isOpenAccess.as_deref() == Some("Y") || pmcid.is_some();
+        out.push(PaperCandidate {
+            source: "pubmed".to_owned(),
+            sourceId: pmid.clone(),
+            canonicalKey,
+            arxivId: None,
+            doi,
+            pmid: Some(pmid),
+            pmcid,
+            openalexId: None,
+            title,
+            abstractText: entry
+                .abstractText
+                .as_deref()
+                .map(collapseWhitespace)
+                .filter(|s| !s.is_empty()),
+            authors,
+            year,
+            publishedAt: entry.firstPublicationDate,
+            updatedAt: None,
+            venue: entry
+                .journalTitle
+                .as_deref()
+                .map(collapseWhitespace)
+                .filter(|s| !s.is_empty()),
+            categories: Vec::new(),
+            citationCount: None,
+            referencedWorks: Vec::new(),
+            isOpenAccess,
+            oaUrl: fulltextXmlUrl.clone(),
+            pdfUrl: None,
+            fulltextXmlUrl,
+            landingUrl,
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Default)]

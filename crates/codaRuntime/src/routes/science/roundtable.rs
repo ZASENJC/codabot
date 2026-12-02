@@ -906,6 +906,7 @@ pub(super) async fn start(
             pinnedReferences: pinnedCore,
         };
         let runOutcome = coordinator.runRound(req, &activeHandle, &taskCancel).await;
+        runs.clearRoundtable(&dir, &sessionId, runUuid);
         drop(activeHandle);
         let partial = forwardTask.await.ok();
 

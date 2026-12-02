@@ -64,9 +64,17 @@ pub async fn search(
         .append_pair("sortBy", sortBy)
         .append_pair("sortOrder", "descending");
 
-    let xml = outbound
+    let xml = match outbound
         .getApiText(url.as_str(), Some("application/atom+xml, application/xml"), cancel)
-        .await?;
+        .await
+    {
+        Ok(text) => text,
+        Err(err) if matches!(err.status, 403 | 429 | 500..=599) => {
+            return crate::sources::openalex::searchArxivViaOpenalex(outbound, query, limit, cancel)
+                .await;
+        }
+        Err(err) => return Err(err),
+    };
     let mut items = parseArxivAtom(&xml)?;
 
     if let Some(days) = query.sinceDays {
@@ -292,7 +300,7 @@ fn finalizeArxivEntry(acc: ArxivEntryAcc) -> Option<PaperCandidate> {
         .map(str::to_owned)?;
     let pdfUrl = acc
         .pdfUrl
-        .or_else(|| sanitizeHttpsUrl(Some(&format!("https://arxiv.org/pdf/{arxivId}.pdf"))));
+        .or_else(|| sanitizeHttpsUrl(Some(&format!("https://arxiv.org/pdf/{arxivId}"))));
     let landingUrl = acc
         .landingUrl
         .or_else(|| sanitizeHttpsUrl(Some(&format!("https://arxiv.org/abs/{arxivId}"))));

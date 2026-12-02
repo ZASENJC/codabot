@@ -177,6 +177,11 @@ pub(super) async fn create(
             },
         )
         .map_err(mapScienceError)?;
+        let createdPath = PathBuf::from(&summary.directory);
+        if let Some(ref cid) = leaseOwned {
+            let _ = coda_core::lease::Leases::open(&createdPath, cid).and_then(|l| l.claim());
+        }
+        let _ = coda_science::paperIndex::syncWorkspaceIndex(&createdPath);
         Ok(summaryToApiJson(&summary))
     })
     .await
@@ -186,10 +191,15 @@ pub(super) async fn create(
 pub(super) async fn open(
     control: &Control,
     caller: &Caller,
+    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let leaseOwned = lease
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let dataRoot = control.data.clone();
     let isPaired = matches!(caller.source, RequestSource::Paired(_));
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
@@ -199,7 +209,7 @@ pub(super) async fn open(
         let summary = if hasManifest {
             ensureWorkspaceDirs(
                 &dir,
-                None,
+                leaseOwned.as_deref(),
                 &[
                     "literature",
                     "knowledge",
@@ -220,7 +230,7 @@ pub(super) async fn open(
             }
             createScienceProject(
                 &dataRoot,
-                None,
+                leaseOwned.as_deref(),
                 CreateScienceProjectRequest {
                     directory: dir,
                     name: None,

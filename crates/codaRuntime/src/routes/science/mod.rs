@@ -159,6 +159,13 @@ pub(super) async fn handle(
     } else {
         guard::appRequest(caller)?;
     }
+    if matches!(control.scienceState(), crate::profile::ScienceState::Missing) {
+        return Err(TurnError::new(
+            StatusCode::CONFLICT,
+            "Coda for Science 尚未下载或已删除，请在「设置 → 模块」下载后使用",
+        )
+        .into());
+    }
 
     let input = parseJsonInput(parts, body).await?;
     let lease = extractLease(parts);
@@ -168,7 +175,9 @@ pub(super) async fn handle(
         Op::ProjectsCreate => projects::create(control, caller, lease.as_deref(), &input)
             .await
             .map(Out::Data),
-        Op::ProjectsOpen => projects::open(control, caller, &input).await.map(Out::Data),
+        Op::ProjectsOpen => projects::open(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
         Op::ProjectsRemove => projects::remove(control, caller, &input)
             .await
             .map(Out::Data),
@@ -181,7 +190,7 @@ pub(super) async fn handle(
             .await
             .map(Out::Data),
 
-        Op::LiteratureFeed => literature::feed(control, caller, &input)
+        Op::LiteratureFeed => literature::feed(control, caller, lease.as_deref(), &input)
             .await
             .map(Out::Data),
         Op::LiteratureSearch => literature::search(control, &input).await.map(Out::Data),
@@ -276,6 +285,27 @@ pub(super) fn mapScienceError(err: ScienceError) -> Fail {
 
 pub(super) fn isDesktopLocalOwner(caller: &Caller) -> bool {
     matches!(caller.source, RequestSource::Local) && caller.localClient && caller.localOwner
+}
+
+/// 供 `<iframe>` / `<img>` 等无法附加自定义请求头的只读页面资产（已通过 `guard::pageRequest` 同源校验）解析目录。
+pub(super) fn isPageAssetLocalOwner(caller: &Caller) -> bool {
+    matches!(caller.source, RequestSource::Local) && caller.appPage && caller.localClient
+}
+
+pub(super) fn resolvePageAssetDir(
+    control: &Control,
+    caller: &Caller,
+    rawDir: &str,
+) -> Result<PathBuf, Fail> {
+    let mut effective = caller.clone();
+    if !effective.localOwner {
+        effective.localOwner = match &effective.source {
+            RequestSource::Local => effective.appPage && effective.localClient,
+            RequestSource::Relay(_) => true,
+            RequestSource::Paired(_) => false,
+        };
+    }
+    resolveAuthorizedDir(control, &effective, rawDir)
 }
 
 pub(super) fn requireDesktopLocalOwner(caller: &Caller, msg: &str) -> Result<(), Fail> {
