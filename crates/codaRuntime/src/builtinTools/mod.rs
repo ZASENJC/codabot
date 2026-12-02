@@ -40,7 +40,7 @@ use coda_host::{BoxFuture, KvStore, VaultContext};
 use coda_kernel::embedded::CancellationToken;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     sync::{
@@ -386,6 +386,19 @@ fn readBundledHashes(path: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn readConfiguredToolIds(path: &Path) -> BTreeSet<String> {
+    let Ok(bytes) = fs::read(path) else {
+        return BTreeSet::new();
+    };
+    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(&bytes) else {
+        return BTreeSet::new();
+    };
+    let Some(Value::Object(configs)) = root.get("toolConfigs") else {
+        return BTreeSet::new();
+    };
+    configs.keys().cloned().collect()
+}
+
 fn isCodaBotToolHeader(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
@@ -413,8 +426,10 @@ pub fn reconcileStartup(dataRoot: &Path, builtinDir: Option<&Path>) {
     }
     let toolsDir = dataRoot.join("tools");
     let toolsV2Dir = dataRoot.join("toolsV2");
+    let toolDataDir = dataRoot.join("toolData");
     let bundledV2 = readBundledHashes(&toolsV2Dir.join("bundled.json"));
     let bundledV1 = readBundledHashes(&toolsDir.join("bundled.json"));
+    let configuredIds = readConfiguredToolIds(&dataRoot.join("settings.json"));
 
     for &plugin in plugins {
         let id = plugin.id();
@@ -430,6 +445,9 @@ pub fn reconcileStartup(dataRoot: &Path, builtinDir: Option<&Path>) {
                     || pathExistsOrSymlink(&toolsDir.join(format!("{id}.removed")))
                     || pathExistsOrSymlink(&toolsV2Dir.join(format!("{id}.removed")))
                     || pathExistsOrSymlink(&toolsV2Dir.join(format!("{id}.tool.js")))
+                    || pathExistsOrSymlink(&toolDataDir.join(id))
+                    || configuredIds.contains(id)
+                    || bundledV1.contains_key(id)
                     || bundledV2.contains_key(id);
                 if !hasPriorTrace {
                     let _ = writeAtomicFile(&toolsDir.join(format!("{id}.disabled")), b"");

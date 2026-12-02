@@ -14,8 +14,8 @@ use crate::{
         installer::{
             self, ExportedToolInfo, InstallToolRequest, InstallerError, builtinSkillNames,
             builtinToolNames, containsRedactedPlaceholder, isBuiltinSkill, isBuiltinTool,
-            maxArtifactBytes, parseSkillFrontmatter, parseStrictSemver, requireNewerVersion,
-            reservedHostToolNames, validSkillName, validToolId,
+            isReservedHostToolName, maxArtifactBytes, parseSkillFrontmatter, parseStrictSemver,
+            requireNewerVersion, reservedHostToolNames, validSkillName, validToolId,
         },
         manifest,
     },
@@ -1310,6 +1310,11 @@ async fn buildAction(
                 "禁止改动或覆盖系统内置工具插件“{name}”；如需定制请使用新的小驼峰名称"
             )));
         }
+        if isReservedHostToolName(&name) {
+            return Err(badRequest(format!(
+                "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
+            )));
+        }
     } else {
         if !validSkillName(&name) || !validToolId(&name) {
             return Err(badRequest("技能名称必须是不超过 64 字符的小驼峰且不能使用保留字"));
@@ -1718,6 +1723,11 @@ async fn installAction(
             &name,
         ) {
             return Err(forbidden(format!("禁止覆盖系统内置工具插件“{name}”")));
+        }
+        if isReservedHostToolName(&name) {
+            return Err(badRequest(format!(
+                "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
+            )));
         }
         let artifactPath = format!("{sourceDir}/{name}.tool.js");
         let files = access.files.clone();
