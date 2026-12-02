@@ -75,7 +75,7 @@
         <actionButton v-if="running && appendReady" class="sendButton stopButton" primary iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
           <icon-player-stop-filled :size="14" aria-hidden="true" />
         </actionButton>
-        <actionButton class="sendButton" primary iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : emit('submit')">
+        <actionButton class="sendButton" primary iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : trySubmit()">
           <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
           <icon-arrow-up v-else :size="16" aria-hidden="true" />
         </actionButton>
@@ -500,13 +500,42 @@ async function restoreTextAttachment(index: number) {
   }
 }
 
+const standaloneCfTokenPattern = /^[A-Za-z0-9_-]{40}$/;
+const hexHash40Pattern = /^[0-9a-fA-F]{40}$/;
+const labeledCfSecretPattern = /(?:cfApiToken|cf_api_token|CLOUDFLARE_API_TOKEN|coda_ws_agent_|ADMIN_SECRET)\s*[:=]\s*["']?[A-Za-z0-9_-]{16,}/i;
+
+function looksLikeCloudflareToken(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (labeledCfSecretPattern.test(trimmed)) return true;
+  if (standaloneCfTokenPattern.test(trimmed) && !hexHash40Pattern.test(trimmed)) {
+    return /[A-Z]/.test(trimmed) && /[a-z]/.test(trimmed) && /\d/.test(trimmed);
+  }
+  return false;
+}
+
+function trySubmit() {
+  if (looksLikeCloudflareToken(getDraftContent())) {
+    toast.warning("检测到疑似 Cloudflare API Token 或密钥：为防泄露已拦截发送，请等待预检卡片弹出后在密码框内提交");
+    return;
+  }
+  emit("submit");
+}
+
 function pasteAttachments(event: ClipboardEvent) {
+  const pastedText = event.clipboardData?.getData("text/plain") ?? "";
+  if (looksLikeCloudflareToken(pastedText)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    toast.warning("检测到疑似 Cloudflare API Token 或密钥：请勿在聊天框粘贴密钥，请等待预检卡片弹出后在密码框内提交");
+    return;
+  }
   // 回复进行中不收附件，粘贴照常作为文字进入输入框。
   if (props.busy) return;
   const files = Array.from(event.clipboardData?.files ?? []);
   if (!files.length) {
     try {
-      const file = createPastedTextFile(event.clipboardData?.getData("text/plain") ?? "");
+      const file = createPastedTextFile(pastedText);
       if (file) files.push(file);
     } catch (error) {
       event.preventDefault();
@@ -600,7 +629,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   });
   sender = instance;
   if (!props.active || locked.value) instance.disable();
-  instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => emit("submit"));
+  instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => trySubmit());
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
     if (suppressMentionDepth === 0 && !insertingMentions) endHistoryBrowsing();
     skillQuery.value = /^\/([^\s/]*)$/.exec(instance.getText())?.[1];

@@ -476,7 +476,22 @@ function canEvict(): boolean {
   return true;
 }
 
-defineExpose({ canEvict });
+const queuedStarterPrompt = ref<string>();
+
+function queueStarterPrompt(prompt: string) {
+  const clean = prompt.trim();
+  if (clean) queuedStarterPrompt.value = clean;
+}
+
+watch(() => [active, session.value, view.value, modelId.value, queuedStarterPrompt.value] as const, async ([isActive, currentSession, conversationView, _model, prompt]) => {
+  if (!isActive || !currentSession || !conversationView || !prompt) return;
+  await nextTick();
+  if (!active || queuedStarterPrompt.value !== prompt) return;
+  queuedStarterPrompt.value = undefined;
+  await conversationView.sendPrompt(prompt);
+}, { immediate: true });
+
+defineExpose({ canEvict, queueStarterPrompt });
 </script>
 
 <style scoped lang="scss">

@@ -5,6 +5,12 @@
 //! - `BuiltinToolExecutor`：实现 `ApprovedExecutor`，完整走过 `reviewToolCall()` 与 `ApprovedCall` 审查及脱敏链。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+pub mod files;
+#[cfg(feature = "work")]
+pub mod workspace;
+
+pub use files::migrateLegacyWorkspaceToolToFiles;
+
 use crate::{
     approval::{ApprovedCall, CapabilityConfirmer},
     driver::{ApprovedExecutor, UpdateSink, toolResult},
@@ -72,6 +78,7 @@ pub struct BuiltinCallContext<'a> {
     pub profile: &'a str,
     pub services: &'a PluginServices,
     pub runtime: &'a Arc<PluginRuntime>,
+    pub host: Option<&'a Arc<crate::desktop::DesktopHost>>,
     pub pages: Option<&'a Arc<PageInteractions>>,
     pub workspaceAccess: Option<&'a WorkspaceAccess>,
     pub callKind: CallKind,
@@ -250,9 +257,13 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 pub struct BuiltinToolRegistry;
 
 // 下一波 R3a / R3b 原生内置工具模块挂载位置：
-// R3a（7 个）：workspace, ffmpeg, mediaGeneration, pluginBuilder, assetOperator, webFetch, skillOperator
-// R3b（8 个）：askUser, browser, canvas, fishPet, biliEyes, mailbox, webSearch, qqOfficial
-const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[];
+// R3a：files（原 workspace）, ffmpeg, mediaGeneration, pluginBuilder, assetOperator, webFetch, skillOperator
+// W1b：workspace（协作空间）
+const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
+    &files::FilesBuiltinToolPlugin,
+    #[cfg(feature = "work")]
+    &workspace::WorkspaceBuiltinToolPlugin,
+];
 
 impl BuiltinToolRegistry {
     pub fn all() -> &'static [&'static dyn BuiltinToolPlugin] {
@@ -470,6 +481,7 @@ pub(crate) struct BuiltinToolExecutor {
     pub plugin: &'static dyn BuiltinToolPlugin,
     pub config: Arc<Map<String, Value>>,
     pub runtime: Arc<PluginRuntime>,
+    pub host: Option<Arc<crate::desktop::DesktopHost>>,
     pub context: Arc<TrustedContext>,
     pub pages: Arc<PageInteractions>,
     pub workspaceAccess: Option<WorkspaceAccess>,
@@ -487,7 +499,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
         if !isEnabled(&self.runtime.config().dataRoot, self.plugin.id()) {
             bail!("工具已停用或卸载");
         }
-        if self.plugin.id() == "workspace"
+        if self.plugin.id() == "files"
             && matches!(approved.name(), "write" | "edit" | "downloadImage")
         {
             if self.config.get("readOnly").and_then(Value::as_bool) == Some(true) {
@@ -525,6 +537,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             profile: self.runtime.profile(),
             services: self.runtime.services(),
             runtime: &self.runtime,
+            host: self.host.as_ref(),
             pages: Some(&self.pages),
             workspaceAccess: self.workspaceAccess.as_ref(),
             callKind: CallKind::Tool,

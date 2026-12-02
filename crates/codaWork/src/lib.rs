@@ -32,7 +32,8 @@ pub use localStore::{
     nowEpochMs, summarizeSurveyResponses, unregisterLocalWorkspace,
 };
 pub use remoteClient::{
-    BootstrapOutcome, RedeemInviteOutcome, RemoteWorkspaceClient, WorkerHealthInfo,
+    BootstrapOutcome, RedeemInviteOutcome, RemoteWorkspaceClient, TokenOverviewOutcome,
+    WorkerHealthInfo,
 };
 pub use schema::{applySchema, workspaceSchemaSql, workspaceSchemaVersion};
 pub use secretScanner::{hasHighSeveritySecretFlags, scanSecrets};

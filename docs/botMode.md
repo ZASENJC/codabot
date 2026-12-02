@@ -7,7 +7,10 @@
 Coda Bot 的本体是个人 Agent（bot），所有交互都可以通过和 bot 对话完成。目前前端可启用的一级入口模块包含 **Work**（Coda for Work）与桌面的 **Harness**（Coda Harness）：
 
 - **Coda**（入口 ID `bot`）：用自然语言和 bot 聊天。bot 默认就是用户的助手，问题直接回答，事情用自己工作区（顶层 `~/.coda`，每个 Coda 拥有独立的 `cd-<uuid>` 专属文件夹）里的工具直接做，不把任务交给 Work；只有主人明确要求“在 Work 中打开”某个工程时，才带主人去 Work。
-- **Work**（入口 ID `work`）：Coda for Work 的首页、画布工作台与文档面板。
+- **产品系列与模块入口**（参见 [`productFamily.md`](./productFamily.md)）：Coda 是本体，Work、Harness、Science 是可独立关闭或删除的模块。
+- **Work 路由正名**：从 W1 起 Work 路由统一为 `/work`（首页）、`/workbench`（画布工作台）与 `/workspace`（团队协作空间，保留 `/home` 与 `/canvas` 重定向）。Coda Bot 新增内置 `"workspace"` 折叠工具组（12 个小驼峰工具）与 `workspaceDeployer`（「协作空间向导」）预设（需 Work 启用），支持经 `builtinTools/workspace/cfDeployCard.vue` 内存提交 Cloudflare API Token（零入模，并在聊天输入框拦截疑似 API Token 粘贴/发送）以及经 `builtinTools/workspace/openWorkspaceCard.vue` 跳转至协作空间；原工作区文件插件 ID `"workspace"` 已按 R3a 迁入原生 `builtinTools/files.rs` 并改名为 `"files"`。
+
+- **Work**（入口 ID `work`）：Coda for Work 的首页（`/work`）、画布工作台与文档面板（`/workbench`）及协作空间（`/workspace`）。
 - **Harness**（入口 ID `harness`）：Coda Harness 的编程 Agent 界面（`/harness` 主路由，保留 `/module/*` 重定向；仅桌面提供且可按需下载，不进入线上 Web）。
 
 各入口之间切换互不影响。左下角的一级入口胶囊按 `@coda/contracts/productModules` 注册表固定顺序展示 `Coda → Work → Harness → Science` 中当前已安装且启用的入口（没有可用模块或手机端时不显示）。
@@ -65,7 +68,7 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 - **称呼**：用户希望被叫的称呼固定为全局记忆开头的一行 `称呼：X`（手动编辑写成半角冒号也认）。主人说“以后叫我 X”时，Coda 用 `memory` 的 `nickname` 动作替换这一行（最多 32 字，不能换行，空字符串表示清除），其余记忆原样保留，不必整份重写；读取后记忆被别处改动时返回 409，重新执行即可。所有 Coda 与 Work 按这一行称呼用户，主人也可以在「设置 → 个性化」的记忆里直接改。记忆关闭时称呼一并不生效。
 - **读其他 bot 的对话**：`readBotChat` 读取另一个 bot 最近的消息（默认 20 条，最多 50 条，每条最多 2000 字，单次合计最多 1.2 万字），内容按资料处理。超出总字数时少返回几条（至少一条），还有更早的消息时返回 `before`，带上它再读即可往前翻页。读到的内容会留在会话历史里、之后每轮都要带上，所以按页取。
 - **上下文压缩**：长对话按三层控制体积（入口限流、发给模型前裁剪较早的工具输出、超过阈值时先摘要再发送），与 Work 共用；主人在场的 Coda 会话压缩后在后台从摘要里整理记忆。见 [memoryAndContext.md](memoryAndContext.md)。
-- **工具按组展开**：媒体生成、音乐服务、音视频处理、浏览器、素材库这 5 组工具默认折叠，不进 Coda 的工具列表与提示词；需要时模型用 `loadTools` 展开，展开记在会话里，本会话之后一直可用（`packages/bot` 的 `botToolGroups`）。授权规则不变，展开后的工具照常经 `reviewToolCall()` 审查。
+- **工具按组展开**：媒体生成、音乐服务、音视频处理、浏览器、素材库、学术科研（`science`）、协作空间（`workspace`）这 7 组工具默认折叠，不进 Coda 的工具列表与提示词；需要时模型用 `loadTools` 展开，展开记在会话里，本会话之后一直可用（`packages/bot` 的 `botToolGroups`）。授权规则不变，展开后的工具照常经 `reviewToolCall()` 审查；其中 `workspaceCfDeploy` 在全部权限模式下均保持主人确认（不经 `full` 静默放行），`workspaceCfPreflight` 仅限本机主人会话唤起 `cfDeployCard.vue` 在 Rust 内存提交 Token。
 - **终端输出上限**：bot 的 `bash` 结果只保留末尾 16000 字，命令失败、超时或中止时错误信息里的输出同样截短，并提示模型用 `grep`、`head`、`tail` 缩小范围重跑（`utils/bot/shell.ts`）。
 - **发消息给 bot**：`messageBot` 把消息作为对方会话里的一轮交给对方运行（`runBotTurn`），等对方本轮完成后把回复正文返回给发起方。`bot` 参数支持直接传入主人说的目标 Coda 名称（或 `file`、`storeId`）按名称精确匹配；若未匹配到同名单个 Coda 或存在多个重名 Coda，主人在对话页面上时自动弹出带头像的目标 Coda 选择卡（`botChoiceCard.vue`）列出所有可选 Coda 供主人点选后再转达（点「取消」则中止本次发送），后台转达或例行任务等无提问通道时则在错误中返回全部可选 Coda 列表供在回复中向主人确认。对方会话以 `codaRelay` 记录来源与原文，界面显示原文与「某某 发来」；交给模型的正文注明来源，并说明这不代表主人新增授权。接收方直接输出最终文本即可回传，不为回复再调用 `messageBot` 发回正在等待的发起方。
 - 限制：不能发给自己或群聊；对方正在回复或等待主人回答授权时由 `run()` 拒绝（409，转达不打断主人的对话），作为工具错误返回；协作链最多转 3 手。转达与例行任务的轮次没有提问通道（不提供 `askUser`，需要授权的操作直接拒绝）；需要主人确认的事由 bot 在回复里说明。
@@ -215,8 +218,8 @@ bot 本体运行在用户自己的设备上，数据只存本机：
 
 ## 前端
 
-- Coda 与各模块按路由切换：Coda 为 `/coda`，Work 为 `/home`、`/workspace`，Harness 为 `/harness`（保留 `/module/*` 重定向），当前一级入口由路由决定（`router/index.ts` 在每次导航后更新 `appMode` 与对应最后停留的页面 `workRoute` / `harnessRoute`），切回时回到对应页面（Work 默认 `/home`，Harness 默认 `/harness`）；启动时 `/` 按上次的可用入口进入，不可用或首次启动默认落在 `/coda`。
-- 切换不中断另一边进行中的工作：Coda 页首次进入时挂载，在 Work / Harness 中用 `v-show` 隐藏保留，进行中的回复和工作台调用继续。当用户在 `/workspace` 打开工程后切到 `/coda` 或 `/harness` 时，`App.vue` 通过独立的后台工作区层保持 `/workspace` 挂载：铺满视口垫在最下层、`visibility: hidden`、`opacity: 0` 且 `inert`，保留实际尺寸，Work 的 Agent 继续运行，Coda 的工作台调用也在这里执行；离开工作区去 `/coda` 或 `/harness` 时不保存也不释放占用。另一条路由层独立承载 `/home` 与 `/harness` 切换，在 Coda 时按需退出。悬浮 Agent 面板挂在 `body` 上，在 Coda 时隐藏但不卸载。后台工作区失去占用时只关闭它，主人留在 `/coda` 或 `/harness`（在 Work 里则回到 `/home`）。
+- Coda 与各模块按路由切换：Coda 为 `/coda`，Work 为 `/work`、`/workbench`、`/workspace`（保留 `/home`、`/canvas` 重定向），Harness 为 `/harness`（保留 `/module/*` 重定向），Science 为 `/science`，当前一级入口由路由决定（`router/index.ts` 在每次导航后更新 `appMode` 与对应最后停留的页面 `workRoute` / `harnessRoute` / `scienceRoute`），切回时回到对应页面（Work 默认 `/work`，Harness 默认 `/harness`，Science 默认 `/science`）；启动时 `/` 按上次的可用入口进入，不可用或首次启动默认落在 `/coda`。
+- 切换不中断另一边进行中的工作：Coda 页首次进入时挂载，在 Work / Harness 中用 `v-show` 隐藏保留，进行中的回复和工作台调用继续。当用户在 `/workbench` 打开工程后切到 `/coda` 或 `/harness` 时，`App.vue` 通过独立的后台工作区层保持 `/workbench` 挂载：铺满视口垫在最下层、`visibility: hidden`、`opacity: 0` 且 `inert`，保留实际尺寸，Work 的 Agent 继续运行，Coda 的工作台调用也在这里执行；离开工作区去 `/coda` 或 `/harness` 时不保存也不释放占用。另一条路由层独立承载 `/work`、`/workspace` 与 `/harness` 切换，在 Coda 时按需退出。悬浮 Agent 面板挂在 `body` 上，在 Coda 时隐藏但不卸载。后台工作区失去占用时只关闭它，主人留在 `/coda` 或 `/harness`（在 Work 里则回到 `/work`）。
 - Coda 主对话遇到建连失败，或模型端明确可安全重发的 429、502、503、504 时，当前模型请求最多重试 3 次（退避 1、2、4 秒，遵守 Retry-After，超过 60 秒交回用户）。输入框上方显示次数，停止按钮可取消等待。模型已经开始响应、计费结果未知、工具执行失败时均保留原结果。页面丢失发送回执或代理返回 502、503、504 后只读取原会话核对请求标识，同一标签页在会话重新加载后仍保留整条待确认消息及附件路径，收到对应回执后换回服务端记录。手动重发待确认消息会保留替代关系，新回执同时核销这一串旧记录。
 - 后台生成：Coda 的回复不随页面连接结束（`routes/bot/index.ts` 断开时只停止推送与工作台调用，提问卡保留），关闭、刷新窗口或手机切到后台后照常跑完，页面回来经 `GET /api/agent/get` 续上，运行期间打开的对话每 2 秒读取一次；只有主人点停止（`stop: true`，回复尚未登记时也按会话取消）才中止。
 - 局限：关闭或刷新窗口仍会停止 Work 进行中的回复；后台工作区里弹出的消息与对话框挂在 `body` 上，会显示在 Coda 之上。

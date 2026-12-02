@@ -30,6 +30,8 @@ mod update;
 pub(crate) mod usage;
 #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
 pub(crate) mod workbench;
+#[cfg(feature = "work")]
+mod workspaceCollab;
 #[cfg(feature = "science")]
 mod science;
 mod settings;
@@ -509,6 +511,9 @@ enum Route {
     /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
+    /// Coda for Work 协作空间原生路由（52 条）。
+    #[cfg(feature = "work")]
+    WorkspaceCollab(workspaceCollab::Op),
     /// Coda for Science 科研工作区原生路由（36 条）。
     #[cfg(feature = "science")]
     Science(science::Op),
@@ -605,6 +610,10 @@ impl Route {
                     if let Some(op) = workbench::Op::lookup(method, other) {
                         return Some(Self::Workbench(op));
                     }
+                    #[cfg(feature = "work")]
+                    if let Some(op) = workspaceCollab::Op::lookup(method, other) {
+                        return Some(Self::WorkspaceCollab(op));
+                    }
                     #[cfg(feature = "science")]
                     if let Some(op) = science::Op::lookup(method, other) {
                         return Some(Self::Science(op));
@@ -672,7 +681,7 @@ impl Route {
             return false;
         }
         #[cfg(feature = "work")]
-        if matches!(self, Self::Teams(_) | Self::A2aServer) {
+        if matches!(self, Self::Teams(_) | Self::A2aServer | Self::WorkspaceCollab(_)) {
             return false;
         }
         #[cfg(feature = "bot")]
@@ -706,6 +715,8 @@ impl Route {
             Self::Update(_) => true,
             #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
+            #[cfg(feature = "work")]
+            Self::WorkspaceCollab(op) => op.noStore(),
             #[cfg(feature = "science")]
             Self::Science(op) => op.noStore(),
             Self::Settings(op) => op.noStore(),
@@ -871,6 +882,11 @@ impl ControlRoutes {
                 .workbenchRoute(op, &parts, &caller)
                 .await
                 .map(renderOut),
+            #[cfg(feature = "work")]
+            Route::WorkspaceCollab(op) => self
+                .workspaceCollabRoute(op, &parts, body, &caller)
+                .await
+                .map(renderOut),
             #[cfg(feature = "science")]
             Route::Science(op) => self
                 .scienceRoute(op, &parts, body, &caller)
@@ -957,9 +973,13 @@ impl ControlRoutes {
         let Fail { mut error, data } = fail;
         error.message = self.locale.translate(language, &error.message);
         match data {
-            Some(list) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"code": 400, "data": list, "message": error.message})),
+            Some(payload) => (
+                error.status,
+                Json(json!({
+                    "code": error.status.as_u16(),
+                    "data": payload,
+                    "message": error.message,
+                })),
             )
                 .into_response(),
             None => error.response(),
@@ -1043,6 +1063,23 @@ impl ControlRoutes {
             parts.uri.query(),
         )?;
         workbench::handle(op, &self.control, caller, parts).await
+    }
+
+    #[cfg(feature = "work")]
+    async fn workspaceCollabRoute(
+        &self,
+        op: workspaceCollab::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        workspaceCollab::handle(op, &self.control, caller, parts, body).await
     }
 
     #[cfg(feature = "science")]
@@ -1263,7 +1300,7 @@ impl ControlRoutes {
             #[cfg(feature = "bot")]
             Route::Bot(_) => Err(unavailable()),
             #[cfg(feature = "work")]
-            Route::A2aServer => Err(unavailable()),
+            Route::A2aServer | Route::WorkspaceCollab(_) => Err(unavailable()),
             Route::Files(_)
             | Route::Music(_)
             | Route::Desktop(_)

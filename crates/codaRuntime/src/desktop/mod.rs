@@ -72,7 +72,10 @@ pub struct DesktopHost {
     operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
+    vaultProfile: Arc<std::sync::OnceLock<String>>,
     scienceOutbound: Arc<std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>>,
+    #[cfg(feature = "work")]
+    workspaceHub: Arc<std::sync::OnceLock<Arc<crate::workspaceCollab::WorkspaceHub>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
 }
@@ -89,6 +92,36 @@ impl DesktopHost {
 
     pub fn setUserHome(&self, home: PathBuf) {
         let _ = self.userHome.set(home);
+    }
+
+    pub fn setVaultProfile(&self, profile: impl Into<String>) {
+        let _ = self.vaultProfile.set(profile.into());
+    }
+
+    #[cfg_attr(not(feature = "work"), allow(dead_code))]
+    pub(crate) fn pageControl(&self) -> Option<&Arc<crate::registry::control::PageControl>> {
+        self.pageControl.as_ref()
+    }
+
+    #[cfg(feature = "work")]
+    pub fn workspaceHub(
+        &self,
+    ) -> coda_work::WorkResult<Arc<crate::workspaceCollab::WorkspaceHub>> {
+        if let Some(existing) = self.workspaceHub.get() {
+            return Ok(existing.clone());
+        }
+        let profile = self
+            .vaultProfile
+            .get()
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| coda_work::WorkError::unavailable("凭据库配置尚未就绪，请稍后重试"))?;
+        let created = Arc::new(crate::workspaceCollab::WorkspaceHub::new(
+            self.data.clone(),
+            profile,
+        )?);
+        let _ = self.workspaceHub.set(created.clone());
+        Ok(self.workspaceHub.get().cloned().unwrap_or(created))
     }
 
     /// 注入共享的原生浏览器执行器，以便临时对话关闭时同步回收对应浏览器会话。
@@ -193,6 +226,7 @@ pub fn routesWithRegistry(
         data.is_absolute() && bots.is_absolute(),
         "宿主数据根必须是绝对目录"
     );
+    crate::builtinTools::migrateLegacyWorkspaceToolToFiles(&data, &bots);
     let botRegistry = Arc::new(crate::routes::bot::BotRegistryStore::new(bots.clone()));
     let host = Arc::new(DesktopHost {
         data: data.clone(),
@@ -211,7 +245,10 @@ pub fn routesWithRegistry(
         operationRouter: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
+        vaultProfile: Arc::new(std::sync::OnceLock::new()),
         scienceOutbound: Arc::new(std::sync::OnceLock::new()),
+        #[cfg(feature = "work")]
+        workspaceHub: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),

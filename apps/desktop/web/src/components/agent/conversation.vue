@@ -301,6 +301,7 @@ defineExpose({
   receiveEvent,
   refresh,
   talkTo,
+  sendPrompt,
   isBusy: () => busy.value,
   hasMessages: () => messages.value.length > 0,
   hasPendingState: () =>

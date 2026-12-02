@@ -1,6 +1,6 @@
 # Work 工作台（`@coda/workbench`）
 
-`@coda/workbench` 是 Work 的全部前端：首页、画布工作台、文件面板与素材库。画布从 `apps/desktop/web/src/pages/workspace` 拆出，首页从 `pages/home` 搬入。本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、提示框与宿主界面组件，以及经宿主转接的嵌入 Harness 组件等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件）常驻客户端 Rust 宿主（`crates/codaRuntime`），Coda 同样在用，不随本包删除。
+`@coda/workbench` 是 Work 的全部前端：首页（`/work`）、画布工作台（`/workbench`）、团队协作空间（`/workspace`）、文件面板与素材库。画布与协作空间从宿主独立拆包，本包不导入任何 `apps/*` 或其他模块包源码；需要的共享能力（工作区文件、当前工程、设置、单端占用、页面控制、剪贴板、提示框与宿主界面组件，以及经宿主转接的嵌入 Harness 组件、Cloudflare 部署引导跳入 `startCfDeployGuide` 等）由宿主在加载前注入。Work 只负责前端的下载、安装与嵌入界面；它用到的后端能力（`/api/agent/*`、插件、工作区文件、52 条 `/api/workspace/*` 原生协作空间路由）常驻客户端 Rust 宿主（`crates/codaRuntime` + `crates/codaWork`），Coda 同样在用，不随本包删除。
 
 本包属于产品系列中的 **Coda for Work**。原暂留本包的编程 Agent 与 DSH 兼容代码已拆出/移除，Coda Harness 已独立为 [`@coda/harness`](../harness/readme.md)。
 
@@ -8,14 +8,14 @@
 
 | 入口 | 源文件 | 职责 |
 | --- | --- | --- |
-| `@coda/workbench` | `src/index.ts` | `installWorkbench(host)` 安装宿主；`loadHomePage()`、`loadWorkspacePage()`、`loadAssetLibraryDialog()`、`loadExtensionAssociationsDialog()` 按需加载页面与组件；导出 `WorkbenchHost`、`WorkbenchControl` 等契约类型 |
+| `@coda/workbench` | `src/index.ts` | `installWorkbench(host)` 安装宿主；`loadHomePage()`、`loadWorkspacePage()`、`loadCollabPage()`、`loadAssetLibraryDialog()`、`loadExtensionAssociationsDialog()` 按需加载页面与组件；导出 `WorkbenchHost`、`WorkbenchControl` 等契约类型 |
 | `@coda/workbench/canvasShortcuts` | `src/canvasShortcuts.ts` | 画布快捷键的默认值、规范化与匹配；纯函数，不依赖宿主，供宿主设置页与设置规范化使用 |
 
 内部文件只能经这些加载函数取用，`package.json` 的 `exports` 不开放深层路径。
 
 ## 宿主契约
 
-`src/host.ts` 的 `WorkbenchHost`（当前宿主接口版本 `workbenchHostVersion = 5`）列出工作台对宿主的全部依赖，字段与宿主原导出同名，实现就是宿主那一份：
+`src/host.ts` 的 `WorkbenchHost`（当前宿主接口版本 `workbenchHostVersion = 6`）列出工作台对宿主的全部依赖，字段与宿主原导出同名，实现就是宿主那一份：
 
 - 文件与工程：`useWorkspaceFiles`、`workspace`（当前工程 Pinia store：当前工程、最近工程列表、清单与加载状态，新建、打开、重命名、移除工程，`loadRelayProjects`、`blankCanvas`）、`prepareCloudProject`。
 - 文本 AI：`ai.run(input, signal)` 提供文本生成、流式正文与思考，以及顺序执行的节点私有工具。
@@ -27,7 +27,7 @@
 - 提示与动效：`toast`、`confirmDialog`、`createEasedFollow`。
 - 宿主界面组件（`components`）：`qrCode`、`userMenu`、`settings`、`agent`、`embeddedHarness`（由宿主动态 `loadHarness()` 转接的嵌入 Harness 覆盖层）、`mentionThumbnail`、`workspacePicker`、`workMark`、`bg` 与界面基础组件（`actionButton`、`dropdownMenu`、`dropdownItem`）。
 
-宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/home`、`/workspace` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
+宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/work`、`/workbench`、`/workspace/:id?` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 
 `vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明，画布上下文与操作 Schema 统一从 `@coda/contracts/canvas` 导入。节点的 `NodeAiHost.run` 接入宿主 `apps/desktop/web/src/lib/workbenchAi.ts`。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）由本包在画布与文档面板中设置。TS 与 Rust 按同一宿主接口版本核验签名包。
 
@@ -63,5 +63,5 @@
 
 ## 开关与现状
 
-- 启用/关闭开关在「设置 → 模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（服务端 `isWorkbenchAvailable()`、前端 `workbenchAvailable`）：关闭后宿主路由不再放行 `/home` 与 `/workspace`（若桌面 Harness 可用，仍放行 `/harness`），不显示本包 Work 页面，在 Work 中打开工程（Coda 的 `openInHarness`、对外 MCP 的 `openProject`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档与画布工具。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
+- 启用/关闭开关在「设置 → 模块」（`settings.workbench.enabled`，缺省开启），只管 Work 界面（服务端 `isWorkbenchAvailable()`、前端 `workbenchAvailable`）：关闭后宿主路由不再放行 `/work`、`/workbench` 与 `/workspace`（若桌面 Harness 可用，仍放行 `/harness`），不显示本包 Work 页面，在 Work 中打开工程与协作空间（Coda 的 `openInHarness` / `openInWorkspace`、对外 MCP 的 `openProject` / `openWorkspace`）停用；已下载的工作台仍供 Coda 在后台打开工程、操作画布与文档（`lib/modeRoute.ts` 的 `runWorkbenchCall`），对外 MCP 照常暴露文档、画布与 9 个协作空间数据工具。关闭前宿主经 `leaveWork()` 让工作台按离开守卫保存并释放占用（`staysInBackground` 在关闭时返回 false）。
 - 宿主设置里的画布快捷键、节点菜单与插件管理仍在宿主，只经公开入口取用本包。
