@@ -136,6 +136,15 @@ fn excludedFromTeam(name: &str) -> bool {
             | "routine"
             | "listAppOperations"
             | "appOperation"
+            | "literatureSearch"
+            | "literatureFeed"
+            | "zoteroLibrary"
+            | "listScienceProjects"
+            | "createScienceProject"
+            | "scienceKnowledge"
+            | "runScienceFigure"
+            | "openInScience"
+            | "openScienceProject"
     )
 }
 

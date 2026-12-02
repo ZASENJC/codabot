@@ -27,8 +27,10 @@ mod relay;
 mod shell;
 mod update;
 pub(crate) mod usage;
-#[cfg(any(feature = "work", feature = "harness"))]
-mod workbench;
+#[cfg(any(feature = "work", feature = "harness", feature = "science"))]
+pub(crate) mod workbench;
+#[cfg(feature = "science")]
+mod science;
 mod settings;
 mod workspace;
 mod skills;
@@ -207,6 +209,12 @@ pub struct Control {
     workbench: Arc<workbench::ModuleBundleManager>,
     #[cfg(feature = "harness")]
     harness: Arc<workbench::ModuleBundleManager>,
+    #[cfg(feature = "science")]
+    science: Arc<workbench::ModuleBundleManager>,
+    #[cfg(feature = "science")]
+    scienceRuns: Arc<crate::science::ScienceRunRegistry>,
+    #[cfg(feature = "science")]
+    scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -272,6 +280,12 @@ impl Control {
             workbench: Default::default(),
             #[cfg(feature = "harness")]
             harness: Default::default(),
+            #[cfg(feature = "science")]
+            science: Default::default(),
+            #[cfg(feature = "science")]
+            scienceRuns: Arc::new(crate::science::ScienceRunRegistry::default()),
+            #[cfg(feature = "science")]
+            scienceOutbound: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -303,6 +317,35 @@ impl Control {
 
     pub fn remoteClient(&self) -> Option<&Arc<connection::RemoteClient>> {
         self.remoteClient.get()
+    }
+
+    #[cfg(feature = "science")]
+    pub(crate) fn scienceOutbound(
+        &self,
+    ) -> Result<Arc<coda_science::outbound::ScienceOutbound>, Fail> {
+        if let Some(existing) = self.scienceOutbound.get() {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(
+            coda_science::outbound::ScienceOutbound::new().map_err(|_| unavailable())?,
+        );
+        let _ = self.scienceOutbound.set(created.clone());
+        Ok(self
+            .scienceOutbound
+            .get()
+            .cloned()
+            .unwrap_or(created))
+    }
+
+    pub fn scienceState(&self) -> crate::profile::ScienceState {
+        #[cfg(feature = "science")]
+        {
+            workbench::resolveScienceState(self)
+        }
+        #[cfg(not(feature = "science"))]
+        {
+            crate::profile::ScienceState::Missing
+        }
     }
 
     /// 注入团队、A2A 与技能原生路由运行配置（开关门控、内置资源路径与安全存储 profile）。
@@ -452,9 +495,12 @@ enum Route {
     Desktop(desktop::Op),
     /// N4-C：桌面更新。
     Update(update::Op),
-    /// N4-C：Work 工作台与 Harness 模块安装与文件分发。
-    #[cfg(any(feature = "work", feature = "harness"))]
+    /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
+    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     Workbench(workbench::Op),
+    /// Coda for Science 科研工作区原生路由（36 条）。
+    #[cfg(feature = "science")]
+    Science(science::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
     /// N4-I：配对、同账号接力与设备互联配置（桌面缺省启用）。
@@ -542,9 +588,13 @@ impl Route {
                 } else if let Some(op) = ai::Op::lookup(method, other) {
                     Self::Ai(op)
                 } else {
-                    #[cfg(any(feature = "work", feature = "harness"))]
+                    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
                     if let Some(op) = workbench::Op::lookup(method, other) {
                         return Some(Self::Workbench(op));
+                    }
+                    #[cfg(feature = "science")]
+                    if let Some(op) = science::Op::lookup(method, other) {
+                        return Some(Self::Science(op));
                     }
                     #[cfg(feature = "bot")]
                     if let Some(op) = bot::Op::lookup(method, other) {
@@ -597,8 +647,12 @@ impl Route {
         if matches!(self, Self::Ffmpeg(_) | Self::Audio(_)) {
             return false;
         }
-        #[cfg(any(feature = "work", feature = "harness"))]
+        #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
         if matches!(self, Self::Workbench(_)) {
+            return false;
+        }
+        #[cfg(feature = "science")]
+        if matches!(self, Self::Science(_)) {
             return false;
         }
         #[cfg(feature = "work")]
@@ -633,8 +687,10 @@ impl Route {
             Self::Music(op) => op.noStore(),
             Self::Desktop(op) => op.noStore(),
             Self::Update(_) => true,
-            #[cfg(any(feature = "work", feature = "harness"))]
+            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Self::Workbench(_) => false,
+            #[cfg(feature = "science")]
+            Self::Science(op) => op.noStore(),
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -792,9 +848,14 @@ impl ControlRoutes {
                 .await
                 .map(renderOut),
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
-            #[cfg(any(feature = "work", feature = "harness"))]
+            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
+                .await
+                .map(renderOut),
+            #[cfg(feature = "science")]
+            Route::Science(op) => self
+                .scienceRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -950,7 +1011,7 @@ impl ControlRoutes {
         update::handle(op, &self.control, caller, parts).await
     }
 
-    #[cfg(any(feature = "work", feature = "harness"))]
+    #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
     async fn workbenchRoute(
         &self,
         op: workbench::Op,
@@ -964,6 +1025,23 @@ impl ControlRoutes {
             parts.uri.query(),
         )?;
         workbench::handle(op, &self.control, caller, parts).await
+    }
+
+    #[cfg(feature = "science")]
+    async fn scienceRoute(
+        &self,
+        op: science::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        science::handle(op, &self.control, caller, parts, body).await
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1157,8 +1235,10 @@ impl ControlRoutes {
             Route::Mcp(op) => mcp::handleServer(op, control, caller, &input).await,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(_) => Err(unavailable()),
-            #[cfg(any(feature = "work", feature = "harness"))]
+            #[cfg(any(feature = "work", feature = "harness", feature = "science"))]
             Route::Workbench(_) => Err(unavailable()),
+            #[cfg(feature = "science")]
+            Route::Science(_) => Err(unavailable()),
             #[cfg(feature = "bot")]
             Route::Bot(_) => Err(unavailable()),
             #[cfg(feature = "work")]

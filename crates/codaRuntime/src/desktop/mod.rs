@@ -72,6 +72,7 @@ pub struct DesktopHost {
     operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
+    scienceOutbound: Arc<std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
 }
@@ -122,6 +123,28 @@ impl DesktopHost {
 
     pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
         self.model.as_ref().map(ModelAuthority::account)
+    }
+
+    pub(crate) fn model(&self) -> Option<&ModelAuthority> {
+        self.model.as_ref()
+    }
+
+    pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryStore> {
+        &self.memory
+    }
+
+    pub(crate) fn scienceOutbound(
+        &self,
+    ) -> Result<Arc<coda_science::outbound::ScienceOutbound>> {
+        if let Some(existing) = self.scienceOutbound.get() {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(
+            coda_science::outbound::ScienceOutbound::new()
+                .map_err(|e| anyhow::anyhow!(e.message))?,
+        );
+        let _ = self.scienceOutbound.set(created.clone());
+        Ok(self.scienceOutbound.get().cloned().unwrap_or(created))
     }
 }
 
@@ -188,6 +211,7 @@ pub fn routesWithRegistry(
         operationRouter: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
+        scienceOutbound: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),

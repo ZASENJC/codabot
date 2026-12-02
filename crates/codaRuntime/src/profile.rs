@@ -2,7 +2,9 @@
 #![allow(non_snake_case)]
 
 mod resources;
-use crate::policy::{BotIdentity, BotPolicy, PromptInput, PromptOutput, Sender, WorkbenchMode};
+use crate::policy::{
+    BotIdentity, BotPolicy, PromptInput, PromptOutput, ScienceMode, Sender, WorkbenchMode,
+};
 use coda_plugin_host::{Cancellation, Result as PolicyResult};
 pub use resources::{PromptResources, ResourceReload};
 
@@ -24,6 +26,13 @@ pub enum Platform {
 pub enum Workbench {
     Missing,
     Background,
+    Enabled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScienceState {
+    Missing,
+    Installed,
     Enabled,
 }
 
@@ -98,6 +107,7 @@ pub struct Profile {
     platform: Platform,
     entry: Entry,
     workbench: Workbench,
+    science: ScienceState,
     memoryEnabled: bool,
 }
 
@@ -135,8 +145,14 @@ impl Profile {
             platform,
             entry,
             workbench,
+            science: ScienceState::Missing,
             memoryEnabled,
         }
+    }
+
+    pub fn withScience(mut self, science: ScienceState) -> Self {
+        self.science = science;
+        self
     }
 
     /// Work 子文件沿用父页面、设备、工作区与记忆授权，只增加向父回合上报的身份。
@@ -153,6 +169,9 @@ impl Profile {
     }
     pub fn workbench(&self) -> Workbench {
         self.workbench
+    }
+    pub fn science(&self) -> ScienceState {
+        self.science
     }
 
     pub fn channel(&self) -> Option<&BotChannel> {
@@ -286,6 +305,12 @@ impl Profile {
             && !self.chatOnly()
     }
 
+    pub fn hasSciencePageBridge(&self) -> bool {
+        matches!(self.channel(), Some(BotChannel::Page { .. }))
+            && self.science == ScienceState::Enabled
+            && !self.chatOnly()
+    }
+
     pub fn mainMailbox(&self) -> bool {
         matches!(self.entry, Entry::Mcp)
             || self.platform == Platform::Desktop
@@ -390,6 +415,11 @@ impl Profile {
             Workbench::Background => WorkbenchMode::Background,
             Workbench::Missing => WorkbenchMode::Off,
         });
+        input.science = Some(match self.science {
+            ScienceState::Enabled => ScienceMode::Science,
+            ScienceState::Installed => ScienceMode::Background,
+            ScienceState::Missing => ScienceMode::Off,
+        });
         if self.chatOnly() {
             input.identity = input.identity.map(|id| BotIdentity {
                 name: id.name,
@@ -399,6 +429,7 @@ impl Profile {
                 ..Default::default()
             });
             input.workbench = None;
+            input.science = None;
         }
         if self.chatOnly() || !self.ownerMemory() {
             input.pinned = None;

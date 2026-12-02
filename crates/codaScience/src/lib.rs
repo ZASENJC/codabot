@@ -45,9 +45,9 @@ pub use roundtable::{
     ChatStreamDelta, FollowUpRecord, ModeratorConfig, PeerVoteItem, PinnedReference,
     RoundtableCoordinator, RoundtableEvent, RoundtablePresetInfo, RoundtablePresetSlot,
     RoundtableRoundRecord, RoundtableRunRequest, RoundtableSeatConfig, SaveKnowledgeCardRequest,
-    SaveKnowledgeCardResult, ScienceChatClient, SeatOutputRecord, SteeringRecord, VoteStance,
-    listRoundtableSessions, loadRoundtableSession, parseSteeringInput, roundtablePresets,
-    saveKnowledgeCard, validateRoundtableConfig,
+    SaveKnowledgeCardResult, ScienceChatClient, SeatOutputRecord, SteeringReceipt, SteeringRecord,
+    VoteStance, buildPinnedContext, listRoundtableSessions, loadRoundtableSession,
+    parseSteeringInput, roundtablePresets, saveKnowledgeCard, validateRoundtableConfig,
 };
 pub use sources::{
     AcademicSource, PaperCandidate, SnowballMode, SourceSearchQuery, SourceSearchResult,
@@ -61,11 +61,13 @@ pub use tools::{
 pub use workspace::{
     CreateScienceProjectRequest, KnownScienceProjectRecord, PaperMeta, ProjectManifest,
     ProjectManifestAsset, ScienceProjectMeta, ScienceProjectSummary, ScienceWorkspaceSnapshot,
-    WorkspaceItemEntry, createScienceProject, listMarkdownEntries, listPaperMetas,
-    listScienceProjects, openScienceProject, parseStrictProjectManifest, readPaperMeta,
-    readProjectManifest, readWorkspaceBytes, readWorkspaceText, removeWorkspaceDir,
-    requireValidProjectManifest, resolveExistingDirectory, resolveSafeWorkspacePath,
-    writePaperMeta, writeWorkspaceBytes, writeWorkspaceText,
+    WorkspaceItemEntry, createScienceProject, ensureWorkspaceDirs, listMarkdownEntries,
+    listPaperMetas, listScienceProjects, openScienceProject, parseStrictProjectManifest,
+    readPaperMeta, readProjectManifest, readWorkspaceBytes, readWorkspaceText,
+    removeScienceProject, removeWorkspaceDir, requireValidProjectManifest,
+    resolveExistingDirectory, resolveSafeWorkspacePath, sanitizeSlug, sha256Hex,
+    splitFrontmatter, validateRelativeSegments, validateSlug, writePaperMeta,
+    writeWorkspaceBytes, writeWorkspaceText,
 };
 pub use zotero::{
     ZoteroAttachment, ZoteroCollection, ZoteroItem, ZoteroSearchResponse, ZoteroStatus,

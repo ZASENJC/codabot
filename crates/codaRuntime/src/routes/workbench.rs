@@ -31,12 +31,22 @@ const maxSignatureBytes: usize = 16 * 1024;
 const signatureTimeout: Duration = Duration::from_secs(30);
 const fileTimeout: Duration = Duration::from_secs(5 * 60);
 
+#[cfg(feature = "science")]
+pub(crate) const scienceSpec: ModuleSpec<'static> = ModuleSpec {
+    kind: "science",
+    expectedHostVersion: 1,
+    jsName: "science.js",
+    cssName: "science.css",
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BundleKind {
     #[cfg(feature = "work")]
     Workbench,
     #[cfg(feature = "harness")]
     Harness,
+    #[cfg(feature = "science")]
+    Science,
 }
 
 impl BundleKind {
@@ -46,6 +56,8 @@ impl BundleKind {
             Self::Workbench => coda_work::workbenchSpec,
             #[cfg(feature = "harness")]
             Self::Harness => coda_harness::harnessSpec,
+            #[cfg(feature = "science")]
+            Self::Science => scienceSpec,
         }
     }
 
@@ -55,6 +67,8 @@ impl BundleKind {
             Self::Workbench => "workbench",
             #[cfg(feature = "harness")]
             Self::Harness => "harness",
+            #[cfg(feature = "science")]
+            Self::Science => "science",
         }
     }
 
@@ -64,6 +78,8 @@ impl BundleKind {
             Self::Workbench => "workbench.sig.json",
             #[cfg(feature = "harness")]
             Self::Harness => "harness.sig.json",
+            #[cfg(feature = "science")]
+            Self::Science => "science.sig.json",
         }
     }
 
@@ -73,6 +89,8 @@ impl BundleKind {
             Self::Workbench => "工作台",
             #[cfg(feature = "harness")]
             Self::Harness => "Harness",
+            #[cfg(feature = "science")]
+            Self::Science => "Science",
         }
     }
 
@@ -82,12 +100,18 @@ impl BundleKind {
             Self::Workbench => "/settings/workbench/enabled",
             #[cfg(feature = "harness")]
             Self::Harness => "/settings/harness/enabled",
+            #[cfg(feature = "science")]
+            Self::Science => "/settings/science/enabled",
         }
     }
 
     fn reconcileMcp(self) -> bool {
         #[cfg(feature = "work")]
         if matches!(self, Self::Workbench) {
+            return true;
+        }
+        #[cfg(feature = "science")]
+        if matches!(self, Self::Science) {
             return true;
         }
         let _ = self;
@@ -100,14 +124,17 @@ impl BundleKind {
             Self::Workbench => shell.workbenchSource(),
             #[cfg(feature = "harness")]
             Self::Harness => shell.harnessSource(),
+            #[cfg(feature = "science")]
+            Self::Science => shell.scienceSource(),
         }
     }
 
     fn shouldAutoInstall(self, data: &Path) -> bool {
-        let settings = readSettingsJson(data);
+        let _ = data;
         match self {
             #[cfg(feature = "work")]
             Self::Workbench => {
+                let settings = readSettingsJson(data);
                 let hasProjects = settings
                     .get("knownProjects")
                     .and_then(Value::as_array)
@@ -119,7 +146,11 @@ impl BundleKind {
                 hasProjects || choseWork
             }
             #[cfg(feature = "harness")]
-            Self::Harness => settings.pointer("/settings/codaWork/harness").is_some(),
+            Self::Harness => readSettingsJson(data)
+                .pointer("/settings/codaWork/harness")
+                .is_some(),
+            #[cfg(feature = "science")]
+            Self::Science => false,
         }
     }
 }
@@ -153,6 +184,14 @@ impl Op {
             "/api/harness/remove" if post => Self::Remove(BundleKind::Harness),
             #[cfg(feature = "harness")]
             "/api/harness/files" if get => Self::Files(BundleKind::Harness),
+            #[cfg(feature = "science")]
+            "/api/science/state" if get => Self::State(BundleKind::Science),
+            #[cfg(feature = "science")]
+            "/api/science/install" if post => Self::Install(BundleKind::Science),
+            #[cfg(feature = "science")]
+            "/api/science/remove" if post => Self::Remove(BundleKind::Science),
+            #[cfg(feature = "science")]
+            "/api/science/files" if get => Self::Files(BundleKind::Science),
             _ => return None,
         })
     }
@@ -205,6 +244,47 @@ fn managerFor(control: &Arc<Control>, kind: BundleKind) -> &Arc<ModuleBundleMana
         BundleKind::Workbench => &control.workbench,
         #[cfg(feature = "harness")]
         BundleKind::Harness => &control.harness,
+        #[cfg(feature = "science")]
+        BundleKind::Science => &control.science,
+    }
+}
+
+/// 供 `DesktopHost::science()` 与路由共用的磁盘签名包校验：需存在 `current.json`、未标记 `removed` 且双文件验签通过。
+#[cfg(feature = "science")]
+pub(crate) fn isScienceInstalled(data: &Path, appVersion: &str) -> bool {
+    if removedPath(data, BundleKind::Science).exists() {
+        return false;
+    }
+    let Some(dirName) = readPointerDir(data, BundleKind::Science) else {
+        return false;
+    };
+    verifyDirectory(data, BundleKind::Science, &dirName, appVersion).is_some()
+}
+
+#[cfg(feature = "science")]
+pub(crate) fn resolveScienceState(control: &Control) -> crate::profile::ScienceState {
+    use crate::profile::ScienceState;
+    let installed = match control.shell.scienceSource() {
+        WorkbenchSource::Unavailable => return ScienceState::Missing,
+        WorkbenchSource::Bundled => true,
+        WorkbenchSource::Installed => {
+            !removedPath(&control.data, BundleKind::Science).exists()
+                && readInstalled(
+                    &control.science,
+                    &control.data,
+                    BundleKind::Science,
+                    &control.shell.updateInfo().version,
+                )
+                .is_some()
+        }
+    };
+    if !installed {
+        return ScienceState::Missing;
+    }
+    if isBundleEnabled(&control.data, BundleKind::Science) {
+        ScienceState::Enabled
+    } else {
+        ScienceState::Installed
     }
 }
 

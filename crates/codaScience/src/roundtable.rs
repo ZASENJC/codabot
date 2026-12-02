@@ -294,6 +294,8 @@ pub struct FollowUpRecord {
     pub label: String,
     pub modelId: String,
     pub customProviderId: Option<String>,
+    #[serde(default)]
+    pub thinkingLevel: Option<RunOptionsThinkingLevel>,
     pub userPrompt: String,
     pub content: String,
     #[serde(default)]
@@ -373,8 +375,10 @@ pub enum RoundtableEvent {
         message: String,
     },
     SteeringInjected {
+        id: String,
         targetSeatId: Option<String>,
         content: String,
+        createdAt: String,
     },
     Heartbeat {
         phase: String,
@@ -425,28 +429,49 @@ pub struct ActiveRoundtableHandle {
     eventTx: mpsc::UnboundedSender<RoundtableEvent>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SteeringReceipt {
+    pub id: String,
+    pub targetSeatId: Option<String>,
+    pub content: String,
+    pub createdAt: String,
+}
+
 impl ActiveRoundtableHandle {
     pub fn steer(&self, rawInput: &str) -> ScienceResult<Option<String>> {
+        self.steerWithReceipt(rawInput).map(|r| r.targetSeatId)
+    }
+
+    pub fn steerWithReceipt(&self, rawInput: &str) -> ScienceResult<SteeringReceipt> {
         let (targetSeatId, content) = parseSteeringInput(rawInput, &self.seats)?;
+        let id = Uuid::new_v4().to_string();
+        let createdAt = nowIsoUtc();
         let mut guard = self
             .state
             .lock()
             .map_err(|_| ScienceError::internal("插话状态锁不可用"))?;
         guard.items.push(QueuedSteering {
-            id: Uuid::new_v4().to_string(),
+            id: id.clone(),
             targetSeatId: targetSeatId.clone(),
             rawInput: rawInput.to_owned(),
             content: content.clone(),
             consumedBySeats: HashSet::new(),
             consumedByModerator: false,
             needsTargetedReply: targetSeatId.is_some(),
-            createdAt: nowIsoUtc(),
+            createdAt: createdAt.clone(),
         });
         let _ = self.eventTx.send(RoundtableEvent::SteeringInjected {
+            id: id.clone(),
             targetSeatId: targetSeatId.clone(),
-            content,
+            content: content.clone(),
+            createdAt: createdAt.clone(),
         });
-        Ok(targetSeatId)
+        Ok(SteeringReceipt {
+            id,
+            targetSeatId,
+            content,
+            createdAt,
+        })
     }
 
     fn drainForSeat(&self, seatId: &str) -> Vec<String> {
@@ -614,7 +639,7 @@ fn stripPrefixIgnoreCase<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     slice.eq_ignore_ascii_case(prefix).then_some(&text[textPrefixLen..])
 }
 
-fn buildPinnedContext(workspace: &Path, refs: &[PinnedReference]) -> String {
+pub fn buildPinnedContext(workspace: &Path, refs: &[PinnedReference]) -> String {
     if refs.is_empty() {
         return String::new();
     }
@@ -1108,34 +1133,80 @@ impl RoundtableCoordinator {
         eventTx: Option<mpsc::UnboundedSender<RoundtableEvent>>,
         cancel: &CancellationToken,
     ) -> ScienceResult<FollowUpRecord> {
-        let mut session = loadRoundtableSession(&self.workspace, sessionId)?;
+        let session = loadRoundtableSession(&self.workspace, sessionId)?;
         let lastRound = session
             .rounds
-            .last_mut()
+            .last()
             .ok_or_else(|| ScienceError::notFound("该圆桌会话还没有可追问的轮次记录"))?;
         let (targetSeatOpt, question) = parseSteeringInput(rawInput, &lastRound.seats)?;
         let targetSeatId = targetSeatOpt.ok_or_else(|| {
             ScienceError::bad("收束后定向续答请使用 `@席位名 问题` 指定单个席位，避免重跑全部席位")
         })?;
-        let seat = lastRound
+        self.followUpSeatInRound(
+            sessionId,
+            Some(&lastRound.roundId),
+            &targetSeatId,
+            &question,
+            &[],
+            eventTx,
+            cancel,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn followUpSeatInRound(
+        &self,
+        sessionId: &str,
+        roundId: Option<&str>,
+        targetSeatId: &str,
+        question: &str,
+        extraPinnedRefs: &[PinnedReference],
+        eventTx: Option<mpsc::UnboundedSender<RoundtableEvent>>,
+        cancel: &CancellationToken,
+    ) -> ScienceResult<FollowUpRecord> {
+        let questionTrimmed = question.trim();
+        if questionTrimmed.is_empty() {
+            return Err(ScienceError::bad("定向追问内容不能为空"));
+        }
+        let mut session = loadRoundtableSession(&self.workspace, sessionId)?;
+        let targetRound = match roundId.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rid) => session
+                .rounds
+                .iter_mut()
+                .find(|r| r.roundId == rid)
+                .ok_or_else(|| ScienceError::notFound("目标圆桌轮次不存在"))?,
+            None => session
+                .rounds
+                .last_mut()
+                .ok_or_else(|| ScienceError::notFound("该圆桌会话还没有可追问的轮次记录"))?,
+        };
+        let seat = targetRound
             .seats
             .iter()
-            .find(|s| s.seatId == targetSeatId)
+            .find(|s| s.seatId == targetSeatId || s.label.eq_ignore_ascii_case(targetSeatId))
             .cloned()
             .ok_or_else(|| ScienceError::notFound("目标席位不存在"))?;
 
         let tx = eventTx.unwrap_or_else(|| mpsc::unbounded_channel().0);
-        let pinnedContext = buildPinnedContext(&self.workspace, &lastRound.pinnedReferences);
+        let mergedRefs: Vec<PinnedReference> = if extraPinnedRefs.is_empty() {
+            targetRound.pinnedReferences.clone()
+        } else {
+            let mut v = targetRound.pinnedReferences.clone();
+            v.extend_from_slice(extraPinnedRefs);
+            v
+        };
+        let pinnedContext = buildPinnedContext(&self.workspace, &mergedRefs);
         let followUp = self
             .runTargetedTurn(
                 "followUp",
                 &seat,
-                &lastRound.prompt,
+                &targetRound.prompt,
                 &pinnedContext,
-                &lastRound.blindOutputs,
-                &lastRound.critiqueOutputs,
-                Some(&lastRound.synthesis),
-                &question,
+                &targetRound.blindOutputs,
+                &targetRound.critiqueOutputs,
+                Some(&targetRound.synthesis),
+                questionTrimmed,
                 &tx,
                 cancel,
             )
@@ -1149,7 +1220,7 @@ impl RoundtableCoordinator {
             thinking: followUp.thinking.clone(),
         });
 
-        lastRound.followUps.push(followUp.clone());
+        targetRound.followUps.push(followUp.clone());
         session.updatedAt = nowIsoUtc();
         saveRoundtableSession(&self.workspace, self.clientId.as_deref(), &session)?;
         Ok(followUp)
@@ -1243,6 +1314,7 @@ impl RoundtableCoordinator {
             label: seat.label.clone(),
             modelId: seat.modelId.clone(),
             customProviderId: seat.customProviderId.clone(),
+            thinkingLevel: seat.thinkingLevel,
             userPrompt: userQuestion.to_owned(),
             content: reply.text,
             thinking: reply.thinking,

@@ -1154,6 +1154,37 @@ pub fn listScienceProjects(
     Ok(results)
 }
 
+pub fn removeScienceProject(dataRoot: &Path, directory: &Path) -> ScienceResult<bool> {
+    let rawDir = directory.to_string_lossy().into_owned();
+    let canonDir = dunce::canonicalize(directory).ok();
+    let mut ledger: KnownScienceProjectsLedger =
+        readDataRootJson(dataRoot, "science/projects.json")?.unwrap_or(KnownScienceProjectsLedger {
+            formatVersion: 1,
+            projects: Vec::new(),
+        });
+    let before = ledger.projects.len();
+    ledger.projects.retain(|item| {
+        if item.directory == rawDir {
+            return false;
+        }
+        if let Some(canon) = &canonDir {
+            if Path::new(&item.directory) == canon {
+                return false;
+            }
+            if dunce::canonicalize(&item.directory).ok().as_ref() == Some(canon) {
+                return false;
+            }
+        }
+        true
+    });
+    let removed = ledger.projects.len() != before;
+    if removed {
+        let bytes = serde_json::to_vec_pretty(&ledger)?;
+        writeDataRootAtomic(dataRoot, "science/projects.json", &bytes)?;
+    }
+    Ok(removed)
+}
+
 fn systemTimeToIso(st: SystemTime) -> String {
     let dt: DateTime<Utc> = st.into();
     dt.to_rfc3339_opts(SecondsFormat::Millis, true)

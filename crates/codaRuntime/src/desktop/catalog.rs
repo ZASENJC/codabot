@@ -17,7 +17,7 @@ use crate::{
     memory::{MemoryContext, MemoryStore},
     model::BoundModel,
     policy::BotPolicy,
-    profile::{Profile, Workbench},
+    profile::{Profile, ScienceState, Workbench},
     registry::{
         control::PageControl,
         tools::{
@@ -78,6 +78,7 @@ pub(crate) struct CatalogInput {
     pub pageControl: Option<Arc<PageControl>>,
     pub resolveDirectory: Option<ResolveDirectory>,
     pub checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
+    pub checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
     pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
     pub accountScope: Option<String>,
     /// 仅 Coda/Work 常规回合传入，供原生协作工具复用 `DesktopHost`、`GroupBus` 与 `NativeDispatch`。
@@ -467,6 +468,11 @@ async fn assemble(
             .checkWorkbench
             .clone()
             .unwrap_or_else(|| Arc::new(move || Ok(wb)));
+        let sci = input.profile.science();
+        let checkScience = input
+            .checkScience
+            .clone()
+            .unwrap_or_else(|| Arc::new(move || Ok(sci)));
         if input.profile.channel().is_some() {
             native(
                 &mut discovered.catalog,
@@ -478,6 +484,57 @@ async fn assemble(
                 &mut executors,
                 &mut metadata,
             )?;
+            if sci != ScienceState::Missing
+                && let Some(resolveDirectory) = input.resolveDirectory.clone()
+            {
+                let sciDescs: Vec<Value> = coda_science::tools::scienceToolDescriptors(false)
+                    .into_iter()
+                    .filter(|d| d.name.as_str() != "openInScience" || input.profile.hasSciencePageBridge())
+                    .filter(|d| d.name.as_str() != "zoteroLibrary" || !input.profile.restricted())
+                    .map(serde_json::to_value)
+                    .collect::<std::result::Result<_, _>>()?;
+                if !sciDescs.is_empty() {
+                    let outbound = if let Some(h) = &input.host {
+                        h.scienceOutbound()?
+                    } else {
+                        Arc::new(
+                            coda_science::outbound::ScienceOutbound::new()
+                                .map_err(|e| anyhow::anyhow!(e.message))?,
+                        )
+                    };
+                    let localOwner = matches!(input.source, crate::dispatch::RequestSource::Local)
+                        && input.profile.localClient();
+                    let relayIdentity =
+                        crate::science::modelBridge::relayIdentityFromSource(&input.source);
+                    let executor = Arc::new(crate::science::toolBridge::ScienceHostExecutor {
+                        dataRoot: roots.data.clone(),
+                        mode: coda_science::tools::ToolCatalogMode::BotGroup,
+                        workspace: None,
+                        clientId: Some(leaseClient.clone()),
+                        model: input.host.as_ref().and_then(|h| h.model().cloned()),
+                        memory: input
+                            .host
+                            .as_ref()
+                            .map(|h| h.memory().clone())
+                            .or_else(|| input.memory.as_ref().map(|(m, _)| m.clone())),
+                        outbound,
+                        restricted: input.profile.restricted(),
+                        localOwner,
+                        relayIdentity,
+                        resolveDirectory,
+                        checkScience: checkScience.clone(),
+                        fallbackVisionModelId: None,
+                    });
+                    native(
+                        &mut discovered.catalog,
+                        Source::Host,
+                        sciDescs,
+                        executor,
+                        &mut executors,
+                        &mut metadata,
+                    )?;
+                }
+            }
             if wb != Workbench::Missing
                 && let Some(resolveDirectory) = input.resolveDirectory.clone()
             {
@@ -836,6 +893,7 @@ async fn assemble(
         allowedTools,
         metadata,
         input.checkWorkbench,
+        input.checkScience,
     ));
     let (tools, active) = live.bind(&snapshot).await?;
     *live.active.write() = Some(active);

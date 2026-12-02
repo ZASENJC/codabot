@@ -23,7 +23,11 @@ use crate::{
     mcpServer::{CallContext, SourceFuture, ToolSource},
     plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess},
     policy::{BotPolicy, BuiltinKind, PermissionMode, TrustedReviewContext},
-    profile::{Entry, Platform, Profile, Workbench},
+    profile::{Entry, Platform, Profile, ScienceState, Workbench},
+    science::toolBridge::{
+        McpScienceWorkspaceOpener, ScienceContextParams, buildScienceToolContext,
+        isScienceToolName, wrapScienceMcpResult,
+    },
     tools::{PluginState, Registration, RunTarget, Source, ToolCatalog},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -32,6 +36,10 @@ use coda_contracts::KernelToolResult;
 use coda_core::lease::Leases;
 use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::Cancellation;
+use coda_science::{
+    error::ScienceError,
+    tools::{ToolCatalogMode, executeScienceTool, scienceMcpDescriptors},
+};
 use rmcp::{
     ErrorData,
     model::{
@@ -69,6 +77,7 @@ struct ListedTool {
 
 struct McpCatalogListing {
     workbench: Workbench,
+    science: ScienceState,
     tools: Vec<ListedTool>,
     pluginError: Option<String>,
 }
@@ -77,6 +86,18 @@ struct ResolvedTarget {
     connection: Option<ConnectionSnapshot>,
     directory: Option<PathBuf>,
     leaseClient: Option<String>,
+}
+
+fn matchedConnectionLease(conn: Option<&ConnectionSnapshot>, canon: &Path) -> Option<String> {
+    let conn = conn?;
+    let connDir = conn
+        .state
+        .directory
+        .as_deref()
+        .and_then(|d| dunce::canonicalize(d).ok())?;
+    (connDir == canon)
+        .then(|| conn.leaseClient.clone())
+        .flatten()
 }
 
 impl NativeMcpSource {
@@ -133,7 +154,9 @@ impl NativeMcpSource {
     /// 组装对外 MCP 的权威工具清单：与 Coda/Work 共用 `ToolCatalog` 与 `tools::mcpTools`。
     async fn assembleListing(&self, _cancel: &CancellationToken) -> Result<McpCatalogListing> {
         let workbench = self.desktop.workbench()?;
-        let profile = Profile::new(Platform::Desktop, Entry::Mcp, workbench, false);
+        let science = self.desktop.science()?;
+        let profile = Profile::new(Platform::Desktop, Entry::Mcp, workbench, false)
+            .withScience(science);
         let conf = crate::desktop::readJson(&self.data, "settings.json")?;
         let mode = self.workspaceMode(&conf)?;
 
@@ -154,6 +177,14 @@ impl NativeMcpSource {
             catalog
                 .tools
                 .push(registrationFromRaw(Source::Mcp, &raw)?);
+        }
+        if science != ScienceState::Missing {
+            for desc in scienceMcpDescriptors() {
+                let raw = serde_json::to_value(desc)?;
+                catalog
+                    .tools
+                    .push(registrationFromRaw(Source::Mcp, &raw)?);
+            }
         }
 
         // 2. N2 原生插件（如已启用）。先对账原生插件，避免 `workspace` v2 与 N1-F 静态文件工具重复登记。
@@ -260,6 +291,7 @@ impl NativeMcpSource {
         }
         Ok(McpCatalogListing {
             workbench,
+            science,
             tools,
             pluginError: filtered.pluginError.map(|e| e.message),
         })
@@ -627,6 +659,10 @@ impl NativeMcpSource {
                     .map_err(|e| e.to_string())?;
                 Ok(redactSecrets(&out))
             }
+            name if isScienceToolName(name) => {
+                self.executeScienceMcp(name, &target, args, listing.science, &cancel)
+                    .await
+            }
             _ => {
                 // 原生 v2 插件（N2-A）优先直接执行；其余仍留在 Bun 的工具（N3-D）经工具桥执行。
                 if let Some(plugin) = &tool.nativePlugin
@@ -687,6 +723,175 @@ impl NativeMcpSource {
                 Err("工具已禁用，或缺少原生执行器，请重新读取工具列表".to_owned())
             }
         }
+    }
+
+    async fn executeScienceMcp(
+        &self,
+        name: &str,
+        target: &Value,
+        mut args: Value,
+        _listedScience: ScienceState,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        let science = self.desktop.science().map_err(|e| e.to_string())?;
+        if science == ScienceState::Missing {
+            return Err("Coda for Science 模块尚未下载或已删除".into());
+        }
+        if name == "openScienceProject" && science != ScienceState::Enabled {
+            return Err("Coda for Science 模块已在设置中关闭，不能打开科研工作区".into());
+        }
+
+        let targetObj = target.as_object();
+        let targetDirStr = targetObj.and_then(|m| m.get("directory")).and_then(Value::as_str);
+
+        let mut targetWs: Option<PathBuf> = None;
+        let mut leaseClient: Option<String> = None;
+        let mut opener: Option<Arc<dyn coda_science::tools::ScienceWorkspaceOpener>> = None;
+
+        match name {
+            "openScienceProject" => {
+                let resolved = self.resolveTarget(target, false)?;
+                let Some(conn) = resolved.connection else {
+                    return Err("请先打开 Coda Bot 桌面或网页".into());
+                };
+                let argDir = args
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let dir = resolveCanonicalDirectory(argDir.or(targetDirStr))?;
+                if let Some(obj) = args.as_object_mut() {
+                    obj.insert("directory".into(), json!(dir.to_string_lossy().into_owned()));
+                }
+                opener = Some(Arc::new(McpScienceWorkspaceOpener {
+                    pageControl: self.pageControl.clone(),
+                    connectionId: conn.id,
+                    instanceId: conn.instanceId,
+                }));
+                targetWs = Some(dir);
+            }
+            "scienceKnowledge" | "runScienceFigure" => {
+                let argDir = args
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let (dir, resolvedLease) = if let Some(ref d) = argDir {
+                    let canon = resolveCanonicalDirectory(Some(d))?;
+                    let mut targetWithDir = target.clone();
+                    if let Some(obj) = targetWithDir.as_object_mut() {
+                        obj.insert("directory".into(), json!(canon.to_string_lossy().into_owned()));
+                    }
+                    let res = self.resolveTarget(&targetWithDir, false)?;
+                    let lc = matchedConnectionLease(res.connection.as_ref(), &canon);
+                    (canon, lc)
+                } else {
+                    let res = self.resolveTarget(target, true)?;
+                    let canon = res.directory.expect("requireDirectory");
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.insert(
+                            "directory".into(),
+                            json!(canon.to_string_lossy().into_owned()),
+                        );
+                    }
+                    (canon, res.leaseClient)
+                };
+                let mutating = (name == "scienceKnowledge"
+                    && matches!(
+                        args.get("action").and_then(Value::as_str),
+                        Some("saveCard" | "importPaper")
+                    ))
+                    || (name == "runScienceFigure"
+                        && matches!(
+                            args.get("action").and_then(Value::as_str),
+                            None | Some("run" | "rollback")
+                        ));
+                if mutating {
+                    Leases::assertWrite(&dir, resolvedLease.as_deref())
+                        .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                }
+                targetWs = Some(dir);
+                leaseClient = resolvedLease;
+            }
+            "createScienceProject" => {
+                let resolved = self.resolveTarget(target, false)?;
+                if let Some(raw) = args
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let p = Path::new(raw);
+                    if !p.is_absolute() {
+                        return Err("directory 必须是绝对路径".into());
+                    }
+                    if p.exists() {
+                        let canon = resolveCanonicalDirectory(Some(raw))?;
+                        let lc = matchedConnectionLease(resolved.connection.as_ref(), &canon);
+                        Leases::assertWrite(&canon, lc.as_deref())
+                            .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                        leaseClient = lc;
+                    }
+                }
+            }
+            "literatureFeed" => {
+                let resolved = self.resolveTarget(target, false)?;
+                let argDir = args
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(targetDirStr);
+                if let Some(raw) = argDir {
+                    let canon = resolveCanonicalDirectory(Some(raw))?;
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.insert(
+                            "directory".into(),
+                            json!(canon.to_string_lossy().into_owned()),
+                        );
+                    }
+                    let lc = matchedConnectionLease(resolved.connection.as_ref(), &canon);
+                    if args.get("markSeen").and_then(Value::as_bool).unwrap_or(true) {
+                        Leases::assertWrite(&canon, lc.as_deref())
+                            .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    }
+                    targetWs = Some(canon);
+                    leaseClient = lc;
+                }
+            }
+            _ => {
+                let _ = self.resolveTarget(target, false)?;
+            }
+        }
+
+        let outbound = self.desktop.scienceOutbound().map_err(|e| e.to_string())?;
+        let visionModelId = args
+            .get("visionModelId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let ctx = buildScienceToolContext(ScienceContextParams {
+            dataRoot: self.data.clone(),
+            workspace: targetWs,
+            clientId: leaseClient,
+            outbound: Some(outbound),
+            model: self.desktop.model(),
+            memory: Some(self.desktop.memory().as_ref()),
+            localOwner: true,
+            relayIdentity: None,
+            visionModelId,
+            resolveDirectory: Some(Arc::new(|raw: &str| {
+                resolveCanonicalDirectory(Some(raw)).map_err(ScienceError::forbidden)
+            })),
+            openWorkspaceHandler: opener,
+        })
+        .await
+        .map_err(|e| e.message)?;
+
+        let result = executeScienceTool(&ctx, ToolCatalogMode::Mcp, name, &args, cancel)
+            .await
+            .map_err(|e| e.message)?;
+        wrapScienceMcpResult(result)
     }
 
     #[allow(clippy::too_many_arguments)]
