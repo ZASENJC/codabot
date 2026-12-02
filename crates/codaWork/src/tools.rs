@@ -18,6 +18,8 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const workspaceToolTimeout: Duration = Duration::from_secs(120);
+const workspaceCfPreflightTimeout: Duration = Duration::from_secs(930);
+const workspaceCfDeployTimeout: Duration = Duration::from_secs(240);
 
 pub fn opsKbSkillMarkdown() -> &'static str {
     include_str!("opsKbSkill.md")
@@ -264,7 +266,7 @@ fn workspaceDocDraftDescriptor() -> ToolDescriptor {
 fn workspaceCfPreflightDescriptor() -> ToolDescriptor {
     buildDescriptor(
         "workspaceCfPreflight",
-        "Invoke the local native secure card (cfDeployCard) to accept a Cloudflare API Token in Rust memory only and return sanitized account, workers.dev subdomain, D1, and R2 preflight diagnostics.",
+        "Open the native secure card (cfDeployCard) in chat and WAIT until the user submits a Cloudflare API Token in local Rust memory. When this tool returns ok: true with sessionId, the user has ALREADY completed preflight — proceed directly to workspaceCfDeploy without asking them to fill the card again.",
         json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
             "type": "object",
@@ -424,10 +426,19 @@ pub async fn executeWorkspaceTool(
         return Err(WorkError::bad(format!("工具参数校验失败：{err}")));
     }
 
+    let limit = match name {
+        "workspaceCfPreflight" => workspaceCfPreflightTimeout,
+        "workspaceCfDeploy" => workspaceCfDeployTimeout,
+        _ => workspaceToolTimeout,
+    };
     let fut = executeInner(ctx, mode, name, args, cancel);
-    match timeout(workspaceToolTimeout, fut).await {
+    match timeout(limit, fut).await {
         Ok(res) => res,
-        Err(_) => Err(WorkError::timeout(format!("协作空间工具执行超时：{name}"))),
+        Err(_) => Err(WorkError::timeout(if name == "workspaceCfPreflight" {
+            "Cloudflare 安全预检卡等待已超过 15 分钟，如需继续请重新打开预检卡".to_owned()
+        } else {
+            format!("协作空间工具执行超时：{name}")
+        })),
     }
 }
 

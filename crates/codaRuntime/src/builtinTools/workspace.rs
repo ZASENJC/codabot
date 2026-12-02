@@ -19,7 +19,7 @@ use coda_work::{
     WorkspaceToolCatalogMode, WorkspaceToolContext, executeWorkspaceTool, workspaceToolDescriptors,
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 pub struct WorkspaceBuiltinToolPlugin;
 
@@ -83,6 +83,7 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                 "workspaceCfPreflight",
                 vec![
                     "必须直接调用本工具唤起原生安全预检卡收集 Cloudflare API Token，严禁让用户在聊天框里发送 Token。".into(),
+                    "本工具会等待用户在卡片中提交；一旦返回 ok: true 与 sessionId，说明用户已经填完并通过预检，必须紧接着调用 workspaceCfDeploy，切勿再让用户去填卡。".into(),
                 ],
             ),
             (
@@ -106,6 +107,14 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                 }
             })
             .collect()
+    }
+
+    fn executionTimeout(&self, toolName: &str) -> Duration {
+        match toolName {
+            "workspaceCfPreflight" => Duration::from_secs(930),
+            "workspaceCfDeploy" => Duration::from_secs(240),
+            _ => Duration::from_secs(120),
+        }
     }
 
     fn execute<'a>(
