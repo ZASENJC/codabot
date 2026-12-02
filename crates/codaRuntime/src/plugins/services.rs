@@ -6,8 +6,8 @@
 //! - `extension` 是留给 N2-B 的钩子，用于挂 secretStore、KV、工作区租约与回环路由等实例级能力。
 //!
 //! 未接入的桥统一返回 503 `SERVICE_UNAVAILABLE`，不回落到 Bun。
-mod assets;
-mod builder;
+pub(crate) mod assets;
+pub(crate) mod builder;
 mod canvas;
 mod catalog;
 mod common;
@@ -15,7 +15,7 @@ mod companion;
 pub(crate) mod mailbox;
 mod media;
 mod native;
-pub(super) mod outbound;
+pub(crate) mod outbound;
 mod question;
 mod schema;
 mod search;

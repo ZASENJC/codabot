@@ -7,9 +7,10 @@ use super::{
     turn::CallScope,
 };
 use crate::{
+    approval::CapabilityConfirmer,
     files::{FilePolicy, WorkspaceFiles},
     plugins::{
-        compiler, grant,
+        PluginRuntime, compiler, grant,
         installer::{
             self, ExportedToolInfo, InstallToolRequest, InstallerError, builtinSkillNames,
             builtinToolNames, containsRedactedPlaceholder, isBuiltinSkill, isBuiltinTool,
@@ -27,7 +28,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use url::Url;
 
@@ -941,10 +942,10 @@ fn installWorkspaceSkill(
 }
 
 fn inspectAction(
-    scope: &CallScope,
+    scope: &BuilderContext<'_>,
     args: &Map<String, Value>,
 ) -> Result<Value, HostFailure> {
-    let Some(access) = scope.workspaceAccess.clone() else {
+    let Some(access) = scope.workspaceAccess.cloned() else {
         return Err(forbidden("当前宿主回合未开放插件构建工作区"));
     };
     let kind = optionalStr(args, "kind", 32)?;
@@ -1135,7 +1136,7 @@ fn inspectAction(
     if let Ok(Value::Array(wsSkills)) = access.files.executeWorkspaceFiles(
         &json!({ "action": "list", "path": "skill" }),
         &policy,
-        &scope.cancel,
+        scope.cancel,
     ) {
         for entry in wsSkills {
             if entry.get("type").and_then(Value::as_str) != Some("directory") {
@@ -1165,7 +1166,7 @@ fn inspectAction(
     if let Ok(Value::Array(entries)) = access.files.executeWorkspaceFiles(
         &json!({ "action": "list", "path": "plugins" }),
         &policy,
-        &scope.cancel,
+        scope.cancel,
     ) {
         let mut dirs: Vec<String> = entries
             .into_iter()
@@ -1239,7 +1240,7 @@ fn inspectAction(
     });
     if let Some(targetName) = name {
         let folder = format!("plugins/{targetName}");
-        let (filesList, _) = listWorkspaceFilesTree(&access.files, &policy, &folder, &scope.cancel);
+        let (filesList, _) = listWorkspaceFilesTree(&access.files, &policy, &folder, scope.cancel);
         let selected = if filesList.is_empty() {
             Value::Null
         } else {
@@ -1277,10 +1278,10 @@ fn inspectAction(
 }
 
 async fn buildAction(
-    scope: &CallScope,
+    scope: &BuilderContext<'_>,
     args: Map<String, Value>,
 ) -> Result<Value, HostFailure> {
-    let Some(access) = scope.workspaceAccess.clone() else {
+    let Some(access) = scope.workspaceAccess.cloned() else {
         return Err(forbidden("当前宿主回合未开放插件构建工作区"));
     };
     let kind = optionalStr(&args, "kind", 32)?
@@ -1384,7 +1385,7 @@ async fn buildAction(
             ))?,
         };
 
-        let compiledJs = compiler::compileV2Tool(&code, &extraFiles, &scope.cancel)
+        let compiledJs = compiler::compileV2Tool(&code, &extraFiles, scope.cancel)
             .await
             .map_err(mapCompilerError)?;
         let header = buildV2HeaderLine(
@@ -1418,7 +1419,7 @@ async fn buildAction(
             &bundledSource,
             initialConfig.as_ref(),
             &BTreeSet::new(),
-            &scope.cancel,
+            scope.cancel,
         )
         .await
         .map_err(mapInstallerError)?;
@@ -1459,16 +1460,18 @@ async fn buildAction(
             if !scope.isOwner || scope.restricted {
                 return Err(forbidden("只有主人可以在本机安装工具插件"));
             }
-            let ownerApproval = scope
+            let confirmer = scope
                 .capabilityConfirmer
-                .confirm(&name, &capabilities, &scope.cancel)
+                .ok_or_else(|| forbidden("当前宿主回合未提供主人能力确认通道"))?;
+            let ownerApproval = confirmer
+                .confirm(&name, &capabilities, scope.cancel)
                 .await
                 .map_err(forbidden)?;
             let outcome = installer::installToolV2(
                 &cfg.dataRoot,
                 cfg.productBundle.as_deref(),
                 cfg.builtinDir.as_deref(),
-                Some(&scope.runtime),
+                Some(scope.runtime),
                 InstallToolRequest {
                     name: name.clone(),
                     source: bundledSource.clone(),
@@ -1479,7 +1482,7 @@ async fn buildAction(
                     ownerApproval,
                     sourceLabel: "pluginBuilder".to_owned(),
                 },
-                &scope.cancel,
+                scope.cancel,
             )
             .await
             .map_err(mapInstallerError)?;
@@ -1680,10 +1683,10 @@ async fn buildAction(
 }
 
 async fn installAction(
-    scope: &CallScope,
+    scope: &BuilderContext<'_>,
     args: Map<String, Value>,
 ) -> Result<Value, HostFailure> {
-    let Some(access) = scope.workspaceAccess.clone() else {
+    let Some(access) = scope.workspaceAccess.cloned() else {
         return Err(forbidden("当前宿主回合未开放插件安装工作区"));
     };
     let kind = optionalStr(&args, "kind", 32)?
@@ -1741,9 +1744,11 @@ async fn installAction(
         grant::validateUserCapabilities(&requestedCapabilities).map_err(forbidden)?;
         let effectiveCapabilities =
             grant::intersectCapabilities(&parsed.manifest.capabilities, &requestedCapabilities);
-        let ownerApproval = scope
+        let confirmer = scope
             .capabilityConfirmer
-            .confirm(&name, &effectiveCapabilities, &scope.cancel)
+            .ok_or_else(|| forbidden("当前宿主回合未提供主人能力确认通道"))?;
+        let ownerApproval = confirmer
+            .confirm(&name, &effectiveCapabilities, scope.cancel)
             .await
             .map_err(forbidden)?;
         let initialConfig = match args.get("config") {
@@ -1755,7 +1760,7 @@ async fn installAction(
             &cfg.dataRoot,
             cfg.productBundle.as_deref(),
             cfg.builtinDir.as_deref(),
-            Some(&scope.runtime),
+            Some(scope.runtime),
             InstallToolRequest {
                 name: name.clone(),
                 source,
@@ -1766,7 +1771,7 @@ async fn installAction(
                 ownerApproval,
                 sourceLabel: format!("workspace:{artifactPath}"),
             },
-            &scope.cancel,
+            scope.cancel,
         )
         .await
         .map_err(mapInstallerError)?;
@@ -1925,8 +1930,17 @@ async fn installAction(
     Ok(wrapResult(details))
 }
 
-pub(super) async fn execute(
-    scope: &CallScope,
+pub(crate) struct BuilderContext<'a> {
+    pub workspaceAccess: Option<&'a WorkspaceAccess>,
+    pub runtime: &'a Arc<PluginRuntime>,
+    pub isOwner: bool,
+    pub restricted: bool,
+    pub capabilityConfirmer: Option<&'a CapabilityConfirmer>,
+    pub cancel: &'a CancellationToken,
+}
+
+pub(crate) async fn executeNative(
+    scope: &BuilderContext<'_>,
     action: &str,
     args: Map<String, Value>,
 ) -> Result<Value, HostFailure> {
@@ -1947,4 +1961,20 @@ pub(super) async fn execute(
         "install" => installAction(scope, args).await,
         _ => Err(forbidden("未知的插件构建器操作")),
     }
+}
+
+pub(super) async fn execute(
+    scope: &CallScope,
+    action: &str,
+    args: Map<String, Value>,
+) -> Result<Value, HostFailure> {
+    let ctx = BuilderContext {
+        workspaceAccess: scope.workspaceAccess.as_ref(),
+        runtime: &scope.runtime,
+        isOwner: scope.isOwner,
+        restricted: scope.restricted,
+        capabilityConfirmer: Some(&scope.capabilityConfirmer),
+        cancel: &scope.cancel,
+    };
+    executeNative(&ctx, action, args).await
 }
