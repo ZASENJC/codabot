@@ -159,7 +159,7 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
-| 工具 | `tools`/`tools.rs`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；原生工具注册、`PageControl`、`NativeMcpSource`、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；原生内置工具（含 `files.rs` 与 `workspace.rs`）、`PageControl`、`NativeMcpSource`（含 `coda://workspace/ops-kb-skill`）、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
 | 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；以 `<data>/toolsV2` 为唯一启用事实源 |
 | MCP | `mcpClient`、`mcpServer` | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
@@ -185,7 +185,9 @@ flowchart BT
 | `mobileLink/` | 6 | `/api/mobilelink/*` |
 | `ffmpeg/`、`audio.rs` | 6 + 2 | `/api/ffmpeg/*`、`/api/workspaces/audio/*`（仅桌面三平台编译） |
 | `connection/` | 5 | `/api/connection/*`（桌面连接另一台电脑） |
-| `update.rs`、`workbench.rs` | 4 + 8 | `/api/desktop/update*`、`/api/workbench/{state,install,remove,files}`、`/api/harness/{state,install,remove,files}` |
+| `update.rs`、`workbench.rs` | 4 + 12 | `/api/desktop/update*`、`/api/{workbench,harness,science}/{state,install,remove,files}` |
+| `workspaceCollab/` | 52 | `/api/workspace/*`（协作空间注册、Cloudflare 预检/部署、文档与版本锁、运维知识库提案审稿、TODO、调研与归档） |
+| `science/` | 36 | `/api/science/*`（论文工作区、学术文献、Zotero、OCR 审校、多模型圆桌与科研绘图） |
 | `agent/`、`browser.rs` | 3 + 2 | `/api/agent/{mentionsource,skills,converthistories}`、`/api/browser/*` |
 | `dispatch.rs` | 约 15 | `POST /api/bot`、`POST /api/agent`、`/api/singleAgent/*`、`/api/agent/{list,get,create,rename,message,answer,canvasResult}`、`/api/bot/workbenchResult` |
 | `mcpServer` | — | `/mcp` |
@@ -239,12 +241,13 @@ sequenceDiagram
 
 | 路径 | 页面 | 条件 |
 | --- | --- | --- |
-| `/` | 重定向到 `/coda`、`/home` 或 `/harness` | 手机或首次启动去 `/coda` |
+| `/` | 重定向到 `/coda`、`/work` 或 `/harness` | 手机或首次启动去 `/coda` |
 | `/coda` | 空渲染，Coda 页常驻 `App.vue` | 全端 |
-| `/home` | `loadWorkbench().loadHomePage()` | 工作台可用 |
+| `/work` | `loadWorkbench().loadHomePage()` | 工作台可用（保留 `/home` 重定向） |
 | `/harness` | `loadHarness().loadHarnessPage()` | Harness 可用（非手机、非 Web） |
-| `/workspace` | `loadWorkspacePage()` | Web 下要求本地目录已授权；切到 `/coda` 或 `/harness` 时留在后台保活 |
-| `/canvas`、`/module/:pathMatch(.*)*` | 重定向旧地址（分别到 `/workspace` 与 `/harness`） | — |
+| `/workbench` | `loadWorkbench().loadWorkspacePage()` | 画布工作台，Web 下已停用；切到 `/coda` 或 `/harness` 时留在后台保活 |
+| `/workspace/:id?` | `loadWorkbench().loadCollabPage()` | Work 协作空间，可用状态同 Work |
+| `/canvas`、`/home`、`/module/:pathMatch(.*)*` | 重定向旧地址（分别到 `/workbench`、`/work` 与 `/harness`） | — |
 
 目录：
 
@@ -255,7 +258,7 @@ sequenceDiagram
 
 ### 4.2 `packages/workbench`（`@coda/workbench`）与 `packages/harness`（`@coda/harness`）
 
-- `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkspacePage`、`loadAssetLibraryDialog`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`、`workspace/panels/{canvas,document}` 与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 5`，含宿主转接 `embeddedHarness`）。
+- `@coda/workbench`：exports 只有 `.`（`installWorkbench` 与 `loadHomePage`、`loadWorkspacePage`、`loadCollabPage`、`loadAssetLibraryDialog`、`loadExtensionAssociationsDialog`）与 `./canvasShortcuts`。构建为 IIFE（全局 `codaWorkbench`），输出 `build/workbench/`；`src/` 包含 `home/`（`/work`）、`workspace/panels/{canvas,document}`（`/workbench`）、`collab/`（`/workspace`）与 `host.ts`（`WorkbenchHost`，`workbenchHostVersion = 6`，含宿主转接 `embeddedHarness` 与 `startCfDeployGuide`）。
 - `@coda/harness`：exports 只有 `.`（`installHarness`、`loadHarnessPage`、`harnessPage`）。构建为 IIFE（全局 `codaHarness`），输出 `build/harness/`；`src/` 包含 `harnessPage.vue` 与 `host.ts`（`HarnessHost`，`harnessHostVersion = 1`）。
 - 签名包链路：发布 `apps/desktop/shell/scripts/{publishRelease,packModule,packWorkbench,packHarness}.ts` → 契约 `packages/contracts/src/desktop.ts`（`workbenchHostVersion = 5`、`harnessHostVersion = 1`）→ 验签 `crates/codaCore/src/update.rs::verifyModule` → 安装与删除 `crates/codaRuntime/src/routes/workbench.rs`（`<data>/{workbench,harness}/{current.json,removed,<ver>-<uuid>}`）→ 前端 `lib/{workbenchState,harnessState}.ts`、`settings/panels/modules.vue`。
 
@@ -315,9 +318,10 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 ### 6.2 工具插件（`packages/tools/*`，15 个，均有 v2 构建）
 
-| 插件 | 工具 | 前端组件 / v2 能力 |
+| 插件 / 原生工具组 | 工具 | 前端组件 / 实现位置 |
 | --- | --- | --- |
-| workspace | read、write、edit、ls、glob、grep、downloadImage | fs 读写删 |
+| `files`（原 `workspace`，R3a 原生迁移） | read、write、edit、ls、glob、grep、downloadImage | `codaRuntime::builtinTools::files`（含 `migrateLegacyWorkspaceToolToFiles` 启动迁移） |
+| `workspace`（Work 协作空间，12 工具） | workspaceList、workspaceSearch、workspaceDocRead、workspaceKbSearch、workspaceKbPropose、workspaceTodoList、workspaceTodoUpsert、workspaceSurveySummary、workspaceDocDraft、workspaceCfPreflight、workspaceCfDeploy、openInWorkspace | `codaRuntime::builtinTools::workspace`、`apps/desktop/web/src/components/builtinTools/workspace/{cfDeployCard,openWorkspaceCard}.vue` |
 | askUser | askUser | `questionCard.vue` |
 | canvas | 18 个画布操作（getCanvas … nodeTools） | `nodeFocusCard.vue`；services: canvas |
 | mediaGeneration | generateImage/Video/Audio/Music、listMediaModels、getMediaStatus，加 11 个音乐工具 | services: media |
@@ -376,6 +380,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | `apps/relay` | Cloudflare Worker `coda-relay` | 4 个源文件 | Durable Object `RelayAccount`（按 SSO 用户分实例） | `relay.codabot.app` |
 | `apps/site`（`@coda/site`） | Worker `coda-site` | 静态资源 + 语言分流、`/api/latest`、`/download/*` | R2 `coda-updates`（只读） | `codabot.app` |
 | `apps/feedback` / `apps/telemetry` | Worker | — | D1 | `feedback.codabot.app` / `telemetry.codabot.app` |
+| `apps/workspace` | 用户自建 Cloudflare Worker 模板 | 15 个源文件（零 `@coda/*` 依赖） | D1 + 可选 R2 | 用户自部署 `*.workers.dev` / 自定义域名（`docs/workspaceMcpGuide.md`） |
 
 SSO 能力分组：OIDC（`routes/oidc/*`、`utils/sso/oidc.ts`）；登录与 2FA（`routes/sso/auth/*`、`account/{totp,passkey}`）；积分与充值（`routes/sso/pay/*`，EZpay、支付宝、微信、Stripe）；管理后台（`routes/sso/admin/*`，`utils/sso/admin*.ts` 22 个）；站点与伙伴（`routes/sso/sites/*`、`routes/sso/music/*`）；模型能力登记（`adminModelRegistration.ts`、`adminCapabilityDrift.ts`）；接力地址（`routes/sso/account/relay.ts`）。
 

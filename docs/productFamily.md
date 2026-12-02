@@ -146,10 +146,10 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 5`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（首页、画布、文件面板与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除并直接替换上线 `生产机` 生产。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除并直接替换上线 `生产机` 生产。
 - **目标**：
   - 仅桌面：线上 Web 不再提供 Work（D10，7.7 已完成）。
-  - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已于 2026-12-02 完成 W0 立项定稿（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 §7.9），采用离线本地 + 用户自定义 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制人工审核运维知识库与双通道 MCP、Coda Bot 对话式安全部署引导，并规划在 W1 将 Work 路由破坏性重构为 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间），尚待 W1 实施。
+  - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（52 条 `/api/workspace/*` 原生路由与 `"workspace"` 12 工具组）。
   - 独立 App：Coda for Work 共用构建档与 `coda-work` 底座已在 M6 就绪，产品本身待后续单独立项开发（7.6）。
 
 ### 4.4 Coda Harness
@@ -177,9 +177,9 @@ flowchart TB
 
 | 归属 | 目录 | 说明 |
 | --- | --- | --- |
-| Coda Bot 宿主 | `apps/desktop/{shell,server,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime}` | 产品后端也在宿主中常驻；独立 App 共用同一外壳源码与这些 crate（3.2） |
-| Coda Bot 本体与扩展 | `packages/{bot,tools,toolScaffold,teams,teamScaffold,skills,mcp,host}` | 人设与权限审查、工具插件、团队、技能、MCP、插件宿主契约 |
-| Coda for Work | `packages/workbench`（前端包）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
+| Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime}` | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
+| Coda Bot 本体与扩展 | `packages/{bot,tools,toolScaffold,teams,teamScaffold,skills,host}` | 人设与权限审查、工具插件、团队、技能、插件宿主契约（`packages/tools/workspace` 与原工作区文件工具逻辑按 R3a 迁入 `codaRuntime::builtinTools::files`，`tools/*` 全面退役中） |
+| Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（`codacli/` 为运行时适配，`legacyPi/` 负责旧格式） |
@@ -191,7 +191,7 @@ flowchart TB
 ## 6. 命名与标识
 
 - **显示名**：产品全称为 Coda Bot、Coda Harness、Coda for Work、Coda for Science；一级入口文案为 Coda、Work、Harness、Science（品牌名不翻译）。内核名为 codacli，终端命令沿用 NoHumanCode 的 `coda`。
-- **产品 ID**：`bot`、`harness`、`work`、`science`。新代码、设置键、路由与签名 `kind` 都用这组 ID。`cli` 不再是产品 ID（D12），只作终端程序发布产物的签名 `kind`（7.5）。旧内核设置 `"pi" | "codacli"` 只作读写兼容。当前已发布的 Work 标识为 `@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`、路由 `/home` 与 `/workspace`（W0 已定稿在 W1 实施阶段破坏性重构路由为 `/work`、`/workbench` 与 `/workspace`，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §2.1）。
+- **产品 ID**：`bot`、`harness`、`work`、`science`。新代码、设置键、路由与签名 `kind` 都用这组 ID。`cli` 不再是产品 ID（D12），只作终端程序发布产物的签名 `kind`（7.5）。旧内核设置 `"pi" | "codacli"` 只作读写兼容。Work 前端标识沿用 `@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`，路由已重构为 `/work`（首页）、`/workbench`（画布工作台）与 `/workspace`（协作空间），详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §2.1。
 - **旧标识冲突**：下表的旧标识改名之前，不得与 Coda Harness 混用。
 
 | 旧标识 | 实际指 | 处理 |
@@ -221,7 +221,7 @@ flowchart TB
 | S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
 | S1 | Coda for Science 首期 MVP（前端宿主、Bot 工具组/预设与打包发布链路） | S0 完成 | 前端 `@coda/science`、宿主三态按需加载、Bot `"science"` 工具组与 `packScience.ts` 已落盘；与后端 `crates/codaScience` 合入联调及实机验收待推进 |
 | W0 | Coda for Work 协作空间（Workspace）立项 | 用户拍板 `W-D1`～`W-D11` | **已完成**（2026-12-02，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)），后续按 W1–W3 推进；见 7.9 |
-| W1 | Coda for Work 协作空间首期 MVP（路由正名、离线/CF Worker 底座、四大业务、AI 安全部署引导与 MCP 接入文档） | W0 完成 | `/work`、`/workbench`、`/workspace` 路由迁完；离线本地与自定义 `apps/workspace`（D1 + 可选 R2）跑通 TODO、在线文档版本锁异步、运维知识库强制审稿箱与匿名调研表（含 `CF-Connecting-IP`）；Coda Bot 安全部署引导与双通道 MCP 验收通过 |
+| W1 | Coda for Work 协作空间首期 MVP（路由正名、离线/CF Worker 底座、四大业务、AI 安全部署引导与 MCP 接入文档） | W0 完成 | **宿主与前端双线落地中**（W1a/W1b 宿主全链路：`files` 改名与启动迁移、52 条 `/api/workspace/*` 路由、`"workspace"` 12 工具组、`workspaceDeployer` 预设、`cfDeployCard.vue`/`openWorkspaceCard.vue` 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 已完成，实机与 CF 真部署待整合并验收） |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 

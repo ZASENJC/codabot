@@ -19,6 +19,9 @@ const builtinToolComponents: Record<string, ComponentLoader> = {
   fitCanvas: loadNodeFocusCard,
   fishPet: () => import("./fishPet/fishPetCard.vue"),
   qqOfficial: () => import("./qqOfficial/officialCard.vue"),
+  workspaceCfPreflight: () => import("./workspace/cfDeployCard.vue"),
+  workspaceCfDeploy: () => import("./workspace/cfDeployCard.vue"),
+  openInWorkspace: () => import("./workspace/openWorkspaceCard.vue"),
 };
 
 const builtinToolConfigComponents: Record<string, ComponentLoader> = {

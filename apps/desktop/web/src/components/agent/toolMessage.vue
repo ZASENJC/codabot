@@ -39,7 +39,7 @@ import { computed, onErrorCaptured, ref, shallowRef, watch, type Component } fro
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { toolMediaMarkdown } from "@coda/contracts/agent/toolCalls";
-import { botTools, harnessTools, hostTools, readToolTodoPlan, scienceTools, type TodoPlanPayload } from "@coda/bot";
+import { botTools, harnessTools, hostTools, readToolTodoPlan, scienceTools, workspaceTools, type TodoPlanPayload } from "@coda/bot";
 import { isMobile } from "@/lib/platform";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -53,11 +53,17 @@ import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { isKnownBuiltinToolName, loadBuiltinToolComponent } from "@/components/builtinTools/registry";
 import { useAgentScope } from "./scope";
 
-// bot 之间的协作与原生宿主/科研工具只显示一行状态，群聊里成员的回复显示为成员消息。
+// bot 之间的协作与原生宿主/科研/协作空间工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
+const workspaceCardTools = new Set<string>([
+  workspaceTools.cfPreflight,
+  workspaceTools.cfDeploy,
+  workspaceTools.openInWorkspace,
+]);
 const hostLineTools = new Set<string>([
   ...Object.values(hostTools),
   ...Object.values(scienceTools).filter(name => name !== scienceTools.openInScience),
+  ...Object.values(workspaceTools).filter(name => !workspaceCardTools.has(name)),
 ]);
 
 const { tool, todoPlan, messageStreaming, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; todoPlan?: TodoPlanPayload; messageStreaming?: boolean; directory?: string; toolSessionId?: string }>();

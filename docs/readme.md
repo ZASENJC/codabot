@@ -34,7 +34,7 @@
 - [去 Bun 进度与交接](./bunFreeHandoff.md) 与 [去 Bun 实施设计](./bunFreeDesign.md)：桌面单 Rust 宿主已完成记录及 Android N1-H / N5-C 待办交接。
 - [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载、`build.rs` 去 Bun 与 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun 的 R1–R5 规划。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
-- [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md)：`W-D1`～`W-D11` 立项定稿、`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱与双通道 MCP、匿名调研表、Coda Bot 对话式安全部署引导及 W1–W3 路线。
+- [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
 - [版本 checkpoint 说明](./versionCheckpoints.md)：每个功能或修复版本的行为变化、验证与回退位置。
 
 ## 归档（`archive/`）
