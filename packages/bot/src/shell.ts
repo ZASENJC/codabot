@@ -384,6 +384,10 @@ function hasBoundedPathSubstring(haystack: string, target: string): boolean {
   return false;
 }
 
+function isBotInternalProtectedTarget(target: string): boolean {
+  return /\/(?:\.agent|bots\.json|\.coda\.json)$/.test(target);
+}
+
 function blockedBuiltinPluginShellTarget(
   command: string,
   home?: string,
@@ -422,7 +426,9 @@ function blockedBuiltinPluginShellTarget(
     const lowerReading = reading.replaceAll("\\", "/").toLowerCase();
     for (const target of normalizedProtected) {
       if (hasBoundedPathSubstring(lowerReading, target)) {
-        return "会改动或删除系统内置插件文件";
+        return isBotInternalProtectedTarget(target)
+          ? "会改动或删除 Coda 内部受保护文件或目录"
+          : "会改动或删除系统内置插件文件";
       }
     }
     if (!baseCwds.size) continue;
@@ -436,11 +442,19 @@ function blockedBuiltinPluginShellTarget(
       for (const rawCand of candidates) {
         const candidate = rawCand.replace(/\/(?:\*|\*\.\*|\.[*?])?$/, "").toLowerCase();
         if (!candidate) continue;
-        if (normalizedProtected.some(target => candidate === target || candidate.startsWith(`${target}/`))) {
-          return "会改动或删除系统内置插件文件";
+        const matchedProtected = normalizedProtected.find(target => candidate === target || candidate.startsWith(`${target}/`));
+        if (matchedProtected) {
+          return isBotInternalProtectedTarget(matchedProtected)
+            ? "会改动或删除 Coda 内部受保护文件或目录"
+            : "会改动或删除系统内置插件文件";
         }
         if (isDestructive && containerParents.has(candidate)) {
-          return "会删除或移动系统内置插件所在目录";
+          const hasPluginChild = normalizedProtected.some(target =>
+            !isBotInternalProtectedTarget(target) && target.startsWith(`${candidate}/`),
+          );
+          return hasPluginChild
+            ? "会删除或移动系统内置插件所在目录"
+            : "会删除或移动 Coda 内部受保护目录";
         }
       }
     }

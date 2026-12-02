@@ -82,10 +82,17 @@ fn embedded(result: KernelToolResult) -> Result<e::ToolResult> {
         is_error: result.is_error.unwrap_or(false),
     })
 }
+pub(super) struct DeniedCall {
+    name: String,
+    params: Value,
+    revision: u64,
+    message: String,
+}
 pub(super) struct Callbacks {
     pub(super) history: std::sync::OnceLock<history::WeakHistory>,
     pub(super) single: bool,
     pub(super) toolFailure: parking_lot::Mutex<Option<String>>,
+    pub(super) deniedCalls: parking_lot::Mutex<std::collections::HashMap<String, DeniedCall>>,
     pub(super) singleImages: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
     pub(super) session: String,
     pub(super) run: String,
@@ -141,6 +148,20 @@ impl e::ToolHost for Callbacks {
             let reviewed = self.approval.review(&call, &cancel).await;
             ensure!(!cancel.is_cancelled(), "ABORTED");
             if let Err(denied) = reviewed {
+                if denied.isToolError() {
+                    // 策略硬拦截、主人点拒绝/取消或无提问通道：不签发许可，
+                    // 由 execute 直接回传中文拒绝原因作为工具错误结果，避免内核写入裸 TOOL_DENIED 并强行中断整轮。
+                    self.deniedCalls.lock().insert(
+                        call.toolCallId,
+                        DeniedCall {
+                            name: call.name,
+                            params: call.params,
+                            revision: call.revision,
+                            message: denied.to_string(),
+                        },
+                    );
+                    return Ok(true);
+                }
                 *self.toolFailure.lock() = Some(denied.to_string());
                 return Ok(false);
             }
@@ -155,6 +176,22 @@ impl e::ToolHost for Callbacks {
     ) -> e::BoxFuture<'a, Result<e::ToolResult>> {
         Box::pin(async move {
             let (call, executor) = self.lookup(call)?;
+            if let Some(denied) = self.deniedCalls.lock().remove(&call.toolCallId) {
+                ensure!(!cancel.is_cancelled(), "ABORTED");
+                ensure!(
+                    denied.name == call.name
+                        && denied.params == call.params
+                        && denied.revision == call.revision,
+                    "TOOL_DENIAL_MISMATCH"
+                );
+                return embedded(redactResult(KernelToolResult {
+                    content: vec![KernelContent::Text {
+                        text: denied.message,
+                    }],
+                    details: coda_contracts::KernelJson(Value::Null),
+                    is_error: Some(true),
+                }));
+            }
             let guard = self.host.enterAction(&cancel).await?;
             self.host.beforeAction(&cancel).await?;
             let approved = self.approval.take(&call)?;
