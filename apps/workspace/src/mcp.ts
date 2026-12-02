@@ -8,6 +8,7 @@ import {
   getSurveySummary,
   listTodos,
   proposeKbEntry,
+  sanitizeDocument,
   searchKbRunbooks,
   searchWorkspace,
   upsertTodo,
@@ -99,7 +100,7 @@ const mcpTools: readonly McpToolDefinition[] = [
       if (!doc) {
         throw new ApiError(404, "文档不存在");
       }
-      return doc;
+      return sanitizeDocument(doc);
     },
   },
   {
@@ -274,7 +275,7 @@ const mcpTools: readonly McpToolDefinition[] = [
       const contentMd = asOptionalString(args.contentMd, "contentMd", 1_500_000) ?? "";
       const parentId = asOptionalString(args.parentId, "parentId", 100)?.trim() || null;
 
-      return createDocument(db, {
+      const doc = await createDocument(db, {
         spaceId,
         parentId,
         docType,
@@ -284,6 +285,7 @@ const mcpTools: readonly McpToolDefinition[] = [
         authorName: agent.name,
         changeSummary: `远端 MCP 草稿 (${agent.name})`,
       });
+      return sanitizeDocument(doc);
     },
   },
 ];

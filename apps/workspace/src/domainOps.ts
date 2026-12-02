@@ -104,6 +104,23 @@ export function escapeLikePattern(input: string): string {
   return input.replace(/[\\%_]/g, ch => `\\${ch}`);
 }
 
+export function sanitizePublicConfigJson(raw: string): string {
+  const cfg = safeJsonParse<Record<string, unknown>>(raw, {});
+  return JSON.stringify({
+    enabled: Boolean(cfg.enabled),
+    passwordProtected: Boolean(cfg.passwordHash),
+    expiresAt: typeof cfg.expiresAt === "number" ? cfg.expiresAt : null,
+    noindex: Boolean(cfg.noindex),
+  });
+}
+
+export function sanitizeDocument(doc: DocumentRow): DocumentRow {
+  return {
+    ...doc,
+    publicConfigJson: sanitizePublicConfigJson(doc.publicConfigJson),
+  };
+}
+
 export async function ensureSpaceExists(db: D1Database, spaceId: string): Promise<void> {
   const row = await db.prepare("SELECT id FROM spaces WHERE id = ? LIMIT 1").bind(spaceId).first<{ id: string }>();
   if (!row) {
@@ -301,7 +318,7 @@ export async function searchWorkspace(
     todos = (await stmt.all<TodoRow>()).results;
   }
 
-  return { docs, todos };
+  return { docs: docs.map(sanitizeDocument), todos };
 }
 
 export async function searchKbRunbooks(
@@ -382,7 +399,7 @@ export async function searchKbRunbooks(
     if (filtered.length >= limit) break;
   }
 
-  return filtered;
+  return filtered.map(sanitizeDocument);
 }
 
 export async function proposeKbEntry(
@@ -594,24 +611,126 @@ export async function upsertTodo(
   return created;
 }
 
+export type CanonicalSurveyFieldType =
+  | "singleText"
+  | "multiText"
+  | "singleSelect"
+  | "multiSelect"
+  | "rating"
+  | "number"
+  | "date"
+  | "contact"
+  | "attachment";
+
+export type SurveyFieldOptionInput = string | { label: string; value: string };
+
+export interface NormalizedSurveyOption {
+  label: string;
+  value: string;
+}
+
 export interface SurveyFieldDefinition {
   id: string;
   label: string;
-  type:
-    | "shortText"
-    | "longText"
-    | "singleSelect"
-    | "multiSelect"
-    | "rating"
-    | "number"
-    | "date"
-    | "contact"
-    | "file";
+  type: CanonicalSurveyFieldType | "shortText" | "longText" | "file";
   required?: boolean;
   placeholder?: string;
-  options?: string[];
+  options?: SurveyFieldOptionInput[];
   min?: number;
   max?: number;
+}
+
+export function normalizeSurveyFieldType(type: string): CanonicalSurveyFieldType | null {
+  switch (type) {
+    case "singleText":
+    case "shortText":
+      return "singleText";
+    case "multiText":
+    case "longText":
+      return "multiText";
+    case "attachment":
+    case "file":
+      return "attachment";
+    case "singleSelect":
+    case "multiSelect":
+    case "rating":
+    case "number":
+    case "date":
+    case "contact":
+      return type;
+    default:
+      return null;
+  }
+}
+
+export function normalizeSurveyOptions(options: unknown): NormalizedSurveyOption[] {
+  if (!Array.isArray(options)) return [];
+  const result: NormalizedSurveyOption[] = [];
+  for (const item of options) {
+    if (typeof item === "string") {
+      result.push({ label: item, value: item });
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      const value = typeof obj.value === "string" ? obj.value : typeof obj.label === "string" ? obj.label : "";
+      const label = typeof obj.label === "string" ? obj.label : value;
+      if (value !== "" || label !== "") {
+        result.push({ label, value });
+      }
+    }
+  }
+  return result;
+}
+
+export function validateSurveySchema(rawSchema: unknown): SurveyFieldDefinition[] {
+  if (!Array.isArray(rawSchema)) {
+    throw new ApiError(400, "调研 schema 必须是字段数组");
+  }
+  if (rawSchema.length > 100) {
+    throw new ApiError(400, "调研字段数量不能超过 100");
+  }
+  const fields: SurveyFieldDefinition[] = [];
+  for (let i = 0; i < rawSchema.length; i += 1) {
+    const raw = rawSchema[i];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new ApiError(400, `调研字段 #${i + 1} 必须是对象`);
+    }
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    const rawType = typeof obj.type === "string" ? obj.type.trim() : "";
+    const canonicalType = normalizeSurveyFieldType(rawType);
+    if (!id || !label || !canonicalType) {
+      throw new ApiError(400, `调研字段 #${i + 1} 的 id、label 或 type 无效`);
+    }
+    if (obj.options !== undefined) {
+      if (!Array.isArray(obj.options)) {
+        throw new ApiError(400, `调研字段 ${id} 的 options 必须是数组`);
+      }
+      for (const opt of obj.options) {
+        const isStr = typeof opt === "string";
+        const isObj =
+          Boolean(opt) &&
+          typeof opt === "object" &&
+          !Array.isArray(opt) &&
+          (typeof (opt as Record<string, unknown>).value === "string" ||
+            typeof (opt as Record<string, unknown>).label === "string");
+        if (!isStr && !isObj) {
+          throw new ApiError(400, `调研字段 ${id} 的 options 项格式无效`);
+        }
+      }
+    }
+    fields.push({
+      id,
+      label,
+      type: canonicalType,
+      required: typeof obj.required === "boolean" ? obj.required : undefined,
+      placeholder: typeof obj.placeholder === "string" ? obj.placeholder : undefined,
+      options: Array.isArray(obj.options) ? (obj.options as SurveyFieldOptionInput[]) : undefined,
+      min: typeof obj.min === "number" ? obj.min : undefined,
+      max: typeof obj.max === "number" ? obj.max : undefined,
+    });
+  }
+  return fields;
 }
 
 export interface SurveySummaryOutput {
@@ -657,6 +776,7 @@ export async function getSurveySummary(db: D1Database, surveyId: string): Promis
   }
 
   const fields = schema.map(field => {
+    const canonicalType = normalizeSurveyFieldType(field.type) ?? field.type;
     let answeredCount = 0;
     const optionCounts: Record<string, number> = {};
     const numericValues: number[] = [];
@@ -668,20 +788,20 @@ export async function getSurveySummary(db: D1Database, surveyId: string): Promis
       if (Array.isArray(val) && val.length === 0) continue;
 
       answeredCount += 1;
-      if (field.type === "singleSelect") {
+      if (canonicalType === "singleSelect") {
         const key = String(val);
         optionCounts[key] = (optionCounts[key] ?? 0) + 1;
-      } else if (field.type === "multiSelect" && Array.isArray(val)) {
+      } else if (canonicalType === "multiSelect" && Array.isArray(val)) {
         for (const item of val) {
           const key = String(item);
           optionCounts[key] = (optionCounts[key] ?? 0) + 1;
         }
-      } else if (field.type === "rating" || field.type === "number") {
+      } else if (canonicalType === "rating" || canonicalType === "number") {
         const num = typeof val === "number" ? val : Number(val);
         if (Number.isFinite(num)) {
           numericValues.push(num);
         }
-      } else if (field.type === "shortText" || field.type === "longText") {
+      } else if (canonicalType === "singleText" || canonicalType === "multiText") {
         const str = String(val).trim();
         if (str && textSamples.length < 30) {
           textSamples.push(str.slice(0, 500));
@@ -692,13 +812,13 @@ export async function getSurveySummary(db: D1Database, surveyId: string): Promis
     const summaryItem: SurveySummaryOutput["fields"][number] = {
       id: field.id,
       label: field.label,
-      type: field.type,
+      type: canonicalType,
       answeredCount,
     };
 
-    if (field.type === "singleSelect" || field.type === "multiSelect") {
+    if (canonicalType === "singleSelect" || canonicalType === "multiSelect") {
       summaryItem.optionCounts = optionCounts;
-    } else if ((field.type === "rating" || field.type === "number") && numericValues.length > 0) {
+    } else if ((canonicalType === "rating" || canonicalType === "number") && numericValues.length > 0) {
       const sum = numericValues.reduce((acc, cur) => acc + cur, 0);
       summaryItem.numericStats = {
         count: numericValues.length,
@@ -706,7 +826,7 @@ export async function getSurveySummary(db: D1Database, surveyId: string): Promis
         max: Math.max(...numericValues),
         avg: Number((sum / numericValues.length).toFixed(2)),
       };
-    } else if (field.type === "shortText" || field.type === "longText") {
+    } else if (canonicalType === "singleText" || canonicalType === "multiText") {
       summaryItem.textSamples = textSamples;
     }
 

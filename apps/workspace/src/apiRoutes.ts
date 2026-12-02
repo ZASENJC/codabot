@@ -16,9 +16,11 @@ import {
   getSurveySummary,
   listTodos,
   proposeKbEntry,
+  sanitizeDocument,
   searchKbRunbooks,
   searchWorkspace,
   upsertTodo,
+  validateSurveySchema,
   type DocLockRow,
   type DocumentRow,
   type KbProposalRow,
@@ -141,8 +143,12 @@ async function handleAcceptInvite(request: Request, env: Env): Promise<Response>
     .bind(memberId, displayName, invite.role, tokenHash, now)
     .run();
 
+  const meta = await readMetaMap(env.DB);
   return jsonOk(
     {
+      workspaceId: meta.get("workspaceId") ?? null,
+      name: meta.get("name") ?? "团队协作空间",
+      r2Enabled: isR2Enabled(env),
       member: {
         id: memberId,
         displayName,
@@ -295,7 +301,7 @@ async function handleDocSave(request: Request, env: Env, member: AuthenticatedMe
     }
     throw new ApiError(409, "文档版本冲突，请先比对最新版本后合并", {
       conflict: true,
-      latest,
+      latest: sanitizeDocument(latest),
     });
   }
 
@@ -324,7 +330,7 @@ async function handleDocSave(request: Request, env: Env, member: AuthenticatedMe
     .run();
 
   await upsertDocumentFts(env.DB, latest);
-  return jsonOk(latest);
+  return jsonOk(sanitizeDocument(latest));
 }
 
 async function handleDocDelete(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
@@ -351,7 +357,10 @@ async function handleDocDelete(request: Request, env: Env, member: Authenticated
 
   if ((res.meta.changes ?? 0) === 0) {
     const latest = await getDocumentById(env.DB, docId);
-    throw new ApiError(409, "文档版本冲突，无法删除", { conflict: true, latest });
+    throw new ApiError(409, "文档版本冲突，无法删除", {
+      conflict: true,
+      latest: latest ? sanitizeDocument(latest) : null,
+    });
   }
 
   await deleteDocumentFts(env.DB, docId);
@@ -455,7 +464,10 @@ async function handleDocRestore(request: Request, env: Env, member: Authenticate
 
   if ((updateRes.meta.changes ?? 0) === 0) {
     const latest = await getDocumentById(env.DB, docId);
-    throw new ApiError(409, "文档版本冲突，请刷新后重试恢复", { conflict: true, latest });
+    throw new ApiError(409, "文档版本冲突，请刷新后重试恢复", {
+      conflict: true,
+      latest: latest ? sanitizeDocument(latest) : null,
+    });
   }
 
   const latest = await getDocumentById(env.DB, docId);
@@ -481,7 +493,7 @@ async function handleDocRestore(request: Request, env: Env, member: Authenticate
     .run();
 
   await upsertDocumentFts(env.DB, latest);
-  return jsonOk(latest);
+  return jsonOk(sanitizeDocument(latest));
 }
 
 async function handleDocShare(request: Request, env: Env, member: AuthenticatedMember, docId: string): Promise<Response> {
@@ -545,7 +557,7 @@ async function handleDocShare(request: Request, env: Env, member: AuthenticatedM
     publicSlug: nextSlug ?? null,
     publicConfig: {
       enabled: nextConfig.enabled,
-      hasPassword: Boolean(nextConfig.passwordHash),
+      passwordProtected: Boolean(nextConfig.passwordHash),
       expiresAt: nextConfig.expiresAt ?? null,
       noindex: Boolean(nextConfig.noindex),
     },
@@ -586,14 +598,17 @@ async function handleDocVerify(request: Request, env: Env, member: Authenticated
 
   if ((res.meta.changes ?? 0) === 0) {
     const latest = await getDocumentById(env.DB, docId);
-    throw new ApiError(409, "文档版本冲突，请刷新后重试核验", { conflict: true, latest });
+    throw new ApiError(409, "文档版本冲突，请刷新后重试核验", {
+      conflict: true,
+      latest: latest ? sanitizeDocument(latest) : null,
+    });
   }
 
   const latest = await getDocumentById(env.DB, docId);
   if (latest) {
     await upsertDocumentFts(env.DB, latest);
   }
-  return jsonOk(latest);
+  return jsonOk(latest ? sanitizeDocument(latest) : null);
 }
 
 async function handleKbProposalReview(
@@ -675,7 +690,7 @@ async function handleKbProposalReview(
       const latest = await getDocumentById(env.DB, targetDoc.id);
       throw new ApiError(409, "目标知识库文档版本冲突，请先合并最新内容", {
         conflict: true,
-        latest,
+        latest: latest ? sanitizeDocument(latest) : null,
       });
     }
 
@@ -727,7 +742,7 @@ async function handleKbProposalReview(
     .run();
 
   const updatedProposal = await env.DB.prepare("SELECT * FROM kbProposals WHERE id = ? LIMIT 1").bind(proposalId).first();
-  return jsonOk({ proposal: updatedProposal, document: publishedDoc });
+  return jsonOk({ proposal: updatedProposal, document: sanitizeDocument(publishedDoc) });
 }
 
 async function handleSurveyUpsert(request: Request, env: Env, member: AuthenticatedMember): Promise<Response> {
@@ -738,9 +753,17 @@ async function handleSurveyUpsert(request: Request, env: Env, member: Authentica
   const title = asNonEmptyString(body.title, "title", 240);
   const introMd = asOptionalString(body.introMd, "introMd", 200_000) ?? "";
   const introJson = safeJsonStringify(body.introJson, "{}");
-  const schemaJson = Array.isArray(body.schema)
-    ? JSON.stringify(body.schema)
-    : safeJsonStringify(body.schemaJson, "[]");
+  let schemaJson = "[]";
+  if (body.schema !== undefined) {
+    schemaJson = JSON.stringify(validateSurveySchema(body.schema));
+  } else if (body.schemaJson !== undefined) {
+    const rawSchema =
+      typeof body.schemaJson === "string" ? safeJsonParse<unknown>(body.schemaJson, null) : body.schemaJson;
+    if (rawSchema === null) {
+      throw new ApiError(400, "schemaJson 不是有效 JSON 数组");
+    }
+    schemaJson = JSON.stringify(validateSurveySchema(rawSchema));
+  }
   const publicSlugRaw = asOptionalString(body.publicSlug, "publicSlug", 64)?.trim();
   const isOpen = body.isOpen !== undefined ? (asBoolean(body.isOpen, "isOpen") ? 1 : 0) : 0;
   const startsAt = body.startsAt === null ? null : asOptionalInteger(body.startsAt, "startsAt", 0) ?? null;
@@ -1347,7 +1370,7 @@ export async function handleApiV1(request: Request, env: Env, url: URL): Promise
       .prepare(`SELECT * FROM documents ${whereSql} ORDER BY updatedAt DESC LIMIT 300`)
       .bind(...bindings)
       .all<DocumentRow>();
-    return jsonOk({ docs: rows.results });
+    return jsonOk({ docs: rows.results.map(sanitizeDocument) });
   }
 
   if (path === "/api/v1/docs/create" && method === "POST") {
@@ -1372,7 +1395,7 @@ export async function handleApiV1(request: Request, env: Env, url: URL): Promise
       authorName: member.displayName,
       changeSummary,
     });
-    return jsonOk(doc, 201);
+    return jsonOk(sanitizeDocument(doc), 201);
   }
 
   let params: string[] | null;
@@ -1380,7 +1403,7 @@ export async function handleApiV1(request: Request, env: Env, url: URL): Promise
     const doc = await getDocumentById(env.DB, params[0]!);
     if (!doc) throw new ApiError(404, "文档不存在");
     const lock = await getActiveDocLock(env.DB, doc.id);
-    return jsonOk({ ...doc, lock });
+    return jsonOk({ ...sanitizeDocument(doc), lock });
   }
   if ((params = matchPath(path, /^\/api\/v1\/docs\/([^/]+)\/save$/)) && method === "POST") {
     return handleDocSave(request, env, member, params[0]!);
