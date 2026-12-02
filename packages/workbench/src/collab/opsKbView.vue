@@ -1,8 +1,9 @@
 <template>
   <section class="opsKbView" aria-label="团队运维知识库">
     <header class="moduleHeader">
-      <div class="headerTitleGroup">
-        <h2 class="moduleTitle">团队运维知识库</h2>
+      <div class="headerStart">
+        <slot name="headerLeading" />
+        <h2 class="moduleTitle">运维知识库</h2>
         <div class="subTabs" role="tablist" aria-label="知识库视图">
           <button
             type="button"
@@ -11,9 +12,9 @@
             :class="{ active: activeTab === 'runbooks' }"
             :aria-selected="activeTab === 'runbooks'"
             @click="activeTab = 'runbooks'">
-            <icon-book-2 :size="15" aria-hidden="true" />
-            <span>已发布运维手册</span>
-            <span class="pillCount">{{ runbooks.length }}</span>
+            <icon-book-2 :size="14" aria-hidden="true" />
+            <span>已发布</span>
+            <span v-if="runbooks.length > 0" class="pillCount">{{ runbooks.length }}</span>
           </button>
           <button
             type="button"
@@ -22,54 +23,82 @@
             :class="{ active: activeTab === 'proposals' }"
             :aria-selected="activeTab === 'proposals'"
             @click="activeTab = 'proposals'">
-            <icon-inbox :size="15" aria-hidden="true" />
-            <span>待审草稿箱</span>
+            <icon-inbox :size="14" aria-hidden="true" />
+            <span>审稿箱</span>
             <span v-if="pendingProposalsCount > 0" class="pillCount alert">{{ pendingProposalsCount }}</span>
           </button>
         </div>
       </div>
 
-      <button
-        v-if="canWrite"
-        type="button"
-        class="inkBtn"
-        @click="openProposeModal(null)">
-        <icon-plus :size="15" aria-hidden="true" />
-        <span>新建运维词条提案</span>
-      </button>
+      <div class="headerEnd">
+        <actionButton v-if="canWrite" variant="ink" size="medium" @click="openProposeModal(null)">
+          <icon-plus :size="15" aria-hidden="true" />
+          <span>新建提案</span>
+        </actionButton>
+        <slot name="headerTrailing" />
+      </div>
     </header>
 
     <!-- 子视图 1：已发布运维手册 -->
     <template v-if="activeTab === 'runbooks'">
-      <form class="kbFilterBar" @submit.prevent="loadRunbooks">
-        <input
-          v-model="searchQ"
-          type="search"
-          class="filterInput"
-          placeholder="搜索故障现象、命令或排查词条…" />
-        <input
-          v-model="filterService"
-          type="text"
-          class="filterInput short"
-          placeholder="服务名" />
-        <input
-          v-model="filterEnv"
-          type="text"
-          class="filterInput short"
-          placeholder="环境 (prod/staging)" />
-        <input
-          v-model="filterTag"
-          type="text"
-          class="filterInput short"
-          placeholder="标签" />
-        <button type="submit" class="secBtn">
-          <icon-search :size="14" aria-hidden="true" />
-          <span>检索</span>
-        </button>
+      <form class="kbFilterWrap" @submit.prevent="loadRunbooks">
+        <div class="kbFilterBar">
+          <div class="searchInputWrap">
+            <icon-search :size="14" class="searchIcon" aria-hidden="true" />
+            <input
+              v-model="searchQ"
+              type="search"
+              class="filterInput"
+              placeholder="搜索故障现象、命令或排查词条…"
+              aria-label="搜索运维知识库" />
+          </div>
+          <button
+            type="button"
+            class="filterToggleBtn"
+            :class="{ active: showAdvancedFilters || activeAdvancedFilterCount > 0 }"
+            :aria-expanded="showAdvancedFilters"
+            @click="showAdvancedFilters = !showAdvancedFilters">
+            <icon-filter :size="14" aria-hidden="true" />
+            <span>筛选</span>
+            <span v-if="activeAdvancedFilterCount > 0" class="filterCount">{{ activeAdvancedFilterCount }}</span>
+          </button>
+          <actionButton nativeType="submit" variant="secondary" size="medium">
+            <icon-search :size="14" aria-hidden="true" />
+            <span>检索</span>
+          </actionButton>
+          <actionButton
+            v-if="searchQ.trim() || activeAdvancedFilterCount > 0"
+            variant="ghost"
+            size="small"
+            @click="clearRunbookFilters">
+            重置
+          </actionButton>
+        </div>
+
+        <div v-if="showAdvancedFilters" class="advancedFilterRow">
+          <input
+            v-model="filterService"
+            type="text"
+            class="filterInput"
+            placeholder="服务名（如 gateway）"
+            aria-label="按服务名筛选" />
+          <input
+            v-model="filterEnv"
+            type="text"
+            class="filterInput"
+            placeholder="环境（prod / staging）"
+            aria-label="按环境筛选" />
+          <input
+            v-model="filterTag"
+            type="text"
+            class="filterInput"
+            placeholder="标签"
+            aria-label="按标签筛选" />
+        </div>
       </form>
 
       <div class="kbSplit">
-        <ul class="kbList">
+        <ul class="kbList" aria-label="已发布运维词条列表">
           <li v-if="!runbooks.length" class="kbListEmpty">暂无匹配的已发布运维手册</li>
           <li
             v-for="rb in runbooks"
@@ -81,7 +110,7 @@
               <span class="rbTitle">{{ rb.title }}</span>
               <span v-if="isStale(rb)" class="staleDot" title="超过 30 天未核验">待复核</span>
             </div>
-            <div class="rbMetaRow">
+            <div v-if="readServiceName(rb.meta) || rb.meta?.environment || rb.meta?.severity" class="rbMetaRow">
               <span v-if="readServiceName(rb.meta)">{{ readServiceName(rb.meta) }}</span>
               <span v-if="rb.meta?.environment">{{ rb.meta.environment }}</span>
               <span v-if="rb.meta?.severity">{{ rb.meta.severity }}</span>
@@ -96,23 +125,19 @@
               <span class="revBadge">v{{ selectedRunbook.revision }}</span>
             </div>
             <div class="rbActions">
-              <button
-                v-if="canWrite"
-                type="button"
-                class="secBtn"
-                @click="openProposeModal(selectedRunbook)">
+              <actionButton v-if="canWrite" variant="secondary" size="small" @click="openProposeModal(selectedRunbook)">
                 <icon-edit :size="14" aria-hidden="true" />
-                <span>发起修订提案</span>
-              </button>
-              <button
+                <span>修订提案</span>
+              </actionButton>
+              <actionButton
                 v-if="canWrite"
-                type="button"
-                class="inkBtn"
-                :disabled="verifying"
+                variant="ink"
+                size="small"
+                :loading="verifying"
                 @click="markVerified(selectedRunbook)">
                 <icon-shield-check :size="14" aria-hidden="true" />
-                <span>{{ verifying ? "核验中…" : "标记今日已核验" }}</span>
-              </button>
+                <span>标记已核验</span>
+              </actionButton>
             </div>
           </header>
 
@@ -145,8 +170,8 @@
           </div>
 
           <div v-if="isStale(selectedRunbook)" class="staleAlert" role="status">
-            <icon-alert-triangle :size="16" aria-hidden="true" />
-            <span>该运维词条已超过 30 天未核验或尚未核验，请确认命令与拓扑参数仍然有效后点击「标记今日已核验」。</span>
+            <icon-alert-triangle :size="15" aria-hidden="true" />
+            <span>该运维词条已超过 30 天未核验或尚未核验，请确认命令与拓扑参数仍然有效后点击「标记已核验」。</span>
           </div>
 
           <div class="proseBody">
@@ -158,8 +183,15 @@
         </article>
 
         <div v-else class="kbEmptyDetail">
-          <icon-book-2 :size="36" stroke="1.3" aria-hidden="true" />
-          <p>选择左侧运维词条查看详情，或新建一条运维知识库提案（需经审核发布）。</p>
+          <div class="emptyIconBox" aria-hidden="true">
+            <icon-book-2 :size="36" stroke="1.25" />
+          </div>
+          <h3>运维知识库</h3>
+          <p>选择左侧运维词条查看详情，或新建一条运维知识库提案（需经审稿箱审核后发布）。</p>
+          <actionButton v-if="canWrite" variant="ink" size="medium" @click="openProposeModal(null)">
+            <icon-plus :size="15" aria-hidden="true" />
+            <span>新建运维词条提案</span>
+          </actionButton>
         </div>
       </div>
     </template>
@@ -178,14 +210,14 @@
             <span>{{ st.label }}</span>
           </button>
         </div>
-        <button type="button" class="secBtn" @click="loadProposals">
+        <actionButton variant="secondary" size="small" @click="loadProposals">
           <icon-refresh :size="14" aria-hidden="true" />
-          <span>刷新审稿箱</span>
-        </button>
+          <span>刷新</span>
+        </actionButton>
       </div>
 
       <div class="kbSplit">
-        <ul class="kbList">
+        <ul class="kbList" aria-label="审稿箱提案列表">
           <li v-if="!filteredProposals.length" class="kbListEmpty">暂无符合条件的提案</li>
           <li
             v-for="prop in filteredProposals"
@@ -202,7 +234,7 @@
             </div>
             <div class="rbMetaRow">
               <span class="sourceBadge">{{ sourceKindLabel(prop.sourceKind) }}</span>
-              <span>{{ prop.targetDocId ? "修订既有词条" : "新建词条" }}</span>
+              <span>{{ prop.targetDocId ? "修订" : "新建" }}</span>
               <span class="propStatus" :data-status="prop.status">{{ proposalStatusLabel(prop.status) }}</span>
             </div>
           </li>
@@ -221,8 +253,8 @@
           <!-- Secret Scanner 脱敏告警横幅 -->
           <div v-if="selectedProposal.secretScanFlags.length" class="secretBanner" role="alert">
             <div class="secretHead">
-              <icon-shield-lock :size="18" aria-hidden="true" />
-              <strong>Secret Scanner 检测到 {{ selectedProposal.secretScanFlags.length }} 处疑似敏感凭据！严禁未经脱敏直接发布</strong>
+              <icon-shield-lock :size="17" aria-hidden="true" />
+              <strong>Secret Scanner 检测到 {{ selectedProposal.secretScanFlags.length }} 处疑似敏感凭据，严禁未经脱敏直接发布</strong>
             </div>
             <ul class="secretList">
               <li v-for="(flag, idx) in selectedProposal.secretScanFlags" :key="idx">
@@ -236,7 +268,7 @@
 
           <!-- 基线变更告警（修订场景） -->
           <div v-if="revisionBaselineMismatch" class="staleAlert" role="alert">
-            <icon-alert-triangle :size="16" aria-hidden="true" />
+            <icon-alert-triangle :size="15" aria-hidden="true" />
             <div class="mismatchBox">
               <span>原目标词条已更新至 v{{ targetDoc?.revision }}，高于此提案起草基线 v{{ selectedProposal.baseRevision ?? 0 }}。请核对 Diff 后决定是否覆写合入。</span>
               <label class="checkInline">
@@ -296,7 +328,7 @@
             <strong>审核备注：</strong>{{ selectedProposal.reviewNote }}
           </div>
 
-          <!-- 审核操作栏（仅 owner/admin/editor 可审核 pending 提案） -->
+          <!-- 审核操作栏 -->
           <footer v-if="canReview && selectedProposal.status === 'pending'" class="reviewFooter">
             <input
               v-model="reviewNote"
@@ -304,45 +336,40 @@
               class="textInput noteInput"
               placeholder="审核备注或驳回原因…" />
             <div class="reviewBtns">
-              <button
-                type="button"
-                class="dangerBtn"
-                :disabled="reviewBusy"
-                @click="submitReview('reject')">
+              <actionButton variant="danger" size="medium" :disabled="reviewBusy" @click="submitReview('reject')">
                 <icon-x :size="15" aria-hidden="true" />
-                <span>驳回提案</span>
-              </button>
-              <button
+                <span>驳回</span>
+              </actionButton>
+              <actionButton
                 v-if="!editingProposal"
-                type="button"
-                class="secBtn"
+                variant="secondary"
+                size="medium"
                 :disabled="reviewBusy"
                 @click="startPolish">
                 <icon-edit :size="15" aria-hidden="true" />
-                <span>编辑润色后发布</span>
-              </button>
-              <button
+                <span>润色后发布</span>
+              </actionButton>
+              <actionButton
                 v-else
-                type="button"
-                class="secBtn"
+                variant="secondary"
+                size="medium"
                 :disabled="reviewBusy"
                 @click="editingProposal = false">
                 取消润色
-              </button>
-              <button
-                type="button"
-                class="inkBtn"
-                :disabled="reviewBusy"
-                @click="submitReview('approve')">
+              </actionButton>
+              <actionButton variant="ink" size="medium" :loading="reviewBusy" @click="submitReview('approve')">
                 <icon-check :size="15" aria-hidden="true" />
-                <span>{{ editingProposal ? "保存润色并发布" : "直接通过发布" }}</span>
-              </button>
+                <span>{{ editingProposal ? "保存润色并发布" : "通过并发布" }}</span>
+              </actionButton>
             </div>
           </footer>
         </article>
 
         <div v-else class="kbEmptyDetail">
-          <icon-inbox :size="36" stroke="1.3" aria-hidden="true" />
+          <div class="emptyIconBox" aria-hidden="true">
+            <icon-inbox :size="36" stroke="1.25" />
+          </div>
+          <h3>待审草稿箱</h3>
           <p>选择左侧待审提案，核查脱敏扫描结果与差异后进行人工审核发布。</p>
         </div>
       </div>
@@ -352,7 +379,7 @@
     <collabModal
       v-model="proposeVisible"
       :title="proposeForm.targetDocId ? '发起运维词条修订提案' : '提交新运维知识库提案'"
-      width="680px">
+      width="660px">
       <form class="proposeForm" @submit.prevent="submitProposal">
         <div class="fieldGroup">
           <label class="fieldLabel">词条标题</label>
@@ -373,10 +400,15 @@
           <textarea v-model="proposeForm.md" class="textareaInput" rows="10" required />
         </div>
         <div class="modalFooterRow">
-          <button type="button" class="secBtn" @click="proposeVisible = false">取消</button>
-          <button type="submit" class="inkBtn" :disabled="proposeBusy || !proposeForm.title.trim()">
-            <span>{{ proposeBusy ? "提交中…" : "提交至审稿箱" }}</span>
-          </button>
+          <actionButton variant="secondary" size="medium" @click="proposeVisible = false">取消</actionButton>
+          <actionButton
+            nativeType="submit"
+            variant="ink"
+            size="medium"
+            :loading="proposeBusy"
+            :disabled="!proposeForm.title.trim()">
+            提交至审稿箱
+          </actionButton>
         </div>
       </form>
     </collabModal>
@@ -392,6 +424,7 @@ import {
   IconBook2,
   IconCheck,
   IconEdit,
+  IconFilter,
   IconInbox,
   IconPlus,
   IconRefresh,
@@ -434,7 +467,7 @@ const emit = defineEmits<{
   docsUpdated: [];
 }>();
 
-const { confirmDialog, toast } = useHost();
+const { confirmDialog, toast, components: { actionButton } } = useHost();
 
 const activeTab = ref<"runbooks" | "proposals">("runbooks");
 const runbooks = ref<WorkspaceDocument[]>([]);
@@ -443,7 +476,20 @@ const searchQ = ref("");
 const filterService = ref("");
 const filterEnv = ref("");
 const filterTag = ref("");
+const showAdvancedFilters = ref(false);
 const verifying = ref(false);
+
+const activeAdvancedFilterCount = computed(() =>
+  [filterService.value, filterEnv.value, filterTag.value].filter(s => s.trim().length > 0).length,
+);
+
+function clearRunbookFilters() {
+  searchQ.value = "";
+  filterService.value = "";
+  filterEnv.value = "";
+  filterTag.value = "";
+  void loadRunbooks();
+}
 
 const proposals = ref<KbProposal[]>([]);
 const proposalStatusFilter = ref<KbProposalStatus | "all">("pending");
@@ -799,8 +845,9 @@ function formatTime(ts: number): string {
 .opsKbView {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace16);
+  gap: var(--uiSpace12);
   height: 100%;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -810,20 +857,34 @@ function formatTime(ts: number): string {
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace12);
+  min-height: 36px;
+  padding-bottom: var(--uiSpace4);
+  flex-shrink: 0;
 }
 
-.headerTitleGroup {
+.headerStart {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--uiSpace12);
+  min-width: 0;
+}
+
+.headerEnd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+  flex-shrink: 0;
 }
 
 .moduleTitle {
   margin: 0;
   color: var(--uiTextPrimary);
+  font-family: var(--uiFontDisplayFamily);
   font-size: var(--uiFontHeading);
   font-weight: 600;
+  line-height: var(--uiLineHeading);
   letter-spacing: -0.018em;
 }
 
@@ -850,13 +911,24 @@ function formatTime(ts: number): string {
   font: inherit;
   font-size: var(--uiFontLabel);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(.active) {
+    color: var(--uiTextPrimary);
+  }
 
   &.active {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
   }
 }
 
@@ -868,6 +940,7 @@ function formatTime(ts: number): string {
   background: var(--uiFillDefault);
   color: var(--uiTextSecondary);
   font-size: var(--uiFontCaption);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 18px;
   text-align: center;
@@ -878,64 +951,149 @@ function formatTime(ts: number): string {
   }
 }
 
+.kbFilterWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  flex-shrink: 0;
+}
+
 .kbFilterBar,
 .proposalFilterRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--uiSpace8);
+  flex-shrink: 0;
+}
+
+.searchInputWrap {
+  position: relative;
+  flex: 1 1 240px;
+  max-width: 420px;
+  min-width: 180px;
+
+  .searchIcon {
+    position: absolute;
+    top: 50%;
+    left: var(--uiSpace10);
+    transform: translateY(-50%);
+    color: var(--uiTextTertiary);
+    pointer-events: none;
+  }
+
+  .filterInput {
+    padding-left: 30px;
+  }
+}
+
+.filterToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  height: 32px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &.active {
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+
+  .filterCount {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 var(--uiSpace4);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBgElevated);
+    color: var(--uiBrandText);
+    font-size: var(--uiFontCaption);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    text-align: center;
+  }
+}
+
+.advancedFilterRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--uiSpace8);
+  max-width: 680px;
 }
 
 .filterInput,
 .textInput {
   box-sizing: border-box;
+  width: 100%;
   height: 32px;
   padding: 0 var(--uiSpace12);
   border: 0;
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
   font: inherit;
   font-size: var(--uiFontBodySm);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+  &::placeholder {
+    color: var(--uiTextTertiary);
+  }
+
+  &:hover:not(:focus) {
+    background: var(--uiFillStrong);
+  }
 
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
-  }
-}
-
-.filterInput {
-  flex: 1 1 200px;
-
-  &.short {
-    flex: 0 1 140px;
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 }
 
 .kbSplit {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-columns: 268px minmax(0, 1fr);
   gap: var(--uiSpace12);
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
 }
 
 .kbList {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace6);
+  gap: var(--uiSpace2);
   margin: 0;
   padding: var(--uiSpace8);
   list-style: none;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim);
   overflow-y: auto;
 }
 
 .kbListEmpty {
-  padding: var(--uiSpace24);
+  padding: var(--uiSpace24) var(--uiSpace12);
   color: var(--uiTextTertiary);
   font-size: var(--uiFontLabel);
   text-align: center;
@@ -945,11 +1103,12 @@ function formatTime(ts: number): string {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace4);
-  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  padding: var(--uiSpace10) var(--uiSpace10);
   border-radius: var(--uiRadiusMd);
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &:hover { background: var(--uiFillSubtle); }
+  &:hover:not(.active) { background: var(--uiFillSubtle); }
   &.active { background: var(--uiFillDefault); }
 }
 
@@ -987,11 +1146,13 @@ function formatTime(ts: number): string {
   background: var(--uiDangerTint);
   color: var(--uiDangerText);
   font-size: var(--uiFontCaption);
+  font-variant-numeric: tabular-nums;
 }
 
 .rbMetaRow {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--uiSpace6);
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
@@ -1007,6 +1168,10 @@ function formatTime(ts: number): string {
   font-size: var(--uiFontCaption);
 }
 
+.revBadge {
+  font-family: var(--uiFontMono);
+}
+
 .propStatus {
   &[data-status="pending"] { background: var(--uiWarningTint); color: var(--uiWarningText); }
   &[data-status="approved"] { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
@@ -1017,19 +1182,47 @@ function formatTime(ts: number): string {
 .kbEmptyDetail {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
-  padding: var(--uiSpace20);
+  gap: var(--uiSpace16);
+  padding: var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   overflow-y: auto;
 }
 
 .kbEmptyDetail {
   align-items: center;
   justify-content: center;
-  color: var(--uiTextTertiary);
+  gap: var(--uiSpace12);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim);
+  color: var(--uiTextSecondary);
   text-align: center;
+
+  .emptyIconBox {
+    display: grid;
+    place-items: center;
+    width: 60px;
+    height: 60px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+  }
+
+  h3 {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitle);
+    font-weight: 600;
+  }
+
+  p {
+    max-width: 420px;
+    margin: 0;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    text-wrap: pretty;
+  }
 }
 
 .rbDetailHeader {
@@ -1045,12 +1238,15 @@ function formatTime(ts: number): string {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--uiSpace8);
+  min-width: 0;
 
   h3 {
     margin: 0;
     color: var(--uiTextPrimary);
     font-size: var(--uiFontTitle);
     font-weight: 600;
+    line-height: var(--uiLineTitle);
+    letter-spacing: -0.012em;
   }
 }
 
@@ -1062,9 +1258,9 @@ function formatTime(ts: number): string {
 
 .metaGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: var(--uiSpace8);
-  padding: var(--uiSpace12);
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: var(--uiSpace10);
+  padding: var(--uiSpace12) var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
 }
@@ -1072,7 +1268,7 @@ function formatTime(ts: number): string {
 .metaCell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--uiSpace2);
 
   .metaLabel {
     color: var(--uiTextTertiary);
@@ -1083,6 +1279,7 @@ function formatTime(ts: number): string {
     color: var(--uiTextPrimary);
     font-size: var(--uiFontLabel);
     font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -1095,6 +1292,13 @@ function formatTime(ts: number): string {
   background: var(--uiWarningTint);
   color: var(--uiWarningText);
   font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+
+  svg {
+    flex-shrink: 0;
+    margin-top: 1px;
+    color: var(--uiWarningIcon);
+  }
 }
 
 .mismatchBox {
@@ -1127,6 +1331,11 @@ function formatTime(ts: number): string {
     display: flex;
     align-items: center;
     gap: var(--uiSpace8);
+
+    svg {
+      flex-shrink: 0;
+      color: var(--uiDangerIcon);
+    }
   }
 
   .secretList {
@@ -1157,7 +1366,7 @@ function formatTime(ts: number): string {
 .diffSection {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace6);
+  gap: var(--uiSpace8);
 }
 
 .diffSectionTitle {
@@ -1169,26 +1378,28 @@ function formatTime(ts: number): string {
 .diffLines {
   max-height: 360px;
   overflow: auto;
+  padding: var(--uiSpace6) 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   font-family: var(--uiFontMono);
-  font-size: var(--uiFontCaption);
-  line-height: 1.55;
+  font-size: var(--uiFontMonoSize);
+  font-variant-numeric: tabular-nums slashed-zero;
+  line-height: var(--uiLineMono);
 }
 
 .diffRow {
   display: grid;
   grid-template-columns: 36px 16px 1fr;
-  padding: 1px var(--uiSpace8);
+  padding: 1px var(--uiSpace10);
 
   &.add {
-    background: var(--uiDiffAddTint, var(--uiSuccessTint));
-    color: var(--uiDiffAddText, var(--uiSuccessText));
+    background: var(--uiDiffAddTint);
+    color: var(--uiDiffAddText);
   }
 
   &.del {
-    background: var(--uiDiffDelTint, var(--uiDangerTint));
-    color: var(--uiDiffDelText, var(--uiDangerText));
+    background: var(--uiDiffDelTint);
+    color: var(--uiDiffDelText);
   }
 
   &.flagged {
@@ -1200,7 +1411,7 @@ function formatTime(ts: number): string {
 
 .lineNo {
   color: var(--uiTextTertiary);
-  font-variant-numeric: tabular-nums;
+  user-select: none;
 }
 
 .polishBox,
@@ -1225,6 +1436,7 @@ function formatTime(ts: number): string {
 .fieldLabel {
   color: var(--uiTextSecondary);
   font-size: var(--uiFontLabel);
+  font-weight: 500;
 }
 
 .textareaInput {
@@ -1235,34 +1447,47 @@ function formatTime(ts: number): string {
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
   font-family: var(--uiFontMono);
   font-size: var(--uiFontLabel);
   line-height: 1.6;
   resize: vertical;
+
+  &:focus {
+    outline: none;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
 }
 
 .proseBody {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);
+  max-width: 780px;
 }
 
 .proseHtml {
   color: var(--uiTextPrimary);
-  font-size: var(--uiFontBody);
-  line-height: var(--uiLineBody);
+  font-size: var(--uiFontProse);
+  line-height: var(--uiLineProse);
+  text-wrap: pretty;
 
+  :deep(h1), :deep(h2), :deep(h3) { margin: 1.1em 0 0.5em; font-weight: 600; }
+  :deep(h1:first-child), :deep(h2:first-child), :deep(p:first-child) { margin-top: 0; }
   :deep(pre) {
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusSm);
-    background: var(--uiTerminalBg, var(--uiFillSubtle));
+    background: var(--uiTerminalBg);
     font-family: var(--uiFontMono);
+    font-size: var(--uiFontMonoSize);
+    line-height: var(--uiLineMono);
     overflow-x: auto;
   }
 }
 
 .reviewNoteBox {
-  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  padding: var(--uiSpace10) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   color: var(--uiTextSecondary);
@@ -1272,7 +1497,7 @@ function formatTime(ts: number): string {
 .reviewFooter {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace10, 10px);
+  gap: var(--uiSpace10);
   margin-top: auto;
   padding-top: var(--uiSpace12);
 }
@@ -1289,52 +1514,16 @@ function formatTime(ts: number): string {
   gap: var(--uiSpace8);
 }
 
-.inkBtn,
-.secBtn,
-.dangerBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--uiSpace6);
-  height: 32px;
-  padding: 0 var(--uiSpace14, 14px);
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-}
-
-.inkBtn {
-  background: var(--uiInkFill, var(--uiTextPrimary));
-  color: var(--uiTextOnInk, var(--uiBgCanvas));
-}
-
-.secBtn {
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
-
-  &:hover:not(:disabled) { background: var(--uiFillStrong); }
-}
-
-.dangerBtn {
-  background: var(--uiDangerTint);
-  color: var(--uiDangerText);
-}
-
 .metaText {
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 900px) {
   .kbSplit,
-  .polishMetaGrid {
+  .polishMetaGrid,
+  .advancedFilterRow {
     grid-template-columns: 1fr;
   }
 }

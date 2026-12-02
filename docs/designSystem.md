@@ -512,10 +512,11 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 - 分类内每项平铺，减少不必要折叠；确需折起的长小节标题高 `52`、吸顶 `bgElevated`（**小节标题前不放装饰竖条，改用清晰字重与尾部 chevron 16 旋转表达**）；
 - 设置行最小高 `48`、上下 `12`、行间 `1px borderSubtle`；列表一律单列行列表（自定义供应商例外，采用 `fillSubtle` 统一 `md 12` 圆角、间距 `12` 的单列卡片）；控件统一 `32` 默认尺寸，不嵌套二级标签页。
 
-### 11.8 Work 首页
+### 11.8 Work 首页与协作空间（`/work`、`/workspace`）
 
-实现位于 `packages/workbench/src/home/`，沿用 v1.2 四角悬浮按钮（`.floatButton` 保留 `scale(1.08)`）、内置固定参数字符潮汐（D40）、零项目雕塑居中创建条（使用重绘后的 `workMark`）与瀑布流「排列」/ 指针跟随「幻灯片」双视图（D32–D35）：
-- 项目卡片：`bgNode`、统一圆角 `md 12`、`--uiSurfaceRim, --uiShadowNode`、封面内缩 `4` 圆角 `sm 8`，悬停上浮 `6` 走 `--uiSpringGentle`、按下 `scale 0.97`；排列模式卡片间距 `16`、错峰 `40ms` 淡入上移。
+实现位于 `packages/workbench/src/home/` 与 `packages/workbench/src/collab/`：
+- **Work 首页（`/work`）**：沿用 v1.2 四角悬浮按钮（`.floatButton` 保留 `scale(1.08)`）、内置固定参数字符潮汐（D40）、零项目雕塑居中创建条（使用重绘后的 `workMark`）与瀑布流「排列」/ 指针跟随「幻灯片」双视图（D32–D35）；顶部玻璃切换胶囊（画布工程 / 协作空间）统一采用 `--uiSurfaceRim, --uiShadowFloat`；画布项目卡片与协作空间卡片均采用 `bgNode`、统一圆角 `md 12`、`--uiSurfaceRim, --uiShadowNode`、间距 `16`、悬停上浮 `6` 走 `--uiSpringGentle`；协作空间轨道顶栏收敛为刷新图标钮 + `ink`「新建 / 接入」+ `brand`「AI 引导部署」三动作，空间删除钮悬停/聚焦显现（触控常驻）。
+- **协作空间（`/workspace`）**：整屏统一继承根部 `--uiBgApp`（与 Bot / Science 一致，`macGlass` 下通透衔接左侧专用切换轨）；左侧导航采用 `md 12` 圆角 `bgSurface` 悬浮停靠面板卡（默认 `248px`，支持 `208–360px` 隐形 `12px` 列宽拖拽手柄与折叠展开，无生硬竖线与底部横线，导览行 `34px`、`gap: 2px`、纯底板高亮、零噪音 `0` 徽章；`≤ 960px` 退化为侧滑抽屉）；右侧主区取消独立空行工具栏，由各模块页唯一单行顶栏右侧统一承接 `Work Agent` 与侧栏展开按钮；全模块淘汰原生 `<select>`（改用 `dropdownMenu` 胶囊/软矩形触发器与分段控件），TODO 看板采用三列自适应均分（零横向滚动条）与列内就地快速连录，在线文档与调研报告正文采用居中限宽 `780px` + `--uiFontProse` 排版，运维知识库采用可折叠高级筛选与 `--uiDiff*` 审稿 Diff，双栏空间设置与冲突弹窗内嵌区使用 `fillSubtle` 避免 `bgElevated` 深色层级倒挂。
 
 ### 11.9 官网
 

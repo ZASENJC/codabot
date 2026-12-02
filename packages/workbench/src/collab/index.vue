@@ -1,12 +1,15 @@
 <template>
-  <main class="collabRoot" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
+  <main
+    class="collabRoot"
+    :class="{ standalone: isStandaloneWorkApp, narrow: effectiveNarrow, isResizing }"
+    :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
     <div v-if="!activeWorkspace && !loading" class="collabOnboarding">
       <div class="collabBackdrop" aria-hidden="true">
         <bg class="collabTide" />
       </div>
       <section class="onboardingCard">
         <div class="onboardBadge" aria-hidden="true">
-          <icon-users-group :size="36" stroke="1.35" />
+          <icon-users-group :size="36" stroke="1.25" />
         </div>
         <h1>Workspace 团队协作空间</h1>
         <p>目前本机尚未登记任何协作空间。你可以先新建离线本地目录，或连接 / 一键部署自建 Cloudflare Worker 协作空间。</p>
@@ -15,7 +18,7 @@
             <icon-arrow-left :size="15" aria-hidden="true" />
             <span>返回 Work 首页</span>
           </actionButton>
-          <actionButton variant="primary" size="medium" @click="setupVisible = true">
+          <actionButton variant="ink" size="medium" @click="setupVisible = true">
             <icon-plus :size="15" aria-hidden="true" />
             <span>新建或接入协作空间</span>
           </actionButton>
@@ -24,58 +27,94 @@
     </div>
 
     <div v-else-if="activeWorkspace" class="collabLayout">
-      <div v-if="mobileNavOpen" class="mobileScrim" @click="mobileNavOpen = false" />
+      <!-- 桌面悬浮圆角左栏 + 隐形列宽拖拽手柄（对齐 Science V2 家族规范） -->
+      <template v-if="!effectiveNarrow">
+        <div
+          v-show="!sidebarCollapsed"
+          ref="sidebarDockRef"
+          class="sidebarDockWrap"
+          :style="{ width: `${sidebarWidth}px` }">
+          <collabSidebar
+            :workspace="activeWorkspace"
+            :workspaces="workspaces"
+            :spaces="spaces"
+            :docs="docs"
+            :activeSection="activeSection"
+            :activeDocId="activeDocId"
+            :todoCount="openTodoCount"
+            :pendingKbCount="activeWorkspace.pendingKbCount"
+            :readOnly="offlineReadOnly"
+            :standalone="isStandaloneWorkApp"
+            @backHome="leaveToWorkHome"
+            @collapse="sidebarCollapsed = true"
+            @switchWorkspace="switchToWorkspace"
+            @openSetup="setupVisible = true"
+            @selectSection="switchSection"
+            @selectDoc="openDoc"
+            @selectRunbook="openRunbook"
+            @selectTodo="openTodo"
+            @createSpace="openCreateSpaceModal"
+            @createDoc="openCreateDocModal"
+            @openSettings="settingsVisible = true" />
+        </div>
+        <div
+          v-show="!sidebarCollapsed"
+          class="columnResizer"
+          :class="{ active: isResizing }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整左侧导航栏宽度（双击恢复默认）"
+          :aria-valuemin="minSidebarWidth"
+          :aria-valuemax="maxSidebarWidth"
+          :aria-valuenow="sidebarWidth"
+          tabindex="0"
+          title="拖拽调整侧栏宽度，双击恢复默认"
+          @pointerdown="onResizerPointerDown"
+          @pointermove="onResizerPointerMove"
+          @pointerup="finishResize"
+          @pointercancel="finishResize"
+          @lostpointercapture="finishResize()"
+          @dblclick="resetSidebarWidth"
+          @keydown="onResizerKeydown" />
+      </template>
 
-      <collabSidebar
-        class="sidebarHost"
-        :class="{ open: mobileNavOpen }"
-        :workspace="activeWorkspace"
-        :workspaces="workspaces"
-        :spaces="spaces"
-        :docs="docs"
-        :activeSection="activeSection"
-        :activeDocId="activeDocId"
-        :todoCount="openTodoCount"
-        :pendingKbCount="activeWorkspace.pendingKbCount"
-        :readOnly="offlineReadOnly"
-        @backHome="leaveToWorkHome"
-        @switchWorkspace="switchToWorkspace"
-        @openSetup="setupVisible = true"
-        @selectSection="switchSection"
-        @selectDoc="openDoc"
-        @selectRunbook="openRunbook"
-        @selectTodo="openTodo"
-        @createSpace="openCreateSpaceModal"
-        @createDoc="openCreateDocModal"
-        @openSettings="settingsVisible = true" />
+      <!-- 窄屏侧滑抽屉 -->
+      <div
+        v-else-if="mobileNavOpen"
+        class="drawerBackdrop"
+        role="presentation"
+        @click.self="mobileNavOpen = false">
+        <div class="drawerSheet" role="dialog" aria-label="协作空间导航抽屉">
+          <collabSidebar
+            :workspace="activeWorkspace"
+            :workspaces="workspaces"
+            :spaces="spaces"
+            :docs="docs"
+            :activeSection="activeSection"
+            :activeDocId="activeDocId"
+            :todoCount="openTodoCount"
+            :pendingKbCount="activeWorkspace.pendingKbCount"
+            :readOnly="offlineReadOnly"
+            :standalone="false"
+            @backHome="leaveToWorkHome"
+            @collapse="mobileNavOpen = false"
+            @switchWorkspace="switchToWorkspace"
+            @openSetup="setupVisible = true"
+            @selectSection="switchSection"
+            @selectDoc="openDoc"
+            @selectRunbook="openRunbook"
+            @selectTodo="openTodo"
+            @createSpace="openCreateSpaceModal"
+            @createDoc="openCreateDocModal"
+            @openSettings="settingsVisible = true" />
+        </div>
+      </div>
 
       <section class="collabMain">
-        <header class="mainUtilityBar">
-          <button
-            type="button"
-            class="mobileMenuBtn"
-            aria-label="展开导航栏"
-            @click="mobileNavOpen = !mobileNavOpen">
-            <icon-menu-2 :size="18" aria-hidden="true" />
-          </button>
-
-          <div v-if="offlineReadOnly" class="offlineBanner" role="status">
-            <icon-wifi-off :size="16" aria-hidden="true" />
-            <span>当前网络不可达，正在浏览本地只读离线缓存（所有写入操作已禁用）</span>
-          </div>
-          <span v-else class="utilitySpacer" />
-
-          <button
-            v-if="hostCapabilities.agent"
-            type="button"
-            class="agentToggleBtn"
-            :class="{ active: agentVisible }"
-            aria-label="打开 Work 浮窗 Agent"
-            @click="agentVisible = !agentVisible">
-            <icon-sparkles :size="16" aria-hidden="true" />
-            <span>Work Agent</span>
-          </button>
-        </header>
+        <div v-if="offlineReadOnly" class="offlineBanner" role="status">
+          <icon-wifi-off :size="15" aria-hidden="true" />
+          <span>当前网络不可达，正在浏览本地只读离线缓存（写入操作已禁用）</span>
+        </div>
 
         <div class="moduleViewport">
           <todoBoardView
@@ -86,7 +125,30 @@
             :readOnly="offlineReadOnly || activeWorkspace.role === 'viewer'"
             :focusTodoId="focusTodoId"
             @openDoc="openDoc"
-            @todosUpdated="onTodosUpdated" />
+            @todosUpdated="onTodosUpdated">
+            <template v-if="showExpandSidebarBtn" #headerLeading>
+              <button
+                type="button"
+                class="railExpandBtn"
+                aria-label="展开导航栏"
+                title="展开导航栏"
+                @click="expandSidebar">
+                <icon-layout-sidebar-left-expand :size="17" aria-hidden="true" />
+              </button>
+            </template>
+            <template v-if="hostCapabilities.agent" #headerTrailing>
+              <button
+                type="button"
+                class="agentToggleBtn"
+                :class="{ active: agentVisible }"
+                :aria-pressed="agentVisible"
+                aria-label="打开或收起 Work 浮窗 Agent"
+                @click="agentVisible = !agentVisible">
+                <icon-sparkles :size="15" aria-hidden="true" />
+                <span>Agent</span>
+              </button>
+            </template>
+          </todoBoardView>
 
           <docEditorView
             v-else-if="activeSection === 'docs'"
@@ -105,7 +167,30 @@
             @deleted="onDocDeleted"
             @openTodo="openTodo"
             @createFirstDoc="openCreateDocModal(spaces[0]?.id || 'sp-general')"
-            @dirtyChange="docDirty = $event" />
+            @dirtyChange="docDirty = $event">
+            <template v-if="showExpandSidebarBtn" #headerLeading>
+              <button
+                type="button"
+                class="railExpandBtn"
+                aria-label="展开导航栏"
+                title="展开导航栏"
+                @click="expandSidebar">
+                <icon-layout-sidebar-left-expand :size="17" aria-hidden="true" />
+              </button>
+            </template>
+            <template v-if="hostCapabilities.agent" #headerTrailing>
+              <button
+                type="button"
+                class="agentToggleBtn"
+                :class="{ active: agentVisible }"
+                :aria-pressed="agentVisible"
+                aria-label="打开或收起 Work 浮窗 Agent"
+                @click="agentVisible = !agentVisible">
+                <icon-sparkles :size="15" aria-hidden="true" />
+                <span>Agent</span>
+              </button>
+            </template>
+          </docEditorView>
 
           <opsKbView
             v-else-if="activeSection === 'opsKb'"
@@ -115,7 +200,30 @@
             :readOnly="offlineReadOnly"
             :focusDocId="focusRunbookId"
             @proposalsUpdated="activeWorkspace.pendingKbCount = $event"
-            @docsUpdated="refreshDocs" />
+            @docsUpdated="refreshDocs">
+            <template v-if="showExpandSidebarBtn" #headerLeading>
+              <button
+                type="button"
+                class="railExpandBtn"
+                aria-label="展开导航栏"
+                title="展开导航栏"
+                @click="expandSidebar">
+                <icon-layout-sidebar-left-expand :size="17" aria-hidden="true" />
+              </button>
+            </template>
+            <template v-if="hostCapabilities.agent" #headerTrailing>
+              <button
+                type="button"
+                class="agentToggleBtn"
+                :class="{ active: agentVisible }"
+                :aria-pressed="agentVisible"
+                aria-label="打开或收起 Work 浮窗 Agent"
+                @click="agentVisible = !agentVisible">
+                <icon-sparkles :size="15" aria-hidden="true" />
+                <span>Agent</span>
+              </button>
+            </template>
+          </opsKbView>
 
           <surveyView
             v-else
@@ -126,7 +234,30 @@
             :role="activeWorkspace.role"
             :readOnly="offlineReadOnly"
             :spaces="spaces"
-            @openDoc="openDoc" />
+            @openDoc="openDoc">
+            <template v-if="showExpandSidebarBtn" #headerLeading>
+              <button
+                type="button"
+                class="railExpandBtn"
+                aria-label="展开导航栏"
+                title="展开导航栏"
+                @click="expandSidebar">
+                <icon-layout-sidebar-left-expand :size="17" aria-hidden="true" />
+              </button>
+            </template>
+            <template v-if="hostCapabilities.agent" #headerTrailing>
+              <button
+                type="button"
+                class="agentToggleBtn"
+                :class="{ active: agentVisible }"
+                :aria-pressed="agentVisible"
+                aria-label="打开或收起 Work 浮窗 Agent"
+                @click="agentVisible = !agentVisible">
+                <icon-sparkles :size="15" aria-hidden="true" />
+                <span>Agent</span>
+              </button>
+            </template>
+          </surveyView>
         </div>
       </section>
     </div>
@@ -156,21 +287,35 @@
     <collabModal v-model="createSpaceVisible" title="新建空间分区" width="420px">
       <form class="simpleForm" @submit.prevent="submitCreateSpace">
         <div class="fieldGroup">
-          <label class="fieldLabel">分区名称</label>
-          <input v-model="newSpaceForm.name" type="text" class="textInput" placeholder="例如：架构设计与 RFC" required />
+          <label class="fieldLabel" for="newSpaceNameInput">分区名称</label>
+          <input
+            id="newSpaceNameInput"
+            v-model="newSpaceForm.name"
+            type="text"
+            class="textInput"
+            placeholder="例如：架构设计与 RFC"
+            required />
         </div>
         <div class="fieldGroup">
-          <label class="fieldLabel">分区类型</label>
-          <select v-model="newSpaceForm.kind" class="textInput">
-            <option value="general">综合协作 (general)</option>
-            <option value="docs">文档资料 (docs)</option>
-            <option value="opsKb">运维知识库 (opsKb)</option>
-            <option value="research">用户调研 (research)</option>
-          </select>
+          <span class="fieldLabel">分区类型</span>
+          <div class="kindGrid" role="radiogroup" aria-label="选择分区类型">
+            <button
+              v-for="item in spaceKindOptions"
+              :key="item.value"
+              type="button"
+              role="radio"
+              class="kindOption"
+              :class="{ active: newSpaceForm.kind === item.value }"
+              :aria-checked="newSpaceForm.kind === item.value"
+              @click="newSpaceForm.kind = item.value">
+              <span class="kindTitle">{{ item.label }}</span>
+              <span class="kindCode">{{ item.value }}</span>
+            </button>
+          </div>
         </div>
         <div class="modalFooterRow">
-          <button type="button" class="secBtn" @click="createSpaceVisible = false">取消</button>
-          <button type="submit" class="inkBtn" :disabled="!newSpaceForm.name.trim()">创建分区</button>
+          <actionButton variant="secondary" size="medium" @click="createSpaceVisible = false">取消</actionButton>
+          <actionButton nativeType="submit" variant="ink" size="medium" :disabled="!newSpaceForm.name.trim()">创建分区</actionButton>
         </div>
       </form>
     </collabModal>
@@ -179,18 +324,36 @@
     <collabModal v-model="createDocVisible" title="新建协作文档" width="440px">
       <form class="simpleForm" @submit.prevent="submitCreateDoc">
         <div class="fieldGroup">
-          <label class="fieldLabel">文档标题</label>
-          <input v-model="newDocForm.title" type="text" class="textInput" placeholder="例如：版本发布检查单" required />
+          <label class="fieldLabel" for="newDocTitleInput">文档标题</label>
+          <input
+            id="newDocTitleInput"
+            v-model="newDocForm.title"
+            type="text"
+            class="textInput"
+            placeholder="例如：版本发布检查单"
+            required />
         </div>
         <div class="fieldGroup">
-          <label class="fieldLabel">所属空间分区</label>
-          <select v-model="newDocForm.spaceId" class="textInput">
-            <option v-for="sp in spaces" :key="sp.id" :value="sp.id">{{ sp.name }}</option>
-          </select>
+          <span class="fieldLabel">所属空间分区</span>
+          <dropdownMenu placement="bottom-start" menuLabel="选择所属空间分区" @command="onSelectNewDocSpace">
+            <button type="button" class="selectTrigger">
+              <span>{{ spaceNameById(newDocForm.spaceId) }}</span>
+              <icon-chevron-down :size="14" aria-hidden="true" />
+            </button>
+            <template #dropdown>
+              <dropdownItem
+                v-for="sp in spaces"
+                :key="sp.id"
+                :command="sp.id"
+                :selected="newDocForm.spaceId === sp.id">
+                {{ sp.name }}
+              </dropdownItem>
+            </template>
+          </dropdownMenu>
         </div>
         <div class="modalFooterRow">
-          <button type="button" class="secBtn" @click="createDocVisible = false">取消</button>
-          <button type="submit" class="inkBtn" :disabled="!newDocForm.title.trim()">创建并打开</button>
+          <actionButton variant="secondary" size="medium" @click="createDocVisible = false">取消</actionButton>
+          <actionButton nativeType="submit" variant="ink" size="medium" :disabled="!newDocForm.title.trim()">创建并打开</actionButton>
         </div>
       </form>
     </collabModal>
@@ -200,7 +363,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { IconArrowLeft, IconMenu2, IconPlus, IconSparkles, IconUsersGroup, IconWifiOff } from "@tabler/icons-vue";
+import {
+  IconArrowLeft,
+  IconChevronDown,
+  IconLayoutSidebarLeftExpand,
+  IconPlus,
+  IconSparkles,
+  IconUsersGroup,
+  IconWifiOff,
+} from "@tabler/icons-vue";
 import { useHost } from "../host";
 import collabSetupDialog from "../home/collabSetupDialog.vue";
 import floatingAgent from "../workspace/components/floatingAgent.vue";
@@ -228,11 +399,13 @@ import {
 
 const {
   hostCapabilities,
+  isStandaloneWorkApp,
+  narrowScreen,
   pendingWorkspaceId,
   registerCollabLeaveGuard,
   confirmDialog,
   toast,
-  components: { actionButton, bg, userMenu },
+  components: { actionButton, bg, dropdownItem, dropdownMenu, userMenu },
 } = useHost();
 
 const route = useRoute();
@@ -254,11 +427,127 @@ const focusTodoId = ref<string | undefined>();
 const docEditorRef = ref<InstanceType<typeof docEditorView>>();
 const docDirty = ref(false);
 
+const sidebarCollapsed = ref(false);
 const mobileNavOpen = ref(false);
+const mediaNarrow = ref(false);
 const setupVisible = ref(false);
 const settingsVisible = ref(false);
 const agentVisible = ref(false);
 const agentWidth = ref(0);
+
+// 左侧悬浮导航栏可拖拽宽度（rAF 直写 DOM，与 Science 工作区保持一致手感）。
+const sidebarWidthKey = "coda.work.collabSidebarWidth";
+const defaultSidebarWidth = 248;
+const minSidebarWidth = 208;
+const maxSidebarWidth = 360;
+const sidebarDockRef = ref<HTMLElement>();
+const isResizing = ref(false);
+
+function clampSidebarWidth(value: number) {
+  return Math.min(maxSidebarWidth, Math.max(minSidebarWidth, Math.round(value)));
+}
+
+function loadSavedSidebarWidth(): number {
+  if (typeof localStorage === "undefined") return defaultSidebarWidth;
+  try {
+    const raw = Number(localStorage.getItem(sidebarWidthKey));
+    return Number.isFinite(raw) && raw > 0 ? clampSidebarWidth(raw) : defaultSidebarWidth;
+  } catch {
+    return defaultSidebarWidth;
+  }
+}
+
+function saveSidebarWidth(width: number) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(sidebarWidthKey, String(Math.round(width)));
+  } catch { /* 忽略配额异常 */ }
+}
+
+const sidebarWidth = ref(loadSavedSidebarWidth());
+let activeDrag: { pointerId: number; target: HTMLElement; startX: number; startWidth: number; currentWidth: number } | null = null;
+let dragRafId: number | null = null;
+
+function flushResizeFrame() {
+  dragRafId = null;
+  if (!activeDrag) return;
+  if (sidebarDockRef.value) sidebarDockRef.value.style.width = `${activeDrag.currentWidth}px`;
+  activeDrag.target.setAttribute("aria-valuenow", String(activeDrag.currentWidth));
+}
+
+function onResizerPointerDown(event: PointerEvent) {
+  if (activeDrag || (event.pointerType === "mouse" && event.button !== 0)) return;
+  event.preventDefault();
+  const target = event.currentTarget as HTMLElement;
+  try { target.setPointerCapture(event.pointerId); } catch { /* 忽略模拟事件 */ }
+  activeDrag = {
+    pointerId: event.pointerId,
+    target,
+    startX: event.clientX,
+    startWidth: sidebarWidth.value,
+    currentWidth: sidebarWidth.value,
+  };
+  isResizing.value = true;
+}
+
+function onResizerPointerMove(event: PointerEvent) {
+  if (!activeDrag || event.pointerId !== activeDrag.pointerId) return;
+  const next = clampSidebarWidth(activeDrag.startWidth + (event.clientX - activeDrag.startX));
+  if (next === activeDrag.currentWidth) return;
+  activeDrag.currentWidth = next;
+  if (dragRafId === null) dragRafId = requestAnimationFrame(flushResizeFrame);
+}
+
+function finishResize(event?: PointerEvent) {
+  if (!activeDrag) return;
+  if (event && event.pointerId !== activeDrag.pointerId) return;
+  if (dragRafId !== null) {
+    cancelAnimationFrame(dragRafId);
+    dragRafId = null;
+  }
+  const done = activeDrag;
+  activeDrag = null;
+  try {
+    if (done.target.hasPointerCapture(done.pointerId)) done.target.releasePointerCapture(done.pointerId);
+  } catch { /* 忽略已释放指针 */ }
+  sidebarWidth.value = done.currentWidth;
+  if (sidebarDockRef.value) sidebarDockRef.value.style.width = `${done.currentWidth}px`;
+  isResizing.value = false;
+  saveSidebarWidth(done.currentWidth);
+}
+
+function resetSidebarWidth() {
+  sidebarWidth.value = defaultSidebarWidth;
+  saveSidebarWidth(defaultSidebarWidth);
+}
+
+function onResizerKeydown(event: KeyboardEvent) {
+  const step = event.shiftKey ? 40 : 16;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" ? step : -step;
+    sidebarWidth.value = clampSidebarWidth(sidebarWidth.value + delta);
+    saveSidebarWidth(sidebarWidth.value);
+  } else if (event.key === "Home" || event.key === "0") {
+    event.preventDefault();
+    resetSidebarWidth();
+  }
+}
+
+const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
+const showExpandSidebarBtn = computed(() => effectiveNarrow.value || sidebarCollapsed.value);
+
+function expandSidebar() {
+  if (effectiveNarrow.value) mobileNavOpen.value = true;
+  else sidebarCollapsed.value = false;
+}
+
+const spaceKindOptions: { value: WorkspaceSpaceKind; label: string }[] = [
+  { value: "general", label: "综合协作" },
+  { value: "docs", label: "文档资料" },
+  { value: "opsKb", label: "运维知识库" },
+  { value: "research", label: "用户调研" },
+];
 
 const createSpaceVisible = ref(false);
 const newSpaceForm = reactive<{ name: string; kind: WorkspaceSpaceKind }>({ name: "", kind: "docs" });
@@ -266,7 +555,23 @@ const newSpaceForm = reactive<{ name: string; kind: WorkspaceSpaceKind }>({ name
 const createDocVisible = ref(false);
 const newDocForm = reactive<{ title: string; spaceId: string; parentId?: string }>({ title: "", spaceId: "" });
 
+function spaceNameById(id: string): string {
+  return spaces.value.find(sp => sp.id === id)?.name || spaces.value[0]?.name || "综合空间";
+}
+
+function onSelectNewDocSpace(command: unknown) {
+  if (typeof command === "string") newDocForm.spaceId = command;
+}
+
+let unmounted = false;
+let loadSeq = 0;
+
+function isOnCollabRoute() {
+  return route.path === "/workspace" || route.path.startsWith("/workspace/");
+}
+
 const routeWorkspaceId = computed(() => {
+  if (!isOnCollabRoute()) return undefined;
   const raw = route.params.id;
   const val = Array.isArray(raw) ? raw[0] : raw;
   return typeof val === "string" && val.trim() ? val.trim() : undefined;
@@ -287,6 +592,7 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
 watch(
   () => pendingWorkspaceId.value,
   targetId => {
+    if (unmounted || !isOnCollabRoute()) return;
     const id = targetId?.trim();
     if (!id) return;
     pendingWorkspaceId.value = undefined;
@@ -298,9 +604,12 @@ watch(
 );
 
 async function loadWorkspacesAndOverview() {
+  if (unmounted || !isOnCollabRoute()) return;
+  const seq = ++loadSeq;
   loading.value = true;
   try {
     const listRes = await listWorkspaces();
+    if (unmounted || !isOnCollabRoute() || seq !== loadSeq) return;
     workspaces.value = listRes.workspaces;
 
     if (!listRes.workspaces.length) {
@@ -318,6 +627,7 @@ async function loadWorkspacesAndOverview() {
     }
 
     const overview = await getWorkspaceOverview({ workspaceId: targetId });
+    if (unmounted || !isOnCollabRoute() || seq !== loadSeq) return;
     activeWorkspace.value = overview.workspace;
     spaces.value = overview.spaces;
     offlineReadOnly.value = overview.offlineReadOnly || Boolean(overview.workspace.offlineReadOnly);
@@ -326,6 +636,7 @@ async function loadWorkspacesAndOverview() {
       listDocs({ workspaceId: targetId }).catch(() => ({ docs: [] })),
       listTodos({ workspaceId: targetId }).catch(() => ({ todos: [] })),
     ]);
+    if (unmounted || !isOnCollabRoute() || seq !== loadSeq) return;
     docs.value = docsRes.docs;
     todos.value = todosRes.todos;
 
@@ -335,9 +646,10 @@ async function loadWorkspacesAndOverview() {
     }
     applyRouteQueryDeepLink(docsRes.docs);
   } catch (err) {
+    if (unmounted || !isOnCollabRoute() || seq !== loadSeq) return;
     toast.error(formatWorkspaceError(err, "加载协作空间失败"));
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
@@ -361,22 +673,43 @@ function applyRouteQueryDeepLink(currentDocs: WorkspaceDocument[]) {
 }
 
 watch(() => [route.query.section, route.query.docId] as const, () => {
-  if (!loading.value) applyRouteQueryDeepLink(docs.value);
+  if (unmounted || !isOnCollabRoute() || loading.value) return;
+  applyRouteQueryDeepLink(docs.value);
 });
 
 watch(routeWorkspaceId, () => {
+  // 切往 Coda Bot 或其他模块期间（App.vue 动画保活期），useRoute() 已指向新路由，必须跳过以免触发 /workspace 重定向把页面拉回。
+  if (unmounted || !isOnCollabRoute()) return;
   activeDocId.value = undefined;
   focusTodoId.value = undefined;
   focusRunbookId.value = undefined;
   void loadWorkspacesAndOverview();
 }, { immediate: true });
 
+let narrowQuery: MediaQueryList | undefined;
+function syncNarrowMedia() {
+  if (narrowQuery) mediaNarrow.value = narrowQuery.matches;
+}
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && mobileNavOpen.value) mobileNavOpen.value = false;
+}
+
 onMounted(() => {
   registerCollabLeaveGuard(confirmDiscardIfDirty);
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    narrowQuery = window.matchMedia("(max-width: 960px)");
+    syncNarrowMedia();
+    narrowQuery.addEventListener("change", syncNarrowMedia);
+  }
+  window.addEventListener("keydown", onWindowKeydown);
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   registerCollabLeaveGuard(null);
+  finishResize();
+  narrowQuery?.removeEventListener("change", syncNarrowMedia);
+  window.removeEventListener("keydown", onWindowKeydown);
 });
 
 onBeforeRouteLeave(async () => confirmDiscardIfDirty());
@@ -527,6 +860,7 @@ function onWorkspaceUpdated(updated: WorkspaceSummary) {
 
 function onWorkspaceRemoved(removedId: string) {
   workspaces.value = workspaces.value.filter(w => w.workspaceId !== removedId);
+  if (unmounted || !isOnCollabRoute()) return;
   if (workspaces.value.length) {
     void router.replace(`/workspace/${encodeURIComponent(workspaces.value[0]!.workspaceId)}`);
   } else {
@@ -542,13 +876,32 @@ function reloadCurrentWorkspace() {
 <style scoped lang="scss">
 .collabRoot {
   position: relative;
+  display: flex;
+  box-sizing: border-box;
   width: 100%;
   height: var(--appHeight);
-  padding-right: var(--agentWidth, 0px);
-  box-sizing: border-box;
+  padding:
+    max(var(--uiSpace12), var(--windowInsetTop, 0px))
+    calc(var(--uiSpace12) + var(--agentWidth, 0px))
+    var(--uiSpace12)
+    var(--modeSwitchRailOffset, 0px);
   overflow: hidden;
-  background: var(--uiBgCanvas);
+  background: var(--uiBgApp);
   color: var(--uiTextPrimary);
+
+  &.standalone {
+    padding-left: var(--uiSpace12);
+  }
+
+  &.narrow {
+    padding-right: var(--uiSpace8);
+    padding-bottom: var(--uiSpace8);
+  }
+
+  &.isResizing {
+    cursor: col-resize;
+    user-select: none;
+  }
 }
 
 .collabOnboarding {
@@ -575,17 +928,21 @@ function reloadCurrentWorkspace() {
     flex-direction: column;
     align-items: center;
     gap: var(--uiSpace12);
-    width: min(500px, 100%);
+    width: min(480px, 100%);
     padding: var(--uiSpace32) var(--uiSpace24);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     text-align: center;
 
     h1 {
       margin: 0;
+      font-family: var(--uiFontDisplayFamily);
       font-size: var(--uiFontHeading);
       font-weight: 600;
+      line-height: var(--uiLineHeading);
+      letter-spacing: -0.018em;
+      text-wrap: balance;
     }
 
     p {
@@ -593,14 +950,15 @@ function reloadCurrentWorkspace() {
       color: var(--uiTextSecondary);
       font-size: var(--uiFontBodySm);
       line-height: var(--uiLineBodySm);
+      text-wrap: pretty;
     }
   }
 
   .onboardBadge {
     display: grid;
     place-items: center;
-    width: 64px;
-    height: 64px;
+    width: 60px;
+    height: 60px;
     border-radius: var(--uiRadiusFull);
     background: var(--uiFillSubtle);
     color: var(--uiBrand);
@@ -617,8 +975,75 @@ function reloadCurrentWorkspace() {
 
 .collabLayout {
   display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   width: 100%;
   height: 100%;
+}
+
+.sidebarDockWrap {
+  flex-shrink: 0;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  contain: layout style;
+  overflow: hidden;
+}
+
+.columnResizer {
+  position: relative;
+  z-index: 4;
+  flex-shrink: 0;
+  width: var(--uiSpace12);
+  height: 100%;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 3px;
+    height: 36px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBorderControl);
+    transform: translate(-50%, -50%) scaleY(0.75);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationFast) var(--uiEaseStandard),
+      background-color var(--uiDurationFast) var(--uiEaseStandard);
+  }
+
+  &:hover::after {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) scaleY(1);
+  }
+
+  &.active::after,
+  &:focus-visible::after {
+    opacity: 1;
+    transform: translate(-50%, -50%) scaleY(1.15);
+    background: var(--uiBrand);
+  }
+
+  &:focus-visible {
+    outline: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &::after {
+      transition: none;
+    }
+  }
 }
 
 .collabMain {
@@ -628,50 +1053,75 @@ function reloadCurrentWorkspace() {
   gap: var(--uiSpace12);
   min-width: 0;
   min-height: 0;
-  padding: calc(var(--uiSpace12) + var(--windowInsetTop)) var(--uiSpace20) var(--uiSpace16);
+  padding: 0 var(--uiSpace8);
   box-sizing: border-box;
-}
-
-.mainUtilityBar {
-  display: flex;
-  align-items: center;
-  gap: var(--uiSpace10, 10px);
-}
-
-.mobileMenuBtn {
-  display: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
-  cursor: pointer;
+  contain: layout style;
 }
 
 .offlineBanner {
   display: flex;
-  flex: 1 1 auto;
   align-items: center;
   gap: var(--uiSpace8);
+  flex-shrink: 0;
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiWarningTint);
   color: var(--uiWarningText);
   font-size: var(--uiFontLabel);
   font-weight: 500;
+
+  svg {
+    flex-shrink: 0;
+    color: var(--uiWarningIcon);
+  }
 }
 
-.utilitySpacer {
+.moduleViewport {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.railExpandBtn {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+  transition:
+    background-color var(--uiDurationFast) var(--uiEaseStandard),
+    color var(--uiDurationFast) var(--uiEaseStandard),
+    transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
 }
 
 .agentToggleBtn {
   display: inline-flex;
   align-items: center;
   gap: var(--uiSpace6);
+  flex-shrink: 0;
   height: 32px;
   padding: 0 var(--uiSpace12);
   border: 0;
@@ -679,29 +1129,55 @@ function reloadCurrentWorkspace() {
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   font: inherit;
-  font-size: var(--uiFontLabel);
+  font-size: var(--uiFontBodySm);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--uiDurationFast) var(--uiEaseStandard),
+    color var(--uiDurationFast) var(--uiEaseStandard),
+    transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+  &:hover:not(.active) {
+    background: var(--uiFillStrong);
+  }
 
   &.active {
     background: var(--uiBrandTint);
     color: var(--uiBrandText);
   }
+
+  &:active {
+    transform: scale(0.97);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
 }
 
-.moduleViewport {
-  flex: 1 1 auto;
-  min-height: 0;
-}
+.drawerBackdrop {
+  position: fixed;
+  inset: var(--windowInsetTop, 0px) 0 0;
+  z-index: var(--uiZModeOverlay);
+  display: flex;
+  background: var(--uiScrim);
 
-.mobileScrim {
-  display: none;
+  .drawerSheet {
+    width: min(280px, calc(100vw - var(--uiSpace32)));
+    height: 100%;
+    background: var(--uiBgSurface);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+    overflow: hidden;
+  }
 }
 
 .simpleForm {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
+  gap: var(--uiSpace16);
 }
 
 .fieldGroup {
@@ -713,70 +1189,121 @@ function reloadCurrentWorkspace() {
 .fieldLabel {
   color: var(--uiTextSecondary);
   font-size: var(--uiFontLabel);
+  font-weight: 500;
 }
 
 .textInput {
   box-sizing: border-box;
   width: 100%;
-  height: 34px;
+  height: 32px;
   padding: 0 var(--uiSpace12);
   border: 0;
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+  &::placeholder {
+    color: var(--uiTextTertiary);
+  }
+
+  &:hover:not(:focus) {
+    background: var(--uiFillStrong);
+  }
+
+  &:focus {
+    outline: none;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+}
+
+.kindGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace8);
+}
+
+.kindOption {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace10) var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(.active) {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &.active {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+    box-shadow: var(--uiSurfaceRim);
+
+    .kindTitle {
+      font-weight: 600;
+    }
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+
+  .kindTitle {
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+  }
+
+  .kindCode {
+    color: var(--uiTextTertiary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+  }
+}
+
+.selectTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   font: inherit;
+  font-size: var(--uiFontBodySm);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillStrong);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
 }
 
 .modalFooterRow {
   display: flex;
   justify-content: flex-end;
   gap: var(--uiSpace8);
-}
-
-.inkBtn,
-.secBtn {
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 var(--uiSpace14, 14px);
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled { opacity: 0.4; cursor: not-allowed; }
-}
-
-.inkBtn { background: var(--uiInkFill, var(--uiTextPrimary)); color: var(--uiTextOnInk, var(--uiBgCanvas)); }
-.secBtn { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-
-@media (max-width: 900px) {
-  .mobileMenuBtn {
-    display: grid;
-  }
-
-  .mobileScrim {
-    position: fixed;
-    inset: 0;
-    z-index: 998;
-    display: block;
-    background: var(--uiScrim);
-  }
-
-  .sidebarHost {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 999;
-    transform: translateX(-100%);
-    transition: transform var(--uiDurationBase) var(--uiEaseOutExpo);
-
-    &.open {
-      transform: translateX(0);
-    }
-  }
 }
 </style>

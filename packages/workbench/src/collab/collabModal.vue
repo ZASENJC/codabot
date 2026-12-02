@@ -206,10 +206,25 @@ onBeforeUnmount(() => {
   }
 
   .collabModalPanel {
+    position: relative;
     width: 100%;
     max-height: 90dvh;
+    padding-top: var(--uiSpace12);
     border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
     padding-bottom: env(safe-area-inset-bottom);
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: var(--uiSpace8);
+      left: 50%;
+      width: 36px;
+      height: 4px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillStrong);
+      transform: translateX(-50%);
+      pointer-events: none;
+    }
   }
 }
 
