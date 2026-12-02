@@ -250,8 +250,158 @@ export type ImportLiteratureRequest = {
   zoteroDataDir?: string;
   localPdfPath?: string;
   runOcr?: boolean;
+  ocrMode?: "textLayer" | "system" | "vision" | "none";
+  language?: string;
   visionModelId?: string;
 };
+
+export type OcrCapabilitiesResponse = {
+  platform: string;
+  canConfigure: boolean;
+  systemOcr: {
+    supported: boolean;
+    engine: string;
+    platform: string;
+    label: string;
+    languages: string[];
+    reason?: string;
+  };
+  config: {
+    engine: "system" | "vision";
+    language: string;
+    proofreadEnabled: boolean;
+    visionModelId?: string;
+    visionCustomProviderId?: string;
+    threePassEnabled: boolean;
+    consensusRule: "majority" | "unanimous";
+    threePassSeats: Array<{
+      seatId: string;
+      role: string;
+      modelId: string;
+      customProviderId?: string;
+    }>;
+  };
+};
+
+export type ProofreadAnnotation = {
+  id: string;
+  page: number;
+  severity: "red" | "yellow";
+  category: string;
+  quote: string;
+  suggestion: string;
+  reason: string;
+  status: "pending" | "accepted" | "rejected";
+};
+
+export type ThreePassSeatConfig = {
+  seatId: string;
+  role: string;
+  modelId: string;
+  customProviderId?: string;
+  thinkingLevel?: ThinkingLevel;
+};
+
+export type ThreePassVote = {
+  seatId: string;
+  role: string;
+  modelId: string;
+  approve: boolean;
+  reason: string;
+};
+
+export type ThreePassProposal = {
+  id: string;
+  proposedBySeatId: string;
+  proposedByRole: string;
+  severity: "red" | "yellow";
+  quote: string;
+  proposed: string;
+  reason: string;
+  votes: ThreePassVote[];
+  approveCount: number;
+  rejectCount: number;
+  verdict: "unanimous" | "majority" | "contested";
+  applied: boolean;
+};
+
+export type ThreePassResult = {
+  consensusRule: "majority" | "unanimous";
+  seats: ThreePassSeatConfig[];
+  baseTextUsed: string;
+  proposals: ThreePassProposal[];
+  consensusText: string;
+  totalProposals: number;
+  unanimousCount: number;
+  majorityCount: number;
+  contestedCount: number;
+  appliedCount: number;
+  completedAt: string;
+};
+
+export type OcrWorkflowWarning = {
+  stage: string;
+  code: string;
+  message: string;
+};
+
+export type OcrWorkflowRecord = {
+  workflowId: string;
+  title: string;
+  sourceKind: "paper" | "markdown" | "pdf" | "text";
+  paperSlug?: string;
+  relativePath?: string;
+  language: string;
+  baseText: string;
+  pages: Array<{ page: number; text: string; confidence: number; imageRelPath?: string }>;
+  systemOcrStatus: string;
+  proofreadStatus: string;
+  proofreadModelId?: string;
+  annotations: ProofreadAnnotation[];
+  proofreadText: string;
+  threePassStatus: string;
+  threePass?: ThreePassResult;
+  warnings: OcrWorkflowWarning[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type OcrWorkflowSummary = {
+  workflowId: string;
+  title: string;
+  sourceKind: "paper" | "markdown" | "pdf" | "text";
+  paperSlug?: string;
+  relativePath?: string;
+  pageCount: number;
+  redCount: number;
+  yellowCount: number;
+  threePassAppliedCount: number;
+  systemOcrStatus: string;
+  proofreadStatus: string;
+  threePassStatus: string;
+  updatedAt: string;
+};
+
+export type OcrWorkflowStreamEvent =
+  | { type: "stage"; workflowId: string; stage: string; status: string; message: string }
+  | { type: "warning"; workflowId: string; stage: string; code: string; message: string }
+  | { type: "systemOcrDone"; workflowId: string; pageCount: number; charCount: number }
+  | { type: "proofreadProgress"; workflowId: string; completed: number; total: number; foundSoFar: number }
+  | { type: "threePassPhase"; workflowId: string; phase: string; message: string }
+  | { type: "done"; workflow: OcrWorkflowRecord }
+  | { type: "error"; code?: string; message: string };
+
+export function isAbortError(error: unknown): boolean {
+  if (!error) return false;
+  if (axios.isCancel(error)) return true;
+  if (typeof error === "object") {
+    const e = error as { name?: string; code?: string };
+    if (e.name === "AbortError" || e.name === "CanceledError" || e.code === "ERR_CANCELED") {
+      return true;
+    }
+  }
+  return false;
+}
 
 export type TopicRadarConfig = {
   directory: string;
@@ -636,11 +786,61 @@ export const scienceApi = {
     return page && page > 0 ? `${base}#page=${page}` : base;
   },
   streamPaperOcr: (
-    payload: { directory: string; slug: string; visionModelId: string; startPage?: number; endPage?: number },
+    payload: { directory: string; slug: string; ocrMode?: "system" | "vision"; language?: string; visionModelId?: string; startPage?: number; endPage?: number },
     signal: AbortSignal,
   ) => readScienceStream<OcrStreamEvent>("/api/science/literature/ocr", payload, signal),
   cancelPaperOcr: (directory: string, slug: string) =>
     sciencePost<{ cancelled: boolean }>("/api/science/literature/ocr/cancel", { directory, slug }),
+
+  // 全局系统 OCR 能力与可编排三审三校工作流
+  getOcrCapabilities: (signal?: AbortSignal) =>
+    scienceGet<OcrCapabilitiesResponse>("/api/ocr/capabilities", undefined, signal),
+  listOcrWorkflows: (directory: string, signal?: AbortSignal) =>
+    scienceGet<{ workflows: OcrWorkflowSummary[] }>("/api/science/ocrWorkflow/list", { directory }, signal),
+  getOcrWorkflow: (directory: string, workflowId: string, signal?: AbortSignal) =>
+    scienceGet<{ workflow: OcrWorkflowRecord }>("/api/science/ocrWorkflow/detail", { directory, workflowId }, signal),
+  runOcrWorkflow: (
+    payload: {
+      directory: string;
+      workflowId?: string;
+      title?: string;
+      sourceKind: "paper" | "markdown" | "pdf" | "text";
+      paperSlug?: string;
+      relativePath?: string;
+      baseText?: string;
+      startPage?: number;
+      endPage?: number;
+      language?: string;
+      runSystemOcr: boolean;
+      writePaperFulltext?: boolean;
+      runMultimodalProofread: boolean;
+      visionModelId?: string;
+      visionCustomProviderId?: string;
+      runThreePassReview: boolean;
+      threePassSeats?: ThreePassSeatConfig[];
+      consensusRule?: "majority" | "unanimous";
+      useProofreadBase?: boolean;
+    },
+    signal: AbortSignal,
+  ) => readScienceStream<OcrWorkflowStreamEvent>("/api/science/ocrWorkflow/run", payload, signal),
+  applyOcrWorkflow: (
+    payload: {
+      directory: string;
+      workflowId: string;
+      action: "setAnnotationStatus" | "acceptAllProofread" | "setProposalApplied" | "export";
+      annotationId?: string;
+      status?: "pending" | "accepted" | "rejected";
+      redOnly?: boolean;
+      proposalId?: string;
+      applied?: boolean;
+      version?: "base" | "proofread" | "consensus";
+      target?: "manuscript" | "knowledge" | "paper";
+      slug?: string;
+    },
+    signal?: AbortSignal,
+  ) => sciencePost<{ workflow: OcrWorkflowRecord; exportedPath?: string }>("/api/science/ocrWorkflow/apply", payload, signal),
+  cancelOcrWorkflow: (directory: string, workflowId: string) =>
+    sciencePost<{ cancelled: boolean }>("/api/science/ocrWorkflow/cancel", { directory, workflowId }),
 
   // 课题文献雷达
   getRadarConfig: (directory: string, signal?: AbortSignal) =>

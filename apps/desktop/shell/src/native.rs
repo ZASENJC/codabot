@@ -859,6 +859,12 @@ impl Native {
                 }
             });
         controlCore.setLyricsRoot(lyricsRoot);
+        let systemOcrBin = if cfg!(debug_assertions) {
+            assets.join("desktop/native/systemOcr")
+        } else {
+            assets.join("systemOcr")
+        };
+        controlCore.setSystemOcrBin(systemOcrBin);
         // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由。
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
             bundleTools: Some(assets.join("toolsV2")),

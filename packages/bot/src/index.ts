@@ -435,6 +435,7 @@ export const scienceTools = {
   createScienceProject: "createScienceProject",
   scienceKnowledge: "scienceKnowledge",
   runScienceFigure: "runScienceFigure",
+  scienceOcrWorkflow: "scienceOcrWorkflow",
   openInScience: "openInScience",
 } as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息、群聊协作中在群里发言与等待其他成员的消息、跨 bot 复制文件，
@@ -1223,6 +1224,23 @@ function reviewScienceTool(
       return { allow: true };
     }
     return { allow: false, reason: "会在论文工作区内执行科研绘图脚本（Python / R）" };
+  }
+  if (name === scienceTools.scienceOcrWorkflow) {
+    const wfAction = String(args.action ?? "");
+    if (wfAction === "status" || wfAction === "list" || wfAction === "read") return { allow: true };
+    if (wfAction === "run") {
+      if (args.runThreePassReview === true) {
+        return { allow: false, reason: "会调用三个大模型执行三审三校一致表决（消耗模型额度）" };
+      }
+      if (args.runMultimodalProofread !== false && typeof args.visionModelId === "string" && args.visionModelId.trim()) {
+        return { allow: false, reason: "会调用多模态模型进行中文标黄标红审校（消耗模型额度）" };
+      }
+      return strict ? { allow: false, reason: "会在论文工作区内运行系统级 OCR 并落盘审校底本" } : { allow: true };
+    }
+    if (wfAction === "export") {
+      return strict ? { allow: false, reason: "会将 OCR 审校定稿写入论文工作区文稿或知识库" } : { allow: true };
+    }
+    return { allow: false, reason: "会操作论文工作区 OCR 审校工作流" };
   }
   if (name !== scienceTools.scienceKnowledge) return undefined;
   const action = String(args.action ?? "");

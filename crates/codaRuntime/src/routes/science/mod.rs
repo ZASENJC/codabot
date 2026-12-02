@@ -6,6 +6,7 @@ mod chat;
 mod figures;
 mod knowledge;
 mod literature;
+mod ocrWorkflow;
 mod projects;
 mod roundtable;
 mod sessions;
@@ -87,6 +88,11 @@ pub(super) enum Op {
     FiguresAsset,
     FiguresActivate,
     FiguresRerun,
+    OcrWorkflowList,
+    OcrWorkflowDetail,
+    OcrWorkflowRun,
+    OcrWorkflowApply,
+    OcrWorkflowCancel,
 }
 
 impl Op {
@@ -131,6 +137,11 @@ impl Op {
             "/api/science/figures/asset" if get => Self::FiguresAsset,
             "/api/science/figures/activate" if post => Self::FiguresActivate,
             "/api/science/figures/rerun" if post => Self::FiguresRerun,
+            "/api/science/ocrworkflow/list" if get => Self::OcrWorkflowList,
+            "/api/science/ocrworkflow/detail" if get => Self::OcrWorkflowDetail,
+            "/api/science/ocrworkflow/run" if post => Self::OcrWorkflowRun,
+            "/api/science/ocrworkflow/apply" if post => Self::OcrWorkflowApply,
+            "/api/science/ocrworkflow/cancel" if post => Self::OcrWorkflowCancel,
             _ => return None,
         })
     }
@@ -138,7 +149,11 @@ impl Op {
     pub(super) fn noStore(self) -> bool {
         !matches!(
             self,
-            Self::LiteratureOcr | Self::ChatStream | Self::RoundtableStart | Self::RoundtableFollowUp
+            Self::LiteratureOcr
+                | Self::OcrWorkflowRun
+                | Self::ChatStream
+                | Self::RoundtableStart
+                | Self::RoundtableFollowUp
         )
     }
 
@@ -258,6 +273,19 @@ pub(super) async fn handle(
             .await
             .map(Out::Data),
         Op::FiguresRerun => figures::rerun(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
+        Op::OcrWorkflowList => ocrWorkflow::list(control, caller, &input)
+            .await
+            .map(Out::Data),
+        Op::OcrWorkflowDetail => ocrWorkflow::detail(control, caller, &input)
+            .await
+            .map(Out::Data),
+        Op::OcrWorkflowRun => ocrWorkflow::run(control, caller, lease.as_deref(), &input).await,
+        Op::OcrWorkflowApply => ocrWorkflow::apply(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
+        Op::OcrWorkflowCancel => ocrWorkflow::cancel(control, caller, &input)
             .await
             .map(Out::Data),
     }

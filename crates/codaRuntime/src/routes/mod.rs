@@ -22,6 +22,7 @@ mod guard;
 mod lease;
 pub mod mobileLink;
 pub(crate) mod music;
+pub(crate) mod ocr;
 mod providers;
 mod relay;
 mod shell;
@@ -202,6 +203,7 @@ pub struct Control {
     a2aServer: Arc<teams::A2aServer>,
     avatarQueue: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
+    systemOcrBin: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
     saveDialog: Arc<desktop::SaveDialog>,
     update: Arc<update::UpdateManager>,
@@ -273,6 +275,7 @@ impl Control {
             a2aServer: Arc::new(teams::A2aServer::default()),
             avatarQueue: Default::default(),
             lyrics: std::sync::OnceLock::new(),
+            systemOcrBin: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
             saveDialog: Default::default(),
             update: Default::default(),
@@ -317,6 +320,14 @@ impl Control {
 
     pub fn remoteClient(&self) -> Option<&Arc<connection::RemoteClient>> {
         self.remoteClient.get()
+    }
+
+    pub fn setSystemOcrBin(&self, path: PathBuf) {
+        let _ = self.systemOcrBin.set(path);
+    }
+
+    pub fn systemOcrBin(&self) -> Option<&std::path::Path> {
+        self.systemOcrBin.get().map(PathBuf::as_path)
     }
 
     #[cfg(feature = "science")]
@@ -511,6 +522,8 @@ enum Route {
     /// N4-E2：工作区音频转写能力与转写路由（2 条）。
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Audio(audio::Op),
+    /// 全局 OCR 能力探测与配置路由（2 条）。
+    Ocr(ocr::Op),
     /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
     Ai(ai::Op),
     /// N4-G3：团队与 A2A 配置路由（9 条，桌面缺省启用）。
@@ -608,6 +621,9 @@ impl Route {
                     if let Some(op) = audio::Op::lookup(method, other) {
                         return Some(Self::Audio(op));
                     }
+                    if let Some(op) = ocr::Op::lookup(method, other) {
+                        return Some(Self::Ocr(op));
+                    }
                     if let Some(op) = music::Op::lookup(method, other) {
                         return Some(Self::Music(op));
                     }
@@ -679,6 +695,7 @@ impl Route {
                 | Self::Plugins(_)
                 | Self::Agent(_)
                 | Self::Connection(_)
+                | Self::Ocr(_)
         )
     }
     fn noStore(self) -> bool {
@@ -697,6 +714,7 @@ impl Route {
             Self::Ffmpeg(op) => op.noStore(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Audio(op) => op.noStore(),
+            Self::Ocr(op) => op.noStore(),
             Self::Ai(op) => op.noStore(),
             #[cfg(feature = "work")]
             Self::Teams(op) => op.noStore(),
@@ -1229,6 +1247,9 @@ impl ControlRoutes {
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Audio(op) => audio::handle(op, control, caller, &input).await,
+            Route::Ocr(op) => ocr::handle(op, control, caller, &input)
+                .await
+                .map(|data| (data, "成功")),
             #[cfg(feature = "work")]
             Route::Teams(op) => teams::handle(op, control, caller, &parts.headers, &input).await,
             Route::Skills(op) => skills::handle(op, control, caller, &input).await,

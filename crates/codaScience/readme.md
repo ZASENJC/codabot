@@ -10,7 +10,7 @@ Coda for Science 的原生 Rust 科研核心 crate，负责论文独立工作区
 | `paperIndex` | 基于 `rusqlite`（WAL + `SQLITE_OPEN_NOFOLLOW`）的 `.coda/science/index.db` 派生索引：Markdown 原文即真相（变更按 SHA-256 增量更新、删库自动全量重建）、NFKC + CJK UTF-16 二元组 FTS5、宿主注入 `ScienceEmbedder` 向量补齐与 RRF（`k = 60`）混合排序 |
 | `outbound` / `sources/` / `feed` | 受控出站客户端 `ScienceOutbound`（`rustls` + `ring` + `coda_core::origin::resolvePublicAddresses` 公网单播核验、HTTPS 强制、OA PDF 最多 5 跳重验重定向）、`arXiv` / `bioRxiv & medRxiv`（配对 Europe PMC）/ `PubMed & PMC` / `OpenAlex & Crossref`（含倒排摘要还原、正反向引文滚雪球、本地 PDF DOI 抽取），以及 `runLiteratureFeed` 增量订阅去重 |
 | `zotero` | 零配置探测系统 Zotero 目录（含 `prefs.js` 自定义 `dataDir`）、只读拷贝 `zotero.sqlite*` 快照查询分类/题录/PDF 附件与 `127.0.0.1:23119` 本机端口状态 |
-| `ocr` | 受监督进程组 PDF 栅格化（`pdftoppm` / `mutool` / macOS `PDFKit` / `magick`，`image` 限边 `<= 2048px`）、`pdf-inspector`/`anydoc` 文本层快速入库、断点续跑 `.coda/science/ocrCache/<sha256>/` 并发调用宿主注入 `ScienceVisionClient` |
+| `ocr` / `systemOcr` / `ocrWorkflow` | 受监督进程组 PDF 栅格化与 `systemOcr` 原生辅助程序封装（macOS 13+ Vision 实况文本 + PDFKit 离线快速识别，其余平台优雅回退）、`pdf-inspector`/`anydoc` 文本层快速入库、多模态分页 OCR，以及可自由编排三阶段审校工作流（① 系统级快速识别/已有底本 → ② 可选多模态模型中文遣词造句标红标黄与未配置提醒 → ③ 可选三大模型独立审校、匿名交叉表决与一致定稿合入，持久化于 `.coda/science/ocrWorkflows/`） |
 | `roundtable` | `RoundtableCoordinator`（2–4 异构席位 + 1 主持席位、盲答 → 匿名交叉评议表决 → 结构化收束、5s 心跳保活）、运行时全局/定向 `@席位` 插话与收束后单席位唤醒续答、导出 `knowledge/<cardSlug>.md` 并立即刷新索引 |
 | `figures` | `runScienceFigure` / `inspectFigure` / `rollbackFigure`：在受监督进程组中隔离执行 Python/R 绘图脚本，按递增版本 `vNNN` 不可变落盘脚本快照、输入数据 SHA-256（≤5 MiB 可选复制快照）、环境指纹、矢量/位图产物与只读源码 `diff` |
 | `tools` / `prompts` | 导出 Draft-07 JSON Schema 与统一异步执行入口 `executeScienceTool`（支持 `ScienceWorkspace`、`BotGroup`、`Mcp` 三种模式）、`scienceSystemPromptGuidelines()` 信源权威分级提示词 |

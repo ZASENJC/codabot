@@ -66,6 +66,8 @@ if (isMac) {
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/audioTranscriber.swift")} -o ${resolve(nativeDirectory, "audioTranscriber")}`.env(compileEnv);
   // 系统音频律动用 Process Tap（macOS 14.2+），运行时按 @available 判断，较早系统退出码 2。
   await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/systemAudioTap.swift")} -o ${resolve(nativeDirectory, "systemAudioTap")}`.env(compileEnv);
+  // 系统级离线 OCR（macOS 13.0+ Vision 实况文本 + PDFKit 渲染）。
+  await $`xcrun swiftc -parse-as-library -O -target arm64-apple-macos13.0 ${resolve(projectDir, "apps/desktop/shell/native/systemOcr.swift")} -o ${resolve(nativeDirectory, "systemOcr")}`.env(compileEnv);
 }
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。

@@ -65,6 +65,10 @@
         <div class="groupHeader">
           <span class="groupTitle">文献库 (literature/)</span>
           <div class="groupActions">
+            <button type="button" class="miniPillBtn" @click="emit('openOcrWorkflow')">
+              <icon-scan :size="13" aria-hidden="true" />
+              <span>审校</span>
+            </button>
             <button type="button" class="miniPillBtn" @click="radarOpen = true">
               <icon-radar :size="13" aria-hidden="true" />
               <span>雷达</span>
@@ -221,6 +225,7 @@ import {
   IconPlus,
   IconRadar,
   IconRefresh,
+  IconScan,
   IconSparkles,
   IconX,
 } from "@tabler/icons-vue";
@@ -258,6 +263,7 @@ const emit = defineEmits<{
   selectPaper: [slug: string];
   selectMarkdown: [item: ScienceMarkdownItem];
   selectFigure: [figId: string];
+  openOcrWorkflow: [];
 }>();
 
 const importOpen = ref(false);

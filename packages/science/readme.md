@@ -12,7 +12,7 @@ Coda for Science 前端独立模块包，供桌面端在内置打包、按需下
 - **仅依赖宿主注入**：不直接导入 `apps/*` 或 `packages/workbench/*`，共享设置、可用模型列表、目录/PDF 选择、工程租约与基础组件统一通过 [`installScience`](src/host.ts) 注入的 `ScienceHost` 契约取用。
 - **页面结构**：
   - `src/entry/`：强制论文工作区入口页（最近工作区卡片、新建/打开、Zotero 只读状态与分类浏览器、公开信源订阅收件箱）。
-  - `src/workspace/`：三栏克制学术工作台，包含左栏文献与知识脉络（`literature/`、`knowledge/`、`figures/ & manuscript/`、三合一导入文献、课题文献雷达）、中栏强对话与 2–4 席位异构多模型圆桌（并发盲答、匿名互评表决、主持结构化收束、流中 `@席位名` 定向插话与收束后追问、沉淀知识卡）、右栏上下文检视抽屉（页锚点对照阅读与视觉模型分页 OCR、带溯源的 Markdown 预览/编辑、科研图表版本时间轴/SHA-256 数据校验/环境指纹与只读脚本 diff）。
+  - `src/workspace/`：三栏克制学术工作台，包含左栏文献与知识脉络（`literature/`、`knowledge/`、`figures/ & manuscript/`、三合一导入文献、课题文献雷达、固定参考持久化）、中栏强对话与 2–4 席位异构多模型圆桌（并发盲答、匿名互评表决、主持结构化收束、流中 `@席位名` 定向插话与收束后追问、沉淀知识卡）、右栏上下文检视抽屉（页锚点对照阅读与分页 OCR、带溯源的 Markdown 预览/编辑、科研图表版本时间轴/SHA-256 数据校验/环境指纹与只读脚本 diff，以及可自由编排的「OCR 审校」工作流视图：系统级快速 OCR、可选多模态中文标红标黄内联高亮与未配置提醒、三大模型三审三校投票矩阵与一致定稿导出）。
   - `src/api.ts`：面向 Rust 宿主 `/api/science/*` 路由的类型定义、流式读取（SSE / NDJSON）与统一解包封装。
   - `src/presets.ts`：科研角色预设（机制审稿人 / 方法学家 / 实验设计师 / 反方质询者 / 写作润色）与思考强度枚举映射。
 - **构建产物**：`vite build` 输出 IIFE 包至 `../../build/science/science.{js,css}`，全局名 `codaScience`，外部依赖映射到 `codaScienceHost.*`。

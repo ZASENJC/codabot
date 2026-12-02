@@ -28,7 +28,7 @@ export default async function stage(repo: string) {
     ...directories.map(name => copy(`build/${name}`, name)),
     ...(profile.copySkills ? [copy("packages/skills", "skills")] : []),
     copy("packages/music/assets/lyrics", "lyrics"),
-    ...(process.platform === "darwin" ? ["audioTranscriber", "systemAudioTap"].map(name => copy(`build/desktop/native/${name}`, name)) : []),
+    ...(process.platform === "darwin" ? ["audioTranscriber", "systemAudioTap", "systemOcr"].map(name => copy(`build/desktop/native/${name}`, name)) : []),
   ]);
   const hash = process.env.CODA_DESKTOP_BUILD_HASH ?? crypto.randomUUID().replaceAll("-", "");
   if (!/^[a-zA-Z0-9]{1,64}$/.test(hash)) throw new Error("桌面建置識別無效");

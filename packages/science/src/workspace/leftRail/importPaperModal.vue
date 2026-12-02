@@ -25,17 +25,20 @@
         </button>
       </div>
 
-      <!-- 公共 OCR 视觉模型开关栏 -->
+      <!-- 公共 OCR 引擎选择栏：默认快速解析（避免入库同步阻塞），按需选系统 OCR 或多模态精翻 -->
       <div class="ocrOptionBar">
-        <label class="checkboxRow">
-          <input v-model="runOcr" type="checkbox" class="nativeCheck" />
-          <span class="checkVisual" aria-hidden="true">
-            <icon-check v-if="runOcr" :size="12" aria-hidden="true" />
-          </span>
-          <span class="checkLabel">入库后自动调用多模态视觉模型分页转译 Markdown</span>
-        </label>
         <selectBox
-          v-if="runOcr"
+          v-model="ocrMode"
+          size="small"
+          class="ocrModeSelect"
+          ariaLabel="选择入库解析方式">
+          <selectOption value="textLayer" label="快速文本层解析（推荐·秒级）" />
+          <selectOption value="system" label="System OCR（macOS 实况文本离线识别）" />
+          <selectOption value="vision" label="多模态大模型分页精翻（较慢·含公式）" />
+          <selectOption value="none" label="仅导入题录与 PDF" />
+        </selectBox>
+        <selectBox
+          v-if="ocrMode === 'vision'"
           v-model="selectedVisionModel"
           size="small"
           filterable
@@ -327,7 +330,8 @@ const tabs: readonly { id: TabId; label: string; icon: typeof IconWorld }[] = [
 ];
 
 const activeTab = ref<TabId>("public");
-const runOcr = ref(true);
+const ocrMode = ref<"textLayer" | "system" | "vision" | "none">("textLayer");
+const runOcr = computed(() => ocrMode.value === "system" || ocrMode.value === "vision");
 const selectedVisionModel = ref("");
 
 const visionModelCandidates = computed(() => {
@@ -445,11 +449,12 @@ async function importPublicItem(item: PublicLiteratureItem) {
       directory: props.directory,
       source: "public",
       item,
-      runOcr: runOcr.value && Boolean(selectedVisionModel.value),
-      visionModelId: runOcr.value ? selectedVisionModel.value || undefined : undefined,
+      ocrMode: ocrMode.value,
+      runOcr: ocrMode.value === "vision" && Boolean(selectedVisionModel.value),
+      visionModelId: ocrMode.value === "vision" ? selectedVisionModel.value || undefined : undefined,
     });
     importedPublicIds.value.add(item.id);
-    toast.success(runOcr.value ? "文献已入库并启动分页 OCR" : "文献已入库");
+    toast.success(ocrMode.value === "system" ? "文献已通过系统 OCR 快速入库" : ocrMode.value === "vision" ? "文献已入库并完成多模态 OCR" : "文献已入库");
     emit("imported", res.paper);
   } catch (error) {
     toast.error(scienceErrorMessage(error, "文献入库失败"));
@@ -574,10 +579,11 @@ async function importLocalPdfFile() {
       directory: props.directory,
       source: "localPdf",
       localPdfPath: localPdfPath.value.trim(),
-      runOcr: runOcr.value && Boolean(selectedVisionModel.value),
-      visionModelId: runOcr.value ? selectedVisionModel.value || undefined : undefined,
+      ocrMode: ocrMode.value,
+      runOcr: ocrMode.value === "vision" && Boolean(selectedVisionModel.value),
+      visionModelId: ocrMode.value === "vision" ? selectedVisionModel.value || undefined : undefined,
     });
-    toast.success(runOcr.value ? "本地 PDF 已导入并启动分页 OCR" : "本地 PDF 已导入");
+    toast.success(ocrMode.value === "system" ? "本地 PDF 已通过系统 OCR 快速导入" : ocrMode.value === "vision" ? "本地 PDF 已导入并完成多模态 OCR" : "本地 PDF 已导入");
     localPdfPath.value = "";
     emit("imported", res.paper);
     visible.value = false;

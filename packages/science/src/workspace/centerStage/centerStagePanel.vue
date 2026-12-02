@@ -246,6 +246,7 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
+  isAbortError,
   scienceApi,
   scienceErrorMessage,
   type PinnedReference,
@@ -361,7 +362,7 @@ async function loadSessions() {
       await loadSessionHistory(activeSessionId.value);
     }
   } catch (error) {
-    if ((error as { name?: string })?.name === "AbortError") return;
+    if (isAbortError(error)) return;
     toast.error(scienceErrorMessage(error, "读取研讨会话列表失败"));
   }
 }
@@ -376,7 +377,7 @@ async function loadSessionHistory(sessionId: string) {
     messages.value = res.messages;
     scrollToBottom();
   } catch (error) {
-    if ((error as { name?: string })?.name === "AbortError") return;
+    if (isAbortError(error)) return;
     toast.error(scienceErrorMessage(error, "读取会话记录失败"));
   } finally {
     loadingHistory.value = false;

@@ -17,7 +17,8 @@
           @clearPinned="clearPinned"
           @selectPaper="onSelectPaper"
           @selectMarkdown="onSelectMarkdown"
-          @selectFigure="onSelectFigure" />
+          @selectFigure="onSelectFigure"
+          @openOcrWorkflow="onOpenOcrWorkflow" />
       </div>
     </template>
     <div
@@ -40,7 +41,8 @@
           @clearPinned="clearPinned"
           @selectPaper="onSelectPaper"
           @selectMarkdown="onSelectMarkdown"
-          @selectFigure="onSelectFigure" />
+          @selectFigure="onSelectFigure"
+          @openOcrWorkflow="onOpenOcrWorkflow" />
       </div>
     </div>
 
@@ -71,6 +73,7 @@
           ref="rightInspectorRef"
           v-model:activeTab="inspectorTab"
           :directory="directory"
+          :tree="tree"
           :selectedPaperSlug="selectedPaperSlug"
           :selectedMarkdown="selectedMarkdown"
           :selectedFigureId="selectedFigureId"
@@ -78,6 +81,8 @@
           @collapse="rightCollapsed = true"
           @togglePin="togglePin"
           @openPaper="onSelectPaper"
+          @openOcrFromPaper="onOpenOcrFromPaper"
+          @openOcrFromMarkdown="onOpenOcrFromMarkdown"
           @treeRefresh="loadTree" />
       </div>
     </template>
@@ -91,6 +96,7 @@
           ref="rightInspectorRef"
           v-model:activeTab="inspectorTab"
           :directory="directory"
+          :tree="tree"
           :selectedPaperSlug="selectedPaperSlug"
           :selectedMarkdown="selectedMarkdown"
           :selectedFigureId="selectedFigureId"
@@ -98,6 +104,8 @@
           @collapse="rightDrawerOpen = false"
           @togglePin="togglePin"
           @openPaper="onSelectPaper"
+          @openOcrFromPaper="onOpenOcrFromPaper"
+          @openOcrFromMarkdown="onOpenOcrFromMarkdown"
           @treeRefresh="loadTree" />
       </div>
     </div>
@@ -108,6 +116,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { IconAlertCircle } from "@tabler/icons-vue";
 import {
+  isAbortError,
   scienceApi,
   scienceErrorMessage,
   type PinnedReference,
@@ -205,13 +214,41 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onWindowKeydown);
 });
 
+function pinnedStorageKey(dir: string) {
+  return `coda.science.pinnedRefs:${dir}`;
+}
+
+function loadSavedPinnedRefs(dir: string): PinnedReference[] {
+  if (!dir || typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(pinnedStorageKey(dir));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PinnedReference =>
+        Boolean(item && typeof item === "object" && typeof item.id === "string" && typeof item.title === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedRefs(dir: string, items: PinnedReference[]) {
+  if (!dir || typeof localStorage === "undefined") return;
+  try {
+    if (items.length) localStorage.setItem(pinnedStorageKey(dir), JSON.stringify(items));
+    else localStorage.removeItem(pinnedStorageKey(dir));
+  } catch { /* 忽略本地存储配额异常 */ }
+}
+
 watch(
   () => props.directory,
   nextDir => {
     initialSelectionDone = false;
     tree.value = null;
     treeError.value = "";
-    pinnedRefs.value = [];
+    pinnedRefs.value = loadSavedPinnedRefs(nextDir);
     selectedPaperSlug.value = null;
     selectedMarkdown.value = null;
     selectedFigureId.value = null;
@@ -236,7 +273,7 @@ async function loadTree() {
     tree.value = res;
     syncSelectionsAfterRefresh(res);
   } catch (error) {
-    if ((error as { name?: string })?.name === "AbortError") return;
+    if (isAbortError(error)) return;
     treeError.value = scienceErrorMessage(error, "读取工作区目录失败");
   } finally {
     loadingTree.value = false;
@@ -244,6 +281,17 @@ async function loadTree() {
 }
 
 function syncSelectionsAfterRefresh(nextTree: ScienceWorkspaceTree) {
+  if (pinnedRefs.value.length) {
+    const validPaperIds = new Set(nextTree.literature.map(p => p.slug));
+    const validMdIds = new Set([...nextTree.knowledge, ...nextTree.manuscripts].map(m => m.path));
+    const filtered = pinnedRefs.value.filter(refItem =>
+      refItem.kind === "paper" ? validPaperIds.has(refItem.id) : validMdIds.has(refItem.id),
+    );
+    if (filtered.length !== pinnedRefs.value.length) {
+      pinnedRefs.value = filtered;
+      savePinnedRefs(props.directory, filtered);
+    }
+  }
   if (selectedMarkdown.value) {
     const updatedMd = [...nextTree.knowledge, ...nextTree.manuscripts].find(
       item => item.path === selectedMarkdown.value?.path,
@@ -274,10 +322,12 @@ function togglePin(refItem: PinnedReference) {
   } else {
     pinnedRefs.value = [...pinnedRefs.value, refItem];
   }
+  savePinnedRefs(props.directory, pinnedRefs.value);
 }
 
 function clearPinned() {
   pinnedRefs.value = [];
+  savePinnedRefs(props.directory, []);
 }
 
 function expandLeft() {
@@ -346,6 +396,27 @@ function onSelectFigure(figId: string) {
   } else {
     rightCollapsed.value = false;
   }
+}
+
+function onOpenOcrWorkflow() {
+  inspectorTab.value = "ocrWorkflow";
+  if (effectiveNarrow.value) {
+    leftDrawerOpen.value = false;
+    rightDrawerOpen.value = true;
+  } else {
+    rightCollapsed.value = false;
+  }
+}
+
+function onOpenOcrFromPaper(slug: string) {
+  selectedPaperSlug.value = slug;
+  onOpenOcrWorkflow();
+  rightInspectorRef.value?.openOcrFromPaper(slug);
+}
+
+function onOpenOcrFromMarkdown(path: string) {
+  onOpenOcrWorkflow();
+  rightInspectorRef.value?.openOcrFromMarkdown(path);
 }
 
 async function onCardSaved(item: ScienceMarkdownItem) {

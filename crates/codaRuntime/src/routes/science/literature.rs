@@ -468,26 +468,52 @@ pub(super) async fn import(
     };
 
     let runOcr = input.get("runOcr").and_then(Value::as_bool).unwrap_or(false);
+    let requestedMode = input
+        .get("ocrMode")
+        .and_then(Value::as_str)
+        .and_then(OcrMode::fromStr);
     let visionModelId = input
         .get("visionModelId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let ocrLanguage = input
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| crate::routes::ocr::readOcrConfig(&control.settings).ok().map(|c| c.language));
 
-    let (ocrMode, visionClient) = if runOcr && visionModelId.is_some() {
-        let authority = requireModelAuthority(control)?;
-        (
-            OcrMode::Vision,
-            Some(AuthorityScienceVisionClient::new(
-                authority.clone(),
-                dir.clone(),
-                isDesktopLocalOwner(caller),
-                relayIdentityFor(caller),
-            )),
-        )
-    } else {
-        (OcrMode::TextLayer, None)
+    let (ocrMode, visionClient) = match requestedMode {
+        Some(OcrMode::System) => (OcrMode::System, None),
+        Some(OcrMode::Vision) if visionModelId.is_some() => {
+            let authority = requireModelAuthority(control)?;
+            (
+                OcrMode::Vision,
+                Some(AuthorityScienceVisionClient::new(
+                    authority.clone(),
+                    dir.clone(),
+                    isDesktopLocalOwner(caller),
+                    relayIdentityFor(caller),
+                )),
+            )
+        }
+        Some(OcrMode::None) => (OcrMode::None, None),
+        Some(OcrMode::TextLayer) => (OcrMode::TextLayer, None),
+        _ if runOcr && visionModelId.is_some() => {
+            let authority = requireModelAuthority(control)?;
+            (
+                OcrMode::Vision,
+                Some(AuthorityScienceVisionClient::new(
+                    authority.clone(),
+                    dir.clone(),
+                    isDesktopLocalOwner(caller),
+                    relayIdentityFor(caller),
+                )),
+            )
+        }
+        _ if runOcr => (OcrMode::System, None),
+        _ => (OcrMode::TextLayer, None),
     };
 
     let outbound = control.scienceOutbound()?;
@@ -499,6 +525,8 @@ pub(super) async fn import(
         ImportPaperOptions {
             ocrMode,
             visionModelId,
+            systemOcrBin: control.systemOcrBin().map(Path::to_path_buf),
+            ocrLanguage,
             ..Default::default()
         },
         PaperImportServices {
@@ -593,12 +621,30 @@ pub(super) async fn ocrStream(
     let rawDir = requireDirectoryField(input, "directory")?;
     let slug = trimmed(input, "slug", 1, 96)?.to_owned();
     validateSlug(&slug, "slug").map_err(mapScienceError)?;
-    let visionModelId = trimmed(input, "visionModelId", 1, 256)?.to_owned();
+    let requestedMode = input
+        .get("ocrMode")
+        .and_then(Value::as_str)
+        .and_then(OcrMode::fromStr)
+        .unwrap_or(OcrMode::Vision);
+    let ocrLanguage = input
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| crate::routes::ocr::readOcrConfig(&control.settings).ok().map(|c| c.language));
+    let visionModelId = if requestedMode == OcrMode::System {
+        None
+    } else {
+        Some(trimmed(input, "visionModelId", 1, 256)?.to_owned())
+    };
     let startPage = input.get("startPage").and_then(Value::as_u64).map(|v| v as u32);
     let endPage = input.get("endPage").and_then(Value::as_u64).map(|v| v as u32);
 
     let isLocal = isDesktopLocalOwner(caller);
-    if visionModelId.starts_with("custom:") && !isLocal {
+    if visionModelId
+        .as_deref()
+        .is_some_and(|id| id.starts_with("custom:"))
+        && !isLocal
+    {
         return Err(TurnError::forbidden("接力或配对连接不可使用本机离线自定义供应商").into());
     }
 
@@ -612,13 +658,17 @@ pub(super) async fn ocrStream(
         .map_err(|_| unavailable())?
         .map_err(mapScienceError)?;
     if meta.pdfRelPath.is_none() && meta.externalPdfPath.is_none() {
-        return Err(TurnError::bad("该文献尚未关联 PDF 文件，请先补充或同步 PDF 后再执行视觉 OCR").into());
+        return Err(TurnError::bad("该文献尚未关联 PDF 文件，请先补充或同步 PDF 后再执行 OCR").into());
     }
     if meta.externalPdfPath.is_some() && meta.pdfRelPath.is_none() && !isLocal {
         return Err(TurnError::forbidden("外部关联 PDF 仅限桌面本机执行 OCR").into());
     }
 
-    let authority = requireModelAuthority(control)?.clone();
+    let authorityOpt = if requestedMode == OcrMode::System {
+        None
+    } else {
+        Some(requireModelAuthority(control)?.clone())
+    };
     let totalHint = match (startPage, endPage, meta.pageCount) {
         (Some(s), Some(e), Some(pc)) => e.min(pc).saturating_sub(s.max(1)) + 1,
         (_, _, Some(pc)) => pc,
@@ -632,12 +682,15 @@ pub(super) async fn ocrStream(
         .map_err(|msg| TurnError::new(StatusCode::CONFLICT, msg))?;
 
     let (tx, rx) = mpsc::unbounded_channel();
-    let visionClient = AuthorityScienceVisionClient::new(
-        authority,
-        dir.clone(),
-        isLocal,
-        relayIdentityFor(caller),
-    );
+    let visionClient = authorityOpt.map(|authority| {
+        AuthorityScienceVisionClient::new(
+            authority,
+            dir.clone(),
+            isLocal,
+            relayIdentityFor(caller),
+        )
+    });
+    let systemOcrBin = control.systemOcrBin().map(Path::to_path_buf);
     let outbound = control.scienceOutbound()?;
     let runs = control.scienceRuns.clone();
     let runUuid = runEntry.runUuid;
@@ -705,15 +758,19 @@ pub(super) async fn ocrStream(
                 paperSlug: slug.clone(),
             },
             ImportPaperOptions {
-                ocrMode: OcrMode::Vision,
-                visionModelId: Some(visionModelId),
+                ocrMode: requestedMode,
+                visionModelId,
+                systemOcrBin,
+                ocrLanguage,
                 startPage,
                 endPage,
                 ..Default::default()
             },
             PaperImportServices {
                 outbound: Some(&outbound),
-                visionClient: Some(&visionClient),
+                visionClient: visionClient
+                    .as_ref()
+                    .map(|c| c as &dyn coda_science::ocr::ScienceVisionClient),
                 progress: Some(progressCb),
             },
             &taskCancel,

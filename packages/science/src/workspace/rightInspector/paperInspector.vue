@@ -86,6 +86,15 @@
                 :value="m.id" />
             </selectBox>
             <actionButton
+              variant="secondary"
+              size="compact"
+              compactTouch
+              :disabled="!hasPdf"
+              @click="emit('openOcrWorkflow', paper.slug)">
+              <icon-scan :size="13" aria-hidden="true" />
+              <span>审校工作流</span>
+            </actionButton>
+            <actionButton
               v-if="!ocrRunning"
               variant="primary"
               size="compact"
@@ -188,7 +197,7 @@
       <div class="readerContent" :data-mode="viewMode">
         <div v-if="viewMode === 'split' || viewMode === 'pdf'" class="pdfPane">
           <iframe
-            v-if="hasPdf"
+            v-if="hasPdf && active !== false"
             :key="`${slug}:${currentPage}`"
             class="pdfFrame"
             :src="pdfUrl"
@@ -247,6 +256,7 @@ import {
   IconX,
 } from "@tabler/icons-vue";
 import {
+  isAbortError,
   scienceApi,
   scienceErrorMessage,
   type PinnedReference,
@@ -266,11 +276,13 @@ const {
 const props = defineProps<{
   directory: string;
   slug: string | null;
+  active?: boolean;
   pinnedRefs: readonly PinnedReference[];
 }>();
 
 const emit = defineEmits<{
   togglePin: [refItem: PinnedReference];
+  openOcrWorkflow: [slug: string];
   treeRefresh: [];
 }>();
 
@@ -373,7 +385,7 @@ async function loadPaper() {
       ocrRunning.value = false;
     }
   } catch (error) {
-    if ((error as { name?: string })?.name === "AbortError") return;
+    if (isAbortError(error)) return;
     loadError.value = scienceErrorMessage(error, "读取文献详情失败");
   } finally {
     loading.value = false;
