@@ -182,7 +182,7 @@ pub(super) fn routineDescriptor() -> Value {
                 "title": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 60,
+                    "maxLength": 40,
                     "description": "Required for save: short task name"
                 },
                 "prompt": {
@@ -193,7 +193,15 @@ pub(super) fn routineDescriptor() -> Value {
                 },
                 "schedule": {
                     "type": "object",
-                    "description": "Required for save: daily (every day at a time), once (single run), interval (ongoing monitoring)"
+                    "description": "Required for save. Pass exactly one of: {\"kind\":\"daily\",\"time\":\"HH:mm\"} runs every day at that local time; {\"kind\":\"once\",\"at\":\"2026-12-03T09:00:00+08:00\"} runs once (RFC 3339 with offset); {\"kind\":\"interval\",\"minutes\":30} keeps monitoring every 5-10080 minutes",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["daily", "once", "interval"] },
+                        "time": { "type": "string", "description": "daily only: local time HH:mm, e.g. 09:00" },
+                        "at": { "type": "string", "description": "once only: RFC 3339 time with offset" },
+                        "minutes": { "type": "integer", "minimum": 5, "maximum": 10080, "description": "interval only" }
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false
                 },
                 "enabled": {
                     "type": "boolean",
