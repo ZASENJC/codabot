@@ -1,24 +1,14 @@
-//! 在构建机上打包随宿主发布的策略；目标平台运行时只读取内嵌字节。
+//! 在构建机上用纯 Rust `coda-bundler`（`oxc`）打包随宿主发布的策略；目标平台运行时只读取内嵌字节。
 #![allow(non_snake_case)]
 
-use std::{env, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf};
 
 fn main() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/bot");
-    for name in [
-        "buildPolicy.rs",
-        "bundlePolicy.ts",
-        "policyAdapter.js",
-        "src",
-    ] {
+    for name in ["buildPolicy.rs", "policyAdapter.js", "src"] {
         println!("cargo:rerun-if-changed={}", package.join(name).display());
     }
-    let status = Command::new("bun")
-        .arg("--no-install")
-        .arg(package.join("bundlePolicy.ts"))
-        .arg(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"))
-        .current_dir(package)
-        .status()
-        .expect("构建内置策略需要 Bun");
-    assert!(status.success(), "内置 Bot 策略打包失败");
+    let bundled = coda_bundler::bundleBotPolicy(&package).expect("内置 Bot 策略打包失败");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    fs::write(out.join("botPolicy.js"), bundled).expect("写入内置 Bot 策略失败");
 }

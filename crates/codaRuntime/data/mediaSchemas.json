@@ -1,0 +1,691 @@
+{
+  "image": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "prompt": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100000
+      },
+      "images": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "mimeType": {
+              "type": "string",
+              "pattern": "^image\\/[a-z0-9.+-]+$"
+            }
+          },
+          "required": [
+            "path",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "ratio": {
+        "type": "string",
+        "pattern": "^[1-9]\\d{0,3}:[1-9]\\d{0,3}$"
+      },
+      "mask": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "mimeType": {
+            "type": "string",
+            "pattern": "^image\\/[a-z0-9.+-]+$"
+          }
+        },
+        "required": [
+          "path",
+          "mimeType"
+        ],
+        "additionalProperties": false
+      },
+      "n": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 16
+      },
+      "size": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "quality": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "outputFormat": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "modelId",
+      "prompt"
+    ]
+  },
+  "video": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "prompt": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100000
+      },
+      "images": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "mimeType": {
+              "type": "string",
+              "pattern": "^image\\/[a-z0-9.+-]+$"
+            }
+          },
+          "required": [
+            "path",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "ratio": {
+        "type": "string",
+        "pattern": "^[1-9]\\d{0,3}:[1-9]\\d{0,3}$"
+      },
+      "videos": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "mimeType": {
+              "type": "string",
+              "pattern": "^video\\/[a-z0-9.+-]+$"
+            }
+          },
+          "required": [
+            "path",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "audios": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "mimeType": {
+              "type": "string",
+              "pattern": "^audio\\/[a-z0-9.+-]+$"
+            }
+          },
+          "required": [
+            "path",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "firstFrame": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "mimeType": {
+            "type": "string",
+            "pattern": "^image\\/[a-z0-9.+-]+$"
+          }
+        },
+        "required": [
+          "path",
+          "mimeType"
+        ],
+        "additionalProperties": false
+      },
+      "lastFrame": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "mimeType": {
+            "type": "string",
+            "pattern": "^image\\/[a-z0-9.+-]+$"
+          }
+        },
+        "required": [
+          "path",
+          "mimeType"
+        ],
+        "additionalProperties": false
+      },
+      "resolution": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "duration": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 3600
+      },
+      "generateAudio": {
+        "type": "boolean"
+      },
+      "mode": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "singleImage",
+              "startEndRequired",
+              "endFrameOptional",
+              "startFrameOptional",
+              "text"
+            ]
+          },
+          {
+            "minItems": 1,
+            "maxItems": 3,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(image|video|audio)Reference:-?\\d+(?:\\.\\d+)?$"
+            }
+          }
+        ]
+      },
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "modelId",
+      "prompt"
+    ]
+  },
+  "audio": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "prompt": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100000
+      },
+      "images": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "mimeType": {
+              "type": "string",
+              "pattern": "^image\\/[a-z0-9.+-]+$"
+            }
+          },
+          "required": [
+            "path",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "audios": {
+        "maxItems": 64,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "mimeType": {
+              "type": "string",
+              "pattern": "^audio\\/[a-z0-9.+-]+$"
+            }
+          },
+          "required": [
+            "path",
+            "mimeType"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "duration": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "maximum": 3600
+      },
+      "voice": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "speed": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "volume": {
+        "type": "number"
+      },
+      "pitch": {
+        "type": "number"
+      },
+      "language": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "format": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "sampleRate": {
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+      },
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "modelId",
+      "prompt"
+    ]
+  },
+  "listModels": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {}
+  },
+  "musicGenerate": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "generate",
+              "sounds",
+              "speech",
+              "lyrics",
+              "boost_style",
+              "cover",
+              "extend",
+              "add_vocals",
+              "add_instrumental",
+              "mashup",
+              "replace_section",
+              "inspire",
+              "vocal_separation",
+              "stem_separation",
+              "stem_extract"
+            ]
+          },
+          "modelId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "variantId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "custom"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "style": {
+            "type": "string"
+          },
+          "lyrics": {
+            "type": "string"
+          },
+          "fullLyrics": {
+            "type": "string"
+          },
+          "instrumental": {
+            "type": "boolean"
+          },
+          "negativeTags": {
+            "type": "string"
+          },
+          "vocalGender": {
+            "type": "string",
+            "enum": [
+              "m",
+              "f"
+            ]
+          },
+          "styleWeight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "weirdnessConstraint": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "audioWeight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "duration": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 360
+          },
+          "variety": {
+            "anyOf": [
+              {
+                "type": "number",
+                "const": 0
+              },
+              {
+                "type": "number",
+                "const": 1
+              },
+              {
+                "type": "number",
+                "const": 2
+              },
+              {
+                "type": "number",
+                "const": 3
+              },
+              {
+                "type": "number",
+                "const": 4
+              }
+            ]
+          },
+          "continueAt": {
+            "type": "number",
+            "minimum": 0
+          },
+          "infillStartS": {
+            "type": "number",
+            "minimum": 0
+          },
+          "infillEndS": {
+            "type": "number",
+            "minimum": 0
+          },
+          "stemName": {
+            "type": "string"
+          },
+          "soundLoop": {
+            "type": "boolean"
+          },
+          "soundTempo": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
+          },
+          "soundKey": {
+            "type": "string"
+          },
+          "grabLyrics": {
+            "type": "boolean"
+          },
+          "backgroundMusic": {
+            "type": "boolean"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "work"
+                    },
+                    "taskId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "clip": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "taskId",
+                    "clip"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "upload"
+                    },
+                    "uploadId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "uploadId"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "op",
+          "modelId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "requestId",
+      "input"
+    ],
+    "additionalProperties": false
+  },
+  "musicTask": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "requestId"
+    ],
+    "additionalProperties": false
+  },
+  "musicConnection": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "siteId": {
+        "type": "string",
+        "enum": [
+          "coda",
+          "siteA",
+          "siteB"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "musicSourceCreate": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "siteId": {
+        "type": "string",
+        "enum": [
+          "coda",
+          "siteA",
+          "siteB"
+        ]
+      }
+    },
+    "required": [
+      "requestId",
+      "path"
+    ],
+    "additionalProperties": false
+  },
+  "musicBilibiliResolve": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "input": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "input"
+    ],
+    "additionalProperties": false
+  },
+  "musicBilibiliExtract": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "requestId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "page": {
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+      }
+    },
+    "required": [
+      "requestId",
+      "id",
+      "page"
+    ],
+    "additionalProperties": false
+  }
+}

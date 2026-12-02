@@ -1,4 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src", "scripts"]
+  "compilerOptions": {
+    "resolveJsonModule": true
+  },
+  "include": ["src", "scripts", "data"]
 }
