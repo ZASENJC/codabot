@@ -21,6 +21,7 @@ import { ElButton, ElDialog, ElImageViewer, useZIndex } from "element-plus";
 import { IconMaximize } from "@tabler/icons-vue";
 import xSender, { type AnyTagProps, type MentionItem } from "x-sender";
 import "x-sender/lib/XSender.css";
+import { guardXSenderComposition } from "../xSenderComposition";
 
 const props = defineProps<{ references: (MentionItem & { value: string })[]; expandable?: boolean; placeholder?: string }>();
 const model = defineModel<AnyTagProps[][]>({ required: true });
@@ -220,6 +221,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
     keyboardWrapFun: event => event.key === "Enter" && !event.isComposing,
   });
   sender = instance;
+  const stopCompositionGuard = guardXSenderComposition(instance);
   // ACT: 弹窗只移动现有编辑器，保留参考标签、光标与撤销记录。
   const stopExpandedWatch = watch([expanded, expandedTarget], async ([visible, target]) => {
     instance.bus.emit(xSender.EventSet.EVENT_COMMON_DIALOG_CLOSE);
@@ -290,6 +292,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   document.addEventListener("pointerdown", closeOutside, true);
   onCleanup(() => {
     stopExpandedWatch();
+    stopCompositionGuard();
     updateModel(instance.getModel());
     releaseNodeFocus(instance);
     sender = undefined;

@@ -128,6 +128,7 @@ import { keyboardOpen, narrowScreen, touchInput } from "@/lib/viewport";
 import { isMobile } from "@/lib/platform";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
+import { guardXSenderComposition } from "@coda/node-shared/xSenderComposition";
 
 const props = defineProps<{ active: boolean; disabled: boolean; modelSaving?: boolean; busy: boolean; remoteRunning: boolean; appendable?: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; placeholder?: string; directName?: string; inputHistory?: string[] }>();
 const emit = defineEmits<{ submit: []; stop: []; clearDirect: []; openKeyboard: []; modelPicked: [pick: BotModelPick] }>();
@@ -641,6 +642,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
     keyboardWrapFun: event => event.key === "Enter" && !event.isComposing && (event.shiftKey || touchInput.value && !event.ctrlKey && !event.metaKey),
   });
   sender = instance;
+  const stopCompositionGuard = guardXSenderComposition(instance);
   if (!props.active || locked.value) instance.disable();
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => trySubmit());
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
@@ -711,6 +713,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   editor.addEventListener("keyup", updateCursor);
   editor.addEventListener("compositionend", updateCursor);
   onCleanup(() => {
+    stopCompositionGuard();
     cancelVoiceInput();
     draftMentionTargets.value = [];
     sender = undefined;
