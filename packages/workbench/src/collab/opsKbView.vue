@@ -82,7 +82,7 @@
               <span v-if="isStale(rb)" class="staleDot" title="超过 30 天未核验">待复核</span>
             </div>
             <div class="rbMetaRow">
-              <span v-if="rb.meta?.service">{{ rb.meta.service }}</span>
+              <span v-if="readServiceName(rb.meta)">{{ readServiceName(rb.meta) }}</span>
               <span v-if="rb.meta?.environment">{{ rb.meta.environment }}</span>
               <span v-if="rb.meta?.severity">{{ rb.meta.severity }}</span>
             </div>
@@ -120,7 +120,7 @@
           <div class="metaGrid">
             <div class="metaCell">
               <span class="metaLabel">所属服务</span>
-              <span class="metaValue">{{ selectedRunbook.meta?.service || "未标注" }}</span>
+              <span class="metaValue">{{ readServiceName(selectedRunbook.meta) || "未标注" }}</span>
             </div>
             <div class="metaCell">
               <span class="metaLabel">适用环境</span>
@@ -415,6 +415,7 @@ import {
   type KbProposal,
   type KbProposalSourceKind,
   type KbProposalStatus,
+  type RunbookMeta,
   type WorkspaceDocument,
   type WorkspaceRole,
   type WorkspaceSpace,
@@ -626,11 +627,15 @@ async function markVerified(doc: WorkspaceDocument) {
   }
 }
 
+function readServiceName(meta?: RunbookMeta | null): string {
+  return (meta as (RunbookMeta & { serviceName?: string }) | null | undefined)?.serviceName || meta?.service || "";
+}
+
 function startPolish() {
   if (!selectedProposal.value) return;
   polishForm.title = selectedProposal.value.proposedTitle;
   polishForm.md = selectedProposal.value.proposedMd;
-  polishForm.service = selectedProposal.value.meta?.service || "";
+  polishForm.service = readServiceName(selectedProposal.value.meta);
   polishForm.environment = selectedProposal.value.meta?.environment || "";
   polishForm.severity = selectedProposal.value.meta?.severity || "";
   polishForm.maintainer = selectedProposal.value.meta?.maintainer || "";
@@ -675,6 +680,7 @@ async function submitReview(action: "approve" | "reject") {
             editedMeta: {
               ...prop.meta,
               service: polishForm.service.trim() || undefined,
+              serviceName: polishForm.service.trim() || undefined,
               environment: polishForm.environment.trim() || undefined,
               severity: polishForm.severity.trim() || undefined,
               maintainer: polishForm.maintainer.trim() || undefined,
@@ -701,7 +707,7 @@ function openProposeModal(baseDoc: WorkspaceDocument | null) {
   proposeForm.baseRevision = baseDoc?.revision ?? null;
   proposeForm.title = baseDoc?.title ?? "";
   proposeForm.md = baseDoc?.contentMd ?? "## 现象\n\n## 影响范围\n\n## 排查命令\n\n## 根因定位\n\n## 止血与修复\n\n## 后续预防\n";
-  proposeForm.service = baseDoc?.meta?.service ?? "";
+  proposeForm.service = readServiceName(baseDoc?.meta);
   proposeForm.environment = baseDoc?.meta?.environment ?? "prod";
   proposeForm.severity = baseDoc?.meta?.severity ?? "P2";
   proposeForm.maintainer = baseDoc?.meta?.maintainer ?? "";
@@ -715,6 +721,7 @@ async function submitProposal() {
   try {
     const opsSpace = props.spaces.find(s => s.kind === "opsKb") ?? props.spaces[0];
     const tags = proposeForm.tagsText.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    const serviceVal = proposeForm.service.trim() || undefined;
     const { proposal } = await kbPropose({
       workspaceId: props.workspaceId,
       spaceId: opsSpace?.id,
@@ -722,7 +729,8 @@ async function submitProposal() {
       proposedTitle: proposeForm.title.trim(),
       proposedMd: proposeForm.md,
       meta: {
-        service: proposeForm.service.trim() || undefined,
+        service: serviceVal,
+        serviceName: serviceVal,
         environment: proposeForm.environment.trim() || undefined,
         severity: proposeForm.severity.trim() || undefined,
         maintainer: proposeForm.maintainer.trim() || undefined,
