@@ -290,8 +290,8 @@ watch(() => [appMode.value === "bot", directory.value, pendingCfDeployPrompt.val
     await nextTick();
     const workspaceName = pending.workspaceName?.trim();
     const starterPrompt = workspaceName
-      ? `请引导我部署一个新的在线 Cloudflare 协作空间（空间名称：${workspaceName}），先帮我确认 Worker 名称与是否开启 R2 附件存储，然后弹出 Cloudflare 安全预检卡。`
-      : "请引导我部署一个新的在线 Cloudflare 协作空间，先帮我确认空间名称、Worker 名称与是否开启 R2 附件存储，然后弹出 Cloudflare 安全预检卡。";
+      ? `请一步步带我创建并部署一个新的在线 Cloudflare 协作空间（空间名称：${workspaceName}）。我对 Cloudflare 不熟，请用通俗易懂的话带我确认配置、检查权限并完成一键部署。`
+      : "请一步步带我创建并部署一个新的在线 Cloudflare 协作空间。我对 Cloudflare 不熟，请用通俗易懂的话带我确认配置、检查权限并完成一键部署。";
     chatRefs.get(targetBot.file)?.queueStarterPrompt(starterPrompt);
   } finally {
     consumingCfDeployGuide = false;
