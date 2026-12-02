@@ -19,7 +19,7 @@ const canvasPrompt: &str = "getCanvas 默认只读工作台概览，按需用 in
 deleteNodes、moveNodes、renameNodes、connectNodes、deleteEdges 均一次接受多个目标，涉及多个节点或连线时合并为一次调用，不要逐个单独调用；任一目标校验失败则整体不生效，需按返回的错误修正后重新提交整批。
 每次操作等待返回结果，用 getCanvasNodes/getCanvasEdges 只核对受影响节点、连接和业务输出；节点函数不存在或工作台离线时说明具体问题。";
 
-const canvasReadme: &str = r#"# 工作台操作（`@coda/tool-canvas`）
+const canvasReadme: &str = r#"# 工作台操作（`canvas`）
 
 ## 清单与标识
 
