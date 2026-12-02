@@ -33,7 +33,7 @@
       :buildCode="updateBoxBuild.hash"
       @opened="rememberUpdateBox"
       @close="rememberUpdateBox" />
-    <desktopUpdateDialog v-if="updateDialogMounted" v-model="desktopUpdateDialogVisible" />
+    <desktopUpdateDialog v-if="updateDialogMounted" v-model="desktopUpdateDialogVisible" :busy="codaReplying" />
     <modalDialog v-if="installFailure" v-model="installFailureVisible" width="420px" alignCenter :closeOnClickModal="false">
       <template #header="{ titleId, titleClass }">
         <span class="dialogBadge" data-tone="danger"><icon-alert-triangle /></span>
@@ -78,7 +78,8 @@ import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, workRoute } from "@/lib/appMode";
-import { onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { canAutoUpdateLeave, onCoda, workspaceInBackground } from "@/lib/modeRoute";
+import { bots, isBotRunning } from "@/components/bot/botState";
 import { setupGuidePending } from "@/lib/setupGuide";
 import { cancelModeWipe, concealBotLayer, finishModeWipe, markInitialBotReady, revealBotLayer, setModeOrigin } from "@/components/bot/modeMotion";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -215,6 +216,29 @@ watch(desktopUpdateSnapshot, snapshot => {
   updateBoxVisible.value = true;
 }, { immediate: true });
 
+// 后台下载好的更新：回到主页、窗口可见且没有 Coda 在回复时提示一次（每个构建一次）；暂不重启而退出的，下次启动由外壳直接安装。
+const codaReplying = computed(() => !isStandaloneApp && bots.value.some(isBotRunning));
+const pageVisible = ref(document.visibilityState === "visible");
+const syncPageVisible = () => { pageVisible.value = document.visibilityState === "visible"; };
+document.addEventListener("visibilitychange", syncPageVisible);
+const promptedUpdateBuilds = new Set<string>();
+watchEffect(() => {
+  const snapshot = desktopUpdateSnapshot.value;
+  if (!isDesktop || !snapshot?.updateReady || !snapshot.canUpdate || snapshot.updating || snapshot.installFailure || !snapshot.latestHash) return;
+  if (!canAutoUpdateLeave.value || codaReplying.value || !pageVisible.value || setupGuidePending.value
+    || updateBoxVisible.value || installFailureVisible.value || desktopUpdateDialogVisible.value) return;
+  const buildKey = `${snapshot.latestVersion}:${snapshot.latestHash}`;
+  if (promptedUpdateBuilds.has(buildKey)) return;
+  promptedUpdateBuilds.add(buildKey);
+  // ACT: 桌面端口每次启动都会变，sessionStorage 只防同一 WebView 刷新后重复提示。
+  try {
+    const key = `desktopUpdateReady:${buildKey}`;
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+  } catch { /* 存储不可用时仍按当前页面去重。 */ }
+  desktopUpdateDialogVisible.value = true;
+});
+
 function rememberUpdateBox() {
   if (!updateBoxBuild.value) return;
   const buildKey = `${updateBoxBuild.value.version}:${updateBoxBuild.value.hash}`;
@@ -247,6 +271,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("gesturestart", preventGestureZoom);
   window.removeEventListener("gesturechange", preventGestureZoom);
   window.removeEventListener("keydown", preventPageZoomShortcut);
+  document.removeEventListener("visibilitychange", syncPageVisible);
 });
 
 watchEffect(() => document.documentElement.style.setProperty("--markdown-tooltip-z-index", String(currentOverlayZIndex.value + 1)));

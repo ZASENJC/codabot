@@ -13,7 +13,7 @@
 | `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与账号状态（`webSession.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、桌面构建档产品身份（`appProduct.ts`）、一级入口状态与模块路由（`appMode.ts`、`modeRoute.ts`）、通用模块包状态与按需加载（`moduleBundleState.ts`、`moduleBundleInstalled.ts`）、工作台 / Harness / Science 宿主加载（`workbench*.ts`、`harness*.ts`、`science*.ts`）、思考档位展示归一化（`thinkingLevel.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
 | `src/pages/` | `hello/`（字符潮汐背景，Work 首页与设置引导共用）；Work 的双轨首页、画布工作台与协作空间在 [`@coda/workbench`](../../../packages/workbench/readme.md)（由 `/work`、`/workbench`、`/workspace/:id?` 经 `lib/workbench.ts` 加载），Coda Harness 页面在 [`@coda/harness`](../../../packages/harness/readme.md)（由 `/harness` 经 `lib/harness.ts` 加载），Coda for Science 页面在 [`@coda/science`](../../../packages/science/readme.md)（由 `/science` 经 `lib/science.ts` 加载） |
 | `src/router/` | Vue Router 路由表（`index.ts`），按 `@coda/contracts/productModules` 模块可用性与独立桌面 App 身份管理 `/coda`、`/work`（兼容 `/home` 重定向）、`/workbench`、`/workspace/:id?`、`/harness`（保留 `/module/*` 重定向）、`/science` 与一级入口状态同步 |
-| `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态）、`developer.ts`（开发者选项） |
+| `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态，后台静默检查与下载；就绪弹窗时机见 `docs/development.md`）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
 | `src/main.ts` | 前端启动入口：挂载 `webSession` 拦截器、执行 WebView 内核能力预检、拉取工作台、Harness 与 Science 模块状态并通知桌面宿主就绪 |
 | `src/App.vue` | 根组件：常驻保活 Coda 页面与后台 Work 画布工作台（切到 `/coda` 或 `/harness` 时均保持挂载；切到 `/science` 前经离开守卫保存并释放 `/workbench` 租约） |

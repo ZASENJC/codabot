@@ -1,8 +1,8 @@
 //! 已安裝外殼的私有更新助手。從自己的位置推導安裝根，頁面不能指定路徑或信任金鑰。
 #![allow(non_snake_case)]
 use coda_core::update::{
-    AppTarget, Feed, Layout as ArchiveLayout, checkTree, deserializeOptionalLayout,
-    verifyReleaseForApp,
+    AppTarget, Feed, Layout as ArchiveLayout, checkTree, compareVersions,
+    deserializeOptionalLayout, verifyReleaseForApp,
 };
 use ring::{
     digest,
@@ -43,6 +43,13 @@ struct Proof {
     source: String,
     manifest: String,
     signature: String,
+}
+#[derive(Serialize)]
+struct Staged {
+    source: String,
+    version: String,
+    hash: String,
+    tarSha256: String,
 }
 #[derive(Serialize, Deserialize)]
 struct Plan {
@@ -216,6 +223,71 @@ impl Layout {
             return Err("構建標識無效".into());
         }
         Ok(self.cache.join(format!("tauri-{hash}.json")))
+    }
+    /// 啟動時自動安裝過的構建標記；每個構建只自動嘗試一次，失敗後改由頁面提示，不在每次啟動重試。
+    fn launchMarker(&self, hash: &str) -> Result<PathBuf> {
+        if !validHash(hash) {
+            return Err("構建標識無效".into());
+        }
+        Ok(self.cache.join(format!("tauri-{hash}.launch")))
+    }
+    /// 離線找出已下載完成、簽名有效且版本高於本機的最高構建；只讀，不雜湊歸檔（`launch` 會完整核對）。
+    fn staged(&self) -> Option<Staged> {
+        if self.manual {
+            return None;
+        }
+        let mut best: Option<Staged> = None;
+        for entry in fs::read_dir(&self.cache).ok()?.flatten() {
+            let name = entry.file_name();
+            let Some(hash) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("tauri-"))
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if !validHash(hash)
+                || hash == self.local.hash
+                || self
+                    .launchMarker(hash)
+                    .ok()
+                    .is_none_or(|p| p.try_exists().unwrap_or(true))
+                || !fs::symlink_metadata(self.cache.join(format!("{hash}.tar")))
+                    .is_ok_and(|m| m.is_file())
+            {
+                continue;
+            }
+            let Ok(proof) = readJson::<Proof>(&entry.path()) else {
+                continue;
+            };
+            let Ok(target) = verifyReleaseForApp(
+                proof.manifest.as_bytes(),
+                proof.signature.as_bytes(),
+                &self.local.channel,
+                &self.local.version,
+                Some(self.layout),
+                &self.appTarget,
+            ) else {
+                continue;
+            };
+            // 同版本重建不在啟動時自動換裝，避免與舊歸檔來回切換；仍可由頁面手動更新。
+            if target.hash() != hash
+                || compareVersions(target.version(), &self.local.version)
+                    != Some(std::cmp::Ordering::Greater)
+                || best.as_ref().is_some_and(|b| {
+                    compareVersions(&b.version, target.version()) != Some(std::cmp::Ordering::Less)
+                })
+            {
+                continue;
+            }
+            best = Some(Staged {
+                source: proof.source,
+                version: target.version().into(),
+                hash: hash.into(),
+                tarSha256: target.tarSha256().into(),
+            });
+        }
+        best
     }
     fn open(&self, p: &Plan) -> Result<File> {
         let target = verifyReleaseForApp(
@@ -517,7 +589,14 @@ fn worker(ownerPid: &str) -> Result<()> {
     }
     owner.wait()?;
     let stage = stage.keep(); // 從這裡開始舊版備份必須跨 panic／程序終止保留。
+    // 換裝或新版確認失敗的構建不在之後的啟動時再自動重裝（頁面發起的更新同樣適用）；標記寫不成不影響復原。
+    let markFailed = || {
+        if let Ok(marker) = layout.launchMarker(&plan.hash) {
+            let _ = writeJson(&marker, &true, false);
+        }
+    };
     if let Err(e) = swap(&layout.app, &newApp) {
+        markFailed();
         // 第一個 rename 可能被防毒/權限擋下；只有確定原程式沒有換掉才重啟它。
         if Layout::fromResources(&layout.resources).is_ok_and(|l| l.local.hash == layout.local.hash)
         {
@@ -548,6 +627,7 @@ fn worker(ownerPid: &str) -> Result<()> {
         Err("新版本未能確認主視窗就緒".into())
     })();
     if let Err(error) = result {
+        markFailed();
         if let Ok(child) = child.as_mut()
             && child.try_wait()?.is_none()
         {
@@ -578,6 +658,7 @@ fn execute() -> Result<()> {
     let layout = Layout::installed()?;
     match args.as_slice() {
         [cmd] if cmd == "mode" => println!("{}", json!({"manualUpdate":layout.manual})),
+        [cmd] if cmd == "staged" => println!("{}", json!(layout.staged())),
         [cmd, base] if cmd == "check" => {
             let feed = Feed::checkForApp(
                 base,
@@ -625,12 +706,18 @@ fn execute() -> Result<()> {
                 true,
             )?;
         }
-        [cmd, base, v, h, sha] if cmd == "verify" || cmd == "arm" => {
+        [cmd, base, v, h, sha] if matches!(cmd.as_str(), "verify" | "arm" | "launch") => {
             let p = layout.plan(base, v, h, sha)?;
-            if cmd == "arm" {
-                arm(&layout, p)?;
-            } else {
-                layout.open(&p)?;
+            match cmd.as_str() {
+                "verify" => {
+                    layout.open(&p)?;
+                }
+                "launch" => {
+                    // 先留標記再交接：之後無論交接、換裝或新版確認哪一步失敗，都不會在下次啟動重試同一構建。
+                    writeJson(&layout.launchMarker(h)?, &true, false)?;
+                    arm(&layout, p)?;
+                }
+                _ => arm(&layout, p)?,
             }
         }
         [cmd, id, outcome]

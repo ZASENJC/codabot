@@ -1,7 +1,30 @@
 use crate::{child, layout, update, window};
-use tauri::{Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent};
 #[cfg(not(debug_assertions))]
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+/// 啟動時安裝在背景執行緒進行，不阻塞事件迴圈（macOS 啟動字標照常顯示）；未能交接時照常啟動原生服務。
+fn install_or_start(app: &AppHandle, staged: &update::Staged, layout: layout::Layout) {
+    match app.state::<update::Updater>().install_staged(app, staged) {
+        Ok(()) => return,
+        Err(fault) => eprintln!(
+            "啟動時安裝 {} 未完成，照常啟動：{fault:?}",
+            staged.version()
+        ),
+    }
+    if let Err(error) = app.state::<child::Backend>().start(app, layout) {
+        app.state::<window::splash::Splash>().cancel_now(app);
+        eprintln!("桌面服務啟動失敗：{error}");
+        let app_name = crate::native::currentAppName();
+        app.dialog()
+            .message(format!("無法啟動 {app_name}：{error}"))
+            .title(app_name)
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+        app.exit(1);
+    }
+}
 
 pub(crate) fn run() {
     let transaction = std::env::var("CODA_UPDATE_TRANSACTION")
@@ -52,22 +75,32 @@ pub(crate) fn run() {
             #[cfg(target_os = "macos")]
             window::menu::install(handle)?;
             #[cfg(not(debug_assertions))]
-            {
+            let opened_by_url = {
                 let opened = handle.clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
                         window::protocol(&opened, url.into());
                     }
                 });
-                if let Some(urls) = app.deep_link().get_current()? {
-                    for url in urls {
-                        window::protocol(handle, url.into());
-                    }
+                let urls = app.deep_link().get_current()?.unwrap_or_default();
+                let opened_by_url = !urls.is_empty();
+                for url in urls {
+                    window::protocol(handle, url.into());
                 }
-            }
+                opened_by_url
+            };
+            #[cfg(debug_assertions)]
+            let opened_by_url = false;
             handle
                 .state::<window::splash::Splash>()
                 .start(handle, &layout);
+            // 上次已在背景下載好更新但未重啟就退出：單實例已確立、原生服務尚未啟動，直接交給更新助手安裝。
+            // 經 coda:// 連結開啟時先照常處理連結，更新留給頁面提示。
+            if !opened_by_url && let Some(staged) = handle.state::<update::Updater>().staged() {
+                let app = handle.clone();
+                std::thread::spawn(move || install_or_start(&app, &staged, layout));
+                return Ok(());
+            }
             let watch_rollback = handle.state::<update::Updater>().has_transaction();
             if let Err(error) = handle.state::<child::Backend>().start(handle, layout) {
                 handle.state::<window::splash::Splash>().cancel_now(handle);

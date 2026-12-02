@@ -392,7 +392,7 @@ fn readInstalled(
     verified
 }
 
-fn httpClient(allowSameOriginRedirect: bool) -> Result<reqwest::Client, String> {
+pub(super) fn httpClient(allowSameOriginRedirect: bool) -> Result<reqwest::Client, String> {
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

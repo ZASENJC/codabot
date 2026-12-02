@@ -216,6 +216,11 @@ writeAtomicSync(notesPath, notes.body);
 // 安卓没有更新清单，应用内更新弹窗读取 APK 旁的同名说明；只进 R2，不进 Release 附件，且不带桌面手动重装提示。
 const androidNotesPath = !isStandalone && selected.includes("androidArm64") ? join(staging, `coda-${version}-android-arm64.md`) : undefined;
 if (androidNotesPath) writeAtomicSync(androidNotesPath, `${notes.bodyWithoutNotice.replace(/<!--[\s\S]*?-->/g, "").trim()}\n`);
+// 桌面“更新已就绪”弹窗读取同版本说明：各平台共用一份，只进 R2；保留中文分段标记，由宿主按界面语言取英文或中文部分。
+const desktopNotesPath = platforms.some(p => p.manifest)
+  ? join(staging, isStandalone ? `coda-${product}-${version}-notes.md` : `coda-${version}-notes.md`)
+  : undefined;
+if (desktopNotesPath) writeAtomicSync(desktopNotesPath, `${notes.bodyWithoutNotice.replace(/<!--(?! lang:zh -->)[\s\S]*?-->/g, "").trim()}\n`);
 
 // 先建草稿：R2 上传失败时不会出现缺文件的公开发布。
 if (existing) {
@@ -238,6 +243,8 @@ function upload(path: string, cacheControl: string) {
 }
 // 官网按 APK 文件名发现安卓新版，说明须先于 APK 就位。
 if (androidNotesPath) upload(androidNotesPath, "no-cache");
+// 桌面说明先于清单就位，检查到新版的客户端总能读到。
+if (desktopNotesPath) upload(desktopNotesPath, "no-cache");
 for (const path of beforeManifest) upload(path, path.endsWith(".sig.json") ? "no-store" : "no-cache");
 // 上传前最后核对一次，防止另一路发布在构建期间已推上更高版本。
 await assertRemoteNotNewer(version, manifests);
@@ -264,7 +271,7 @@ if (!mirrorRepo) {
 }
 
 if (!notes.complete) reportMissingNotes(repo, tag, notes.reason ?? "未知原因");
-const uploadedCount = beforeManifest.length + all.filter(isManifest).length + (androidNotesPath ? 1 : 0);
+const uploadedCount = beforeManifest.length + all.filter(isManifest).length + (androidNotesPath ? 1 : 0) + (desktopNotesPath ? 1 : 0);
 console.log(`完成：${tag}，${uploadedCount} 个文件已上传 s3://${bucket}/${prefix}`);
 
 function withToken<T>(token: string, run: () => T) {

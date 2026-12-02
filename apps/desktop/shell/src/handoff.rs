@@ -23,11 +23,12 @@ pub struct Handoff {
     child: Child,
     input: ChildStdin,
     lines: mpsc::Receiver<String>,
-    approval: Approval,
+    /// 頁面發起的更新必須持有主頁的退出批准；啟動時安裝尚無頁面與待保存的工作，為 `None`。
+    approval: Option<Approval>,
 }
 
 impl Handoff {
-    pub fn start(app: &AppHandle, arm: Armed, approval: Approval) -> Result<Self, Fault> {
+    pub fn start(app: &AppHandle, arm: Armed, approval: Option<Approval>) -> Result<Self, Fault> {
         let path = arm.helper;
         let parent = path
             .parent()
@@ -39,7 +40,9 @@ impl Handoff {
         {
             return Err(Fault::local("交易助手回傳無效資訊"));
         }
-        approval.check(app)?;
+        if let Some(approval) = &approval {
+            approval.check(app)?;
+        }
         let mut child = command(&path)
             .args(["run", &std::process::id().to_string()])
             .current_dir(parent)
@@ -85,7 +88,9 @@ impl Handoff {
             {
                 return Err(Fault::local("交易助手未回報 ready"));
             }
-            handoff.approval.check(app)?;
+            if let Some(approval) = &handoff.approval {
+                approval.check(app)?;
+            }
             Ok(())
         })();
         if let Err(original) = result {
@@ -99,7 +104,10 @@ impl Handoff {
         if self.child.try_wait()?.is_some() {
             return Err(io::Error::other("交易助手已結束"));
         }
-        self.approval.check(app)
+        match &self.approval {
+            Some(approval) => approval.check(app),
+            None => Ok(()),
+        }
     }
     pub fn commit(&mut self) -> io::Result<()> {
         self.input.write_all(b"commit\n")?;
