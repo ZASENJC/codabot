@@ -5,6 +5,11 @@
 //! - `BuiltinToolExecutor`：实现 `ApprovedExecutor`，完整走过 `reviewToolCall()` 与 `ApprovedCall` 审查及脱敏链。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod askUser;
+mod browser;
+mod canvas;
+mod webSearch;
+
 use crate::{
     approval::{ApprovedCall, CapabilityConfirmer},
     driver::{ApprovedExecutor, UpdateSink, toolResult},
@@ -252,7 +257,12 @@ pub struct BuiltinToolRegistry;
 // 下一波 R3a / R3b 原生内置工具模块挂载位置：
 // R3a（7 个）：workspace, ffmpeg, mediaGeneration, pluginBuilder, assetOperator, webFetch, skillOperator
 // R3b（8 个）：askUser, browser, canvas, fishPet, biliEyes, mailbox, webSearch, qqOfficial
-const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[];
+const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
+    &askUser::plugin,
+    &browser::plugin,
+    &canvas::plugin,
+    &webSearch::plugin,
+];
 
 impl BuiltinToolRegistry {
     pub fn all() -> &'static [&'static dyn BuiltinToolPlugin] {
