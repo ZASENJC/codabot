@@ -514,8 +514,8 @@ export async function upsertTodo(
   db: D1Database,
   params: {
     id?: string;
-    spaceId: string;
-    title: string;
+    spaceId?: string;
+    title?: string;
     bodyMd?: string;
     status?: TodoStatus;
     priority?: TodoPriority;
@@ -540,6 +540,8 @@ export async function upsertTodo(
       if (params.expectedRevision === undefined) {
         throw new ApiError(400, "更新已有 TODO 必须提供 expectedRevision");
       }
+      const nextSpaceId = params.spaceId?.trim() || existing.spaceId;
+      const nextTitle = params.title?.trim() || existing.title;
       const res = await db
         .prepare(
           `UPDATE todos SET
@@ -549,14 +551,14 @@ export async function upsertTodo(
            WHERE id = ? AND revision = ?`,
         )
         .bind(
-          params.spaceId || existing.spaceId,
-          params.title,
+          nextSpaceId,
+          nextTitle,
           params.bodyMd ?? existing.bodyMd,
           params.status ?? existing.status,
           params.priority ?? existing.priority,
           params.assigneeId !== undefined ? params.assigneeId : existing.assigneeId,
           params.assigneeName !== undefined ? params.assigneeName : existing.assigneeName,
-          params.tags !== undefined ? tagsJson : existing.tagsJson,
+          params.tags !== undefined && params.tags !== null ? tagsJson : existing.tagsJson,
           params.dueAt !== undefined ? params.dueAt : existing.dueAt,
           params.linkedDocId !== undefined ? params.linkedDocId : existing.linkedDocId,
           params.sortOrder !== undefined ? params.sortOrder : existing.sortOrder,
@@ -581,7 +583,15 @@ export async function upsertTodo(
     }
   }
 
-  await ensureSpaceExists(db, params.spaceId);
+  const spaceId = params.spaceId?.trim() ?? "";
+  const title = params.title?.trim() ?? "";
+  if (!spaceId) {
+    throw new ApiError(400, "字段 spaceId 不能为空");
+  }
+  if (!title) {
+    throw new ApiError(400, "字段 title 不能为空");
+  }
+  await ensureSpaceExists(db, spaceId);
   const id = params.id?.trim() || newId("todo");
   await db
     .prepare(
@@ -592,8 +602,8 @@ export async function upsertTodo(
     )
     .bind(
       id,
-      params.spaceId,
-      params.title,
+      spaceId,
+      title,
       params.bodyMd ?? "",
       params.status ?? "todo",
       params.priority ?? "medium",

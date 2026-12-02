@@ -2596,9 +2596,11 @@ pub fn todoConflictError(current: &TodoRecord) -> WorkError {
         "VERSION_CONFLICT",
         format!("TODO 已被更新为版本 r{}，请刷新后重试", current.revision),
         json!({
+            "conflict": true,
             "currentRevision": current.revision,
             "updatedAt": current.updatedAt,
             "todo": current,
+            "latest": current,
         }),
     )
 }
@@ -2648,6 +2650,20 @@ fn insertRevision(
     Ok(())
 }
 
+fn parseJsonObjectOrEmpty(raw: &str) -> Value {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn parseJsonArrayOrEmpty(raw: &str) -> Value {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .filter(Value::is_array)
+        .unwrap_or_else(|| json!([]))
+}
+
 fn mapDocumentRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
     let contentJsonRaw: Option<String> = r.get(6)?;
     let metaJsonRaw: String = r.get(8)?;
@@ -2659,11 +2675,15 @@ fn mapDocumentRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
         docType: r.get(3)?,
         title: r.get(4)?,
         contentMd: r.get(5)?,
-        contentJson: contentJsonRaw.and_then(|s| serde_json::from_str(&s).ok()),
+        contentJson: contentJsonRaw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| !v.is_null()),
         revision: r.get(7)?,
-        meta: serde_json::from_str(&metaJsonRaw).unwrap_or_else(|_| json!({})),
+        meta: parseJsonObjectOrEmpty(&metaJsonRaw),
         publicSlug: r.get(9)?,
-        publicConfig: publicConfigRaw.and_then(|s| serde_json::from_str(&s).ok()),
+        publicConfig: publicConfigRaw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| !v.is_null()),
         updatedBy: r.get(11)?,
         createdAt: r.get(12)?,
         updatedAt: r.get(13)?,
@@ -2683,7 +2703,7 @@ fn mapProposalRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<KbProposalRecord> {
         baseRevision: r.get(4)?,
         proposedTitle: r.get(5)?,
         proposedMd: r.get(6)?,
-        meta: serde_json::from_str(&metaRaw).unwrap_or_else(|_| json!({})),
+        meta: parseJsonObjectOrEmpty(&metaRaw),
         sourceKind: r.get(8)?,
         sourceDetail: r.get(9)?,
         secretScanFlags: serde_json::from_str(&flagsRaw).unwrap_or_default(),
@@ -2728,8 +2748,8 @@ fn mapSurveyRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<SurveyRecord> {
         spaceId: r.get(1)?,
         title: r.get(2)?,
         introMd: r.get(3)?,
-        introJson: serde_json::from_str(&introJsonRaw).unwrap_or_else(|_| json!({})),
-        fields: serde_json::from_str(&schemaRaw).unwrap_or_else(|_| json!([])),
+        introJson: parseJsonObjectOrEmpty(&introJsonRaw),
+        fields: parseJsonArrayOrEmpty(&schemaRaw),
         publicSlug: r.get(6)?,
         isOpen: isOpenInt != 0,
         startsAt: r.get(8)?,
@@ -2752,7 +2772,7 @@ fn mapSurveyResponseRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<SurveyRespons
     Ok(SurveyResponseRecord {
         id: r.get(0)?,
         surveyId: r.get(1)?,
-        answers: serde_json::from_str(&answersRaw).unwrap_or_else(|_| json!({})),
+        answers: parseJsonObjectOrEmpty(&answersRaw),
         submitterIp: r.get(3)?,
         submitterIpHash: r.get(4)?,
         submitterCountry: r.get(5)?,

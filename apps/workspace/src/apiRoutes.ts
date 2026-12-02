@@ -36,6 +36,7 @@ import {
   asOneOf,
   asOptionalInteger,
   asOptionalString,
+  asString,
   jsonOk,
   maxJsonBodyBytes,
   readJsonBody,
@@ -212,10 +213,14 @@ async function handleMemberUpdate(request: Request, env: Env, actor: Authenticat
     throw new ApiError(404, "成员不存在");
   }
 
-  const nextRole = body.role !== undefined ? asOneOf(body.role, memberRoles, "role") : target.role;
-  const nextStatus = body.status !== undefined ? asOneOf(body.status, memberStatuses, "status") : target.status;
+  const nextRole =
+    body.role !== undefined && body.role !== null ? asOneOf(body.role, memberRoles, "role") : target.role;
+  const nextStatus =
+    body.status !== undefined && body.status !== null ? asOneOf(body.status, memberStatuses, "status") : target.status;
   const nextDisplayName =
-    body.displayName !== undefined ? asNonEmptyString(body.displayName, "displayName", 80) : target.displayName;
+    body.displayName !== undefined && body.displayName !== null
+      ? asNonEmptyString(body.displayName, "displayName", 80)
+      : target.displayName;
 
   if (actor.role !== "owner") {
     if (target.role === "owner" || target.role === "admin" || nextRole === "owner" || nextRole === "admin") {
@@ -258,14 +263,24 @@ async function handleDocSave(request: Request, env: Env, member: AuthenticatedMe
     throw new ApiError(404, "文档不存在或已删除");
   }
 
-  const nextTitle = body.title !== undefined ? asNonEmptyString(body.title, "title", 240) : existing.title;
-  const nextContentMd = body.contentMd !== undefined ? asOptionalString(body.contentMd, "contentMd", 1_500_000) ?? "" : existing.contentMd;
+  const nextTitle =
+    body.title !== undefined && body.title !== null ? asNonEmptyString(body.title, "title", 240) : existing.title;
+  const nextContentMd =
+    body.contentMd !== undefined && body.contentMd !== null
+      ? asString(body.contentMd, "contentMd", 1_500_000)
+      : existing.contentMd;
   const nextContentJson =
-    body.contentJson !== undefined ? safeJsonStringify(body.contentJson, "{}") : existing.contentJson;
-  const nextMetaJson = body.metaJson !== undefined ? safeJsonStringify(body.metaJson, "{}") : existing.metaJson;
+    body.contentJson !== undefined && body.contentJson !== null
+      ? safeJsonStringify(body.contentJson, "{}")
+      : existing.contentJson;
+  const nextMetaJson =
+    body.metaJson !== undefined && body.metaJson !== null
+      ? safeJsonStringify(body.metaJson, "{}")
+      : existing.metaJson;
   const nextParentId =
     body.parentId !== undefined ? (body.parentId === null ? null : asNonEmptyString(body.parentId, "parentId", 100)) : existing.parentId;
-  const nextDocType = body.docType !== undefined ? asOneOf(body.docType, docTypes, "docType") : existing.docType;
+  const nextDocType =
+    body.docType !== undefined && body.docType !== null ? asOneOf(body.docType, docTypes, "docType") : existing.docType;
   const changeSummary = asOptionalString(body.changeSummary, "changeSummary", 200) ?? "";
   const now = Date.now();
 
@@ -652,11 +667,17 @@ async function handleKbProposalReview(
   }
 
   const finalTitle =
-    body.editedTitle !== undefined ? asNonEmptyString(body.editedTitle, "editedTitle", 240) : proposal.proposedTitle;
+    body.editedTitle !== undefined && body.editedTitle !== null
+      ? asNonEmptyString(body.editedTitle, "editedTitle", 240)
+      : proposal.proposedTitle;
   const finalMd =
-    body.editedMd !== undefined ? asOptionalString(body.editedMd, "editedMd", 1_500_000) ?? "" : proposal.proposedMd;
+    body.editedMd !== undefined && body.editedMd !== null
+      ? asString(body.editedMd, "editedMd", 1_500_000)
+      : proposal.proposedMd;
   const finalMetaJson =
-    body.editedMetaJson !== undefined ? safeJsonStringify(body.editedMetaJson, "{}") : proposal.metaJson;
+    body.editedMetaJson !== undefined && body.editedMetaJson !== null
+      ? safeJsonStringify(body.editedMetaJson, "{}")
+      : proposal.metaJson;
 
   const effectiveFlags = [
     ...scanSecrets(finalTitle).map(f => ({ ...f, line: 0 })),
@@ -752,34 +773,43 @@ async function handleSurveyUpsert(request: Request, env: Env, member: Authentica
   requireRole(member, ["owner", "admin", "editor"]);
   const body = await readJsonBody(request);
   const id = asOptionalString(body.id, "id", 100)?.trim();
-  const spaceId = asNonEmptyString(body.spaceId, "spaceId", 100);
-  const title = asNonEmptyString(body.title, "title", 240);
-  const introMd = asOptionalString(body.introMd, "introMd", 200_000) ?? "";
-  const introJson = safeJsonStringify(body.introJson, "{}");
-  let schemaJson = "[]";
-  if (body.schema !== undefined) {
-    schemaJson = JSON.stringify(validateSurveySchema(body.schema));
-  } else if (body.schemaJson !== undefined) {
+  const spaceIdOpt = asOptionalString(body.spaceId, "spaceId", 100)?.trim();
+  const titleOpt = asOptionalString(body.title, "title", 240)?.trim();
+  const introMdOpt = asOptionalString(body.introMd, "introMd", 200_000);
+  const introJsonOpt =
+    body.introJson !== undefined && body.introJson !== null ? safeJsonStringify(body.introJson, "{}") : undefined;
+  let schemaJsonOpt: string | undefined;
+  if (body.schema !== undefined && body.schema !== null) {
+    schemaJsonOpt = JSON.stringify(validateSurveySchema(body.schema));
+  } else if (body.schemaJson !== undefined && body.schemaJson !== null) {
     const rawSchema =
       typeof body.schemaJson === "string" ? safeJsonParse<unknown>(body.schemaJson, null) : body.schemaJson;
     if (rawSchema === null) {
       throw new ApiError(400, "schemaJson 不是有效 JSON 数组");
     }
-    schemaJson = JSON.stringify(validateSurveySchema(rawSchema));
+    schemaJsonOpt = JSON.stringify(validateSurveySchema(rawSchema));
   }
-  const publicSlugRaw = asOptionalString(body.publicSlug, "publicSlug", 64)?.trim();
-  const isOpen = body.isOpen !== undefined ? (asBoolean(body.isOpen, "isOpen") ? 1 : 0) : 0;
-  const startsAt = body.startsAt === null ? null : asOptionalInteger(body.startsAt, "startsAt", 0) ?? null;
-  const endsAt = body.endsAt === null ? null : asOptionalInteger(body.endsAt, "endsAt", 0) ?? null;
-  const limitPerIp = asOptionalInteger(body.limitPerIp, "limitPerIp", 0, 10_000) ?? 3;
-  const privacyNotice =
-    asOptionalString(body.privacyNotice, "privacyNotice", 1000) ??
-    "本调研为匿名提交，系统仅记录提交来源 IP 用于防刷与去重保护。";
-  const allowAttachment = body.allowAttachment !== undefined ? (asBoolean(body.allowAttachment, "allowAttachment") ? 1 : 0) : 0;
-  const maxFileBytes = asOptionalInteger(body.maxFileBytes, "maxFileBytes", 1024, 50 * 1024 * 1024) ?? 5_242_880;
-  const turnstileSiteKey = asOptionalString(body.turnstileSiteKey, "turnstileSiteKey", 120)?.trim() ?? "";
-  const linkedReportDocId =
-    body.linkedReportDocId === null ? null : asOptionalString(body.linkedReportDocId, "linkedReportDocId", 100) ?? null;
+  const hasPublicSlug = body.publicSlug !== undefined;
+  const publicSlugRaw = body.publicSlug === null ? "" : asOptionalString(body.publicSlug, "publicSlug", 64)?.trim();
+  const isOpenOpt =
+    body.isOpen !== undefined && body.isOpen !== null ? (asBoolean(body.isOpen, "isOpen") ? 1 : 0) : undefined;
+  const hasStartsAt = body.startsAt !== undefined;
+  const startsAtVal = body.startsAt === null ? null : (asOptionalInteger(body.startsAt, "startsAt", 0) ?? null);
+  const hasEndsAt = body.endsAt !== undefined;
+  const endsAtVal = body.endsAt === null ? null : (asOptionalInteger(body.endsAt, "endsAt", 0) ?? null);
+  const limitPerIpOpt = asOptionalInteger(body.limitPerIp, "limitPerIp", 0, 10_000);
+  const privacyNoticeOpt = asOptionalString(body.privacyNotice, "privacyNotice", 1000);
+  const allowAttachmentOpt =
+    body.allowAttachment !== undefined && body.allowAttachment !== null
+      ? (asBoolean(body.allowAttachment, "allowAttachment") ? 1 : 0)
+      : undefined;
+  const maxFileBytesOpt = asOptionalInteger(body.maxFileBytes, "maxFileBytes", 1024, 50 * 1024 * 1024);
+  const turnstileSiteKeyOpt = asOptionalString(body.turnstileSiteKey, "turnstileSiteKey", 120)?.trim();
+  const hasLinkedReportDocId = body.linkedReportDocId !== undefined;
+  const linkedReportDocIdVal =
+    body.linkedReportDocId === null
+      ? null
+      : (asOptionalString(body.linkedReportDocId, "linkedReportDocId", 100) ?? null);
 
   if (publicSlugRaw && !slugPattern.test(publicSlugRaw)) {
     throw new ApiError(400, "publicSlug 仅允许 3-64 位字母、数字、下划线或连字符");
@@ -790,7 +820,7 @@ async function handleSurveyUpsert(request: Request, env: Env, member: Authentica
     const existing = await env.DB.prepare("SELECT * FROM surveys WHERE id = ? LIMIT 1").bind(id).first<SurveyRow>();
     if (existing) {
       const expectedRevision = asInteger(body.expectedRevision, "expectedRevision", 1);
-      const nextSlug = publicSlugRaw !== undefined ? (publicSlugRaw || null) : existing.publicSlug;
+      const nextSlug = hasPublicSlug ? (publicSlugRaw || null) : existing.publicSlug;
       if (nextSlug) {
         const dup = await env.DB
           .prepare("SELECT id FROM surveys WHERE publicSlug = ? AND id != ? LIMIT 1")
@@ -809,21 +839,21 @@ async function handleSurveyUpsert(request: Request, env: Env, member: Authentica
            WHERE id = ? AND revision = ?`,
         )
         .bind(
-          spaceId,
-          title,
-          introMd,
-          introJson,
-          schemaJson,
+          spaceIdOpt || existing.spaceId,
+          titleOpt || existing.title,
+          introMdOpt ?? existing.introMd,
+          introJsonOpt ?? existing.introJson,
+          schemaJsonOpt ?? existing.schemaJson,
           nextSlug,
-          isOpen,
-          startsAt,
-          endsAt,
-          limitPerIp,
-          privacyNotice,
-          allowAttachment,
-          maxFileBytes,
-          turnstileSiteKey,
-          linkedReportDocId,
+          isOpenOpt ?? existing.isOpen,
+          hasStartsAt ? startsAtVal : existing.startsAt,
+          hasEndsAt ? endsAtVal : existing.endsAt,
+          limitPerIpOpt ?? existing.limitPerIp,
+          privacyNoticeOpt ?? existing.privacyNotice,
+          allowAttachmentOpt ?? existing.allowAttachment,
+          maxFileBytesOpt ?? existing.maxFileBytes,
+          turnstileSiteKeyOpt ?? existing.turnstileSiteKey,
+          hasLinkedReportDocId ? linkedReportDocIdVal : existing.linkedReportDocId,
           now,
           id,
           expectedRevision,
@@ -839,6 +869,22 @@ async function handleSurveyUpsert(request: Request, env: Env, member: Authentica
       return jsonOk(updated);
     }
   }
+
+  const spaceId = spaceIdOpt || asNonEmptyString(body.spaceId, "spaceId", 100);
+  const title = titleOpt || asNonEmptyString(body.title, "title", 240);
+  const introMd = introMdOpt ?? "";
+  const introJson = introJsonOpt ?? "{}";
+  const schemaJson = schemaJsonOpt ?? "[]";
+  const isOpen = isOpenOpt ?? 0;
+  const startsAt = startsAtVal;
+  const endsAt = endsAtVal;
+  const limitPerIp = limitPerIpOpt ?? 3;
+  const privacyNotice =
+    privacyNoticeOpt ?? "本调研为匿名提交，系统仅记录提交来源 IP 用于防刷与去重保护。";
+  const allowAttachment = allowAttachmentOpt ?? 0;
+  const maxFileBytes = maxFileBytesOpt ?? 5_242_880;
+  const turnstileSiteKey = turnstileSiteKeyOpt ?? "";
+  const linkedReportDocId = linkedReportDocIdVal;
 
   await ensureSpaceExists(env.DB, spaceId);
   const newSurveyId = id || newId("srv");
@@ -946,13 +992,7 @@ async function handleExport(env: Env, actor: AuthenticatedMember): Promise<Respo
 
 function toJsonColumnText(primary: unknown, secondary: unknown, fallback: string): string {
   const candidate = primary !== undefined && primary !== null ? primary : secondary;
-  if (candidate === undefined || candidate === null) return fallback;
-  if (typeof candidate === "string") return candidate;
-  try {
-    return JSON.stringify(candidate);
-  } catch {
-    return fallback;
-  }
+  return safeJsonStringify(candidate, fallback);
 }
 
 function toSqliteIntBool(primary: unknown, secondary: unknown, fallback: number): number {
@@ -1584,17 +1624,37 @@ export async function handleApiV1(request: Request, env: Env, url: URL): Promise
     const body = await readJsonBody(request);
     const todo = await upsertTodo(env.DB, {
       id: asOptionalString(body.id, "id", 100)?.trim(),
-      spaceId: asNonEmptyString(body.spaceId, "spaceId", 100),
-      title: asNonEmptyString(body.title, "title", 240),
+      spaceId: asOptionalString(body.spaceId, "spaceId", 100)?.trim(),
+      title: asOptionalString(body.title, "title", 240)?.trim(),
       bodyMd: asOptionalString(body.bodyMd, "bodyMd", 100_000),
-      status: body.status !== undefined ? (asOneOf(body.status, todoStatuses, "status") as TodoStatus) : undefined,
+      status:
+        body.status !== undefined && body.status !== null
+          ? (asOneOf(body.status, todoStatuses, "status") as TodoStatus)
+          : undefined,
       priority:
-        body.priority !== undefined ? (asOneOf(body.priority, todoPriorities, "priority") as TodoPriority) : undefined,
-      assigneeId: body.assigneeId === null ? null : asOptionalString(body.assigneeId, "assigneeId", 100),
-      assigneeName: asOptionalString(body.assigneeName, "assigneeName", 80),
-      tags: body.tags !== undefined ? body.tags : body.tagsJson,
+        body.priority !== undefined && body.priority !== null
+          ? (asOneOf(body.priority, todoPriorities, "priority") as TodoPriority)
+          : undefined,
+      assigneeId:
+        body.assigneeId === null
+          ? null
+          : body.assigneeId !== undefined
+            ? (asOptionalString(body.assigneeId, "assigneeId", 100)?.trim() || null)
+            : undefined,
+      assigneeName: body.assigneeName === null ? "" : asOptionalString(body.assigneeName, "assigneeName", 80),
+      tags:
+        body.tags !== undefined && body.tags !== null
+          ? body.tags
+          : body.tagsJson !== null
+            ? body.tagsJson
+            : undefined,
       dueAt: body.dueAt === null ? null : asOptionalInteger(body.dueAt, "dueAt", 0),
-      linkedDocId: body.linkedDocId === null ? null : asOptionalString(body.linkedDocId, "linkedDocId", 100),
+      linkedDocId:
+        body.linkedDocId === null
+          ? null
+          : body.linkedDocId !== undefined
+            ? (asOptionalString(body.linkedDocId, "linkedDocId", 100)?.trim() || null)
+            : undefined,
       sortOrder: asOptionalInteger(body.sortOrder, "sortOrder", -1_000_000, 1_000_000),
       expectedRevision: asOptionalInteger(body.expectedRevision, "expectedRevision", 1),
       updatedBy: member.id,

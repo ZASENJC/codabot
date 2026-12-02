@@ -214,23 +214,50 @@ export function asOneOf<T extends string>(value: unknown, allowed: readonly T[],
   return value as T;
 }
 
+function matchesFallbackShape(candidate: unknown, fallback: string): boolean {
+  const trimmed = fallback.trim();
+  if (trimmed === "[]") {
+    return Array.isArray(candidate);
+  }
+  if (trimmed === "{}") {
+    return candidate !== null && typeof candidate === "object" && !Array.isArray(candidate);
+  }
+  return candidate !== null && candidate !== undefined;
+}
+
 export function safeJsonStringify(value: unknown, fallback = "{}"): string {
-  if (value === undefined) return fallback;
+  if (value === undefined || value === null) return fallback;
   if (typeof value === "string") {
     try {
-      JSON.parse(value);
-      return value;
+      const parsed: unknown = JSON.parse(value);
+      return matchesFallbackShape(parsed, fallback) ? value : fallback;
     } catch {
       return fallback;
     }
   }
-  return JSON.stringify(value);
+  if (!matchesFallbackShape(value, fallback)) return fallback;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return fallback;
+  }
 }
 
 export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {
-    return JSON.parse(raw) as T;
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
+    if (
+      fallback !== null &&
+      typeof fallback === "object" &&
+      !Array.isArray(fallback) &&
+      (typeof parsed !== "object" || Array.isArray(parsed))
+    ) {
+      return fallback;
+    }
+    return parsed as T;
   } catch {
     return fallback;
   }

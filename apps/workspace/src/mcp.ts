@@ -188,7 +188,9 @@ const mcpTools: readonly McpToolDefinition[] = [
     },
     execute: async (db, _agent, args) => {
       const status =
-        args.status !== undefined ? (asOneOf(args.status, todoStatuses, "status") as TodoStatus) : undefined;
+        args.status !== undefined && args.status !== null
+          ? (asOneOf(args.status, todoStatuses, "status") as TodoStatus)
+          : undefined;
       const todos = await listTodos(db, {
         spaceId: asOptionalString(args.spaceId, "spaceId", 100)?.trim() || undefined,
         status,
@@ -217,21 +219,31 @@ const mcpTools: readonly McpToolDefinition[] = [
         linkedDocId: { type: "string", description: "可选：关联文档 ID" },
         expectedRevision: { type: "integer", minimum: 1, description: "更新已有 TODO 时必填版本号" },
       },
-      required: ["title"],
     },
     execute: async (db, agent, args) => {
-      const spaceId = asOptionalString(args.spaceId, "spaceId", 100)?.trim() || "sp-general";
+      const id = asOptionalString(args.id, "id", 100)?.trim();
+      const rawSpaceId = asOptionalString(args.spaceId, "spaceId", 100)?.trim();
       return upsertTodo(db, {
-        id: asOptionalString(args.id, "id", 100)?.trim(),
-        spaceId,
-        title: asNonEmptyString(args.title, "title", 240),
+        id,
+        spaceId: rawSpaceId || (id ? undefined : "sp-general"),
+        title: asOptionalString(args.title, "title", 240)?.trim(),
         bodyMd: asOptionalString(args.bodyMd, "bodyMd", 100_000),
-        status: args.status !== undefined ? (asOneOf(args.status, todoStatuses, "status") as TodoStatus) : undefined,
+        status:
+          args.status !== undefined && args.status !== null
+            ? (asOneOf(args.status, todoStatuses, "status") as TodoStatus)
+            : undefined,
         priority:
-          args.priority !== undefined ? (asOneOf(args.priority, todoPriorities, "priority") as TodoPriority) : undefined,
-        tags: args.tags,
+          args.priority !== undefined && args.priority !== null
+            ? (asOneOf(args.priority, todoPriorities, "priority") as TodoPriority)
+            : undefined,
+        tags: args.tags !== null ? args.tags : undefined,
         dueAt: args.dueAt === null ? null : asOptionalInteger(args.dueAt, "dueAt", 0),
-        linkedDocId: args.linkedDocId === null ? null : asOptionalString(args.linkedDocId, "linkedDocId", 100),
+        linkedDocId:
+          args.linkedDocId === null
+            ? null
+            : args.linkedDocId !== undefined
+              ? (asOptionalString(args.linkedDocId, "linkedDocId", 100)?.trim() || null)
+              : undefined,
         expectedRevision: asOptionalInteger(args.expectedRevision, "expectedRevision", 1),
         updatedBy: `agent:${agent.id}`,
       });
@@ -270,7 +282,10 @@ const mcpTools: readonly McpToolDefinition[] = [
     },
     execute: async (db, agent, args) => {
       const spaceId = asNonEmptyString(args.spaceId, "spaceId", 100);
-      const docType = args.docType !== undefined ? asOneOf(args.docType, draftDocTypes, "docType") : "doc";
+      const docType =
+        args.docType !== undefined && args.docType !== null
+          ? asOneOf(args.docType, draftDocTypes, "docType")
+          : "doc";
       const title = asNonEmptyString(args.title, "title", 240);
       const contentMd = asOptionalString(args.contentMd, "contentMd", 1_500_000) ?? "";
       const parentId = asOptionalString(args.parentId, "parentId", 100)?.trim() || null;
