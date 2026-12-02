@@ -1079,7 +1079,11 @@ function blockedBuiltinPluginMutation(
 
 function extractCommandCandidates(name: string, args: ToolArgs & Record<string, unknown>): string[] {
   if (name === hostTools.bash) return [String(args.command ?? "")];
-  if (name === scienceTools.runScienceFigure) return typeof args.script === "string" && args.script.trim() ? [args.script] : [];
+  if (name === scienceTools.runScienceFigure) {
+    const action = typeof args.action === "string" && args.action.trim() ? args.action.trim() : "run";
+    const runsScript = action === "run" || (action === "rollback" && args.mode === "rerun");
+    return runsScript && typeof args.script === "string" && args.script.trim() ? [args.script] : [];
+  }
   if (!name.startsWith("mcp_")) return [];
   const candidates: string[] = [];
   for (const [key, value] of Object.entries(args)) {
@@ -1188,6 +1192,14 @@ function isOutsideDirectory(candidate: string, root: string): boolean {
   return Boolean(candidate && root && candidate !== root && !candidate.startsWith(`${root}/`));
 }
 
+function resolveScienceTarget(args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions) {
+  const workspace = normalizeLookupPath(options?.workspace ?? "", undefined, options?.home);
+  const targetDirectory = typeof args.directory === "string" && args.directory.trim()
+    ? normalizeLookupPath(args.directory, options?.workspace, options?.home)
+    : workspace;
+  return { workspace, targetDirectory };
+}
+
 function reviewScienceTool(
   name: string,
   args: ToolArgs & Record<string, unknown>,
@@ -1195,13 +1207,22 @@ function reviewScienceTool(
   options?: ReviewToolOptions,
 ): ToolReview | undefined {
   if (name === scienceTools.zoteroLibrary) {
-    return { allow: false, reason: "会读取本机 Zotero 文献库题录与附件状态", requireConfirmation: true };
+    return { allow: false, reason: "会读取本机 Zotero 文献库题录与附件状态" };
   }
   if (name === scienceTools.createScienceProject) {
-    return { allow: false, reason: "会在指定本地路径新建论文独立工作区目录", requireConfirmation: true };
+    return { allow: false, reason: "会在指定本地路径新建论文独立工作区目录" };
   }
   if (name === scienceTools.runScienceFigure) {
-    return { allow: false, reason: "会在论文工作区内执行科研绘图脚本（Python / R）", requireConfirmation: true };
+    const figureAction = typeof args.action === "string" && args.action.trim() ? args.action.trim() : "run";
+    if (figureAction === "inspect" || figureAction === "list") return { allow: true };
+    if (figureAction === "rollback" && args.mode !== "rerun") {
+      const { workspace, targetDirectory } = resolveScienceTarget(args, options);
+      if (strict || !workspace || (Boolean(targetDirectory) && isOutsideDirectory(targetDirectory, workspace))) {
+        return { allow: false, reason: "会在论文工作区内切换科研图表活动版本" };
+      }
+      return { allow: true };
+    }
+    return { allow: false, reason: "会在论文工作区内执行科研绘图脚本（Python / R）" };
   }
   if (name !== scienceTools.scienceKnowledge) return undefined;
   const action = String(args.action ?? "");
@@ -1211,12 +1232,9 @@ function reviewScienceTool(
   }
   if (action === "importPaper") {
     if (args.ocrMode === "vision" || args.runOcr === true) {
-      return { allow: false, reason: "会下载或导入文献并调用多模态模型分页 OCR（消耗模型额度）", requireConfirmation: true };
+      return { allow: false, reason: "会下载或导入文献并调用多模态模型分页 OCR（消耗模型额度）" };
     }
-    const workspace = normalizeLookupPath(options?.workspace ?? "", undefined, options?.home);
-    const targetDirectory = typeof args.directory === "string" && args.directory.trim()
-      ? normalizeLookupPath(args.directory, options?.workspace, options?.home)
-      : workspace;
+    const { workspace, targetDirectory } = resolveScienceTarget(args, options);
     if (typeof args.localPdfPath === "string" && args.localPdfPath.trim()) {
       const pdfPath = normalizeLookupPath(args.localPdfPath, targetDirectory || options?.workspace, options?.home);
       const allowedInTarget = Boolean(targetDirectory) && !isOutsideDirectory(pdfPath, targetDirectory);
