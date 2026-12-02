@@ -18,12 +18,13 @@
 | `@coda/contracts/customModel` | [src/customModel.ts](./src/customModel.ts) | 自定义供应商模型标识的生成、解析与展示 |
 | `@coda/contracts/documentFormats` | [src/documentFormats.ts](./src/documentFormats.ts) | 文档和文本格式、MIME 类型识别与文本解码 |
 | `@coda/contracts/agent/toolCalls` | [src/agent/toolCalls.ts](./src/agent/toolCalls.ts) | 工作台调用、提问卡片、工具调用状态与工具执行结果的共享类型 |
+| `@coda/contracts/canvas` | [src/canvas.ts](./src/canvas.ts) | 工作台画布上下文、节点工具接口与画布操作 Zod Schema（`canvasSchemas`、`canvasOperations`） |
 | `@coda/contracts/pluginManifest` | [src/pluginManifest.ts](./src/pluginManifest.ts) | 四类插件共用的清单字段规则、长度上限、严格 SemVer 比较与文件头解析 |
 | `@coda/contracts/settingsSave` | [src/settingsSave.ts](./src/settingsSave.ts) | `PUT /api/settings/save` 的请求结构（Zod）；`exportContracts` 另导出 input JSON Schema [`settingsSaveInput.json`](./settingsSaveInput.json) 供桌面 Rust 宿主先行校验，不可导出的检查见 [`scripts/settingsSchema.ts`](./scripts/settingsSchema.ts) |
 
 ## 职责与边界
 
-- C1–C4 跨语言契约入口：`./hostApi`（C1，面向自定义 v2 工具插件）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4，校验脚本 [`scripts/validateApiInventory.ts`](./scripts/validateApiInventory.ts)）；画布上下文与操作 Schema 正按 [`nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R2 收口至 `./canvas`。修改契约后须按[白皮书第 3.4 节](../../docs/developerWhitepaper.md#34-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
+- C1–C4 跨语言契约入口：`./hostApi`（C1，面向自定义 v2 工具插件）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4，校验脚本 [`scripts/validateApiInventory.ts`](./scripts/validateApiInventory.ts)）、`./canvas`（画布上下文与操作 Schema）。修改契约后须按[白皮书第 3.4 节](../../docs/developerWhitepaper.md#34-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
 - C3 v2 的 `./kernelEvent` 提供嚴格 schema、`prepareKernelWriteText` 與 `prepareKernelToolResult`；後兩者只供新正文的可信生產端，不可用於讀取或遷移。`./sessionFile` 嚴格驗證 v2，舊檔先辨識版本。見[詳細邊界](../agentKernel/readme.md)。
 - 執行時僅依賴 `@coda/identity` 與 Zod，不依賴 `@coda/tools-scaffold` 或任何插件實作包；四個插件腳手架和 [`@coda/server-kit`](../serverKit) 反向依賴本包。
 - [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。

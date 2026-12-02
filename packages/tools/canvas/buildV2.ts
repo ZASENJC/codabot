@@ -17,8 +17,4 @@ await createToolConfig({
 deleteNodes、moveNodes、renameNodes、connectNodes、deleteEdges 均一次接受多个目标，涉及多个节点或连线时合并为一次调用，不要逐个单独调用；任一目标校验失败则整体不生效，需按返回的错误修正后重新提交整批。
 每次操作等待返回结果，用 getCanvasNodes/getCanvasEdges 只核对受影响节点、连接和业务输出；节点函数不存在或工作台离线时说明具体问题。`,
   configRules: [],
-  components: Object.fromEntries([
-    "addNode", "moveNodes", "renameNodes", "nodeTools", "connectNodes",
-    "deleteEdges", "selectNodes", "arrangeCanvas", "fitCanvas",
-  ].map(name => [name, "src/nodeFocusCard.vue"])),
 }, import.meta.url);

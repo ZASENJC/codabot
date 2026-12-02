@@ -1,7 +1,7 @@
 import { nextTick, watch, type Ref } from "vue";
 import { useVueFlow, type XYPosition } from "@vue-flow/core";
 import { newCard, useNodeEvent, useNodeToolsContext, validateConnection } from "@coda/nodes-scaffold/runtime";
-import { canvasSchemas, type CanvasContext, type CanvasToolCall } from "@coda/tool-canvas/runtime";
+import { canvasSchemas, type CanvasContext, type CanvasToolCall } from "@coda/contracts/canvas";
 import { asrRequestSchema } from "@coda/tools-scaffold/runtime";
 import { isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@coda/asr";
 import { workspaceAudioTranscription } from "../../../audioTranscription";

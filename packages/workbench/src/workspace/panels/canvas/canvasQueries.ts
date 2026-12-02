@@ -1,4 +1,4 @@
-import { canvasSchemas, type CanvasToolCall } from "@coda/tool-canvas/runtime";
+import { canvasSchemas, type CanvasToolCall } from "@coda/contracts/canvas";
 import type { NodeToolsContext } from "@coda/tools-scaffold/runtime";
 
 type CanvasNode = { id: string; serial?: number; type?: string; label?: unknown; position: { x: number; y: number }; selected?: boolean; data: Record<string, unknown> };

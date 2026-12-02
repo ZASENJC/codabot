@@ -25,7 +25,6 @@
     "@coda/identity": "workspace:*",
     "@coda/model-icons": "workspace:*",
     "@coda/nodes-scaffold": "workspace:*",
-    "@coda/tool-canvas": "workspace:*",
     "@coda/tools-scaffold": "workspace:*",
     "@dagrejs/dagre": "^3.1.1",
     "@tabler/icons-vue": "^3.46.0",

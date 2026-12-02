@@ -2,8 +2,6 @@ import { createToolConfig } from "@coda/tools-scaffold";
 
 await createToolConfig({
   name: "qqOfficial",
-  configComponent: "src/connectionPanel.vue",
-  components: { qqOfficial: "src/officialCard.vue" },
   displayName: "QQ 官方机器人",
   description: "连接 QQ 开放平台官方机器人（支持手机 QQ 扫码登录授权连接或填写 AppID + AppSecret），通过官方 WebSocket 网关与 API v2 收发 QQ 群聊、单聊与频道消息。",
   entry: "src/v2.ts",
