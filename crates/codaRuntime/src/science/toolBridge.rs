@@ -1,7 +1,9 @@
 //! Science 工具的宿主执行桥接：供 Coda Bot 回合、Work/Science 回合及对外 `/mcp` 共用。
 #![allow(non_snake_case, non_upper_case_globals)]
 
-use super::modelBridge::{AuthorityScienceVisionClient, resolveScienceEmbedder};
+use super::modelBridge::{
+    AuthorityScienceChatClient, AuthorityScienceVisionClient, resolveScienceEmbedder,
+};
 use crate::{
     approval::{ApprovedCall, redactResult},
     driver::{ApprovedExecutor, UpdateSink, toolResult},
@@ -96,6 +98,12 @@ pub async fn buildScienceToolContext(params: ScienceContextParams<'_>) -> Scienc
     if let Some(ws) = params.workspace {
         if let Some(authority) = params.model {
             ctx.visionClient = Some(Arc::new(AuthorityScienceVisionClient::new(
+                authority.clone(),
+                ws.clone(),
+                params.localOwner,
+                params.relayIdentity.clone(),
+            )));
+            ctx.chatClient = Some(Arc::new(AuthorityScienceChatClient::new(
                 authority.clone(),
                 ws.clone(),
                 params.localOwner,
@@ -328,6 +336,18 @@ impl ApprovedExecutor for ScienceHostExecutor {
         };
         let resolvedDirAuthorizer = wrapScienceDirectoryAuthorizer(self.resolveDirectory.clone());
 
+        let chatClient: Option<Arc<dyn coda_science::roundtable::ScienceChatClient>> =
+            self.model.as_ref().and_then(|authority| {
+                self.workspace.as_ref().map(|ws| {
+                    Arc::new(AuthorityScienceChatClient::new(
+                        authority.clone(),
+                        ws.clone(),
+                        self.localOwner,
+                        self.relayIdentity.clone(),
+                    )) as Arc<dyn coda_science::roundtable::ScienceChatClient>
+                })
+            });
+
         let ctx = ScienceToolContext {
             dataRoot: self.dataRoot.clone(),
             workspace: self.workspace.clone(),
@@ -335,6 +355,8 @@ impl ApprovedExecutor for ScienceHostExecutor {
             outbound: self.outbound.clone(),
             embedder,
             visionClient,
+            chatClient,
+            systemOcrBin: coda_science::systemOcr::resolveSystemOcrBinary(None),
             visionModelId: params
                 .get("visionModelId")
                 .and_then(Value::as_str)

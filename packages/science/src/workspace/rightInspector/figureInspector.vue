@@ -283,7 +283,7 @@ import {
   IconPlayerPlay,
   IconTerminal2,
 } from "@tabler/icons-vue";
-import { scienceApi, scienceErrorMessage, type FigureDetail, type FigureIntegrityStatus } from "../../api";
+import { isAbortError, scienceApi, scienceErrorMessage, type FigureDetail, type FigureIntegrityStatus } from "../../api";
 import { formatScienceTime } from "../../format";
 import { useScienceHost } from "../../host";
 import { computeLineDiff } from "../../presets";
@@ -426,7 +426,7 @@ async function loadDetail() {
       previewFormat.value = "png";
     }
   } catch (error) {
-    if ((error as { name?: string })?.name === "AbortError") return;
+    if (isAbortError(error)) return;
     loadError.value = scienceErrorMessage(error, "读取科研图表版本留痕失败");
   } finally {
     loading.value = false;
@@ -562,6 +562,7 @@ function openHarnessForWorkspace() {
 
       .viewModeSwitch {
         display: inline-flex;
+        flex-shrink: 0;
         gap: var(--uiSpace2);
         padding: var(--uiSpace2);
         border-radius: var(--uiRadiusFull);
@@ -570,6 +571,8 @@ function openHarnessForWorkspace() {
         .modeBtn {
           height: 24px;
           padding: 0 var(--uiSpace12);
+          white-space: nowrap;
+          flex-shrink: 0;
           border: 0;
           border-radius: var(--uiRadiusFull);
           background: transparent;

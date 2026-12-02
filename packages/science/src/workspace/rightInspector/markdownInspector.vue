@@ -32,6 +32,15 @@
               <span>{{ isPinned ? "已固定" : "固定" }}</span>
             </button>
 
+            <button
+              type="button"
+              class="pinBtn"
+              title="以此文稿为底本启动标红标黄审校或三审三校"
+              @click="emit('openOcrWorkflow', item.path)">
+              <icon-scan :size="13" aria-hidden="true" />
+              <span>三审三校</span>
+            </button>
+
             <div class="modeSwitch" role="tablist" aria-label="视图模式">
               <button type="button" class="modeBtn" role="tab" :aria-selected="!editing" @click="editing = false">预览</button>
               <button type="button" class="modeBtn" role="tab" :aria-selected="editing" @click="editing = true">编辑</button>
@@ -98,8 +107,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { IconAlertCircle, IconBook, IconClock, IconDeviceFloppy, IconGavel, IconNotes, IconPin } from "@tabler/icons-vue";
-import { scienceApi, scienceErrorMessage, type PinnedReference, type ScienceMarkdownItem } from "../../api";
+import { IconAlertCircle, IconBook, IconClock, IconDeviceFloppy, IconGavel, IconNotes, IconPin, IconScan } from "@tabler/icons-vue";
+import { isAbortError, scienceApi, scienceErrorMessage, type PinnedReference, type ScienceMarkdownItem } from "../../api";
 import { formatScienceTime, parseMarkdownFrontmatter } from "../../format";
 import { useScienceHost } from "../../host";
 
@@ -117,6 +126,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   togglePin: [refItem: PinnedReference];
   openPaper: [slug: string];
+  openOcrWorkflow: [path: string];
   saved: [];
 }>();
 
@@ -181,7 +191,7 @@ async function loadFile() {
     savedContent.value = res.content;
     revision.value = res.revision;
   } catch (error) {
-    if ((error as { name?: string })?.name === "AbortError") return;
+    if (isAbortError(error)) return;
     loadError.value = scienceErrorMessage(error, "读取 Markdown 文件失败");
   } finally {
     loading.value = false;

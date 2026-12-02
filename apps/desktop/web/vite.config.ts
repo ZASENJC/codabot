@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
@@ -5,6 +6,10 @@ import components from "unplugin-vue-components/vite";
 import { appVersion } from "../../../appVersion";
 import postcssConfig from "../../../postcss.config.ts";
 import { i18nPlugin } from "@coda/i18n/vite";
+
+const webRequire = createRequire(import.meta.url);
+const vsmRequire = createRequire(webRequire.resolve("vue-stream-markdown/package.json"));
+const katexCssPath = vsmRequire.resolve("katex/dist/katex.min.css");
 
 const serverOrigin = `http://127.0.0.1:${process.env.CODA_SERVER_PORT || 3000}`;
 
@@ -87,6 +92,7 @@ export default defineConfig(({ mode }) => {
           : []),
         { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
         { find: /^shiki$/, replacement: fileURLToPath(new URL("./src/lib/shiki.ts", import.meta.url)) },
+        { find: /^katex\/dist\/katex\.min\.css$/, replacement: katexCssPath },
       ],
     },
     build: {

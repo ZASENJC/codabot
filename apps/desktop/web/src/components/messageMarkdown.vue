@@ -31,6 +31,7 @@ import type { CodeOptions, ControlsConfig, ImageNodeRendererProps, LinkNodeRende
 import { translate } from "@coda/i18n/vue";
 import "vue-stream-markdown/index.css";
 import "vue-stream-markdown/theme.css";
+import "katex/dist/katex.min.css";
 import markdownOverlays from "./markdownOverlays";
 import markdownImage from "./markdownImage.vue";
 import workspaceMedia from "./workspaceMedia.vue";
@@ -68,7 +69,7 @@ const nodeRenderers = computed(() => ({
   ...(effectiveDirectory.value ? { image: renderImage } : {}),
 }));
 const shikiOptions: ShikiOptions = { theme: ["github-light", "github-dark"] };
-const cdnOptions = { shiki: false } as const;
+const cdnOptions = { shiki: false, katex: false } as const;
 const markdownControls: ControlsConfig = {
   code: {
     customize: controls => controls.map(control => {

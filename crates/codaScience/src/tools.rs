@@ -9,14 +9,20 @@ use crate::{
         ImportPaperOptions, OcrMode, PaperImportServices, PaperImportSource, ScienceVisionClient,
         importPaperIntoWorkspace,
     },
+    ocrWorkflow::{
+        ConsensusRule, OcrWorkflowApplyAction, OcrWorkflowRunRequest, OcrWorkflowServices,
+        ThreePassSeatConfig, WorkflowSourceKind, applyOcrWorkflowAction, listOcrWorkflows,
+        loadOcrWorkflow, runOcrWorkflow,
+    },
     outbound::ScienceOutbound,
     paperIndex::{
         IndexSearchFilter, IndexSourceKind, ScienceEmbedder, readPaperMarkdownSegment,
         readWorkspaceMarkdownFile, searchWorkspaceIndex,
     },
     prompts::scienceSystemPromptGuidelines,
-    roundtable::{SaveKnowledgeCardRequest, saveKnowledgeCard},
+    roundtable::{SaveKnowledgeCardRequest, ScienceChatClient, saveKnowledgeCard},
     sources::{AcademicSource, SnowballMode, SourceSearchQuery, searchAcademicSources},
+    systemOcr::probeSystemOcr,
     workspace::{
         CreateScienceProjectRequest, createScienceProject, listScienceProjects, openScienceProject,
     },
@@ -59,6 +65,8 @@ pub struct ScienceToolContext {
     pub outbound: Arc<ScienceOutbound>,
     pub embedder: Option<(Arc<dyn ScienceEmbedder>, String)>,
     pub visionClient: Option<Arc<dyn ScienceVisionClient>>,
+    pub chatClient: Option<Arc<dyn ScienceChatClient>>,
+    pub systemOcrBin: Option<PathBuf>,
     pub visionModelId: Option<String>,
     pub visionCustomProviderId: Option<String>,
     pub zoteroDirOverride: Option<PathBuf>,
@@ -75,6 +83,8 @@ impl ScienceToolContext {
             outbound: Arc::new(ScienceOutbound::new()?),
             embedder: None,
             visionClient: None,
+            chatClient: None,
+            systemOcrBin: None,
             visionModelId: None,
             visionCustomProviderId: None,
             zoteroDirOverride: None,
@@ -383,6 +393,77 @@ pub fn scienceMcpDescriptors() -> Vec<ToolDescriptor> {
     scienceToolDescriptorsForMode(ToolCatalogMode::Mcp)
 }
 
+fn scienceOcrWorkflowDescriptor(workspaceBound: bool) -> ToolDescriptor {
+    let mut props = Map::new();
+    if !workspaceBound {
+        props.insert(
+            "directory".to_owned(),
+            directorySchemaProp("Paper workspace directory (required for list/read/run/export)."),
+        );
+    }
+    props.insert(
+        "action".to_owned(),
+        json!({
+            "type": "string",
+            "enum": ["status", "list", "read", "run", "export"],
+            "description": "status probes macOS System OCR availability; list/read inspect workflows; run executes the composable 3-stage OCR/proofread/three-pass workflow; export writes base/proofread/consensus markdown into workspace."
+        }),
+    );
+    props.insert("workflowId".to_owned(), json!({ "type": "string", "maxLength": 80 }));
+    props.insert("title".to_owned(), json!({ "type": "string", "maxLength": 160 }));
+    props.insert(
+        "sourceKind".to_owned(),
+        json!({ "type": "string", "enum": ["paper", "markdown", "pdf", "text"] }),
+    );
+    props.insert("paperSlug".to_owned(), json!({ "type": "string", "maxLength": 120 }));
+    props.insert("relativePath".to_owned(), json!({ "type": "string", "maxLength": 512 }));
+    props.insert("baseText".to_owned(), json!({ "type": "string", "maxLength": 60000 }));
+    props.insert("language".to_owned(), json!({ "type": "string", "maxLength": 32 }));
+    props.insert("startPage".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 500 }));
+    props.insert("endPage".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 500 }));
+    props.insert("runSystemOcr".to_owned(), json!({ "type": "boolean" }));
+    props.insert("runMultimodalProofread".to_owned(), json!({ "type": "boolean" }));
+    props.insert("visionModelId".to_owned(), json!({ "type": "string", "maxLength": 128 }));
+    props.insert("visionCustomProviderId".to_owned(), json!({ "type": "string", "maxLength": 128 }));
+    props.insert("runThreePassReview".to_owned(), json!({ "type": "boolean" }));
+    props.insert(
+        "threePassSeats".to_owned(),
+        json!({
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "seatId": { "type": "string" },
+                    "role": { "type": "string" },
+                    "modelId": { "type": "string" },
+                    "customProviderId": { "type": "string" }
+                },
+                "required": ["modelId"]
+            }
+        }),
+    );
+    props.insert(
+        "consensusRule".to_owned(),
+        json!({ "type": "string", "enum": ["majority", "unanimous"] }),
+    );
+    props.insert("version".to_owned(), json!({ "type": "string", "enum": ["base", "proofread", "consensus"] }));
+    props.insert("target".to_owned(), json!({ "type": "string", "enum": ["manuscript", "knowledge", "paper"] }));
+    props.insert("slug".to_owned(), json!({ "type": "string", "maxLength": 120 }));
+
+    buildDescriptor(
+        "scienceOcrWorkflow",
+        "Run or inspect the composable 3-stage OCR & Chinese proofreading workflow: (1) macOS Vision System OCR or existing base text, (2) optional multimodal red/yellow Chinese wording proofreading, (3) optional 3-model three-pass consensus voting.",
+        json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": Value::Object(props),
+            "required": ["action"],
+            "additionalProperties": false
+        }),
+    )
+}
+
 pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescriptor> {
     match mode {
         ToolCatalogMode::ScienceWorkspace => vec![
@@ -391,6 +472,7 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
             zoteroLibraryDescriptor(),
             scienceKnowledgeDescriptor(true),
             runScienceFigureDescriptor(true),
+            scienceOcrWorkflowDescriptor(true),
         ],
         ToolCatalogMode::BotGroup => vec![
             literatureSearchDescriptor(),
@@ -399,6 +481,7 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
             listScienceProjectsDescriptor(),
             createScienceProjectDescriptor(),
             scienceKnowledgeDescriptor(false),
+            scienceOcrWorkflowDescriptor(false),
             openInScienceDescriptor("openInScience"),
         ],
         ToolCatalogMode::Mcp => vec![
@@ -409,6 +492,7 @@ pub fn scienceToolDescriptorsForMode(mode: ToolCatalogMode) -> Vec<ToolDescripto
             createScienceProjectDescriptor(),
             scienceKnowledgeDescriptor(false),
             runScienceFigureDescriptor(false),
+            scienceOcrWorkflowDescriptor(false),
             openInScienceDescriptor("openScienceProject"),
         ],
     }
@@ -418,7 +502,7 @@ pub fn scienceBotToolGroupEntry() -> Value {
     json!({
         "name": "science",
         "label": "科研与文献工具",
-        "description": "检索 arXiv/bioRxiv/PubMed/OpenAlex 文献、同步 Zotero、管理论文工作区与文献知识库",
+        "description": "检索 arXiv/bioRxiv/PubMed/OpenAlex 文献、同步 Zotero、管理论文工作区、文献知识库与可编排系统 OCR / 三审三校工作流",
         "tools": [
             "literatureSearch",
             "literatureFeed",
@@ -426,6 +510,7 @@ pub fn scienceBotToolGroupEntry() -> Value {
             "listScienceProjects",
             "createScienceProject",
             "scienceKnowledge",
+            "scienceOcrWorkflow",
             "openInScience"
         ],
         "guidelines": scienceSystemPromptGuidelines()
@@ -516,6 +601,7 @@ pub async fn executeScienceTool(
         "createScienceProject" => execCreateScienceProject(ctx, args),
         "scienceKnowledge" => execScienceKnowledge(ctx, mode, args, cancel).await,
         "runScienceFigure" => execRunScienceFigure(ctx, mode, args, cancel).await,
+        "scienceOcrWorkflow" => execScienceOcrWorkflow(ctx, mode, args, cancel).await,
         "openInScience" | "openScienceProject" => execOpenInScience(ctx, args, cancel).await,
         _ => Err(ScienceError::notFound(format!("未知科研工具：{name}"))),
     }
@@ -853,6 +939,8 @@ async fn execScienceKnowledge(
                     .map(str::to_owned)
                     .or_else(|| ctx.visionModelId.clone()),
                 visionCustomProviderId: ctx.visionCustomProviderId.clone(),
+                systemOcrBin: ctx.systemOcrBin.clone(),
+                ocrLanguage: args.get("language").and_then(Value::as_str).map(str::to_owned),
                 startPage: args.get("startPage").and_then(Value::as_u64).map(|v| v as u32),
                 endPage: args.get("endPage").and_then(Value::as_u64).map(|v| v as u32),
                 concurrency: args
@@ -1023,4 +1111,174 @@ async fn execOpenInScience(
         "figureCount": snapshot.project.figureCount,
         "manuscriptCount": snapshot.project.manuscriptCount,
     }))
+}
+
+async fn execScienceOcrWorkflow(
+    ctx: &ScienceToolContext,
+    mode: ToolCatalogMode,
+    args: &Value,
+    cancel: &CancellationToken,
+) -> ScienceResult<Value> {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ScienceError::bad("缺少 action 参数"))?;
+    if action == "status" {
+        let status = probeSystemOcr(ctx.systemOcrBin.as_deref()).await;
+        return Ok(serde_json::to_value(status)?);
+    }
+    let workspace = resolveTargetWorkspace(ctx, mode, args)?;
+    match action {
+        "list" => {
+            let items = listOcrWorkflows(&workspace)?;
+            Ok(json!({ "workflows": items }))
+        }
+        "read" => {
+            let id = args
+                .get("workflowId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ScienceError::bad("read 操作必须提供 workflowId"))?;
+            let rec = loadOcrWorkflow(&workspace, id)?;
+            Ok(serde_json::to_value(rec)?)
+        }
+        "export" => {
+            let id = args
+                .get("workflowId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ScienceError::bad("export 操作必须提供 workflowId"))?;
+            let version = args
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or("consensus")
+                .to_owned();
+            let target = args
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("manuscript")
+                .to_owned();
+            let slug = args.get("slug").and_then(Value::as_str).map(str::to_owned);
+            let res = applyOcrWorkflowAction(
+                &workspace,
+                ctx.clientId.as_deref(),
+                id,
+                OcrWorkflowApplyAction::Export {
+                    version,
+                    target,
+                    slug,
+                },
+            )?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "run" => {
+            let sourceKind = match args.get("sourceKind").and_then(Value::as_str).unwrap_or("paper") {
+                "paper" => WorkflowSourceKind::Paper,
+                "markdown" => WorkflowSourceKind::Markdown,
+                "pdf" => WorkflowSourceKind::Pdf,
+                "text" => WorkflowSourceKind::Text,
+                other => return Err(ScienceError::bad(format!("不支持的 sourceKind：{other}"))),
+            };
+            let runSystemOcr = args
+                .get("runSystemOcr")
+                .and_then(Value::as_bool)
+                .unwrap_or(matches!(sourceKind, WorkflowSourceKind::Paper | WorkflowSourceKind::Pdf));
+            let runMultimodalProofread = args
+                .get("runMultimodalProofread")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let runThreePassReview = args
+                .get("runThreePassReview")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let defaultRoles = ["一审·校勘忠实", "二审·遣词逻辑", "三审·终审统一"];
+            let seats = args
+                .get("threePassSeats")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .enumerate()
+                        .filter_map(|(i, item)| {
+                            let obj = item.as_object()?;
+                            let modelId = obj.get("modelId")?.as_str()?.trim().to_owned();
+                            if modelId.is_empty() {
+                                return None;
+                            }
+                            let seatId = obj
+                                .get("seatId")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("pass{}", i + 1));
+                            let role = obj
+                                .get("role")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    defaultRoles.get(i).copied().unwrap_or("审校席位").to_owned()
+                                });
+                            let customProviderId = obj
+                                .get("customProviderId")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            Some(ThreePassSeatConfig {
+                                seatId,
+                                role,
+                                modelId,
+                                customProviderId,
+                                thinkingLevel: None,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let consensusRule = match args.get("consensusRule").and_then(Value::as_str) {
+                Some("unanimous") => ConsensusRule::Unanimous,
+                _ => ConsensusRule::Majority,
+            };
+            let visionModelId = args
+                .get("visionModelId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| ctx.visionModelId.clone());
+            let visionCustomProviderId = args
+                .get("visionCustomProviderId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| ctx.visionCustomProviderId.clone());
+
+            let rec = runOcrWorkflow(
+                &workspace,
+                ctx.clientId.as_deref(),
+                OcrWorkflowRunRequest {
+                    workflowId: args.get("workflowId").and_then(Value::as_str).map(str::to_owned),
+                    title: args.get("title").and_then(Value::as_str).map(str::to_owned),
+                    sourceKind,
+                    paperSlug: args.get("paperSlug").and_then(Value::as_str).map(str::to_owned),
+                    relativePath: args.get("relativePath").and_then(Value::as_str).map(str::to_owned),
+                    localPdfPath: None,
+                    baseText: args.get("baseText").and_then(Value::as_str).map(str::to_owned),
+                    startPage: args.get("startPage").and_then(Value::as_u64).map(|v| v as u32),
+                    endPage: args.get("endPage").and_then(Value::as_u64).map(|v| v as u32),
+                    language: args.get("language").and_then(Value::as_str).map(str::to_owned),
+                    runSystemOcr,
+                    writePaperFulltext: false,
+                    runMultimodalProofread,
+                    visionModelId,
+                    visionCustomProviderId,
+                    runThreePassReview,
+                    threePassSeats: seats,
+                    consensusRule,
+                    useProofreadBase: true,
+                },
+                OcrWorkflowServices {
+                    systemOcrBin: ctx.systemOcrBin.as_deref(),
+                    vision: ctx.visionClient.as_deref(),
+                    chat: ctx.chatClient.as_deref(),
+                },
+                None,
+                cancel,
+            )
+            .await?;
+            Ok(serde_json::to_value(rec)?)
+        }
+        other => Err(ScienceError::bad(format!("未知 scienceOcrWorkflow 操作：{other}"))),
+    }
 }

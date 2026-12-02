@@ -96,6 +96,7 @@ pub struct PdfInspection {
 pub enum OcrMode {
     None,
     TextLayer,
+    System,
     Vision,
 }
 
@@ -104,6 +105,7 @@ impl OcrMode {
         match self {
             Self::None => "none",
             Self::TextLayer => "textLayer",
+            Self::System => "system",
             Self::Vision => "vision",
         }
     }
@@ -112,6 +114,7 @@ impl OcrMode {
         match raw.trim() {
             "none" => Some(Self::None),
             "textLayer" => Some(Self::TextLayer),
+            "system" => Some(Self::System),
             "vision" => Some(Self::Vision),
             _ => None,
         }
@@ -143,6 +146,8 @@ pub struct ImportPaperOptions {
     pub ocrMode: OcrMode,
     pub visionModelId: Option<String>,
     pub visionCustomProviderId: Option<String>,
+    pub systemOcrBin: Option<PathBuf>,
+    pub ocrLanguage: Option<String>,
     pub startPage: Option<u32>,
     pub endPage: Option<u32>,
     pub concurrency: Option<usize>,
@@ -156,6 +161,8 @@ impl Default for ImportPaperOptions {
             ocrMode: OcrMode::TextLayer,
             visionModelId: None,
             visionCustomProviderId: None,
+            systemOcrBin: None,
+            ocrLanguage: None,
             startPage: None,
             endPage: None,
             concurrency: Some(defaultOcrConcurrency),
@@ -906,6 +913,67 @@ pub async fn importPaperIntoWorkspace(
                 meta.ocrMode = "textLayer".to_owned();
                 meta.status = "ready".to_owned();
                 processedPages = inspection.pageCount;
+                fulltextRelPath = Some(rel);
+            }
+            OcrMode::System => {
+                let prevStatus = meta.status.clone();
+                meta.status = "processing".to_owned();
+                meta.updatedAt = nowIsoUtc();
+                writePaperMeta(&root, clientId, &meta)?;
+
+                let startPage = options.startPage.unwrap_or(1).max(1).min(inspection.pageCount);
+                let endPage = options
+                    .endPage
+                    .unwrap_or(inspection.pageCount)
+                    .max(startPage)
+                    .min(inspection.pageCount);
+                let tempDir = TempDir::new()?;
+                let tempPdf = tempDir.path().join("source.pdf");
+                fs::write(&tempPdf, bytes)?;
+
+                let res = crate::systemOcr::runSystemOcrPdf(
+                    options.systemOcrBin.as_deref(),
+                    &tempPdf,
+                    Some(startPage),
+                    Some(endPage),
+                    options.ocrLanguage.as_deref(),
+                    None,
+                    cancel,
+                )
+                .await;
+                let sysOut = match res {
+                    Ok(v) => v,
+                    Err(err) => {
+                        meta.status = if prevStatus == "processing" {
+                            "pdfAttached".to_owned()
+                        } else {
+                            prevStatus
+                        };
+                        meta.updatedAt = nowIsoUtc();
+                        let _ = writePaperMeta(&root, clientId, &meta);
+                        return Err(err);
+                    }
+                };
+                let mut assembled = format!("# {}\n\n", meta.title);
+                let totalTarget = endPage - startPage + 1;
+                for (idx, page) in sysOut.pages.iter().enumerate() {
+                    assembled.push_str(&format!("<!-- page: {} -->\n\n{}\n\n", page.page, page.text.trim()));
+                    if let Some(cb) = &progress {
+                        let snippet: String = page.text.trim().chars().take(320).collect();
+                        cb(OcrProgressUpdate {
+                            paperSlug: meta.paperSlug.clone(),
+                            completedPages: (idx + 1) as u32,
+                            totalPages: totalTarget,
+                            latestPage: Some(page.page),
+                            latestMarkdown: Some(snippet),
+                        });
+                    }
+                }
+                processedPages = sysOut.pages.len() as u32;
+                let rel = format!("literature/{}/fulltext.md", meta.paperSlug);
+                writeWorkspaceText(&root, clientId, &rel, &assembled, WriteMode::Atomic, None)?;
+                meta.ocrMode = "system".to_owned();
+                meta.status = "ready".to_owned();
                 fulltextRelPath = Some(rel);
             }
             OcrMode::Vision => {

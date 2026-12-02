@@ -103,7 +103,7 @@ try {
     // 嵌在 Resources 的 Mach-O 不是 Tauri 的 sidecar 清單；須在 .app、DMG 簽章／公證前簽好。
     // 僅正式發佈（macCodesign=1）向 Apple TSA 申請時間戳，本機固定簽名停用遠端時間戳避免離線失敗。
     const timestamp = env.macCodesign === "1" ? ["--timestamp"] : identity === "-" ? [] : ["--timestamp=none"];
-    const native = ["app/codaUpdate", "app/audioTranscriber", "app/systemAudioTap",
+    const native = ["app/codaUpdate", "app/audioTranscriber", "app/systemAudioTap", "app/systemOcr",
       ...(await readdir(join(stage, "app"), { recursive: true })).filter(path => /\.(node|dylib)$/.test(path)).map(path => `app/${path}`),
     ];
     for (const name of native) {
