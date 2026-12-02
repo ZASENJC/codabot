@@ -5,6 +5,14 @@
 //! - `BuiltinToolExecutor`：实现 `ApprovedExecutor`，完整走过 `reviewToolCall()` 与 `ApprovedCall` 审查及脱敏链。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+pub mod assetOperator;
+pub mod ffmpeg;
+pub mod mediaGeneration;
+pub mod pluginBuilder;
+pub mod skillOperator;
+pub mod webFetch;
+pub mod workspace;
+
 use crate::{
     approval::{ApprovedCall, CapabilityConfirmer},
     driver::{ApprovedExecutor, UpdateSink, toolResult},
@@ -252,7 +260,15 @@ pub struct BuiltinToolRegistry;
 // 下一波 R3a / R3b 原生内置工具模块挂载位置：
 // R3a（7 个）：workspace, ffmpeg, mediaGeneration, pluginBuilder, assetOperator, webFetch, skillOperator
 // R3b（8 个）：askUser, browser, canvas, fishPet, biliEyes, mailbox, webSearch, qqOfficial
-const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[];
+const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
+    &workspace::workspacePlugin,
+    &ffmpeg::ffmpegPlugin,
+    &mediaGeneration::mediaGenerationPlugin,
+    &pluginBuilder::pluginBuilderPlugin,
+    &assetOperator::assetOperatorPlugin,
+    &webFetch::webFetchPlugin,
+    &skillOperator::skillOperatorPlugin,
+];
 
 impl BuiltinToolRegistry {
     pub fn all() -> &'static [&'static dyn BuiltinToolPlugin] {
@@ -450,12 +466,67 @@ pub fn reconcileStartup(dataRoot: &Path, builtinDir: Option<&Path>) {
     }
 }
 
-fn hostFailure(status: i64, code: &str, message: &str) -> HostFailure {
+pub(crate) fn hostFailure(status: i64, code: &str, message: impl Into<String>) -> HostFailure {
     HostFailure {
         status,
         code: HostId::try_from(code).expect("static host code"),
         message: message.into(),
     }
+}
+
+pub(crate) fn cancelledFailure() -> HostFailure {
+    hostFailure(409, "CANCELLED", "工具调用已取消")
+}
+
+pub(crate) fn badRequest(message: impl Into<String>) -> HostFailure {
+    hostFailure(400, "INVALID_INPUT", message)
+}
+
+pub(crate) fn forbidden(message: impl Into<String>) -> HostFailure {
+    hostFailure(403, "FORBIDDEN", message)
+}
+
+pub(crate) fn makeSpec(
+    name: &str,
+    label: Option<&str>,
+    description: &str,
+    parameters: Value,
+    guidelines: Vec<String>,
+    executionMode: Option<&str>,
+) -> BuiltinToolSpec {
+    BuiltinToolSpec {
+        descriptor: serde_json::from_value(json!({
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+        }))
+        .expect("static builtin tool descriptor"),
+        guidelines,
+        label: label.map(str::to_owned),
+        executionMode: executionMode.map(str::to_owned),
+    }
+}
+
+pub(crate) fn valueOutput(value: Value) -> Result<BuiltinToolOutput, HostFailure> {
+    let res = toolResult(value).map_err(|e| hostFailure(500, "INTERNAL_ERROR", e.to_string()))?;
+    Ok(BuiltinToolOutput::fromResult(res))
+}
+
+pub(crate) fn textDetailsOutput(
+    text: impl Into<String>,
+    details: Value,
+) -> Result<BuiltinToolOutput, HostFailure> {
+    valueOutput(json!({
+        "content": [{ "type": "text", "text": text.into() }],
+        "details": details,
+    }))
+}
+
+pub(crate) fn toolErrorOutput(message: impl Into<String>) -> Result<BuiltinToolOutput, HostFailure> {
+    valueOutput(json!({
+        "content": [{ "type": "text", "text": message.into() }],
+        "isError": true,
+    }))
 }
 
 fn hostFailureToResult(error: &HostFailure) -> Result<KernelToolResult> {

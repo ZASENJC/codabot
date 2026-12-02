@@ -26,7 +26,7 @@ fn builder() -> Result<reqwest::ClientBuilder, HostFailure> {
 }
 
 /// 官方固定域名：不核对地址，但仍不跟随重定向。
-pub(in crate::plugins) fn trusted() -> Result<Client, HostFailure> {
+pub(crate) fn trusted() -> Result<Client, HostFailure> {
     builder()?
         .build()
         .map_err(|_| failure(503, "SERVICE_UNAVAILABLE", "无法创建出站客户端"))
@@ -34,7 +34,7 @@ pub(in crate::plugins) fn trusted() -> Result<Client, HostFailure> {
 
 /// 用户配置的域名：统一经 `coda_core::origin::resolvePublicAddresses` 解析（兼容 TUN fake-IP 经 DoH 核验真实公网 IP），
 /// 只允许解析到公网地址，固定连接且不走系统 HTTP 代理。
-pub(in crate::plugins) async fn checked(host: &str, port: u16) -> Result<Client, HostFailure> {
+pub(crate) async fn checked(host: &str, port: u16) -> Result<Client, HostFailure> {
     let addrs = coda_core::origin::resolvePublicAddresses(host, port)
         .await
         .map_err(|err| match err {
@@ -52,7 +52,7 @@ pub(in crate::plugins) async fn checked(host: &str, port: u16) -> Result<Client,
 }
 
 /// 读完响应体；超过上限直接失败。
-pub(in crate::plugins) async fn body(
+pub(crate) async fn body(
     mut response: Response,
     limit: usize,
 ) -> Result<Vec<u8>, HostFailure> {
