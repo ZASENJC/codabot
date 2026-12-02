@@ -47,7 +47,7 @@ fn fieldName(name: &str) -> bool {
         && !["constructor", "prototype"].contains(&name)
 }
 
-pub(super) fn arguments(args: Map<String, Value>) -> Result<Value, String> {
+pub(crate) fn arguments(args: Map<String, Value>) -> Result<Value, String> {
     // 字段名在旧 schema 里不裁剪，带空白的名字应当拒绝而不是裁掉后放行。
     let untrimmed = args
         .get("fields")

@@ -8,7 +8,7 @@
 //! 未接入的桥统一返回 503 `SERVICE_UNAVAILABLE`，不回落到 Bun。
 pub(crate) mod assets;
 pub(crate) mod builder;
-mod canvas;
+pub(crate) mod canvas;
 mod catalog;
 mod common;
 mod companion;
@@ -16,9 +16,9 @@ pub(crate) mod mailbox;
 mod media;
 mod native;
 pub(crate) mod outbound;
-mod question;
+pub(crate) mod question;
 mod schema;
-mod search;
+pub(crate) mod search;
 pub(crate) mod skills;
 mod storage;
 mod turn;

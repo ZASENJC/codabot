@@ -5,12 +5,16 @@
 //! - `BuiltinToolExecutor`：实现 `ApprovedExecutor`，完整走过 `reviewToolCall()` 与 `ApprovedCall` 审查及脱敏链。
 #![allow(non_snake_case, non_upper_case_globals)]
 
+mod askUser;
 pub mod assetOperator;
+mod browser;
+mod canvas;
 pub mod ffmpeg;
 pub mod mediaGeneration;
 pub mod pluginBuilder;
 pub mod skillOperator;
 pub mod webFetch;
+mod webSearch;
 pub mod workspace;
 
 use crate::{
@@ -268,6 +272,10 @@ const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &assetOperator::assetOperatorPlugin,
     &webFetch::webFetchPlugin,
     &skillOperator::skillOperatorPlugin,
+    &askUser::plugin,
+    &browser::plugin,
+    &canvas::plugin,
+    &webSearch::plugin,
 ];
 
 impl BuiltinToolRegistry {
