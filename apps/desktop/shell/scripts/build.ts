@@ -75,33 +75,19 @@ if (isLinux) {
   if (profile.copyWorkAssets) {
     await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
   }
-  const groups = profile.copyWorkAssets ? ["nodes", "tools", "ext", "teams"] : ["tools"];
+  const groups = profile.copyWorkAssets ? ["nodes", "ext", "teams"] : [];
   for (const group of groups) {
     const groupDir = resolve(projectDir, "packages", group);
     const outputDirectory = group === "teams" ? "agents" : group;
-    if (group === "tools") {
-      rmSync(resolve(projectDir, "build/toolsV2"), { recursive: true, force: true });
-    } else {
-      rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
-    }
+    rmSync(resolve(projectDir, "build", outputDirectory), { recursive: true, force: true });
     for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || !existsSync(resolve(groupDir, entry.name, "package.json"))) continue;
-      if (group === "tools") {
-        await $`${process.execPath} run build:v2`
-          .cwd(resolve(groupDir, entry.name))
-          .env({ ...process.env, NODE_ENV: "production" });
-      } else {
-        await $`${process.execPath} run build`
-          .cwd(resolve(groupDir, entry.name))
-          .env({ ...process.env, NODE_ENV: "production" });
-      }
+      await $`${process.execPath} run build`
+        .cwd(resolve(groupDir, entry.name))
+        .env({ ...process.env, NODE_ENV: "production" });
     }
   }
 } else {
-  rmSync(resolve(projectDir, "build/toolsV2"), { recursive: true, force: true });
-  await $`${process.execPath} run --filter './packages/tools/*' build:v2`
-    .cwd(projectDir)
-    .env({ ...process.env, NODE_ENV: "production" });
   if (profile.copyWorkAssets) {
     for (const script of [
       "build:nodes",

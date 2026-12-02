@@ -15,7 +15,7 @@
 ## 职责与边界
 
 - **内部依赖**：`@coda/i18n`、`@coda/music`、`@coda/providers`（及 `zod`）。
-- **使用方**：`apps/lite/server`、`apps/gateway`、`apps/sso/server`、`@coda/music-server`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`、`@coda/tool-media-generation`、`@coda/node-audio-generation`。
+- **使用方**：`apps/lite/server`、`apps/gateway`、`apps/sso/server`、`@coda/music-server`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`、`@coda/node-audio-generation`（客户端原生 `mediaGeneration` 工具在 `crates/codaRuntime/src/builtinTools/mediaGeneration.rs`）。
 - **明确不做**：
   - 不解析本机绝对路径，也不直接读写本地磁盘或 S3；参考素材读取与生成产物落盘全部通过宿主注入的 `MediaStorage` 完成。
   - 不持有或管理上游站点凭据、用户会话或积分账本；生成请求只使用纯 `modelId`，不包含供应商选择或工作台节点状态。

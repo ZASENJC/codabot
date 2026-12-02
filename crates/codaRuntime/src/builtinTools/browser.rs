@@ -385,18 +385,18 @@ fn normalizeHostResult(raw: Value) -> Result<BuiltinToolOutput, HostFailure> {
                 "content": content,
                 "details": details
             }))
-            .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("构造浏览器结果失败：{e}")))?;
+            .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("构造浏览器结果失败：{e}")))?;
             return Ok(BuiltinToolOutput::from(result));
         }
     }
 
     let text = serde_json::to_string(&raw)
-        .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("序列化浏览器结果失败：{e}")))?;
+        .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("序列化浏览器结果失败：{e}")))?;
     let result = toolResult(json!({
         "content": [{ "type": "text", "text": text }],
         "details": raw
     }))
-    .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("构造浏览器结果失败：{e}")))?;
+    .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("构造浏览器结果失败：{e}")))?;
     Ok(BuiltinToolOutput::from(result))
 }
 

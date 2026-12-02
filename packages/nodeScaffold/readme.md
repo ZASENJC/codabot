@@ -221,7 +221,7 @@ nodeTools.register({
 });
 ```
 
-函数名使用小驼峰，上例显示为 `node:setText`；同名函数通过 `nodeId` 区分。启用 `packages/tools/canvas` 的“工作台操作”插件后，Agent 用 `findCanvasNodes` 查找节点，用 `getCanvasNodes` 按需查询节点字段与端口，用 `getNodeTools({ nodeIds: [...] })` 查询目标函数的完整 schema，并通过统一的 `nodeTools` 调用：
+函数名使用小驼峰，上例显示为 `node:setText`；同名函数通过 `nodeId` 区分。启用内置原生“工作台操作”工具（`canvas`）后，Agent 用 `findCanvasNodes` 查找节点，用 `getCanvasNodes` 按需查询节点字段与端口，用 `getNodeTools({ nodeIds: [...] })` 查询目标函数的完整 schema，并通过统一的 `nodeTools` 调用：
 
 ```json
 { "nodeId": "具体节点 ID", "name": "node:setText", "args": { "text": "新内容" } }

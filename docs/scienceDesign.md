@@ -22,7 +22,7 @@ Coda for Science 面向**社科/文科研究者**及**重度纯 API 科研用户
 | S-D3 | 异构多模型讨论交互 | **结构化圆桌模式与自由 `@` 插话结合**。支持选定 2–4 个异构模型席位自动推进「并发盲答 → 交叉评议/表决 → 主持收束」；运行中途用户可随时发全局插话修正方向，或单独 `@模型席位` 打断/追问 | §5.2 |
 | S-D4 | PDF（含 OCR）转译引擎 | 首期由本地受限子进程栅格化 PDF 页面后，**直连模型网关 `/v1`（或显式配置的离线自定义供应商）多模态视觉模型**转写为 Markdown（含公式与表格），不内置大体积本地 OCR 权重；专用解析 API 留作后续迭代 | §5.1 |
 | S-D5 | 学术信源与每日推送 | 内置 `arXiv`、`bioRxiv / medRxiv`、`PubMed / PMC`、`OpenAlex（配合 Crossref）` 四大免费公开 API 工具（后续补通用期刊 RSS），严禁爬虫破解反爬或绕过人机验证；跨课题日常“bio推送 / 文献早报”在 **Coda Bot** 借力既有 `routine` 例行任务承接，课题定向检索、引文滚雪球与防撞车雷达落在 **Science 论文工作区** | §2.3、§5.1 |
-| S-D6 | 联网搜索协同 | 不另建“学术版 Tavily 插件”，统一复用并轻量升级内置 `@coda/tool-web-search`（扩展按次调用的 `includeDomains`、`excludeDomains`、`timeRange`、`depth` 参数及默认黑名单配置，不写外部 `~/.tavily` 文件）；信源权威分级在 Science 提示词策略层约束 | §5.4 |
+| S-D6 | 联网搜索协同 | 不另建“学术版 Tavily 插件”，统一复用并轻量升级内置 `webSearch`（扩展按次调用的 `includeDomains`、`excludeDomains`、`timeRange`、`depth` 参数及默认黑名单配置，不写外部 `~/.tavily` 文件）；信源权威分级在 Science 提示词策略层约束 | §5.4 |
 | S-D7 | Coda Bot 嵌入方式 | 在 Coda Bot 内按 `Missing \| Installed \| Enabled` 三态门控：工具经 `botToolGroups` 的 `"science"` 折叠组按需展开（零常驻 Token 膨胀），后端 100% 由 `crates/codaScience` 原生直调，不依赖前端在后台挂载页面 | §2.3、§6 |
 
 ---
@@ -213,9 +213,9 @@ flowchart LR
    - **对话溯源**：在 `figures/<figId>/manifest.json` 追加记录本版本的 `sessionId`、`entryId`、生成时间与变更简述。
 3. **只读对比与无损回滚**：前端仅提供双版本图像对比、脚本只读语法高亮 `diff` 与「基于此版本回滚重跑 / 继续微调」按钮；回滚不会覆写或删除任何历史 `vNNN` 目录，只更新 `currentVersion` 指针或基于旧版脚本派生新版本，确保返修审计链完整可追溯。
 
-### 5.4 `@coda/tool-web-search` 协同升级规格
+### 5.4 内置 `webSearch` 协同升级规格
 
-在现有 `packages/tools/webSearch/src/v2.ts` 与 `crates/codaRuntime/src/plugins/services/search.rs` 上做向后兼容增强：
+在现有 `crates/codaRuntime/src/builtinTools/webSearch.rs` 与 `crates/codaRuntime/src/plugins/services/search.rs` 上做向后兼容增强：
 
 1. **工具 Schema 扩展**：`web_search` 参数保留 `query` 必填，新增可选字段：
    - `includeDomains?: string[]`（最多 20 个规范化域名，如 `["stats.gov.cn", "worldbank.org"]`）

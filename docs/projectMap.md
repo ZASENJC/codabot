@@ -159,8 +159,8 @@ flowchart BT
 | 审查与交互 | `policy`、`approval`、`interactions` | `BotPolicy`（QuickJS 中的 `reviewToolCall`）；一次性执行许可 `TurnApproval`；授权卡、提问卡、页面调用的结算 |
 | 模型与上下文 | `model`、`context`、`memory` | `ModelAuthority` 每次复核模型授权并在 `BoundModel::complete` 写入 `dailyUsage.json`；请求前投影、估算与压缩；rusqlite 记忆库 `MemoryStore` |
 | 历史 | `history`、`management` | Coda、Work、临时会话共用的历史树（会话锁、SHA-256 CAS、旧格式转换）；Work 历史管理接口 |
-| 工具 | `tools`/`tools.rs`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；原生工具注册、`PageControl`、`NativeMcpSource`、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
-| 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；以 `<data>/toolsV2` 为唯一启用事实源 |
+| 工具 | `tools`/`tools.rs`、`builtinTools`、`registry`、`files`、`shell`、`executors` | 工具描述符装配；15 个原生内置工具实现、原生工具注册、`PageControl`、`NativeMcpSource`、团队与群组总线；受审查的文件工具与命令；浏览器 CDP、ffmpeg、ASR 原生执行器 |
+| 插件 | `plugins` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`、安装器、编译器；`<data>/toolsV2` 专供用户自定义 v2 工具插件 |
 | MCP | `mcpClient`、`mcpServer` | 外部 MCP 客户端（stdio/http/sse/DXT）；对外 `/mcp`、独立监听与 stdio（rmcp） |
 | 协作 | `delegation` | 子任务、团队、远端 A2A 任务 |
 | 媒体 | `media` | `MediaTaskEngine`（`.coda/tasks.json`、`dailyUsage.json` 唯一写者）、视频渠道、音乐目录 |
@@ -313,24 +313,24 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调 `bundlePolicy.ts` 打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
 
-### 6.2 工具插件（`packages/tools/*`，15 个，均有 v2 构建）
+### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，15 个，已退役 `packages/tools/*`）
 
-| 插件 | 工具 | 前端组件 / v2 能力 |
+| 插件 ID | 暴露工具 | 前端懒加载组件（`apps/desktop/web/src/components/builtinTools/`） |
 | --- | --- | --- |
-| workspace | read、write、edit、ls、glob、grep、downloadImage | fs 读写删 |
-| askUser | askUser | `questionCard.vue` |
-| canvas | 18 个画布操作（getCanvas … nodeTools） | `nodeFocusCard.vue`；services: canvas |
-| mediaGeneration | generateImage/Video/Audio/Music、listMediaModels、getMediaStatus，加 11 个音乐工具 | services: media |
-| ffmpeg | ffmpeg、ffprobe、transcribeAudio | fs、ffmpeg、asr |
-| webSearch / webFetch | web_search / web_fetch | services: search / 网络 |
-| browser | browser | 面板由前端直接引用 |
-| assetOperator / skillOperator / pluginBuilder | 同名 | services: assets / skills / pluginBuilder |
-| biliEyes | biliEyes | `loginPanel.vue`；B 站来源、ffmpeg、kv |
-| qqOfficial | qqOfficial | 连接面板；websocket、kv |
-| mailbox | mailbox | `mailboxPanel.vue`；Microsoft/Google OAuth |
-| fishPet | fishPet | `fishPetCard.vue`；桌宠窗口 |
+| workspace | read、write、edit、ls、glob、grep、downloadImage | — |
+| askUser | askUser | `askUser/questionCard.vue` |
+| canvas | 18 个画布操作（getCanvas … nodeTools） | `canvas/nodeFocusCard.vue`（共享契约 `@coda/contracts/canvas`） |
+| mediaGeneration | generateImage/Video/Audio/Music、listMediaModels、getMediaStatus，加 11 个音乐工具 | — |
+| ffmpeg | ffmpeg、ffprobe、transcribeAudio | — |
+| webSearch / webFetch | web_search / web_fetch | `webSearch/configPanel.vue` |
+| browser | browser | `browser/browserPanel.vue`、`browser/browserClient.ts` |
+| assetOperator / skillOperator / pluginBuilder | 同名 | — |
+| biliEyes | biliEyes | `biliEyes/loginPanel.vue` |
+| qqOfficial | qqOfficial | `qqOfficial/officialCard.vue`、`qqOfficial/connectionPanel.vue` |
+| mailbox | mailbox | `mailbox/mailboxPanel.vue` |
+| fishPet | fishPet | `fishPet/fishPetCard.vue` |
 
-全部 15 个工具插件均已退役 v1 Bun 入口（`src/index.ts`、`build.ts`）与 `build/tools/` 构建，统一由 `src/v2.ts` + `buildV2.ts`（`ToolPluginV2`，I/O 仅经 `@coda/host`）输出单一 ESM bundle 至 `build/toolsV2/`，在 `codaPluginHost` 的 QuickJS 中运行。节点、扩展、团队仍是 v1 格式。统一规范见 [`developerWhitepaper.md`](./developerWhitepaper.md)。
+原 `packages/tools/*` 15 个内置工具包及 `build/toolsV2` 随包构建已于 R1–R3 全量迁入 `crates/codaRuntime/src/builtinTools/` 与 `apps/desktop/web/src/components/builtinTools/` 后退役移除；`<data>/toolsV2/` 专供用户导入或经 `pluginBuilder` 生成的自定义第三方 v2 插件（在 `codaPluginHost` QuickJS 中运行）。节点、扩展、团队仍是 v1 格式。统一规范见 [`developerWhitepaper.md`](./developerWhitepaper.md)。
 
 ### 6.3 节点、扩展、团队、技能
 
@@ -404,7 +404,7 @@ flowchart LR
 | 命令 | 作用 |
 | --- | --- |
 | `bun run dev`（= `dev:desktop` = `dev:server`） | Tauri 开发窗口，Rust 宿主 `cargo run` + Vite |
-| `bun run dev:plugins` | 构建 musicAudio 与全部 v2 工具、节点、扩展、团队 |
+| `bun run dev:plugins` | 构建 `musicAudio` 与节点、扩展、团队 |
 | `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 另出 DMG） |
 | `bun run package` / `package:desktop` | `scripts/release.ts --packageOnly` 生成安装包 |
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
@@ -418,19 +418,20 @@ CI（`.github/workflows/`）：`debug.yml`（四平台矩阵构建、签名、�
 
 ## 10. 构建期跨语言内嵌
 
-Rust 构建要在本机调用 Bun，改下列 TS 源会改变 Rust 产物：
+客户端 crate 的 `build.rs` 已通过 `crates/codaBundler`（`oxc`）清除 `bun` 调用，纯 Rust 离线可编译；改下列源码或静态 JSON 会改变 Rust 产物：
 
-| TS 源 | 进入 Rust 的方式 |
+| 源位置 | 进入 Rust 的方式 |
 | --- | --- |
-| `packages/bot`（6 个白名单源文件） | `buildPolicy.rs` + `bundlePolicy.ts` → `botPolicy.js`，`codaPluginHost/src/policy` 内嵌 |
-| `packages/bot/src/index.ts` | `codaRuntime/build.rs` → `botCards.json` |
-| `packages/tools/canvas/src/runtime.ts` | `codaRuntime/build.rs` → `canvasOperations.json` |
-| `packages/tools/mediaGeneration/src/runtime.ts`、`packages/music/src` | `codaRuntime/build.rs` → `mediaSchemas.json` |
-| `packages/contracts/src/modelData.ts`、`packages/bot/src/workPrompt.ts` | `codaRuntime/build.rs` → `models.json`、`workPrompt.json` |
-| `packages/bot/src/operationSpecs.ts` | `codaRuntime/build.rs` → `appOperations.json` |
+| `packages/bot`（6 个白名单源文件 + `policyAdapter.js`） | `buildPolicy.rs` + `coda-bundler` → `botPolicy.js`，`codaPluginHost/src/policy` 内嵌 |
+| `packages/bot/data/botCards.json` | `codaRuntime/build.rs` → `OUT_DIR/botCards.json` |
+| `crates/codaRuntime/data/canvasOperations.json` | `codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` |
+| `crates/codaRuntime/data/mediaSchemas.json` | `codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` |
+| `packages/contracts/data/models.json`、`packages/bot/data/workPrompt.json` | `codaRuntime/build.rs` → `OUT_DIR/{models,workPrompt}.json` |
+| `packages/bot/data/appOperations.json` | `codaRuntime/build.rs` → `OUT_DIR/appOperations.json` |
+| `packages/contracts/src/{projectManifest,nodeMenu}.ts`、`apps/desktop/web/src/lib/browserCapabilities.ts` | `codaRuntime/build.rs` + `coda-bundler` → `OUT_DIR/{manifest,nodeMenu,browserProbe}.js` |
 | `packages/contracts` | `exportContracts.ts` → `crates/codaContracts/src/generated.rs` |
 | `packages/i18n` 词条 | `include_str!` 进 `codaRuntime/src/desktop/locale.rs` |
-| `packages/tools/fishPet/src/petSprites.json` | `include_str!` 进 `codaRuntime/src/plugins/services/companion.rs` |
+| `crates/codaRuntime/assets/petSprites.json` | `include_str!` 进 `codaRuntime/src/plugins/services/companion.rs` |
 | `packages/contracts/src/hostApi.ts`、`packages/ffmpeg` 白名单 | 手工镜像到 `codaHost/src/{service,ffmpeg}.rs`，改一边要同步另一边 |
 
 ## 11. 进度与遗留
