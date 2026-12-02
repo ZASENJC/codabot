@@ -121,9 +121,9 @@
       </div>
     </div>
 
-    <modalDialog v-model="memoryVisible" width="520px" alignCenter>
+    <modalDialog v-model="memoryVisible" class="workDialog" width="560px" alignCenter>
       <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge"><icon-eye aria-hidden="true" /></span>
+        <span class="dialogBadge" data-tone="info"><icon-eye aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">Coda Bot 记忆</span>
       </template>
       <div class="memoryContent">
@@ -147,17 +147,19 @@
         </span>
       </div>
       <template #footer>
-        <actionButton
-          variant="secondary"
-          size="medium"
-          compactTouch
-          :loading="memoryDocument.loading"
-          :disabled="memoryDocument.saving"
-          aria-label="重新加载本地记忆"
-          @click="reloadDocument(memoryDocument, 'memory')">
-          <icon-refresh v-if="!memoryDocument.loading" :size="16" aria-hidden="true" />
-          <span>重新加载</span>
-        </actionButton>
+        <div class="workDialogFooterStart">
+          <actionButton
+            variant="secondary"
+            size="medium"
+            compactTouch
+            :loading="memoryDocument.loading"
+            :disabled="memoryDocument.saving"
+            aria-label="重新加载本地记忆"
+            @click="reloadDocument(memoryDocument, 'memory')">
+            <icon-refresh v-if="!memoryDocument.loading" :size="16" aria-hidden="true" />
+            <span>重新加载</span>
+          </actionButton>
+        </div>
         <actionButton
           v-if="memoryEditing"
           :variant="canSave(memoryDocument) || memoryDocument.saving ? 'ink' : 'secondary'"

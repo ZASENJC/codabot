@@ -197,8 +197,8 @@ html {
       box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu) !important;
     }
 
-    // 轻量确认框走 92% 磨砂玻璃，重阅读双栏工作窗（设置中心、素材库等）保持实底 bgElevated（§7.2）。
-    .modalDialogPanel:not(.settingsDialog):not(.dualPaneDialog),
+    // 轻量确认框走 92% 磨砂玻璃，重阅读工作弹窗与双栏工作窗（.workDialog / .settingsDialog / .dualPaneDialog）保持实底 bgElevated（§7.2）。
+    .modalDialogPanel:not(.settingsDialog):not(.dualPaneDialog):not(.workDialog),
     .el-message-box {
       background: var(--uiGlassMenu) !important;
       -webkit-backdrop-filter: blur(24px) saturate(160%);
@@ -207,7 +207,8 @@ html {
     }
 
     .modalDialogPanel.settingsDialog,
-    .modalDialogPanel.dualPaneDialog {
+    .modalDialogPanel.dualPaneDialog,
+    .modalDialogPanel.workDialog {
       background: var(--uiBgElevated) !important;
       box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
     }
@@ -422,7 +423,7 @@ textarea {
   }
 }
 
-/* 11.3 D26：轻量对话框与确认框为居中竖向卡片；桌面复杂双栏工作窗（.settingsDialog / .dualPaneDialog）由自身控制双栏与内边距。 */
+/* 11.3 D26：轻量对话框与确认框为居中竖向卡片；桌面中等表单/编辑工作弹窗（.workDialog）与双栏工作窗（.settingsDialog / .dualPaneDialog）各自采用工作型版式。 */
 .modalDialogOverlay:has(> .modalDialogPanel:not(.is-fullscreen):not(.wideDialog)) {
   display: flex;
   align-items: center;
@@ -430,7 +431,7 @@ textarea {
   padding: 16px;
 }
 
-.modalDialogPanel:not(.is-fullscreen):not(.wideDialog):not(.settingsDialog):not(.dualPaneDialog) {
+.modalDialogPanel:not(.is-fullscreen):not(.wideDialog):not(.settingsDialog):not(.dualPaneDialog):not(.workDialog) {
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 32px);
@@ -470,6 +471,85 @@ textarea {
       margin: 0 !important;
       font-size: var(--uiFontBody);
       line-height: var(--uiLineBody);
+    }
+  }
+}
+
+/* 11.3 中等表单/编辑/详情工作弹窗（420–680px）：左对齐紧凑头部（无分隔线，与正文净距 16px）+ 桌面横排右对齐底栏，移动端自动折为底部弹层与全宽主按钮。 */
+.modalDialogPanel.workDialog {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 32px);
+  max-height: 85vh;
+  margin: auto !important;
+
+  .modalDialogHeader {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px var(--uiSpace10);
+    flex-shrink: 0;
+    padding: 0 36px var(--uiSpace16) 0 !important;
+    text-align: left;
+
+    .dialogBadge {
+      width: 28px;
+      height: 28px;
+      margin: 0;
+      flex-shrink: 0;
+
+      > svg {
+        width: 16px;
+        height: 16px;
+      }
+    }
+
+    .modalDialogTitle {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .dialogSubtitle {
+      flex-basis: 100%;
+      margin-top: 2px;
+      text-align: left;
+    }
+  }
+
+  .modalDialogBody {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .modalDialogFooter {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--uiSpace8);
+    flex-shrink: 0;
+    padding: var(--uiSpace16) 0 0 !important;
+
+    > .dialogActions {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: var(--uiSpace8);
+      width: 100%;
+    }
+
+    .workDialogFooterStart {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace8);
+      margin-right: auto;
     }
   }
 }
@@ -639,6 +719,28 @@ textarea {
     padding: 20px 0 calc(var(--uiSpace12) + env(safe-area-inset-bottom)) !important;
   }
 
+  .modalDialogOverlay .modalDialogPanel.workDialog {
+    .modalDialogFooter,
+    .modalDialogFooter > .dialogActions {
+      flex-direction: column-reverse;
+      align-items: stretch;
+
+      > .actionButton.actionButton {
+        width: 100%;
+        height: 40px;
+        margin: 0 !important;
+        font-size: var(--uiFontBody);
+        line-height: var(--uiLineBody);
+      }
+
+      .workDialogFooterStart {
+        width: 100%;
+        justify-content: center;
+        margin-right: 0;
+      }
+    }
+  }
+
   // 反馈弹窗提交时缩成卡片（components/feedback/sendMotion.ts），手机上改为四角圆角，与桌面一致。
   .modalDialogOverlay .modalDialogPanel.isSending:not(.is-fullscreen) {
     border-radius: var(--uiRadiusLg) !important;
@@ -714,7 +816,8 @@ textarea {
       border-radius: var(--uiRadiusMd);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover, &:focus-visible { outline: 0; background: var(--uiFillSubtle); }
+      &:hover { background: var(--uiFillSubtle); }
+      &:focus-visible { outline: 0; background: var(--uiFillDefault); }
     }
   }
 

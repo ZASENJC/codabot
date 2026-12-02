@@ -1,117 +1,140 @@
 <template>
   <section class="webSearchPanel" :aria-busy="testing">
-    <el-form labelPosition="top" size="small" :disabled="disabled || testing">
-      <el-form-item label="搜索服务">
-        <el-select
+    <form class="searchForm" @submit.prevent>
+      <formField label="搜索服务">
+        <selectBox
           class="fullWidth"
           :modelValue="draft.provider"
           fitInputWidth
-          :teleported="false"
-          :popperOptions="{ strategy: 'fixed' }"
+          :disabled="disabled || testing"
+          ariaLabel="搜索服务"
           @update:modelValue="setProvider($event)">
-          <el-option label="DuckDuckGo（免 Key）" value="duckduckgo" />
-          <el-option label="DeepSeek" value="antigravity" />
-          <el-option label="Tavily" value="tavily" />
-        </el-select>
-      </el-form-item>
+          <selectOption label="DuckDuckGo（免 Key）" value="duckduckgo" />
+          <selectOption label="DeepSeek" value="antigravity" />
+          <selectOption label="Tavily" value="tavily" />
+        </selectBox>
+      </formField>
 
-      <el-form-item v-if="draft.provider === 'antigravity'" label="DeepSeek API Key">
-        <el-input
+      <formField v-if="draft.provider === 'antigravity'" label="DeepSeek API Key">
+        <textInput
           :modelValue="draft.apiKey"
           type="password"
           showPassword
+          dir="ltr"
           autocomplete="off"
+          :disabled="disabled || testing"
           placeholder="请输入官方 DeepSeek API Key"
           @update:modelValue="setStringField('apiKey', $event)" />
-      </el-form-item>
+      </formField>
 
       <template v-if="draft.provider === 'tavily'">
-        <el-form-item label="Tavily Base URL">
-          <el-input
+        <formField label="Tavily Base URL">
+          <textInput
             :modelValue="draft.tavilyBaseUrl"
+            type="url"
+            dir="ltr"
+            :disabled="disabled || testing"
             placeholder="https://api.tavily.com"
             @update:modelValue="setStringField('tavilyBaseUrl', $event)" />
           <p class="fieldHint">默认为 Tavily 官方地址；使用兼容服务时填写公开 HTTPS 根地址，请求发往该地址下的 /search 且不跟随重定向。</p>
-        </el-form-item>
-        <el-form-item label="Tavily API Key">
-          <el-input
+        </formField>
+        <formField label="Tavily API Key">
+          <textInput
             :modelValue="draft.tavilyApiKey"
             type="password"
             showPassword
+            dir="ltr"
             autocomplete="off"
+            :disabled="disabled || testing"
             placeholder="请输入 Tavily API Key"
             @update:modelValue="setStringField('tavilyApiKey', $event)" />
-        </el-form-item>
+        </formField>
       </template>
 
       <div class="testSection">
         <div class="testActions">
-          <el-button
+          <actionButton
+            variant="secondary"
+            size="medium"
+            compactTouch
             :loading="testing"
             :disabled="disabled || testing"
             @click="runTestConnection">
             {{ testing ? "测试中…" : "测试连接" }}
-          </el-button>
+          </actionButton>
           <span class="testHint">使用当前表单配置发起 1 条连通性搜索（不自动保存）。</span>
         </div>
-        <p v-if="testResult" class="testStatus isSuccess" role="status" aria-live="polite">
-          连接成功（{{ providerLabels[testResult.provider] ?? testResult.provider }} · 耗时 {{ testResult.elapsedMs }} ms · 返回 {{ testResult.resultCount }} 条结果）
-        </p>
-        <p v-if="testError" class="testStatus isError" role="alert">
-          {{ testError }}
-        </p>
+        <inlineAlert
+          v-if="testResult"
+          type="success"
+          showIcon
+          :title="`连接成功（${providerLabels[testResult.provider] ?? testResult.provider} · 耗时 ${testResult.elapsedMs} ms · 返回 ${testResult.resultCount} 条结果）`" />
+        <inlineAlert v-if="testError" type="error" showIcon :title="testError" />
       </div>
 
-      <el-form-item label="默认搜索深度">
-        <el-select
+      <formField label="默认搜索深度">
+        <selectBox
           class="fullWidth"
           :modelValue="draft.defaultDepth"
           fitInputWidth
-          :teleported="false"
-          :popperOptions="{ strategy: 'fixed' }"
+          :disabled="disabled || testing"
+          ariaLabel="默认搜索深度"
           @update:modelValue="setDepth($event)">
-          <el-option label="基础（basic）" value="basic" />
-          <el-option label="深度（advanced）" value="advanced" />
-        </el-select>
+          <selectOption label="基础（basic）" value="basic" />
+          <selectOption label="深度（advanced）" value="advanced" />
+        </selectBox>
         <p class="fieldHint">调用 web_search 未显式指定 depth 时使用；当前仅 Tavily 原生区分搜索深度。</p>
-      </el-form-item>
+      </formField>
 
-      <el-form-item label="默认排除域名">
-        <el-input
+      <formField label="默认排除域名">
+        <textInput
           :modelValue="draft.defaultExcludeDomains"
           type="textarea"
           :rows="3"
+          :disabled="disabled || testing"
           placeholder="每行或逗号分隔输入公开域名，如 example.com"
           @update:modelValue="setStringField('defaultExcludeDomains', $event)" />
         <p class="fieldHint">全局默认排除域名（最多 20 个公开域名），每次搜索自动与参数中的 excludeDomains 合并过滤。</p>
-      </el-form-item>
+      </formField>
 
-      <el-form-item label="最多返回结果">
-        <el-input-number
-          :modelValue="draft.maxResults"
-          :min="1"
-          :max="20"
-          :step="1"
-          stepStrictly
-          @update:modelValue="setNumberField('maxResults', $event, 8, 1, 20)" />
-      </el-form-item>
+      <div class="numberFieldGrid">
+        <formField label="最多返回结果">
+          <numberInput
+            :modelValue="draft.maxResults"
+            :min="1"
+            :max="20"
+            :step="1"
+            :precision="0"
+            :disabled="disabled || testing"
+            aria-label="最多返回结果"
+            @update:modelValue="setNumberField('maxResults', $event, 8, 1, 20)" />
+        </formField>
 
-      <el-form-item label="超时（毫秒）">
-        <el-input-number
-          :modelValue="draft.timeoutMs"
-          :min="1000"
-          :max="60000"
-          :step="1000"
-          stepStrictly
-          @update:modelValue="setNumberField('timeoutMs', $event, 30000, 1000, 60000)" />
-      </el-form-item>
-    </el-form>
+        <formField label="超时（毫秒）">
+          <numberInput
+            :modelValue="draft.timeoutMs"
+            :min="1000"
+            :max="60000"
+            :step="1000"
+            :precision="0"
+            :disabled="disabled || testing"
+            aria-label="超时（毫秒）"
+            @update:modelValue="setNumberField('timeoutMs', $event, 30000, 1000, 60000)" />
+        </formField>
+      </div>
+    </form>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElOption, ElSelect } from "element-plus";
+import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
+import numberInput from "@/components/ui/numberInput.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
+import textInput from "@/components/ui/textInput.vue";
 
 type SearchProvider = "duckduckgo" | "antigravity" | "tavily";
 type SearchDepth = "basic" | "advanced";
@@ -272,8 +295,15 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .webSearchPanel {
-  display: grid;
-  gap: var(--uiSpace8);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  .searchForm {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
 
   .fullWidth {
     width: 100%;
@@ -281,15 +311,16 @@ onBeforeUnmount(() => {
 
   .fieldHint {
     margin: var(--uiSpace4) 0 0;
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontCaption);
-    line-height: var(--uiLineCaption);
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   .testSection {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: var(--uiSpace8);
-    margin: 0 0 var(--uiSpace12);
+    margin: 0 0 var(--uiSpace16);
   }
 
   .testActions {
@@ -300,26 +331,22 @@ onBeforeUnmount(() => {
   }
 
   .testHint {
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontCaption);
-    line-height: var(--uiLineCaption);
-  }
-
-  .testStatus {
-    margin: 0;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusSm);
+    color: var(--uiTextTertiary);
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
+  }
 
-    &.isSuccess {
-      background: var(--uiSuccessTint);
-      color: var(--uiSuccessText);
+  .numberFieldGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--uiSpace12);
+
+    :deep(.formField) {
+      margin-bottom: 0;
     }
 
-    &.isError {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
+    @media (max-width: 640px) {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 }

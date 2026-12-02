@@ -1,5 +1,5 @@
 <template>
-  <modalDialog v-model="visible" width="420px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+  <modalDialog v-model="visible" class="workDialog" width="460px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="brand"><icon-link aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">连接远程 Agent</span>

@@ -62,14 +62,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import axios from "axios";
 import type { AudioTranscriptionConfig, AudioTranscriptionStatus } from "@coda/contracts/desktop";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import textInput from "@/components/ui/textInput.vue";
 
+const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });
 const headers = { "x-coda-workspace": "1" };
 const status = ref<AudioTranscriptionStatus>();
 const draft = ref<AudioTranscriptionConfig>({ engine: "auto", executablePath: "", modelPath: "" });
@@ -81,6 +83,9 @@ const canConfigure = computed(() => status.value?.canConfigure === true);
 const changed = computed(() => JSON.stringify(draft.value) !== JSON.stringify(status.value?.config));
 onUnmounted(() => lifetime.abort());
 onMounted(() => refresh(true));
+watch(() => props.visible, visible => {
+  if (visible && status.value && !changed.value && !saving.value) void refresh(true);
+});
 
 function message(cause: unknown) {
   return axios.isAxiosError(cause) ? cause.response?.data?.message || cause.message : cause instanceof Error ? cause.message : "音频转写配置操作失败";
@@ -119,7 +124,7 @@ async function save() {
   min-width: 0;
 
   .engineSelect {
-    width: 200px;
+    width: min(200px, 100%);
   }
 
   .pathControl {

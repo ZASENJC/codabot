@@ -37,22 +37,24 @@
             <template v-for="tab in settingsTabs" :key="tab.id">
               <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
                 <section
-                  v-for="part in tab.parts"
+                  v-for="(part, partIndex) in tab.parts"
                   :key="part.id"
                   class="settingsPart"
-                  :class="{ collapsed: tab.parts.length > 1 && partCollapsed(part.id) }"
+                  :class="{ collapsed: tab.parts.length > 1 && partCollapsed(part.id, partIndex) }"
                   :data-part="part.id"
+                  :data-part-index="partIndex"
+                  :data-default-collapsed="part.defaultCollapsed ? 'true' : undefined"
                   :data-collapsible="tab.parts.length > 1 || undefined"
                   :aria-label="part.label"
-                  @pointerdown="settlePart(part.id)"
-                  @focusin="settlePart(part.id)">
+                  @pointerdown="settlePart(part.id, partIndex)"
+                  @focusin="settlePart(part.id, partIndex)">
                   <h3 v-if="tab.parts.length > 1" class="partTitle">
-                    <button type="button" class="partToggle" :aria-expanded="!partCollapsed(part.id)" :aria-controls="`${instanceId}-${part.id}`" @click="togglePart(part.id)">
+                    <button type="button" class="partToggle" :aria-expanded="!partCollapsed(part.id, partIndex)" :aria-controls="`${instanceId}-${part.id}`" @click="togglePart(part.id, partIndex)">
                       <span>{{ part.label }}</span>
                       <icon-chevron-down class="partChevron" :size="16" aria-hidden="true" />
                     </button>
                   </h3>
-                  <div :id="`${instanceId}-${part.id}`" class="partBody" :inert="tab.parts.length > 1 && partCollapsed(part.id)">
+                  <div :id="`${instanceId}-${part.id}`" class="partBody" :inert="tab.parts.length > 1 && partCollapsed(part.id, partIndex)">
                     <div class="partInner">
                       <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
                     </div>
@@ -88,11 +90,11 @@ import {
   IconX,
 } from "@tabler/icons-vue";
 
-type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean };
+type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean; defaultCollapsed?: boolean };
 type SettingsTab = { id: string; label: string; icon: Component; parts: SettingsPart[] };
 
-const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false): SettingsPart =>
-  ({ id, label, component: defineAsyncComponent(load), needsVisible });
+const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false, defaultCollapsed = false): SettingsPart =>
+  ({ id, label, component: defineAsyncComponent(load), needsVisible, defaultCollapsed });
 
 const canUseWorkSettings = !isWeb && (appProduct === "bot" || appProduct === "work");
 
@@ -165,7 +167,7 @@ const settingsTabs: SettingsTab[] = [
     icon: IconInfoCircle,
     parts: [
       part("about", "关于", () => import("./panels/about.vue")),
-      ...(hostCapabilities.developer ? [part("developer", "开发者选项", () => import("./panels/developer/index.vue"))] : []),
+      ...(hostCapabilities.developer ? [part("developer", "开发者选项", () => import("./panels/developer/index.vue"), false, true)] : []),
     ],
   },
 ].filter(tab => tab.parts.length);
@@ -191,23 +193,32 @@ function openTab(tab: SettingsTab) {
   if (changed && stage.value) stage.value.scrollTop = 0;
 }
 
-// 分类里有多个小节时，每节可折叠：超过三项（.settingRow）的默认折叠。
-// 内容读取中（根元素 aria-busy）或尚未渲染时先折叠，免得先展开再收起；主人点过这一节或跳转到这一节后不再自动改变。
+// 分类里有多个小节时，首节默认展开（避免切入分类只看到全部折叠的标题），后续长小节超过三项（.settingRow）才默认折叠。
+// 次级小节读取中（根元素 aria-busy）或尚未渲染时先保持折叠，免得先展开再收起；主人点过这一节或跳转到这一节后不再自动改变。
 const collapseAbove = 3;
 // Coda 与 Work 各有一个设置实例，小节的 DOM id 要带实例前缀。
 const instanceId = useId();
 const partStates = reactive(new Map<string, { collapsed: boolean; settled: boolean }>());
-const partCollapsed = (id: string) => partStates.get(id)?.collapsed ?? true;
-function settlePart(id: string, collapsed = partCollapsed(id)) {
+const partCollapsed = (id: string, index = 1) => partStates.get(id)?.collapsed ?? index > 0;
+function settlePart(id: string, index = 1, collapsed = partCollapsed(id, index)) {
   partStates.set(id, { collapsed, settled: true });
 }
-function togglePart(id: string) {
-  settlePart(id, !partCollapsed(id));
+function togglePart(id: string, index = 1) {
+  settlePart(id, index, !partCollapsed(id, index));
 }
 function syncAutoCollapse() {
   stageInner.value?.querySelectorAll<HTMLElement>(".settingsPart[data-collapsible]").forEach(section => {
     const id = section.dataset.part!;
     if (partStates.get(id)?.settled) return;
+    if (section.dataset.defaultCollapsed === "true") {
+      if (partStates.get(id)?.collapsed !== true) partStates.set(id, { collapsed: true, settled: false });
+      return;
+    }
+    const isPrimaryPart = section.dataset.partIndex === "0";
+    if (isPrimaryPart) {
+      if (partStates.get(id)?.collapsed !== false) partStates.set(id, { collapsed: false, settled: false });
+      return;
+    }
     const inner = section.querySelector(".partInner");
     const root = inner?.firstElementChild;
     if (!inner || !root || root.getAttribute("aria-busy") === "true") return;
@@ -245,9 +256,9 @@ async function reveal(id?: string) {
   if (!tab) return;
   openTab(tab);
   // 分类与小节可能同名（如“账号”），要先按小节展开，再判断是否需要滚动。
-  const isPart = tab.parts.some(item => item.id === id);
-  if (isPart && tab.parts.length > 1) settlePart(id!, false);
-  if (!isPart || tab.parts[0]?.id === id) return;
+  const partIndex = tab.parts.findIndex(item => item.id === id);
+  if (partIndex >= 0 && tab.parts.length > 1) settlePart(id!, partIndex, false);
+  if (partIndex <= 0) return;
   await nextTick();
   tabElements.value.find(item => item.dataset.tab === tab.id)
     ?.querySelector(`[data-part="${id}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -314,7 +325,7 @@ onBeforeUnmount(() => {
 
     &:focus-visible {
       outline: 0;
-      background: var(--uiBrandTintStrong);
+      background: var(--uiFillStrong);
       color: var(--uiTextPrimary);
     }
 
@@ -368,6 +379,12 @@ onBeforeUnmount(() => {
       gap: var(--uiSpace2);
       min-width: 0;
 
+      // 单激活互斥（§12）：鼠标悬停其他项时，清除残留键盘焦点底板，避免双高亮。
+      &:has(.settingsTab:hover) .settingsTab:focus-visible:not(:hover):not([aria-pressed="true"]) {
+        background: transparent;
+        color: var(--uiTextSecondary);
+      }
+
       .settingsTab {
         display: flex;
         align-items: center;
@@ -414,7 +431,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: 0;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFillDefault);
           color: var(--uiTextPrimary);
         }
       }
@@ -512,7 +529,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: 0;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFillDefault);
         }
 
         > span {
@@ -602,7 +619,7 @@ onBeforeUnmount(() => {
       }
 
       .tabStage {
-        padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace24);
+        padding: 0 var(--uiSpace16) var(--uiSpace24);
       }
     }
   }

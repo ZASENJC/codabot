@@ -1,7 +1,7 @@
 <template>
-  <modalDialog v-model="visible" width="600px" alignCenter :beforeClose="close" @closed="emit('closed')">
+  <modalDialog v-model="visible" class="workDialog" width="640px" alignCenter :beforeClose="close" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-book aria-hidden="true" /></span>
+      <span class="dialogBadge" data-tone="info"><icon-book aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">编辑技能 · {{ skill.displayName }}</span>
     </template>
     <div class="skillEditor" :aria-busy="filesLoading || fileLoading">

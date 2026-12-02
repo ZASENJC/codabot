@@ -1,7 +1,7 @@
 <template>
-  <modalDialog v-model="visible" width="420px" alignCenter destroyOnClose :closeOnClickModal="false" :closeOnPressEscape="!form?.busy" :showClose="!form?.busy" :beforeClose="handleBeforeClose">
+  <modalDialog v-model="visible" class="workDialog" width="520px" alignCenter destroyOnClose :closeOnClickModal="false" :closeOnPressEscape="!form?.busy" :showClose="!form?.busy" :beforeClose="handleBeforeClose">
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
+      <span class="dialogBadge" data-tone="info"><icon-settings aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">{{ plugin.displayName }}配置</span>
     </template>
     <pluginConfigForm ref="form" :plugin="plugin" :canManage="canManage" @saved="visible = false" />

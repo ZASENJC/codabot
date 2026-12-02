@@ -353,7 +353,7 @@ defineExpose({ close: requestClose });
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFillStrong);
     color: var(--uiTextPrimary);
   }
 
@@ -374,33 +374,24 @@ defineExpose({ close: requestClose });
   transition: opacity var(--uiDurationSlow) var(--uiEaseEnter);
 
   .modalDialogPanel {
-    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseEnter);
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
   }
 }
 
 .modalDialogFade-leave-active {
   transition: opacity var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit);
-
-  .modalDialogPanel {
-    transition: opacity var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit);
-  }
 }
 
 .modalDialogFade-enter-from {
   opacity: 0;
 
   .modalDialogPanel {
-    opacity: 0;
     transform: scale(0.97);
   }
 }
 
 .modalDialogFade-leave-to {
   opacity: 0;
-
-  .modalDialogPanel {
-    opacity: 0;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,12 +1,12 @@
 <template>
-  <modalDialog v-model="visible" width="600px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving">
+  <modalDialog v-model="visible" class="workDialog" width="600px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving">
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-code aria-hidden="true" /></span>
+      <span class="dialogBadge" data-tone="info"><icon-code aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">Agent 系统提示词</span>
     </template>
     <div v-if="loading" class="loadState" role="status">正在读取系统提示词…</div>
     <div v-else-if="loadError" class="loadState">
-      <span class="errorText" role="alert">{{ loadError }}</span>
+      <inlineAlert :title="loadError" type="error" showIcon />
       <actionButton variant="secondary" size="medium" compactTouch @click="loadPrompt">重试</actionButton>
     </div>
     <div v-else class="promptEditor">
@@ -15,11 +15,13 @@
         <p v-pre>保留 {{tools}}、{{guidelines}}、{{environment}} 及相关条件块，以自动填入工具规则和运行环境。</p>
       </div>
       <textInput v-model="draft" class="promptInput" type="textarea" :rows="14" :maxlength="maxLength" showWordLimit resize="none" :disabled="saving" aria-label="Agent 系统提示词" />
-      <p v-if="saveError" class="errorText" role="alert">{{ saveError }}</p>
+      <inlineAlert v-if="saveError" :title="saveError" type="error" showIcon />
     </div>
     <template #footer>
+      <div class="workDialogFooterStart">
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</actionButton>
+      </div>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
-      <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</actionButton>
       <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</actionButton>
     </template>
   </modalDialog>
@@ -31,7 +33,9 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import { IconCode } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import textInput from "@/components/ui/textInput.vue";
 import { toast } from "@/components/ui/toast";
 
 const visible = defineModel<boolean>({ default: false });

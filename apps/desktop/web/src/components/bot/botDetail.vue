@@ -22,7 +22,7 @@
       <botDetailBody :bot="bot" />
     </aside>
   </div>
-  <modalDialog v-else :modelValue="true" width="420px" alignCenter @close="emit('close')">
+  <modalDialog v-else :modelValue="true" class="workDialog" width="420px" alignCenter @close="emit('close')">
     <template #header="{ titleId, titleClass }">
       <button
         v-if="!bot.members && canEditAvatar"
