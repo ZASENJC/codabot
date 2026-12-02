@@ -7,7 +7,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | `wrangler.jsonc` | Wrangler 配置（默认绑定 D1 `DB`，可选注释说明 R2 `BUCKET`） |
-| `migrations/0001_init.sql` | 15 张协作空间 D1/SQLite 共享表的初始化迁移 SQL |
+| `migrations/0001_init.sql` | D1 共 15 张表的初始化迁移 SQL（14 张与离线 SQLite 同构的共享业务表 + Worker 专用的 `rateLimits` 限频表） |
 | `src/worker.ts` | Worker 唯一入口与路由分发 |
 | `src/workerTypes.ts` | 最小精简 D1 / R2 / ExecutionContext / Env 类型声明 |
 | `src/schemaSql.ts` | 与 `0001_init.sql` 一致的建表 SQL 数组，供 `/api/bootstrap` 幂等建表 |

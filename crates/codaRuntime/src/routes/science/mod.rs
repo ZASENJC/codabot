@@ -79,6 +79,7 @@ pub(super) enum Op {
     SessionsCreate,
     SessionsHistory,
     ChatStream,
+    ChatAnswer,
     ChatStop,
     RoundtableStart,
     RoundtableSteer,
@@ -128,6 +129,7 @@ impl Op {
             "/api/science/sessions/create" if post => Self::SessionsCreate,
             "/api/science/sessions/history" if get => Self::SessionsHistory,
             "/api/science/chat/stream" if post => Self::ChatStream,
+            "/api/science/chat/answer" if post => Self::ChatAnswer,
             "/api/science/chat/stop" if post => Self::ChatStop,
             "/api/science/roundtable/start" if post => Self::RoundtableStart,
             "/api/science/roundtable/steer" if post => Self::RoundtableSteer,
@@ -254,6 +256,9 @@ pub(super) async fn handle(
             .map(Out::Data),
 
         Op::ChatStream => chat::stream(control, caller, lease.as_deref(), &input).await,
+        Op::ChatAnswer => chat::answer(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
         Op::ChatStop => chat::stop(control, caller, &input).await.map(Out::Data),
 
         Op::RoundtableStart => roundtable::start(control, caller, lease.as_deref(), &input).await,

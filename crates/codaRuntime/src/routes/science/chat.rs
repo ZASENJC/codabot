@@ -1,7 +1,8 @@
-//! Science 单模型流式语义研讨路由：`/api/science/chat/{stream,stop}`。
+//! Science 单模型流式语义研讨路由：`/api/science/chat/{stream,answer,stop}`。
 //! 支持将 `pinnedRefs` 文献/知识卡分块注入上下文，在模型支持工具调用时开放当前工作区工具
-//! （`literatureSearch`、`literatureFeed`、`scienceKnowledge`、`runScienceFigure` 及本机 `zoteroLibrary`），
-//! 并对非桌面本机连接统一拦截 Zotero、本地脚本执行及本机磁盘 PDF 导入；完整回合历史落盘至 `sci-<sessionId>.json`。
+//! （`literatureSearch`、`literatureFeed`、`scienceKnowledge`、`runScienceFigure`、`scienceOcrWorkflow` 及本机 `zoteroLibrary`），
+//! 统一接入 `TurnApproval` / `reviewToolCall()` 授权审查，并对非桌面本机连接统一拦截 Zotero、本地脚本执行及本机磁盘 PDF 导入；
+//! 完整回合历史落盘至 `sci-<sessionId>.json`。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -11,15 +12,28 @@ use super::{
     sessions::{loadOrCreateStoredSession, saveStoredSession, validateSessionId},
 };
 use crate::{
-    routes::{Caller, Control, Fail, Out, trimmed, unavailable},
+    approval::{ApprovalHost, ApprovalOptions, Asker, ToolCall, TurnApproval, redactSecrets},
+    model::BoundModel,
+    policy::{PermissionMode, TrustedReviewContext},
+    profile::{
+        BotChannel, BotSeat, Device, Entry as ProfileEntry, PageBridges, Platform, Profile,
+        Workbench,
+    },
+    routes::{Caller, Control, Fail, Out, invalidField, settings::SettingsStore, trimmed, unavailable},
     science::{
+        PendingApprovalsMap,
         modelBridge::{AuthorityScienceChatClient, StreamChatRequest, extractReplyTextAndThinking},
         toolBridge::{
             ScienceContextParams, buildScienceToolContext, validateLocalOwnerScienceTool,
         },
     },
+    tools::RunTarget,
     turn::TurnError,
 };
+use anyhow::{Context as _, bail};
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use bytes::Bytes;
 use coda_kernel::embedded::{Block, Content, Message, ToolDefinition, ToolResult};
 use coda_science::{
     prompts::scienceSystemPromptText,
@@ -29,12 +43,146 @@ use coda_science::{
 };
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
-use std::{path::PathBuf, sync::Arc};
-use tokio::sync::mpsc;
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const maxChatToolTurns: usize = 6;
+
+struct ScienceChatApprovalHost {
+    toolNames: HashSet<String>,
+    isOwner: bool,
+    dataRoot: PathBuf,
+    botsRoot: PathBuf,
+    bundleTools: Option<PathBuf>,
+    protectedRoots: Vec<PathBuf>,
+    settings: Arc<SettingsStore>,
+    workspace: PathBuf,
+    chatClient: AuthorityScienceChatClient,
+    bound: Arc<BoundModel>,
+}
+
+#[async_trait]
+impl ApprovalHost for ScienceChatApprovalHost {
+    fn activeRevision(&self, _target: &RunTarget, name: &str) -> Option<u64> {
+        self.toolNames.contains(name).then_some(1)
+    }
+
+    async fn reviewContext(&self) -> anyhow::Result<TrustedReviewContext> {
+        let isOwner = self.isOwner;
+        let data = self.dataRoot.clone();
+        let bots = self.botsRoot.clone();
+        let bundle = self.bundleTools.clone();
+        let protected = self.protectedRoots.clone();
+        let workspace = self.workspace.clone();
+        let settings = self.settings.clone();
+        tokio::task::spawn_blocking(move || {
+            let home = std::env::home_dir().context("缺少用户主目录")?;
+            let mut ctx = crate::desktop::catalog::reviewContext(
+                &data,
+                &bots,
+                bundle.as_deref(),
+                &protected,
+                &home,
+                &workspace,
+            )?;
+            ctx.mode = if isOwner {
+                let root = settings.read().map_err(|e| anyhow::anyhow!(e.message))?;
+                root.get("settings")
+                    .and_then(|s| s.get("botPermissionMode"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or(PermissionMode::Auto)
+            } else {
+                // 受限配对设备绝不继承本机主人的 Auto/Full 模式，强制按严格模式审查并拦截敏感写入。
+                PermissionMode::Ask
+            };
+            Ok(ctx)
+        })
+        .await?
+    }
+
+    fn hasMediaModels(&self) -> bool {
+        false
+    }
+
+    async fn mediaModels(&self, _cancel: &CancellationToken) -> anyhow::Result<Vec<Value>> {
+        bail!("Science 对话不经授权卡查询媒体模型")
+    }
+
+    async fn intentModel(
+        &self,
+        systemPrompt: String,
+        prompt: String,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<String> {
+        self.chatClient
+            .completeIntentText(&self.bound, &systemPrompt, &prompt, cancel)
+            .await
+    }
+}
+
+struct ScienceChatAsker {
+    tx: mpsc::UnboundedSender<Bytes>,
+    pendingApprovals: PendingApprovalsMap,
+    taskCancel: CancellationToken,
+}
+
+#[async_trait]
+impl Asker for ScienceChatAsker {
+    async fn ask(
+        &self,
+        toolCallId: &str,
+        request: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, String> {
+        if self.taskCancel.is_cancelled() || cancel.is_cancelled() || self.tx.is_closed() {
+            return Err("已取消授权".into());
+        }
+        let (respTx, respRx) = oneshot::channel();
+        {
+            let mut map = self.pendingApprovals.lock();
+            if self.taskCancel.is_cancelled() || cancel.is_cancelled() {
+                return Err("已取消授权".into());
+            }
+            map.insert(toolCallId.to_owned(), respTx);
+        }
+        struct PendingGuard {
+            map: PendingApprovalsMap,
+            key: String,
+        }
+        impl Drop for PendingGuard {
+            fn drop(&mut self) {
+                self.map.lock().remove(&self.key);
+            }
+        }
+        let _guard = PendingGuard {
+            map: Arc::clone(&self.pendingApprovals),
+            key: toolCallId.to_owned(),
+        };
+
+        sendNdjsonEvent(
+            &self.tx,
+            &json!({
+                "type": "approval",
+                "approval": {
+                    "toolCallId": toolCallId,
+                    "request": request,
+                }
+            }),
+        );
+
+        tokio::select! {
+            biased;
+            _ = self.taskCancel.cancelled() => Err("已取消授权".into()),
+            _ = cancel.cancelled() => Err("已取消授权".into()),
+            res = respRx => match res {
+                Ok(val) => Ok(val),
+                Err(_) => Err("已取消授权".into()),
+            },
+        }
+    }
+}
 
 fn buildWorkspaceScienceTools(isLocal: bool) -> Vec<ToolDefinition> {
     let mut tools = Vec::new();
@@ -148,8 +296,15 @@ pub(super) async fn stream(
     let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let authority = requireModelAuthority(control)?.clone();
+    let policy = control.botPolicy()?;
     let relayId = relayIdentityFor(caller);
+    let isOwner = isLocal || relayId.is_some();
     let dataRoot = control.data.clone();
+    let botsRoot = control.bots.clone();
+    let bundleTools = control.bundleTools().map(std::path::Path::to_path_buf);
+    let protectedRoots = control.protectedRoots().to_vec();
+    let settingsStore = control.settings().clone();
+    let scienceState = control.scienceState();
     let memoryStore = control.memory.clone();
     let outbound = control.scienceOutbound()?;
 
@@ -164,7 +319,8 @@ pub(super) async fn stream(
     .map_err(mapScienceError)?;
 
     let cancel = CancellationToken::new();
-    let runUuid = control.scienceRuns.registerChat(&dir, &sessionId, cancel.clone());
+    let (runUuid, pendingApprovals) =
+        control.scienceRuns.registerChat(&dir, &sessionId, cancel.clone());
     let (tx, rx) = mpsc::unbounded_channel();
     let runs = control.scienceRuns.clone();
     let taskCancel = cancel.clone();
@@ -202,7 +358,7 @@ pub(super) async fn stream(
             isLocal,
             relayId.clone(),
         );
-        let bound = match chatClient.bindForRequest(&modelId, None, &taskCancel).await {
+        let bound = Arc::new(match chatClient.bindForRequest(&modelId, None, &taskCancel).await {
             Ok(b) => b,
             Err(err) => {
                 if taskCancel.is_cancelled() || err.code == "CANCELLED" {
@@ -215,7 +371,7 @@ pub(super) async fn stream(
                 }
                 return;
             }
-        };
+        });
 
         let pinnedContext = buildPinnedContext(&dir, &pinnedCore);
         let composedPrompt = if pinnedContext.is_empty() {
@@ -256,12 +412,73 @@ pub(super) async fn stream(
             None
         };
 
+        let toolNames: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
+        let approvalHost = Arc::new(ScienceChatApprovalHost {
+            toolNames,
+            isOwner,
+            dataRoot: dataRoot.clone(),
+            botsRoot,
+            bundleTools,
+            protectedRoots,
+            settings: settingsStore,
+            workspace: dir.clone(),
+            chatClient: chatClient.clone(),
+            bound: bound.clone(),
+        });
+        let profileEntry = if isOwner {
+            ProfileEntry::Bot {
+                channel: BotChannel::Page {
+                    device: if isLocal {
+                        Device::Local
+                    } else {
+                        Device::AccountRelay
+                    },
+                    localClient: isLocal,
+                    bridges: PageBridges {
+                        question: true,
+                        canvas: false,
+                        workbench: false,
+                    },
+                },
+                seat: BotSeat::Solo,
+            }
+        } else {
+            ProfileEntry::Work {
+                device: Device::Paired,
+                localClient: false,
+                child: false,
+                bridges: PageBridges::default(),
+            }
+        };
+        let approval = TurnApproval::new(ApprovalOptions {
+            target: RunTarget {
+                sessionId: sessionId.clone(),
+                runId: runUuid.to_string(),
+            },
+            host: approvalHost,
+            policy,
+            question: isOwner.then(|| {
+                Arc::new(ScienceChatAsker {
+                    tx: tx.clone(),
+                    pendingApprovals: pendingApprovals.clone(),
+                    taskCancel: taskCancel.clone(),
+                }) as Arc<dyn Asker>
+            }),
+            ownerWords: if isOwner {
+                vec![prompt.clone()]
+            } else {
+                Vec::new()
+            },
+            profile: Profile::new(Platform::Desktop, profileEntry, Workbench::Missing, false)
+                .withScience(scienceState),
+        });
+
         let accum = Arc::new(Mutex::new((String::new(), String::new())));
         let mut recordedTools: Vec<Value> = Vec::new();
         let mut finalError: Option<(String, String)> = None;
         let mut completed = false;
 
-        for turnIdx in 0..maxChatToolTurns {
+        'turns: for turnIdx in 0..maxChatToolTurns {
             if taskCancel.is_cancelled() {
                 break;
             }
@@ -350,9 +567,10 @@ pub(super) async fn stream(
 
             for tc in toolCalls {
                 if taskCancel.is_cancelled() {
-                    break;
+                    break 'turns;
                 }
                 let argsVal = Value::Object(tc.args.clone());
+                let uiArgs = redactSecrets(&argsVal);
                 sendNdjsonEvent(
                     &tx,
                     &json!({
@@ -361,26 +579,83 @@ pub(super) async fn stream(
                             "id": tc.id,
                             "name": tc.name,
                             "status": "running",
-                            "args": argsVal,
+                            "args": uiArgs,
                         }
                     }),
                 );
 
-                let execOutcome = if let Err(msg) = validateLocalOwnerScienceTool(isLocal, &tc.name, &argsVal) {
+                let outcome: Result<Value, String> = if let Err(msg) =
+                    validateLocalOwnerScienceTool(isLocal, &tc.name, &argsVal)
+                {
                     Err(msg.to_owned())
                 } else {
-                    executeScienceTool(
-                        ctx,
-                        ToolCatalogMode::ScienceWorkspace,
-                        &tc.name,
-                        &argsVal,
-                        &taskCancel,
-                    )
-                    .await
-                    .map_err(|e| e.message)
+                    let call = ToolCall {
+                        toolCallId: tc.id.clone(),
+                        name: tc.name.clone(),
+                        label: None,
+                        params: argsVal.clone(),
+                        revision: 1,
+                    };
+                    let approvedRes = match approval.review(&call, &taskCancel).await {
+                        Ok(()) => approval.take(&call),
+                        Err(denied) => Err(denied),
+                    };
+                    match approvedRes {
+                        Ok(approved) => {
+                            if let Err(denied) = approved.checkActive() {
+                                let msg = denied.to_string();
+                                let statusStr = if taskCancel.is_cancelled() {
+                                    "interrupted"
+                                } else {
+                                    finalError = Some((msg.clone(), "TOOL_APPROVAL_FAILED".to_owned()));
+                                    "error"
+                                };
+                                let toolEntry = json!({
+                                    "id": tc.id,
+                                    "name": tc.name,
+                                    "status": statusStr,
+                                    "args": uiArgs,
+                                    "result": json!({ "error": msg }),
+                                });
+                                sendNdjsonEvent(&tx, &json!({ "type": "tool", "tool": toolEntry }));
+                                recordedTools.push(toolEntry);
+                                break 'turns;
+                            }
+                            executeScienceTool(
+                                ctx,
+                                ToolCatalogMode::ScienceWorkspace,
+                                &tc.name,
+                                approved.params(),
+                                &taskCancel,
+                            )
+                            .await
+                            .map(|val| redactSecrets(&val))
+                            .map_err(|e| e.message)
+                        }
+                        Err(denied) if denied.isToolError() => Err(denied.to_string()),
+                        Err(denied) => {
+                            let msg = denied.to_string();
+                            let statusStr = if taskCancel.is_cancelled() {
+                                "interrupted"
+                            } else {
+                                finalError = Some((msg.clone(), "TOOL_APPROVAL_FAILED".to_owned()));
+                                "error"
+                            };
+                            let toolEntry = json!({
+                                "id": tc.id,
+                                "name": tc.name,
+                                "status": statusStr,
+                                "args": uiArgs,
+                                "result": json!({ "error": msg }),
+                            });
+                            sendNdjsonEvent(&tx, &json!({ "type": "tool", "tool": toolEntry }));
+                            recordedTools.push(toolEntry);
+                            break 'turns;
+                        }
+                    }
                 };
 
-                let (statusStr, resultVal, isError, resultText) = match execOutcome {
+                let (statusStr, resultVal, isError, resultText) = match outcome {
                     Ok(v) => {
                         let s = serde_json::to_string(&v).unwrap_or_else(|_| v.to_string());
                         ("success", v, false, s)
@@ -398,7 +673,7 @@ pub(super) async fn stream(
                     "id": tc.id,
                     "name": tc.name,
                     "status": statusStr,
-                    "args": argsVal,
+                    "args": uiArgs,
                     "result": resultVal,
                 });
                 sendNdjsonEvent(&tx, &json!({ "type": "tool", "tool": toolEntry }));
@@ -419,6 +694,7 @@ pub(super) async fn stream(
                 completed = !taskCancel.is_cancelled();
             }
         }
+        approval.close();
 
         let cancelled = !completed && (taskCancel.is_cancelled() || finalError.is_none());
         let (finalThinking, finalText) = {
@@ -479,6 +755,51 @@ pub(super) async fn stream(
     });
 
     Ok(Out::Raw(ndjsonResponse(rx, cancel)))
+}
+
+pub(super) async fn answer(
+    control: &Control,
+    caller: &Caller,
+    lease: Option<&str>,
+    input: &Map<String, Value>,
+) -> Result<Value, Fail> {
+    let isLocal = isDesktopLocalOwner(caller);
+    if !isLocal && relayIdentityFor(caller).is_none() {
+        return Err(TurnError::forbidden("仅本机或同账号接力主人可确认工具授权").into());
+    }
+    let rawDir = requireDirectoryField(input, "directory")?;
+    let sessionIdRaw = trimmed(input, "sessionId", 1, 96)?;
+    let sessionId = validateSessionId(sessionIdRaw)?;
+    let toolCallId = trimmed(input, "toolCallId", 1, 128)?;
+    let skipped = input.get("skipped").and_then(Value::as_bool).unwrap_or(false);
+    let answerVal = input.get("answer").cloned().unwrap_or(Value::Null);
+    if !skipped
+        && !answerVal
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+        && !input.get("values").is_some_and(Value::is_object)
+    {
+        return Err(invalidField("answer"));
+    }
+
+    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+    let _ = requireAuthorizedWriteLease(&dir, lease)?;
+
+    let mut payload = json!({
+        "answer": answerVal,
+        "skipped": skipped,
+    });
+    if let Some(values) = input.get("values")
+        && !values.is_null()
+    {
+        payload["values"] = values.clone();
+    }
+
+    control
+        .scienceRuns
+        .answerChatApproval(&dir, &sessionId, toolCallId, payload)
+        .map_err(|msg| TurnError::new(StatusCode::CONFLICT, msg))?;
+    Ok(json!({ "accepted": true }))
 }
 
 pub(super) async fn stop(

@@ -537,6 +537,7 @@ impl Companion {
         }
     }
 
+    #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn setActionHandler(&self, handler: CompanionActionHandler) {
         *self.actionHandler.write() = Some(handler);
     }

@@ -1,26 +1,26 @@
 # `coda-runtime`（`crates/codaRuntime`）
 
-客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host`、`coda-science` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`，对外提供对话回合、科研工作区原生后端、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`、`coda-science`，对外提供对话回合、科研工作区原生后端、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*`、`/api/harness/*` 与 `/api/science/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
 ## 产品特性门控
 
 - 默认 feature 为 `default = ["bot", "work", "harness", "science"]`（供 Coda Bot 桌面全能力使用，保持全部路由与 `packages/contracts/frontendApi.json` 一致）。
-- `bot`：控制 `/api/bot/*`（含 `/api/bot/workbenchResult`、`/api/bot/state`、`/api/bot/list`）与 Bot 定时调度挂载。
+- `bot`：控制 `/api/bot/*`（含 `/api/bot/workbenchResult`、`/api/bot/state`、`/api/bot/list`）、Bot 定时调度挂载，以及内置个人伴侣与社交连接器（`fishPet`、`mailbox`、`qqOfficial`）和 `BackgroundPlugins` 后台协调器。
 - `work = ["dep:coda-work"]`：链接 `coda-work`，控制 `/api/workbench/*`、52 条 `/api/workspace/*`（`src/routes/workspaceCollab/`）、`/api/nodes/*`、`/api/ext/*`、`/api/agents/*`、`/a2a/*`、`/api/workspaces/projects/{list,save}` 及原生内置协作空间工具组 `"workspace"`（`src/builtinTools/workspace.rs`、`src/workspaceCollab/`）。
 - `harness = ["dep:coda-harness"]`：链接 `coda-harness`，控制 `/api/harness/*` 与 `coda_harness::validateCodingDirectory`。
-- `science`：控制 `/api/science/*`（含 4 条签名包管理路由与 36 条科研工作区业务路由）及 Coda for Science 三态门控。
+- `science = ["dep:coda-science"]`：链接 `coda-science`，控制 `/api/science/*`（含 4 条签名包管理路由与 42 条科研工作区业务路由，共 46 条前端登记路由）及 Coda for Science 三态门控（未启用时 `DesktopHost::science()` 固定返回 `ScienceState::Missing`）。
 
 ## 模块分区
 
 | 分区 | 目录 / 文件 | 核心职责 |
 | --- | --- | --- |
 | **宿主组合与路由入口** | `src/desktop/`、`src/mobile/`、`src/dispatch.rs`、`src/routes/`、`src/loopback.rs` | `DesktopHost`、`MobileHost`（Android 单进程宿主与回环网关）、`routesWithRegistry`、`NativeDispatch`（对话流式端点）与 `ControlRoutes`（全部 `/api/*` 业务路由，含 `routes/workbench.rs` 通用模块包管理、`routes/workspaceCollab/` 协作空间业务路由与 `routes/science/` 科研业务路由） |
-| **协作空间与科研集成** | `src/workspaceCollab/`、`src/routes/workspaceCollab/`、`src/science/`、`src/routes/science/` | `WorkspaceHub`（持有唯一 `WorkspaceAdapter`、`CfDeployer` 与 `CfCardRegistry` 预检交互等待通道）及 52 条 `/api/workspace/*` 原生路由（`localClient` 与 `devicePolicy` 守卫、`{ code: 0, data, message }` 信封与 `409` 冲突数据透传）；以及 `coda-science`、`ScienceRunRegistry`、Science 三态门控与 36 条 `/api/science/*` 原生路由 |
+| **协作空间与科研集成** | `src/workspaceCollab/`、`src/routes/workspaceCollab/`、`src/science/`、`src/routes/science/` | `WorkspaceHub`（持有唯一 `WorkspaceAdapter`、`CfDeployer` 与 `CfCardRegistry` 预检交互等待通道）及 52 条 `/api/workspace/*` 原生路由（`localClient` 与 `devicePolicy` 守卫、`{ code: 0, data, message }` 信封与 `409` 冲突数据透传）；以及 `coda-science`、`ScienceRunRegistry`、Science 三态门控与 42 条 `/api/science/*` 科研工作区业务路由 |
 | **对话回合与历史** | `src/turn/`、`src/driver/`、`src/events/`、`src/steering.rs`、`src/profile.rs`、`src/history/`、`src/management/` | Coda / Work / Harness / 临时会话共用的回合驱动、NDJSON 事件流、插话队列、C3 v2 历史树（`LockKind::Owner` 会话占有锁 + 原文件 SHA-256 CAS + 旧会话转换） |
 | **权限审查与页面交互** | `src/policy/`、`src/approval/`、`src/interactions.rs` | 调用 `PolicyWorker` 执行 `reviewToolCall`、签发一次性执行许可 `TurnApproval`、结算主人授权卡/提问卡/模型选择卡与工作台页面桥调用 |
 | **模型、上下文与记忆** | `src/model/`、`src/context/`、`src/memory/` | `ModelAuthority` 逐次复核模型授权并记录 `dailyUsage.json`；请求前消息裁剪投影、Token 估算与压缩；基于 `rusqlite` 的作用域隔离记忆库 `MemoryStore` 与向量混合检索 |
 | **工具注册、原生内置工具与执行器** | `src/tools.rs`、`src/builtinTools/`、`src/registry/`、`src/files/`、`src/shell/`、`src/executors/` | 统一 `ToolCatalog`（供 Coda、Work/Harness/Science 与对外 `/mcp` 共用）、`PageControl`、原生内置工具宿主框架（`BuiltinToolPlugin`、`BuiltinToolRegistry`、`BuiltinToolExecutor` 与启动期对账，共 16 个原生内置工具组：含 R3a 改名迁移后的 `builtinTools::files`（`id = "files"`，`migrateLegacyWorkspaceToolToFiles` 一次性幂等启动迁移）与 `builtinTools::workspace`（`id = "workspace"`，12 小驼峰工具 + MCP 资源 `coda://workspace/ops-kb-skill`）以及其余 14 个原生工具）、进程组/Job 托管终端命令与原生浏览器 CDP、FFmpeg、ASR 及科研工具执行器 `ScienceHostExecutor` |
-| **自定义 v2 插件与后台连接器** | `src/plugins/` | `PluginRuntime`、`PluginServices`、`BackgroundPlugins`（`mailbox`/`qqOfficial`/`fishPet`）、`oxc` 隔离子进程编译器与安装器（`<data>/toolsV2` 专供用户自定义 v2 工具插件；原 `packages/tools/*` 15 个内置工具已按 [`nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入 `src/builtinTools/` 并退役删除） |
+| **自定义 v2 插件与后台连接器** | `src/plugins/` | `PluginRuntime`、`PluginServices`、受 `bot` feature 门控的 `BackgroundPlugins`（`mailbox`/`qqOfficial`/`fishPet`）、`oxc` 隔离子进程编译器与安装器（`<data>/toolsV2` 专供用户自定义 v2 工具插件；原 `packages/tools/*` 15 个内置工具已按 [`nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入 `src/builtinTools/` 并退役删除） |
 | **MCP 与多智能体协作** | `src/mcpClient/`、`src/mcpServer/`、`src/delegation/` | 外部 MCP 客户端 `McpClients`（stdio/HTTP/SSE/DXT）；对外 `McpHost`（`/mcp`、独立回环端口与 `--coda-mcp-stdio`）；`runTeam`、子任务与远端 A2A（凭据仅存系统钥匙串） |
 | **媒体任务与辅助模块** | `src/media/`、`src/docExtract.rs` | `MediaTaskEngine`（`.coda/tasks.json` 单一写者）、二进制参考文档抽取工作进程 |
 

@@ -23,6 +23,7 @@ pub mod mobile;
 pub mod model;
 pub mod policy;
 pub mod profile;
+#[cfg(feature = "science")]
 pub mod science;
 pub mod shell;
 pub mod steering;

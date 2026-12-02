@@ -131,6 +131,7 @@ impl CfDeployer {
     }
 
     pub fn abortSession(&self, sessionId: &str) -> bool {
+        self.purgeExpired();
         let removed = self.sessions.lock().remove(sessionId);
         removed.is_some()
     }

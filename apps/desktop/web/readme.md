@@ -45,7 +45,7 @@
 - **工作区文件统一入口**：组件与工具统一使用 `src/lib/workspaceFiles.ts` 的 `useWorkspaceFiles`，调用方不另封装 Axios、不手拼 `/api/workspaces/files/*`、不另写环境分支（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **目录快照与保存边界**：防抖、保存队列和跨 `await` 的多步操作须在开始时取得目录快照并固定目录实例；错误原样抛出，不吞掉写入失败（见 [AGENTS.md §前端工作区文件](../../../AGENTS.md)）。
 - **工程清单与账号**：清单读写经 `src/lib/projectManifest.ts`，账号状态与联网生产前清单校验经 `src/lib/cloudClient.ts`（见 [AGENTS.md §工程清单与工程位置](../../../AGENTS.md)）。
-- **Coda、Work、Harness 与 Science 切换保活**：Coda（`/coda`）、Work（`/home`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）按路由切换，Coda 页首次进入后隐藏保留，切到 `/coda` 或 `/harness` 时已打开的 `/workspace` 留在后台隐藏保活，切到 `/science` 前先经离开守卫保存并释放后台 `/workspace` 租约（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
+- **Coda、Work、Harness 与 Science 切换保活**：Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）按路由切换，Coda 页首次进入后隐藏保留，切到 `/coda` 或 `/harness` 时已打开的 `/workbench` 留在后台隐藏保活，切到 `/science` 前先经离开守卫保存并释放后台 `/workbench` 租约（见 [AGENTS.md §Bot 本体](../../../AGENTS.md)）。
 
 ## 相关文档
 

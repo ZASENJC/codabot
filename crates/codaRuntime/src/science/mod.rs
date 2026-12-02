@@ -5,7 +5,7 @@ pub mod modelBridge;
 pub mod toolBridge;
 
 use coda_science::roundtable::ActiveRoundtableHandle;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -15,6 +15,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,10 +72,13 @@ impl OcrRunEntry {
     }
 }
 
+pub type PendingApprovalsMap = Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>;
+
 #[derive(Clone)]
 pub struct ChatRunEntry {
     pub runUuid: uuid::Uuid,
     pub cancel: CancellationToken,
+    pub pendingApprovals: PendingApprovalsMap,
 }
 
 #[derive(Clone)]
@@ -149,20 +153,54 @@ impl ScienceRunRegistry {
         dir: &Path,
         sessionId: &str,
         cancel: CancellationToken,
-    ) -> uuid::Uuid {
+    ) -> (uuid::Uuid, PendingApprovalsMap) {
         let key = (canonicalKey(dir), sessionId.to_owned());
         let runUuid = uuid::Uuid::new_v4();
+        let pendingApprovals: PendingApprovalsMap = Arc::new(Mutex::new(HashMap::new()));
         let mut map = self.chatRuns.write();
-        if let Some(prev) = map.insert(key, ChatRunEntry { runUuid, cancel }) {
+        if let Some(prev) = map.insert(
+            key,
+            ChatRunEntry {
+                runUuid,
+                cancel,
+                pendingApprovals: pendingApprovals.clone(),
+            },
+        ) {
             prev.cancel.cancel();
+            prev.pendingApprovals.lock().clear();
         }
-        runUuid
+        (runUuid, pendingApprovals)
+    }
+
+    pub fn answerChatApproval(
+        &self,
+        dir: &Path,
+        sessionId: &str,
+        toolCallId: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), &'static str> {
+        let key = (canonicalKey(dir), sessionId.to_owned());
+        let sender = {
+            let guard = self.chatRuns.read();
+            let Some(entry) = guard.get(&key) else {
+                return Err("当前会话没有进行中的科研研讨");
+            };
+            if entry.cancel.is_cancelled() {
+                return Err("当前研讨已停止或取消");
+            }
+            entry.pendingApprovals.lock().remove(toolCallId)
+        };
+        let Some(tx) = sender else {
+            return Err("授权请求不存在或已超时");
+        };
+        tx.send(payload).map_err(|_| "授权通道已关闭")
     }
 
     pub fn cancelChat(&self, dir: &Path, sessionId: &str) -> bool {
         let key = (canonicalKey(dir), sessionId.to_owned());
         if let Some(prev) = self.chatRuns.write().remove(&key) {
             prev.cancel.cancel();
+            prev.pendingApprovals.lock().clear();
             true
         } else {
             false
@@ -172,8 +210,10 @@ impl ScienceRunRegistry {
     pub fn clearChat(&self, dir: &Path, sessionId: &str, runUuid: uuid::Uuid) {
         let key = (canonicalKey(dir), sessionId.to_owned());
         let mut map = self.chatRuns.write();
-        if map.get(&key).is_some_and(|e| e.runUuid == runUuid) {
-            map.remove(&key);
+        if map.get(&key).is_some_and(|e| e.runUuid == runUuid)
+            && let Some(removed) = map.remove(&key)
+        {
+            removed.pendingApprovals.lock().clear();
         }
     }
 

@@ -526,16 +526,16 @@ fn isLegacyFilesConfigValue(val: &Value) -> bool {
     map.is_empty() || map.contains_key("readOnly")
 }
 
-fn migrateToolConfigInSettings(dataRoot: &Path) {
+fn migrateToolConfigInSettings(dataRoot: &Path) -> bool {
     let settingsPath = dataRoot.join("settings.json");
     let Ok(meta) = fs::symlink_metadata(&settingsPath) else {
-        return;
+        return true;
     };
     if !meta.is_file() {
-        return;
+        return true;
     }
     let Ok(key) = PathKey::resolve(&settingsPath) else {
-        return;
+        return false;
     };
     let scopeId = format!("migrate-settings-{}", Uuid::new_v4().simple());
     let Ok(_guard) = WriteQueue::global().acquireLocal(
@@ -545,40 +545,43 @@ fn migrateToolConfigInSettings(dataRoot: &Path) {
         Some(&scopeId),
         None,
     ) else {
-        return;
+        return false;
     };
     let Ok(scoped) = ScopedFiles::openUnleasedScoped(dataRoot, &scopeId) else {
-        return;
+        return false;
     };
     let Ok(bytes) = scoped.read("settings.json", maxMigrationJsonBytes) else {
-        return;
+        return false;
     };
     let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
-        return;
+        return true;
     };
     let Some(toolConfigs) = root.get_mut("toolConfigs").and_then(Value::as_object_mut) else {
-        return;
+        return true;
     };
     let Some(legacyVal) = toolConfigs.get("workspace").cloned() else {
-        return;
+        return true;
     };
     if toolConfigs.contains_key("files") || !isLegacyFilesConfigValue(&legacyVal) {
-        return;
+        return true;
     }
     toolConfigs.insert("files".into(), legacyVal);
     toolConfigs.remove("workspace");
-    if let Ok(nextBytes) = serde_json::to_vec_pretty(&root) {
-        let _ = scoped.write("settings.json", &nextBytes, WriteMode::Atomic, None);
-    }
+    let Ok(nextBytes) = serde_json::to_vec_pretty(&root) else {
+        return false;
+    };
+    scoped
+        .write("settings.json", &nextBytes, WriteMode::Atomic, None)
+        .is_ok()
 }
 
-fn migrateMarkerPair(dataRoot: &Path, suffix: &str) {
+fn migrateMarkerPair(dataRoot: &Path, suffix: &str) -> bool {
     let toolsDir = dataRoot.join("tools");
     let toolsV2Dir = dataRoot.join("toolsV2");
     if pathExistsOrSymlink(&toolsDir.join(format!("files.{suffix}")))
         || pathExistsOrSymlink(&toolsV2Dir.join(format!("files.{suffix}")))
     {
-        return;
+        return true;
     }
     for dir in [&toolsDir, &toolsV2Dir] {
         let oldPath = dir.join(format!("workspace.{suffix}"));
@@ -589,14 +592,18 @@ fn migrateMarkerPair(dataRoot: &Path, suffix: &str) {
             continue;
         }
         let target = dir.join(format!("files.{suffix}"));
-        if fs::rename(&oldPath, &target).is_err()
-            && let Ok(bytes) = fs::read(&oldPath)
-            && writeAtomicFile(&target, &bytes).is_ok()
-        {
-            let _ = fs::remove_file(&oldPath);
+        if fs::rename(&oldPath, &target).is_ok() {
+            return true;
         }
-        break;
+        let Ok(bytes) = fs::read(&oldPath) else {
+            return false;
+        };
+        if writeAtomicFile(&target, &bytes).is_err() {
+            return false;
+        }
+        return fs::remove_file(&oldPath).is_ok();
     }
+    true
 }
 
 fn replaceWorkspaceInArray(arr: &mut Vec<Value>) -> bool {
@@ -625,16 +632,16 @@ fn replaceWorkspaceInArray(arr: &mut Vec<Value>) -> bool {
     changed
 }
 
-fn migrateBotsJson(botsRoot: &Path) {
+fn migrateBotsJson(botsRoot: &Path) -> bool {
     let botsJsonPath = botsRoot.join("bots.json");
     let Ok(meta) = fs::symlink_metadata(&botsJsonPath) else {
-        return;
+        return true;
     };
     if !meta.is_file() {
-        return;
+        return true;
     }
     let Ok(key) = PathKey::resolve(&botsJsonPath) else {
-        return;
+        return false;
     };
     let scopeId = format!("migrate-bots-{}", Uuid::new_v4().simple());
     let Ok(_guard) = WriteQueue::global().acquireLocal(
@@ -644,19 +651,19 @@ fn migrateBotsJson(botsRoot: &Path) {
         Some(&scopeId),
         None,
     ) else {
-        return;
+        return false;
     };
     let Ok(scoped) = ScopedFiles::openUnleasedScoped(botsRoot, &scopeId) else {
-        return;
+        return false;
     };
     let Ok(bytes) = scoped.read("bots.json", maxMigrationJsonBytes) else {
-        return;
+        return false;
     };
     let Ok(mut root) = serde_json::from_slice::<Value>(&bytes) else {
-        return;
+        return true;
     };
     let Some(botsObj) = root.get_mut("bots").and_then(Value::as_object_mut) else {
-        return;
+        return true;
     };
     let mut changed = false;
     for bot in botsObj.values_mut() {
@@ -676,9 +683,60 @@ fn migrateBotsJson(botsRoot: &Path) {
             changed |= replaceWorkspaceInArray(toolsArr);
         }
     }
-    if changed && let Ok(nextBytes) = serde_json::to_vec_pretty(&root) {
-        let _ = scoped.write("bots.json", &nextBytes, WriteMode::Atomic, None);
+    if !changed {
+        return true;
     }
+    let Ok(nextBytes) = serde_json::to_vec_pretty(&root) else {
+        return false;
+    };
+    scoped
+        .write("bots.json", &nextBytes, WriteMode::Atomic, None)
+        .is_ok()
+}
+
+fn backupCustomLegacyWorkspaceTool(
+    toolsV2Dir: &Path,
+    legacyJs: &Path,
+    bytes: &[u8],
+    sha256: &str,
+) -> bool {
+    let primaryBackup = toolsV2Dir.join("workspace.userBackup.tool.js");
+    if !pathExistsOrSymlink(&primaryBackup) {
+        if fs::rename(legacyJs, &primaryBackup).is_ok() {
+            return true;
+        }
+        if writeAtomicFile(&primaryBackup, bytes).is_ok() {
+            return fs::remove_file(legacyJs).is_ok();
+        }
+        return false;
+    }
+
+    if let Ok(existing) = fs::read(&primaryBackup)
+        && sha256Hex(&existing) == sha256
+    {
+        return fs::remove_file(legacyJs).is_ok();
+    }
+
+    for index in 1..=99 {
+        let numberedBackup = toolsV2Dir.join(format!("workspace.userBackup.{index}.tool.js"));
+        if pathExistsOrSymlink(&numberedBackup) {
+            if let Ok(existing) = fs::read(&numberedBackup)
+                && sha256Hex(&existing) == sha256
+            {
+                return fs::remove_file(legacyJs).is_ok();
+            }
+            continue;
+        }
+        if fs::rename(legacyJs, &numberedBackup).is_ok() {
+            return true;
+        }
+        if writeAtomicFile(&numberedBackup, bytes).is_ok() {
+            return fs::remove_file(legacyJs).is_ok();
+        }
+        return false;
+    }
+
+    false
 }
 
 /// R3a 一次性幂等启动迁移：必须在挂载新 `"workspace"` 协作空间工具之前执行。
@@ -691,69 +749,77 @@ pub fn migrateLegacyWorkspaceToolToFiles(dataRoot: &Path, botsRoot: &Path) {
         return;
     }
 
+    let mut allSucceeded = true;
+
     // 1. 迁移 <dataRoot>/toolData/workspace -> <dataRoot>/toolData/files（仅当符合旧文件工具特征且 files 不存在）。
     let oldToolData = dataRoot.join("toolData").join("workspace");
     let newToolData = dataRoot.join("toolData").join("files");
     if pathExistsOrSymlink(&oldToolData) && !pathExistsOrSymlink(&newToolData) {
         let cfgPath = oldToolData.join("config.json");
-        let shouldMigrate = if let Ok(cfgMeta) = fs::symlink_metadata(&cfgPath)
+        if let Ok(cfgMeta) = fs::symlink_metadata(&cfgPath)
             && cfgMeta.is_file()
-            && let Ok(bytes) = fs::read(&cfgPath)
-            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
         {
-            isLegacyFilesConfigValue(&val)
-        } else {
-            false
-        };
-        if shouldMigrate {
-            let _ = fs::rename(&oldToolData, &newToolData);
+            match fs::read(&cfgPath) {
+                Ok(bytes) => {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                        && isLegacyFilesConfigValue(&val)
+                        && fs::rename(&oldToolData, &newToolData).is_err()
+                    {
+                        allSucceeded = false;
+                    }
+                }
+                Err(_) => {
+                    allSucceeded = false;
+                }
+            }
         }
     }
 
     // 2. 迁移 settings.json 中遗留的 /toolConfigs/workspace（例如 readOnly）至 /toolConfigs/files。
-    migrateToolConfigInSettings(dataRoot);
+    allSucceeded &= migrateToolConfigInSettings(dataRoot);
 
     // 3. 迁移 workspace.disabled / .removed -> files.disabled / .removed。
-    migrateMarkerPair(dataRoot, "disabled");
-    migrateMarkerPair(dataRoot, "removed");
+    allSucceeded &= migrateMarkerPair(dataRoot, "disabled");
+    allSucceeded &= migrateMarkerPair(dataRoot, "removed");
 
     // 4. 清理遗留内置 <dataRoot>/toolsV2/workspace.tool.js（复用 matchesBundledHash 安全检查）。
     let toolsV2Dir = dataRoot.join("toolsV2");
     let legacyJs = toolsV2Dir.join("workspace.tool.js");
     if let Ok(meta) = fs::symlink_metadata(&legacyJs)
         && meta.is_file()
-        && let Ok(bytes) = fs::read(&legacyJs)
-        && bytes.len() <= maxLegacyToolBytes
     {
-        let bundledV2 = readBundledHashes(&toolsV2Dir.join("bundled.json"));
-        let bundledV1 = readBundledHashes(&toolsDir.join("bundled.json"));
-        let sha256 = sha256Hex(&bytes);
-        let matchesOfficial = bundledV2
-            .get("workspace")
-            .is_some_and(|hash| matchesBundledHash(hash, &bytes, &sha256))
-            || bundledV1
-                .get("workspace")
-                .is_some_and(|hash| matchesBundledHash(hash, &bytes, &sha256))
-            || super::isCodaBotToolHeader(&bytes);
-        if matchesOfficial {
-            let _ = fs::remove_file(&legacyJs);
-        } else {
-            let backup = toolsV2Dir.join("workspace.userBackup.tool.js");
-            if !pathExistsOrSymlink(&backup) {
-                if fs::rename(&legacyJs, &backup).is_err()
-                    && writeAtomicFile(&backup, &bytes).is_ok()
-                {
-                    let _ = fs::remove_file(&legacyJs);
+        match fs::read(&legacyJs) {
+            Ok(bytes) if bytes.len() <= maxLegacyToolBytes => {
+                let bundledV2 = readBundledHashes(&toolsV2Dir.join("bundled.json"));
+                let bundledV1 = readBundledHashes(&toolsDir.join("bundled.json"));
+                let sha256 = sha256Hex(&bytes);
+                let matchesOfficial = bundledV2
+                    .get("workspace")
+                    .is_some_and(|hash| matchesBundledHash(hash, &bytes, &sha256))
+                    || bundledV1
+                        .get("workspace")
+                        .is_some_and(|hash| matchesBundledHash(hash, &bytes, &sha256))
+                    || super::isCodaBotToolHeader(&bytes);
+                if matchesOfficial {
+                    if fs::remove_file(&legacyJs).is_err() {
+                        allSucceeded = false;
+                    }
+                } else if !backupCustomLegacyWorkspaceTool(&toolsV2Dir, &legacyJs, &bytes, &sha256) {
+                    allSucceeded = false;
                 }
-            } else {
-                let _ = fs::remove_file(&legacyJs);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                allSucceeded = false;
             }
         }
     }
 
     // 5. 原子更新 <botsRoot>/bots.json 中的 "workspace" -> "files"。
-    migrateBotsJson(botsRoot);
+    allSucceeded &= migrateBotsJson(botsRoot);
 
-    // 6. 原子写入迁移完成标记。
-    let _ = writeAtomicFile(&marker, b"1\n");
+    // 6. 仅当全部关键迁移步骤均无 I/O 失败时写入迁移完成标记。
+    if allSucceeded {
+        let _ = writeAtomicFile(&marker, b"1\n");
+    }
 }

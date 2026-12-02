@@ -1,6 +1,6 @@
 # Coda for Science 立项与架构设计
 
-> 状态：S0 立项定稿（2026-12-02，D8/D9/D13/D14 与 S-D1～S-D7 已拍板）；前端模块包 `@coda/science`、宿主三态加载、Bot `"science"` 折叠工具组/「文献情报员」预设及 `packScience.ts` 签名发布链路已实现并完成前端校验，正与 `crates/codaScience` 后端合入联调与真机验收。
+> 状态（2026-12-02）：S0 立项定稿（D8/D9/D13/D14 与 S-D1～S-D7 已拍板）；S1 前后端合入（`@coda/science` 前端包、`crates/codaScience` 可选原生后端 `science` feature、9 工具含 `scienceOcrWorkflow` 宿主/MCP 统一注册）、单聊与 MCP `TurnApproval`/`reviewToolCall()` 审查闭环（含 `/api/science/chat/answer` 内联授权卡）、`coda-science` 可选链接裁剪、绘图可信解释器与缓存隔离、签名打包链路及 macOS arm64 独立桌面 App 本机共存验证已完成；线上付费多模态 OCR 生成与 Windows/Linux 独立 App 打包验证待执行（三平台独立 App 对外发布归属 S3）。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节。本文档是 **Coda for Science**（产品 ID `science`）立项范围、模块与独立 App 双形态边界、嵌入 Coda Bot 机制、工作区布局、核心模块与分期路线的唯一设计文档。
 
 ---
@@ -36,7 +36,7 @@ Coda for Science 面向**社科/文科研究者**及**重度纯 API 科研用户
 | 维度 | 形态一：作为模块装进 Coda Bot | 形态二：Coda for Science 独立桌面 App |
 | --- | --- | --- |
 | **二进制链接与前端分发** | `coda-science` 随宿主常驻链接；前端 `@coda/science` 不进安装包，在「设置 → 模块」按需下载同版本 Ed25519 签名包（`kind: "science"`） | 构建档仅链接共用核心 + `coda-science`（不链 Work / Harness 后端）；`@coda/science` 前端直接随安装包内置 |
-| **进程、身份与数据目录** | 与 Coda Bot 同进程，共用 SSO 登录态、`settings.json`、系统钥匙串句柄、全局记忆库与插件配置 | 独立进程、独立 Bundle ID（M6 确定）、独立数据目录与独立钥匙串条目；更新清单与签名绑定 App 身份防互相冒用 |
+| **进程、身份与数据目录** | 与 Coda Bot 同进程，共用 SSO 登录态、`settings.json`、系统钥匙串句柄、全局记忆库与插件配置 | 独立进程、独立 Bundle ID（`local.coda.science`）、独立数据目录（`data-science`）与独立钥匙串条目；更新清单与签名绑定 App 身份防互相冒用 |
 | **启动落点与一级入口** | 启动默认进 `Coda`；顶部一级入口按可用性依次显示 `Coda · Work · Harness · Science` | 无一级入口切换栏，启动直接进入 Science「论文工作区选择 / 新建页」（或恢复上次打开的论文工作区） |
 | **周边能力范围** | 享有完整 Coda Bot 本体能力：无工作区对话、多角色卡、`routine` 定时文献早报、QQ/邮箱连接器、手机同账号接力 | **剔除个人伴侣界面**：不含 Coda 闲聊卡牌栏、角色卡、桌宠、QQ/邮箱连接器与聊天定时推送；保留账号、网关/离线供应商、通用工具插件（如 `webSearch`）、对外 MCP 与全部论文工作区能力 |
 | **文献推送形态差异** | 跨课题日常“bio推送 / 顶刊早报”由 Coda Bot 卡片 + `routine` 定时任务（及可选 QQ 转发、手机接力）承接 | 聚焦论文工作区内的「本课题文献雷达」（打开工作区或手动刷新拉取关联新稿）及 Science 首页轻量的「信源订阅收件箱」（只读拉取并一键导入目标论文工作区） |
@@ -98,7 +98,7 @@ flowchart LR
 
 1. **论文工作区入口页（未绑定当前论文工作区时）**：
    - 展示最近打开的论文工作区卡片列表（标题、摘要标签、文献数、图表数、最近活跃时间），提供「新建论文工作区」（选择本地文件夹并初始化目录）与「打开已有工作区」。
-   - 显示本机 Zotero 连接状态（自动探测只读库路径或本机端口）；独立 App 形态下额外提供折叠的「信源订阅收件箱」侧栏。
+   - 显示本机 Zotero 连接状态（自动探测只读库路径或本机端口）；工作区入口页的轻量「信源订阅收件箱」侧栏抽屉在 Coda Bot 模块形态与独立 App 形态下均提供。
 2. **论文工作区主界面（三栏响应式布局，左右栏均可收起进入沉浸式对话）**：
    - **左栏（文献与知识脉络）**：
      - 顶部切换当前论文工作区，下方分 `文献库 (literature/)`、`知识卡片 (knowledge/)`、`文稿 (manuscript/)` 三个分组树。
@@ -146,7 +146,8 @@ flowchart LR
         preview.png               # 界面快速预览位图
   manuscript/                     # 论文正文草稿目录（Markdown，S2 扩展 LaTeX）
   .coda/
-    sessions/                     # 本论文工作区的 C3 v2 对话与圆桌历史 JSONL
+    sessions/
+      sci-<sessionId>.json        # 经 WriteQueue 与 Leases::assertWrite 原子落盘单模型与异构多模型圆桌混合历史
     science/
       index.db                    # rusqlite 派生索引库（删除后可从 literature/ 与 knowledge/ 完整重建）
 ```
@@ -182,7 +183,7 @@ flowchart LR
 
 #### 网关多模态模型分页 OCR 转译管线
 
-1. **隔离栅格化**：复用 `codaRuntime::docExtract` 同款受监督隔离子进程（内存硬上限 + 超时强杀），将待入库 PDF 按页渲染为最长边不超过 `2048px` 的 PNG 图像（兼顾公式清晰度与视觉 Token 开销），同时提取 PDF 内嵌书签大纲。
+1. **系统 OCR 探测与受监管 PDF 栅格化**：通过 `coda_core::systemOcr` 探测调用 macOS 系统级 Vision 实况文本 + PDFKit 辅助程序，并在 `coda_core::supervisor::processGroup` 受监督进程组（带超时强杀与输出截断）中调用受监管外部 PDF 栅格化工具（`pdftoppm`、`mutool` 或 macOS `PDFKit`）将待入库 PDF 按页渲染为最长边不超过 `2048px` 的 PNG 图像；跨平台内置栅格化内存硬上限作为后续演进项。
 2. **并发视觉转写**：经宿主 `ModelAuthority` 核验模型授权并预检积分/配额后，以受控并发度（如 2–4 页并发，支持中途取消与断点续跑）调用用户选定的网关多模态模型（`/v1`）或离线自定义视觉模型，使用固定学术转写系统提示词：保留标题层级、行内与独立公式（`$...$` / `$$...$$`）、Markdown 表格及图表题注，每页头部写入 `<!-- page: N -->`。
 3. **原子汇总与建索引**：全部页面完成后原子写入 `literature/<paperSlug>/fulltext.md`，更新 `meta.json` 状态为 `ready`，并增量刷新 `index.db` 分块索引。消耗模型额度的全文转译在首次触发前必须经 `reviewToolCall()` 确认或显示预计页数。
 
@@ -205,7 +206,7 @@ flowchart LR
 
 ### 5.3 科研绘图版本留痕（零 IDE 化可复现账本）
 
-1. **受审执行**：Agent 根据工作区数据文件生成绘图脚本（如 Python `matplotlib`/`seaborn` 或 R `ggplot2`）后，调用 `runScienceFigure` 工具。该工具等同代码执行风险级别，必须先通过 `reviewToolCall()` 审查，并在宿主受监督进程组 / Windows Job Object 中隔离运行（带超时与输出截断保护）。
+1. **受审执行与环境隔离**：Agent 根据工作区数据文件生成绘图脚本（如 Python `matplotlib`/`seaborn` 或 R `ggplot2`）后，调用 `runScienceFigure` 工具。该工具等同代码执行风险级别，必须先通过 `reviewToolCall()` 审查；执行时仅从过滤掉工作区内部路径后的系统 `PATH` 解析 Python / Rscript（严禁执行工作区内 `.venv` 等不可信二进制或 `uv run`），Python 启用 `PYTHONSAFEPATH=1`、R 强制携带 `--no-init-file`/`--no-site-file` 禁用 `.Rprofile` 启动自动执行，临时目录与缓存（`TMPDIR`/`MPLCONFIGDIR`/`XDG_CACHE_HOME`/`PYTHONPYCACHEPREFIX`）全部隔离至独立 `TempDir` 且保留用户级包库加载，并在宿主受监督进程组 / Windows Job Object 中运行（带超时与输出截断保护）。
 2. **四位一体快照落盘**：每次成功产出图像后，分配递增版本号 `v001`、`v002`…：
    - **数据锁定**：计算所有声明输入数据文件的 SHA-256 与字节大小（≤ `5 MiB` 的清洗后表格可选复制快照，大体积原始数据只记录工作区内相对路径与 SHA-256；前端打开图表时实时复核原文件哈希，不一致时显式标黄提示「源数据自该版本生成后已发生变更」）。
    - **源码只读归档**：将当次执行的脚本原样锁入 `figures/<figId>/vNNN/`。
@@ -239,8 +240,9 @@ flowchart LR
 | `zoteroLibrary` | 只读列出本机 Zotero 分类、搜索本地题录与关联 PDF 状态 | 可用（`!= Missing`） | 常驻可用 | 可用 | 本机外部应用数据读取（自动/完全访问放行，每次询问弹卡，受限设备禁用） |
 | `listScienceProjects` | 列出本机可访问的论文独立工作区摘要 | 可用（`!= Missing`） | — | 可用 | 只读工作区列表（同 `listProjects`） |
 | `createScienceProject` | 在指定本地路径初始化标准论文工作区目录与 `.coda.json` | 可用（`!= Missing`） | — | 可用 | 新建本地工程目录（改工作区外路径，需主人明确意图或授权） |
-| `scienceKnowledge` | 在目标论文工作区内执行：`search`（混合检索文献与笔记）、`read`（按页/锚点精读）、`saveCard`（沉淀结论卡）、`importPaper`（下载 OA / 同步 Zotero PDF 并执行网关多模态 OCR 入库） | 可用（显式传 `directory`） | 常驻可用（固定当前工作区） | 可用 | `search`/`read` 只读；`saveCard` 为写工作区；`importPaper` 触发多模态模型计费，归入 `costTools` 预算与授权规则 |
+| `scienceKnowledge` | 在目标论文工作区内执行：`search`（混合检索文献与笔记）、`read`（按页/锚点精读）、`saveCard`（沉淀结论卡）、`importPaper`（下载 OA / 同步 Zotero PDF 并执行网关多模态 OCR 入库） | 可用（显式传 `directory`） | 常驻可用（固定当前工作区） | 可用 | `search`/`read` 只读；`saveCard` 为写工作区；`importPaper` 在 `ocrMode !== "none"` 时可能触发多模态模型计费，归入消耗模型额度与授权规则 |
 | `runScienceFigure` | 执行工作区绘图脚本并写入 `figures/<figId>/` 四元组留痕版本，或回滚激活版本 | —（仅在论文工作区内使用） | 常驻可用 | 可用 | 等同本机脚本执行（严格走进程审查与授权卡，受限设备硬性禁用） |
+| `scienceOcrWorkflow` | 执行或查看可编排三阶段系统 OCR / 多模态标黄标红校对 / 三审三校工作流（`status` / `list` / `read` / `run` / `export`） | 可用（`!= Missing`） | 常驻可用 | 可用 | `status`/`list`/`read` 只读；`run` 启用视觉审校或三审三校时按消耗模型额度审查，纯系统 OCR 与 `export` 按写工作区规则审查 |
 | `openInScience` | 在对话流展示跳转卡片并让前端切入 `/science` 打开目标论文工作区 | 可用（仅 `Enabled` 且有页面时） | — | 对应 `openScienceProject` | 界面导航操作（仅对本机/同账号接力主人开放） |
 
 ---
@@ -261,7 +263,7 @@ flowchart LR
 | 阶段 | 核心交付范围 | 前置依赖与衔接点 | 验收标准 |
 | --- | --- | --- | --- |
 | **S0** | 立项设计定稿（本文档），明确双形态边界、Coda Bot 嵌入机制、信源方案与 MVP 范围 | — | 本文档与 [`productFamily.md`](./productFamily.md) 同步完成（2026-12-02 已完成） |
-| **S1a（底座与骨架）** | ① 完成 §5.4 `webSearch` 参数与配置升级；② 在 `@coda/contracts` 扩展 `scienceHostVersion = 1` 与 `scienceReleasePayload`，打通 `apps/desktop/web` 三态门控加载、`/science` 路由、`modules.vue` 管理与 `packScience.ts` / `publishRelease.ts` 通用签名包构建；③ 建立 `crates/codaScience` 与 `packages/science` 骨架，接入论文工作区入口页与目录初始化 | 衔接 M1（产品模块注册表与一级入口）与 M2（通用模块签名包管理）；开发态可先用源码直连联调 | 前端宿主契约、三态路由、`@coda/bot` 折叠组、`packScience.ts` 与 `crates/codaScience` 全仓合入并通过静态构建与签名校验（2026-12-02 已完成） |
-| **S1b（首期 MVP 闭环）** | ① 四大公开信源（`arXiv / bioRxiv / PubMed / OpenAlex`，含 `arXiv` OpenAlex 镜像与 `PubMed` Europe PMC 抗限流回退）检索与增量订阅工具，打通 Coda Bot `routine` 每日文献推送与「文献情报员」预设（`botPresetIds` 仅在 Science `Enabled` 时可见）；② Zotero 只读联动 + 网关多模态模型 PDF 分页 OCR 转 Markdown 入库 + `index.db` 混合检索；③ 异构多模型圆桌（含中途 `@` 打断插话）与结论一键转存 `knowledge/`；④ `runScienceFigure` 绘图版本留痕与只读 `diff` 回滚抽屉及顶栏「在 Harness 中打开」交接 | S1a 完成；宿主共用前置第 2（输入框与选模面板已透明展示生效思考档位）、3 项就绪 | 完整跑通四大公开信源与去重游标、并发写锁下 Zotero 快照同步与双语 FTS5 检索、多模型圆桌三阶段流转落盘、`runScienceFigure` `v001→v003` 版本留痕与篡改检测，以及浏览器三栏阅读对照与 Harness 交接实测（2026-12-02 已完成） |
+| **S1a（底座与骨架）** | ① 完成 §5.4 `webSearch` 参数与配置升级；② 在 `@coda/contracts` 扩展 `scienceHostVersion = 1` 与 `scienceReleasePayload`，打通 `apps/desktop/web` 三态门控加载、`/science` 路由、`modules.vue` 管理与 `packScience.ts` / `publishRelease.ts` 通用签名包构建；③ 建立 `crates/codaScience` 与 `packages/science` 骨架，接入论文工作区入口页与目录初始化 | 衔接 M1（产品模块注册表与一级入口）与 M2（通用模块签名包管理）；开发态可先用源码直连联调 | 前端宿主契约、三态路由、`@coda/bot` 折叠组、`packScience.ts` 与 `crates/codaScience` 全仓合入、`coda-science` 可选链接裁剪与静态构建签名校验通过（2026-12-02 已完成） |
+| **S1b（首期 MVP 闭环）** | ① 四大公开信源（`arXiv / bioRxiv / PubMed / OpenAlex`，含 `arXiv` OpenAlex 镜像与 `PubMed` Europe PMC 抗限流回退）检索与增量订阅工具，打通 Coda Bot `routine` 每日文献推送与「文献情报员」预设（`botPresetIds` 仅在 Science `Enabled` 时可见）；② Zotero 只读联动 + 系统 OCR / 网关多模态模型 PDF 分页转 Markdown 入库 + `index.db` 混合检索 + `scienceOcrWorkflow` 三阶段工作流；③ 异构多模型圆桌（含中途 `@` 打断插话）与结论一键转存 `knowledge/`；④ `runScienceFigure` 可信解释器隔离执行、版本留痕与只读 `diff` 回滚抽屉及顶栏「在 Harness 中打开」交接 | S1a 完成；宿主共用前置第 2（输入框与选模面板已透明展示生效思考档位）、3 项就绪 | 9 工具（含 `scienceOcrWorkflow`）宿主/MCP 统一注册与 `TurnApproval`/`reviewToolCall()` 审查闭环（含 `/api/science/chat/answer` 内联授权卡）、绘图可信解释器与缓存隔离、浏览器三栏阅读对照与 Harness 交接以及 macOS arm64 独立 App 本机共存验证已完成；**线上付费多模态 OCR 与真实付费模型圆桌生成待执行** |
 | **S2（深度写作与知识流）** | 通用期刊 RSS 订阅源、论文/专著双语对照翻译管理、引文网络可视化滚雪球视图、Obsidian 外部笔记目录双向联动、LaTeX 写作与本机受控编译预览、Git 论文版本快照、可视化研究流程（评估复用 Work 画布并生成阶段简报） | S1b 完成 | LaTeX 编译与跨目录笔记联动均遵守 `Leases` 与受监督子进程约束；课题组外部通知（如飞书 CLI）涉及多人协作时按 `productFamily.md` §4.3 单独评估，不突破本地工程边界 |
-| **S3（发表闭环与独立 App）** | 成文多模型模拟同行评审（AI 审稿人报告）、投稿状态追踪（复用高速浏览器自动化）；按 M6 构建档打包发布独立的 **Coda for Science** 桌面安装包 | S1b 与 M6（跨进程工程文件锁、按 App 绑定更新签名）完成，且首次发布前经用户确认 | 三个桌面平台独立 App 启动、登录、更新与同机 Coda Bot 跨进程工程占用接管验收通过 |
+| **S3（发表闭环与独立 App）** | 成文多模型模拟同行评审（AI 审稿人报告）、投稿状态追踪（复用高速浏览器自动化）；按 M6 构建档打包发布独立的 **Coda for Science** 桌面安装包 | S1b 与 M6（跨进程工程文件锁、按 App 绑定更新签名）完成，且首次发布前经用户确认 | Windows/Linux 独立 App 打包验证与三个桌面平台独立 App 启动、登录、更新及同机 Coda Bot 跨进程工程占用接管验收通过（macOS arm64 本机共存已验证，Windows/Linux 独立安装包编译验收待执行） |

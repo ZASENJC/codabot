@@ -12,6 +12,7 @@ pub(crate) mod canvas;
 mod catalog;
 mod common;
 mod companion;
+#[cfg(feature = "bot")]
 pub(crate) mod mailbox;
 mod media;
 mod native;

@@ -162,21 +162,57 @@
               </div>
             </div>
 
-            <!-- 工具调用状态行 -->
+            <!-- 工具调用状态行与内联授权卡片 -->
             <div v-if="msg.tools?.length" class="toolCallsList">
-              <details v-for="tool in msg.tools" :key="tool.id" class="toolStatusRow" :data-status="tool.status">
-                <summary class="toolSummary">
-                  <icon-loader-2 v-if="tool.status === 'running'" :size="13" class="spin" aria-hidden="true" />
-                  <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
-                  <icon-tool v-else :size="13" aria-hidden="true" />
-                  <span class="toolName">{{ tool.name }}</span>
-                  <span class="toolState">{{ toolStateLabel(tool.status) }}</span>
-                </summary>
-                <div class="toolDetailBox">
-                  <pre v-if="tool.args !== undefined" class="toolPre">{{ formatToolPayload(tool.args) }}</pre>
-                  <pre v-if="tool.result !== undefined" class="toolPre">{{ formatToolPayload(tool.result) }}</pre>
+              <div v-for="tool in msg.tools" :key="tool.id" class="toolRowGroup">
+                <details class="toolStatusRow" :data-status="tool.status">
+                  <summary class="toolSummary">
+                    <icon-loader-2 v-if="tool.status === 'running'" :size="13" class="spin" aria-hidden="true" />
+                    <icon-shield-check v-else-if="tool.status === 'awaitingApproval'" :size="13" class="approvalIcon" aria-hidden="true" />
+                    <icon-alert-circle v-else-if="tool.status === 'error'" :size="13" class="errIcon" aria-hidden="true" />
+                    <icon-tool v-else :size="13" aria-hidden="true" />
+                    <span class="toolName">{{ tool.name }}</span>
+                    <span class="toolState">{{ toolStateLabel(tool.status) }}</span>
+                  </summary>
+                  <div class="toolDetailBox">
+                    <pre v-if="tool.args !== undefined" class="toolPre">{{ formatToolPayload(tool.args) }}</pre>
+                    <pre v-if="tool.result !== undefined" class="toolPre">{{ formatToolPayload(tool.result) }}</pre>
+                  </div>
+                </details>
+
+                <div
+                  v-if="tool.status === 'awaitingApproval' && tool.approval"
+                  class="toolApprovalCard"
+                  role="group"
+                  :aria-label="tool.approval.request.header || tool.approval.request.title || '需要你授权'"
+                  @keydown.stop
+                  @keyup.stop>
+                  <div class="approvalHeader">
+                    <icon-shield-check class="approvalShield" :size="15" aria-hidden="true" />
+                    <div class="approvalBody">
+                      <div v-if="tool.approval.request.header || tool.approval.request.title" class="approvalTitle">
+                        {{ tool.approval.request.header || tool.approval.request.title }}
+                      </div>
+                      <div class="approvalQuestion">
+                        {{ tool.approval.request.question || "该操作需要你的授权，是否允许执行？" }}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="approvalActions">
+                    <actionButton
+                      v-for="choice in approvalOptions(tool.approval.request)"
+                      :key="choice"
+                      :variant="choice === '允许' ? 'ink' : 'secondary'"
+                      size="compact"
+                      compactTouch
+                      :loading="tool.approval.submitting === choice"
+                      :disabled="Boolean(tool.approval.submitting)"
+                      @click="submitToolApproval(tool, choice)">
+                      {{ choice }}
+                    </actionButton>
+                  </div>
                 </div>
-              </details>
+              </div>
             </div>
 
             <div v-if="msg.content" class="assistantBody">
@@ -261,6 +297,7 @@ import {
   IconMessagePlus,
   IconMessages,
   IconPin,
+  IconShieldCheck,
   IconTerminal2,
   IconTool,
 } from "@tabler/icons-vue";
@@ -268,6 +305,7 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import {
+  answerScienceChatApproval,
   isAbortError,
   scienceApi,
   scienceErrorMessage,
@@ -277,6 +315,7 @@ import {
   type RoundtableSeatMeta,
   type RoundtableSeatState,
   type RoundtableTurnData,
+  type ScienceChatApprovalRequest,
   type ScienceChatMessage,
   type ScienceMarkdownItem,
   type ScienceSessionSummary,
@@ -504,12 +543,14 @@ async function loadSessionHistory(sessionId: string) {
 
 async function selectSession(sessionId: string) {
   if (streaming.value || !sessionId || sessionId === activeSessionId.value) return;
+  clearPendingApprovals();
   activeSessionId.value = sessionId;
   await loadSessionHistory(sessionId);
 }
 
 async function createNewSession() {
   if (streaming.value) return;
+  clearPendingApprovals();
   try {
     const created = await scienceApi.createSession({ directory: props.directory });
     sessions.value = [created, ...sessions.value];
@@ -595,9 +636,32 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
       } else if (event.type === "tool") {
         assistantMsg.tools ??= [];
         const existing = assistantMsg.tools.find(t => t.id === event.tool.id);
-        if (existing) Object.assign(existing, event.tool);
-        else assistantMsg.tools.push(event.tool);
+        if (existing) {
+          Object.assign(existing, event.tool);
+          if (event.tool.status !== "awaitingApproval") existing.approval = undefined;
+        } else {
+          assistantMsg.tools.push(event.tool);
+        }
         if (event.tool.status === "success") emit("treeRefresh");
+      } else if (event.type === "approval") {
+        assistantMsg.tools ??= [];
+        const existing = assistantMsg.tools.find(t => t.id === event.approval.toolCallId);
+        const approvalState = {
+          toolCallId: event.approval.toolCallId,
+          request: event.approval.request,
+        };
+        if (existing) {
+          existing.status = "awaitingApproval";
+          existing.approval = approvalState;
+        } else {
+          assistantMsg.tools.push({
+            id: event.approval.toolCallId,
+            name: "tool",
+            status: "awaitingApproval",
+            approval: approvalState,
+          });
+        }
+        scrollToBottom();
       } else if (event.type === "done") {
         if (event.entryId) assistantMsg.entryId = event.entryId;
         if (event.cancelled) assistantMsg.cancelled = true;
@@ -610,6 +674,7 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
       assistantMsg.error = scienceErrorMessage(error, "对话生成失败");
     }
   } finally {
+    clearPendingApprovals(assistantMsg.cancelled ? "interrupted" : "error");
     assistantMsg.streaming = false;
     assistantMsg.thinkingCollapsed = true;
     streaming.value = false;
@@ -881,7 +946,50 @@ async function handleFollowUp(payload: { prompt: string; targetSeatId: string; t
   }
 }
 
+function clearPendingApprovals(fallbackStatus: "interrupted" | "error" = "interrupted") {
+  for (const msg of messages.value) {
+    if (!msg.tools?.length) continue;
+    for (const tool of msg.tools) {
+      if (tool.approval || tool.status === "awaitingApproval") {
+        tool.approval = undefined;
+        if (tool.status === "awaitingApproval") {
+          tool.status = fallbackStatus;
+        }
+      }
+    }
+  }
+}
+
+function approvalOptions(request: ScienceChatApprovalRequest): string[] {
+  return request.options?.length ? request.options : ["允许", "本轮都允许", "拒绝"];
+}
+
+async function submitToolApproval(tool: ScienceToolCall, choice: string) {
+  const approval = tool.approval;
+  if (!approval || approval.submitting || !activeSessionId.value) return;
+  approval.submitting = choice;
+  try {
+    await answerScienceChatApproval({
+      directory: props.directory,
+      sessionId: activeSessionId.value,
+      toolCallId: approval.toolCallId,
+      answer: choice,
+    });
+    if (tool.approval?.toolCallId === approval.toolCallId) {
+      tool.approval = undefined;
+      tool.status = choice === "拒绝" ? "error" : "running";
+    }
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "提交工具授权失败"));
+    if (tool.approval?.toolCallId === approval.toolCallId) {
+      tool.approval = undefined;
+      tool.status = "error";
+    }
+  }
+}
+
 function stopActiveStream() {
+  clearPendingApprovals();
   if (!streaming.value) return;
   const kind = activeStreamKind.value;
   streamController?.abort();
@@ -952,6 +1060,7 @@ async function copyContent(text: string) {
 
 function toolStateLabel(status: ScienceToolCall["status"]): string {
   if (status === "running") return "运行中";
+  if (status === "awaitingApproval") return "等待授权";
   if (status === "success") return "已完成";
   if (status === "interrupted") return "已中断";
   return "失败";
@@ -1270,7 +1379,13 @@ defineExpose({
         .toolCallsList {
           display: flex;
           flex-direction: column;
-          gap: var(--uiSpace4);
+          gap: var(--uiSpace6);
+
+          .toolRowGroup {
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace6);
+          }
 
           .toolStatusRow {
             padding: var(--uiSpace4) var(--uiSpace8);
@@ -1287,6 +1402,7 @@ defineExpose({
 
               .toolName { font-weight: 600; color: var(--uiTextPrimary); }
               .toolState { margin-left: auto; font-size: var(--uiFontCaption); }
+              .approvalIcon { color: var(--uiBrandText); }
               .errIcon { color: var(--uiDangerIcon); }
             }
 
@@ -1308,6 +1424,54 @@ defineExpose({
                 white-space: pre-wrap;
                 overflow-wrap: anywhere;
               }
+            }
+          }
+
+          .toolApprovalCard {
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace8);
+            padding: var(--uiSpace10) var(--uiSpace12);
+            border-radius: var(--uiRadiusMd);
+            background: var(--uiFillSubtle);
+            box-shadow: var(--uiSurfaceRim);
+
+            .approvalHeader {
+              display: flex;
+              align-items: flex-start;
+              gap: var(--uiSpace8);
+              color: var(--uiTextPrimary);
+              font-size: var(--uiFontBodySm);
+              line-height: var(--uiLineBodySm);
+
+              .approvalShield {
+                flex-shrink: 0;
+                margin-top: 2px;
+                color: var(--uiBrandText);
+              }
+
+              .approvalBody {
+                display: flex;
+                flex-direction: column;
+                gap: var(--uiSpace2);
+                min-width: 0;
+
+                .approvalTitle {
+                  font-size: var(--uiFontCaption);
+                  font-weight: 600;
+                  color: var(--uiTextSecondary);
+                }
+
+                .approvalQuestion {
+                  overflow-wrap: anywhere;
+                }
+              }
+            }
+
+            .approvalActions {
+              display: flex;
+              flex-wrap: wrap;
+              gap: var(--uiSpace8);
             }
           }
         }

@@ -78,6 +78,7 @@ pub(crate) struct CatalogInput {
     pub pageControl: Option<Arc<PageControl>>,
     pub resolveDirectory: Option<ResolveDirectory>,
     pub checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
+    #[cfg_attr(not(feature = "science"), allow(dead_code))]
     pub checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
     pub pinnedWorkPage: Option<(String, uuid::Uuid)>,
     pub accountScope: Option<String>,
@@ -499,7 +500,9 @@ async fn assemble(
             .checkWorkbench
             .clone()
             .unwrap_or_else(|| Arc::new(move || Ok(wb)));
+        #[cfg(feature = "science")]
         let sci = input.profile.science();
+        #[cfg(feature = "science")]
         let checkScience = input
             .checkScience
             .clone()
@@ -515,6 +518,7 @@ async fn assemble(
                 &mut executors,
                 &mut metadata,
             )?;
+            #[cfg(feature = "science")]
             if sci != ScienceState::Missing
                 && let Some(resolveDirectory) = input.resolveDirectory.clone()
             {

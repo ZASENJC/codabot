@@ -22,7 +22,7 @@ use super::{
 use crate::{
     dispatch::RequestSource,
     plugins::{
-        BackgroundPlugins, OwnerApproval, PluginRuntime, TrustedContext,
+        OwnerApproval, PluginRuntime, TrustedContext,
         installer::{
             self, InstallToolOutcome, containsRedactedPlaceholder, isBuiltinTool, maxArtifactBytes,
         },
@@ -30,11 +30,13 @@ use crate::{
     },
     routes::{
         Caller, Control, Fail, Out,
-        files::{self, fsPath::fail},
+        files::fsPath::fail,
         invalidField, strictObject, text, trimmed,
     },
     turn::TurnError,
 };
+#[cfg(feature = "bot")]
+use crate::plugins::BackgroundPlugins;
 use axum::{
     body::Body,
     http::{HeaderValue, StatusCode, header},
@@ -649,6 +651,7 @@ pub(super) async fn handleAction(
 
     // N2-B2：三个后台插件的管理动作只交给原生后台实例（单一 owner）。放在来源限权与邮箱参数校验之后、
     // 通用的停用检查与 fishPet 自动启用之前：后台实例自己处理这两项，且不能落到无账号作用域的 `runtime.manage`。
+    #[cfg(feature = "bot")]
     if let Some(bg) = backgroundPlugin(control, &name) {
         let result = bg.manage(&name, action, actionInput).await.map_err(hostFail)?;
         return Ok(actionOut(result, forceNoStore));
@@ -750,6 +753,7 @@ fn actionOut(result: Value, forceNoStore: bool) -> Out {
 }
 
 /// N2-B2 原生后台实例托管的插件：开关打开时管理、保存与启停都交给 `BackgroundPlugins`，保证单一 owner。
+#[cfg(feature = "bot")]
 fn backgroundPlugin<'a>(control: &'a Control, name: &str) -> Option<&'a Arc<BackgroundPlugins>> {
     if matches!(name, "mailbox" | "qqOfficial" | "fishPet") {
         control.backgroundPlugins()
@@ -758,6 +762,7 @@ fn backgroundPlugin<'a>(control: &'a Control, name: &str) -> Option<&'a Arc<Back
     }
 }
 
+#[cfg(feature = "bot")]
 fn hostFail(err: coda_contracts::HostFailure) -> Fail {
     let status = u16::try_from(err.status)
         .ok()
@@ -769,16 +774,19 @@ fn hostFail(err: coda_contracts::HostFailure) -> Fail {
     } else {
         err.message
     };
-    files::fsPath::coded(status, message, err.code.as_str())
+    crate::routes::files::fsPath::coded(status, message, err.code.as_str())
 }
 
 /// 覆盖安装三个后台插件后撤销旧后台实例（与 Bun `utils/plugins/install.ts` 一致），下次启用或应用配置时按新代码重建。
 async fn unloadBackgroundAfterInstall(control: &Control, outcome: &InstallToolOutcome) -> Result<(), Fail> {
+    #[cfg(feature = "bot")]
     if let Some(bg) = backgroundPlugin(control, &outcome.name) {
         bg.manage(&outcome.name, "unload", Map::new())
             .await
             .map_err(hostFail)?;
     }
+    #[cfg(not(feature = "bot"))]
+    let _ = (control, outcome);
     Ok(())
 }
 
@@ -809,6 +817,7 @@ fn storeToolConfig(control: &Control, name: &str, validated: &Map<String, Value>
 
 /// 与 Bun `routes/tools/save.ts` 的原生分支同一流程：QQ 新密钥先经后台实例存入钥匙串（失败即报错、不保存），
 /// `settings.json` 只保存空密钥，最后由后台实例应用新配置。
+#[cfg(feature = "bot")]
 async fn saveBackground(
     control: &Control,
     bg: &Arc<BackgroundPlugins>,
@@ -1055,6 +1064,7 @@ pub(super) async fn handleSave(
 
     let _toolLock = installer::lockTool(&name).await;
 
+    #[cfg(feature = "bot")]
     if name != "mailbox"
         && let Some(bg) = backgroundPlugin(control, &name)
     {
@@ -1223,6 +1233,7 @@ pub(super) async fn handleSetEnabled(
     .await
     .map_err(mapInstallerError)?;
     // N2-B2：后台实例按新状态启动或撤销；失败照实报给页面（磁盘上的停用标记已写好）。
+    #[cfg(feature = "bot")]
     if let Some(bg) = backgroundPlugin(control, &name) {
         let action = if *enabled { "applyConfig" } else { "unload" };
         bg.manage(&name, action, Map::new()).await.map_err(hostFail)?;
@@ -1253,6 +1264,7 @@ pub(super) async fn handleUninstall(
     .await
     .map_err(mapInstallerError)?;
 
+    #[cfg(feature = "bot")]
     if let Some(bg) = backgroundPlugin(control, &name) {
         bg.manage(&name, "unload", Map::new()).await.map_err(hostFail)?;
     }

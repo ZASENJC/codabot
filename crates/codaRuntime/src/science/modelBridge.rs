@@ -584,6 +584,43 @@ impl AuthorityScienceChatClient {
         }
         Ok(reply)
     }
+
+    pub(crate) async fn completeIntentText(
+        &self,
+        bound: &BoundModel,
+        systemPrompt: &str,
+        prompt: &str,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<String> {
+        use RunOptionsThinkingLevel::{High, Low, Max, Medium, Minimal, Ultra, Xhigh};
+        let desc = bound.description();
+        let thinking = [Minimal, Low, Medium, High, Xhigh, Max, Ultra]
+            .into_iter()
+            .find(|level| desc.reasoningLevels.contains(level));
+        let reqId = Uuid::new_v4().to_string();
+        let request = ModelRequest {
+            purpose: RequestPurpose::Generation,
+            session_id: reqId.clone(),
+            run_id: Some(reqId),
+            model: bound.selectedModel(),
+            settings: ModelSettings {
+                thinking_level: thinking.map(|level| level.to_string()),
+                context_window: None,
+                max_output_tokens: Some(200),
+            },
+            system_prompt: systemPrompt.to_owned(),
+            messages: vec![Message::User {
+                content: vec![Content::Text {
+                    text: prompt.to_owned(),
+                }],
+            }],
+            tools: vec![],
+        };
+        bound.preflight(&request)?;
+        let reply = bound.complete(&request, &|_| Ok(()), cancel.clone()).await?;
+        let (text, _) = extractReplyTextAndThinking(&reply);
+        Ok(text)
+    }
 }
 
 impl ScienceChatClient for AuthorityScienceChatClient {

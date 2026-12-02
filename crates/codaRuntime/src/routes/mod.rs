@@ -219,6 +219,8 @@ pub struct Control {
     scienceRuns: Arc<crate::science::ScienceRunRegistry>,
     #[cfg(feature = "science")]
     scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
+    #[cfg(feature = "science")]
+    botPolicy: parking_lot::Mutex<Option<Arc<crate::policy::BotPolicy>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -234,6 +236,7 @@ pub struct Control {
     browser: std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>,
     pluginAdmin: std::sync::OnceLock<PluginAdminConfig>,
     convertingHistories: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "bot")]
     backgroundPlugins: std::sync::OnceLock<Arc<crate::plugins::BackgroundPlugins>>,
 }
 impl Control {
@@ -291,6 +294,8 @@ impl Control {
             scienceRuns: Arc::new(crate::science::ScienceRunRegistry::default()),
             #[cfg(feature = "science")]
             scienceOutbound: std::sync::OnceLock::new(),
+            #[cfg(feature = "science")]
+            botPolicy: parking_lot::Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -305,6 +310,7 @@ impl Control {
             browser: std::sync::OnceLock::new(),
             pluginAdmin: std::sync::OnceLock::new(),
             convertingHistories: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(feature = "bot")]
             backgroundPlugins: std::sync::OnceLock::new(),
         })
     }
@@ -350,6 +356,17 @@ impl Control {
             .unwrap_or(created))
     }
 
+    #[cfg(feature = "science")]
+    pub(crate) fn botPolicy(&self) -> Result<Arc<crate::policy::BotPolicy>, Fail> {
+        let mut slot = self.botPolicy.lock();
+        if let Some(existing) = slot.as_ref() {
+            return Ok(existing.clone());
+        }
+        let started = Arc::new(crate::policy::BotPolicy::start().map_err(|_| unavailable())?);
+        *slot = Some(started.clone());
+        Ok(started)
+    }
+
     pub fn scienceState(&self) -> crate::profile::ScienceState {
         #[cfg(feature = "science")]
         {
@@ -370,13 +387,14 @@ impl Control {
         &self.settings
     }
 
+    #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
     pub(crate) fn bundleTools(&self) -> Option<&std::path::Path> {
         self.teamsConfig
             .get()
             .and_then(|c| c.bundleTools.as_deref())
     }
 
-    #[cfg_attr(not(feature = "work"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
     pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
         self.teamsConfig
             .get()
@@ -396,10 +414,12 @@ impl Control {
     }
 
     /// 注入 N2-B2 后台插件实例协调器，供 N4-H1 原生 `/api/tools/action` 将 `mailbox`/`qqOfficial`/`fishPet` 直接分派到单一 Rust owner。
+    #[cfg(feature = "bot")]
     pub fn setBackgroundPlugins(&self, bg: Arc<crate::plugins::BackgroundPlugins>) {
         let _ = self.backgroundPlugins.set(bg);
     }
 
+    #[cfg(feature = "bot")]
     pub fn backgroundPlugins(&self) -> Option<&Arc<crate::plugins::BackgroundPlugins>> {
         self.backgroundPlugins.get()
     }
@@ -514,7 +534,7 @@ enum Route {
     /// Coda for Work 协作空间原生路由（52 条）。
     #[cfg(feature = "work")]
     WorkspaceCollab(workspaceCollab::Op),
-    /// Coda for Science 科研工作区原生路由（36 条）。
+    /// Coda for Science 科研工作区原生路由（37 条）。
     #[cfg(feature = "science")]
     Science(science::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。

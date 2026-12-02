@@ -195,6 +195,9 @@ impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
                     && ctx.trusted.isLocalDevice
                     && ctx.trusted.isOwner
                     && !ctx.trusted.restricted,
+                allowOwnerNavigation: !isMcpCall
+                    && ctx.trusted.isOwner
+                    && !ctx.trusted.restricted,
                 workModuleEnabled: workbench == Workbench::Enabled,
                 openWorkspaceHandler: Some(Arc::new(HostWorkspaceOpener {
                     adapter: hub.adapter().clone(),

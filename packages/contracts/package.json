@@ -24,6 +24,7 @@
     "./settingsSave": "./src/settingsSave.ts",
     "./modelData": "./src/modelData.ts",
     "./canvas": "./src/canvas.ts",
+    "./canvasShortcuts": "./src/canvasShortcuts.ts",
     "./workspace": "./src/workspace.ts"
   },
   "scripts": {

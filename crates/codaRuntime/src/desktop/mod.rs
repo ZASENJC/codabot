@@ -74,6 +74,7 @@ pub struct DesktopHost {
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
     vaultProfile: Arc<std::sync::OnceLock<String>>,
+    #[cfg(feature = "science")]
     scienceOutbound: Arc<std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>>,
     #[cfg(feature = "work")]
     workspaceHub: Arc<std::sync::OnceLock<Arc<crate::workspaceCollab::WorkspaceHub>>>,
@@ -159,14 +160,17 @@ impl DesktopHost {
         self.model.as_ref().map(ModelAuthority::account)
     }
 
+    #[cfg(feature = "science")]
     pub(crate) fn model(&self) -> Option<&ModelAuthority> {
         self.model.as_ref()
     }
 
+    #[cfg(feature = "science")]
     pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryStore> {
         &self.memory
     }
 
+    #[cfg(feature = "science")]
     pub(crate) fn scienceOutbound(
         &self,
     ) -> Result<Arc<coda_science::outbound::ScienceOutbound>> {
@@ -247,6 +251,7 @@ pub fn routesWithRegistry(
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
         vaultProfile: Arc::new(std::sync::OnceLock::new()),
+        #[cfg(feature = "science")]
         scienceOutbound: Arc::new(std::sync::OnceLock::new()),
         #[cfg(feature = "work")]
         workspaceHub: Arc::new(std::sync::OnceLock::new()),

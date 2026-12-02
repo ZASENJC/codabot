@@ -143,6 +143,7 @@ fn excludedFromTeam(name: &str) -> bool {
             | "createScienceProject"
             | "scienceKnowledge"
             | "runScienceFigure"
+            | "scienceOcrWorkflow"
             | "openInScience"
             | "openScienceProject"
             | "workspaceCfPreflight"

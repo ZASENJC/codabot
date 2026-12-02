@@ -64,7 +64,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { IconX, IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
-import { getShortcutBindings, isModifierShortcut, shortcutFromEvent, shortcutLabel } from "@coda/workbench/canvasShortcuts";
+import { getShortcutBindings, isModifierShortcut, shortcutFromEvent, shortcutLabel } from "@coda/contracts/canvasShortcuts";
 import actionButton from "@/components/ui/actionButton.vue";
 import dropdownMenu from "@/components/ui/dropdownMenu.vue";
 import dropdownItem from "@/components/ui/dropdownItem.vue";

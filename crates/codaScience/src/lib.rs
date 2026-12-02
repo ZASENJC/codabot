@@ -76,3 +76,17 @@ pub use zotero::{
     detectZoteroDataDir, probeZoteroLocalApi, queryZoteroLibrary, readZoteroAttachmentPdfBytes,
     zoteroStatus,
 };
+
+/// Coda for Science 前端模块包规格（与 `@coda/contracts/desktop` 的 `scienceHostVersion = 1` 同步）。
+pub const scienceSpec: coda_core::update::ModuleSpec<'static> = coda_core::update::ModuleSpec {
+    kind: "science",
+    expectedHostVersion: 1,
+    jsName: "science.js",
+    cssName: "science.css",
+};
+
+/// 判定请求路径是否属于 Coda for Science 专属路由前缀（`/api/science`）。
+pub fn isScienceRoutePath(path: &str) -> bool {
+    let normalized = path.strip_suffix('/').unwrap_or(path).to_ascii_lowercase();
+    normalized == "/api/science" || normalized.starts_with("/api/science/")
+}

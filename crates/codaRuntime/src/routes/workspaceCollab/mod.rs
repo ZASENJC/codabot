@@ -387,7 +387,7 @@ pub(in crate::routes) async fn handle(
         requireLocalClient(caller, "请在电脑本机客户端完成该协作空间配置操作")?;
     }
 
-    let input = parseJsonInput(parts, body).await?;
+    let mut input = parseJsonInput(parts, body).await?;
     let hub = control.desktopHost.workspaceHub().map_err(mapWorkError)?;
     let cancel = CancellationToken::new();
 
@@ -403,7 +403,7 @@ pub(in crate::routes) async fn handle(
         | Op::CfAbort
         | Op::Overview
         | Op::SpacesList
-        | Op::SpacesUpsert => spaces::handle(op, control, caller, &hub, &input, &cancel).await,
+        | Op::SpacesUpsert => spaces::handle(op, control, caller, &hub, &mut input, &cancel).await,
 
         Op::DocsList
         | Op::DocsGet

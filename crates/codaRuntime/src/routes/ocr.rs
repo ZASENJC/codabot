@@ -5,7 +5,7 @@
 use super::{Caller, Control, Fail, guard, invalidField, unavailable};
 use crate::routes::settings::SettingsStore;
 use axum::http::Method;
-use coda_science::systemOcr::{normalizeOcrLanguage, probeSystemOcr};
+use coda_core::systemOcr::{normalizeOcrLanguage, probeSystemOcr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

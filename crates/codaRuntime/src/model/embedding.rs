@@ -315,6 +315,7 @@ impl ModelAuthority {
     }
 }
 
+#[cfg(feature = "science")]
 fn normalizeEmbeddingsJson(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, (u16, String)> {
     let parsed: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|_| (502u16, "向量响应 JSON 解析失败".to_owned()))?;
@@ -356,6 +357,7 @@ fn normalizeEmbeddingsJson(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>
 }
 
 /// 经由 `ModelAuthority` 代理（线上 SSO `/v1/embeddings` 或本机自定义供应商）批量计算并 L2 归一化文本向量。
+#[cfg(feature = "science")]
 pub(crate) async fn embedTexts(
     authority: &ModelAuthority,
     modelId: &str,
@@ -441,6 +443,7 @@ pub(crate) async fn embedTexts(
 }
 
 /// 若已配置全局向量模型或账号网关存在可用向量模型，则返回其模型标识。
+#[cfg(feature = "science")]
 pub(crate) async fn resolveScienceEmbeddingModel(
     authority: &ModelAuthority,
     memory: &MemoryStore,

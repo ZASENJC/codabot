@@ -282,6 +282,7 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   zoteroLibrary: "正在查询本地 Zotero 文献库",
   scienceKnowledge: "正在处理论文知识库与文献解析",
   runScienceFigure: "正在运行科研绘图脚本",
+  scienceOcrWorkflow: "正在执行 OCR 与三审三校工作流",
   workspaceList: "正在查看协作空间列表",
   workspaceSearch: "正在检索协作空间内容",
   workspaceDocRead: "正在读取协作空间文档",
@@ -618,8 +619,8 @@ export const botToolGroups = [
   {
     name: "science",
     label: "学术科研",
-    description: "Search arXiv/bioRxiv/PubMed/OpenAlex & citation snowballing, incremental literature feeds, read-only local Zotero library, list/create Coda for Science paper workspaces, hybrid knowledge search/cards & multimodal PDF OCR, and open paper workspace in Science",
-    tools: ["literatureSearch", "literatureFeed", "zoteroLibrary", "listScienceProjects", "createScienceProject", "scienceKnowledge", "openInScience"],
+    description: "Search arXiv/bioRxiv/PubMed/OpenAlex & citation snowballing, incremental literature feeds, read-only local Zotero library, list/create Coda for Science paper workspaces, hybrid knowledge search/cards & multimodal PDF OCR, composable OCR/three-pass proofreading workflow, and open paper workspace in Science",
+    tools: ["literatureSearch", "literatureFeed", "zoteroLibrary", "listScienceProjects", "createScienceProject", "scienceKnowledge", "scienceOcrWorkflow", "openInScience"],
   },
   {
     name: "workspace",
@@ -1175,11 +1176,6 @@ function blockedBuiltinPluginMutation(
 
 function extractCommandCandidates(name: string, args: ToolArgs & Record<string, unknown>): string[] {
   if (name === hostTools.bash) return [String(args.command ?? "")];
-  if (name === scienceTools.runScienceFigure) {
-    const action = typeof args.action === "string" && args.action.trim() ? args.action.trim() : "run";
-    const runsScript = action === "run" || (action === "rollback" && args.mode === "rerun");
-    return runsScript && typeof args.script === "string" && args.script.trim() ? [args.script] : [];
-  }
   if (!name.startsWith("mcp_")) return [];
   const candidates: string[] = [];
   for (const [key, value] of Object.entries(args)) {
@@ -1323,16 +1319,26 @@ function reviewScienceTool(
   if (name === scienceTools.scienceOcrWorkflow) {
     const wfAction = String(args.action ?? "");
     if (wfAction === "status" || wfAction === "list" || wfAction === "read") return { allow: true };
+    const { workspace, targetDirectory } = resolveScienceTarget(args, options);
+    const outside = Boolean(workspace && targetDirectory && isOutsideDirectory(targetDirectory, workspace));
     if (wfAction === "run") {
+      const reasons: string[] = [];
+      if (outside) {
+        reasons.push("会在当前工作区以外的论文工作区运行并落盘审校底本");
+      }
       if (args.runThreePassReview === true) {
-        return { allow: false, reason: "会调用三个大模型执行三审三校一致表决（消耗模型额度）" };
+        reasons.push("会调用三个大模型执行三审三校一致表决（消耗模型额度）");
       }
-      if (args.runMultimodalProofread !== false && typeof args.visionModelId === "string" && args.visionModelId.trim()) {
-        return { allow: false, reason: "会调用多模态模型进行中文标黄标红审校（消耗模型额度）" };
+      if (args.runMultimodalProofread !== false) {
+        reasons.push("会调用多模态模型进行中文标黄标红审校（消耗模型额度）");
       }
+      if (reasons.length) return { allow: false, reason: reasons.join("；") };
       return strict ? { allow: false, reason: "会在论文工作区内运行系统级 OCR 并落盘审校底本" } : { allow: true };
     }
     if (wfAction === "export") {
+      if (outside) {
+        return { allow: false, reason: "会将 OCR 审校定稿写入当前工作区以外的论文工作区" };
+      }
       return strict ? { allow: false, reason: "会将 OCR 审校定稿写入论文工作区文稿或知识库" } : { allow: true };
     }
     return { allow: false, reason: "会操作论文工作区 OCR 审校工作流" };
@@ -1344,21 +1350,23 @@ function reviewScienceTool(
     return strict ? { allow: false, reason: "会在论文工作区内写入知识卡片" } : { allow: true };
   }
   if (action === "importPaper") {
-    if (args.ocrMode === "vision" || args.runOcr === true) {
-      return { allow: false, reason: "会下载或导入文献并调用多模态模型分页 OCR（消耗模型额度）" };
-    }
     const { workspace, targetDirectory } = resolveScienceTarget(args, options);
+    const reasons: string[] = [];
     if (typeof args.localPdfPath === "string" && args.localPdfPath.trim()) {
       const pdfPath = normalizeLookupPath(args.localPdfPath, targetDirectory || options?.workspace, options?.home);
       const allowedInTarget = Boolean(targetDirectory) && !isOutsideDirectory(pdfPath, targetDirectory);
       const allowedInWorkspace = Boolean(workspace) && !isOutsideDirectory(pdfPath, workspace);
       if (!pdfPath || (!allowedInTarget && !allowedInWorkspace)) {
-        return { allow: false, reason: "会读取本机外部路径的 PDF 并导入论文工作区" };
+        reasons.push("会读取本机外部路径的 PDF 并导入论文工作区");
       }
     }
     if (workspace && targetDirectory && isOutsideDirectory(targetDirectory, workspace)) {
-      return { allow: false, reason: "会向当前工作区以外的论文工作区目录导入文献与题录" };
+      reasons.push("会向当前工作区以外的论文工作区目录导入文献与题录");
     }
+    if (args.ocrMode !== "none") {
+      reasons.push("会下载或导入文献并调用 OCR / 多模态模型解析（消耗模型额度）");
+    }
+    if (reasons.length) return { allow: false, reason: reasons.join("；") };
     return strict ? { allow: false, reason: "会在论文工作区内导入文献并写入题录文件" } : { allow: true };
   }
   return { allow: false, reason: "会操作论文工作区文献与知识库" };

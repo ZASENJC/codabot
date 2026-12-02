@@ -12,10 +12,13 @@ mod browser;
 mod canvas;
 pub mod ffmpeg;
 pub mod files;
+#[cfg(feature = "bot")]
 mod fishPet;
+#[cfg(feature = "bot")]
 mod mailbox;
 pub mod mediaGeneration;
 pub mod pluginBuilder;
+#[cfg(feature = "bot")]
 mod qqOfficial;
 pub mod skillOperator;
 pub mod webFetch;
@@ -285,9 +288,12 @@ const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &browser::plugin,
     &canvas::plugin,
     &webSearch::plugin,
+    #[cfg(feature = "bot")]
     &fishPet::plugin,
     &biliEyes::plugin,
+    #[cfg(feature = "bot")]
     &mailbox::plugin,
+    #[cfg(feature = "bot")]
     &qqOfficial::plugin,
 ];
 

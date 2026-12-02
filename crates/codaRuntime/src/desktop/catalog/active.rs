@@ -29,6 +29,7 @@ pub(super) struct Live {
     allowed: Option<Vec<String>>,
     metadata: BTreeMap<String, Value>,
     checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
+    #[cfg_attr(not(feature = "science"), allow(dead_code))]
     checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
     pub active: RwLock<Option<Active>>,
     pub approval: OnceLock<Weak<TurnApproval>>,
@@ -220,6 +221,7 @@ impl Live {
                 ensure!(check()? != Workbench::Missing, "工作台尚未下载或已删除");
             }
         }
+        #[cfg(feature = "science")]
         if let Some(check) = &self.checkScience
             && crate::science::toolBridge::isScienceToolName(name)
         {

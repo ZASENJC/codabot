@@ -10,11 +10,12 @@
 use super::registry::{
     BotRegistryStore, BotSchedule, BotTimer, forgetBot, isBotStoreId, isTimerDue,
 };
+#[cfg(feature = "bot")]
+use crate::plugins::BackgroundPlugins;
 use crate::{
     delegation::background::{BackgroundRequest, BackgroundTurn, CloudRelay, Relay, RelayKind},
     desktop::DesktopHost,
     dispatch::NativeDispatch,
-    plugins::BackgroundPlugins,
     policy::{BotPolicy, PolicyInput, PolicyOutput, RelayKind as PolicyRelayKind, RelaySource},
     turn::TurnError,
 };
@@ -54,10 +55,20 @@ impl BotScheduler {
         account: Option<Arc<DesktopAccountAuthority>>,
         isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
-        Self::startWithBackground(handle, store, host, dispatch, account, None, isLocal)
+        Self::startLoop(
+            handle,
+            store,
+            host,
+            dispatch,
+            account,
+            #[cfg(feature = "bot")]
+            None,
+            isLocal,
+        )
     }
 
     /// 在数据目录就绪后启动单一调度时钟，并同步驱动原生插件后台轮询（单一时钟、无重复轮询）。
+    #[cfg(feature = "bot")]
     pub fn startWithBackground(
         handle: &tokio::runtime::Handle,
         store: Arc<BotRegistryStore>,
@@ -65,6 +76,18 @@ impl BotScheduler {
         dispatch: Arc<NativeDispatch>,
         account: Option<Arc<DesktopAccountAuthority>>,
         background: Option<Arc<BackgroundPlugins>>,
+        isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        Self::startLoop(handle, store, host, dispatch, account, background, isLocal)
+    }
+
+    fn startLoop(
+        handle: &tokio::runtime::Handle,
+        store: Arc<BotRegistryStore>,
+        host: Arc<DesktopHost>,
+        dispatch: Arc<NativeDispatch>,
+        account: Option<Arc<DesktopAccountAuthority>>,
+        #[cfg(feature = "bot")] background: Option<Arc<BackgroundPlugins>>,
         isLocal: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         let cancel = CancellationToken::new();
@@ -77,6 +100,7 @@ impl BotScheduler {
                     &host,
                     &dispatch,
                     account.as_deref(),
+                    #[cfg(feature = "bot")]
                     background.as_ref(),
                     isLocal.as_ref(),
                     &mut lastTmpClean,
@@ -110,7 +134,7 @@ async fn runTick(
     host: &Arc<DesktopHost>,
     dispatch: &Arc<NativeDispatch>,
     account: Option<&DesktopAccountAuthority>,
-    background: Option<&Arc<BackgroundPlugins>>,
+    #[cfg(feature = "bot")] background: Option<&Arc<BackgroundPlugins>>,
     isLocal: &(dyn Fn() -> bool + Send + Sync),
     lastTmpClean: &mut Option<Instant>,
     cancel: &CancellationToken,
@@ -118,6 +142,7 @@ async fn runTick(
     if cancel.is_cancelled() || !isLocal() {
         return;
     }
+    #[cfg(feature = "bot")]
     if let Some(bg) = background {
         bg.tick().await;
     }

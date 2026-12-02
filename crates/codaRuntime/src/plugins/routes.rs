@@ -243,6 +243,7 @@ impl Default for LoopbackRouteManager {
     }
 }
 
+#[cfg(feature = "bot")]
 pub(crate) type OauthCallbackHandler = Arc<
     dyn Fn(HashMap<String, String>) -> BoxFuture<'static, (StatusCode, String)> + Send + Sync,
 >;
@@ -288,6 +289,7 @@ impl LoopbackRouteManager {
     /// OAuth 回调不把令牌放进路径，主机名与路径与上游应用注册保持一致（如 Outlook 为 `localhost:{port}/mailbox`，
     /// Gmail 为 `127.0.0.1:{port}`），仅绑 IPv4 `127.0.0.1:0`（对齐旧 `authorization.ts`），
     /// 安全由一次性 256-bit `state` + PKCE + 单次回调关闭 + 5 分钟 TTL 保证。
+    #[cfg(feature = "bot")]
     pub(crate) async fn openOauthCallback(
         &self,
         instanceId: &str,
@@ -362,6 +364,7 @@ impl LoopbackRouteManager {
         })
     }
 
+    #[cfg(feature = "bot")]
     pub(crate) async fn removeRegistrationById(&self, registrationId: &str) -> bool {
         let removed = self.inner.removeRegistration(registrationId);
         if let Some(slot) = removed {
@@ -373,18 +376,21 @@ impl LoopbackRouteManager {
     }
 }
 
+#[cfg(feature = "bot")]
 pub(crate) struct HostOauthCallback {
     pub registrationId: String,
     pub callbackUrl: String,
     manager: LoopbackRouteManager,
 }
 
+#[cfg(feature = "bot")]
 impl HostOauthCallback {
     pub async fn close(&self) {
         let _ = self.manager.removeRegistrationById(&self.registrationId).await;
     }
 }
 
+#[cfg(feature = "bot")]
 struct HostOauthState {
     expectedHost: String,
     origin: String,
@@ -418,6 +424,7 @@ fn verifyAndStripRoutePath<'a>(
     None
 }
 
+#[cfg(feature = "bot")]
 async fn handleHostOauth(State(state): State<Arc<HostOauthState>>, request: Request) -> Response {
     let headers = request.headers();
     let host = headers
@@ -463,6 +470,7 @@ async fn handleHostOauth(State(state): State<Arc<HostOauthState>>, request: Requ
     out
 }
 
+#[cfg(feature = "bot")]
 async fn serveHostOauth(
     socket: TcpListener,
     state: Arc<HostOauthState>,

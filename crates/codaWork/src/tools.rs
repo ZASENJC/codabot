@@ -69,6 +69,7 @@ pub struct WorkspaceToolContext {
     pub deployer: Arc<CfDeployer>,
     pub defaultWorkspaceId: Option<String>,
     pub allowLocalOwnerActions: bool,
+    pub allowOwnerNavigation: bool,
     pub workModuleEnabled: bool,
     pub openWorkspaceHandler: Option<Arc<dyn WorkspacePageOpener>>,
     pub cfCardBridge: Option<Arc<dyn CfDeployCardBridge>>,
@@ -676,7 +677,7 @@ async fn executeInner(
             Ok(serde_json::to_value(res)?)
         }
         "openInWorkspace" => {
-            if !ctx.allowLocalOwnerActions
+            if !ctx.allowOwnerNavigation
                 || !ctx.workModuleEnabled
                 || mode == WorkspaceToolCatalogMode::RemoteMcp
             {
