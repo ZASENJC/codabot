@@ -1,4 +1,5 @@
 import { defineAsyncComponent, defineComponent, h, ref } from "vue";
+import { isNavigationFailure, NavigationFailureType } from "vue-router";
 import type { WorkbenchHost } from "@coda/workbench";
 import router from "@/router";
 import qrCode from "@/components/qrCode.vue";
@@ -19,10 +20,11 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { changeTheme, darkTheme, effectiveCloudSite, generalSettings, modelChoices, saveSettings, settings, settingsStorage } from "@/stores/settings";
 import { prepareCloudProject } from "@/lib/cloudClient";
 import { hostCapabilities, isWeb } from "@/lib/host";
+import { appProduct } from "@/lib/appProduct";
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection, isWindowsWindow } from "@/lib/platform";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { narrowScreen, touchInput } from "@/lib/viewport";
-import { appMode, harnessAvailable, workbenchAvailable } from "@/lib/appMode";
+import { appMode, harnessAvailable, pendingCfDeployPrompt, pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import anonymousData from "@/lib/anonymousData";
 import { createEasedFollow } from "@/lib/easedFollow";
@@ -30,7 +32,7 @@ import { readClipboardFiles, readClipboardText, writeClipboardImage, writeClipbo
 import saveFile from "@/lib/saveFile";
 import { acquireLease, releaseLease } from "@/lib/projectLease";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
-import { leaveWorkspace } from "@/lib/modeRoute";
+import { leaveWorkspace, registerCollabLeaveGuard } from "@/lib/modeRoute";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadWorkbenchModule } from "@/lib/workbenchSource";
 import { workbenchAi } from "@/lib/workbenchAi";
@@ -59,7 +61,18 @@ const embeddedHarness = defineComponent({
   },
 });
 
-// Work 的前端（首页与工作台，@coda/workbench）只经这里接入：宿主把共享能力交给它，路由与设置只经 loadWorkbench() 取用它的公开入口。
+async function startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent"> {
+  const prompt = { workspaceName: options?.workspaceName };
+  pendingCfDeployPrompt.value = prompt;
+  if (appProduct === "work") return "floatingAgent";
+  const failure = await router.push("/coda");
+  if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+    if (pendingCfDeployPrompt.value === prompt) pendingCfDeployPrompt.value = undefined;
+  }
+  return "bot";
+}
+
+// Work 的前端（首页、画布工作台与协作空间，@coda/workbench）只经这里接入：宿主把共享能力交给它，路由与设置只经 loadWorkbench() 取用它的公开入口。
 function createWorkbenchHost(): WorkbenchHost {
   return {
     useWorkspaceFiles,
@@ -67,6 +80,7 @@ function createWorkbenchHost(): WorkbenchHost {
     settings, saveSettings, settingsStorage, generalSettings, modelChoices, effectiveCloudSite, prepareCloudProject,
     ai: workbenchAi, darkTheme, changeTheme,
     hostCapabilities, isWeb, isMobile, isDesktop, isWindowsWindow, isCloudRelay, isRemoteConnection,
+    isStandaloneWorkApp: appProduct === "work",
     narrowScreen, touchInput, appMode, harnessAvailable, useMenuCommand, anonymousData,
     requireLogin, sessionUser,
     toast, confirmDialog, createEasedFollow,
@@ -75,7 +89,10 @@ function createWorkbenchHost(): WorkbenchHost {
     // 切到 Coda 或 Harness 时保留后台工作台；关闭工作台时照常保存并释放占用。
     staysInBackground: to => (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value,
     leaveWorkspace,
-    exitProject: () => router.push("/home"),
+    exitProject: () => router.push("/work"),
+    pendingWorkspaceId,
+    startCfDeployGuide,
+    registerCollabLeaveGuard,
     components: {
       qrCode, userMenu, settings: settingsPanel, agent, embeddedHarness, mentionThumbnail, workspacePicker, workMark, bg,
       actionButton, dropdownMenu, dropdownItem,

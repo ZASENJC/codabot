@@ -12,11 +12,11 @@ const router = createRouter({
       // 启动时回到本页上次的一级入口（独立 App 直接进入自身主路由；目标入口不可用或首次启动时进入 Coda）。
       path: "/",
       redirect: () => {
-        if (appProduct === "work") return "/home";
+        if (appProduct === "work") return "/work";
         if (appProduct === "harness") return "/harness";
         if (appProduct === "science") return "/science";
         if (isMobile || isWeb) return "/coda";
-        if (appMode.value === "work" && workbenchAvailable.value) return "/home";
+        if (appMode.value === "work" && workbenchAvailable.value) return "/work";
         if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
         if (appMode.value === "science" && scienceAvailable.value) return "/science";
         return "/coda";
@@ -27,10 +27,14 @@ const router = createRouter({
       path: "/coda",
       component: { render: () => null },
     },
-    // Work 的首页与工作区都在工作台包里，只经 loadWorkbench() 加载；模块不可用时全局守卫回到 /coda。
+    // Work 的首页、画布工作台与协作空间都在工作台包里，只经 loadWorkbench() 加载；模块不可用时全局守卫回到 /coda。
+    {
+      path: "/work",
+      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadHomePage()),
+    },
     {
       path: "/home",
-      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadHomePage()),
+      redirect: "/work",
     },
     // Coda Harness 独立包（@coda/harness）只经 loadHarness() 加载；旧 /module/* 深链统一重定向到此。
     {
@@ -48,10 +52,14 @@ const router = createRouter({
     },
     {
       path: "/canvas",
-      redirect: "/workspace",
+      redirect: "/workbench",
     },
     {
-      path: "/workspace",
+      path: "/workbench",
+      component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadWorkbenchPage()),
+    },
+    {
+      path: "/workspace/:id?",
       component: () => import("@/lib/workbench").then(({ loadWorkbench }) => loadWorkbench()).then(workbench => workbench.loadWorkspacePage()),
     },
   ],
@@ -62,9 +70,9 @@ router.beforeEach(to => {
   if (to.path === "/") return;
   if (appProduct === "work") {
     if (to.path === "/coda" || to.path === "/harness" || to.path === "/science" || to.path.startsWith("/module/")) {
-      return { path: "/home", replace: true };
+      return { path: "/work", replace: true };
     }
-    useWorkspaceStore().setEditing(to.path === "/workspace");
+    useWorkspaceStore().setEditing(to.path === "/workbench");
     return;
   }
   if (appProduct === "harness") {
@@ -90,7 +98,7 @@ router.beforeEach(to => {
   }
   if (to.path !== "/coda") {
     if (!workbenchAvailable.value) return { path: "/coda", replace: true };
-    useWorkspaceStore().setEditing(to.path === "/workspace");
+    useWorkspaceStore().setEditing(to.path === "/workbench");
   }
 });
 
