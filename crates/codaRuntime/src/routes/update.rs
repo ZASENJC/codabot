@@ -90,6 +90,8 @@ struct State {
     target: Option<UpdateTarget>,
     release: Option<VerifiedTarget>,
     cancelledUpdateAttempt: Option<String>,
+    /// 最近读到的更新说明：`(目标版本, 原文)`，同版本复查不重复下载。
+    notes: Option<(String, String)>,
 }
 
 pub(super) struct UpdateManager {
@@ -113,6 +115,7 @@ impl Default for UpdateManager {
                 target: None,
                 release: None,
                 cancelledUpdateAttempt: None,
+                notes: None,
             }),
         }
     }
@@ -237,6 +240,59 @@ fn sourceError(url: &str, message: &str) -> String {
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| url.to_owned());
     format!("{host}：{message}")
+}
+
+const maxNotesBytes: usize = 64 * 1024;
+const notesTimeout: Duration = Duration::from_secs(8);
+const zhNotesMarker: &str = "<!-- lang:zh -->";
+
+/// 更新说明与平台无关，由 `publishRelease.ts` 只上传到主源；经 GitHub 备源检查成功时多半主源不通，不再白等说明。
+fn notesUrl(base: &str, local: &LocalUpdateInfo, version: &str) -> Option<Url> {
+    if base.is_empty() || base == configuredUrl(&local.githubUrl) {
+        return None;
+    }
+    let product = coda_core::update::AppTarget::fromIdentifier(&local.identifier).ok()?;
+    let file = match product.product() {
+        "bot" => format!("coda-{version}-notes.md"),
+        other => format!("coda-{other}-{version}-notes.md"),
+    };
+    Url::parse(&format!("{}/{file}", base.trim_end_matches('/'))).ok()
+}
+
+/// 说明只用于展示，读不到不影响检查结果：不跟随跳转、限时限长。
+async fn fetchReleaseNotes(url: Url) -> Option<String> {
+    use futures_util::StreamExt;
+    let client = super::workbench::httpClient(false).ok()?;
+    let response = client.get(url).timeout(notesTimeout).send().await.ok()?;
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > maxNotesBytes as u64)
+    {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.ok()?;
+        if out.len().saturating_add(bytes.len()) > maxNotesBytes {
+            return None;
+        }
+        out.extend_from_slice(&bytes);
+    }
+    let text = String::from_utf8(out).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// 说明正文先英文、`<!-- lang:zh -->` 之后为中文；中文界面取中文段，其余取英文段。
+fn notesForLanguage(raw: &str, language: &str) -> String {
+    let part = match raw.split_once(zhNotesMarker) {
+        Some((_, zh)) if language.starts_with("zh") => zh,
+        Some((en, _)) => en,
+        None => raw,
+    };
+    part.trim().to_owned()
 }
 
 fn validAttemptField(value: Option<&Value>) -> Option<String> {
@@ -481,6 +537,17 @@ async fn snapshot(control: &Control, language: &str) -> Value {
         if let Some(url) = downloadUrl {
             obj.insert("downloadUrl".into(), Value::String(url));
         }
+        if validUpdate
+            && !hasInstallFailure
+            && let Some(target) = target.filter(|t| t.updateAvailable)
+            && let Some((version, raw)) = &st.notes
+            && version == &target.version
+        {
+            let notes = notesForLanguage(raw, language);
+            if !notes.is_empty() {
+                obj.insert("releaseNotes".into(), Value::String(notes));
+            }
+        }
         if st.downloadingUpdate && validUpdate
             && let Some(progress) = &st.updateProgress
             && let Ok(val) = serde_json::to_value(progress)
@@ -676,6 +743,20 @@ async fn handleCheck(control: &Control, parts: &Parts, language: &str) -> Result
         match control.shell.updateCheck(url.clone()).await {
             Ok(target) => match assertNotDowngrade(&local, &target.version) {
                 Ok(()) => {
+                    let notesVersion = control
+                        .update
+                        .state
+                        .lock()
+                        .notes
+                        .as_ref()
+                        .map(|(version, _)| version.clone());
+                    if target.updateAvailable
+                        && notesVersion.as_deref() != Some(target.version.as_str())
+                        && let Some(link) = notesUrl(url, &local, &target.version)
+                        && let Some(text) = fetchReleaseNotes(link).await
+                    {
+                        control.update.state.lock().notes = Some((target.version.clone(), text));
+                    }
                     let release = target.updateAvailable.then(|| VerifiedTarget {
                         baseUrl: url.clone(),
                         version: target.version.clone(),

@@ -73,6 +73,21 @@ pub enum Op {
     Verify,
     Apply,
 }
+/// 已下載並驗簽、版本高於本機且未曾在啟動時自動安裝過的構建（由更新助手離線判斷）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Staged {
+    source: String,
+    version: String,
+    hash: String,
+    tar_sha256: String,
+}
+impl Staged {
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Target {
@@ -271,6 +286,60 @@ impl Updater {
         (manual, unavailable)
     }
 
+    /// 上次已在背景下載好更新卻未重啟就退出時，本次啟動在原生服務啟動前直接安裝。
+    /// 更新後由新版啟動的這一次（帶交易標識）不再查找，避免連續換裝。
+    pub fn staged(&self) -> Option<Staged> {
+        if cfg!(debug_assertions) || !self.helper.is_file() || self.has_transaction() {
+            return None;
+        }
+        let bytes = output(&self.helper, &["staged"]).ok()?;
+        serde_json::from_slice::<Option<Staged>>(&bytes)
+            .ok()
+            .flatten()
+    }
+
+    /// 交給更新助手換裝並退出本進程；助手完成核對與解包前任何一步失敗都會取消交接並返回錯誤，
+    /// 由呼叫方照常啟動。此時尚未啟動頁面與原生服務，沒有需要保存或排空的工作。
+    pub fn install_staged(&self, app: &AppHandle, staged: &Staged) -> Result<(), Fault> {
+        let _selected = self
+            .selected
+            .try_lock()
+            .map_err(|_| Fault::local("更新操作正在進行"))?;
+        let armed = serde_json::from_slice(&output(
+            &self.helper,
+            &[
+                "launch",
+                &staged.source,
+                &staged.version,
+                &staged.hash,
+                &staged.tar_sha256,
+            ],
+        )?)?;
+        let mut handoff = Handoff::start(app, armed, None)?;
+        if let Err(error) = handoff.commit() {
+            if let Err(cancel) = handoff.cancel() {
+                // 無法確認助手已結束時不再啟動第二套服務；助手若已收到 commit，會在本進程退出後完成換裝。
+                eprintln!("更新助手收尾失敗：{cancel}");
+                let app_name = crate::native::currentAppName();
+                app.dialog()
+                    .message(format!("無法確認更新助手已結束，請重新開啟 {app_name}。"))
+                    .title(app_name)
+                    .kind(MessageDialogKind::Error)
+                    .blocking_show();
+                std::process::exit(1);
+            }
+            return Err(error.into());
+        }
+        // 持有助手私有 stdin 直到本進程退出：助手以 EOF 確認外殼已真正結束後才換裝。
+        *self.handoff.lock().unwrap() = Some(ActiveHandoff {
+            id: "launch".into(),
+            handoff,
+            on_failed: None,
+        });
+        app.exit(0);
+        Ok(())
+    }
+
     pub fn check(&self, app: &AppHandle, base: &str) -> Result<UpdateTarget, UpdateFault> {
         let value = self
             .perform_with(app, "", Op::Check, base, "", PerformHooks::default())
@@ -428,7 +497,7 @@ impl Updater {
                     let armed = (|| -> Result<Handoff, Fault> {
                         let approval = page::Approval::request(app)?;
                         let armed = serde_json::from_slice(&output(&self.helper, &args("arm"))?)?;
-                        Handoff::start(app, armed, approval)
+                        Handoff::start(app, armed, Some(approval))
                     })();
                     let handoff =
                         armed.inspect_err(|_| self.reserved.store(false, Ordering::SeqCst))?;

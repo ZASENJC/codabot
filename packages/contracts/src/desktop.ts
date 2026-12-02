@@ -128,6 +128,8 @@ export type updateSnapshot = {
   manualUpdate?: boolean;
   downloadUrl?: string;
   updateProgress?: { phase: "downloading" | "preparing"; received: number; total?: number };
+  // 可更新目标的说明（Markdown，已按界面语言取英文或中文段）；发布未附说明或读取失败时省略。
+  releaseNotes?: string;
   installFailure?: {
     attemptId: string;
     targetVersion: string;

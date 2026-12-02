@@ -4,7 +4,7 @@
       <span
         class="dialogBadge"
         :data-tone="updateError || snapshot?.installFailure ? 'warning' : !working && !snapshot?.updateAvailable ? 'success' : 'info'">
-        <icon-refresh v-if="working" class="loadingIcon" aria-hidden="true" />
+        <icon-refresh v-if="working || downloading" class="loadingIcon" aria-hidden="true" />
         <icon-alert-circle v-else-if="updateError || snapshot?.installFailure" aria-hidden="true" />
         <icon-arrow-up-circle v-else-if="snapshot?.updateAvailable" aria-hidden="true" />
         <icon-circle-check v-else aria-hidden="true" />
@@ -12,7 +12,7 @@
       <span :id="titleId" :class="titleClass">{{ resultTitle }}</span>
       <span class="dialogSubtitle">版本更新</span>
     </template>
-    <div class="updateResult" aria-live="polite" :aria-busy="working">
+    <div class="updateResult" aria-live="polite" :aria-busy="working || downloading">
       <p class="dialogMessage">{{ resultMessage }}</p>
       <div
         v-if="!updateError && !snapshot?.installFailure && (action === 'download' || updateProgress || (snapshot?.updateReady && !updateInProgress))"
@@ -47,18 +47,22 @@
           <code :title="snapshot.latestHash">{{ snapshot.latestHash }}</code>
         </div>
       </div>
+      <section v-if="!checking && !updateError && snapshot?.updateAvailable && snapshot.releaseNotes" class="releaseNotes" tabindex="0" aria-label="更新内容">
+        <messageMarkdown :content="snapshot.releaseNotes" />
+      </section>
     </div>
     <template #footer>
-      <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">关闭</actionButton>
+      <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">{{ readyToRestart ? "稍后" : "关闭" }}</actionButton>
       <actionButton v-if="updateError && !snapshot?.installFailure && !updateInProgress" variant="secondary" size="medium" compactTouch :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
       <actionButton v-if="snapshot?.installFailure?.downloadUrl" variant="brand" size="medium" compactTouch :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
-      <actionButton v-else-if="snapshot?.updating && !working" variant="ink" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
+      <actionButton v-else-if="snapshot?.updating && !working && !downloading" variant="ink" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
       <actionButton
-        v-else-if="snapshot?.canUpdate && snapshot.updateAvailable"
+        v-else-if="snapshot?.canUpdate && snapshot.updateAvailable && !downloading"
         :variant="snapshot.updateReady ? 'danger' : 'brand'"
         size="medium"
         compactTouch
         :loading="working"
+        :disabled="readyToRestart && busy"
         @click="triggerUpdateAction(snapshot.updateReady ? 'apply' : 'download')">
         <icon-refresh v-if="snapshot.updateReady && !working" :size="16" aria-hidden="true" />
         {{ snapshot.updateReady ? "重启并更新" : "下载更新" }}
@@ -80,7 +84,7 @@
 
 <script setup lang="ts">
 import { translate, t } from "@coda/i18n/vue";
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import {
   IconAlertCircle,
   IconArrowRight,
@@ -91,6 +95,7 @@ import {
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import progressBar from "@/components/ui/progressBar.vue";
+import { isStandaloneApp } from "@/lib/appProduct";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import {
   desktopUpdateAction as action,
@@ -101,6 +106,9 @@ import {
 } from "@/stores/desktopUpdate";
 
 const visible = defineModel<boolean>({ default: false });
+// Coda 正在回复时先不重启：重启会停止进行中的回复。
+const { busy = false } = defineProps<{ busy?: boolean }>();
+const messageMarkdown = defineAsyncComponent(() => import("@/components/messageMarkdown.vue"));
 
 const downloadPageUrl = computed(() => snapshot.value?.installFailure?.downloadUrl || snapshot.value?.downloadUrl || "https://codabot.app/#download");
 const currentVersion = computed(() => snapshot.value?.version || import.meta.env.appVersion);
@@ -110,6 +118,10 @@ const checking = computed(() => desktopUpdateChecking.value);
 const working = computed(() => !!action.value);
 const updateInProgress = computed(() => working.value || !!snapshot.value?.updating);
 const updateProgress = computed(() => snapshot.value?.updateProgress);
+// 前台点击下载或后台静默下载进行中（后者只有快照里的下载进度）。
+const downloading = computed(() => action.value === "download" || (!!snapshot.value?.updating && !!updateProgress.value));
+const readyToRestart = computed(() => !working.value && !updateError.value && !snapshot.value?.installFailure
+  && !snapshot.value?.updating && !!snapshot.value?.canUpdate && !!snapshot.value?.updateReady);
 const updatePercentage = computed(() => !updateInProgress.value && snapshot.value?.updateReady ? 100
   : updateProgress.value?.total ? Math.min(100, Math.floor((updateProgress.value.received / updateProgress.value.total) * 100)) : 0);
 
@@ -119,6 +131,7 @@ const resultTitle = computed(() => {
   if (checking.value) return translate("正在检查更新");
   if (action.value === "read") return translate("正在读取更新状态");
   if (action.value === "apply") return translate("正在重启并更新");
+  if (downloading.value) return translate("正在下载更新");
   if (working.value) return translate("正在准备更新");
   if (snapshot.value?.updateReady) return translate("更新已准备完成");
   return snapshot.value?.updateAvailable ? translate("发现新版本") : translate("暂无更新");
@@ -130,8 +143,13 @@ const resultMessage = computed(() => {
   if (checking.value) return translate("正在获取最新版本信息…");
   if (action.value === "read") return translate("正在确认客户端的更新状态，请稍候…");
   if (action.value === "apply") return translate("客户端即将关闭，更新完成后会自动重新打开。");
-  if (working.value) return translate("正在下载并校验更新包，可以关闭此弹窗继续使用。");
-  if (snapshot.value?.updateReady) return translate("点击“重启并更新”安装新版本，请先完成正在进行的任务。");
+  if (working.value || downloading.value) return translate("正在下载并校验更新包，可以关闭此弹窗继续使用。");
+  if (snapshot.value?.updateReady) {
+    const message = isStandaloneApp
+      ? translate("重启后即可使用新版本，你的对话记录、工程和设置都会原样保留。暂不重启的话，完全退出后再次打开应用时通常会自动完成更新。")
+      : translate("重启后即可使用新版本，你的 Coda、对话记录、工程和设置都会原样保留。暂不重启的话，完全退出后再次打开应用时通常会自动完成更新。");
+    return busy ? `${message}\n${translate("Coda 正在回复，等回复结束后再重启。")}` : message;
+  }
   if (!snapshot.value?.updateAvailable) return t`当前已是最新版本 v${currentVersion.value}` + ` · ${currentStageLabel.value}`;
   return snapshot.value.canUpdate ? translate("有新的版本可用，下载完成后可重启更新。") : translate("当前客户端不支持应用内更新，请下载安装包。");
 });
@@ -228,6 +246,21 @@ function triggerUpdateAction(nextAction: "read" | "check" | "download" | "apply"
       code {
         overflow-wrap: anywhere;
       }
+    }
+  }
+
+  .releaseNotes {
+    max-height: min(280px, 40vh);
+    margin-top: var(--uiSpace12);
+    padding: var(--uiSpace12) var(--uiSpace16);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillDefault);
     }
   }
 }
