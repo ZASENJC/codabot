@@ -141,7 +141,7 @@ fn nodeFunction(name: &str) -> bool {
 }
 
 /// 返回页面要收到的参数（含默认值）；未知操作返回 None。
-pub(super) fn arguments(action: &str, args: Map<String, Value>) -> Option<Result<Value, String>> {
+pub(crate) fn arguments(action: &str, args: Map<String, Value>) -> Option<Result<Value, String>> {
     let fields = fields(action)?;
     Some(parse(fields, args).and_then(|out| {
         match action {

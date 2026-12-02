@@ -85,7 +85,7 @@ fn isValidDomainLabel(label: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
-fn normalizePublicDomain(raw: &str, fieldName: &str) -> Result<String, HostFailure> {
+pub(crate) fn normalizePublicDomain(raw: &str, fieldName: &str) -> Result<String, HostFailure> {
     let trimmed = trimJs(raw);
     if trimmed.is_empty() {
         return Err(badRequest(format!("{fieldName} 不能包含空域名")));
@@ -197,7 +197,7 @@ fn parseDomainList(
     Ok(out)
 }
 
-fn isPublicHttpsBaseUrl(value: &str) -> bool {
+pub(crate) fn isPublicHttpsBaseUrl(value: &str) -> bool {
     let Ok(url) = Url::parse(value) else {
         return false;
     };
@@ -795,7 +795,7 @@ fn filterSourcesByDomains(
         .collect()
 }
 
-pub(super) async fn query(args: Map<String, Value>) -> Result<Value, HostFailure> {
+pub(crate) async fn query(args: Map<String, Value>) -> Result<Value, HostFailure> {
     let request = parseRequest(args)?;
     let work = async {
         match request.provider.as_str() {
