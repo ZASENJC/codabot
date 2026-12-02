@@ -128,7 +128,7 @@ const icon = computed(() => failed.value ? IconAlertCircle
       [botTools.routine]: IconClock, [botTools.avatar]: IconPhoto, [botTools.workspace]: IconFolder, [botTools.groupMembers]: IconUsers,
       [scienceTools.literatureSearch]: IconFlask, [scienceTools.literatureFeed]: IconFlask, [scienceTools.zoteroLibrary]: IconBook,
       [scienceTools.listScienceProjects]: IconFolder, [scienceTools.createScienceProject]: IconFolder, [scienceTools.scienceKnowledge]: IconBook,
-      [scienceTools.runScienceFigure]: IconFlask,
+      [scienceTools.runScienceFigure]: IconFlask, [scienceTools.scienceOcrWorkflow]: IconBook,
       codaNotice: IconMessageForward,
     }[tool.name] ?? IconTool);
 const label = computed(() => {

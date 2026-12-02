@@ -501,12 +501,30 @@ export type RoundtableTurnData = {
   error?: string;
 };
 
+export type ScienceChatApprovalRequest = {
+  title?: string;
+  header?: string;
+  question?: string;
+  options?: string[];
+  permission?: boolean;
+};
+
+export type ScienceChatApprovalEvent = {
+  toolCallId: string;
+  request: ScienceChatApprovalRequest;
+};
+
 export type ScienceToolCall = {
   id: string;
   name: string;
-  status: "running" | "success" | "error" | "interrupted";
+  status: "running" | "awaitingApproval" | "success" | "error" | "interrupted";
   args?: unknown;
   result?: unknown;
+  approval?: {
+    toolCallId: string;
+    request: ScienceChatApprovalRequest;
+    submitting?: string;
+  };
 };
 
 export type ScienceChatMessage = {
@@ -543,6 +561,7 @@ export type ScienceChatStreamEvent =
   | { type: "thinking"; delta?: string; content?: string; done?: boolean }
   | { type: "text"; delta?: string; content?: string; done?: boolean }
   | { type: "tool"; tool: ScienceToolCall }
+  | { type: "approval"; approval: ScienceChatApprovalEvent }
   | { type: "error"; message: string; code?: string }
   | { type: "done"; cancelled?: boolean; entryId?: string };
 
@@ -743,6 +762,20 @@ export async function* readScienceStream<T extends { type: string; message?: str
   }
 }
 
+export function answerScienceChatApproval(
+  payload: {
+    directory: string;
+    sessionId: string;
+    toolCallId: string;
+    answer?: string;
+    values?: Record<string, unknown>;
+    skipped?: boolean;
+  },
+  signal?: AbortSignal,
+) {
+  return sciencePost<{ accepted: boolean }>("/api/science/chat/answer", payload, signal);
+}
+
 export const scienceApi = {
   // 工程列表与工作区初始化
   listProjects: (signal?: AbortSignal) =>
@@ -876,6 +909,8 @@ export const scienceApi = {
     },
     signal: AbortSignal,
   ) => readScienceStream<ScienceChatStreamEvent>("/api/science/chat/stream", payload, signal),
+  answerChatApproval: answerScienceChatApproval,
+  answerScienceChatApproval,
   stopChat: (directory: string, sessionId: string) =>
     sciencePost<{ stopped: boolean }>("/api/science/chat/stop", { directory, sessionId }),
   streamRoundtable: (

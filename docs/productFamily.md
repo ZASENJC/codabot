@@ -58,7 +58,7 @@ flowchart TB
   class codaCore,runtime,kernel,pluginHost,cli core
 ```
 
-上图是目标形态。现状：桌面与 Android 均已全面收敛为单 Rust 宿主（旧 Bun `apps/desktop/server` 已退役，进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），产品后端已拆分为 `crates/codaWork`（`coda-work`）、`crates/codaHarness`（`coda-harness`）与 `crates/codaScience`（`coda-science`）并由 `crates/codaRuntime` 按构建档特性组装（3.3 第 2 条、7.6）；Coda for Science 已完成首期 MVP 与本机独立桌面 App 验证（见 [`scienceDesign.md`](./scienceDesign.md)），Coda for Work 与 Coda Harness 独立桌面 App 待后续分别单独立项开发。
+上图是目标形态。现状：桌面与 Android 均已全面收敛为单 Rust 宿主（旧 Bun `apps/desktop/server` 已退役，进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），产品后端已拆分为 `crates/codaWork`（`coda-work`）、`crates/codaHarness`（`coda-harness`）与 `crates/codaScience`（`coda-science`）并由 `crates/codaRuntime` 按构建档特性组装（3.3 第 2 条、7.6）；Coda for Science 已落地 `@coda/science` 前端包、`crates/codaScience` 可选原生后端（`science` feature）、9 个工具（含 `scienceOcrWorkflow`）的宿主/MCP 统一注册与 `TurnApproval`/`reviewToolCall()` 审查闭环、绘图环境隔离以及 macOS arm64 独立桌面 App 本机共存验证（见 [`scienceDesign.md`](./scienceDesign.md)），线上付费多模态模型生成与 Windows/Linux 独立安装包编译验收待推进（三平台独立 App 对外发布归属 S3）；Coda for Work 与 Coda Harness 独立桌面 App 待后续分别单独立项开发。
 
 ## 3. 模块与独立 App 规则
 
@@ -103,7 +103,7 @@ flowchart TB
 ### 4.1 Coda Bot
 
 - **现状**：
-  - Coda（`/coda`）、Work（`/home`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）通过左下角一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
+  - Coda（`/coda`）、Work（`/work`、`/workbench`、`/workspace`）、Harness（`/harness`）与 Science（`/science`）通过左侧垂直居中竖向一级入口胶囊（`modeSwitch.vue`）按路由切换（`apps/desktop/web/src/lib/appMode.ts`）。
   - 首次启动直接落在 Coda，本机设备另有一次性的设置引导（`components/setupGuide/`，介绍各入口并记在设置 `setupGuideDone`）；设备互联、接力、线上 Web 与手机不出现引导。
   - 「设置 → 模块」（`components/settings/panels/modules.vue`）按产品模块注册表管理 Coda for Work、Coda Harness 与 Coda for Science 模块包的下载、开关与删除；DSH 及 `/api/modules/*` 已随 M2 彻底移除。
 - **目标**：
@@ -128,12 +128,12 @@ flowchart TB
 | 模型路由与凭据 | Coda 宿主：在线走 SSO 网关（令牌由 Rust 注入，见 `crates/codaCore`），离线按 `customProviderId` 路由；不用 codacli 自带的凭据与路由 |
 | 工具注册与审查 | Coda 宿主：`createAgentTools()` 注册，`packages/bot` 的 `reviewToolCall()` 审查；codacli 的 `[y/n/a]` 审批在 Coda Bot 内由宿主审查代替，不能放宽 |
 | 会话存储 | Coda v2 JSONL，存在工作区里（随工程与 `~/.coda` 走，接力可读）；终端程序保留自己的 SQLite |
-| 身份、人设、权限模式、记忆、外部 MCP 客户端 | Coda 宿主（`packages/bot`、`apps/desktop/server/src/utils/{bot,mcp}`），M3 不迁移 |
+| 身份、人设、权限模式、记忆、外部 MCP 客户端 | Coda 宿主（`packages/bot`、`crates/codaRuntime`；原 `apps/desktop/server` 已退役），M3 不迁移 |
 
   - **进程内链接**：Tauri 主进程以 Cargo 依赖（固定提交）链入 `coda` 库与 `coda-protocol`，不通过子进程或 `coda serve` 的 HTTP 接口。Android 改用 Tauri 后同样链入。
   - **两侧边界仍是 C3 v2**：`@coda/agent-kernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`。
   - **Rust 侧适配**：`crates/codaKernel` 改为适配层，保留 E1 的会话 codec 与 E2 的宿主接口（`ModelGateway` 预检、`ToolHost` 审查与执行、`abort` 语义），把 E2 自带的模型循环换成 codacli 的 `Engine`。
-  - **Bun 侧适配**：新增 `apps/desktop/server/src/agent/kernel/codacli/` 实现产品使用的 `HostAgentSession`，经本机受信控制通道调用 Rust。通道沿用现有 `/_control/*` 的做法：只绑 `127.0.0.1`，每代一个随机令牌。工具执行回调到 Bun 的宿主工具注册。
+  - **原 Bun 侧适配（M3 历史背景）**：M3 过渡期曾由 `apps/desktop/server/src/agent/kernel/codacli/` 经 `/_control/*` 调用 Rust；客户端已随 N5 全面收敛至单 Rust 宿主 `crates/codaRuntime` 与 `crates/codaKernel`，`apps/desktop/server` 已彻底退役。
   - **独立 Server**：M3 曾使用 pi，已在 N0b 删除。
   - **已完成的 codacli 前置能力**：
     - 可嵌入的库接口：模型传输、工具宿主回调（审查与执行）、会话存储都可以由宿主替换。
@@ -166,7 +166,7 @@ flowchart TB
 
 ### 4.5 Coda for Science
 
-- **现状**：`@coda/contracts/desktop`（`scienceHostVersion = 1`、`scienceReleasePayload`）、前端包 `packages/science`（`@coda/science`）、桌面宿主三态按需加载（`apps/desktop/web/src/lib/science*.ts`、`/science` 路由、设置模块页与 `openInScience` 卡片跳入）、`@coda/bot` 的 `scienceTools` / `"science"` 折叠工具组 / 8 工具 `reviewToolCall()` 分级 / `literatureScout`（「文献情报员」）预设以及打包发布脚本（`apps/desktop/shell/scripts/packScience.ts`、`publishRelease.ts`）已完成落地；后端 `crates/codaScience` 与全链路合并联调继续推进（详见 [`scienceDesign.md`](./scienceDesign.md)）。
+- **现状**：`@coda/contracts/desktop`（`scienceHostVersion = 1`、`scienceReleasePayload`）、前端包 `packages/science`（`@coda/science`）、`crates/codaScience` 可选原生后端（`science` feature）、桌面宿主三态按需加载（`apps/desktop/web/src/lib/science*.ts`、`/science` 路由、设置模块页与 `openInScience` 卡片跳入）、`@coda/bot` 的 `scienceTools` / `"science"` 折叠工具组 / 9 工具（含 `scienceOcrWorkflow`）宿主与 MCP 统一注册及 `TurnApproval`/`reviewToolCall()` 审查闭环、`literatureScout`（「文献情报员」）预设、绘图可信解释器与缓存隔离、`packScience.ts` 签名发布链路，以及 macOS arm64 独立桌面 App（`local.coda.science`）本机共存验证均已落地；线上付费多模态模型生成与 Windows/Linux 独立安装包编译验收待推进（三平台独立 App 对外发布归属 S3，详见 [`scienceDesign.md`](./scienceDesign.md)）。
 - **目标**（D9）：
   - 作为家族产品单独立项开发，仅桌面，两种安装形态同 3.2。
   - 产品形态以“强对话（异构多模型圆桌） + 本地透明知识库 + 强制论文独立工作区”为主（不做无工作区支持，无工作区对话统一在 Coda Bot 进行；不做 IDE 功能），先做 S1 MVP 再迭代（见 7.8 与 [`scienceDesign.md`](./scienceDesign.md)）。
@@ -182,7 +182,7 @@ flowchart TB
 | Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
-| codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（`codacli/` 为运行时适配，`legacyPi/` 负责旧格式） |
+| codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（codacli `Engine` 嵌入适配层）、`crates/codaRuntime/src/history/legacy.rs`（旧 pi 格式转换） |
 | 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,billing,ssoData}` | 契约、文件、模型与媒体协议、身份与计费 |
 | 系列共用服务端 | `apps/{sso,gateway,lite,relay,site,telemetry,feedback}` | 不属于任何产品 |
 
@@ -219,7 +219,7 @@ flowchart TB
 | M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | **共用底座已完成**（2026-12-02）：构建档、`coda-work`/`coda-harness` 拆 crate、跨应用工程租约与绑定 `AppTarget` 更新验签已落地；`Coda for Work` 与 `Coda Harness` 独立桌面 App 分别待立项，后续单独立项开发（见 7.6） |
 | M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | **已完成并上线生产**（2026-12-02）：线上 Web 只剩 Coda 与接力入口，已移除工作台打包及冗余中继/路由并直接替换上线 `生产机`；见 7.7 |
 | S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
-| S1 | Coda for Science 首期 MVP（前端宿主、Bot 工具组/预设与打包发布链路） | S0 完成 | 前端 `@coda/science`、宿主三态按需加载、Bot `"science"` 工具组与 `packScience.ts` 已落盘；与后端 `crates/codaScience` 合入联调及实机验收待推进 |
+| S1 | Coda for Science 首期 MVP（前端宿主、原生后端、9 工具/MCP/审查闭环、绘图隔离与打包发布链路） | S0 完成 | `@coda/science` 前端包、`crates/codaScience` 可选原生后端（`science` feature）、9 个工具（含 `scienceOcrWorkflow`）宿主/MCP 统一注册与 `TurnApproval`/`reviewToolCall()` 审查闭环、绘图环境隔离及 macOS arm64 独立桌面 App 本机共存验证已落地；线上付费多模态模型生成与 Windows/Linux 独立安装包编译验收待推进（三平台独立 App 对外发布归属 S3） |
 | W0 | Coda for Work 协作空间（Workspace）立项 | 用户拍板 `W-D1`～`W-D11` | **已完成**（2026-12-02，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)），后续按 W1–W3 推进；见 7.9 |
 | W1 | Coda for Work 协作空间首期 MVP（路由正名、离线/CF Worker 底座、四大业务、AI 安全部署引导与 MCP 接入文档） | W0 完成 | **宿主与前端双线落地中**（W1a/W1b 宿主全链路：`files` 改名与启动迁移、52 条 `/api/workspace/*` 路由、`"workspace"` 12 工具组、`workspaceDeployer` 预设、`cfDeployCard.vue`/`openWorkspaceCard.vue` 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 已完成，实机与 CF 真部署待整合并验收） |
 
@@ -400,10 +400,10 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 
 ### 7.6 M6：独立 App
 
-按产品逐个开放，每个产品满足开工条件后单独实施。M6A（跨 App 工程租约 `.coda/lease.{lock,json}` 与 `coda_core::update::AppTarget`）及 M6B（构建档、后端拆 crate、按 App 更新脚手架与独立前端装配）已完成源码落地与本地/Windows 编译构建校验；其中 `Coda for Science` 已按 S0 立项完成本机独立桌面 App 落地，**`Coda for Work` 与 `Coda Harness` 的独立桌面 App 分别待立项，须后续单独立项开发后再对外发布**。
+按产品逐个开放，每个产品满足开工条件后单独实施。M6A（跨 App 工程租约 `.coda/lease.{lock,json}` 与 `coda_core::update::AppTarget`）及 M6B（构建档、后端拆 crate、按 App 更新脚手架与独立前端装配）已完成源码落地与本地/Windows 编译构建校验；其中 `Coda for Science` 已按 S0 立项完成 macOS arm64 独立桌面 App 本机共存验证，Windows/Linux 独立安装包编译验收与三平台对外发布归属 S3，**`Coda for Work` 与 `Coda Harness` 的独立桌面 App 分别待立项，须后续单独立项开发后再对外发布**。
 
-1. **构建档**：`apps/desktop/shell/scripts/desktopConfig.ts` 按 `CODA_APP_PRODUCT`（`"bot" | "work" | "harness" | "science"`，缺省 `"bot"`）汇总产品构建档，与 `coda_core::update::AppTarget` 一一对应：`bot`（`Coda Bot` / `local.coda.desktop` / `product-bot`）、`work`（`Coda for Work` / `local.coda.work` / `product-work` / 内嵌 `@coda/workbench` 并停用 Harness）、`harness`（`Coda Harness` / `local.coda.harness` / `product-harness` / 内嵌 `@coda/harness` 并停用 Workbench）、`science`（`Coda for Science` / `local.coda.science` / `product-science`）。`apps/desktop/web` 按 `VITE_CODA_PRODUCT` 在独立 App 下直接进入自身主路由（`/home` 或 `/harness`），不挂载 `botMode` 与左下角 `modeSwitch`，隐藏不适用模块页、退出按钮与伴侣/社交插件。
-2. **拆 crate**：新增 `crates/codaWork`（`coda-work`）与 `crates/codaHarness`（`coda-harness`），并在 `crates/codaRuntime/Cargo.toml` 定义 `default = ["bot", "work", "harness"]` 及 `bot` / `work` / `harness` / `science` features 按构建档控制路由暴露与依赖链接。Coda Bot 仍链接全部产品 crate 并保持 210 条路由不变。
+1. **构建档**：`apps/desktop/shell/scripts/desktopConfig.ts` 按 `CODA_APP_PRODUCT`（`"bot" | "work" | "harness" | "science"`，缺省 `"bot"`）汇总产品构建档，与 `coda_core::update::AppTarget` 一一对应：`bot`（`Coda Bot` / `local.coda.desktop` / `product-bot`）、`work`（`Coda for Work` / `local.coda.work` / `product-work` / 内嵌 `@coda/workbench` 并停用 Harness）、`harness`（`Coda Harness` / `local.coda.harness` / `product-harness` / 内嵌 `@coda/harness` 并停用 Workbench）、`science`（`Coda for Science` / `local.coda.science` / `product-science` / 内嵌 `@coda/science` 并停用 Work 与 Harness）。`apps/desktop/web` 按 `VITE_CODA_PRODUCT` 在独立 App 下直接进入自身主路由（`/work`、`/harness` 或 `/science`），不挂载 `botMode` 与左侧垂直居中 `modeSwitch`，隐藏不适用模块页、退出按钮，且前后端均已剔除个人伴侣与社交连接器（`fishPet`、`mailbox`、`qqOfficial` 仅在 `bot` 特性下启用）。
+2. **拆 crate**：新增 `crates/codaWork`（`coda-work`）、`crates/codaHarness`（`coda-harness`）与 `crates/codaScience`（`coda-science`），并在 `crates/codaRuntime/Cargo.toml` 定义 `default = ["bot", "work", "harness", "science"]` 及 `bot` / `work` / `harness` / `science` features（`coda-work`、`coda-harness`、`coda-science` 均为 `optional` 按特性裁剪）按构建档控制路由暴露与依赖链接。Coda Bot 仍链接全部产品 crate 并保持 310 条前端登记路由完整可用。
 3. **跨 App 工程占用**：M6A 已通过 `coda_core::lease::Leases` 对含 `.coda.json` 的工程目录同步 `.coda/lease.{lock,json}` 文件锁（支持按 `appName` 展示占用方）；M6B 在 `native.rs` 启动时注入各产品 `setAppName`。
 4. **更新**：独立 App 使用带产品段的前缀 `stable-<product>-<平台>-<架构>-tauri-*`（由 `coda_core::update::AppTarget` 与 `releaseShared.ts`/`signUpdate.ts` 绑定验证）；`selfBuild.ts`、`publishRelease.ts` 与 `releaseNotes.ts` 支持按 `CODA_APP_PRODUCT` 发布独立版本（tag 为 `<product>-v<版本>`，不上传 Coda Bot 专属模块按需包与 CLI 归档，不覆盖 Coda Bot 的 GitHub `latest`）。Coda Bot 的现有前缀与清单不变。
 5. **账号**（已定）：独立 App 统一沿用 SSO 已登记的公开原生客户端 `codaDesktop`（回环回调 `http://127.0.0.1:{port}/oidc/callback`），无需修改 SSO；本机系统钥匙串与数据目录按各自独立的安装位置、`identifier`（`local.coda.<product>`）及独立 App vault profile 自然隔离。
@@ -412,7 +412,7 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 
 ### 7.7 M7：Work 退出线上 Web
 
-1. **已完成（源码）**：线上 Web 不再打包工作台（`VITE_CODA_WORKBENCH=disabled`、`workbenchUnavailable.ts`、`productModules.work.webBundled = false`），`/home`、`/workspace` 等非 `/coda` 路由在线上 Web 统一守卫回 `/coda`，入口只剩 Coda（Coda Cloud 与跨端接力入口）。用户在浏览器选的工程本来就在本地文件夹里，文件不受影响；可改用桌面版打开。
+1. **已完成（源码）**：线上 Web 不再打包工作台（`VITE_CODA_WORKBENCH=disabled`、`workbenchUnavailable.ts`、`productModules.work.webBundled = false`、`canvasShortcuts` 已下沉至 `@coda/contracts/canvasShortcuts`、线上 Web 零导入 `@coda/workbench`），`/work`、`/workbench`、`/workspace`（含 `/home`、`/canvas` 重定向）等非 `/coda` 路由在线上 Web 统一守卫回 `/coda`，入口只剩 Coda（Coda Cloud 与跨端接力入口）。用户在浏览器选的工程本来就在本地文件夹里，文件不受影响；可改用桌面版打开。
 2. **已完成（源码）**：已移除 `webRelay.ts`、`localDirectory.ts` 及其全部前端引用，清理 `apps/lite/server` 中零调用的节点/扩展/AI/项目/云端设置/上传及多余音乐路由与 `apps/lite/Dockerfile` 工作台插件构建步骤（保留 Coda Cloud、跨端接力入口、登录设置与桌面仍在调用的音乐伙伴/B 站提取接口），并已同步 `docs/cloudRuntime.md`、`AGENTS.md` 等文档。
 3. **已完成（生产发布，2026-12-02）**：按用户要求在 `生产机` 直接替换上线 `m7WebDirect`（`coda-blue-web` 固定镜像 `sha256:9b78d2a40fab…`）并恢复 `web.codabot.app` Nginx 转发，详见 [`productionDeployment.md`](./productionDeployment.md)「M7 线上 Web 去工作台直接替换上线」。
 

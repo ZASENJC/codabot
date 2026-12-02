@@ -81,6 +81,7 @@ pub fn isNativeOwnedHostTool(name: &str) -> bool {
             | "createScienceProject"
             | "scienceKnowledge"
             | "runScienceFigure"
+            | "scienceOcrWorkflow"
             | "openInScience"
             | "openScienceProject"
     )

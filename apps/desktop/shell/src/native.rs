@@ -7,13 +7,12 @@ use coda_core::{
     offlineProviders::OfflineProviderStore,
     supervisor::runtime::GatewayHost,
 };
+#[cfg(feature = "product-bot")]
+use coda_runtime::plugins::BackgroundPlugins;
 use coda_runtime::{
     dispatch::NativeDispatch,
     mcpServer::McpHost,
-    plugins::{
-        BackgroundPlugins, NativeServicesConfig, PluginRuntime, PluginRuntimeConfig,
-        PluginServices,
-    },
+    plugins::{NativeServicesConfig, PluginRuntime, PluginRuntimeConfig, PluginServices},
     routes::{
         BotScheduler, Control, ControlRoutes, LocalUpdateInfo, MusicPulseFrame, NativeLink,
         NativeLinkConfig, RemoteClient, RemoteClientConfig, SettingsStore, Shell, UpdateFault,
@@ -95,7 +94,8 @@ pub struct Native {
     pub control: Arc<ControlRoutes>,
     _mcp: Option<Arc<McpHost>>,
     pub plugins: Option<Arc<PluginRuntime>>,
-    /// N2-B2 / N2-E：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，桌面缺省启用）。
+    /// N2-B2 / N2-E：原生插件后台实例协调器（`mailbox` / `qqOfficial` / `fishPet`，仅 `product-bot` 启用）。
+    #[cfg(feature = "product-bot")]
     pub backgroundPlugins: Option<Arc<BackgroundPlugins>>,
     /// N3-A / N4-H2：外部 MCP 客户端（桌面缺省装配）。
     pub mcpClients: Option<Arc<coda_runtime::mcpClient::McpClients>>,
@@ -937,6 +937,7 @@ impl Native {
                 link.startRuntime().await;
             });
         }
+        #[cfg(feature = "product-bot")]
         let backgroundPlugins = nativeBot
             .then(|| {
                 plugins.as_ref().map(|pluginRuntime| {
@@ -959,15 +960,29 @@ impl Native {
             .flatten();
         let botScheduler = nativeBot.then(|| {
             let devForSched = device.clone();
-            Arc::new(BotScheduler::startWithBackground(
-                tauri::async_runtime::handle().inner(),
-                desktopHost.botRegistry().clone(),
-                desktopHost.clone(),
-                routes.clone(),
-                account.clone(),
-                backgroundPlugins.clone(),
-                Arc::new(move || *devForSched.read() == ExecutionDevice::Local),
-            ))
+            #[cfg(feature = "product-bot")]
+            {
+                Arc::new(BotScheduler::startWithBackground(
+                    tauri::async_runtime::handle().inner(),
+                    desktopHost.botRegistry().clone(),
+                    desktopHost.clone(),
+                    routes.clone(),
+                    account.clone(),
+                    backgroundPlugins.clone(),
+                    Arc::new(move || *devForSched.read() == ExecutionDevice::Local),
+                ))
+            }
+            #[cfg(not(feature = "product-bot"))]
+            {
+                Arc::new(BotScheduler::start(
+                    tauri::async_runtime::handle().inner(),
+                    desktopHost.botRegistry().clone(),
+                    desktopHost.clone(),
+                    routes.clone(),
+                    account.clone(),
+                    Arc::new(move || *devForSched.read() == ExecutionDevice::Local),
+                ))
+            }
         });
         Ok(Self {
             routes,
@@ -975,6 +990,7 @@ impl Native {
             _mcp: mcp,
             mcpClients,
             plugins,
+            #[cfg(feature = "product-bot")]
             backgroundPlugins,
             mobileLink,
             remoteClient,

@@ -12,13 +12,15 @@
 use super::{
     InstanceLifecycle, catalog,
     common::{arguments, badRequest, forbidden},
-    companion::{Companion, CompanionActionHandler, OverlayWindows, emptyArguments, stateArgument},
-    mailbox,
+    companion::{Companion, OverlayWindows, emptyArguments, stateArgument},
     media::{self, MediaTasks},
     search,
 };
+#[cfg(feature = "bot")]
+use super::{companion::CompanionActionHandler, mailbox};
+#[cfg(feature = "bot")]
+use crate::desktop::DesktopHost;
 use crate::{
-    desktop::DesktopHost,
     model::ModelAuthority,
     plugins::routes::LoopbackRouteManager,
 };
@@ -48,6 +50,7 @@ pub struct NativeServices {
     model: Option<ModelAuthority>,
     companion: Companion,
     routes: Arc<LoopbackRouteManager>,
+    #[cfg(feature = "bot")]
     desktopHost: parking_lot::RwLock<Option<Arc<DesktopHost>>>,
     media: parking_lot::RwLock<Arc<dyn MediaTasks>>,
 }
@@ -60,6 +63,7 @@ impl NativeServices {
             model: config.model.clone(),
             companion: Companion::new(config.dataRoot.clone(), config.overlay.clone()),
             routes,
+            #[cfg(feature = "bot")]
             desktopHost: parking_lot::RwLock::new(None),
             media: parking_lot::RwLock::new(Arc::new(media::Pending)),
         })
@@ -71,11 +75,13 @@ impl NativeServices {
     }
 
     /// N2-B2：注入桌面宿主供 `mailboxDelivery` 写入主 Coda 会话。
+    #[cfg(feature = "bot")]
     pub fn attachDesktopHost(&self, host: Arc<DesktopHost>) {
         *self.desktopHost.write() = Some(host);
     }
 
     /// N2-B2：绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
+    #[cfg(feature = "bot")]
     pub(crate) fn setCompanionActionHandler(&self, handler: CompanionActionHandler) {
         self.companion.setActionHandler(handler);
     }
@@ -122,8 +128,16 @@ impl NativeServices {
                 }
             }
             HostServiceInputService::MailboxDelivery => {
-                let host = self.desktopHost.read().clone();
-                mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
+                #[cfg(feature = "bot")]
+                {
+                    let host = self.desktopHost.read().clone();
+                    mailbox::handleServiceCall(host.as_ref(), context, &action, args).await
+                }
+                #[cfg(not(feature = "bot"))]
+                {
+                    let _ = (context, &action, args);
+                    Err(forbidden("当前产品未启用邮箱后台投递"))
+                }
             }
             HostServiceInputService::Question
             | HostServiceInputService::Canvas

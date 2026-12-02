@@ -266,57 +266,86 @@ fn nextFigureVersionNumber(figDir: &Path, existing: Option<&FigureManifest>) -> 
     maxNum.saturating_add(1)
 }
 
+fn isInsideDir(candidate: &Path, root: &Path, canonRoot: &Path) -> bool {
+    if candidate.starts_with(root) || candidate.starts_with(canonRoot) {
+        return true;
+    }
+    if let Ok(canonCand) = dunce::canonicalize(candidate) {
+        return canonCand.starts_with(canonRoot) || canonCand.starts_with(root);
+    }
+    false
+}
+
+fn filteredSystemPath(workspace: &Path) -> Option<std::ffi::OsString> {
+    let pathEnv = std::env::var_os("PATH")?;
+    let canonRoot = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let safeDirs: Vec<PathBuf> = std::env::split_paths(&pathEnv)
+        .filter(|dir| dir.is_absolute() && !isInsideDir(dir, workspace, &canonRoot))
+        .collect();
+    std::env::join_paths(safeDirs).ok()
+}
+
+fn applyIsolatedFigureEnv(cmd: &mut Command, workspace: &Path, scratchDir: &Path) {
+    applySanitizedBaseEnv(cmd);
+    if let Some(safePath) = filteredSystemPath(workspace) {
+        cmd.env("PATH", safePath);
+    } else {
+        cmd.env_remove("PATH");
+    }
+    cmd.env("TMPDIR", scratchDir)
+        .env("TEMP", scratchDir)
+        .env("TMP", scratchDir)
+        .env("MPLCONFIGDIR", scratchDir)
+        .env("XDG_CACHE_HOME", scratchDir)
+        .env("PYTHONPYCACHEPREFIX", scratchDir)
+        .env("PYTHONSAFEPATH", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("MPLBACKEND", "Agg");
+}
+
 fn resolveInterpreter(workspace: &Path, lang: FigureLanguage) -> ScienceResult<(PathBuf, Vec<String>)> {
     match lang {
         FigureLanguage::Python => {
-            #[cfg(windows)]
-            let venvPython = workspace.join(".venv").join("Scripts").join("python.exe");
-            #[cfg(not(windows))]
-            let venvPython = workspace.join(".venv").join("bin").join("python");
-            if venvPython.is_file() {
-                return Ok((venvPython, Vec::new()));
-            }
-            if (workspace.join("uv.lock").is_file() || workspace.join("pyproject.toml").is_file())
-                && let Some(uvBin) = findInPath("uv")
-            {
-                return Ok((
-                    uvBin,
-                    vec![
-                        "run".to_owned(),
-                        "--offline".to_owned(),
-                        "--no-sync".to_owned(),
-                        "python".to_owned(),
-                    ],
-                ));
-            }
-            if let Some(py3) = findInPath("python3") {
+            if let Some(py3) = findInPath(workspace, "python3") {
                 return Ok((py3, Vec::new()));
             }
-            if let Some(py) = findInPath("python") {
+            if let Some(py) = findInPath(workspace, "python") {
                 return Ok((py, Vec::new()));
             }
-            Err(ScienceError::unavailable("未找到可用的 Python 解释器（.venv / uv / python3）"))
+            Err(ScienceError::unavailable("未找到可用的系统 Python 解释器（python3 / python）"))
         }
         FigureLanguage::R => {
-            if let Some(rscript) = findInPath("Rscript") {
-                return Ok((rscript, Vec::new()));
+            if let Some(rscript) = findInPath(workspace, "Rscript") {
+                return Ok((
+                    rscript,
+                    vec![
+                        "--no-save".to_owned(),
+                        "--no-restore".to_owned(),
+                        "--no-init-file".to_owned(),
+                        "--no-site-file".to_owned(),
+                    ],
+                ));
             }
             Err(ScienceError::unavailable("未找到可用的 Rscript 解释器"))
         }
     }
 }
 
-fn findInPath(binName: &str) -> Option<PathBuf> {
+fn findInPath(workspace: &Path, binName: &str) -> Option<PathBuf> {
     let pathEnv = std::env::var_os("PATH")?;
+    let canonRoot = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     for dir in std::env::split_paths(&pathEnv) {
+        if !dir.is_absolute() || isInsideDir(&dir, workspace, &canonRoot) {
+            continue;
+        }
         let candidate = dir.join(binName);
-        if candidate.is_file() {
+        if candidate.is_file() && !isInsideDir(&candidate, workspace, &canonRoot) {
             return Some(candidate);
         }
         #[cfg(windows)]
         {
             let exe = dir.join(format!("{binName}.exe"));
-            if exe.is_file() {
+            if exe.is_file() && !isInsideDir(&exe, workspace, &canonRoot) {
                 return Some(exe);
             }
         }
@@ -330,6 +359,7 @@ async fn collectEnvFingerprint(
     exe: &Path,
     prefixArgs: &[String],
     script: &str,
+    scratchDir: &Path,
     cancel: &CancellationToken,
 ) -> FigureEnvFingerprint {
     let uvLockSha256 = readWorkspaceBytes(workspace, "uv.lock", 16 * 1024 * 1024)
@@ -337,7 +367,7 @@ async fn collectEnvFingerprint(
         .map(|b| sha256Hex(&b));
 
     let mut verCmd = Command::new(exe);
-    applySanitizedBaseEnv(&mut verCmd);
+    applyIsolatedFigureEnv(&mut verCmd, workspace, scratchDir);
     for a in prefixArgs {
         verCmd.arg(a);
     }
@@ -370,7 +400,7 @@ async fn collectEnvFingerprint(
                     mods
                 );
                 let mut pkgCmd = Command::new(exe);
-                applySanitizedBaseEnv(&mut pkgCmd);
+                applyIsolatedFigureEnv(&mut pkgCmd, workspace, scratchDir);
                 for a in prefixArgs {
                     pkgCmd.arg(a);
                 }
@@ -408,7 +438,10 @@ async fn collectEnvFingerprint(
                         .join(",")
                 );
                 let mut pkgCmd = Command::new(exe);
-                applySanitizedBaseEnv(&mut pkgCmd);
+                applyIsolatedFigureEnv(&mut pkgCmd, workspace, scratchDir);
+                for a in prefixArgs {
+                    pkgCmd.arg(a);
+                }
                 pkgCmd.arg("-e").arg(&probeCode);
                 if let Ok(out) =
                     runSupervisedProcess(pkgCmd, Duration::from_secs(10), 16 * 1024, cancel).await
@@ -588,15 +621,24 @@ pub async fn runScienceFigure(
     }
 
     // 3. 受监管隔离子进程执行绘图脚本
+    // ACT: 绘图脚本安全边界由四层共同保障：(1) 宿主 `reviewToolCall()` 授权审查；
+    // (2) 仅从系统 `PATH` 解析可信解释器，拒绝执行工作区内部可执行文件或 `uv run`；
+    // (3) 受监督进程组 / Windows Job Object 超时强杀（macOS 上 `RLIMIT_AS` 会破坏 dyld/numpy 映射，故不加 `RLIMIT_AS`）；
+    // (4) 独立 `TempDir` 隔离临时/缓存目录并启用 `PYTHONSAFEPATH=1` 与 R `--no-init-file`/`--no-site-file` 隔离，同时保留用户级包库路径。
     let (exe, prefixArgs) = resolveInterpreter(&root, request.language)?;
     let absVersionDir = root.join("figures").join(&figId).join(&versionTag);
     let absScriptPath = absVersionDir.join(request.language.scriptFileName());
+    let scratchTempDir = tempfile::Builder::new()
+        .prefix("coda-science-fig-")
+        .tempdir()
+        .map_err(|err| {
+            let _ = removeWorkspaceDir(&root, clientId, &versionRelDir);
+            ScienceError::internal(format!("创建隔离临时目录失败：{err}"))
+        })?;
 
     let mut cmd = Command::new(&exe);
-    applySanitizedBaseEnv(&mut cmd);
+    applyIsolatedFigureEnv(&mut cmd, &root, scratchTempDir.path());
     cmd.current_dir(&root)
-        .env("MPLBACKEND", "Agg")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("CODA_SCIENCE_WORKSPACE", &root)
         .env("CODA_SCIENCE_OUTPUT_DIR", &absVersionDir)
         .env("CODA_SCIENCE_FIGURE_ID", &figId)
@@ -648,9 +690,11 @@ pub async fn runScienceFigure(
         &exe,
         &prefixArgs,
         &request.script,
+        scratchTempDir.path(),
         cancel,
     )
     .await;
+    drop(scratchTempDir);
 
     // 4. 计算与上一版本的只读统一 diff
     let prevVersion = existingManifest

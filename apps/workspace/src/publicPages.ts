@@ -2,7 +2,7 @@
 // 采用极简暖纸白纸本风格 HTML，严格防范 XSS 与越权信息泄露，绝不读取 X-Forwarded-For / X-Real-IP。
 
 import { readMetaMap } from "./bootstrap";
-import { constantTimeEqualHex, hashIp, hmacSign, hmacVerify, newId, sha256Hex } from "./crypto";
+import { bytesToHex, constantTimeEqualHex, hashIp, hmacSign, hmacVerify, newId, sha256Hex } from "./crypto";
 import {
   normalizeSurveyFieldType,
   normalizeSurveyOptions,
@@ -13,8 +13,8 @@ import {
 import { ApiError, htmlResponse, jsonError, jsonOk, maxPublicSubmitBytes, readLimitedBytes, safeJsonParse } from "./http";
 import { escapeHtml, renderMarkdownToSafeHtml } from "./markdown";
 import { checkRateLimit, extractClientIp } from "./rateLimit";
-import { isR2Enabled, uploadAttachment } from "./storage";
-import type { Env } from "./workerTypes";
+import { deleteAttachments, isR2Enabled, uploadAttachment } from "./storage";
+import type { D1Database, Env } from "./workerTypes";
 
 export interface PublicDocConfig {
   enabled?: boolean;
@@ -527,6 +527,29 @@ async function verifyTurnstile(secretKey: string, token: string, ip: string): Pr
   return Boolean(data.success);
 }
 
+async function ensureIpHashSalt(db: D1Database, meta: Map<string, string>): Promise<string> {
+  const existing = meta.get("ipHashSalt")?.trim();
+  if (existing) {
+    return existing;
+  }
+  const randomBytes = new Uint8Array(24);
+  crypto.getRandomValues(randomBytes);
+  const candidate = `salt_${bytesToHex(randomBytes)}`;
+  await db
+    .prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('ipHashSalt', ?)")
+    .bind(candidate)
+    .run();
+  const persisted = await db
+    .prepare("SELECT value FROM meta WHERE key = 'ipHashSalt' LIMIT 1")
+    .first<{ value: string }>();
+  const value = persisted?.value?.trim();
+  if (!value) {
+    throw new ApiError(500, "无法初始化调研防刷盐值");
+  }
+  meta.set("ipHashSalt", value);
+  return value;
+}
+
 export async function handlePublicSurveySubmit(request: Request, env: Env, slug: string): Promise<Response> {
   const asJson = wantsJsonResponse(request);
   const respondFailure = (status: number, message: string): Response => {
@@ -539,6 +562,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       { noindex: true },
     );
   };
+  const uploadedAttachments: { id: string; storageKey: string }[] = [];
 
   try {
     const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
@@ -559,7 +583,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
     }
 
     const meta = await readMetaMap(env.DB);
-    const ipHashSalt = meta.get("ipHashSalt") || "default-salt";
+    const ipHashSalt = await ensureIpHashSalt(env.DB, meta);
     const submitterIpHash = await hashIp(ip, `${survey.id}:${ipHashSalt}`);
 
     if (survey.limitPerIp > 0) {
@@ -674,6 +698,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
     const schema = safeJsonParse<SurveyFieldDefinition[]>(survey.schemaJson, []);
     const responseId = newId("sres");
     const validatedAnswers: Record<string, unknown> = {};
+    const pendingAttachments: { fieldId: string; file: File }[] = [];
 
     for (const field of schema) {
       const fieldType = normalizeSurveyFieldType(field.type);
@@ -691,15 +716,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         if (!allowAttachment) {
           return respondFailure(400, "当前调研未开启附件上传");
         }
-        const att = await uploadAttachment(env.DB, env, {
-          spaceId: survey.spaceId,
-          ownerType: "surveyResponse",
-          ownerId: responseId,
-          file,
-          maxBytes: survey.maxFileBytes,
-          createdBy: "anonymous",
-        });
-        validatedAnswers[field.id] = { attachmentId: att.id, fileName: att.fileName, sizeBytes: att.sizeBytes };
+        pendingAttachments.push({ fieldId: field.id, file });
         continue;
       }
 
@@ -783,27 +800,73 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       }
     }
 
+    for (const item of pendingAttachments) {
+      const att = await uploadAttachment(env.DB, env, {
+        spaceId: survey.spaceId,
+        ownerType: "surveyResponse",
+        ownerId: responseId,
+        file: item.file,
+        maxBytes: survey.maxFileBytes,
+        createdBy: "anonymous",
+      });
+      uploadedAttachments.push({ id: att.id, storageKey: att.storageKey });
+      validatedAnswers[item.fieldId] = { attachmentId: att.id, fileName: att.fileName, sizeBytes: att.sizeBytes };
+    }
+
     const country = request.headers.get("CF-IPCountry")?.trim().slice(0, 16) ?? "";
     const userAgent = (request.headers.get("User-Agent") ?? "").slice(0, 300);
 
-    await env.DB
-      .prepare(
-        `INSERT INTO surveyResponses (
-          id, surveyId, answersJson, isInvalid, submitterIp, submitterIpHash,
-          submitterCountry, userAgent, submittedAt
-        ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        responseId,
-        survey.id,
-        JSON.stringify(validatedAnswers),
-        ip,
-        submitterIpHash,
-        country,
-        userAgent,
-        now,
-      )
-      .run();
+    if (survey.limitPerIp > 0) {
+      const insertRes = await env.DB
+        .prepare(
+          `INSERT INTO surveyResponses (
+            id, surveyId, answersJson, isInvalid, submitterIp, submitterIpHash,
+            submitterCountry, userAgent, submittedAt
+          )
+          SELECT ?, ?, ?, 0, ?, ?, ?, ?, ?
+          WHERE (
+            SELECT COUNT(*) FROM surveyResponses
+            WHERE surveyId = ? AND submitterIpHash = ? AND isInvalid = 0
+          ) < ?`,
+        )
+        .bind(
+          responseId,
+          survey.id,
+          JSON.stringify(validatedAnswers),
+          ip,
+          submitterIpHash,
+          country,
+          userAgent,
+          now,
+          survey.id,
+          submitterIpHash,
+          survey.limitPerIp,
+        )
+        .run();
+      if ((insertRes.meta?.changes ?? 0) === 0) {
+        await deleteAttachments(env.DB, env, uploadedAttachments);
+        return respondFailure(429, "当前 IP 已达到此问卷的最大提交次数限制");
+      }
+    } else {
+      await env.DB
+        .prepare(
+          `INSERT INTO surveyResponses (
+            id, surveyId, answersJson, isInvalid, submitterIp, submitterIpHash,
+            submitterCountry, userAgent, submittedAt
+          ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          responseId,
+          survey.id,
+          JSON.stringify(validatedAnswers),
+          ip,
+          submitterIpHash,
+          country,
+          userAgent,
+          now,
+        )
+        .run();
+    }
 
     if (asJson) {
       return jsonOk({ responseId, surveyId: survey.id, submittedAt: now }, 201);
@@ -823,6 +886,7 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
       { noindex: true },
     );
   } catch (err) {
+    await deleteAttachments(env.DB, env, uploadedAttachments);
     if (err instanceof ApiError) {
       return respondFailure(err.status, err.message);
     }

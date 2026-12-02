@@ -498,6 +498,7 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "createScienceProject",
         "scienceKnowledge",
         "runScienceFigure",
+        "scienceOcrWorkflow",
         "workbench",
         "runTeam",
         "runAgent",

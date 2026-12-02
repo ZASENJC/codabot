@@ -55,6 +55,7 @@ const excluded: &[&str] = &[
     "createScienceProject",
     "scienceKnowledge",
     "runScienceFigure",
+    "scienceOcrWorkflow",
     "openInScience",
     "openScienceProject",
 ];

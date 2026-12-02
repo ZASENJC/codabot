@@ -490,6 +490,17 @@ const fallbackResultMessage = computed(() => {
 
 const requestHeaders = { "x-coda-workspace": "1", "x-coda-desktop": "1" };
 
+const invalidTokenErrorCodes = new Set([
+  "CF_TOKEN_UNAUTHORIZED",
+  "CF_GLOBAL_API_KEY_NOT_SUPPORTED",
+  "CF_TOKEN_FORMAT_INVALID",
+]);
+
+function clearSensitiveTokenInput() {
+  cfApiToken.value = "";
+  showToken.value = false;
+}
+
 async function submitPreflight() {
   const cardRequestId = waitingPayload.value?.cardRequestId;
   const token = cfApiToken.value.trim();
@@ -515,14 +526,23 @@ async function submitPreflight() {
     const result = body.data;
     if (result && result.ok === false) {
       preflightFailure.value = result;
+      if (result.errorCode && invalidTokenErrorCodes.has(result.errorCode)) {
+        clearSensitiveTokenInput();
+      }
       return;
     }
-    cfApiToken.value = "";
-    showToken.value = false;
+    clearSensitiveTokenInput();
   } catch (error) {
     if (axios.isAxiosError<{ message?: string; data?: CfPreflightResult }>(error)) {
+      const status = error.response?.status;
+      if (status === 401 || status === 403) {
+        clearSensitiveTokenInput();
+      }
       if (error.response?.data?.data?.ok === false) {
         preflightFailure.value = error.response.data.data;
+        if (preflightFailure.value.errorCode && invalidTokenErrorCodes.has(preflightFailure.value.errorCode)) {
+          clearSensitiveTokenInput();
+        }
       } else {
         localError.value = error.response?.data?.message || "无法连接本机检查服务，请稍后重试";
       }

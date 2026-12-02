@@ -13,6 +13,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [scienceTools.createScienceProject]: ["新建", "论文工作区"],
   [scienceTools.scienceKnowledge]: ["操作", "文献知识库"],
   [scienceTools.runScienceFigure]: ["运行", "科研绘图脚本"],
+  [scienceTools.scienceOcrWorkflow]: ["运行", "OCR 与审校工作流"],
   [scienceTools.openInScience]: ["打开", "Science"],
   [workspaceTools.list]: ["查看", "协作空间"],
   [workspaceTools.search]: ["检索", "协作空间"],
@@ -119,6 +120,13 @@ const scienceActionLabels: Record<string, Record<string, [string, string]>> = {
     rollback: ["回滚", "科研图表版本"],
     list: ["查看", "科研图表列表"],
     run: ["运行", "科研绘图脚本"],
+  },
+  [scienceTools.scienceOcrWorkflow]: {
+    status: ["检测", "系统 OCR 能力"],
+    list: ["查看", "OCR 审校记录"],
+    read: ["读取", "OCR 审校详情"],
+    run: ["运行", "OCR 与三审三校工作流"],
+    export: ["导出", "OCR 审校定稿"],
   },
 };
 

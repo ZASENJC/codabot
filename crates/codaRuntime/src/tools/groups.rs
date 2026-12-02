@@ -178,11 +178,13 @@ impl RunTools {
         if cancel.isCancelled() {
             return Err(PluginError::cancelled());
         }
+        #[cfg_attr(not(any(feature = "science", feature = "work")), allow(unused_mut))]
         let mut botRules = if !profile.chatOnly() {
             policy.botToolPolicy(cancel.clone())?
         } else {
             BotToolPolicy::default()
         };
+        #[cfg(feature = "science")]
         if !profile.chatOnly() && profile.science() != ScienceState::Missing {
             #[derive(Deserialize)]
             struct ScienceGroupRaw {

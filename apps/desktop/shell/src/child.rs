@@ -97,6 +97,7 @@ impl Backend {
                 if let Some(browser) = &native.browser {
                     runtime.block_on(browser.closeAll());
                 }
+                #[cfg(feature = "product-bot")]
                 if let Some(bg) = &native.backgroundPlugins {
                     runtime.block_on(bg.shutdown());
                 }

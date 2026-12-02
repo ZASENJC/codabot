@@ -6,30 +6,19 @@ use crate::{
     error::{ScienceError, ScienceResult},
     process::{applySanitizedBaseEnv, maxProcessOutputBytes, runSupervisedProcess},
 };
+pub use coda_core::systemOcr::{
+    SystemOcrStatus, currentPlatformName, normalizeOcrLanguage, probeSystemOcr,
+    resolveSystemOcrBinary,
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 
-const probeTimeout: Duration = Duration::from_secs(15);
 const ocrProcessTimeout: Duration = Duration::from_secs(180);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SystemOcrStatus {
-    pub supported: bool,
-    pub engine: String,
-    pub platform: String,
-    pub label: String,
-    pub languages: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub binaryPath: Option<String>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,22 +50,6 @@ pub struct SystemOcrImageResult {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawStatusOutput {
-    supported: bool,
-    #[serde(default)]
-    engine: String,
-    #[serde(default)]
-    platform: String,
-    #[serde(default)]
-    label: String,
-    #[serde(default)]
-    languages: Vec<String>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawPdfOutput {
     ok: bool,
     #[serde(default)]
@@ -103,156 +76,6 @@ struct RawImageOutput {
     lineCount: u32,
     #[serde(default)]
     error: Option<String>,
-}
-
-fn isExecutableFile(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
-    }
-}
-
-pub fn currentPlatformName() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(windows) {
-        "win32"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else {
-        std::env::consts::OS
-    }
-}
-
-pub fn normalizeOcrLanguage(raw: Option<&str>) -> String {
-    let trimmed = raw.map(str::trim).unwrap_or("");
-    if trimmed.is_empty() {
-        return "auto".to_owned();
-    }
-    match trimmed {
-        "auto" | "zh-Hans" | "zh-Hant" | "en-US" | "ja-JP" | "ko-KR" | "fr-FR" | "ru-RU" => {
-            trimmed.to_owned()
-        }
-        "zh" | "zh-CN" => "zh-Hans".to_owned(),
-        "zh-TW" | "zh-HK" => "zh-Hant".to_owned(),
-        "en" => "en-US".to_owned(),
-        "ja" => "ja-JP".to_owned(),
-        "ko" => "ko-KR".to_owned(),
-        "fr" => "fr-FR".to_owned(),
-        "ru" => "ru-RU".to_owned(),
-        _ => "auto".to_owned(),
-    }
-}
-
-/// 解析本机系统 OCR 辅助程序路径（只从宿主受信资产目录或包内资源查找，不接受页面任意路径）。
-pub fn resolveSystemOcrBinary(hint: Option<&Path>) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(h) = hint {
-        if isExecutableFile(h) {
-            return Some(h.to_path_buf());
-        }
-        candidates.push(h.join("systemOcr"));
-        candidates.push(h.join("desktop/native/systemOcr"));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(macosDir) = exe.parent()
-        && let Some(contentsDir) = macosDir.parent()
-    {
-        candidates.push(contentsDir.join("Resources/app/systemOcr"));
-    }
-    candidates.into_iter().find(|cand| isExecutableFile(cand))
-}
-
-pub async fn probeSystemOcr(hint: Option<&Path>) -> SystemOcrStatus {
-    let platform = currentPlatformName().to_owned();
-    if !cfg!(target_os = "macos") {
-        return SystemOcrStatus {
-            supported: false,
-            engine: "unsupported".to_owned(),
-            platform,
-            label: "系统 OCR".to_owned(),
-            languages: vec!["auto".to_owned()],
-            reason: Some("当前平台暂未接入系统级 OCR，可使用多模态大模型 OCR。".to_owned()),
-            binaryPath: None,
-        };
-    }
-    let Some(binary) = resolveSystemOcrBinary(hint) else {
-        return SystemOcrStatus {
-            supported: false,
-            engine: "macosVision".to_owned(),
-            platform,
-            label: "macOS 实况文本 (Vision)".to_owned(),
-            languages: vec!["auto".to_owned()],
-            reason: Some(
-                "未找到内置 systemOcr 辅助程序（开发模式请先执行构建生成 build/desktop/native/systemOcr）。"
-                    .to_owned(),
-            ),
-            binaryPath: None,
-        };
-    };
-
-    let mut cmd = Command::new(&binary);
-    cmd.arg("--status");
-    applySanitizedBaseEnv(&mut cmd);
-    let cancel = CancellationToken::new();
-    match runSupervisedProcess(cmd, probeTimeout, maxProcessOutputBytes, &cancel).await {
-        Ok(out) => match serde_json::from_str::<RawStatusOutput>(&out.stdout) {
-            Ok(parsed) => SystemOcrStatus {
-                supported: parsed.supported,
-                engine: if parsed.engine.is_empty() {
-                    "macosVision".to_owned()
-                } else {
-                    parsed.engine
-                },
-                platform: if parsed.platform.is_empty() {
-                    platform
-                } else {
-                    parsed.platform
-                },
-                label: if parsed.label.is_empty() {
-                    "macOS 实况文本 (Vision)".to_owned()
-                } else {
-                    parsed.label
-                },
-                languages: if parsed.languages.is_empty() {
-                    vec!["auto".to_owned(), "zh-Hans".to_owned(), "en-US".to_owned()]
-                } else {
-                    parsed.languages
-                },
-                reason: parsed.error,
-                binaryPath: Some(binary.to_string_lossy().to_string()),
-            },
-            Err(_) => SystemOcrStatus {
-                supported: false,
-                engine: "macosVision".to_owned(),
-                platform,
-                label: "macOS 实况文本 (Vision)".to_owned(),
-                languages: vec!["auto".to_owned()],
-                reason: Some("无法解析系统 OCR 探针输出。".to_owned()),
-                binaryPath: Some(binary.to_string_lossy().to_string()),
-            },
-        },
-        Err(err) => SystemOcrStatus {
-            supported: false,
-            engine: "macosVision".to_owned(),
-            platform,
-            label: "macOS 实况文本 (Vision)".to_owned(),
-            languages: vec!["auto".to_owned()],
-            reason: Some(format!("探测系统 OCR 引擎失败：{}", err.message)),
-            binaryPath: Some(binary.to_string_lossy().to_string()),
-        },
-    }
 }
 
 pub async fn runSystemOcrPdf(

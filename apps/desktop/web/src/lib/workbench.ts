@@ -62,9 +62,9 @@ const embeddedHarness = defineComponent({
 });
 
 async function startCfDeployGuide(options?: { workspaceName?: string }): Promise<"bot" | "floatingAgent"> {
+  if (appProduct === "work") return "floatingAgent";
   const prompt = { workspaceName: options?.workspaceName };
   pendingCfDeployPrompt.value = prompt;
-  if (appProduct === "work") return "floatingAgent";
   const failure = await router.push("/coda");
   if (isNavigationFailure(failure) && !isNavigationFailure(failure, NavigationFailureType.duplicated)) {
     if (pendingCfDeployPrompt.value === prompt) pendingCfDeployPrompt.value = undefined;

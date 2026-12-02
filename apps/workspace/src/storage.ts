@@ -8,6 +8,34 @@ import type { AttachmentOwnerType, D1Database, Env, R2Bucket } from "./workerTyp
 
 export const maxAdminAttachmentBytes = 20 * 1024 * 1024;
 
+const allowedExtensionMimes: Readonly<Record<string, readonly string[]>> = {
+  ".png": ["image/png"],
+  ".jpg": ["image/jpeg", "image/pjpeg"],
+  ".jpeg": ["image/jpeg", "image/pjpeg"],
+  ".webp": ["image/webp"],
+  ".gif": ["image/gif"],
+  ".pdf": ["application/pdf"],
+  ".txt": ["text/plain"],
+  ".md": ["text/markdown", "text/x-markdown", "text/plain"],
+  ".csv": ["text/csv", "application/csv", "application/vnd.ms-excel", "text/plain"],
+  ".json": ["application/json", "text/json", "text/plain"],
+  ".doc": ["application/msword"],
+  ".docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ".xls": ["application/vnd.ms-excel"],
+  ".xlsx": ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ".ppt": ["application/vnd.ms-powerpoint"],
+  ".pptx": ["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ".odt": ["application/vnd.oasis.opendocument.text"],
+  ".ods": ["application/vnd.oasis.opendocument.spreadsheet"],
+  ".odp": ["application/vnd.oasis.opendocument.presentation"],
+  ".zip": ["application/zip", "application/x-zip-compressed", "multipart/x-zip"],
+};
+
+const allowedMimeTypes = new Set<string>([
+  "application/octet-stream",
+  ...Object.values(allowedExtensionMimes).flat(),
+]);
+
 const blockedExtensions = new Set([
   ".exe",
   ".dll",
@@ -85,15 +113,26 @@ function sanitizeFileName(rawName: string): string {
 function validateSafeFile(fileName: string, rawMime: string): string {
   const lowerName = fileName.toLowerCase();
   const dotIdx = lowerName.lastIndexOf(".");
-  if (dotIdx >= 0) {
-    const ext = lowerName.slice(dotIdx);
-    if (blockedExtensions.has(ext)) {
-      throw new ApiError(400, `不允许上传此扩展名文件: ${ext}`);
-    }
+  if (dotIdx <= 0 || dotIdx === lowerName.length - 1) {
+    throw new ApiError(400, "附件必须包含受支持的安全文件扩展名");
+  }
+  const ext = lowerName.slice(dotIdx);
+  if (blockedExtensions.has(ext)) {
+    throw new ApiError(400, `不允许上传此扩展名文件: ${ext}`);
+  }
+  const expectedMimes = allowedExtensionMimes[ext];
+  if (!expectedMimes) {
+    throw new ApiError(400, `不支持此扩展名附件: ${ext}`);
   }
   const normalizedMime = (rawMime.split(";")[0] ?? "").trim().toLowerCase() || "application/octet-stream";
   if (blockedMimeTypes.has(normalizedMime)) {
     throw new ApiError(400, `不允许上传此 MIME 类型文件: ${normalizedMime}`);
+  }
+  if (!allowedMimeTypes.has(normalizedMime)) {
+    throw new ApiError(400, `不支持此 MIME 类型附件: ${normalizedMime}`);
+  }
+  if (normalizedMime !== "application/octet-stream" && !expectedMimes.includes(normalizedMime)) {
+    throw new ApiError(400, `附件扩展名 (${ext}) 与 MIME 类型 (${normalizedMime}) 不匹配`);
   }
   return normalizedMime;
 }
@@ -190,6 +229,28 @@ export async function uploadAttachment(
   };
 }
 
+export async function deleteAttachments(
+  db: D1Database,
+  env: Env,
+  items: readonly { id: string; storageKey: string }[],
+): Promise<void> {
+  if (items.length === 0) return;
+  for (const item of items) {
+    try {
+      await db.prepare("DELETE FROM attachments WHERE id = ?").bind(item.id).run();
+    } catch {
+      // 尽量清理孤儿附件元数据
+    }
+    if (env.BUCKET) {
+      try {
+        await env.BUCKET.delete(item.storageKey);
+      } catch {
+        // 尽量清理孤儿 R2 对象
+      }
+    }
+  }
+}
+
 export async function readAttachmentResponse(
   request: Request,
   env: Env,
@@ -208,9 +269,11 @@ export async function readAttachmentResponse(
     throw new ApiError(404, "附件不存在");
   }
 
-  const safeMime = blockedMimeTypes.has(row.mime.toLowerCase())
-    ? "application/octet-stream"
-    : row.mime || "application/octet-stream";
+  const normalizedRowMime = (row.mime.split(";")[0] ?? "").trim().toLowerCase();
+  const safeMime =
+    !blockedMimeTypes.has(normalizedRowMime) && allowedMimeTypes.has(normalizedRowMime)
+      ? normalizedRowMime
+      : "application/octet-stream";
 
   const rangeHeader = request.headers.get("Range");
   if (rangeHeader) {

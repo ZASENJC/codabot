@@ -91,6 +91,7 @@ pub async fn buildScienceToolContext(params: ScienceContextParams<'_>) -> Scienc
         ctx.outbound = outbound;
     }
     ctx.clientId = params.clientId;
+    ctx.systemOcrBin = coda_science::systemOcr::resolveSystemOcrBinary(None);
     ctx.resolveDirectory = params.resolveDirectory;
     ctx.openWorkspaceHandler = params.openWorkspaceHandler;
     ctx.visionModelId = params.visionModelId;
@@ -151,6 +152,7 @@ pub fn isScienceToolName(name: &str) -> bool {
             | "createScienceProject"
             | "scienceKnowledge"
             | "runScienceFigure"
+            | "scienceOcrWorkflow"
             | "openInScience"
             | "openScienceProject"
     )
@@ -195,6 +197,32 @@ pub(crate) fn validateLocalOwnerScienceTool(
                 if hasNonEmptyArg(args, "localPdfPath") {
                     return Err("仅限桌面客户端本机从本地磁盘 PDF 路径导入文献");
                 }
+            }
+            Ok(())
+        }
+        "scienceOcrWorkflow" => {
+            if hasNonEmptyArg(args, "localPdfPath") {
+                return Err("仅限桌面客户端本机从本地磁盘 PDF 路径运行 OCR 工作流");
+            }
+            let usesCustomProvider = hasNonEmptyArg(args, "visionCustomProviderId")
+                || args
+                    .get("visionModelId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.trim().starts_with("custom:"))
+                || args
+                    .get("threePassSeats")
+                    .and_then(Value::as_array)
+                    .is_some_and(|seats| {
+                        seats.iter().any(|seat| {
+                            hasNonEmptyArg(seat, "customProviderId")
+                                || seat
+                                    .get("modelId")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|m| m.trim().starts_with("custom:"))
+                        })
+                    });
+            if usesCustomProvider {
+                return Err("接力或配对连接不可使用本机离线自定义供应商");
             }
             Ok(())
         }
@@ -257,6 +285,11 @@ impl ScienceHostExecutor {
                 && matches!(
                     params.get("action").and_then(Value::as_str),
                     None | Some("run" | "rollback")
+                ))
+            || (name == "scienceOcrWorkflow"
+                && matches!(
+                    params.get("action").and_then(Value::as_str),
+                    Some("run" | "export")
                 ));
         let targetDir = if let Some(raw) = rawDir {
             if !Path::new(raw).exists() {
@@ -310,16 +343,17 @@ impl ApprovedExecutor for ScienceHostExecutor {
             Err(err) => return toScienceErrorResult(&approved, err),
         };
 
-        //若参数带 directory 且为 scienceKnowledge / importPaper，为其绑定对应工作区的 VisionClient。
-        let visionWorkspace = if name == "scienceKnowledge"
-            && params.get("action").and_then(Value::as_str) == Some("importPaper")
+        //若参数带 directory 且为 scienceKnowledge / importPaper 或 scienceOcrWorkflow，为其绑定对应工作区的模型客户端。
+        let targetWorkspace = if name == "scienceOcrWorkflow"
+            || (name == "scienceKnowledge"
+                && params.get("action").and_then(Value::as_str) == Some("importPaper"))
         {
             resolvedTargetDir.clone().or_else(|| self.workspace.clone())
         } else {
             self.workspace.clone()
         };
 
-        let visionClient = visionWorkspace.and_then(|ws| {
+        let visionClient = targetWorkspace.clone().and_then(|ws| {
             self.model.as_ref().map(|auth| {
                 Arc::new(AuthorityScienceVisionClient::new(
                     auth.clone(),
@@ -338,7 +372,7 @@ impl ApprovedExecutor for ScienceHostExecutor {
 
         let chatClient: Option<Arc<dyn coda_science::roundtable::ScienceChatClient>> =
             self.model.as_ref().and_then(|authority| {
-                self.workspace.as_ref().map(|ws| {
+                targetWorkspace.as_ref().map(|ws| {
                     Arc::new(AuthorityScienceChatClient::new(
                         authority.clone(),
                         ws.clone(),

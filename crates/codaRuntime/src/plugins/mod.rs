@@ -13,6 +13,7 @@
 //! 注入点见 `services`：N2-B 提供 `ServiceBridge` 与 `InvocationExtension`，N2-C 提供浏览器、
 //! ffmpeg、ASR 三个桥；未接入的一律返回 503，不回落到 Bun。
 #![allow(non_snake_case, non_upper_case_globals)]
+#[cfg(feature = "bot")]
 pub mod background;
 pub(crate) mod compiler;
 pub(crate) mod executor;
@@ -23,6 +24,7 @@ pub(crate) mod manifest;
 pub mod routes;
 pub(crate) mod services;
 
+#[cfg(feature = "bot")]
 pub use background::BackgroundPlugins;
 pub use compiler::{compilerWorkerArg, tryRunCompilerWorker};
 pub use executor::PluginExecutor;
@@ -277,6 +279,7 @@ impl PluginRuntime {
         self.services.native.clone()
     }
 
+    #[cfg(feature = "bot")]
     pub fn attachDesktopHost(&self, host: Arc<crate::desktop::DesktopHost>) {
         if let Some(native) = &self.services.native {
             native.attachDesktopHost(host);

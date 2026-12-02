@@ -551,6 +551,7 @@ const emit = defineEmits<{
 }>();
 
 const {
+  workspace,
   toast,
   startCfDeployGuide,
   components: { actionButton, workspacePicker },
@@ -684,10 +685,10 @@ watch(activeTab, () => {
 
 async function abortActiveSession() {
   const sid = preflight.value?.sessionId;
-  if (!sid) return;
-  preflight.value = null;
   cfToken.value = "";
   showCfToken.value = false;
+  if (!sid) return;
+  preflight.value = null;
   try {
     await cfAbort({ sessionId: sid });
   } catch {
@@ -729,11 +730,17 @@ async function launchAiGuide() {
     const result = await startCfDeployGuide({
       workspaceName: customName && customName !== "团队协作空间" ? customName : undefined,
     });
-    closeDialog();
     if (result === "floatingAgent") {
-      emit("openFloatingAgent");
-      toast.info("已在右侧打开 AI 部署向导，也可随时在新建窗口中使用「一键建云空间」");
+      activeTab.value = "cfManual";
+      if (workspace.project) {
+        emit("openFloatingAgent");
+        toast.info("已切换到「一键建云空间」并打开右侧浮窗，可对话或按下方步骤一键部署");
+      } else {
+        toast.info("独立版 Work 已为你切换到「一键建云空间」，按步骤粘贴令牌即可一键部署");
+      }
+      return;
     }
+    closeDialog();
   } catch (err) {
     toast.error(formatWorkspaceError(err, "无法启动 AI 部署向导"));
   } finally {
@@ -772,6 +779,10 @@ async function runCfPreflight() {
     });
     preflight.value = res;
     deployEnableR2.value = Boolean(res.r2Available);
+    if (res.ok && res.sessionId) {
+      cfToken.value = "";
+      showCfToken.value = false;
+    }
     if (!res.ok) {
       errorMessage.value = res.message || "Cloudflare 权限检查未通过";
     }

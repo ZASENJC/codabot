@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 fn resolveCreateTargetDir(
     control: &Control,
@@ -49,7 +49,7 @@ pub(super) async fn handle(
     control: &Arc<Control>,
     caller: &Caller,
     hub: &Arc<WorkspaceHub>,
-    input: &Map<String, Value>,
+    input: &mut Map<String, Value>,
     cancel: &CancellationToken,
 ) -> Result<Out, Fail> {
     let adapter = hub.adapter();
@@ -75,16 +75,16 @@ pub(super) async fn handle(
             ok(json!({ "workspace": workspace }))
         }
         Op::ConnectOnline => {
-            let workerOrigin = reqStr(input, "workerOrigin", 512)?;
-            let mode = reqStr(input, "mode", 32)?;
-            let workspace = match mode {
+            let workerOrigin = reqStr(input, "workerOrigin", 512)?.to_owned();
+            let mode = reqStr(input, "mode", 32)?.to_owned();
+            let workspace = match mode.as_str() {
                 "invite" => {
-                    let inviteCode = reqRawStrOrTrim(input, "inviteCode", 512)?;
+                    let inviteCode = takeZeroizingStrOrTrim(input, "inviteCode", 512)?;
                     let displayName = optStr(input, "displayName", 80)?.unwrap_or("成员");
                     adapter
                         .connectRemoteByInvite(
-                            workerOrigin,
-                            Zeroizing::new(inviteCode),
+                            &workerOrigin,
+                            inviteCode,
                             displayName,
                             cancel,
                         )
@@ -92,21 +92,21 @@ pub(super) async fn handle(
                         .map_err(mapWorkError)?
                 }
                 "token" => {
-                    let memberToken = reqRawStrOrTrim(input, "memberToken", 1024)?;
+                    let memberToken = takeZeroizingStrOrTrim(input, "memberToken", 1024)?;
                     adapter
-                        .connectRemoteByToken(workerOrigin, Zeroizing::new(memberToken), cancel)
+                        .connectRemoteByToken(&workerOrigin, memberToken, cancel)
                         .await
                         .map_err(mapWorkError)?
                 }
                 "bootstrap" => {
-                    let adminSecret = reqRawStrOrTrim(input, "adminSecret", 1024)?;
+                    let adminSecret = takeZeroizingStrOrTrim(input, "adminSecret", 1024)?;
                     let workspaceName = reqStr(input, "workspaceName", 120)?;
                     let displayName = optStr(input, "displayName", 80)?.unwrap_or("所有者");
                     let rotateOwnerToken = optBool(input, "rotateOwnerToken")?.unwrap_or(false);
                     adapter
                         .bootstrapAndSaveRemoteWithRotate(
-                            workerOrigin,
-                            Zeroizing::new(adminSecret),
+                            &workerOrigin,
+                            adminSecret,
                             workspaceName,
                             displayName,
                             rotateOwnerToken,
@@ -134,12 +134,12 @@ pub(super) async fn handle(
             ok(json!({ "removed": removed }))
         }
         Op::CfPreflight => {
-            let token = reqRawStrOrTrim(input, "cfApiToken", 512)?;
+            let token = takeZeroizingStrOrTrim(input, "cfApiToken", 512)?;
             let accountId = optStr(input, "accountId", 128)?;
             let cardRequestId = optStr(input, "cardRequestId", 128)?;
             let res = hub
                 .deployer()
-                .preflight(Zeroizing::new(token), accountId, cancel)
+                .preflight(token, accountId, cancel)
                 .await
                 .map_err(mapWorkError)?;
             if res.ok
@@ -225,11 +225,22 @@ pub(super) async fn handle(
     }
 }
 
-fn reqRawStrOrTrim(input: &Map<String, Value>, key: &str, max: usize) -> Result<String, Fail> {
-    let raw = super::reqRawStr(input, key, 1, max)?;
+fn takeZeroizingStrOrTrim(
+    input: &mut Map<String, Value>,
+    key: &str,
+    max: usize,
+) -> Result<Zeroizing<String>, Fail> {
+    let mut raw = match input.remove(key) {
+        Some(Value::String(s)) => s,
+        _ => return Err(invalidField(key)),
+    };
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let count = trimmed.encode_utf16().count();
+    if count < 1 || count > max {
+        raw.zeroize();
         return Err(invalidField(key));
     }
-    Ok(trimmed.to_owned())
+    let out = Zeroizing::new(trimmed.to_owned());
+    raw.zeroize();
+    Ok(out)
 }

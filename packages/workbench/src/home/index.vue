@@ -325,9 +325,13 @@ async function triggerQuickAiGuide() {
   try {
     const result = await startCfDeployGuide();
     if (result === "floatingAgent") {
-      floatingAgentVisible.value = true;
+      if (workspaceStore.project) floatingAgentVisible.value = true;
       openSetup("cfManual");
-      toast.info("已打开内置部署指引，可直接与 Agent 对话或使用下方手工一键部署");
+      toast.info(
+        workspaceStore.project
+          ? "已打开「一键建云空间」与右侧浮窗，可按需对话或直接手工一键部署"
+          : "独立版 Work 已为你打开「一键建云空间」，按提示粘贴令牌即可一键部署",
+      );
     }
   } catch (err) {
     toast.error(formatWorkspaceError(err, "无法启动 AI 部署引导"));

@@ -24,11 +24,12 @@ use crate::{
     plugins::{NativeState, PluginRuntime, ReadyPlugin, TrustedContext, WorkspaceAccess},
     policy::{BotPolicy, BuiltinKind, PermissionMode, TrustedReviewContext},
     profile::{Entry, Platform, Profile, ScienceState, Workbench},
-    science::toolBridge::{
-        McpScienceWorkspaceOpener, ScienceContextParams, buildScienceToolContext,
-        isScienceToolName, wrapScienceMcpResult,
-    },
     tools::{PluginState, Registration, RunTarget, Source, ToolCatalog},
+};
+#[cfg(feature = "science")]
+use crate::science::toolBridge::{
+    McpScienceWorkspaceOpener, ScienceContextParams, buildScienceToolContext,
+    isScienceToolName, wrapScienceMcpResult,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -36,6 +37,7 @@ use coda_contracts::KernelToolResult;
 use coda_core::lease::Leases;
 use coda_kernel::embedded::CancellationToken;
 use coda_plugin_host::Cancellation;
+#[cfg(feature = "science")]
 use coda_science::{
     error::ScienceError,
     tools::{ToolCatalogMode, executeScienceTool, scienceMcpDescriptors},
@@ -84,7 +86,6 @@ struct ListedTool {
 
 struct McpCatalogListing {
     workbench: Workbench,
-    science: ScienceState,
     tools: Vec<ListedTool>,
     pluginError: Option<String>,
 }
@@ -95,6 +96,7 @@ struct ResolvedTarget {
     leaseClient: Option<String>,
 }
 
+#[cfg(feature = "science")]
 fn matchedConnectionLease(conn: Option<&ConnectionSnapshot>, canon: &Path) -> Option<String> {
     let conn = conn?;
     let connDir = conn
@@ -185,6 +187,7 @@ impl NativeMcpSource {
                 .tools
                 .push(registrationFromRaw(Source::Mcp, &raw)?);
         }
+        #[cfg(feature = "science")]
         if science != ScienceState::Missing {
             for desc in scienceMcpDescriptors() {
                 let raw = serde_json::to_value(desc)?;
@@ -376,7 +379,6 @@ impl NativeMcpSource {
         }
         Ok(McpCatalogListing {
             workbench,
-            science,
             tools,
             pluginError: filtered.pluginError.map(|e| e.message),
         })
@@ -746,8 +748,9 @@ impl NativeMcpSource {
                     .map_err(|e| e.to_string())?;
                 Ok(redactSecrets(&out))
             }
+            #[cfg(feature = "science")]
             name if isScienceToolName(name) => {
-                self.executeScienceMcp(name, &target, args, listing.science, &cancel)
+                self.executeScienceMcp(name, &target, args, &context, &cancel)
                     .await
             }
             _ => {
@@ -866,12 +869,13 @@ impl NativeMcpSource {
         }
     }
 
+    #[cfg(feature = "science")]
     async fn executeScienceMcp(
         &self,
         name: &str,
         target: &Value,
         mut args: Value,
-        _listedScience: ScienceState,
+        context: &CallContext,
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         let science = self.desktop.science().map_err(|e| e.to_string())?;
@@ -911,49 +915,60 @@ impl NativeMcpSource {
                 }));
                 targetWs = Some(dir);
             }
-            "scienceKnowledge" | "runScienceFigure" => {
-                let argDir = args
-                    .get("directory")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let (dir, resolvedLease) = if let Some(ref d) = argDir {
-                    let canon = resolveCanonicalDirectory(Some(d))?;
-                    let mut targetWithDir = target.clone();
-                    if let Some(obj) = targetWithDir.as_object_mut() {
-                        obj.insert("directory".into(), json!(canon.to_string_lossy().into_owned()));
-                    }
-                    let res = self.resolveTarget(&targetWithDir, false)?;
-                    let lc = matchedConnectionLease(res.connection.as_ref(), &canon);
-                    (canon, lc)
+            "scienceKnowledge" | "runScienceFigure" | "scienceOcrWorkflow" => {
+                let statusOnly = name == "scienceOcrWorkflow"
+                    && args.get("action").and_then(Value::as_str) == Some("status");
+                if statusOnly {
+                    let _ = self.resolveTarget(target, false)?;
                 } else {
-                    let res = self.resolveTarget(target, true)?;
-                    let canon = res.directory.expect("requireDirectory");
-                    if let Some(obj) = args.as_object_mut() {
-                        obj.insert(
-                            "directory".into(),
-                            json!(canon.to_string_lossy().into_owned()),
-                        );
-                    }
-                    (canon, res.leaseClient)
-                };
-                let mutating = (name == "scienceKnowledge"
-                    && matches!(
-                        args.get("action").and_then(Value::as_str),
-                        Some("saveCard" | "importPaper")
-                    ))
-                    || (name == "runScienceFigure"
+                    let argDir = args
+                        .get("directory")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let (dir, resolvedLease) = if let Some(ref d) = argDir {
+                        let canon = resolveCanonicalDirectory(Some(d))?;
+                        let mut targetWithDir = target.clone();
+                        if let Some(obj) = targetWithDir.as_object_mut() {
+                            obj.insert("directory".into(), json!(canon.to_string_lossy().into_owned()));
+                        }
+                        let res = self.resolveTarget(&targetWithDir, false)?;
+                        let lc = matchedConnectionLease(res.connection.as_ref(), &canon);
+                        (canon, lc)
+                    } else {
+                        let res = self.resolveTarget(target, true)?;
+                        let canon = res.directory.expect("requireDirectory");
+                        if let Some(obj) = args.as_object_mut() {
+                            obj.insert(
+                                "directory".into(),
+                                json!(canon.to_string_lossy().into_owned()),
+                            );
+                        }
+                        (canon, res.leaseClient)
+                    };
+                    let mutating = (name == "scienceKnowledge"
                         && matches!(
                             args.get("action").and_then(Value::as_str),
-                            None | Some("run" | "rollback")
-                        ));
-                if mutating {
-                    Leases::assertWrite(&dir, resolvedLease.as_deref())
-                        .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                            Some("saveCard" | "importPaper")
+                        ))
+                        || (name == "runScienceFigure"
+                            && matches!(
+                                args.get("action").and_then(Value::as_str),
+                                None | Some("run" | "rollback")
+                            ))
+                        || (name == "scienceOcrWorkflow"
+                            && matches!(
+                                args.get("action").and_then(Value::as_str),
+                                Some("run" | "export")
+                            ));
+                    if mutating {
+                        Leases::assertWrite(&dir, resolvedLease.as_deref())
+                            .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    }
+                    targetWs = Some(dir);
+                    leaseClient = resolvedLease;
                 }
-                targetWs = Some(dir);
-                leaseClient = resolvedLease;
             }
             "createScienceProject" => {
                 let resolved = self.resolveTarget(target, false)?;
@@ -1006,8 +1021,27 @@ impl NativeMcpSource {
             }
         }
 
+        let reviewDir = targetWs.as_deref().unwrap_or(&self.data);
+        let review = self.reviewContextFor(reviewDir).map_err(|e| e.to_string())?;
+        let policy = self.policy().map_err(|e| e.to_string())?;
+        let sessionId = format!("mcp:{}", context.sessionId);
+        let runId = Uuid::new_v4().to_string();
+        let (_approval, approved) = makeMcpApprovedCall(
+            policy,
+            review,
+            sessionId,
+            runId,
+            name,
+            args,
+            science,
+            cancel,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
         let outbound = self.desktop.scienceOutbound().map_err(|e| e.to_string())?;
-        let visionModelId = args
+        let approvedParams = approved.params();
+        let visionModelId = approvedParams
             .get("visionModelId")
             .and_then(Value::as_str)
             .map(str::to_owned);
@@ -1029,10 +1063,10 @@ impl NativeMcpSource {
         .await
         .map_err(|e| e.message)?;
 
-        let result = executeScienceTool(&ctx, ToolCatalogMode::Mcp, name, &args, cancel)
+        let result = executeScienceTool(&ctx, ToolCatalogMode::Mcp, name, approvedParams, cancel)
             .await
             .map_err(|e| e.message)?;
-        wrapScienceMcpResult(result)
+        wrapScienceMcpResult(redactSecrets(&result))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1162,8 +1196,9 @@ impl NativeMcpSource {
             .reviewContextFor(directory)
             .map_err(|e| e.to_string())?;
         let policy = self.policy().map_err(|e| e.to_string())?;
+        let science = self.desktop.science().map_err(|e| e.to_string())?;
         let (_approval, approved) =
-            makeMcpApprovedCall(policy, review, sessionId, runId, name, args, cancel)
+            makeMcpApprovedCall(policy, review, sessionId, runId, name, args, science, cancel)
                 .await
                 .map_err(|e| e.to_string())?;
         let out = executor
@@ -1498,6 +1533,7 @@ fn resolveWorkspaceMode(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn makeMcpApprovedCall(
     policy: Arc<BotPolicy>,
     review: TrustedReviewContext,
@@ -1505,6 +1541,7 @@ async fn makeMcpApprovedCall(
     runId: String,
     name: &str,
     params: Value,
+    science: ScienceState,
     cancel: &CancellationToken,
 ) -> Result<(TurnApproval, ApprovedCall)> {
     let target = RunTarget { sessionId, runId };
@@ -1514,7 +1551,8 @@ async fn makeMcpApprovedCall(
         policy,
         question: None,
         ownerWords: vec![],
-        profile: Profile::new(Platform::Desktop, Entry::Mcp, Workbench::Enabled, false),
+        profile: Profile::new(Platform::Desktop, Entry::Mcp, Workbench::Enabled, false)
+            .withScience(science),
     });
     let call = ToolCall {
         toolCallId: Uuid::new_v4().to_string(),

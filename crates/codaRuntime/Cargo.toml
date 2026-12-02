@@ -9,7 +9,7 @@ default = ["bot", "work", "harness", "science"]
 bot = []
 work = ["dep:coda-work"]
 harness = ["dep:coda-harness"]
-science = []
+science = ["dep:coda-science"]
 
 [build-dependencies]
 coda-bundler = { path = "../codaBundler" }
@@ -29,7 +29,7 @@ coda-harness = { path = "../codaHarness", optional = true }
 coda-host = { path = "../codaHost" }
 coda-kernel = { path = "../codaKernel" }
 coda-plugin-host = { path = "../codaPluginHost" }
-coda-science = { path = "../codaScience" }
+coda-science = { path = "../codaScience", optional = true }
 coda-work = { path = "../codaWork", optional = true }
 dunce = "1"
 encoding_rs = "0.8"

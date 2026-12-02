@@ -9,11 +9,11 @@ Coda for Work 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
   - `embeddedWorkerBundle()`：返回编译期由 `coda-bundler` 纯 Rust 打包的 `apps/workspace/src/worker.ts` 单文件 ESM（无 `apps/workspace` 时自动提供合法兜底模块）。
   - `isWorkRoutePath(path)`：判定请求路径是否属于 Work 专属原生路由前缀（`/api/workbench`、`/api/workspace`、`/api/workspaces/projects`、`/api/nodes`、`/api/ext`、`/api/agents`、`/api/teams`、`/a2a`，严格不误拦通用 `/api/workspaces/files/*`）。
 - `src/projects.rs`：最近工程列表（`recentProjects.json`）的规范化排序、入参校验与原子持久化原语：`orderProjects`、`parseProjectsInput`、`normalizeSavedProjects`。
-- `src/schema.rs` & `src/fts.rs` & `src/secretScanner.rs`：与在线 D1 同构的 14 张业务表 SQLite Schema、NFKC + CJK 二元组 + ASCII FTS5 分词与安全查询构建、确定性敏感凭据扫描器（`scanSecrets`）。
+- `src/schema.rs` & `src/fts.rs` & `src/secretScanner.rs`：14 张共享业务表 SQLite Schema（与 `apps/workspace` D1 同构；Worker 另多 1 张限频表 `rateLimits`，D1 共 15 张表）、NFKC + CJK 二元组 + ASCII FTS5 分词与安全查询构建、确定性敏感凭据扫描器（`scanSecrets`）。
 - `src/localStore.rs`：离线本地协作空间存储引擎（`.codaWorkspace.json`、`workspace.db` WAL、`assets/`、`exports/`、`<dataRoot>/workspaces/registry.json`），所有文件写经 `coda_core::storage::{ScopedFiles, WriteQueue}` 原子落盘；时间戳统一使用 Unix 毫秒 `i64`，支持文档/TODO/调研 `expectedRevision` CAS（`409 Conflict`）、`verifyDoc` 运维核验、审稿箱强制流程与调研样本有效性标记及 CSV 导入导出（`formatSurveyCsv`）。
 - `src/vaultStore.rs` & `src/remoteClient.rs`：在线协作空间成员 Token 密封存入系统 OS 钥匙串（`vaultState.json` 仅存非机密元数据与 43 字符 opaque handle，钥匙串故障硬报错不降级，绝不返回明文 Token）；受信出站客户端复用 `coda_core::origin::resolvePublicAddresses` 固定公网 IP（仅 `debug_assertions` 放行 `http://127.0.0.1:<port>=1024`）、禁重定向，精确对接 `apps/workspace` 路由、D1 原始行 `*Json` 与空值容错规范化转换（含 `409` 冲突 `latest` 快照规范化）。
 - `src/adapter.rs` & `src/archive.rs`：统一封装本地与在线协作空间的 `WorkspaceAdapter`（`WorkspaceMode::Local | Online`、`WorkspaceSummary` 含 `localDirectory` / `offlineCacheReady` / `offlineReadOnly`），远端写请求按未传省略与三态清空编码并兼容未重部署旧版 Worker 的部分字段更新，提供 `<dataRoot>/workspaceCache/<workspaceId>/cache.db` 只读离线缓存回退及 `.codaWorkspace.zip`（`<= 64 MiB`、`<= 2000` 条目、防 Zip Slip）双向无损归档。
-- `src/cfDeployer.rs` & `src/tools.rs` & `src/opsKbSkill.md`：内存态 15 分钟过期的 Cloudflare 预检与一键部署器（内置 Global API Key 误填识别、Workers/子域/D1/R2 权限预检、实时部署步骤进度推送、新 `*.workers.dev` 全球边缘生效自动重试与 `rotateOwnerToken` 幂等自愈，Token 用完即清、R2 不可用自动降级纯文本）、12 个小驼峰原生协作空间工具契约与执行器（`workspaceCfPreflight` 15 分钟等待窗口、`workspaceSurveySummary` 强制剥离原始 IP），以及供 `McpHost` `resources/read` 暴露的运维知识库规范模板。
+- `src/cfDeployer.rs` & `src/tools.rs` & `src/opsKbSkill.md`：内存态 `900 秒（15 分钟）` 过期的 Cloudflare 预检与一键部署器（内置 Global API Key 误填识别、Workers/子域/D1/R2 权限预检、实时部署步骤进度推送、新 `*.workers.dev` 全球边缘生效自动重试与 `rotateOwnerToken` 幂等自愈，Token 用完即清、R2 不可用自动降级纯文本）、12 个小驼峰原生协作空间工具契约与执行器（`workspaceCfPreflight` 预留 `900 秒（15 分钟）` 等待窗口、`workspaceSurveySummary` 强制剥离原始 IP），以及供 `McpHost` `resources/read` 暴露的运维知识库规范模板。
 
 ## 常用命令
 

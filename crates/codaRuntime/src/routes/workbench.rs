@@ -31,14 +31,6 @@ const maxSignatureBytes: usize = 16 * 1024;
 const signatureTimeout: Duration = Duration::from_secs(30);
 const fileTimeout: Duration = Duration::from_secs(5 * 60);
 
-#[cfg(feature = "science")]
-pub(crate) const scienceSpec: ModuleSpec<'static> = ModuleSpec {
-    kind: "science",
-    expectedHostVersion: 1,
-    jsName: "science.js",
-    cssName: "science.css",
-};
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BundleKind {
     #[cfg(feature = "work")]
@@ -57,7 +49,7 @@ impl BundleKind {
             #[cfg(feature = "harness")]
             Self::Harness => coda_harness::harnessSpec,
             #[cfg(feature = "science")]
-            Self::Science => scienceSpec,
+            Self::Science => coda_science::scienceSpec,
         }
     }
 

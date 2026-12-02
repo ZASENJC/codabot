@@ -1,7 +1,7 @@
 import type { Component, Ref, VNode } from "vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 
-export const scienceHostVersion = 1;
+export { scienceHostVersion } from "@coda/contracts/desktop";
 
 export type ScienceModelOption = {
   id: string;

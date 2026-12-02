@@ -7,9 +7,9 @@
 | 产品 | 定位 | 现状 |
 | --- | --- | --- |
 | **Coda Bot** | 全平台个人 Agent，本仓库的主应用。本体 Coda 在自己的工作区里直接回答问题、动手做事；遇到消耗算力、改动全局技能或素材库、操作浏览器等重要操作时，先弹出授权卡，由你确认后才执行。 | 桌面、Android 与线上 Web（Coda Cloud 与跨端接力入口） |
-| **Coda for Work** | 工作台画布、工作管理与 workspace。用画布节点串起文本、图片、视频和音频生成；工作台里的 Agent 可联网搜索、读取网页、操作浏览器、处理本地文件，并用 FFmpeg 做本地媒体处理。 | 仅桌面：以模块提供，在「设置 → 模块」下载、关闭或删除，已退出线上 Web（已上线生产）；独立桌面 App 待单独立项开发（共用构建档与 `coda-work` 底座已就绪） |
+| **Coda for Work** | 工作台画布、工作管理与团队协作空间（Workspace）。用画布节点串起文本、图片、视频和音频生成，并在协作空间提供 TODO 便签、在线文档、运维知识库与对外调研表。 | 仅桌面：以模块提供（`/work`、`/workbench`、`/workspace`），在「设置 → 模块」下载、关闭或删除，已退出线上 Web（已上线生产）；协作空间离线本地与本地 `wrangler dev` 闭环已完成本地实测（真实公网 Cloudflare 账号一键部署待实测验收）；独立桌面 App 待单独立项开发（共用构建档与 `coda-work` 底座已就绪） |
 | **Coda Harness** | 面向专业开发者的编程 Agent，同时照顾 vibe coding 用户；另有终端 CLI 形态 | 已独立拆包（`@coda/harness`），可在「设置 → 模块」下载、关闭或删除，并已移除 DSH 兼容；CLI 分发与 `@codabot/cli` 包构建已接入统一发布链路（首次发布 npm 暂缓）；独立桌面 App 待单独立项开发（共用构建档与 `coda-harness` 底座已就绪） |
-| **Coda for Science** | 面向科研工作者：异构多模型圆桌讨论、本地知识库、文献入库与论文独立工作区 | 已完成立项设计（S0）与首期 MVP（S1）：`@coda/science` 模块包、`coda-science` 原生后端与独立桌面 App 已落地 |
+| **Coda for Science** | 面向科研工作者：异构多模型圆桌讨论、本地知识库、文献入库与论文独立工作区 | 已完成立项设计（S0）与首期 MVP（S1）：`@coda/science` 模块包、`coda-science` 可选原生后端、9 工具/MCP 审查闭环与 macOS arm64 独立桌面 App 本机共存验证已落地；线上付费多模态模型生成与 Windows/Linux 独立安装包编译验收待推进（三平台独立 App 对外发布归属 S3） |
 
 除 Coda Bot 外，各产品只做桌面版，既可以作为模块装进 Coda Bot，也将提供独立桌面 App。在 Coda Bot 里，Coda 与已装模块之间来回切换，不会中断另一边正在进行的工作。所有产品共用自研 Agent 内核 codacli。产品划分、安装形态与路线见 [`docs/productFamily.md`](./docs/productFamily.md)。
 
