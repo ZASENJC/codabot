@@ -691,7 +691,7 @@ function openHarnessForWorkspace() {
     .integrityTableWrap {
       overflow-x: auto;
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgCanvas);
+      background: var(--uiFillSubtle);
       padding: var(--uiSpace6);
 
       .integrityTable {

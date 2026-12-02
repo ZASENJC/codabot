@@ -295,6 +295,67 @@ const chunks = computed(() => {
     top: auto;
   }
 
+  // 会话内表格：不压成超窄竖条，保持自然列宽并允许左右滑动；右上角功能按钮在表格范围内始终粘性保持在右上角。
+  :deep([data-stream-markdown="table-wrapper"]) {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--uiSpace6);
+    width: 100%;
+    max-width: 100%;
+  }
+
+  :deep([data-stream-markdown="table-wrapper"] > [data-stream-markdown="table-controls"]) {
+    position: sticky;
+    top: var(--uiSpace8);
+    z-index: 3;
+    align-self: flex-end;
+    width: auto;
+    padding: var(--uiSpace2) var(--uiSpace4);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiMaterialGlass);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    backdrop-filter: blur(12px) saturate(160%);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  }
+
+  :deep([data-stream-markdown="table-inner-wrapper"]) {
+    width: 100%;
+    max-width: 100%;
+    max-height: min(56vh, 440px);
+    overflow-x: auto;
+    overflow-y: auto;
+    border-radius: var(--uiRadiusSm);
+
+    table {
+      width: max-content;
+      min-width: 100%;
+      border-collapse: collapse;
+    }
+
+    th {
+      white-space: nowrap;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--uiBgSurface);
+    }
+
+    td {
+      min-width: 120px;
+      max-width: 320px;
+      white-space: normal;
+      word-break: break-word;
+      vertical-align: top;
+    }
+
+    th:first-child,
+    td:first-child {
+      min-width: 44px;
+    }
+  }
+
   .markdownChunk {
     --background: var(--uiBgSurface);
     --foreground: var(--uiTextPrimary);
@@ -341,6 +402,128 @@ const chunks = computed(() => {
 @media (prefers-reduced-motion: reduce) {
   .messageMarkdown .markdownChunk.isStreamingChunk :deep(> :last-child) {
     animation: none;
+  }
+}
+</style>
+
+<style lang="scss">
+.markdownModalOverlay {
+  --background: var(--uiBgElevated);
+  --foreground: var(--uiTextPrimary);
+  --muted: var(--uiFillSubtle);
+  --muted-foreground: var(--uiTextSecondary);
+  --border: var(--uiBorderSubtle);
+  --primary: var(--uiBrandText);
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(var(--uiSpace24), var(--windowInsetTop, 0px)) var(--uiSpace24) var(--uiSpace24);
+  background: var(--uiScrim);
+  box-sizing: border-box;
+
+  .markdownModalPanel {
+    display: flex;
+    flex-direction: column;
+    width: min(92vw, 1080px);
+    max-height: min(84vh, 760px);
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiBgElevated);
+    color: var(--uiTextPrimary);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+    overflow: hidden;
+
+    .markdownModalHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--uiSpace12);
+      flex-shrink: 0;
+      height: 44px;
+      padding: 0 var(--uiSpace16);
+      border-bottom: 1px solid var(--uiBorderSubtle);
+      color: var(--uiTextSecondary);
+
+      .markdownModalTitle {
+        font-size: var(--uiFontTitleSm);
+        line-height: var(--uiLineTitleSm);
+        font-weight: 600;
+        color: var(--uiTextPrimary);
+      }
+
+      .markdownModalActions {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        margin-left: auto;
+      }
+    }
+
+    .markdownModalBody {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+
+      [data-stream-markdown="table-fullscreen"] {
+        padding: var(--uiSpace16);
+        height: auto;
+        min-height: 100%;
+        box-sizing: border-box;
+
+        table {
+          width: max-content;
+          min-width: 100%;
+          border-collapse: collapse;
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+        }
+
+        th {
+          white-space: nowrap;
+          padding: var(--uiSpace8) var(--uiSpace12);
+          background: var(--uiBgElevated);
+          border-bottom: 1.5px solid var(--uiBorderDefault);
+          color: var(--uiTextSecondary);
+          font-weight: 600;
+          text-align: left;
+        }
+
+        td {
+          padding: var(--uiSpace8) var(--uiSpace12);
+          border-bottom: 1px solid var(--uiBorderSubtle);
+          max-width: 360px;
+          vertical-align: top;
+        }
+      }
+    }
+  }
+}
+
+.markdownModalFade-enter-active,
+.markdownModalFade-leave-active {
+  transition: opacity var(--uiDurationBase) var(--uiEaseStandard);
+
+  .markdownModalPanel {
+    transition: transform var(--uiDurationBase) var(--uiEaseOutExpo);
+  }
+}
+
+.markdownModalFade-enter-from,
+.markdownModalFade-leave-to {
+  opacity: 0;
+
+  .markdownModalPanel {
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .markdownModalFade-enter-active,
+  .markdownModalFade-leave-active,
+  .markdownModalFade-enter-active .markdownModalPanel,
+  .markdownModalFade-leave-active .markdownModalPanel {
+    transition: none;
   }
 }
 </style>
