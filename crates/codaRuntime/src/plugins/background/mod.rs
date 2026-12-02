@@ -17,11 +17,40 @@ use crate::{
 };
 use coda_contracts::{HostFailure, HostId};
 use coda_core::desktopAccount::DesktopAccountAuthority;
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock, Weak},
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 const watchdogInterval: Duration = Duration::from_secs(1);
+
+static backgroundRegistry: OnceLock<Mutex<HashMap<PathBuf, Weak<BackgroundPlugins>>>> =
+    OnceLock::new();
+
+fn canonicalDataKey(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn registerBackground(dataRoot: &Path, bg: &Arc<BackgroundPlugins>) {
+    let reg = backgroundRegistry.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = reg.lock();
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    guard.insert(canonicalDataKey(dataRoot), Arc::downgrade(bg));
+}
+
+pub(crate) fn forDataRoot(dataRoot: &Path) -> Option<Arc<BackgroundPlugins>> {
+    let reg = backgroundRegistry.get()?;
+    let guard = reg.lock();
+    guard
+        .get(&canonicalDataKey(dataRoot))
+        .or_else(|| guard.get(dataRoot))
+        .and_then(Weak::upgrade)
+}
 
 pub struct BackgroundPlugins {
     runtime: Arc<PluginRuntime>,
@@ -68,7 +97,7 @@ impl BackgroundPlugins {
             account.clone(),
         );
         let qqBg = qqOfficial::QqOfficialBackground::new(
-            dataRoot,
+            dataRoot.clone(),
             profile,
             runtime.clone(),
             desktopHost.clone(),
@@ -87,6 +116,7 @@ impl BackgroundPlugins {
             isLocal,
             cancel: CancellationToken::new(),
         });
+        registerBackground(&dataRoot, &bg);
 
         // 绑定悬浮页互动（摸头/投喂/休息）到插件实例入站执行。
         if let Some(native) = runtime.nativeServices() {
@@ -290,7 +320,7 @@ impl BackgroundPlugins {
                 })?;
             return Ok(Value::Object(validated));
         }
-        if pluginId == "qqOfficial" && action == "bindSecret" {
+        if pluginId == "qqOfficial" && matches!(action, "bindSecret" | "listModels") {
             return self.qqOfficial.manage(action, &input).await;
         }
         if !self.runtime.isPluginEnabled(pluginId) {
@@ -434,6 +464,14 @@ impl BackgroundPlugins {
             out["url"] = json!(url);
         }
         Ok(out)
+    }
+
+    pub(crate) fn mailbox(&self) -> &Arc<mailbox::MailboxBackground> {
+        &self.mailbox
+    }
+
+    pub(crate) fn qqOfficial(&self) -> &Arc<qqOfficial::QqOfficialBackground> {
+        &self.qqOfficial
     }
 
     pub async fn shutdown(&self) {

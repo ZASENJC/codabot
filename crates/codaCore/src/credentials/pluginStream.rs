@@ -5,7 +5,7 @@
 //! Neither API ever returns plaintext secrets, raw `reqwest::Response`, or `RequestBuilder`.
 use super::{CredentialHandle, ReadMethod, Vault, VaultError, bearer, secretLimit};
 use crate::origin;
-use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, COOKIE, HeaderName, HeaderValue};
 use serde_json::Value;
 use std::{collections::HashMap, fmt, time::Duration};
 use tokio::time::timeout;
@@ -445,6 +445,18 @@ impl SocketAuthFrame {
     }
 }
 
+fn pluginCookieHeader(secret: &[u8]) -> Result<HeaderValue, VaultError> {
+    if secret.is_empty() || secret.len() > secretLimit {
+        return Err(VaultError::Invalid);
+    }
+    if secret.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Err(VaultError::Invalid);
+    }
+    let mut header = HeaderValue::from_bytes(secret).map_err(|_| VaultError::Invalid)?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 impl Vault {
     /// Opens a controlled GET/HEAD streaming request for an approved `Vault::plugin` credential.
     pub async fn fetchStream(
@@ -533,10 +545,8 @@ impl Vault {
         .map_err(|_| VaultError::Timeout)?
     }
 
-    /// Executes a controlled GET/HEAD/POST request for an approved `Vault::plugin` credential,
-    /// injecting `Authorization: Bearer <secret>` with whitelisted headers and bounded body.
     #[allow(clippy::too_many_arguments)]
-    pub async fn fetchPlugin(
+    async fn fetchPluginInternal(
         &self,
         handle: &CredentialHandle,
         grantedOrigin: &str,
@@ -545,6 +555,8 @@ impl Vault {
         extraHeaders: &HashMap<String, String>,
         body: Option<&[u8]>,
         maxResponseBytes: usize,
+        authHeaderName: HeaderName,
+        buildAuthHeader: fn(&[u8]) -> Result<HeaderValue, VaultError>,
     ) -> Result<PluginFetchResult, VaultError> {
         let url = Url::parse(approvedUrl).map_err(|_| VaultError::Invalid)?;
         if approvedUrl.encode_utf16().count() > 8192
@@ -567,6 +579,7 @@ impl Vault {
 
         timeout(pluginFetchTimeout, async {
             let mut secret = self.loadAsync(handle, grantedOrigin).await?;
+            let authHeaderValue = buildAuthHeader(&secret)?;
             let dest = origin::connect(&url).await?;
             let reqMethod = match method {
                 PluginHttpMethod::Get => reqwest::Method::GET,
@@ -577,7 +590,7 @@ impl Vault {
                 .client
                 .request(reqMethod, url)
                 .header("accept-encoding", "identity")
-                .header(AUTHORIZATION, super::pluginAuthHeader(&secret)?);
+                .header(authHeaderName, authHeaderValue);
             for (name, value) in safeExtraHeaders {
                 request = request.header(name, value);
             }
@@ -638,6 +651,63 @@ impl Vault {
         })
         .await
         .map_err(|_| VaultError::Timeout)?
+    }
+
+    /// Executes a controlled GET/HEAD/POST request for an approved `Vault::plugin` credential,
+    /// injecting `Authorization: Bearer <secret>` with whitelisted headers and bounded body.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetchPlugin(
+        &self,
+        handle: &CredentialHandle,
+        grantedOrigin: &str,
+        approvedUrl: &str,
+        method: PluginHttpMethod,
+        extraHeaders: &HashMap<String, String>,
+        body: Option<&[u8]>,
+        maxResponseBytes: usize,
+    ) -> Result<PluginFetchResult, VaultError> {
+        self.fetchPluginInternal(
+            handle,
+            grantedOrigin,
+            approvedUrl,
+            method,
+            extraHeaders,
+            body,
+            maxResponseBytes,
+            AUTHORIZATION,
+            super::pluginAuthHeader,
+        )
+        .await
+    }
+
+    /// Executes a controlled GET/HEAD/POST request for the built-in `biliEyes` plugin credential,
+    /// injecting `Cookie: <secret>` strictly for `https://api.bilibili.com` without exposing plaintext.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetchPluginCookie(
+        &self,
+        handle: &CredentialHandle,
+        grantedOrigin: &str,
+        approvedUrl: &str,
+        method: PluginHttpMethod,
+        extraHeaders: &HashMap<String, String>,
+        body: Option<&[u8]>,
+        maxResponseBytes: usize,
+    ) -> Result<PluginFetchResult, VaultError> {
+        if grantedOrigin != "https://api.bilibili.com" {
+            return Err(VaultError::Forbidden);
+        }
+        self.fetchPluginInternal(
+            handle,
+            grantedOrigin,
+            approvedUrl,
+            method,
+            extraHeaders,
+            body,
+            maxResponseBytes,
+            COOKIE,
+            pluginCookieHeader,
+        )
+        .await
     }
 
     /// Builds a one-shot WebSocket authentication text frame (`op: 2` Identify or `op: 6` Resume)
