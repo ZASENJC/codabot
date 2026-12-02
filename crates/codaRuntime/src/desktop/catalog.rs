@@ -511,8 +511,6 @@ async fn assemble(
                         mode: coda_science::tools::ToolCatalogMode::BotGroup,
                         workspace: None,
                         clientId: Some(leaseClient.clone()),
-                        host: input.host.clone(),
-                        source: input.source.clone(),
                         model: input.host.as_ref().and_then(|h| h.model().cloned()),
                         memory: input
                             .host

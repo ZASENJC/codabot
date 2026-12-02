@@ -148,14 +148,58 @@ pub fn isScienceToolName(name: &str) -> bool {
     )
 }
 
+fn hasNonEmptyArg(args: &Value, key: &str) -> bool {
+    args.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// 统一约束非桌面本机连接（含同账号接力 `Relay` 与受限配对设备）对本机 Zotero / 本地脚本 / 本机磁盘 PDF 的访问边界。
+pub(crate) fn validateLocalOwnerScienceTool(
+    localOwner: bool,
+    name: &str,
+    args: &Value,
+) -> std::result::Result<(), &'static str> {
+    if localOwner {
+        return Ok(());
+    }
+    match name {
+        "zoteroLibrary" => Err("仅限桌面客户端本机访问 Zotero 题录库，接力或配对连接不可使用"),
+        "runScienceFigure" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("run");
+            let isScriptExec = action == "run"
+                || (action == "rollback"
+                    && args.get("mode").and_then(Value::as_str) == Some("rerun"));
+            if isScriptExec {
+                Err("科研绘图脚本执行与重跑仅限桌面客户端本机操作")
+            } else {
+                Ok(())
+            }
+        }
+        "scienceKnowledge" => {
+            if args.get("action").and_then(Value::as_str) == Some("importPaper") {
+                if hasNonEmptyArg(args, "zoteroItemKey")
+                    || hasNonEmptyArg(args, "zoteroAttachmentKey")
+                    || hasNonEmptyArg(args, "zoteroDataDir")
+                {
+                    return Err("仅限桌面客户端本机从 Zotero 导入文献");
+                }
+                if hasNonEmptyArg(args, "localPdfPath") {
+                    return Err("仅限桌面客户端本机从本地磁盘 PDF 路径导入文献");
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Coda / Work 原生回合共用的一组科研宿主工具执行器。
 pub struct ScienceHostExecutor {
     pub dataRoot: PathBuf,
     pub mode: ToolCatalogMode,
     pub workspace: Option<PathBuf>,
     pub clientId: Option<String>,
-    pub host: Option<crate::desktop::DesktopHost>,
-    pub source: crate::dispatch::RequestSource,
     pub model: Option<ModelAuthority>,
     pub memory: Option<Arc<MemoryStore>>,
     pub outbound: Arc<ScienceOutbound>,
@@ -172,13 +216,14 @@ impl ScienceHostExecutor {
         let sameWorkspace = self.workspace.as_deref().is_some_and(|ws| {
             dunce::canonicalize(ws).ok() == dunce::canonicalize(targetDir).ok()
         });
-        if sameWorkspace && let Some(cid) = self.clientId.as_deref().filter(|s| !s.is_empty()) {
-            return Some(cid.to_owned());
+        if sameWorkspace {
+            self.clientId
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
         }
-        self.host
-            .as_ref()
-            .and_then(|h| h.lookupClaimedLease(targetDir, &self.source))
-            .or_else(|| sameWorkspace.then(|| self.clientId.clone()).flatten())
     }
 
     fn resolveTargetDirAndLease(
@@ -247,11 +292,10 @@ impl ApprovedExecutor for ScienceHostExecutor {
         if matches!(name, "openInScience" | "openScienceProject") && state != ScienceState::Enabled {
             return toScienceErrorResult(&approved, "Coda for Science 模块已在设置中关闭，无法打开界面");
         }
-        if self.restricted && matches!(name, "zoteroLibrary" | "runScienceFigure") {
-            return toScienceErrorResult(&approved, "受限配对设备不可访问本机 Zotero 或执行绘图脚本");
-        }
-
         let params = approved.params();
+        if let Err(msg) = validateLocalOwnerScienceTool(self.localOwner && !self.restricted, name, params) {
+            return toScienceErrorResult(&approved, msg);
+        }
         let (resolvedTargetDir, effectiveClient) = match self.resolveTargetDirAndLease(name, params)
         {
             Ok(v) => v,
@@ -287,7 +331,7 @@ impl ApprovedExecutor for ScienceHostExecutor {
         let ctx = ScienceToolContext {
             dataRoot: self.dataRoot.clone(),
             workspace: self.workspace.clone(),
-            clientId: effectiveClient.or_else(|| self.clientId.clone()),
+            clientId: effectiveClient,
             outbound: self.outbound.clone(),
             embedder,
             visionClient,

@@ -134,7 +134,7 @@ pub(super) async fn sync(
     requireDesktopLocalOwner(caller, "仅限桌面本机同步 Zotero 文献入库")?;
     let rawDir = requireDirectoryField(input, "directory")?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let itemKeys: Vec<String> = input
         .get("itemKeys")

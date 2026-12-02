@@ -306,7 +306,7 @@ pub(super) async fn create(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let mode = match input.get("mode").and_then(Value::as_str) {
         None => "single".to_owned(),

@@ -1,6 +1,7 @@
 //! Science 单模型流式语义研讨路由：`/api/science/chat/{stream,stop}`。
-//! 支持将 `pinnedRefs` 文献/知识卡分块注入上下文，在模型支持工具调用时开放工作区只读检索工具
-//! （`literatureSearch` 与 `scienceKnowledge` 的 `search`/`read`），并将完整回合历史落盘至 `sci-<sessionId>.json`。
+//! 支持将 `pinnedRefs` 文献/知识卡分块注入上下文，在模型支持工具调用时开放当前工作区工具
+//! （`literatureSearch`、`literatureFeed`、`scienceKnowledge`、`runScienceFigure` 及本机 `zoteroLibrary`），
+//! 并对非桌面本机连接统一拦截 Zotero、本地脚本执行及本机磁盘 PDF 导入；完整回合历史落盘至 `sci-<sessionId>.json`。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
@@ -13,7 +14,9 @@ use crate::{
     routes::{Caller, Control, Fail, Out, trimmed, unavailable},
     science::{
         modelBridge::{AuthorityScienceChatClient, StreamChatRequest, extractReplyTextAndThinking},
-        toolBridge::{ScienceContextParams, buildScienceToolContext},
+        toolBridge::{
+            ScienceContextParams, buildScienceToolContext, validateLocalOwnerScienceTool,
+        },
     },
     turn::TurnError,
 };
@@ -33,57 +36,21 @@ use uuid::Uuid;
 
 const maxChatToolTurns: usize = 6;
 
-fn buildReadonlyScienceTools() -> Vec<ToolDefinition> {
+fn buildWorkspaceScienceTools(isLocal: bool) -> Vec<ToolDefinition> {
     let mut tools = Vec::new();
     for desc in scienceToolDescriptorsForMode(ToolCatalogMode::ScienceWorkspace) {
-        match desc.name.as_str() {
-            "literatureSearch" => {
-                if let Ok(Value::Object(params)) = serde_json::to_value(&desc.parameters) {
-                    tools.push(ToolDefinition {
-                        name: desc.name.to_string(),
-                        description: desc.description,
-                        parameters: params,
-                    });
-                }
-            }
-            "scienceKnowledge" => {
-                if let Ok(Value::Object(mut params)) = serde_json::to_value(&desc.parameters) {
-                    if let Some(Value::Object(props)) = params.get_mut("properties") {
-                        props.insert(
-                            "action".to_owned(),
-                            json!({
-                                "type": "string",
-                                "enum": ["search", "read"],
-                                "description": "Read-only search or page/line read on the paper workspace"
-                            }),
-                        );
-                    }
-                    tools.push(ToolDefinition {
-                        name: desc.name.to_string(),
-                        description: "Read-only hybrid search (`search`) and page/line reader (`read`) on the current paper workspace literature and knowledge base.".to_owned(),
-                        parameters: params,
-                    });
-                }
-            }
-            _ => {}
+        if !isLocal && desc.name.as_str() == "zoteroLibrary" {
+            continue;
+        }
+        if let Ok(Value::Object(params)) = serde_json::to_value(&desc.parameters) {
+            tools.push(ToolDefinition {
+                name: desc.name.to_string(),
+                description: desc.description,
+                parameters: params,
+            });
         }
     }
     tools
-}
-
-fn validateReadonlyChatTool(name: &str, args: &Value) -> Result<(), String> {
-    match name {
-        "literatureSearch" => Ok(()),
-        "scienceKnowledge" => {
-            let action = args.get("action").and_then(Value::as_str).unwrap_or("");
-            if matches!(action, "search" | "read") {
-                Ok(())
-            } else {
-                Err("单模型研讨对话仅开放只读文献/知识库检索（search / read），写操作请使用圆桌卡片保存或右侧导入面板".to_owned())
-            }
-        }
-        _ => Err(format!("单模型研讨未开放工具：{name}")),
-    }
 }
 
 fn pushConversationMessage(out: &mut Vec<Message>, msg: Message) {
@@ -178,7 +145,7 @@ pub(super) async fn stream(
     }
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let authority = requireModelAuthority(control)?.clone();
     let relayId = relayIdentityFor(caller);
@@ -257,16 +224,17 @@ pub(super) async fn stream(
             format!("{pinnedContext}\n\n### 当前研究提问\n\n{prompt}")
         };
         let systemPrompt = format!(
-            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；如需要查证工作区文献原文或最新公开论文，可调用只读检索工具 `scienceKnowledge`（`search`/`read`）或 `literatureSearch`。",
+            "{}\n\n你处于科研工作区单模型研讨模式：严格以工作区文献、知识卡与搜索结果为准作答；可按需调用工作区工具检索公开论文/订阅动态、查询或保存知识卡、导入文献，以及运行和查看科研绘图快照。",
             scienceSystemPromptText()
         );
         let mut kernelMessages = buildHistoryMessages(&existingStored.messages, &composedPrompt);
 
         let tools = if bound.description().toolCalls {
-            buildReadonlyScienceTools()
+            buildWorkspaceScienceTools(isLocal)
         } else {
             Vec::new()
         };
+        let defaultVisionModelId = bound.description().vision.then(|| modelId.clone());
 
         let mut toolCtx = if !tools.is_empty() {
             buildScienceToolContext(ScienceContextParams {
@@ -278,7 +246,7 @@ pub(super) async fn stream(
                 memory: Some(&memoryStore),
                 localOwner: isLocal,
                 relayIdentity: relayId.clone(),
-                visionModelId: None,
+                visionModelId: defaultVisionModelId,
                 resolveDirectory: None,
                 openWorkspaceHandler: None,
             })
@@ -398,8 +366,8 @@ pub(super) async fn stream(
                     }),
                 );
 
-                let execOutcome = if let Err(msg) = validateReadonlyChatTool(&tc.name, &argsVal) {
-                    Err(msg)
+                let execOutcome = if let Err(msg) = validateLocalOwnerScienceTool(isLocal, &tc.name, &argsVal) {
+                    Err(msg.to_owned())
                 } else {
                     executeScienceTool(
                         ctx,
