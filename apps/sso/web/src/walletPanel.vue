@@ -187,7 +187,7 @@
           <figcaption>用微信扫一扫付款，付款后自动到账</figcaption>
         </figure>
         <div class="dialogActions">
-          <button type="button" class="primaryButton" :disabled="loading" :aria-busy="loading" @click="checkActiveOrder">我已支付</button>
+          <button type="button" class="inkButton" :disabled="loading" :aria-busy="loading" @click="checkActiveOrder">我已支付</button>
           <button type="button" class="ghostButton" @click="closeQrDialog">稍后再付</button>
         </div>
       </div>
@@ -580,7 +580,7 @@ onUnmounted(() => {
 
 <style lang="scss" scoped>
 .walletPanel {
-  --checkMark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23FFFFFF' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5l10 -10'/%3E%3C/svg%3E");
+  --checkMark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5l10 -10'/%3E%3C/svg%3E");
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace20);
@@ -630,9 +630,9 @@ onUnmounted(() => {
 .rechargeCard,
 .ordersCard {
   padding: var(--uiSpace24);
-  border-radius: var(--uiRadiusLg);
-  background: var(--uiBgSurface);
-  box-shadow: var(--uiShadowNode);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 }
 
 .rechargeCard fieldset {
@@ -705,14 +705,15 @@ onUnmounted(() => {
   &,
   &:hover:not(:disabled) {
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 
   &:focus-visible:not(:disabled) {
     background: var(--uiBrandTintStrong);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 
+  &::before,
   &::after {
     content: "";
     position: absolute;
@@ -720,11 +721,22 @@ onUnmounted(() => {
     right: var(--uiSpace12);
     width: 18px;
     height: 18px;
+    pointer-events: none;
+  }
+
+  &::before {
     border-radius: var(--uiRadiusFull);
-    background: var(--uiBrandFill) var(--checkMark) center / 12px no-repeat;
+    background: var(--uiBrandFill);
+  }
+
+  &::after {
+    background: var(--uiTextOnBrand);
+    -webkit-mask: var(--checkMark) center / 12px no-repeat;
+    mask: var(--checkMark) center / 12px no-repeat;
   }
 }
 
+.activeMethod::before,
 .activeMethod::after {
   top: 50%;
   margin-top: -9px;
@@ -970,8 +982,9 @@ onUnmounted(() => {
 .qrFrame {
   margin: 0;
   padding: var(--uiSpace16);
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiBgFixedWhite);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   display: flex;
   flex-direction: column;
   align-items: center;

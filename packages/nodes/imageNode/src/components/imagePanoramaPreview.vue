@@ -5,8 +5,8 @@
         <div class="stageHeader">
           <span class="viewLabel">{{ showOriginal ? '原图对比' : activeCorrectionCount ? `已启用 ${activeCorrectionCount} 项校正` : '当前视角' }}</span>
           <div class="viewActions">
-            <el-button size="small" :type="showOriginal ? 'primary' : 'default'" :plain="showOriginal" :disabled="busy || !ready" :aria-pressed="showOriginal" @click="showOriginal = !showOriginal">{{ showOriginal ? '返回校正' : '对比原图' }}</el-button>
-            <el-button size="small" :type="showGrid ? 'primary' : 'default'" :plain="showGrid" :disabled="busy || !ready" :aria-pressed="showGrid" @click="showGrid = !showGrid">参考线</el-button>
+            <el-button size="small" :class="{ activeToggle: showOriginal }" :disabled="busy || !ready" :aria-pressed="showOriginal" @click="showOriginal = !showOriginal">{{ showOriginal ? '返回校正' : '对比原图' }}</el-button>
+            <el-button size="small" :class="{ activeToggle: showGrid }" :disabled="busy || !ready" :aria-pressed="showGrid" @click="showGrid = !showGrid">参考线</el-button>
           </div>
         </div>
         <div class="stageShell">
@@ -517,80 +517,83 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .panoramaPreview {
-  display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 16px; height: 100%; min-height: 0; color: var(--el-text-color-primary); font-size: 12px;
+  display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: var(--uiSpace16); height: 100%; min-height: 0; color: var(--uiTextPrimary); font-size: var(--uiFontLabel);
   .previewWorkspace {
-    display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 18px; min-height: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--uiSpace16); min-height: 0;
     .stageColumn {
-      display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; min-width: 0; min-height: 0;
+      display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--uiSpace10); min-width: 0; min-height: 0;
       .stageHeader {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px;
-        .viewLabel { color: var(--el-text-color-secondary); }
-        .viewActions { display: flex; gap: 6px; flex-shrink: 0; .el-button { margin-left: 0; } }
+        display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); min-height: 28px;
+        .viewLabel { color: var(--uiTextSecondary); }
+        .viewActions {
+          display: flex; gap: var(--uiSpace6); flex-shrink: 0;
+          .el-button { margin-left: 0; }
+          .activeToggle.el-button { background: var(--uiFillStrong) !important; color: var(--uiTextPrimary) !important; }
+        }
       }
       .stageShell {
-        container-type: size; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 1px solid var(--el-border-color-lighter); border-radius: 10px; background: var(--el-fill-color-darker);
+        container-type: size; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillStrong); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
         .viewport {
           position: relative; width: min(100cqw, calc(100cqh * 16 / 9)); aspect-ratio: 16 / 9; flex-shrink: 0; overflow: hidden; cursor: grab; touch-action: none;
           &.dragging { cursor: grabbing; }
-          &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+          &:focus-visible { outline: none; }
           canvas { display: block; width: 100%; height: 100%; }
-          .referenceGrid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, #fff6 1px, transparent 1px), linear-gradient(to bottom, #fff6 1px, transparent 1px); background-size: 33.333333% 33.333333%; }
-          .stageStatus { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; color: var(--el-text-color-secondary); text-align: center; background: var(--el-fill-color-darker); }
-          .stageHint { position: absolute; right: 10px; bottom: 10px; padding: 5px 8px; border-radius: 5px; color: #fff; background: #0008; pointer-events: none; font-size: 11px; }
+          .referenceGrid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, color-mix(in oklch, var(--uiBgFixedWhite) 40%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklch, var(--uiBgFixedWhite) 40%, transparent) 1px, transparent 1px); background-size: 33.333333% 33.333333%; }
+          .stageStatus { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--uiSpace24); color: var(--uiTextSecondary); text-align: center; background: var(--uiFillStrong); }
+          .stageHint { position: absolute; right: 10px; bottom: 10px; padding: 5px 8px; border-radius: var(--uiRadiusSm); color: var(--uiTextOnBrand); background: var(--uiScrimStrong); pointer-events: none; font-size: var(--uiFontCaption); }
         }
       }
       .viewControls {
-        display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--el-text-color-secondary); min-height: 30px;
+        display: flex; align-items: center; gap: var(--uiSpace12); flex-wrap: wrap; color: var(--uiTextSecondary); min-height: 30px;
         .viewAngles { margin-right: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
-        .viewFov { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; .el-slider { width: 100px; } > span:last-child { min-width: 28px; text-align: right; } }
+        .viewFov { display: flex; align-items: center; gap: var(--uiSpace10); font-variant-numeric: tabular-nums; .el-slider { width: 100px; } > span:last-child { min-width: 28px; text-align: right; } }
         .el-button { margin-left: 0; padding-right: 0; }
       }
     }
     .correctionPanel {
-      display: flex; flex-direction: column; min-height: 0; padding-left: 18px; border-left: 1px solid var(--el-border-color-lighter);
-      .correctionHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; strong { font-size: 13px; font-weight: 600; } .el-button { padding-right: 0; } }
+      display: flex; flex-direction: column; min-height: 0; padding-left: var(--uiSpace16); border-left: 1px solid var(--uiBorderDefault);
+      .correctionHeader { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); min-height: 28px; margin-bottom: var(--uiSpace12); strong { font-size: var(--uiFontBodySm); font-weight: 600; } .el-button { padding-right: 0; } }
       .correctionScroll {
-        overflow-y: auto; min-height: 0; padding-right: 8px; scrollbar-width: thin; scrollbar-color: var(--el-border-color) transparent;
+        display: flex; flex-direction: column; gap: var(--uiSpace12); overflow-y: auto; min-height: 0; padding-right: var(--uiSpace8); scrollbar-width: thin; scrollbar-color: var(--uiBorderDefault) transparent;
         .correctionGroup {
-          padding: 11px 12px; margin-bottom: 8px; border: 1px solid var(--el-border-color-lighter); border-radius: 9px; background: var(--el-fill-color-light);
-          &:last-child { margin-bottom: 0; }
-          &.enabled { border-color: var(--el-border-color); background: var(--el-bg-color-overlay); }
-          .groupHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; strong { font-size: 12px; font-weight: 500; } }
-          .groupHint { margin: 3px 0 0; color: var(--el-text-color-secondary); font-size: 11px; line-height: 1.6; }
+          padding: var(--uiSpace12); border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillSubtle); transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+          &.enabled { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          .groupHeader { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); min-height: 24px; strong { font-size: var(--uiFontLabel); font-weight: 500; } }
+          .groupHint { margin: 3px 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontCaption); line-height: 1.6; }
           .groupControls {
-            display: grid; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter);
+            display: grid; gap: var(--uiSpace10); margin-top: var(--uiSpace12); padding-top: var(--uiSpace12); border-top: 1px solid var(--uiBorderSubtle);
             .el-select { width: 100%; }
             .rangeControl {
               min-width: 0;
-              > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--el-text-color-regular); > span:last-child { color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; } }
+              > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); color: var(--uiTextPrimary); > span:last-child { color: var(--uiTextSecondary); font-variant-numeric: tabular-nums; } }
               .el-slider { height: 24px; width: calc(100% - 10px); margin: 2px 5px 0; --el-slider-button-size: 12px; --el-slider-height: 3px; }
             }
-            .selectControl { display: flex; align-items: center; justify-content: space-between; gap: 12px; .el-select { width: 96px; } }
+            .selectControl { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); .el-select { width: 96px; } }
           }
         }
       }
     }
   }
   .captureFooter {
-    border-top: 1px solid var(--el-border-color-lighter); padding-top: 14px;
+    border-top: 1px solid var(--uiBorderSubtle); padding-top: var(--uiSpace12);
     .captureControls {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); flex-wrap: wrap;
       .captureOptions {
-        display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-        label { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--el-text-color-regular); .el-select { width: 160px; } }
+        display: flex; align-items: center; gap: var(--uiSpace16); flex-wrap: wrap;
+        label { display: flex; align-items: center; gap: var(--uiSpace8); white-space: nowrap; color: var(--uiTextPrimary); .el-select { width: 160px; } }
       }
     }
-    .captureHint { margin: 8px 0 0; color: var(--el-text-color-secondary); font-size: 11px; line-height: 1.6; }
-    .captureError { margin: 6px 0 0; color: var(--el-color-danger); line-height: 1.5; }
+    .captureHint { margin: var(--uiSpace8) 0 0; color: var(--uiTextSecondary); font-size: var(--uiFontCaption); line-height: 1.6; }
+    .captureError { margin: var(--uiSpace6) 0 0; color: var(--uiDangerText); line-height: 1.5; }
   }
   @media (max-width: 1100px) {
-    .previewWorkspace { grid-template-columns: minmax(0, 1fr) 240px; gap: 12px; .correctionPanel { padding-left: 12px; } }
+    .previewWorkspace { grid-template-columns: minmax(0, 1fr) 240px; gap: var(--uiSpace12); .correctionPanel { padding-left: var(--uiSpace12); } }
   }
   @media (max-width: 760px) {
     .previewWorkspace {
-      grid-template-columns: minmax(0, 1fr) 210px; gap: 10px;
-      .stageColumn { .stageHeader { flex-wrap: wrap; gap: 6px; } .viewControls { gap: 4px 10px; .viewAngles { width: 100%; } } }
-      .correctionPanel { padding-left: 10px; .correctionScroll { padding-right: 3px; .correctionGroup { padding: 8px; } } }
+      grid-template-columns: minmax(0, 1fr) 210px; gap: var(--uiSpace10);
+      .stageColumn { .stageHeader { flex-wrap: wrap; gap: var(--uiSpace6); } .viewControls { gap: var(--uiSpace4) var(--uiSpace10); .viewAngles { width: 100%; } } }
+      .correctionPanel { padding-left: var(--uiSpace10); .correctionScroll { padding-right: 3px; .correctionGroup { padding: var(--uiSpace8); } } }
     }
   }
 }

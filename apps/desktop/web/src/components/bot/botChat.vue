@@ -492,6 +492,10 @@ defineExpose({ canEvict });
   // 顶部没有标题，只避开 macOS 的窗口拖动带。
   padding-top: var(--windowInsetTop);
 
+  @media (max-width: 960px) {
+    padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px));
+  }
+
   .chatBody {
     display: flex;
     flex: 1;
@@ -519,7 +523,7 @@ defineExpose({ canEvict });
       box-sizing: border-box;
       max-width: 85%;
       padding: 10px 14px;
-      border-radius: var(--uiRadiusLg);
+      border-radius: var(--uiRadiusMd);
       background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
       box-shadow: var(--uiGlassRim, none);
     }
@@ -561,7 +565,7 @@ defineExpose({ canEvict });
       width: 8px;
       height: 8px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiSuccessIcon, #22c55e);
+      background: var(--uiSuccessIcon);
     }
   }
 }

@@ -490,8 +490,8 @@ defineExpose({
   padding: var(--uiSpace12);
   border: none;
   border-radius: var(--uiRadiusLg);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowMenu);
+  background: var(--uiGlassMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -512,21 +512,26 @@ defineExpose({
 }
 
 .popoverFade-leave-active {
-  transition:
-    opacity var(--uiDurationFast) var(--uiEaseExit),
-    transform var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
 }
 
-.popoverFade-enter-from,
+.popoverFade-enter-from {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
 .popoverFade-leave-to {
   opacity: 0;
-  transform: scale(0.96);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .popoverFade-enter-active,
   .popoverFade-leave-active {
     transition: none;
+  }
+
+  .popoverFade-enter-from {
+    transform: none;
   }
 }
 </style>

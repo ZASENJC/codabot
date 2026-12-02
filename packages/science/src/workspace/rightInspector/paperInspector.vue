@@ -96,7 +96,7 @@
             </actionButton>
             <actionButton
               v-if="!ocrRunning"
-              variant="primary"
+              variant="brand"
               size="compact"
               compactTouch
               :disabled="!hasPdf || !visionModelId"
@@ -517,6 +517,8 @@ async function cancelOcr() {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  container-type: inline-size;
+  container-name: paperInspector;
 
   .emptyInspector,
   .noPdfNotice,
@@ -552,7 +554,6 @@ async function cancelOcr() {
     gap: var(--uiSpace8);
     flex-shrink: 0;
     padding: var(--uiSpace12) var(--uiSpace16);
-    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .titleRow {
       display: flex;
@@ -562,9 +563,12 @@ async function cancelOcr() {
 
       .paperTitle {
         margin: 0;
-        font-size: var(--uiFontTitleSm);
-        line-height: var(--uiLineTitleSm);
+        font-family: var(--uiFontSerif);
+        font-size: var(--uiFontTitle);
+        line-height: var(--uiLineTitle);
         font-weight: 600;
+        letter-spacing: -0.012em;
+        text-wrap: balance;
       }
 
       .pinToggleBtn {
@@ -705,7 +709,7 @@ async function cancelOcr() {
       .snowballList {
         display: flex;
         flex-direction: column;
-        gap: var(--uiSpace6);
+        gap: var(--uiSpace8);
         max-height: 180px;
         overflow-y: auto;
         margin: 0;
@@ -717,9 +721,10 @@ async function cancelOcr() {
           align-items: center;
           justify-content: space-between;
           gap: var(--uiSpace8);
-          padding: var(--uiSpace6) var(--uiSpace8);
-          border-radius: var(--uiRadiusSm);
+          padding: var(--uiSpace8) var(--uiSpace10);
+          border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
           .snowballInfo {
             display: flex;
@@ -754,7 +759,7 @@ async function cancelOcr() {
     gap: var(--uiSpace8);
     flex-shrink: 0;
     padding: var(--uiSpace8) var(--uiSpace16);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiFillSubtle);
 
     .viewModeSwitch {
       display: inline-flex;
@@ -775,10 +780,10 @@ async function cancelOcr() {
         cursor: pointer;
 
         &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &[aria-selected="true"] {
           background: var(--uiBgElevated);
-          box-shadow: var(--uiShadowFloat);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
           color: var(--uiTextPrimary);
         }
       }
@@ -801,6 +806,7 @@ async function cancelOcr() {
         cursor: pointer;
 
         &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
       }
 
@@ -848,7 +854,8 @@ async function cancelOcr() {
       min-width: 0;
       min-height: 0;
       overflow-y: auto;
-      padding: var(--uiSpace12) var(--uiSpace16);
+      padding: var(--uiSpace16);
+      background: var(--uiBgCanvas);
 
       .pageChunkList {
         display: flex;
@@ -857,18 +864,30 @@ async function cancelOcr() {
       }
 
       .pageChunk {
-        padding: var(--uiSpace12);
+        padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        font-size: var(--uiFontProse);
+        line-height: var(--uiLineProse);
+        text-wrap: pretty;
+        text-autospace: normal;
         cursor: pointer;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &.activePage {
-          background: var(--uiFillSubtle);
+          background: var(--uiBgElevated);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+
+          .pageAnchorBadge {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+            font-weight: 600;
+          }
         }
 
         .chunkAnchorRow {
-          margin-bottom: var(--uiSpace6);
+          margin-bottom: var(--uiSpace8);
 
           .pageAnchorBadge {
             display: inline-block;
@@ -877,19 +896,27 @@ async function cancelOcr() {
             background: var(--uiFillDefault);
             color: var(--uiTextSecondary);
             font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
             font-variant-numeric: tabular-nums;
           }
         }
       }
 
       .abstractOnlyBox {
-        padding: var(--uiSpace12);
+        padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
+        background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        font-size: var(--uiFontProse);
+        line-height: var(--uiLineProse);
+        text-wrap: pretty;
+        text-autospace: normal;
 
         .abstractHeading {
           margin: 0 0 var(--uiSpace8);
+          font-family: var(--uiFontSerif);
           font-size: var(--uiFontTitleSm);
+          line-height: var(--uiLineTitleSm);
           font-weight: 600;
         }
       }
@@ -905,15 +932,31 @@ async function cancelOcr() {
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 900px) {
+@container paperInspector (max-width: 560px) {
   .paperInspector .readerContent[data-mode="split"] {
     grid-template-columns: 1fr;
-    grid-template-rows: 1fr 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
 
     .pdfPane {
       border-right: 0;
       border-bottom: 1px solid var(--uiBorderDefault);
     }
   }
+}
+
+@media (max-width: 900px) {
+  .paperInspector .readerContent[data-mode="split"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+
+    .pdfPane {
+      border-right: 0;
+      border-bottom: 1px solid var(--uiBorderDefault);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation: none; }
 }
 </style>

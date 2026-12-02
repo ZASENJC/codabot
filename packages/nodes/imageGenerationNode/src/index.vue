@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="generating || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || panorama?.busy"
     :bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -74,7 +75,7 @@
             :sizes="sizeOptions"
             :ratios="ratioOptions"
             :disabled="generating || deleting || !selectedModel" />
-          <el-button v-if="editor?.mode === 'inpaint'" class="confirmButton" type="primary" :icon="IconCheck" :loading="editor.busy" :disabled="deleting || uploading || !generationPrompt" @click="confirmInpaint().catch(error => showNodeError(error, '重绘节点创建失败'))">确认</el-button>
+          <el-button v-if="editor?.mode === 'inpaint'" class="confirmButton inkPrimaryButton" :icon="IconCheck" :loading="editor.busy" :disabled="deleting || uploading || !generationPrompt" @click="confirmInpaint().catch(error => showNodeError(error, '重绘节点创建失败'))">确认</el-button>
           <div v-else class="generationActions">
             <mediaPrice v-if="priceInput" :input="{ ...priceInput, mediaType: 'image' }" :supported="selectedModel?.supportsPrice === true || !!selectedModel?.pricing" />
             <el-button
@@ -526,7 +527,7 @@ nodeTools.register({
   place-items: center;
   min-height: calc(144px * var(--nodeCardScale, 1));
   overflow: hidden;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--uiRadiusSm);
 
   // 手动调整过尺寸的卡片：预览铺满卡片内的可用区域并按比例完整显示，空态图标随卡片大小缩放。
   &.fitted {
@@ -547,14 +548,14 @@ nodeTools.register({
     display: grid;
     place-items: center;
     img { display: block; width: 100%; height: 100%; max-height: var(--nodeMediaMaxHeight, 240px); min-height: 0; object-fit: contain; }
-    span { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; border-radius: 4px; background: #0009; color: #fff; font-size: 12px; }
+    span { position: absolute; bottom: 8px; left: 8px; padding: 4px 8px; border-radius: var(--uiRadiusSm); background: var(--uiScrimStrong); color: var(--uiTextOnBrand); font-size: var(--uiFontLabel); }
   }
 
   .imageEmpty {
     display: grid;
     place-items: center;
     min-height: calc(144px * var(--nodeCardScale, 1));
-    color: var(--el-text-color-placeholder);
+    color: var(--uiTextTertiary);
   }
 
   :deep(.el-loading-mask) {
@@ -564,19 +565,19 @@ nodeTools.register({
 }
 
 .promptCard {
-  .inpaintInfo { margin-bottom: 8px; }
+  .inpaintInfo { margin-bottom: var(--uiSpace8); }
   .promptFooter {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: 12px;
+    gap: var(--uiSpace12);
 
     .modelSelect {
       width: 190px;
       min-width: 0;
 
       &:deep(.el-select__wrapper) {
-        gap: 6px;
+        gap: var(--uiSpace6);
         padding: 0;
         box-shadow: none;
         background: transparent;
@@ -585,10 +586,19 @@ nodeTools.register({
 
     .confirmButton { margin-left: auto; }
 
+    .inkPrimaryButton.el-button {
+      background: var(--uiInkFill) !important;
+      color: var(--uiTextOnInk) !important;
+      box-shadow: none !important;
+      &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+      &:active:not(:disabled):not(.is-disabled),
+      &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
+    }
+
     .generationActions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
       margin-left: auto;
 
       .sendButton {
@@ -596,12 +606,21 @@ nodeTools.register({
         height: 32px;
         margin-left: 0;
         padding: 0;
-        --el-button-bg-color: var(--el-text-color-primary);
-        --el-button-border-color: transparent;
-        --el-button-text-color: var(--el-bg-color);
-        --el-button-hover-bg-color: var(--el-text-color-regular);
-        --el-button-hover-border-color: transparent;
-        --el-button-hover-text-color: var(--el-bg-color);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandFill) !important;
+        color: var(--uiTextOnBrand) !important;
+        box-shadow: var(--uiBrandRim) !important;
+
+        &:hover:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillHover) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
+
+        &:active:not(:disabled):not(.is-disabled),
+        &:focus-visible:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillPressed) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
       }
     }
   }

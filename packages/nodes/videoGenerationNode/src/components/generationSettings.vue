@@ -73,64 +73,33 @@ function resolutionsFor(value: number | undefined) {
 
 .settingsButton {
   flex-shrink: 0;
-  :deep(> span) { gap: 6px; }
+  :deep(> span) { gap: var(--uiSpace6); }
 }
 
 .generationSettings {
   text-align: left;
 
   .sectionLabel {
-    margin-bottom: 8px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
+    margin-bottom: var(--uiSpace8);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
     font-weight: 500;
   }
 
-  > .el-select { margin-bottom: 14px; }
+  > .el-select { margin-bottom: var(--uiSpace16); }
 
   .outputOptions {
     display: flex;
-    gap: 12px;
-    margin-bottom: 14px;
+    gap: var(--uiSpace12);
+    margin-bottom: var(--uiSpace16);
     .outputField { flex: 1; min-width: 0; }
-  }
-
-  .ratioOptions {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
-
-    .ratioButton {
-      height: 60px;
-      margin: 0;
-      padding: 8px 4px;
-      color: var(--el-text-color-secondary);
-      --el-button-bg-color: var(--el-fill-color-light);
-      --el-button-hover-bg-color: var(--el-fill-color);
-      --el-button-hover-text-color: var(--el-text-color-primary);
-      --el-button-hover-border-color: var(--el-border-color-darker);
-
-      &[aria-pressed="true"] {
-        color: var(--el-text-color-primary);
-        border-color: var(--el-text-color-regular);
-        background: var(--el-fill-color);
-      }
-
-      .ratioContent {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
-        font-size: 12px;
-      }
-    }
   }
 
   .audioOption {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-top: 14px;
+    margin-top: var(--uiSpace16);
     .sectionLabel { margin: 0; }
   }
 }

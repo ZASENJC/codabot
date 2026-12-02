@@ -575,12 +575,24 @@ async function deleteSelection(selection = selectedNodes.value) {
   min-width: 180px;
 
   :deep(.el-divider--horizontal) {
-    margin: 4px 0;
+    width: auto;
+    margin: var(--uiSpace4) var(--uiMenuItemPaddingX);
+    border-top-color: var(--uiBorderSubtle);
   }
 
-  :deep(.el-dropdown-menu__item.expanded) {
-    background-color: var(--el-dropdown-menuItem-hover-fill);
-    color: var(--el-dropdown-menuItem-hover-color);
+  // D53 单激活互斥：指针悬停其他项时，旧焦点项与已展开父项不并存高亮。
+  &:has(.el-dropdown-menu__item:hover:not(.is-disabled)) {
+    :deep(.el-dropdown-menu__item:not(:hover):not(.is-disabled)) {
+      background-color: transparent !important;
+      color: var(--uiTextPrimary) !important;
+    }
+  }
+
+  &:not(:has(.el-dropdown-menu__item:hover:not(.is-disabled):not(.expanded), .el-dropdown-menu__item:focus-visible:not(.expanded))) {
+    :deep(.el-dropdown-menu__item.expanded) {
+      background-color: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+    }
   }
 
   .nextIcon {
@@ -593,13 +605,13 @@ async function deleteSelection(selection = selectedNodes.value) {
   padding: 0;
   list-style: none;
   overflow: hidden;
-  border-radius: max(0px, calc(var(--el-popover-border-radius) - 1px));
+  border-radius: var(--uiRadiusMd);
 
   .emptyNodeItem {
-    padding: 5px 16px;
-    color: var(--el-text-color-disabled);
-    font-size: var(--el-font-size-base);
-    line-height: 22px;
+    padding: 6px var(--uiMenuItemPaddingX);
+    color: var(--uiTextDisabled);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
     cursor: not-allowed;
     user-select: none;
   }
@@ -607,7 +619,7 @@ async function deleteSelection(selection = selectedNodes.value) {
 
 :global(.nodeMenuPopper.el-zoom-in-top-enter-active),
 :global(.nodeMenuPopper.el-zoom-in-top-leave-active) {
-  transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: opacity var(--uiDurationFast) var(--uiEaseOutExpo);
   transform: none;
 }
 

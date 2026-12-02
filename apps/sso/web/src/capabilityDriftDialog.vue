@@ -199,7 +199,7 @@ function handleKeydown(event: KeyboardEvent) {
   flex-direction: column;
   gap: var(--uiSpace4);
   padding: var(--uiSpace8) var(--uiSpace12);
-  border-radius: var(--uiRadiusSm);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);

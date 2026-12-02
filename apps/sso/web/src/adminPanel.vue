@@ -267,7 +267,7 @@
               <div class="buttonRow">
                 <button
                   type="button"
-                  class="primaryButton"
+                  class="inkButton"
                   :disabled="loading || saving"
                   @click="startCreateForSection('channels')"
                 >
@@ -393,7 +393,7 @@
                 </button>
                 <button
                   type="submit"
-                  class="primaryButton"
+                  class="inkButton"
                   :disabled="loading || saving || savingSiteSettings"
                   :aria-busy="savingSiteSettings"
                 >
@@ -424,7 +424,7 @@
                 <button
                   v-if="upstreamTenant === 'coda'"
                   type="button"
-                  class="primaryButton"
+                  class="inkButton"
                   :disabled="loading || saving"
                   @click="startCreateForSection('groups')"
                 >
@@ -433,7 +433,7 @@
                 <button
                   v-else
                   type="button"
-                  class="primaryButton"
+                  class="inkButton"
                   :disabled="loading || saving"
                   @click="openCreateSitePolicyModal"
                 >
@@ -566,7 +566,7 @@
               <button
                 v-if="supportsCreateNew"
                 type="button"
-                class="primaryButton"
+                class="inkButton"
                 :disabled="loading || saving"
                 @click="startCreateNew"
               >
@@ -828,7 +828,7 @@
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button
               type="submit"
-              class="primaryButton"
+              class="inkButton"
               :disabled="saving || (formState.originalRole === 'root' && !formState.adjustDelta)"
               :aria-busy="saving"
             >
@@ -853,7 +853,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -885,7 +885,7 @@
           <switchField v-model="formState.enabled" label="启用套餐" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -932,7 +932,7 @@
           <switchField v-model="formState.enabled" label="启用模型" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -971,7 +971,7 @@
           <switchField v-model="formState.enabled" label="启用渠道" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -988,7 +988,12 @@
           </p>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="cancelGroupDelete">返回</button>
-            <button type="submit" class="dangerButton" :disabled="saving" :aria-busy="saving">确认删除</button>
+            <button type="submit" class="dangerButton" :disabled="saving" :aria-busy="saving">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4.5H13.5M6 4.5V3C6 2.45 6.45 2 7 2H9C9.55 2 10 2.45 10 3V4.5M4 4.5L4.6 12.6C4.65 13.38 5.3 14 6.09 14H9.91C10.7 14 11.35 13.38 11.4 12.6L12 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>确认删除</span>
+            </button>
           </div>
         </form>
 
@@ -1083,11 +1088,16 @@
             <span>{{ groupFormStatusWarning }}</span>
           </div>
           <div class="buttonRow">
-            <button v-if="selectedRowKey" type="button" class="dangerButton" :disabled="saving" @click="startGroupDelete">删除分组</button>
+            <button v-if="selectedRowKey" type="button" class="dangerButton" :disabled="saving" @click="startGroupDelete">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4.5H13.5M6 4.5V3C6 2.45 6.45 2 7 2H9C9.55 2 10 2.45 10 3V4.5M4 4.5L4.6 12.6C4.65 13.38 5.3 14 6.09 14H9.91C10.7 14 11.35 13.38 11.4 12.6L12 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>删除分组</span>
+            </button>
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
             <button
               type="submit"
-              class="primaryButton"
+              class="inkButton"
               :disabled="saving || Boolean(groupFormMappingWarning) || Boolean(groupFormLabelConflictText)"
               :aria-busy="saving"
             >
@@ -1114,7 +1124,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1177,7 +1187,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1185,7 +1195,7 @@
           <switchField v-model="formState.enabled" label="允许公开自助注册" :disabled="saving" />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1203,7 +1213,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1227,7 +1237,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1250,7 +1260,7 @@
           </div>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1272,7 +1282,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1311,7 +1321,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1328,7 +1338,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
 
@@ -1368,7 +1378,7 @@
           />
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="saving" @click="closeEditorModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">保存</button>
+            <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">保存</button>
           </div>
         </form>
       </div>
@@ -1506,7 +1516,7 @@
         </p>
         <div class="codeBadge">{{ issuedSecretModal.secret }}</div>
         <div class="buttonRow">
-          <button type="button" class="primaryButton" @click="closeSecretModal">我已安全保存</button>
+          <button type="button" class="inkButton" @click="closeSecretModal">我已安全保存</button>
         </div>
       </div>
     </div>
@@ -4292,7 +4302,6 @@ watch(pageLabel, label => {
   min-height: var(--adminTopbarHeight);
   padding: var(--uiSpace8) var(--uiSpace32);
   background: var(--uiBgSurface);
-  border-bottom: 1px solid var(--uiBorderSubtle);
 }
 
 .adminTopbarTitle {
@@ -4347,7 +4356,7 @@ watch(pageLabel, label => {
 
 .adminNavGroupLabel {
   padding: 0 var(--uiSpace12);
-  color: color-mix(in oklab, var(--uiBrandText) 70%, var(--uiTextTertiary));
+  color: color-mix(in oklch, var(--uiBrandText) 70%, var(--uiTextTertiary));
   font-size: var(--uiFontLabel);
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -4365,7 +4374,7 @@ watch(pageLabel, label => {
   align-items: center;
   min-height: 36px;
   padding: var(--uiSpace8) var(--uiSpace12);
-  border-radius: var(--uiRadiusMd);
+  border-radius: var(--uiRadiusFull);
   color: var(--uiTextSecondary);
   background: transparent;
   font-size: var(--uiFontBodySm);
@@ -4375,29 +4384,33 @@ watch(pageLabel, label => {
 }
 
 .navPillButton:hover {
-  background: var(--uiFillDefault);
+  background: var(--uiFillSubtle);
   color: var(--uiTextPrimary);
   text-decoration: none;
 }
 
 .navPillButton:focus-visible {
   outline: none;
-  border-radius: var(--uiRadiusMd);
+  border-radius: var(--uiRadiusFull);
   background: var(--uiBrandTintStrong);
   color: var(--uiTextPrimary);
   text-decoration: none;
 }
 
 .activeNavPill {
-  background: var(--uiBrandTint);
-  color: var(--uiBrandText);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
   font-weight: 600;
 }
 
-.activeNavPill:hover,
+.activeNavPill:hover {
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+}
+
 .activeNavPill:focus-visible {
   background: var(--uiBrandTintStrong);
-  color: var(--uiBrandText);
+  color: var(--uiTextPrimary);
 }
 
 .adminContentGrid {
@@ -4719,8 +4732,9 @@ watch(pageLabel, label => {
   flex-wrap: wrap;
   gap: var(--uiSpace8) var(--uiSpace32);
   margin: 0;
-  padding-top: var(--uiSpace16);
-  border-top: 1px solid var(--uiBorderSubtle);
+  padding: var(--uiSpace12) var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
 }
 
 .pricingSyncMeta > div {
@@ -4921,7 +4935,7 @@ watch(pageLabel, label => {
 
   .adminNavDisclosure > summary:focus-visible {
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 
   .adminNavDisclosure[open] > summary {
@@ -5077,7 +5091,6 @@ watch(pageLabel, label => {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace6);
-  padding-top: var(--uiSpace12);
-  border-top: 1px solid var(--uiBorderSubtle);
+  padding-top: var(--uiSpace4);
 }
 </style>

@@ -423,12 +423,12 @@ async function submit() {
     background: transparent;
     font: inherit;
 
-    .heroFace { animation: facePop 420ms var(--uiEaseSpring); }
+    .heroFace { animation: facePop var(--uiDurationSpringGentle) var(--uiSpringGentle); }
 
     &.editable {
-      border-radius: 50%;
+      border-radius: var(--uiRadiusFull);
       cursor: pointer;
-      transition: transform var(--uiDurationBase) var(--uiEaseSpring);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
       &:hover:not(:disabled) {
         transform: scale(1.03);
@@ -440,8 +440,9 @@ async function submit() {
       }
 
       &:focus-visible {
-        outline: 2px solid var(--uiBrand);
-        outline-offset: 2px;
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        transform: scale(1.03);
       }
 
       &:disabled {
@@ -458,10 +459,10 @@ async function submit() {
       justify-content: center;
       width: 28px;
       height: 28px;
-      border-radius: 50%;
+      border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
       color: var(--uiTextSecondary);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       opacity: 0.85;
       transform: scale(0.95);
       transition: opacity var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
@@ -488,6 +489,7 @@ async function submit() {
 
   .nameField {
     position: relative;
+    isolation: isolate;
     width: 100%;
 
     // 与对话输入框相同的模型图标，展开时盖在名称框上。
@@ -495,7 +497,7 @@ async function submit() {
       position: absolute;
       top: 10px;
       left: 10px;
-      z-index: 12;
+      z-index: 1;
       width: 32px;
       height: 32px;
     }
@@ -516,7 +518,7 @@ async function submit() {
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
       &::placeholder { color: var(--uiTextTertiary); }
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
     }
 
     .submit {
@@ -533,12 +535,13 @@ async function submit() {
       background: var(--uiFillStrong);
       color: var(--uiTextDisabled);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 420ms var(--uiEaseSpring);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
-      &.ready { background: var(--uiBrandFill); color: #FFFFFF; }
-      &.ready:hover { background: var(--uiBrandFillHover); transform: translateY(-2px); }
+      &.ready { background: var(--uiInkFill); color: var(--uiTextOnInk); }
+      &.ready:hover { background: var(--uiInkFillHover); transform: translateY(-2px); }
+      &.ready:active, &.ready:focus-visible { outline: none; background: var(--uiInkFillPressed); color: var(--uiTextOnInk); }
+      &:not(.ready):focus-visible { outline: none; background: var(--uiBrandTintStrong); }
       &:disabled { cursor: default; }
-      &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
 
       .spin { animation: spin 0.9s linear infinite; }
     }
@@ -558,7 +561,7 @@ async function submit() {
       position: absolute;
       inset: calc(var(--uiSpace8) * -1) calc(var(--uiSpace12) * -1);
       border: 1.5px dashed transparent;
-      border-radius: var(--uiRadiusLg);
+      border-radius: var(--uiRadiusMd);
       pointer-events: none;
       transition: border-color var(--uiDurationBase) var(--uiEaseStandard), background-color var(--uiDurationBase) var(--uiEaseStandard);
     }
@@ -613,7 +616,7 @@ async function submit() {
       font: inherit;
       font-size: var(--uiFontBodySm);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform 360ms var(--uiEaseSpring);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
       // 放不下的排在省略号之后；隐藏后不可聚焦，但仍可从底部卡牌栏拖进来。
       &.spill { order: 2; visibility: hidden; }
@@ -622,8 +625,7 @@ async function submit() {
       &:hover { background: var(--uiFillDefault); }
       &.on { background: var(--uiBrandTintStrong); color: var(--uiBrandText); transform: translateY(-2px); }
       &:disabled { opacity: 0.4; cursor: default; }
-      // 行两端会裁切，焦点环画在内侧。
-      &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
     }
   }
 }

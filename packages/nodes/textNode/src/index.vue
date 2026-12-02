@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="generating"
     :bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -344,9 +345,9 @@ nodeTools.register({
       .generationCount {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+        gap: var(--uiSpace6);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
       }
 
       .sendButton {
@@ -354,12 +355,21 @@ nodeTools.register({
         height: 32px;
         margin: 0;
         padding: 0;
-        --el-button-bg-color: var(--el-text-color-primary);
-        --el-button-border-color: transparent;
-        --el-button-text-color: var(--el-bg-color);
-        --el-button-hover-bg-color: var(--el-text-color-regular);
-        --el-button-hover-border-color: transparent;
-        --el-button-hover-text-color: var(--el-bg-color);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiInkFill) !important;
+        color: var(--uiTextOnInk) !important;
+        box-shadow: none !important;
+
+        &:hover:not(:disabled):not(.is-disabled) {
+          background: var(--uiInkFillHover) !important;
+          color: var(--uiTextOnInk) !important;
+        }
+
+        &:active:not(:disabled):not(.is-disabled),
+        &:focus-visible:not(:disabled):not(.is-disabled) {
+          background: var(--uiInkFillPressed) !important;
+          color: var(--uiTextOnInk) !important;
+        }
       }
     }
   }

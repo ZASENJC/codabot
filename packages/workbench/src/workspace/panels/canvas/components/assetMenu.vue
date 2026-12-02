@@ -173,10 +173,20 @@ defineExpose({ openMenu });
 }
 
 :global(.assetActionMenu .deleteAction:not(.is-disabled)) {
-  color: var(--el-color-danger);
+  color: var(--uiDangerText);
 }
 
 .moveDestinations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+
+  :deep(.el-scrollbar__view) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+  }
+
   .el-button {
     display: flex;
     justify-content: flex-start;

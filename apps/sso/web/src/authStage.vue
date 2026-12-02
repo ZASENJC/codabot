@@ -96,7 +96,7 @@ onUnmounted(() => {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
 }
@@ -146,7 +146,7 @@ onUnmounted(() => {
   padding: var(--uiSpace40) var(--uiSpace32) var(--uiSpace32);
   border-radius: var(--uiRadiusLg);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace24);
@@ -158,10 +158,11 @@ onUnmounted(() => {
   gap: var(--uiSpace8);
 
   h1 {
+    font-family: var(--uiFontDisplayFamily);
     font-size: var(--uiFontDisplay);
     font-weight: 600;
     line-height: var(--uiLineDisplay);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.028em;
     text-wrap: balance;
   }
 
@@ -204,7 +205,7 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .stageCard { animation: stageRise var(--uiDurationSpring) var(--uiEaseOutExpo) both; }
+  .stageCard { animation: stageRise var(--uiDurationSpringGentle) var(--uiEaseOutExpo) both; }
 }
 
 @keyframes stageRise {

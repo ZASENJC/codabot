@@ -45,7 +45,7 @@ const formats = formatOptions.map(value => ({ label: value === "ogg_opus" ? "Opu
 <style scoped lang="scss">
 .settingsButton {
   flex-shrink: 0;
-  :deep(> span) { gap: 6px; }
+  :deep(> span) { gap: var(--uiSpace6); }
 }
 
 .generationSettings {
@@ -54,49 +54,48 @@ const formats = formatOptions.map(value => ({ label: value === "ogg_opus" ? "Opu
   .settingsHeader {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding-bottom: 12px;
-    margin-bottom: 14px;
-    border-bottom: 1px solid var(--el-border-color-lighter);
-    color: var(--el-text-color-primary);
-    font-size: 13px;
+    gap: var(--uiSpace8);
+    margin-bottom: var(--uiSpace16);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
     font-weight: 600;
   }
 
   .settingsFields {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--uiSpace12);
 
     .settingField {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: var(--uiSpace12);
 
       .fieldLabel {
         flex: 0 0 60px;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
       }
 
       .el-segmented {
         flex: 1;
         min-width: 0;
-        --el-border-radius-base: 8px;
-        --el-segmented-item-selected-bg-color: var(--el-fill-color-darker);
-        --el-segmented-item-selected-color: var(--el-text-color-primary);
+        --el-border-radius-base: var(--uiRadiusFull);
+        --el-segmented-item-selected-bg-color: var(--uiBgElevated);
+        --el-segmented-item-selected-color: var(--uiTextPrimary);
 
-        :deep(.el-segmented__item) { min-width: 0; padding: 0 6px; }
-        :deep(.el-segmented__item-label) { font-size: 12px; }
+        :deep(.el-segmented__item) { min-width: 0; padding: 0 var(--uiSpace6); border-radius: var(--uiRadiusFull); }
+        :deep(.el-segmented__item-label) { font-size: var(--uiFontLabel); }
       }
     }
   }
 
   .settingsSummary {
-    margin-top: 14px;
-    color: var(--el-text-color-placeholder);
-    font-size: 11px;
-    line-height: 18px;
+    margin-top: var(--uiSpace16);
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+    font-variant-numeric: tabular-nums;
     text-align: right;
   }
 }

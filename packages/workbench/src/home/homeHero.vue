@@ -46,9 +46,11 @@ onMounted(async () => {
   --heroSize: 116px;
   position: absolute;
   inset: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding-inline: var(--modeSwitchRailOffset, 0px);
   // 与 Coda 新建页的视觉重心一致：Coda 下方有卡牌栏，这里等量上移。
   padding-bottom: var(--uiSpace64);
 
@@ -65,14 +67,14 @@ onMounted(async () => {
     display: flex;
     padding: var(--uiSpace12);
 
-    .heroMark { animation: markPop 420ms var(--uiEaseSpring); }
+    .heroMark { animation: markPop var(--uiDurationSpringSnappy) var(--uiSpringSnappy); }
   }
 
   .nameForm {
     position: absolute;
     top: calc(100% + var(--uiSpace16));
     left: 50%;
-    width: min(440px, 86vw);
+    width: min(440px, 86vw, calc(100vw - var(--modeSwitchRailOffset, 0px) * 2 - var(--uiSpace16)));
     transform: translateX(-50%);
   }
 
@@ -98,7 +100,7 @@ onMounted(async () => {
 
       &::placeholder { color: var(--uiTextTertiary); }
       &:hover:not(:focus, :disabled) { background: var(--uiFillStrong); }
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
       &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
@@ -115,13 +117,14 @@ onMounted(async () => {
     padding: 0;
     border: none;
     border-radius: var(--uiRadiusFull);
-    background: var(--uiBrandFill);
-    color: #FFFFFF;
+    background: var(--uiInkFill);
+    color: var(--uiTextOnInk);
     cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &:hover:not(:disabled) { background: var(--uiBrandFillHover); }
-    &:active:not(:disabled), &:focus-visible { outline: none; background: var(--uiBrandFillPressed); }
+    &:hover:not(:disabled) { background: var(--uiInkFillHover); }
+    &:active:not(:disabled) { background: var(--uiInkFillPressed); transform: scale(0.97); }
+    &:focus-visible { outline: none; background: var(--uiInkFillPressed); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
 
     .spin { animation: heroSpin 0.9s linear infinite; }

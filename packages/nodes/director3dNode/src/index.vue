@@ -1,5 +1,5 @@
 <template>
-  <nodeSkeleton v-bind="nodeProps" :style="{ width: `${320 * cardScale}px` }">
+  <nodeSkeleton v-bind="nodeProps" :running="modelLoading || exportingVideo || !!exportingImage || tasks.some(task => !task.error)" :style="{ width: `${320 * cardScale}px` }">
     <button v-loading="modelLoading" type="button" class="directorContent nopan" :disabled="modelLoading" :title="modelError || undefined" aria-label="打开导演台" @dblclick.stop @click.stop="openEditor">
       <img v-if="preview" class="scenePreview" :src="preview" alt="最后镜头" draggable="false" />
       <div v-else class="emptyPreview">
@@ -420,10 +420,11 @@ async function generate() {
   cursor: pointer;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  color: var(--el-text-color-regular);
-  background: var(--el-fill-color-light);
-  border-radius: var(--el-border-radius-base);
-  &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+  color: var(--uiTextPrimary);
+  background: var(--uiFillSubtle);
+  border-radius: var(--uiRadiusSm);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 
   .scenePreview {
     display: block;
@@ -438,7 +439,7 @@ async function generate() {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    color: var(--el-text-color-placeholder);
+    color: var(--uiTextTertiary);
   }
 
 }

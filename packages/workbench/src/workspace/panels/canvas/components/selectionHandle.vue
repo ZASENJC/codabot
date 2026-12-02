@@ -145,31 +145,44 @@ defineExpose({ clear });
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 5;
+  z-index: var(--uiZCanvasOverlay);
   pointer-events: none;
 
   .valid {
-    stroke: var(--el-color-primary);
+    stroke: var(--uiBrand);
   }
 
   .invalid {
-    stroke: var(--el-color-danger);
+    stroke: var(--uiDangerIcon);
   }
 }
 
 .selectionHandle {
   position: absolute;
-  z-index: 5;
+  z-index: var(--uiZCanvasOverlay);
   display: grid;
   place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
-  color: var(--el-text-color-secondary);
-  background: var(--el-bg-color);
+  border-radius: var(--uiRadiusFull);
+  color: var(--uiTextSecondary);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   cursor: crosshair;
   touch-action: none;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
 }
 </style>

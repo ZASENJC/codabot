@@ -17,7 +17,7 @@
               <span>A2A 服务</span>
             </actionButton>
           </template>
-          <actionButton variant="primary" size="medium" compactTouch :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
+          <actionButton variant="brand" size="medium" compactTouch :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
             <icon-upload v-if="!installing" :size="16" aria-hidden="true" />
             <span>安装插件</span>
           </actionButton>
@@ -82,7 +82,7 @@
         <div class="settingRowControl" @click.stop @keydown.stop>
           <actionButton
             v-if="!isInstalled(plugin)"
-            variant="primary"
+            variant="brand"
             compactTouch
             :loading="pendingPlugins.has(plugin.key)"
             :disabled="!canEditPlugin(plugin) || loading || pendingPlugins.has(plugin.key)"
@@ -209,7 +209,7 @@
         </div>
         <actionButton
           v-if="!isInstalled(selectedPlugin)"
-          variant="primary"
+          variant="brand"
           size="medium"
           compactTouch
           :loading="pendingPlugins.has(selectedPlugin.key)"
@@ -219,7 +219,7 @@
         </actionButton>
         <actionButton
           v-else-if="hasConfig(selectedPlugin)"
-          variant="primary"
+          variant="ink"
           size="medium"
           compactTouch
           :loading="configForm?.saving"
@@ -229,7 +229,7 @@
         </actionButton>
         <actionButton
           v-if="selectedPlugin.type === 'skill'"
-          variant="primary"
+          variant="ink"
           size="medium"
           compactTouch
           :disabled="loading || pendingPlugins.has(selectedPlugin.key)"
@@ -242,7 +242,7 @@
         </actionButton>
         <actionButton
           v-if="selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local'"
-          variant="primary"
+          variant="ink"
           size="medium"
           compactTouch
           :disabled="!canManageAgents || loading || pendingPlugins.has(selectedPlugin.key)"
@@ -722,15 +722,17 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
           cursor: not-allowed;
         }
 
-        &[aria-pressed="true"],
-        &:focus-visible {
-          outline: 0;
+        &[aria-pressed="true"] {
           background: var(--uiBgElevated);
           color: var(--uiTextPrimary);
+          font-weight: 500;
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
         }
 
-        &[aria-pressed="true"] {
-          font-weight: 500;
+        &:focus-visible {
+          outline: 0;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
         }
       }
 
@@ -837,14 +839,20 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
       display: inline-flex;
       align-items: center;
       gap: var(--uiSpace4);
+      padding-inline: var(--uiSpace2);
+      border-radius: var(--uiRadiusSm);
       color: var(--uiBrandText);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
       text-decoration: none;
 
-      &:hover,
+      &:hover {
+        text-decoration: underline;
+      }
+
       &:focus-visible {
         outline: 0;
+        background: var(--uiBrandTintStrong);
         text-decoration: underline;
       }
     }
@@ -877,14 +885,19 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
   .pluginReadme {
     > summary {
+      border-radius: var(--uiRadiusSm);
       color: var(--uiTextSecondary);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
       cursor: pointer;
 
-      &:hover,
+      &:hover {
+        color: var(--uiTextPrimary);
+      }
+
       &:focus-visible {
         outline: 0;
+        background: var(--uiBrandTintStrong);
         color: var(--uiTextPrimary);
       }
     }

@@ -27,6 +27,7 @@
 
   h1 {
     /* 第二行带句号约 6.5 个字宽且不换行，窄屏按视口宽度缩小，保证 320 宽也放得下 */
+    font-family: var(--uiFontDisplayFamily);
     font-size: min(var(--uiFontHero), 13vw);
     font-weight: 600;
     line-height: 1.06;
@@ -87,7 +88,7 @@
   &.glyphTideFigure .heroFigure { opacity: 0; }
 
   @media (prefers-reduced-motion: no-preference) {
-    .heroCopy > * { animation: revealRise var(--uiDurationSpring) var(--uiEaseOutExpo) both; }
+    .heroCopy > * { animation: revealRise var(--uiDurationSpringGentle) var(--uiEaseOutExpo) both; }
     .heroCopy > :nth-child(2) { animation-delay: 60ms; }
     .heroCopy > :nth-child(3) { animation-delay: 120ms; }
     .heroCopy > :nth-child(4) { animation-delay: 180ms; }

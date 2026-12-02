@@ -117,27 +117,31 @@ function onKeydown(event: KeyboardEvent) {
 
 <style lang="scss" scoped>
 .textDocument {
-  display: flex; flex-direction: column; height: 100%; min-height: 0;
-  .textToolbar { display: flex; padding: 4px 12px; border-bottom: 1px solid var(--el-border-color-lighter); }
+  display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--uiBgSurface);
+  .textToolbar {
+    display: flex; gap: var(--uiSpace4); padding: var(--uiSpace4) var(--uiSpace12); background: var(--uiBgCanvas);
+    :deep(.el-button) { border-radius: var(--uiRadiusFull); }
+  }
   .searchPanel {
-    display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--el-border-color-lighter);
-    .searchRow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; :deep(.el-input) { flex: 1; min-width: 150px; } }
-    .searchStatus { font-size: 12px; color: var(--el-text-color-secondary); white-space: nowrap; }
+    display: flex; flex-direction: column; gap: var(--uiSpace6); padding: var(--uiSpace8) var(--uiSpace12); background: var(--uiFillSubtle);
+    .searchRow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--uiSpace6); :deep(.el-input) { flex: 1; min-width: 150px; } :deep(.el-button) { border-radius: var(--uiRadiusFull); } }
+    .searchStatus { font-size: var(--uiFontLabel); color: var(--uiTextSecondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
   }
   .textEditor {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  flex: 1;
-  min-height: 0;
-  padding: 20px 24px;
-  resize: none;
-  border: 0;
-  outline: none;
-  color: var(--el-text-color-primary);
-  background: transparent;
-  font: 14px/1.7 var(--uiFontMono);
-  tab-size: 2;
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    padding: var(--uiSpace20) var(--uiSpace24);
+    resize: none;
+    border: 0;
+    outline: none;
+    color: var(--uiTextPrimary);
+    caret-color: var(--uiBrand);
+    background: transparent;
+    font: 14px/1.7 var(--uiFontMono);
+    tab-size: 2;
   }
 }
 </style>

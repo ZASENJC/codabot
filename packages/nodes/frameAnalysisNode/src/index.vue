@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="processing || uploading"
     :bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -486,60 +487,70 @@ async function processVideo() {
     display: flex;
     flex-direction: column;
     min-height: calc(144px * var(--nodeCardScale, 1));
-    border-radius: var(--el-border-radius-base);
+    border-radius: var(--uiRadiusSm);
     overflow: hidden;
     .uploadButton {
       flex: 1;
-      width: 100%; min-height: calc(144px * var(--nodeCardScale, 1)); height: auto; padding: 0; color: var(--el-text-color-secondary);
-      :deep(> span) { display: flex; flex-direction: column; gap: 10px; }
+      width: 100%; min-height: calc(144px * var(--nodeCardScale, 1)); height: auto; padding: 0; border-radius: var(--uiRadiusSm); color: var(--uiTextSecondary);
+      :deep(> span) { display: flex; flex-direction: column; gap: var(--uiSpace10); }
     }
     .fileInput { display: none; }
   }
-  .sourceInfo, .resultSummary { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--el-text-color-secondary); font-size: 11px; }
-  .sourceInfo { padding: 8px 2px 2px; }
-  .resultSummary { flex-wrap: wrap; padding: 4px 0 0; }
-  .progressArea { padding: 10px 2px 0; }
-  .statusText { margin: 6px 0 2px; color: var(--el-text-color-secondary); font-size: 11px; line-height: 1.5; }
-  .warningMessage { margin: 6px 0 2px; color: var(--el-color-warning); font-size: 12px; line-height: 1.6; }
+  .sourceInfo, .resultSummary { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); color: var(--uiTextSecondary); font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; }
+  .sourceInfo { padding: var(--uiSpace8) var(--uiSpace2) var(--uiSpace2); }
+  .resultSummary { flex-wrap: wrap; padding: var(--uiSpace4) 0 0; }
+  .progressArea { padding: var(--uiSpace10) var(--uiSpace2) 0; }
+  .statusText { margin: var(--uiSpace6) 0 var(--uiSpace2); color: var(--uiTextSecondary); font-size: var(--uiFontCaption); line-height: var(--uiLineCaption); }
+  .warningMessage { margin: var(--uiSpace6) 0 var(--uiSpace2); color: var(--uiWarningText); font-size: var(--uiFontLabel); line-height: 1.6; }
 }
 .promptCard {
   .promptHeader {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px;
+    display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); margin-bottom: var(--uiSpace6);
     .dimensionOptions {
-      display: flex; align-items: center; gap: 20px;
+      display: flex; align-items: center; gap: var(--uiSpace20);
       .el-checkbox { margin-right: 0; }
-      :deep(.el-checkbox__label) { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+      :deep(.el-checkbox__label) { display: inline-flex; align-items: center; gap: 5px; font-size: var(--uiFontLabel); }
     }
   }
-  .promptHint { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--el-text-color-placeholder); font-size: 11px; line-height: 1.6; margin: 6px 0 10px; }
-  .overLimit { color: var(--el-color-danger); }
+  .promptHint { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); color: var(--uiTextTertiary); font-size: var(--uiFontCaption); line-height: 1.6; margin: var(--uiSpace6) 0 var(--uiSpace10); font-variant-numeric: tabular-nums; }
+  .overLimit { color: var(--uiDangerText); }
   .promptFooter {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace16);
     .modelSelect { width: 190px; min-width: 0; flex-shrink: 0;
-      :deep(.el-select__wrapper) { gap: 6px; padding: 0; box-shadow: none; background: transparent; }
+      :deep(.el-select__wrapper) { gap: var(--uiSpace6); padding: 0; box-shadow: none; background: transparent; }
     }
-    .localLabel { display: inline-flex; align-items: center; gap: 6px; color: var(--el-text-color-secondary); font-size: 12px; }
+    .localLabel { display: inline-flex; align-items: center; gap: var(--uiSpace6); color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
     .promptActions {
-      display: flex; align-items: center; gap: 12px;
+      display: flex; align-items: center; gap: var(--uiSpace12);
       .el-button { margin: 0; }
       .sendButton {
-        height: 32px; padding: 0 12px;
-        --el-button-bg-color: var(--el-text-color-primary);
-        --el-button-border-color: transparent;
-        --el-button-text-color: var(--el-bg-color);
-        --el-button-hover-bg-color: var(--el-text-color-regular);
-        --el-button-hover-border-color: transparent;
-        --el-button-hover-text-color: var(--el-bg-color);
+        height: 32px;
+        padding: 0 14px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandFill) !important;
+        color: var(--uiTextOnBrand) !important;
+        box-shadow: var(--uiBrandRim) !important;
+
+        &:hover:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillHover) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
+
+        &:active:not(:disabled):not(.is-disabled),
+        &:focus-visible:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillPressed) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
       }
     }
   }
 }
 .settingsFields {
-  display: grid; gap: 12px; padding: 4px;
-  .settingRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px;
+  display: grid; gap: var(--uiSpace12); padding: var(--uiSpace4);
+  .settingRow { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); font-size: var(--uiFontLabel);
     .el-select, .el-input-number { width: 154px; }
   }
-  .settingHint { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
+  .settingHint { margin: 0; color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: 1.6; }
 }
-.errorMessage { margin: 8px 0 2px; color: var(--el-color-danger); overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
+.errorMessage { margin: var(--uiSpace8) 0 var(--uiSpace2); color: var(--uiDangerText); overflow-wrap: anywhere; font-size: var(--uiFontLabel); line-height: 1.6; }
 </style>

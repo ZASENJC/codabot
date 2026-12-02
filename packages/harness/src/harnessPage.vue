@@ -1,5 +1,5 @@
 <template>
-  <main class="harnessPage" :class="{ embedded }">
+  <main class="harnessPage" :class="{ embedded }" data-density="dense">
     <div v-if="hasInsetTitlebar" class="windowDragRegion electrobun-webkit-app-region-drag" aria-hidden="true" />
     <div class="piPage" :class="{ embedded }">
       <header class="piHeader">
@@ -11,35 +11,47 @@
             :aria-label="exitLabel"
             :title="exitLabel"
             @click="exitPage">
-            <icon-arrow-left :size="16" aria-hidden="true" />
+            <icon-arrow-left :size="14" aria-hidden="true" />
             <span>{{ embedded ? "返回工作台" : "退出 Harness" }}</span>
           </button>
+          <div v-else class="standaloneBrand">
+            <component :is="harnessMark" v-if="harnessMark" :size="20" />
+            <svg v-else class="harnessMarkFallback" style="--markSize: 20px" viewBox="0 0 24 24" aria-hidden="true">
+              <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
+              <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
+              <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
+              <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+            </svg>
+            <span class="standaloneTitle" :title="currentDirectory || 'Coda Harness'">
+              {{ currentProjectName || "Coda Harness" }}
+            </span>
+          </div>
+          <selectBox
+            v-if="!embedded && projectList.length"
+            :modelValue="currentDirectory"
+            size="small"
+            filterable
+            placeholder="选择项目文件夹"
+            class="projectSelect"
+            ariaLabel="选择项目文件夹"
+            :disabled="switchingDirectory"
+            @change="selectProjectDirectory(String($event))">
+            <selectOption
+              v-for="item in projectList"
+              :key="item.directory"
+              :label="item.name"
+              :value="item.directory">
+              <span class="projectOptionName">{{ item.name }}</span>
+              <span class="projectOptionPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
+            </selectOption>
+          </selectBox>
         </div>
         <div class="headerRight">
           <template v-if="!embedded">
-            <selectBox
-              v-if="projectList.length"
-              :modelValue="currentDirectory"
-              size="small"
-              filterable
-              placeholder="选择项目文件夹"
-              class="projectSelect"
-              aria-label="选择项目文件夹"
-              :disabled="switchingDirectory"
-              @change="selectProjectDirectory(String($event))">
-              <selectOption
-                v-for="item in projectList"
-                :key="item.directory"
-                :label="item.name"
-                :value="item.directory">
-                <span class="projectOptionName">{{ item.name }}</span>
-                <span class="projectOptionPath">{{ item.directory }}</span>
-              </selectOption>
-            </selectBox>
             <button
               class="iconActionButton"
               type="button"
-              :disabled="switchingDirectory || Boolean(directoryPickerRef?.selecting)"
+              :disabled="pickingDirectory"
               aria-label="打开项目文件夹"
               title="打开项目文件夹"
               @click="pickProjectDirectory">
@@ -65,15 +77,48 @@
           <agent ref="agentView" v-model="agentVisible" />
         </div>
         <div v-else class="piEmpty">
-          <actionButton
-            variant="primary"
-            size="medium"
-            compactTouch
-            :loading="pickingDirectory"
-            @click="pickProjectDirectory">
-            <icon-folder-open v-if="!pickingDirectory" :size="16" aria-hidden="true" />
-            <span>选择项目文件夹</span>
-          </actionButton>
+          <div class="emptyColumn">
+            <div class="emptyIntro">
+              <component :is="harnessMark" v-if="harnessMark" :size="48" />
+              <svg v-else class="harnessMarkFallback" style="--markSize: 48px" viewBox="0 0 24 24" aria-hidden="true">
+                <rect class="markTile" x="1" y="1" width="22" height="22" rx="6.5" />
+                <line class="markSlash" x1="6" y1="17.5" x2="9.25" y2="6.5" />
+                <line class="markSlash" x1="10.25" y1="17.5" x2="13.5" y2="6.5" />
+                <rect class="markCursor" x="14.25" y="14.25" width="4.75" height="4.25" rx="1.4" />
+              </svg>
+              <h1 class="emptyTitle">Coda Harness</h1>
+              <p class="emptySubtitle">打开本地项目文件夹，直接编码、审查改动并运行命令</p>
+            </div>
+            <actionButton
+              variant="ink"
+              size="medium"
+              compactTouch
+              :loading="pickingDirectory"
+              @click="pickProjectDirectory">
+              <icon-folder-open v-if="!pickingDirectory" :size="14" aria-hidden="true" />
+              <span>打开项目文件夹</span>
+            </actionButton>
+            <section v-if="projectList.length" class="recentSection" aria-label="最近工程">
+              <span class="recentLabel">最近工程</span>
+              <div class="recentList" @pointerleave="activeRecentDirectory = null">
+                <button
+                  v-for="item in projectList"
+                  :key="item.directory"
+                  type="button"
+                  class="recentItem"
+                  :class="{ isActive: activeRecentDirectory === item.directory }"
+                  :disabled="switchingDirectory"
+                  :title="item.directory"
+                  @pointerenter="activeRecentDirectory = item.directory"
+                  @focus="activeRecentDirectory = item.directory"
+                  @blur="clearActiveRecent(item.directory)"
+                  @click="activateDirectory(item.directory)">
+                  <span class="recentName">{{ item.name }}</span>
+                  <span class="recentPath" dir="ltr">{{ formatShortPath(item.directory) }}</span>
+                </button>
+              </div>
+            </section>
+          </div>
         </div>
       </div>
       <workspacePicker ref="directoryPickerRef" hideTrigger />
@@ -88,8 +133,15 @@ import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSettings
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
 
 const {
-  workspace: workspaceStore, hasInsetTitlebar, isStandaloneApp = false, appMode, useMenuCommand, agentScopeKey, toast, exitHarness,
-  components: { agent, settings, actionButton, selectBox, selectOption, workspacePicker },
+  workspace: workspaceStore,
+  hasInsetTitlebar,
+  isStandaloneApp = false,
+  appMode,
+  useMenuCommand,
+  agentScopeKey,
+  toast,
+  exitHarness,
+  components: { agent, settings, actionButton, selectBox, selectOption, workspacePicker, harnessMark },
 } = useHost();
 
 // ACT: 独立页与工作区 Harness 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
@@ -102,6 +154,7 @@ const switchingDirectory = ref(false);
 const pickingDirectory = computed(() => switchingDirectory.value || Boolean(directoryPickerRef.value?.selecting));
 const agentVisible = ref(true);
 const settingsVisible = ref(false);
+const activeRecentDirectory = ref<string | null>(null);
 defineExpose({ isBusy: () => agentView.value?.isBusy() ?? false });
 
 const currentDirectory = ref(
@@ -109,7 +162,7 @@ const currentDirectory = ref(
     ? (props.projectDirectory ?? workspaceStore.project?.directory ?? "")
     : (workspaceStore.project?.directory ?? projectList.value[0]?.directory ?? ""),
 );
-const exitLabel = computed(() => props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness");
+const exitLabel = computed(() => (props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness"));
 const currentProjectName = computed(() => {
   const dir = currentDirectory.value;
   if (!dir) return "";
@@ -120,8 +173,28 @@ const currentProjectName = computed(() => {
 
 provide(agentScopeKey, {
   kind: "project",
+  surface: "harness",
   directory: () => currentDirectory.value || undefined,
 });
+
+function formatShortPath(directory: string) {
+  const normalized = directory.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return directory;
+  const homeMatch = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)(?:\/(.*))?$/.exec(normalized);
+  if (homeMatch) {
+    const rest = homeMatch[1];
+    if (!rest) return "~";
+    const segments = rest.split("/").filter(Boolean);
+    return segments.length <= 2 ? `~/${segments.join("/")}` : `~/…/${segments.slice(-2).join("/")}`;
+  }
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length <= 3) return normalized;
+  return `…/${segments.slice(-2).join("/")}`;
+}
+
+function clearActiveRecent(directory: string) {
+  if (activeRecentDirectory.value === directory) activeRecentDirectory.value = null;
+}
 
 function exitPage() {
   if (props.embedded) {
@@ -195,6 +268,28 @@ onMounted(() => {
     background: var(--uiBgAppNested);
   }
 
+  .harnessMarkFallback {
+    display: inline-block;
+    flex-shrink: 0;
+    width: var(--markSize);
+    height: var(--markSize);
+
+    .markTile {
+      fill: var(--uiTextPrimary);
+    }
+
+    .markSlash {
+      fill: none;
+      stroke: var(--uiBgCanvas);
+      stroke-width: 2.1;
+      stroke-linecap: round;
+    }
+
+    .markCursor {
+      fill: var(--uiBrand);
+    }
+  }
+
   .piPage {
     display: flex;
     flex-direction: column;
@@ -211,9 +306,8 @@ onMounted(() => {
       justify-content: space-between;
       gap: var(--uiSpace12);
       flex-shrink: 0;
-      height: 48px;
+      height: 44px;
       padding: 0 var(--uiSpace16);
-      border-bottom: 1px solid var(--uiBorderSubtle);
       background: var(--uiBgAppNested);
 
       .headerLeft,
@@ -224,65 +318,133 @@ onMounted(() => {
         min-width: 0;
       }
 
+      .headerLeft {
+        flex: 1 1 auto;
+      }
+
+      .headerRight {
+        flex-shrink: 0;
+      }
+
+      .standaloneBrand {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+        max-width: 220px;
+        min-width: 0;
+        height: 28px;
+
+        .standaloneTitle {
+          overflow: hidden;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          font-weight: 600;
+          line-height: var(--uiLineBodySm);
+          letter-spacing: -0.006em;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+
       .exitHomeButton {
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: var(--uiSpace6);
-        height: 32px;
-        padding: 0 14px;
+        flex-shrink: 0;
+        height: 28px;
+        padding: 0 var(--uiSpace12);
         border: 0;
         border-radius: var(--uiRadiusFull);
         background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
-        font-size: var(--uiFontBodySm);
-        line-height: var(--uiLineBodySm);
+        font-size: var(--uiFontLabel);
         font-weight: 500;
+        line-height: var(--uiLineLabel);
         cursor: pointer;
         white-space: nowrap;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+        touch-action: manipulation;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-        &:hover:not(:disabled) { background: var(--uiFillStrong); }
-        &:focus-visible { outline: 2px solid var(--uiBrandFill); outline-offset: 2px; }
+        &:hover:not(:disabled) {
+          background: var(--uiFillStrong);
+        }
+
+        &:active:not(:disabled) {
+          background: var(--uiFillStrong);
+          transform: scale(0.97);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
+        }
       }
 
       .iconActionButton {
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
-        width: 32px;
-        height: 32px;
+        width: 28px;
+        height: 28px;
         padding: 0;
         border: 0;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
+        background: transparent;
         color: var(--uiTextSecondary);
         cursor: pointer;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+        touch-action: manipulation;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
 
         &:hover:not(:disabled) {
-          background: var(--uiFillStrong);
+          background: var(--uiFillSubtle);
           color: var(--uiTextPrimary);
         }
-        &:disabled { opacity: 0.5; cursor: not-allowed; }
-        &:focus-visible { outline: 2px solid var(--uiBrandFill); outline-offset: 2px; }
+
+        &:active:not(:disabled) {
+          background: var(--uiFillDefault);
+          color: var(--uiTextPrimary);
+          transform: scale(0.97);
+        }
+
+        &:disabled {
+          opacity: 0.4;
+          cursor: not-allowed;
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
+        }
       }
 
       .projectSelect {
-        width: clamp(140px, 24vw, 220px);
+        width: clamp(148px, 24vw, 240px);
+        min-width: 0;
       }
 
       .projectBadge {
         display: inline-flex;
         align-items: center;
         gap: var(--uiSpace6);
-        max-width: 260px;
-        height: 32px;
-        padding: 0 12px;
+        max-width: 240px;
+        height: 28px;
+        padding: 0 var(--uiSpace10);
         border-radius: var(--uiRadiusFull);
         background: var(--uiFillSubtle);
         color: var(--uiTextSecondary);
-        font-size: var(--uiFontBodySm);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
 
         .projectBadgeText {
           overflow: hidden;
@@ -290,10 +452,25 @@ onMounted(() => {
           white-space: nowrap;
         }
       }
-    }
 
-    &:not(.embedded) .piBody {
-      padding-bottom: calc(64px + env(safe-area-inset-bottom));
+      @media (max-width: 640px), (pointer: coarse) {
+        .exitHomeButton,
+        .iconActionButton {
+          &::before {
+            content: "";
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: max(100%, 44px);
+            height: max(100%, 44px);
+            transform: translate(-50%, -50%);
+          }
+
+          &:active:not(:disabled) {
+            transform: none;
+          }
+        }
+      }
     }
 
     .piBody {
@@ -302,11 +479,15 @@ onMounted(() => {
       flex-direction: column;
       box-sizing: border-box;
       min-height: 0;
-      padding: 0 64px var(--uiSpace8);
+      padding-top: var(--uiSpace16);
+      padding-right: var(--uiSpace32);
+      padding-bottom: max(var(--uiSpace12), env(safe-area-inset-bottom));
+      padding-left: max(var(--uiSpace32), var(--modeSwitchRailOffset, 0px));
       overflow: hidden;
 
       @media (max-width: 720px) {
-        padding: 0 var(--uiSpace8) 56px;
+        padding-right: var(--uiSpace12);
+        padding-left: max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
       }
 
       .piStage {
@@ -324,6 +505,154 @@ onMounted(() => {
         flex: 1;
         align-items: center;
         justify-content: center;
+        min-height: 0;
+        overflow-y: auto;
+
+        .emptyColumn {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: var(--uiSpace16);
+          width: 100%;
+          max-width: 440px;
+          padding: var(--uiSpace16) 0;
+
+          .emptyIntro {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: var(--uiSpace8);
+            text-align: center;
+
+            .emptyTitle {
+              margin: var(--uiSpace4) 0 0;
+              color: var(--uiTextPrimary);
+              font-family: var(--uiFontDisplayFamily);
+              font-size: var(--uiFontHeading);
+              font-weight: 600;
+              line-height: var(--uiLineHeading);
+              letter-spacing: -0.018em;
+              text-wrap: balance;
+            }
+
+            .emptySubtitle {
+              margin: 0;
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontBodySm);
+              line-height: var(--uiLineBodySm);
+              text-wrap: pretty;
+            }
+          }
+
+          .recentSection {
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace6);
+            width: 100%;
+            margin-top: var(--uiSpace8);
+
+            .recentLabel {
+              padding: 0 var(--uiSpace4);
+              color: var(--uiTextTertiary);
+              font-size: var(--uiFontCaption);
+              font-weight: 500;
+              line-height: var(--uiLineCaption);
+              letter-spacing: 0.01em;
+            }
+
+            .recentList {
+              display: flex;
+              flex-direction: column;
+              gap: var(--uiSpace2);
+              max-height: 240px;
+              overflow-y: auto;
+
+              .recentItem {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: var(--uiSpace12);
+                box-sizing: border-box;
+                flex-shrink: 0;
+                width: 100%;
+                height: 36px;
+                padding: 0 var(--uiSpace12);
+                border: 0;
+                border-radius: var(--uiRadiusMd);
+                background: var(--uiFillSubtle);
+                box-shadow: none;
+                color: var(--uiTextPrimary);
+                font: inherit;
+                text-align: left;
+                cursor: pointer;
+                touch-action: manipulation;
+                transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+                &.isActive:not(:disabled) {
+                  background: var(--uiFillDefault);
+                }
+
+                &:active:not(:disabled) {
+                  background: var(--uiFillStrong);
+                }
+
+                &:focus-visible {
+                  outline: none;
+                }
+
+                &.isActive:focus-visible:not(:disabled) {
+                  background: var(--uiBrandTintStrong);
+                }
+
+                &:disabled {
+                  opacity: 0.4;
+                  cursor: not-allowed;
+                }
+
+                .recentName {
+                  flex: 0 1 auto;
+                  max-width: 48%;
+                  overflow: hidden;
+                  color: var(--uiTextPrimary);
+                  font-size: var(--uiFontBodySm);
+                  font-weight: 500;
+                  line-height: var(--uiLineBodySm);
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+
+                .recentPath {
+                  flex: 1 1 auto;
+                  min-width: 0;
+                  overflow: hidden;
+                  color: var(--uiTextTertiary);
+                  font-family: var(--uiFontMono);
+                  font-size: var(--uiFontLabel);
+                  line-height: var(--uiLineLabel);
+                  font-variant-numeric: tabular-nums slashed-zero;
+                  text-align: right;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .piPage {
+      .piHeader {
+        .exitHomeButton,
+        .iconActionButton {
+          transition: none;
+        }
+      }
+
+      .piBody .piEmpty .emptyColumn .recentSection .recentList .recentItem {
+        transition: none;
       }
     }
   }
@@ -336,6 +665,8 @@ onMounted(() => {
 .projectOptionPath {
   margin-left: var(--uiSpace8);
   color: var(--uiTextTertiary);
+  font-family: var(--uiFontMono);
   font-size: var(--uiFontLabel);
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 </style>

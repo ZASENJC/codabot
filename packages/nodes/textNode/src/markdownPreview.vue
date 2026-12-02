@@ -66,10 +66,10 @@ async function openLink(event: MouseEvent) {
 </script>
 
 <style lang="scss">
-.nodeMarkdownPreview .previewError { color: var(--el-color-danger); font-size: 12px; }
+.nodeMarkdownPreview .previewError { color: var(--uiDangerText); font-size: var(--uiFontLabel); }
 .textNodeMarkdown {
-  color: var(--el-text-color-primary);
-  font-size: 14px;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBody);
   line-height: 1.8;
   overflow-wrap: anywhere;
   > :first-child { margin-top: 0; }
@@ -85,25 +85,52 @@ async function openLink(event: MouseEvent) {
     > li {
       display: flex;
       align-items: flex-start;
-      gap: 8px;
+      gap: var(--uiSpace8);
       > label { flex-shrink: 0; }
       > div { flex: 1; min-width: 0; > p { margin: 0; } }
     }
   }
-  blockquote { margin: 0.75em 0; padding: 0.1em 1em; border-left: 3px solid var(--el-color-primary); color: var(--el-text-color-secondary); }
-  pre { padding: 12px; overflow: auto; background: var(--el-fill-color-light); white-space: pre; }
-  code { font-family: var(--uiFontMono); background: var(--el-fill-color-light); padding: 0.1em 0.25em; }
-  pre code { padding: 0; background: transparent; }
-  a { color: var(--el-color-primary); text-decoration: underline; }
-  img { max-width: 100%; height: auto; }
+  blockquote { margin: 0.75em 0; padding: 0.1em 1em; border-left: 3px solid var(--uiBrand); color: var(--uiTextSecondary); }
+  pre { padding: var(--uiSpace12); overflow: auto; border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); white-space: pre; }
+  code { font-family: var(--uiFontMono); border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); padding: 0.1em 0.3em; }
+  pre code { padding: 0; border-radius: 0; background: transparent; }
+  a { color: var(--uiBrandText); text-decoration: underline; }
+  img { max-width: 100%; height: auto; border-radius: var(--uiRadiusSm); }
   table { border-collapse: collapse; width: 100%; margin: 0.7em 0; }
-  td, th { border: 1px solid var(--el-border-color); padding: 6px 10px; min-width: 40px; vertical-align: top; }
-  th { background: var(--el-fill-color-light); }
-  mark { background: #fff3a3; color: #363322; }
-  hr { border: 0; border-top: 1px solid var(--el-border-color); margin: 1.2em 0; }
+  td, th { border: 1px solid var(--uiBorderDefault); padding: 6px 10px; min-width: 40px; vertical-align: top; }
+  th { background: var(--uiFillSubtle); }
+  mark { padding: 0 0.2em; border-radius: 4px; background: var(--uiWarningTint); color: var(--uiWarningText); }
+  hr { border: 0; border-top: 1px solid var(--uiBorderDefault); margin: 1.2em 0; }
   li[data-item-type="task"] { list-style: none; position: relative; }
-  li[data-item-type="task"]::before { content: "☐"; position: absolute; left: -1.4em; }
-  li[data-item-type="task"][data-checked="true"]::before { content: "☑"; color: var(--el-color-primary); }
-  li[data-item-type="task"]:has(> input[type="checkbox"], > label input[type="checkbox"])::before { content: none; }
+  li[data-item-type="task"]::before {
+    content: "";
+    position: absolute;
+    top: 0.35em;
+    left: -1.45em;
+    box-sizing: border-box;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid var(--uiBorderControl);
+    border-radius: 4px;
+    background: var(--uiBgSurface);
+  }
+  li[data-item-type="task"][data-checked="true"]::before {
+    border-color: var(--uiBrand);
+    background: var(--uiBrand);
+  }
+  li[data-item-type="task"][data-checked="true"]::after {
+    content: "";
+    position: absolute;
+    top: calc(0.35em + 3px);
+    left: calc(-1.45em + 5px);
+    box-sizing: border-box;
+    width: 5px;
+    height: 8px;
+    border-right: 1.75px solid var(--uiTextOnBrand);
+    border-bottom: 1.75px solid var(--uiTextOnBrand);
+    transform: rotate(40deg);
+  }
+  li[data-item-type="task"]:has(> input[type="checkbox"], > label input[type="checkbox"])::before,
+  li[data-item-type="task"]:has(> input[type="checkbox"], > label input[type="checkbox"])::after { content: none; }
 }
 </style>

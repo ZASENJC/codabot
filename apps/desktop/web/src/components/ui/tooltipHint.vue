@@ -212,7 +212,7 @@ onBeforeUnmount(() => {
   border: none;
   border-radius: var(--uiRadiusSm);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   font-size: var(--uiFontLabel);
@@ -231,14 +231,26 @@ onBeforeUnmount(() => {
 }
 
 .tooltipFade-leave-active {
-  transition:
-    opacity var(--uiDurationFast) var(--uiEaseExit),
-    transform var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
 }
 
-.tooltipFade-enter-from,
+.tooltipFade-enter-from {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
 .tooltipFade-leave-to {
   opacity: 0;
-  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tooltipFade-enter-active,
+  .tooltipFade-leave-active {
+    transition: none;
+  }
+
+  .tooltipFade-enter-from {
+    transform: none;
+  }
 }
 </style>

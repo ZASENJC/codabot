@@ -5,7 +5,7 @@
       <span aria-live="polite">{{ Math.round(scale * 100) }}%</span>
       <el-button text size="small" :disabled="!imageUrl" aria-label="放大" @click="changeZoom(1.25)">＋</el-button>
       <el-button text size="small" :disabled="!imageUrl" @click="fit = false; zoom = 1">原始大小</el-button>
-      <el-button text size="small" :disabled="!imageUrl" :aria-pressed="fit" @click="fit = true">适应窗口</el-button>
+      <el-button text size="small" :disabled="!imageUrl" :class="{ activeToggle: fit }" :aria-pressed="fit" @click="fit = true">适应窗口</el-button>
     </header>
     <div ref="viewport" class="imagePreview" :aria-busy="loading" @wheel="onWheel">
       <img v-if="imageUrl" :src="imageUrl" :alt="context.resource.label" :style="naturalWidth ? { width: `${naturalWidth * scale}px`, height: `${naturalHeight * scale}px` } : undefined" @load="imageLoaded" @error="showImageError" />
@@ -75,15 +75,22 @@ watch(() => [props.context.resource.directory, props.context.resource.path], asy
 
 <style lang="scss" scoped>
 .imageDocument {
-  display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0;
+  display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--uiBgCanvas);
   .imageToolbar {
-    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 6px; border-bottom: 1px solid var(--el-border-color-lighter);
-    > span { min-width: 48px; text-align: center; font-size: 12px; }
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--uiSpace6); padding: var(--uiSpace6) var(--uiSpace12); background: var(--uiBgSurface);
+    > span { min-width: 48px; text-align: center; font-size: var(--uiFontLabel); color: var(--uiTextSecondary); font-variant-numeric: tabular-nums; }
+    :deep(.el-button) {
+      border-radius: var(--uiRadiusFull);
+      &.activeToggle {
+        background: var(--uiFillStrong) !important;
+        color: var(--uiTextPrimary) !important;
+      }
+    }
   }
   .imagePreview {
-    box-sizing: border-box; display: flex; flex: 1; min-height: 0; padding: 24px; overflow: auto;
-    img { display: block; flex-shrink: 0; margin: auto; max-width: none; object-fit: contain; }
-    .imageError { margin: auto; color: var(--el-color-danger); font-size: 14px; }
+    box-sizing: border-box; display: flex; flex: 1; min-height: 0; padding: var(--uiSpace24); overflow: auto;
+    img { display: block; flex-shrink: 0; margin: auto; max-width: none; object-fit: contain; border-radius: var(--uiRadiusSm); }
+    .imageError { margin: auto; color: var(--uiDangerText); font-size: var(--uiFontBody); }
   }
 }
 </style>

@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
 .agentScrim {
   position: fixed;
   inset: 0;
-  z-index: 1999;
+  z-index: var(--uiZModeOverlay);
   background: var(--uiScrim);
 }
 
@@ -262,7 +262,7 @@ onBeforeUnmount(() => {
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
   &.docked {
     padding-top: var(--windowControlsTop, 0px);
@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
     background: var(--uiBgElevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
     .dockedDragStrip {
       position: absolute;
@@ -298,7 +298,7 @@ onBeforeUnmount(() => {
   }
 
   &.mobileSheet {
-    z-index: 2000;
+    z-index: calc(var(--uiZModeOverlay) + 1);
     left: 0 !important;
     top: calc(var(--appTop) + max(12px, env(safe-area-inset-top))) !important;
     width: 100% !important;
@@ -308,7 +308,9 @@ onBeforeUnmount(() => {
     padding-bottom: env(safe-area-inset-bottom);
     border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
     background: var(--uiBgElevated);
+    -webkit-backdrop-filter: none;
     backdrop-filter: none;
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
 
     &::before {
       content: "";

@@ -30,7 +30,7 @@ export type HarnessToast = ShowToast & { success: ShowToast; error: ShowToast; w
 
 export type WorkspacePickerHandle = { chooseDirectory(): Promise<string | null>; readonly selecting: boolean };
 export type AgentHandle = { isBusy(): boolean };
-export type HarnessAgentScope = { kind: "project"; directory(): string | undefined };
+export type HarnessAgentScope = { kind: "project"; surface?: "harness" | "work"; directory(): string | undefined };
 
 export type HarnessHost = {
   workspace: HarnessWorkspace;
@@ -51,6 +51,7 @@ export type HarnessHost = {
     actionButton: Component;
     selectBox: Component;
     selectOption: Component;
+    harnessMark?: Component;
   };
 };
 

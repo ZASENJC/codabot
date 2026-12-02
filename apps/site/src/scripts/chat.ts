@@ -153,7 +153,7 @@ export function initChat(): void {
     head.append(iconElement("iconShieldCheck"), element("span", "", step.question));
     const actions = element("div", "permissionActions");
     const choices: Array<{ label: string; className: string; state: string; doneState?: string; next: SimpleStep[] }> = [
-      { label: labels.allow.label, className: "button primary", state: labels.allow.running, doneState: labels.allow.done, next: step.allowed },
+      { label: labels.allow.label, className: "button ink", state: labels.allow.running, doneState: labels.allow.done, next: step.allowed },
       { label: labels.allowTurn.label, className: "button secondary", state: labels.allowTurn.running, doneState: labels.allowTurn.done, next: step.allowed },
       { label: labels.deny.label, className: "button secondary", state: labels.deny.running, next: step.denied },
     ];

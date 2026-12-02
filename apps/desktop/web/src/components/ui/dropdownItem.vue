@@ -3,16 +3,24 @@
     type="button"
     role="menuitem"
     class="dropdownItem"
-    :class="{ divided, danger, selected }"
+    :class="{ divided, danger, selected, isActive }"
+    :data-dropdown-item-id="itemId"
     :disabled="disabled"
+    @mouseenter="onPointerEnter"
+    @pointermove="onPointerMove"
+    @focus="onFocus"
     @click="onClick">
     <component :is="icon" v-if="icon" class="dropdownItemIcon" :size="15" aria-hidden="true" />
     <slot />
   </button>
 </template>
 
+<script lang="ts">
+let dropdownItemIdSeq = 0;
+</script>
+
 <script setup lang="ts">
-import { inject, type Component } from "vue";
+import { computed, inject, onBeforeUnmount, type Component } from "vue";
 import { dropdownContextKey } from "./dropdownMenu.vue";
 
 const props = withDefaults(
@@ -34,12 +42,41 @@ const props = withDefaults(
   },
 );
 
+const itemId = `dropdownItem${++dropdownItemIdSeq}`;
 const context = inject(dropdownContextKey, null);
+const isActive = computed(() => !props.disabled && context?.activeId.value === itemId);
+
+function onPointerEnter(event: MouseEvent) {
+  if (props.disabled) {
+    context?.setActiveFromPointer(null, event);
+    return;
+  }
+  context?.setActiveFromPointer(itemId, event);
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (props.disabled) {
+    context?.setActiveFromPointer(null, event);
+    return;
+  }
+  context?.setActiveFromPointer(itemId, event);
+}
+
+function onFocus() {
+  if (props.disabled) return;
+  context?.setActive(itemId);
+}
 
 function onClick() {
   if (props.disabled) return;
   context?.select(props.command);
 }
+
+onBeforeUnmount(() => {
+  if (context?.activeId.value === itemId) {
+    context.setActive(null);
+  }
+});
 </script>
 
 <style scoped lang="scss">
@@ -56,6 +93,7 @@ function onClick() {
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: transparent;
+  box-shadow: none;
   color: var(--uiTextPrimary);
   font: inherit;
   font-size: var(--uiFontBodySm);
@@ -63,26 +101,44 @@ function onClick() {
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:focus,
+  &:focus-visible {
+    outline: none;
+  }
 
   .dropdownItemIcon,
   > :deep(svg) {
     flex-shrink: 0;
+    color: var(--uiTextSecondary);
   }
 
-  &:hover:not(:disabled),
-  &:focus-visible:not(:disabled) {
-    outline: none;
+  &.isActive:not(:disabled) {
     background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:active:not(:disabled) {
+    background: var(--uiFillStrong);
     color: var(--uiTextPrimary);
   }
 
   &.danger {
     color: var(--uiDangerText);
 
-    &:hover:not(:disabled),
-    &:focus-visible:not(:disabled) {
+    .dropdownItemIcon,
+    > :deep(svg) {
+      color: var(--uiDangerIcon);
+    }
+
+    &.isActive:not(:disabled) {
       background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+    }
+
+    &:active:not(:disabled) {
+      background: var(--uiDangerTintHover);
       color: var(--uiDangerText);
     }
   }
@@ -93,9 +149,12 @@ function onClick() {
     color: var(--uiTextPrimary);
     font-weight: 400;
 
-    &:hover:not(:disabled),
-    &:focus-visible:not(:disabled) {
+    &.isActive:not(:disabled) {
       background: var(--uiFillDefault);
+    }
+
+    &:active:not(:disabled) {
+      background: var(--uiFillStrong);
     }
 
     &::after {
@@ -112,12 +171,13 @@ function onClick() {
   }
 
   &.divided {
-    margin-top: 12px;
+    // 叠加容器 2px flex gap 后：上方 6px + 分割线 1px + 下方 6px = 精确 6·1·6 净距。
+    margin-top: 11px;
 
     &::before {
       content: "";
       position: absolute;
-      top: -6px;
+      top: -7px;
       left: var(--uiMenuItemPaddingX);
       right: var(--uiMenuItemPaddingX);
       height: 1px;
@@ -127,12 +187,25 @@ function onClick() {
   }
 
   &:disabled {
-    opacity: 0.4;
+    color: var(--uiTextDisabled);
     cursor: not-allowed;
+
+    .dropdownItemIcon,
+    > :deep(svg) {
+      color: var(--uiTextDisabled);
+    }
+
+    &.selected::after {
+      background-color: var(--uiTextDisabled);
+    }
   }
 
   @media (max-width: 640px), (pointer: coarse) {
     min-height: 44px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
   }
 }
 </style>

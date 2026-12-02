@@ -57,6 +57,12 @@ export function resolveActiveThinkingLevel(
   return allowed[0] ?? "off";
 }
 
+export const roundtableSeatColorIndices = [8, 4, 0, 10] as const;
+
+export function roundtableSeatColorIndex(index: number): number {
+  return roundtableSeatColorIndices[index] ?? ((index * 5) % 12);
+}
+
 export type RoundtableSeatTemplate = {
   roleName: string;
   tier: "flagship" | "critique" | "fast";

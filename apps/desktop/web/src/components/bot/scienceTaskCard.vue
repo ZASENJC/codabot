@@ -1,7 +1,7 @@
 <template>
   <div class="scienceTaskCard" :data-status="tool.status">
     <div class="taskHeader">
-      <icon-flask class="taskIcon" :size="16" aria-hidden="true" />
+      <scienceMark class="taskIcon" :size="16" />
       <span class="taskTitle">{{ title }}</span>
       <span class="taskState" role="status">{{ stateText }}</span>
     </div>
@@ -14,11 +14,12 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { IconExternalLink, IconFlask } from "@tabler/icons-vue";
+import { IconExternalLink } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { scienceAvailable } from "@/lib/appMode";
 import actionButton from "@/components/ui/actionButton.vue";
 import { openScience } from "./openScience";
+import scienceMark from "./scienceMark.vue";
 
 // 主人要求在 Science 中打开论文工作区（或由选题升舱进入工作区）时，bot 调用 openInScience 后显示这张卡；本轮刚打开时直接跳转。
 const { tool } = defineProps<{ tool: AgentToolCall; directory?: string; toolSessionId?: string }>();
@@ -68,7 +69,7 @@ watch(() => tool.status, (status, previous) => {
     gap: var(--uiSpace8);
     min-width: 0;
 
-    .taskIcon { flex-shrink: 0; color: var(--uiBrand); }
+    .taskIcon { flex-shrink: 0; }
 
     .taskTitle {
       overflow: hidden;

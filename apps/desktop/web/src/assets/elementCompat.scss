@@ -9,9 +9,9 @@ html:root {
   --el-font-size-extra-small: var(--uiFontLabel);
 
   --el-color-primary: var(--uiBrandText);
-  --el-color-primary-light-3: #DE4D3A;
-  --el-color-primary-light-5: #E97869;
-  --el-color-primary-light-7: #F4A99E;
+  --el-color-primary-light-3: var(--uiBrand);
+  --el-color-primary-light-5: color-mix(in oklch, var(--uiBrand) 62%, var(--uiBgSurface));
+  --el-color-primary-light-7: color-mix(in oklch, var(--uiBrand) 38%, var(--uiBgSurface));
   --el-color-primary-light-8: var(--uiBrandTintStrong);
   --el-color-primary-light-9: var(--uiBrandTint);
   --el-color-primary-dark-2: var(--uiBrandFillPressed);
@@ -62,7 +62,7 @@ html:root {
   --el-fill-color-blank: var(--uiBgSurface);
 
   --el-border-radius-small: var(--uiRadiusSm);
-  --el-border-radius-base: var(--uiRadiusSm);
+  --el-border-radius-base: var(--uiRadiusControl);
   --el-border-radius-round: var(--uiRadiusFull);
 
   --el-box-shadow: var(--uiShadowMenu);
@@ -86,8 +86,8 @@ html:root {
 html.dark {
   --el-color-primary: var(--uiBrandText);
   --el-color-primary-light-3: var(--uiBrandFillHover);
-  --el-color-primary-light-5: #8E2518;
-  --el-color-primary-light-7: #621E16;
+  --el-color-primary-light-5: color-mix(in oklch, var(--uiBrand) 56%, var(--uiBgSurface));
+  --el-color-primary-light-7: color-mix(in oklch, var(--uiBrand) 36%, var(--uiBgSurface));
   --el-color-primary-light-8: var(--uiBrandTintStrong);
   --el-color-primary-light-9: var(--uiBrandTint);
   --el-color-primary-dark-2: var(--uiBrandFillPressed);
@@ -131,9 +131,13 @@ html {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
 
-    &:hover:not(:disabled),
-    &:focus-visible:not(:disabled) {
+    &:hover:not(:disabled) {
       background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
+
+    &:focus-visible:not(:disabled) {
+      background: var(--uiBrandTintStrong);
       color: var(--uiTextPrimary);
     }
   }
@@ -143,30 +147,35 @@ html {
     background: transparent;
     color: var(--uiTextSecondary);
 
-    &:hover:not(:disabled),
+    &:hover:not(:disabled) {
+      background: var(--uiFillSubtle) !important;
+      color: var(--uiTextPrimary);
+    }
+
     &:focus-visible:not(:disabled) {
-      background: var(--uiFillDefault) !important;
+      background: var(--uiBrandTintStrong) !important;
       color: var(--uiTextPrimary);
     }
 
     &:active:not(:disabled) {
-      background: var(--uiFillStrong) !important;
+      background: var(--uiFillDefault) !important;
     }
   }
 
   &.el-button--primary:not(.is-text):not(.is-link) {
     background: var(--uiBrandFill);
-    color: #FFFFFF;
+    color: var(--uiTextOnBrand);
+    box-shadow: var(--uiBrandRim) !important;
 
-    &:hover:not(:disabled),
-    &:focus-visible:not(:disabled) {
+    &:hover:not(:disabled) {
       background: var(--uiBrandFillHover);
-      color: #FFFFFF;
+      color: var(--uiTextOnBrand);
     }
 
+    &:focus-visible:not(:disabled),
     &:active:not(:disabled) {
       background: var(--uiBrandFillPressed);
-      color: #FFFFFF;
+      color: var(--uiTextOnBrand);
     }
   }
 
@@ -195,7 +204,7 @@ html {
   border: none !important;
   box-shadow: none !important;
   outline: none !important;
-  border-radius: var(--uiRadiusFull);
+  border-radius: var(--uiRadiusControl);
   background-color: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   caret-color: var(--uiBrand);
@@ -211,7 +220,7 @@ html {
   &.is-focused,
   &:focus,
   &:focus-within {
-    box-shadow: var(--uiShadowNode) !important;
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode) !important;
     outline: none !important;
     background-color: var(--uiBgElevated);
   }
@@ -220,7 +229,7 @@ html {
 .el-textarea__inner { border-radius: var(--uiRadiusMd); }
 .el-input__inner { caret-color: var(--uiBrand); }
 .el-input-group__prepend,
-.el-input-group__append { border-radius: var(--uiRadiusFull); }
+.el-input-group__append { border-radius: var(--uiRadiusControl); }
 
 .el-form-item.is-error {
   .el-input__wrapper,
@@ -263,20 +272,20 @@ html {
 .el-slider {
   --el-slider-main-bg-color: var(--uiBrand);
   --el-slider-runway-bg-color: var(--uiFillStrong);
-  --el-slider-button-Size: 16px;
+  --el-slider-button-size: 16px;
 
   .el-slider__button {
     border: none !important;
-    background: #FFFFFF;
-    box-shadow: var(--uiShadowFloat);
+    background: var(--uiBgFixedWhite);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   }
 }
 
 .el-card {
   border: none !important;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgSurface);
-  box-shadow: none;
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 }
 
 /* 11.3 浮层容器：菜单 / 下拉 / Popover */
@@ -287,8 +296,8 @@ html {
 .el-popover.el-popper {
   border: none !important;
   border-radius: var(--uiRadiusLg) !important;
-  background: var(--uiBgElevated) !important;
-  box-shadow: var(--uiShadowMenu) !important;
+  background: var(--uiGlassMenu) !important;
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu) !important;
 
   .el-popper__arrow {
     display: none !important;
@@ -297,6 +306,9 @@ html {
 
 .el-dropdown-menu,
 .el-select-dropdown__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
   padding: 6px !important;
   border: none !important;
   border-radius: var(--uiRadiusLg);
@@ -430,14 +442,14 @@ html {
   }
 
   &.el-dropdown-menu__item--divided {
-    margin-top: 12px;
+    margin-top: 11px;
     border-top: none !important;
     position: relative;
 
     &::before {
       content: "";
       position: absolute;
-      top: -6px;
+      top: -7px;
       left: var(--uiMenuItemPaddingX);
       right: var(--uiMenuItemPaddingX);
       height: 1px;
@@ -462,7 +474,7 @@ html {
 // 组件样式按需加载，可能晚于本文件，选择器多一层以免被覆盖。
 .el-image-viewer__wrapper .el-image-viewer__btn {
   background-color: var(--uiOnNodeSolid);
-  color: #FFFFFF;
+  color: var(--uiTextOnBrand);
   opacity: 0.88;
 
   &:hover { opacity: 1; }
@@ -473,7 +485,7 @@ html {
   border-radius: var(--uiRadiusLg) !important;
   padding: 20px !important;
   background: var(--uiBgElevated) !important;
-  box-shadow: var(--uiShadowDialog) !important;
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
 
   .el-message-box__header {
     padding: 0 0 12px !important;

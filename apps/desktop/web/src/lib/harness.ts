@@ -1,5 +1,6 @@
 import type { HarnessHost } from "@coda/harness";
 import router from "@/router";
+import harnessMark from "@/components/bot/harnessMark.vue";
 import settingsPanel from "@/components/settings/index.vue";
 import agent from "@/components/agent/index.vue";
 import { agentScopeKey } from "@/components/agent/scope";
@@ -36,6 +37,7 @@ function createHarnessHost(): HarnessHost {
       actionButton,
       selectBox,
       selectOption,
+      harnessMark,
     },
   };
 }

@@ -17,8 +17,8 @@ const props = defineProps<{
   nativeType?: "button" | "submit" | "reset";
   iconOnly?: boolean;
   primary?: boolean;
-  variant?: "ghost" | "secondary" | "primary" | "danger";
-  size?: "compact" | "medium";
+  variant?: "ghost" | "secondary" | "ink" | "brand" | "primary" | "danger" | "link";
+  size?: "compact" | "small" | "medium" | "large";
   compactTouch?: boolean;
   disabled?: boolean;
   loading?: boolean;
@@ -39,11 +39,12 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: var(--uiSpace4);
   flex: none;
   box-sizing: border-box;
   height: var(--uiSpace24);
   margin: 0;
-  padding: 0 11px;
+  padding: 0 var(--uiSpace10);
   border: 0;
   border-radius: var(--uiRadiusFull);
   background: transparent;
@@ -55,51 +56,193 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   text-decoration: none;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+  transition:
+    background-color var(--uiDurationFast) var(--uiEaseStandard),
+    color var(--uiDurationFast) var(--uiEaseStandard),
+    transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-  &.iconOnly { width: var(--uiSpace24); padding: 0; }
-  &.loading:not(.iconOnly):not(.medium) { gap: var(--uiSpace4); }
+  &.iconOnly {
+    width: var(--uiSpace24);
+    padding: 0;
+  }
+
+  &.small {
+    gap: var(--uiSpace6);
+    height: 28px;
+    padding: 0 var(--uiSpace12);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+
+    &.iconOnly {
+      width: 28px;
+      padding: 0;
+    }
+  }
+
   &.medium {
     gap: var(--uiSpace6);
-    height: 32px;
+    height: var(--uiSpace32);
     padding: 0 14px;
     font-size: var(--uiFontBodySm);
     line-height: var(--uiLineBodySm);
-    &.iconOnly { width: 32px; padding: 0; }
+
+    &.iconOnly {
+      width: var(--uiSpace32);
+      padding: 0;
+    }
   }
-  &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-  &:active:not(:disabled) { background: var(--uiFillStrong); transform: scale(0.97); }
+
+  &.large {
+    gap: var(--uiSpace8);
+    height: var(--uiSpace40);
+    padding: 0 18px;
+    font-size: var(--uiFontBody);
+    line-height: var(--uiLineBody);
+
+    &.iconOnly {
+      width: var(--uiSpace40);
+      padding: 0;
+    }
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &:active:not(:disabled) {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+    transform: scale(0.97);
+  }
+
   &.secondary {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
-    &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-    &:focus-visible { background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-    &:active:not(:disabled) { background: var(--uiFillStrong); }
+
+    &:hover:not(:disabled) {
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
+
+    &:focus-visible {
+      background: var(--uiBrandTintStrong);
+      color: var(--uiTextPrimary);
+    }
+
+    &:active:not(:disabled) {
+      background: var(--uiFillStrong);
+      color: var(--uiTextPrimary);
+    }
   }
+
+  &.ink {
+    background: var(--uiInkFill);
+    color: var(--uiTextOnInk);
+
+    &:hover:not(:disabled) {
+      background: var(--uiInkFillHover);
+      color: var(--uiTextOnInk);
+    }
+
+    &:focus-visible,
+    &:active:not(:disabled) {
+      background: var(--uiInkFillPressed);
+      color: var(--uiTextOnInk);
+    }
+  }
+
+  &.brand,
   &.primary {
     background: var(--uiBrandFill);
+    box-shadow: var(--uiBrandRim);
     color: var(--uiTextOnBrand);
-    &:hover:not(:disabled), &:focus-visible { background: var(--uiBrandFillHover); color: var(--uiTextOnBrand); }
-    &:active:not(:disabled) { background: var(--uiBrandFillPressed); }
+
+    &:hover:not(:disabled) {
+      background: var(--uiBrandFillHover);
+      color: var(--uiTextOnBrand);
+    }
+
+    &:focus-visible,
+    &:active:not(:disabled) {
+      background: var(--uiBrandFillPressed);
+      color: var(--uiTextOnBrand);
+    }
   }
+
   &.danger {
     background: var(--uiDangerTint);
     color: var(--uiDangerText);
-    &:hover:not(:disabled), &:focus-visible, &:active:not(:disabled) { background: var(--uiDangerTintHover); color: var(--uiDangerText); }
+
+    .loadingIcon,
+    :deep(svg) {
+      color: var(--uiDangerIcon);
+    }
+
+    &:hover:not(:disabled),
+    &:focus-visible,
+    &:active:not(:disabled) {
+      background: var(--uiDangerTintHover);
+      color: var(--uiDangerText);
+    }
   }
-  &:disabled { opacity: 0.4; cursor: not-allowed; }
-  .loadingIcon { flex-shrink: 0; animation: actionSpin 1s linear infinite; }
+
+  &.link {
+    background: transparent;
+    color: var(--uiBrandText);
+
+    &:hover:not(:disabled) {
+      background: transparent;
+      color: var(--uiBrandText);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    &:focus-visible {
+      background: var(--uiBrandTintStrong);
+      color: var(--uiBrandText);
+    }
+
+    &:active:not(:disabled) {
+      background: transparent;
+      color: var(--uiBrandText);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .loadingIcon {
+    flex-shrink: 0;
+    animation: actionSpin 1s linear infinite;
+  }
 
   @media (max-width: 640px) {
     &.medium {
-      height: 40px;
-      &.iconOnly { width: 40px; }
+      height: var(--uiSpace40);
+
+      &.iconOnly {
+        width: var(--uiSpace40);
+      }
     }
   }
 
   @media (max-width: 640px), (pointer: coarse) {
-    &:not(.compactTouch) { min-width: 44px; min-height: 44px; }
+    &:not(.compactTouch) {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
     &.compactTouch::before {
       position: absolute;
       top: 50%;
@@ -109,11 +252,36 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
       transform: translate(-50%, -50%);
       content: "";
     }
-    &:active:not(:disabled) { transform: none; }
+
+    &:active:not(:disabled) {
+      transform: none;
+    }
   }
+
   @media (prefers-reduced-motion: reduce) {
-    .loadingIcon { animation: none; }
+    transition: none;
+
+    .loadingIcon {
+      animation: none;
+    }
   }
 }
-@keyframes actionSpin { to { transform: rotate(1turn); } }
+
+:global([data-density="dense"]) .actionButton.medium {
+  height: 28px;
+  padding: 0 var(--uiSpace12);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+
+  &.iconOnly {
+    width: 28px;
+    padding: 0;
+  }
+}
+
+@keyframes actionSpin {
+  to {
+    transform: rotate(1turn);
+  }
+}
 </style>

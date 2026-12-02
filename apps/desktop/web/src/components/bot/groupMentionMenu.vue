@@ -25,6 +25,7 @@
           :aria-selected="index === activeIndex"
           :title="`${item.name} (${item.storeId})`"
           @mouseenter="activeIndex = index"
+          @focus="activeIndex = index"
           @mousedown.prevent
           @click="chooseMember(item)">
           <botAvatar :file="item.file" :size="22" />
@@ -240,8 +241,10 @@ defineExpose({ handleKeydown, closeMenu });
     overflow-y: auto;
     overscroll-behavior: contain;
     border-radius: var(--uiRadiusLg);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    background: var(--uiGlassMenu);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(24px) saturate(160%);
 
     .groupMentionItem {
       display: flex;
@@ -266,19 +269,17 @@ defineExpose({ handleKeydown, closeMenu });
         min-height: 44px;
       }
 
-      &:hover {
+      &.active {
         background: var(--uiFillDefault);
-      }
-
-      &.active,
-      &:focus-visible {
-        outline: none;
-        background: var(--uiBrandTintStrong);
         color: var(--uiTextPrimary);
 
         .memberId {
           color: var(--uiTextSecondary);
         }
+      }
+
+      &:focus-visible {
+        outline: none;
       }
 
       .memberName {

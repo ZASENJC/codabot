@@ -305,8 +305,8 @@ function handleKey(event: KeyboardEvent) {
       border-radius: var(--uiRadiusSm);
 
       &:focus-visible {
-        outline: 2px solid var(--uiBrand);
-        outline-offset: 4px;
+        outline: none;
+        background: var(--uiBrandTint);
       }
     }
 
@@ -318,7 +318,7 @@ function handleKey(event: KeyboardEvent) {
 
       text {
         fill: var(--uiTextTertiary);
-        font-size: 11px;
+        font-size: var(--uiFontCaption);
         font-variant-numeric: tabular-nums;
       }
     }
@@ -358,7 +358,7 @@ function handleKey(event: KeyboardEvent) {
     padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusSm);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
     line-height: var(--uiLineCaption);

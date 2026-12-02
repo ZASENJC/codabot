@@ -333,9 +333,9 @@ const agentSeries = computed<TrendSeries[]>(() => [
       font-size: var(--uiFontBodySm);
 
       &.activeRange {
-        background: var(--uiBgSurface);
+        background: var(--uiBgElevated);
         color: var(--uiTextPrimary);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
@@ -359,8 +359,11 @@ const agentSeries = computed<TrendSeries[]>(() => [
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace16);
-    padding-top: var(--uiSpace20);
-    border-top: 1px solid var(--uiBorderSubtle);
+    padding-top: var(--uiSpace8);
+
+    &:first-of-type {
+      padding-top: 0;
+    }
 
     h3 {
       margin: 0;
@@ -387,7 +390,7 @@ const agentSeries = computed<TrendSeries[]>(() => [
     flex-direction: column;
     gap: var(--uiSpace2);
     padding: var(--uiSpace12) var(--uiSpace16);
-    border-radius: var(--uiRadiusSm);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
     .tileLabel {
@@ -441,7 +444,7 @@ const agentSeries = computed<TrendSeries[]>(() => [
     flex-direction: column;
     gap: var(--uiSpace12);
     padding: var(--uiSpace16);
-    border-radius: var(--uiRadiusSm);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
     header {

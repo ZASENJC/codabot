@@ -57,6 +57,7 @@
         "@coda/node-video": "workspace:*",
         "@coda/nodes-scaffold": "workspace:*",
         "@coda/science": "workspace:*",
+        "@coda/tokens": "workspace:*",
         "@coda/tool-ask-user": "workspace:*",
         "@coda/tool-browser": "workspace:*",
         "@coda/tool-canvas": "workspace:*",
@@ -132,6 +133,12 @@
         "@types/express": "^5.0.6",
       },
     },
+    "apps/site": {
+      "name": "@coda/site",
+      "dependencies": {
+        "@coda/tokens": "workspace:*",
+      },
+    },
     "apps/sso/server": {
       "name": "@coda/cloud-sso",
       "dependencies": {
@@ -156,6 +163,7 @@
       "dependencies": {
         "@coda/identity": "workspace:*",
         "@coda/node-shared": "workspace:*",
+        "@coda/tokens": "workspace:*",
         "vue": "^3.5.42",
       },
       "devDependencies": {
@@ -796,6 +804,10 @@
         "@coda/teams-scaffold": "workspace:*",
       },
     },
+    "packages/tokens": {
+      "name": "@coda/tokens",
+      "version": "0.0.0",
+    },
     "packages/toolScaffold": {
       "name": "@coda/tools-scaffold",
       "version": "0.0.0",
@@ -1236,11 +1248,15 @@
 
     "@coda/server-kit": ["@coda/server-kit@workspace:packages/serverKit"],
 
+    "@coda/site": ["@coda/site@workspace:apps/site"],
+
     "@coda/sso-data": ["@coda/sso-data@workspace:packages/ssoData"],
 
     "@coda/team-storyboard": ["@coda/team-storyboard@workspace:packages/teams/storyboardTeam"],
 
     "@coda/teams-scaffold": ["@coda/teams-scaffold@workspace:packages/teamScaffold"],
+
+    "@coda/tokens": ["@coda/tokens@workspace:packages/tokens"],
 
     "@coda/tool-ask-user": ["@coda/tool-ask-user@workspace:packages/tools/askUser"],
 

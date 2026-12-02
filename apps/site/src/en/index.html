@@ -9,8 +9,8 @@
   <link rel="alternate" hreflang="zh-CN" href="https://codabot.app/" />
   <link rel="alternate" hreflang="en" href="https://codabot.app/en/" />
   <link rel="alternate" hreflang="x-default" href="https://codabot.app/en/" />
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F8" />
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0D0D0F" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F6F4" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#100F0F" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Coda Bot" />
   <meta property="og:locale" content="en_US" />
@@ -28,7 +28,7 @@
 </head>
 <body>
   <svg class="srOnly" aria-hidden="true">
-    <symbol id="workMark" viewBox="0 0 24 24"><rect class="workTile" x="1" y="1" width="22" height="22" rx="6.5"/><polyline class="workLink" points="6.5,6.75 12,12 6.5,17.25"/><line class="workLink" x1="12.5" y1="17.25" x2="17.5" y2="17.25"/><circle class="workNode" cx="6.5" cy="6.75" r="1.75"/><circle class="workNode" cx="12" cy="12" r="1.75"/><circle class="workNode" cx="6.5" cy="17.25" r="1.75"/><circle class="workNode" cx="17.5" cy="17.25" r="1.75"/></symbol>
+    <symbol id="workMark" viewBox="0 0 24 24"><rect class="workTile" x="1" y="1" width="22" height="22" rx="6.5"/><path class="workLink" d="M11.25 7.625 C14.8 7.625 15.875 9.6 15.875 14.25"/><line class="workLink" x1="8.75" y1="16.375" x2="12.75" y2="16.375"/><rect class="workNode" x="4.75" y="5.25" width="6.75" height="4.75" rx="1.6"/><rect class="workNode" x="12.5" y="14" width="6.75" height="4.75" rx="1.6"/><circle class="workAccent" cx="7" cy="16.375" r="2.15"/></symbol>
     <symbol id="iconSearch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
     <symbol id="iconWorld" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M11.5 3a17 17 0 0 0 0 18"/><path d="M12.5 3a17 17 0 0 1 0 18"/></symbol>
     <symbol id="iconFileText" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/><path d="M9 9l1 0"/><path d="M9 13l6 0"/><path d="M9 17l6 0"/></symbol>
@@ -150,12 +150,14 @@
 
           <article class="node nodeColor0 nodeOne" data-serial="1" aria-label="Node 1, Text">
             <header><span class="serial">1</span><svg class="icon"><use href="#iconFileText" /></svg><strong>Script</strong></header>
+            <div class="nodeProgress" aria-hidden="true"><span></span></div>
             <div class="nodeBody"><p>Rainy night outside a convenience store. An orange tabby holding a ticket hops onto the last tram.</p></div>
             <span class="handle out"></span>
           </article>
 
           <article class="node nodeColor5 nodeTwo" data-serial="2" data-from="1" aria-label="Node 2, Image generation">
             <header><span class="serial">2</span><svg class="icon"><use href="#iconPhoto" /></svg><strong>Orange Cat</strong></header>
+            <div class="nodeProgress" aria-hidden="true"><span></span></div>
             <div class="nodeMedia"><img src="../images/sampleCat.webp" width="432" height="288" alt="An orange cat holding a ticket on a rainy street at night" draggable="false" /></div>
             <p class="nodePrompt">Orange cat with a tram ticket</p>
             <span class="handle in"></span><span class="handle out"></span>
@@ -163,6 +165,7 @@
 
           <article class="node nodeColor10 nodeThree" data-serial="3" data-from="1" aria-label="Node 3, Image generation">
             <header><span class="serial">3</span><svg class="icon"><use href="#iconPhoto" /></svg><strong>Rainy Street</strong></header>
+            <div class="nodeProgress" aria-hidden="true"><span></span></div>
             <div class="nodeMedia"><img src="../images/sampleStreet.webp" width="432" height="288" alt="An empty rainy street corner with a lit convenience store" draggable="false" /></div>
             <p class="nodePrompt">Quiet rainy corner, lit store</p>
             <span class="handle in"></span><span class="handle out"></span>
@@ -170,6 +173,7 @@
 
           <article class="node nodeColor3 nodeFour" data-serial="4" data-from="2,3" aria-label="Node 4, Video generation">
             <header><span class="serial">4</span><svg class="icon"><use href="#iconMovie" /></svg><strong>Shot 1</strong></header>
+            <div class="nodeProgress" aria-hidden="true"><span></span></div>
             <div class="nodeMedia isVideo"><img src="../images/sampleTram.webp" width="584" height="329" alt="An orange cat hopping onto the last tram in the rain" draggable="false" /><span class="playBadge"><svg class="icon"><use href="#iconPlay" /></svg></span></div>
             <p class="nodePrompt">Cat hops onto the last tram, 8s</p>
             <span class="handle in"></span>
@@ -177,6 +181,7 @@
 
           <article class="node nodeColor8 nodeFive" data-serial="5" data-from="1" aria-label="Node 5, Audio generation">
             <header><span class="serial">5</span><svg class="icon"><use href="#iconMusic" /></svg><strong>Score</strong></header>
+            <div class="nodeProgress" aria-hidden="true"><span></span></div>
             <div class="nodeMedia isAudio" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
             <p class="nodePrompt">Quiet piano with gentle rain</p>
             <span class="handle in"></span>
@@ -412,7 +417,7 @@
           </div>
           <a class="groupLink" href="https://qm.qq.com/q/mMk1tXZAcw" target="_blank" rel="noopener noreferrer">Open group invite in QQ<svg class="icon" aria-hidden="true"><use href="#iconExternal" /></svg></a>
         </div>
-        <figure class="qrCard">
+        <figure class="qrCard uiPaperSurface">
           <span class="codaFace" aria-hidden="true"><img src="../images/avatars/codaAvatar.svg" width="320" height="320" alt="" /><svg viewBox="0 0 320 320"><g class="gaze"><g transform="translate(85 229.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g><g transform="translate(149 238.5) rotate(8)"><rect class="open" x="-10" y="-27" width="20" height="54" rx="10" /></g></g></svg></span>
           <img src="../images/qqGroupQr.svg" width="240" height="240" alt="QQ group QR code, group ID 1131025199" />
           <figcaption>Scan with QQ to join the group</figcaption>

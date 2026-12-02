@@ -1,9 +1,27 @@
 import { isMacWindow } from "@/lib/platform";
 import { reducedMotion } from "@/lib/reducedMotion";
 
-// 曲线读取全局 token（规范 §9.4），不在 JS 里另写。
-const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const exit = "cubic-bezier(0.4, 0, 0.9, 0.3)";
+// 时长、曲线与层级读取全局 token（规范 §8、§9），不在 JS 里硬编码。
+const token = (name: string, fallback = "") => {
+  if (typeof document === "undefined") return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+};
+
+function durationToken(name: string, fallbackMs: number) {
+  const raw = token(name);
+  if (!raw) return fallbackMs;
+  if (raw.endsWith("ms")) {
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? parsed : fallbackMs;
+  }
+  if (raw.endsWith("s")) {
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? parsed * 1000 : fallbackMs;
+  }
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallbackMs;
+}
+
 const wipingClass = "modeWiping";
 const harnessWipingClass = "modeWipingOut";
 
@@ -46,7 +64,6 @@ export function waitInitialBotReady(timeoutMs = 2000) {
 // 冷启动快速马赛克模糊渐清晰揭幕：低分辨率 pixelated 像素砖全窗均匀分步细化（48 → 4px）配合 GPU backdrop-filter 焦距拉清（26px → 0），
 // 无任何中心扩张或径向偏置、不改主窗口位置，减弱动效时直接跳过，减弱透明度时省略 backdrop-filter。
 const mosaicSteps = [48, 32, 20, 12, 7, 4];
-const mosaicDurationMs = 460;
 const mosaicHoldFraction = 0.14;
 const mosaicSafetyTimeoutMs = 2500;
 let cancelActiveMosaic: (() => void) | undefined;
@@ -54,6 +71,8 @@ let cancelActiveMosaic: (() => void) | undefined;
 function mountLaunchMosaic(waitForWindowReveal: boolean) {
   cancelActiveMosaic?.();
   if (typeof document === "undefined" || reducedMotion()) return;
+  const durationMs = durationToken("--uiDurationSpringGentle", 460);
+  if (durationMs <= 0) return;
   const root = document.body ?? document.documentElement;
   if (!root) return;
 
@@ -62,7 +81,7 @@ function mountLaunchMosaic(waitForWindowReveal: boolean) {
   Object.assign(overlay.style, {
     position: "fixed",
     inset: "0",
-    zIndex: "9999",
+    zIndex: token("--uiZTransitionMask", "3000"),
     pointerEvents: "none",
     overflow: "hidden",
   });
@@ -178,11 +197,11 @@ function mountLaunchMosaic(waitForWindowReveal: boolean) {
     }
     window.removeEventListener("coda:window-reveal", startPlayback);
     // 頁面隱藏或被遮擋時 rAF 會被暫停，以完成看門狗確保遮罩必定收尾移除。
-    safetyTimer = setTimeout(cleanup, mosaicDurationMs + 300);
+    safetyTimer = setTimeout(cleanup, durationMs + 300);
     const startAt = performance.now();
     const tick = (now: number) => {
       if (cleaned) return;
-      const progress = (now - startAt) / mosaicDurationMs;
+      const progress = (now - startAt) / durationMs;
       if (progress >= 1) {
         cleanup();
         return;
@@ -277,10 +296,11 @@ function startHarnessMask(
   if (!harness) return undefined;
   ensureModeWipeProperty();
   clearLingeringHarness();
-  harness.style.setProperty("--modeWipeX", `${origin.x.toFixed(2)}px`);
-  harness.style.setProperty("--modeWipeY", `${origin.y.toFixed(2)}px`);
-  harness.style.setProperty("--modeWipeR", `${fromRadius.toFixed(2)}px`);
   harness.classList.add(harnessWipingClass);
+  const harnessRect = harness.getBoundingClientRect();
+  harness.style.setProperty("--modeWipeX", `${(origin.x - harnessRect.left).toFixed(2)}px`);
+  harness.style.setProperty("--modeWipeY", `${(origin.y - harnessRect.top).toFixed(2)}px`);
+  harness.style.setProperty("--modeWipeR", `${fromRadius.toFixed(2)}px`);
   const animation = harness.animate(
     [{ "--modeWipeR": `${fromRadius.toFixed(2)}px` }, { "--modeWipeR": `${toRadius.toFixed(2)}px` }],
     { ...options, fill: "forwards" },
@@ -305,13 +325,25 @@ export function finishModeWipe(element?: Element) {
   }
 }
 
-// 头像、卡牌等带 data-rise 的元素依次从下方浮起。
+// 头像、卡牌等带 data-rise 的元素依次从下方浮起（位移走 --uiSpringGentle，透明度走 --uiEaseOutExpo）。
 export function riseIn(root: Element, delay = 0) {
   if (reducedMotion()) return;
-  root.querySelectorAll<HTMLElement>("[data-rise]").forEach((node, index) => node.animate(
-    [{ opacity: 0, transform: "translateY(28px) scale(0.92)" }, { opacity: 1, transform: "none" }],
-    { duration: 560, delay: delay + Math.min(index, 12) * 36, easing: token("--uiEaseSpring"), fill: "backwards" },
-  ));
+  const duration = durationToken("--uiDurationSpringGentle", 460);
+  if (duration <= 0) return;
+  const opacityDuration = Math.max(1, durationToken("--uiDurationSlow", 280));
+  const outExpo = token("--uiEaseOutExpo", "cubic-bezier(0.16, 1, 0.3, 1)");
+  const springEasing = token("--uiSpringGentle", outExpo);
+  root.querySelectorAll<HTMLElement>("[data-rise]").forEach((node, index) => {
+    const staggerDelay = delay + Math.min(index, 10) * 36;
+    node.animate(
+      [{ transform: "translateY(28px) scale(0.92)" }, { transform: "none" }],
+      { duration, delay: staggerDelay, easing: springEasing, fill: "backwards" },
+    );
+    node.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration: opacityDuration, delay: staggerDelay, easing: outExpo, fill: "backwards" },
+    );
+  });
 }
 
 // 切入 bot 层：从触发点圆形揭开，再让头像与卡牌依次浮起；首次冷启动（launch）改由快速马赛克模糊渐清晰揭幕。
@@ -326,10 +358,15 @@ export function revealBotLayer(element: Element, done: () => void) {
     if (!isMacWindow) playLaunchMosaic();
     return done();
   }
-  riseIn(element, 200);
+  const duration = durationToken("--uiDurationSpringGentle", 460);
+  if (duration <= 0) return done();
+  riseIn(element, durationToken("--uiDurationBase", 200));
   element.classList.add(wipingClass);
   const maxRadius = farthest(origin.x, origin.y);
-  const timing: KeyframeAnimationOptions = { duration: 560, easing: token("--uiEaseStandard") };
+  const timing: KeyframeAnimationOptions = {
+    duration,
+    easing: token("--uiEaseOutExpo", "cubic-bezier(0.16, 1, 0.3, 1)"),
+  };
   const animation = element.animate(
     [{ clipPath: circlePercent(element, origin.x, origin.y, 0) }, { clipPath: circlePercent(element, origin.x, origin.y, maxRadius) }],
     timing,
@@ -358,10 +395,15 @@ export function concealBotLayer(element: Element, done: () => void) {
   cancelModeWipe();
   element.getAnimations().forEach(animation => animation.cancel());
   element.classList.remove(wipingClass);
-  if (reducedMotion() || origin === "launch") return done();
+  const duration = durationToken("--uiDurationSpringSnappy", 320);
+  if (reducedMotion() || origin === "launch" || duration <= 0) return done();
   element.classList.add(wipingClass);
   const maxRadius = farthest(origin.x, origin.y);
-  const timing: KeyframeAnimationOptions = { duration: 440, easing: exit, fill: "forwards" };
+  const timing: KeyframeAnimationOptions = {
+    duration,
+    easing: token("--uiEaseExit", "cubic-bezier(0.3, 0, 1, 1)"),
+    fill: "forwards",
+  };
   const animation = element.animate(
     [{ clipPath: circlePercent(element, origin.x, origin.y, maxRadius) }, { clipPath: circlePercent(element, origin.x, origin.y, 0) }],
     timing,

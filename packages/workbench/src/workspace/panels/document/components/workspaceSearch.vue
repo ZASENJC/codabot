@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="工作区全文搜索" width="600px" alignCenter appendToBody
+  <el-dialog v-model="visible" class="workspaceSearchDialog" title="工作区全文搜索" width="min(760px, calc(100vw - 48px))" alignCenter appendToBody
     :closeOnClickModal="false" :closeOnPressEscape="!replacing" :showClose="!replacing" @closed="onClosed">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge"><icon-search aria-hidden="true" /></span>
@@ -9,12 +9,12 @@
       <form class="searchControls" @submit.prevent="search">
         <el-input ref="queryInput" v-model="query" placeholder="查找文本（字面匹配）" aria-label="查找文本" :disabled="replacing" clearable />
         <el-checkbox v-model="caseSensitive" :disabled="replacing">区分大小写</el-checkbox>
-        <el-button type="primary" nativeType="submit" :disabled="!query || !active || searching || replacing">搜索</el-button>
-        <el-button v-if="searching" @click="cancelSearch">取消</el-button>
+        <actionButton variant="ink" size="medium" nativeType="submit" :disabled="!query || !active || searching || replacing">搜索</actionButton>
+        <actionButton v-if="searching" variant="secondary" size="medium" @click="cancelSearch">取消</actionButton>
       </form>
       <div class="replaceControls">
         <el-input v-model="replacement" placeholder="替换为（留空表示删除）" aria-label="替换文本" :disabled="replacing" />
-        <el-button :disabled="searching || replacing || !selectedFiles.length || !active" @click="previewing = true">预览替换</el-button>
+        <actionButton variant="secondary" size="medium" :disabled="searching || replacing || !selectedFiles.length || !active" @click="previewing = true">预览替换</actionButton>
       </div>
       <p class="searchStatus" role="status" aria-live="polite">{{ status ? translate(status) : '' }}</p>
       <p v-if="searched" class="searchCounts">
@@ -26,9 +26,9 @@
         <div class="previewHeader">
           <strong>替换预览：{{ selectedFiles.length }} 个文件，{{ selectedMatchCount }} 处</strong>
           <div class="previewActions">
-            <el-button v-if="replacing" size="small" :disabled="replaceCancelled" @click="replaceCancelled = true">停止后续替换</el-button>
-            <el-button v-else size="small" :disabled="replacing" @click="previewing = false">返回结果</el-button>
-            <el-button size="small" type="primary" :loading="replacing" :disabled="!selectedFiles.length || !active || replacing" @click="replaceSelected">确认替换勾选文件</el-button>
+            <actionButton v-if="replacing" variant="secondary" size="small" :disabled="replaceCancelled" @click="replaceCancelled = true">停止后续替换</actionButton>
+            <actionButton v-else variant="secondary" size="small" :disabled="replacing" @click="previewing = false">返回结果</actionButton>
+            <actionButton variant="ink" size="small" :loading="replacing" :disabled="!selectedFiles.length || !active || replacing" @click="replaceSelected">确认替换勾选文件</actionButton>
           </div>
         </div>
       </template>
@@ -65,12 +65,12 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { ElAlert, ElButton, ElCheckbox, ElDialog, ElInput, type InputInstance } from "element-plus";
+import { ElAlert, ElCheckbox, ElDialog, ElInput, type InputInstance } from "element-plus";
 import { IconSearch } from "@tabler/icons-vue";
 import { msg, t, translate, type MessageDescriptor } from "@coda/i18n/vue";
 import { useHost } from "../../../../host";
 
-const { useWorkspaceFiles } = useHost();
+const { useWorkspaceFiles, components: { actionButton } } = useHost();
 
 type SearchMatch = { start: number; end: number; line: number; column: number; before: string; text: string; after: string };
 type SearchFile = { path: string; text: string; matches: SearchMatch[]; truncated: boolean; selected: boolean; saved?: boolean; error?: string };
@@ -350,6 +350,8 @@ defineExpose({ open });
       .fileNotice, .fileError { margin: 6px 8px; font-size: var(--uiFontLabel); color: var(--uiWarningText); overflow-wrap: anywhere; }
       .fileError { color: var(--uiDangerText); }
       .matchResult {
+        margin-top: var(--uiSpace2);
+
         .matchButton, .matchPreview {
           display: flex;
           width: 100%;
@@ -358,23 +360,31 @@ defineExpose({ open });
           box-sizing: border-box;
           border-radius: var(--uiRadiusSm);
           text-align: left;
-          font: 12px/1.7 var(--uiFontMono);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontMonoSize);
+          line-height: var(--uiLineMono);
+          font-variant-numeric: tabular-nums slashed-zero;
         }
         .matchButton {
           border: 0;
           background: transparent;
           color: var(--uiTextPrimary);
           cursor: pointer;
-          &:hover, &:focus-visible { outline: none; background: var(--uiFillDefault); }
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+          &:hover { background: var(--uiFillDefault); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
           &:disabled { cursor: default; opacity: .6; }
         }
         .matchPosition { flex-shrink: 0; min-width: 48px; color: var(--uiTextSecondary); }
         .matchSnippet, .previewLines { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-        mark { border-radius: 2px; background: var(--uiWarningTint); color: var(--uiWarningText); }
+        mark { padding: 0 var(--uiSpace2); border-radius: var(--uiRadiusSm); background: var(--uiWarningTint); color: var(--uiWarningText); }
         .previewLines {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace2);
           flex: 1;
-          .beforeLine { border-radius: 2px; background: var(--uiDangerTint); color: var(--uiDangerText); }
-          .afterLine { border-radius: 2px; background: var(--uiSuccessTint); color: var(--uiSuccessText); }
+          .beforeLine { padding: 0 var(--uiSpace4); border-radius: var(--uiRadiusSm); background: var(--uiDiffDelTint); color: var(--uiDiffDelText); }
+          .afterLine { padding: 0 var(--uiSpace4); border-radius: var(--uiRadiusSm); background: var(--uiDiffAddTint); color: var(--uiDiffAddText); }
         }
       }
     }

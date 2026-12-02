@@ -4,8 +4,8 @@
     <icon-file-text v-else :size="14" />
     <span class="tabLabel">{{ session.context.resource.label }}</span>
     <span v-if="params.params.view.description" class="tabDescription">{{ params.params.view.description }}</span>
-    <span v-if="session.context.dirty" class="dirtyMark" aria-label="尚未保存">●</span>
-    <button class="closeTab" :disabled="session.closing" :aria-label="`关闭 ${session.context.resource.label}`" @pointerdown.stop @mousedown.stop @click.stop="close">
+    <span v-if="session.context.dirty" class="dirtyMark" role="img" aria-label="尚未保存" />
+    <button class="closeTab" type="button" :disabled="session.closing" :aria-label="`关闭 ${session.context.resource.label}`" @pointerdown.stop @mousedown.stop @click.stop="close">
       <icon-x :size="13" />
     </button>
   </div>
@@ -62,7 +62,13 @@ async function openMenu(event: MouseEvent) {
   .tabLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   &.previewTab .tabLabel { font-style: italic; }
   .tabDescription { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-secondary); font-size: 10px; }
-  .dirtyMark { flex-shrink: 0; font-size: 9px; }
+  .dirtyMark {
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrand);
+  }
   .closeTab {
     flex-shrink: 0;
     display: inline-flex;
@@ -71,13 +77,14 @@ async function openMenu(event: MouseEvent) {
     width: 20px;
     height: 20px;
     border: 0;
-    border-radius: 3px;
+    border-radius: var(--uiRadiusFull);
     padding: 0;
     color: inherit;
     background: transparent;
     cursor: pointer;
-    &:hover { background: var(--el-fill-color-dark); }
-    &:focus-visible { outline: 1px solid var(--el-color-primary); }
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+    &:hover { background: var(--uiFillStrong); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
   }
 }
 </style>
