@@ -929,6 +929,7 @@ function changesQqConnection(name: string, args: Record<string, unknown>) {
 }
 // 工作台里只读或只改视图的操作；其他操作会改动工程内容，节点函数可能消耗算力。
 const workbenchViewOperations = new Set<string>(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools", "selectNodes", "fitCanvas"]);
+const canvasToolSet = new Set<string>(builtinToolPlugins.canvas);
 
 type ToolArgs = { name?: unknown; action?: unknown; scope?: unknown; operation?: unknown; command?: unknown };
 export type ReviewToolOptions = {
@@ -1298,6 +1299,12 @@ function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, op
     if (workbenchViewOperations.has(String(operation))) return { allow: true };
     return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: false, reason: "会改动 Work 工程的工作台" };
   }
+  if (canvasToolSet.has(name)) {
+    if (workbenchViewOperations.has(name)) return { allow: true };
+    return name === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: false, reason: "会改动 Work 工程的工作台" };
+  }
+  if (name === "browser") return { allow: false, reason: "会启动浏览器访问外部网页" };
+  if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
   if (name === "assetOperator") {
     return ["list", "read", "import"].includes(String(action)) ? { allow: true } : { allow: false, reason: "会改动全局素材库，Work 也会用到" };
   }
@@ -1348,6 +1355,7 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (name.startsWith("mcp_")) return { allow: false, reason: "会调用外部 MCP 服务工具" };
   if (name === hostTools.bash) return reviewShellDanger(String(command ?? ""), options?.workspace);
   if (name === harnessTools.workbench) return operation === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
+  if (canvasToolSet.has(name)) return name === "nodeTools" ? { allow: false, reason: "会运行工程里的节点，可能消耗算力" } : { allow: true };
   if (name === "assetOperator") return action === "delete" ? { allow: false, reason: "会删除全局素材库里的内容" } : { allow: true };
   if (["createMusicUpload", "sendMusicUpload", "removeMusicUpload"].includes(name)) return { allow: false, reason: "会把文件上传到音乐服务或删除已上传的内容" };
   return { allow: false, reason: "是没登记的工具，可能影响工作区以外的内容" };
