@@ -23,7 +23,7 @@
 
 ## 职责与边界
 
-- C1–C4 跨语言契约入口：`./hostApi`（C1）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4，校验脚本 [`scripts/validateApiInventory.ts`](./scripts/validateApiInventory.ts)）。修改后须按[白皮书第 3.3 节](../../docs/developerWhitepaper.md#33-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
+- C1–C4 跨语言契约入口：`./hostApi`（C1，面向自定义 v2 工具插件）、`./pluginManifest`（C2 v2 与 v1 清单校验）、`./kernelEvent` 与 `./sessionFile`（C3 v2）、`./apiInventory`（C4，校验脚本 [`scripts/validateApiInventory.ts`](./scripts/validateApiInventory.ts)）；画布上下文与操作 Schema 正按 [`nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R2 收口至 `./canvas`。修改契约后须按[白皮书第 3.4 节](../../docs/developerWhitepaper.md#34-重新生成-rust-契约类型与校验要求)重新导出并同步 `crates/codaContracts`。
 - C3 v2 的 `./kernelEvent` 提供嚴格 schema、`prepareKernelWriteText` 與 `prepareKernelToolResult`；後兩者只供新正文的可信生產端，不可用於讀取或遷移。`./sessionFile` 嚴格驗證 v2，舊檔先辨識版本。見[詳細邊界](../agentKernel/readme.md)。
 - 執行時僅依賴 `@coda/identity` 與 Zod，不依賴 `@coda/tools-scaffold` 或任何插件實作包；四個插件腳手架和 [`@coda/server-kit`](../serverKit) 反向依賴本包。
 - [桌面外壳](../../apps/desktop/shell)、[桌面前端](../../apps/desktop/web)、[轻量工作台服务](../../apps/lite/server)、[`@coda/bot`](../bot)、[`@coda/server-kit`](../serverKit)、四个插件脚手架和 [`@coda/model-icons`](../modelIcons) 使用这些公开子路径。

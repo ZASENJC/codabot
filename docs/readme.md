@@ -32,6 +32,7 @@
 - [SSO / Gateway 上游统一管理架构设计](./codaSsoGatewayUnifiedDesign.md)、[NewAPI 接入契约](./newApiIntegration.md) 与 [PeachCode 合作站点协议](./xpeachPartner/readme.md)：合作站点协议、19 种端点网关与分组路由策略。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)、[音乐直连来源设计](./musicDirectSourceDesign.md) 与 [Video 03 定价核对](./video03Pricing.md)：固定通用端口、`@coda/providers/compat` 与网关私有桶音乐来源中继。
 - [去 Bun 进度与交接](./bunFreeHandoff.md) 与 [去 Bun 实施设计](./bunFreeDesign.md)：桌面单 Rust 宿主已完成记录及 Android N1-H / N5-C 待办交接。
+- [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载、`build.rs` 去 Bun 与 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun 的 R1–R5 规划。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [版本 checkpoint 说明](./versionCheckpoints.md)：每个功能或修复版本的行为变化、验证与回退位置。
 

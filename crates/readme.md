@@ -10,7 +10,7 @@
 | `codaCore/` | `coda-core` | `coda-contracts`（可选） | 数据目录、工程租约 `Leases`、单一写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、回环网关、进程组与更新验签 | [codaCore/readme.md](./codaCore/readme.md) |
 | `codaHost/` | `coda-host` | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁（`Invocation`、`Dispatcher`、受限文件/网络/KV/路由与服务桥 trait） | [codaHost/readme.md](./codaHost/readme.md) |
 | `codaKernel/` | `coda-kernel` | `coda-contracts`、`coda-core` | 进程内嵌入 `NoHumanCode`（`codacli`）引擎，适配 C3 v2 会话树、媒体引用块与模型传输 | [codaKernel/readme.md](./codaKernel/readme.md) |
-| `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）v2 插件与受限模块运行时，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
+| `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）自定义 v2 工具插件沙箱，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
 | `codaWork/` | `coda-work` | `coda-core` | Coda for Work 专属后端（`workbench` 模块规格、最近工程列表读写校验与路由判定，由 `coda-runtime` `work` feature 可选链接） | [codaWork/readme.md](./codaWork/readme.md) |
 | `codaHarness/` | `coda-harness` | — | Coda Harness 专属后端（`harness` 模块规格、编程工作区目录校验与路由判定，由 `coda-runtime` `harness` feature 可选链接） | [codaHarness/readme.md](./codaHarness/readme.md) |
 | `codaScience/` | `coda-science` | `coda-contracts`、`coda-core` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、分页多模态 OCR、异构圆桌与绘图留痕） | [codaScience/readme.md](./codaScience/readme.md) |
