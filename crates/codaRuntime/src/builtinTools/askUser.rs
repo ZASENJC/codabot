@@ -570,12 +570,12 @@ impl BuiltinToolPlugin for AskUserPlugin {
             };
 
             let text = serde_json::to_string(&answer)
-                .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("序列化提问结果失败：{e}")))?;
+                .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("序列化提问结果失败：{e}")))?;
             let result = toolResult(json!({
                 "content": [{ "type": "text", "text": text }],
                 "details": answer
             }))
-            .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("构造提问结果失败：{e}")))?;
+            .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("构造提问结果失败：{e}")))?;
 
             Ok(BuiltinToolOutput {
                 result,

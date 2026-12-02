@@ -20,7 +20,6 @@ export default async function stage(repo: string) {
   const copy = (source: string, target: string) => cp(resolve(repo, source), resolve(assets, target), { recursive: true, dereference: true });
   const directories = [
     "web",
-    "toolsV2",
     ...(profile.copyWorkAssets ? ["nodes", "agents", "ext"] : []),
   ];
   await Promise.all([

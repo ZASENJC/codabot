@@ -421,7 +421,7 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 1. **定位与硬边界（S-D1～S-D3）**：首期面向社科/文科及重度纯 API 科研用户，走**强对话 + 本地透明知识库 + 强制论文独立工作区**路线（**不做无工作区支持**，无工作区对话统一在 Coda Bot 进行；**不做任何代码编辑器或终端等 IDE 功能**，复杂代码交同目录 Coda Harness）。异构多模型协同采用**结构化圆桌研讨（并发盲答 → 交叉评议/表决 → 主持收束）与中途实时打断/`@席位` 插话**结合。
 2. **首期 MVP（S1）**：
    - **强制论文独立工作区**：一论文一工作区，以本地可读 Markdown 原文为事实源、`rusqlite`（FTS5 + 向量 RRF）为可重建派生索引。
-   - **合规文献获取与入库（S-D4～S-D6）**：内置 `arXiv / bioRxiv / PubMed / OpenAlex` 公开 API 检索与追新工具（配合升级 `@coda/tool-web-search` 按次域名治理参数）；跨课题日常“bio推送 / 文献早报”在 Coda Bot 借力既有 `routine` 定时任务承接，课题定向检索、引文滚雪球与本地 Zotero 只读联动落在 Science；PDF（含扫描件与公式）首期直连网关 `/v1` 多模态模型分页转译为 Markdown。
+   - **合规文献获取与入库（S-D4～S-D6）**：内置 `arXiv / bioRxiv / PubMed / OpenAlex` 公开 API 检索与追新工具（配合升级原生 `webSearch` 按次域名治理参数）；跨课题日常“bio推送 / 文献早报”在 Coda Bot 借力既有 `routine` 定时任务承接，课题定向检索、引文滚雪球与本地 Zotero 只读联动落在 Science；PDF（含扫描件与公式）首期直连网关 `/v1` 多模态模型分页转译为 Markdown。
    - **强对话与知识流转**：圆桌结论与深度回复一键导出带会话与文献溯源的 Markdown 卡片至 `knowledge/`。
    - **科研绘图版本留痕**：受审执行绘图脚本，锁定输入数据 SHA-256、脚本快照、环境指纹与产物，前端只展示渲染结果、只读源码 `diff` 与无损回滚。
 3. **双形态与 Coda Bot 嵌入（S-D7）**：模块态按 `Missing | Installed | Enabled` 三态门控，在 Coda Bot 内经 `"science"` 折叠工具组按需展开并由 `crates/codaScience` 100% 原生直调（不依赖前端后台挂载页面）；独立 App 剔除个人伴侣卡牌与社交插件，启动直入论文工作区选择页。

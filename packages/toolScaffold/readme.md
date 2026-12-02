@@ -2,21 +2,21 @@
 
 `packages/toolScaffold` 提供 v2 工具插件（`ToolPluginV2`）的类型声明、过渡期构建入口与自定义插件浏览器组件回退加载器（`@coda/tools-scaffold/client`）。
 
-> **职责与迁移边界（2026-12-02 R0 定稿）**：客户端**内置工具**统一迁入 `crates/codaRuntime` 原生 Rust 实现、专属 `.vue` 卡片与配置面板迁入 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（**严禁再在 `packages/tools/*` 新建 TS 内置工具包**；既有 15 个内置包按 [`docs/nativeToolsAndRustBuildDesign.md`](../../docs/nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入后退役）。本包后续专用于自定义/第三方 v2 工具插件类型与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+> **职责边界（R1–R3 已完成）**：客户端 15 个**内置工具**已全量迁入 `crates/codaRuntime/src/builtinTools/` 原生 Rust 实现、9 个专属 `.vue` 卡片与配置面板已迁入 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，原 `packages/tools/*` 与 `build/toolsV2` 随包构建已退役移除（**严禁再在 `packages/tools/*` 新建 TS 内置工具包**）。本包专用于用户自定义/第三方 v2 工具插件类型声明、独立 `.tool.js` 构建与客户端渲染回退加载。完整的清单契约、原生内置工具安全对齐、C1 宿主能力门禁与宿主登记唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
 
-每个工具包包含：
+每个自定义工具插件包包含：
 
-- **v2 入口**：`buildV2.ts` 调用 `createToolConfig({ name, entry: "src/v2.ts", outDir: "../../../build/toolsV2", capabilities, ... }, import.meta.url)`，输出首行含 `schemaVersion: 2, apiVersion: 2, backend: "esm"` 的单一内联 ESM 包至 `build/toolsV2/<name>.tool.js`（运行数据目录 `data/toolsV2/`）；旧版 v1 工具插件入口（`build.ts`、`src/index.ts`、`build/tools/`）已全部退役移除。`src/v2.ts` 默认导出 `ToolPluginV2`，后端**唯一允许的外部导入为 `@coda/host`**，在桌面 `crates/codaPluginHost` 的 QuickJS 沙箱中受 `crates/codaHost` 门禁运行。
+- **v2 入口**：`buildV2.ts` 调用 `createToolConfig({ name, entry: "src/v2.ts", outDir: "...", capabilities, ... }, import.meta.url)`，输出首行含 `schemaVersion: 2, apiVersion: 2, backend: "esm"` 的单一内联 ESM 包 `<name>.tool.js`（安装至用户数据目录 `<data>/toolsV2/`）；旧版 v1 工具插件入口（`build.ts`、`src/index.ts`、`build/tools/`）已全部退役移除。`src/v2.ts` 默认导出 `ToolPluginV2`，后端**唯一允许的外部导入为 `@coda/host`**，在桌面 `crates/codaPluginHost` 的 QuickJS 沙箱中受 `crates/codaHost` 门禁运行。
 - **公共声明与组件**：声明 `name`、`displayName`、`description`（必填，最多 4000 字符）、可选 `author`（最多 100 字符）、可选无凭据 `https://` `repository`（最多 2048 字符）、可选静态 `prompt`（最多 20000 字符）、`configRules`（最多 100 项）、可选对话卡片映射 `components` 与配置面板 `configComponent`。工具禁止声明 `environments`（固定 `["desktop"]`）。同目录 `readme.md`（7 个标准章节）自动内联，`version`（严格 SemVer 2.0.0）与 `license` 自动读取自子包 `package.json`。
 
 ## 最小可运行模板
 
-以脚手架源码（`packages/toolScaffold/index.ts`、`src/backend.ts` 与 `src/runtime.ts`）和现有工具（纯后端参考 `packages/tools/webFetch`，带 Vue 组件参考 `packages/tools/askUser`）为准。旧 `github` 字段已移除、不兼容。
+以脚手架源码（`packages/toolScaffold/index.ts`、`src/backend.ts` 与 `src/runtime.ts`）为准。旧 `github` 字段已移除、不兼容。
 
-目录结构：
+目录结构（自定义插件示例）：
 
 ```text
-packages/tools/exampleTool/
+exampleTool/
   buildV2.ts         v2 构建入口（声明 capabilities）
   src/v2.ts          默认导出 ToolPluginV2（仅用 @coda/host 与纯 JS）
   package.json       含 "build" 与 "build:v2" 脚本
@@ -155,7 +155,7 @@ await createToolConfig({
 
 新增工具后还需完成宿主登记，清单见 [`docs/developerWhitepaper.md` 第 6 章](../../docs/developerWhitepaper.md#6-宿主登记清单与交付验证流程)。
 
-在仓库根目录运行 `bun run build:tools` 会清空 `build/toolsV2` 后构建全部工具的 v2 产物，不改动 `data/toolsV2`；`bun run dev:plugins` 同步构建全部插件。在“设置 → 插件”中安装内置可选工具或本地 `.tool.js`、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。桌面启动时经 Rust `syncBundledV2` 同步随包 `app/toolsV2/`（兼容 `.removed`、`disabledOnFirstInstall` 与 `optionalBundledTools`）。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
+在“设置 → 插件”中安装本地 `.tool.js`（或通过 `pluginBuilder` 构建安装）、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。自定义第三方工具插件安装于 `<data>/toolsV2/<name>.tool.js`（内置工具已原生编译进 `crates/codaRuntime/src/builtinTools/`，启动时 `reconcileStartup` 自动清理历史随包内置 `.tool.js` 残留并保留 `.disabled`/`.removed` 状态）。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
 
 文件首行 `/*! codaTool:<JSON> */` 包含由 `pluginHeader("tool", metadata)` 生成的清单（`schemaVersion: 2`、`type: "tool"`、`apiVersion: 2`、`backend: "esm"`、`capabilities`、公共清单字段与工具专属字段），随单个 `.tool.js` 文件安装和分享。宿主只解析首行注释而不执行插件脚本；缺失或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 均抛出 `PluginManifestError`（HTTP `400`），在已安装列表中通过 `loadError` 显示原因。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
@@ -174,7 +174,7 @@ await createToolConfig({
 
 工具包的静态提示词在 `buildV2.ts` 的 `createToolConfig({ ..., prompt: "工具操作规则", configRules: [...] }, import.meta.url)` 中声明。`prompt` 为可选字符串，最多 20000 个字符，支持多行文本；未声明时默认为空字符串 `""`。宿主把包级 `prompt` 与工具描述合并后在回合中注入。
 
-现有内置工具插件（详见 [`packages/tools/readme.md`](../tools/readme.md) 与各子包 `readme.md`）：
+现有 15 个原生内置工具（实现于 [`crates/codaRuntime/src/builtinTools/`](../../crates/codaRuntime/readme.md)，专属视图于 `apps/desktop/web/src/components/builtinTools/`）：
 
 - `askUser`：提问器，通过 `services: ["question"]` 一次发送一个或多个问题，支持单选/多选选项（`multiple` 与 `defaultValue`）或最多 12 项动态表单字段（含字段级 `defaultValue`），等待用户回答或明确跳过后继续执行。
 - `assetOperator`：全局资产管理，通过 `list`/`read`/`create`/`update`/`mkdir`/`move`/`delete`/`import` 查询、读取和维护全局素材库，或将素材复制到当前工作区，支持只读模式。

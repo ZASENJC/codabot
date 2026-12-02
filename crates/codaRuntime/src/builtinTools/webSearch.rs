@@ -666,12 +666,12 @@ impl BuiltinToolPlugin for WebSearchPlugin {
             let limited = sanitizeSources(&raw, parsed.maxResults)
                 .map_err(|e| scrubFailure(e, &secrets))?;
             let text = serde_json::to_string(&limited)
-                .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("序列化搜索结果失败：{e}")))?;
+                .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("序列化搜索结果失败：{e}")))?;
             let result = toolResult(json!({
                 "content": [{ "type": "text", "text": text }],
                 "details": limited
             }))
-            .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", &format!("构造搜索结果失败：{e}")))?;
+            .map_err(|e| hostFailure(500, "UPSTREAM_ERROR", format!("构造搜索结果失败：{e}")))?;
             Ok(BuiltinToolOutput::from(result))
         })
     }

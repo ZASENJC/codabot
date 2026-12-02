@@ -9,7 +9,7 @@
 ## 核心规范白皮书（唯一规则源）
 
 - [开发规范总纲](../AGENTS.md)：文档先行与唯一性、小驼峰命名、四大核心与模块边界、权限审查、桌面落地与代码审查轮次。
-- [开发者规则与架构白皮书](./developerWhitepaper.md)：客户端 Rust 宿主模块（`apps/desktop/shell` + `crates/*`）、C1–C4 跨语言契约、全类型插件体系（桌面 v2 `toolsV2` QuickJS + Android v1 + 节点/扩展/团队/技能）与宿主登记唯一规范。
+- [开发者规则与架构白皮书](./developerWhitepaper.md)：客户端 Rust 宿主模块（`apps/desktop/shell` + `crates/*`）、C1–C4 跨语言契约、全类型插件体系（原生内置工具 + 自定义 v2 `toolsV2` QuickJS + 节点/扩展/团队/技能）与宿主登记唯一规范。
 - [Cloud SSO 规则](./cloudSso.md)：三租户身份、OIDC、模型网关与积分计费的唯一硬性规则。
 - [产品系列与模块架构](./productFamily.md)：Coda Bot、Coda Harness（含 CLI）、Coda for Work、Coda for Science 的定位、代码归属规则（第 1–6 节现行）与后续路线（第 7–9 节规划）。
 - [Coda 设计规范 v2.0](./designSystem.md)：全产品家族（Coda Bot / Work / Harness / Science）、独立桌面 App、Android、SSO 与官网共用的唯一前端视觉与交互规范。
@@ -32,7 +32,7 @@
 - [SSO / Gateway 上游统一管理架构设计](./codaSsoGatewayUnifiedDesign.md)、[NewAPI 接入契约](./newApiIntegration.md) 与 [PeachCode 合作站点协议](./xpeachPartner/readme.md)：合作站点协议、19 种端点网关与分组路由策略。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)、[音乐直连来源设计](./musicDirectSourceDesign.md) 与 [Video 03 定价核对](./video03Pricing.md)：固定通用端口、`@coda/providers/compat` 与网关私有桶音乐来源中继。
 - [去 Bun 进度与交接](./bunFreeHandoff.md) 与 [去 Bun 实施设计](./bunFreeDesign.md)：桌面单 Rust 宿主已完成记录及 Android N1-H / N5-C 待办交接。
-- [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载、`build.rs` 去 Bun 与 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun 的 R1–R5 规划。
+- [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载与 `build.rs` 去 Bun（R1–R3 已落地），以及 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun（R4–R5）规划。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [版本 checkpoint 说明](./versionCheckpoints.md)：每个功能或修复版本的行为变化、验证与回退位置。
 
@@ -82,7 +82,7 @@
 | 分类 | 包 |
 | --- | --- |
 | 契约与服务端基础 | [contracts](../packages/contracts/readme.md)、[file](../packages/file/readme.md)、[serverKit](../packages/serverKit/readme.md)、[billing](../packages/billing/readme.md)、[ssoData](../packages/ssoData/readme.md)、[identity](../packages/identity/readme.md) |
-| Bot、宿主与 Agent | [bot](../packages/bot/readme.md)、[host](../packages/host/readme.md)、[agentKernel](../packages/agentKernel/readme.md)、[toolScaffold](../packages/toolScaffold/readme.md) 与 [tools](../packages/tools/readme.md)、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)、[skills](../packages/skills/readme.md) |
+| Bot、宿主与 Agent | [bot](../packages/bot/readme.md)、[host](../packages/host/readme.md)、[agentKernel](../packages/agentKernel/readme.md)、[toolScaffold](../packages/toolScaffold/readme.md)、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)、[skills](../packages/skills/readme.md) |
 | 媒体与音乐 | [media](../packages/media/readme.md)、[providers](../packages/providers/readme.md)、[ffmpeg](../packages/ffmpeg/readme.md)、[music](../packages/music/readme.md)、[musicServer](../packages/musicServer/readme.md)、[musicAudio](../packages/musicAudio/readme.md)、[asr](../packages/asr/readme.md) |
 | 工作台、Harness、Science、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[i18n](../packages/i18n/readme.md)（含[回归记录](../packages/i18n/regression.md)）、[modelIcons](../packages/modelIcons/readme.md) |
 
