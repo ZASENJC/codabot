@@ -1,11 +1,13 @@
 <template>
-  <section class="todoBoardView" aria-label="TODO 文档便签">
+  <section class="todoBoardView" aria-label="TODO 便签">
     <header class="moduleHeader">
-      <div class="headerTitleGroup">
-        <h2 class="moduleTitle">TODO 文档便签</h2>
-        <span class="countChip">{{ filteredTodos.length }} 条</span>
+      <div class="headerStart">
+        <slot name="headerLeading" />
+        <h2 class="moduleTitle">TODO 便签</h2>
+        <span class="countChip">{{ filteredTodos.length }}</span>
       </div>
-      <div class="headerControls">
+
+      <div class="headerEnd">
         <div class="viewSegmented" role="tablist" aria-label="TODO 视图切换">
           <button
             type="button"
@@ -14,8 +16,8 @@
             :class="{ active: viewMode === 'board' }"
             :aria-selected="viewMode === 'board'"
             @click="viewMode = 'board'">
-            <icon-layout-columns :size="15" aria-hidden="true" />
-            <span>便签看板</span>
+            <icon-layout-columns :size="14" aria-hidden="true" />
+            <span>看板</span>
           </button>
           <button
             type="button"
@@ -24,22 +26,21 @@
             :class="{ active: viewMode === 'list' }"
             :aria-selected="viewMode === 'list'"
             @click="viewMode = 'list'">
-            <icon-list-check :size="15" aria-hidden="true" />
-            <span>清单视图</span>
+            <icon-list-check :size="14" aria-hidden="true" />
+            <span>清单</span>
           </button>
         </div>
 
-        <button
-          v-if="!readOnly"
-          type="button"
-          class="inkBtn"
-          @click="openCreateModal">
+        <actionButton v-if="!readOnly" variant="ink" size="medium" @click="openCreateModal()">
           <icon-plus :size="15" aria-hidden="true" />
           <span>新建便签</span>
-        </button>
+        </actionButton>
+
+        <slot name="headerTrailing" />
       </div>
     </header>
 
+    <!-- 紧凑单行筛选条：无原生 select，动态按需展示有效筛选维度 -->
     <div class="filterBar">
       <div class="searchInputWrap">
         <icon-search :size="14" class="searchIcon" aria-hidden="true" />
@@ -47,50 +48,95 @@
           v-model="keyword"
           type="search"
           class="filterInput"
-          placeholder="筛选标题、正文、负责人或标签" />
+          placeholder="筛选标题、正文、负责人或标签…"
+          aria-label="筛选 TODO 便签" />
       </div>
-      <select v-model="filterSpaceId" class="filterSelect" aria-label="按空间筛选">
-        <option value="">全部空间</option>
-        <option v-for="sp in spaces" :key="sp.id" :value="sp.id">{{ sp.name }}</option>
-      </select>
-      <select v-model="filterPriority" class="filterSelect" aria-label="按优先级筛选">
-        <option value="">全部优先级</option>
-        <option value="urgent">紧急</option>
-        <option value="high">高</option>
-        <option value="medium">中</option>
-        <option value="low">低</option>
-      </select>
-      <select v-model="filterAssignee" class="filterSelect" aria-label="按负责人筛选">
-        <option value="">全部负责人</option>
-        <option v-for="name in assigneeOptions" :key="name" :value="name">{{ name }}</option>
-      </select>
-      <select v-model="filterTag" class="filterSelect" aria-label="按标签筛选">
-        <option value="">全部标签</option>
-        <option v-for="tag in tagOptions" :key="tag" :value="tag">#{{ tag }}</option>
-      </select>
+
+      <div class="filterChips">
+        <dropdownMenu placement="bottom-start" menuLabel="按空间筛选" @command="onFilterSpace">
+          <button type="button" class="filterPill" :class="{ active: Boolean(filterSpaceId) }">
+            <span>{{ activeSpaceLabel }}</span>
+            <icon-chevron-down :size="13" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <dropdownItem command="" :selected="!filterSpaceId">全部空间</dropdownItem>
+            <dropdownItem
+              v-for="sp in spaces"
+              :key="sp.id"
+              :command="sp.id"
+              :selected="filterSpaceId === sp.id">
+              {{ sp.name }}
+            </dropdownItem>
+          </template>
+        </dropdownMenu>
+
+        <dropdownMenu placement="bottom-start" menuLabel="按优先级筛选" @command="onFilterPriority">
+          <button type="button" class="filterPill" :class="{ active: Boolean(filterPriority) }">
+            <span>{{ activePriorityLabel }}</span>
+            <icon-chevron-down :size="13" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <dropdownItem command="" :selected="!filterPriority">全部优先级</dropdownItem>
+            <dropdownItem
+              v-for="p in priorityOptions"
+              :key="p.value"
+              :command="p.value"
+              :selected="filterPriority === p.value">
+              {{ p.label }}
+            </dropdownItem>
+          </template>
+        </dropdownMenu>
+
+        <dropdownMenu
+          v-if="assigneeOptions.length || filterAssignee"
+          placement="bottom-start"
+          menuLabel="按负责人筛选"
+          @command="onFilterAssignee">
+          <button type="button" class="filterPill" :class="{ active: Boolean(filterAssignee) }">
+            <span>{{ filterAssignee || "负责人" }}</span>
+            <icon-chevron-down :size="13" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <dropdownItem command="" :selected="!filterAssignee">全部负责人</dropdownItem>
+            <dropdownItem
+              v-for="name in assigneeOptions"
+              :key="name"
+              :command="name"
+              :selected="filterAssignee === name">
+              {{ name }}
+            </dropdownItem>
+          </template>
+        </dropdownMenu>
+
+        <dropdownMenu
+          v-if="tagOptions.length || filterTag"
+          placement="bottom-start"
+          menuLabel="按标签筛选"
+          @command="onFilterTag">
+          <button type="button" class="filterPill" :class="{ active: Boolean(filterTag) }">
+            <span>{{ filterTag ? `#${filterTag}` : "标签" }}</span>
+            <icon-chevron-down :size="13" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <dropdownItem command="" :selected="!filterTag">全部标签</dropdownItem>
+            <dropdownItem
+              v-for="tag in tagOptions"
+              :key="tag"
+              :command="tag"
+              :selected="filterTag === tag">
+              #{{ tag }}
+            </dropdownItem>
+          </template>
+        </dropdownMenu>
+
+        <actionButton v-if="hasActiveFilter" variant="ghost" size="small" @click="resetFilters">
+          <icon-x :size="13" aria-hidden="true" />
+          <span>重置</span>
+        </actionButton>
+      </div>
     </div>
 
-    <!-- 快速录入条（回车连续创建） -->
-    <form v-if="!readOnly" class="quickAddRow" @submit.prevent="quickCreateTodo">
-      <input
-        v-model="quickTitle"
-        type="text"
-        class="quickInput"
-        maxlength="160"
-        placeholder="输入待办标题后按回车快速连录…" />
-      <select v-model="quickPriority" class="filterSelect" aria-label="快速新建优先级">
-        <option value="medium">中优先级</option>
-        <option value="high">高优先级</option>
-        <option value="urgent">紧急</option>
-        <option value="low">低优先级</option>
-      </select>
-      <button type="submit" class="secBtn" :disabled="quickBusy || !quickTitle.trim()">
-        <icon-plus :size="15" aria-hidden="true" />
-        <span>添加</span>
-      </button>
-    </form>
-
-    <!-- 看板视图 -->
+    <!-- 看板视图：三列自适应均分，无横向滚动条，列内支持就地快速连录 -->
     <div v-if="viewMode === 'board'" class="kanbanBoard">
       <section
         v-for="col in boardColumns"
@@ -105,9 +151,62 @@
           <div class="columnTitleRow">
             <span class="columnDot" :data-status="col.status" aria-hidden="true" />
             <h3 class="columnTitle">{{ col.label }}</h3>
+            <span class="columnCount">{{ todosByStatus(col.status).length }}</span>
           </div>
-          <span class="columnCount">{{ todosByStatus(col.status).length }}</span>
+          <button
+            v-if="!readOnly"
+            type="button"
+            class="columnAddBtn"
+            :aria-label="`在${col.label}中快速添加便签`"
+            :title="`快速添加至${col.label}`"
+            @click="openInlineQuickAdd(col.status)">
+            <icon-plus :size="15" aria-hidden="true" />
+          </button>
         </header>
+
+        <!-- 列内联快速连录卡（回车连续创建） -->
+        <form
+          v-if="!readOnly && quickAddColumn === col.status"
+          class="inlineQuickCard"
+          @submit.prevent="quickCreateTodo(col.status)">
+          <input
+            ref="inlineQuickInputRef"
+            v-model="quickTitle"
+            type="text"
+            class="inlineQuickInput"
+            maxlength="160"
+            placeholder="输入标题后回车连录…"
+            @keydown.escape="quickAddColumn = null" />
+          <div class="inlineQuickFooter">
+            <dropdownMenu placement="bottom-start" menuLabel="选择优先级" @command="onQuickPriority">
+              <button type="button" class="miniSelectPill">
+                <span class="priorityDot" :data-priority="quickPriority" aria-hidden="true" />
+                <span>{{ priorityLabel(quickPriority) }}优先级</span>
+                <icon-chevron-down :size="12" aria-hidden="true" />
+              </button>
+              <template #dropdown>
+                <dropdownItem
+                  v-for="p in priorityOptions"
+                  :key="p.value"
+                  :command="p.value"
+                  :selected="quickPriority === p.value">
+                  {{ p.label }}
+                </dropdownItem>
+              </template>
+            </dropdownMenu>
+            <div class="inlineQuickActions">
+              <actionButton variant="ghost" size="compact" @click="quickAddColumn = null">取消</actionButton>
+              <actionButton
+                nativeType="submit"
+                variant="ink"
+                size="compact"
+                :loading="quickBusy"
+                :disabled="!quickTitle.trim()">
+                添加
+              </actionButton>
+            </div>
+          </div>
+        </form>
 
         <div class="columnCards">
           <article
@@ -115,9 +214,11 @@
             :key="todo.id"
             class="todoCard"
             :draggable="!readOnly"
+            tabindex="0"
             @dragstart="onDragStart(todo)"
             @dragend="draggingTodo = null; dragOverStatus = null"
-            @click="openEditModal(todo)">
+            @click="openEditModal(todo)"
+            @keydown.enter.prevent="openEditModal(todo)">
             <div class="cardTopRow">
               <span class="priorityBadge" :data-priority="todo.priority">{{ priorityLabel(todo.priority) }}</span>
               <div v-if="!readOnly" class="cardQuickMoves" @click.stop>
@@ -179,28 +280,76 @@
             </footer>
           </article>
 
-          <p v-if="!todosByStatus(col.status).length" class="columnEmpty">暂无{{ col.label }}便签</p>
+          <div v-if="!todosByStatus(col.status).length && quickAddColumn !== col.status" class="columnEmpty">
+            <span class="columnEmptyText">暂无{{ col.label }}便签</span>
+            <button
+              v-if="!readOnly"
+              type="button"
+              class="columnQuickTrigger"
+              @click="openInlineQuickAdd(col.status)">
+              <icon-plus :size="14" aria-hidden="true" />
+              <span>添加便签</span>
+            </button>
+          </div>
         </div>
       </section>
     </div>
 
     <!-- 清单视图 -->
     <div v-else class="listContainer">
+      <form v-if="!readOnly" class="listQuickAdd" @submit.prevent="quickCreateTodo('todo')">
+        <icon-plus :size="15" class="listQuickIcon" aria-hidden="true" />
+        <input
+          v-model="quickTitle"
+          type="text"
+          class="listQuickInput"
+          maxlength="160"
+          placeholder="输入待办标题后按回车快速连录…" />
+        <dropdownMenu placement="bottom-end" menuLabel="快速新建优先级" @command="onQuickPriority">
+          <button type="button" class="miniSelectPill">
+            <span class="priorityDot" :data-priority="quickPriority" aria-hidden="true" />
+            <span>{{ priorityLabel(quickPriority) }}</span>
+            <icon-chevron-down :size="12" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <dropdownItem
+              v-for="p in priorityOptions"
+              :key="p.value"
+              :command="p.value"
+              :selected="quickPriority === p.value">
+              {{ p.label }}
+            </dropdownItem>
+          </template>
+        </dropdownMenu>
+        <actionButton
+          nativeType="submit"
+          variant="secondary"
+          size="small"
+          :loading="quickBusy"
+          :disabled="!quickTitle.trim()">
+          添加
+        </actionButton>
+      </form>
+
       <div v-if="!readOnly && selectedIds.length" class="batchBar">
-        <span>已选 {{ selectedIds.length }} 项</span>
-        <button type="button" class="secBtn" @click="batchComplete">
-          <icon-checks :size="15" aria-hidden="true" />
+        <span class="batchCount">已选 {{ selectedIds.length }} 项</span>
+        <actionButton variant="ink" size="small" @click="batchComplete">
+          <icon-checks :size="14" aria-hidden="true" />
           <span>批量标记完成</span>
-        </button>
-        <button type="button" class="ghostBtn" @click="selectedIds = []">取消选择</button>
+        </actionButton>
+        <actionButton variant="ghost" size="small" @click="selectedIds = []">取消选择</actionButton>
       </div>
 
       <div v-if="!filteredTodos.length" class="emptyListCard">
-        <icon-checklist :size="32" stroke="1.3" aria-hidden="true" />
+        <icon-checklist :size="40" stroke="1.25" aria-hidden="true" />
         <p>当前筛选条件下没有 TODO 便签</p>
+        <actionButton v-if="!readOnly" variant="ink" size="medium" @click="openCreateModal()">
+          <icon-plus :size="15" aria-hidden="true" />
+          <span>新建第一条便签</span>
+        </actionButton>
       </div>
 
-      <ul v-else class="todoList">
+      <ul v-else class="todoListCard">
         <li
           v-for="todo in filteredTodos"
           :key="todo.id"
@@ -236,7 +385,7 @@
                 <span>{{ docTitle(todo.linkedDocId) }}</span>
               </button>
             </div>
-            <div class="rowSub">
+            <div v-if="todo.assigneeName || todo.dueAt || todo.tags.length" class="rowSub">
               <span v-if="todo.assigneeName">{{ todo.assigneeName }}</span>
               <span v-if="todo.dueAt" :class="{ overdue: isOverdue(todo) }">截止 {{ formatDate(todo.dueAt) }}</span>
               <span v-for="tag in todo.tags" :key="tag">#{{ tag }}</span>
@@ -247,6 +396,7 @@
             type="button"
             class="rowDeleteBtn"
             aria-label="删除便签"
+            title="删除便签"
             @click="confirmDelete(todo)">
             <icon-trash :size="15" aria-hidden="true" />
           </button>
@@ -254,11 +404,11 @@
       </ul>
     </div>
 
-    <!-- 编辑 / 新建抽屉弹层 -->
+    <!-- 编辑 / 新建弹窗 -->
     <collabModal
       v-model="editModalVisible"
       :title="editingTodo ? '编辑 TODO 便签' : '新建 TODO 便签'"
-      width="620px">
+      width="600px">
       <form class="editForm" @submit.prevent="saveEdit">
         <div v-if="conflictTodo" class="conflictBox" role="alert">
           <div class="conflictHead">
@@ -272,8 +422,8 @@
             <pre v-if="conflictTodo.bodyMd" class="conflictRemoteBody">{{ conflictTodo.bodyMd }}</pre>
           </div>
           <div class="conflictActions">
-            <button type="button" class="secBtn" @click="applyRemoteTodo">加载远端最新版本</button>
-            <button type="button" class="inkBtn" @click="mergeSaveWithRemote">以远端 v{{ conflictTodo.revision }} 为基线保存我的修改</button>
+            <actionButton variant="secondary" size="small" @click="applyRemoteTodo">加载远端最新版本</actionButton>
+            <actionButton variant="ink" size="small" @click="mergeSaveWithRemote">以远端 v{{ conflictTodo.revision }} 为基线保存</actionButton>
           </div>
         </div>
 
@@ -285,37 +435,68 @@
             type="text"
             class="textInput"
             maxlength="200"
+            placeholder="简明描述需要完成的事项"
             :disabled="readOnly"
             required />
         </div>
 
         <div class="gridTwo">
           <div class="fieldGroup">
-            <label class="fieldLabel" for="todoSpaceSelect">所属空间</label>
-            <select id="todoSpaceSelect" v-model="form.spaceId" class="textInput" :disabled="readOnly">
-              <option v-for="sp in spaces" :key="sp.id" :value="sp.id">{{ sp.name }}</option>
-            </select>
+            <span class="fieldLabel">所属空间</span>
+            <dropdownMenu placement="bottom-start" menuLabel="选择所属空间" @command="onFormSpace">
+              <button type="button" class="selectTrigger" :disabled="readOnly">
+                <span>{{ spaceNameById(form.spaceId) }}</span>
+                <icon-chevron-down :size="14" aria-hidden="true" />
+              </button>
+              <template #dropdown>
+                <dropdownItem
+                  v-for="sp in spaces"
+                  :key="sp.id"
+                  :command="sp.id"
+                  :selected="form.spaceId === sp.id">
+                  {{ sp.name }}
+                </dropdownItem>
+              </template>
+            </dropdownMenu>
           </div>
           <div class="fieldGroup">
-            <label class="fieldLabel" for="todoStatusSelect">状态</label>
-            <select id="todoStatusSelect" v-model="form.status" class="textInput" :disabled="readOnly">
-              <option value="todo">待办</option>
-              <option value="doing">进行中</option>
-              <option value="done">已完成</option>
-              <option value="archived">已归档</option>
-            </select>
+            <span class="fieldLabel">状态</span>
+            <dropdownMenu placement="bottom-start" menuLabel="选择状态" @command="onFormStatus">
+              <button type="button" class="selectTrigger" :disabled="readOnly">
+                <span>{{ statusLabel(form.status) }}</span>
+                <icon-chevron-down :size="14" aria-hidden="true" />
+              </button>
+              <template #dropdown>
+                <dropdownItem
+                  v-for="st in statusOptions"
+                  :key="st.value"
+                  :command="st.value"
+                  :selected="form.status === st.value">
+                  {{ st.label }}
+                </dropdownItem>
+              </template>
+            </dropdownMenu>
           </div>
         </div>
 
         <div class="gridThree">
           <div class="fieldGroup">
-            <label class="fieldLabel" for="todoPrioritySelect">优先级</label>
-            <select id="todoPrioritySelect" v-model="form.priority" class="textInput" :disabled="readOnly">
-              <option value="low">低</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-              <option value="urgent">紧急</option>
-            </select>
+            <span class="fieldLabel">优先级</span>
+            <dropdownMenu placement="bottom-start" menuLabel="选择优先级" @command="onFormPriority">
+              <button type="button" class="selectTrigger" :disabled="readOnly">
+                <span>{{ priorityLabel(form.priority) }}</span>
+                <icon-chevron-down :size="14" aria-hidden="true" />
+              </button>
+              <template #dropdown>
+                <dropdownItem
+                  v-for="p in priorityOptions"
+                  :key="p.value"
+                  :command="p.value"
+                  :selected="form.priority === p.value">
+                  {{ p.label }}
+                </dropdownItem>
+              </template>
+            </dropdownMenu>
           </div>
           <div class="fieldGroup">
             <label class="fieldLabel" for="todoAssigneeInput">负责人</label>
@@ -350,19 +531,31 @@
               :disabled="readOnly" />
           </div>
           <div class="fieldGroup">
-            <label class="fieldLabel" for="todoLinkedDocSelect">关联文档</label>
+            <span class="fieldLabel">关联文档</span>
             <div class="linkedRow">
-              <select id="todoLinkedDocSelect" v-model="form.linkedDocId" class="textInput" :disabled="readOnly">
-                <option value="">不关联文档</option>
-                <option v-for="d in docs" :key="d.id" :value="d.id">{{ d.title }}</option>
-              </select>
-              <button
+              <dropdownMenu class="linkedMenuHost" placement="bottom-start" menuLabel="选择关联文档" @command="onFormLinkedDoc">
+                <button type="button" class="selectTrigger" :disabled="readOnly">
+                  <span class="triggerEllipsis">{{ form.linkedDocId ? docTitle(form.linkedDocId) : "不关联文档" }}</span>
+                  <icon-chevron-down :size="14" aria-hidden="true" />
+                </button>
+                <template #dropdown>
+                  <dropdownItem command="" :selected="!form.linkedDocId">不关联文档</dropdownItem>
+                  <dropdownItem
+                    v-for="d in docs"
+                    :key="d.id"
+                    :command="d.id"
+                    :selected="form.linkedDocId === d.id">
+                    {{ d.title }}
+                  </dropdownItem>
+                </template>
+              </dropdownMenu>
+              <actionButton
                 v-if="form.linkedDocId"
-                type="button"
-                class="secBtn"
+                variant="secondary"
+                size="medium"
                 @click="jumpToLinkedDoc">
                 打开
-              </button>
+              </actionButton>
             </div>
           </div>
         </div>
@@ -370,9 +563,9 @@
         <div class="fieldGroup">
           <div class="bodyLabelRow">
             <label class="fieldLabel" for="todoBodyTextarea">详细说明（Markdown）</label>
-            <button type="button" class="linkToggle" @click="bodyPreview = !bodyPreview">
+            <actionButton variant="link" size="compact" @click="bodyPreview = !bodyPreview">
               {{ bodyPreview ? "返回编辑" : "预览渲染" }}
-            </button>
+            </actionButton>
           </div>
           <div v-if="bodyPreview" class="markdownPreview" v-html="renderedBody" />
           <textarea
@@ -386,20 +579,25 @@
         </div>
 
         <div class="modalFooterRow">
-          <button
+          <actionButton
             v-if="editingTodo && !readOnly"
-            type="button"
-            class="dangerBtn"
+            variant="danger"
+            size="medium"
             @click="confirmDelete(editingTodo)">
             <icon-trash :size="15" aria-hidden="true" />
             <span>删除</span>
-          </button>
+          </actionButton>
           <span class="spacer" />
-          <button type="button" class="secBtn" @click="editModalVisible = false">关闭</button>
-          <button v-if="!readOnly" type="submit" class="inkBtn" :disabled="saving || !form.title.trim()">
-            <icon-loader-2 v-if="saving" class="spinIcon" :size="15" aria-hidden="true" />
-            <span>保存</span>
-          </button>
+          <actionButton variant="secondary" size="medium" @click="editModalVisible = false">关闭</actionButton>
+          <actionButton
+            v-if="!readOnly"
+            nativeType="submit"
+            variant="ink"
+            size="medium"
+            :loading="saving"
+            :disabled="!form.title.trim()">
+            保存
+          </actionButton>
         </div>
       </form>
     </collabModal>
@@ -407,7 +605,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import {
@@ -417,15 +615,16 @@ import {
   IconCheck,
   IconChecklist,
   IconChecks,
+  IconChevronDown,
   IconFileText,
   IconLayoutColumns,
   IconListCheck,
-  IconLoader2,
   IconPlayerPlay,
   IconPlus,
   IconSearch,
   IconTrash,
   IconUser,
+  IconX,
 } from "@tabler/icons-vue";
 import { useHost } from "../host";
 import collabModal from "./collabModal.vue";
@@ -455,7 +654,7 @@ const emit = defineEmits<{
   todosUpdated: [todos: WorkspaceTodo[]];
 }>();
 
-const { confirmDialog, toast } = useHost();
+const { confirmDialog, toast, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
 
 const todos = ref<WorkspaceTodo[]>([]);
 const loading = ref(false);
@@ -467,6 +666,8 @@ const filterAssignee = ref("");
 const filterTag = ref("");
 const selectedIds = ref<string[]>([]);
 
+const quickAddColumn = ref<WorkspaceTodoStatus | null>(null);
+const inlineQuickInputRef = ref<HTMLInputElement[] | HTMLInputElement>();
 const quickTitle = ref("");
 const quickPriority = ref<WorkspaceTodoPriority>("medium");
 const quickBusy = ref(false);
@@ -479,6 +680,20 @@ const editingTodo = ref<WorkspaceTodo | null>(null);
 const conflictTodo = ref<WorkspaceTodo | null>(null);
 const bodyPreview = ref(false);
 const saving = ref(false);
+
+const priorityOptions: { value: WorkspaceTodoPriority; label: string }[] = [
+  { value: "urgent", label: "紧急" },
+  { value: "high", label: "高" },
+  { value: "medium", label: "中" },
+  { value: "low", label: "低" },
+];
+
+const statusOptions: { value: WorkspaceTodoStatus; label: string }[] = [
+  { value: "todo", label: "待办" },
+  { value: "doing", label: "进行中" },
+  { value: "done", label: "已完成" },
+  { value: "archived", label: "已归档" },
+];
 
 const form = reactive<{
   spaceId: string;
@@ -524,6 +739,48 @@ const tagOptions = computed(() => {
   }
   return [...set].sort();
 });
+
+const activeSpaceLabel = computed(() => {
+  if (!filterSpaceId.value) return "全部空间";
+  return props.spaces.find(s => s.id === filterSpaceId.value)?.name || "空间";
+});
+
+const activePriorityLabel = computed(() => {
+  if (!filterPriority.value) return "优先级";
+  return `${priorityLabel(filterPriority.value as WorkspaceTodoPriority)}优先级`;
+});
+
+const hasActiveFilter = computed(() =>
+  Boolean(keyword.value.trim() || filterSpaceId.value || filterPriority.value || filterAssignee.value || filterTag.value),
+);
+
+function resetFilters() {
+  keyword.value = "";
+  filterSpaceId.value = "";
+  filterPriority.value = "";
+  filterAssignee.value = "";
+  filterTag.value = "";
+}
+
+function onFilterSpace(cmd: unknown) { if (typeof cmd === "string") filterSpaceId.value = cmd; }
+function onFilterPriority(cmd: unknown) { if (typeof cmd === "string") filterPriority.value = cmd; }
+function onFilterAssignee(cmd: unknown) { if (typeof cmd === "string") filterAssignee.value = cmd; }
+function onFilterTag(cmd: unknown) { if (typeof cmd === "string") filterTag.value = cmd; }
+function onQuickPriority(cmd: unknown) {
+  if (cmd === "low" || cmd === "medium" || cmd === "high" || cmd === "urgent") quickPriority.value = cmd;
+}
+function onFormSpace(cmd: unknown) { if (typeof cmd === "string") form.spaceId = cmd; }
+function onFormStatus(cmd: unknown) {
+  if (cmd === "todo" || cmd === "doing" || cmd === "done" || cmd === "archived") form.status = cmd;
+}
+function onFormPriority(cmd: unknown) {
+  if (cmd === "low" || cmd === "medium" || cmd === "high" || cmd === "urgent") form.priority = cmd;
+}
+function onFormLinkedDoc(cmd: unknown) { if (typeof cmd === "string") form.linkedDocId = cmd; }
+
+function spaceNameById(id: string): string {
+  return props.spaces.find(s => s.id === id)?.name || props.spaces[0]?.name || "综合空间";
+}
 
 const filteredTodos = computed(() => {
   const q = keyword.value.trim().toLowerCase();
@@ -617,7 +874,14 @@ function replaceTodo(saved: WorkspaceTodo) {
   emit("todosUpdated", todos.value);
 }
 
-async function quickCreateTodo() {
+async function openInlineQuickAdd(status: WorkspaceTodoStatus) {
+  quickAddColumn.value = status;
+  await nextTick();
+  const target = Array.isArray(inlineQuickInputRef.value) ? inlineQuickInputRef.value[0] : inlineQuickInputRef.value;
+  target?.focus();
+}
+
+async function quickCreateTodo(targetStatus: WorkspaceTodoStatus = "todo") {
   if (props.readOnly || quickBusy.value) return;
   const title = quickTitle.value.trim();
   const spaceId = filterSpaceId.value || props.spaces[0]?.id || "sp-general";
@@ -628,7 +892,7 @@ async function quickCreateTodo() {
       workspaceId: props.workspaceId,
       spaceId,
       title,
-      status: "todo",
+      status: targetStatus,
       priority: quickPriority.value,
     });
     replaceTodo(todo);
@@ -696,14 +960,14 @@ async function batchComplete() {
   selectedIds.value = [];
 }
 
-function openCreateModal() {
+function openCreateModal(defaultStatus: WorkspaceTodoStatus = "todo") {
   editingTodo.value = null;
   conflictTodo.value = null;
   bodyPreview.value = false;
   form.spaceId = filterSpaceId.value || props.spaces[0]?.id || "sp-general";
   form.title = "";
   form.bodyMd = "";
-  form.status = "todo";
+  form.status = defaultStatus;
   form.priority = "medium";
   form.assigneeName = "";
   form.dueDateStr = "";
@@ -832,8 +1096,9 @@ function jumpToLinkedDoc() {
 .todoBoardView {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace16);
+  gap: var(--uiSpace12);
   height: 100%;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -843,17 +1108,22 @@ function jumpToLinkedDoc() {
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace12);
+  min-height: 36px;
+  padding-bottom: var(--uiSpace4);
+  flex-shrink: 0;
 }
 
-.headerTitleGroup {
+.headerStart {
   display: flex;
   align-items: center;
   gap: var(--uiSpace8);
+  min-width: 0;
 }
 
 .moduleTitle {
   margin: 0;
   color: var(--uiTextPrimary);
+  font-family: var(--uiFontDisplayFamily);
   font-size: var(--uiFontHeading);
   font-weight: 600;
   line-height: var(--uiLineHeading);
@@ -861,17 +1131,20 @@ function jumpToLinkedDoc() {
 }
 
 .countChip {
+  min-width: 22px;
   height: 22px;
   padding: 0 var(--uiSpace8);
   border-radius: var(--uiRadiusFull);
   background: var(--uiFillDefault);
   color: var(--uiTextSecondary);
   font-size: var(--uiFontCaption);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 22px;
+  text-align: center;
 }
 
-.headerControls {
+.headerEnd {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -899,93 +1172,124 @@ function jumpToLinkedDoc() {
   font: inherit;
   font-size: var(--uiFontLabel);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(.active) {
+    color: var(--uiTextPrimary);
+  }
 
   &.active {
     background: var(--uiBgElevated);
     color: var(--uiTextPrimary);
     font-weight: 600;
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
   }
 }
 
-.filterBar,
-.quickAddRow {
+.filterBar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--uiSpace8);
+  flex-shrink: 0;
 }
 
 .searchInputWrap {
   position: relative;
   flex: 1 1 220px;
+  max-width: 340px;
   min-width: 180px;
 
   .searchIcon {
     position: absolute;
     top: 50%;
-    left: var(--uiSpace12);
+    left: var(--uiSpace10);
     transform: translateY(-50%);
     color: var(--uiTextTertiary);
     pointer-events: none;
   }
 
   .filterInput {
-    padding-left: 32px;
+    padding-left: 30px;
+  }
+}
+
+.filterChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace6);
+}
+
+.filterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  height: 32px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &.active {
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
   }
 }
 
 .filterInput,
-.filterSelect,
-.quickInput,
 .textInput {
   box-sizing: border-box;
+  width: 100%;
   height: 32px;
   padding: 0 var(--uiSpace12);
   border: 0;
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   caret-color: var(--uiBrand);
   font: inherit;
   font-size: var(--uiFontBodySm);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
 
   &::placeholder {
     color: var(--uiTextTertiary);
   }
 
+  &:hover:not(:focus, :disabled) {
+    background: var(--uiFillStrong);
+  }
+
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
-}
-
-.filterInput,
-.quickInput {
-  width: 100%;
-}
-
-.quickInput {
-  flex: 1 1 260px;
-}
-
-.inkBtn,
-.secBtn,
-.ghostBtn,
-.dangerBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--uiSpace6);
-  height: 32px;
-  padding: 0 var(--uiSpace14, 14px);
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-  font-weight: 500;
-  cursor: pointer;
 
   &:disabled {
     opacity: 0.4;
@@ -993,50 +1297,25 @@ function jumpToLinkedDoc() {
   }
 }
 
-.inkBtn {
-  background: var(--uiInkFill, var(--uiTextPrimary));
-  color: var(--uiTextOnInk, var(--uiBgCanvas));
-}
-
-.secBtn {
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
-
-  &:hover:not(:disabled) { background: var(--uiFillStrong); }
-}
-
-.ghostBtn {
-  background: transparent;
-  color: var(--uiTextSecondary);
-
-  &:hover:not(:disabled) { background: var(--uiFillSubtle); }
-}
-
-.dangerBtn {
-  background: var(--uiDangerTint);
-  color: var(--uiDangerText);
-
-  &:hover:not(:disabled) { background: var(--uiDangerTintHover, var(--uiDangerTint)); }
-}
-
 .kanbanBoard {
   display: grid;
-  grid-template-columns: repeat(3, minmax(240px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--uiSpace12);
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
-  overflow-x: auto;
-  padding-bottom: var(--uiSpace12);
 }
 
 .kanbanColumn {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
+  gap: var(--uiSpace10);
+  min-width: 0;
   min-height: 0;
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim);
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.dragOver {
@@ -1048,16 +1327,20 @@ function jumpToLinkedDoc() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--uiSpace8);
   padding: 0 var(--uiSpace4);
+  flex-shrink: 0;
 }
 
 .columnTitleRow {
   display: flex;
   align-items: center;
   gap: var(--uiSpace8);
+  min-width: 0;
 }
 
 .columnDot {
+  flex-shrink: 0;
   width: 8px;
   height: 8px;
   border-radius: var(--uiRadiusFull);
@@ -1072,6 +1355,7 @@ function jumpToLinkedDoc() {
   color: var(--uiTextPrimary);
   font-size: var(--uiFontTitleSm);
   font-weight: 600;
+  line-height: var(--uiLineTitleSm);
 }
 
 .columnCount {
@@ -1080,11 +1364,121 @@ function jumpToLinkedDoc() {
   font-variant-numeric: tabular-nums;
 }
 
+.columnAddBtn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextTertiary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
+}
+
+.inlineQuickCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace10);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  flex-shrink: 0;
+}
+
+.inlineQuickInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--uiSpace8);
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+
+  &::placeholder {
+    color: var(--uiTextTertiary);
+  }
+
+  &:focus {
+    outline: none;
+    background: var(--uiFillDefault);
+  }
+}
+
+.inlineQuickFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace6);
+}
+
+.inlineQuickActions {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+}
+
+.miniSelectPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  height: 24px;
+  padding: 0 var(--uiSpace8);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  font-weight: 500;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+}
+
+.priorityDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiTextTertiary);
+
+  &[data-priority="urgent"] { background: var(--uiDangerIcon); }
+  &[data-priority="high"] { background: var(--uiWarningIcon); }
+  &[data-priority="medium"] { background: var(--uiInfoIcon); }
+}
+
 .columnCards {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace12);
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: 2px;
 }
@@ -1096,12 +1490,37 @@ function jumpToLinkedDoc() {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   cursor: pointer;
-  transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+  transition:
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
+    background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover {
     transform: translateY(-2px);
+
+    .cardQuickMoves {
+      opacity: 1;
+    }
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+
+  &:focus-within .cardQuickMoves {
+    opacity: 1;
+  }
+
+  @media (hover: none), (any-pointer: coarse) {
+    &:hover { transform: none; }
+    .cardQuickMoves { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    &:hover { transform: none; }
   }
 }
 
@@ -1141,6 +1560,8 @@ function jumpToLinkedDoc() {
 .cardQuickMoves {
   display: flex;
   gap: var(--uiSpace2);
+  opacity: 0;
+  transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
 }
 
 .miniMoveBtn {
@@ -1159,6 +1580,12 @@ function jumpToLinkedDoc() {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
   }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
 }
 
 .cardTitle {
@@ -1167,6 +1594,7 @@ function jumpToLinkedDoc() {
   font-size: var(--uiFontBodySm);
   font-weight: 600;
   line-height: var(--uiLineBodySm);
+  overflow-wrap: anywhere;
 }
 
 .cardSnippet {
@@ -1205,6 +1633,11 @@ function jumpToLinkedDoc() {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
   }
 }
 
@@ -1245,10 +1678,47 @@ function jumpToLinkedDoc() {
 }
 
 .columnEmpty {
-  margin: var(--uiSpace16) 0;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace24) var(--uiSpace12);
+  text-align: center;
+}
+
+.columnEmptyText {
   color: var(--uiTextTertiary);
   font-size: var(--uiFontLabel);
-  text-align: center;
+}
+
+.columnQuickTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace4);
+  height: 28px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
 }
 
 .listContainer {
@@ -1260,46 +1730,107 @@ function jumpToLinkedDoc() {
   overflow-y: auto;
 }
 
+.listQuickAdd {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace6) var(--uiSpace8) var(--uiSpace6) var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim);
+  flex-shrink: 0;
+
+  .listQuickIcon {
+    flex-shrink: 0;
+    color: var(--uiTextTertiary);
+  }
+
+  .listQuickInput {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    border: 0;
+    background: transparent;
+    color: var(--uiTextPrimary);
+    caret-color: var(--uiBrand);
+    font: inherit;
+    font-size: var(--uiFontBodySm);
+
+    &::placeholder {
+      color: var(--uiTextTertiary);
+    }
+
+    &:focus {
+      outline: none;
+    }
+  }
+}
+
 .batchBar {
   display: flex;
   align-items: center;
-  gap: var(--uiSpace12);
+  gap: var(--uiSpace10);
   padding: var(--uiSpace8) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   font-size: var(--uiFontBodySm);
+
+  .batchCount {
+    color: var(--uiTextSecondary);
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .emptyListCard {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--uiSpace8);
+  justify-content: center;
+  gap: var(--uiSpace12);
+  flex: 1 1 auto;
   padding: var(--uiSpace40);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiBgSurface);
   color: var(--uiTextTertiary);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim);
+
+  p {
+    margin: 0;
+    font-size: var(--uiFontBodySm);
+  }
 }
 
-.todoList {
+.todoListCard {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
   margin: 0;
   padding: 0;
   list-style: none;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  overflow: hidden;
 }
 
 .todoListRow {
   display: flex;
   align-items: center;
   gap: var(--uiSpace12);
-  padding: var(--uiSpace12);
-  border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  padding: var(--uiSpace12) var(--uiSpace16);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  & + .todoListRow {
+    border-top: 1px solid var(--uiBorderSubtle);
+  }
+
+  &:hover {
+    background: var(--uiFillSubtle);
+
+    .rowDeleteBtn {
+      opacity: 1;
+    }
+  }
 
   &.done .rowTitle {
     color: var(--uiTextTertiary);
@@ -1329,6 +1860,11 @@ function jumpToLinkedDoc() {
   &.checked {
     border-color: var(--uiBrand);
     background: var(--uiBrand);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
   }
 }
 
@@ -1370,6 +1906,7 @@ function jumpToLinkedDoc() {
   gap: var(--uiSpace12);
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
+  font-variant-numeric: tabular-nums;
 
   .overdue {
     color: var(--uiDangerText);
@@ -1386,11 +1923,23 @@ function jumpToLinkedDoc() {
   border-radius: var(--uiRadiusFull);
   background: transparent;
   color: var(--uiTextTertiary);
+  opacity: 0;
   cursor: pointer;
+  transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover {
     background: var(--uiDangerTint);
-    color: var(--uiDangerText);
+    color: var(--uiDangerIcon);
+  }
+
+  &:focus-visible {
+    opacity: 1;
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+
+  @media (hover: none), (any-pointer: coarse) {
+    opacity: 1;
   }
 }
 
@@ -1449,8 +1998,42 @@ function jumpToLinkedDoc() {
   font-weight: 500;
 }
 
-.textInput {
+.selectTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
   width: 100%;
+  height: 32px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusControl);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+  .triggerEllipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--uiFillStrong);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
 }
 
 .gridTwo {
@@ -1467,7 +2050,13 @@ function jumpToLinkedDoc() {
 
 .linkedRow {
   display: flex;
+  align-items: center;
   gap: var(--uiSpace6);
+}
+
+.linkedMenuHost {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .bodyLabelRow {
@@ -1476,33 +2065,29 @@ function jumpToLinkedDoc() {
   justify-content: space-between;
 }
 
-.linkToggle {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--uiBrandText);
-  font: inherit;
-  font-size: var(--uiFontLabel);
-  cursor: pointer;
-}
-
 .textareaInput {
   box-sizing: border-box;
   width: 100%;
-  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  padding: var(--uiSpace10) var(--uiSpace12);
   border: 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
   font-family: var(--uiFontMono);
   font-size: var(--uiFontLabel);
   line-height: 1.6;
   resize: vertical;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(:focus, :disabled) {
+    background: var(--uiFillStrong);
+  }
 
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 }
 
@@ -1528,17 +2113,10 @@ function jumpToLinkedDoc() {
   .spacer { flex: 1; }
 }
 
-.spinIcon {
-  animation: todoSpin 0.9s linear infinite;
-}
-
-@keyframes todoSpin {
-  to { transform: rotate(360deg); }
-}
-
-@media (max-width: 900px) {
+@media (max-width: 780px) {
   .kanbanBoard {
     grid-template-columns: 1fr;
+    overflow-y: auto;
   }
 
   .gridTwo,

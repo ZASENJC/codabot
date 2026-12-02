@@ -1,114 +1,148 @@
 <template>
   <section class="docEditorView" aria-label="在线文档编辑器">
-    <div v-if="!doc && !loading" class="emptyDocCard">
-      <icon-file-text :size="36" stroke="1.3" aria-hidden="true" />
-      <h3>选择或新建一篇协作文档</h3>
-      <p>支持富文本与 Markdown 双模编辑、Mermaid 流程图预览、软锁防撞与历史版本快照恢复。</p>
-      <button v-if="canWrite" type="button" class="inkBtn" @click="emit('createFirstDoc')">
-        <icon-plus :size="15" aria-hidden="true" />
-        <span>新建第一篇文档</span>
-      </button>
-    </div>
+    <!-- 无选中文档时的统一顶栏 + 空态卡片 -->
+    <template v-if="!doc && !loading">
+      <header class="moduleHeader">
+        <div class="headerStart">
+          <slot name="headerLeading" />
+          <h2 class="moduleTitle">在线文档</h2>
+        </div>
+        <div class="headerEnd">
+          <actionButton v-if="canWrite" variant="ink" size="medium" @click="emit('createFirstDoc')">
+            <icon-plus :size="15" aria-hidden="true" />
+            <span>新建文档</span>
+          </actionButton>
+          <slot name="headerTrailing" />
+        </div>
+      </header>
+
+      <div class="emptyDocCard">
+        <div class="emptyIconBox" aria-hidden="true">
+          <icon-file-text :size="36" stroke="1.25" />
+        </div>
+        <h3>选择或新建一篇协作文档</h3>
+        <p>支持富文本与 Markdown 双模编辑、Mermaid 流程图预览、软锁防撞与历史版本快照恢复。</p>
+        <actionButton v-if="canWrite" variant="ink" size="medium" @click="emit('createFirstDoc')">
+          <icon-plus :size="15" aria-hidden="true" />
+          <span>新建第一篇文档</span>
+        </actionButton>
+      </div>
+    </template>
 
     <template v-else-if="doc">
+      <header class="moduleHeader docHeader">
+        <div class="headerStart docHeaderStart">
+          <slot name="headerLeading" />
+          <div class="docTitleWrap">
+            <input
+              v-if="isEditing"
+              v-model="draftTitle"
+              type="text"
+              class="docTitleInput"
+              aria-label="文档标题"
+              placeholder="无标题文档" />
+            <h2 v-else class="docTitleHeading">{{ doc.title }}</h2>
+            <div class="docMetaRow">
+              <span class="metaChip">v{{ doc.revision }}</span>
+              <span v-if="doc.docType === 'runbook'" class="metaChip accent">运维手册</span>
+              <span v-else-if="doc.docType === 'report'" class="metaChip accent">调研报告</span>
+              <span v-if="doc.publicConfig?.enabled && doc.publicSlug" class="metaChip info">已公开分享</span>
+              <span v-if="isDirty" class="metaChip dirty">未保存</span>
+              <span class="metaText">更新于 {{ formatTime(doc.updatedAt) }} · {{ doc.updatedBy || "本地" }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="headerEnd docActionGroup">
+          <div class="utilityIcons">
+            <button
+              type="button"
+              class="ghostToolBtn"
+              :class="{ active: showOutline }"
+              :aria-pressed="showOutline"
+              aria-label="目录大纲"
+              title="目录大纲"
+              @click="showOutline = !showOutline">
+              <icon-list-tree :size="16" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="ghostToolBtn"
+              aria-label="历史快照"
+              title="历史版本快照"
+              @click="openHistory">
+              <icon-history :size="16" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="ghostToolBtn"
+              aria-label="公开分享"
+              title="公开只读分享"
+              @click="openShare">
+              <icon-share :size="16" aria-hidden="true" />
+            </button>
+            <button
+              v-if="canWrite"
+              type="button"
+              class="ghostToolBtn danger"
+              aria-label="删除文档"
+              title="删除文档"
+              @click="confirmDeleteDoc">
+              <icon-trash :size="16" aria-hidden="true" />
+            </button>
+          </div>
+
+          <template v-if="!isEditing">
+            <actionButton
+              v-if="canWrite"
+              variant="ink"
+              size="medium"
+              :loading="locking"
+              @click="enterEditMode(false)">
+              <icon-edit :size="15" aria-hidden="true" />
+              <span>{{ locking ? "锁定中…" : "编辑" }}</span>
+            </actionButton>
+          </template>
+          <template v-else>
+            <actionButton variant="secondary" size="medium" @click="sourceMode = !sourceMode">
+              <icon-code :size="15" aria-hidden="true" />
+              <span>{{ sourceMode ? "富文本" : "Markdown" }}</span>
+            </actionButton>
+            <actionButton variant="secondary" size="medium" @click="exitEditMode">退出</actionButton>
+            <actionButton
+              variant="ink"
+              size="medium"
+              :loading="saving"
+              :disabled="!draftTitle.trim()"
+              @click="saveCurrent">
+              <icon-device-floppy :size="15" aria-hidden="true" />
+              <span>保存</span>
+            </actionButton>
+          </template>
+
+          <slot name="headerTrailing" />
+        </div>
+      </header>
+
       <!-- 软锁占用提示条 -->
       <div v-if="foreignLock" class="lockNotice" role="status">
         <div class="lockInfo">
-          <icon-lock :size="16" aria-hidden="true" />
+          <icon-lock :size="15" aria-hidden="true" />
           <span>
             <strong>{{ foreignLock.holderName }}</strong> 正在编辑此文档（{{ formatRelative(foreignLock.acquiredAt) }} 活跃）
           </span>
         </div>
         <div class="lockActions">
-          <button type="button" class="secBtn" @click="reloadDoc">
+          <actionButton variant="secondary" size="small" @click="reloadDoc">
             <icon-refresh :size="14" aria-hidden="true" />
             <span>刷新最新</span>
-          </button>
-          <button v-if="canWrite" type="button" class="warnBtn" @click="forceTakeoverLock">
-            强制接管编辑
-          </button>
+          </actionButton>
+          <actionButton v-if="canWrite" variant="danger" size="small" @click="forceTakeoverLock">
+            <icon-lock :size="14" aria-hidden="true" />
+            <span>强制接管</span>
+          </actionButton>
         </div>
       </div>
-
-      <header class="docHeader">
-        <div class="docTitleWrap">
-          <input
-            v-if="isEditing"
-            v-model="draftTitle"
-            type="text"
-            class="docTitleInput"
-            aria-label="文档标题"
-            placeholder="无标题文档" />
-          <h2 v-else class="docTitleHeading">{{ doc.title }}</h2>
-          <div class="docMetaRow">
-            <span class="metaChip">v{{ doc.revision }}</span>
-            <span v-if="doc.docType === 'runbook'" class="metaChip accent">运维手册</span>
-            <span v-else-if="doc.docType === 'report'" class="metaChip accent">调研报告</span>
-            <span v-if="doc.publicConfig?.enabled && doc.publicSlug" class="metaChip info">已公开分享</span>
-            <span v-if="isDirty" class="metaChip dirty">未保存</span>
-            <span class="metaText">更新于 {{ formatTime(doc.updatedAt) }} · {{ doc.updatedBy || "本地" }}</span>
-          </div>
-        </div>
-
-        <div class="docActionGroup">
-          <button
-            type="button"
-            class="secBtn"
-            :class="{ activeBtn: showOutline }"
-            @click="showOutline = !showOutline">
-            <icon-list-tree :size="15" aria-hidden="true" />
-            <span>大纲</span>
-          </button>
-          <button type="button" class="secBtn" @click="openHistory">
-            <icon-history :size="15" aria-hidden="true" />
-            <span>历史快照</span>
-          </button>
-          <button type="button" class="secBtn" @click="openShare">
-            <icon-share :size="15" aria-hidden="true" />
-            <span>分享</span>
-          </button>
-
-          <template v-if="!isEditing">
-            <button
-              v-if="canWrite"
-              type="button"
-              class="inkBtn"
-              :disabled="locking"
-              @click="enterEditMode(false)">
-              <icon-edit :size="15" aria-hidden="true" />
-              <span>{{ locking ? "锁定中…" : "进入编辑" }}</span>
-            </button>
-          </template>
-          <template v-else>
-            <button
-              type="button"
-              class="secBtn"
-              @click="sourceMode = !sourceMode">
-              <icon-code :size="15" aria-hidden="true" />
-              <span>{{ sourceMode ? "富文本" : "Markdown" }}</span>
-            </button>
-            <button
-              type="button"
-              class="inkBtn"
-              :disabled="saving || !draftTitle.trim()"
-              @click="saveCurrent">
-              <icon-device-floppy :size="15" aria-hidden="true" />
-              <span>{{ saving ? "保存中…" : "保存" }}</span>
-            </button>
-            <button type="button" class="secBtn" @click="exitEditMode">退出编辑</button>
-          </template>
-
-          <button
-            v-if="canWrite"
-            type="button"
-            class="dangerIconBtn"
-            aria-label="删除文档"
-            title="删除文档"
-            @click="confirmDeleteDoc">
-            <icon-trash :size="15" aria-hidden="true" />
-          </button>
-        </div>
-      </header>
 
       <!-- 编辑工具栏 -->
       <div v-if="isEditing && !sourceMode" class="editorToolbar" role="toolbar" aria-label="文档格式工具">
@@ -116,35 +150,35 @@
         <button type="button" class="toolBtn" title="二级标题" @mousedown.prevent @click="runCmd('h2')">H2</button>
         <button type="button" class="toolBtn" title="三级标题" @mousedown.prevent @click="runCmd('h3')">H3</button>
         <span class="toolSep" aria-hidden="true" />
-        <button type="button" class="toolBtn" title="加粗" @mousedown.prevent @click="runCmd('bold')"><icon-bold :size="14" /></button>
-        <button type="button" class="toolBtn" title="斜体" @mousedown.prevent @click="runCmd('italic')"><icon-italic :size="14" /></button>
-        <button type="button" class="toolBtn" title="高亮" @mousedown.prevent @click="runCmd('highlight')"><icon-highlight :size="14" /></button>
+        <button type="button" class="toolBtn" title="加粗" @mousedown.prevent @click="runCmd('bold')"><icon-bold :size="15" /></button>
+        <button type="button" class="toolBtn" title="斜体" @mousedown.prevent @click="runCmd('italic')"><icon-italic :size="15" /></button>
+        <button type="button" class="toolBtn" title="高亮" @mousedown.prevent @click="runCmd('highlight')"><icon-highlight :size="15" /></button>
         <span class="toolSep" aria-hidden="true" />
-        <button type="button" class="toolBtn" title="无序列表" @mousedown.prevent @click="runCmd('bullet')"><icon-list :size="14" /></button>
-        <button type="button" class="toolBtn" title="有序列表" @mousedown.prevent @click="runCmd('ordered')"><icon-list-numbers :size="14" /></button>
-        <button type="button" class="toolBtn" title="任务列表" @mousedown.prevent @click="runCmd('task')"><icon-checkbox :size="14" /></button>
-        <button type="button" class="toolBtn" title="引用块" @mousedown.prevent @click="runCmd('quote')"><icon-quote :size="14" /></button>
-        <button type="button" class="toolBtn" title="代码块" @mousedown.prevent @click="runCmd('code')"><icon-code :size="14" /></button>
-        <button type="button" class="toolBtn" title="插入表格" @mousedown.prevent @click="runCmd('table')"><icon-table :size="14" /></button>
+        <button type="button" class="toolBtn" title="无序列表" @mousedown.prevent @click="runCmd('bullet')"><icon-list :size="15" /></button>
+        <button type="button" class="toolBtn" title="有序列表" @mousedown.prevent @click="runCmd('ordered')"><icon-list-numbers :size="15" /></button>
+        <button type="button" class="toolBtn" title="任务列表" @mousedown.prevent @click="runCmd('task')"><icon-checkbox :size="15" /></button>
+        <button type="button" class="toolBtn" title="引用块" @mousedown.prevent @click="runCmd('quote')"><icon-quote :size="15" /></button>
+        <button type="button" class="toolBtn" title="代码块" @mousedown.prevent @click="runCmd('code')"><icon-code :size="15" /></button>
+        <button type="button" class="toolBtn" title="插入表格" @mousedown.prevent @click="runCmd('table')"><icon-table :size="15" /></button>
         <span class="toolSep" aria-hidden="true" />
         <button type="button" class="toolChipBtn" @mousedown.prevent @click="insertMermaidTemplate('flowchart')">
           <icon-git-fork :size="14" aria-hidden="true" />
-          <span>Mermaid 图</span>
+          <span>Mermaid</span>
         </button>
         <button type="button" class="toolChipBtn" @mousedown.prevent @click="triggerImageUpload">
           <icon-photo-plus :size="14" aria-hidden="true" />
-          <span>插入图片</span>
+          <span>图片</span>
         </button>
         <button type="button" class="toolChipBtn" @mousedown.prevent @click="todoPickerVisible = true">
           <icon-link :size="14" aria-hidden="true" />
-          <span>引用 @todo</span>
+          <span>@todo</span>
         </button>
-        <button type="button" class="toolChipBtn" @mousedown.prevent @click="slashOpen = !slashOpen">
+        <button type="button" class="toolChipBtn" :class="{ active: slashOpen }" @mousedown.prevent @click="slashOpen = !slashOpen">
           <span>/ 块菜单</span>
         </button>
         <span class="toolSep" aria-hidden="true" />
-        <button type="button" class="toolBtn" title="撤销" @mousedown.prevent @click="runCmd('undo')"><icon-arrow-back-up :size="14" /></button>
-        <button type="button" class="toolBtn" title="重做" @mousedown.prevent @click="runCmd('redo')"><icon-arrow-forward-up :size="14" /></button>
+        <button type="button" class="toolBtn" title="撤销" @mousedown.prevent @click="runCmd('undo')"><icon-arrow-back-up :size="15" /></button>
+        <button type="button" class="toolBtn" title="重做" @mousedown.prevent @click="runCmd('redo')"><icon-arrow-forward-up :size="15" /></button>
       </div>
 
       <!-- 隐藏的图片上传输入 -->
@@ -179,16 +213,20 @@
               spellcheck="false"
               aria-label="编辑 Markdown 源码" />
             <div v-else class="tiptapSurface">
-              <editor-content v-if="editor" :editor="editor" class="tiptapContent" />
+              <div class="readingMeasure">
+                <editor-content v-if="editor" :editor="editor" class="tiptapContent" />
+              </div>
             </div>
           </template>
 
-          <!-- 只读阅读态：支持点击 @todo 链接与内联 Mermaid SVG -->
+          <!-- 只读阅读态：居中限宽阅读列 + @todo 链接与内联 Mermaid SVG -->
           <article v-else class="readSurface" @click="onReadArticleClick">
-            <template v-for="(seg, idx) in readSegments" :key="idx">
-              <div v-if="seg.kind === 'html'" class="proseContent" v-html="seg.html" />
-              <mermaidBlock v-else :code="seg.code" />
-            </template>
+            <div class="readingMeasure">
+              <template v-for="(seg, idx) in readSegments" :key="idx">
+                <div v-if="seg.kind === 'html'" class="proseContent" v-html="seg.html" />
+                <mermaidBlock v-else :code="seg.code" />
+              </template>
+            </div>
           </article>
 
           <!-- 编辑态实时 Mermaid 图表预览区 -->
@@ -248,19 +286,19 @@
           </ul>
           <div v-if="selectedRevision" class="revDetail">
             <header class="revDetailHead">
-              <div>
+              <div class="revDetailTitle">
                 <strong>v{{ selectedRevision.revision }} · {{ selectedRevision.title }}</strong>
-                <span class="revTime">（对比当前版本 v{{ doc?.revision }}）</span>
+                <span class="revTime">对比当前 v{{ doc?.revision }}</span>
               </div>
-              <button
+              <actionButton
                 v-if="canWrite"
-                type="button"
-                class="inkBtn"
-                :disabled="restoring"
+                variant="ink"
+                size="small"
+                :loading="restoring"
                 @click="restoreSelectedRevision">
-                <icon-restore :size="15" aria-hidden="true" />
-                <span>{{ restoring ? "恢复中…" : "恢复为此版本" }}</span>
-              </button>
+                <icon-restore :size="14" aria-hidden="true" />
+                <span>恢复为此版本</span>
+              </actionButton>
             </header>
             <div class="revDiffLines">
               <div
@@ -280,7 +318,7 @@
     <!-- 公开分享设置弹窗 -->
     <collabModal v-model="shareVisible" title="公开只读分享设置" width="480px">
       <div v-if="workspaceMode !== 'online'" class="shareOfflineCard">
-        <icon-cloud-off :size="24" aria-hidden="true" />
+        <icon-cloud-off :size="20" aria-hidden="true" />
         <p>当前为离线本地协作空间。连接或部署在线 Cloudflare Worker 后，可为单篇文档开启公网只读链接 <code>/p/&lt;slug&gt;</code>、设置访问密码与有效期。</p>
       </div>
       <form v-else class="shareForm" @submit.prevent="saveShareConfig">
@@ -300,10 +338,10 @@
         </div>
         <div v-if="shareUrl" class="shareUrlBox">
           <span class="shareUrlText">{{ shareUrl }}</span>
-          <button type="button" class="secBtn" @click="copyShareUrl">
+          <actionButton variant="secondary" size="small" @click="copyShareUrl">
             <icon-copy :size="14" aria-hidden="true" />
             <span>复制</span>
-          </button>
+          </actionButton>
         </div>
         <div class="fieldGroup">
           <label class="fieldLabel" for="sharePass">访问密码（留空则保持当前设置）</label>
@@ -333,10 +371,10 @@
           <span>禁止搜索引擎收录（noindex）</span>
         </label>
         <div class="modalFooterRow">
-          <button type="button" class="secBtn" @click="shareVisible = false">取消</button>
-          <button v-if="canWrite" type="submit" class="inkBtn" :disabled="shareSaving">
-            <span>{{ shareSaving ? "保存中…" : "保存分享配置" }}</span>
-          </button>
+          <actionButton variant="secondary" size="medium" @click="shareVisible = false">取消</actionButton>
+          <actionButton v-if="canWrite" nativeType="submit" variant="ink" size="medium" :loading="shareSaving">
+            保存分享配置
+          </actionButton>
         </div>
       </form>
     </collabModal>
@@ -453,7 +491,7 @@ const emit = defineEmits<{
   dirtyChange: [dirty: boolean];
 }>();
 
-const { confirmDialog, toast, writeClipboardText } = useHost();
+const { confirmDialog, toast, writeClipboardText, components: { actionButton } } = useHost();
 
 const doc = ref<WorkspaceDocument | null>(null);
 const loading = ref(false);
@@ -1109,7 +1147,53 @@ defineExpose({
   flex-direction: column;
   gap: var(--uiSpace12);
   height: 100%;
+  min-width: 0;
   min-height: 0;
+}
+
+.moduleHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+  min-height: 36px;
+  padding-bottom: var(--uiSpace4);
+  flex-shrink: 0;
+}
+
+.docHeader {
+  align-items: flex-start;
+}
+
+.headerStart {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  min-width: 0;
+}
+
+.docHeaderStart {
+  flex: 1 1 280px;
+  align-items: flex-start;
+}
+
+.headerEnd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+  flex-shrink: 0;
+}
+
+.moduleTitle {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontDisplayFamily);
+  font-size: var(--uiFontHeading);
+  font-weight: 600;
+  line-height: var(--uiLineHeading);
+  letter-spacing: -0.018em;
 }
 
 .emptyDocCard {
@@ -1119,23 +1203,38 @@ defineExpose({
   justify-content: center;
   gap: var(--uiSpace12);
   flex: 1 1 auto;
-  padding: var(--uiSpace40);
+  padding: var(--uiSpace40) var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
+  background: var(--uiBgSurface);
   color: var(--uiTextSecondary);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim);
   text-align: center;
+
+  .emptyIconBox {
+    display: grid;
+    place-items: center;
+    width: 60px;
+    height: 60px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+  }
 
   h3 {
     margin: 0;
     color: var(--uiTextPrimary);
     font-size: var(--uiFontTitle);
+    font-weight: 600;
+    line-height: var(--uiLineTitle);
+    letter-spacing: -0.012em;
   }
 
   p {
     max-width: 440px;
     margin: 0;
     font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    text-wrap: pretty;
   }
 }
 
@@ -1145,16 +1244,22 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace8);
-  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  padding: var(--uiSpace10) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiWarningTint);
   color: var(--uiWarningText);
   font-size: var(--uiFontLabel);
+  flex-shrink: 0;
 
   .lockInfo {
     display: flex;
     align-items: center;
     gap: var(--uiSpace8);
+
+    svg {
+      flex-shrink: 0;
+      color: var(--uiWarningIcon);
+    }
   }
 
   .lockActions {
@@ -1163,48 +1268,50 @@ defineExpose({
   }
 }
 
-.docHeader {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--uiSpace12);
-}
-
 .docTitleWrap {
   display: flex;
-  flex: 1 1 320px;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--uiSpace6);
+  gap: var(--uiSpace4);
   min-width: 0;
 }
 
 .docTitleHeading {
   margin: 0;
   color: var(--uiTextPrimary);
+  font-family: var(--uiFontDisplayFamily);
   font-size: var(--uiFontHeading);
   font-weight: 600;
   line-height: var(--uiLineHeading);
   letter-spacing: -0.018em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .docTitleInput {
   box-sizing: border-box;
   width: 100%;
-  height: 36px;
+  height: 32px;
   padding: 0 var(--uiSpace12);
   border: 0;
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   caret-color: var(--uiBrand);
+  font: inherit;
   font-size: var(--uiFontTitle);
   font-weight: 600;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover:not(:focus) {
+    background: var(--uiFillStrong);
+  }
 
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 }
 
@@ -1212,9 +1319,10 @@ defineExpose({
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace6);
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
+  font-variant-numeric: tabular-nums;
 }
 
 .metaChip {
@@ -1245,53 +1353,13 @@ defineExpose({
   }
 }
 
-.docActionGroup {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--uiSpace6);
-}
-
-.inkBtn,
-.secBtn,
-.warnBtn {
+.utilityIcons {
   display: inline-flex;
   align-items: center;
-  gap: var(--uiSpace6);
-  height: 32px;
-  padding: 0 var(--uiSpace12);
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
+  gap: var(--uiSpace2);
 }
 
-.inkBtn {
-  background: var(--uiInkFill, var(--uiTextPrimary));
-  color: var(--uiTextOnInk, var(--uiBgCanvas));
-}
-
-.secBtn {
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
-
-  &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &.activeBtn { background: var(--uiFillStrong); }
-}
-
-.warnBtn {
-  background: var(--uiBgElevated);
-  color: var(--uiWarningText);
-}
-
-.dangerIconBtn {
+.ghostToolBtn {
   display: grid;
   place-items: center;
   width: 32px;
@@ -1299,20 +1367,50 @@ defineExpose({
   padding: 0;
   border: 0;
   border-radius: var(--uiRadiusFull);
-  background: var(--uiDangerTint);
-  color: var(--uiDangerText);
+  background: transparent;
+  color: var(--uiTextSecondary);
   cursor: pointer;
+  transition:
+    background-color var(--uiDurationFast) var(--uiEaseStandard),
+    color var(--uiDurationFast) var(--uiEaseStandard),
+    transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &.active {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &.danger:hover {
+    background: var(--uiDangerTint);
+    color: var(--uiDangerIcon);
+  }
+
+  &:active {
+    transform: scale(0.95);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+    color: var(--uiTextPrimary);
+  }
 }
 
 .editorToolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--uiSpace4);
-  padding: var(--uiSpace6) var(--uiSpace8);
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace4) var(--uiSpace6);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  flex-shrink: 0;
 }
 
 .toolBtn,
@@ -1328,11 +1426,19 @@ defineExpose({
   color: var(--uiTextSecondary);
   font: inherit;
   font-size: var(--uiFontLabel);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &:hover {
+  &:hover,
+  &.active {
     background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
     color: var(--uiTextPrimary);
   }
 }
@@ -1340,6 +1446,7 @@ defineExpose({
 .toolBtn {
   min-width: 28px;
   padding: 0 var(--uiSpace6);
+  font-weight: 600;
 }
 
 .toolChipBtn {
@@ -1349,7 +1456,7 @@ defineExpose({
 .toolSep {
   width: 1px;
   height: 16px;
-  margin: 0 var(--uiSpace2);
+  margin: 0 var(--uiSpace4);
   background: var(--uiBorderSubtle);
 }
 
@@ -1362,10 +1469,11 @@ defineExpose({
   grid-template-columns: 1fr;
   gap: var(--uiSpace12);
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
 
   &.withOutline {
-    grid-template-columns: minmax(0, 1fr) 220px;
+    grid-template-columns: minmax(0, 1fr) 224px;
   }
 }
 
@@ -1385,8 +1493,8 @@ defineExpose({
   gap: var(--uiSpace2);
   padding: var(--uiSpace6);
   border-radius: var(--uiRadiusLg);
-  background: var(--uiGlassMenu, var(--uiBgElevated));
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowMenu);
+  background: var(--uiGlassMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
 }
 
 .slashItem {
@@ -1404,7 +1512,9 @@ defineExpose({
   font-size: var(--uiFontBodySm);
   cursor: pointer;
 
-  &:hover {
+  &:hover,
+  &:focus-visible {
+    outline: none;
     background: var(--uiFillDefault);
   }
 
@@ -1420,14 +1530,20 @@ defineExpose({
 .markdownSourceArea {
   flex: 1 1 auto;
   min-height: 320px;
-  padding: var(--uiSpace20);
+  padding: var(--uiSpace24) var(--uiSpace24);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  box-sizing: border-box;
+}
+
+.readingMeasure {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
 }
 
 .markdownSourceArea {
-  box-sizing: border-box;
   width: 100%;
   border: 0;
   color: var(--uiTextPrimary);
@@ -1447,25 +1563,28 @@ defineExpose({
     min-height: 280px;
     outline: none;
     color: var(--uiTextPrimary);
-    font-size: var(--uiFontBody);
-    line-height: var(--uiLineBody);
+    font-size: var(--uiFontProse);
+    line-height: var(--uiLineProse);
+    text-wrap: pretty;
   }
 
-  :deep(h1), :deep(h2), :deep(h3) { margin: 1.1em 0 0.5em; font-weight: 600; }
-  :deep(p) { margin: 0.55em 0; }
+  :deep(h1), :deep(h2), :deep(h3) { margin: 1.15em 0 0.5em; font-weight: 600; letter-spacing: -0.012em; text-wrap: balance; }
+  :deep(p) { margin: 0.6em 0; }
   :deep(ul[data-type="taskList"]) { list-style: none; padding-left: 4px; }
   :deep(li[data-type="taskItem"]) { display: flex; align-items: flex-start; gap: 8px; }
   :deep(pre) {
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusSm);
-    background: var(--uiTerminalBg, var(--uiFillSubtle));
+    background: var(--uiTerminalBg);
     font-family: var(--uiFontMono);
+    font-size: var(--uiFontMonoSize);
+    line-height: var(--uiLineMono);
     overflow-x: auto;
   }
-  :deep(table) { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  :deep(table) { width: 100%; border-collapse: collapse; margin: var(--uiSpace12) 0; display: block; overflow-x: auto; }
   :deep(th), :deep(td) {
-    padding: 6px 10px;
-    border: 1px solid var(--uiBorderDefault);
+    padding: var(--uiSpace6) var(--uiSpace10);
+    border: 1px solid var(--uiBorderSubtle);
     text-align: left;
   }
   :deep(img) { max-width: 100%; border-radius: var(--uiRadiusSm); }
@@ -1474,26 +1593,35 @@ defineExpose({
 .readSurface {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
+
+  .readingMeasure {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+  }
 }
 
 .proseContent {
   color: var(--uiTextPrimary);
-  font-size: var(--uiFontBody);
-  line-height: var(--uiLineBody);
+  font-size: var(--uiFontProse);
+  line-height: var(--uiLineProse);
+  text-wrap: pretty;
 
-  :deep(h1), :deep(h2), :deep(h3) { margin: 1.1em 0 0.5em; font-weight: 600; }
-  :deep(p) { margin: 0.55em 0; }
+  :deep(h1), :deep(h2), :deep(h3) { margin: 1.15em 0 0.5em; font-weight: 600; letter-spacing: -0.012em; text-wrap: balance; }
+  :deep(h1:first-child), :deep(h2:first-child), :deep(p:first-child) { margin-top: 0; }
+  :deep(p) { margin: 0.6em 0; }
   :deep(a) { color: var(--uiBrandText); text-decoration: none; &:hover { text-decoration: underline; } }
   :deep(pre) {
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusSm);
-    background: var(--uiTerminalBg, var(--uiFillSubtle));
+    background: var(--uiTerminalBg);
     font-family: var(--uiFontMono);
+    font-size: var(--uiFontMonoSize);
+    line-height: var(--uiLineMono);
     overflow-x: auto;
   }
-  :deep(table) { width: 100%; border-collapse: collapse; margin: 12px 0; }
-  :deep(th), :deep(td) { padding: 6px 10px; border: 1px solid var(--uiBorderDefault); }
+  :deep(table) { width: 100%; border-collapse: collapse; margin: var(--uiSpace12) 0; display: block; overflow-x: auto; }
+  :deep(th), :deep(td) { padding: var(--uiSpace6) var(--uiSpace10); border: 1px solid var(--uiBorderSubtle); }
   :deep(img) { max-width: 100%; border-radius: var(--uiRadiusSm); }
 }
 
@@ -1513,15 +1641,16 @@ defineExpose({
 .outlineRail {
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   overflow-y: auto;
 }
 
 .outlineTitle {
   margin: 0 0 var(--uiSpace8);
-  color: var(--uiTextSecondary);
-  font-size: var(--uiFontLabel);
+  padding: 0 var(--uiSpace8);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
   font-weight: 600;
 }
 
@@ -1535,11 +1664,12 @@ defineExpose({
 }
 
 .outlineItem {
-  padding: var(--uiSpace4) var(--uiSpace8);
-  border-radius: var(--uiRadiusSm);
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border-radius: var(--uiRadiusMd);
   color: var(--uiTextSecondary);
   font-size: var(--uiFontLabel);
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover {
     background: var(--uiFillSubtle);
@@ -1549,15 +1679,16 @@ defineExpose({
 
 .outlineEmpty {
   margin: 0;
+  padding: 0 var(--uiSpace8);
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
 }
 
 .historyGrid {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 232px minmax(0, 1fr);
   gap: var(--uiSpace12);
-  min-height: 340px;
+  min-height: 360px;
 }
 
 .revList {
@@ -1565,27 +1696,31 @@ defineExpose({
   flex-direction: column;
   gap: var(--uiSpace2);
   margin: 0;
-  padding: 0;
+  padding: var(--uiSpace6);
   list-style: none;
   max-height: 440px;
   overflow-y: auto;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
 }
 
 .revItem {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
-  padding: var(--uiSpace8) var(--uiSpace10, 10px);
+  padding: var(--uiSpace8) var(--uiSpace10);
   border-radius: var(--uiRadiusMd);
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &:hover { background: var(--uiFillSubtle); }
+  &:hover:not(.active) { background: var(--uiFillSubtle); }
   &.active { background: var(--uiFillDefault); }
 
   .revTop {
     display: flex;
     justify-content: space-between;
     font-size: var(--uiFontLabel);
+    font-variant-numeric: tabular-nums;
   }
 
   .revSub,
@@ -1601,45 +1736,56 @@ defineExpose({
 .revDetail {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace10);
   min-width: 0;
 }
 
 .revDetailHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace8);
 
+  .revDetailTitle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--uiSpace8);
+  }
+
   .revTime {
     color: var(--uiTextTertiary);
-    font-size: var(--uiFontLabel);
+    font-size: var(--uiFontCaption);
+    font-variant-numeric: tabular-nums;
   }
 }
 
 .revDiffLines {
   max-height: 380px;
   overflow: auto;
+  padding: var(--uiSpace6) 0;
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
   font-family: var(--uiFontMono);
-  font-size: var(--uiFontCaption);
-  line-height: 1.55;
+  font-size: var(--uiFontMonoSize);
+  font-variant-numeric: tabular-nums slashed-zero;
+  line-height: var(--uiLineMono);
 }
 
 .diffRow {
   display: grid;
   grid-template-columns: 18px 1fr;
-  padding: 1px var(--uiSpace8);
+  padding: 1px var(--uiSpace10);
 
   &.add {
-    background: var(--uiDiffAddTint, var(--uiSuccessTint));
-    color: var(--uiDiffAddText, var(--uiSuccessText));
+    background: var(--uiDiffAddTint);
+    color: var(--uiDiffAddText);
   }
 
   &.del {
-    background: var(--uiDiffDelTint, var(--uiDangerTint));
-    color: var(--uiDiffDelText, var(--uiDangerText));
+    background: var(--uiDiffDelTint);
+    color: var(--uiDiffDelText);
   }
 }
 
@@ -1658,6 +1804,12 @@ defineExpose({
   background: var(--uiInfoTint);
   color: var(--uiInfoText);
   font-size: var(--uiFontBodySm);
+  line-height: var(--uiLineBodySm);
+
+  svg {
+    flex-shrink: 0;
+    color: var(--uiInfoIcon);
+  }
 
   p { margin: 0; }
 }
@@ -1687,20 +1839,31 @@ defineExpose({
 .fieldLabel {
   color: var(--uiTextSecondary);
   font-size: var(--uiFontLabel);
+  font-weight: 500;
 }
 
 .textInput {
   box-sizing: border-box;
   width: 100%;
-  height: 34px;
+  height: 32px;
   padding: 0 var(--uiSpace12);
   border: 0;
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
   font: inherit;
+  font-size: var(--uiFontBodySm);
 
   &.mono { font-family: var(--uiFontMono); font-size: var(--uiFontLabel); }
+
+  &:hover:not(:focus, :disabled) { background: var(--uiFillStrong); }
+  &:focus {
+    outline: none;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
 .shareUrlBox {
@@ -1708,7 +1871,7 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace8);
-  padding: var(--uiSpace8) var(--uiSpace12);
+  padding: var(--uiSpace6) var(--uiSpace10);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
 
@@ -1725,12 +1888,13 @@ defineExpose({
   display: flex;
   justify-content: flex-end;
   gap: var(--uiSpace8);
+  margin-top: var(--uiSpace4);
 }
 
 .todoPickerList {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace4);
+  gap: var(--uiSpace2);
   max-height: 340px;
   overflow-y: auto;
 }
@@ -1743,14 +1907,18 @@ defineExpose({
   padding: var(--uiSpace8) var(--uiSpace12);
   border: 0;
   border-radius: var(--uiRadiusMd);
-  background: var(--uiFillSubtle);
+  background: transparent;
   color: var(--uiTextPrimary);
   font: inherit;
   font-size: var(--uiFontBodySm);
   text-align: left;
   cursor: pointer;
 
-  &:hover { background: var(--uiFillDefault); }
+  &:hover,
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFillDefault);
+  }
 
   .pickerMeta {
     color: var(--uiTextTertiary);

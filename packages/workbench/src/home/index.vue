@@ -61,29 +61,26 @@
         <header class="collabTopBar">
           <div class="collabHeading">
             <h2 class="collabTitle">Workspace 协作空间</h2>
-            <p class="collabSubtitle">支持离线本地协作目录与自建 Cloudflare Worker，覆盖 TODO 便签、在线文档、运维知识库与外部调研。</p>
+            <p class="collabSubtitle">既可零配置存在自己电脑，也可免费一键部署到你的 Cloudflare 账号实现多人共享、运维知识库与在线问卷。</p>
           </div>
           <div class="collabActions">
-            <button
-              type="button"
-              class="refreshChip"
+            <actionButton
+              variant="secondary"
+              size="medium"
+              iconOnly
               :disabled="collabLoading"
               aria-label="刷新协作空间列表"
+              title="刷新列表"
               @click="refreshCollabList">
-              <icon-refresh :size="15" :class="{ spin: collabLoading }" aria-hidden="true" />
-              <span>刷新</span>
-            </button>
+              <icon-refresh :size="16" :class="{ spin: collabLoading }" aria-hidden="true" />
+            </actionButton>
             <actionButton variant="secondary" size="medium" @click="openSetup('local')">
-              <icon-folder-plus :size="16" aria-hidden="true" />
-              <span>新建 / 打开本地</span>
+              <icon-plus :size="16" aria-hidden="true" />
+              <span>新建 / 接入</span>
             </actionButton>
-            <actionButton variant="secondary" size="medium" @click="openSetup('connect')">
-              <icon-link :size="16" aria-hidden="true" />
-              <span>连接 / 邀请码</span>
-            </actionButton>
-            <actionButton variant="primary" size="medium" :loading="aiGuideBusy" @click="triggerQuickAiGuide">
+            <actionButton variant="brand" size="medium" :loading="aiGuideBusy" @click="triggerQuickAiGuide">
               <icon-sparkles :size="16" aria-hidden="true" />
-              <span>AI 引导部署</span>
+              <span>AI 向导建云空间</span>
             </actionButton>
           </div>
         </header>
@@ -100,27 +97,29 @@
 
         <div v-else-if="!collabWorkspaces.length" class="collabEmptyCard">
           <div class="emptyIconBox" aria-hidden="true">
-            <icon-users-group :size="36" stroke="1.35" />
+            <icon-users-group :size="36" stroke="1.25" />
           </div>
-          <h3 class="emptyTitle">尚未接入团队协作空间</h3>
-          <p class="emptyText">你可以先创建离线本地空间记录文档与 TODO，或由 AI 引导一键部署属于自己团队的 Cloudflare Worker。</p>
+          <h3 class="emptyTitle">还没有协作空间，选一种方式马上开始</h3>
+          <p class="emptyText">自己电脑记笔记与待办选「本机空间」（无需注册账号）；需要多人共享或对外发问卷，让 AI 向导一步步带你免费建云空间即可。</p>
           <div class="emptyButtons">
-            <button type="button" class="inkAction" @click="openSetup('local')">
+            <actionButton variant="secondary" size="medium" @click="openSetup('local')">
               <icon-folder-plus :size="16" aria-hidden="true" />
-              <span>新建离线本地空间</span>
-            </button>
-            <button type="button" class="brandAction" :disabled="aiGuideBusy" @click="triggerQuickAiGuide">
+              <span>新建本机空间（零配置）</span>
+            </actionButton>
+            <actionButton variant="brand" size="medium" :loading="aiGuideBusy" @click="triggerQuickAiGuide">
               <icon-rocket :size="16" aria-hidden="true" />
-              <span>AI 引导部署 Cloudflare Worker</span>
-            </button>
-            <button type="button" class="secAction" @click="openSetup('connect')">
-              <icon-link :size="16" aria-hidden="true" />
-              <span>连接已有 Worker / 粘贴邀请码</span>
-            </button>
-            <button type="button" class="secAction" @click="openSetup('cfManual')">
-              <icon-cloud-plus :size="16" aria-hidden="true" />
-              <span>手工一键部署</span>
-            </button>
+              <span>AI 向导建免费云空间</span>
+            </actionButton>
+          </div>
+          <div class="emptySecondaryRow">
+            <actionButton variant="ghost" size="small" @click="openSetup('cfManual')">
+              <icon-cloud-plus :size="14" aria-hidden="true" />
+              <span>表单向导直接建云空间</span>
+            </actionButton>
+            <actionButton variant="ghost" size="small" @click="openSetup('connect')">
+              <icon-link :size="14" aria-hidden="true" />
+              <span>输入邀请码加入团队空间</span>
+            </actionButton>
           </div>
         </div>
 
@@ -129,7 +128,11 @@
             v-for="ws in collabWorkspaces"
             :key="ws.workspaceId"
             class="wsCard"
-            @click="enterCollabWorkspace(ws.workspaceId)">
+            tabindex="0"
+            role="button"
+            :aria-label="`进入协作空间 ${ws.name}`"
+            @click="enterCollabWorkspace(ws.workspaceId)"
+            @keydown.enter.prevent="enterCollabWorkspace(ws.workspaceId)">
             <div class="wsCardTop">
               <div class="wsBadges">
                 <span class="wsBadge" :class="ws.mode === 'online' ? 'online' : 'local'">
@@ -150,14 +153,21 @@
               </button>
             </div>
 
-            <h3 class="wsName">{{ ws.name }}</h3>
-            <p class="wsPath">{{ ws.mode === "online" ? (ws.workerOrigin || "在线 Worker") : (ws.localDirectory || ws.workspaceId) }}</p>
+            <div class="wsIdentity">
+              <h3 class="wsName">{{ ws.name }}</h3>
+              <p class="wsPath">{{ ws.mode === "online" ? (ws.workerOrigin || "在线 Worker") : (ws.localDirectory || ws.workspaceId) }}</p>
+            </div>
 
             <div class="wsStats">
               <span>文档 {{ ws.docCount ?? 0 }}</span>
+              <span class="statSep" aria-hidden="true">·</span>
               <span>待办 {{ ws.todoOpenCount ?? 0 }}</span>
+              <span class="statSep" aria-hidden="true">·</span>
               <span>调研 {{ ws.surveyCount ?? 0 }}</span>
-              <span v-if="ws.mode === 'online'">{{ ws.r2Enabled ? "R2 已启用" : "纯文本模式" }}</span>
+              <template v-if="ws.mode === 'online'">
+                <span class="statSep" aria-hidden="true">·</span>
+                <span>{{ ws.r2Enabled ? "R2 已启用" : "纯文本" }}</span>
+              </template>
             </div>
           </article>
         </div>
@@ -205,6 +215,7 @@ import {
   IconLibraryPhoto,
   IconLink,
   IconLoader2,
+  IconPlus,
   IconRefresh,
   IconRocket,
   IconSparkles,
@@ -536,7 +547,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiGlassRim, 0 0 0 0 transparent), var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 
@@ -653,21 +664,25 @@ async function createProject(name?: string) {
     width: 100%;
     height: 100%;
     overflow-y: auto;
-    padding: calc(var(--uiSpace64) + var(--uiSpace16) + var(--windowInsetTop)) clamp(16px, 5vw, 72px) calc(var(--uiSpace64) + var(--uiSpace32));
+    padding:
+      calc(var(--uiSpace64) + var(--uiSpace16) + var(--windowInsetTop))
+      clamp(20px, 5vw, 64px)
+      calc(var(--uiSpace64) + var(--uiSpace32))
+      max(clamp(20px, 5vw, 64px), var(--modeSwitchRailOffset, 0px));
   }
 
   .collabContainer {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace16);
-    max-width: 1140px;
+    max-width: 1120px;
     margin: 0 auto;
   }
 
   .collabTopBar {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
     gap: var(--uiSpace16);
   }
@@ -676,15 +691,18 @@ async function createProject(name?: string) {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace4);
+    min-width: 0;
   }
 
   .collabTitle {
     margin: 0;
     color: var(--uiTextPrimary);
+    font-family: var(--uiFontDisplayFamily);
     font-size: var(--uiFontHeading);
     font-weight: 600;
     line-height: var(--uiLineHeading);
     letter-spacing: -0.018em;
+    text-wrap: balance;
   }
 
   .collabSubtitle {
@@ -692,6 +710,7 @@ async function createProject(name?: string) {
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
     line-height: var(--uiLineBodySm);
+    text-wrap: pretty;
   }
 
   .collabActions {
@@ -699,31 +718,7 @@ async function createProject(name?: string) {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--uiSpace8);
-  }
-
-  .refreshChip {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--uiSpace6);
-    height: 32px;
-    padding: 0 var(--uiSpace12);
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillSubtle);
-    color: var(--uiTextSecondary);
-    font: inherit;
-    font-size: var(--uiFontLabel);
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillDefault);
-      color: var(--uiTextPrimary);
-    }
-
-    &:focus-visible {
-      outline: none;
-      background: var(--uiBrandTintStrong);
-    }
+    flex-shrink: 0;
   }
 
   .collabErrorBar {
@@ -735,6 +730,11 @@ async function createProject(name?: string) {
     background: var(--uiDangerTint);
     color: var(--uiDangerText);
     font-size: var(--uiFontBodySm);
+
+    svg {
+      flex-shrink: 0;
+      color: var(--uiDangerIcon);
+    }
   }
 
   .collabEmptyCard {
@@ -742,18 +742,21 @@ async function createProject(name?: string) {
     flex-direction: column;
     align-items: center;
     gap: var(--uiSpace12);
+    width: min(640px, 100%);
+    margin: var(--uiSpace24) auto 0;
     padding: var(--uiSpace40) var(--uiSpace24);
+    box-sizing: border-box;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     text-align: center;
   }
 
   .emptyIconBox {
     display: grid;
     place-items: center;
-    width: 64px;
-    height: 64px;
+    width: 60px;
+    height: 60px;
     border-radius: var(--uiRadiusFull);
     background: var(--uiFillSubtle);
     color: var(--uiBrand);
@@ -768,14 +771,18 @@ async function createProject(name?: string) {
     color: var(--uiTextPrimary);
     font-size: var(--uiFontTitle);
     font-weight: 600;
+    line-height: var(--uiLineTitle);
+    letter-spacing: -0.012em;
+    text-wrap: balance;
   }
 
   .emptyText {
-    max-width: 520px;
+    max-width: 460px;
     margin: 0;
     color: var(--uiTextSecondary);
     font-size: var(--uiFontBodySm);
     line-height: var(--uiLineBodySm);
+    text-wrap: pretty;
   }
 
   .emptyButtons {
@@ -786,79 +793,74 @@ async function createProject(name?: string) {
     margin-top: var(--uiSpace8);
   }
 
-  .inkAction,
-  .brandAction,
-  .secAction {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--uiSpace6);
-    height: 36px;
-    padding: 0 var(--uiSpace16);
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    font: inherit;
-    font-size: var(--uiFontBodySm);
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
-
-    &:active:not(:disabled) {
-      transform: scale(0.97);
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-  }
-
-  .inkAction {
-    background: var(--uiInkFill, var(--uiTextPrimary));
-    color: var(--uiTextOnInk, var(--uiBgCanvas));
-
-    &:hover:not(:disabled) { background: var(--uiInkFillHover, var(--uiTextPrimary)); }
-  }
-
-  .brandAction {
-    background: var(--uiBrandFill);
-    color: var(--uiTextOnBrand);
-    box-shadow: var(--uiBrandRim, 0 0 0 0 transparent);
-
-    &:hover:not(:disabled) { background: var(--uiBrandFillHover); }
-  }
-
-  .secAction {
-    background: var(--uiFillDefault);
-    color: var(--uiTextPrimary);
-
-    &:hover:not(:disabled) { background: var(--uiFillStrong); }
+  .emptySecondaryRow {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--uiSpace4);
   }
 
   .collabGrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
     gap: var(--uiSpace16);
   }
 
   .wsCard {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
     padding: var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     cursor: pointer;
-    transition: transform var(--uiDurationBase) var(--uiEaseOutExpo), background-color var(--uiDurationFast) var(--uiEaseStandard);
+    transition:
+      transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
+      background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
-      transform: translateY(-4px);
+      transform: translateY(-6px);
+
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 100% 0 -6px;
+      }
+
+      .wsRemoveBtn { opacity: 1; }
+    }
+
+    &:active {
+      transform: scale(0.985);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+
+      .wsRemoveBtn { opacity: 1; }
+    }
+
+    &:focus-within .wsRemoveBtn {
+      opacity: 1;
+    }
+
+    @media (hover: none), (any-pointer: coarse) {
+      &:hover { transform: none; }
+      .wsRemoveBtn { opacity: 1; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+      &:hover, &:active { transform: none; }
     }
   }
 
   .wsCardTop {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--uiSpace8);
   }
@@ -866,7 +868,9 @@ async function createProject(name?: string) {
   .wsBadges {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--uiSpace6);
+    min-width: 0;
   }
 
   .wsBadge,
@@ -882,6 +886,7 @@ async function createProject(name?: string) {
     font-size: var(--uiFontCaption);
     font-weight: 500;
     line-height: 22px;
+    white-space: nowrap;
   }
 
   .wsBadge {
@@ -923,17 +928,30 @@ async function createProject(name?: string) {
     border-radius: var(--uiRadiusFull);
     background: transparent;
     color: var(--uiTextTertiary);
+    opacity: 0;
     cursor: pointer;
+    transition:
+      opacity var(--uiDurationFast) var(--uiEaseStandard),
+      background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover {
       background: var(--uiDangerTint);
-      color: var(--uiDangerText);
+      color: var(--uiDangerIcon);
     }
 
     &:focus-visible {
       outline: none;
       background: var(--uiBrandTintStrong);
+      color: var(--uiTextPrimary);
     }
+  }
+
+  .wsIdentity {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+    min-width: 0;
   }
 
   .wsName {
@@ -942,6 +960,10 @@ async function createProject(name?: string) {
     font-size: var(--uiFontTitle);
     font-weight: 600;
     line-height: var(--uiLineTitle);
+    letter-spacing: -0.012em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .wsPath {
@@ -950,6 +972,7 @@ async function createProject(name?: string) {
     color: var(--uiTextTertiary);
     font-family: var(--uiFontMono);
     font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -957,10 +980,17 @@ async function createProject(name?: string) {
   .wsStats {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--uiSpace12);
+    align-items: center;
+    gap: var(--uiSpace6);
+    margin-top: auto;
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
     font-variant-numeric: tabular-nums;
+    line-height: var(--uiLineLabel);
+
+    .statSep {
+      color: var(--uiTextDisabled);
+    }
   }
 
   .spin {

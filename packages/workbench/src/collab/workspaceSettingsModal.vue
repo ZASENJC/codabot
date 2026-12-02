@@ -47,23 +47,30 @@
                     <span class="subMeta">{{ m.id }} · {{ m.status === "active" ? "正常" : "已停用" }}</span>
                   </div>
                   <div class="memberControls">
-                    <select
-                      :value="m.role"
-                      class="miniSelect"
-                      :disabled="!canAdmin || workspace.mode !== 'online' || readOnly"
-                      @change="changeMemberRole(m, ($event.target as HTMLSelectElement).value as WorkspaceRole)">
-                      <option value="owner">所有者 (owner)</option>
-                      <option value="admin">管理员 (admin)</option>
-                      <option value="editor">编辑者 (editor)</option>
-                      <option value="viewer">只读 (viewer)</option>
-                    </select>
-                    <button
+                    <dropdownMenu
+                      placement="bottom-end"
+                      menuLabel="调整成员角色"
+                      @command="(cmd: unknown) => onMemberRoleCommand(m, cmd)">
+                      <button
+                        type="button"
+                        class="miniSelectTrigger"
+                        :disabled="!canAdmin || workspace.mode !== 'online' || readOnly">
+                        <span>{{ roleText(m.role) }}</span>
+                        <icon-chevron-down :size="13" aria-hidden="true" />
+                      </button>
+                      <template #dropdown>
+                        <dropdownItem v-for="r in roleOptions" :key="r.value" :command="r.value" :selected="m.role === r.value">
+                          {{ r.label }}
+                        </dropdownItem>
+                      </template>
+                    </dropdownMenu>
+                    <actionButton
                       v-if="canAdmin && workspace.mode === 'online' && !readOnly"
-                      type="button"
-                      class="secBtn"
+                      variant="secondary"
+                      size="small"
                       @click="toggleMemberStatus(m)">
                       {{ m.status === "active" ? "停用" : "恢复" }}
-                    </button>
+                    </actionButton>
                   </div>
                 </li>
               </ul>
@@ -72,17 +79,23 @@
             <section v-if="workspace.mode === 'online'" class="blockCard">
               <h3>生成团队邀请码</h3>
               <form v-if="canAdmin && !readOnly" class="inlineForm" @submit.prevent="generateInvite">
-                <select v-model="inviteForm.role" class="textInput">
-                  <option value="editor">编辑者 (editor)</option>
-                  <option value="viewer">只读成员 (viewer)</option>
-                  <option value="admin">管理员 (admin)</option>
-                </select>
+                <dropdownMenu placement="bottom-start" menuLabel="选择邀请角色" @command="onInviteRoleCommand">
+                  <button type="button" class="miniSelectTrigger">
+                    <span>{{ roleText(inviteForm.role) }}</span>
+                    <icon-chevron-down :size="13" aria-hidden="true" />
+                  </button>
+                  <template #dropdown>
+                    <dropdownItem command="editor" :selected="inviteForm.role === 'editor'">编辑者 (editor)</dropdownItem>
+                    <dropdownItem command="viewer" :selected="inviteForm.role === 'viewer'">只读成员 (viewer)</dropdownItem>
+                    <dropdownItem command="admin" :selected="inviteForm.role === 'admin'">管理员 (admin)</dropdownItem>
+                  </template>
+                </dropdownMenu>
                 <input v-model.number="inviteForm.maxUses" type="number" min="1" class="textInput short" placeholder="可用次数" title="可用次数" />
                 <input v-model.number="inviteForm.expiresHours" type="number" min="1" class="textInput short" placeholder="有效期(小时)" title="有效期(小时)" />
-                <button type="submit" class="inkBtn" :disabled="inviteBusy">
+                <actionButton nativeType="submit" variant="ink" size="medium" :loading="inviteBusy">
                   <icon-plus :size="14" aria-hidden="true" />
                   <span>生成邀请码</span>
-                </button>
+                </actionButton>
               </form>
 
               <div v-if="newInviteCode" class="secretHighlight">
@@ -90,10 +103,10 @@
                   <span>新邀请码（仅展示一次，请立即发给团队成员）：</span>
                   <code>{{ newInviteCode }}</code>
                 </div>
-                <button type="button" class="secBtn" @click="copyText(newInviteCode, '邀请码已复制')">
+                <actionButton variant="secondary" size="small" @click="copyText(newInviteCode, '邀请码已复制')">
                   <icon-copy :size="14" aria-hidden="true" />
                   <span>复制邀请码</span>
-                </button>
+                </actionButton>
               </div>
 
               <ul v-if="invites.length" class="inviteList">
@@ -103,13 +116,14 @@
                     <span class="subMeta"> · 已用 {{ inv.usedCount }}/{{ inv.maxUses ?? "不限" }}</span>
                     <span v-if="inv.revokedAt" class="revokedTag">已吊销</span>
                   </div>
-                  <button
+                  <actionButton
                     v-if="canAdmin && !inv.revokedAt && !readOnly"
-                    type="button"
-                    class="dangerBtn"
+                    variant="danger"
+                    size="small"
                     @click="handleRevokeInvite(inv)">
-                    吊销
-                  </button>
+                    <icon-trash :size="14" aria-hidden="true" />
+                    <span>吊销</span>
+                  </actionButton>
                 </li>
               </ul>
             </section>
@@ -144,10 +158,15 @@
                     </label>
                   </div>
                   <div class="formEnd">
-                    <button type="submit" class="inkBtn" :disabled="tokenBusy || !tokenForm.name.trim() || !tokenForm.scopes.length">
+                    <actionButton
+                      nativeType="submit"
+                      variant="ink"
+                      size="medium"
+                      :loading="tokenBusy"
+                      :disabled="!tokenForm.name.trim() || !tokenForm.scopes.length">
                       <icon-plus :size="14" aria-hidden="true" />
                       <span>创建 Agent Token</span>
-                    </button>
+                    </actionButton>
                   </div>
                 </form>
 
@@ -157,14 +176,14 @@
                     <code>{{ newPlainToken }}</code>
                   </div>
                   <div class="copyRow">
-                    <button type="button" class="secBtn" @click="copyText(newPlainToken, '已复制 Token')">
+                    <actionButton variant="secondary" size="small" @click="copyText(newPlainToken, '已复制 Token')">
                       <icon-copy :size="14" aria-hidden="true" />
                       <span>复制 Token</span>
-                    </button>
-                    <button type="button" class="inkBtn" @click="copyText(mcpSnippet, '已复制 Claude Code / Cursor MCP JSON')">
+                    </actionButton>
+                    <actionButton variant="ink" size="small" @click="copyText(mcpSnippet, '已复制 Claude Code / Cursor MCP JSON')">
                       <icon-copy :size="14" aria-hidden="true" />
-                      <span>一键复制 mcpServers JSON 配置</span>
-                    </button>
+                      <span>复制 mcpServers JSON</span>
+                    </actionButton>
                   </div>
                   <pre class="snippetPre"><code>{{ mcpSnippet }}</code></pre>
                 </div>
@@ -185,13 +204,14 @@
                         <span v-if="tk.revokedAt" class="revokedTag">已吊销</span>
                       </span>
                     </div>
-                    <button
+                    <actionButton
                       v-if="canAdmin && !tk.revokedAt && !readOnly"
-                      type="button"
-                      class="dangerBtn"
+                      variant="danger"
+                      size="small"
                       @click="handleRevokeToken(tk)">
-                      吊销
-                    </button>
+                      <icon-trash :size="14" aria-hidden="true" />
+                      <span>吊销</span>
+                    </actionButton>
                   </li>
                 </ul>
               </section>
@@ -232,18 +252,23 @@
                   class="textInput"
                   placeholder="https://workspace.your-domain.com"
                   required />
-                <button type="submit" class="inkBtn" :disabled="switchingOrigin || !newOriginInput.trim()">
-                  <span>{{ switchingOrigin ? "校验并切换中…" : "切换访问域名" }}</span>
-                </button>
+                <actionButton
+                  nativeType="submit"
+                  variant="ink"
+                  size="medium"
+                  :loading="switchingOrigin"
+                  :disabled="!newOriginInput.trim()">
+                  切换访问域名
+                </actionButton>
               </form>
             </section>
 
             <section class="blockCard">
               <h3>危险操作</h3>
-              <button type="button" class="dangerBtn" @click="confirmRemoveSpace">
+              <actionButton variant="danger" size="medium" @click="confirmRemoveSpace">
                 <icon-trash :size="15" aria-hidden="true" />
                 <span>从本机列表移除此协作空间记录</span>
-              </button>
+              </actionButton>
             </section>
           </div>
 
@@ -252,10 +277,10 @@
             <section class="blockCard">
               <h3>导出便携归档包 (.codaWorkspace.zip)</h3>
               <p class="subMeta">打包当前空间全部文档 Markdown、TODO 便签、运维知识库、调研问卷与附件资源，支持本地与在线 Worker 无损迁移。</p>
-              <button type="button" class="inkBtn" :disabled="exportingZip" @click="handleExportArchive">
+              <actionButton variant="ink" size="medium" :loading="exportingZip" @click="handleExportArchive">
                 <icon-download :size="15" aria-hidden="true" />
-                <span>{{ exportingZip ? "打包导出中…" : "导出 .codaWorkspace.zip" }}</span>
-              </button>
+                <span>导出 .codaWorkspace.zip</span>
+              </actionButton>
             </section>
 
             <section class="blockCard">
@@ -263,20 +288,25 @@
               <p class="subMeta">选择本地 .codaWorkspace.zip 归档包还原或导入空间快照。</p>
               <div class="inlineForm">
                 <input type="file" accept=".zip,application/zip" @change="onArchiveFileChange" />
-                <button type="button" class="secBtn" :disabled="importingZip || !archiveFile || readOnly" @click="handleImportArchive">
+                <actionButton
+                  variant="secondary"
+                  size="medium"
+                  :loading="importingZip"
+                  :disabled="!archiveFile || readOnly"
+                  @click="handleImportArchive">
                   <icon-file-upload :size="15" aria-hidden="true" />
-                  <span>{{ importingZip ? "导入还原中…" : "导入归档包" }}</span>
-                </button>
+                  <span>导入归档包</span>
+                </actionButton>
               </div>
             </section>
 
             <section v-if="workspace.mode === 'online'" class="blockCard">
               <h3>本地只读离线缓存</h3>
               <p class="subMeta">拉取当前在线空间的 SQLite 只读镜像（含文档、知识库与 TODO），在断网或 Worker 不可达时仍可随时只读查阅。</p>
-              <button type="button" class="inkBtn" :disabled="syncingCache || readOnly" @click="handleSyncCache">
+              <actionButton variant="ink" size="medium" :loading="syncingCache" :disabled="readOnly" @click="handleSyncCache">
                 <icon-refresh :size="15" aria-hidden="true" />
-                <span>{{ syncingCache ? "同步镜像中…" : "立即同步本地只读离线缓存" }}</span>
-              </button>
+                <span>同步本地只读离线缓存</span>
+              </actionButton>
             </section>
           </div>
         </div>
@@ -290,6 +320,7 @@ import { computed, reactive, ref, watch, type Component } from "vue";
 import { workspaceAgentScopes, type WorkspaceAgentScope } from "@coda/contracts/workspace";
 import {
   IconArchive,
+  IconChevronDown,
   IconCopy,
   IconDeviceDesktop,
   IconDownload,
@@ -344,7 +375,30 @@ const emit = defineEmits<{
   imported: [];
 }>();
 
-const { confirmDialog, saveFile, toast, writeClipboardText } = useHost();
+const { confirmDialog, saveFile, toast, writeClipboardText, components: { actionButton, dropdownItem, dropdownMenu } } = useHost();
+
+const roleOptions: { value: WorkspaceRole; label: string }[] = [
+  { value: "owner", label: "所有者 (owner)" },
+  { value: "admin", label: "管理员 (admin)" },
+  { value: "editor", label: "编辑者 (editor)" },
+  { value: "viewer", label: "只读 (viewer)" },
+];
+
+function roleText(role: WorkspaceRole): string {
+  return roleOptions.find(r => r.value === role)?.label || role;
+}
+
+function onMemberRoleCommand(member: WorkspaceMember, cmd: unknown) {
+  if (cmd === "owner" || cmd === "admin" || cmd === "editor" || cmd === "viewer") {
+    void changeMemberRole(member, cmd);
+  }
+}
+
+function onInviteRoleCommand(cmd: unknown) {
+  if (cmd === "admin" || cmd === "editor" || cmd === "viewer") {
+    inviteForm.role = cmd;
+  }
+}
 
 const activePane = ref<SettingsPane>("members");
 const navItems: { id: SettingsPane; label: string; icon: Component }[] = [
@@ -676,6 +730,12 @@ function formatTime(ts: number): string {
     color: var(--uiTextPrimary);
     font-weight: 600;
   }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
 }
 
 .settingsContent {
@@ -698,6 +758,8 @@ function formatTime(ts: number): string {
   color: var(--uiTextPrimary);
   font-size: var(--uiFontTitle);
   font-weight: 600;
+  line-height: var(--uiLineTitle);
+  letter-spacing: -0.012em;
 }
 
 .closeBtn {
@@ -714,6 +776,12 @@ function formatTime(ts: number): string {
 
   &:hover {
     background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
     color: var(--uiTextPrimary);
   }
 }
@@ -740,22 +808,31 @@ function formatTime(ts: number): string {
   background: var(--uiInfoTint);
   color: var(--uiInfoText);
   font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+
+  svg {
+    flex-shrink: 0;
+    margin-top: 1px;
+    color: var(--uiInfoIcon);
+  }
 }
 
 .blockCard {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: var(--uiSpace12);
   padding: var(--uiSpace16);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  background: var(--uiFillSubtle);
+  box-shadow: var(--uiSurfaceRim);
 
   h3 {
     margin: 0;
     color: var(--uiTextPrimary);
     font-size: var(--uiFontTitleSm);
     font-weight: 600;
+    line-height: var(--uiLineTitleSm);
   }
 }
 
@@ -763,7 +840,7 @@ function formatTime(ts: number): string {
 .inviteList {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  width: 100%;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -776,15 +853,20 @@ function formatTime(ts: number): string {
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace8);
-  padding: var(--uiSpace8) var(--uiSpace10, 10px);
-  border-radius: var(--uiRadiusSm);
-  background: var(--uiFillSubtle);
+  padding: var(--uiSpace10) 0;
+
+  & + li {
+    border-top: 1px solid var(--uiBorderSubtle);
+  }
+
+  &:first-child { padding-top: 0; }
+  &:last-child { padding-bottom: 0; }
 }
 
 .memberInfo {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--uiSpace2);
 }
 
 .memberControls {
@@ -797,6 +879,7 @@ function formatTime(ts: number): string {
   margin: 0;
   color: var(--uiTextTertiary);
   font-size: var(--uiFontCaption);
+  line-height: var(--uiLineCaption);
 }
 
 .revokedTag {
@@ -812,46 +895,73 @@ function formatTime(ts: number): string {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--uiSpace8);
+  width: 100%;
 }
 
-.textInput,
-.miniSelect {
+.textInput {
   box-sizing: border-box;
   height: 32px;
-  padding: 0 var(--uiSpace10, 10px);
+  padding: 0 var(--uiSpace12);
   border: 0;
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  flex: 1 1 160px;
+
+  &.short { flex: 0 1 100px; }
+
+  &:hover:not(:focus) { background: var(--uiFillStrong); }
+  &:focus {
+    outline: none;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+}
+
+.miniSelectTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace6);
+  height: 32px;
+  padding: 0 var(--uiSpace10);
+  border: 0;
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   font: inherit;
   font-size: var(--uiFontLabel);
-}
+  white-space: nowrap;
+  cursor: pointer;
 
-.textInput {
-  flex: 1 1 160px;
-
-  &.short { flex: 0 1 96px; }
+  &:hover:not(:disabled) { background: var(--uiFillStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
 .tokenForm {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace10, 10px);
+  gap: var(--uiSpace10);
+  width: 100%;
 }
 
 .scopeGrid {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace6);
 }
 
 .scopeCheck {
   display: inline-flex;
   align-items: center;
   gap: var(--uiSpace6);
-  padding: var(--uiSpace4) var(--uiSpace10, 10px);
+  padding: var(--uiSpace4) var(--uiSpace10);
   border-radius: var(--uiRadiusFull);
-  background: var(--uiFillSubtle);
+  background: var(--uiFillDefault);
   font-size: var(--uiFontCaption);
   cursor: pointer;
 
@@ -867,6 +977,8 @@ function formatTime(ts: number): string {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace8);
+  width: 100%;
+  box-sizing: border-box;
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiSuccessTint);
@@ -884,7 +996,7 @@ function formatTime(ts: number): string {
 
 .snippetPre {
   margin: 0;
-  padding: var(--uiSpace10, 10px);
+  padding: var(--uiSpace10);
   overflow-x: auto;
   border-radius: var(--uiRadiusSm);
   background: var(--uiBgElevated);
@@ -917,7 +1029,7 @@ function formatTime(ts: number): string {
 .kvList {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  width: 100%;
 }
 
 .kvRow {
@@ -925,34 +1037,19 @@ function formatTime(ts: number): string {
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace12);
+  padding: var(--uiSpace8) 0;
   font-size: var(--uiFontBodySm);
 
+  & + .kvRow {
+    border-top: 1px solid var(--uiBorderSubtle);
+  }
+
+  &:first-child { padding-top: 0; }
+  &:last-child { padding-bottom: 0; }
+
   span { color: var(--uiTextSecondary); }
-  .monoPath { font-family: var(--uiFontMono); font-size: var(--uiFontCaption); }
+  .monoPath { font-family: var(--uiFontMono); font-size: var(--uiFontCaption); overflow-wrap: anywhere; text-align: right; }
 }
-
-.inkBtn,
-.secBtn,
-.dangerBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--uiSpace6);
-  align-self: flex-start;
-  height: 32px;
-  padding: 0 var(--uiSpace14, 14px);
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  font: inherit;
-  font-size: var(--uiFontLabel);
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled { opacity: 0.4; cursor: not-allowed; }
-}
-
-.inkBtn { background: var(--uiInkFill, var(--uiTextPrimary)); color: var(--uiTextOnInk, var(--uiBgCanvas)); }
-.secBtn { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-.dangerBtn { background: var(--uiDangerTint); color: var(--uiDangerText); }
 
 @media (max-width: 680px) {
   .settingsSplit {

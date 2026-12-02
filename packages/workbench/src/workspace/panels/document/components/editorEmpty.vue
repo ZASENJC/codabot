@@ -1,6 +1,6 @@
 <template>
   <div class="editorEmpty" role="status" aria-label="文档空状态">
-    <icon-file-text class="emptyIcon" :size="48" stroke="1.2" aria-hidden="true" />
+    <icon-file-text class="emptyIcon" :size="48" stroke="1.25" aria-hidden="true" />
     <p class="emptyTitle">尚未打开文档</p>
     <p class="emptyDescription">从左侧文件树选择文件或工作台节点</p>
   </div>
@@ -19,12 +19,12 @@ import { IconFileText } from "@tabler/icons-vue";
   width: 100%;
   height: 100%;
   box-sizing: border-box;
-  padding: 24px;
+  padding: var(--uiSpace24);
   text-align: center;
-  color: var(--el-text-color-secondary);
+  color: var(--uiTextSecondary);
 
-  .emptyIcon { color: var(--el-text-color-placeholder); }
-  .emptyTitle { margin: 18px 0 8px; font-size: 16px; font-weight: 500; color: var(--el-text-color-regular); }
-  .emptyDescription { margin: 0; font-size: 13px; line-height: 1.6; }
+  .emptyIcon { color: var(--uiTextTertiary); }
+  .emptyTitle { margin: var(--uiSpace16) 0 var(--uiSpace8); font-size: var(--uiFontTitle); font-weight: 600; line-height: var(--uiLineTitle); color: var(--uiTextPrimary); }
+  .emptyDescription { margin: 0; font-size: var(--uiFontBodySm); line-height: var(--uiLineBodySm); }
 }
 </style>

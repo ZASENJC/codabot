@@ -500,7 +500,7 @@ function diamondPoints(node: { x: number; y: number; width: number; height: numb
   .edgeLabelText {
     fill: var(--uiTextSecondary);
     font-family: var(--uiFontSans);
-    font-size: 11px;
+    font-size: var(--uiFontCaption);
   }
 
   .nodeBox {
@@ -512,7 +512,7 @@ function diamondPoints(node: { x: number; y: number; width: number; height: numb
   .nodeText {
     fill: var(--uiTextPrimary);
     font-family: var(--uiFontSans);
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     font-weight: 500;
   }
 

@@ -57,29 +57,30 @@
     </div>
 
     <template #footer>
-      <button
-        type="button"
-        class="secBtn"
+      <actionButton
+        variant="secondary"
+        size="medium"
         :disabled="busy"
         @click="emit('resolve', { action: 'loadRemote' })">
         放弃本地并加载远端
-      </button>
-      <button
-        type="button"
-        class="secBtn"
+      </actionButton>
+      <actionButton
+        variant="secondary"
+        size="medium"
         :disabled="busy"
         @click="emit('resolve', { action: 'saveCopy', title: localTitle, contentMd: localMd })">
         <icon-copy :size="15" aria-hidden="true" />
         <span>另存为新文档副本</span>
-      </button>
-      <button
-        type="button"
-        class="inkBtn"
-        :disabled="busy || !mergedTitle.trim()"
+      </actionButton>
+      <actionButton
+        variant="ink"
+        size="medium"
+        :loading="busy"
+        :disabled="!mergedTitle.trim()"
         @click="emit('resolve', { action: 'merge', title: mergedTitle.trim(), contentMd: mergedMd })">
         <icon-git-merge :size="15" aria-hidden="true" />
         <span>合并编辑后保存（基于 v{{ latest.revision }}）</span>
-      </button>
+      </actionButton>
     </template>
   </collabModal>
 </template>
@@ -87,9 +88,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { IconAlertTriangle, IconCopy, IconGitMerge } from "@tabler/icons-vue";
+import { useHost } from "../host";
 import collabModal from "./collabModal.vue";
 import { computeLineDiff } from "./diffUtils";
 import type { WorkspaceDocument } from "./api";
+
+const { components: { actionButton } } = useHost();
 
 const props = defineProps<{
   modelValue: boolean;
@@ -173,8 +177,8 @@ function useLocalText() {
   min-width: 0;
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
-  background: var(--uiBgNode);
-  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  background: var(--uiFillSubtle);
+  box-shadow: var(--uiSurfaceRim);
 }
 
 .diffColHeader {
@@ -189,7 +193,7 @@ function useLocalText() {
 
 .miniBtn {
   height: 24px;
-  padding: 0 var(--uiSpace10, 10px);
+  padding: 0 var(--uiSpace10);
   border: 0;
   border-radius: var(--uiRadiusFull);
   background: var(--uiFillDefault);
@@ -198,19 +202,20 @@ function useLocalText() {
   font-size: var(--uiFontCaption);
   cursor: pointer;
 
-  &:hover {
-    background: var(--uiFillStrong);
-  }
+  &:hover { background: var(--uiFillStrong); }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
 }
 
 .diffLines {
   max-height: 320px;
   overflow: auto;
+  padding: var(--uiSpace4) 0;
   border-radius: var(--uiRadiusSm);
-  background: var(--uiFillSubtle);
+  background: var(--uiBgNode);
   font-family: var(--uiFontMono);
-  font-size: var(--uiFontCaption);
-  line-height: 1.55;
+  font-size: var(--uiFontMonoSize);
+  font-variant-numeric: tabular-nums slashed-zero;
+  line-height: var(--uiLineMono);
 }
 
 .diffRow {
@@ -219,19 +224,18 @@ function useLocalText() {
   padding: 1px var(--uiSpace8);
 
   &.add {
-    background: var(--uiDiffAddTint, var(--uiSuccessTint));
-    color: var(--uiDiffAddText, var(--uiSuccessText));
+    background: var(--uiDiffAddTint);
+    color: var(--uiDiffAddText);
   }
 
   &.del {
-    background: var(--uiDiffDelTint, var(--uiDangerTint));
-    color: var(--uiDiffDelText, var(--uiDangerText));
+    background: var(--uiDiffDelTint);
+    color: var(--uiDiffDelText);
   }
 }
 
 .lineNo {
   color: var(--uiTextTertiary);
-  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 
@@ -262,14 +266,14 @@ function useLocalText() {
   &:focus {
     outline: none;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 }
 
 .titleInput {
   height: 32px;
   padding: 0 var(--uiSpace12);
-  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  border-radius: var(--uiRadiusControl);
   font: inherit;
   font-size: var(--uiFontBodySm);
   font-weight: 600;
@@ -277,46 +281,12 @@ function useLocalText() {
 
 .mergeTextarea {
   min-height: 278px;
-  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  padding: var(--uiSpace10) var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   font-family: var(--uiFontMono);
-  font-size: var(--uiFontMonoSize, var(--uiFontLabel));
+  font-size: var(--uiFontMonoSize);
   line-height: 1.6;
   resize: vertical;
-}
-
-.inkBtn,
-.secBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--uiSpace6);
-  height: 32px;
-  padding: 0 var(--uiSpace14, 14px);
-  border: 0;
-  border-radius: var(--uiRadiusFull);
-  font: inherit;
-  font-size: var(--uiFontBodySm);
-  font-weight: 500;
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-}
-
-.inkBtn {
-  background: var(--uiInkFill, var(--uiTextPrimary));
-  color: var(--uiTextOnInk, var(--uiBgCanvas));
-}
-
-.secBtn {
-  background: var(--uiFillDefault);
-  color: var(--uiTextPrimary);
-
-  &:hover:not(:disabled) {
-    background: var(--uiFillStrong);
-  }
 }
 
 @media (max-width: 780px) {
