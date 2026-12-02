@@ -36,7 +36,7 @@
 
 - `GET /api/health`：返回服务版本、`r2Enabled` 与初始化状态
 - `POST /api/bootstrap`：凭 `ADMIN_SECRET` 幂等建表、初始化 4 个默认空间并签发首个 Owner Token
-- `/api/v1/*`：成员 Bearer 鉴权管理与协同读写接口（`POST /api/v1/invites/accept` 为免令牌兑换入口）
+- `/api/v1/*`：成员 Bearer 鉴权管理与协同读写接口（`POST /api/v1/invites/accept` 为免令牌兑换入口并附带 `workspaceId` / `name` / `r2Enabled`；普通文档接口出站自动剥离 `publicConfigJson` 中的 `passwordHash` 与 `passwordSalt`，仅 `owner/admin` 专用的全量备份导出 `GET /api/v1/export` 保留原始备份结构）
 - `GET/POST /p/:slug`：公开只读文档页（支持可选访问密码、过期时间与 `noindex`）
 - `GET /f/:slug`、`POST /f/:slug/submit`：公开匿名调研页与提交接口（仅采信 `CF-Connecting-IP`）
 - `POST /mcp`：远端受限 MCP Streamable HTTP（仅接受 `coda_ws_agent_*` 令牌）

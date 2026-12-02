@@ -3,7 +3,13 @@
 
 import { readMetaMap } from "./bootstrap";
 import { constantTimeEqualHex, hashIp, hmacSign, hmacVerify, newId, sha256Hex } from "./crypto";
-import type { DocumentRow, SurveyFieldDefinition, SurveyRow } from "./domainOps";
+import {
+  normalizeSurveyFieldType,
+  normalizeSurveyOptions,
+  type DocumentRow,
+  type SurveyFieldDefinition,
+  type SurveyRow,
+} from "./domainOps";
 import { ApiError, htmlResponse, jsonError, jsonOk, maxPublicSubmitBytes, readLimitedBytes, safeJsonParse } from "./http";
 import { escapeHtml, renderMarkdownToSafeHtml } from "./markdown";
 import { checkRateLimit, extractClientIp } from "./rateLimit";
@@ -192,7 +198,12 @@ function cookieNameForSlug(slug: string): string {
   return `coda_ws_p_${slug.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 }
 
-async function verifyDocUnlockCookie(request: Request, slug: string, signingKey: string): Promise<boolean> {
+async function verifyDocUnlockCookie(
+  request: Request,
+  slug: string,
+  signingKey: string,
+  pwdFingerprint: string,
+): Promise<boolean> {
   const cookies = parseCookies(request.headers.get("Cookie"));
   const raw = cookies.get(cookieNameForSlug(slug));
   if (!raw) return false;
@@ -201,15 +212,20 @@ async function verifyDocUnlockCookie(request: Request, slug: string, signingKey:
   const payload = raw.slice(0, dot);
   const sig = raw.slice(dot + 1);
   const parts = payload.split(":");
-  if (parts.length !== 2 || parts[0] !== slug) return false;
+  if (parts.length !== 3 || parts[0] !== slug || parts[2] !== pwdFingerprint) return false;
   const exp = Number(parts[1]);
   if (!Number.isFinite(exp) || exp <= Date.now()) return false;
   return hmacVerify(signingKey, payload, sig);
 }
 
-async function buildDocUnlockCookieHeader(request: Request, slug: string, signingKey: string): Promise<string> {
+async function buildDocUnlockCookieHeader(
+  request: Request,
+  slug: string,
+  signingKey: string,
+  pwdFingerprint: string,
+): Promise<string> {
   const exp = Date.now() + 24 * 60 * 60 * 1000;
-  const payload = `${slug}:${exp}`;
+  const payload = `${slug}:${exp}:${pwdFingerprint}`;
   const sig = await hmacSign(signingKey, payload);
   const isHttps = new URL(request.url).protocol === "https:";
   const secureFlag = isHttps ? "; Secure" : "";
@@ -273,8 +289,16 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
 
   if (config.passwordHash) {
     const meta = await readMetaMap(env.DB);
-    const signingKey = meta.get("publicSigningKey") || env.ADMIN_SECRET || "workspace-public-fallback";
-    const unlocked = await verifyDocUnlockCookie(request, slug, signingKey);
+    const signingKey = meta.get("publicSigningKey")?.trim() || env.ADMIN_SECRET?.trim() || "";
+    if (!signingKey) {
+      return htmlResponse(
+        renderPageShell("服务尚未就绪", `<section class="card"><h1>公开分享签名密钥未配置</h1><p>请联系空间管理员完成初始化后再访问。</p></section>`, true),
+        503,
+        { noindex: true },
+      );
+    }
+    const pwdFingerprint = config.passwordHash.slice(0, 16);
+    const unlocked = await verifyDocUnlockCookie(request, slug, signingKey, pwdFingerprint);
 
     if (!unlocked && request.method === "POST") {
       const ip = extractClientIp(request);
@@ -303,7 +327,7 @@ export async function handlePublicDocPage(request: Request, env: Env, slug: stri
         });
       }
 
-      const cookieHeader = await buildDocUnlockCookieHeader(request, slug, signingKey);
+      const cookieHeader = await buildDocUnlockCookieHeader(request, slug, signingKey, pwdFingerprint);
       const rendered = renderPublicDocBody(doc);
       return htmlResponse(renderPageShell(doc.title, rendered, noindex), 200, {
         noindex,
@@ -349,7 +373,8 @@ function isSurveyOpenNow(survey: SurveyRow, now = Date.now()): { ok: boolean; re
 }
 
 function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean, allowAttachment: boolean): string {
-  if (field.type === "file" && (!r2Enabled || !allowAttachment)) {
+  const fieldType = normalizeSurveyFieldType(field.type);
+  if (!fieldType || (fieldType === "attachment" && (!r2Enabled || !allowAttachment))) {
     return "";
   }
   const requiredMark = field.required ? '<span class="required">*</span>' : "";
@@ -359,29 +384,29 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
   const placeholderAttr = field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : "";
 
   let control = "";
-  switch (field.type) {
-    case "shortText":
+  switch (fieldType) {
+    case "singleText":
       control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr}${placeholderAttr} />`;
       break;
-    case "longText":
+    case "multiText":
       control = `<textarea id="${idAttr}" name="${nameAttr}"${requiredAttr}${placeholderAttr}></textarea>`;
       break;
     case "singleSelect": {
-      const options = Array.isArray(field.options) ? field.options : [];
+      const options = normalizeSurveyOptions(field.options);
       control = `<div class="optionList">${options
         .map(
           opt =>
-            `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${escapeHtml(opt)}"${requiredAttr} /><span>${escapeHtml(opt)}</span></label>`,
+            `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${escapeHtml(opt.value)}"${requiredAttr} /><span>${escapeHtml(opt.label)}</span></label>`,
         )
         .join("")}</div>`;
       break;
     }
     case "multiSelect": {
-      const options = Array.isArray(field.options) ? field.options : [];
+      const options = normalizeSurveyOptions(field.options);
       control = `<div class="optionList">${options
         .map(
           opt =>
-            `<label class="optionItem"><input type="checkbox" name="${nameAttr}" value="${escapeHtml(opt)}" /><span>${escapeHtml(opt)}</span></label>`,
+            `<label class="optionItem"><input type="checkbox" name="${nameAttr}" value="${escapeHtml(opt.value)}" /><span>${escapeHtml(opt.label)}</span></label>`,
         )
         .join("")}</div>`;
       break;
@@ -410,7 +435,7 @@ function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean,
     case "contact":
       control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr} placeholder="${escapeHtml(field.placeholder || "邮箱或手机号")}" />`;
       break;
-    case "file":
+    case "attachment":
       control = `<input id="${idAttr}" name="${nameAttr}" type="file"${requiredAttr} />`;
       break;
   }
@@ -443,7 +468,8 @@ export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Re
   const r2Enabled = isR2Enabled(env);
   const allowAttachment = survey.allowAttachment === 1;
   const schema = safeJsonParse<SurveyFieldDefinition[]>(survey.schemaJson, []);
-  const hasFileField = r2Enabled && allowAttachment && schema.some(f => f.type === "file");
+  const hasFileField =
+    r2Enabled && allowAttachment && schema.some(f => normalizeSurveyFieldType(f.type) === "attachment");
   const enctypeAttr = hasFileField ? ' enctype="multipart/form-data"' : "";
   const introHtml = survey.introMd ? `<div class="docBody">${renderMarkdownToSafeHtml(survey.introMd)}</div>` : "";
   const fieldsHtml = schema.map(f => renderSurveyFieldHtml(f, r2Enabled, allowAttachment)).join("");
@@ -650,7 +676,11 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
     const validatedAnswers: Record<string, unknown> = {};
 
     for (const field of schema) {
-      if (field.type === "file") {
+      const fieldType = normalizeSurveyFieldType(field.type);
+      if (!fieldType) {
+        continue;
+      }
+      if (fieldType === "attachment") {
         const file = uploadedFiles.get(field.id);
         if (!file || file.size === 0) {
           if (field.required && allowAttachment) {
@@ -687,9 +717,9 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         continue;
       }
 
-      switch (field.type) {
-        case "shortText":
-        case "longText": {
+      switch (fieldType) {
+        case "singleText":
+        case "multiText": {
           const text = String(rawVal).trim();
           if (text.length > 10_000) {
             return respondFailure(400, `字段内容过长: ${field.label}`);
@@ -699,7 +729,8 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         }
         case "singleSelect": {
           const choice = String(rawVal);
-          if (Array.isArray(field.options) && field.options.length > 0 && !field.options.includes(choice)) {
+          const allowedValues = normalizeSurveyOptions(field.options).map(opt => opt.value);
+          if (allowedValues.length > 0 && !allowedValues.includes(choice)) {
             return respondFailure(400, `无效选项: ${field.label}`);
           }
           validatedAnswers[field.id] = choice;
@@ -707,9 +738,10 @@ export async function handlePublicSurveySubmit(request: Request, env: Env, slug:
         }
         case "multiSelect": {
           const list = Array.isArray(rawVal) ? rawVal.map(v => String(v)) : [String(rawVal)];
-          if (Array.isArray(field.options) && field.options.length > 0) {
+          const allowedValues = normalizeSurveyOptions(field.options).map(opt => opt.value);
+          if (allowedValues.length > 0) {
             for (const item of list) {
-              if (!field.options.includes(item)) {
+              if (!allowedValues.includes(item)) {
                 return respondFailure(400, `无效多选项: ${field.label}`);
               }
             }
