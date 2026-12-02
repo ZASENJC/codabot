@@ -13,8 +13,12 @@ use url::{Host, Url};
 static slots: Semaphore = Semaphore::const_new(8);
 const maxDnsCandidates: usize = 64;
 const maxDohResponseBytes: usize = 64 * 1024;
-const dohConnectTimeout: Duration = Duration::from_secs(10);
-const dohRequestTimeout: Duration = Duration::from_secs(15);
+const dohConnectTimeout: Duration = Duration::from_secs(4);
+const dohRequestTimeout: Duration = Duration::from_secs(6);
+const dohEndpoints: [&str; 2] = [
+    "https://1.1.1.1/dns-query",
+    "https://223.5.5.5/resolve",
+];
 
 /// 将 IPv4-mapped IPv6（`::ffff:x.x.x.x`）归一为 IPv4，防止绕过 IPv4 私网拦截。
 pub fn canonicalIp(ip: IpAddr) -> IpAddr {
@@ -123,13 +127,26 @@ pub enum ResolvePublicError {
     DohUnavailable(String),
 }
 
-async fn queryDohRecord(client: &Client, host: &str, recordType: &str, code: u64) -> Result<Vec<IpAddr>, ResolvePublicError> {
-    let dohErr = || ResolvePublicError::DohUnavailable("无法通过 DoH 解析真实公网地址，请检查网络或代理设置".into());
-    let mut url = Url::parse("https://dns.alidns.com/resolve").map_err(|_| dohErr())?;
+async fn queryDohRecord(
+    client: &Client,
+    endpoint: &str,
+    host: &str,
+    recordType: &str,
+    code: u64,
+) -> Result<Vec<IpAddr>, ResolvePublicError> {
+    let dohErr = || {
+        ResolvePublicError::DohUnavailable("无法通过 DoH 解析真实公网地址，请检查网络或代理设置".into())
+    };
+    let mut url = Url::parse(endpoint).map_err(|_| dohErr())?;
     url.query_pairs_mut()
         .append_pair("name", host)
         .append_pair("type", recordType);
-    let mut response = client.get(url).send().await.map_err(|_| dohErr())?;
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/dns-json")
+        .send()
+        .await
+        .map_err(|_| dohErr())?;
     if !response.status().is_success() {
         return Err(dohErr());
     }
@@ -141,9 +158,15 @@ async fn queryDohRecord(client: &Client, host: &str, recordType: &str, code: u64
         bytes.extend_from_slice(&chunk);
     }
     let answer: Value = serde_json::from_slice(&bytes).map_err(|_| dohErr())?;
+    let status = answer["Status"].as_u64().ok_or_else(dohErr)?;
+    if matches!(status, 2 | 5) {
+        return Err(dohErr());
+    }
+    if status != 0 {
+        return Ok(Vec::new());
+    }
     Ok(answer["Answer"]
         .as_array()
-        .filter(|_| answer["Status"] == 0)
         .into_iter()
         .flatten()
         .filter(|item| item["type"].as_u64() == Some(code))
@@ -152,10 +175,13 @@ async fn queryDohRecord(client: &Client, host: &str, recordType: &str, code: u64
         .collect())
 }
 
-/// ACT: 仅在系统 DNS 返回 TUN fake-IP（198.18.0.0/15）时，通过固定 HTTPS DoH（阿里公共 DNS）查询真实 A/AAAA 记录；
-/// DoH 不可用或返回空/私网结果一律报错，绝不静默放行。
+/// ACT: 仅在系统 DNS 返回 TUN fake-IP（198.18.0.0/15）时，通过 IP 字面量 HTTPS DoH 查询真实 A/AAAA 记录：
+/// 优先使用 `1.1.1.1`（零二次 DNS 依赖，避免 `*.workers.dev` 等境外域名在境内递归 DNS 上遭遇 UDP 抢答污染），
+/// 不可达时自动回退阿里 `223.5.5.5`；所有返回 IP 仍须经外层 `publicIp` 全量核验，绝不静默放行私网或保留地址。
 async fn resolveOverHttps(host: &str) -> Result<Vec<IpAddr>, ResolvePublicError> {
-    let dohErr = || ResolvePublicError::DohUnavailable("无法通过 DoH 解析真实公网地址，请检查网络或代理设置".into());
+    let dohErr = || {
+        ResolvePublicError::DohUnavailable("无法通过 DoH 解析真实公网地址，请检查网络或代理设置".into())
+    };
     let client = Client::builder()
         .no_proxy()
         .https_only(true)
@@ -166,11 +192,19 @@ async fn resolveOverHttps(host: &str) -> Result<Vec<IpAddr>, ResolvePublicError>
         .pool_max_idle_per_host(0)
         .build()
         .map_err(|_| dohErr())?;
-    let mut ips = queryDohRecord(&client, host, "A", 1).await?;
-    if ips.is_empty() {
-        ips = queryDohRecord(&client, host, "AAAA", 28).await?;
+
+    let mut lastErr = None;
+    for endpoint in dohEndpoints {
+        match queryDohRecord(&client, endpoint, host, "A", 1).await {
+            Ok(ips) if !ips.is_empty() => return Ok(ips),
+            Ok(_) => match queryDohRecord(&client, endpoint, host, "AAAA", 28).await {
+                Ok(ips) => return Ok(ips),
+                Err(err) => lastErr = Some(err),
+            },
+            Err(err) => lastErr = Some(err),
+        }
     }
-    Ok(ips)
+    Err(lastErr.unwrap_or_else(dohErr))
 }
 
 /// 统一的公网域名/地址解析入口，并在系统 DNS 阻塞解析期间持有调用方传入的并发名额 `guard`，
