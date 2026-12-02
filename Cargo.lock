@@ -1064,6 +1064,7 @@ dependencies = [
  "coda-host",
  "coda-kernel",
  "coda-plugin-host",
+ "coda-science",
  "coda-work",
  "crc32fast",
  "dunce",

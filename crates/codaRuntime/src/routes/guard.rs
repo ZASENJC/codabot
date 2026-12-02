@@ -18,6 +18,10 @@ const relayLocalOnly: &[&str] = &[
     "/api/workspaces/selectdirectory",
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
+    "/api/science/zotero/collections",
+    "/api/science/zotero/items",
+    "/api/science/zotero/sync",
+    "/api/science/figures/rerun",
 ];
 // 本地配对设备未核验账号身份，按此清单限权。
 const pairedLocalOnly: &[&str] = &[
@@ -43,6 +47,14 @@ const pairedLocalOnly: &[&str] = &[
     "/api/workspaces/files/open",
     "/api/workspaces/files/reveal",
     "/api/usage",
+    "/api/science/install",
+    "/api/science/remove",
+    "/api/science/projects/create",
+    "/api/science/projects/remove",
+    "/api/science/zotero/collections",
+    "/api/science/zotero/items",
+    "/api/science/zotero/sync",
+    "/api/science/figures/rerun",
 ];
 const pluginPrefixes: &[&str] = &[
     "/api/agents",

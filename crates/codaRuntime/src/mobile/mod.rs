@@ -254,6 +254,10 @@ impl Shell for MobileShell {
     fn harnessSource(&self) -> WorkbenchSource {
         WorkbenchSource::Unavailable
     }
+
+    fn scienceSource(&self) -> WorkbenchSource {
+        WorkbenchSource::Unavailable
+    }
 }
 
 pub struct MobileHost {

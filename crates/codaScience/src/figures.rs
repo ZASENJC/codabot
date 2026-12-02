@@ -235,7 +235,7 @@ fn validateFigId(figId: &str) -> ScienceResult<String> {
     Ok(trimmed.to_owned())
 }
 
-fn validateVersionTag(version: &str) -> ScienceResult<()> {
+pub fn validateVersionTag(version: &str) -> ScienceResult<()> {
     let valid = version.starts_with('v')
         && version.len() >= 4
         && version[1..].bytes().all(|b| b.is_ascii_digit());

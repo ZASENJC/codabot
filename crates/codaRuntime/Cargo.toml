@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-default = ["bot", "work", "harness"]
+default = ["bot", "work", "harness", "science"]
 bot = []
 work = ["dep:coda-work"]
 harness = ["dep:coda-harness"]
@@ -25,6 +25,7 @@ coda-harness = { path = "../codaHarness", optional = true }
 coda-host = { path = "../codaHost" }
 coda-kernel = { path = "../codaKernel" }
 coda-plugin-host = { path = "../codaPluginHost" }
+coda-science = { path = "../codaScience" }
 coda-work = { path = "../codaWork", optional = true }
 dunce = "1"
 encoding_rs = "0.8"
