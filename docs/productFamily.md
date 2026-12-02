@@ -58,7 +58,7 @@ flowchart TB
   class codaCore,runtime,kernel,pluginHost,cli core
 ```
 
-上图是目标形态。现状：只有 Coda Bot 一个 App；桌面上 Work、Harness 的后端已随 N1–N4 全部迁入 `crates/codaRuntime`，N5-B 起桌面只运行单个 Rust 宿主（进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），但仍集中在 `codaRuntime` 一个 crate，尚未按产品拆成可单独链接的 crate（3.3 第 2 条、7.6）；Bun 的 `apps/desktop/server` 只为 Android 保留。独立 App 见 7.6；Science 前端模块包 `@coda/science`、宿主三态加载、Bot 策略与打包链路已落地（见 [`scienceDesign.md`](./scienceDesign.md)），与 Rust 后端的整合及真机联调继续推进。
+上图是目标形态。现状：桌面与 Android 均已全面收敛为单 Rust 宿主（旧 Bun `apps/desktop/server` 已退役，进度见 [`bunFreeHandoff.md`](./bunFreeHandoff.md)），产品后端已拆分为 `crates/codaWork`（`coda-work`）、`crates/codaHarness`（`coda-harness`）与 `crates/codaScience`（`coda-science`）并由 `crates/codaRuntime` 按构建档特性组装（3.3 第 2 条、7.6）；Coda for Science 已完成首期 MVP 与本机独立桌面 App 验证（见 [`scienceDesign.md`](./scienceDesign.md)），Coda for Work 与 Coda Harness 独立桌面 App 待后续分别单独立项开发。
 
 ## 3. 模块与独立 App 规则
 
@@ -69,7 +69,7 @@ flowchart TB
 1. **后端常驻、前端下载。** 模块的后端能力一律链接进 Coda Bot 宿主并常驻，Coda 与对外 MCP 同样在用，不随模块删除。可下载、可删除的只有前端签名包。DSH 移除后（D11）不再有外部模块进程。
 2. **一级入口。** 一级入口由 Coda 加上已安装且启用的模块组成，顺序固定为 Coda → Work → Harness → Science。模块不可用时，它的入口和路由都不出现，路由守卫回到 `/coda`。各端的入口：
    - 手机端只有 Coda。
-   - 线上 Web 只留 Coda（Coda Cloud 与跨端接力入口）；Work、Harness 与 Science 均不进线上 Web（D7、D10，7.7 源码已完成，待生产发布）。
+   - 线上 Web 只留 Coda（Coda Cloud 与跨端接力入口）；Work、Harness 与 Science 均不进线上 Web（D7、D10，7.7 已完成并上线生产）。
    - 接力页面按桌面的 `hostCapabilities` 决定。
 3. **关闭与删除。** 统一沿用 Work 已实现的做法（见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除”“开关与现状”）：
    - **关闭**只管界面：隐藏入口，已下载的部分仍可被 Coda 在后台使用。关闭前，按该模块的离开守卫保存并释放占用。
@@ -146,22 +146,22 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 5`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（首页、画布、文件面板与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 源码移除（待生产发布）。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 5`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（首页、画布、文件面板与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除并直接替换上线 `生产机` 生产。
 - **目标**：
-  - 仅桌面：线上 Web 不再提供 Work（D10，7.7）。
+  - 仅桌面：线上 Web 不再提供 Work（D10，7.7 已完成）。
   - 协作先限定为单人跨设备：沿用现有接力与工程占用（`docs/crossDeviceHandoff.md`），以及人与 Agent 的协作。多人协作后续单独立项；它需要团队账户、共享存储或同步、成员权限与团队计费，并会触及“工程不上云”的现行约束，须在该项目里由用户另行决定。
-  - 独立 App：Coda for Work（7.6）。
+  - 独立 App：Coda for Work 共用构建档与 `coda-work` 底座已在 M6 就绪，产品本身待后续单独立项开发（7.6）。
 
 ### 4.4 Coda Harness
 
 - **现状**：
   - 独立前端包 `packages/harness`（`@coda/harness`，`harnessHostVersion = 1`，签名 `kind: "harness"`）已拆出，通过 `HarnessHost` 与宿主转接（`apps/desktop/web/src/lib/harness.ts`）加载，路由为主路由 `/harness`（保留 `/module/*` 重定向）及工作区顶部切换的宿主转接覆盖层；桌面正式构建不打包 `@coda/harness`，按需下载验签后提供，线上 Web 绝不打包也不提供。
   - DSH 兼容层（`crates/codaRuntime/src/dshHarness/`、`module/index.vue`、`harnessPicker.vue`、`codaWork.ts` 及无其他使用者的 `/api/modules/*` 与 `ModuleRuntime`）已随 M2 彻底移除，harness 统一使用基于 codacli 的内置能力。
-  - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录。
+  - 终端 CLI 形态（`coda`）已随 M5 接入统一发布链路并支持组装 npm 包目录（首次 `npm publish` 暂不执行）。
   - 行为细节见 [`moduleBoundaries.md`](./moduleBoundaries.md)“独立 Harness 模块”。
 - **目标**：
   - 定位：面向专业开发者的编程 Agent，界面与易用性同时照顾 vibe coding 用户（D11）。
-  - 三种形态：Coda Bot 模块（已完成 M2）、独立 App Coda Harness（7.6）、终端 CLI（codacli 终端程序，7.5）。
+  - 三种形态：Coda Bot 模块（已完成 M2）、独立 App Coda Harness（共用构建档与 `coda-harness` 底座已在 M6 就绪，产品本身待后续单独立项开发，7.6）、终端 CLI（codacli 终端程序，7.5）。
   - 不进线上 Web（D7，已落实）。
 
 ### 4.5 Coda for Science
@@ -211,13 +211,13 @@ flowchart TB
 | 阶段 | 内容 | 开工条件 | 完成标准 |
 | --- | --- | --- | --- |
 | M0 | 本文：产品分类、代码归属、路线与决策（仅文档） | — | 第三版已完成（2026-12-01） |
-| M1 | 产品模块注册表、一级入口、去掉首次分屏、设置「模块」页、旧标识改名 | 当前工作树中 `apps/desktop/web`、`packages/workbench`、`packages/contracts` 等未提交改动已由所属会话提交 | 一级入口按模块可用性显示；首次启动只走设置引导；Work 的关闭、删除行为不回退；旧设置值可读 |
-| M2 | Harness 前端拆包与签名包；移除 DSH 兼容 | M1 完成 | **已完成**：`@coda/harness` 独立成包并可按需下载、关闭、删除；`/harness` 迁移与后台工作区保活完成；桌面产物不含两个模块包；仓库不再有 DSH 与 `/api/modules/*` 兼容代码 |
+| M1 | 产品模块注册表、一级入口、去掉首次分屏、设置「模块」页、旧标识改名 | 当前工作树中 `apps/desktop/web`、`packages/workbench`、`packages/contracts` 等未提交改动已由所属会话提交 | **已完成**（2026-12-02）：一级入口按模块可用性显示；首次启动只走设置引导；Work 的关闭、删除行为不回退；旧设置值可读 |
+| M2 | Harness 前端拆包与签名包；移除 DSH 兼容 | M1 完成 | **已完成**（2026-12-02）：`@coda/harness` 独立成包并可按需下载、关闭、删除；`/harness` 迁移与后台工作区保活完成；桌面产物不含两个模块包；仓库不再有 DSH 与 `/api/modules/*` 兼容代码 |
 | M3 | codacli 融合接入与双跑 | 前置 A（本仓库 pi 收口）与前置 B（codacli 嵌入接口与跨平台）完成 | `settings.agent.kernel` 可切换；旧会话兼容读取并可一键转换；同一批会话双跑对比通过；内置 harness 可用 codacli |
 | M4 | 默认启用 codacli，移除 pi | M3 对比通过，并经用户同意 | 桌面与前端不再依赖 `@earendil-works/pi-*`（线上 Lite 的 `piAi.ts` 除外）；规范同步。2026-11-26 随 N0 完成，见 §7.4 |
-| M5 | Harness CLI 形态（codacli 终端程序）的统一分发与 npm 包 | 前置 B 完成；首次发布 npm 前经用户同意 | 各平台 `coda` 二进制随统一发布链路发布；npm 包可安装同一份二进制 |
-| M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | 见 7.6 |
-| M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | **源码已完成**（待 `生产机` 生产发布）：线上 Web 只剩 Coda 与接力入口，已移除工作台打包及冗余中继/路由；见 7.7 |
+| M5 | Harness CLI 形态（codacli 终端程序）的统一分发与 npm 包 | 前置 B 完成；首次发布 npm 前经用户同意 | **底座已完成**（2026-12-02）：各平台 `coda` 二进制打包、`kind: "cli"` 签名与 `@codabot/cli` 包生成已接入统一发布链路；首次执行 `npm publish` 按决定暂不执行 |
+| M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | **共用底座已完成**（2026-12-02）：构建档、`coda-work`/`coda-harness` 拆 crate、跨应用工程租约与绑定 `AppTarget` 更新验签已落地；`Coda for Work` 与 `Coda Harness` 独立桌面 App 分别待立项，后续单独立项开发（见 7.6） |
+| M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | **已完成并上线生产**（2026-12-02）：线上 Web 只剩 Coda 与接力入口，已移除工作台打包及冗余中继/路由并直接替换上线 `生产机`；见 7.7 |
 | S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
 | S1 | Coda for Science 首期 MVP（前端宿主、Bot 工具组/预设与打包发布链路） | S0 完成 | 前端 `@coda/science`、宿主三态按需加载、Bot `"science"` 工具组与 `packScience.ts` 已落盘；与后端 `crates/codaScience` 合入联调及实机验收待推进 |
 
@@ -398,7 +398,7 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 
 ### 7.6 M6：独立 App
 
-按产品逐个开放，每个产品满足开工条件后单独实施。M6A（跨 App 工程租约 `.coda/lease.{lock,json}` 与 `coda_core::update::AppTarget`）及 M6B（构建档、后端拆 crate、按 App 更新脚手架与独立前端装配）已完成源码落地与本地编译/构建校验（尚未对外发布首个独立 App）。
+按产品逐个开放，每个产品满足开工条件后单独实施。M6A（跨 App 工程租约 `.coda/lease.{lock,json}` 与 `coda_core::update::AppTarget`）及 M6B（构建档、后端拆 crate、按 App 更新脚手架与独立前端装配）已完成源码落地与本地/Windows 编译构建校验；其中 `Coda for Science` 已按 S0 立项完成本机独立桌面 App 落地，**`Coda for Work` 与 `Coda Harness` 的独立桌面 App 分别待立项，须后续单独立项开发后再对外发布**。
 
 1. **构建档**：`apps/desktop/shell/scripts/desktopConfig.ts` 按 `CODA_APP_PRODUCT`（`"bot" | "work" | "harness" | "science"`，缺省 `"bot"`）汇总产品构建档，与 `coda_core::update::AppTarget` 一一对应：`bot`（`Coda Bot` / `local.coda.desktop` / `product-bot`）、`work`（`Coda for Work` / `local.coda.work` / `product-work` / 内嵌 `@coda/workbench` 并停用 Harness）、`harness`（`Coda Harness` / `local.coda.harness` / `product-harness` / 内嵌 `@coda/harness` 并停用 Workbench）、`science`（`Coda for Science` / `local.coda.science` / `product-science`）。`apps/desktop/web` 按 `VITE_CODA_PRODUCT` 在独立 App 下直接进入自身主路由（`/home` 或 `/harness`），不挂载 `botMode` 与左下角 `modeSwitch`，隐藏不适用模块页、退出按钮与伴侣/社交插件。
 2. **拆 crate**：新增 `crates/codaWork`（`coda-work`）与 `crates/codaHarness`（`coda-harness`），并在 `crates/codaRuntime/Cargo.toml` 定义 `default = ["bot", "work", "harness"]` 及 `bot` / `work` / `harness` / `science` features 按构建档控制路由暴露与依赖链接。Coda Bot 仍链接全部产品 crate 并保持 210 条路由不变。
@@ -412,7 +412,7 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 
 1. **已完成（源码）**：线上 Web 不再打包工作台（`VITE_CODA_WORKBENCH=disabled`、`workbenchUnavailable.ts`、`productModules.work.webBundled = false`），`/home`、`/workspace` 等非 `/coda` 路由在线上 Web 统一守卫回 `/coda`，入口只剩 Coda（Coda Cloud 与跨端接力入口）。用户在浏览器选的工程本来就在本地文件夹里，文件不受影响；可改用桌面版打开。
 2. **已完成（源码）**：已移除 `webRelay.ts`、`localDirectory.ts` 及其全部前端引用，清理 `apps/lite/server` 中零调用的节点/扩展/AI/项目/云端设置/上传及多余音乐路由与 `apps/lite/Dockerfile` 工作台插件构建步骤（保留 Coda Cloud、跨端接力入口、登录设置与桌面仍在调用的音乐伙伴/B 站提取接口），并已同步 `docs/cloudRuntime.md`、`AGENTS.md` 等文档。
-3. **待执行（生产发布）**：按 [`productionDeployment.md`](./productionDeployment.md) 的流程发布生产机 `生产机`，执行时间须用户确认。
+3. **已完成（生产发布，2026-12-02）**：按用户要求在 `生产机` 直接替换上线 `m7WebDirect`（`coda-blue-web` 固定镜像 `sha256:9b78d2a40fab…`）并恢复 `web.codabot.app` Nginx 转发，详见 [`productionDeployment.md`](./productionDeployment.md)「M7 线上 Web 去工作台直接替换上线」。
 
 ### 7.8 S0：Coda for Science 立项摘要
 
