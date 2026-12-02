@@ -105,7 +105,7 @@ import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { mobileConnection } from "@/lib/mobile";
 import { hasInsetTitlebar, isRemoteConnection } from "@/lib/platform";
-import { appMode } from "@/lib/appMode";
+import { appMode, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/components/relayDialog.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
@@ -256,6 +256,47 @@ async function selectCreated(bot: BotSummary) {
   select(bot.file);
   await loadBots().catch(() => {});
 }
+
+let consumingCfDeployGuide = false;
+
+async function ensureWorkspaceDeployerBot(): Promise<BotSummary | undefined> {
+  const existing = bots.value.find(bot => bot.preset === "workspaceDeployer" && !bot.members);
+  if (existing) return existing;
+  if (workbenchAvailable.value) {
+    try {
+      const created = await botRequest<BotSummary>("post", "/api/bot/create", {
+        name: "协作空间向导",
+        preset: "workspaceDeployer",
+      });
+      await selectCreated(created);
+      return created;
+    } catch {
+      await loadBots().catch(() => {});
+      const afterReload = bots.value.find(bot => bot.preset === "workspaceDeployer" && !bot.members);
+      if (afterReload) return afterReload;
+    }
+  }
+  return bots.value.find(bot => bot.isDefault) ?? bots.value[0];
+}
+
+watch(() => [appMode.value === "bot", directory.value, pendingCfDeployPrompt.value] as const, async ([isBotMode, dir, pending]) => {
+  if (!isBotMode || !dir || !pending || consumingCfDeployGuide) return;
+  consumingCfDeployGuide = true;
+  try {
+    pendingCfDeployPrompt.value = undefined;
+    const targetBot = await ensureWorkspaceDeployerBot();
+    if (!targetBot) return;
+    select(targetBot.file);
+    await nextTick();
+    const workspaceName = pending.workspaceName?.trim();
+    const starterPrompt = workspaceName
+      ? `请引导我部署一个新的在线 Cloudflare 协作空间（空间名称：${workspaceName}），先帮我确认 Worker 名称与是否开启 R2 附件存储，然后弹出 Cloudflare 安全预检卡。`
+      : "请引导我部署一个新的在线 Cloudflare 协作空间，先帮我确认空间名称、Worker 名称与是否开启 R2 附件存储，然后弹出 Cloudflare 安全预检卡。";
+    chatRefs.get(targetBot.file)?.queueStarterPrompt(starterPrompt);
+  } finally {
+    consumingCfDeployGuide = false;
+  }
+}, { immediate: true });
 
 type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const menu = ref<DropdownMenuHandle>();

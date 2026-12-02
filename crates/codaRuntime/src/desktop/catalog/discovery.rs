@@ -85,7 +85,7 @@ impl Discovery {
         let mode = self.roots.mode(&conf)?;
         if mode != WorkspaceMode::Unavailable {
             catalog.plugins.insert(
-                "workspace".into(),
+                "files".into(),
                 PluginState::Ready {
                     prompt: String::new(),
                     readOnly: mode == WorkspaceMode::ReadOnly,
@@ -107,7 +107,10 @@ impl Discovery {
         if self.plugins.is_some() {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
-                if id == "workspace" {
+                if id == "workspace" && self.profile.workbench() == Workbench::Missing {
+                    continue;
+                }
+                if id == "files" {
                     result.nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
@@ -139,13 +142,16 @@ impl Discovery {
                             .insert(id.to_owned(), PluginState::Failed(message));
                     }
                     Ok(validated) => {
-                        let readOnly = id == "workspace"
+                        let readOnly = id == "files"
                             && validated
                                 .get("readOnly")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
                         let configArc = Arc::new(validated);
-                        let specs = plugin.describeTools(&configArc);
+                        let mut specs = plugin.describeTools(&configArc);
+                        if id == "workspace" && self.profile.workbench() == Workbench::Background {
+                            specs.retain(|spec| spec.descriptor.name.as_str() != "openInWorkspace");
+                        }
                         result.catalog.plugins.insert(
                             id.to_owned(),
                             PluginState::Ready {
@@ -165,7 +171,7 @@ impl Discovery {
         }
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
-                if item.id == "workspace" {
+                if item.id == "files" {
                     result.nativeWorkspace = true;
                 }
                 owned.insert(item.id.clone());
@@ -243,7 +249,7 @@ pub(crate) async fn singleDescriptors(
         for raw in mode.descriptors() {
             catalog
                 .tools
-                .push(registration(Source::Plugin("workspace".into()), &raw)?);
+                .push(registration(Source::Plugin("files".into()), &raw)?);
         }
     }
     Ok(crate::tools::singleAgentTools(

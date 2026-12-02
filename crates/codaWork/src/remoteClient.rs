@@ -78,6 +78,14 @@ pub struct RedeemInviteOutcome {
     pub memberToken: Zeroizing<String>,
 }
 
+#[derive(Debug)]
+pub struct TokenOverviewOutcome {
+    pub workspaceId: String,
+    pub name: String,
+    pub role: WorkspaceRole,
+    pub r2Enabled: bool,
+}
+
 #[derive(Clone)]
 pub struct RemoteWorkspaceClient {
     tlsConfig: Arc<rustls::ClientConfig>,
@@ -432,6 +440,56 @@ impl RemoteWorkspaceClient {
             role,
             r2Enabled,
             memberToken: Zeroizing::new(memberToken),
+        })
+    }
+
+    pub async fn inspectOverviewWithToken(
+        &self,
+        workerOrigin: &str,
+        memberToken: &Zeroizing<String>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<TokenOverviewOutcome> {
+        let origin = normalizeAndValidateWorkerOrigin(workerOrigin)?;
+        let url = format!("{origin}/api/v1/overview");
+        let (status, bytes) = self
+            .sendRaw(
+                Method::GET,
+                &url,
+                Some(memberToken),
+                None,
+                None,
+                &[],
+                apiRequestTimeout,
+                maxApiResponseBytes,
+                cancel,
+            )
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(mapHttpErrorBody(status, &bytes));
+        }
+        let val: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| WorkError::badGateway(format!("Worker 响应 JSON 无效：{e}")))?;
+        let data = unwrapDataEnvelope(val);
+        let workspaceId = data["workspaceId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| WorkError::badGateway("Worker overview 未返回 workspaceId"))?
+            .to_owned();
+        let name = data["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("在线协作空间")
+            .to_owned();
+        let role = data["currentMember"]["role"]
+            .as_str()
+            .and_then(WorkspaceRole::parse)
+            .unwrap_or(WorkspaceRole::Editor);
+        let r2Enabled = data["r2Enabled"].as_bool().unwrap_or(false);
+        Ok(TokenOverviewOutcome {
+            workspaceId,
+            name,
+            role,
+            r2Enabled,
         })
     }
 

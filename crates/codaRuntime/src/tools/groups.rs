@@ -204,6 +204,28 @@ impl RunTools {
                 });
             }
         }
+        #[cfg(feature = "work")]
+        if !profile.chatOnly() && profile.workbench() != Workbench::Missing {
+            #[derive(Deserialize)]
+            struct WorkspaceGroupRaw {
+                name: String,
+                label: String,
+                description: String,
+                tools: Vec<String>,
+            }
+            if !botRules.botToolGroups.iter().any(|g| g.name == "workspace")
+                && let Ok(parsed) = serde_json::from_value::<WorkspaceGroupRaw>(
+                    coda_work::workspaceBotToolGroupEntry(),
+                )
+            {
+                botRules.botToolGroups.push(ToolGroup {
+                    name: parsed.name,
+                    label: parsed.label,
+                    description: parsed.description,
+                    tools: parsed.tools,
+                });
+            }
+        }
         let tools = allowed(&profile, catalog, &bindings, &botRules, policy, cancel)?;
         // 原 profile 在开轮时固定能折叠的名字，后来才绑定的插件不会凭空新增折叠组。
         let initialGroups = if profile.channel().is_some() {

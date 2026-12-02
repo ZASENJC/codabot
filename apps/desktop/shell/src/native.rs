@@ -664,6 +664,7 @@ impl Native {
             if let Some(ref b) = browser {
                 services = services.withBrowser(b.clone());
             }
+            coda_runtime::builtinTools::migrateLegacyWorkspaceToolToFiles(&roots.data, &roots.bots);
             let rt = PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
@@ -734,6 +735,7 @@ impl Native {
             pageControl.clone(),
         )
         .map_err(io::Error::other)?;
+        desktopHost.setVaultProfile(vaultProfile.clone());
         if let Some(ref b) = browser {
             desktopHost.setBrowser(b.clone());
         }

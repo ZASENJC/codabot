@@ -97,6 +97,7 @@ pub struct TrustedContext {
     /// 工作区租约的受信 client；与 `workspace` 同时存在才挂载 workspace 根。
     pub leaseClient: Option<String>,
     pub isOwner: bool,
+    pub isLocalDevice: bool,
     pub restricted: bool,
     pub mobile: bool,
     pub accountScope: Option<String>,
@@ -331,6 +332,7 @@ impl PluginRuntime {
                 profile: &self.services.profile,
                 services: &self.services,
                 runtime: self,
+                host: None,
                 pages: None,
                 workspaceAccess: None,
                 callKind: kind,
@@ -648,7 +650,7 @@ impl PluginRuntime {
                 }
             }
         };
-        let readOnly = loaded.id == "workspace"
+        let readOnly = loaded.id == "files"
             && validated
                 .get("readOnly")
                 .and_then(Value::as_bool)

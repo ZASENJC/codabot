@@ -36,6 +36,7 @@ pub enum ScienceMode {
 pub enum BotPreset {
     Fish,
     LiteratureScout,
+    WorkspaceDeployer,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

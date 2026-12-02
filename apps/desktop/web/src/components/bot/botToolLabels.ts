@@ -1,4 +1,4 @@
-import { botTools, harnessTools, hostTools, scienceTools } from "@coda/bot";
+import { botTools, harnessTools, hostTools, scienceTools, workspaceTools } from "@coda/bot";
 import { getMusicOperationMeta } from "@coda/music";
 
 // 工具的动作与对象：输入框上方的进度和对话里的工具行共用，三种状态的文案由它们拼出。
@@ -14,6 +14,18 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [scienceTools.scienceKnowledge]: ["操作", "文献知识库"],
   [scienceTools.runScienceFigure]: ["运行", "科研绘图脚本"],
   [scienceTools.openInScience]: ["打开", "Science"],
+  [workspaceTools.list]: ["查看", "协作空间"],
+  [workspaceTools.search]: ["检索", "协作空间"],
+  [workspaceTools.docRead]: ["读取", "协作空间文档"],
+  [workspaceTools.kbSearch]: ["检索", "运维知识库"],
+  [workspaceTools.kbPropose]: ["提交", "知识库提案"],
+  [workspaceTools.todoList]: ["查看", "协作空间待办"],
+  [workspaceTools.todoUpsert]: ["保存", "协作空间待办"],
+  [workspaceTools.surveySummary]: ["统计", "调研结果"],
+  [workspaceTools.docDraft]: ["起草", "协作空间文档"],
+  [workspaceTools.cfPreflight]: ["预检", "Cloudflare 部署"],
+  [workspaceTools.cfDeploy]: ["部署", "Cloudflare 协作空间"],
+  [workspaceTools.openInWorkspace]: ["打开", "协作空间"],
   [botTools.list]: ["查看", "其他 Coda"],
   [botTools.read]: ["读取", "对话"],
   [botTools.message]: ["等", "回复"],
