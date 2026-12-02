@@ -78,10 +78,11 @@ import dotBadge from "@/components/ui/dotBadge.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   IconAdjustments,
+  IconApps,
   IconChevronDown,
-  IconPuzzle,
   IconInfoCircle,
   IconPlugConnected,
+  IconPuzzle,
   IconUserCog,
   IconUserCircle,
   IconX,
@@ -95,7 +96,7 @@ const part = (id: string, label: string, load: () => Promise<{ default: Componen
 
 const canUseWorkSettings = !isWeb && (appProduct === "bot" || appProduct === "work");
 
-// 分类合并为六个（规范 §11.3 D53 桌面双栏工作窗）：零散的小面板并入同一分类，分类内按小标题依次排开。
+// 分类按功能拆分为七项（规范 §11.3 D53 桌面双栏工作窗）：插件单独成栏，其余零散小面板并入同一分类，分类内按小标题依次排开。
 const settingsTabs: SettingsTab[] = [
   {
     id: "general",
@@ -118,14 +119,21 @@ const settingsTabs: SettingsTab[] = [
         ],
       }]
     : []),
+  ...(hostCapabilities.pluginManage
+    ? [{
+        id: "plugins",
+        label: "插件",
+        icon: IconPuzzle,
+        parts: [part("pluginMarket", "插件", () => import("./panels/pluginMarket/index.vue"), true)],
+      }]
+    : []),
   {
     id: "extensions",
     label: "扩展",
-    icon: IconPuzzle,
+    icon: IconApps,
     parts: [
       ...(hostCapabilities.pluginManage
         ? [
-            part("pluginMarket", "插件", () => import("./panels/pluginMarket/index.vue"), true),
             part("mcpServers", "MCP 服务", () => import("./panels/pluginMarket/mcpServers.vue"), true),
             part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
             part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),

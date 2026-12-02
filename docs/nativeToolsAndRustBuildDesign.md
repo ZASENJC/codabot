@@ -68,7 +68,7 @@ N0–N5 已将桌面端（Tauri 2）与 Android 移动端的**安装包运行时
 
 ### 2.3 管理面与老用户磁盘状态 100% 兼容
 
-内置工具迁入原生 Rust 后，在「设置 → 扩展 → 插件 → 工具」中依然作为可管理条目呈现，与自定义第三方 v2 插件合并展示，磁盘路径保持原样不变：
+内置工具迁入原生 Rust 后，在「设置 → 插件 → 工具」中依然作为可管理条目呈现，与自定义第三方 v2 插件合并展示，磁盘路径保持原样不变：
 
 - **启停与卸载标记**：继续读写 `<data>/tools/<id>.disabled` 与 `<data>/tools/<id>.removed`（主人可在设置页停用、卸载与重新安装恢复内置工具；Agent 发起的 `pluginBuilder` 与 `appOperation` 仍硬性禁止修改、覆盖或卸载任何内置工具）。
 - **配置文件与钥匙串凭据**：非敏感配置继续存于 `<data>/toolData/<id>/config.json`（经 `WriteQueue` 原子写），敏感字段（`biliEyes` Cookie、`qqOfficial` `appSecret`、`webSearch` API Key、`mailbox` OAuth 令牌）继续沿用原钥匙串键空间存取，KV 状态继续读写 `<data>/toolData/<id>/kv.json`。
