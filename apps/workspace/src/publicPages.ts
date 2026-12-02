@@ -1,0 +1,799 @@
+// 对外匿名公开页：只读文档 (/p/:slug) 与匿名调研表单 (/f/:slug、/f/:slug/submit)。
+// 采用极简暖纸白纸本风格 HTML，严格防范 XSS 与越权信息泄露，绝不读取 X-Forwarded-For / X-Real-IP。
+
+import { readMetaMap } from "./bootstrap";
+import { constantTimeEqualHex, hashIp, hmacSign, hmacVerify, newId, sha256Hex } from "./crypto";
+import type { DocumentRow, SurveyFieldDefinition, SurveyRow } from "./domainOps";
+import { ApiError, htmlResponse, jsonError, jsonOk, maxPublicSubmitBytes, readLimitedBytes, safeJsonParse } from "./http";
+import { escapeHtml, renderMarkdownToSafeHtml } from "./markdown";
+import { checkRateLimit, extractClientIp } from "./rateLimit";
+import { isR2Enabled, uploadAttachment } from "./storage";
+import type { Env } from "./workerTypes";
+
+export interface PublicDocConfig {
+  enabled?: boolean;
+  passwordHash?: string;
+  passwordSalt?: string;
+  expiresAt?: number | null;
+  noindex?: boolean;
+}
+
+const pageStyles = `
+  :root {
+    --bg: #faf8f5;
+    --surface: #f3efe8;
+    --card: #ffffff;
+    --ink: #1c1917;
+    --muted: #6b645c;
+    --line: #e6dfd3;
+    --accent: #9a3412;
+    --accentSoft: #fff7ed;
+    --danger: #b91c1c;
+    --dangerSoft: #fef2f2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 16px 64px;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+    line-height: 1.68;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 28px 28px 32px;
+  }
+  .metaBar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  h1 { margin: 0 0 18px; font-size: 26px; line-height: 1.3; letter-spacing: -0.01em; }
+  h2 { margin: 24px 0 10px; font-size: 20px; }
+  h3 { margin: 20px 0 8px; font-size: 17px; }
+  p { margin: 0 0 14px; }
+  a { color: var(--accent); text-decoration: underline; }
+  code {
+    background: var(--surface);
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.9em;
+  }
+  pre {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 14px 0;
+  }
+  pre code { background: transparent; padding: 0; }
+  blockquote {
+    margin: 14px 0;
+    padding: 10px 14px;
+    background: var(--surface);
+    border-left: 3px solid var(--accent);
+    border-radius: 0 8px 8px 0;
+  }
+  ul, ol { margin: 0 0 14px; padding-left: 22px; }
+  li.taskItem { list-style: none; margin-left: -18px; }
+  .tableWrap { overflow-x: auto; margin: 14px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
+  th { background: var(--surface); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+  img { max-width: 100%; border-radius: 8px; }
+  .notice {
+    background: var(--accentSoft);
+    border: 1px solid #fed7aa;
+    color: #7c2d12;
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 14px;
+    margin: 14px 0 22px;
+  }
+  .errorBox {
+    background: var(--dangerSoft);
+    border: 1px solid #fecaca;
+    color: var(--danger);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 14px;
+    margin: 14px 0;
+  }
+  .field { margin-bottom: 18px; }
+  .fieldLabel { display: block; font-weight: 600; margin-bottom: 6px; font-size: 15px; }
+  .required { color: var(--danger); margin-left: 4px; }
+  input[type="text"],
+  input[type="number"],
+  input[type="date"],
+  input[type="password"],
+  select,
+  textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+    font: inherit;
+  }
+  textarea { min-height: 110px; resize: vertical; }
+  .optionList { display: flex; flex-direction: column; gap: 8px; }
+  .ratingRow { display: flex; flex-wrap: wrap; gap: 10px; }
+  .optionItem {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    cursor: pointer;
+  }
+  .btn {
+    display: inline-block;
+    border: 0;
+    border-radius: 8px;
+    padding: 11px 22px;
+    background: var(--ink);
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover { opacity: 0.92; }
+  @media (max-width: 600px) {
+    body { padding: 16px 10px 40px; }
+    .card { padding: 20px 16px 24px; }
+  }
+`;
+
+function renderPageShell(title: string, bodyHtml: string, noindex = false): string {
+  const robotsTag = noindex ? '<meta name="robots" content="noindex, nofollow" />' : "";
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  ${robotsTag}
+  <title>${escapeHtml(title)}</title>
+  <style>${pageStyles}</style>
+</head>
+<body>
+  <main class="wrap">${bodyHtml}</main>
+</body>
+</html>`;
+}
+
+function parseCookies(headerValue: string | null): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!headerValue) return map;
+  for (const part of headerValue.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    map.set(key, val);
+  }
+  return map;
+}
+
+function cookieNameForSlug(slug: string): string {
+  return `coda_ws_p_${slug.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+}
+
+async function verifyDocUnlockCookie(request: Request, slug: string, signingKey: string): Promise<boolean> {
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const raw = cookies.get(cookieNameForSlug(slug));
+  if (!raw) return false;
+  const dot = raw.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const payload = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const parts = payload.split(":");
+  if (parts.length !== 2 || parts[0] !== slug) return false;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp <= Date.now()) return false;
+  return hmacVerify(signingKey, payload, sig);
+}
+
+async function buildDocUnlockCookieHeader(request: Request, slug: string, signingKey: string): Promise<string> {
+  const exp = Date.now() + 24 * 60 * 60 * 1000;
+  const payload = `${slug}:${exp}`;
+  const sig = await hmacSign(signingKey, payload);
+  const isHttps = new URL(request.url).protocol === "https:";
+  const secureFlag = isHttps ? "; Secure" : "";
+  return `${cookieNameForSlug(slug)}=${payload}.${sig}; Path=/p/${encodeURIComponent(slug)}; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`;
+}
+
+function renderPasswordGateHtml(title: string, slug: string, errorMessage?: string, noindex = false): string {
+  const errHtml = errorMessage ? `<div class="errorBox">${escapeHtml(errorMessage)}</div>` : "";
+  return renderPageShell(
+    title,
+    `<section class="card">
+      <div class="metaBar"><span>公开只读文档</span><span>需要访问密码</span></div>
+      <h1>${escapeHtml(title)}</h1>
+      ${errHtml}
+      <form method="POST" action="/p/${encodeURIComponent(slug)}">
+        <div class="field">
+          <label class="fieldLabel" for="docPassword">请输入访问密码</label>
+          <input id="docPassword" name="password" type="password" required autocomplete="current-password" />
+        </div>
+        <button class="btn" type="submit">解锁阅读</button>
+      </form>
+    </section>`,
+    noindex,
+  );
+}
+
+export async function handlePublicDocPage(request: Request, env: Env, slug: string): Promise<Response> {
+  const doc = await env.DB
+    .prepare(
+      "SELECT id, spaceId, parentId, docType, title, contentMd, publicSlug, publicConfigJson, updatedAt FROM documents WHERE publicSlug = ? AND deletedAt IS NULL LIMIT 1",
+    )
+    .bind(slug)
+    .first<Pick<DocumentRow, "id" | "spaceId" | "parentId" | "docType" | "title" | "contentMd" | "publicSlug" | "publicConfigJson" | "updatedAt">>();
+
+  if (!doc) {
+    return htmlResponse(
+      renderPageShell("文档不存在", `<section class="card"><h1>文档不存在或已取消公开</h1></section>`, true),
+      404,
+      { noindex: true },
+    );
+  }
+
+  const config = safeJsonParse<PublicDocConfig>(doc.publicConfigJson, {});
+  const noindex = Boolean(config.noindex);
+
+  if (!config.enabled) {
+    return htmlResponse(
+      renderPageShell("文档未公开", `<section class="card"><h1>该文档当前未对外公开</h1></section>`, true),
+      404,
+      { noindex: true },
+    );
+  }
+
+  if (typeof config.expiresAt === "number" && config.expiresAt > 0 && Date.now() > config.expiresAt) {
+    return htmlResponse(
+      renderPageShell("分享已过期", `<section class="card"><h1>该公开分享链接已过期</h1></section>`, noindex),
+      410,
+      { noindex },
+    );
+  }
+
+  if (config.passwordHash) {
+    const meta = await readMetaMap(env.DB);
+    const signingKey = meta.get("publicSigningKey") || env.ADMIN_SECRET || "workspace-public-fallback";
+    const unlocked = await verifyDocUnlockCookie(request, slug, signingKey);
+
+    if (!unlocked && request.method === "POST") {
+      const ip = extractClientIp(request);
+      const rate = await checkRateLimit(env.DB, `pubDocPwd:${slug}:${ip}`, 15, 60_000);
+      if (!rate.allowed) {
+        return htmlResponse(renderPasswordGateHtml(doc.title, slug, "尝试次数过多，请稍后再试", noindex), 429, {
+          noindex,
+        });
+      }
+
+      const rawBytes = await readLimitedBytes(request, 16 * 1024);
+      const rawText = new TextDecoder().decode(rawBytes);
+      let password = "";
+      const contentType = request.headers.get("Content-Type") ?? "";
+      if (contentType.includes("application/json")) {
+        const parsed = safeJsonParse<Record<string, unknown>>(rawText, {});
+        password = typeof parsed.password === "string" ? parsed.password : "";
+      } else {
+        password = new URLSearchParams(rawText).get("password") ?? "";
+      }
+
+      const candidateHash = await sha256Hex(`${config.passwordSalt ?? ""}:${password}`);
+      if (!constantTimeEqualHex(candidateHash, config.passwordHash)) {
+        return htmlResponse(renderPasswordGateHtml(doc.title, slug, "访问密码不正确", noindex), 401, {
+          noindex,
+        });
+      }
+
+      const cookieHeader = await buildDocUnlockCookieHeader(request, slug, signingKey);
+      const rendered = renderPublicDocBody(doc);
+      return htmlResponse(renderPageShell(doc.title, rendered, noindex), 200, {
+        noindex,
+        extraHeaders: { "Set-Cookie": cookieHeader },
+      });
+    }
+
+    if (!unlocked) {
+      return htmlResponse(renderPasswordGateHtml(doc.title, slug, undefined, noindex), 200, { noindex });
+    }
+  }
+
+  if (request.method !== "GET" && request.method !== "POST") {
+    return htmlResponse(renderPageShell("Method Not Allowed", `<section class="card"><h1>方法不支持</h1></section>`, noindex), 405, {
+      noindex,
+    });
+  }
+
+  return htmlResponse(renderPageShell(doc.title, renderPublicDocBody(doc), noindex), 200, { noindex });
+}
+
+function renderPublicDocBody(doc: { title: string; contentMd: string; updatedAt: number }): string {
+  const updatedText = new Date(doc.updatedAt).toISOString().slice(0, 16).replace("T", " ");
+  const contentHtml = renderMarkdownToSafeHtml(doc.contentMd);
+  return `<article class="card">
+    <div class="metaBar"><span>公开只读文档</span><span>更新时间: ${escapeHtml(updatedText)} UTC</span></div>
+    <h1>${escapeHtml(doc.title)}</h1>
+    <div class="docBody">${contentHtml}</div>
+  </article>`;
+}
+
+function isSurveyOpenNow(survey: SurveyRow, now = Date.now()): { ok: boolean; reason?: string } {
+  if (survey.isOpen !== 1) {
+    return { ok: false, reason: "该调研当前已关闭" };
+  }
+  if (survey.startsAt !== null && now < survey.startsAt) {
+    return { ok: false, reason: "该调研尚未开始" };
+  }
+  if (survey.endsAt !== null && now > survey.endsAt) {
+    return { ok: false, reason: "该调研已结束" };
+  }
+  return { ok: true };
+}
+
+function renderSurveyFieldHtml(field: SurveyFieldDefinition, r2Enabled: boolean, allowAttachment: boolean): string {
+  if (field.type === "file" && (!r2Enabled || !allowAttachment)) {
+    return "";
+  }
+  const requiredMark = field.required ? '<span class="required">*</span>' : "";
+  const requiredAttr = field.required ? " required" : "";
+  const idAttr = `field_${escapeHtml(field.id)}`;
+  const nameAttr = `ans_${escapeHtml(field.id)}`;
+  const placeholderAttr = field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : "";
+
+  let control = "";
+  switch (field.type) {
+    case "shortText":
+      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr}${placeholderAttr} />`;
+      break;
+    case "longText":
+      control = `<textarea id="${idAttr}" name="${nameAttr}"${requiredAttr}${placeholderAttr}></textarea>`;
+      break;
+    case "singleSelect": {
+      const options = Array.isArray(field.options) ? field.options : [];
+      control = `<div class="optionList">${options
+        .map(
+          opt =>
+            `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${escapeHtml(opt)}"${requiredAttr} /><span>${escapeHtml(opt)}</span></label>`,
+        )
+        .join("")}</div>`;
+      break;
+    }
+    case "multiSelect": {
+      const options = Array.isArray(field.options) ? field.options : [];
+      control = `<div class="optionList">${options
+        .map(
+          opt =>
+            `<label class="optionItem"><input type="checkbox" name="${nameAttr}" value="${escapeHtml(opt)}" /><span>${escapeHtml(opt)}</span></label>`,
+        )
+        .join("")}</div>`;
+      break;
+    }
+    case "rating": {
+      const min = typeof field.min === "number" ? field.min : 1;
+      const max = typeof field.max === "number" ? field.max : 5;
+      const buttons: string[] = [];
+      for (let v = min; v <= max; v += 1) {
+        buttons.push(
+          `<label class="optionItem"><input type="radio" name="${nameAttr}" value="${v}"${requiredAttr} /><span>${v}</span></label>`,
+        );
+      }
+      control = `<div class="ratingRow">${buttons.join("")}</div>`;
+      break;
+    }
+    case "number": {
+      const minAttr = typeof field.min === "number" ? ` min="${field.min}"` : "";
+      const maxAttr = typeof field.max === "number" ? ` max="${field.max}"` : "";
+      control = `<input id="${idAttr}" name="${nameAttr}" type="number" step="any"${minAttr}${maxAttr}${requiredAttr}${placeholderAttr} />`;
+      break;
+    }
+    case "date":
+      control = `<input id="${idAttr}" name="${nameAttr}" type="date"${requiredAttr} />`;
+      break;
+    case "contact":
+      control = `<input id="${idAttr}" name="${nameAttr}" type="text"${requiredAttr} placeholder="${escapeHtml(field.placeholder || "邮箱或手机号")}" />`;
+      break;
+    case "file":
+      control = `<input id="${idAttr}" name="${nameAttr}" type="file"${requiredAttr} />`;
+      break;
+  }
+
+  return `<div class="field">
+    <label class="fieldLabel" for="${idAttr}">${escapeHtml(field.label)}${requiredMark}</label>
+    ${control}
+  </div>`;
+}
+
+export async function handlePublicSurveyPage(env: Env, slug: string): Promise<Response> {
+  const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
+  if (!survey) {
+    return htmlResponse(
+      renderPageShell("调研不存在", `<section class="card"><h1>调研表单不存在</h1></section>`, true),
+      404,
+      { noindex: true },
+    );
+  }
+
+  const openCheck = isSurveyOpenNow(survey);
+  if (!openCheck.ok) {
+    return htmlResponse(
+      renderPageShell(survey.title, `<section class="card"><h1>${escapeHtml(survey.title)}</h1><p>${escapeHtml(openCheck.reason ?? "调研未开放")}</p></section>`, true),
+      403,
+      { noindex: true },
+    );
+  }
+
+  const r2Enabled = isR2Enabled(env);
+  const allowAttachment = survey.allowAttachment === 1;
+  const schema = safeJsonParse<SurveyFieldDefinition[]>(survey.schemaJson, []);
+  const hasFileField = r2Enabled && allowAttachment && schema.some(f => f.type === "file");
+  const enctypeAttr = hasFileField ? ' enctype="multipart/form-data"' : "";
+  const introHtml = survey.introMd ? `<div class="docBody">${renderMarkdownToSafeHtml(survey.introMd)}</div>` : "";
+  const fieldsHtml = schema.map(f => renderSurveyFieldHtml(f, r2Enabled, allowAttachment)).join("");
+  const turnstileEnabled = Boolean(survey.turnstileSiteKey && env.TURNSTILE_SECRET_KEY);
+  const turnstileBlock = turnstileEnabled
+    ? `<div class="field"><div class="cf-turnstile" data-sitekey="${escapeHtml(survey.turnstileSiteKey)}"></div></div>
+       <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
+    : "";
+
+  const html = renderPageShell(
+    survey.title,
+    `<section class="card">
+      <div class="metaBar"><span>匿名调研问卷</span><span>单 IP 上限 ${survey.limitPerIp > 0 ? survey.limitPerIp : "不限"} 次</span></div>
+      <h1>${escapeHtml(survey.title)}</h1>
+      ${introHtml}
+      <div class="notice">${escapeHtml(survey.privacyNotice)}</div>
+      <form method="POST" action="/f/${encodeURIComponent(slug)}/submit"${enctypeAttr}>
+        ${fieldsHtml}
+        ${turnstileBlock}
+        <button class="btn" type="submit">提交问卷</button>
+      </form>
+    </section>`,
+    true,
+  );
+
+  return htmlResponse(html, 200, { allowTurnstile: turnstileEnabled, noindex: true });
+}
+
+function wantsJsonResponse(request: Request): boolean {
+  const accept = request.headers.get("Accept") ?? "";
+  const contentType = request.headers.get("Content-Type") ?? "";
+  return contentType.includes("application/json") || accept.includes("application/json");
+}
+
+function isValidContactValue(value: string): boolean {
+  const trimmed = value.trim();
+  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const phonePattern = /^[+\d][\d\s-]{5,20}$/;
+  return emailPattern.test(trimmed) || phonePattern.test(trimmed);
+}
+
+async function verifyTurnstile(secretKey: string, token: string, ip: string): Promise<boolean> {
+  const form = new URLSearchParams();
+  form.set("secret", secretKey);
+  form.set("response", token);
+  if (ip && ip !== "local-dev" && ip !== "unknown") {
+    form.set("remoteip", ip);
+  }
+  const resp = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    method: "POST",
+    body: form,
+  });
+  if (!resp.ok) return false;
+  const data = (await resp.json()) as { success?: boolean };
+  return Boolean(data.success);
+}
+
+export async function handlePublicSurveySubmit(request: Request, env: Env, slug: string): Promise<Response> {
+  const asJson = wantsJsonResponse(request);
+  const respondFailure = (status: number, message: string): Response => {
+    if (asJson) {
+      return jsonError(status, message);
+    }
+    return htmlResponse(
+      renderPageShell("提交失败", `<section class="card"><h1>无法提交</h1><div class="errorBox">${escapeHtml(message)}</div></section>`, true),
+      status,
+      { noindex: true },
+    );
+  };
+
+  try {
+    const survey = await env.DB.prepare("SELECT * FROM surveys WHERE publicSlug = ? LIMIT 1").bind(slug).first<SurveyRow>();
+    if (!survey) {
+      return respondFailure(404, "调研表单不存在");
+    }
+
+    const openCheck = isSurveyOpenNow(survey);
+    if (!openCheck.ok) {
+      return respondFailure(403, openCheck.reason ?? "调研未开放");
+    }
+
+    const ip = extractClientIp(request);
+    const now = Date.now();
+    const rate = await checkRateLimit(env.DB, `surveySubmit:${survey.id}:${ip}`, 10, 60_000, now);
+    if (!rate.allowed) {
+      return respondFailure(429, "提交过于频繁，请稍后再试");
+    }
+
+    const meta = await readMetaMap(env.DB);
+    const ipHashSalt = meta.get("ipHashSalt") || "default-salt";
+    const submitterIpHash = await hashIp(ip, `${survey.id}:${ipHashSalt}`);
+
+    if (survey.limitPerIp > 0) {
+      const countRow = await env.DB
+        .prepare("SELECT COUNT(*) AS cnt FROM surveyResponses WHERE surveyId = ? AND submitterIpHash = ? AND isInvalid = 0")
+        .bind(survey.id, submitterIpHash)
+        .first<{ cnt: number }>();
+      if ((countRow?.cnt ?? 0) >= survey.limitPerIp) {
+        return respondFailure(429, "当前 IP 已达到此问卷的最大提交次数限制");
+      }
+    }
+
+    const contentType = request.headers.get("Content-Type") ?? "";
+    const r2Enabled = isR2Enabled(env);
+    const allowAttachment = r2Enabled && survey.allowAttachment === 1;
+    const rawAnswers: Record<string, unknown> = {};
+    const uploadedFiles = new Map<string, File>();
+    let turnstileToken = "";
+
+    if (contentType.includes("multipart/form-data")) {
+      const maxTotalBytes = maxPublicSubmitBytes + (allowAttachment ? survey.maxFileBytes + 16 * 1024 : 0);
+      const declaredLen = Number(request.headers.get("Content-Length") ?? 0);
+      if (Number.isFinite(declaredLen) && declaredLen > maxTotalBytes) {
+        return respondFailure(413, "请求体大小超过限制");
+      }
+      const formData = await request.formData();
+      let textBytes = 0;
+      const encoder = new TextEncoder();
+      formData.forEach((value, key) => {
+        if (typeof value === "string") {
+          textBytes += encoder.encode(value).byteLength + encoder.encode(key).byteLength;
+          if (key === "cf-turnstile-response" || key === "turnstileToken") {
+            turnstileToken = value;
+            return;
+          }
+          const fieldKey = key.startsWith("ans_") ? key.slice(4) : key;
+          const prev = rawAnswers[fieldKey];
+          if (prev === undefined) {
+            rawAnswers[fieldKey] = value;
+          } else if (Array.isArray(prev)) {
+            prev.push(value);
+          } else {
+            rawAnswers[fieldKey] = [prev, value];
+          }
+        } else {
+          const fieldKey = key.startsWith("ans_") ? key.slice(4) : key;
+          uploadedFiles.set(fieldKey, value);
+        }
+      });
+      if (textBytes > maxPublicSubmitBytes) {
+        return respondFailure(413, "文本表单内容超过 128 KiB 上限");
+      }
+    } else if (contentType.includes("application/x-www-form-urlencoded")) {
+      const bytes = await readLimitedBytes(request, maxPublicSubmitBytes);
+      const params = new URLSearchParams(new TextDecoder().decode(bytes));
+      for (const [key, value] of params.entries()) {
+        if (key === "cf-turnstile-response" || key === "turnstileToken") {
+          turnstileToken = value;
+          continue;
+        }
+        const fieldKey = key.startsWith("ans_") ? key.slice(4) : key;
+        const prev = rawAnswers[fieldKey];
+        if (prev === undefined) {
+          rawAnswers[fieldKey] = value;
+        } else if (Array.isArray(prev)) {
+          prev.push(value);
+        } else {
+          rawAnswers[fieldKey] = [prev, value];
+        }
+      }
+    } else {
+      const bytes = await readLimitedBytes(request, maxPublicSubmitBytes);
+      const rawText = new TextDecoder().decode(bytes).trim();
+      if (!rawText) {
+        return respondFailure(400, "请求体不能为空");
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return respondFailure(400, "请求体不是有效 JSON");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return respondFailure(400, "请求体必须是 JSON 对象");
+      }
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.turnstileToken === "string") {
+        turnstileToken = record.turnstileToken;
+      } else if (typeof record["cf-turnstile-response"] === "string") {
+        turnstileToken = record["cf-turnstile-response"];
+      }
+      const answersSource =
+        record.answers && typeof record.answers === "object" && !Array.isArray(record.answers)
+          ? (record.answers as Record<string, unknown>)
+          : record;
+      for (const [key, val] of Object.entries(answersSource)) {
+        if (key === "turnstileToken" || key === "cf-turnstile-response") continue;
+        rawAnswers[key] = val;
+      }
+    }
+
+    if (survey.turnstileSiteKey && env.TURNSTILE_SECRET_KEY) {
+      if (!turnstileToken) {
+        return respondFailure(400, "请先完成人机验证");
+      }
+      const ok = await verifyTurnstile(env.TURNSTILE_SECRET_KEY, turnstileToken, ip);
+      if (!ok) {
+        return respondFailure(403, "人机验证未通过，请重试");
+      }
+    }
+
+    const schema = safeJsonParse<SurveyFieldDefinition[]>(survey.schemaJson, []);
+    const responseId = newId("sres");
+    const validatedAnswers: Record<string, unknown> = {};
+
+    for (const field of schema) {
+      if (field.type === "file") {
+        const file = uploadedFiles.get(field.id);
+        if (!file || file.size === 0) {
+          if (field.required && allowAttachment) {
+            return respondFailure(400, `请上传必填附件: ${field.label}`);
+          }
+          continue;
+        }
+        if (!allowAttachment) {
+          return respondFailure(400, "当前调研未开启附件上传");
+        }
+        const att = await uploadAttachment(env.DB, env, {
+          spaceId: survey.spaceId,
+          ownerType: "surveyResponse",
+          ownerId: responseId,
+          file,
+          maxBytes: survey.maxFileBytes,
+          createdBy: "anonymous",
+        });
+        validatedAnswers[field.id] = { attachmentId: att.id, fileName: att.fileName, sizeBytes: att.sizeBytes };
+        continue;
+      }
+
+      const rawVal = rawAnswers[field.id];
+      const isEmpty =
+        rawVal === undefined ||
+        rawVal === null ||
+        (typeof rawVal === "string" && rawVal.trim() === "") ||
+        (Array.isArray(rawVal) && rawVal.length === 0);
+
+      if (isEmpty) {
+        if (field.required) {
+          return respondFailure(400, `请填写必填项: ${field.label}`);
+        }
+        continue;
+      }
+
+      switch (field.type) {
+        case "shortText":
+        case "longText": {
+          const text = String(rawVal).trim();
+          if (text.length > 10_000) {
+            return respondFailure(400, `字段内容过长: ${field.label}`);
+          }
+          validatedAnswers[field.id] = text;
+          break;
+        }
+        case "singleSelect": {
+          const choice = String(rawVal);
+          if (Array.isArray(field.options) && field.options.length > 0 && !field.options.includes(choice)) {
+            return respondFailure(400, `无效选项: ${field.label}`);
+          }
+          validatedAnswers[field.id] = choice;
+          break;
+        }
+        case "multiSelect": {
+          const list = Array.isArray(rawVal) ? rawVal.map(v => String(v)) : [String(rawVal)];
+          if (Array.isArray(field.options) && field.options.length > 0) {
+            for (const item of list) {
+              if (!field.options.includes(item)) {
+                return respondFailure(400, `无效多选项: ${field.label}`);
+              }
+            }
+          }
+          validatedAnswers[field.id] = list;
+          break;
+        }
+        case "rating":
+        case "number": {
+          const num = Number(rawVal);
+          if (!Number.isFinite(num)) {
+            return respondFailure(400, `请输入有效数字: ${field.label}`);
+          }
+          if (typeof field.min === "number" && num < field.min) {
+            return respondFailure(400, `${field.label} 不能小于 ${field.min}`);
+          }
+          if (typeof field.max === "number" && num > field.max) {
+            return respondFailure(400, `${field.label} 不能大于 ${field.max}`);
+          }
+          validatedAnswers[field.id] = num;
+          break;
+        }
+        case "date": {
+          const dateText = String(rawVal).trim();
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) {
+            return respondFailure(400, `日期格式无效: ${field.label}`);
+          }
+          validatedAnswers[field.id] = dateText;
+          break;
+        }
+        case "contact": {
+          const contactText = String(rawVal).trim();
+          if (!isValidContactValue(contactText)) {
+            return respondFailure(400, `联系方式格式无效: ${field.label}`);
+          }
+          validatedAnswers[field.id] = contactText;
+          break;
+        }
+      }
+    }
+
+    const country = request.headers.get("CF-IPCountry")?.trim().slice(0, 16) ?? "";
+    const userAgent = (request.headers.get("User-Agent") ?? "").slice(0, 300);
+
+    await env.DB
+      .prepare(
+        `INSERT INTO surveyResponses (
+          id, surveyId, answersJson, isInvalid, submitterIp, submitterIpHash,
+          submitterCountry, userAgent, submittedAt
+        ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        responseId,
+        survey.id,
+        JSON.stringify(validatedAnswers),
+        ip,
+        submitterIpHash,
+        country,
+        userAgent,
+        now,
+      )
+      .run();
+
+    if (asJson) {
+      return jsonOk({ responseId, surveyId: survey.id, submittedAt: now }, 201);
+    }
+
+    return htmlResponse(
+      renderPageShell(
+        "提交成功",
+        `<section class="card">
+          <div class="metaBar"><span>${escapeHtml(survey.title)}</span><span>已接收</span></div>
+          <h1>感谢参与调研</h1>
+          <p>您的回复已成功记录，可以关闭本页面。</p>
+        </section>`,
+        true,
+      ),
+      201,
+      { noindex: true },
+    );
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return respondFailure(err.status, err.message);
+    }
+    throw err;
+  }
+}
