@@ -754,7 +754,11 @@ impl BuiltinToolPlugin for MailboxPlugin {
             if toolName != "mailbox" {
                 return Err(fail(404, "NOT_FOUND", format!("未知工具：{toolName}")));
             }
-            if ctx.trusted.restricted || !ctx.trusted.isOwner {
+            if ctx.trusted.restricted
+                || !ctx.trusted.isOwner
+                || ctx.trusted.mobile
+                || ctx.pages.is_none()
+            {
                 return Err(fail(403, "FORBIDDEN", "邮箱仅供本机主 Coda 私聊使用"));
             }
             for key in args.keys() {
