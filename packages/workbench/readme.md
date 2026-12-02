@@ -29,7 +29,7 @@
 
 宿主实现在 `apps/desktop/web/src/lib/workbench.ts`：`loadWorkbench()` 动态导入本包、安装同一个宿主对象并返回公开入口；路由 `/home`、`/workspace` 与插件管理的“默认打开方式”都只经它加载。工作台内部用 `useHost()` 取用宿主，宿主必须先安装，否则直接报错。改动契约时两边一起改，宿主 `createWorkbenchHost()` 的类型检查会拦下不一致。
 
-`vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明。节点的 `NodeAiHost.run` 接入宿主 `apps/desktop/web/src/lib/workbenchAi.ts`。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）由本包在画布与文档面板中设置。TS 与 Rust 按同一宿主接口版本核验签名包。
+`vue`、`vue-router`、`element-plus`、`axios` 是对等依赖，与宿主共用同一实例（`axios` 默认实例上挂有宿主的会话拦截器）。画布、文档与节点运行所需的 `@vue-flow/*`、`dockview-vue`、`three`、`@tiptap/*` 等由本包声明，画布上下文与操作 Schema 统一从 `@coda/contracts/canvas` 导入。节点的 `NodeAiHost.run` 接入宿主 `apps/desktop/web/src/lib/workbenchAi.ts`。其他节点与文件扩展的宿主全局（`codaTiptapHost`、`codaExtHost`）由本包在画布与文档面板中设置。TS 与 Rust 按同一宿主接口版本核验签名包。
 
 ## 目录
 

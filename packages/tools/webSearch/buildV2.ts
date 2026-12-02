@@ -2,7 +2,6 @@ import { createToolConfig } from "@coda/tools-scaffold";
 
 await createToolConfig({
   name: "webSearch",
-  configComponent: "src/configPanel.vue",
   displayName: "联网搜索",
   description: "默认免密钥搜索网页，可切换 DeepSeek 或 Tavily，支持域名过滤、时间范围、搜索深度与连接测试。",
   prompt: `Go online only when you need external facts or current information, or the user asks for a lookup; clearly separate facts, inferences and creative content.

@@ -35,7 +35,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
+import { computed, onErrorCaptured, ref, shallowRef, watch, type Component } from "vue";
 import { IconChevronDown, IconChevronRight, IconCopy, IconTool } from "@tabler/icons-vue";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
 import { toolMediaMarkdown } from "@coda/contracts/agent/toolCalls";
@@ -50,8 +50,8 @@ import permissionCard from "@/components/bot/permissionCard.vue";
 import modelChoiceCard from "@/components/bot/modelChoiceCard.vue";
 import botChoiceCard from "@/components/bot/botChoiceCard.vue";
 import botTodoCard from "@/components/bot/botTodoCard.vue";
+import { isKnownBuiltinToolName, loadBuiltinToolComponent } from "@/components/builtinTools/registry";
 import { useAgentScope } from "./scope";
-import { ensureElementPlus } from "@/lib/elementPlus";
 
 // bot 之间的协作与原生宿主/科研工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
@@ -59,10 +59,6 @@ const hostLineTools = new Set<string>([
   ...Object.values(hostTools),
   ...Object.values(scienceTools).filter(name => name !== scienceTools.openInScience),
 ]);
-const questionCard = defineAsyncComponent(async () => {
-  await ensureElementPlus();
-  return import("@coda/tool-ask-user/questionCard");
-});
 
 const { tool, todoPlan, messageStreaming, directory, toolSessionId } = defineProps<{ tool: AgentToolCall; todoPlan?: TodoPlanPayload; messageStreaming?: boolean; directory?: string; toolSessionId?: string }>();
 const emit = defineEmits<{ copy: [content: string] }>();
@@ -89,14 +85,33 @@ watch(() => [tool.name, waitingPermission.value, tool.question?.callId, Boolean(
   // 超长/难任务的 TODO 规划卡片（桌面与移动端均内嵌展示）。
   if (scope.kind === "bot" && hasValidTodoPlan.value) { renderer.value = botTodoCard; return; }
   const hasPluginQuestion = Boolean(resultTool.value.question && !resultTool.value.question.botChoice);
-  if (isMobile) { renderer.value = hasPluginQuestion ? questionCard : botToolLine; return; }
+  if (isMobile) {
+    if (!hasPluginQuestion) { renderer.value = botToolLine; return; }
+    try {
+      const component = await loadBuiltinToolComponent("askUser");
+      if (active) {
+        renderer.value = component ?? botToolLine;
+        if (!component && tool.status === "running" && resultTool.value.question?.callId) rendererError.value = "该工具未提供可用的交互组件";
+      }
+    } catch (error) {
+      if (active) rendererError.value = error instanceof Error ? error.message : String(error);
+    }
+    return;
+  }
   if (name === harnessTools.open) { renderer.value = harnessTaskCard; return; }
   if (name === scienceTools.openInScience) { renderer.value = scienceTaskCard; return; }
   if (botLineTools.has(name) || (scope.kind === "bot" && hostLineTools.has(name))) { renderer.value = botToolLine; return; }
   if (scope.kind === "bot" && !hasPluginQuestion) renderer.value = botToolLine;
   try {
-    const { loadToolComponent } = await import("@coda/tools-scaffold/client");
-    const component = await loadToolComponent(name);
+    let component = await loadBuiltinToolComponent(name);
+    if (!component) {
+      if (isKnownBuiltinToolName(name)) {
+        if (hasPluginQuestion) component = await loadBuiltinToolComponent("askUser");
+      } else {
+        const { loadToolComponent } = await import("@coda/tools-scaffold/client");
+        component = await loadToolComponent(name);
+      }
+    }
     if (active) {
       renderer.value = component ?? (scope.kind === "bot" ? botToolLine : undefined);
       if (!component && tool.status === "running" && resultTool.value.question?.callId) rendererError.value = "该工具未提供可用的交互组件";

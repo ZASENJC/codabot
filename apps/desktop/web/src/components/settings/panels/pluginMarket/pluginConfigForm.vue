@@ -11,6 +11,7 @@
 import axios from "axios";
 import { computed, markRaw, ref, shallowRef, toRaw, watch, type Component } from "vue";
 import { loadFormCreate, type Api, type FormCreate, type Options } from "../../formCreate";
+import { hasBuiltinToolConfigComponent, loadBuiltinToolConfigComponent } from "@/components/builtinTools/registry";
 import { toast } from "@/components/ui/toast";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import type { Plugin } from "./types";
@@ -39,7 +40,8 @@ const closing = ref(false);
 const busy = computed(() => saving.value || closing.value);
 const configError = ref("");
 const formOptions = computed<Options>(() => ({ form: { labelPosition: "top", size: "small", disabled: !canManage || busy.value }, submitBtn: false, resetBtn: false }));
-const customConfig = computed(() => plugin.type === "tool" && !!plugin.configComponent);
+const builtinConfig = computed(() => plugin.type === "tool" && hasBuiltinToolConfigComponent(plugin.name));
+const customConfig = computed(() => builtinConfig.value || (plugin.type === "tool" && !!plugin.configComponent));
 const configView = shallowRef<Component>();
 const configInstance = shallowRef<ConfigComponentExpose>();
 const ready = computed(() => (customConfig.value ? !!configView.value : !!formApi.value));
@@ -71,7 +73,9 @@ watch(() => plugin, async (_, __, onCleanup) => {
   try {
     if (customConfig.value) {
       const [component, latest] = await Promise.all([
-        import("@coda/tools-scaffold/client").then(({ loadToolConfigComponent }) => loadToolConfigComponent(plugin.name)),
+        builtinConfig.value
+          ? loadBuiltinToolConfigComponent(plugin.name)
+          : import("@coda/tools-scaffold/client").then(({ loadToolConfigComponent }) => loadToolConfigComponent(plugin.name)),
         canManage ? axios.get<{ code: number; data: { tools: Plugin[]; canManage: boolean }; message?: string }>("/api/tools/get", {
           headers: { "x-coda-workspace": "1" },
         }) : undefined,

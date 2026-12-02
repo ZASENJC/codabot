@@ -296,6 +296,7 @@ import type { Plugin, PluginType } from "./types";
 import { appProduct, isStandaloneApp } from "@/lib/appProduct";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { installPluginFile } from "../../installPluginFile";
+import { hasBuiltinToolConfigComponent } from "@/components/builtinTools/registry";
 
 const { visible = true } = defineProps<{ visible?: boolean }>();
 // 默认打开方式属于工作台的文件扩展，首次打开时才加载工作台。
@@ -419,7 +420,7 @@ function canUninstallPlugin(plugin: Plugin) {
 function hasConfig(plugin: Plugin) {
   return isInstalled(plugin) &&
     (plugin.type === "tool" || plugin.type === "node" || plugin.type === "ext") &&
-    !!(plugin.configRules?.length || (plugin.type === "tool" && plugin.configComponent));
+    !!(plugin.configRules?.length || (plugin.type === "tool" && (plugin.configComponent || hasBuiltinToolConfigComponent(plugin.name))));
 }
 
 function closeDetails(done: () => void) {
