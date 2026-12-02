@@ -1,5 +1,5 @@
 // Coda for Science 公开入口：宿主先 installScience(host)，再异步加载根页面 scienceApp.vue；内部文件只经本入口暴露，不开放深层路径。
-export { installScience, scienceHostVersion, useScienceHost } from "./host";
+export { installScience, scienceHostVersion, tryUseScienceHost, useScienceHost } from "./host";
 export type {
   ScienceConfirmDialog,
   ScienceConfirmOptions,

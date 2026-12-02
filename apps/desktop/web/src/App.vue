@@ -5,7 +5,7 @@
     <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkspace && !workspaceHolding }" :inert="!onWorkspace || setupGuidePending">
       <router-view :route="workspaceLayerRoute" />
     </div>
-    <!-- 其余模块页面（/home、/harness）：切入 Coda 动画期间暂留上一非工作区页面，动画完成后卸载。 -->
+    <!-- 其余模块页面（/home、/harness、/science）：切入 Coda 动画期间暂留上一非工作区页面，动画完成后卸载。 -->
     <div v-if="otherMounted" class="harnessLayer" :class="{ background: onCoda && !otherHolding }" :inert="onCoda || setupGuidePending">
       <router-view v-slot="{ Component: currentComponent }" :route="otherRoute">
         <transition name="routeFade" mode="out-in">

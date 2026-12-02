@@ -58,7 +58,7 @@
           <span id="presetPickerLabel" class="pickerLabel">{{ activePreset ? activePreset.description : importedCard ? `已导入角色卡「${importedCard.label}」，创建后将一直扮演该角色` : "预设角色或导入角色卡" }}</span>
           <div class="chips">
             <button
-              v-for="preset in botPresets"
+              v-for="preset in visiblePresets"
               :key="preset.id"
               type="button"
               class="chip"
@@ -134,7 +134,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { IconArrowUp, IconCamera, IconFileImport, IconFolder, IconLoader2 } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
 import { botPresets, getBotPreset, maxCharacterCardBytes, parseCharacterCard, type BotPreset, type BotPresetId } from "@coda/bot";
-import { appMode } from "@/lib/appMode";
+import { appMode, isModuleAvailable } from "@/lib/appMode";
 import { workspaceDisplayName } from "@/lib/codaFiles";
 import { hostCapabilities } from "@/lib/host";
 import { mobileConnection } from "@/lib/mobile";
@@ -170,8 +170,25 @@ const memberChoices = computed(() => [
   ...singles.value.filter(bot => !pickedMembers.value.includes(bot.file)),
 ]);
 const isGroup = computed(() => pickedMembers.value.length >= 2);
+const visiblePresets = computed(() =>
+  botPresets.filter(preset => !preset.requiresModule || isModuleAvailable(preset.requiresModule)),
+);
 const existingPresetIds = computed(() => new Set(bots.value.map(bot => bot.preset).filter((id): id is BotPresetId => Boolean(id))));
-const activePreset = computed(() => !pickedMembers.value.length && selectedPreset.value && !existingPresetIds.value.has(selectedPreset.value) ? getBotPreset(selectedPreset.value) : undefined);
+const activePreset = computed(() =>
+  !pickedMembers.value.length
+  && selectedPreset.value
+  && !existingPresetIds.value.has(selectedPreset.value)
+  && visiblePresets.value.some(item => item.id === selectedPreset.value)
+    ? getBotPreset(selectedPreset.value)
+    : undefined,
+);
+watch(visiblePresets, list => {
+  if (selectedPreset.value && !list.some(item => item.id === selectedPreset.value)) {
+    const previous = getBotPreset(selectedPreset.value);
+    selectedPreset.value = undefined;
+    if (previous && name.value.trim() === previous.defaultName) name.value = "";
+  }
+});
 const draftAvatarPreview = computed(() => avatarDraft.value?.dataUrl ?? avatarDraft.value?.avatar);
 const heroPreviewAvatar = computed(() => draftAvatarPreview.value ?? activePreset.value?.avatar);
 const heroAvatarKey = computed(() => draftAvatarPreview.value ? `draft:${avatarDraft.value?.avatar ?? "custom"}` : (activePreset.value?.id ?? "single"));

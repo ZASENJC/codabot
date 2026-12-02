@@ -88,6 +88,8 @@ export type ScienceHost = {
   narrowScreen?: Readonly<Ref<boolean>>;
   selectDirectory(): Promise<string | null>;
   selectPdfFile?: () => Promise<string | null>;
+  clientId?: () => string;
+  confirmLeaseAfterRejection?: (error: unknown) => void;
   acquireLease(directory: string, ask?: boolean): Promise<boolean>;
   releaseLease(): Promise<void>;
   exitToBot: () => void;
@@ -95,6 +97,7 @@ export type ScienceHost = {
   toast: ScienceToast;
   confirmDialog: ScienceConfirmDialog;
   registerLeaveGuard?: (guard: (() => Promise<boolean>) | null) => void;
+  pendingDirectory?: Ref<string | undefined>;
   components: ScienceHostComponents;
 };
 
@@ -106,6 +109,10 @@ export function installScience(host: ScienceHost) {
     throw new Error("Science 宿主已安装，不能替换");
   }
   installedHost = host;
+}
+
+export function tryUseScienceHost(): ScienceHost | undefined {
+  return installedHost;
 }
 
 export function useScienceHost(): ScienceHost {

@@ -244,12 +244,12 @@ packages/tools/exampleTool/
 
 | 登记位置 | 要求 | 作用与遗漏后果 |
 | --- | --- | --- |
-| `packages/bot/src/index.ts` 的 `reviewToolCall()`（`autoTools`、`autoModeTools`、`costTools` 及 `reviewStrict`/`reviewAuto` 分支） | **必须** | 按风险类别（只读、改工作区、改全局、消耗算力、对外发送/上传、删除覆盖）登记每个工具名；漏登会被判为“未登记工具”触发拦截或弹卡，且同步内嵌进桌面 Rust `PolicyWorker` |
+| `packages/bot/src/index.ts` 的 `reviewToolCall()`（`autoTools`、`autoModeTools`、`costTools` 及 `reviewStrict`/`reviewAuto` 分支） | **必须** | 按风险类别（只读、改工作区、改全局、消耗算力、对外发送/上传、删除覆盖）登记每个工具名（含内置插件及 `scienceTools` 等宿主原生工具）；漏登会被判为“未登记工具”触发拦截或弹卡，且同步内嵌进桌面 Rust `PolicyWorker` |
 | `packages/bot/src/index.ts` 的 `builtinToolPlugins` | **必须** | 插件名 → 导出的全部 `ToolDefinition.name` 权威表；漏登会导致按插件绑定展开与 `codaRuntime` 工具目录装配缺失 |
-| `apps/desktop/web/src/components/bot/botToolLabels.ts` 的 `toolActions` | **必须** | 工具名 → `[动词, 宾语]`，用于对话进度行展示 |
+| `apps/desktop/web/src/components/bot/botToolLabels.ts` 的 `toolActions` | **必须** | 工具名 → `[动词, 宾语]`，用于对话进度行展示（含 Science 等宿主工具与子动作标签） |
 | `crates/codaHost/src/service.rs`、`packages/contracts/src/hostApi.ts` 与 `crates/codaRuntime/src/plugins/services/` | 按需（新增宿主 `service` 能力时） | 双边镜像登记服务动作 Schema 并实现受信处理器，未登记动作一律拒绝 |
 | `crates/codaRuntime/build.rs` | 按需（内嵌 Schema 或卡片时） | 同步编译期内嵌 JSON 产物 |
-| `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `exclusiveBotToolPlugins` | 按需 | 低频工具折叠组、媒体模型选择卡、常驻基础插件、预设推荐、单会话独占连接器（如 QQ/邮箱后台插件另接 `codaRuntime/src/plugins/background/`） |
+| `packages/bot/src/index.ts` 的 `botToolGroups` / `modelChoiceTools` / `coreBotToolPlugins` / `botPresets` / `exclusiveBotToolPlugins` | 按需 | 低频工具折叠组（如 `"science"`）、媒体模型选择卡、常驻基础插件、预设推荐（可声明 `requiresModule` 按模块三态过滤）、单会话独占连接器（如 QQ/邮箱后台插件另接 `codaRuntime/src/plugins/background/`） |
 | `crates/codaRuntime/src/plugins/installer.rs` | 按需 | 首次安装默认禁用（`disabledOnFirstInstall`）或默认不自动安装的可选内置工具（`optionalBundledTools`） |
 | `packages/tools/readme.md` 及子包 7 章节 `readme.md` | **必须** | 保持集合索引与内联文档同源码一致 |
 

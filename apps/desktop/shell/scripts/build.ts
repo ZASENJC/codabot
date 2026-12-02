@@ -115,6 +115,7 @@ const webEnv: NodeJS.ProcessEnv = {
   ...productEnv(profile),
   CODA_WEB_WORKBENCH: process.env.CODA_WEB_WORKBENCH ?? profile.workbenchMode,
   CODA_WEB_HARNESS: process.env.CODA_WEB_HARNESS ?? profile.harnessMode,
+  CODA_WEB_SCIENCE: process.env.CODA_WEB_SCIENCE ?? profile.scienceMode,
 };
 await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir).env(webEnv);
 await stage(projectDir);

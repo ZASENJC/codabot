@@ -5,7 +5,7 @@ import type { NodeToolInfo } from "@coda/tools-scaffold/runtime";
 import type { WorkbenchControl as WorkspaceControl, WorkbenchControlCall as ControlCall } from "@coda/workbench";
 import { saveSettings, settings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
-import { workbenchAvailable } from "@/lib/appMode";
+import { scienceAvailable, workbenchAvailable } from "@/lib/appMode";
 import { clientId } from "@/lib/projectLease";
 const workspaceControl = shallowRef<WorkspaceControl>();
 
@@ -143,6 +143,13 @@ export function useMcpControl() {
             await waitForControlValue(() => workspaceControl.value, callSignal);
             callSignal.throwIfAborted();
             if (router.currentRoute.value.path !== "/workspace" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
+            result = getState();
+          } else if (request.name === "openScienceProject" || request.name === "openInScience") {
+            if (!scienceAvailable.value) throw new Error("Coda for Science 已关闭或尚未下载，不能打开论文工作区");
+            const directory = request.args.directory;
+            if (typeof directory !== "string" || !directory.trim()) throw new Error("缺少论文工作区目录");
+            const { openScience } = await import("@/components/bot/openScience");
+            await openScience({ directory }, { signal: callSignal, throwOnError: true });
             result = getState();
           } else {
             const control = workspaceControl.value;

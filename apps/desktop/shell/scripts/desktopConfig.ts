@@ -16,6 +16,7 @@ export type DesktopProductProfile = {
   topDirOther: string;
   workbenchMode: ModulePackMode;
   harnessMode: ModulePackMode;
+  scienceMode: ModulePackMode;
   copyWorkAssets: boolean;
   copySkills: boolean;
 };
@@ -32,6 +33,7 @@ export const desktopProductProfiles: Record<DesktopAppProduct, DesktopProductPro
     topDirOther: "CodaBot",
     workbenchMode: "installed",
     harnessMode: "installed",
+    scienceMode: "installed",
     copyWorkAssets: true,
     copySkills: true,
   },
@@ -46,6 +48,7 @@ export const desktopProductProfiles: Record<DesktopAppProduct, DesktopProductPro
     topDirOther: "CodaForWork",
     workbenchMode: "bundled",
     harnessMode: "disabled",
+    scienceMode: "disabled",
     copyWorkAssets: true,
     copySkills: true,
   },
@@ -60,6 +63,7 @@ export const desktopProductProfiles: Record<DesktopAppProduct, DesktopProductPro
     topDirOther: "CodaHarness",
     workbenchMode: "disabled",
     harnessMode: "bundled",
+    scienceMode: "disabled",
     copyWorkAssets: false,
     copySkills: true,
   },
@@ -74,6 +78,7 @@ export const desktopProductProfiles: Record<DesktopAppProduct, DesktopProductPro
     topDirOther: "CodaForScience",
     workbenchMode: "disabled",
     harnessMode: "disabled",
+    scienceMode: "bundled",
     copyWorkAssets: false,
     copySkills: false,
   },

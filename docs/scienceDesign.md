@@ -1,6 +1,6 @@
 # Coda for Science 立项与架构设计
 
-> 状态：S0 立项定稿（2026-12-02，D8/D9/D13/D14 与 S-D1～S-D7 已拍板；尚未进入编码实现）。
+> 状态：S0 立项定稿（2026-12-02，D8/D9/D13/D14 与 S-D1～S-D7 已拍板）；前端模块包 `@coda/science`、宿主三态加载、Bot `"science"` 折叠工具组/「文献情报员」预设及 `packScience.ts` 签名发布链路已实现并完成前端校验，正与 `crates/codaScience` 后端合入联调与真机验收。
 > 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节。本文档是 **Coda for Science**（产品 ID `science`）立项范围、模块与独立 App 双形态边界、嵌入 Coda Bot 机制、工作区布局、核心模块与分期路线的唯一设计文档。
 
 ---
@@ -114,9 +114,9 @@ flowchart LR
 
 ### 3.2 包边界与 `ScienceHost` 契约
 
-- 包位置为 `packages/science`（`@coda/science`），公开入口仅保留 `.`（导出 `installScience(host)`、`loadSciencePage()` 与契约类型），不开放深层私有路径，不导入 `apps/*` 或 `@coda/workbench`、`@coda/harness`。
-- 在 `@coda/contracts` 登记 `scienceHostVersion = 1` 及模块元数据（随 M1 产品模块注册表统一管理）。
-- 桌面开发模式由源码动态导入；桌面正式构建通过 M2 抽出的按 `kind` 通用签名包下载器加载 `<data>/science/<ver>-<uuid>/science.{js,css}`（验签 `kind: "science"`，共用官方 Ed25519 更新公钥）。
+- 包位置为 `packages/science`（`@coda/science`），公开入口仅保留 `.`（导出 `installScience(host)`、`loadSciencePage()`、`scienceHostVersion` 与契约类型），不开放深层私有路径，不导入 `apps/*` 或 `@coda/workbench`、`@coda/harness`。
+- 在 `@coda/contracts` 登记 `scienceHostVersion = 1`、`scienceFileNames`、`scienceFileLimits` 与 `scienceReleasePayload`（随 M1 产品模块注册表统一管理）。
+- 桌面开发模式（`CODA_WEB_SCIENCE=bundled`）由源码动态导入；桌面正式构建（`CODA_WEB_SCIENCE=installed`）经 `apps/desktop/web/src/lib/science.ts` 与 `moduleBundleInstalled.ts`（同时注入 `codaScienceHost` 与 `codaWorkbenchHost` 全局共享依赖桥）从 `/api/science/files` 加载 `<data>/science/<ver>-<uuid>/science.{js,css}`（验签 `kind: "science"`，共用官方 Ed25519 更新公钥），并通过 `ScienceHost.pendingDirectory` 承接 `openInScience` 目标工作区跳入。线上 Web（`--mode web`）打包映射 `scienceUnavailable.ts`，绝不打包或提供 `@coda/science`。
 
 ---
 
@@ -261,7 +261,7 @@ flowchart LR
 | 阶段 | 核心交付范围 | 前置依赖与衔接点 | 验收标准 |
 | --- | --- | --- | --- |
 | **S0** | 立项设计定稿（本文档），明确双形态边界、Coda Bot 嵌入机制、信源方案与 MVP 范围 | — | 本文档与 [`productFamily.md`](./productFamily.md) 同步完成（2026-12-02 已完成） |
-| **S1a（底座与骨架）** | ① 完成 §5.4 `webSearch` 参数与配置升级；② 随 M1/M2 在 `@coda/contracts` 注册 `science` 并打通 `kind: "science"` 通用签名包下载/关闭/删除；③ 新建 `crates/codaScience` 与 `packages/science` 骨架，接入论文工作区入口页与目录初始化 | 衔接 M1（产品模块注册表与一级入口）与 M2（通用模块签名包管理）；开发态可先用源码直连联调 | 一级入口按 `Missing / Installed / Enabled` 正常显隐；桌面正式构建不含 `@coda/science` 源码包；`webSearch` 新参数通过类型检查与实测 |
-| **S1b（首期 MVP 闭环）** | ① 四大公开信源（`arXiv / bioRxiv / PubMed / OpenAlex`）检索与增量订阅工具，打通 Coda Bot `routine` 每日文献推送与「文献情报员」预设；② Zotero 只读联动 + 网关多模态模型 PDF 分页 OCR 转 Markdown 入库 + `index.db` 混合检索；③ 异构多模型圆桌（含中途 `@` 打断插话）与结论一键转存 `knowledge/`；④ `runScienceFigure` 绘图版本留痕与只读 `diff` 回滚抽屉 | S1a 完成；宿主共用前置第 2、3 项就绪 | 完整跑通「Coda Bot 每日早报筛文献 → 一键入库论文工作区 → 多模型圆桌讨论并 `@` 追问 → 结论存卡片 → 生成多版本留痕科研图表」闭环；Coda 对话与对外 MCP 同套工具验收通过 |
+| **S1a（底座与骨架）** | ① 完成 §5.4 `webSearch` 参数与配置升级；② 在 `@coda/contracts` 扩展 `scienceHostVersion = 1` 与 `scienceReleasePayload`，打通 `apps/desktop/web` 三态门控加载、`/science` 路由、`modules.vue` 管理与 `packScience.ts` / `publishRelease.ts` 通用签名包构建；③ 建立 `crates/codaScience` 与 `packages/science` 骨架，接入论文工作区入口页与目录初始化 | 衔接 M1（产品模块注册表与一级入口）与 M2（通用模块签名包管理）；开发态可先用源码直连联调 | 前端宿主契约、三态路由、`@coda/bot` 折叠组与 `packScience.ts` 已落地并通过类型/隔离构建/签名测试；全仓与 `crates/codaScience` 合入联调及实机验收待合并推进 |
+| **S1b（首期 MVP 闭环）** | ① 四大公开信源（`arXiv / bioRxiv / PubMed / OpenAlex`）检索与增量订阅工具，打通 Coda Bot `routine` 每日文献推送与「文献情报员」预设（`botPresetIds` 仅在 Science `Enabled` 时可见）；② Zotero 只读联动 + 网关多模态模型 PDF 分页 OCR 转 Markdown 入库 + `index.db` 混合检索；③ 异构多模型圆桌（含中途 `@` 打断插话）与结论一键转存 `knowledge/`；④ `runScienceFigure` 绘图版本留痕与只读 `diff` 回滚抽屉 | S1a 完成；宿主共用前置第 2（输入框与选模面板已透明展示生效思考档位）、3 项就绪 | 完整跑通「Coda Bot 每日早报筛文献 → 一键入库论文工作区 → 多模型圆桌讨论并 `@` 追问 → 结论存卡片 → 生成多版本留痕科研图表」闭环；Coda 对话与对外 MCP 同套工具验收通过 |
 | **S2（深度写作与知识流）** | 通用期刊 RSS 订阅源、论文/专著双语对照翻译管理、引文网络可视化滚雪球视图、Obsidian 外部笔记目录双向联动、LaTeX 写作与本机受控编译预览、Git 论文版本快照、可视化研究流程（评估复用 Work 画布并生成阶段简报） | S1b 完成 | LaTeX 编译与跨目录笔记联动均遵守 `Leases` 与受监督子进程约束；课题组外部通知（如飞书 CLI）涉及多人协作时按 `productFamily.md` §4.3 单独评估，不突破本地工程边界 |
 | **S3（发表闭环与独立 App）** | 成文多模型模拟同行评审（AI 审稿人报告）、投稿状态追踪（复用高速浏览器自动化）；按 M6 构建档打包发布独立的 **Coda for Science** 桌面安装包 | S1b 与 M6（跨进程工程文件锁、按 App 绑定更新签名）完成，且首次发布前经用户确认 | 三个桌面平台独立 App 启动、登录、更新与同机 Coda Bot 跨进程工程占用接管验收通过 |
