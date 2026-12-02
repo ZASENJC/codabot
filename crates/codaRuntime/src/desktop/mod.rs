@@ -61,6 +61,7 @@ pub struct DesktopHost {
     sessionClient: String,
     bundleTools: Option<PathBuf>,
     protectedRoots: Vec<PathBuf>,
+    #[cfg_attr(not(any(feature = "work", feature = "science")), allow(dead_code))]
     appVersion: String,
     memory: Arc<crate::memory::MemoryStore>,
     mcp: Option<Arc<crate::mcpClient::McpClients>>,

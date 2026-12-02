@@ -397,7 +397,7 @@ git push --no-follow-tags origin refs/tags/v2.0.0:refs/tags/v2.0.0
 
 **更新源与签名**
 
-Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與 `verifyWorkbench`，使用 `apps/desktop/shell/updateKeys.json` 的官方公鑰。前者與本機平台、架構、渠道與版本比對，再由 `verifyTar` 驗未壓縮 tar；後者要求 `kind:"workbench"`、相同版本與宿主介面，兩檔均通過 `verifyFiles` 才能啟用。這是驗證原語，不會自行下載或啟動安裝器。
+Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與通用 `ModuleSpec::verify` / `verifyModule`，使用 `apps/desktop/shell/updateKeys.json` 的官方公鑰。前者與本機平台、架構、渠道與版本比對，再由 `verifyTar` 驗未壓縮 tar；後者由各模組業務規格（如 `coda_work::workbenchSpec`、`coda_harness::harnessSpec`）提供 `kind` 與 `expectedHostVersion`，要求相同版本與宿主介面，兩檔均通過 `verifyFiles` 才能啟用。這是驗證原語，不會自行下載或啟動安裝器。
 
 更新源是平铺的静态文件目录，客户端按 `stable-<平台>-<架构>-tauri-update.json` 及其引用的文件名读取。为了能从任意源或镜像下载，只有签名声明 `*-update.sig.json` 决定装什么：它记录应用标识、渠道、平台、架构、版本、构建 hash 和未压缩 tar 的 SHA-256（完整包解压与补丁链得到同一个 tar），由 Ed25519 私钥签名。客户端检查更新时，先由 SDK 读取清单，再用构建时写入的公钥验签并逐项核对清单；下载完成后、重启安装前都核对待安装 tar 的 SHA-256，不一致时丢弃该包。验签或核对失败都不会安装。
 
