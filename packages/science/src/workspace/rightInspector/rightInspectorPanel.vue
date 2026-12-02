@@ -8,6 +8,7 @@
           type="button"
           class="inspectorTabBtn"
           role="tab"
+          :title="tab.title"
           :aria-selected="activeTab === tab.id"
           @click="emit('update:activeTab', tab.id)">
           <component :is="tab.icon" :size="14" aria-hidden="true" />
@@ -72,11 +73,11 @@ import paperInspector from "./paperInspector.vue";
 
 export type InspectorTab = "paper" | "markdown" | "figure" | "ocrWorkflow";
 
-const tabs: readonly { id: InspectorTab; label: string; icon: typeof IconBook }[] = [
-  { id: "paper", label: "文献对照", icon: IconBook },
-  { id: "markdown", label: "知识与文稿", icon: IconNotes },
-  { id: "figure", label: "图表留痕", icon: IconChartLine },
-  { id: "ocrWorkflow", label: "OCR 审校", icon: IconScan },
+const tabs: readonly { id: InspectorTab; label: string; title: string; icon: typeof IconBook }[] = [
+  { id: "paper", label: "文献", title: "文献对照阅读", icon: IconBook },
+  { id: "markdown", label: "文稿", title: "知识卡片与文稿", icon: IconNotes },
+  { id: "figure", label: "图表", title: "科研图表留痕", icon: IconChartLine },
+  { id: "ocrWorkflow", label: "审校", title: "OCR 与三审三校工作流", icon: IconScan },
 ];
 
 defineProps<{
@@ -118,22 +119,22 @@ defineExpose({
   min-width: 0;
   height: 100%;
   min-height: 0;
-  background: var(--uiBgSurface);
+  background: transparent;
   color: var(--uiTextPrimary);
 
   .inspectorTabs {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace6);
     flex-shrink: 0;
     height: 44px;
-    padding: 0 var(--uiSpace12);
+    padding: var(--uiSpace4) var(--uiSpace12) 0;
 
     .tabButtons {
       display: inline-flex;
       align-items: center;
-      gap: var(--uiSpace4);
+      gap: var(--uiSpace2);
       min-width: 0;
       overflow-x: auto;
       scrollbar-width: none;
@@ -148,8 +149,8 @@ defineExpose({
         align-items: center;
         gap: var(--uiSpace4);
         flex-shrink: 0;
-        height: 36px;
-        padding: 0 var(--uiSpace8);
+        height: 34px;
+        padding: 0 var(--uiSpace10);
         border: 0;
         border-radius: var(--uiRadiusSm);
         background: transparent;

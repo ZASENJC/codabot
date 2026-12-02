@@ -979,7 +979,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--uiBgCanvas);
+  background: transparent;
   color: var(--uiTextPrimary);
 
   input[type="checkbox"] {
@@ -988,8 +988,8 @@ onBeforeUnmount(() => {
 
   .workflowHeader {
     flex-shrink: 0;
-    padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace4);
-    background: var(--uiBgSurface);
+    padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace8);
+    background: transparent;
 
     .headerTitleRow {
       display: flex;

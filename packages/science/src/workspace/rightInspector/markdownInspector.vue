@@ -15,9 +15,8 @@
     <template v-else>
       <header class="docHeader">
         <div class="docTopRow">
-          <div class="docTitleBox">
+          <div class="docTitleBox" :title="item.path">
             <h3 class="docTitle">{{ parsed.frontmatter?.title || item.title || item.slug }}</h3>
-            <span class="docPath">{{ item.path }}</span>
           </div>
 
           <div class="docActions">
@@ -398,6 +397,7 @@ defineExpose({
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    border-top: 1px solid var(--uiBorderSubtle);
 
     .previewScroll {
       flex: 1;
@@ -408,8 +408,35 @@ defineExpose({
       text-wrap: pretty;
       text-autospace: normal;
 
+      :deep(h1),
+      :deep(h2) {
+        font-family: var(--uiFontSerif);
+        font-weight: 600;
+        letter-spacing: -0.012em;
+        margin: var(--uiSpace16) 0 var(--uiSpace8);
+      }
+
+      :deep(h1) { font-size: var(--uiFontHeading); line-height: var(--uiLineHeading); }
+      :deep(h2) { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
+
+      :deep(h3),
+      :deep(h4) {
+        font-size: var(--uiFontTitleSm);
+        line-height: var(--uiLineTitleSm);
+        font-weight: 600;
+        margin: var(--uiSpace12) 0 var(--uiSpace6);
+      }
+
       :deep(blockquote) {
         font-family: var(--uiFontSerif);
+        color: var(--uiTextSecondary);
+      }
+
+      :deep(table) {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
       }
     }
 
@@ -421,7 +448,7 @@ defineExpose({
       border: 0;
       outline: none;
       resize: none;
-      background: var(--uiBgCanvas);
+      background: transparent;
       color: var(--uiTextPrimary);
       font-family: var(--uiFontMono);
       font-size: var(--uiFontMonoSize);

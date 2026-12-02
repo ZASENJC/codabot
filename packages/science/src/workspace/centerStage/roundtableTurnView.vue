@@ -1,58 +1,48 @@
 <template>
   <article class="roundtableTurn" :aria-label="`异构圆桌回合 ${turn.roundId}`">
-    <!-- 阶段一：并发独立盲答 -->
+    <!-- 阶段一：并发独立盲答（默认折叠为精简卡片，点击通过弹窗查看完整回复） -->
     <section class="stageSection" aria-label="阶段一：并发独立盲答">
       <header class="stageHeader">
         <span class="stageIndex">阶段 1</span>
         <h4 class="stageTitle">并发独立盲答</h4>
-        <span class="stageSub">{{ turn.seats.length }} 个异构席位互不可见独立推演</span>
+        <span class="stageSub">{{ turn.seats.length }} 个席位 · 点击卡片弹窗查看全文</span>
       </header>
 
       <div class="seatsGrid">
         <div
           v-for="(seat, idx) in turn.seats"
           :key="seat.seatId"
-          class="seatAnswerCard"
-          :data-status="seat.status">
+          class="seatAnswerCard clickableCard"
+          :data-status="seat.status"
+          role="button"
+          tabindex="0"
+          :aria-label="`弹窗查看 ${seat.roleName} 的完整回复`"
+          @click="openModal({ kind: 'seat', seatId: seat.seatId })"
+          @keydown.enter.prevent="openModal({ kind: 'seat', seatId: seat.seatId })"
+          @keydown.space.prevent="openModal({ kind: 'seat', seatId: seat.seatId })">
           <div class="seatTopArea">
             <div class="seatHeader">
               <button
                 type="button"
                 class="seatMentionBtn"
                 :style="seatBadgeStyleByIndex(idx)"
-                :title="`点击向输入框填入 @${seat.roleName} `"
-                @click="emit('mentionSeat', seat)">
+                :title="`点击向输入框填入 @${seat.roleName}`"
+                @click.stop="emit('mentionSeat', seat)">
                 <span>@{{ seat.roleName }}</span>
               </button>
 
-              <div class="seatModelMeta">
-                <modelIcon :model="seat.modelId" :size="14" />
-                <span class="modelName" :title="seat.modelId">{{ seat.modelLabel || displayModelId(seat.modelId) }}</span>
-                <span class="thinkingBadge">思考:{{ thinkingLevelLabels[seat.thinkingLevel] }}</span>
-              </div>
+              <span class="seatStatePill" :data-status="seat.status">
+                <icon-loader-2 v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" aria-hidden="true" />
+                <icon-check v-else-if="seat.status === 'done'" :size="12" aria-hidden="true" />
+                <icon-alert-circle v-else-if="seat.status === 'error'" :size="12" aria-hidden="true" />
+                <span>{{ seatStatusText(seat.status) }}</span>
+              </span>
+            </div>
 
-              <div class="seatRightTools">
-                <span class="seatStatePill" :data-status="seat.status">
-                  <icon-loader-2 v-if="seat.status === 'thinking' || seat.status === 'streaming'" :size="12" class="spin" aria-hidden="true" />
-                  <icon-check v-else-if="seat.status === 'done'" :size="12" aria-hidden="true" />
-                  <icon-alert-circle v-else-if="seat.status === 'error'" :size="12" aria-hidden="true" />
-                  <span>{{ seatStatusText(seat.status) }}</span>
-                </span>
-                <button
-                  v-if="seat.content && seat.status === 'done'"
-                  type="button"
-                  class="saveCardMiniBtn"
-                  title="沉淀本席回复至知识库"
-                  @click="emit('saveCard', {
-                    title: `${seat.roleName}观点沉淀`,
-                    content: seat.content,
-                    entryId: turn.entryId,
-                    seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
-                  })">
-                  <icon-bookmark-plus :size="13" aria-hidden="true" />
-                  <span>沉淀</span>
-                </button>
-              </div>
+            <div class="seatModelMeta">
+              <modelIcon :model="seat.modelId" :size="13" />
+              <span class="modelName" :title="seat.modelId">{{ seat.modelLabel || displayModelId(seat.modelId) }}</span>
+              <span class="thinkingBadge">{{ thinkingLevelLabels[seat.thinkingLevel] }}</span>
             </div>
 
             <div
@@ -66,41 +56,43 @@
             </div>
           </div>
 
-          <div v-if="seat.thinking" class="thinkingBlock">
-            <button
-              type="button"
-              class="thinkingToggle"
-              :aria-expanded="!(seat.thinkingCollapsed ?? true)"
-              @click="seat.thinkingCollapsed = !(seat.thinkingCollapsed ?? true)">
-              <component :is="(seat.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
-              <icon-atom :size="13" aria-hidden="true" />
-              <span>思考链</span>
-              <span v-if="seat.thinkingDuration !== undefined" class="tabularNums">{{ seat.thinkingDuration.toFixed(1) }}s</span>
-            </button>
-            <div v-if="!(seat.thinkingCollapsed ?? true)" class="thinkingBody">
-              <messageMarkdown :content="seat.thinking" :streaming="seat.status === 'thinking'" :directory="directory" />
-            </div>
-          </div>
-
-          <div v-if="seat.content" class="seatMarkdown">
-            <messageMarkdown :content="seat.content" :streaming="seat.status === 'streaming'" :directory="directory" />
-          </div>
+          <p v-if="seat.content" class="cardPreviewText">{{ plainSnippet(seat.content, 160) }}</p>
           <div v-else-if="seat.status === 'pending' || seat.status === 'thinking'" class="thinkingPulse" role="status">
             <span class="pulseCore" aria-hidden="true" />
             <span class="pulseLabel">{{ seat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
           </div>
-
           <div v-if="seat.error" class="seatError" role="alert">{{ seat.error }}</div>
+
+          <div class="cardFootRow">
+            <span class="expandHint">
+              <icon-arrows-maximize :size="12" aria-hidden="true" />
+              <span>查看全文</span>
+            </span>
+            <button
+              v-if="seat.content && seat.status === 'done'"
+              type="button"
+              class="saveCardMiniBtn"
+              title="沉淀本席回复至知识库"
+              @click.stop="emit('saveCard', {
+                title: `${seat.roleName}观点沉淀`,
+                content: seat.content,
+                entryId: turn.entryId,
+                seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
+              })">
+              <icon-bookmark-plus :size="12" aria-hidden="true" />
+              <span>沉淀</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 阶段二：匿名交叉评议与表决 -->
+    <!-- 阶段二：匿名交叉评议与表决（默认折叠行，点击通过弹窗查看完整评议） -->
     <section v-if="turn.enablePeerReview && hasReviewPhase" class="stageSection" aria-label="阶段二：匿名交叉评议与表决">
       <header class="stageHeader">
         <span class="stageIndex">阶段 2</span>
         <h4 class="stageTitle">匿名交叉评议与表决</h4>
-        <span class="stageSub">隐去模型名作盲评挑刺与可行性表决</span>
+        <span class="stageSub">隐去模型名盲评表决 · 点击行弹窗查看评议详情</span>
       </header>
 
       <div class="reviewSummaryCard">
@@ -144,14 +136,13 @@
             v-for="seat in reviewSeats"
             :key="`${seat.seatId}:review`"
             class="reviewRow"
-            :class="{ expanded: isReviewExpanded(seat.seatId) }"
             role="listitem">
             <div class="reviewRowHead">
               <button
                 type="button"
                 class="seatMentionBtn"
                 :style="seatBadgeStyleById(seat.seatId)"
-                :title="`点击向输入框填入 @${seat.roleName} `"
+                :title="`点击向输入框填入 @${seat.roleName}`"
                 @click="emit('mentionSeat', seat)">
                 @{{ seat.roleName }}
               </button>
@@ -159,8 +150,8 @@
               <button
                 type="button"
                 class="reviewRowToggle"
-                :aria-expanded="isReviewExpanded(seat.seatId)"
-                @click="toggleReviewExpanded(seat.seatId)">
+                :aria-label="`弹窗查看 ${seat.roleName} 的匿名评议`"
+                @click="openModal({ kind: 'review', seatId: seat.seatId })">
                 <span v-if="seat.reviewTargetLabel" class="targetScheme">评议 {{ seat.reviewTargetLabel }}</span>
                 <span v-if="seat.vote" class="votePill" :data-vote="seat.vote">
                   <icon-check v-if="seat.vote === 'approve'" :size="12" aria-hidden="true" />
@@ -169,19 +160,8 @@
                   <span>{{ voteLabel(seat.vote) }}</span>
                 </span>
                 <span class="reviewSnippet">{{ reviewSnippet(seat) }}</span>
-                <icon-chevron-down
-                  class="reviewChevron"
-                  :class="{ open: isReviewExpanded(seat.seatId) }"
-                  :size="14"
-                  aria-hidden="true" />
+                <icon-arrows-maximize class="reviewOpenIcon" :size="13" aria-hidden="true" />
               </button>
-            </div>
-
-            <div v-if="isReviewExpanded(seat.seatId)" class="reviewRowDetail">
-              <div v-if="seat.reviewContent" class="reviewContent">
-                <messageMarkdown :content="seat.reviewContent" :streaming="turn.status === 'review'" :directory="directory" />
-              </div>
-              <p v-if="seat.voteReason" class="voteReason">{{ seat.voteReason }}</p>
             </div>
           </div>
         </div>
@@ -202,15 +182,23 @@
       </div>
     </div>
 
-    <!-- 阶段三：主持结构化收束卡片 -->
-    <section v-if="hasSynthesisPhase" class="synthesisCard" aria-label="阶段三：主持结构化收束">
+    <!-- 阶段三：主持结构化收束卡片（默认折叠为摘要卡，点击弹窗查看完整收束） -->
+    <section
+      v-if="hasSynthesisPhase"
+      class="synthesisCard clickableCard"
+      role="button"
+      tabindex="0"
+      aria-label="弹窗查看主持结构化收束全文"
+      @click="openModal({ kind: 'synthesis' })"
+      @keydown.enter.prevent="openModal({ kind: 'synthesis' })"
+      @keydown.space.prevent="openModal({ kind: 'synthesis' })">
       <header class="synthesisHeader">
         <div class="synthesisTitleCol">
           <div class="modIdentity">
             <span class="stageIndex brand">阶段 3 · 主持收束</span>
-            <modelIcon :model="turn.moderator.modelId" :size="15" />
+            <modelIcon :model="turn.moderator.modelId" :size="14" />
             <span class="modName">{{ turn.moderator.modelLabel || displayModelId(turn.moderator.modelId) }}</span>
-            <span class="thinkingBadge">思考:{{ thinkingLevelLabels[turn.moderator.thinkingLevel] }}</span>
+            <span class="thinkingBadge">{{ thinkingLevelLabels[turn.moderator.thinkingLevel] }}</span>
           </div>
           <h4 class="synthesisTitle">主持结构化收束</h4>
         </div>
@@ -220,124 +208,320 @@
           variant="ink"
           size="compact"
           compactTouch
-          @click="saveSynthesisCard">
-          <icon-bookmark-plus :size="14" aria-hidden="true" />
+          @click.stop="saveSynthesisCard">
+          <icon-bookmark-plus :size="13" aria-hidden="true" />
           <span>沉淀为知识卡</span>
         </actionButton>
       </header>
 
-      <div v-if="turn.moderator.thinking" class="thinkingBlock">
-        <button
-          type="button"
-          class="thinkingToggle"
-          :aria-expanded="!(turn.moderator.thinkingCollapsed ?? true)"
-          @click="turn.moderator.thinkingCollapsed = !(turn.moderator.thinkingCollapsed ?? true)">
-          <component :is="(turn.moderator.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
-          <icon-atom :size="13" aria-hidden="true" />
-          <span>主持推演过程</span>
-        </button>
-        <div v-if="!(turn.moderator.thinkingCollapsed ?? true)" class="thinkingBody">
-          <messageMarkdown :content="turn.moderator.thinking" :streaming="turn.moderator.status === 'thinking'" :directory="directory" />
-        </div>
+      <div v-if="hasStructuredSynthesis" class="synthesisMetaPills tabularNums">
+        <span v-if="turn.moderator.consensus?.length" class="metaTag">核心共识 {{ turn.moderator.consensus.length }}</span>
+        <span v-if="turn.moderator.divergences?.length" class="metaTag">关键分歧 {{ turn.moderator.divergences.length }}</span>
+        <span v-if="turn.moderator.openQuestions?.length" class="metaTag">待查证 {{ turn.moderator.openQuestions.length }}</span>
       </div>
 
-      <!-- 若后端给出结构化三段式字段，优先渲染双栏共识/分歧 + 下方全宽待查证假设 -->
-      <div v-if="hasStructuredSynthesis" class="structuredBlocks">
-        <div
-          v-if="turn.moderator.consensus?.length || turn.moderator.divergences?.length"
-          class="structuredSplitGrid">
-          <div v-if="turn.moderator.consensus?.length" class="synthBlock">
-            <h5 class="blockLabel">核心共识</h5>
-            <ul class="bulletList">
-              <li v-for="(point, i) in turn.moderator.consensus" :key="i">{{ point }}</li>
-            </ul>
-          </div>
-
-          <div v-if="turn.moderator.divergences?.length" class="synthBlock">
-            <h5 class="blockLabel">关键分歧</h5>
-            <div class="divergenceTableWrap">
-              <table class="divergenceTable">
-                <thead>
-                  <tr>
-                    <th>分歧议题</th>
-                    <th>各席立场</th>
-                    <th>审慎评估</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(div, i) in turn.moderator.divergences" :key="i">
-                    <td>{{ div.topic }}</td>
-                    <td>{{ div.positions.join(" / ") }}</td>
-                    <td>{{ div.assessment || "待验证" }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="turn.moderator.openQuestions?.length" class="synthBlock">
-          <h5 class="blockLabel">待查证文献与假设</h5>
-          <ul class="bulletList">
-            <li v-for="(q, i) in turn.moderator.openQuestions" :key="i">{{ q }}</li>
-          </ul>
-        </div>
-      </div>
-
-      <div v-if="turn.moderator.content" class="synthesisMarkdown">
-        <messageMarkdown
-          :content="turn.moderator.content"
-          :streaming="turn.moderator.status === 'streaming'"
-          :directory="directory" />
-      </div>
+      <p v-if="synthesisPreviewText" class="cardPreviewText">{{ synthesisPreviewText }}</p>
       <div
-        v-else-if="turn.moderator.status === 'thinking' && !turn.moderator.thinking && !hasStructuredSynthesis"
+        v-else-if="turn.moderator.status === 'thinking' || turn.moderator.status === 'streaming'"
         class="thinkingPulse"
         role="status">
         <span class="pulseCore" aria-hidden="true" />
         <span class="pulseLabel">主持正在综合各席观点与表决…</span>
       </div>
-
       <div v-if="turn.moderator.error" class="seatError" role="alert">{{ turn.moderator.error }}</div>
+
+      <div class="cardFootRow">
+        <span class="expandHint">
+          <icon-arrows-maximize :size="12" aria-hidden="true" />
+          <span>点击弹窗查看收束全文</span>
+        </span>
+      </div>
     </section>
 
-    <!-- 圆桌收束后的定向 @席位续答 -->
+    <!-- 圆桌收束后的定向 @席位续答（同样默认折叠，点击弹窗查看） -->
     <section v-if="turn.followUps.length" class="followUpList" aria-label="定向席位续答">
-      <div v-for="fu in turn.followUps" :key="fu.id" class="followUpCard">
+      <div
+        v-for="fu in turn.followUps"
+        :key="fu.id"
+        class="followUpCard clickableCard"
+        role="button"
+        tabindex="0"
+        :aria-label="`弹窗查看 @${fu.targetSeatName} 的定向续答`"
+        @click="openModal({ kind: 'followUp', followUpId: fu.id })"
+        @keydown.enter.prevent="openModal({ kind: 'followUp', followUpId: fu.id })"
+        @keydown.space.prevent="openModal({ kind: 'followUp', followUpId: fu.id })">
         <div class="followUpHead">
           <span class="followUpTag" :style="seatBadgeStyleById(fu.targetSeatId)">@{{ fu.targetSeatName }} 定向续答</span>
-          <modelIcon :model="fu.modelId" :size="14" />
+          <modelIcon :model="fu.modelId" :size="13" />
           <span class="modelName">{{ displayModelId(fu.modelId) }}</span>
-          <span class="thinkingBadge">思考:{{ thinkingLevelLabels[fu.thinkingLevel] }}</span>
+          <span class="thinkingBadge">{{ thinkingLevelLabels[fu.thinkingLevel] }}</span>
           <actionButton
             v-if="fu.content && fu.status === 'done'"
             variant="ghost"
             size="compact"
             compactTouch
             class="fuSaveBtn"
-            @click="emit('saveCard', {
+            @click.stop="emit('saveCard', {
               title: `${fu.targetSeatName}定向续答沉淀`,
               content: fu.content,
               entryId: turn.entryId,
               seats: [{ seatId: fu.targetSeatId, roleName: fu.targetSeatName, modelId: fu.modelId, thinkingLevel: fu.thinkingLevel }],
             })">
             <icon-bookmark-plus :size="13" aria-hidden="true" />
-            <span>沉淀至知识库</span>
+            <span>沉淀</span>
           </actionButton>
         </div>
-        <div v-if="fu.content" class="followUpBody">
-          <messageMarkdown :content="fu.content" :streaming="fu.status === 'streaming'" :directory="directory" />
-        </div>
+        <p v-if="fu.content" class="cardPreviewText">{{ plainSnippet(fu.content, 160) }}</p>
         <div v-else-if="fu.status === 'streaming'" class="thinkingPulse" role="status">
           <span class="pulseCore" aria-hidden="true" />
           <span class="pulseLabel">正在定向续答…</span>
         </div>
         <div v-if="fu.error" class="seatError" role="alert">{{ fu.error }}</div>
+        <div class="cardFootRow">
+          <span class="expandHint">
+            <icon-arrows-maximize :size="12" aria-hidden="true" />
+            <span>点击弹窗查看全文</span>
+          </span>
+        </div>
       </div>
     </section>
 
     <div v-if="turn.status === 'cancelled'" class="roundCancelledNotice" role="status">本轮圆桌已停止</div>
     <div v-else-if="turn.error" class="seatError" role="alert">{{ turn.error }}</div>
+
+    <!-- 圆桌回复弹窗查看器（支持在弹窗内快速切换各席位、互评、主持收束与续答） -->
+    <modalDialog v-model="modalOpen" width="min(880px, 92vw)" alignCenter>
+      <template #header="{ titleId, titleClass }">
+        <div class="rtModalHeader">
+          <span :id="titleId" :class="titleClass">{{ modalTitle }}</span>
+          <div v-if="modalMetaLabel" class="rtModalSubMeta">
+            <modelIcon v-if="modalModelId" :model="modalModelId" :size="14" />
+            <span>{{ modalMetaLabel }}</span>
+          </div>
+        </div>
+      </template>
+
+      <div class="rtModalContainer">
+        <!-- 弹窗内快速切换条 -->
+        <div class="rtModalTabs" role="tablist" aria-label="切换圆桌回复">
+          <button
+            v-for="(seat, idx) in turn.seats"
+            :key="`tab-seat-${seat.seatId}`"
+            type="button"
+            class="rtModalTabBtn"
+            role="tab"
+            :aria-selected="modalTarget?.kind === 'seat' && modalTarget.seatId === seat.seatId"
+            @click="modalTarget = { kind: 'seat', seatId: seat.seatId }">
+            <span class="tabDot" :style="{ background: `var(--uiNode${roundtableSeatColorIndex(idx)}Mid)` }" />
+            <span>{{ seat.roleName }}</span>
+          </button>
+
+          <button
+            v-for="seat in reviewSeats"
+            :key="`tab-review-${seat.seatId}`"
+            type="button"
+            class="rtModalTabBtn"
+            role="tab"
+            :aria-selected="modalTarget?.kind === 'review' && modalTarget.seatId === seat.seatId"
+            @click="modalTarget = { kind: 'review', seatId: seat.seatId }">
+            <span>互评·{{ seat.roleName }}</span>
+          </button>
+
+          <button
+            v-if="hasSynthesisPhase"
+            type="button"
+            class="rtModalTabBtn"
+            role="tab"
+            :aria-selected="modalTarget?.kind === 'synthesis'"
+            @click="modalTarget = { kind: 'synthesis' }">
+            <span>主持收束</span>
+          </button>
+
+          <button
+            v-for="fu in turn.followUps"
+            :key="`tab-fu-${fu.id}`"
+            type="button"
+            class="rtModalTabBtn"
+            role="tab"
+            :aria-selected="modalTarget?.kind === 'followUp' && modalTarget.followUpId === fu.id"
+            @click="modalTarget = { kind: 'followUp', followUpId: fu.id }">
+            <span>续答·{{ fu.targetSeatName }}</span>
+          </button>
+        </div>
+
+        <div class="rtModalBody">
+          <!-- 1. 席位独立回复详情 -->
+          <template v-if="activeModalSeat && modalTarget?.kind === 'seat'">
+            <div v-if="activeModalSeat.thinking" class="thinkingBlock">
+              <button
+                type="button"
+                class="thinkingToggle"
+                :aria-expanded="!(activeModalSeat.thinkingCollapsed ?? true)"
+                @click="activeModalSeat.thinkingCollapsed = !(activeModalSeat.thinkingCollapsed ?? true)">
+                <component :is="(activeModalSeat.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
+                <icon-atom :size="13" aria-hidden="true" />
+                <span>思考链</span>
+                <span v-if="activeModalSeat.thinkingDuration !== undefined" class="tabularNums">{{ activeModalSeat.thinkingDuration.toFixed(1) }}s</span>
+              </button>
+              <div v-if="!(activeModalSeat.thinkingCollapsed ?? true)" class="thinkingBody">
+                <messageMarkdown :content="activeModalSeat.thinking" :streaming="activeModalSeat.status === 'thinking'" :directory="directory" />
+              </div>
+            </div>
+
+            <div v-if="activeModalSeat.content" class="modalMarkdownBody">
+              <messageMarkdown
+                :content="activeModalSeat.content"
+                :streaming="activeModalSeat.status === 'streaming'"
+                :directory="directory" />
+            </div>
+            <div v-else-if="isSeatActive(activeModalSeat.status)" class="thinkingPulse" role="status">
+              <span class="pulseCore" aria-hidden="true" />
+              <span class="pulseLabel">{{ activeModalSeat.status === "thinking" ? "独立思考推演中…" : "等待开始推演…" }}</span>
+            </div>
+            <div v-if="activeModalSeat.error" class="seatError" role="alert">{{ activeModalSeat.error }}</div>
+          </template>
+
+          <!-- 2. 匿名交叉评议详情 -->
+          <template v-else-if="activeModalSeat && modalTarget?.kind === 'review'">
+            <div class="reviewModalMeta">
+              <span v-if="activeModalSeat.reviewTargetLabel" class="targetScheme">评议 {{ activeModalSeat.reviewTargetLabel }}</span>
+              <span v-if="activeModalSeat.vote" class="votePill" :data-vote="activeModalSeat.vote">
+                <icon-check v-if="activeModalSeat.vote === 'approve'" :size="12" aria-hidden="true" />
+                <icon-alert-triangle v-else-if="activeModalSeat.vote === 'reserve'" :size="12" aria-hidden="true" />
+                <icon-x v-else :size="12" aria-hidden="true" />
+                <span>{{ voteLabel(activeModalSeat.vote) }}</span>
+              </span>
+            </div>
+            <p v-if="activeModalSeat.voteReason" class="modalVoteReason">{{ activeModalSeat.voteReason }}</p>
+            <div v-if="activeModalSeat.reviewContent" class="modalMarkdownBody">
+              <messageMarkdown
+                :content="activeModalSeat.reviewContent"
+                :streaming="turn.status === 'review'"
+                :directory="directory" />
+            </div>
+          </template>
+
+          <!-- 3. 主持结构化收束详情 -->
+          <template v-else-if="modalTarget?.kind === 'synthesis'">
+            <div v-if="turn.moderator.thinking" class="thinkingBlock">
+              <button
+                type="button"
+                class="thinkingToggle"
+                :aria-expanded="!(turn.moderator.thinkingCollapsed ?? true)"
+                @click="turn.moderator.thinkingCollapsed = !(turn.moderator.thinkingCollapsed ?? true)">
+                <component :is="(turn.moderator.thinkingCollapsed ?? true) ? IconChevronRight : IconChevronDown" :size="13" aria-hidden="true" />
+                <icon-atom :size="13" aria-hidden="true" />
+                <span>主持推演过程</span>
+              </button>
+              <div v-if="!(turn.moderator.thinkingCollapsed ?? true)" class="thinkingBody">
+                <messageMarkdown :content="turn.moderator.thinking" :streaming="turn.moderator.status === 'thinking'" :directory="directory" />
+              </div>
+            </div>
+
+            <div v-if="hasStructuredSynthesis" class="structuredBlocks">
+              <div
+                v-if="turn.moderator.consensus?.length || turn.moderator.divergences?.length"
+                class="structuredSplitGrid">
+                <div v-if="turn.moderator.consensus?.length" class="synthBlock">
+                  <h5 class="blockLabel">核心共识</h5>
+                  <ul class="bulletList">
+                    <li v-for="(point, i) in turn.moderator.consensus" :key="i">{{ point }}</li>
+                  </ul>
+                </div>
+
+                <div v-if="turn.moderator.divergences?.length" class="synthBlock">
+                  <h5 class="blockLabel">关键分歧</h5>
+                  <div class="divergenceTableWrap">
+                    <table class="divergenceTable">
+                      <thead>
+                        <tr>
+                          <th>分歧议题</th>
+                          <th>各席立场</th>
+                          <th>审慎评估</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="(div, i) in turn.moderator.divergences" :key="i">
+                          <td>{{ div.topic }}</td>
+                          <td>{{ div.positions.join(" / ") }}</td>
+                          <td>{{ div.assessment || "待验证" }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="turn.moderator.openQuestions?.length" class="synthBlock">
+                <h5 class="blockLabel">待查证文献与假设</h5>
+                <ul class="bulletList">
+                  <li v-for="(q, i) in turn.moderator.openQuestions" :key="i">{{ q }}</li>
+                </ul>
+              </div>
+            </div>
+
+            <div v-if="turn.moderator.content" class="modalMarkdownBody">
+              <messageMarkdown
+                :content="turn.moderator.content"
+                :streaming="turn.moderator.status === 'streaming'"
+                :directory="directory" />
+            </div>
+            <div v-else-if="turn.moderator.status === 'thinking'" class="thinkingPulse" role="status">
+              <span class="pulseCore" aria-hidden="true" />
+              <span class="pulseLabel">主持正在综合各席观点与表决…</span>
+            </div>
+            <div v-if="turn.moderator.error" class="seatError" role="alert">{{ turn.moderator.error }}</div>
+          </template>
+
+          <!-- 4. 定向续答详情 -->
+          <template v-else-if="activeModalFollowUp && modalTarget?.kind === 'followUp'">
+            <div v-if="activeModalFollowUp.content" class="modalMarkdownBody">
+              <messageMarkdown
+                :content="activeModalFollowUp.content"
+                :streaming="activeModalFollowUp.status === 'streaming'"
+                :directory="directory" />
+            </div>
+            <div v-else-if="activeModalFollowUp.status === 'streaming'" class="thinkingPulse" role="status">
+              <span class="pulseCore" aria-hidden="true" />
+              <span class="pulseLabel">正在定向续答…</span>
+            </div>
+            <div v-if="activeModalFollowUp.error" class="seatError" role="alert">{{ activeModalFollowUp.error }}</div>
+          </template>
+        </div>
+      </div>
+
+      <template #footer>
+        <actionButton
+          v-if="activeModalSeat && (modalTarget?.kind === 'seat' || modalTarget?.kind === 'review')"
+          variant="secondary"
+          size="small"
+          compactTouch
+          @click="mentionFromModal(activeModalSeat)">
+          <span>@{{ activeModalSeat.roleName }} 追问</span>
+        </actionButton>
+        <actionButton
+          v-if="modalCopyText"
+          variant="secondary"
+          size="small"
+          compactTouch
+          @click="copyModalContent">
+          <icon-copy :size="14" aria-hidden="true" />
+          <span>复制</span>
+        </actionButton>
+        <actionButton
+          v-if="canSaveFromModal"
+          variant="ink"
+          size="small"
+          compactTouch
+          @click="saveFromModal">
+          <icon-bookmark-plus :size="14" aria-hidden="true" />
+          <span>沉淀至知识库</span>
+        </actionButton>
+        <actionButton variant="secondary" size="small" compactTouch @click="modalOpen = false">
+          关闭
+        </actionButton>
+      </template>
+    </modalDialog>
   </article>
 </template>
 
@@ -346,11 +530,13 @@ import { computed, ref } from "vue";
 import {
   IconAlertCircle,
   IconAlertTriangle,
+  IconArrowsMaximize,
   IconAtom,
   IconBookmarkPlus,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconCopy,
   IconLoader2,
   IconMessageForward,
   IconX,
@@ -362,7 +548,8 @@ import { useScienceHost } from "../../host";
 import { roundtableSeatColorIndex, thinkingLevelLabels } from "../../presets";
 
 const {
-  components: { actionButton, messageMarkdown },
+  toast,
+  components: { actionButton, messageMarkdown, modalDialog },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -381,7 +568,142 @@ const emit = defineEmits<{
   }];
 }>();
 
-const expandedReviews = ref(new Set<string>());
+type ModalTarget =
+  | { kind: "seat"; seatId: string }
+  | { kind: "review"; seatId: string }
+  | { kind: "synthesis" }
+  | { kind: "followUp"; followUpId: string };
+
+const modalOpen = ref(false);
+const modalTarget = ref<ModalTarget | null>(null);
+
+function openModal(target: ModalTarget) {
+  modalTarget.value = target;
+  modalOpen.value = true;
+}
+
+const activeModalSeat = computed(() => {
+  if (!modalTarget.value || (modalTarget.value.kind !== "seat" && modalTarget.value.kind !== "review")) return null;
+  const targetId = modalTarget.value.seatId;
+  return props.turn.seats.find(s => s.seatId === targetId) ?? null;
+});
+
+const activeModalFollowUp = computed(() => {
+  if (modalTarget.value?.kind !== "followUp") return null;
+  const targetId = modalTarget.value.followUpId;
+  return props.turn.followUps.find(f => f.id === targetId) ?? null;
+});
+
+const modalTitle = computed(() => {
+  if (!modalTarget.value) return "圆桌回复详情";
+  if (modalTarget.value.kind === "seat" && activeModalSeat.value) return `@${activeModalSeat.value.roleName} · 独立盲答`;
+  if (modalTarget.value.kind === "review" && activeModalSeat.value) return `@${activeModalSeat.value.roleName} · 匿名交叉评议`;
+  if (modalTarget.value.kind === "synthesis") return "主持结构化收束";
+  if (modalTarget.value.kind === "followUp" && activeModalFollowUp.value) return `@${activeModalFollowUp.value.targetSeatName} · 定向续答`;
+  return "圆桌回复详情";
+});
+
+const modalModelId = computed(() => {
+  if (!modalTarget.value) return "";
+  if ((modalTarget.value.kind === "seat" || modalTarget.value.kind === "review") && activeModalSeat.value) return activeModalSeat.value.modelId;
+  if (modalTarget.value.kind === "synthesis") return props.turn.moderator.modelId;
+  if (modalTarget.value.kind === "followUp" && activeModalFollowUp.value) return activeModalFollowUp.value.modelId;
+  return "";
+});
+
+const modalMetaLabel = computed(() => {
+  if (!modalTarget.value) return "";
+  if ((modalTarget.value.kind === "seat" || modalTarget.value.kind === "review") && activeModalSeat.value) {
+    const label = activeModalSeat.value.modelLabel || displayModelId(activeModalSeat.value.modelId);
+    return `${label} · 思考:${thinkingLevelLabels[activeModalSeat.value.thinkingLevel]}`;
+  }
+  if (modalTarget.value.kind === "synthesis") {
+    const label = props.turn.moderator.modelLabel || displayModelId(props.turn.moderator.modelId);
+    return `${label} · 思考:${thinkingLevelLabels[props.turn.moderator.thinkingLevel]}`;
+  }
+  if (modalTarget.value.kind === "followUp" && activeModalFollowUp.value) {
+    return `${displayModelId(activeModalFollowUp.value.modelId)} · 思考:${thinkingLevelLabels[activeModalFollowUp.value.thinkingLevel]}`;
+  }
+  return "";
+});
+
+const modalCopyText = computed(() => {
+  if (!modalTarget.value) return "";
+  if (modalTarget.value.kind === "seat") return activeModalSeat.value?.content ?? "";
+  if (modalTarget.value.kind === "review") return activeModalSeat.value?.reviewContent || activeModalSeat.value?.voteReason || "";
+  if (modalTarget.value.kind === "synthesis") return props.turn.moderator.content || synthesisPreviewText.value;
+  if (modalTarget.value.kind === "followUp") return activeModalFollowUp.value?.content ?? "";
+  return "";
+});
+
+const canSaveFromModal = computed(() => {
+  if (!modalTarget.value) return false;
+  if (modalTarget.value.kind === "seat") return Boolean(activeModalSeat.value?.content);
+  if (modalTarget.value.kind === "synthesis") return Boolean(props.turn.moderator.content || props.turn.moderator.consensus?.length);
+  if (modalTarget.value.kind === "followUp") return Boolean(activeModalFollowUp.value?.content);
+  return false;
+});
+
+function mentionFromModal(seat: RoundtableSeatState) {
+  modalOpen.value = false;
+  emit("mentionSeat", seat);
+}
+
+async function copyModalContent() {
+  if (!modalCopyText.value) return;
+  try {
+    await navigator.clipboard.writeText(modalCopyText.value);
+    toast.success("已复制回复内容");
+  } catch {
+    toast.error("复制失败");
+  }
+}
+
+function saveFromModal() {
+  if (!modalTarget.value) return;
+  if (modalTarget.value.kind === "seat" && activeModalSeat.value?.content) {
+    const seat = activeModalSeat.value;
+    modalOpen.value = false;
+    emit("saveCard", {
+      title: `${seat.roleName}观点沉淀`,
+      content: seat.content,
+      entryId: props.turn.entryId,
+      seats: [{ seatId: seat.seatId, roleName: seat.roleName, modelId: seat.modelId, thinkingLevel: seat.thinkingLevel }],
+    });
+    return;
+  }
+  if (modalTarget.value.kind === "synthesis") {
+    modalOpen.value = false;
+    saveSynthesisCard();
+    return;
+  }
+  if (modalTarget.value.kind === "followUp" && activeModalFollowUp.value?.content) {
+    const fu = activeModalFollowUp.value;
+    modalOpen.value = false;
+    emit("saveCard", {
+      title: `${fu.targetSeatName}定向续答沉淀`,
+      content: fu.content,
+      entryId: props.turn.entryId,
+      seats: [{ seatId: fu.targetSeatId, roleName: fu.targetSeatName, modelId: fu.modelId, thinkingLevel: fu.thinkingLevel }],
+    });
+  }
+}
+
+function plainSnippet(raw?: string, maxLen = 160): string {
+  if (!raw) return "";
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, " [代码] ")
+    .replace(/[#>*`[\]()_~|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
+
+const synthesisPreviewText = computed(() => {
+  if (props.turn.moderator.content) return plainSnippet(props.turn.moderator.content, 200);
+  if (props.turn.moderator.consensus?.length) return plainSnippet(props.turn.moderator.consensus.join("；"), 200);
+  return "";
+});
 
 const reviewSeats = computed(() =>
   props.turn.seats.filter(seat => seat.reviewContent || seat.vote || seat.voteReason),
@@ -437,23 +759,12 @@ function seatBadgeStyleById(seatId: string) {
   return seatBadgeStyleByIndex(idx >= 0 ? idx : 0);
 }
 
-function isReviewExpanded(seatId: string): boolean {
-  return expandedReviews.value.has(seatId);
-}
-
-function toggleReviewExpanded(seatId: string) {
-  const next = new Set(expandedReviews.value);
-  if (next.has(seatId)) next.delete(seatId);
-  else next.add(seatId);
-  expandedReviews.value = next;
-}
-
 function reviewSnippet(seat: RoundtableSeatState): string {
   const raw = (seat.voteReason || seat.reviewContent || "")
     .replace(/[#>*`[\]()_~]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!raw) return "点击展开评审详情";
+  if (!raw) return "点击弹窗查看评审详情";
   return raw.length > 72 ? `${raw.slice(0, 72)}…` : raw;
 }
 
@@ -564,7 +875,7 @@ function saveSynthesisCard() {
 
   .seatsGrid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: var(--uiSpace12);
   }
 
@@ -573,11 +884,75 @@ function saveSynthesisCard() {
   .followUpCard {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace12);
-    padding: var(--uiSpace16);
+    gap: var(--uiSpace10);
+    padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgNode);
     box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+
+  .clickableCard {
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover {
+      background: var(--uiBgElevated);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiFillSubtle);
+    }
+  }
+
+  .cardPreviewText {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .cardFootRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+    margin-top: auto;
+
+    .expandHint {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+    }
+  }
+
+  .synthesisMetaPills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
+
+    .metaTag {
+      padding: var(--uiSpace2) var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      font-weight: 500;
+    }
+  }
+
+  .reviewOpenIcon {
+    flex-shrink: 0;
+    color: var(--uiTextTertiary);
   }
 
   .seatTopArea {
@@ -667,55 +1042,49 @@ function saveSynthesisCard() {
     line-height: var(--uiLineCaption);
   }
 
-  .seatRightTools {
+  .seatStatePill {
     display: inline-flex;
     align-items: center;
-    gap: var(--uiSpace6);
+    gap: var(--uiSpace4);
     margin-left: auto;
+    padding: 0 var(--uiSpace8);
+    height: 20px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
 
-    .seatStatePill {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-      padding: 0 var(--uiSpace8);
-      height: 20px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
-      line-height: var(--uiLineCaption);
-
-      &[data-status="thinking"],
-      &[data-status="streaming"] {
-        background: var(--uiInfoTint);
-        color: var(--uiInfoText);
-      }
-      &[data-status="done"] {
-        background: var(--uiSuccessTint);
-        color: var(--uiSuccessText);
-      }
-      &[data-status="error"] {
-        background: var(--uiDangerTint);
-        color: var(--uiDangerText);
-      }
+    &[data-status="thinking"],
+    &[data-status="streaming"] {
+      background: var(--uiInfoTint);
+      color: var(--uiInfoText);
     }
-
-    .saveCardMiniBtn {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace2);
-      height: 22px;
-      padding: 0 var(--uiSpace8);
-      border: 0;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillDefault);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontCaption);
-      cursor: pointer;
-
-      &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+    &[data-status="done"] {
+      background: var(--uiSuccessTint);
+      color: var(--uiSuccessText);
     }
+    &[data-status="error"] {
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+    }
+  }
+
+  .saveCardMiniBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace2);
+    height: 22px;
+    padding: 0 var(--uiSpace8);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    cursor: pointer;
+
+    &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
   }
 
   .seatMarkdown,
@@ -1135,6 +1504,258 @@ function saveSynthesisCard() {
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
+  }
+}
+
+.rtModalHeader {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  text-align: left;
+
+  .rtModalSubMeta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
+  }
+}
+
+.rtModalContainer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  min-width: 0;
+
+  .rtModalTabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
+
+    .rtModalTabBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      height: 28px;
+      padding: 0 var(--uiSpace10);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      .tabDot {
+        width: 7px;
+        height: 7px;
+        border-radius: var(--uiRadiusFull);
+        flex-shrink: 0;
+      }
+
+      &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &[aria-selected="true"] {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
+      }
+    }
+  }
+
+  .rtModalBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+    max-height: 66vh;
+    overflow-y: auto;
+    padding-right: var(--uiSpace4);
+    text-align: left;
+
+    .reviewModalMeta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace8);
+
+      .targetScheme {
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+        font-weight: 500;
+      }
+
+      .votePill {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace2);
+        height: 20px;
+        padding: 0 var(--uiSpace8);
+        border-radius: var(--uiRadiusFull);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-weight: 600;
+
+        &[data-vote="approve"] { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
+        &[data-vote="reserve"] { background: var(--uiWarningTint); color: var(--uiWarningText); }
+        &[data-vote="reject"] { background: var(--uiDangerTint); color: var(--uiDangerText); }
+      }
+    }
+
+    .thinkingBlock {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+      padding: var(--uiSpace8) var(--uiSpace10);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillSubtle);
+
+      .thinkingToggle {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        padding: var(--uiSpace2) var(--uiSpace4);
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        cursor: pointer;
+
+        &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      }
+
+      .thinkingBody {
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+      }
+    }
+
+    .thinkingPulse {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace6) 0;
+
+      .pulseCore {
+        position: relative;
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        animation: rtPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+        &::after {
+          position: absolute;
+          inset: -4px;
+          border-radius: var(--uiRadiusFull);
+          background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
+          animation: rtPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+          content: "";
+        }
+      }
+
+      .pulseLabel {
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        color: var(--uiTextTertiary);
+      }
+    }
+
+    .seatError {
+      padding: var(--uiSpace8) var(--uiSpace12);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
+
+    .modalVoteReason {
+      margin: 0;
+      padding: var(--uiSpace8) var(--uiSpace12);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+    }
+
+    .modalMarkdownBody {
+      min-width: 0;
+      font-size: var(--uiFontProse);
+      line-height: var(--uiLineProse);
+      text-wrap: pretty;
+      text-autospace: normal;
+    }
+
+    .structuredBlocks {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace12);
+
+      .structuredSplitGrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: var(--uiSpace12);
+      }
+
+      .synthBlock {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace8);
+        padding: var(--uiSpace12);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
+
+        .blockLabel {
+          margin: 0;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+          font-weight: 600;
+        }
+
+        .bulletList {
+          margin: 0;
+          padding-left: var(--uiSpace20);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+        }
+
+        .divergenceTableWrap {
+          overflow-x: auto;
+
+          .divergenceTable {
+            width: max-content;
+            min-width: 100%;
+            border-collapse: collapse;
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+
+            th,
+            td {
+              padding: var(--uiSpace6) var(--uiSpace8);
+              text-align: left;
+              border-bottom: 1px solid var(--uiBorderSubtle);
+              vertical-align: top;
+              max-width: 300px;
+            }
+
+            tbody tr:last-child td { border-bottom: 0; }
+            th { color: var(--uiTextSecondary); font-weight: 600; white-space: nowrap; }
+          }
+        }
+      }
+    }
   }
 }
 

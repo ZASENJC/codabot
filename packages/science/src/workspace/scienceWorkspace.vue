@@ -6,7 +6,7 @@
     :aria-busy="loadingTree && !tree">
     <!-- 桌面停靠左栏 / 窄屏抽屉 -->
     <template v-if="!effectiveNarrow">
-      <div v-show="!leftCollapsed" class="leftDockWrap" :style="{ width: `${effectiveColumnWidths.left}px` }">
+      <div v-show="!leftCollapsed" ref="leftDockRef" class="leftDockWrap" :style="{ width: `${effectiveColumnWidths.left}px` }">
         <leftRailPanel
           :directory="directory"
           :tree="tree"
@@ -110,7 +110,7 @@
         @lostpointercapture="finishResize()"
         @dblclick="resetColumnWidth('right')"
         @keydown="onResizerKeydown('right', $event)" />
-      <div v-show="!rightCollapsed" class="rightDockWrap" :style="{ width: `${effectiveColumnWidths.right}px` }">
+      <div v-show="!rightCollapsed" ref="rightDockRef" class="rightDockWrap" :style="{ width: `${effectiveColumnWidths.right}px` }">
         <rightInspectorPanel
           ref="rightInspectorRef"
           v-model:activeTab="inspectorTab"
@@ -197,16 +197,33 @@ const rightDrawerOpen = ref(false);
 const mediaNarrow = ref(false);
 
 const columnWidthStorageKey = "coda.science.columnWidths";
-const defaultLeftWidth = 264;
+const defaultLeftWidth = 248;
 const minLeftWidth = 200;
-const maxLeftWidth = 460;
-const defaultRightWidth = 420;
-const minRightWidth = 300;
+const maxLeftWidth = 420;
+const defaultRightWidth = 440;
+const minRightWidth = 320;
 const maxRightWidth = 760;
 const minCenterWidth = 360;
+const columnGapWidth = 12;
+const workspaceOuterX = 24;
 
 type ResizeSide = "left" | "right";
+type FrozenFrame = { el: HTMLIFrameElement; prevWidth: string; prevHeight: string };
+type ActiveResizeState = {
+  side: ResizeSide;
+  pointerId: number;
+  target: HTMLElement;
+  dockEl: HTMLElement | null;
+  startX: number;
+  startWidth: number;
+  minWidth: number;
+  maxWidth: number;
+  currentWidth: number;
+  frozenFrames: FrozenFrame[];
+};
 const workspaceRef = ref<HTMLElement>();
+const leftDockRef = ref<HTMLElement>();
+const rightDockRef = ref<HTMLElement>();
 const containerWidth = ref(0);
 const resizingSide = ref<ResizeSide | null>(null);
 
@@ -255,7 +272,8 @@ const rightInspectorRef = ref<InstanceType<typeof rightInspectorPanel>>();
 let treeController: AbortController | undefined;
 let narrowQuery: MediaQueryList | undefined;
 let workspaceObserver: ResizeObserver | undefined;
-let activeResize: { side: ResizeSide; pointerId: number; target: HTMLElement; startX: number; startWidth: number } | null = null;
+let activeResize: ActiveResizeState | null = null;
+let resizeRafId: number | null = null;
 let initialSelectionDone = false;
 
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
@@ -270,8 +288,8 @@ const effectiveColumnWidths = computed(() => {
   }
   const leftOpen = !leftCollapsed.value;
   const rightOpen = !rightCollapsed.value;
-  const resizerTotal = (leftOpen ? 1 : 0) + (rightOpen ? 1 : 0);
-  const available = Math.max(0, containerWidth.value - minCenterWidth - resizerTotal);
+  const resizerTotal = (leftOpen ? columnGapWidth : 0) + (rightOpen ? columnGapWidth : 0);
+  const available = Math.max(0, containerWidth.value - workspaceOuterX - minCenterWidth - resizerTotal);
   if (leftOpen && !rightOpen) {
     left = Math.max(minLeftWidth, Math.min(left, available));
   } else if (!leftOpen && rightOpen) {
@@ -302,18 +320,49 @@ function maxAllowedWidth(side: ResizeSide) {
   const total = containerWidth.value || workspaceRef.value?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1280);
   if (side === "left") {
     const other = !rightCollapsed.value ? effectiveColumnWidths.value.right : 0;
-    const resizers = 1 + (!rightCollapsed.value ? 1 : 0);
-    return Math.max(minLeftWidth, Math.min(maxLeftWidth, Math.floor(total - minCenterWidth - other - resizers)));
+    const resizers = columnGapWidth * (1 + (!rightCollapsed.value ? 1 : 0));
+    return Math.max(minLeftWidth, Math.min(maxLeftWidth, Math.floor(total - workspaceOuterX - minCenterWidth - other - resizers)));
   }
   const other = !leftCollapsed.value ? effectiveColumnWidths.value.left : 0;
-  const resizers = 1 + (!leftCollapsed.value ? 1 : 0);
-  return Math.max(minRightWidth, Math.min(maxRightWidth, Math.floor(total - minCenterWidth - other - resizers)));
+  const resizers = columnGapWidth * (1 + (!leftCollapsed.value ? 1 : 0));
+  return Math.max(minRightWidth, Math.min(maxRightWidth, Math.floor(total - workspaceOuterX - minCenterWidth - other - resizers)));
 }
 
 function syncCompressedWidths() {
   const effective = effectiveColumnWidths.value;
   if (!leftCollapsed.value && leftWidth.value !== effective.left) leftWidth.value = effective.left;
   if (!rightCollapsed.value && rightWidth.value !== effective.right) rightWidth.value = effective.right;
+}
+
+function freezeEmbeddedFrames(): FrozenFrame[] {
+  const frames: FrozenFrame[] = [];
+  const root = workspaceRef.value;
+  if (!root) return frames;
+  for (const el of root.querySelectorAll<HTMLIFrameElement>("iframe")) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    frames.push({ el, prevWidth: el.style.width, prevHeight: el.style.height });
+    el.style.width = `${Math.round(rect.width)}px`;
+    el.style.height = `${Math.round(rect.height)}px`;
+  }
+  return frames;
+}
+
+function restoreEmbeddedFrames(frames: FrozenFrame[]) {
+  for (const item of frames) {
+    item.el.style.width = item.prevWidth;
+    item.el.style.height = item.prevHeight;
+  }
+}
+
+function flushResizeFrame() {
+  resizeRafId = null;
+  if (!activeResize) return;
+  const width = activeResize.currentWidth;
+  if (activeResize.dockEl) {
+    activeResize.dockEl.style.width = `${width}px`;
+  }
+  activeResize.target.setAttribute("aria-valuenow", String(width));
 }
 
 function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
@@ -324,29 +373,60 @@ function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
   const target = event.currentTarget as HTMLElement;
   try { target.setPointerCapture(event.pointerId); } catch { /* 忽略模拟事件无捕获指针场景 */ }
   const startWidth = side === "left" ? effectiveColumnWidths.value.left : effectiveColumnWidths.value.right;
-  activeResize = { side, pointerId: event.pointerId, target, startX: event.clientX, startWidth };
+  const minWidth = side === "left" ? minLeftWidth : minRightWidth;
+  const maxWidth = maxAllowedWidth(side);
+  const dockEl = side === "left" ? (leftDockRef.value ?? null) : (rightDockRef.value ?? null);
+  const frozenFrames = freezeEmbeddedFrames();
+  activeResize = {
+    side,
+    pointerId: event.pointerId,
+    target,
+    dockEl,
+    startX: event.clientX,
+    startWidth,
+    minWidth,
+    maxWidth,
+    currentWidth: startWidth,
+    frozenFrames,
+  };
   resizingSide.value = side;
 }
 
 function onResizerPointerMove(event: PointerEvent) {
   if (!activeResize || event.pointerId !== activeResize.pointerId) return;
   const delta = event.clientX - activeResize.startX;
-  if (activeResize.side === "left") {
-    leftWidth.value = clamp(Math.round(activeResize.startWidth + delta), minLeftWidth, maxAllowedWidth("left"));
-  } else {
-    rightWidth.value = clamp(Math.round(activeResize.startWidth - delta), minRightWidth, maxAllowedWidth("right"));
+  const raw = activeResize.side === "left" ? activeResize.startWidth + delta : activeResize.startWidth - delta;
+  const next = clamp(Math.round(raw), activeResize.minWidth, activeResize.maxWidth);
+  if (next === activeResize.currentWidth) return;
+  activeResize.currentWidth = next;
+  if (resizeRafId === null) {
+    resizeRafId = requestAnimationFrame(flushResizeFrame);
   }
 }
 
 function finishResize(event?: PointerEvent) {
   if (!activeResize) return;
   if (event && event.pointerId !== activeResize.pointerId) return;
+  if (resizeRafId !== null) {
+    cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  const finished = activeResize;
+  activeResize = null;
   try {
-    if (activeResize.target.hasPointerCapture(activeResize.pointerId)) {
-      activeResize.target.releasePointerCapture(activeResize.pointerId);
+    if (finished.target.hasPointerCapture(finished.pointerId)) {
+      finished.target.releasePointerCapture(finished.pointerId);
     }
   } catch { /* 忽略已释放指针 */ }
-  activeResize = null;
+  if (finished.dockEl) {
+    finished.dockEl.style.width = `${finished.currentWidth}px`;
+  }
+  if (finished.side === "left") {
+    leftWidth.value = finished.currentWidth;
+  } else {
+    rightWidth.value = finished.currentWidth;
+  }
+  restoreEmbeddedFrames(finished.frozenFrames);
   resizingSide.value = null;
   saveColumnWidths(leftWidth.value, rightWidth.value);
 }
@@ -432,7 +512,14 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  activeResize = null;
+  if (resizeRafId !== null) {
+    cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  if (activeResize) {
+    restoreEmbeddedFrames(activeResize.frozenFrames);
+    activeResize = null;
+  }
   resizingSide.value = null;
   treeController?.abort();
   narrowQuery?.removeEventListener("change", syncNarrowMedia);
@@ -664,10 +751,22 @@ defineExpose({
   box-sizing: border-box;
   width: 100%;
   height: var(--appHeight);
-  padding-top: var(--windowInsetTop, 0px);
-  padding-left: var(--modeSwitchRailOffset, 0px);
+  padding:
+    max(var(--uiSpace12), var(--windowInsetTop, 0px))
+    var(--uiSpace12)
+    var(--uiSpace12)
+    var(--modeSwitchRailOffset, 0px);
   color: var(--uiTextPrimary);
   overflow: hidden;
+
+  &.standalone {
+    padding-left: var(--uiSpace12);
+  }
+
+  &.narrow {
+    padding-right: var(--uiSpace8);
+    padding-bottom: var(--uiSpace8);
+  }
 
   &.isResizing {
     cursor: col-resize;
@@ -678,13 +777,36 @@ defineExpose({
     :deep(object) {
       pointer-events: none;
     }
+
+    // 拖拽列宽期间暂停高开销离屏模糊与滚动遮罩合成，保障 120Hz 跟手度（对齐 macLiveResizing 原则）。
+    :deep(.inputShell) {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: var(--uiBgElevated);
+      transition: none;
+    }
+
+    :deep(.streamViewport) {
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
+
+    :deep(.messageItem:not(:last-child)) {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 240px;
+    }
   }
 
-  .leftDockWrap {
+  .leftDockWrap,
+  .rightDockWrap {
     flex-shrink: 0;
     min-width: 0;
     height: 100%;
     min-height: 0;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgSurface);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    contain: layout style;
     overflow: hidden;
   }
 
@@ -696,38 +818,40 @@ defineExpose({
     position: relative;
     z-index: 4;
     flex-shrink: 0;
-    width: 1px;
+    width: var(--uiSpace12);
     height: 100%;
-    background: var(--uiBorderDefault);
+    background: transparent;
     cursor: col-resize;
     touch-action: none;
     user-select: none;
 
-    &::before {
-      content: "";
-      position: absolute;
-      inset: 0 -4px;
-      cursor: col-resize;
-    }
-
     &::after {
       content: "";
       position: absolute;
-      top: 0;
-      bottom: 0;
-      left: -1px;
+      top: 50%;
+      left: 50%;
       width: 3px;
-      background: transparent;
+      height: 36px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBorderControl);
+      transform: translate(-50%, -50%) scaleY(0.75);
+      opacity: 0;
       pointer-events: none;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      transition:
+        opacity var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationFast) var(--uiEaseStandard),
+        background-color var(--uiDurationFast) var(--uiEaseStandard);
     }
 
     &:hover::after {
-      background: var(--uiBorderControl);
+      opacity: 0.72;
+      transform: translate(-50%, -50%) scaleY(1);
     }
 
     &.active::after,
     &:focus-visible::after {
+      opacity: 1;
+      transform: translate(-50%, -50%) scaleY(1.15);
       background: var(--uiBrand);
     }
 
@@ -749,27 +873,22 @@ defineExpose({
     min-width: 0;
     height: 100%;
     min-height: 0;
+    contain: layout style;
 
     .treeErrorBanner {
       display: flex;
       align-items: center;
       gap: var(--uiSpace8);
       flex-shrink: 0;
+      margin: 0 var(--uiSpace8) var(--uiSpace8);
       padding: var(--uiSpace6) var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
       background: var(--uiDangerTint);
       color: var(--uiDangerText);
       font-size: var(--uiFontLabel);
 
       .errText { flex: 1; min-width: 0; }
     }
-  }
-
-  .rightDockWrap {
-    flex-shrink: 0;
-    min-width: 0;
-    height: 100%;
-    min-height: 0;
-    overflow: hidden;
   }
 
   .drawerBackdrop {

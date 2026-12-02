@@ -64,22 +64,37 @@
       </div>
     </header>
 
-    <!-- 消息与圆桌研讨流 -->
-    <div ref="scrollViewportRef" class="streamViewport" role="log" aria-label="论文研讨消息流" :aria-busy="loadingHistory">
-      <div v-if="!messages.length && !loadingHistory" class="streamEmpty">
-        <div class="emptyBadge" aria-hidden="true"><icon-messages :size="28" stroke="1.4" /></div>
-        <h3 class="emptyHeading">在论文工作区中展开研讨</h3>
-        <p class="emptyText">
-          支持单模型深度精读、2–4 席位异构多模型圆桌（并发盲答 → 匿名互评表决 → 主持收束）及中途 @席位 定向插话。
-        </p>
-      </div>
+    <!-- 消息与圆桌研讨流（左侧垂直居中挂载刻度定位条） -->
+    <div class="streamStage">
+      <scienceChatLocator
+        v-if="locatorItems.length"
+        :items="locatorItems"
+        :activeId="activeLocatorId"
+        @select="scrollToLocatorItem" />
 
-      <div v-else class="messagesColumn">
-        <div
-          v-for="msg in messages"
-          :key="msg.id"
-          class="messageItem"
-          :class="msg.role">
+      <div
+        ref="scrollViewportRef"
+        class="streamViewport"
+        :class="{ withLocator: locatorItems.length > 0 }"
+        role="log"
+        aria-label="论文研讨消息流"
+        :aria-busy="loadingHistory"
+        @scroll.passive="onStreamScroll">
+        <div v-if="!messages.length && !loadingHistory" class="streamEmpty">
+          <div class="emptyBadge" aria-hidden="true"><icon-messages :size="28" stroke="1.4" /></div>
+          <h3 class="emptyHeading">在论文工作区中展开研讨</h3>
+          <p class="emptyText">
+            支持单模型深度精读、2–4 席位异构多模型圆桌（并发盲答 → 匿名互评表决 → 主持收束）及中途 @席位 定向插话。
+          </p>
+        </div>
+
+        <div v-else class="messagesColumn">
+          <div
+            v-for="msg in messages"
+            :key="msg.id"
+            class="messageItem"
+            :class="msg.role"
+            :data-locator-id="locatorIdSet.has(msg.id) ? msg.id : undefined">
           <!-- 用户消息 -->
           <div v-if="msg.role === 'user'" class="userBubble">
             <div v-if="msg.pinnedRefs?.length" class="msgPinnedTags">
@@ -179,6 +194,7 @@
             @mentionSeat="onMentionSeat"
             @saveCard="openSaveCardModal" />
         </div>
+        </div>
       </div>
     </div>
 
@@ -265,6 +281,7 @@ import { useScienceHost } from "../../host";
 import { thinkingLevelLabels } from "../../presets";
 import composerBox from "./composerBox.vue";
 import roundtableTurnView from "./roundtableTurnView.vue";
+import scienceChatLocator, { type ScienceLocatorItem } from "./scienceChatLocator.vue";
 
 const {
   availableModels,
@@ -297,10 +314,100 @@ const streaming = ref(false);
 const activeStreamKind = ref<"single" | "roundtable" | null>(null);
 const scrollViewportRef = ref<HTMLElement>();
 const composerRef = ref<InstanceType<typeof composerBox>>();
+const activeLocatorId = ref<string>();
 
 let streamController: AbortController | undefined;
 let historyController: AbortController | undefined;
+let locatorScrollRaf: number | null = null;
 let activeRoundId = "";
+
+function plainSummary(markdown?: string): string {
+  if (!markdown) return "";
+  return markdown
+    .replace(/```[\s\S]*?```/g, " [代码] ")
+    .replace(/[#>*_`~|\[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const locatorItems = computed<ScienceLocatorItem[]>(() => {
+  const list: ScienceLocatorItem[] = [];
+  for (let i = 0; i < messages.value.length; i++) {
+    const msg = messages.value[i]!;
+    if (msg.role === "user") {
+      const next = messages.value[i + 1];
+      let reply = "";
+      if (next?.role === "assistant") {
+        reply = plainSummary(next.content);
+      } else if (next?.role === "roundtable" && next.roundtable) {
+        const mod = plainSummary(next.roundtable.moderator.content);
+        const seatFallback = next.roundtable.seats.map(s => plainSummary(s.content)).find(Boolean) ?? "";
+        reply = `圆桌 · ${next.roundtable.seats.length} 席位${mod || seatFallback ? ` · ${mod || seatFallback}` : ""}`;
+      }
+      list.push({ id: msg.id, text: plainSummary(msg.content) || "提问", reply });
+    } else if (i === 0 || messages.value[i - 1]?.role !== "user") {
+      const text = msg.role === "roundtable" && msg.roundtable
+        ? `圆桌研讨 · ${msg.roundtable.seats.length} 席位`
+        : (msg.modelLabel || "学术回复");
+      const reply = msg.role === "roundtable" && msg.roundtable
+        ? plainSummary(msg.roundtable.moderator.content || msg.roundtable.seats[0]?.content)
+        : plainSummary(msg.content);
+      list.push({ id: msg.id, text, reply });
+    }
+  }
+  return list;
+});
+
+const locatorIdSet = computed(() => new Set(locatorItems.value.map(item => item.id)));
+
+function updateActiveLocator() {
+  locatorScrollRaf = null;
+  const viewport = scrollViewportRef.value;
+  if (!viewport || !locatorItems.value.length) {
+    activeLocatorId.value = undefined;
+    return;
+  }
+  const nodes = viewport.querySelectorAll<HTMLElement>("[data-locator-id]");
+  if (!nodes.length) return;
+  const topEdge = viewport.getBoundingClientRect().top + 48;
+  let current = nodes[0]!.dataset.locatorId;
+  for (const node of nodes) {
+    if (node.getBoundingClientRect().top <= topEdge) {
+      current = node.dataset.locatorId;
+    } else {
+      break;
+    }
+  }
+  activeLocatorId.value = current;
+}
+
+function onStreamScroll() {
+  if (locatorScrollRaf === null) {
+    locatorScrollRaf = requestAnimationFrame(updateActiveLocator);
+  }
+}
+
+function scrollToLocatorItem(id: string) {
+  const viewport = scrollViewportRef.value;
+  const target = viewport?.querySelector<HTMLElement>(`[data-locator-id="${CSS.escape(id)}"]`);
+  if (!target) return;
+  activeLocatorId.value = id;
+  const reduce = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+}
+
+watch(
+  () => locatorItems.value.length,
+  () => {
+    void nextTick(() => {
+      if (!activeLocatorId.value || !locatorIdSet.value.has(activeLocatorId.value)) {
+        activeLocatorId.value = locatorItems.value.at(-1)?.id;
+      }
+      updateActiveLocator();
+    });
+  },
+  { immediate: true },
+);
 
 const saveCardOpen = ref(false);
 const savingCard = ref(false);
@@ -337,6 +444,10 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  if (locatorScrollRaf !== null) {
+    cancelAnimationFrame(locatorScrollRaf);
+    locatorScrollRaf = null;
+  }
   streamController?.abort();
   historyController?.abort();
 });
@@ -871,20 +982,23 @@ defineExpose({
     justify-content: space-between;
     gap: var(--uiSpace8);
     flex-shrink: 0;
-    height: 48px;
-    padding: 0 var(--uiSpace16);
+    width: min(100%, 784px);
+    height: 44px;
+    margin: 0 auto;
+    padding: 0 var(--uiSpace12);
+    box-sizing: border-box;
     background: transparent;
 
     .barLeft,
     .barRight {
       display: flex;
       align-items: center;
-      gap: var(--uiSpace8);
+      gap: var(--uiSpace6);
       min-width: 0;
     }
 
     .sessionSelect {
-      width: clamp(140px, 22vw, 240px);
+      width: clamp(148px, 24vw, 248px);
     }
 
     .barIconBtn {
@@ -897,9 +1011,10 @@ defineExpose({
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     }
 
     .pinnedCountPill {
@@ -909,7 +1024,7 @@ defineExpose({
       height: 24px;
       padding: 0 var(--uiSpace8);
       border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
+      background: transparent;
       color: var(--uiTextTertiary);
       font-size: var(--uiFontCaption);
 
@@ -921,11 +1036,44 @@ defineExpose({
     }
   }
 
+  .streamStage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+
   .streamViewport {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace16);
+    padding: var(--uiSpace16) var(--uiSpace12) var(--uiSpace24);
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 14px,
+      #000 calc(100% - 14px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 14px,
+      #000 calc(100% - 14px),
+      transparent 100%
+    );
+
+    &.withLocator {
+      padding-left: var(--uiSpace32);
+    }
+
+    @media (max-width: 640px), (hover: none) {
+      &.withLocator {
+        padding-left: var(--uiSpace12);
+      }
+    }
   }
 
   .streamEmpty {
@@ -966,8 +1114,8 @@ defineExpose({
   .messagesColumn {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace16);
-    width: min(100%, 960px);
+    gap: var(--uiSpace20);
+    width: min(100%, 760px);
     margin: 0 auto;
 
     .messageItem {
@@ -983,7 +1131,7 @@ defineExpose({
         flex-direction: column;
         gap: var(--uiSpace6);
         max-width: 82%;
-        padding: var(--uiSpace8) var(--uiSpace12);
+        padding: var(--uiSpace10) var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiFillDefault);
 
@@ -1014,7 +1162,8 @@ defineExpose({
         flex-direction: column;
         gap: var(--uiSpace12);
         width: 100%;
-        padding: var(--uiSpace16);
+        box-sizing: border-box;
+        padding: var(--uiSpace16) var(--uiSpace20);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
         box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
@@ -1049,7 +1198,14 @@ defineExpose({
             display: inline-flex;
             align-items: center;
             gap: var(--uiSpace4);
+            opacity: 0.72;
+            transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
           }
+        }
+
+        &:hover .assistantHead .msgActions,
+        &:focus-within .assistantHead .msgActions {
+          opacity: 1;
         }
 
         .thinkingBlock {
@@ -1122,10 +1278,110 @@ defineExpose({
         }
 
         .assistantBody {
+          min-width: 0;
           font-size: var(--uiFontProse);
           line-height: var(--uiLineProse);
           text-wrap: pretty;
           text-autospace: normal;
+
+          :deep(h1),
+          :deep(h2) {
+            font-family: var(--uiFontSerif);
+            font-weight: 600;
+            letter-spacing: -0.012em;
+            margin: var(--uiSpace16) 0 var(--uiSpace8);
+          }
+
+          :deep(h1) { font-size: var(--uiFontHeading); line-height: var(--uiLineHeading); }
+          :deep(h2) { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
+
+          :deep(h3),
+          :deep(h4) {
+            font-size: var(--uiFontTitleSm);
+            line-height: var(--uiLineTitleSm);
+            font-weight: 600;
+            margin: var(--uiSpace12) 0 var(--uiSpace6);
+          }
+
+          :deep(blockquote) {
+            margin: var(--uiSpace12) 0;
+            padding: var(--uiSpace6) var(--uiSpace12);
+            border-left: 2px solid var(--uiBorderControl);
+            color: var(--uiTextSecondary);
+            font-family: var(--uiFontSerif);
+            font-size: var(--uiFontBody);
+            line-height: var(--uiLineBody);
+          }
+
+          :deep([data-stream-markdown="table-wrapper"]) {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            gap: var(--uiSpace6);
+            width: 100%;
+            max-width: 100%;
+          }
+
+          :deep([data-stream-markdown="table-wrapper"] > [data-stream-markdown="table-controls"]) {
+            position: sticky;
+            top: var(--uiSpace8);
+            z-index: 3;
+            align-self: flex-end;
+            width: auto;
+            padding: var(--uiSpace2) var(--uiSpace4);
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiMaterialGlass);
+            -webkit-backdrop-filter: blur(12px) saturate(160%);
+            backdrop-filter: blur(12px) saturate(160%);
+            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+          }
+
+          :deep([data-stream-markdown="table-inner-wrapper"]) {
+            width: 100%;
+            max-width: 100%;
+            max-height: min(56vh, 440px);
+            overflow-x: auto;
+            overflow-y: auto;
+            border-radius: var(--uiRadiusSm);
+          }
+
+          :deep(table) {
+            width: max-content;
+            min-width: 100%;
+            border-collapse: collapse;
+            margin: 0;
+            font-size: var(--uiFontBodySm);
+            line-height: var(--uiLineBodySm);
+          }
+
+          :deep(th) {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            white-space: nowrap;
+            padding: var(--uiSpace8) var(--uiSpace10);
+            border-bottom: 1.5px solid var(--uiBorderDefault);
+            background: var(--uiBgNode);
+            color: var(--uiTextSecondary);
+            font-weight: 600;
+            text-align: left;
+          }
+
+          :deep(td) {
+            min-width: 120px;
+            max-width: 320px;
+            padding: var(--uiSpace8) var(--uiSpace10);
+            border-bottom: 1px solid var(--uiBorderSubtle);
+            white-space: normal;
+            word-break: break-word;
+            vertical-align: top;
+          }
+
+          :deep(th:first-child),
+          :deep(td:first-child) {
+            min-width: 44px;
+          }
         }
 
         .thinkingPulse {
