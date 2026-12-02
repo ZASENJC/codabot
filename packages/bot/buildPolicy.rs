@@ -4,8 +4,10 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/bot");
-    for name in ["buildPolicy.rs", "policyAdapter.js", "src"] {
+    let package =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo CARGO_MANIFEST_DIR"))
+            .join("../../packages/bot");
+    for name in ["buildPolicy.rs", "policyAdapter.js", "src", "data"] {
         println!("cargo:rerun-if-changed={}", package.join(name).display());
     }
     let bundled = coda_bundler::bundleBotPolicy(&package).expect("内置 Bot 策略打包失败");

@@ -15,7 +15,7 @@ export type LibraryFile = {
 export const libraryActionLabel: Record<LibraryAction, string> = { attachment: "上传", write: "写入", edit: "修改", read: "读取", generate: "生成" };
 const toolActions: Record<string, LibraryAction | undefined> = { write: "write", edit: "edit", read: "read" };
 const generationTools = new Set(["generateImage", "generateVideo", "generateAudio"]);
-// ACT: 会话接口只返回工具结果的文本，产物路径从 packages/tools/mediaGeneration 写的这一行取；要结构化时让接口带上 details。
+// ACT: 会话接口只返回工具结果的文本，产物路径从内置工具 mediaGeneration 写的这一行取；要结构化时让接口带上 details。
 const generatedFileLine = /^工作区文件：(.+)$/gm;
 const downloadedImageLine = /^图片已保存到工作区：(.+)$/gm;
 const markdownLinkPattern = /!?\[[^\]]*\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
