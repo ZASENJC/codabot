@@ -66,6 +66,12 @@ pub struct NativeMcpSource {
     policy: parking_lot::Mutex<Option<Arc<BotPolicy>>>,
 }
 
+#[derive(Clone)]
+struct ReadyBuiltinMcp {
+    plugin: &'static dyn crate::builtinTools::BuiltinToolPlugin,
+    config: Arc<Map<String, Value>>,
+}
+
 struct ListedTool {
     name: String,
     source: Source,
@@ -73,6 +79,7 @@ struct ListedTool {
     inputSchema: Value,
     wrapped: bool,
     nativePlugin: Option<ReadyPlugin>,
+    builtinPlugin: Option<ReadyBuiltinMcp>,
 }
 
 struct McpCatalogListing {
@@ -187,10 +194,73 @@ impl NativeMcpSource {
             }
         }
 
-        // 2. N2 原生插件（如已启用）。先对账原生插件，避免 `workspace` v2 与 N1-F 静态文件工具重复登记。
+        // 2. 原生内置工具（`BuiltinToolRegistry`）与 N2 原生插件（如已启用）。先对账原生实现，避免 `workspace` 与 N1-F 静态文件工具重复登记。
         let mut owned = BTreeSet::new();
         let mut nativePlugins = BTreeMap::<String, ReadyPlugin>::new();
+        let mut builtinPlugins = BTreeMap::<String, ReadyBuiltinMcp>::new();
         let mut nativeWorkspace = false;
+        if self.plugins.is_some() {
+            for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+                let id = plugin.id();
+                if id == "workspace" {
+                    nativeWorkspace = true;
+                }
+                owned.insert(id.to_owned());
+                match crate::builtinTools::isRemoved(&self.data, id) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(message) => {
+                        catalog
+                            .plugins
+                            .insert(id.to_owned(), PluginState::Failed(message));
+                        continue;
+                    }
+                }
+                match crate::builtinTools::isDisabled(&self.data, id) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(message) => {
+                        catalog
+                            .plugins
+                            .insert(id.to_owned(), PluginState::Failed(message));
+                        continue;
+                    }
+                }
+                let merged = crate::builtinTools::mergeRuleDefaults(
+                    &plugin.configRules(),
+                    conf.pointer(&format!("/toolConfigs/{id}")),
+                );
+                let state = match plugin.validateConfig(merged) {
+                    Err(message) => PluginState::Failed(message),
+                    Ok(validated) => {
+                        let readOnly = id == "workspace"
+                            && validated
+                                .get("readOnly")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                        let configArc = Arc::new(validated);
+                        let ready = ReadyBuiltinMcp {
+                            plugin,
+                            config: configArc.clone(),
+                        };
+                        for spec in plugin.describeTools(&configArc) {
+                            builtinPlugins.insert(spec.descriptor.name.to_string(), ready.clone());
+                            catalog.tools.push(Registration {
+                                source: Source::Plugin(id.to_owned()),
+                                descriptor: spec.descriptor,
+                                guidelines: spec.guidelines,
+                            });
+                        }
+                        PluginState::Ready {
+                            prompt: plugin.prompt().to_owned(),
+                            readOnly,
+                            builtin: true,
+                        }
+                    }
+                };
+                catalog.plugins.insert(id.to_owned(), state);
+            }
+        }
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
                 if item.id == "workspace" {
@@ -280,6 +350,7 @@ impl NativeMcpSource {
                 rawSchema
             };
             let nativePlugin = nativePlugins.get(&name).cloned();
+            let builtinPlugin = builtinPlugins.get(&name).cloned();
             tools.push(ListedTool {
                 name,
                 source: reg.source,
@@ -287,6 +358,7 @@ impl NativeMcpSource {
                 inputSchema,
                 wrapped,
                 nativePlugin,
+                builtinPlugin,
             });
         }
         Ok(McpCatalogListing {
@@ -461,7 +533,9 @@ impl NativeMcpSource {
                     "details": info
                 }))
             }
-            "read" | "write" | "edit" | "ls" | "glob" | "grep" | "workspaceFiles" => {
+            "read" | "write" | "edit" | "ls" | "glob" | "grep" | "workspaceFiles"
+                if tool.builtinPlugin.is_none() && tool.nativePlugin.is_none() =>
+            {
                 let resolved = self.resolveTarget(&target, true)?;
                 let dir = resolved.directory.expect("requireDirectory");
                 let mutating = matches!(name, "write" | "edit")
@@ -664,7 +738,47 @@ impl NativeMcpSource {
                     .await
             }
             _ => {
-                // 原生 v2 插件（N2-A）优先直接执行；其余仍留在 Bun 的工具（N3-D）经工具桥执行。
+                // 原生内置工具（R3）与原生 v2 插件（N2-A）优先直接执行；其余仍留在媒体注册表的工具经原生媒体执行器处理。
+                if let Some(builtin) = &tool.builtinPlugin
+                    && let Some(runtime) = &self.plugins
+                {
+                    if !crate::builtinTools::isEnabled(&self.data, builtin.plugin.id()) {
+                        return Err("工具已禁用或未安装".to_owned());
+                    }
+                    let resolved = self.resolveTarget(&target, true)?;
+                    let dir = resolved.directory.expect("requireDirectory");
+                    let isReadOnlyCall = (builtin.plugin.id() == "workspace"
+                        && matches!(name, "read" | "ls" | "glob" | "grep"))
+                        || (builtin.plugin.id() == "mediaGeneration"
+                            && matches!(
+                                name,
+                                "listMediaModels"
+                                    | "getMediaStatus"
+                                    | "getMusicStatus"
+                                    | "getMusicConnection"
+                                    | "listMusicWorks"
+                                    | "getMusicUpload"
+                            ));
+                    if !isReadOnlyCall {
+                        Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
+                            .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
+                    }
+                    return self
+                        .executeMcpPluginCall(
+                            runtime,
+                            McpPluginTarget::Builtin(builtin),
+                            name,
+                            &dir,
+                            workbench,
+                            resolved.connection.as_ref(),
+                            target.get("canvasId").and_then(Value::as_str),
+                            resolved.leaseClient,
+                            args,
+                            &context,
+                            &cancel,
+                        )
+                        .await;
+                }
                 if let Some(plugin) = &tool.nativePlugin
                     && let Some(runtime) = &self.plugins
                 {
@@ -678,9 +792,9 @@ impl NativeMcpSource {
                             .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
                     }
                     return self
-                        .executeNativePlugin(
+                        .executeMcpPluginCall(
                             runtime,
-                            plugin,
+                            McpPluginTarget::Native(plugin),
                             name,
                             &dir,
                             workbench,
@@ -895,10 +1009,10 @@ impl NativeMcpSource {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn executeNativePlugin(
+    async fn executeMcpPluginCall(
         &self,
         runtime: &Arc<PluginRuntime>,
-        plugin: &ReadyPlugin,
+        targetPlugin: McpPluginTarget<'_>,
         name: &str,
         directory: &Path,
         workbench: Workbench,
@@ -928,6 +1042,10 @@ impl NativeMcpSource {
             mobile: false,
             accountScope,
         });
+        let isBuiltin = match targetPlugin {
+            McpPluginTarget::Builtin(_) => true,
+            McpPluginTarget::Native(plugin) => plugin.builtin,
+        };
         // 为对外 MCP 调用的所有原生插件挂上与本次已解析目录、租约、打开文档和受保护路径一致的
         // WorkspaceAccess，并按已连接页面装配 PageControl 画布通道（无主人提问通道，非空能力安装与 askUser 仍拒绝）。
         // 仅对随包内置插件传 userHome（用于展开 ~），第三方插件不暴露宿主主目录。
@@ -937,7 +1055,7 @@ impl NativeMcpSource {
             botStoreId: None,
             boundWorkspace: None,
             globalSkills: Some(self.data.join("skills")),
-            userHome: plugin.builtin.then(std::env::home_dir).flatten(),
+            userHome: isBuiltin.then(std::env::home_dir).flatten(),
             restricted: false,
         };
         let files = Arc::new(WorkspaceFiles::open(grant)?);
@@ -996,7 +1114,21 @@ impl NativeMcpSource {
             canvasCaller,
             ..Default::default()
         });
-        let executor = runtime.executor(plugin, trusted, pages, workspaceAccess);
+        let executor: Arc<dyn ApprovedExecutor> = match targetPlugin {
+            McpPluginTarget::Builtin(builtin) => {
+                Arc::new(crate::builtinTools::BuiltinToolExecutor {
+                    plugin: builtin.plugin,
+                    config: builtin.config.clone(),
+                    runtime: runtime.clone(),
+                    context: trusted,
+                    pages,
+                    workspaceAccess,
+                })
+            }
+            McpPluginTarget::Native(plugin) => {
+                runtime.executor(plugin, trusted, pages, workspaceAccess)
+            }
+        };
         let review = self
             .reviewContextFor(directory)
             .map_err(|e| e.to_string())?;
@@ -1011,6 +1143,11 @@ impl NativeMcpSource {
             .map_err(|e| e.to_string())?;
         serde_json::to_value(redactResult(out)).map_err(|e| e.to_string())
     }
+}
+
+enum McpPluginTarget<'a> {
+    Builtin(&'a ReadyBuiltinMcp),
+    Native(&'a ReadyPlugin),
 }
 
 impl ToolSource for NativeMcpSource {
