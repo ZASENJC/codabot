@@ -541,7 +541,10 @@ impl CfDeployer {
         let metadata = Zeroizing::new(serde_json::to_string(&json!({
             "main_module": "worker.mjs",
             "compatibility_date": "2026-12-02",
-            "observability": { "enabled": true },
+            "observability": {
+                "enabled": true,
+                "traces": { "enabled": true },
+            },
             "bindings": bindings,
         }))?);
 

@@ -1,6 +1,6 @@
 use crate::{
     error::{WorkError, WorkResult},
-    localStore::{nowIsoUtc, requireAbsoluteDataRoot},
+    localStore::{nowEpochMs, requireAbsoluteDataRoot},
     types::WorkspaceRole,
 };
 #[cfg(target_os = "ios")]
@@ -45,8 +45,8 @@ pub struct VaultWorkspaceRecord {
     pub role: WorkspaceRole,
     pub r2Enabled: bool,
     pub handleWire: String,
-    pub createdAt: String,
-    pub updatedAt: String,
+    pub createdAt: i64,
+    pub updatedAt: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -333,7 +333,7 @@ impl WorkspaceVaultStore {
         let newHandle = sealTokenInKeychain(&self.vaultProfile, &input.workspaceId, &origin, &memberToken)?;
 
         let mut oldHandleToClean: Option<String> = None;
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let saveRes = self.withLockedState(|state| {
             let rec = if let Some(existing) = state
                 .workspaces
@@ -346,7 +346,7 @@ impl WorkspaceVaultStore {
                 existing.role = input.role;
                 existing.r2Enabled = input.r2Enabled;
                 existing.handleWire = newHandle.clone();
-                existing.updatedAt = now.clone();
+                existing.updatedAt = now;
                 existing.clone()
             } else {
                 let created = VaultWorkspaceRecord {
@@ -356,8 +356,8 @@ impl WorkspaceVaultStore {
                     role: input.role,
                     r2Enabled: input.r2Enabled,
                     handleWire: newHandle.clone(),
-                    createdAt: now.clone(),
-                    updatedAt: now.clone(),
+                    createdAt: now,
+                    updatedAt: now,
                 };
                 state.workspaces.push(created.clone());
                 created
@@ -400,7 +400,7 @@ impl WorkspaceVaultStore {
             sealTokenInKeychain(&self.vaultProfile, workspaceId, &nextOrigin, &token)?;
         drop(token);
 
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let res = self.withLockedState(|state| {
             let rec = state
                 .workspaces
@@ -409,7 +409,7 @@ impl WorkspaceVaultStore {
                 .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
             rec.workerOrigin = nextOrigin.clone();
             rec.handleWire = nextHandle.clone();
-            rec.updatedAt = now.clone();
+            rec.updatedAt = now;
             Ok(rec.clone())
         });
         match res {
@@ -431,7 +431,7 @@ impl WorkspaceVaultStore {
         role: Option<WorkspaceRole>,
         r2Enabled: Option<bool>,
     ) -> WorkResult<VaultWorkspaceRecord> {
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         self.withLockedState(|state| {
             let rec = state
                 .workspaces
@@ -447,7 +447,7 @@ impl WorkspaceVaultStore {
             if let Some(r2) = r2Enabled {
                 rec.r2Enabled = r2;
             }
-            rec.updatedAt = now.clone();
+            rec.updatedAt = now;
             Ok(rec.clone())
         })
     }

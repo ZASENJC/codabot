@@ -1,6 +1,6 @@
 use crate::{
     error::{WorkError, WorkResult},
-    localStore::nowIsoUtc,
+    localStore::nowEpochMs,
     types::{AttachmentRecord, DocumentRecord, WorkspaceExportSnapshot},
 };
 use coda_core::storage::{LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue};
@@ -25,7 +25,7 @@ struct ArchiveManifest {
     schemaVersion: u32,
     workspaceId: String,
     name: String,
-    exportedAt: String,
+    exportedAt: i64,
     docCount: usize,
     todoCount: usize,
     surveyCount: usize,
@@ -66,6 +66,7 @@ fn formatDocMarkdown(doc: &DocumentRecord) -> String {
         "title": doc.title,
         "revision": doc.revision,
         "updatedBy": doc.updatedBy,
+        "createdAt": doc.createdAt,
         "updatedAt": doc.updatedAt,
         "meta": doc.meta,
     });
@@ -83,7 +84,7 @@ pub fn exportWorkspaceZip(
         schemaVersion: snapshot.schemaVersion,
         workspaceId: snapshot.workspaceId.clone(),
         name: snapshot.name.clone(),
-        exportedAt: nowIsoUtc(),
+        exportedAt: nowEpochMs(),
         docCount: snapshot.documents.len(),
         todoCount: snapshot.todos.len(),
         surveyCount: snapshot.surveys.len(),

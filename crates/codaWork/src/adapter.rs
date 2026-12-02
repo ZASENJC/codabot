@@ -4,16 +4,17 @@ use crate::{
     fts::{buildFtsMatchQuery, extractMetaText, tokenizeForFts},
     localStore::{
         CreateDocInput, CreateSurveyInput, CreateTodoInput, KbProposeInput, KbReviewInput,
-        LocalWorkspaceStore, UpdateDocInput, UpdateSurveyInput, UpdateTodoInput,
-        listLocalRegistry, nowIsoUtc, requireAbsoluteDataRoot, unregisterLocalWorkspace,
+        LocalWorkspaceStore, UpdateDocInput, UpdateSurveyInput, UpdateTodoInput, UpsertSpaceInput,
+        UpsertSurveyInput, UpsertTodoInput, listLocalRegistry, nowEpochMs,
+        requireAbsoluteDataRoot, unregisterLocalWorkspace,
     },
     remoteClient::RemoteWorkspaceClient,
     schema::applySchema,
     types::{
         AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,
         InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SpaceRecord, SurveyIpExportMode,
-        SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord,
-        WorkspaceMode, WorkspaceOverview, WorkspaceRole, WorkspaceSummary,
+        SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord, WorkspaceMode,
+        WorkspaceOverview, WorkspaceRole, WorkspaceSummary,
     },
     vaultStore::{SaveRemoteWorkspaceInput, VaultWorkspaceRecord, WorkspaceVaultStore},
 };
@@ -137,6 +138,12 @@ impl WorkspaceAdapter {
             .parent()
             .ok_or_else(|| WorkError::internal("缓存目录无效"))?;
         fs::create_dir_all(parent)?;
+        if let Ok(meta) = fs::symlink_metadata(&dbPath) {
+            if meta.file_type().is_symlink() {
+                return Err(WorkError::forbidden("拒绝写入符号链接离线缓存库"));
+            }
+            let _ = fs::remove_file(&dbPath);
+        }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -151,28 +158,14 @@ impl WorkspaceAdapter {
         applySchema(&conn)?;
 
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "
-            DELETE FROM meta;
-            DELETE FROM spaces;
-            DELETE FROM documents;
-            DELETE FROM documentsFts;
-            DELETE FROM docRevisions;
-            DELETE FROM kbProposals;
-            DELETE FROM todos;
-            DELETE FROM surveys;
-            DELETE FROM surveyResponses;
-            DELETE FROM attachments;
-            ",
-        )?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('workspaceId', ?1), ('cachedAt', ?2)",
-            params![workspaceId, nowIsoUtc()],
+            params![workspaceId, nowEpochMs().to_string()],
         )?;
         for s in &snapshot.spaces {
             tx.execute(
                 "INSERT INTO spaces (id, name, kind, description, sortOrder, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![&s.id, &s.name, &s.kind, &s.description, s.sortOrder, &s.createdAt],
+                params![&s.id, &s.name, &s.kind, &s.description, s.sortOrder, s.createdAt],
             )?;
         }
         for d in &snapshot.documents {
@@ -187,8 +180,9 @@ impl WorkspaceAdapter {
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?;
+            let createdAt = if d.createdAt > 0 { d.createdAt } else { d.updatedAt };
             tx.execute(
-                "INSERT INTO documents (id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, deletedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO documents (id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     &d.id,
                     &d.spaceId,
@@ -202,8 +196,9 @@ impl WorkspaceAdapter {
                     &d.publicSlug,
                     &publicConfigStr,
                     &d.updatedBy,
-                    &d.updatedAt,
-                    &d.deletedAt,
+                    createdAt,
+                    d.updatedAt,
+                    d.deletedAt,
                 ],
             )?;
             if d.deletedAt.is_none() {
@@ -223,8 +218,9 @@ impl WorkspaceAdapter {
         }
         for t in &snapshot.todos {
             let tagsJson = serde_json::to_string(&t.tags)?;
+            let createdAt = if t.createdAt > 0 { t.createdAt } else { t.updatedAt };
             tx.execute(
-                "INSERT INTO todos (id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT INTO todos (id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     &t.id,
                     &t.spaceId,
@@ -233,35 +229,46 @@ impl WorkspaceAdapter {
                     &t.status,
                     &t.priority,
                     &t.assigneeId,
+                    &t.assigneeName,
                     &tagsJson,
-                    &t.dueAt,
+                    t.dueAt,
                     &t.linkedDocId,
                     t.revision,
                     t.sortOrder,
-                    &t.updatedAt,
+                    &t.updatedBy,
+                    createdAt,
+                    t.updatedAt,
                 ],
             )?;
         }
         for sv in &snapshot.surveys {
-            let schemaJson = serde_json::to_string(&sv.schema)?;
+            let introJson = serde_json::to_string(&sv.introJson)?;
+            let schemaJson = serde_json::to_string(&sv.fields)?;
+            let now = nowEpochMs();
+            let createdAt = if sv.createdAt > 0 { sv.createdAt } else { now };
+            let updatedAt = if sv.updatedAt > 0 { sv.updatedAt } else { now };
             tx.execute(
-                "INSERT INTO surveys (id, spaceId, title, introMd, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, linkedReportDocId, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT INTO surveys (id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     &sv.id,
                     &sv.spaceId,
                     &sv.title,
                     &sv.introMd,
+                    &introJson,
                     &schemaJson,
                     &sv.publicSlug,
                     if sv.isOpen { 1 } else { 0 },
-                    &sv.startsAt,
-                    &sv.endsAt,
+                    sv.startsAt,
+                    sv.endsAt,
                     sv.limitPerIp,
                     &sv.privacyNotice,
                     if sv.allowAttachment { 1 } else { 0 },
                     sv.maxFileBytes,
+                    &sv.turnstileSiteKey,
                     &sv.linkedReportDocId,
                     sv.revision,
+                    createdAt,
+                    updatedAt,
                 ],
             )?;
         }
@@ -270,9 +277,9 @@ impl WorkspaceAdapter {
         Ok(WorkspaceSummary {
             workspaceId: rec.workspaceId,
             name: rec.name,
-            mode: WorkspaceMode::Remote,
+            mode: WorkspaceMode::Online,
             role: rec.role,
-            directory: None,
+            localDirectory: None,
             workerOrigin: Some(rec.workerOrigin),
             r2Enabled: rec.r2Enabled,
             pendingKbCount: snapshot
@@ -291,10 +298,10 @@ impl WorkspaceAdapter {
                 .filter(|d| d.deletedAt.is_none())
                 .count(),
             surveyCount: snapshot.surveys.len(),
-            hasOfflineCache: true,
+            offlineCacheReady: true,
             offlineReadOnly: false,
             createdAt: rec.createdAt,
-            updatedAt: nowIsoUtc(),
+            updatedAt: nowEpochMs(),
         })
     }
 
@@ -315,7 +322,7 @@ impl WorkspaceAdapter {
                 .await
             {
                 Ok(mut overview) => {
-                    overview.workspace.hasOfflineCache = hasCache;
+                    overview.workspace.offlineCacheReady = hasCache;
                     overview.workspace.offlineReadOnly = false;
                     out.push(overview.workspace);
                 }
@@ -328,16 +335,16 @@ impl WorkspaceAdapter {
                     out.push(WorkspaceSummary {
                         workspaceId: remoteRec.workspaceId,
                         name: remoteRec.name,
-                        mode: WorkspaceMode::Remote,
+                        mode: WorkspaceMode::Online,
                         role: remoteRec.role,
-                        directory: None,
+                        localDirectory: None,
                         workerOrigin: Some(remoteRec.workerOrigin),
                         r2Enabled: remoteRec.r2Enabled,
                         pendingKbCount: 0,
                         todoOpenCount: 0,
                         docCount: 0,
                         surveyCount: 0,
-                        hasOfflineCache: hasCache,
+                        offlineCacheReady: hasCache,
                         offlineReadOnly: hasCache,
                         createdAt: remoteRec.createdAt,
                         updatedAt: remoteRec.updatedAt,
@@ -366,19 +373,19 @@ impl WorkspaceAdapter {
         Ok(WorkspaceSummary {
             workspaceId: rec.workspaceId.clone(),
             name: rec.name.clone(),
-            mode: WorkspaceMode::Remote,
+            mode: WorkspaceMode::Online,
             role: rec.role,
-            directory: None,
+            localDirectory: None,
             workerOrigin: Some(rec.workerOrigin.clone()),
             r2Enabled: rec.r2Enabled,
             pendingKbCount: 0,
             todoOpenCount: todoOpenCount.max(0) as usize,
             docCount: docCount.max(0) as usize,
             surveyCount: surveyCount.max(0) as usize,
-            hasOfflineCache: true,
+            offlineCacheReady: true,
             offlineReadOnly: true,
-            createdAt: rec.createdAt.clone(),
-            updatedAt: rec.updatedAt.clone(),
+            createdAt: rec.createdAt,
+            updatedAt: rec.updatedAt,
         })
     }
 
@@ -414,16 +421,16 @@ impl WorkspaceAdapter {
         Ok(WorkspaceSummary {
             workspaceId: rec.workspaceId,
             name: rec.name,
-            mode: WorkspaceMode::Remote,
+            mode: WorkspaceMode::Online,
             role: rec.role,
-            directory: None,
+            localDirectory: None,
             workerOrigin: Some(rec.workerOrigin),
             r2Enabled: rec.r2Enabled,
             pendingKbCount: 0,
             todoOpenCount: 0,
             docCount: 0,
             surveyCount: 0,
-            hasOfflineCache: false,
+            offlineCacheReady: false,
             offlineReadOnly: false,
             createdAt: rec.createdAt,
             updatedAt: rec.updatedAt,
@@ -438,9 +445,36 @@ impl WorkspaceAdapter {
         ownerDisplayName: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceSummary> {
+        self.bootstrapAndSaveRemoteWithRotate(
+            workerOrigin,
+            adminSecret,
+            workspaceName,
+            ownerDisplayName,
+            false,
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn bootstrapAndSaveRemoteWithRotate(
+        &self,
+        workerOrigin: &str,
+        adminSecret: Zeroizing<String>,
+        workspaceName: &str,
+        ownerDisplayName: &str,
+        rotateOwnerToken: bool,
+        cancel: &CancellationToken,
+    ) -> WorkResult<WorkspaceSummary> {
         let boot = self
             .remote
-            .bootstrapWorker(workerOrigin, adminSecret, workspaceName, ownerDisplayName, cancel)
+            .bootstrapWorker(
+                workerOrigin,
+                adminSecret,
+                workspaceName,
+                ownerDisplayName,
+                rotateOwnerToken,
+                cancel,
+            )
             .await?;
         let rec = self.vault.saveRemoteWorkspace(
             SaveRemoteWorkspaceInput {
@@ -455,16 +489,16 @@ impl WorkspaceAdapter {
         Ok(WorkspaceSummary {
             workspaceId: rec.workspaceId,
             name: rec.name,
-            mode: WorkspaceMode::Remote,
+            mode: WorkspaceMode::Online,
             role: rec.role,
-            directory: None,
+            localDirectory: None,
             workerOrigin: Some(rec.workerOrigin),
             r2Enabled: rec.r2Enabled,
             pendingKbCount: 0,
             todoOpenCount: 0,
             docCount: 0,
             surveyCount: 0,
-            hasOfflineCache: false,
+            offlineCacheReady: false,
             offlineReadOnly: false,
             createdAt: rec.createdAt,
             updatedAt: rec.updatedAt,
@@ -492,16 +526,16 @@ impl WorkspaceAdapter {
                 Ok(WorkspaceSummary {
                     workspaceId: rec.workspaceId,
                     name: rec.name,
-                    mode: WorkspaceMode::Remote,
+                    mode: WorkspaceMode::Online,
                     role: rec.role,
-                    directory: None,
+                    localDirectory: None,
                     workerOrigin: Some(rec.workerOrigin),
                     r2Enabled: health.r2Enabled,
                     pendingKbCount: 0,
                     todoOpenCount: 0,
                     docCount: 0,
                     surveyCount: 0,
-                    hasOfflineCache: self.hasOfflineCache(workspaceId),
+                    offlineCacheReady: self.hasOfflineCache(workspaceId),
                     offlineReadOnly: false,
                     createdAt: rec.createdAt,
                     updatedAt: rec.updatedAt,
@@ -536,7 +570,7 @@ impl WorkspaceAdapter {
             WorkspaceTarget::Remote(rec) => {
                 match self.remote.getOverview(&self.vault, workspaceId, cancel).await {
                     Ok(mut overview) => {
-                        overview.workspace.hasOfflineCache = self.hasOfflineCache(workspaceId);
+                        overview.workspace.offlineCacheReady = self.hasOfflineCache(workspaceId);
                         overview.workspace.offlineReadOnly = false;
                         overview.offlineReadOnly = false;
                         Ok(overview)
@@ -581,6 +615,30 @@ impl WorkspaceAdapter {
         }
     }
 
+    pub async fn upsertSpace(
+        &self,
+        workspaceId: &str,
+        input: UpsertSpaceInput,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SpaceRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local.upsertSpace(input),
+            WorkspaceTarget::Remote(_) => {
+                let body = json!({
+                    "id": input.id,
+                    "name": input.name,
+                    "kind": input.kind,
+                    "description": input.description.unwrap_or_default(),
+                    "sortOrder": input.sortOrder,
+                });
+                self.remote
+                    .upsertSpace(&self.vault, workspaceId, &body, cancel)
+                    .await
+                    .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
+            }
+        }
+    }
+
     pub async fn createSpace(
         &self,
         workspaceId: &str,
@@ -589,19 +647,18 @@ impl WorkspaceAdapter {
         description: Option<&str>,
         cancel: &CancellationToken,
     ) -> WorkResult<SpaceRecord> {
-        match self.resolveTarget(workspaceId)? {
-            WorkspaceTarget::Local(local) => local.createSpace(name, kind, description),
-            WorkspaceTarget::Remote(_) => self
-                .remote
-                .createSpace(
-                    &self.vault,
-                    workspaceId,
-                    &json!({ "name": name, "kind": kind, "description": description.unwrap_or("") }),
-                    cancel,
-                )
-                .await
-                .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e }),
-        }
+        self.upsertSpace(
+            workspaceId,
+            UpsertSpaceInput {
+                id: None,
+                name: name.to_owned(),
+                kind: kind.to_owned(),
+                description: description.map(str::to_owned),
+                sortOrder: None,
+            },
+            cancel,
+        )
+        .await
     }
 
     pub async fn listDocs(
@@ -704,6 +761,23 @@ impl WorkspaceAdapter {
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
+        }
+    }
+
+    pub async fn verifyDoc(
+        &self,
+        workspaceId: &str,
+        docId: &str,
+        expectedRevision: Option<i64>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<DocumentRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local.verifyDoc(docId, expectedRevision),
+            WorkspaceTarget::Remote(_) => self
+                .remote
+                .verifyDoc(&self.vault, workspaceId, docId, expectedRevision, cancel)
+                .await
+                .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e }),
         }
     }
 
@@ -861,7 +935,7 @@ impl WorkspaceAdapter {
         &self,
         workspaceId: &str,
         query: Option<&str>,
-        service: Option<&str>,
+        serviceName: Option<&str>,
         environment: Option<&str>,
         tag: Option<&str>,
         limit: usize,
@@ -869,7 +943,7 @@ impl WorkspaceAdapter {
     ) -> WorkResult<Vec<DocumentRecord>> {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => {
-                local.kbSearch(query, service, environment, tag, limit)
+                local.kbSearch(query, serviceName, environment, tag, limit)
             }
             WorkspaceTarget::Remote(_) => {
                 match self
@@ -878,7 +952,7 @@ impl WorkspaceAdapter {
                         &self.vault,
                         workspaceId,
                         query,
-                        service,
+                        serviceName,
                         environment,
                         tag,
                         limit,
@@ -891,7 +965,7 @@ impl WorkspaceAdapter {
                         let Some(conn) = self.openCacheConn(workspaceId)? else {
                             return Err(err);
                         };
-                        kbSearchFromConn(&conn, query, service, environment, tag, limit)
+                        kbSearchFromConn(&conn, query, serviceName, environment, tag, limit)
                     }
                     Err(err) => Err(err),
                 }
@@ -1002,33 +1076,64 @@ impl WorkspaceAdapter {
         }
     }
 
+    pub async fn upsertTodo(
+        &self,
+        workspaceId: &str,
+        input: UpsertTodoInput,
+        cancel: &CancellationToken,
+    ) -> WorkResult<TodoRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local.upsertTodo(input),
+            WorkspaceTarget::Remote(_) => {
+                let body = json!({
+                    "id": input.id,
+                    "expectedRevision": input.expectedRevision,
+                    "spaceId": input.spaceId,
+                    "title": input.title,
+                    "bodyMd": input.bodyMd,
+                    "status": input.status,
+                    "priority": input.priority,
+                    "assigneeId": input.assigneeId,
+                    "assigneeName": input.assigneeName,
+                    "tags": input.tags,
+                    "dueAt": input.dueAt,
+                    "linkedDocId": input.linkedDocId,
+                    "sortOrder": input.sortOrder,
+                });
+                self.remote
+                    .upsertTodo(&self.vault, workspaceId, &body, cancel)
+                    .await
+                    .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
+            }
+        }
+    }
+
     pub async fn createTodo(
         &self,
         workspaceId: &str,
         input: CreateTodoInput,
         cancel: &CancellationToken,
     ) -> WorkResult<TodoRecord> {
-        match self.resolveTarget(workspaceId)? {
-            WorkspaceTarget::Local(local) => local.createTodo(input),
-            WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "spaceId": input.spaceId,
-                    "title": input.title,
-                    "bodyMd": input.bodyMd.unwrap_or_default(),
-                    "status": input.status.unwrap_or_else(|| "todo".to_owned()),
-                    "priority": input.priority.unwrap_or_else(|| "medium".to_owned()),
-                    "assigneeId": input.assigneeId,
-                    "tags": input.tags.unwrap_or_default(),
-                    "dueAt": input.dueAt,
-                    "linkedDocId": input.linkedDocId,
-                    "sortOrder": input.sortOrder.unwrap_or(0),
-                });
-                self.remote
-                    .createTodo(&self.vault, workspaceId, &body, cancel)
-                    .await
-                    .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
-            }
-        }
+        self.upsertTodo(
+            workspaceId,
+            UpsertTodoInput {
+                id: None,
+                expectedRevision: None,
+                spaceId: Some(input.spaceId),
+                title: Some(input.title),
+                bodyMd: input.bodyMd,
+                status: input.status,
+                priority: input.priority,
+                assigneeId: input.assigneeId.map(Some),
+                assigneeName: input.assigneeName,
+                tags: input.tags,
+                dueAt: input.dueAt.map(Some),
+                linkedDocId: input.linkedDocId.map(Some),
+                sortOrder: input.sortOrder,
+            },
+            cancel,
+        )
+        .await
     }
 
     pub async fn updateTodo(
@@ -1038,34 +1143,33 @@ impl WorkspaceAdapter {
         input: UpdateTodoInput,
         cancel: &CancellationToken,
     ) -> WorkResult<TodoRecord> {
-        match self.resolveTarget(workspaceId)? {
-            WorkspaceTarget::Local(local) => local.updateTodo(todoId, input),
-            WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "expectedRevision": input.expectedRevision,
-                    "title": input.title,
-                    "bodyMd": input.bodyMd,
-                    "status": input.status,
-                    "priority": input.priority,
-                    "assigneeId": input.assigneeId,
-                    "tags": input.tags,
-                    "dueAt": input.dueAt,
-                    "linkedDocId": input.linkedDocId,
-                    "sortOrder": input.sortOrder,
-                });
-                self.remote
-                    .updateTodo(&self.vault, workspaceId, todoId, &body, cancel)
-                    .await
-                    .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
-            }
-        }
+        self.upsertTodo(
+            workspaceId,
+            UpsertTodoInput {
+                id: Some(todoId.to_owned()),
+                expectedRevision: Some(input.expectedRevision),
+                spaceId: None,
+                title: input.title,
+                bodyMd: input.bodyMd,
+                status: input.status,
+                priority: input.priority,
+                assigneeId: input.assigneeId,
+                assigneeName: input.assigneeName,
+                tags: input.tags,
+                dueAt: input.dueAt,
+                linkedDocId: input.linkedDocId,
+                sortOrder: input.sortOrder,
+            },
+            cancel,
+        )
+        .await
     }
 
     pub async fn deleteTodo(
         &self,
         workspaceId: &str,
         todoId: &str,
-        expectedRevision: i64,
+        expectedRevision: Option<i64>,
         cancel: &CancellationToken,
     ) -> WorkResult<()> {
         match self.resolveTarget(workspaceId)? {
@@ -1094,33 +1198,87 @@ impl WorkspaceAdapter {
         }
     }
 
+    pub async fn getSurvey(
+        &self,
+        workspaceId: &str,
+        surveyId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SurveyRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local.getSurvey(surveyId),
+            WorkspaceTarget::Remote(_) => {
+                self.remote
+                    .getSurvey(&self.vault, workspaceId, surveyId, cancel)
+                    .await
+            }
+        }
+    }
+
+    pub async fn upsertSurvey(
+        &self,
+        workspaceId: &str,
+        input: UpsertSurveyInput,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SurveyRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => local.upsertSurvey(input),
+            WorkspaceTarget::Remote(_) => {
+                let body = json!({
+                    "id": input.id,
+                    "expectedRevision": input.expectedRevision,
+                    "spaceId": input.spaceId,
+                    "title": input.title,
+                    "introMd": input.introMd,
+                    "introJson": input.introJson,
+                    "fields": input.fields,
+                    "publicSlug": input.publicSlug,
+                    "isOpen": input.isOpen,
+                    "startsAt": input.startsAt,
+                    "endsAt": input.endsAt,
+                    "limitPerIp": input.limitPerIp,
+                    "privacyNotice": input.privacyNotice,
+                    "allowAttachment": input.allowAttachment,
+                    "maxFileBytes": input.maxFileBytes,
+                    "turnstileSiteKey": input.turnstileSiteKey,
+                    "linkedReportDocId": input.linkedReportDocId,
+                });
+                self.remote
+                    .upsertSurvey(&self.vault, workspaceId, &body, cancel)
+                    .await
+            }
+        }
+    }
+
     pub async fn createSurvey(
         &self,
         workspaceId: &str,
         input: CreateSurveyInput,
         cancel: &CancellationToken,
     ) -> WorkResult<SurveyRecord> {
-        match self.resolveTarget(workspaceId)? {
-            WorkspaceTarget::Local(local) => local.createSurvey(input),
-            WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "spaceId": input.spaceId,
-                    "title": input.title,
-                    "introMd": input.introMd.unwrap_or_default(),
-                    "schema": input.schema,
-                    "isOpen": input.isOpen.unwrap_or(true),
-                    "startsAt": input.startsAt,
-                    "endsAt": input.endsAt,
-                    "limitPerIp": input.limitPerIp.unwrap_or(0),
-                    "privacyNotice": input.privacyNotice.unwrap_or_default(),
-                    "allowAttachment": input.allowAttachment.unwrap_or(false),
-                    "maxFileBytes": input.maxFileBytes.unwrap_or(10 * 1024 * 1024),
-                });
-                self.remote
-                    .createSurvey(&self.vault, workspaceId, &body, cancel)
-                    .await
-            }
-        }
+        self.upsertSurvey(
+            workspaceId,
+            UpsertSurveyInput {
+                id: None,
+                expectedRevision: None,
+                spaceId: Some(input.spaceId),
+                title: Some(input.title),
+                introMd: input.introMd,
+                introJson: input.introJson,
+                fields: Some(input.fields),
+                publicSlug: None,
+                isOpen: input.isOpen,
+                startsAt: input.startsAt.map(Some),
+                endsAt: input.endsAt.map(Some),
+                limitPerIp: input.limitPerIp,
+                privacyNotice: input.privacyNotice,
+                allowAttachment: input.allowAttachment,
+                maxFileBytes: input.maxFileBytes,
+                turnstileSiteKey: input.turnstileSiteKey,
+                linkedReportDocId: None,
+            },
+            cancel,
+        )
+        .await
     }
 
     pub async fn updateSurvey(
@@ -1130,28 +1288,30 @@ impl WorkspaceAdapter {
         input: UpdateSurveyInput,
         cancel: &CancellationToken,
     ) -> WorkResult<SurveyRecord> {
-        match self.resolveTarget(workspaceId)? {
-            WorkspaceTarget::Local(local) => local.updateSurvey(surveyId, input),
-            WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "expectedRevision": input.expectedRevision,
-                    "title": input.title,
-                    "introMd": input.introMd,
-                    "schema": input.schema,
-                    "isOpen": input.isOpen,
-                    "startsAt": input.startsAt,
-                    "endsAt": input.endsAt,
-                    "limitPerIp": input.limitPerIp,
-                    "privacyNotice": input.privacyNotice,
-                    "allowAttachment": input.allowAttachment,
-                    "maxFileBytes": input.maxFileBytes,
-                    "linkedReportDocId": input.linkedReportDocId,
-                });
-                self.remote
-                    .updateSurvey(&self.vault, workspaceId, surveyId, &body, cancel)
-                    .await
-            }
-        }
+        self.upsertSurvey(
+            workspaceId,
+            UpsertSurveyInput {
+                id: Some(surveyId.to_owned()),
+                expectedRevision: Some(input.expectedRevision),
+                spaceId: None,
+                title: input.title,
+                introMd: input.introMd,
+                introJson: input.introJson,
+                fields: input.fields,
+                publicSlug: None,
+                isOpen: input.isOpen,
+                startsAt: input.startsAt,
+                endsAt: input.endsAt,
+                limitPerIp: input.limitPerIp,
+                privacyNotice: input.privacyNotice,
+                allowAttachment: input.allowAttachment,
+                maxFileBytes: input.maxFileBytes,
+                turnstileSiteKey: input.turnstileSiteKey,
+                linkedReportDocId: input.linkedReportDocId,
+            },
+            cancel,
+        )
+        .await
     }
 
     pub async fn listSurveyResponses(
@@ -1167,6 +1327,33 @@ impl WorkspaceAdapter {
             WorkspaceTarget::Remote(_) => {
                 self.remote
                     .listSurveyResponses(&self.vault, workspaceId, surveyId, limit, offset, cancel)
+                    .await
+            }
+        }
+    }
+
+    pub async fn setSurveyResponseValidity(
+        &self,
+        workspaceId: &str,
+        surveyId: &str,
+        responseId: &str,
+        isInvalid: bool,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SurveyResponseRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(local) => {
+                local.setSurveyResponseValidity(surveyId, responseId, isInvalid)
+            }
+            WorkspaceTarget::Remote(_) => {
+                self.remote
+                    .setSurveyResponseValidity(
+                        &self.vault,
+                        workspaceId,
+                        surveyId,
+                        responseId,
+                        isInvalid,
+                        cancel,
+                    )
                     .await
             }
         }
@@ -1230,11 +1417,38 @@ impl WorkspaceAdapter {
                 displayName: "本地所有者".to_owned(),
                 role: "owner".to_owned(),
                 status: "active".to_owned(),
-                createdAt: nowIsoUtc(),
+                createdAt: nowEpochMs(),
             }]),
             WorkspaceTarget::Remote(_) => {
                 self.remote
                     .listMembers(&self.vault, workspaceId, cancel)
+                    .await
+            }
+        }
+    }
+
+    pub async fn updateMember(
+        &self,
+        workspaceId: &str,
+        memberId: &str,
+        role: Option<WorkspaceRole>,
+        status: Option<&str>,
+        displayName: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<MemberRecord> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(_) => {
+                Err(WorkError::bad("离线本地空间仅包含单一本地所有者"))
+            }
+            WorkspaceTarget::Remote(_) => {
+                let body = json!({
+                    "memberId": memberId,
+                    "role": role.map(WorkspaceRole::asStr),
+                    "status": status,
+                    "displayName": displayName,
+                });
+                self.remote
+                    .updateMember(&self.vault, workspaceId, &body, cancel)
                     .await
             }
         }
@@ -1279,6 +1493,22 @@ impl WorkspaceAdapter {
                         }),
                         cancel,
                     )
+                    .await
+            }
+        }
+    }
+
+    pub async fn revokeInvite(
+        &self,
+        workspaceId: &str,
+        inviteId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<()> {
+        match self.resolveTarget(workspaceId)? {
+            WorkspaceTarget::Local(_) => Err(WorkError::bad("离线本地空间无邀请码")),
+            WorkspaceTarget::Remote(_) => {
+                self.remote
+                    .revokeInvite(&self.vault, workspaceId, inviteId, cancel)
                     .await
             }
         }
@@ -1343,6 +1573,7 @@ impl WorkspaceAdapter {
     pub async fn saveAttachment(
         &self,
         workspaceId: &str,
+        spaceId: Option<&str>,
         ownerType: &str,
         ownerId: &str,
         fileName: &str,
@@ -1352,16 +1583,21 @@ impl WorkspaceAdapter {
     ) -> WorkResult<AttachmentRecord> {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => {
-                local.saveAttachment(ownerType, ownerId, fileName, mime, bytes, None)
+                local.saveAttachment(spaceId, ownerType, ownerId, fileName, mime, bytes, None)
             }
             WorkspaceTarget::Remote(rec) => {
                 if !rec.r2Enabled {
                     return Err(WorkError::bad("当前 Worker 未绑定 R2 存储桶，处于纯文本降级模式"));
                 }
+                let sid = spaceId
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("sp-general");
                 self.remote
                     .uploadAttachment(
                         &self.vault,
                         workspaceId,
+                        sid,
                         ownerType,
                         ownerId,
                         fileName,
@@ -1466,6 +1702,7 @@ impl WorkspaceAdapter {
                         .uploadAttachment(
                             &self.vault,
                             workspaceId,
+                            &att.spaceId,
                             &att.ownerType,
                             &att.ownerId,
                             &att.fileName,
@@ -1510,7 +1747,7 @@ fn readDocsFromConn(
     docType: Option<&str>,
 ) -> WorkResult<Vec<DocumentRecord>> {
     let mut sql = String::from(
-        "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, deletedAt FROM documents WHERE deletedAt IS NULL",
+        "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt FROM documents WHERE deletedAt IS NULL",
     );
     let mut args = Vec::new();
     if let Some(sid) = spaceId.filter(|s| !s.is_empty()) {
@@ -1529,7 +1766,7 @@ fn readDocsFromConn(
 
 fn readDocFromConn(conn: &Connection, docId: &str) -> WorkResult<DocumentRecord> {
     conn.query_row(
-        "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, deletedAt FROM documents WHERE id = ?1 AND deletedAt IS NULL",
+        "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt FROM documents WHERE id = ?1 AND deletedAt IS NULL",
         params![docId],
         mapCacheDocRow,
     )
@@ -1587,7 +1824,7 @@ fn searchFromConn(
 fn kbSearchFromConn(
     conn: &Connection,
     query: Option<&str>,
-    service: Option<&str>,
+    serviceName: Option<&str>,
     environment: Option<&str>,
     tag: Option<&str>,
     limit: usize,
@@ -1606,10 +1843,11 @@ fn kbSearchFromConn(
     };
 
     docs.retain(|doc| {
-        if let Some(svc) = service.filter(|s| !s.trim().is_empty())
+        if let Some(svc) = serviceName.filter(|s| !s.trim().is_empty())
             && !doc
                 .meta
-                .get("service")
+                .get("serviceName")
+                .or_else(|| doc.meta.get("service"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .eq_ignore_ascii_case(svc.trim())
@@ -1655,7 +1893,7 @@ fn readTodosFromConn(
     tag: Option<&str>,
 ) -> WorkResult<Vec<TodoRecord>> {
     let mut sql = String::from(
-        "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE 1=1",
+        "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE 1=1",
     );
     let mut args = Vec::new();
     if let Some(sid) = spaceId.filter(|s| !s.is_empty()) {
@@ -1674,7 +1912,7 @@ fn readTodosFromConn(
     let mut stmt = conn.prepare(&sql)?;
     let mut items: Vec<TodoRecord> = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            let tagsRaw: String = r.get(7)?;
+            let tagsRaw: String = r.get(8)?;
             Ok(TodoRecord {
                 id: r.get(0)?,
                 spaceId: r.get(1)?,
@@ -1683,12 +1921,15 @@ fn readTodosFromConn(
                 status: r.get(4)?,
                 priority: r.get(5)?,
                 assigneeId: r.get(6)?,
+                assigneeName: r.get(7)?,
                 tags: serde_json::from_str(&tagsRaw).unwrap_or_default(),
-                dueAt: r.get(8)?,
-                linkedDocId: r.get(9)?,
-                revision: r.get(10)?,
-                sortOrder: r.get(11)?,
-                updatedAt: r.get(12)?,
+                dueAt: r.get(9)?,
+                linkedDocId: r.get(10)?,
+                revision: r.get(11)?,
+                sortOrder: r.get(12)?,
+                updatedBy: r.get(13)?,
+                createdAt: r.get(14)?,
+                updatedAt: r.get(15)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1716,8 +1957,10 @@ fn mapCacheDocRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
         publicSlug: r.get(9)?,
         publicConfig: publicConfigRaw.and_then(|s| serde_json::from_str(&s).ok()),
         updatedBy: r.get(11)?,
-        updatedAt: r.get(12)?,
-        deletedAt: r.get(13)?,
+        createdAt: r.get(12)?,
+        updatedAt: r.get(13)?,
+        deletedAt: r.get(14)?,
+        lock: None,
     })
 }
 
@@ -1726,6 +1969,7 @@ pub fn buildSurveyReportStatsHelper(summary: &SurveySummary) -> BTreeMap<String,
     map.insert("surveyId".to_owned(), json!(summary.survey.id));
     map.insert("title".to_owned(), json!(summary.survey.title));
     map.insert("totalResponses".to_owned(), json!(summary.totalResponses));
+    map.insert("validResponses".to_owned(), json!(summary.validResponses));
     map.insert("fieldStats".to_owned(), summary.fieldStats.clone());
     map
 }

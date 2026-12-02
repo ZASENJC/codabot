@@ -16,7 +16,7 @@ pub fn workspaceSchemaSql() -> &'static str {
         role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'editor', 'viewer')),
         tokenHash TEXT NOT NULL UNIQUE,
         status TEXT NOT NULL CHECK(status IN ('active', 'revoked')),
-        createdAt TEXT NOT NULL
+        createdAt INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS invites (
@@ -24,10 +24,11 @@ pub fn workspaceSchemaSql() -> &'static str {
         codeHash TEXT NOT NULL UNIQUE,
         role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'editor', 'viewer')),
         createdBy TEXT NOT NULL,
-        expiresAt TEXT,
+        expiresAt INTEGER,
         maxUses INTEGER NOT NULL DEFAULT 1,
         usedCount INTEGER NOT NULL DEFAULT 0,
-        revokedAt TEXT
+        createdAt INTEGER NOT NULL,
+        revokedAt INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS agentTokens (
@@ -36,8 +37,9 @@ pub fn workspaceSchemaSql() -> &'static str {
         tokenHash TEXT NOT NULL UNIQUE,
         scopesJson TEXT NOT NULL,
         createdBy TEXT NOT NULL,
-        lastUsedAt TEXT,
-        revokedAt TEXT
+        createdAt INTEGER NOT NULL,
+        lastUsedAt INTEGER,
+        revokedAt INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS spaces (
@@ -46,7 +48,7 @@ pub fn workspaceSchemaSql() -> &'static str {
         kind TEXT NOT NULL CHECK(kind IN ('general', 'docs', 'opsKb', 'research')),
         description TEXT NOT NULL DEFAULT '',
         sortOrder INTEGER NOT NULL DEFAULT 0,
-        createdAt TEXT NOT NULL
+        createdAt INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS documents (
@@ -62,8 +64,9 @@ pub fn workspaceSchemaSql() -> &'static str {
         publicSlug TEXT UNIQUE,
         publicConfigJson TEXT,
         updatedBy TEXT NOT NULL,
-        updatedAt TEXT NOT NULL,
-        deletedAt TEXT
+        createdAt INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL,
+        deletedAt INTEGER
     );
     CREATE INDEX IF NOT EXISTS documentsSpaceIdx ON documents (spaceId, docType, deletedAt);
 
@@ -81,8 +84,8 @@ pub fn workspaceSchemaSql() -> &'static str {
         docId TEXT PRIMARY KEY,
         holderId TEXT NOT NULL,
         holderName TEXT NOT NULL,
-        acquiredAt TEXT NOT NULL,
-        expiresAt TEXT NOT NULL
+        acquiredAt INTEGER NOT NULL,
+        expiresAt INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS docRevisions (
@@ -93,7 +96,8 @@ pub fn workspaceSchemaSql() -> &'static str {
         contentMd TEXT NOT NULL,
         changeSummary TEXT NOT NULL DEFAULT '',
         authorId TEXT NOT NULL,
-        createdAt TEXT NOT NULL
+        authorName TEXT NOT NULL DEFAULT '',
+        createdAt INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS docRevisionsDocIdx ON docRevisions (docId, revision DESC);
 
@@ -101,6 +105,7 @@ pub fn workspaceSchemaSql() -> &'static str {
         id TEXT PRIMARY KEY,
         spaceId TEXT NOT NULL,
         targetDocId TEXT,
+        publishedDocId TEXT,
         baseRevision INTEGER,
         proposedTitle TEXT NOT NULL,
         proposedMd TEXT NOT NULL,
@@ -112,8 +117,8 @@ pub fn workspaceSchemaSql() -> &'static str {
         submittedBy TEXT NOT NULL,
         reviewedBy TEXT,
         reviewNote TEXT,
-        createdAt TEXT NOT NULL,
-        reviewedAt TEXT
+        createdAt INTEGER NOT NULL,
+        reviewedAt INTEGER
     );
     CREATE INDEX IF NOT EXISTS kbProposalsStatusIdx ON kbProposals (spaceId, status, createdAt DESC);
 
@@ -125,12 +130,15 @@ pub fn workspaceSchemaSql() -> &'static str {
         status TEXT NOT NULL CHECK(status IN ('todo', 'doing', 'done', 'archived')),
         priority TEXT NOT NULL CHECK(priority IN ('low', 'medium', 'high', 'urgent')),
         assigneeId TEXT,
+        assigneeName TEXT NOT NULL DEFAULT '',
         tagsJson TEXT NOT NULL DEFAULT '[]',
-        dueAt TEXT,
+        dueAt INTEGER,
         linkedDocId TEXT,
         revision INTEGER NOT NULL DEFAULT 1,
         sortOrder INTEGER NOT NULL DEFAULT 0,
-        updatedAt TEXT NOT NULL
+        updatedBy TEXT NOT NULL DEFAULT '',
+        createdAt INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS todosSpaceIdx ON todos (spaceId, status, sortOrder);
 
@@ -139,17 +147,21 @@ pub fn workspaceSchemaSql() -> &'static str {
         spaceId TEXT NOT NULL,
         title TEXT NOT NULL,
         introMd TEXT NOT NULL DEFAULT '',
+        introJson TEXT NOT NULL DEFAULT '{}',
         schemaJson TEXT NOT NULL DEFAULT '[]',
         publicSlug TEXT UNIQUE,
         isOpen INTEGER NOT NULL DEFAULT 1,
-        startsAt TEXT,
-        endsAt TEXT,
+        startsAt INTEGER,
+        endsAt INTEGER,
         limitPerIp INTEGER NOT NULL DEFAULT 0,
         privacyNotice TEXT NOT NULL DEFAULT '',
         allowAttachment INTEGER NOT NULL DEFAULT 0,
         maxFileBytes INTEGER NOT NULL DEFAULT 10485760,
+        turnstileSiteKey TEXT NOT NULL DEFAULT '',
         linkedReportDocId TEXT,
-        revision INTEGER NOT NULL DEFAULT 1
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS surveyResponses (
@@ -160,12 +172,14 @@ pub fn workspaceSchemaSql() -> &'static str {
         submitterIpHash TEXT,
         submitterCountry TEXT,
         userAgent TEXT,
-        submittedAt TEXT NOT NULL
+        isInvalid INTEGER NOT NULL DEFAULT 0,
+        submittedAt INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS surveyResponsesSurveyIdx ON surveyResponses (surveyId, submittedAt DESC);
 
     CREATE TABLE IF NOT EXISTS attachments (
         id TEXT PRIMARY KEY,
+        spaceId TEXT NOT NULL DEFAULT 'sp-general',
         ownerType TEXT NOT NULL CHECK(ownerType IN ('doc', 'todo', 'surveyResponse')),
         ownerId TEXT NOT NULL,
         fileName TEXT NOT NULL,
@@ -174,7 +188,7 @@ pub fn workspaceSchemaSql() -> &'static str {
         sha256 TEXT NOT NULL,
         storageKey TEXT NOT NULL,
         createdBy TEXT NOT NULL,
-        createdAt TEXT NOT NULL
+        createdAt INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS attachmentsOwnerIdx ON attachments (ownerType, ownerId);
     "
