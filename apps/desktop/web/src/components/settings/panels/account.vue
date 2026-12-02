@@ -7,12 +7,8 @@
       accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif"
       @change="onAvatarFileChange"
     />
-    <div v-if="error" class="statusBanner errorBanner" role="alert">
-      <span>{{ error }}</span>
-    </div>
-    <div v-if="notice" class="statusBanner successBanner" role="status" aria-live="polite">
-      <span>{{ notice }}</span>
-    </div>
+    <inlineAlert v-if="error" :title="error" type="error" showIcon />
+    <inlineAlert v-if="notice" :title="notice" type="success" showIcon />
 
     <div v-if="!loaded && !error && busy" class="loadingState" role="status" aria-live="polite">
       <icon-loader-2 class="loadingSpinner" :size="18" aria-hidden="true" />
@@ -421,6 +417,7 @@ import { accountCacheRevision, currentAccountScopeKey, markDesktopAccountInvalid
 import { isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 
 // offlineEntry：登录对话框里显示离线入口；设置中心的账号分类下方就是供应商，不再重复。
 const { offlineEntry = false } = defineProps<{ offlineEntry?: boolean }>();
@@ -926,28 +923,6 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace20);
   }
 
-  .statusBanner {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace12) var(--uiSpace16);
-    border-radius: var(--uiRadiusMd);
-    font-size: var(--uiFontBodySm);
-    font-weight: 500;
-    line-height: var(--uiLineBodySm);
-    overflow-wrap: anywhere;
-
-    &.errorBanner {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
-    }
-
-    &.successBanner {
-      background: var(--uiSuccessTint);
-      color: var(--uiSuccessText);
-    }
-  }
-
   .loadingState {
     display: flex;
     align-items: center;
@@ -1035,7 +1010,7 @@ onBeforeUnmount(() => {
 
       &:focus-visible {
         outline: none;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFillStrong);
       }
 
       &:disabled {
@@ -1254,7 +1229,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: none;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFillStrong);
         }
 
         &:disabled {
@@ -1442,10 +1417,15 @@ onBeforeUnmount(() => {
 
       &.isEditable:not(:disabled) {
         cursor: pointer;
-        transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), opacity var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover {
           opacity: 0.86;
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiBrandTintStrong);
         }
       }
 
@@ -1630,5 +1610,10 @@ onBeforeUnmount(() => {
   .accountPanel .loadingSpinner {
     animation: none;
   }
+}
+
+:global(html.dark) .accountPanel .channelSegment .segmentItem.active {
+  background: var(--uiFillStrong);
+  box-shadow: var(--uiSurfaceRim);
 }
 </style>

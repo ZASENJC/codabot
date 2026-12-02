@@ -39,7 +39,7 @@
 | `src/workspace/` | 画布工作台页面：`index.vue`（顶栏、工作台/文件/Harness 覆盖层切换、页面控制登记、离开守卫）、`panels/canvas/`（画布、节点加载、素材库、任务日志）、`panels/document/`（文件树、编辑器与文件扩展）、`components/`（工作台菜单、浮动 Agent 外框） |
 | `src/collab/` | 团队协作空间页面（`/workspace/:id?`）：`index.vue`、`collabSidebar.vue`、`todoBoardView.vue`（TODO 便签双视图）、`docEditorView.vue` & `mermaidBlock.vue` & `docConflictModal.vue`（Tiptap 文档与 `409` 冲突合并）、`opsKbView.vue` & `diffUtils.ts`（运维知识库与强制审稿箱）、`surveyView.vue`（调研设计与分析）、`collabModal.vue`、`workspaceSettingsModal.vue`、`api.ts` |
 | `src/assetLibraryDialog.vue` | Work 首页的素材库弹窗 |
-| `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式 |
+| `src/extensionAssociationsDialog.vue` | 插件管理中文件扩展的默认打开方式（基于 v2.0 `collabModal` 与宿主下拉原语） |
 | `src/audioTranscription.ts` | 节点与工作台工具共用的本机音频转写入口 |
 | `src/tiptapHost.ts` | 节点与文件扩展需要时加载的 Tiptap 宿主全局 |
 

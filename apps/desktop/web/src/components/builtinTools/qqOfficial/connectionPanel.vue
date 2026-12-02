@@ -1,19 +1,22 @@
 <template>
-  <section class="qqOfficialPanel">
-    <el-form labelPosition="top" :disabled="disabled || busy">
-      <el-form-item label="连接方式">
-        <el-radio-group :modelValue="draft.authMode" @update:modelValue="setField('authMode', $event)">
-          <el-radio-button value="qr">登录授权连接（扫码）</el-radio-button>
-          <el-radio-button value="credentials">填写 AppID + AppSecret</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
+  <section class="qqOfficialPanel" :aria-busy="busy">
+    <form class="qqOfficialForm" @submit.prevent>
+      <formField label="连接方式">
+        <segmentedRadio
+          :modelValue="draft.authMode"
+          :options="authModeOptions"
+          :disabled="disabled || busy"
+          block
+          aria-label="连接方式"
+          @update:modelValue="setField('authMode', $event)" />
+      </formField>
       <template v-if="draft.authMode === 'qr'">
         <div class="actions">
-          <el-button class="inkPrimaryButton" @click="perform('startQr', { config: draft })">开始扫码授权</el-button>
-          <el-button @click="perform('refreshQr')">刷新二维码</el-button>
-          <el-button v-if="draft.appId || status?.boundCredentials?.appId" @click="perform('connect', { config: draft })">重连已授权机器人</el-button>
-          <el-button @click="perform('status')">测试状态</el-button>
-          <el-button @click="perform('disconnect')">断开</el-button>
+          <actionButton variant="ink" size="medium" compactTouch :disabled="disabled || busy" @click="perform('startQr', { config: draft })">开始扫码授权</actionButton>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy" @click="perform('refreshQr')">刷新二维码</actionButton>
+          <actionButton v-if="draft.appId || status?.boundCredentials?.appId" variant="secondary" size="medium" compactTouch :disabled="disabled || busy" @click="perform('connect', { config: draft })">重连已授权机器人</actionButton>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy" @click="perform('status')">测试状态</actionButton>
+          <actionButton variant="danger" size="medium" compactTouch :disabled="disabled || busy" @click="perform('disconnect')">断开</actionButton>
         </div>
         <img v-if="status?.qrDataUrl" class="qrImage" :src="status.qrDataUrl" alt="QQ 官方机器人扫码授权二维码" />
         <p v-if="draft.appId || status?.boundCredentials?.appId" class="boundHint">
@@ -21,104 +24,168 @@
         </p>
       </template>
       <template v-else>
-        <el-form-item label="AppID（机器人 ID）">
-          <el-input :modelValue="draft.appId" placeholder="请输入 QQ 开放平台机器人的 AppID" @update:modelValue="setField('appId', $event)" />
-        </el-form-item>
-        <el-form-item label="AppSecret（机器人密钥）">
-          <el-input
+        <formField label="AppID（机器人 ID）">
+          <textInput :modelValue="draft.appId" dir="ltr" :disabled="disabled || busy" placeholder="请输入 QQ 开放平台机器人的 AppID" @update:modelValue="setField('appId', $event)" />
+        </formField>
+        <formField label="AppSecret（机器人密钥）">
+          <textInput
             :modelValue="draft.appSecret"
             type="password"
             showPassword
+            dir="ltr"
+            :disabled="disabled || busy"
             placeholder="请输入 QQ 开放平台机器人的 AppSecret"
             @update:modelValue="setField('appSecret', $event)" />
-        </el-form-item>
+        </formField>
         <div class="actions">
-          <el-button class="inkPrimaryButton" @click="perform('connect', { config: draft })">保存并连接</el-button>
-          <el-button @click="perform('status')">测试状态</el-button>
-          <el-button @click="perform('disconnect')">断开</el-button>
+          <actionButton variant="ink" size="medium" compactTouch :disabled="disabled || busy" @click="perform('connect', { config: draft })">保存并连接</actionButton>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy" @click="perform('status')">测试状态</actionButton>
+          <actionButton variant="danger" size="medium" compactTouch :disabled="disabled || busy" @click="perform('disconnect')">断开</actionButton>
         </div>
       </template>
       <p class="connectionStatus" role="status" aria-live="polite">{{ statusText }}</p>
-      <p v-if="error" class="errorText" role="alert">{{ error }}</p>
-      <el-form-item label="沙箱测试环境（sandbox.api.sgroup.qq.com）">
-        <el-switch :modelValue="draft.sandbox" @update:modelValue="setField('sandbox', $event)" />
-      </el-form-item>
-      <el-form-item label="主人 OpenID（扫码授权后自动填入，或手动填写）">
-        <el-input :modelValue="draft.ownerOpenid" placeholder="可选，用于识别主人身份" @update:modelValue="setField('ownerOpenid', $event)" />
-      </el-form-item>
-      <el-form-item label="在 QQ 内使用的模型">
-        <el-select
+      <inlineAlert v-if="error" :title="error" type="error" showIcon />
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">沙箱测试环境</span>
+          <span class="settingRowDesc" dir="ltr">sandbox.api.sgroup.qq.com</span>
+        </div>
+        <div class="settingRowControl">
+          <toggleSwitch :modelValue="draft.sandbox" :disabled="disabled || busy" aria-label="沙箱测试环境" @update:modelValue="setField('sandbox', $event)" />
+        </div>
+      </div>
+
+      <formField label="主人 OpenID（扫码授权后自动填入，或手动填写）">
+        <textInput :modelValue="draft.ownerOpenid" dir="ltr" :disabled="disabled || busy" placeholder="可选，用于识别主人身份" @update:modelValue="setField('ownerOpenid', $event)" />
+      </formField>
+
+      <formField label="在 QQ 内使用的模型">
+        <selectBox
           class="modelSelect"
           :modelValue="draft.modelId"
           fitInputWidth
           filterable
-          clearable
           :loading="modelsLoading"
-          :teleported="false"
-          :popperOptions="{ strategy: 'fixed' }"
+          :disabled="disabled || busy"
           placeholder="跟随当前绑定的 Coda 会话模型"
           noDataText="暂无可用模型"
           noMatchText="无匹配模型"
+          ariaLabel="在 QQ 内使用的模型"
           @update:modelValue="setModelId($event)">
-          <el-option label="跟随当前绑定的 Coda 会话模型" value="" />
-          <el-option
+          <selectOption label="跟随当前绑定的 Coda 会话模型" value="" />
+          <selectOption
             v-if="missingConfiguredModel"
             :label="`${draft.modelId}（当前不可用，将自动回退跟随会话模型）`"
             :value="draft.modelId" />
-          <el-option-group v-for="group in modelGroups" :key="group.label" :label="group.label">
-            <el-option
+          <selectGroup v-for="group in modelGroups" :key="group.label" :label="group.label">
+            <selectOption
               v-for="item in group.models"
               :key="item.modelId"
               :label="formatModelOptionLabel(item)"
               :value="item.modelId" />
-          </el-option-group>
-        </el-select>
+          </selectGroup>
+        </selectBox>
         <p v-if="modelsHint" class="modelHint">{{ modelsHint }}</p>
-      </el-form-item>
-      <el-form-item label="被@回复概率（%，群/子频道被 @ 时触发，单聊与私信沿用）">
-        <el-input-number :modelValue="draft.autoReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('autoReplyProbability', $event)" />
-      </el-form-item>
-      <el-form-item label="主动回复概率（%，白名单群/子频道未 @ 时触发）">
-        <el-input-number :modelValue="draft.proactiveReplyProbability" :min="0" :max="100" :step="5" @update:modelValue="setProbability('proactiveReplyProbability', $event)" />
-      </el-form-item>
-      <el-form-item label="主动回复群聊白名单（仅白名单群/子频道对未 @ 消息主动接话）">
-        <el-input-tag
-          :modelValue="draft.proactiveGroupWhitelist"
-          clearable
-          placeholder="输入 group_openid 或 channel_id 后按回车添加"
-          @update:modelValue="setWhitelist($event)" />
-      </el-form-item>
-      <el-form-item label="出站敏感信息脱敏">
-        <el-switch :modelValue="draft.redactSecrets" @update:modelValue="setField('redactSecrets', $event)" />
-      </el-form-item>
-      <el-form-item label="只读潜水模式">
-        <el-switch :modelValue="draft.readOnly" @update:modelValue="setField('readOnly', $event)" />
-      </el-form-item>
-      <el-form-item
+      </formField>
+
+      <div class="probabilityGrid">
+        <formField label="被 @ 回复概率（%）">
+          <numberInput :modelValue="draft.autoReplyProbability" :min="0" :max="100" :step="5" :precision="0" :disabled="disabled || busy" aria-label="被 @ 回复概率" @update:modelValue="setProbability('autoReplyProbability', $event)" />
+          <p class="modelHint">群 / 子频道被 @ 时触发，单聊与私信沿用。</p>
+        </formField>
+        <formField label="主动回复概率（%）">
+          <numberInput :modelValue="draft.proactiveReplyProbability" :min="0" :max="100" :step="5" :precision="0" :disabled="disabled || busy" aria-label="主动回复概率" @update:modelValue="setProbability('proactiveReplyProbability', $event)" />
+          <p class="modelHint">白名单群 / 子频道未 @ 时触发。</p>
+        </formField>
+      </div>
+
+      <formField label="主动回复群聊白名单（仅白名单群 / 子频道对未 @ 消息主动接话）">
+        <div class="whitelistInputRow">
+          <textInput
+            v-model="whitelistInput"
+            dir="ltr"
+            :disabled="disabled || busy"
+            placeholder="输入 group_openid 或 channel_id 后按回车添加"
+            aria-label="添加主动回复白名单群聊"
+            @keydown.enter.prevent="addWhitelistInput" />
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy || !whitelistInput.trim()" @click="addWhitelistInput">添加</actionButton>
+        </div>
+        <div v-if="draft.proactiveGroupWhitelist.length" class="whitelistChips" role="list" aria-label="主动回复白名单">
+          <span v-for="entry in draft.proactiveGroupWhitelist" :key="entry" class="whitelistChip" role="listitem">
+            <span class="chipText" dir="ltr">{{ entry }}</span>
+            <button type="button" class="chipRemove" :disabled="disabled || busy" :aria-label="`移除 ${entry}`" @click="removeWhitelistEntry(entry)">
+              <icon-x :size="12" aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      </formField>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">出站敏感信息脱敏</span>
+        </div>
+        <div class="settingRowControl">
+          <toggleSwitch :modelValue="draft.redactSecrets" :disabled="disabled || busy" aria-label="出站敏感信息脱敏" @update:modelValue="setField('redactSecrets', $event)" />
+        </div>
+      </div>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">只读潜水模式</span>
+        </div>
+        <div class="settingRowControl">
+          <toggleSwitch :modelValue="draft.readOnly" :disabled="disabled || busy" aria-label="只读潜水模式" @update:modelValue="setField('readOnly', $event)" />
+        </div>
+      </div>
+
+      <formField
         v-for="(rule, index) in draft.stickerReplyRules"
         :key="index"
         :label="`自动回表情 ${index + 1}（指定群里的指定成员发言时回一张表情图）`">
         <div class="stickerRule">
-          <el-switch :modelValue="rule.enabled" @update:modelValue="setStickerRule(index, 'enabled', $event === true)" />
-          <el-input :modelValue="rule.groupId" placeholder="群 group_openid" @update:modelValue="setStickerRule(index, 'groupId', String($event ?? ''))" />
-          <el-input :modelValue="rule.senderId" placeholder="发送者 member_openid" @update:modelValue="setStickerRule(index, 'senderId', String($event ?? ''))" />
-          <el-input class="stickerPathInput" :modelValue="rule.imagePath" placeholder="表情图路径（相对绑定的 Coda 工作区）" @update:modelValue="setStickerRule(index, 'imagePath', String($event ?? ''))" />
-          <el-input-number :modelValue="rule.cooldownSeconds" :min="0" :max="86400" :step="5" @update:modelValue="setStickerCooldown(index, $event)" />
-          <el-button type="danger" text @click="removeStickerRule(index)">删除</el-button>
+          <toggleSwitch :modelValue="rule.enabled" :disabled="disabled || busy" :aria-label="`启用自动回表情 ${index + 1}`" @update:modelValue="setStickerRule(index, 'enabled', $event === true)" />
+          <textInput :modelValue="rule.groupId" dir="ltr" :disabled="disabled || busy" placeholder="群 group_openid" @update:modelValue="setStickerRule(index, 'groupId', String($event ?? ''))" />
+          <textInput :modelValue="rule.senderId" dir="ltr" :disabled="disabled || busy" placeholder="发送者 member_openid" @update:modelValue="setStickerRule(index, 'senderId', String($event ?? ''))" />
+          <textInput class="stickerPathInput" :modelValue="rule.imagePath" dir="ltr" :disabled="disabled || busy" placeholder="表情图路径（相对绑定的 Coda 工作区）" @update:modelValue="setStickerRule(index, 'imagePath', String($event ?? ''))" />
+          <numberInput :modelValue="rule.cooldownSeconds" :min="0" :max="86400" :step="5" :precision="0" :disabled="disabled || busy" aria-label="冷却秒数" @update:modelValue="setStickerCooldown(index, $event)" />
+          <actionButton variant="danger" size="small" compactTouch :disabled="disabled || busy" @click="removeStickerRule(index)">删除</actionButton>
         </div>
-      </el-form-item>
-      <el-form-item label="自动回表情规则">
-        <el-button :disabled="draft.stickerReplyRules.length >= 50" @click="addStickerRule">添加规则</el-button>
-      </el-form-item>
-    </el-form>
+      </formField>
+
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span class="settingRowTitle">自动回表情规则</span>
+        </div>
+        <div class="settingRowControl">
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy || draft.stickerReplyRules.length >= 50" @click="addStickerRule">添加规则</actionButton>
+        </div>
+      </div>
+    </form>
   </section>
 </template>
 
 <script setup lang="ts">
 import axios from "axios";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElInputTag, ElOption, ElOptionGroup, ElRadioButton, ElRadioGroup, ElSelect, ElSwitch } from "element-plus";
+import { IconX } from "@tabler/icons-vue";
+import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
+import numberInput from "@/components/ui/numberInput.vue";
+import segmentedRadio, { type SegmentedRadioOption } from "@/components/ui/segmentedRadio.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectGroup from "@/components/ui/selectGroup.vue";
+import selectOption from "@/components/ui/selectOption.vue";
+import textInput from "@/components/ui/textInput.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import type { QqOfficialConfig, QqOfficialConnectionStatus, StickerReplyRule } from "./officialTypes";
+
+const authModeOptions: readonly SegmentedRadioOption<QqOfficialConfig["authMode"]>[] = [
+  { value: "qr", label: "登录授权连接（扫码）" },
+  { value: "credentials", label: "填写 AppID + AppSecret" },
+];
+const whitelistInput = ref("");
 
 type CatalogModelItem = {
   modelId: string;
@@ -293,6 +360,17 @@ function setWhitelist(values: unknown) {
   setField("proactiveGroupWhitelist", list);
 }
 
+function addWhitelistInput() {
+  const raw = whitelistInput.value.trim();
+  if (!raw) return;
+  setWhitelist([...draft.value.proactiveGroupWhitelist, raw]);
+  whitelistInput.value = "";
+}
+
+function removeWhitelistEntry(entry: string) {
+  setField("proactiveGroupWhitelist", draft.value.proactiveGroupWhitelist.filter(item => item !== entry));
+}
+
 function syncBoundFields(next: QqOfficialConnectionStatus | undefined) {
   if (!next?.boundCredentials) return;
   const updates: Partial<QqOfficialConfig> = {};
@@ -356,40 +434,25 @@ onBeforeUnmount(stopPolling);
 
 <style scoped lang="scss">
 .qqOfficialPanel {
-  display: grid;
-  gap: var(--uiSpace12);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  .qqOfficialForm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+    min-width: 0;
+
+    :deep(.formField) {
+      margin-bottom: 0;
+    }
+  }
 
   .actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--uiSpace8);
-
-    :deep(.el-button) {
-      border-radius: var(--uiRadiusFull);
-    }
-
-    :deep(.el-button + .el-button) {
-      margin-left: 0;
-    }
-
-    :deep(.inkPrimaryButton.el-button) {
-      border: 0 !important;
-      background: var(--uiInkFill) !important;
-      color: var(--uiTextOnInk) !important;
-      box-shadow: none !important;
-
-      &:hover:not(.is-disabled) {
-        background: var(--uiInkFillHover) !important;
-        color: var(--uiTextOnInk) !important;
-      }
-
-      &:active:not(.is-disabled),
-      &:focus-visible:not(.is-disabled) {
-        outline: none;
-        background: var(--uiInkFillPressed) !important;
-        color: var(--uiTextOnInk) !important;
-      }
-    }
   }
 
   .qrImage {
@@ -397,27 +460,25 @@ onBeforeUnmount(stopPolling);
     width: 200px;
     height: 200px;
     object-fit: contain;
-    margin-top: var(--uiSpace16);
     padding: var(--uiSpace6);
-    border-radius: var(--uiRadiusSm);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiBgFixedWhite);
     box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 
   .boundHint {
-    margin: var(--uiSpace8) 0 0;
+    margin: 0;
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 
   .connectionStatus {
-    margin: var(--uiSpace12) 0;
+    margin: 0;
     color: var(--uiTextPrimary);
-  }
-
-  .errorText {
-    margin: 0 0 var(--uiSpace8);
-    color: var(--uiDangerText);
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+    line-height: var(--uiLineBodySm);
   }
 
   .modelSelect {
@@ -425,15 +486,88 @@ onBeforeUnmount(stopPolling);
   }
 
   .modelHint {
-    margin: var(--uiSpace6) 0 0;
-    color: var(--uiTextSecondary);
+    margin: var(--uiSpace4) 0 0;
+    color: var(--uiTextTertiary);
     font-size: var(--uiFontLabel);
-    line-height: 1.5;
+    line-height: var(--uiLineLabel);
+  }
+
+  .probabilityGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--uiSpace12);
+
+    @media (max-width: 640px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .whitelistInputRow {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+  }
+
+  .whitelistChips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
+    margin-top: var(--uiSpace8);
+
+    .whitelistChip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      max-width: 100%;
+      padding: var(--uiSpace4) var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+      font-family: var(--uiFontMono);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+
+      .chipText {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .chipRemove {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover:not(:disabled) {
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiFillStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &:disabled {
+          opacity: 0.4;
+          cursor: not-allowed;
+        }
+      }
+    }
   }
 
   .stickerRule {
     display: grid;
-    grid-template-columns: auto 1fr 1fr;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
     gap: var(--uiSpace8);
     width: 100%;

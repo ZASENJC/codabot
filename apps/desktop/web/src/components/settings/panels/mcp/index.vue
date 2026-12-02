@@ -101,16 +101,16 @@
         </div>
       </div>
 
-      <modalDialog v-model="skillVisible" width="520px" alignCenter>
+      <modalDialog v-model="skillVisible" class="workDialog" width="560px" alignCenter>
         <template #header="{ titleId, titleClass }">
           <span class="dialogBadge" data-tone="info"><icon-file-text aria-hidden="true" /></span>
           <span :id="titleId" :class="titleClass">Coda Bot Skill</span>
         </template>
         <div class="skillContent"><messageMarkdown :content="skillContent" /></div>
       </modalDialog>
-      <modalDialog v-model="copyVisible" width="420px" alignCenter @opened="copyInput?.select()">
+      <modalDialog v-model="copyVisible" class="workDialog" width="460px" alignCenter @opened="copyInput?.select()">
         <template #header="{ titleId, titleClass }">
-          <span class="dialogBadge"><icon-copy aria-hidden="true" /></span>
+          <span class="dialogBadge" data-tone="info"><icon-copy aria-hidden="true" /></span>
           <span :id="titleId" :class="titleClass">复制 {{ copyTitle }}</span>
         </template>
         <p class="copyHint">浏览器无法自动复制，请选中文本后手动复制。{{ copyHasCredential ? "此配置包含访问凭证，请仅提供给可信的客户端。" : "" }}</p>

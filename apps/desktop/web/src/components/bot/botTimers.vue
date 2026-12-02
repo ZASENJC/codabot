@@ -1,5 +1,5 @@
 <template>
-  <modalDialog :modelValue="true" width="420px" alignCenter @close="emit('close')">
+  <modalDialog :modelValue="true" class="workDialog" width="460px" alignCenter @close="emit('close')">
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" :data-tone="draft && !draft.id ? 'brand' : undefined"><icon-clock /></span>
       <span :id="titleId" :class="titleClass">{{ draft ? (draft.id ? '编辑例行任务' : '新建例行任务') : `${bot.name} 的例行任务` }}</span>

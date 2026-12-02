@@ -117,6 +117,9 @@ function navigateLanguages(event: KeyboardEvent) {
     }
     &:focus-visible {
       outline: none;
+      background: var(--uiFillDefault);
+    }
+    &[aria-checked="true"]:focus-visible {
       background: var(--uiBrandTintStrong);
     }
   }

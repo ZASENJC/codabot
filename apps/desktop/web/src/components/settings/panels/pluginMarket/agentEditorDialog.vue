@@ -1,7 +1,7 @@
 <template>
-  <modalDialog v-model="visible" width="600px" alignCenter :beforeClose="close" @closed="emit('closed')">
+  <modalDialog v-model="visible" class="workDialog" width="640px" alignCenter :beforeClose="close" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-sparkles-2 aria-hidden="true" /></span>
+      <span class="dialogBadge" data-tone="info"><icon-sparkles-2 aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">Agent · {{ agent.displayName }}</span>
     </template>
     <inlineAlert v-if="error" :title="error" type="error" showIcon />
@@ -53,6 +53,7 @@ import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import loadingMask from "@/components/ui/loadingMask.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import textInput from "@/components/ui/textInput.vue";
 import type { Plugin } from "./types";
 
 const { agent, canManage } = defineProps<{ agent: Plugin; canManage: boolean }>();
@@ -190,7 +191,7 @@ async function save() {
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFillStrong);
         color: var(--uiTextPrimary);
       }
 
@@ -212,5 +213,10 @@ async function save() {
       }
     }
   }
+}
+
+:global(html.dark) .agentEditor .fileList .fileTab[aria-pressed="true"] {
+  background: var(--uiFillStrong);
+  box-shadow: var(--uiSurfaceRim);
 }
 </style>

@@ -9,10 +9,10 @@
         <span class="settingRowDesc">在 Magpie 里集中配置各家供应商与订阅，用 Coda Bot 插件连接后，模型自动同步到 Coda</span>
       </div>
       <div class="settingRowControl">
-        <button type="button" class="secondaryBtn" @click="openMagpieSite">
+        <actionButton variant="secondary" size="medium" compactTouch @click="openMagpieSite">
           <icon-external-link :size="16" aria-hidden="true" />
           <span>下载 Magpie</span>
-        </button>
+        </actionButton>
       </div>
     </div>
 
@@ -22,20 +22,14 @@
         <span class="settingRowDesc">直接填写接口地址与 Key，离线时也可以使用</span>
       </div>
       <div class="settingRowControl">
-        <button type="button" class="primaryBtn" :disabled="busyAction" @click="openCreateEditor">
+        <actionButton variant="ink" size="medium" compactTouch :disabled="busyAction" @click="openCreateEditor">
           <icon-plus :size="16" aria-hidden="true" />
           <span>添加供应商</span>
-        </button>
+        </actionButton>
       </div>
     </div>
 
-    <div v-if="errorMessage" class="alertBanner errorBanner" role="alert">
-      <icon-alert-circle :size="16" aria-hidden="true" />
-      <span>{{ errorMessage }}</span>
-      <button type="button" class="iconBtn" aria-label="关闭错误提示" @click="errorMessage = ''">
-        <icon-x :size="16" aria-hidden="true" />
-      </button>
-    </div>
+    <inlineAlert v-if="errorMessage" :title="errorMessage" type="error" showIcon closable @close="errorMessage = ''" />
 
     <div v-if="loading" class="loadingState" role="status" aria-live="polite">
       <span>正在加载供应商配置…</span>
@@ -60,61 +54,47 @@
         </div>
 
         <div class="settingRowControl">
-          <button
-            type="button"
-            role="switch"
-            class="switchBtn"
-            :class="{ switchOn: item.enabled }"
-            :aria-checked="item.enabled"
-            :aria-label="`启用供应商 ${item.name}`"
+          <toggleSwitch
+            :modelValue="item.enabled"
+            :loading="togglingId === item.id"
             :disabled="isProviderBusy(item.id)"
-            @click="handleToggleEnabled(item)"
-          >
-            <span class="switchThumb" />
-          </button>
+            :aria-label="`启用供应商 ${item.name}`"
+            @change="handleToggleEnabled(item)"
+          />
 
-          <button
-            type="button"
-            class="iconBtn"
+          <actionButton
+            iconOnly
+            size="medium"
+            compactTouch
             :disabled="isProviderBusy(item.id)"
             :aria-label="`编辑供应商 ${item.name}`"
             @click="openEditEditor(item)"
           >
             <icon-edit :size="16" aria-hidden="true" />
-          </button>
+          </actionButton>
 
-          <template v-if="confirmingRemoveId === item.id">
-            <button
-              type="button"
-              class="dangerBtn"
-              :disabled="isProviderBusy(item.id)"
-              :aria-busy="removingId === item.id"
-              :aria-label="`确认删除供应商 ${item.name}`"
-              @click="handleConfirmRemove(item.id)"
-            >
-              <icon-trash :size="16" aria-hidden="true" />
-              <span>{{ removingId === item.id ? "删除中…" : "确认删除" }}</span>
-            </button>
-            <button
-              type="button"
-              class="ghostBtn"
-              :disabled="isProviderBusy(item.id)"
-              :aria-label="`取消删除供应商 ${item.name}`"
-              @click="confirmingRemoveId = ''"
-            >
-              取消
-            </button>
-          </template>
-          <button
-            v-else
-            type="button"
-            class="dangerIconBtn"
+          <popConfirm
+            :title="`确定删除供应商「${item.name}」吗？`"
+            confirmButtonText="删除"
+            cancelButtonText="取消"
+            confirmButtonType="danger"
             :disabled="isProviderBusy(item.id)"
-            :aria-label="`删除供应商 ${item.name}`"
-            @click="confirmingRemoveId = item.id"
+            @confirm="handleConfirmRemove(item.id)"
           >
-            <icon-trash :size="16" aria-hidden="true" />
-          </button>
+            <template #reference>
+              <actionButton
+                variant="danger"
+                iconOnly
+                size="medium"
+                compactTouch
+                :loading="removingId === item.id"
+                :disabled="isProviderBusy(item.id)"
+                :aria-label="`删除供应商 ${item.name}`"
+              >
+                <icon-trash v-if="removingId !== item.id" :size="16" aria-hidden="true" />
+              </actionButton>
+            </template>
+          </popConfirm>
         </div>
 
         <div class="providerModels">
@@ -129,7 +109,8 @@
 
     <modalDialog
       v-model="editorVisible"
-      width="520px"
+      class="workDialog"
+      width="560px"
       alignCenter
       :closeOnClickModal="false"
       :closeOnPressEscape="!busyAction"
@@ -139,7 +120,7 @@
       @closed="handleEditorClosed"
     >
       <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge" :data-tone="editingId ? undefined : 'brand'"><icon-server-2 aria-hidden="true" /></span>
+        <span class="dialogBadge" :data-tone="editingId ? 'info' : 'brand'"><icon-server-2 aria-hidden="true" /></span>
         <span :id="titleId" :class="titleClass">{{ editingId ? "编辑供应商" : "添加供应商" }}</span>
         <span v-if="editingName" class="dialogSubtitle">{{ editingName }}</span>
       </template>
@@ -152,73 +133,61 @@
         <div class="fieldGrid">
           <div class="fieldItem">
             <label class="fieldLabel" for="providerNameInput">名称</label>
-            <input
+            <textInput
               id="providerNameInput"
               ref="nameInputRef"
-              v-model.trim="formName"
-              type="text"
-              class="textInput"
+              v-model="formName"
               placeholder="例如：DeepSeek、本地 Ollama"
               autocomplete="off"
+              clearable
             />
           </div>
 
           <div class="fieldItem">
             <label class="fieldLabel" for="providerProtocolSelect">接口协议</label>
-            <select
+            <selectBox
               id="providerProtocolSelect"
-              v-model="formProtocol"
-              class="selectInput"
+              :modelValue="formProtocol"
+              ariaLabel="接口协议"
               aria-describedby="providerProtocolHint"
+              @update:modelValue="value => (formProtocol = value as ProviderProtocol)"
             >
-              <option v-for="option in protocolOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
+              <selectOption v-for="option in protocolOptions" :key="option.value" :value="option.value" :label="option.label" />
+            </selectBox>
             <span id="providerProtocolHint" class="fieldHint">{{ protocolHint }}</span>
           </div>
 
           <div class="fieldItem fieldWide">
             <label class="fieldLabel" for="providerBaseUrlInput">Base URL</label>
-            <input
+            <textInput
               id="providerBaseUrlInput"
-              v-model.trim="formBaseUrl"
+              v-model="formBaseUrl"
               type="url"
-              class="textInput"
               dir="ltr"
               :placeholder="formProtocol === 'anthropic' ? '例如：https://api.anthropic.com' : '例如：https://api.openai.com/v1 或 http://127.0.0.1:11434/v1'"
               autocomplete="off"
+              clearable
             />
           </div>
 
           <div class="fieldItem fieldWide">
             <label class="fieldLabel" for="providerApiKeyInput">API Key</label>
-            <div class="passwordInputWrap">
-              <input
-                id="providerApiKeyInput"
-                v-model="formApiKey"
-                :type="showApiKey ? 'text' : 'password'"
-                class="textInput withTrailingBtn"
-                dir="ltr"
-                :disabled="formClearApiKey"
-                :placeholder="apiKeyPlaceholder"
-                autocomplete="new-password"
-              />
-              <button
-                type="button"
-                class="iconBtn trailingIconBtn"
-                :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
-                :disabled="formClearApiKey"
-                @click="showApiKey = !showApiKey"
-              >
-                <icon-eye-off v-if="showApiKey" :size="16" aria-hidden="true" />
-                <icon-eye v-else :size="16" aria-hidden="true" />
-              </button>
-            </div>
+            <textInput
+              id="providerApiKeyInput"
+              v-model="formApiKey"
+              type="password"
+              showPassword
+              dir="ltr"
+              :disabled="formClearApiKey"
+              :placeholder="apiKeyPlaceholder"
+              autocomplete="new-password"
+            />
             <div v-if="editingHasKey" class="fieldFoot">
               <span class="fieldHint">{{ formClearApiKey ? "保存后会清空已存的 Key" : `已保存 ${editingKeyMasked}，留空则保持不变` }}</span>
-              <button type="button" class="dangerBtn" :aria-pressed="formClearApiKey" @click="toggleClearApiKey">
-                <icon-trash :size="16" aria-hidden="true" />
+              <actionButton variant="danger" size="small" compactTouch :aria-pressed="formClearApiKey" @click="toggleClearApiKey">
+                <icon-trash :size="14" aria-hidden="true" />
                 <span>{{ formClearApiKey ? "撤销清空" : "清空已存 Key" }}</span>
-              </button>
+              </actionButton>
             </div>
           </div>
         </div>
@@ -226,68 +195,75 @@
         <div class="sectionHeader">
           <h3 class="sectionTitle">模型</h3>
           <span class="settingTag">{{ modelCountText }}</span>
-          <button
-            type="button"
-            class="ghostBtn sectionAction"
+          <actionButton
+            variant="ghost"
+            size="small"
+            compactTouch
+            class="sectionAction"
+            :loading="fetchingRemote"
             :disabled="fetchingRemote || !formBaseUrl.trim()"
-            :aria-busy="fetchingRemote"
             @click="handleFetchRemoteModels"
           >
-            <icon-refresh :size="16" :class="{ spinIcon: fetchingRemote }" aria-hidden="true" />
+            <icon-refresh v-if="!fetchingRemote" :size="15" aria-hidden="true" />
             <span>{{ fetchingRemote ? "正在获取…" : "从接口获取" }}</span>
-          </button>
+          </actionButton>
         </div>
 
         <div class="manualAddRow">
-          <input
-            v-model.trim="newModelId"
-            type="text"
-            class="textInput modelIdInput"
+          <textInput
+            v-model="newModelId"
+            class="modelIdInput"
             dir="ltr"
             placeholder="模型 ID，如 deepseek-chat"
             aria-label="模型 ID"
             autocomplete="off"
             @keydown.enter.prevent="handleAddManualModel"
           />
-          <input
-            v-model.trim="newModelLabel"
-            type="text"
-            class="textInput modelLabelInput"
+          <textInput
+            v-model="newModelLabel"
+            class="modelLabelInput"
             placeholder="显示名称（可选）"
             aria-label="模型显示名称"
             autocomplete="off"
             @keydown.enter.prevent="handleAddManualModel"
           />
-          <select v-if="!textOnlyProtocol" v-model="newModelType" class="selectInput modelTypeSelect" aria-label="模型类型">
-            <option v-for="option in modelTypeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <button type="button" class="secondaryBtn" :disabled="!newModelId.trim()" @click="handleAddManualModel">
+          <selectBox
+            v-if="!textOnlyProtocol"
+            :modelValue="newModelType"
+            class="modelTypeSelect"
+            ariaLabel="模型类型"
+            @update:modelValue="value => (newModelType = value as ModelType)"
+          >
+            <selectOption v-for="option in modelTypeOptions" :key="option.value" :value="option.value" :label="option.label" />
+          </selectBox>
+          <actionButton variant="secondary" size="medium" compactTouch :disabled="!newModelId.trim()" @click="handleAddManualModel">
             <icon-plus :size="16" aria-hidden="true" />
             <span>添加</span>
-          </button>
+          </actionButton>
         </div>
 
-        <div v-if="remoteFetchError" class="alertBanner warningBanner" role="alert">
-          <icon-alert-triangle :size="16" aria-hidden="true" />
-          <span>{{ remoteFetchError }}</span>
-        </div>
+        <inlineAlert v-if="remoteFetchError" :title="remoteFetchError" type="warning" showIcon />
 
         <div v-if="showModelTools" class="modelTools">
-          <div class="searchWrap">
-            <icon-search class="searchIcon" :size="16" aria-hidden="true" />
-            <input
-              v-model.trim="modelFilterKeyword"
-              type="search"
-              class="textInput searchInput"
-              placeholder="筛选模型"
-              aria-label="筛选模型"
-              autocomplete="off"
-            />
-          </div>
-          <button type="button" class="ghostBtn" :disabled="!visibleModelRows.length" @click="toggleAllVisible">
+          <textInput
+            v-model="modelFilterKeyword"
+            type="search"
+            class="searchInput"
+            placeholder="筛选模型"
+            aria-label="筛选模型"
+            autocomplete="off"
+            clearable
+          >
+            <template #prefix>
+              <icon-search :size="16" aria-hidden="true" />
+            </template>
+          </textInput>
+          <actionButton variant="ghost" size="small" compactTouch :disabled="!visibleModelRows.length" @click="toggleAllVisible">
             {{ allVisibleSelected ? "取消全选" : "全选" }}
-          </button>
-          <button v-if="hasUnselectedRows" type="button" class="ghostBtn" @click="remoteModels = []">只留已选</button>
+          </actionButton>
+          <actionButton v-if="hasUnselectedRows" variant="ghost" size="small" compactTouch @click="remoteModels = []">
+            只留已选
+          </actionButton>
         </div>
 
         <div v-if="visibleModelRows.length" class="modelList" role="list" aria-label="模型列表">
@@ -310,24 +286,24 @@
               <span class="modelName">{{ row.label }}</span>
               <span v-if="row.label !== row.id" class="modelId">{{ row.id }}</span>
             </button>
-            <select
+            <selectBox
               v-if="row.selected && !textOnlyProtocol"
-              :value="row.type"
-              class="selectInput modelTypeSelect"
-              :aria-label="`模型 ${row.id} 的类型`"
-              @change="handleModelTypeChange(row.id, ($event.target as HTMLSelectElement).value)"
+              :modelValue="row.type"
+              size="small"
+              class="rowModelTypeSelect"
+              :ariaLabel="`模型 ${row.id} 的类型`"
+              @update:modelValue="value => handleModelTypeChange(row.id, String(value))"
             >
-              <option v-for="option in modelTypeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
+              <selectOption v-for="option in modelTypeOptions" :key="option.value" :value="option.value" :label="option.label" />
+            </selectBox>
             <span v-else class="settingTag">{{ formatModelType(row.type) }}</span>
           </div>
         </div>
         <p v-else-if="modelRows.length" class="emptyHint">没有匹配的模型</p>
         <p v-else class="emptyHint">还没有模型：从接口获取，或手动输入模型 ID 添加</p>
 
-        <div v-if="editorError" ref="editorErrorRef" class="alertBanner errorBanner" role="alert">
-          <icon-alert-circle :size="16" aria-hidden="true" />
-          <span>{{ editorError }}</span>
+        <div v-if="editorError" ref="editorErrorRef">
+          <inlineAlert :title="editorError" type="error" showIcon />
         </div>
       </div>
 
@@ -351,27 +327,28 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  IconAlertCircle,
-  IconAlertTriangle,
   IconCircle,
   IconCircleCheckFilled,
   IconEdit,
   IconExternalLink,
-  IconEye,
-  IconEyeOff,
   IconPlus,
   IconRefresh,
   IconSearch,
   IconServer2,
   IconTrash,
-  IconX,
 } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { invalidateNodeModels } from "@coda/nodes-scaffold/nodeAi";
 import { refreshAiModels } from "@/stores/settings";
 import { isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
+import popConfirm from "@/components/ui/popConfirm.vue";
+import selectBox from "@/components/ui/selectBox.vue";
+import selectOption from "@/components/ui/selectOption.vue";
+import textInput from "@/components/ui/textInput.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 
 type ModelType = "text" | "image" | "video" | "audio" | "embedding";
 type ProviderProtocol = "openai" | "openaiCompletions" | "openaiResponses" | "anthropic";
@@ -455,7 +432,6 @@ const providers = ref<OfflineProviderView[]>([]);
 // 卡片外只列前三个模型，完整列表在编辑弹窗里。
 const previewModelCount = 3;
 const togglingId = ref("");
-const confirmingRemoveId = ref("");
 const removingId = ref("");
 
 const editorVisible = ref(false);
@@ -464,14 +440,13 @@ const editingName = ref("");
 const editingHasKey = ref(false);
 const editingKeyMasked = ref("");
 
-const nameInputRef = ref<HTMLInputElement | null>(null);
+const nameInputRef = ref<InstanceType<typeof textInput> | null>(null);
 const formName = ref("");
 const formProtocol = ref<ProviderProtocol>("openai");
 const textOnlyProtocol = computed(() => formProtocol.value === "anthropic" || formProtocol.value === "openaiResponses");
 const formBaseUrl = ref("");
 const formApiKey = ref("");
 const formClearApiKey = ref(false);
-const showApiKey = ref(false);
 const formModels = ref<ProviderModelItem[]>([]);
 
 const newModelId = ref("");
@@ -508,7 +483,7 @@ const modelRows = computed<ModelRow[]>(() => {
 });
 
 const visibleModelRows = computed(() => {
-  const keyword = modelFilterKeyword.value.toLowerCase();
+  const keyword = modelFilterKeyword.value.trim().toLowerCase();
   if (!keyword) return modelRows.value;
   return modelRows.value.filter(row => row.id.toLowerCase().includes(keyword) || row.label.toLowerCase().includes(keyword));
 });
@@ -575,7 +550,6 @@ const resetEditorState = () => {
   formBaseUrl.value = "";
   formApiKey.value = "";
   formClearApiKey.value = false;
-  showApiKey.value = false;
   formModels.value = [];
   newModelId.value = "";
   newModelLabel.value = "";
@@ -860,7 +834,6 @@ const handleConfirmRemove = async (id: string) => {
     if (editingId.value === id) {
       forceCloseEditor();
     }
-    confirmingRemoveId.value = "";
     await loadProviders();
     await notifyProvidersChanged();
   } catch (err) {
@@ -880,34 +853,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
-// 编辑弹窗挂到 body 下，不在 .providersPanel 里；两处共用的控件样式写在一起。
-.providersPanel,
-.providerEditor {
-  .alertBanner {
-    display: flex;
-    align-items: center;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-
-    span {
-      flex: 1;
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-
-    &.errorBanner {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
-    }
-
-    &.warningBanner {
-      background: var(--uiWarningTint);
-      color: var(--uiWarningText);
-    }
-  }
+.providersPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  width: 100%;
+  min-width: 0;
+  color: var(--uiTextPrimary);
 
   .rowTitleGroup {
     display: flex;
@@ -916,200 +868,6 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace8);
     min-width: 0;
   }
-
-  .textInput,
-  .selectInput {
-    width: 100%;
-    min-width: 0;
-    min-height: var(--uiSpace32);
-    padding: var(--uiSpace6) var(--uiSpace12);
-    border: 0;
-    border-radius: var(--uiRadiusControl);
-    background: var(--uiFillDefault);
-    color: var(--uiTextPrimary);
-    caret-color: var(--uiBrand);
-    font: inherit;
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-      box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-
-    &::placeholder {
-      color: var(--uiTextTertiary);
-    }
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillStrong);
-    }
-
-    &:focus,
-    &:focus-visible {
-      outline: none;
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-  }
-
-  .primaryBtn,
-  .secondaryBtn,
-  .dangerBtn,
-  .ghostBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    gap: var(--uiSpace6);
-    min-height: var(--uiSpace32);
-    padding: var(--uiSpace6) var(--uiSpace16);
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    font: inherit;
-    font-size: var(--uiFontBodySm);
-    font-weight: 500;
-    line-height: var(--uiLineBodySm);
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-      color var(--uiDurationFast) var(--uiEaseStandard),
-      transform var(--uiDurationInstant) var(--uiEaseStandard);
-
-    &:active:not(:disabled) {
-      transform: scale(0.97);
-    }
-
-    &:focus-visible {
-      outline: none;
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-  }
-
-  .primaryBtn {
-    background: var(--uiInkFill);
-    color: var(--uiTextOnInk);
-
-    &:hover:not(:disabled) {
-      background: var(--uiInkFillHover);
-    }
-
-    &:active:not(:disabled),
-    &:focus-visible:not(:disabled) {
-      background: var(--uiInkFillPressed);
-    }
-  }
-
-  .secondaryBtn {
-    background: var(--uiFillDefault);
-    color: var(--uiTextPrimary);
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillStrong);
-    }
-
-    &:focus-visible:not(:disabled) {
-      background: var(--uiBrandTintStrong);
-    }
-  }
-
-  .dangerBtn {
-    background: var(--uiDangerTint);
-    color: var(--uiDangerText);
-
-    svg {
-      color: var(--uiDangerIcon);
-    }
-
-    &:hover:not(:disabled),
-    &:focus-visible:not(:disabled) {
-      background: var(--uiDangerTintHover);
-    }
-  }
-
-  .ghostBtn {
-    background: transparent;
-    color: var(--uiTextSecondary);
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillSubtle);
-      color: var(--uiTextPrimary);
-    }
-
-    &:focus-visible:not(:disabled) {
-      background: var(--uiBrandTintStrong);
-      color: var(--uiTextPrimary);
-    }
-  }
-
-  .iconBtn,
-  .dangerIconBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: var(--uiSpace32);
-    aspect-ratio: 1;
-    padding: 0;
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-      color var(--uiDurationFast) var(--uiEaseStandard);
-
-    &:focus-visible {
-      outline: none;
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-  }
-
-  .iconBtn {
-    background: transparent;
-    color: var(--uiTextSecondary);
-
-    &:hover:not(:disabled) {
-      background: var(--uiFillSubtle);
-      color: var(--uiTextPrimary);
-    }
-
-    &:focus-visible:not(:disabled) {
-      background: var(--uiBrandTintStrong);
-      color: var(--uiTextPrimary);
-    }
-  }
-
-  .dangerIconBtn {
-    background: var(--uiDangerTint);
-    color: var(--uiDangerIcon);
-
-    &:hover:not(:disabled),
-    &:focus-visible:not(:disabled) {
-      background: var(--uiDangerTintHover);
-    }
-  }
-
-  .spinIcon {
-    animation: providerSpin 1s linear infinite;
-  }
-}
-
-.providersPanel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace12);
-  width: 100%;
-  min-width: 0;
-  color: var(--uiTextPrimary);
 
   .loadingState,
   .emptyState {
@@ -1136,12 +894,6 @@ onBeforeUnmount(() => {
 
       & + .providerRow { border-top: 0; }
 
-      // 卡片底已是 fillSubtle，卡内按钮悬停要深一档才看得出。
-      .iconBtn,
-      .ghostBtn {
-        &:hover:not(:disabled) { background: var(--uiFillDefault); }
-      }
-
       &.providerDisabled {
         .settingRowText,
         .providerModels {
@@ -1161,56 +913,6 @@ onBeforeUnmount(() => {
         line-height: var(--uiLineLabel);
         overflow-wrap: anywhere;
       }
-    }
-  }
-
-  .switchBtn {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-    width: 36px;
-    padding: var(--uiSpace2);
-    border: 0;
-    border-radius: var(--uiRadiusFull);
-    background: var(--uiFillStrong);
-    box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
-    cursor: pointer;
-    transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-      box-shadow var(--uiDurationFast) var(--uiEaseStandard);
-
-    .switchThumb {
-      width: var(--uiSpace16);
-      aspect-ratio: 1;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBorderControl);
-      transform: scale(0.75);
-      transition: transform var(--uiDurationInstant) var(--uiEaseStandard),
-        background-color var(--uiDurationInstant) var(--uiEaseStandard);
-    }
-
-    &.switchOn {
-      background: var(--uiBrand);
-      box-shadow: none;
-
-      .switchThumb {
-        background: var(--uiTextOnBrand);
-        transform: translateX(var(--uiSpace16));
-      }
-
-      &:focus-visible:not(:disabled) {
-        background: var(--uiBrandFillPressed);
-      }
-    }
-
-    &:focus-visible {
-      outline: none;
-      background: var(--uiBrandTintStrong);
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
     }
   }
 }
@@ -1284,27 +986,6 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace8);
   }
 
-  .passwordInputWrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-    min-width: 0;
-
-    .withTrailingBtn {
-      padding-right: var(--uiSpace40);
-    }
-
-    .trailingIconBtn {
-      position: absolute;
-      right: var(--uiSpace2);
-    }
-  }
-
-  .modelTypeSelect {
-    flex: 0 0 auto;
-    width: auto;
-  }
-
   .manualAddRow {
     display: flex;
     flex-wrap: wrap;
@@ -1312,8 +993,9 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace8);
     min-width: 0;
 
-    .modelIdInput { flex: 2 1 160px; }
-    .modelLabelInput { flex: 1 1 120px; }
+    .modelIdInput { flex: 2 1 160px; width: auto; }
+    .modelLabelInput { flex: 1 1 120px; width: auto; }
+    .modelTypeSelect { flex: 0 0 92px; width: 92px; }
   }
 
   .modelTools {
@@ -1323,23 +1005,9 @@ onBeforeUnmount(() => {
     gap: var(--uiSpace8);
     min-width: 0;
 
-    .searchWrap {
-      position: relative;
-      display: flex;
-      align-items: center;
+    .searchInput {
       flex: 1 1 180px;
       min-width: 0;
-
-      .searchIcon {
-        position: absolute;
-        left: var(--uiSpace12);
-        color: var(--uiTextTertiary);
-        pointer-events: none;
-      }
-
-      .searchInput {
-        padding-left: calc(var(--uiSpace12) + var(--uiSpace16) + var(--uiSpace6));
-      }
     }
   }
 
@@ -1412,17 +1080,9 @@ onBeforeUnmount(() => {
         white-space: nowrap;
       }
 
-      // 行内的类型下拉做成无底的文字下拉，悬停才显底，不和输入框抢视线。
-      .modelTypeSelect {
-        min-height: 28px;
-        padding: var(--uiSpace2) var(--uiSpace8);
-        border-radius: var(--uiRadiusSm);
-        background: transparent;
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-
-        &:hover:not(:disabled) { background: var(--uiFillStrong); }
+      .rowModelTypeSelect {
+        flex: 0 0 88px;
+        width: 88px;
       }
 
       &.modelRowSelected {
@@ -1445,19 +1105,6 @@ onBeforeUnmount(() => {
     .fieldGrid { grid-template-columns: minmax(0, 1fr); }
 
     .modelList .modelRow .modelToggle { min-height: 44px; }
-  }
-}
-
-@keyframes providerSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .providersPanel .spinIcon,
-  .providerEditor .spinIcon {
-    animation: none;
   }
 }
 </style>

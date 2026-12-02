@@ -1,5 +1,5 @@
 <template>
-  <modalDialog v-model="visible" width="520px" alignCenter destroyOnClose>
+  <modalDialog v-model="visible" class="workDialog" width="520px" alignCenter destroyOnClose>
     <template #header="{ titleId, titleClass }">
       <span class="dialogBadge" data-tone="info"><icon-movie aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">FFmpeg</span>

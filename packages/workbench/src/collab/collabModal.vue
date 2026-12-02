@@ -4,6 +4,7 @@
       <div
         v-if="modelValue"
         class="collabModalBackdrop"
+        :style="{ zIndex: backdropZIndex }"
         role="presentation"
         @mousedown.self="onBackdropClick">
         <section
@@ -62,10 +63,21 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ "update:modelValue": [value: boolean]; close: [] }>();
 const panelRef = ref<HTMLElement>();
 const titleId = `collabModalTitle-${Math.random().toString(36).slice(2, 9)}`;
+const backdropZIndex = ref(2050);
 
 const panelStyle = computed(() => ({
   "--collabModalWidth": props.width,
 }));
+
+function computeBackdropZIndex() {
+  if (typeof document === "undefined") return 2050;
+  let highest = 2050;
+  for (const el of document.querySelectorAll<HTMLElement>(".modalDialogOverlay, .collabModalBackdrop")) {
+    const z = Number.parseInt(window.getComputedStyle(el).zIndex, 10);
+    if (Number.isFinite(z) && z > highest) highest = z;
+  }
+  return highest;
+}
 
 function close() {
   emit("update:modelValue", false);
@@ -76,17 +88,28 @@ function onBackdropClick() {
   if (props.closeOnBackdrop) close();
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && props.modelValue) {
-    event.stopPropagation();
-    close();
+function hasOpenFloatingOverlay() {
+  if (typeof document === "undefined") return false;
+  for (const el of document.querySelectorAll<HTMLElement>(".dropdownMenuSurface, .popoverSurface, .selectPopper, .popConfirmSurface")) {
+    if (window.getComputedStyle(el).display !== "none") return true;
   }
+  return false;
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.key !== "Escape" || !props.modelValue) return;
+  // 浮层菜单/下拉优先响应 Esc，不直接关闭外层弹窗。
+  if (hasOpenFloatingOverlay()) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  close();
 }
 
 watch(
   () => props.modelValue,
   async open => {
     if (open) {
+      backdropZIndex.value = computeBackdropZIndex();
       window.addEventListener("keydown", onKeydown, true);
       await nextTick();
       panelRef.value?.focus({ preventScroll: true });
@@ -106,7 +129,7 @@ onBeforeUnmount(() => {
 .collabModalBackdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--uiZPopover, 2050);
+  z-index: 2050;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -140,13 +163,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--uiSpace12);
-  padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace12);
+  padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace16);
 }
 
 .collabModalTitleRow {
   display: flex;
   align-items: center;
-  gap: var(--uiSpace12);
+  gap: var(--uiSpace10);
   min-width: 0;
 }
 
@@ -160,6 +183,7 @@ onBeforeUnmount(() => {
 }
 
 .collabModalClose {
+  position: relative;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -171,6 +195,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--uiTextSecondary);
   cursor: pointer;
+  touch-action: manipulation;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover {
@@ -180,7 +205,20 @@ onBeforeUnmount(() => {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
   }
 }
 
@@ -188,15 +226,16 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: var(--uiSpace4) var(--uiSpace20) var(--uiSpace20);
+  padding: 0 var(--uiSpace20) var(--uiSpace20);
 }
 
 .collabModalFooter {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--uiSpace8);
-  padding: var(--uiSpace12) var(--uiSpace20) var(--uiSpace20);
+  padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace20);
 }
 
 @media (max-width: 640px) {
@@ -226,6 +265,16 @@ onBeforeUnmount(() => {
       pointer-events: none;
     }
   }
+
+  .collabModalFooter {
+    flex-direction: column-reverse;
+    align-items: stretch;
+
+    :deep(> .actionButton) {
+      width: 100%;
+      height: 40px;
+    }
+  }
 }
 
 .collabModalFade-enter-active {
@@ -237,5 +286,13 @@ onBeforeUnmount(() => {
 .collabModalFade-enter-from,
 .collabModalFade-leave-to {
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collabModalClose,
+  .collabModalFade-enter-active,
+  .collabModalFade-leave-active {
+    transition: none;
+  }
 }
 </style>

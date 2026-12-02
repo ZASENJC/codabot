@@ -55,10 +55,11 @@
         <span class="settingRowDesc">系统快速识别后交由可选多模态模型对照原图标红错漏字、标黄不合理中文表达；未配置模型时自动提醒。</span>
       </div>
       <div class="settingRowControl">
-        <label class="toggleWrap">
-          <input v-model="draft.proofreadEnabled" type="checkbox" :disabled="!canConfigure || saving" />
-          <span>{{ draft.proofreadEnabled ? "默认开启" : "默认跳过" }}</span>
-        </label>
+        <span class="settingTag">{{ draft.proofreadEnabled ? "默认开启" : "默认跳过" }}</span>
+        <toggleSwitch
+          v-model="draft.proofreadEnabled"
+          :disabled="!canConfigure || saving"
+          aria-label="默认开启基础审校" />
       </div>
     </div>
 
@@ -77,7 +78,6 @@
           :modelValue="draft.visionModelId || ''"
           class="modelSelect"
           filterable
-          clearable
           placeholder="未配置（仅系统 OCR 并提醒）"
           :disabled="!canConfigure || saving"
           ariaLabel="选择多模态审校模型"
@@ -98,10 +98,11 @@
         <span class="settingRowDesc">基于已有底本配置 3 个大模型独立审校并匿名交叉投票，自动合入一致表决版本。</span>
       </div>
       <div class="settingRowControl threePassTop">
-        <label class="toggleWrap">
-          <input v-model="draft.threePassEnabled" type="checkbox" :disabled="!canConfigure || saving" />
-          <span>{{ draft.threePassEnabled ? "默认开启" : "按需开启" }}</span>
-        </label>
+        <span class="settingTag">{{ draft.threePassEnabled ? "默认开启" : "按需开启" }}</span>
+        <toggleSwitch
+          v-model="draft.threePassEnabled"
+          :disabled="!canConfigure || saving"
+          aria-label="默认开启三大模型三审三校" />
         <selectBox
           :modelValue="draft.consensusRule"
           class="ruleSelect"
@@ -121,7 +122,6 @@
           :modelValue="seat.modelId"
           class="seatSelect"
           filterable
-          clearable
           placeholder="选择大模型"
           :disabled="!canConfigure || saving"
           :ariaLabel="`选择${seat.role}模型`"
@@ -153,14 +153,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import axios from "axios";
 import { IconAlertTriangle, IconCircleCheck } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { ensureAiModelsLoaded, modelChoices } from "@/stores/settings";
+
+const props = withDefaults(defineProps<{ visible?: boolean }>(), { visible: true });
 
 type OcrEngine = "system" | "vision";
 type OcrSeat = { seatId: string; role: string; modelId: string; customProviderId?: string };
@@ -331,6 +334,9 @@ onMounted(() => {
   ensureAiModelsLoaded();
   void refresh(true);
 });
+watch(() => props.visible, visible => {
+  if (visible && capabilities.value && !changed.value && !saving.value) void refresh(true);
+});
 onUnmounted(() => lifetime.abort());
 </script>
 
@@ -338,102 +344,55 @@ onUnmounted(() => lifetime.abort());
 .ocrPanel {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
   min-width: 0;
 
-  .settingRow {
-    display: flex;
+  .statusHint {
+    display: inline-flex;
     align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--uiSpace12);
-    padding: var(--uiSpace12) 0;
+    gap: var(--uiSpace6);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
-    .settingRowText {
-      display: flex;
-      flex-direction: column;
-      gap: var(--uiSpace4);
-      min-width: 0;
-      flex: 1;
-
-      .settingRowTitle {
-        font-size: var(--uiFontBodySm);
-        line-height: var(--uiLineBodySm);
-        font-weight: 500;
-        color: var(--uiTextPrimary);
-      }
-
-      .settingRowDesc {
-        font-size: var(--uiFontLabel);
-        color: var(--uiTextSecondary);
-        line-height: var(--uiLineLabel);
-      }
-
-      .statusHint {
-        display: inline-flex;
-        align-items: flex-start;
-        gap: var(--uiSpace6);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-
-        svg {
-          flex-shrink: 0;
-          margin-top: 2px;
-        }
-
-        &.ok {
-          color: var(--uiSuccessText);
-
-          svg {
-            color: var(--uiSuccessIcon);
-          }
-        }
-
-        &.warn {
-          color: var(--uiWarningText);
-
-          svg {
-            color: var(--uiWarningIcon);
-          }
-        }
-      }
-    }
-
-    .settingRowControl {
-      display: flex;
-      align-items: center;
-      gap: var(--uiSpace8);
+    svg {
       flex-shrink: 0;
+      margin-top: 2px;
+    }
 
-      .engineSelect {
-        width: 210px;
-      }
+    &.ok {
+      color: var(--uiSuccessText);
 
-      .langSelect,
-      .modelSelect {
-        width: 230px;
-      }
-
-      .ruleSelect {
-        width: 148px;
-      }
-
-      .toggleWrap {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--uiSpace6);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-        color: var(--uiTextSecondary);
-        cursor: pointer;
-        white-space: nowrap;
+      svg {
+        color: var(--uiSuccessIcon);
       }
     }
+
+    &.warn {
+      color: var(--uiWarningText);
+
+      svg {
+        color: var(--uiWarningIcon);
+      }
+    }
+  }
+
+  .engineSelect {
+    width: min(210px, 100%);
+  }
+
+  .langSelect,
+  .modelSelect {
+    width: min(230px, 100%);
+  }
+
+  .ruleSelect {
+    width: min(148px, 100%);
   }
 
   .seatsGrid {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace8);
+    margin-top: var(--uiSpace4);
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
@@ -441,9 +400,10 @@ onUnmounted(() => lifetime.abort());
 
     .seatRow {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: var(--uiSpace12);
+      gap: var(--uiSpace8) var(--uiSpace12);
 
       .seatRole {
         font-size: var(--uiFontLabel);
@@ -454,17 +414,29 @@ onUnmounted(() => lifetime.abort());
       }
 
       .seatSelect {
-        width: 260px;
+        width: min(260px, 100%);
       }
     }
   }
 
   .footerBar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: var(--uiSpace12);
-    padding-top: var(--uiSpace4);
+    padding-top: var(--uiSpace12);
+  }
+
+  @media (max-width: 640px) {
+    .seatsGrid .seatRow {
+      flex-direction: column;
+      align-items: stretch;
+
+      .seatSelect {
+        width: 100%;
+      }
+    }
   }
 }
 </style>

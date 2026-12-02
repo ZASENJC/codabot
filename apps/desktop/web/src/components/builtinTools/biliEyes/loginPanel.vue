@@ -1,39 +1,55 @@
 <template>
   <section class="biliLoginPanel" :aria-busy="busy || closing">
-    <p role="status" aria-live="polite">{{ statusText }}</p>
+    <p class="statusLine" role="status" aria-live="polite">{{ statusText }}</p>
     <div class="actions">
-      <el-button class="inkPrimaryButton" :disabled="disabled || busy || closing" @click="perform('startQr')">{{ status?.qrUrl ? "刷新二维码" : "扫码登录" }}</el-button>
-      <el-button :disabled="disabled || busy || closing" @click="perform(status?.loginId ? 'pollQr' : 'status')">检查状态</el-button>
-      <el-button v-if="status?.loginId" :disabled="disabled || busy || closing" @click="perform('cancelQr')">取消扫码</el-button>
-      <el-button v-if="canLogout" :disabled="disabled || busy || closing" @click="perform('logout')">退出本机登录</el-button>
+      <actionButton variant="ink" size="medium" compactTouch :disabled="disabled || busy || closing" @click="perform('startQr')">
+        {{ status?.qrUrl ? "刷新二维码" : "扫码登录" }}
+      </actionButton>
+      <actionButton variant="secondary" size="medium" compactTouch :disabled="disabled || busy || closing" @click="perform(status?.loginId ? 'pollQr' : 'status')">
+        检查状态
+      </actionButton>
+      <actionButton v-if="status?.loginId" variant="secondary" size="medium" compactTouch :disabled="disabled || busy || closing" @click="perform('cancelQr')">
+        取消扫码
+      </actionButton>
+      <actionButton v-if="canLogout" variant="danger" size="medium" compactTouch :disabled="disabled || busy || closing" @click="perform('logout')">
+        退出本机登录
+      </actionButton>
     </div>
     <div v-if="status?.qrUrl" class="qrArea">
-      <qrCode :value="status.qrUrl" :size="220" />
-      <p>使用哔哩哔哩 App 扫码，并在手机上确认。</p>
+      <div class="qrCard">
+        <qrCode :value="status.qrUrl" :size="200" />
+      </div>
+      <p class="hint">使用哔哩哔哩 App 扫码，并在手机上确认。</p>
     </div>
-    <p v-if="error" class="errorText" role="alert">{{ error }}</p>
-    <el-form labelPosition="top" :disabled="disabled || busy || closing">
-      <el-form-item label="手动 Cookie（可选；已扫码时优先使用扫码账号）">
-        <el-input :modelValue="draft.cookie" type="password" autocomplete="off" @update:modelValue="setField('cookie', $event)" />
-      </el-form-item>
-      <el-form-item label="自定义 User-Agent">
-        <el-input :modelValue="draft.userAgent" @update:modelValue="setField('userAgent', $event)" />
-      </el-form-item>
-      <el-form-item label="默认返回条数">
-        <el-input-number :modelValue="draft.defaultCount" :min="1" :max="30" @update:modelValue="setField('defaultCount', $event)" />
-      </el-form-item>
-      <el-form-item label="弹幕采样上限">
-        <el-input-number :modelValue="draft.maxDanmaku" :min="20" :max="500" @update:modelValue="setField('maxDanmaku', $event)" />
-      </el-form-item>
-    </el-form>
+    <inlineAlert v-if="error" :title="error" type="error" showIcon />
+    <form class="configForm" @submit.prevent>
+      <formField label="手动 Cookie（可选；已扫码时优先使用扫码账号）">
+        <textInput :modelValue="draft.cookie" type="password" showPassword dir="ltr" autocomplete="off" :disabled="disabled || busy || closing" @update:modelValue="setField('cookie', $event)" />
+      </formField>
+      <formField label="自定义 User-Agent">
+        <textInput :modelValue="draft.userAgent" dir="ltr" :disabled="disabled || busy || closing" @update:modelValue="setField('userAgent', $event)" />
+      </formField>
+      <div class="numberFieldGrid">
+        <formField label="默认返回条数">
+          <numberInput :modelValue="draft.defaultCount" :min="1" :max="30" :precision="0" :disabled="disabled || busy || closing" aria-label="默认返回条数" @update:modelValue="setField('defaultCount', $event)" />
+        </formField>
+        <formField label="弹幕采样上限">
+          <numberInput :modelValue="draft.maxDanmaku" :min="20" :max="500" :precision="0" :disabled="disabled || busy || closing" aria-label="弹幕采样上限" @update:modelValue="setField('maxDanmaku', $event)" />
+        </formField>
+      </div>
+    </form>
     <p class="hint">扫码成功即保存本机登录态；上方登录操作使用已保存配置。手动配置修改后点击下方保存。</p>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ElButton, ElForm, ElFormItem, ElInput, ElInputNumber } from "element-plus";
 import qrCode from "@coda/node-shared/qrCode";
+import actionButton from "@/components/ui/actionButton.vue";
+import formField from "@/components/ui/formField.vue";
+import inlineAlert from "@/components/ui/inlineAlert.vue";
+import numberInput from "@/components/ui/numberInput.vue";
+import textInput from "@/components/ui/textInput.vue";
 import type { BiliEyesConfig, BiliLoginStatus } from "./biliTypes";
 
 const props = defineProps<{ modelValue: Record<string, unknown>; disabled: boolean; callAction: (action: string, input?: Record<string, unknown>) => Promise<unknown> }>();
@@ -125,30 +141,65 @@ onBeforeUnmount(() => { void prepareClose().catch(() => {}); });
 
 <style scoped lang="scss">
 .biliLoginPanel {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--uiSpace12);
-  .actions { display: flex; flex-wrap: wrap; gap: var(--uiSpace8); }
-  .actions :deep(.el-button) { border-radius: var(--uiRadiusFull); }
-  .actions :deep(.el-button + .el-button) { margin-left: 0; }
-  .actions :deep(.inkPrimaryButton.el-button) {
-    border: 0 !important;
-    background: var(--uiInkFill) !important;
-    color: var(--uiTextOnInk) !important;
-    box-shadow: none !important;
-    &:hover:not(.is-disabled) {
-      background: var(--uiInkFillHover) !important;
-      color: var(--uiTextOnInk) !important;
-    }
-    &:active:not(.is-disabled),
-    &:focus-visible:not(.is-disabled) {
-      outline: none;
-      background: var(--uiInkFillPressed) !important;
-      color: var(--uiTextOnInk) !important;
+  min-width: 0;
+
+  .statusLine {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+    line-height: var(--uiLineBodySm);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace8);
+  }
+
+  .qrArea {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace8);
+
+    .qrCard {
+      display: inline-flex;
+      padding: var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgFixedWhite);
+      box-shadow: var(--uiSurfaceRim);
     }
   }
-  .qrArea { display: grid; justify-items: center; gap: var(--uiSpace8); }
-  .errorText { color: var(--uiDangerText); }
-  .hint { color: var(--uiTextSecondary); }
-  p { margin: 0; }
+
+  .configForm {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .numberFieldGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--uiSpace12);
+
+    :deep(.formField) {
+      margin-bottom: 0;
+    }
+
+    @media (max-width: 640px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .hint {
+    margin: 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+  }
 }
 </style>

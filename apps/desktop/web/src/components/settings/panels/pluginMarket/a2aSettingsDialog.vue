@@ -1,7 +1,7 @@
 <template>
-  <modalDialog v-model="visible" width="520px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
+  <modalDialog v-model="visible" class="workDialog" width="520px" alignCenter :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @closed="emit('closed')">
     <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
+      <span class="dialogBadge" data-tone="info"><icon-settings aria-hidden="true" /></span>
       <span :id="titleId" :class="titleClass">A2A 服务</span>
     </template>
     <form class="a2aForm" :aria-busy="loading" @submit.prevent="save">

@@ -1004,7 +1004,7 @@ onBeforeUnmount(() => {
 
         &:focus-visible {
           outline: 0;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFillStrong);
           color: var(--uiTextPrimary);
         }
       }

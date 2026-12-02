@@ -17,7 +17,7 @@
               <span>A2A 服务</span>
             </actionButton>
           </template>
-          <actionButton variant="brand" size="medium" compactTouch :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
+          <actionButton variant="ink" size="medium" compactTouch :loading="installing" aria-label="安装本地插件" @click="pluginFileInput?.click()">
             <icon-upload v-if="!installing" :size="16" aria-hidden="true" />
             <span>安装插件</span>
           </actionButton>
@@ -82,7 +82,7 @@
         <div class="settingRowControl" @click.stop @keydown.stop>
           <actionButton
             v-if="!isInstalled(plugin)"
-            variant="brand"
+            variant="secondary"
             compactTouch
             :loading="pendingPlugins.has(plugin.key)"
             :disabled="!canEditPlugin(plugin) || loading || pendingPlugins.has(plugin.key)"
@@ -116,7 +116,8 @@
     <modalDialog
       v-if="selectedPlugin"
       v-model="detailsVisible"
-      width="520px"
+      class="workDialog"
+      width="560px"
       alignCenter
       destroyOnClose
       :closeOnPressEscape="!configForm?.busy"
@@ -145,10 +146,7 @@
             <span>代码仓库</span>
           </a>
         </div>
-        <div v-if="selectedPlugin.loadError" class="detailError" role="alert">
-          <icon-alert-triangle :size="16" aria-hidden="true" />
-          <span>{{ selectedPlugin.loadError }}</span>
-        </div>
+        <inlineAlert v-if="selectedPlugin.loadError" :title="selectedPlugin.loadError" type="error" showIcon />
         <pluginConfigForm
           v-if="hasConfig(selectedPlugin)"
           ref="configForm"
@@ -165,9 +163,10 @@
         <p v-else-if="selectedPlugin.description" class="pluginDescription">{{ selectedPlugin.description }}</p>
       </div>
       <template #footer>
-        <div class="detailSecondaryActions">
+        <div class="workDialogFooterStart detailSecondaryActions">
           <actionButton
             v-if="isInstalled(selectedPlugin) && (selectedPlugin.type === 'node' || selectedPlugin.type === 'skill' || selectedPlugin.type === 'tool' || selectedPlugin.type === 'ext' || (selectedPlugin.type === 'agent' && selectedPlugin.kind === 'local'))"
+            variant="secondary"
             size="medium"
             compactTouch
             :loading="exportingPlugins.has(selectedPlugin.key)"
@@ -179,6 +178,7 @@
           </actionButton>
           <actionButton
             v-if="selectedPlugin.type === 'agent' && selectedPlugin.cardUrl"
+            variant="secondary"
             size="medium"
             compactTouch
             @click="copyCard(selectedPlugin.cardUrl)">
@@ -195,7 +195,7 @@
             @confirm="updatePlugin(selectedPlugin, 'uninstall')">
             <template #reference>
               <actionButton
-                class="dangerTextButton"
+                variant="danger"
                 size="medium"
                 compactTouch
                 :loading="pendingPlugins.has(selectedPlugin.key)"
@@ -732,7 +732,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
         &:focus-visible {
           outline: 0;
-          background: var(--uiBrandTintStrong);
+          background: var(--uiFillStrong);
           color: var(--uiTextPrimary);
         }
       }
@@ -859,29 +859,11 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     }
   }
 
-  .detailError {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusSm);
-    background: var(--uiDangerTint);
-    color: var(--uiDangerText);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-    overflow-wrap: anywhere;
-
-    > svg {
-      flex-shrink: 0;
-      margin-top: 1px;
-      color: var(--uiDangerIcon);
-    }
-  }
-
   .pluginConfigSection {
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiFillDefault);
+    background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
   }
 
   .pluginReadme {
@@ -898,7 +880,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandTintStrong);
+        background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
       }
     }
@@ -924,28 +906,13 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 }
 
 .detailSecondaryActions {
-  display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: var(--uiSpace4);
-
   &:empty {
     display: none;
   }
+}
 
-  .dangerTextButton.actionButton {
-    color: var(--uiDangerText);
-
-    &:hover:not(:disabled),
-    &:focus-visible {
-      background: var(--uiDangerTint);
-      color: var(--uiDangerText);
-    }
-
-    &:active:not(:disabled) {
-      background: var(--uiDangerTintHover);
-      color: var(--uiDangerText);
-    }
-  }
+:global(html.dark) .pluginMarket .marketToolbar .typeFilters .filterButton[aria-pressed="true"] {
+  background: var(--uiFillStrong);
+  box-shadow: var(--uiSurfaceRim);
 }
 </style>

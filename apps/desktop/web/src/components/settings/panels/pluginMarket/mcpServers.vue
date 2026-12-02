@@ -81,7 +81,8 @@
 
     <modalDialog
       v-model="editorVisible"
-      width="520px"
+      class="workDialog"
+      width="560px"
       alignCenter
       destroyOnClose
       :closeOnClickModal="false"
@@ -89,7 +90,7 @@
       :showClose="!saving"
       @close="testController?.abort()">
       <template #header="{ titleId, titleClass }">
-        <span class="dialogBadge" :data-tone="form.id ? undefined : 'brand'">
+        <span class="dialogBadge" :data-tone="form.id ? 'info' : 'brand'">
           <icon-plug-connected aria-hidden="true" />
         </span>
         <span :id="titleId" :class="titleClass">{{ form.id ? "编辑 MCP" : "添加 MCP" }}</span>
@@ -200,12 +201,12 @@
         </div>
       </div>
       <template #footer>
-        <actionButton variant="secondary" size="medium" :disabled="saving" @click="editorVisible = false">取消</actionButton>
-        <template v-if="creationMode === 'quick'">
-          <actionButton variant="secondary" size="medium" :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</actionButton>
-          <actionButton variant="ink" size="medium" :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</actionButton>
-        </template>
-        <actionButton v-else variant="ink" size="medium" :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</actionButton>
+        <div v-if="creationMode === 'quick'" class="workDialogFooterStart">
+          <actionButton variant="secondary" size="medium" compactTouch :loading="testing" :disabled="saving || (form.transport === 'stdio' && !localSupported)" @click="testConnection">{{ testing ? "连接中…" : "测试连接" }}</actionButton>
+        </div>
+        <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="editorVisible = false">取消</actionButton>
+        <actionButton v-if="creationMode === 'quick'" variant="ink" size="medium" compactTouch :loading="saving" :disabled="testing || (form.transport === 'stdio' && !localSupported)" @click="saveServer">保存</actionButton>
+        <actionButton v-else variant="ink" size="medium" compactTouch :loading="saving" :disabled="!importForm?.ready" @click="importForm?.importServers()">导入</actionButton>
       </template>
     </modalDialog>
   </div>

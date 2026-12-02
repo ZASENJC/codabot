@@ -7,14 +7,19 @@
     @update:modelValue="emit('update:modelValue', $event)">
     <div class="settingsSplit">
       <aside class="settingsNav" aria-label="空间设置分类">
-        <div class="navHeader">空间设置</div>
+        <div class="navHeaderRow">
+          <div class="navHeader">空间设置</div>
+          <button type="button" class="closeBtn mobileOnly" aria-label="关闭设置" @click="emit('update:modelValue', false)">
+            <icon-x :size="16" aria-hidden="true" />
+          </button>
+        </div>
         <nav class="navItems">
           <button
             v-for="item in navItems"
             :key="item.id"
             type="button"
             class="navBtn"
-            :class="{ active: activePane === item.id }"
+            :aria-pressed="activePane === item.id"
             @click="activePane = item.id">
             <component :is="item.icon" :size="16" aria-hidden="true" />
             <span>{{ item.label }}</span>
@@ -151,11 +156,18 @@
                     class="textInput"
                     placeholder="Token 用途备注（如：prod-ci-runbook-bot）"
                     required />
-                  <div class="scopeGrid">
-                    <label v-for="scope in allAgentScopes" :key="scope" class="scopeCheck">
-                      <input v-model="tokenForm.scopes" type="checkbox" :value="scope" />
+                  <div class="scopeGrid" role="group" aria-label="Token 权限范围">
+                    <button
+                      v-for="scope in allAgentScopes"
+                      :key="scope"
+                      type="button"
+                      role="checkbox"
+                      class="scopeCheck"
+                      :aria-checked="tokenForm.scopes.includes(scope)"
+                      @click="toggleAgentScope(scope)">
+                      <icon-check v-if="tokenForm.scopes.includes(scope)" :size="13" aria-hidden="true" />
                       <code>{{ scope }}</code>
-                    </label>
+                    </button>
                   </div>
                   <div class="formEnd">
                     <actionButton
@@ -287,9 +299,17 @@
               <h3>导入归档包还原至当前空间</h3>
               <p class="subMeta">选择本地 .codaWorkspace.zip 归档包还原或导入空间快照。</p>
               <div class="inlineForm">
-                <input type="file" accept=".zip,application/zip" @change="onArchiveFileChange" />
+                <input ref="archiveInputRef" type="file" accept=".zip,application/zip" hidden @change="onArchiveFileChange" />
                 <actionButton
                   variant="secondary"
+                  size="medium"
+                  :disabled="importingZip || readOnly"
+                  @click="archiveInputRef?.click()">
+                  <span>{{ archiveFile ? "重新选择文件" : "选择 .zip 归档包" }}</span>
+                </actionButton>
+                <span v-if="archiveFile" class="archiveFileName" :title="archiveFile.name">{{ archiveFile.name }}</span>
+                <actionButton
+                  variant="ink"
                   size="medium"
                   :loading="importingZip"
                   :disabled="!archiveFile || readOnly"
@@ -320,6 +340,7 @@ import { computed, reactive, ref, watch, type Component } from "vue";
 import { workspaceAgentScopes, type WorkspaceAgentScope } from "@coda/contracts/workspace";
 import {
   IconArchive,
+  IconCheck,
   IconChevronDown,
   IconCopy,
   IconDeviceDesktop,
@@ -436,6 +457,13 @@ const exportingZip = ref(false);
 const importingZip = ref(false);
 const syncingCache = ref(false);
 const archiveFile = ref<File | null>(null);
+const archiveInputRef = ref<HTMLInputElement | null>(null);
+
+function toggleAgentScope(scope: WorkspaceAgentScope) {
+  const index = tokenForm.scopes.indexOf(scope);
+  if (index >= 0) tokenForm.scopes.splice(index, 1);
+  else tokenForm.scopes.push(scope);
+}
 
 const mcpSnippet = computed(() => {
   const origin = (props.workspace.workerOrigin || "https://your-workspace.workers.dev").replace(/\/+$/, "");
@@ -643,6 +671,7 @@ async function handleImportArchive() {
       zipBase64,
     });
     archiveFile.value = null;
+    if (archiveInputRef.value) archiveInputRef.value.value = "";
     toast.success("归档包已导入并刷新空间数据");
     emit("imported");
   } catch (err) {
@@ -686,23 +715,40 @@ function formatTime(ts: number): string {
 .settingsNav {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
-  padding: var(--uiSpace16) var(--uiSpace10, 10px);
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace16) var(--uiSpace8);
   border-right: 1px solid var(--uiBorderSubtle);
   background: var(--uiFillSubtle);
 }
 
+.navHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--uiSpace12) var(--uiSpace8);
+}
+
 .navHeader {
-  padding: 0 var(--uiSpace10, 10px);
-  color: var(--uiTextTertiary);
-  font-size: var(--uiFontLabel);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontTitle);
   font-weight: 600;
+  line-height: var(--uiLineTitle);
+  letter-spacing: -0.012em;
+}
+
+.mobileOnly {
+  display: none;
 }
 
 .navItems {
   display: flex;
   flex-direction: column;
   gap: var(--uiSpace2);
+
+  &:has(.navBtn:hover) .navBtn:focus-visible:not(:hover):not([aria-pressed="true"]) {
+    background: transparent;
+    color: var(--uiTextSecondary);
+  }
 }
 
 .navBtn {
@@ -719,13 +765,14 @@ function formatTime(ts: number): string {
   font-size: var(--uiFontBodySm);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-  &:hover:not(.active) {
+  &:hover:not([aria-pressed="true"]) {
     background: var(--uiFillSubtle);
     color: var(--uiTextPrimary);
   }
 
-  &.active {
+  &[aria-pressed="true"] {
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
     font-weight: 600;
@@ -750,7 +797,7 @@ function formatTime(ts: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace12);
+  padding: var(--uiSpace16) var(--uiSpace24);
 }
 
 .paneTitle {
@@ -763,8 +810,10 @@ function formatTime(ts: number): string {
 }
 
 .closeBtn {
+  position: relative;
   display: grid;
   place-items: center;
+  flex-shrink: 0;
   width: 28px;
   height: 28px;
   padding: 0;
@@ -773,6 +822,8 @@ function formatTime(ts: number): string {
   background: transparent;
   color: var(--uiTextSecondary);
   cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover {
     background: var(--uiFillDefault);
@@ -781,8 +832,20 @@ function formatTime(ts: number): string {
 
   &:focus-visible {
     outline: none;
-    background: var(--uiBrandTintStrong);
+    background: var(--uiFillStrong);
     color: var(--uiTextPrimary);
+  }
+
+  @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
   }
 }
 
@@ -790,7 +853,7 @@ function formatTime(ts: number): string {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--uiSpace4) var(--uiSpace20) var(--uiSpace20);
+  padding: 0 var(--uiSpace24) var(--uiSpace24);
 }
 
 .paneStack {
@@ -936,10 +999,22 @@ function formatTime(ts: number): string {
   font-size: var(--uiFontLabel);
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover:not(:disabled) { background: var(--uiFillStrong); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+  &:focus-visible { outline: none; background: var(--uiFillStrong); }
   &:disabled { opacity: 0.4; cursor: not-allowed; }
+}
+
+.archiveFileName {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  color: var(--uiTextSecondary);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tokenForm {
@@ -958,14 +1033,38 @@ function formatTime(ts: number): string {
 .scopeCheck {
   display: inline-flex;
   align-items: center;
-  gap: var(--uiSpace6);
+  gap: var(--uiSpace4);
+  min-height: 28px;
   padding: var(--uiSpace4) var(--uiSpace10);
+  border: 0;
   border-radius: var(--uiRadiusFull);
   background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font: inherit;
   font-size: var(--uiFontCaption);
   cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-  input { accent-color: var(--uiBrand); }
+  &:hover {
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &[aria-checked="true"] {
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+    font-weight: 500;
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiFillStrong);
+    color: var(--uiTextPrimary);
+  }
+
+  &[aria-checked="true"]:focus-visible {
+    background: var(--uiBrandTintStrong);
+  }
 }
 
 .formEnd {
@@ -1051,20 +1150,50 @@ function formatTime(ts: number): string {
   .monoPath { font-family: var(--uiFontMono); font-size: var(--uiFontCaption); overflow-wrap: anywhere; text-align: right; }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 640px) {
   .settingsSplit {
-    grid-template-columns: 1fr;
-    height: auto;
+    display: flex;
+    flex-direction: column;
+    height: min(86dvh, 720px);
   }
 
   .settingsNav {
+    flex-shrink: 0;
+    gap: 0;
+    padding: 0;
     border-right: 0;
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: transparent;
+  }
+
+  .navHeaderRow {
+    padding: var(--uiSpace4) var(--uiSpace16) var(--uiSpace4);
+  }
+
+  .mobileOnly {
+    display: grid;
   }
 
   .navItems {
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    gap: var(--uiSpace4);
+    padding: var(--uiSpace8) var(--uiSpace16);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+
+    .navBtn {
+      flex: 0 0 auto;
+      height: 40px;
+      white-space: nowrap;
+    }
+  }
+
+  .paneHeader {
+    display: none;
+  }
+
+  .paneScroll {
+    padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace24);
   }
 }
 </style>

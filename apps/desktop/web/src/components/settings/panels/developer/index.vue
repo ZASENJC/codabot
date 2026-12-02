@@ -105,7 +105,7 @@
             <div class="settingRowDesc">允许覆盖同版本或降级</div>
           </div>
           <div class="settingRowControl">
-            <checkBox v-model="forceInstall" :disabled="!!installing">强制安装（允许覆盖同版本或降级）</checkBox>
+            <toggleSwitch v-model="forceInstall" :disabled="!!installing" aria-label="强制安装（允许覆盖同版本或降级）" />
           </div>
         </div>
 
@@ -169,7 +169,7 @@
             <icon-edit :size="16" aria-hidden="true" />
             <span>修改</span>
           </actionButton>
-          <popConfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" @confirm="writeStorage(entry, null)">
+          <popConfirm title="确定删除这条缓存？" confirmButtonText="删除" cancelButtonText="取消" confirmButtonType="danger" @confirm="writeStorage(entry, null)">
             <template #reference>
               <actionButton variant="danger" size="medium" compactTouch :disabled="storageBusy" :aria-label="`删除 ${entry.key}`">
                 <icon-trash :size="16" aria-hidden="true" />
@@ -207,10 +207,11 @@ import { installPluginFile } from "../../installPluginFile";
 import axios from "axios";
 import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, IconRefresh, IconEdit, IconTrash } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
-import checkBox from "@/components/ui/checkBox.vue";
 import popConfirm from "@/components/ui/popConfirm.vue";
 import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
+import textInput from "@/components/ui/textInput.vue";
+import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import { toast } from "@/components/ui/toast";
 
 const developerStore = useDeveloperStore();
