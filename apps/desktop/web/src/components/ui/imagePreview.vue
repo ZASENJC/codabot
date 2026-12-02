@@ -229,10 +229,19 @@ defineExpose({ openPreview, closePreview });
 
   &.isPreviewable {
     cursor: zoom-in;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    .previewImage {
+      transition: filter var(--uiDurationFast) var(--uiEaseStandard);
+    }
 
     &:focus-visible {
       outline: none;
-      box-shadow: inset 0 0 0 2px var(--uiBrand);
+      background: var(--uiBrandTintStrong);
+
+      .previewImage {
+        filter: brightness(0.92);
+      }
     }
   }
 
@@ -251,6 +260,13 @@ defineExpose({ openPreview, closePreview });
     background: var(--uiFillDefault);
     color: var(--uiTextTertiary);
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    &.isPreviewable,
+    &.isPreviewable .previewImage {
+      transition: none;
+    }
+  }
 }
 
 .imageLightbox {
@@ -260,7 +276,14 @@ defineExpose({ openPreview, closePreview });
   align-items: center;
   justify-content: center;
   padding: var(--uiSpace24);
-  background: var(--uiScrim);
+  background: var(--uiScrimStrong);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+
+  @media (prefers-reduced-transparency: reduce) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 
   .lightboxClose,
   .lightboxNav {

@@ -130,7 +130,7 @@
       :projectDirectory="workspaceStore.project?.directory ?? ''"
       @exit="harnessOpen = false" />
     <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="!harnessOpen" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
-    <!-- 与首页一致的用户/设置入口：自身定位在模式开关正上方；设置由本页自己的 settings 实例承载。 -->
+    <!-- 与首页一致的用户/设置入口：自身固定锚定在视口左下角；设置由本页自己的 settings 实例承载。 -->
     <userMenu externalSettings @openSettings="openSettingsPanel" />
     <settings v-if="appMode === 'work'" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
     <el-dialog v-model="contactVisible" :title="contactInfo.title" width="300px" alignCenter appendToBody>
@@ -529,7 +529,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
   .harnessOverlay {
     position: absolute;
     inset: 0;
-    z-index: 30;
+    z-index: var(--uiZFloatingPanel);
   }
 
   .workspaceTools {
@@ -542,7 +542,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 
     // Harness 覆盖层只保留顶栏，并位于覆盖层之上。
     &.harnessActive {
-      z-index: 40;
+      z-index: var(--uiZSticky);
       width: 100%;
     }
 
@@ -604,8 +604,8 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       background: var(--uiMaterialGlass);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
       backdrop-filter: blur(16px) saturate(140%);
-      box-shadow: var(--uiShadowFloat);
-      font-size: 13px;
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+      font-size: var(--uiFontBodySm);
 
       :deep(.el-segmented__item) {
         height: 32px;
@@ -643,7 +643,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
         background: var(--uiMaterialGlass);
         -webkit-backdrop-filter: blur(16px) saturate(140%);
         backdrop-filter: blur(16px) saturate(140%);
-        box-shadow: var(--uiShadowFloat);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
         transition: none;
 
         .toolMenuContent {
@@ -670,14 +670,21 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
             }
 
             &.addNodeButton {
-              color: var(--uiBgCanvas);
-              background: var(--uiTextPrimary);
+              color: var(--uiTextOnInk);
+              background: var(--uiInkFill);
               border: 0;
 
               &:hover:not(:disabled) {
-                opacity: 0.85;
-                background: var(--uiTextPrimary);
+                background: var(--uiInkFillHover);
+                color: var(--uiTextOnInk);
               }
+
+              &:active:not(:disabled),
+              &:focus-visible:not(:disabled) {
+                background: var(--uiInkFillPressed);
+                color: var(--uiTextOnInk);
+              }
+
               &.is-disabled { opacity: 0.4; }
             }
           }
@@ -715,24 +722,26 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       border: 0;
       border-radius: var(--uiRadiusFull);
       background: var(--uiBrandFill);
-      box-shadow: var(--uiShadowFloat);
-      color: #ffffff;
+      box-shadow: var(--uiBrandRim), var(--uiShadowFloat);
+      color: var(--uiTextOnBrand);
       pointer-events: auto;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover {
         background: var(--uiBrandFillHover);
-        color: #ffffff;
+        color: var(--uiTextOnBrand);
       }
 
       &:active {
         background: var(--uiBrandFillPressed);
+        color: var(--uiTextOnBrand);
         transform: scale(0.96);
       }
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBrandFillHover);
+        background: var(--uiBrandFillPressed);
+        color: var(--uiTextOnBrand);
       }
     }
   }
@@ -741,7 +750,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 .helpMenu {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--uiSpace2);
 
   .helpAction {
     justify-content: flex-start;
@@ -758,7 +767,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
   .contactTip {
     margin: 0;
     color: var(--uiTextSecondary);
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     line-height: 1.7;
   }
 }

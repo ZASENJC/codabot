@@ -18,8 +18,9 @@
           <actionButton variant="secondary" size="compact" @click="onCancel">
             {{ cancelButtonText }}
           </actionButton>
-          <actionButton :variant="confirmButtonType === 'danger' ? 'danger' : 'primary'" size="compact" @click="onConfirm">
-            {{ confirmButtonText }}
+          <actionButton :variant="resolvedConfirmVariant" size="compact" @click="onConfirm">
+            <icon-alert-triangle v-if="resolvedConfirmVariant === 'danger'" :size="14" aria-hidden="true" />
+            <span>{{ confirmButtonText }}</span>
           </actionButton>
         </div>
       </div>
@@ -29,6 +30,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
+import { IconAlertTriangle } from "@tabler/icons-vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import {
   acquireOverlayZIndex,
@@ -45,6 +47,8 @@ const props = withDefaults(
     confirmButtonText?: string;
     cancelButtonText?: string;
     confirmButtonType?: "primary" | "danger";
+    tone?: "default" | "danger";
+    confirmVariant?: "ink" | "brand" | "danger";
     placement?: FloatingPlacement;
     disabled?: boolean;
   }>(),
@@ -53,10 +57,18 @@ const props = withDefaults(
     confirmButtonText: "确定",
     cancelButtonText: "取消",
     confirmButtonType: "primary",
+    tone: "default",
+    confirmVariant: undefined,
     placement: "top",
     disabled: false,
   },
 );
+
+const resolvedConfirmVariant = computed<"ink" | "brand" | "danger">(() => {
+  if (props.confirmVariant) return props.confirmVariant;
+  if (props.tone === "danger" || props.confirmButtonType === "danger") return "danger";
+  return "ink";
+});
 
 const emit = defineEmits<{
   confirm: [];
@@ -197,8 +209,8 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace16);
   border: none;
   border-radius: var(--uiRadiusLg);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowMenu);
+  background: var(--uiGlassMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -227,14 +239,26 @@ onBeforeUnmount(() => {
 }
 
 .popConfirmFade-leave-active {
-  transition:
-    opacity var(--uiDurationFast) var(--uiEaseExit),
-    transform var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
 }
 
-.popConfirmFade-enter-from,
+.popConfirmFade-enter-from {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
 .popConfirmFade-leave-to {
   opacity: 0;
-  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popConfirmFade-enter-active,
+  .popConfirmFade-leave-active {
+    transition: none;
+  }
+
+  .popConfirmFade-enter-from {
+    transform: none;
+  }
 }
 </style>

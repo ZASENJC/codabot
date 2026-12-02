@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="uploading || transcribing"
     :topVisible="node.selected"
     topWidth="max-content"
     :downloadUrl="previewUrl"
@@ -148,7 +149,7 @@ function showError(error: unknown, fallback: string) {
   .audioPreview {
     display: block;
     width: 100%;
-    border-radius: var(--el-border-radius-base);
+    border-radius: var(--uiRadiusSm);
   }
 
   .fileInput {
@@ -160,10 +161,11 @@ function showError(error: unknown, fallback: string) {
     height: 100%;
     min-height: calc(144px * var(--nodeCardScale, 1));
     padding: 0;
-    color: var(--el-text-color-placeholder);
+    border-radius: var(--uiRadiusSm);
+    color: var(--uiTextTertiary);
 
     &:hover {
-      color: var(--el-color-primary);
+      color: var(--uiBrandText);
     }
   }
 }

@@ -246,7 +246,7 @@ async function createProject(name?: string) {
 
   .homeStage {
     position: absolute;
-    inset: calc(var(--uiSpace64) + var(--windowInsetTop)) clamp(12px, 3vw, 40px) var(--uiSpace64);
+    inset: calc(var(--uiSpace64) + var(--windowInsetTop)) max(clamp(12px, 3vw, 40px), var(--modeSwitchRailOffset, 0px)) var(--uiSpace64);
     z-index: 1;
     display: grid;
     place-items: center;
@@ -267,7 +267,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiGlassRim, 0 0 0 0 transparent), var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 

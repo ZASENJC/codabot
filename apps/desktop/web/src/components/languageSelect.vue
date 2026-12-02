@@ -68,31 +68,33 @@ function navigateLanguages(event: KeyboardEvent) {
 .languageFlag {
   display: block;
   flex-shrink: 0;
+  box-sizing: border-box;
   width: 24px;
   height: 18px;
   overflow: hidden;
+  border: 1px solid var(--uiBorderSubtle);
   border-radius: 4px;
-  background: #fff;
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 7%);
+  background: var(--uiBgSurface);
 }
 
 .languagePanel {
   display: grid;
-  gap: 8px;
+  gap: var(--uiSpace8);
   min-width: 0;
   container-type: inline-size;
 
   .systemCard,
   .languageCard {
     min-width: 0;
-    border: 1px solid var(--uiBorderSubtle);
-    border-radius: 10px;
+    border: 0;
+    border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     color: var(--uiTextPrimary);
     font: inherit;
     text-align: start;
     cursor: pointer;
-    transition: border-color 0.18s, background-color 0.18s, box-shadow 0.18s;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
 
     .selectionMark {
       display: grid;
@@ -101,53 +103,57 @@ function navigateLanguages(event: KeyboardEvent) {
       width: 16px;
       height: 16px;
       border: 1px solid var(--uiBorderDefault);
-      border-radius: 50%;
+      border-radius: var(--uiRadiusFull);
       background: var(--uiBgElevated);
       color: var(--uiTextOnBrand);
     }
-    &:hover { border-color: color-mix(in srgb, var(--uiBrandText) 50%, var(--uiBorderDefault)); background: var(--uiFillSubtle); }
+    &:hover {
+      background: color-mix(in oklch, var(--uiBrandTint) 40%, var(--uiBgElevated));
+    }
     &[aria-checked="true"] {
-      border-color: var(--uiBrandText);
       background: var(--uiBrandTint);
-      box-shadow: inset 0 0 0 1px var(--uiBrandTintStrong);
+      color: var(--uiBrandText);
       .selectionMark { border-color: var(--uiBrandFill); background: var(--uiBrandFill); }
     }
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+    }
   }
   .systemCard {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--uiSpace10);
     width: 100%;
-    padding: 8px 10px;
+    padding: var(--uiSpace8) var(--uiSpace10);
 
-    .systemIcon { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: 8px; background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
+    .systemIcon { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: var(--uiRadiusSm); background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
     .systemText {
       display: flex;
       flex: 1;
       flex-direction: column;
-      gap: 2px;
+      gap: var(--uiSpace2);
       min-width: 0;
       overflow-wrap: anywhere;
-      strong { font-size: 13px; font-weight: 500; line-height: 1.45; }
-      small { color: var(--uiTextSecondary); font-size: 12px; line-height: 1.4; }
+      strong { font-size: var(--uiFontBodySm); font-weight: 500; line-height: var(--uiLineBodySm); }
+      small { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: var(--uiLineLabel); }
     }
   }
   .languageGrid {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
+    gap: var(--uiSpace8);
 
     .languageCard {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 6px;
+      gap: var(--uiSpace6);
       min-height: 60px;
-      padding: 8px;
+      padding: var(--uiSpace8);
 
-      .cardTop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .languageName { font-size: 13px; line-height: 1.45; font-weight: 500; text-align: start; overflow-wrap: anywhere; }
+      .cardTop { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace8); }
+      .languageName { font-size: var(--uiFontBodySm); line-height: var(--uiLineBodySm); font-weight: 500; text-align: start; overflow-wrap: anywhere; }
     }
   }
   @container (max-width: 460px) {

@@ -458,12 +458,12 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
 .musicComposer {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--uiSpace12);
   max-height: 62vh;
   overflow-x: hidden;
   overflow-y: auto;
-  color: var(--uiTextPrimary, var(--el-text-color-primary));
-  font-size: 12px;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontLabel);
   line-height: 1.5;
 
   button,
@@ -476,35 +476,36 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
   button {
     cursor: pointer;
     border: 0;
-    transition: background-color 140ms ease, color 140ms ease;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:focus-visible {
-      outline: 2px solid var(--uiBrandFill, var(--el-color-primary));
-      outline-offset: 1px;
+      outline: none;
+      background: var(--uiBrandTintStrong);
+      color: var(--uiTextPrimary);
     }
 
     &:disabled {
       cursor: not-allowed;
-      opacity: 0.45;
+      opacity: 0.4;
     }
   }
 
   .tierBadge {
-    padding: 1px 7px;
-    border-radius: 6px;
-    background: var(--uiBrandTint, var(--el-color-primary-light-9));
-    color: var(--uiBrandText, var(--el-color-primary));
-    font-size: 11px;
+    padding: 1px var(--uiSpace8);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+    font-size: var(--uiFontCaption);
     font-weight: 500;
-    line-height: 16px;
+    line-height: var(--uiLineCaption);
     white-space: nowrap;
   }
 
   .fieldLabel,
   .rowLabel {
-    color: var(--uiTextSecondary, var(--el-text-color-secondary));
-    font-size: 12px;
-    line-height: 16px;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
     font-weight: 500;
     white-space: nowrap;
   }
@@ -512,28 +513,28 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
   .segmentedControl {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
-    padding: 3px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillDefault, var(--el-fill-color));
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
 
     button {
-      padding: 5px 11px;
-      border-radius: 6px;
-      color: var(--uiTextSecondary, var(--el-text-color-regular));
+      padding: 5px 12px;
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
       background: transparent;
       white-space: nowrap;
       font-weight: 500;
 
       &:hover:not(:disabled) {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
+        color: var(--uiTextPrimary);
       }
 
       &.selected,
       &[aria-pressed="true"] {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
-        background: var(--uiBgElevated, var(--el-bg-color));
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        color: var(--uiTextPrimary);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
@@ -542,25 +543,25 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
     min-width: 0;
 
     button {
       padding: 5px 12px;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: var(--uiTextSecondary, var(--el-text-color-regular));
-      background: var(--uiFillDefault, var(--el-fill-color));
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
+      background: var(--uiFillDefault);
       white-space: nowrap;
       font-weight: 500;
 
       &:hover:not(:disabled) {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
-        background: var(--uiFillStrong, var(--el-fill-color-dark));
+        color: var(--uiTextPrimary);
+        background: var(--uiFillStrong);
       }
 
       &[aria-pressed="true"] {
-        color: var(--uiBrandText, var(--el-color-primary));
-        background: var(--uiBrandTint, var(--el-color-primary-light-9));
+        color: var(--uiBrandText);
+        background: var(--uiBrandTint);
       }
     }
   }
@@ -568,51 +569,49 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
   .topControls {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter));
+    gap: var(--uiSpace10);
 
     .categoryBar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px 12px;
+      gap: var(--uiSpace8) var(--uiSpace12);
     }
 
     .opRow {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: var(--uiSpace10);
     }
 
     .opGuide {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px 10px;
-      border-radius: var(--uiRadiusSm, 8px);
-      background: var(--uiFillSubtle, var(--el-fill-color-light));
+      gap: var(--uiSpace6);
+      padding: var(--uiSpace8) var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
 
       .opDescription {
         margin: 0;
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
-        font-size: 12px;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontLabel);
         line-height: 1.5;
       }
 
       .opSpecList {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: var(--uiSpace6);
       }
 
       .opSpecChip {
-        padding: 2px 7px;
-        border-radius: 6px;
-        background: var(--uiBgElevated, var(--el-bg-color));
-        color: var(--uiTextSecondary, var(--el-text-color-secondary));
-        font-size: 11px;
-        line-height: 16px;
+        padding: 2px var(--uiSpace8);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiBgElevated);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
         font-variant-numeric: tabular-nums;
       }
     }
@@ -622,7 +621,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
-    gap: 10px 14px;
+    gap: var(--uiSpace10) 14px;
 
     .modelField {
       flex: 1 1 200px;
@@ -637,45 +636,45 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     .modeInline {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--uiSpace6);
     }
   }
 
   .toggleChip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace6);
     height: 30px;
-    padding: 0 11px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillDefault, var(--el-fill-color));
-    color: var(--uiTextSecondary, var(--el-text-color-regular));
+    padding: 0 12px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+    color: var(--uiTextSecondary);
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
     user-select: none;
-    transition: background-color 140ms ease, color 140ms ease;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
     input {
       width: 13px;
       height: 13px;
       margin: 0;
-      accent-color: var(--uiBrandFill, var(--el-color-primary));
+      accent-color: var(--uiBrand);
       cursor: inherit;
     }
 
     &:hover:not(.disabled) {
-      color: var(--uiTextPrimary, var(--el-text-color-primary));
-      background: var(--uiFillStrong, var(--el-fill-color-dark));
+      color: var(--uiTextPrimary);
+      background: var(--uiFillStrong);
     }
 
     &.checked {
-      color: var(--uiBrandText, var(--el-color-primary));
-      background: var(--uiBrandTint, var(--el-color-primary-light-9));
+      color: var(--uiBrandText);
+      background: var(--uiBrandTint);
     }
 
     &.disabled {
-      opacity: 0.45;
+      opacity: 0.4;
       cursor: not-allowed;
     }
   }
@@ -684,15 +683,14 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: var(--uiSpace8);
   }
 
   .flatBlock {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-top: 10px;
-    border-top: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter));
+    gap: var(--uiSpace8);
+    padding-top: var(--uiSpace4);
 
     .blockHeader {
       display: flex;
@@ -704,7 +702,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
   .workGrid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 12px;
+    gap: var(--uiSpace10) var(--uiSpace12);
 
     .fullSpan {
       grid-column: 1 / -1;
@@ -714,7 +712,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
   .field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--uiSpace6);
     width: 100%;
     min-width: 0;
     box-sizing: border-box;
@@ -724,7 +722,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: var(--uiSpace6);
     }
 
     > input,
@@ -733,22 +731,27 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       box-sizing: border-box;
       width: 100%;
       min-width: 0;
-      padding: 7px 10px;
+      padding: 7px 12px;
       border: 0;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: var(--uiTextPrimary, var(--el-text-color-primary));
-      background: var(--uiFillDefault, var(--el-fill-color));
-      transition: background-color 140ms ease;
+      border-radius: var(--uiRadiusControl);
+      color: var(--uiTextPrimary);
+      background: var(--uiFillDefault);
+      caret-color: var(--uiBrand);
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
       &::placeholder {
-        color: var(--uiTextTertiary, var(--el-text-color-placeholder));
+        color: var(--uiTextTertiary);
       }
 
-      &:hover:not(:disabled),
+      &:hover:not(:disabled) {
+        background: var(--uiFillStrong);
+      }
+
       &:focus,
       &:focus-visible {
         outline: none;
-        background: var(--uiFillStrong, var(--el-fill-color-dark));
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
 
@@ -758,6 +761,7 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     }
 
     > textarea {
+      border-radius: var(--uiRadiusMd);
       resize: vertical;
       line-height: 1.55;
     }
@@ -781,55 +785,60 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
   .lyricTags {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--uiSpace4);
 
     button {
-      padding: 3px 8px;
-      border-radius: 6px;
-      color: var(--uiTextSecondary, var(--el-text-color-regular));
-      background: var(--uiFillDefault, var(--el-fill-color));
-      font-size: 11px;
+      padding: 3px 10px;
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
+      background: var(--uiFillDefault);
+      font-size: var(--uiFontCaption);
 
       &:hover:not(:disabled) {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
-        background: var(--uiFillStrong, var(--el-fill-color-dark));
+        color: var(--uiTextPrimary);
+        background: var(--uiFillStrong);
       }
     }
   }
 
   .advanced {
-    padding-top: 8px;
-    border-top: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter));
+    padding-top: var(--uiSpace4);
 
     summary {
       cursor: pointer;
-      color: var(--uiTextSecondary, var(--el-text-color-regular));
+      color: var(--uiTextSecondary);
       font-weight: 500;
       user-select: none;
 
       &:hover {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        outline: none;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiBrandTintStrong);
       }
     }
 
     .advancedGrid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-      gap: 10px;
-      margin-top: 10px;
+      gap: var(--uiSpace10);
+      margin-top: var(--uiSpace10);
     }
   }
 
   .notice {
     margin: 0;
-    color: var(--uiTextSecondary, var(--el-text-color-secondary));
+    color: var(--uiTextSecondary);
     line-height: 1.5;
 
     &.errorNotice {
       padding: 6px 10px;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: var(--uiDangerText, var(--el-color-danger));
-      background: var(--uiDangerTint, var(--el-color-danger-light-9));
+      border-radius: var(--uiRadiusSm);
+      color: var(--uiDangerText);
+      background: var(--uiDangerTint);
     }
   }
 
@@ -837,13 +846,12 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding-top: 10px;
-    border-top: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter));
+    gap: var(--uiSpace12);
+    padding-top: var(--uiSpace4);
 
     .priceHint {
       margin: 0;
-      color: var(--uiTextSecondary, var(--el-text-color-secondary));
+      color: var(--uiTextSecondary);
       font-variant-numeric: tabular-nums;
     }
 
@@ -851,19 +859,21 @@ watch(() => [draft.value.modelId, selected.value?.music] as const, ([, capabilit
       flex-shrink: 0;
       height: 32px;
       padding: 0 18px;
-      border-radius: var(--uiRadiusSm, 8px);
-      color: #ffffff;
-      background: var(--uiBrandFill, var(--el-color-primary));
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextOnBrand);
+      background: var(--uiBrandFill);
+      box-shadow: var(--uiBrandRim);
       font-weight: 500;
 
-      &:hover:not(:disabled),
-      &:focus-visible:not(:disabled) {
-        outline: none;
-        background: var(--uiBrandFillHover, var(--el-color-primary-light-3));
+      &:hover:not(:disabled) {
+        background: var(--uiBrandFillHover);
       }
 
-      &:active:not(:disabled) {
-        background: var(--uiBrandFillPressed, var(--el-color-primary-dark-2));
+      &:active:not(:disabled),
+      &:focus-visible:not(:disabled) {
+        outline: none;
+        color: var(--uiTextOnBrand);
+        background: var(--uiBrandFillPressed);
       }
     }
   }

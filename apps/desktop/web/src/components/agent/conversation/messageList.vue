@@ -20,6 +20,13 @@
             <actionButton compactTouch @click="emit('retryIntro')">重试</actionButton>
           </p>
         </section>
+        <section v-else-if="scope.surface === 'harness'" class="harnessWelcome" aria-label="开始编程对话">
+          <span class="harnessWelcomeIcon" aria-hidden="true">
+            <icon-terminal-2 :size="24" />
+          </span>
+          <h3>Coda Harness</h3>
+          <p>直接在当前项目目录中阅读代码、编辑文件并运行终端命令。输入需求开始，或使用 @ 引用上下文、/ 调用技能。</p>
+        </section>
         <section v-else class="welcomeMessage" aria-label="开始新对话">
           <div class="welcomeHeader">
             <div>
@@ -54,7 +61,8 @@
             <div class="chatEntry" :class="item.relay ? 'relay' : item.role" @vue:updated="measureMessage($event.el?.parentElement ?? null)" @animationend.self="settle">
               <div class="chatDetail">
                 <div v-if="item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" class="streamingIndicator" role="status" aria-label="正在思考">
-                  <span class="dot" /><span class="dot" /><span class="dot" />
+                  <span class="pulseDot" aria-hidden="true" />
+                  <span class="thinkingLabel">正在思考…</span>
                 </div>
                 <div class="messageContent">
                   <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.kind === "group" ? `在群聊「${item.report.name}」里被叫到` : `${item.report.name} 上报` }}</div>
@@ -95,8 +103,69 @@
                             :key="noticePart.id"
                             v-model:collapsed="noticePart.collapsed"
                             :tool="noticePart.tool"
+                            :durationMs="noticePart.durationMs"
                             :directory="directory"
                             @copy="emit('copy', $event)" />
+                        </div>
+                      </div>
+                      <div v-else-if="block.kind === 'harnessTimeline'" class="harnessTimeline" :data-status="block.summary.status">
+                        <button
+                          type="button"
+                          class="harnessTimelineToggle"
+                          :aria-expanded="isTimelineExpanded(block.key)"
+                          @click="toggleTimeline(block.key, $event)">
+                          <span class="timelineLeading">
+                            <span v-if="block.summary.status === 'running'" class="timelinePulseDot" aria-hidden="true" />
+                            <icon-alert-circle v-else-if="block.summary.status === 'error'" class="timelineStatusIcon error" :size="15" aria-hidden="true" />
+                            <icon-circle-check v-else class="timelineStatusIcon done" :size="15" aria-hidden="true" />
+                            <span class="timelineTitle" :class="{ shimmer: block.summary.status === 'running' }">
+                              {{ block.summary.status === 'running' ? `正在执行 ${block.steps.length} 个步骤…` : `执行了 ${block.steps.length} 个步骤` }}
+                            </span>
+                            <span v-if="!isTimelineExpanded(block.key) && block.summary.latestLabel" class="timelineLatest">
+                              {{ block.summary.latestLabel }}
+                            </span>
+                          </span>
+                          <span class="timelineStats">
+                            <span v-if="block.summary.hasDiff" class="timelineDiffStats">
+                              <span v-if="block.summary.added > 0" class="diffAdded">+{{ block.summary.added }}</span>
+                              <span v-if="block.summary.removed > 0" class="diffRemoved">-{{ block.summary.removed }}</span>
+                            </span>
+                            <span v-if="block.summary.durationLabel" class="timelineDuration">{{ block.summary.durationLabel }}</span>
+                            <component :is="isTimelineExpanded(block.key) ? IconChevronUp : IconChevronDown" class="timelineChevron" :size="14" aria-hidden="true" />
+                          </span>
+                        </button>
+                        <div v-if="isTimelineExpanded(block.key)" class="harnessTimelineSteps">
+                          <div v-for="step in block.steps" :key="step.part.id" class="harnessTimelineStep" :data-status="step.part.tool.status">
+                            <button
+                              type="button"
+                              class="timelineStepToggle"
+                              :aria-expanded="!(step.part.collapsed ?? true)"
+                              @click="toggleTimelineStep(step.part, $event)">
+                              <component :is="timelineStepIcon(step.part.tool.name)" class="stepIcon" :size="14" aria-hidden="true" />
+                              <span class="stepName">{{ step.part.tool.name || "工具调用" }}</span>
+                              <span v-if="step.target" class="stepTarget" :title="step.target">{{ step.target }}</span>
+                              <span class="stepMeta">
+                                <span v-if="step.diffCounts" class="timelineDiffStats">
+                                  <span v-if="step.diffCounts.added > 0" class="diffAdded">+{{ step.diffCounts.added }}</span>
+                                  <span v-if="step.diffCounts.removed > 0" class="diffRemoved">-{{ step.diffCounts.removed }}</span>
+                                </span>
+                                <span v-if="step.durationLabel" class="timelineDuration">{{ step.durationLabel }}</span>
+                                <span v-if="step.part.tool.status !== 'success'" class="stepStatus" :data-status="step.part.tool.status">
+                                  {{ step.part.tool.status === 'running' ? '执行中' : step.part.tool.status === 'error' ? '失败' : '已中断' }}
+                                </span>
+                                <component :is="(step.part.collapsed ?? true) ? IconChevronRight : IconChevronDown" class="stepChevron" :size="13" aria-hidden="true" />
+                              </span>
+                            </button>
+                            <div v-if="!(step.part.collapsed ?? true)" class="timelineStepBody">
+                              <toolMessage
+                                v-model:collapsed="step.part.collapsed"
+                                :tool="step.part.tool"
+                                :durationMs="step.part.durationMs"
+                                :directory="directory"
+                                inTimeline
+                                @copy="emit('copy', $event)" />
+                            </div>
+                          </div>
                         </div>
                       </div>
                       <template v-else>
@@ -117,7 +186,7 @@
                             <messageMarkdown :content="block.part.content" :streaming="!!item.streaming" :directory="directory" />
                           </div>
                         </div>
-                        <toolMessage v-else-if="block.part.type === 'tool'" v-model:collapsed="block.part.collapsed" :tool="block.part.tool" :todoPlan="block.todoPlan" :messageStreaming="block.messageStreaming" :directory="directory" @copy="emit('copy', $event)" />
+                        <toolMessage v-else-if="block.part.type === 'tool'" v-model:collapsed="block.part.collapsed" :tool="block.part.tool" :durationMs="block.part.durationMs" :todoPlan="block.todoPlan" :messageStreaming="block.messageStreaming" :directory="directory" @copy="emit('copy', $event)" />
                         <messageMarkdown v-else-if="block.part.type === 'text'" :content="block.part.content" :streaming="!!item.streaming" :directory="directory" :generatedImage="singleGeneratedImage(item, block.part.id)" />
                       </template>
                     </template>
@@ -173,7 +242,7 @@ const motionLimitMs = 3000;
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
-import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
+import { IconAlertCircle, IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconCircleCheck, IconClock, IconCopy, IconFileDiff, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTerminal2, IconTool, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
 import { isBrowserTool } from "@coda/tool-browser/client";
 import { ensureElementPlus } from "@/lib/elementPlus";
@@ -194,6 +263,7 @@ import { narrowScreen, touchInput } from "@/lib/viewport";
 import { findBot, findBotByRef, formatBotTime } from "@/components/bot/botState";
 import { toolActionFromArgs, toolLabel } from "@/components/bot/botToolLabels";
 import { useMessageMotion } from "./messageMotion";
+import { extractDiffCounts, formatDurationMs, formatToolStepTarget, isDiffTool, isTerminalTool } from "../harnessToolMeta";
 
 const browserPanel = defineAsyncComponent(async () => {
   await ensureElementPlus();
@@ -280,12 +350,28 @@ function singleGeneratedImage(message: AgentMessage, partId: string): string | u
 }
 
 type ToolPart = Extract<AgentMessagePart, { type: "tool" }>;
+type HarnessTimelineStep = {
+  part: ToolPart;
+  target: string;
+  diffCounts?: { added: number; removed: number };
+  durationLabel: string;
+};
+type HarnessTimelineSummary = {
+  status: "running" | "error" | "done";
+  durationLabel: string;
+  added: number;
+  removed: number;
+  hasDiff: boolean;
+  latestLabel: string;
+};
 type VisibleMessageBlock =
   | { kind: "single"; key: string; part: AgentMessagePart; todoPlan?: TodoPlanPayload; messageStreaming?: boolean }
-  | { kind: "noticeGroup"; key: string; parts: ToolPart[] };
+  | { kind: "noticeGroup"; key: string; parts: ToolPart[] }
+  | { kind: "harnessTimeline"; key: string; steps: HarnessTimelineStep[]; summary: HarnessTimelineSummary };
 
 const centeredNoticeCollapseLimit = 3;
 const expandedNoticeGroups = reactive(new Set<string>());
+const expandedTimelines = reactive(new Set<string>());
 
 onMounted(() => {
   if (scope.kind !== "bot" || isMobile) return;
@@ -382,10 +468,18 @@ function isPureCenteredNoticeMessage(message: AgentMessage): boolean {
   return noticeCount > 0;
 }
 
+function isHarnessTimelinePart(part: ToolPart): boolean {
+  if (scope.kind === "bot" || scope.surface !== "harness") return false;
+  if (part.tool.question && !part.tool.question.answered) return false;
+  if (isBrowserTool(part.tool)) return false;
+  return true;
+}
+
 function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
   const parts = message.parts ?? [];
   const blocks: VisibleMessageBlock[] = [];
   let noticeBuffer: ToolPart[] = [];
+  let timelineBuffer: ToolPart[] = [];
   const todoState = extractMessageTodoPlan(message);
   const messageStreaming = Boolean(message.streaming && !message.cancelled && !message.error);
 
@@ -405,10 +499,33 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     noticeBuffer = [];
   };
 
+  const flushTimeline = () => {
+    if (!timelineBuffer.length) return;
+    if (timelineBuffer.length >= 2) {
+      const steps: HarnessTimelineStep[] = timelineBuffer.map(part => ({
+        part,
+        target: formatToolStepTarget(part.tool),
+        diffCounts: extractDiffCounts(part.tool),
+        durationLabel: formatDurationMs(part.durationMs),
+      }));
+      blocks.push({
+        kind: "harnessTimeline",
+        key: `${message.id}:timeline:${timelineBuffer[0]!.id}`,
+        steps,
+        summary: buildTimelineSummary(steps),
+      });
+    } else {
+      const only = timelineBuffer[0]!;
+      blocks.push({ kind: "single", key: only.id, part: only });
+    }
+    timelineBuffer = [];
+  };
+
   for (const part of parts) {
     if (part.type === "thinking") {
       if (part.content && scope.kind !== "bot") {
         flushNotices();
+        flushTimeline();
         blocks.push({ kind: "single", key: part.id, part });
       }
       continue;
@@ -416,6 +533,7 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
     if (part.type === "text") {
       if (part.content && shownText(message, part.id)) {
         flushNotices();
+        flushTimeline();
         blocks.push({ kind: "single", key: part.id, part });
       }
       continue;
@@ -426,20 +544,91 @@ function buildVisibleBlocks(message: AgentMessage): VisibleMessageBlock[] {
       if (todoState && part.tool.name === botTools.plan && readToolTodoPlan(part.tool)) {
         if (part.id === todoState.anchorPartId) {
           flushNotices();
+          flushTimeline();
           blocks.push({ kind: "single", key: part.id, part, todoPlan: todoState.plan, messageStreaming });
         }
         continue;
       }
       if (isCenteredNoticePart(part, todoState?.anchorPartId)) {
+        flushTimeline();
         noticeBuffer.push(part);
+      } else if (isHarnessTimelinePart(part)) {
+        flushNotices();
+        timelineBuffer.push(part);
       } else {
         flushNotices();
+        flushTimeline();
         blocks.push({ kind: "single", key: part.id, part });
       }
     }
   }
   flushNotices();
+  flushTimeline();
   return blocks;
+}
+
+function isTimelineExpanded(key: string): boolean {
+  return expandedTimelines.has(key);
+}
+
+function toggleTimeline(key: string, event: MouseEvent) {
+  if (expandedTimelines.has(key)) expandedTimelines.delete(key);
+  else expandedTimelines.add(key);
+  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
+  void nextTick(() => {
+    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
+  });
+}
+
+function toggleTimelineStep(part: ToolPart, event: MouseEvent) {
+  part.collapsed = !(part.collapsed ?? true);
+  const rowEl = (event.currentTarget as HTMLElement | null)?.closest<HTMLDivElement>(".messageRow");
+  void nextTick(() => {
+    if (rowEl) messageVirtualizer.value.measureElement(rowEl);
+  });
+}
+
+function timelineStepIcon(name: string) {
+  if (isDiffTool(name)) return IconFileDiff;
+  if (isTerminalTool(name)) return IconTerminal2;
+  return IconTool;
+}
+
+function buildTimelineSummary(steps: readonly HarnessTimelineStep[]): HarnessTimelineSummary {
+  let status: "running" | "error" | "done" = "done";
+  let totalDuration = 0;
+  let hasDuration = false;
+  let added = 0;
+  let removed = 0;
+  let hasDiff = false;
+
+  for (const step of steps) {
+    if (step.part.tool.status === "running") status = "running";
+    else if (status !== "running" && (step.part.tool.status === "error" || step.part.tool.status === "interrupted")) status = "error";
+    if (step.part.durationMs !== undefined) {
+      totalDuration += step.part.durationMs;
+      hasDuration = true;
+    }
+    if (step.diffCounts) {
+      added += step.diffCounts.added;
+      removed += step.diffCounts.removed;
+      hasDiff = true;
+    }
+  }
+
+  const latest = steps.findLast(item => item.part.tool.status === "running") ?? steps.at(-1);
+  const latestLabel = latest
+    ? (latest.target ? `${latest.part.tool.name || "工具"} · ${latest.target}` : latest.part.tool.name || "")
+    : "";
+
+  return {
+    status,
+    durationLabel: hasDuration ? formatDurationMs(totalDuration) : "",
+    added,
+    removed,
+    hasDiff,
+    latestLabel,
+  };
 }
 
 function isNoticeGroupExpanded(key: string): boolean {
@@ -826,7 +1015,7 @@ const welcomeSuggestions = [
       // 浮在消息列表之上，fillDefault 叠在不透明的 bgElevated 上，避免滚过操作栏或气泡时透底叠印。
       background: linear-gradient(var(--uiFillDefault), var(--uiFillDefault)), var(--uiBgElevated);
       color: var(--uiTextPrimary);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
       &:hover:not(:disabled),
       &:active:not(:disabled) {
@@ -835,7 +1024,7 @@ const welcomeSuggestions = [
 
       &:focus,
       &:focus-visible {
-        box-shadow: var(--uiShadowFloat);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       }
 
       &:focus-visible:not(:disabled) {
@@ -844,13 +1033,54 @@ const welcomeSuggestions = [
     }
 
     // “回到最新消息”弹出与收起；写在视口下提高优先级，盖过按钮自带的过渡。
-    .scrollBottomPop-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
+    .scrollBottomPop-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy); }
     .scrollBottomPop-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit), transform var(--uiDurationFast) var(--uiEaseExit); }
     .scrollBottomPop-enter-from, .scrollBottomPop-leave-to { opacity: 0; transform: translateY(10px) scale(0.7); }
 
     // 定位条在列内时右缘让位；挂到窗口右缘后，窗口够宽（两侧留白不少于 40px）就不再让位。
     &.hasLocator .messageRow { padding-right: 28px; }
     @media (min-width: 900px) { &.hasLocator.locatorAside .messageRow { padding-right: 12px; } }
+
+    .harnessWelcome {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: var(--uiSpace12);
+      width: min(100%, 480px);
+      margin: var(--uiSpace48) auto var(--uiSpace24);
+      padding: var(--uiSpace24) var(--uiSpace16);
+      text-align: center;
+      color: var(--uiTextPrimary);
+
+      .harnessWelcomeIcon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 48px;
+        height: 48px;
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillDefault);
+        box-shadow: var(--uiSurfaceRim);
+        color: var(--uiTextPrimary);
+      }
+
+      h3 {
+        margin: 0;
+        font-family: var(--uiFontDisplayFamily);
+        font-size: var(--uiFontTitle);
+        font-weight: 600;
+        line-height: var(--uiLineTitle);
+        letter-spacing: -0.012em;
+      }
+
+      p {
+        margin: 0;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+      }
+    }
 
     .welcomeMessage {
       display: flex;
@@ -949,7 +1179,7 @@ const welcomeSuggestions = [
       // 开场依次弹入：招呼、卡片、每条推荐错开出现（流式生成时推荐逐条补上，也逐条入场）。
       .introGreeting, .introCard {
         transform-origin: left top;
-        animation: messageRise var(--uiDurationSpring) var(--uiEaseSpring) both;
+        animation: messageRise var(--uiDurationSpringGentle) var(--uiSpringGentle) both;
       }
       .introCard { animation-delay: 90ms; }
       .introStatus { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
@@ -957,7 +1187,7 @@ const welcomeSuggestions = [
       .introGreeting {
         margin: 0;
         padding: 10px 16px;
-        border-radius: var(--uiRadiusLg);
+        border-radius: var(--uiRadiusMd);
         background: var(--uiFillSubtle);
         color: var(--uiTextPrimary);
         font-size: var(--uiFontBody);
@@ -971,8 +1201,9 @@ const welcomeSuggestions = [
         width: min(100%, 560px);
         box-sizing: border-box;
         padding: var(--uiSpace16);
-        border-radius: var(--uiRadiusLg);
+        border-radius: var(--uiRadiusMd);
         background: var(--uiFillSubtle);
+        box-shadow: var(--uiSurfaceRim);
 
         .introQuestion {
           margin: 0 0 var(--uiSpace8);
@@ -995,7 +1226,7 @@ const welcomeSuggestions = [
           font-size: var(--uiFontBody);
           text-align: left;
           cursor: pointer;
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpring) var(--uiEaseSpring);
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
           animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(160ms + var(--optionIndex, 0) * 45ms) both;
 
           &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillDefault); }
@@ -1056,7 +1287,7 @@ const welcomeSuggestions = [
 
       // 动画放在行内部：行自身的 transform 是虚拟列表的定位。这些类只在 bot 对话里出现；时长取 token，减弱动效时归零。
       &.enteringMessage {
-        .chatEntry { animation: messageRise var(--uiDurationSpring) var(--uiEaseSpring) both; }
+        .chatEntry { animation: messageRise var(--uiDurationSpringGentle) var(--uiSpringGentle) both; }
         .messageTime { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) both; }
         .messageActions { animation: messageFade var(--uiDurationSlow) var(--uiEaseOutExpo) 160ms both; }
       }
@@ -1067,7 +1298,7 @@ const welcomeSuggestions = [
       // 回复进行中，每段内容（工具行、正文、卡片）出现时各自弹入；流式正文气泡持续增长，只做轻量淡入上移避免缩放抖动。
       &.streamingMessage .messageContent > * {
         transform-origin: left top;
-        animation: partRise var(--uiDurationSpring) var(--uiEaseSpring) both;
+        animation: partRise var(--uiDurationSpringGentle) var(--uiSpringGentle) both;
       }
 
       &.streamingMessage .messageContent > .messageMarkdown {
@@ -1076,7 +1307,7 @@ const welcomeSuggestions = [
 
       // 工具行：状态变化时图标重新挂载并弹一下，失败时整行轻轻一晃。只在回复进行中，历史消息重新挂载时不播放。
       &.streamingMessage .botToolLine {
-        .lineIcon { animation: iconPop var(--uiDurationSpring) var(--uiEaseSpring) both; }
+        .lineIcon { animation: iconPop var(--uiDurationSpringSnappy) var(--uiSpringSnappy) both; }
         &[data-status="error"] .lineToggle { animation: lineShake 420ms var(--uiEaseOutExpo); }
       }
 
@@ -1148,17 +1379,46 @@ const welcomeSuggestions = [
     .streamingIndicator {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      height: 20px;
+      gap: var(--uiSpace8);
+      height: 24px;
 
-      .dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
-        background: var(--uiTextSecondary);
-        animation: streamingPulse 1.2s ease-in-out infinite;
-        &:nth-child(2) { animation-delay: 0.2s; }
-        &:nth-child(3) { animation-delay: 0.4s; }
+      .pulseDot {
+        position: relative;
+        flex-shrink: 0;
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+        animation: aiPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+        &::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          border-radius: inherit;
+          background: color-mix(in oklch, var(--uiBrand) 34%, transparent);
+          animation: aiPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+        }
+      }
+
+      .thinkingLabel {
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        font-weight: 500;
+        color: var(--uiTextSecondary);
+        background: linear-gradient(
+          90deg,
+          var(--uiTextSecondary) 0%,
+          var(--uiTextSecondary) 36%,
+          var(--uiTextPrimary) 50%,
+          var(--uiTextSecondary) 64%,
+          var(--uiTextSecondary) 100%
+        );
+        background-size: 220% 100%;
+        -webkit-background-clip: text;
+        background-clip: text;
+        -webkit-text-fill-color: transparent;
+        animation: aiThinkingShimmer var(--uiDurationShimmer) linear infinite;
       }
     }
 
@@ -1264,15 +1524,16 @@ const welcomeSuggestions = [
         .memberAvatar {
           display: inline-flex;
           flex-shrink: 0;
-          padding: 0;
+          padding: 2px;
+          margin: -2px;
           border: none;
           border-radius: var(--uiRadiusFull);
-          background: none;
+          background: transparent;
           cursor: pointer;
-          transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
           &:hover { transform: scale(1.08); }
-          &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); transform: scale(1.08); }
         }
 
         .memberBody {
@@ -1315,7 +1576,7 @@ const welcomeSuggestions = [
           font-size: var(--uiFontLabel);
           line-height: var(--uiLineLabel);
           cursor: pointer;
-          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpring) var(--uiEaseSpring);
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
           &:hover,
           &:focus-visible {
@@ -1366,6 +1627,254 @@ const welcomeSuggestions = [
           animation: messageFade var(--uiDurationBase) var(--uiEaseOutExpo) both;
         }
       }
+
+      .harnessTimeline {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace8);
+        min-width: 0;
+
+        .harnessTimelineToggle {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: var(--uiSpace12);
+          width: 100%;
+          min-height: 32px;
+          padding: var(--uiSpace6) var(--uiSpace12);
+          border: none;
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font: inherit;
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+          text-align: left;
+          cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover {
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiBrandTintStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          .timelineLeading {
+            display: flex;
+            flex: 1;
+            align-items: center;
+            gap: var(--uiSpace8);
+            min-width: 0;
+          }
+
+          .timelinePulseDot {
+            position: relative;
+            flex-shrink: 0;
+            width: 6px;
+            height: 6px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBrand);
+            animation: aiPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+            &::after {
+              content: "";
+              position: absolute;
+              inset: 0;
+              border-radius: inherit;
+              background: color-mix(in oklch, var(--uiBrand) 34%, transparent);
+              animation: aiPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+            }
+          }
+
+          .timelineStatusIcon {
+            flex-shrink: 0;
+
+            &.done { color: var(--uiSuccessIcon); }
+            &.error { color: var(--uiDangerIcon); }
+          }
+
+          .timelineTitle {
+            flex-shrink: 0;
+            font-weight: 500;
+            color: var(--uiTextPrimary);
+            font-variant-numeric: tabular-nums;
+
+            &.shimmer {
+              background: linear-gradient(
+                90deg,
+                var(--uiTextSecondary) 0%,
+                var(--uiTextSecondary) 36%,
+                var(--uiTextPrimary) 50%,
+                var(--uiTextSecondary) 64%,
+                var(--uiTextSecondary) 100%
+              );
+              background-size: 220% 100%;
+              -webkit-background-clip: text;
+              background-clip: text;
+              -webkit-text-fill-color: transparent;
+              animation: aiThinkingShimmer var(--uiDurationShimmer) linear infinite;
+            }
+          }
+
+          .timelineLatest {
+            min-width: 0;
+            overflow: hidden;
+            color: var(--uiTextTertiary);
+            font-family: var(--uiFontMono);
+            font-size: var(--uiFontCaption);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .timelineStats {
+            display: flex;
+            flex-shrink: 0;
+            align-items: center;
+            gap: var(--uiSpace8);
+          }
+
+          .timelineChevron {
+            flex-shrink: 0;
+            color: var(--uiTextTertiary);
+          }
+        }
+
+        .timelineDiffStats {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace4);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+
+          .diffAdded { color: var(--uiDiffAddText); }
+          .diffRemoved { color: var(--uiDiffDelText); }
+        }
+
+        .timelineDuration {
+          flex-shrink: 0;
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
+          font-variant-numeric: tabular-nums;
+        }
+
+        .harnessTimelineSteps {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace6);
+          margin-left: var(--uiSpace10);
+          padding-left: var(--uiSpace12);
+          border-left: 1.5px solid var(--uiBorderDefault);
+          animation: messageFade var(--uiDurationBase) var(--uiEaseOutExpo) both;
+        }
+
+        .harnessTimelineStep {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace6);
+          min-width: 0;
+
+          .timelineStepToggle {
+            display: flex;
+            align-items: center;
+            gap: var(--uiSpace6);
+            width: 100%;
+            min-height: 28px;
+            padding: var(--uiSpace4) var(--uiSpace8);
+            border: none;
+            border-radius: var(--uiRadiusSm);
+            background: transparent;
+            color: var(--uiTextSecondary);
+            font: inherit;
+            font-size: var(--uiFontLabel);
+            line-height: var(--uiLineLabel);
+            text-align: left;
+            cursor: pointer;
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+            &:hover {
+              background: var(--uiFillSubtle);
+              color: var(--uiTextPrimary);
+            }
+
+            &:focus-visible {
+              outline: none;
+              background: var(--uiBrandTintStrong);
+              color: var(--uiTextPrimary);
+            }
+
+            .stepIcon {
+              flex-shrink: 0;
+              color: var(--uiTextSecondary);
+            }
+
+            .stepName {
+              flex-shrink: 0;
+              font-weight: 500;
+              color: var(--uiTextPrimary);
+            }
+
+            .stepTarget {
+              flex: 1;
+              min-width: 0;
+              overflow: hidden;
+              color: var(--uiTextTertiary);
+              font-family: var(--uiFontMono);
+              font-size: var(--uiFontCaption);
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+
+            .stepMeta {
+              display: flex;
+              flex-shrink: 0;
+              align-items: center;
+              gap: var(--uiSpace8);
+              margin-left: auto;
+            }
+
+            .stepStatus {
+              font-size: var(--uiFontCaption);
+              color: var(--uiTextTertiary);
+
+              &[data-status="error"],
+              &[data-status="interrupted"] {
+                color: var(--uiDangerText);
+              }
+            }
+
+            .stepChevron {
+              flex-shrink: 0;
+              color: var(--uiTextTertiary);
+            }
+          }
+
+          .timelineStepBody {
+            min-width: 0;
+            padding-left: var(--uiSpace4);
+          }
+        }
+      }
+    }
+  }
+
+  &.harnessSurface {
+    .messageViewport {
+      .messageRow > .chatEntry,
+      .messageRow > .messageActions,
+      .messageRow > .browserPreview,
+      .messageRow > .messageTime {
+        width: min(100%, 880px);
+        margin-inline: auto;
+      }
     }
   }
 }
@@ -1398,12 +1907,50 @@ const welcomeSuggestions = [
   70% { transform: translateX(-2px); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .agentConversation .messageRow.streamingMessage .botToolLine[data-status="error"] .lineToggle { animation: none; }
+@keyframes aiPulseCore {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.16); opacity: 1; }
 }
 
-@keyframes streamingPulse {
-  0%, 80%, 100% { opacity: 0.3; }
-  40% { opacity: 1; }
+@keyframes aiPulseHalo {
+  0% { transform: scale(1); opacity: 0.55; }
+  70%, 100% { transform: scale(2.5); opacity: 0; }
+}
+
+@keyframes aiThinkingShimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agentConversation {
+    .messageRow.streamingMessage .botToolLine[data-status="error"] .lineToggle { animation: none; }
+
+    .streamingIndicator {
+      .pulseDot,
+      .pulseDot::after { animation: none; }
+      .pulseDot::after { opacity: 0; }
+
+      .thinkingLabel {
+        animation: none;
+        background: none;
+        -webkit-text-fill-color: currentColor;
+        color: var(--uiTextSecondary);
+      }
+    }
+
+    .harnessTimeline .harnessTimelineToggle {
+      .timelinePulseDot,
+      .timelinePulseDot::after { animation: none; }
+      .timelinePulseDot::after { opacity: 0; }
+
+      .timelineTitle.shimmer {
+        animation: none;
+        background: none;
+        -webkit-text-fill-color: currentColor;
+        color: var(--uiTextPrimary);
+      }
+    }
+  }
 }
 </style>

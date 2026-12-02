@@ -421,26 +421,27 @@ async function process() {
 
 <style scoped lang="scss">
 .videoActionPanel {
-  .clipPreview { display: block; width: 100%; height: min(30vh, 300px); background: #0c0e13; border-radius: 12px; object-fit: contain; }
+  .clipPreview { display: block; width: 100%; height: min(30vh, 300px); background: var(--uiOnNodeSolid); border-radius: var(--uiRadiusMd); object-fit: contain; }
   .clipTimeline {
-    margin-top: 20px;
-    padding: 16px 18px 12px;
-    border: 1px solid var(--el-border-color-lighter);
-    border-radius: 12px;
-    background: var(--el-fill-color-light);
+    margin-top: var(--uiSpace20);
+    padding: var(--uiSpace16) 18px var(--uiSpace12);
+    border: 0;
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     &.unavailable { opacity: 0.55; }
     .timelineHeader {
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 18px;
-      color: var(--el-text-color-regular);
-      font-size: 12px;
-      .sourceDuration { color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
+      gap: var(--uiSpace8);
+      margin-bottom: var(--uiSpace16);
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontLabel);
+      .sourceDuration { color: var(--uiTextSecondary); font-variant-numeric: tabular-nums; }
     }
     .timelineBody {
-      margin: 0 16px;
+      margin: 0 var(--uiSpace16);
       .frameTrack {
         position: relative;
         height: 64px;
@@ -451,28 +452,28 @@ async function process() {
           display: flex;
           height: 100%;
           overflow: hidden;
-          border-radius: 5px;
-          background: var(--el-fill-color-darker);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillStrong);
           .frameCell {
             flex: 1;
             min-width: 0;
-            border-right: 1px solid rgba(255, 255, 255, 0.12);
-            background: linear-gradient(135deg, transparent, rgba(0, 0, 0, 0.12));
+            border-right: 1px solid color-mix(in oklch, var(--uiBgFixedWhite) 12%, transparent);
+            background: linear-gradient(135deg, transparent, color-mix(in oklch, var(--uiOnNodeSolid) 12%, transparent));
             img { display: block; width: 100%; height: 100%; object-fit: cover; }
           }
         }
-        .discardedArea { position: absolute; top: 0; bottom: 0; background: rgba(9, 12, 20, 0.7); pointer-events: none; }
-        .selectedArea { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-block: 3px solid var(--el-color-primary); background: color-mix(in srgb, var(--el-color-primary) 8%, transparent); pointer-events: none; }
+        .discardedArea { position: absolute; top: 0; bottom: 0; background: var(--uiScrimStrong); pointer-events: none; }
+        .selectedArea { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-block: 3px solid var(--uiBrand); background: color-mix(in oklch, var(--uiBrand) 8%, transparent); pointer-events: none; }
         .playhead {
           position: absolute;
           z-index: 2;
           top: -5px;
           bottom: -5px;
           width: 2px;
-          background: #fff;
-          box-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
+          background: var(--uiBgFixedWhite);
+          box-shadow: 0 0 3px var(--uiScrimStrong);
           pointer-events: none;
-          &::before { position: absolute; top: 0; left: -3px; width: 8px; height: 7px; border-radius: 2px; background: #fff; content: ""; }
+          &::before { position: absolute; top: 0; left: -3px; width: 8px; height: 7px; border-radius: 2px; background: var(--uiBgFixedWhite); content: ""; }
         }
         .trimHandle {
           position: absolute;
@@ -484,63 +485,66 @@ async function process() {
           height: 100%;
           padding: 0;
           border: 0;
-          background: var(--el-color-primary);
-          color: #fff;
+          background: var(--uiBrand);
+          color: var(--uiTextOnBrand);
           cursor: ew-resize;
           touch-action: none;
-          &.startHandle { transform: translateX(-100%); border-radius: 6px 0 0 6px; }
-          &.endHandle { border-radius: 0 6px 6px 0; }
-          &:hover, &.dragging { filter: brightness(1.15); box-shadow: 0 0 0 3px var(--el-color-primary-light-7); }
-          &:focus-visible { outline: 2px solid var(--el-text-color-primary); outline-offset: 3px; }
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+          &.startHandle { transform: translateX(-100%); border-radius: var(--uiRadiusSm) 0 0 var(--uiRadiusSm); }
+          &.endHandle { border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0; }
+          &:hover, &.dragging { background: var(--uiBrandFillHover); }
+          &:focus-visible { outline: none; background: var(--uiBrandFillPressed); }
           &:disabled { cursor: not-allowed; }
-          span { width: 3px; height: 22px; border-radius: 2px; background: currentColor; opacity: 0.85; }
+          span { width: 3px; height: 22px; border-radius: var(--uiRadiusFull); background: currentColor; opacity: 0.85; }
         }
       }
-      .timeRuler { display: flex; justify-content: space-between; gap: 4px; margin-top: 12px; color: var(--el-text-color-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+      .timeRuler { display: flex; justify-content: space-between; gap: var(--uiSpace4); margin-top: var(--uiSpace12); color: var(--uiTextSecondary); font-size: var(--uiFontCaption); font-variant-numeric: tabular-nums; }
     }
   }
   .clipTimes {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 12px 24px;
-    margin-top: 16px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
+    gap: var(--uiSpace12) var(--uiSpace24);
+    margin-top: var(--uiSpace16);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
     label {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
       white-space: nowrap;
       .timeInput {
         box-sizing: border-box;
         width: 96px;
         height: 32px;
         padding: 0 10px;
-        border: 1px solid var(--el-border-color);
-        border-radius: var(--el-border-radius-base);
-        background: var(--el-bg-color);
-        color: var(--el-text-color-primary);
+        border: 0;
+        border-radius: var(--uiRadiusControl);
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+        caret-color: var(--uiBrand);
         font: inherit;
         font-variant-numeric: tabular-nums;
         text-align: center;
-        &:hover { border-color: var(--el-border-color-hover); }
-        &:focus { border-color: var(--el-color-primary); outline: 1px solid var(--el-color-primary); }
-        &:disabled { color: var(--el-text-color-placeholder); cursor: not-allowed; }
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+        &:hover:not(:disabled) { background: var(--uiFillStrong); }
+        &:focus { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+        &:disabled { color: var(--uiTextDisabled); cursor: not-allowed; }
       }
     }
     .selectionDuration { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
   }
-  .actionHint { margin: 16px 0; color: var(--el-text-color-secondary); font-size: 13px; }
+  .actionHint { margin: var(--uiSpace16) 0; color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
   .processingStatus {
     display: grid;
-    gap: 10px;
-    margin: 16px 0 0;
-    span { color: var(--el-text-color-secondary); font-size: 13px; }
+    gap: var(--uiSpace10);
+    margin: var(--uiSpace16) 0 0;
+    span { color: var(--uiTextSecondary); font-size: var(--uiFontBodySm); }
   }
   @media (max-width: 560px) {
     .clipTimeline {
-      padding-inline: 8px;
+      padding-inline: var(--uiSpace8);
       .timelineBody .timeRuler span:nth-child(even) { visibility: hidden; }
     }
   }

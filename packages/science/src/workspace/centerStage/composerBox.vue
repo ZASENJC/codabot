@@ -107,6 +107,7 @@
           :class="{ active: idx === mentionHighlightIndex }"
           role="option"
           :aria-selected="idx === mentionHighlightIndex"
+          @mouseenter="mentionHighlightIndex = idx"
           @mousedown.prevent="applyMentionCandidate(seat.roleName)">
           <span class="mentionRole">@{{ seat.roleName }}</span>
           <span class="mentionModel">{{ displayModelId(seat.modelId) }}</span>
@@ -141,7 +142,7 @@
           </actionButton>
 
           <actionButton
-            variant="primary"
+            :variant="submitVariant"
             size="medium"
             compactTouch
             :disabled="!canSend"
@@ -291,6 +292,10 @@ const canSend = computed(() => {
   return roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
 });
 
+const submitVariant = computed<"ink" | "brand">(() =>
+  !props.streaming && !detectedTargetSeat.value && mode.value === "roundtable" ? "brand" : "ink",
+);
+
 function detectInlineTargetSeat(text: string) {
   const match = /^[@＠](\S+)/.exec(text.trimStart());
   if (!match) return undefined;
@@ -430,9 +435,12 @@ defineExpose({
   flex-direction: column;
   gap: var(--uiSpace8);
   flex-shrink: 0;
-  padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace12);
-  border-top: 1px solid var(--uiBorderDefault);
+  padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace16);
   background: var(--uiBgCanvas);
+
+  @media (max-width: 640px) {
+    padding-bottom: calc(var(--uiSpace16) + env(safe-area-inset-bottom));
+  }
 
   .modeAndThinkingBar {
     display: flex;
@@ -457,11 +465,16 @@ defineExpose({
         font-size: var(--uiFontLabel);
         font-weight: 500;
         cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
 
+        &:hover:not(:disabled) { color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &:disabled { opacity: 0.4; cursor: not-allowed; }
         &[aria-selected="true"] {
           background: var(--uiBgElevated);
-          box-shadow: var(--uiShadowFloat);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
           color: var(--uiTextPrimary);
         }
       }
@@ -511,17 +524,31 @@ defineExpose({
     flex-wrap: wrap;
     align-items: center;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace6) var(--uiSpace12);
+    padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiInfoTint);
-    color: var(--uiInfoText);
+    background: var(--uiBgNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
     .pulseDot {
-      width: 7px;
-      height: 7px;
+      position: relative;
+      flex-shrink: 0;
+      width: 6px;
+      height: 6px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiInfoIcon);
+      background: var(--uiBrand);
+      animation: composerPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+      &::after {
+        position: absolute;
+        inset: -4px;
+        border-radius: var(--uiRadiusFull);
+        background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
+        animation: composerPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+        content: "";
+      }
     }
 
     .steerBannerText {
@@ -538,12 +565,13 @@ defineExpose({
         padding: 0 var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBgElevated);
+        background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
         font-size: var(--uiFontCaption);
         font-weight: 600;
         cursor: pointer;
         &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
       }
     }
   }
@@ -571,7 +599,7 @@ defineExpose({
 
     &:focus-within {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .mentionAutocomplete {
@@ -586,25 +614,26 @@ defineExpose({
       max-width: 320px;
       padding: var(--uiSpace6);
       border-radius: var(--uiRadiusLg);
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowMenu);
+      background: var(--uiGlassMenu);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
 
       .mentionCandidate {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: var(--uiSpace8);
-        height: 32px;
-        padding: 0 var(--uiSpace8);
+        height: 34px;
+        padding: 0 var(--uiMenuItemPaddingX);
         border: 0;
         border-radius: var(--uiRadiusMd);
         background: transparent;
         color: var(--uiTextPrimary);
         font-size: var(--uiFontBodySm);
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &.active,
-        &:hover { background: var(--uiFillDefault); }
+        &.active { background: var(--uiFillDefault); }
+        &:focus-visible { outline: none; background: var(--uiFillDefault); }
 
         .mentionRole { font-weight: 600; color: var(--uiBrandText); }
         .mentionModel { color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
@@ -652,6 +681,23 @@ defineExpose({
         gap: var(--uiSpace8);
       }
     }
+  }
+}
+
+@keyframes composerPulseCore {
+  0%, 100% { transform: scale(0.9); opacity: 0.8; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes composerPulseHalo {
+  0% { transform: scale(0.7); opacity: 0.55; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composerDock .steerHintBar .pulseDot,
+  .composerDock .steerHintBar .pulseDot::after {
+    animation: none;
   }
 }
 </style>

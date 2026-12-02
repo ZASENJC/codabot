@@ -44,7 +44,7 @@ const actions = [
   align-items: center;
   justify-content: center;
   gap: 32px;
-  padding: 24px;
+  padding: var(--uiSpace24) max(var(--uiSpace24), var(--modeSwitchRailOffset, 0px));
   pointer-events: none;
   user-select: none;
 
@@ -53,7 +53,7 @@ const actions = [
     align-items: center;
     gap: 12px;
     color: var(--uiTextSecondary);
-    font-size: 14px;
+    font-size: var(--uiFontBody);
     font-weight: 500;
   }
 
@@ -61,7 +61,7 @@ const actions = [
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 8px;
+    gap: var(--uiSpace12);
     max-width: 100%;
 
     .emptyAction {
@@ -75,10 +75,10 @@ const actions = [
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       color: var(--uiTextPrimary);
       font: inherit;
-      font-size: 14px;
+      font-size: var(--uiFontBody);
       font-weight: 600;
       text-align: left;
       cursor: pointer;
@@ -91,7 +91,7 @@ const actions = [
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiFillDefault);
+        background: var(--uiBrandTintStrong);
       }
 
       &:disabled {

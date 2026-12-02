@@ -1,0 +1,17 @@
+{
+  "name": "@coda/tokens",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.css": "./src/tokens.css",
+    "./autoDark.css": "./src/autoDark.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

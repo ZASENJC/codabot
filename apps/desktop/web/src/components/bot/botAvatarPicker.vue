@@ -17,7 +17,7 @@
         </div>
       </div>
       <div class="uploadActions">
-        <actionButton variant="primary" size="medium" compactTouch :loading="saving" @click="triggerUpload">
+        <actionButton variant="ink" size="medium" compactTouch :loading="saving" @click="triggerUpload">
           <icon-upload v-if="!saving" :size="16" aria-hidden="true" />
           <span>上传本地图片</span>
         </actionButton>

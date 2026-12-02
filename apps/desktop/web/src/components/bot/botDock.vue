@@ -290,7 +290,7 @@ function revealActive(element: Element) {
 // 牌进出：从下方浮起，离场时缩小淡出，其余的牌弹性补位。写在 .botDock .dockItem 下才能盖过 .dockItem 的底色过渡，
 // 否则 Vue 判定 card-move 没有 transform 过渡而跳过补位。
 .botDock .dockItem {
-  &.card-enter-active, &.card-leave-active, &.card-move { transition: opacity 280ms var(--uiEaseStandard), transform 460ms var(--uiEaseSpring), background-color var(--uiDurationFold) var(--uiEaseInOut); }
+  &.card-enter-active, &.card-leave-active, &.card-move { transition: opacity var(--uiDurationSlow) var(--uiEaseStandard), transform var(--uiDurationSpringGentle) var(--uiSpringGentle), background-color var(--uiDurationFold) var(--uiEaseInOut); }
   &.card-leave-active { position: absolute; }
   &.card-enter-from { opacity: 0; transform: translateY(28px) scale(0.9); }
   &.card-leave-to { opacity: 0; transform: scale(0.8); }

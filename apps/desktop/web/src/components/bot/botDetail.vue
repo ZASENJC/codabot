@@ -74,9 +74,9 @@ const canEditAvatar = computed(() => !isRemoteConnection || mobileConnection.val
     max-height: calc(100% - var(--windowInsetTop) - var(--uiSpace32));
     padding: var(--uiSpace16);
     overflow: auto;
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     pointer-events: auto;
   }
 

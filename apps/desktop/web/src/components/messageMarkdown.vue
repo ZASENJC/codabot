@@ -3,8 +3,9 @@
     <markdown
       v-for="(chunk, index) in chunks"
       :key="index"
-      v-memo="[chunk, streaming, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale]"
+      v-memo="[chunk, streaming, index === chunks.length - 1, definitionState.signature, generatedImage, codeOptions, effectiveDirectory, effectiveWorkspace, effectiveStoreId, markdownLocale]"
       class="markdownChunk"
+      :class="{ isStreamingChunk: streaming && index === chunks.length - 1 }"
       :content="chunk"
       :mode="streaming && index === chunks.length - 1 ? 'streaming' : 'static'"
       :enableAnimate="false"
@@ -305,7 +306,12 @@ const chunks = computed(() => {
     line-height: inherit;
 
     & + .markdownChunk {
-      margin-top: 12px;
+      margin-top: var(--uiSpace12);
+    }
+
+    // 流式末尾新到达块 120ms 柔和渐显，停止生成后类移除立即定格（§9.4）。
+    &.isStreamingChunk :deep(> :last-child) {
+      animation: markdownBlockReveal 120ms var(--uiEaseOutExpo) backwards;
     }
   }
 
@@ -318,12 +324,23 @@ const chunks = computed(() => {
     cursor: pointer;
 
     &:hover { opacity: 0.85; }
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; border-radius: 2px; }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); border-radius: var(--uiRadiusSm); }
   }
 
   :deep(.markdownLinkLoading) {
     color: var(--uiTextSecondary);
     overflow-wrap: anywhere;
+  }
+}
+
+@keyframes markdownBlockReveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messageMarkdown .markdownChunk.isStreamingChunk :deep(> :last-child) {
+    animation: none;
   }
 }
 </style>

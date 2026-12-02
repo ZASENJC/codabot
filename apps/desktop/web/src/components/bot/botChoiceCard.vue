@@ -26,7 +26,7 @@
       </ul>
       <div class="choiceActions">
         <actionButton
-          variant="primary"
+          variant="ink"
           size="medium"
           compactTouch
           :loading="submitting && !cancelling"

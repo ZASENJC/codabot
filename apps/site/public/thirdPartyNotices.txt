@@ -25,3 +25,21 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Google Sans / Google Sans Flex（西文与数字界面字体）— https://fonts.google.com/
+SIL Open Font License 1.1 (OFL-1.1)
+Copyright (c) Google LLC
+
+依据 SIL Open Font License 1.1 开源许可协议免费商用与分发；不得单独出售字体软件本身，并须保留本版权与许可声明。
+完整许可文本：https://openfontlicense.org/
+
+--------------------------------------------------------------------------------
+
+MiSans（中文界面字体）— https://hyperos.mi.com/font/
+MiSans 字体知识产权许可协议（小米官方全球免费商用字体）
+Copyright (c) Xiaomi Corporation
+
+本网站与软件界面中文采用小米官方 MiSans 字体（免费商用），严格保留官方原版字形文件与本版权许可说明；严禁对字体文件进行二次修改、魔改或单独转售再分发。
+完整许可协议以小米官方发布为准：https://hyperos.mi.com/font/

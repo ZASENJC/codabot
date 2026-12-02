@@ -87,14 +87,14 @@
               unlinkPanels
               :shortcuts="dateShortcuts"
               aria-label="筛选日期范围" />
-            <el-button
+            <button
+              type="button"
               class="todayButton"
-              size="small"
-              :type="isTodayRange ? 'primary' : 'default'"
-              plain
+              :class="{ active: isTodayRange }"
+              :aria-pressed="isTodayRange"
               @click="resetTodayRange">
               当天
-            </el-button>
+            </button>
           </div>
           <div class="filterRow">
             <el-select
@@ -800,16 +800,16 @@ defineExpose({
 <style scoped lang="scss">
 .taskLogPanel {
   position: fixed;
-  z-index: var(--uiZCanvasControls);
+  z-index: var(--uiZFloatingPanel);
   box-sizing: border-box;
   max-width: 100vw;
   max-height: 100dvh;
   border: 0;
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusMd);
   background: var(--uiMaterialGlass);
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
   &.docked {
     border: 0;
@@ -817,7 +817,7 @@ defineExpose({
     background: var(--uiBgElevated);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   }
 
   &:not(.docked) .taskLogHeader {
@@ -952,7 +952,36 @@ defineExpose({
 
         .todayButton {
           flex-shrink: 0;
+          height: 24px;
           margin: 0;
+          padding: 0 var(--uiSpace10);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillDefault);
+          color: var(--uiTextSecondary);
+          font: inherit;
+          font-size: var(--uiFontLabel);
+          font-weight: 500;
+          line-height: var(--uiLineLabel);
+          cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover {
+            background: var(--uiFillStrong);
+            color: var(--uiTextPrimary);
+          }
+
+          &.active {
+            background: var(--uiFillStrong);
+            color: var(--uiTextPrimary);
+            font-weight: 600;
+          }
+
+          &:focus-visible {
+            outline: none;
+            background: var(--uiBrandTintStrong);
+            color: var(--uiTextPrimary);
+          }
         }
 
         .typeSelect {
@@ -997,19 +1026,20 @@ defineExpose({
       .taskList {
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: var(--uiSpace12);
         margin: 0;
-        padding: 10px 12px;
+        padding: var(--uiSpace12);
         list-style: none;
 
         .taskItem {
           display: flex;
           flex-direction: column;
           gap: 6px;
-          padding: 10px 12px;
+          padding: 12px;
           border: 0;
-          border-radius: var(--uiRadiusSm);
-          background: var(--uiFillSubtle);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiBgNode);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
           .taskRow {
             display: flex;
@@ -1021,8 +1051,8 @@ defineExpose({
               flex-shrink: 0;
               width: 7px;
               height: 7px;
-              border-radius: 50%;
-              background: var(--el-text-color-placeholder);
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiTextTertiary);
 
               &[data-state="queued"],
               &[data-state="running"] {
@@ -1068,20 +1098,20 @@ defineExpose({
 
             .taskTypeTag {
               flex-shrink: 0;
-              padding: 1px 6px;
-              border-radius: var(--el-border-radius-small);
-              background: var(--el-fill-color-light);
-              color: var(--el-text-color-regular);
-              font-size: 11px;
+              padding: 1px var(--uiSpace6);
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiFillSubtle);
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontCaption);
             }
 
             .taskStateTag {
               flex-shrink: 0;
-              padding: 1px 6px;
-              border-radius: var(--el-border-radius-small);
-              background: var(--el-fill-color);
-              color: var(--el-text-color-secondary);
-              font-size: 11px;
+              padding: 1px var(--uiSpace6);
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiFillDefault);
+              color: var(--uiTextSecondary);
+              font-size: var(--uiFontCaption);
 
               &[data-state="queued"],
               &[data-state="running"] {
@@ -1164,8 +1194,7 @@ defineExpose({
       align-items: center;
       justify-content: flex-end;
       flex-shrink: 0;
-      padding: 8px 12px;
-      border-top: 1px solid var(--el-border-color-lighter);
+      padding: var(--uiSpace8) var(--uiSpace12);
       overflow-x: auto;
 
       :deep(.el-pagination) {

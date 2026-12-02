@@ -41,13 +41,13 @@
               <span>三审三校</span>
             </button>
 
-            <div class="modeSwitch" role="tablist" aria-label="视图模式">
+            <div class="docModeSwitch" role="tablist" aria-label="视图模式">
               <button type="button" class="modeBtn" role="tab" :aria-selected="!editing" @click="editing = false">预览</button>
               <button type="button" class="modeBtn" role="tab" :aria-selected="editing" @click="editing = true">编辑</button>
             </div>
 
             <actionButton
-              variant="primary"
+              variant="ink"
               size="compact"
               compactTouch
               :loading="saving"
@@ -264,7 +264,6 @@ defineExpose({
     gap: var(--uiSpace8);
     flex-shrink: 0;
     padding: var(--uiSpace12) var(--uiSpace16);
-    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .docTopRow {
       display: flex;
@@ -276,19 +275,25 @@ defineExpose({
       .docTitleBox {
         display: flex;
         flex-direction: column;
+        gap: var(--uiSpace2);
         min-width: 0;
 
         .docTitle {
           margin: 0;
-          font-size: var(--uiFontTitleSm);
-          line-height: var(--uiLineTitleSm);
+          font-family: var(--uiFontSerif);
+          font-size: var(--uiFontTitle);
+          line-height: var(--uiLineTitle);
           font-weight: 600;
+          letter-spacing: -0.012em;
+          text-wrap: balance;
         }
 
         .docPath {
           color: var(--uiTextTertiary);
           font-size: var(--uiFontCaption);
+          line-height: var(--uiLineCaption);
           font-family: var(--uiFontMono);
+          font-variant-numeric: tabular-nums slashed-zero;
         }
       }
 
@@ -311,10 +316,11 @@ defineExpose({
           cursor: pointer;
 
           &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
           &.pinned { background: var(--uiBrandTint); color: var(--uiBrandText); }
         }
 
-        .modeSwitch {
+        .docModeSwitch {
           display: inline-flex;
           gap: var(--uiSpace2);
           padding: var(--uiSpace2);
@@ -332,9 +338,11 @@ defineExpose({
             font-weight: 500;
             cursor: pointer;
 
+            &:hover { color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
             &[aria-selected="true"] {
               background: var(--uiBgElevated);
-              box-shadow: var(--uiShadowFloat);
+              box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
               color: var(--uiTextPrimary);
             }
           }
@@ -395,6 +403,14 @@ defineExpose({
       flex: 1;
       overflow-y: auto;
       padding: var(--uiSpace16);
+      font-size: var(--uiFontProse);
+      line-height: var(--uiLineProse);
+      text-wrap: pretty;
+      text-autospace: normal;
+
+      :deep(blockquote) {
+        font-family: var(--uiFontSerif);
+      }
     }
 
     .markdownEditor {
@@ -408,8 +424,8 @@ defineExpose({
       background: var(--uiBgCanvas);
       color: var(--uiTextPrimary);
       font-family: var(--uiFontMono);
-      font-size: var(--uiFontBodySm);
-      line-height: var(--uiLineBody);
+      font-size: var(--uiFontMonoSize);
+      line-height: var(--uiLineMono);
       caret-color: var(--uiBrand);
     }
   }

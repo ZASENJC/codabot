@@ -1,5 +1,5 @@
 <template>
-  <div class="messageInput" :aria-busy="modelSaving || undefined" :class="{ compact, mobileChat, draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
+  <div class="messageInput" :aria-busy="modelSaving || undefined" :class="{ compact, harnessSurface, mobileChat, draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
     <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
       <icon-paperclip :size="20" aria-hidden="true" />
       <span>松开添加附件</span>
@@ -53,7 +53,18 @@
         </div>
       </div>
       <div class="senderActions">
-        <template v-if="!compact">
+        <div v-if="harnessSurface && !compact" class="harnessLeadingControls">
+          <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
+          <span
+            v-if="compactThinkingBadge"
+            class="compactThinkingTag"
+            :class="{ isExplicit: compactThinkingBadge.explicit }"
+            :title="compactThinkingBadge.title">
+            思考 · {{ compactThinkingBadge.label }}
+          </span>
+          <permissionMode capsule :disabled="disabled || voiceActive" />
+        </div>
+        <template v-else-if="!compact">
           <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" v-model:contextLimit="contextLimit" v-model:outputLimit="outputLimit" limits :active="active" :disabled="disabled || voiceActive" />
         </template>
         <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="attachmentLocked" @change="selectAttachments" />
@@ -72,10 +83,10 @@
         <permissionMode v-if="compact && !mobileChat" :disabled="disabled || voiceActive" />
         <!-- Coda 不放麦克风按钮，按住输入框即可语音输入（占位文字有提示）。 -->
         <actionButton v-if="scope.kind !== 'bot'" class="voiceButton" :class="{ voiceActive }" iconOnly compactTouch :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" aria-hidden="true" /></actionButton>
-        <actionButton v-if="running && appendReady" class="sendButton stopButton" primary iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
+        <actionButton v-if="running && appendReady" class="sendButton stopButton" variant="brand" iconOnly compactTouch :aria-label="translate('停止生成')" :title="translate('停止生成')" @click="emit('stop')">
           <icon-player-stop-filled :size="14" aria-hidden="true" />
         </actionButton>
-        <actionButton class="sendButton" primary iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : emit('submit')">
+        <actionButton class="sendButton" :variant="running && !appendReady ? 'brand' : 'ink'" iconOnly compactTouch :disabled="!running && locked" :aria-label="sendLabel" :title="sendLabel" @click="running && !appendReady ? emit('stop') : emit('submit')">
           <icon-player-stop-filled v-if="running && !appendReady" :size="14" aria-hidden="true" />
           <icon-arrow-up v-else :size="16" aria-hidden="true" />
         </actionButton>
@@ -132,12 +143,13 @@ const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined
 const scope = useAgentScope();
 // Coda 的输入框是一横条：左边模型图标，中间输入，右边上下文、语音和发送；高度跟随内容。附件仍可粘贴或拖入。
 const compact = scope.kind === "bot";
+const harnessSurface = scope.surface === "harness";
 const mobileChat = isMobile && compact;
 const selectedModelChoice = computed(() =>
   modelChoices.value.find(item => item.modelId === readNodeModelId(selectedModel.value)),
 );
 const compactThinkingBadge = computed(() =>
-  compact && selectedModelChoice.value
+  (compact || harnessSurface) && selectedModelChoice.value
     ? resolveThinkingBadge(selectedModelChoice.value.reasoningLevels, reasoningEffort.value)
     : undefined,
 );
@@ -228,6 +240,7 @@ onBeforeUnmount(() => clearInterval(voiceWaveTimer));
 function inputPlaceholder() {
   if (props.placeholder) return props.placeholder;
   if (scope.kind === "bot") return translate(voiceSupported ? "输入消息，长按语音输入…" : "输入消息…");
+  if (harnessSurface) return translate(voiceSupported ? "描述开发需求，@ 引用上下文，/ 调用技能…" : "描述开发需求，@ 引用上下文，/ 调用技能…");
   return translate(voiceSupported ? "输入消息，长按语音输入，@ 提及节点输出或全局素材…" : "输入消息，@ 提及节点输出或全局素材…");
 }
 watch(voiceActive, value => { recording.value = value; }, { flush: "sync" });
@@ -715,6 +728,8 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
     --chat-rect-padding: 12px;
     --chat-mention-text: var(--uiBrand);
     position: relative;
+    z-index: 3;
+    isolation: isolate;
     flex-shrink: 0;
     margin: 0 12px 8px;
     border: 0;
@@ -722,6 +737,35 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
     background: var(--uiFillDefault);
     box-shadow: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &.harnessSurface {
+      width: min(calc(100% - 24px), 880px);
+      margin-inline: auto;
+      border-radius: var(--uiRadiusMd);
+      box-shadow: var(--uiSurfaceRim);
+
+      .senderInput .voiceOverlay {
+        border-radius: var(--uiRadiusMd);
+      }
+
+      .senderActions {
+        .harnessLeadingControls {
+          display: flex;
+          flex: 1;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: var(--uiSpace6);
+          min-width: 0;
+          margin-right: auto;
+
+          .modelPopover {
+            flex: 0 1 auto;
+            max-width: 220px;
+            margin-right: 0;
+          }
+        }
+      }
+    }
 
     &:focus-within {
       background: var(--uiFillDefault);
@@ -755,7 +799,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         border-radius: var(--uiRadiusLg);
         background: var(--uiFillDefault);
         color: var(--uiTextTertiary);
-        font-size: 14px;
+        font-size: var(--uiFontBody);
         line-height: 24px;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
@@ -764,7 +808,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         .voiceFeedback {
           display: flex;
           align-items: center;
-          gap: 10px;
+          gap: var(--uiSpace10);
           min-height: 24px;
           color: var(--uiBrand);
 
@@ -779,7 +823,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
             > span {
               width: 3px;
               height: 22px;
-              border-radius: 3px;
+              border-radius: var(--uiRadiusFull);
               background: currentColor;
               transform-origin: center;
               transition: transform 70ms linear;
@@ -803,11 +847,11 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: var(--uiSpace4);
       border-radius: inherit;
       background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
-      font-size: 14px;
+      font-size: var(--uiFontBody);
       font-weight: 500;
       pointer-events: none;
 
@@ -817,7 +861,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
 
       small {
         color: var(--uiTextSecondary);
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
         font-weight: 400;
       }
     }
@@ -829,7 +873,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
       right: 12px;
       left: 12px;
       height: 8px;
-      border-radius: 4px;
+      border-radius: var(--uiRadiusFull);
       cursor: ns-resize;
       touch-action: none;
       user-select: none;
@@ -880,7 +924,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         display: inline-flex;
         flex-shrink: 0;
 
-        .mentionThumbnail { width: 18px; height: 18px; border-radius: 3px; }
+        .mentionThumbnail { width: 18px; height: 18px; border-radius: var(--uiRadiusSm); }
       }
       .agentMentionLabel { min-width: 0; }
     }
@@ -974,6 +1018,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
 
       .modelSlot {
         position: relative;
+        // x-sender 内部 .chat-area-wrap 使用 z-index: 10，需在 .messageInput 的 isolation 上下文内压过输入区。
         z-index: 12;
         flex-shrink: 0;
         width: 32px;
@@ -1038,7 +1083,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
           border-radius: var(--uiRadiusFull);
           background: var(--uiBgElevated);
           color: var(--uiTextSecondary);
-          box-shadow: var(--uiShadowFloat);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
           font-size: var(--uiFontCaption);
           line-height: var(--uiLineCaption);
           font-weight: 500;
@@ -1056,7 +1101,7 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         padding: var(--uiSpace8) var(--uiSpace12);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
 
       .senderBody {
@@ -1066,11 +1111,11 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         padding: var(--uiSpace6);
         border-radius: var(--uiRadiusLg);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowFloat);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
         &:focus-within {
-          box-shadow: var(--uiShadowMenu);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
         }
       }
 
@@ -1134,11 +1179,11 @@ defineExpose({ getDraft, clearDraft, fillPrompt, editMessage, cancelEdit, restor
         width: 44px;
         height: 44px;
         margin: 0;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
       }
       // 只缩放图标；紧凑输入栏的按钮在按住时仍有完整的触控区。
       .mobileAddButton, .senderActions > .actionButton {
-        > svg { transition: transform var(--uiDurationSlow) var(--uiEaseSpring); }
+        > svg { transition: transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy); }
         &:active:not(:disabled) > svg { transform: scale(0.92); transition-duration: var(--uiDurationInstant); }
       }
       .senderEditor .chat-placeholder-wrap { font-size: 16px; }

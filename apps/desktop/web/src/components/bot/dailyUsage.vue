@@ -62,7 +62,7 @@
         <transition name="shareRise">
           <div v-if="shareVisible" class="shareActions">
             <actionButton
-              variant="primary"
+              variant="ink"
               size="medium"
               compactTouch
               class="shareButton"
@@ -215,8 +215,8 @@ function startPrint(data: DailyUsage, title: string) {
   fed.value = false;
   paperAttached.value = true;
   printing.value = true;
-  // 与出纸动画同步：卡牌栏沉下（Slow）、打印口弹起（Spring）后开始走纸，走纸用两个 Spring 时长。
-  playFeedSound(durationToken("--uiDurationSlow") + durationToken("--uiDurationSpring"), durationToken("--uiDurationSpring") * 2);
+  // 与出纸动画同步：卡牌栏沉下（Slow）、打印口弹起（SpringGentle）后开始走纸，走纸用两个 SpringGentle 时长。
+  playFeedSound(durationToken("--uiDurationSlow") + durationToken("--uiDurationSpringGentle"), durationToken("--uiDurationSpringGentle") * 2);
 }
 
 let autoTearTimer: ReturnType<typeof setTimeout> | undefined;
@@ -267,7 +267,7 @@ function springBack() {
   const from = handleStyle.value?.transform;
   drag.value = undefined;
   if (element && from && !reducedMotion()) {
-    element.animate([{ transform: from }, { transform: "none" }], { duration: durationToken("--uiDurationSpring"), easing: rootToken("--uiEaseSpring") });
+    element.animate([{ transform: from }, { transform: "none" }], { duration: durationToken("--uiDurationSpringPlayful"), easing: rootToken("--uiSpringPlayful") });
   }
   armAutoTear();
 }
@@ -297,7 +297,7 @@ function flyToCenter(from: DOMRect, angle: number) {
   const to = element.getBoundingClientRect();
   element.animate(
     [{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) rotate(${angle}deg)` }, { transform: "none" }],
-    { duration: durationToken("--uiDurationSpring"), easing: rootToken("--uiEaseSpring") },
+    { duration: durationToken("--uiDurationSpringPlayful"), easing: rootToken("--uiSpringPlayful") },
   ).finished.then(landed, landed);
 }
 
@@ -373,7 +373,7 @@ onBeforeUnmount(() => {
   position: fixed;
   top: var(--usagePillTop, calc(var(--windowInsetTop) + var(--uiSpace16)));
   right: max(var(--uiSpace16), env(safe-area-inset-right));
-  z-index: 2;
+  z-index: var(--uiZNotification);
   display: flex;
   align-items: center;
   gap: var(--uiSpace2);
@@ -381,7 +381,8 @@ onBeforeUnmount(() => {
   padding: var(--uiSpace4);
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
 
   button {
@@ -418,7 +419,7 @@ onBeforeUnmount(() => {
 }
 
 // 出现用弹簧（transform）+ OutExpo（opacity），离开只淡出。
-.usagePill-enter-active { transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
+.usagePill-enter-active { transition: transform var(--uiDurationSpringPlayful) var(--uiSpringPlayful), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
 .usagePill-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit); }
 .usagePill-enter-from { opacity: 0; transform: translateY(-12px) scale(0.92); }
 .usagePill-leave-to { opacity: 0; }
@@ -429,7 +430,7 @@ onBeforeUnmount(() => {
   --slitTop: 16px;
   --slitHeight: 6px;
   --enterDelay: var(--uiDurationSlow);
-  --feedDelay: calc(var(--uiDurationSlow) + var(--uiDurationSpring));
+  --feedDelay: calc(var(--uiDurationSlow) + var(--uiDurationSpringGentle));
   position: fixed;
   right: 0;
   bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + var(--uiSpace8));
@@ -468,15 +469,15 @@ onBeforeUnmount(() => {
   }
 
   // 每一段都用 OutExpo 减速，连起来是打印机一顿一顿走纸的节奏。
-  .receiptPaper { animation: receiptFeed calc(var(--uiDurationSpring) * 2) var(--uiEaseOutExpo) var(--feedDelay) both; }
+  .receiptPaper { animation: receiptFeed calc(var(--uiDurationSpringGentle) * 2) var(--uiEaseOutExpo) var(--feedDelay) both; }
 
   .printerBody {
     position: relative;
     z-index: 1;
     height: 100%;
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
     .printerSlot {
       position: absolute;
@@ -513,7 +514,7 @@ onBeforeUnmount(() => {
   }
 
   &.printer-enter-active {
-    transition: transform var(--uiDurationSpring) var(--uiEaseSpring) var(--enterDelay), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--enterDelay);
+    transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle) var(--enterDelay), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--enterDelay);
   }
 
   &.printer-leave-active {
@@ -528,10 +529,10 @@ onBeforeUnmount(() => {
 
   &.printer-enter-from, &.printer-leave-to { opacity: 0; transform: translateY(calc(100% + var(--uiSpace24))); }
 
-  // 窄窗口让开左下角的一级入口栏/悬浮按钮（宽度 + 间距 8）；手机没有悬浮按钮，让位为 0。
+  // 窄窗口让开左下角的悬浮用户按钮（44px + 间距 8）；手机没有悬浮按钮，让位为 0。
   @media (max-width: 760px) {
     right: max(var(--uiSpace16), env(safe-area-inset-right));
-    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(var(--modeSwitchWidth, 44px) + var(--uiSpace8))));
+    left: calc(max(var(--uiSpace16), env(safe-area-inset-left)) + var(--usagePrinterAvoid, calc(44px + var(--uiSpace8))));
     width: auto;
     margin: 0;
 
@@ -592,6 +593,8 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace4) var(--uiSpace12);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
+    box-shadow: var(--uiSurfaceRim);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontCaption);
@@ -613,7 +616,7 @@ onBeforeUnmount(() => {
 }
 
 // 小票落定后分享按钮与说明从下方弹入。
-.shareRise-enter-active { transition: transform var(--uiDurationSpring) var(--uiEaseSpring), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
+.shareRise-enter-active { transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle), opacity var(--uiDurationBase) var(--uiEaseOutExpo); }
 .shareRise-enter-from { opacity: 0; transform: translateY(var(--uiSpace12)) scale(0.9); }
 
 @keyframes receiptFeed {

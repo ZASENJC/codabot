@@ -1,54 +1,66 @@
 <template>
-  <modalDialog v-model="visible" class="settingsDialog" width="600px" alignCenter>
-    <template #header="{ titleId, titleClass }">
-      <span class="dialogBadge"><icon-settings aria-hidden="true" /></span>
-      <span :id="titleId" :class="titleClass">设置</span>
-    </template>
+  <modalDialog v-model="visible" class="settingsDialog" width="860px" alignCenter :showClose="false" aria-label="设置">
     <div class="settings">
-      <nav class="settingsNav" aria-label="设置分类" :style="{ '--tabCount': settingsTabs.length }">
-        <button
-          v-for="tab in settingsTabs"
-          :key="tab.id"
-          class="settingsTab"
-          type="button"
-          :aria-label="tab.id === 'about' && hasDesktopUpdate ? `${tab.label}，有新版本可用` : tab.label"
-          :aria-pressed="activeTab.id === tab.id"
-          @click="openTab(tab)">
-          <dotBadge class="tabIcon" :hidden="tab.id !== 'about' || !hasDesktopUpdate">
-            <component :is="tab.icon" :size="18" aria-hidden="true" />
-          </dotBadge>
-          <span>{{ tab.label }}</span>
-        </button>
-      </nav>
-      <!-- 高度变化时外层跟着伸缩；打开过的分类保持挂载，切换时不丢未保存的编辑。 -->
-      <div ref="stage" class="tabStage">
-        <div ref="stageInner" @transitionrun="partMotionStart" @transitionend="partMotionEnd" @transitioncancel="partMotionEnd">
-          <template v-for="tab in settingsTabs" :key="tab.id">
-            <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
-              <section
-                v-for="part in tab.parts"
-                :key="part.id"
-                class="settingsPart"
-                :class="{ collapsed: tab.parts.length > 1 && partCollapsed(part.id) }"
-                :data-part="part.id"
-                :data-collapsible="tab.parts.length > 1 || undefined"
-                :aria-label="part.label"
-                @pointerdown="settlePart(part.id)"
-                @focusin="settlePart(part.id)">
-                <h2 v-if="tab.parts.length > 1" class="partTitle">
-                  <button type="button" class="partToggle" :aria-expanded="!partCollapsed(part.id)" :aria-controls="`${instanceId}-${part.id}`" @click="togglePart(part.id)">
-                    <span>{{ part.label }}</span>
-                    <icon-chevron-down class="partChevron" :size="16" aria-hidden="true" />
-                  </button>
-                </h2>
-                <div :id="`${instanceId}-${part.id}`" class="partBody" :inert="tab.parts.length > 1 && partCollapsed(part.id)">
-                  <div class="partInner">
-                    <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
+      <aside class="settingsSidebar">
+        <div class="sidebarHeader">
+          <h1 class="sidebarTitle">设置</h1>
+          <button type="button" class="closeButton mobileOnly" aria-label="关闭设置" @click="visible = false">
+            <icon-x :size="16" aria-hidden="true" />
+          </button>
+        </div>
+        <nav class="settingsNav" aria-label="设置分类">
+          <button
+            v-for="tab in settingsTabs"
+            :key="tab.id"
+            class="settingsTab"
+            type="button"
+            :aria-label="tab.id === 'about' && hasDesktopUpdate ? `${tab.label}，有新版本可用` : tab.label"
+            :aria-pressed="activeTab.id === tab.id"
+            @click="openTab(tab)">
+            <dotBadge class="tabIcon" :hidden="tab.id !== 'about' || !hasDesktopUpdate">
+              <component :is="tab.icon" :size="16" aria-hidden="true" />
+            </dotBadge>
+            <span class="tabLabel">{{ tab.label }}</span>
+          </button>
+        </nav>
+      </aside>
+      <div class="settingsMain">
+        <header class="contentHeader">
+          <h2 class="contentTitle">{{ activeTab.label }}</h2>
+          <button type="button" class="closeButton" aria-label="关闭设置" @click="visible = false">
+            <icon-x :size="16" aria-hidden="true" />
+          </button>
+        </header>
+        <!-- 打开过的分类保持挂载，切换时不丢未保存的编辑。 -->
+        <div ref="stage" class="tabStage">
+          <div ref="stageInner" class="tabStageInner">
+            <template v-for="tab in settingsTabs" :key="tab.id">
+              <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
+                <section
+                  v-for="part in tab.parts"
+                  :key="part.id"
+                  class="settingsPart"
+                  :class="{ collapsed: tab.parts.length > 1 && partCollapsed(part.id) }"
+                  :data-part="part.id"
+                  :data-collapsible="tab.parts.length > 1 || undefined"
+                  :aria-label="part.label"
+                  @pointerdown="settlePart(part.id)"
+                  @focusin="settlePart(part.id)">
+                  <h3 v-if="tab.parts.length > 1" class="partTitle">
+                    <button type="button" class="partToggle" :aria-expanded="!partCollapsed(part.id)" :aria-controls="`${instanceId}-${part.id}`" @click="togglePart(part.id)">
+                      <span>{{ part.label }}</span>
+                      <icon-chevron-down class="partChevron" :size="16" aria-hidden="true" />
+                    </button>
+                  </h3>
+                  <div :id="`${instanceId}-${part.id}`" class="partBody" :inert="tab.parts.length > 1 && partCollapsed(part.id)">
+                    <div class="partInner">
+                      <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
+                    </div>
                   </div>
-                </div>
-              </section>
-            </div>
-          </template>
+                </section>
+              </div>
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -67,12 +79,12 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   IconAdjustments,
   IconChevronDown,
-  IconSettings,
   IconPuzzle,
   IconInfoCircle,
   IconPlugConnected,
   IconUserCog,
   IconUserCircle,
+  IconX,
 } from "@tabler/icons-vue";
 
 type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean };
@@ -83,7 +95,7 @@ const part = (id: string, label: string, load: () => Promise<{ default: Componen
 
 const canUseWorkSettings = !isWeb && (appProduct === "bot" || appProduct === "work");
 
-// 分类合并为六个（规范 §11.3 工作窗）：零散的小面板并入同一分类，分类内按小标题依次排开。
+// 分类合并为六个（规范 §11.3 D53 桌面双栏工作窗）：零散的小面板并入同一分类，分类内按小标题依次排开。
 const settingsTabs: SettingsTab[] = [
   {
     id: "general",
@@ -162,13 +174,14 @@ function findTab(id?: string) {
 const activeTab = shallowRef(findTab(initialPanel) ?? settingsTabs[0]!);
 const visitedTabs = reactive(new Set([activeTab.value.id]));
 
-// 刚切分类的一段时间里，新分类的小节可能同时开始展开，外层仍按伸缩处理，免得把分类间的高度差直接跳过去。
-const tabSwitchWindow = 600;
-let tabSwitchedAt = -Infinity;
+const stage = ref<HTMLElement>();
+const stageInner = ref<HTMLElement>();
+
 function openTab(tab: SettingsTab) {
-  if (tab.id !== activeTab.value.id) tabSwitchedAt = performance.now();
+  const changed = tab.id !== activeTab.value.id;
   visitedTabs.add(tab.id);
   activeTab.value = tab;
+  if (changed && stage.value) stage.value.scrollTop = 0;
 }
 
 // 分类里有多个小节时，每节可折叠：超过三项（.settingRow）的默认折叠。
@@ -196,48 +209,6 @@ function syncAutoCollapse() {
   });
 }
 
-// 切换分类、内容增减时外层高度从旧值伸缩到新值。小节折叠自身已有过渡：外层静止时直接跟随，不叠两层动画；
-// 外层还在伸缩时（如刚切分类、小节读完展开）每次从当前高度重新伸向新高度，不跳变。
-const stage = ref<HTMLElement>();
-const stageInner = ref<HTMLElement>();
-let stageHeight = 0;
-let stageAnimation: Animation | undefined;
-let partMotion = 0;
-const motionToken = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-function isPartMotion(event: TransitionEvent) {
-  return event.propertyName === "grid-template-rows" && (event.target as HTMLElement).classList.contains("partBody");
-}
-function partMotionStart(event: TransitionEvent) {
-  if (isPartMotion(event)) partMotion++;
-}
-function partMotionEnd(event: TransitionEvent) {
-  if (isPartMotion(event)) partMotion = Math.max(0, partMotion - 1);
-}
-function followStage(next: number) {
-  const element = stage.value;
-  const previous = stageHeight;
-  // 对话框关闭时高度为 0，不记录，重新打开时不从 0 展开。
-  if (!element || !next) return;
-  stageHeight = next;
-  const switching = performance.now() - tabSwitchedAt < tabSwitchWindow;
-  if (!previous || (partMotion && !stageAnimation && !switching) || Math.abs(next - previous) < 1) return;
-  const duration = parseFloat(motionToken("--uiDurationSlow")) || 0;
-  if (!duration) return;
-  const from = stageAnimation ? element.offsetHeight : previous;
-  stageAnimation?.cancel();
-  // 在 ResizeObserver 回调里新建的动画下一帧才生效，先用行内高度钉住起点，这一帧不露出新高度。
-  element.style.height = `${from}px`;
-  const animation = element.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration, easing: motionToken("--uiEaseOutExpo") });
-  stageAnimation = animation;
-  animation.onfinish = () => {
-    if (stageAnimation !== animation) return;
-    stageAnimation = undefined;
-    element.style.height = "";
-  };
-}
-const stageObserver = new ResizeObserver(([entry]) => {
-  if (entry) followStage(entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height);
-});
 // 推迟到下一帧再数：面板常在挂载后才置 aria-busy 开始读取，同步数会先按“读取前”的项数展开、读完又收起。
 let syncFrame = 0;
 function scheduleSync() {
@@ -248,8 +219,8 @@ function scheduleSync() {
   });
 }
 const contentObserver = new MutationObserver(scheduleSync);
-// 打开设置时预载所有分类的面板：首次切到某个分类时内容同一帧就位，高度不会先缩后涨。
-// ACT: __asyncLoader 是 Vue 异步组件的内部加载入口（SSR 水合也用它），加载后新实例同步渲染；Vue 改名时这里退化为不预载，只是首次切换多一段伸缩。
+// 打开设置时预载所有分类的面板：首次切到某个分类时内容同一帧就位。
+// ACT: __asyncLoader 是 Vue 异步组件的内部加载入口（SSR 水合也用它），加载后新实例同步渲染；Vue 改名时这里退化为不预载。
 // 预载失败不在这里报：异步组件失败后会清掉请求，真正挂载时重新加载并照常报错。
 type AsyncPart = { __asyncLoader?: () => Promise<unknown> };
 function preloadParts() {
@@ -257,7 +228,6 @@ function preloadParts() {
 }
 watch(visible, value => {
   if (!value) return;
-  stageHeight = 0;
   preloadParts();
   if (initialPanel) void reveal(initialPanel);
 }, { immediate: true });
@@ -291,232 +261,348 @@ onMounted(() => {
 });
 // modalDialog 首次打开才渲染正文，ref 在那之后才有值。
 watch(stageInner, (element, previous) => {
-  if (previous) {
-    stageObserver.unobserve(previous);
-    contentObserver.disconnect();
-  }
+  if (previous) contentObserver.disconnect();
   if (!element) return;
-  stageObserver.observe(element);
   contentObserver.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy"] });
   scheduleSync();
 });
 onBeforeUnmount(() => {
   window.removeEventListener("coda:account-login", onAccountLogin);
   window.removeEventListener("coda:open-providers", onOpenProviders);
-  stageObserver.disconnect();
   contentObserver.disconnect();
   cancelAnimationFrame(syncFrame);
-  stageAnimation?.cancel();
 });
 </script>
 
 <style lang="scss" scoped>
 .settings {
-  display: flex;
-  flex-direction: column;
-  gap: var(--uiSpace20);
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
   min-width: 0;
+  min-height: 0;
 
-  // 一行等宽分类，图标在上、名称在下，任何宽度都不横向滚动。
-  .settingsNav {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    display: grid;
-    grid-template-columns: repeat(var(--tabCount), minmax(0, 1fr));
-    gap: var(--uiSpace2);
-    padding: var(--uiSpace4);
-    border-radius: var(--uiRadiusMd);
-    // 吸顶时盖住下面滚过的内容，所以 fillSubtle 叠在不透明的 bgElevated 上。
-    background: linear-gradient(var(--uiFillSubtle), var(--uiFillSubtle)), var(--uiBgElevated);
+  .closeButton {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextSecondary);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
 
-    // 分类栏与内容之间的 20px 间隙也要盖住，吸顶的小节标题紧贴在它下面。
-    &::after {
-      content: "";
-      position: absolute;
-      top: 100%;
-      inset-inline: 0;
-      height: var(--uiSpace20);
-      background: var(--uiBgElevated);
-      pointer-events: none;
+    &:hover {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
     }
-    .settingsTab {
+
+    &:focus-visible {
+      outline: 0;
+      background: var(--uiBrandTintStrong);
+      color: var(--uiTextPrimary);
+    }
+
+    @media (max-width: 640px), (hover: none) and (pointer: coarse) {
+      &::before {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 44px;
+        height: 44px;
+        transform: translate(-50%, -50%);
+      }
+    }
+  }
+
+  .settingsSidebar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    min-width: 0;
+    min-height: 0;
+    padding: var(--uiSpace16) var(--uiSpace8);
+    border-right: 1px solid var(--uiBorderSubtle);
+    background: var(--uiFillSubtle);
+    overflow-y: auto;
+
+    .sidebarHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 var(--uiSpace12) var(--uiSpace12);
+    }
+
+    .sidebarTitle {
+      margin: 0;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontTitle);
+      font-weight: 600;
+      line-height: var(--uiLineTitle);
+      letter-spacing: -0.012em;
+    }
+
+    .mobileOnly {
+      display: none;
+    }
+
+    .settingsNav {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: center;
       gap: var(--uiSpace2);
       min-width: 0;
-      height: 48px;
-      padding: 0 var(--uiSpace4);
-      border: 0;
-      border-radius: var(--uiRadiusSm);
-      background: transparent;
-      color: var(--uiTextSecondary);
-      font: inherit;
-      font-size: var(--uiFontLabel);
-      line-height: var(--uiLineLabel);
-      cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      > span:not(.tabIcon) {
-        max-width: 100%;
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-      }
+      .settingsTab {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+        width: 100%;
+        min-width: 0;
+        height: 34px;
+        padding: 0 var(--uiSpace12);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font: inherit;
+        font-size: var(--uiFontBodySm);
+        font-weight: 400;
+        line-height: var(--uiLineBodySm);
+        text-align: start;
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      .tabIcon {
-        display: inline-flex;
-        flex-shrink: 0;
-      }
+        .tabIcon {
+          display: inline-flex;
+          flex-shrink: 0;
+        }
 
-      &:hover {
-        color: var(--uiTextPrimary);
-      }
+        .tabLabel {
+          min-width: 0;
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+        }
 
-      // 选中只换底板，不加阴影（D31）。
-      &[aria-pressed="true"],
-      &:focus-visible {
-        outline: 0;
-        background: var(--uiFillStrong);
-        color: var(--uiTextPrimary);
-      }
+        &:hover:not([aria-pressed="true"]) {
+          background: var(--uiFillSubtle);
+          color: var(--uiTextPrimary);
+        }
 
-      &[aria-pressed="true"] {
-        font-weight: 500;
+        // 选中只切底板与字重，严禁左侧竖条（§11.3 D53）。
+        &[aria-pressed="true"] {
+          background: var(--uiFillDefault);
+          color: var(--uiTextPrimary);
+          font-weight: 600;
+        }
+
+        &:focus-visible {
+          outline: 0;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
+        }
       }
     }
   }
 
-  // 只在纵向裁切：可点击行的悬停底板左右外扩 8px，不能被裁掉；clip 不建滚动容器，分类栏照常吸顶。
-  .tabStage {
-    min-width: 0;
-    overflow-x: visible;
-    overflow-y: clip;
-  }
-
-  .tabContent {
+  .settingsMain {
     display: flex;
     flex-direction: column;
     min-width: 0;
-  }
+    min-height: 0;
+    background: var(--uiBgElevated);
+    overflow: hidden;
 
-  .settingsPart {
-    min-width: 0;
-    scroll-margin-top: calc(48px + var(--uiSpace4) * 2 + var(--uiSpace20));
-
-    & + .settingsPart {
-      border-top: 1px solid var(--uiBorderDefault);
-    }
-
-    // 小节标题吸在分类栏（高 48 + 上下内边距 4）及其下方 20px 间隙之后，滚到小节中段也能随手折叠；只在本小节范围内吸附。
-    // 不透明底盖住滚过的内容，左右外扩 8px 与正文内边距对齐。
-    .partTitle {
-      position: sticky;
-      top: calc(48px + var(--uiSpace4) * 2 + var(--uiSpace20));
-      z-index: 1;
-      margin: 0 calc(var(--uiSpace8) * -1);
-      padding-inline: var(--uiSpace8);
-      background: var(--uiBgElevated);
-      font: inherit;
-    }
-
-    // 展开的小节标题下加一条细线，与正文隔开。
-    &:not(.collapsed) .partTitle {
-      box-shadow: 0 1px 0 var(--uiBorderSubtle);
-    }
-
-    // 小节标题整行可点，悬停底板与可点击设置行一样左右外扩 8px。
-    .partToggle {
+    // 标题栏与下方内容之间无分隔细线，统一留白 16px（§5、D43）。
+    .contentHeader {
       display: flex;
       align-items: center;
-      gap: var(--uiSpace8);
-      box-sizing: border-box;
-      width: calc(100% + var(--uiSpace16));
-      min-height: 52px;
-      margin-inline: calc(var(--uiSpace8) * -1);
-      padding: 0 var(--uiSpace8);
-      border: 0;
-      border-radius: var(--uiRadiusMd);
-      background: transparent;
-      color: var(--uiTextPrimary);
-      font: inherit;
-      font-size: var(--uiFontTitleSm);
-      font-weight: 600;
-      line-height: var(--uiLineTitleSm);
-      text-align: start;
-      cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      justify-content: space-between;
+      flex-shrink: 0;
+      gap: var(--uiSpace12);
+      padding: var(--uiSpace16) var(--uiSpace24);
+      background: var(--uiBgElevated);
 
-      &:hover,
-      &:focus-visible {
-        outline: 0;
-        background: var(--uiFillSubtle);
-      }
-
-      // 标题前一条色标：展开时品牌色，折叠时灰，一眼分清小节边界与开合。
-      &::before {
-        content: "";
-        flex-shrink: 0;
-        width: 3px;
-        height: 14px;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiBrand);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-      }
-
-      > span {
-        flex: 1;
-        min-width: 0;
-      }
-
-      .partChevron {
-        flex-shrink: 0;
-        color: var(--uiTextTertiary);
-        transition: transform var(--uiDurationBase) var(--uiEaseStandard);
+      .contentTitle {
+        margin: 0;
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontTitle);
+        font-weight: 600;
+        line-height: var(--uiLineTitle);
+        letter-spacing: -0.012em;
       }
     }
 
-    // 折叠用 0fr ↔ 1fr 让高度随内容伸缩，内容同时淡出淡入。
-    .partBody {
-      display: grid;
-      grid-template-rows: 1fr;
-      transition: grid-template-rows var(--uiDurationSlow) var(--uiEaseOutExpo);
-    }
-
-    .partInner {
+    .tabStage {
+      flex: 1;
       min-width: 0;
       min-height: 0;
-      overflow-x: visible;
-      overflow-y: clip;
-      transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+      padding: 0 var(--uiSpace24) var(--uiSpace24);
+      overflow-y: auto;
+      overflow-x: hidden;
     }
 
-    // 底部留白放在面板根上：放在 partInner 自身会让 0fr 收不到 0。
-    &[data-collapsible] .partInner > :deep(*) {
-      padding-bottom: var(--uiSpace20);
+    .tabStageInner,
+    .tabContent {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
     }
 
-    &.collapsed {
-      .partToggle::before { background: var(--uiBorderControl); }
-      .partChevron { transform: rotate(-90deg); }
-      .partBody { grid-template-rows: 0fr; }
-      .partInner { opacity: 0; }
+    .settingsPart {
+      min-width: 0;
+      scroll-margin-top: 0;
+
+      & + .settingsPart {
+        border-top: 1px solid var(--uiBorderSubtle);
+      }
+
+      // 小节标题吸顶于滚动区顶部，无左侧竖条、无底部投影细线（§11.7、D43）。
+      .partTitle {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        margin: 0 calc(var(--uiSpace8) * -1);
+        padding-inline: var(--uiSpace8);
+        background: var(--uiBgElevated);
+        font: inherit;
+      }
+
+      .partToggle {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace8);
+        box-sizing: border-box;
+        width: calc(100% + var(--uiSpace16));
+        min-height: 52px;
+        margin-inline: calc(var(--uiSpace8) * -1);
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusMd);
+        background: transparent;
+        color: var(--uiTextPrimary);
+        font: inherit;
+        font-size: var(--uiFontTitleSm);
+        font-weight: 600;
+        line-height: var(--uiLineTitleSm);
+        letter-spacing: -0.006em;
+        text-align: start;
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover {
+          background: var(--uiFillSubtle);
+        }
+
+        &:focus-visible {
+          outline: 0;
+          background: var(--uiBrandTintStrong);
+        }
+
+        > span {
+          flex: 1;
+          min-width: 0;
+        }
+
+        .partChevron {
+          flex-shrink: 0;
+          color: var(--uiTextTertiary);
+          transition: transform var(--uiDurationBase) var(--uiEaseStandard);
+        }
+      }
+
+      // 折叠用 0fr ↔ 1fr 让高度随内容伸缩，内容同时淡出淡入。
+      .partBody {
+        display: grid;
+        grid-template-rows: 1fr;
+        transition: grid-template-rows var(--uiDurationSlow) var(--uiEaseOutExpo);
+      }
+
+      .partInner {
+        min-width: 0;
+        min-height: 0;
+        overflow-x: visible;
+        overflow-y: clip;
+        transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+      }
+
+      // 底部留白放在面板根上：放在 partInner 自身会让 0fr 收不到 0。
+      &[data-collapsible] .partInner > :deep(*) {
+        padding-bottom: var(--uiSpace20);
+      }
+
+      &.collapsed {
+        .partChevron { transform: rotate(-90deg); }
+        .partBody { grid-template-rows: 0fr; }
+        .partInner { opacity: 0; }
+      }
+    }
+  }
+
+  @media (max-width: 640px) {
+    display: flex;
+    flex-direction: column;
+
+    .settingsSidebar {
+      flex-shrink: 0;
+      gap: 0;
+      padding: 0;
+      border-right: 0;
+      background: transparent;
+      overflow: visible;
+
+      .sidebarHeader {
+        padding: 0 var(--uiSpace16) var(--uiSpace4);
+      }
+
+      .mobileOnly {
+        display: inline-flex;
+      }
+
+      .settingsNav {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        gap: var(--uiSpace4);
+        padding: var(--uiSpace8) var(--uiSpace16);
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+
+        .settingsTab {
+          flex: 0 0 auto;
+          width: auto;
+          height: 40px;
+          padding: 0 var(--uiSpace12);
+          white-space: nowrap;
+        }
+      }
+    }
+
+    .settingsMain {
+      flex: 1;
+      min-height: 0;
+
+      .contentHeader {
+        display: none;
+      }
+
+      .tabStage {
+        padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace24);
+      }
     }
   }
 }
 </style>
 
 <style lang="scss">
-.settingsDialog.modalDialogPanel {
-  // 正文左右各借 8px 内边距：可点击行的悬停底板（左右外扩 8px）与滑块端点圆钮落在内边距里，不算横向溢出。
-  .modalDialogBody {
-    margin-inline: calc(var(--uiSpace8) * -1);
-    padding-inline: var(--uiSpace8);
-  }
-}
-
 // 设置里的内容区照常可滚动，但不显示任何滚动条。
 .settingsDialog.modalDialogPanel {
   &,

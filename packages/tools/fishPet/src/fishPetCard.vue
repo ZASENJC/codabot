@@ -186,38 +186,44 @@ const mouthPath = computed(() => {
 
 <style scoped lang="scss">
 .fishPetCard {
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
   .petHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 12px;
+    gap: var(--uiSpace8);
+    margin-bottom: var(--uiSpace12);
 
     .petTitleGroup {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: var(--uiSpace6);
 
       .petName {
-        font-size: 15px;
+        font-size: var(--uiFontProse);
         font-weight: 700;
-        color: var(--el-text-color-primary);
+        color: var(--uiTextPrimary);
       }
     }
 
     .streakInfo {
-      font-size: 12px;
-      color: var(--el-text-color-secondary);
+      font-size: var(--uiFontLabel);
+      color: var(--uiTextSecondary);
       flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
     }
   }
 
   .petStageRow {
     display: flex;
     align-items: center;
-    gap: 14px;
-    margin-bottom: 12px;
+    gap: var(--uiSpace12);
+    margin-bottom: var(--uiSpace12);
 
     .fishAvatarBox {
       width: 128px;
@@ -226,70 +232,69 @@ const mouthPath = computed(() => {
       display: flex;
       align-items: center;
       justify-content: center;
-      background: var(--el-fill-color-lighter);
-      border-radius: 14px;
-      border: 1px solid var(--el-border-color-lighter);
+      background: var(--uiFillSubtle);
+      border-radius: var(--uiRadiusSm);
 
       .fishIllustration {
         width: 118px;
         height: 82px;
-        transition: transform 0.3s ease;
+        transition: transform var(--uiDurationSlow) var(--uiEaseStandard);
 
         .waterBubble {
-          fill: var(--el-color-primary-light-5);
-          opacity: 0.75;
+          fill: var(--uiNode7Mid);
+          opacity: 0.45;
         }
 
         .fishTail {
-          fill: var(--el-color-primary);
+          fill: var(--uiBrand);
         }
 
         .fishDorsal {
-          fill: var(--el-color-primary-light-3);
+          fill: color-mix(in oklch, var(--uiBrand) 76%, var(--uiBgSurface));
         }
 
         .fishBody {
-          fill: var(--el-color-primary);
+          fill: var(--uiBrand);
         }
 
         .fishBelly {
-          fill: var(--el-fill-color-blank);
+          fill: var(--uiBgFixedWhite);
           opacity: 0.92;
         }
 
         .fishEyeWhite {
-          fill: var(--el-fill-color-blank);
+          fill: var(--uiBgFixedWhite);
         }
 
         .fishEyePupil {
-          fill: var(--el-text-color-primary);
+          fill: var(--uiOnNodeSolid);
         }
 
         .fishEyeClosed {
-          stroke: var(--el-text-color-primary);
+          stroke: var(--uiOnNodeSolid);
           stroke-width: 2.5;
           fill: none;
           stroke-linecap: round;
         }
 
         .fishEyeSparkle {
-          fill: var(--el-fill-color-blank);
+          fill: var(--uiBgFixedWhite);
         }
 
         .fishCheek {
-          fill: var(--el-color-danger-light-5);
-          opacity: 0.75;
+          fill: var(--uiNode11Mid);
+          opacity: 0.65;
         }
 
         .fishMouth {
-          stroke: var(--el-text-color-primary);
+          stroke: var(--uiOnNodeSolid);
           stroke-width: 2.4;
           fill: none;
           stroke-linecap: round;
         }
 
         .fishPectoral {
-          fill: var(--el-color-primary-light-3);
+          fill: color-mix(in oklch, var(--uiBrand) 76%, var(--uiBgSurface));
         }
       }
 
@@ -307,19 +312,18 @@ const mouthPath = computed(() => {
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: var(--uiSpace8);
 
       .bubbleBox {
-        background: var(--el-fill-color-light);
-        border: 1px solid var(--el-border-color-lighter);
-        border-radius: 12px;
-        padding: 9px 12px;
+        background: var(--uiFillSubtle);
+        border-radius: var(--uiRadiusSm);
+        padding: var(--uiSpace8) var(--uiSpace12);
 
         .bubbleText {
           margin: 0;
-          font-size: 13px;
+          font-size: var(--uiFontBodySm);
           line-height: 1.5;
-          color: var(--el-text-color-primary);
+          color: var(--uiTextPrimary);
           white-space: pre-wrap;
           overflow-wrap: anywhere;
         }
@@ -328,15 +332,15 @@ const mouthPath = computed(() => {
       .activityBar {
         display: flex;
         align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        color: var(--el-text-color-regular);
+        gap: var(--uiSpace6);
+        font-size: var(--uiFontLabel);
+        color: var(--uiTextSecondary);
 
         .activityDot {
           width: 7px;
           height: 7px;
-          border-radius: 50%;
-          background: var(--el-color-success);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiSuccessIcon);
           flex-shrink: 0;
         }
 
@@ -352,21 +356,21 @@ const mouthPath = computed(() => {
   .petMetrics {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px 12px;
-    background: var(--el-fill-color-lighter);
-    border-radius: 10px;
-    margin-bottom: 10px;
+    gap: var(--uiSpace6);
+    padding: var(--uiSpace10) var(--uiSpace12);
+    background: var(--uiFillSubtle);
+    border-radius: var(--uiRadiusSm);
+    margin-bottom: var(--uiSpace10);
 
     .metricItem {
       display: flex;
       align-items: center;
-      gap: 10px;
-      font-size: 12px;
+      gap: var(--uiSpace10);
+      font-size: var(--uiFontLabel);
 
       .metricName {
         width: 44px;
-        color: var(--el-text-color-secondary);
+        color: var(--uiTextSecondary);
         flex-shrink: 0;
       }
 
@@ -378,7 +382,7 @@ const mouthPath = computed(() => {
       .metricValue {
         width: 36px;
         text-align: right;
-        color: var(--el-text-color-regular);
+        color: var(--uiTextPrimary);
         font-variant-numeric: tabular-nums;
         flex-shrink: 0;
       }
@@ -390,21 +394,27 @@ const mouthPath = computed(() => {
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
+    gap: var(--uiSpace8);
+    font-size: var(--uiFontLabel);
+    color: var(--uiTextSecondary);
 
     .tokensFedStat strong {
-      color: var(--el-color-primary);
+      color: var(--uiBrandText);
     }
 
     .overlayLink {
-      color: var(--el-color-primary);
+      color: var(--uiBrandText);
       text-decoration: none;
       font-weight: 600;
+      border-radius: var(--uiRadiusSm);
 
       &:hover {
         text-decoration: underline;
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillDefault);
       }
     }
   }

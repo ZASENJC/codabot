@@ -3,10 +3,16 @@ import confirmDialogView from "./confirmDialogView.vue";
 
 export type ConfirmDialogType = "warning" | "info" | "success" | "error";
 
+export type ConfirmDialogTone = "danger" | "warning" | "success" | "info" | "brand";
+
+export type ConfirmDialogVariant = "ink" | "brand" | "danger";
+
 export type ConfirmDialogOptions = {
   confirmButtonText?: string;
   cancelButtonText?: string;
   type?: ConfirmDialogType;
+  tone?: ConfirmDialogTone;
+  confirmVariant?: ConfirmDialogVariant;
   inputValue?: string;
   inputPlaceholder?: string;
   inputPattern?: RegExp;

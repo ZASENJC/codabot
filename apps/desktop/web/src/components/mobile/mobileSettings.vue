@@ -15,7 +15,7 @@
               <template v-else>{{ initial }}</template>
             </span>
             <span class="rowText">
-              <strong>{{ account.user?.displayName || account.user?.username || "登录账号（Coda / AITREEZ / 🍑Code）" }}</strong>
+              <strong>{{ account.user?.displayName || account.user?.username || "登录账号（Coda / AITREEZ / XPeach）" }}</strong>
               <small v-if="account.user?.email">{{ account.user.email }}</small>
               <small v-else-if="!account.signedIn">已登录默认使用账号接力（仅限站点模型）；未登录可配对连接并使用自定义模型</small>
             </span>

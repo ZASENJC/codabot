@@ -291,7 +291,7 @@ export function botTint(file: string): string {
 export function folderWashStops(files: readonly string[]): string {
   const colors = [...new Set(files.slice(0, 4).map(botTint))];
   if (!colors.length) return "";
-  const stops = colors.map(color => `color-mix(in srgb, ${color} var(--uiFolderTintMix), var(--uiBgElevated))`);
+  const stops = colors.map(color => `color-mix(in oklch, ${color} var(--uiFolderTintMix), var(--uiBgElevated))`);
   return (stops.length === 1 ? [stops[0], stops[0]] : stops).join(", ");
 }
 

@@ -72,9 +72,9 @@ const nodes = [
       height: 60px;
       border-radius: var(--uiRadiusMd);
       background:
-        radial-gradient(circle, color-mix(in srgb, var(--uiTextDisabled) 45%, transparent) 0.7px, transparent 1px) 0 0 / 6px 6px,
+        radial-gradient(circle, color-mix(in oklch, var(--uiTextDisabled) 45%, transparent) 0.7px, transparent 1px) 0 0 / 6px 6px,
         var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       color: var(--uiTextSecondary);
       transform: translate(-50%, -50%);
     }

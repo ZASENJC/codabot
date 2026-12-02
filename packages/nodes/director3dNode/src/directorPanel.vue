@@ -70,76 +70,79 @@ function sendInstruction() {
   min-width: 0;
   min-height: 0;
   height: 100%;
-  color: var(--el-text-color-primary);
+  color: var(--uiTextPrimary);
 
   .chatHeader {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 8px;
-    padding: 4px 12px 14px;
-    font-size: 14px;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace16);
+    font-size: var(--uiFontBody);
     font-weight: 500;
-    small { color: var(--el-text-color-secondary); font-weight: 400; }
+    small { color: var(--uiTextSecondary); font-weight: 400; font-variant-numeric: tabular-nums; }
   }
 
   .planContent {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px;
-    color: var(--el-text-color-secondary);
-    font-size: 13px;
+    padding: var(--uiSpace8);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
     line-height: 1.7;
 
     .itemList {
-      display: flex; flex-direction: column; gap: 8px;
+      display: flex; flex-direction: column; gap: var(--uiSpace2);
       .planItem {
-        display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px;
-        border: 0; border-radius: calc(var(--el-border-radius-base) * 2);
-        background: transparent; color: var(--el-text-color-regular); text-align: left; font: inherit;
+        display: flex; align-items: center; gap: var(--uiSpace10); width: 100%; padding: var(--uiSpace12);
+        border: 0; border-radius: var(--uiRadiusMd);
+        background: transparent; color: var(--uiTextPrimary); text-align: left; font: inherit;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
         &:is(button) { cursor: pointer; }
-        &:is(button):hover { background: var(--el-fill-color); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-        &.selected { background: var(--el-fill-color); color: var(--el-text-color-primary); }
+        &:is(button):hover { background: var(--uiFillDefault); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        &.selected { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
         > svg { flex-shrink: 0; }
         .itemContent { flex: 1; min-width: 0;
-          strong { display: block; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
-          span { display: block; margin-top: 3px; color: var(--el-text-color-secondary); font-size: 11px; }
-          .planInstruction { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-select: text; }
-          .generationError { color: var(--el-color-danger); overflow-wrap: anywhere; }
+          strong { display: block; font-size: var(--uiFontBodySm); font-weight: 500; overflow-wrap: anywhere; }
+          span { display: block; margin-top: 3px; color: var(--uiTextSecondary); font-size: var(--uiFontCaption); }
+          .planInstruction { margin: var(--uiSpace4) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--uiFontLabel); user-select: text; }
+          .generationError { color: var(--uiDangerText); overflow-wrap: anywhere; }
         }
       }
     }
-    h3 { margin: 8px 0; color: var(--el-text-color-primary); font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
-    p { margin: 16px 0; }
+    h3 { margin: var(--uiSpace8) 0; color: var(--uiTextPrimary); font-size: var(--uiFontTitle); font-weight: 500; overflow-wrap: anywhere; }
+    p { margin: var(--uiSpace16) 0; }
     .loadingIcon { animation: directorLoading 1.2s linear infinite; }
   }
 
-  .instructionHint { flex-shrink: 0; margin: 12px; font-size: 11px; line-height: 1.5; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
+  .instructionHint { flex-shrink: 0; margin: var(--uiSpace12); font-size: var(--uiFontCaption); line-height: var(--uiLineCaption); color: var(--uiTextSecondary); overflow-wrap: anywhere; }
 
   .chatFooter {
     flex-shrink: 0;
-    margin: 0 8px 4px;
-    padding: 4px;
-    border: 1px solid var(--el-border-color-light);
+    margin: 0 var(--uiSpace8) var(--uiSpace4);
+    padding: var(--uiSpace4);
+    border: 0;
     border-radius: var(--uiRadiusMd);
-    background: var(--el-bg-color);
+    background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-    &:focus-within { border-color: var(--el-color-primary-light-5); }
+    &:focus-within { background: var(--uiBgElevated); }
 
     .inputContent {
-      padding: 8px;
+      padding: var(--uiSpace8);
       min-width: 0;
-      :deep(.referenceList) { margin-bottom: 8px; }
+      :deep(.referenceList) { margin-bottom: var(--uiSpace8); }
     }
 
     .inputActions {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 4px;
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace4);
 
       .modelSelect {
         flex: 1;
@@ -149,13 +152,13 @@ function sendInstruction() {
         :deep(.el-select__wrapper) {
           background: transparent;
           box-shadow: none;
-          border-radius: var(--el-border-radius-base);
+          border-radius: var(--uiRadiusControl);
 
-          &:hover:not(.is-disabled) { background: var(--el-fill-color-light); }
-          &.is-focused { box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset; }
+          &:hover:not(.is-disabled) { background: var(--uiFillDefault); }
+          &.is-focused { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
         }
 
-        :deep(.el-select__selected-item) { color: var(--el-text-color-regular); }
+        :deep(.el-select__selected-item) { color: var(--uiTextPrimary); }
       }
 
       .sendButton {
@@ -163,6 +166,7 @@ function sendInstruction() {
         padding: 0 12px;
         height: 32px;
         margin: 0;
+        border-radius: var(--uiRadiusFull);
       }
     }
   }

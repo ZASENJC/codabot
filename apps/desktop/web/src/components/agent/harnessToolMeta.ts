@@ -1,0 +1,344 @@
+import type { AgentToolCall } from "@coda/contracts/agent/types";
+
+export type DiffSegment = { text: string; strong?: boolean };
+
+export type DiffLine = {
+  kind: "context" | "add" | "del";
+  segments: DiffSegment[];
+  oldLine?: number;
+  newLine?: number;
+};
+
+export type HarnessDiffData = {
+  path: string;
+  mode: "edit" | "write";
+  added: number;
+  removed: number;
+  lines: DiffLine[];
+  truncated: boolean;
+  copyText: string;
+};
+
+export type HarnessTerminalData = {
+  command: string;
+  output: string;
+  exitCode?: number;
+};
+
+const maxDiffPreviewLines = 240;
+const maxLcsCells = 40_000;
+// eslint-disable-next-line no-control-regex
+const ansiEscapePattern = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const exitCodeTailPattern = /\n*Command exited with code (\d+)\s*$/;
+
+export function isDiffTool(name: string): boolean {
+  const lowered = name.toLowerCase();
+  return lowered === "edit" || lowered === "write";
+}
+
+export function isTerminalTool(name: string): boolean {
+  const lowered = name.toLowerCase();
+  return lowered === "bash" || lowered === "shell";
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  return value as Record<string, unknown>;
+}
+
+function readString(record: Record<string, unknown> | undefined, keys: readonly string[]): string {
+  if (!record) return "";
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === "string" && val.length > 0) return val;
+  }
+  return "";
+}
+
+function splitLines(text: string): string[] {
+  if (!text) return [];
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 1 && lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+function buildWordPairSegments(oldLine: string, newLine: string): { del: DiffSegment[]; add: DiffSegment[] } {
+  let prefix = 0;
+  const maxPrefix = Math.min(oldLine.length, newLine.length);
+  while (prefix < maxPrefix && oldLine[prefix] === newLine[prefix]) prefix++;
+
+  let suffix = 0;
+  const maxSuffix = Math.min(oldLine.length - prefix, newLine.length - prefix);
+  while (suffix < maxSuffix && oldLine[oldLine.length - 1 - suffix] === newLine[newLine.length - 1 - suffix]) suffix++;
+
+  const oldMid = oldLine.slice(prefix, oldLine.length - suffix);
+  const newMid = newLine.slice(prefix, newLine.length - suffix);
+  const hasChange = oldMid.length > 0 || newMid.length > 0;
+  const wholeLineChanged = prefix === 0 && suffix === 0;
+
+  if (!hasChange || wholeLineChanged) {
+    return { del: [{ text: oldLine }], add: [{ text: newLine }] };
+  }
+
+  const del: DiffSegment[] = [];
+  if (prefix > 0) del.push({ text: oldLine.slice(0, prefix) });
+  if (oldMid.length > 0) del.push({ text: oldMid, strong: true });
+  if (suffix > 0) del.push({ text: oldLine.slice(oldLine.length - suffix) });
+
+  const add: DiffSegment[] = [];
+  if (prefix > 0) add.push({ text: newLine.slice(0, prefix) });
+  if (newMid.length > 0) add.push({ text: newMid, strong: true });
+  if (suffix > 0) add.push({ text: newLine.slice(newLine.length - suffix) });
+
+  return { del, add };
+}
+
+function diffLinePair(oldLines: string[], newLines: string[]): DiffLine[] {
+  const m = oldLines.length;
+  const n = newLines.length;
+
+  type RawOp = { kind: "context" | "add" | "del"; text: string };
+  const ops: RawOp[] = [];
+
+  if (m * n <= maxLcsCells && m > 0 && n > 0) {
+    const dp = new Uint32Array((m + 1) * (n + 1));
+    const stride = n + 1;
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (oldLines[i] === newLines[j]) {
+          dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1;
+        } else {
+          const down = dp[(i + 1) * stride + j]!;
+          const right = dp[i * stride + (j + 1)]!;
+          dp[i * stride + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (oldLines[i] === newLines[j]) {
+        ops.push({ kind: "context", text: oldLines[i]! });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
+        ops.push({ kind: "del", text: oldLines[i]! });
+        i++;
+      } else {
+        ops.push({ kind: "add", text: newLines[j]! });
+        j++;
+      }
+    }
+    while (i < m) ops.push({ kind: "del", text: oldLines[i++]! });
+    while (j < n) ops.push({ kind: "add", text: newLines[j++]! });
+  } else {
+    for (const text of oldLines) ops.push({ kind: "del", text });
+    for (const text of newLines) ops.push({ kind: "add", text });
+  }
+
+  // 相邻成对的删改行计算词级高亮（--uiDiffDelStrong / --uiDiffAddStrong）
+  const result: DiffLine[] = [];
+  let idx = 0;
+  while (idx < ops.length) {
+    if (ops[idx]!.kind === "del") {
+      const delStart = idx;
+      while (idx < ops.length && ops[idx]!.kind === "del") idx++;
+      const addStart = idx;
+      while (idx < ops.length && ops[idx]!.kind === "add") idx++;
+      const delCount = addStart - delStart;
+      const addCount = idx - addStart;
+      const pairCount = delCount === addCount && delCount <= 8 ? delCount : 0;
+      const delLines: DiffLine[] = [];
+      const addLines: DiffLine[] = [];
+      for (let k = 0; k < delCount; k++) {
+        if (k < pairCount) {
+          const paired = buildWordPairSegments(ops[delStart + k]!.text, ops[addStart + k]!.text);
+          delLines.push({ kind: "del", segments: paired.del });
+          addLines.push({ kind: "add", segments: paired.add });
+        } else {
+          delLines.push({ kind: "del", segments: [{ text: ops[delStart + k]!.text }] });
+        }
+      }
+      for (let k = pairCount; k < addCount; k++) {
+        addLines.push({ kind: "add", segments: [{ text: ops[addStart + k]!.text }] });
+      }
+      result.push(...delLines, ...addLines);
+    } else {
+      result.push({ kind: ops[idx]!.kind, segments: [{ text: ops[idx]!.text }] });
+      idx++;
+    }
+  }
+  return result;
+}
+
+export function extractToolPath(tool: AgentToolCall): string {
+  return readString(asRecord(tool.args), ["path", "file_path", "filePath", "target", "file"]);
+}
+
+const diffDataCache = new WeakMap<Record<string, unknown>, { name: string; value: HarnessDiffData | undefined }>();
+
+export function extractDiffData(tool: AgentToolCall): HarnessDiffData | undefined {
+  if (!isDiffTool(tool.name)) return undefined;
+  const args = asRecord(tool.args);
+  if (!args) return undefined;
+  const lowered = tool.name.toLowerCase();
+  const cached = diffDataCache.get(args);
+  if (cached && cached.name === lowered) return cached.value;
+
+  const computed = computeDiffData(tool, args, lowered);
+  diffDataCache.set(args, { name: lowered, value: computed });
+  return computed;
+}
+
+function computeDiffData(tool: AgentToolCall, args: Record<string, unknown>, lowered: string): HarnessDiffData | undefined {
+  const path = extractToolPath(tool) || "未命名文件";
+
+  if (lowered === "write") {
+    const content = typeof args.content === "string" ? args.content : undefined;
+    if (content === undefined) return undefined;
+    const rawLines = splitLines(content);
+    const added = rawLines.length;
+    const truncated = rawLines.length > maxDiffPreviewLines;
+    const preview = rawLines.slice(0, maxDiffPreviewLines).map((text, index): DiffLine => ({
+      kind: "add",
+      segments: [{ text }],
+      newLine: index + 1,
+    }));
+    return { path, mode: "write", added, removed: 0, lines: preview, truncated, copyText: content };
+  }
+
+  // edit 工具：兼容 edits[] 以及单组 oldText/newText、old_string/new_string
+  const pairs: { oldText: string; newText: string }[] = [];
+  if (Array.isArray(args.edits)) {
+    for (const item of args.edits) {
+      const record = asRecord(item);
+      if (!record) continue;
+      const oldText = typeof record.oldText === "string"
+        ? record.oldText
+        : typeof record.old_text === "string"
+          ? record.old_text
+          : typeof record.old_string === "string"
+            ? record.old_string
+            : undefined;
+      const newText = typeof record.newText === "string"
+        ? record.newText
+        : typeof record.new_text === "string"
+          ? record.new_text
+          : typeof record.new_string === "string"
+            ? record.new_string
+            : undefined;
+      if (oldText !== undefined && newText !== undefined) pairs.push({ oldText, newText });
+    }
+  } else {
+    const oldText = typeof args.oldText === "string"
+      ? args.oldText
+      : typeof args.old_text === "string"
+        ? args.old_text
+        : typeof args.old_string === "string"
+          ? args.old_string
+          : undefined;
+    const newText = typeof args.newText === "string"
+      ? args.newText
+      : typeof args.new_text === "string"
+        ? args.new_text
+        : typeof args.new_string === "string"
+          ? args.new_string
+          : undefined;
+    if (oldText !== undefined && newText !== undefined) pairs.push({ oldText, newText });
+  }
+  if (!pairs.length) return undefined;
+
+  const allLines: DiffLine[] = [];
+  let added = 0;
+  let removed = 0;
+  const copyChunks: string[] = [];
+
+  for (const pair of pairs) {
+    const chunk = diffLinePair(splitLines(pair.oldText), splitLines(pair.newText));
+    for (const line of chunk) {
+      if (line.kind === "add") added++;
+      else if (line.kind === "del") removed++;
+      allLines.push(line);
+      const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+      copyChunks.push(`${prefix}${line.segments.map(seg => seg.text).join("")}`);
+    }
+  }
+
+  const truncated = allLines.length > maxDiffPreviewLines;
+  return {
+    path,
+    mode: "edit",
+    added,
+    removed,
+    lines: truncated ? allLines.slice(0, maxDiffPreviewLines) : allLines,
+    truncated,
+    copyText: copyChunks.join("\n"),
+  };
+}
+
+export function extractDiffCounts(tool: AgentToolCall): { added: number; removed: number } | undefined {
+  const diff = extractDiffData(tool);
+  return diff ? { added: diff.added, removed: diff.removed } : undefined;
+}
+
+export function extractTerminalData(tool: AgentToolCall): HarnessTerminalData | undefined {
+  if (!isTerminalTool(tool.name)) return undefined;
+  const args = asRecord(tool.args);
+  const command = readString(args, ["command", "cmd", "script"]);
+  let output = "";
+  let exitCode: number | undefined;
+
+  if (typeof tool.result === "string") {
+    const raw = tool.result.replace(ansiEscapePattern, "");
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const record = asRecord(parsed);
+      if (record && (typeof record.output === "string" || typeof record.exit_code === "number" || typeof record.exitCode === "number")) {
+        output = typeof record.output === "string" ? record.output.replace(ansiEscapePattern, "") : raw;
+        if (typeof record.exit_code === "number") exitCode = record.exit_code;
+        else if (typeof record.exitCode === "number") exitCode = record.exitCode;
+      } else {
+        output = raw;
+      }
+    } catch {
+      output = raw;
+    }
+    const tailMatch = exitCodeTailPattern.exec(output);
+    if (tailMatch) {
+      if (exitCode === undefined) exitCode = Number(tailMatch[1]);
+      output = output.replace(exitCodeTailPattern, "");
+    }
+  }
+
+  if (exitCode === undefined) {
+    if (tool.status === "success") exitCode = 0;
+    else if (tool.status === "error") exitCode = 1;
+  }
+
+  if (!command && !output && exitCode === undefined) return undefined;
+  return { command, output, exitCode };
+}
+
+export function formatDurationMs(durationMs?: number): string {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return "";
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(durationMs / 60_000);
+  const seconds = Math.round((durationMs % 60_000) / 1000);
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
+export function formatToolStepTarget(tool: AgentToolCall): string {
+  const args = asRecord(tool.args);
+  if (!args) return "";
+  if (isTerminalTool(tool.name)) {
+    const command = readString(args, ["command", "cmd", "script"]);
+    const firstLine = command.split(/\r?\n/)[0]?.trim() ?? "";
+    return firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
+  }
+  const path = extractToolPath(tool);
+  if (path) return path;
+  const pattern = readString(args, ["pattern", "query", "url"]);
+  return pattern.length > 72 ? `${pattern.slice(0, 72)}…` : pattern;
+}
