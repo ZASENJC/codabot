@@ -312,11 +312,11 @@ impl Profile {
     }
 
     pub fn mainMailbox(&self) -> bool {
-        matches!(self.entry, Entry::Mcp)
-            || self.platform == Platform::Desktop
-                && matches!(&self.entry, Entry::Bot {
-            channel: BotChannel::Page { device: Device::Local, localClient: true, bridges }, seat: BotSeat::Default
-        } if bridges.question)
+        self.platform == Platform::Desktop
+            && matches!(&self.entry, Entry::Bot {
+                channel: BotChannel::Page { device: Device::Local, localClient: true, bridges },
+                seat: BotSeat::Default
+            } if bridges.question)
     }
 
     pub fn hasWorkspace(&self) -> bool {
