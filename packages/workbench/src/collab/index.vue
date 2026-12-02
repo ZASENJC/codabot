@@ -291,7 +291,7 @@ watch(
     if (!id) return;
     pendingWorkspaceId.value = undefined;
     if (routeWorkspaceId.value !== id) {
-      void router.replace(`/workspace/${encodeURIComponent(id)}`);
+      void router.replace({ path: `/workspace/${encodeURIComponent(id)}`, query: route.query });
     }
   },
   { immediate: true },
@@ -333,12 +333,36 @@ async function loadWorkspacesAndOverview() {
     if (!activeDocId.value || !docsRes.docs.some(d => d.id === activeDocId.value)) {
       activeDocId.value = firstNormalDoc?.id;
     }
+    applyRouteQueryDeepLink(docsRes.docs);
   } catch (err) {
     toast.error(formatWorkspaceError(err, "加载协作空间失败"));
   } finally {
     loading.value = false;
   }
 }
+
+function applyRouteQueryDeepLink(currentDocs: WorkspaceDocument[]) {
+  const secRaw = Array.isArray(route.query.section) ? route.query.section[0] : route.query.section;
+  const docRaw = Array.isArray(route.query.docId) ? route.query.docId[0] : route.query.docId;
+  if (typeof secRaw === "string" && ["todos", "docs", "opsKb", "surveys"].includes(secRaw)) {
+    activeSection.value = secRaw as CollabSection;
+  }
+  if (typeof docRaw === "string" && docRaw.trim()) {
+    const id = docRaw.trim();
+    const targetDoc = currentDocs.find(d => d.id === id);
+    if (targetDoc?.docType === "runbook") {
+      activeSection.value = "opsKb";
+      focusRunbookId.value = id;
+    } else {
+      activeSection.value = "docs";
+      activeDocId.value = id;
+    }
+  }
+}
+
+watch(() => [route.query.section, route.query.docId] as const, () => {
+  if (!loading.value) applyRouteQueryDeepLink(docs.value);
+});
 
 watch(routeWorkspaceId, () => {
   activeDocId.value = undefined;

@@ -6,7 +6,7 @@ import { pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
 
 // 从 Coda 对话卡片或对外 MCP 切到 Work 协作空间：经 pendingWorkspaceId 传入目标空间 ID 并跳转到 /workspace/:id。
 export async function openWorkspacePage(
-  target: { workspaceId: string },
+  target: { workspaceId: string; docId?: string; section?: string },
   options?: { signal?: AbortSignal; throwOnError?: boolean },
 ) {
   if (!workbenchAvailable.value) {
@@ -25,9 +25,13 @@ export async function openWorkspacePage(
   try {
     options?.signal?.throwIfAborted();
     pendingWorkspaceId.value = id;
-    const destination = `/workspace/${encodeURIComponent(id)}`;
-    if (router.currentRoute.value.path !== destination) {
-      const failure = await router.push(destination);
+    const path = `/workspace/${encodeURIComponent(id)}`;
+    const query: Record<string, string> = {};
+    if (typeof target.section === "string" && target.section.trim()) query.section = target.section.trim();
+    if (typeof target.docId === "string" && target.docId.trim()) query.docId = target.docId.trim();
+    const hasQuery = Object.keys(query).length > 0;
+    if (router.currentRoute.value.path !== path || hasQuery) {
+      const failure = await router.push(hasQuery ? { path, query } : path);
       if (isNavigationFailure(failure)) {
         if (pendingWorkspaceId.value === id) pendingWorkspaceId.value = undefined;
         if (options?.throwOnError) throw new Error("打开协作空间被取消");

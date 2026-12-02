@@ -35,6 +35,8 @@ const opening = ref(false);
 const target = computed(() => {
   const read = (value: unknown) => (value && typeof value === "object" ? value : {}) as {
     workspaceId?: unknown;
+    docId?: unknown;
+    section?: unknown;
     name?: unknown;
     mode?: unknown;
   };
@@ -47,9 +49,13 @@ const target = computed(() => {
   const args = read(props.tool.args);
   const workspaceId = typeof details.workspaceId === "string" ? details.workspaceId : args.workspaceId;
   if (typeof workspaceId !== "string" || !workspaceId.trim()) return undefined;
+  const docRaw = typeof details.docId === "string" ? details.docId : args.docId;
+  const secRaw = typeof details.section === "string" ? details.section : args.section;
+  const docId = typeof docRaw === "string" && docRaw.trim() ? docRaw.trim() : undefined;
+  const section = typeof secRaw === "string" && secRaw.trim() ? secRaw.trim() : undefined;
   const name = typeof details.name === "string" && details.name.trim() ? details.name.trim() : undefined;
   const mode = details.mode === "online" || details.mode === "local" ? details.mode : undefined;
-  return { workspaceId: workspaceId.trim(), name, mode };
+  return { workspaceId: workspaceId.trim(), docId, section, name, mode };
 });
 
 const title = computed(() =>
@@ -73,7 +79,11 @@ async function open() {
   if (!target.value || opening.value) return;
   opening.value = true;
   try {
-    await openWorkspacePage({ workspaceId: target.value.workspaceId });
+    await openWorkspacePage({
+      workspaceId: target.value.workspaceId,
+      docId: target.value.docId,
+      section: target.value.section,
+    });
   } finally {
     opening.value = false;
   }

@@ -155,8 +155,10 @@ export function useMcpControl() {
             if (!workbenchAvailable.value) throw new Error("Coda for Work 已关闭或尚未下载，不能打开协作空间");
             const workspaceId = request.args.workspaceId;
             if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error("缺少协作空间 ID");
+            const docId = typeof request.args.docId === "string" ? request.args.docId : undefined;
+            const section = typeof request.args.section === "string" ? request.args.section : undefined;
             const { openWorkspacePage } = await import("@/components/bot/openWorkspace");
-            await openWorkspacePage({ workspaceId }, { signal: callSignal, throwOnError: true });
+            await openWorkspacePage({ workspaceId, docId, section }, { signal: callSignal, throwOnError: true });
             result = getState();
           } else {
             const control = workspaceControl.value;
