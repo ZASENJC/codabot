@@ -226,7 +226,13 @@
           </div>
         </div>
 
-        <div v-if="viewMode === 'split' || viewMode === 'markdown'" ref="markdownPaneRef" class="markdownPane">
+        <div
+          v-if="viewMode === 'split' || viewMode === 'markdown'"
+          ref="markdownPaneRef"
+          class="markdownPane"
+          data-quote-kind="paper"
+          :data-quote-title="paper.title"
+          :data-quote-slug="paper.slug">
           <div v-if="pageChunks.length" class="pageChunkList">
             <section
               v-for="chunk in pageChunks"
@@ -235,17 +241,17 @@
               class="pageChunk"
               :class="{ activePage: chunk.page === currentPage }"
               @click="syncPdfPage(chunk.page)">
-              <div class="chunkAnchorRow">
+              <div class="chunkAnchorRow" data-quote-skip>
                 <span class="pageAnchorBadge tabularNums">第 {{ chunk.page }} 页</span>
               </div>
               <messageMarkdown :content="chunk.content" :directory="directory" />
             </section>
           </div>
           <div v-else-if="paper.abstractText" class="abstractOnlyBox">
-            <h4 class="abstractHeading">题录摘要</h4>
+            <h4 class="abstractHeading" data-quote-skip>题录摘要</h4>
             <messageMarkdown :content="paper.abstractText" :directory="directory" />
           </div>
-          <div v-else class="noMarkdownNotice">
+          <div v-else class="noMarkdownNotice" data-quote-skip>
             <p class="emptyTitle">尚未生成转译 Markdown</p>
             <p class="emptyDesc">请在上方选择多模态视觉模型并点击「运行分页 OCR」转写原文公式与表格。</p>
           </div>

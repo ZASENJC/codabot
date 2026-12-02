@@ -88,7 +88,12 @@
       </header>
 
       <div class="docBody">
-        <div v-if="!editing" class="previewScroll">
+        <div
+          v-if="!editing"
+          class="previewScroll"
+          :data-quote-kind="item.kind"
+          :data-quote-title="parsed.frontmatter?.title || item.title || item.slug"
+          :data-quote-path="item.path">
           <messageMarkdown :content="parsed.body || content" :directory="directory" />
         </div>
         <textarea

@@ -178,7 +178,10 @@
       <div v-for="steer in turn.steers" :key="steer.id" class="steerPill">
         <icon-message-forward :size="13" aria-hidden="true" />
         <span class="steerKind">{{ steer.targetSeatName ? `定向插话 @${steer.targetSeatName}` : "全局插话" }}：</span>
-        <span class="steerText">{{ steer.content }}</span>
+        <span class="steerText">{{ steerParts(steer.content).text }}</span>
+        <span v-if="steerParts(steer.content).quote" class="steerQuote" :title="steerParts(steer.content).quote">
+          {{ steerParts(steer.content).quote }}
+        </span>
       </div>
     </div>
 
@@ -546,6 +549,7 @@ import { modelIcon } from "@coda/model-icons";
 import type { RoundtableSeatMeta, RoundtableSeatState, RoundtableTurnData, RoundtableVote } from "../../api";
 import { useScienceHost } from "../../host";
 import { roundtableSeatColorIndex, thinkingLevelLabels } from "../../presets";
+import { splitTrailingQuote } from "../../quote";
 
 const {
   toast,
@@ -687,6 +691,11 @@ function saveFromModal() {
       seats: [{ seatId: fu.targetSeatId, roleName: fu.targetSeatName, modelId: fu.modelId, thinkingLevel: fu.thinkingLevel }],
     });
   }
+}
+
+// 划词插话把引用拼在末尾，插话轨迹只显示问题，引用收成单行。
+function steerParts(content: string): { text: string; quote: string } {
+  return splitTrailingQuote(content) ?? { text: content, quote: "" };
 }
 
 function plainSnippet(raw?: string, maxLen = 160): string {
@@ -1363,6 +1372,19 @@ function saveSynthesisCard() {
 
       .steerKind { font-weight: 600; flex-shrink: 0; }
       .steerText { min-width: 0; overflow-wrap: anywhere; }
+
+      .steerQuote {
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 50%;
+        padding-left: var(--uiSpace6);
+        overflow: hidden;
+        border-left: 2px solid currentColor;
+        font-family: var(--uiFontSerif);
+        opacity: 0.8;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
     }
   }
 

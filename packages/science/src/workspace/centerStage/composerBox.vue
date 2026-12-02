@@ -120,6 +120,19 @@
         </div>
       </div>
 
+      <div v-if="attachedQuote" class="quoteChip">
+        <icon-quote :size="14" class="quoteChipIcon" aria-hidden="true" />
+        <div class="quoteChipBody">
+          <span class="quoteChipSource">
+            引用{{ quoteSourceLabel(attachedQuote) }}{{ attachedQuote.truncated ? `（已截取前 ${maxQuoteChars} 字）` : "" }}
+          </span>
+          <span class="quoteChipText">{{ attachedQuote.text }}</span>
+        </div>
+        <button type="button" class="quoteChipRemove" aria-label="移除引用" title="移除引用" @click="attachedQuote = null">
+          <icon-x :size="13" aria-hidden="true" />
+        </button>
+      </div>
+
       <textarea
         ref="textareaRef"
         v-model="draft"
@@ -230,6 +243,7 @@ import {
   IconCheck,
   IconPin,
   IconPlayerStopFilled,
+  IconQuote,
   IconSearch,
   IconSparkles,
   IconX,
@@ -238,6 +252,7 @@ import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import type { RoundtableModeratorConfig, RoundtableSeatConfig } from "../../api";
+import { buildQuotedPrompt, maxQuoteChars, quoteSourceLabel, type ScienceQuote } from "../../quote";
 import { useScienceHost } from "../../host";
 import {
   pickDistinctModelsForPreset,
@@ -277,6 +292,7 @@ const emit = defineEmits<{
 
 const mode = ref<"single" | "roundtable">("single");
 const draft = ref("");
+const attachedQuote = ref<ScienceQuote | null>(null);
 const inputShellRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
 const modelSearchRef = ref<HTMLInputElement>();
@@ -523,33 +539,36 @@ function onTextareaKeydown(event: KeyboardEvent) {
 function submit() {
   if (!canSend.value) return;
   const prompt = draft.value.trim();
+  const quote = attachedQuote.value;
+  // 清空草稿前先取续答目标：detectedTargetSeat 依赖草稿，清空后会变成 null。
+  const followUpTarget = detectedTargetSeat.value;
   draft.value = "";
+  attachedQuote.value = null;
   mentionMenuOpen.value = false;
 
   if (props.streaming) {
     const target = detectInlineTargetSeat(prompt);
     emit("steer", {
-      content: prompt,
+      content: buildQuotedPrompt(prompt, quote),
       targetSeatId: target?.seatId,
       targetSeatName: target?.roleName,
     });
     return;
   }
 
-  if (detectedTargetSeat.value) {
-    const target = detectedTargetSeat.value;
+  if (followUpTarget) {
     const stripped = prompt.replace(/^[@＠]\S+\s*/, "").trim() || prompt;
     emit("followUp", {
-      prompt: stripped,
-      targetSeatId: target.seatId,
-      targetSeatName: target.roleName,
+      prompt: buildQuotedPrompt(stripped, quote),
+      targetSeatId: followUpTarget.seatId,
+      targetSeatName: followUpTarget.roleName,
     });
     return;
   }
 
   if (mode.value === "single") {
     emit("sendSingle", {
-      prompt,
+      prompt: buildQuotedPrompt(prompt, quote),
       modelId: singleModelId.value,
       thinkingLevel: singleThinkingLevel.value,
     });
@@ -557,16 +576,43 @@ function submit() {
   }
 
   emit("sendRoundtable", {
-    prompt,
+    prompt: buildQuotedPrompt(prompt, quote),
     seats: roundtableSeats.value.map(item => ({ ...item, roleName: item.roleName.trim() || item.seatId })),
     moderator: { ...roundtableModerator.value },
     enablePeerReview: enablePeerReview.value,
   });
 }
 
+function attachQuote(quote: ScienceQuote, prefill?: string) {
+  attachedQuote.value = quote;
+  if (prefill && !draft.value.trim()) draft.value = prefill;
+  void nextTick(() => {
+    const el = textareaRef.value;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(draft.value.length, draft.value.length);
+  });
+}
+
+// 解释、翻译固定走单模型立即发送；生成中或尚未选模型时退回挂到输入框，返回是否已发送。
+function sendQuickQuote(quote: ScienceQuote, instruction: string): boolean {
+  if (props.streaming || !singleModelId.value) {
+    attachQuote(quote, instruction);
+    return false;
+  }
+  emit("sendSingle", {
+    prompt: buildQuotedPrompt(instruction, quote),
+    modelId: singleModelId.value,
+    thinkingLevel: singleThinkingLevel.value,
+  });
+  return true;
+}
+
 defineExpose({
   fillSeatMention: insertSeatMention,
   focus: () => textareaRef.value?.focus(),
+  attachQuote,
+  sendQuickQuote,
 });
 </script>
 
@@ -835,6 +881,78 @@ defineExpose({
             color: var(--uiBrandText);
             font-weight: 500;
           }
+        }
+      }
+    }
+
+    .quoteChip {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace6) var(--uiSpace6) var(--uiSpace6) var(--uiSpace10);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+
+      .quoteChipIcon {
+        flex-shrink: 0;
+        margin-top: var(--uiSpace2);
+        color: var(--uiBrandText);
+      }
+
+      .quoteChipBody {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: var(--uiSpace2);
+        min-width: 0;
+      }
+
+      .quoteChipSource {
+        overflow: hidden;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .quoteChipText {
+        display: -webkit-box;
+        overflow: hidden;
+        color: var(--uiTextPrimary);
+        font-family: var(--uiFontSerif);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
+
+      .quoteChipRemove {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextTertiary);
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover {
+          background: var(--uiFillDefault);
+          color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
         }
       }
     }
