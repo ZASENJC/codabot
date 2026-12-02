@@ -7,11 +7,15 @@
 
 mod askUser;
 pub mod assetOperator;
+mod biliEyes;
 mod browser;
 mod canvas;
 pub mod ffmpeg;
+mod fishPet;
+mod mailbox;
 pub mod mediaGeneration;
 pub mod pluginBuilder;
+mod qqOfficial;
 pub mod skillOperator;
 pub mod webFetch;
 mod webSearch;
@@ -261,9 +265,7 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-// 下一波 R3a / R3b 原生内置工具模块挂载位置：
-// R3a（7 个）：workspace, ffmpeg, mediaGeneration, pluginBuilder, assetOperator, webFetch, skillOperator
-// R3b（8 个）：askUser, browser, canvas, fishPet, biliEyes, mailbox, webSearch, qqOfficial
+/// 全部 15 个原生 Rust 内置工具权威表。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &workspace::workspacePlugin,
     &ffmpeg::ffmpegPlugin,
@@ -276,6 +278,10 @@ const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
     &browser::plugin,
     &canvas::plugin,
     &webSearch::plugin,
+    &fishPet::plugin,
+    &biliEyes::plugin,
+    &mailbox::plugin,
+    &qqOfficial::plugin,
 ];
 
 impl BuiltinToolRegistry {
