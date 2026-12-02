@@ -123,3 +123,7 @@ export const scienceRoute = shallowRef<RouteLocationNormalizedLoaded>();
 export const harnessSession = shallowRef<{ directory: string; file: string }>();
 // bot 或对外 MCP 请求在 Coda for Science 中直接打开的论文工作区目录；Science 页面取走后清空。
 export const pendingScienceDirectory = ref<string | undefined>();
+// bot openInWorkspace 卡片或外部命令请求在 Coda for Work 中直接进入的协作空间 ID；协作空间页面取走后清空。
+export const pendingWorkspaceId = ref<string | undefined>();
+// Work 首页或工作区发起「AI 引导部署在线 Cloudflare Worker」时的待激活引导意图；由 Coda Bot 或浮窗 Agent 取走后清空。
+export const pendingCfDeployPrompt = ref<{ workspaceName?: string } | undefined>();

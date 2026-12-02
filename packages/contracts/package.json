@@ -23,7 +23,8 @@
     "./pluginManifest": "./src/pluginManifest.ts",
     "./settingsSave": "./src/settingsSave.ts",
     "./modelData": "./src/modelData.ts",
-    "./canvas": "./src/canvas.ts"
+    "./canvas": "./src/canvas.ts",
+    "./workspace": "./src/workspace.ts"
   },
   "scripts": {
     "typecheck": "tsc",
