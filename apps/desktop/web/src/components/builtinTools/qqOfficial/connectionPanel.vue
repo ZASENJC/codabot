@@ -54,6 +54,7 @@
           filterable
           clearable
           :loading="modelsLoading"
+          :teleported="false"
           :popperOptions="{ strategy: 'fixed' }"
           placeholder="跟随当前绑定的 Coda 会话模型"
           noDataText="暂无可用模型"
