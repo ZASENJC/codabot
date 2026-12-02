@@ -21,13 +21,17 @@ function parseVersion(value: string) {
   const major = Number(match[1]);
   const minor = Number(match[2]);
   const patch = Number(match[3]);
-  const stage = (match[4] ?? "stable") as stageName;
+  // 0.x.y 无后缀仍属 dev 阶段，后续迭代直接递增末位（0.1.0 → 0.1.1 → 0.1.2）。
+  const stage = (match[4] ?? (major === 0 ? "dev" : "stable")) as stageName;
   const sequence = match[5] ? Number(match[5]) : 0;
   return { major, minor, patch, stage, sequence };
 }
 
 function formatVersion(major: number, minor: number, patch: number, stage: stageName, sequence = 1) {
-  return stage === "stable" ? `${major}.${minor}.${patch}` : `${major}.${minor}.${patch}-${stage}.${sequence}`;
+  if (stage === "stable" || (stage === "dev" && major === 0 && sequence === 0)) {
+    return `${major}.${minor}.${patch}`;
+  }
+  return `${major}.${minor}.${patch}-${stage}.${sequence}`;
 }
 
 const { values, positionals } = parseArgs({
@@ -64,22 +68,35 @@ if (action in stageOrder) {
   if (explicitStage !== undefined) throw new Error("直接指定阶段时无需提供第二个阶段参数。");
   const targetStage = action as stageName;
   if (targetStage === "stable") {
-    nextVersion = current.stage === "stable"
-      ? formatVersion(current.major, current.minor, current.patch + 1, "stable")
-      : formatVersion(current.major, current.minor, current.patch, "stable");
+    if (current.major === 0) {
+      nextVersion = formatVersion(1, 0, 0, "stable");
+    } else {
+      nextVersion = current.stage === "stable"
+        ? formatVersion(current.major, current.minor, current.patch + 1, "stable")
+        : formatVersion(current.major, current.minor, current.patch, "stable");
+    }
+  } else if (current.sequence === 0) {
+    // 当前无预发布后缀（如 0.1.0 或 1.0.0），任何新版本均须递增末位避免 semver 倒退。
+    const nextSequence = targetStage === "dev" && current.major === 0 ? 0 : 1;
+    nextVersion = formatVersion(current.major, current.minor, current.patch + 1, targetStage, nextSequence);
   } else if (current.stage === targetStage) {
     nextVersion = formatVersion(current.major, current.minor, current.patch, targetStage, current.sequence + 1);
   } else if (stageOrder[targetStage] > stageOrder[current.stage]) {
     nextVersion = formatVersion(current.major, current.minor, current.patch, targetStage, 1);
   } else {
-    nextVersion = formatVersion(current.major, current.minor, current.patch + 1, targetStage, 1);
+    const nextSequence = targetStage === "dev" && current.major === 0 ? 0 : 1;
+    nextVersion = formatVersion(current.major, current.minor, current.patch + 1, targetStage, nextSequence);
   }
 } else if (action === "patch" || action === "minor" || action === "major") {
   const targetStage = explicitStage ?? "dev";
   const nextMajor = action === "major" ? current.major + 1 : current.major;
+  if (nextMajor === 0 && explicitStage === "stable") {
+    throw new Error("0.x.y 均为开发版，正式版请使用 1.0.0 及以上版本号（如 bun run version major stable）。");
+  }
   const nextMinor = action === "major" ? 0 : action === "minor" ? current.minor + 1 : current.minor;
   const nextPatch = action === "patch" ? current.patch + 1 : 0;
-  nextVersion = formatVersion(nextMajor, nextMinor, nextPatch, targetStage, 1);
+  const nextSequence = targetStage === "dev" && nextMajor === 0 ? 0 : 1;
+  nextVersion = formatVersion(nextMajor, nextMinor, nextPatch, targetStage, nextSequence);
 } else {
   if (explicitStage !== undefined) throw new Error("显式指定版本号时不能同时提供阶段参数。");
   const normalized = action.replace(/^v/, "");

@@ -12,8 +12,30 @@ import { currentRepo, gh, git, listReleases, targetNamesForProduct, targetsForPr
 const zhMarker = "<!-- lang:zh -->";
 export const pendingMarker = "<!-- notes:pending -->";
 export const manualReinstallMarker = "<!-- notice:manualReinstall -->";
-const manualReinstallEn = "> **Upgrade Notice:** This release switches to the new native desktop architecture and cannot be installed via in-app auto-update from earlier versions. Please download the full installer and overwrite-install once; automatic updates will work normally for future releases.";
-const manualReinstallZh = "> **升级说明：** 本版本已切换为全新原生桌面架构，旧版本无法通过应用内自动更新升级。请前往下载页手动下载完整安装包覆盖重装一次，重装后后续版本恢复自动更新。";
+const manualReinstallEn = [
+  "> **Major Breaking Update · Clean Reinstall Recommended**",
+  ">",
+  "> This is a major breaking release: the desktop client has been rebuilt on a pure Rust + Tauri native host (removing the legacy runtime) and cannot be upgraded via in-app auto-update from earlier versions. **We strongly recommend uninstalling the previous version first, then downloading and installing the full installer from this release** (standard uninstall keeps your local data and workspaces; on Windows, leave \"Also delete user data\" unchecked). In-app auto-update will work normally again starting from subsequent `0.1.x` releases.",
+  ">",
+  "> **Agent Kernel Switch & Conversation Migration**",
+  ">",
+  "> The conversation kernel has been switched from legacy `pi` to the native Rust kernel `codacli`, and the session format has been upgraded to **Coda v2**:",
+  "> - After installing this release, your existing Coda and workspace conversations remain listed and viewable; continuing an older conversation automatically performs a lossless conversion to Coda v2 first.",
+  "> - To migrate all legacy conversations on this device at once, open **Settings -> About -> Developer Options -> Convert Legacy Sessions** and click **Convert All**.",
+  "> - Original session files are verified before conversion and backed up automatically. In rare cases where a legacy session contains entries that cannot be losslessly replayed (such as unsupported legacy system prompt segments, tool declarations, or legacy user image attachment records), the original file is left untouched in read-only mode for viewing, and you can start a new conversation to continue.",
+].join("\n");
+const manualReinstallZh = [
+  "> **大版本破坏性更新 · 建议卸载重装**",
+  ">",
+  "> 本版本为架构级破坏性更新：桌面端全面重构为纯 Rust + Tauri 原生宿主（不再依赖旧版运行环境），无法从旧版本通过应用内自动更新升级。**强烈建议先卸载旧版客户端，再从本页下载完整安装包重新安装**（常规卸载默认保留本地数据目录与工作区；Windows 卸载时请勿勾选「同时删除用户数据」）。重装完成后，后续 `0.1.x` 版本将恢复应用内自动更新。",
+  ">",
+  "> **内核更换与历史对话迁移说明**",
+  ">",
+  "> 本版本已将对话内核由旧版 `pi` 全面切换为自研原生 Rust 内核 `codacli`，会话存储格式升级为 **Coda v2**：",
+  "> - 安装新版后，原有的 Coda 与工作区历史会话仍可正常列出与浏览；直接打开并续聊旧会话时，系统会自动先将其无损转换为 Coda v2。",
+  "> - 如需一次性迁移本机全部历史会话，请前往 **「设置 → 关于 → 开发者选项 → 转换旧会话」** 点击 **「一键转换」**。",
+  "> - 转换前会完整校验源文件并自动保留原始备份文件；极少数包含旧版不兼容记录（如无法回放的旧系统提示分段、工具声明或旧用户图片附件记录）的会话不会破坏原文件，将保持只读供查阅，新建会话即可继续对话。",
+].join("\n");
 const issueTitle = "发布说明未生成中英文版本";
 const stripEmoji = (text: string) => text.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").replace(/[ \t]{2,}/g, " ").trim();
 

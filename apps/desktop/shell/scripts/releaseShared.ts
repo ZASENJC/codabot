@@ -123,7 +123,8 @@ export function compareVersions(a: string, b: string) {
   return Bun.semver.order(a.replace("-dev.", "-0."), b.replace("-dev.", "-0."));
 }
 
-export const isStable = (version: string) => !version.includes("-");
+// 0.x.y 仍属内测开发版（dev），主版本号 >= 1 且无预发布后缀时才是正式版。
+export const isStable = (version: string) => !version.includes("-") && !version.startsWith("0.");
 
 // 旧版本不能覆盖更新源：任一平台的线上清单已是更高版本时停止发布（同版本允许重传），并返回各平台线上原布局版本。
 export async function assertRemoteNotNewer(version: string, manifests: string[]): Promise<Map<string, LayoutVersion | undefined>> {

@@ -17,7 +17,7 @@ import { cliArchiveName, cliSignatureName, isCliTarget, readKernelInfo } from ".
 import { desktopProductProfiles, productEnv, resolveDesktopProduct } from "./desktopConfig";
 import { manualReinstallMarker, reportMissingNotes, writeNotes } from "./releaseNotes";
 import {
-  assertRemoteNotNewer, buildEnvironment, gh, git, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, releaseArchive,
+  assertRemoteNotNewer, buildEnvironment, gh, git, isStable, keepLatestOnNewest, nativeLayout, parseLayoutVersion, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, releaseArchive,
   remoteFileExists, sha256File, shouldBeLatest, targetNamesForProduct, targetsForProduct, type LayoutVersion, type TargetName,
 } from "./releaseShared";
 
@@ -229,7 +229,7 @@ if (existing) {
   gh(["release", "edit", tag, "--notes-file", notesPath], { repo });
 } else {
   gh(["release", "create", tag, ...releaseAssets, sumsPath, "--draft", "--target", commit, "--title", releaseTitle,
-    "--notes-file", notesPath, ...(version.includes("-") ? ["--prerelease"] : [])], { repo });
+    "--notes-file", notesPath, ...(!isStable(version) ? ["--prerelease"] : [])], { repo });
 }
 
 // 主更新源：先安装包、完整包、补丁与模块包（工作台、Harness 与 Science），再签名，最后切换清单；旧补丁保留供多跳升级。
