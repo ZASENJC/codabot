@@ -23,7 +23,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, provide, shallowReactive, shallowRef, ref, watch, type ComponentPublicInstance } from "vue";
-import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import type { CanvasContext } from "@coda/contracts/canvas";
 import { ElMessage } from "element-plus";
 import canvasPanel from "./index.vue";
 import { createCanvasMention, mentionNodeOutputs, queryMentionNodes, type MentionCanvasSource } from "@coda/contracts/agent/mentionSources";

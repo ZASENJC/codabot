@@ -13,7 +13,6 @@ await createToolConfig({
 - To open or hide the transparent desktop pet, call action="openOverlay" or action="closeOverlay"; the pet is a standalone character with no persistent status panel.`,
   author: "Coda Bot",
   repository: "https://github.com/ZASENJC/codabot",
-  components: { fishPet: "src/fishPetCard.vue" },
   entry: "src/v2.ts",
   outDir: "../../../build/toolsV2",
   capabilities: {

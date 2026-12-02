@@ -6,7 +6,6 @@ await createToolConfig({
   description: "连接 Outlook 或 Gmail，供主 Coda 私聊查信、读信和接收新邮件提醒。",
   author: "Coda Bot",
   repository: "https://github.com/ZASENJC/codabot",
-  configComponent: "src/mailboxPanel.vue",
   entry: "src/v2.ts",
   outDir: "../../../build/toolsV2",
   capabilities: {
