@@ -12,7 +12,7 @@
 - [开发者规则与架构白皮书](./developerWhitepaper.md)：客户端 Rust 宿主模块（`apps/desktop/shell` + `crates/*`）、C1–C4 跨语言契约、全类型插件体系（桌面 v2 `toolsV2` QuickJS + Android v1 + 节点/扩展/团队/技能）与宿主登记唯一规范。
 - [Cloud SSO 规则](./cloudSso.md)：三租户身份、OIDC、模型网关与积分计费的唯一硬性规则。
 - [产品系列与模块架构](./productFamily.md)：Coda Bot、Coda Harness（含 CLI）、Coda for Work、Coda for Science 的定位、代码归属规则（第 1–6 节现行）与后续路线（第 7–9 节规划）。
-- [Coda Bot 设计规范 v1.2](./designSystem.md)：桌面、SSO 与工作台共用的唯一前端视觉与交互规范。
+- [Coda 设计规范 v2.0](./designSystem.md)：全产品家族（Coda Bot / Work / Harness / Science）、独立桌面 App、Android、SSO 与官网共用的唯一前端视觉与交互规范。
 - [模型能力登记规范](./modelRegistration.md)（配套 [Agent 手动登记规范](./manualModelRegistration.md) 与 [视频渠道适配器规范](./videoChannelRegistration.md)）：全类型模型能力声明与适配器登记唯一规则。
 
 ## 使用、运维与架构现状

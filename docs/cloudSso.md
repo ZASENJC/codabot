@@ -296,18 +296,17 @@ SSO 不承担项目、素材、任务、对话等工作台业务。线上 Web �
 
 ### 11.1 前端设计规范硬性约束（`apps/sso/web`）
 
-对照 [Coda Bot 设计规范 v1.2](./designSystem.md)（§2、§4、§5、§6、§7、§9、§11、§12、§14、§15.4）：
+视觉色板、字体、圆角、阴影、动效、组件尺寸与交互状态全部以唯一权威规范 [Coda 设计规范 v2.0](./designSystem.md)（§2、§4–§7、§9–§12、§14、§15.5）为准，本文不另复制具体色值或重复规则；`apps/sso/web` 的专属工程边界如下：
 
-- **组件与依赖边界**：`apps/sso/web` 只使用 Vue 3 与原生语义 HTML 元素，**不安装、不引入** Element Plus、TDesign 或任何第三方 UI 组件库。所有自有变量、函数、组件文件、本地标签与 CSS 类名一律小驼峰；`.vue` 顺序固定为 `<template>` → `<script>` → `<style>`。
-- **共享语义 Token（D12、D14）**：与 `apps/desktop/web` 共用同一套 `:root` / `html.dark` `--ui*` 语义变量（背景 `--uiBgCanvas`/`--uiBgSurface`/`--uiBgElevated`，填充 `--uiFillSubtle`/`--uiFillDefault`/`--uiFillStrong`，文字 `--uiTextPrimary`/`--uiTextSecondary`/`--uiTextTertiary`/`--uiTextDisabled`，边框 `--uiBorderSubtle`/`--uiBorderDefault`/`--uiBorderControl`，品牌 `--uiBrand` `#FF3D24` / `--uiBrandFill` `#D02E19` / `--uiBrandFillHover` / `--uiBrandFillPressed` / `--uiBrandText` / `--uiBrandTint` / `--uiBrandTintStrong`，语义状态 `--uiDanger*`/`--uiWarning*`/`--uiSuccess*`/`--uiInfo*`，圆角 `--uiRadiusSm` 8px / `--uiRadiusMd` 12px / `--uiRadiusLg` 18px / `--uiRadiusFull` 9999px，阴影 `--uiShadowNode` eNode / `--uiShadowFloat` e1 / `--uiShadowMenu` e2 / `--uiShadowDialog` e3，遮罩 `--uiScrim`，动效 `--uiDurationInstant` 80ms / `--uiDurationFast` 140ms / `--uiDurationBase` 200ms / `--uiDurationSlow` 280ms 与 `--uiEaseStandard`）。组件样式禁止直接写裸色值、裸圆角或裸阴影（仅主按钮 `--uiBrandFill` 上的 `#FFFFFF` 白字与 `--uiOnNodeSolid` `#18181B` 例外）。
-- **输入、按钮与危险态（D8、D15、D18、D20）**：
-  - 单行控件（按钮、单行输入框、选择器触发器、分段控件、徽章）使用 `--uiRadiusFull` 或规范指定圆角；多行输入与卡片用 `--uiRadiusMd`（12px）；弹出层与对话框用 `--uiRadiusLg`（18px）。
-  - 输入框、选择器、文本域默认无描边、`--uiFillDefault` 底板，悬停为 `--uiFillStrong`，聚焦抬起为 `--uiBgElevated` + `--uiShadowNode`（eNode），错误态用 `--uiDangerTint` 底板并在下方展示带图标的 `--uiDangerText` 说明。
-  - 主按钮用 `--uiBrandFill` 底 + `#FFFFFF` 字；危险按钮永不实心（使用 `--uiDangerTint` 底 + `--uiDangerText` 字 + `--uiDangerIcon` 图标，悬停 `--uiDangerTintHover`）。
-  - 禁用态统一 `opacity: 0.4; cursor: not-allowed` 且无悬停变色；提交中设置 `aria-busy="true"` 并禁用重复提交。
-- **对话框、移动端弹层与无障碍（§11.3、§14、D13）**：
-  - 对话框为竖向卡片（`designSystem.md` §11.3、D26、D30）：宽 300（工作窗 420 / 520 / 600），高度随内容、最高 85vh；顶部居中 48 图标徽章与居中标题，标题到正文 12px，按钮竖排铺满宽度、主操作在上；使用 `--uiBgElevated`、无描边、`--uiRadiusLg`（18px）、四边内边距 20px、阴影 `--uiShadowDialog`（e3）、背景遮罩 `--uiScrim`（不加模糊）；打开时焦点进入首个可操作元素并锁定在对话框内，按 `Esc` 关闭并还原焦点。
-  - 移动端（`<= 640px`）对话框自动转为底部弹层（全宽、上沿圆角 18px、顶部居中 `4×36px` 拖拽条、适配安全区 `env(safe-area-inset-bottom)`），菜单与触控行高提升至 44px。
+- **组件与依赖边界**：`apps/sso/web` 只使用 Vue 3 与原生语义 HTML 元素，**不安装、不引入** Element Plus、TDesign 或任何第三方 UI 组件库。所有自有变量、函数、组件文件、本地标签与 CSS 类名一律小驼峰；`.vue` 顺序固定为 `<template>` → `<script>` → `<style>`；全局禁止使用 Emoji，全部图标采用线性矢量 SVG（Tabler 规范）。
+- **共享语义 Token（D12、D14、D43–D55）**：与 `apps/desktop/web`、`apps/site` 共用同一套 `:root` / `html.dark`（深色 Flexoki Black）`--ui*` 语义变量（含双轨主操作 `--uiInkFill` / `--uiBrandFill`、Flexoki 油墨红、`--uiSurfaceRim`、`--uiRadius*`、`--uiShadow*` 与三档弹簧曲线）。组件样式禁止直接写裸色值、裸圆角或裸阴影（具体例外与数值见 `designSystem.md` §2、§6、§7、§15.5）。
+- **表单、按钮、菜单与状态（D8、D15、D18、D20、D44、D46）**：
+  - 单行输入与选择触发器使用 `10px` 圆角，全局卡片与多行输入统一 `--uiRadiusMd`（`12px`），按钮与导航项使用 `--uiRadiusFull`，浮层与对话框使用 `--uiRadiusLg`（`18px`）；卡片内部不加顶部装饰彩条、标题栏与下方卡片间不加分割细线、侧栏选中态不加左侧指示竖条；菜单与单列列表行间保留 `2px` 间距且保持单行高亮互斥。
+  - 常规主操作优先使用墨色主按钮（`--uiInkFill`），登录/授权/支付等核心提交与品牌点火操作使用品牌油墨红主按钮（`--uiBrandFill` + 白字）；危险按钮永不实心（淡红底 + 深红字 + 必配线性图标）。
+  - 键盘焦点延续 D15 纯净无外框底板反馈，不加外发光焦点环；禁用态统一 `opacity: 0.4; cursor: not-allowed` 且无悬停变色；提交中设置 `aria-busy="true"` 并禁用重复提交。
+- **对话框、移动端弹层与无障碍（§11.3、§14、D13、D26、D53）**：
+  - 确认弹窗与轻工作窗采用竖向卡片，复杂多节工作窗按 `designSystem.md` §11.3（D53）桌面规格排版；遮罩使用 `--uiScrim`（不加模糊）；打开时焦点进入首个可操作元素并锁定在对话框内，按 `Esc` 关闭并还原焦点。
+  - 移动端对话框自动转为底部弹层（全宽、上沿圆角 `18px`、顶部拖拽条、适配 `env(safe-area-inset-bottom)`），触控行高提升至 `44px`。
   - 仅含图标的按钮必须提供 `aria-label`，动态错误提示区使用 `role="alert"` 或 `aria-live="polite"`。
 
 ## 12. 冻结工作台的接入
