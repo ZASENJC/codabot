@@ -15,7 +15,7 @@ use oxc::{
 };
 use std::path::Path;
 
-pub use bundle::bundleBotPolicy;
+pub use bundle::{bundleBotPolicy, bundleWorkerEsm};
 
 pub(crate) fn sourceTypeFor(path: &str) -> Result<SourceType, String> {
     if path.ends_with(".ts") || path.ends_with(".mts") {
