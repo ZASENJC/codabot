@@ -14,7 +14,7 @@
 | `@coda/contracts/projectManifest` | [src/projectManifest.ts](./src/projectManifest.ts) | 工程清单类型、严格解析和素材路径生成 |
 | `@coda/contracts/nodeMenu` | [src/nodeMenu.ts](./src/nodeMenu.ts) | 节点菜单的归一化、解析、过滤和序列化 |
 | `@coda/contracts/modelReasoning` | [src/modelReasoning.ts](./src/modelReasoning.ts) | 模型思考等级与类型 |
-| `@coda/contracts/modelData` | [src/modelData.ts](./src/modelData.ts) | 内置聊天模型元数据表 `modelGroups`（供 `crates/codaRuntime/build.rs` 编译期内嵌） |
+| `@coda/contracts/modelData` | [src/modelData.ts](./src/modelData.ts) | 内置聊天模型元数据表 `modelGroups`（真相源位于 [data/models.json](./data/models.json)，TS 与 `crates/codaRuntime/build.rs` 双端共读） |
 | `@coda/contracts/customModel` | [src/customModel.ts](./src/customModel.ts) | 自定义供应商模型标识的生成、解析与展示 |
 | `@coda/contracts/documentFormats` | [src/documentFormats.ts](./src/documentFormats.ts) | 文档和文本格式、MIME 类型识别与文本解码 |
 | `@coda/contracts/agent/toolCalls` | [src/agent/toolCalls.ts](./src/agent/toolCalls.ts) | 工作台调用、提问卡片、工具调用状态与工具执行结果的共享类型 |

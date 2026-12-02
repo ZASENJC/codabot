@@ -9,7 +9,7 @@
 | `src/lib.rs`、`src/worker.rs` | `PluginHost` 与 `PluginSession`：管理 QuickJS 实例池、虚拟模块 `@coda/host`（`call` / `events`）注入、异步宿主桥接与执行生命周期 |
 | `src/module.rs` | 受限 v2 模块（`/*! codaModule:<JSON> */`）装载与调用适配 |
 | `src/validate.rs`、`src/cancel.rs`、`src/error.rs` | 插件源码/清单前置校验、具名挂钟期限与取消信号联动、统一错误映射 |
-| `src/policy/` | `PolicyWorker`：编译期通过 `packages/bot/buildPolicy.rs` 调用本机 Bun 将 `@coda/bot` 白名单源码打包为 `botPolicy.js` 并 `include_str!` 内嵌，在独立 QuickJS 实例中执行 `reviewToolCall`、`toolsForSender` 与系统提示词生成 |
+| `src/policy/` | `PolicyWorker`：编译期通过 `packages/bot/buildPolicy.rs` 调用 `coda-bundler`（`oxc`）将 `@coda/bot` 白名单源码打包为 `botPolicy.js` 并 `include_str!` 内嵌，在独立 QuickJS 实例中执行 `reviewToolCall`、`toolsForSender` 与系统提示词生成 |
 
 ## 运行配额与边界
 

@@ -1,4 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src", "bundlePolicy.ts"]
+  "compilerOptions": {
+    "resolveJsonModule": true
+  },
+  "include": ["src", "data"]
 }

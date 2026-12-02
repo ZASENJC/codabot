@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 build = "../../packages/bot/buildPolicy.rs"
 
+[build-dependencies]
+coda-bundler = { path = "../codaBundler" }
+
 [dependencies]
 base64 = "0.22"
 coda-contracts = { path = "../codaContracts" }
