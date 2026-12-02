@@ -47,7 +47,7 @@
           <code :title="snapshot.latestHash">{{ snapshot.latestHash }}</code>
         </div>
       </div>
-      <section v-if="!checking && !updateError && snapshot?.updateAvailable && snapshot.releaseNotes" class="releaseNotes" tabindex="0" aria-label="更新内容">
+      <section v-if="!checking && !updateError && snapshot?.updateAvailable && snapshot.releaseNotes" class="releaseNotes" aria-label="更新内容">
         <messageMarkdown :content="snapshot.releaseNotes" />
       </section>
     </div>
@@ -249,18 +249,28 @@ function triggerUpdateAction(nextAction: "read" | "check" | "download" | "apply"
     }
   }
 
+  // 与 updateBox 一致：不另设内层滚动容器，由 modalDialogBody 统一单滚动条滚动。
   .releaseNotes {
-    max-height: min(280px, 40vh);
     margin-top: var(--uiSpace12);
     padding: var(--uiSpace12) var(--uiSpace16);
-    overflow-y: auto;
-    overscroll-behavior: contain;
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
+    font-size: var(--uiFontBodySm);
+    overflow-wrap: anywhere;
 
-    &:focus-visible {
-      outline: none;
-      background: var(--uiFillDefault);
+    :deep(.messageMarkdown) {
+      h1, h2, h3, h4 {
+        font-size: var(--uiFontBody);
+        line-height: 1.6;
+      }
+
+      a {
+        overflow-wrap: anywhere;
+      }
+
+      img {
+        max-width: 100%;
+      }
     }
   }
 }
