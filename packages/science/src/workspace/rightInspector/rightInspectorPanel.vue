@@ -1,28 +1,52 @@
 <template>
   <aside class="rightInspector" aria-label="上下文检视与图表留痕抽屉">
     <header class="inspectorTabs">
-      <div class="tabButtons" role="tablist" aria-label="检视器切换">
+      <div class="tabRow">
         <button
-          v-for="tab in tabs"
-          :key="tab.id"
+          v-if="showExpandLeft"
           type="button"
-          class="inspectorTabBtn"
-          role="tab"
-          :title="tab.title"
-          :aria-selected="activeTab === tab.id"
-          @click="emit('update:activeTab', tab.id)">
-          <component :is="tab.icon" :size="14" aria-hidden="true" />
-          <span>{{ tab.label }}</span>
+          class="inspectorIconBtn"
+          aria-label="展开文献与知识栏"
+          title="展开左栏"
+          @click="emit('expandLeft')">
+          <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
+        </button>
+        <div class="tabButtons" role="tablist" aria-label="检视器切换">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            type="button"
+            class="inspectorTabBtn"
+            role="tab"
+            :title="tab.title"
+            :aria-selected="activeTab === tab.id"
+            @click="emit('update:activeTab', tab.id)">
+            <component :is="tab.icon" :size="14" aria-hidden="true" />
+            <span>{{ tab.label }}</span>
+          </button>
+        </div>
+      </div>
+      <div class="inspectorActions">
+        <button
+          v-if="canSwap"
+          type="button"
+          class="inspectorIconBtn"
+          :class="{ active: swapped }"
+          :aria-pressed="swapped"
+          :aria-label="swapped ? '恢复对话居中、功能区居右' : '互换对话与功能区位置'"
+          :title="swapped ? '恢复对话居中、功能区居右' : '互换对话与功能区位置'"
+          @click="emit('toggleSwap')">
+          <icon-arrows-exchange :size="16" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="inspectorIconBtn"
+          :aria-label="swapped ? '收起功能区' : '收起右栏'"
+          :title="swapped ? '收起功能区' : '收起右栏'"
+          @click="emit('collapse')">
+          <icon-layout-sidebar-right-collapse :size="16" aria-hidden="true" />
         </button>
       </div>
-      <button
-        type="button"
-        class="collapseBtn"
-        aria-label="收起右栏"
-        title="收起右栏"
-        @click="emit('collapse')">
-        <icon-layout-sidebar-right-collapse :size="16" aria-hidden="true" />
-      </button>
     </header>
 
     <div class="inspectorStage">
@@ -64,7 +88,15 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { IconBook, IconChartLine, IconLayoutSidebarRightCollapse, IconNotes, IconScan } from "@tabler/icons-vue";
+import {
+  IconArrowsExchange,
+  IconBook,
+  IconChartLine,
+  IconLayoutSidebarLeftExpand,
+  IconLayoutSidebarRightCollapse,
+  IconNotes,
+  IconScan,
+} from "@tabler/icons-vue";
 import type { PinnedReference, ScienceMarkdownItem, ScienceWorkspaceTree } from "../../api";
 import figureInspector from "./figureInspector.vue";
 import markdownInspector from "./markdownInspector.vue";
@@ -88,11 +120,16 @@ defineProps<{
   selectedMarkdown: ScienceMarkdownItem | null;
   selectedFigureId: string | null;
   pinnedRefs: readonly PinnedReference[];
+  canSwap?: boolean;
+  swapped?: boolean;
+  showExpandLeft?: boolean;
 }>();
 
 const emit = defineEmits<{
   "update:activeTab": [tab: InspectorTab];
   collapse: [];
+  toggleSwap: [];
+  expandLeft: [];
   togglePin: [refItem: PinnedReference];
   openPaper: [slug: string];
   openOcrFromPaper: [slug: string];
@@ -130,6 +167,14 @@ defineExpose({
     flex-shrink: 0;
     height: 44px;
     padding: var(--uiSpace4) var(--uiSpace12) 0;
+
+    .tabRow {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      flex: 1;
+      min-width: 0;
+    }
 
     .tabButtons {
       display: inline-flex;
@@ -202,7 +247,14 @@ defineExpose({
       }
     }
 
-    .collapseBtn {
+    .inspectorActions {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace2);
+      flex-shrink: 0;
+    }
+
+    .inspectorIconBtn {
       display: grid;
       place-items: center;
       flex-shrink: 0;
@@ -213,9 +265,22 @@ defineExpose({
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+
+      &.active {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+
+        &:hover {
+          background: var(--uiBrandTintStrong);
+          color: var(--uiBrandText);
+        }
+      }
     }
   }
 

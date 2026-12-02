@@ -36,7 +36,7 @@
     </div>
 
     <!-- 一体化悬浮输入岛（与 Coda Bot 保持同一视觉家族） -->
-    <div class="inputShell">
+    <div ref="inputShellRef" class="inputShell">
       <div v-if="mentionMenuOpen && filteredMentionSeats.length" class="mentionAutocomplete" role="listbox" aria-label="选择要 @ 的圆桌席位">
         <button
           v-for="(seat, idx) in filteredMentionSeats"
@@ -51,6 +51,73 @@
           <span class="mentionRole">@{{ seat.roleName }}</span>
           <span class="mentionModel">{{ displayModelId(seat.modelId) }}</span>
         </button>
+      </div>
+
+      <!-- 模型选择浮层 -->
+      <div
+        v-if="activePopover === 'model' && mode === 'single'"
+        class="pickerPopover modelPopoverPanel"
+        role="dialog"
+        aria-label="选择单模型对话模型">
+        <div v-if="availableModels.length > 6" class="popoverSearchRow">
+          <icon-search :size="13" aria-hidden="true" />
+          <input
+            ref="modelSearchRef"
+            v-model="modelSearchQuery"
+            type="search"
+            class="popoverSearchInput"
+            placeholder="搜索模型…"
+            aria-label="搜索模型"
+            autocomplete="off"
+            spellcheck="false" />
+          <button
+            v-if="modelSearchQuery"
+            type="button"
+            class="popoverSearchClear"
+            aria-label="清空搜索"
+            @click="modelSearchQuery = ''">
+            <icon-x :size="12" aria-hidden="true" />
+          </button>
+        </div>
+        <div class="popoverList" role="listbox" aria-label="可用模型列表">
+          <div v-if="!filteredModels.length" class="popoverEmpty">未找到匹配模型</div>
+          <button
+            v-for="m in filteredModels"
+            :key="m.id"
+            type="button"
+            role="option"
+            class="popoverOption"
+            :class="{ active: m.id === singleModelId }"
+            :aria-selected="m.id === singleModelId"
+            @click="pickSingleModel(m.id)">
+            <modelIcon :model="m.id" :size="15" />
+            <span class="optionLabel">{{ m.label }}</span>
+            <icon-check v-if="m.id === singleModelId" :size="14" class="optionCheck" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <!-- 思考强度选择浮层 -->
+      <div
+        v-if="activePopover === 'thinking' && mode === 'single'"
+        class="pickerPopover thinkingPopoverPanel"
+        role="listbox"
+        aria-label="思考强度档位">
+        <div class="popoverHeader">思考强度</div>
+        <div class="popoverList">
+          <button
+            v-for="lvl in activeModelThinkingLevels"
+            :key="lvl"
+            type="button"
+            role="option"
+            class="popoverOption"
+            :class="{ active: singleThinkingLevel === lvl }"
+            :aria-selected="singleThinkingLevel === lvl"
+            @click="pickThinkingLevel(lvl)">
+            <span class="optionLabel">{{ thinkingLevelLabels[lvl] }}</span>
+            <icon-check v-if="singleThinkingLevel === lvl" :size="14" class="optionCheck" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <textarea
@@ -87,42 +154,43 @@
           </div>
 
           <template v-if="mode === 'single'">
-            <selectBox
-              :modelValue="singleModelId"
-              size="small"
-              filterable
-              class="singleModelSelect"
-              placeholder="选择模型"
-              ariaLabel="选择单模型对话模型"
+            <button
+              type="button"
+              class="iconPickerBtn"
+              :class="{ open: activePopover === 'model' }"
               :disabled="streaming"
-              @change="selectSingleModel(String($event))">
-              <template #prefix>
-                <modelIcon v-if="singleModelId" :model="singleModelId" :size="14" />
-              </template>
-              <selectOption
-                v-for="m in availableModels"
-                :key="m.id"
-                :label="m.label"
-                :value="m.id" />
-            </selectBox>
+              aria-haspopup="listbox"
+              :aria-expanded="activePopover === 'model'"
+              :aria-label="`当前模型：${selectedModelLabel}，点击切换模型`"
+              :title="`模型：${selectedModelLabel}`"
+              @click="togglePopover('model')">
+              <modelIcon v-if="singleModelId" :model="singleModelId" :size="16" />
+              <icon-sparkles v-else :size="15" aria-hidden="true" />
+            </button>
 
-            <div class="thinkingPills" role="radiogroup" aria-label="思考强度档位" title="思考强度档位">
-              <button
-                v-for="lvl in activeModelThinkingLevels"
-                :key="lvl"
-                type="button"
-                class="thinkingPill"
-                role="radio"
-                :aria-checked="singleThinkingLevel === lvl"
-                :disabled="streaming"
-                @click="singleThinkingLevel = lvl">
-                {{ thinkingLevelLabels[lvl] }}
-              </button>
-            </div>
+            <button
+              type="button"
+              class="iconPickerBtn"
+              :class="{ open: activePopover === 'thinking', active: singleThinkingLevel !== 'off' }"
+              :disabled="streaming"
+              aria-haspopup="listbox"
+              :aria-expanded="activePopover === 'thinking'"
+              :aria-label="`思考强度：${thinkingLevelLabels[singleThinkingLevel]}，点击切换思考强度`"
+              :title="`思考强度：${thinkingLevelLabels[singleThinkingLevel]}`"
+              @click="togglePopover('thinking')">
+              <icon-atom :size="15" aria-hidden="true" />
+            </button>
           </template>
 
-          <span v-if="pinnedCount > 0" class="pinnedNotice tabularNums">
-            已附带 {{ pinnedCount }} 份参考
+          <span
+            v-if="pinnedCount > 0"
+            class="pinnedNotice"
+            :title="`已附带 ${pinnedCount} 份参考`"
+            :aria-label="`已附带 ${pinnedCount} 份参考`">
+            <icon-pin :size="12" aria-hidden="true" />
+            <span class="pinnedText">已附带 </span>
+            <span class="tabularNums">{{ pinnedCount }}</span>
+            <span class="pinnedText"> 份参考</span>
           </span>
         </div>
 
@@ -154,8 +222,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
-import { IconArrowUp, IconAt, IconPlayerStopFilled } from "@tabler/icons-vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  IconArrowUp,
+  IconAt,
+  IconAtom,
+  IconCheck,
+  IconPin,
+  IconPlayerStopFilled,
+  IconSearch,
+  IconSparkles,
+  IconX,
+} from "@tabler/icons-vue";
 import { displayModelId } from "@coda/contracts/customModel";
 import { modelIcon } from "@coda/model-icons";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
@@ -174,7 +252,7 @@ const {
   availableModels,
   defaultModelId,
   defaultThinkingLevel,
-  components: { actionButton, selectBox, selectOption },
+  components: { actionButton },
 } = useScienceHost();
 
 const props = defineProps<{
@@ -199,10 +277,14 @@ const emit = defineEmits<{
 
 const mode = ref<"single" | "roundtable">("single");
 const draft = ref("");
+const inputShellRef = ref<HTMLElement>();
 const textareaRef = ref<HTMLTextAreaElement>();
+const modelSearchRef = ref<HTMLInputElement>();
 
 const singleModelId = ref("");
 const singleThinkingLevel = ref<ThinkingLevel>("medium");
+const activePopover = ref<"model" | "thinking" | null>(null);
+const modelSearchQuery = ref("");
 
 const initialPreset = pickDistinctModelsForPreset(
   roundtablePresets[0]!,
@@ -219,7 +301,17 @@ const mentionQuery = ref("");
 const mentionHighlightIndex = ref(0);
 
 const selectedSingleModel = computed(() => availableModels.value.find(item => item.id === singleModelId.value));
+const selectedModelLabel = computed(
+  () => selectedSingleModel.value?.label || (singleModelId.value ? displayModelId(singleModelId.value) : "选择模型"),
+);
 const activeModelThinkingLevels = computed(() => resolveModelThinkingLevels(selectedSingleModel.value));
+const filteredModels = computed(() => {
+  const q = modelSearchQuery.value.trim().toLowerCase();
+  if (!q) return availableModels.value;
+  return availableModels.value.filter(
+    item => item.label.toLowerCase().includes(q) || item.id.toLowerCase().includes(q),
+  );
+});
 
 watch(
   [availableModels, defaultModelId, defaultThinkingLevel],
@@ -239,6 +331,25 @@ watch(
   { immediate: true },
 );
 
+watch([mode, () => props.streaming, mentionMenuOpen], ([nextMode, isStreaming, mentionOpen]) => {
+  if (nextMode !== "single" || isStreaming || mentionOpen) {
+    activePopover.value = null;
+  }
+});
+
+function togglePopover(kind: "model" | "thinking") {
+  if (props.streaming) return;
+  if (activePopover.value === kind) {
+    activePopover.value = null;
+    return;
+  }
+  activePopover.value = kind;
+  if (kind === "model") {
+    modelSearchQuery.value = "";
+    void nextTick(() => modelSearchRef.value?.focus());
+  }
+}
+
 function selectSingleModel(modelId: string) {
   singleModelId.value = modelId;
   singleThinkingLevel.value = resolveActiveThinkingLevel(
@@ -247,6 +358,39 @@ function selectSingleModel(modelId: string) {
     defaultThinkingLevel.value,
   );
 }
+
+function pickSingleModel(modelId: string) {
+  selectSingleModel(modelId);
+  activePopover.value = null;
+}
+
+function pickThinkingLevel(level: ThinkingLevel) {
+  singleThinkingLevel.value = level;
+  activePopover.value = null;
+}
+
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!activePopover.value) return;
+  const target = event.target as Node | null;
+  if (target && inputShellRef.value?.contains(target)) return;
+  activePopover.value = null;
+}
+
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && activePopover.value) {
+    activePopover.value = null;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onDocumentPointerDown);
+  document.addEventListener("keydown", onDocumentKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onDocumentPointerDown);
+  document.removeEventListener("keydown", onDocumentKeydown);
+});
 
 const activeMentionSeats = computed(() => {
   if (props.lastRoundtableSeats?.length && (props.streaming || props.canFollowUpLastRound)) {
@@ -565,6 +709,136 @@ defineExpose({
       }
     }
 
+    .pickerPopover {
+      position: absolute;
+      bottom: calc(100% + var(--uiSpace6));
+      z-index: var(--uiZPopover);
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+      box-sizing: border-box;
+      padding: var(--uiSpace6);
+      border-radius: var(--uiRadiusLg);
+      background: var(--uiGlassMenu);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+
+      &.modelPopoverPanel {
+        left: 0;
+        width: min(280px, 100%);
+      }
+
+      &.thinkingPopoverPanel {
+        left: clamp(0px, 116px, calc(100% - 176px));
+        width: min(176px, 100%);
+      }
+
+      .popoverHeader {
+        padding: var(--uiSpace2) var(--uiSpace8);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        line-height: var(--uiLineCaption);
+        font-weight: 500;
+      }
+
+      .popoverSearchRow {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        height: 30px;
+        padding: 0 var(--uiSpace8);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        color: var(--uiTextTertiary);
+
+        .popoverSearchInput {
+          flex: 1;
+          min-width: 0;
+          border: 0;
+          outline: none;
+          background: transparent;
+          color: var(--uiTextPrimary);
+          font-family: inherit;
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+
+          &::placeholder { color: var(--uiTextTertiary); }
+        }
+
+        .popoverSearchClear {
+          display: grid;
+          place-items: center;
+          width: 18px;
+          height: 18px;
+          padding: 0;
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: transparent;
+          color: var(--uiTextTertiary);
+          cursor: pointer;
+
+          &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        }
+      }
+
+      .popoverList {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace2);
+        max-height: 240px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+
+        .popoverEmpty {
+          padding: var(--uiSpace12) var(--uiSpace8);
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontLabel);
+          text-align: center;
+        }
+
+        .popoverOption {
+          display: flex;
+          align-items: center;
+          gap: var(--uiSpace8);
+          width: 100%;
+          min-height: 32px;
+          padding: var(--uiSpace4) var(--uiSpace8);
+          border: 0;
+          border-radius: var(--uiRadiusMd);
+          background: transparent;
+          color: var(--uiTextPrimary);
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+          text-align: left;
+          cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          .optionLabel {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .optionCheck {
+            flex-shrink: 0;
+            color: var(--uiBrandText);
+          }
+
+          &:hover { background: var(--uiFillSubtle); }
+          &:focus-visible { outline: none; background: var(--uiFillDefault); }
+          &.active {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+            font-weight: 500;
+          }
+        }
+      }
+    }
+
     .composerTextarea {
       width: 100%;
       min-height: 44px;
@@ -585,15 +859,17 @@ defineExpose({
     }
 
     .composerBottomActions {
+      container-type: inline-size;
+      container-name: composerBottom;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: var(--uiSpace8);
+      gap: var(--uiSpace6) var(--uiSpace8);
 
       .composerControls {
         display: flex;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
         gap: var(--uiSpace6);
         min-width: 0;
@@ -601,6 +877,7 @@ defineExpose({
 
         .modeSegmented {
           display: inline-flex;
+          flex-shrink: 0;
           gap: var(--uiSpace2);
           padding: var(--uiSpace2);
           border-radius: var(--uiRadiusFull);
@@ -615,6 +892,7 @@ defineExpose({
             color: var(--uiTextSecondary);
             font-size: var(--uiFontCaption);
             font-weight: 500;
+            white-space: nowrap;
             cursor: pointer;
             transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
@@ -629,49 +907,56 @@ defineExpose({
           }
         }
 
-        .singleModelSelect {
-          width: clamp(136px, 22vw, 196px);
-        }
-
-        .thinkingPills {
-          display: inline-flex;
-          align-items: center;
-          gap: var(--uiSpace2);
-          padding: var(--uiSpace2);
+        .iconPickerBtn {
+          display: grid;
+          place-items: center;
+          flex-shrink: 0;
+          width: 28px;
+          height: 28px;
+          padding: 0;
+          border: 0;
           border-radius: var(--uiRadiusFull);
           background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          cursor: pointer;
+          transition:
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard),
+            transform var(--uiDurationFast) var(--uiEaseStandard);
 
-          .thinkingPill {
-            height: 22px;
-            padding: 0 var(--uiSpace6);
-            border: 0;
-            border-radius: var(--uiRadiusFull);
-            background: transparent;
-            color: var(--uiTextTertiary);
-            font-size: var(--uiFontCaption);
-            font-weight: 500;
-            cursor: pointer;
-            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+          &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+          &:active:not(:disabled) { transform: scale(0.94); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &:disabled { opacity: 0.4; cursor: not-allowed; }
 
-            &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-            &[aria-checked="true"] {
-              background: var(--uiBrandTint);
-              color: var(--uiBrandText);
-              font-weight: 600;
-            }
-            &:disabled { opacity: 0.4; cursor: not-allowed; }
+          &.active {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+
+            &:hover:not(:disabled) { background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+          }
+
+          &.open {
+            background: var(--uiBrandTintStrong);
+            color: var(--uiBrandText);
           }
         }
 
         .pinnedNotice {
-          padding: var(--uiSpace2) var(--uiSpace8);
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace4);
+          flex-shrink: 0;
+          height: 24px;
+          padding: 0 var(--uiSpace8);
           border-radius: var(--uiRadiusFull);
           background: var(--uiBrandTint);
           color: var(--uiBrandText);
           font-size: var(--uiFontCaption);
+          line-height: 1;
           font-weight: 500;
           font-variant-numeric: tabular-nums;
+          white-space: nowrap;
         }
       }
 
@@ -681,6 +966,16 @@ defineExpose({
         gap: var(--uiSpace6);
         flex-shrink: 0;
         margin-left: auto;
+      }
+
+      @container composerBottom (max-width: 440px) {
+        .composerControls .pinnedNotice {
+          padding: 0 var(--uiSpace6);
+
+          .pinnedText {
+            display: none;
+          }
+        }
       }
     }
   }

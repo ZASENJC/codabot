@@ -3,10 +3,7 @@
     <header class="entryHeader">
       <div class="brandBlock">
         <scienceBrandMark :size="36" />
-        <div class="brandText">
-          <h1 class="entryTitle">Coda for Science</h1>
-          <p class="entrySubtitle">一论文一独立工作区 · 本地 Markdown 透明知识库 · 异构多模型圆桌</p>
-        </div>
+        <h1 class="entryTitle">Coda for Science</h1>
       </div>
 
       <div class="headerActions">
@@ -347,28 +344,14 @@ async function removeProject(project: ScienceProjectSummary) {
       gap: var(--uiSpace12);
       min-width: 0;
 
-      .brandText {
-        display: flex;
-        flex-direction: column;
-        gap: var(--uiSpace2);
-        min-width: 0;
-
-        .entryTitle {
-          margin: 0;
-          font-family: var(--uiFontDisplayFamily);
-          font-size: var(--uiFontHeading);
-          line-height: var(--uiLineHeading);
-          font-weight: 600;
-          letter-spacing: -0.018em;
-          text-wrap: balance;
-        }
-
-        .entrySubtitle {
-          margin: 0;
-          color: var(--uiTextSecondary);
-          font-size: var(--uiFontBodySm);
-          line-height: var(--uiLineBodySm);
-        }
+      .entryTitle {
+        margin: 0;
+        font-family: var(--uiFontDisplayFamily);
+        font-size: var(--uiFontHeading);
+        line-height: var(--uiLineHeading);
+        font-weight: 600;
+        letter-spacing: -0.018em;
+        text-wrap: balance;
       }
     }
 

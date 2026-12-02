@@ -2,7 +2,12 @@
   <div
     ref="workspaceRef"
     class="scienceWorkspace"
-    :class="{ narrow: effectiveNarrow, standalone: Boolean(host.isStandaloneApp), isResizing: resizingSide !== null }"
+    :class="{
+      narrow: effectiveNarrow,
+      standalone: Boolean(host.isStandaloneApp),
+      swapped: centerRightSwapped,
+      isResizing: resizingSide !== null,
+    }"
     :aria-busy="loadingTree && !tree">
     <!-- 桌面停靠左栏 / 窄屏抽屉 -->
     <template v-if="!effectiveNarrow">
@@ -26,7 +31,7 @@
       </div>
       <div
         v-show="!leftCollapsed"
-        class="columnResizer"
+        class="columnResizer left"
         :class="{ active: resizingSide === 'left' }"
         role="separator"
         aria-orientation="vertical"
@@ -69,8 +74,12 @@
       </div>
     </div>
 
-    <!-- 中栏：强对话与异构多模型圆桌 -->
-    <main class="centerDockWrap">
+    <!-- 中栏：强对话与异构多模型圆桌（可与右侧功能区互换位置） -->
+    <main
+      ref="centerDockRef"
+      class="centerDockWrap"
+      :class="{ dockedRight: !effectiveNarrow && centerRightSwapped && !rightCollapsed }"
+      :style="centerDockStyle">
       <div v-if="treeError" class="treeErrorBanner" role="alert">
         <icon-alert-circle :size="15" aria-hidden="true" />
         <span class="errText">{{ treeError }}</span>
@@ -81,28 +90,29 @@
         ref="centerStageRef"
         :directory="directory"
         :pinnedRefs="pinnedRefs"
-        :leftCollapsed="effectiveLeftCollapsed"
+        :leftCollapsed="effectiveLeftCollapsed && !(centerRightSwapped && !effectiveNarrow && !rightCollapsed)"
         :rightCollapsed="effectiveRightCollapsed"
+        :swapped="centerRightSwapped && !effectiveNarrow"
         @expandLeft="expandLeft"
         @expandRight="expandRight"
         @treeRefresh="loadTree"
         @cardSaved="onCardSaved" />
     </main>
 
-    <!-- 桌面停靠右栏 / 窄屏抽屉 -->
+    <!-- 桌面停靠右栏 / 窄屏抽屉（桌面下可与中间对话互换位置） -->
     <template v-if="!effectiveNarrow">
       <div
         v-show="!rightCollapsed"
-        class="columnResizer"
+        class="columnResizer right"
         :class="{ active: resizingSide === 'right' }"
         role="separator"
         aria-orientation="vertical"
-        aria-label="调整右侧检视栏宽度（双击恢复默认）"
-        :aria-valuemin="minRightWidth"
+        :aria-label="centerRightSwapped ? '调整右侧对话栏宽度（双击恢复默认）' : '调整右侧检视栏宽度（双击恢复默认）'"
+        :aria-valuemin="minRightSlotWidth"
         :aria-valuemax="maxRightWidth"
         :aria-valuenow="effectiveColumnWidths.right"
         tabindex="0"
-        title="拖拽调整右栏宽度，双击恢复默认"
+        :title="centerRightSwapped ? '拖拽调整右侧对话栏宽度，双击恢复默认' : '拖拽调整右栏宽度，双击恢复默认'"
         @pointerdown="onResizerPointerDown('right', $event)"
         @pointermove="onResizerPointerMove"
         @pointerup="finishResize"
@@ -110,7 +120,7 @@
         @lostpointercapture="finishResize()"
         @dblclick="resetColumnWidth('right')"
         @keydown="onResizerKeydown('right', $event)" />
-      <div v-show="!rightCollapsed" ref="rightDockRef" class="rightDockWrap" :style="{ width: `${effectiveColumnWidths.right}px` }">
+      <div v-show="!rightCollapsed" ref="rightDockRef" class="rightDockWrap" :style="rightDockStyle">
         <rightInspectorPanel
           ref="rightInspectorRef"
           v-model:activeTab="inspectorTab"
@@ -120,7 +130,12 @@
           :selectedMarkdown="selectedMarkdown"
           :selectedFigureId="selectedFigureId"
           :pinnedRefs="pinnedRefs"
+          :canSwap="!effectiveNarrow"
+          :swapped="centerRightSwapped"
+          :showExpandLeft="centerRightSwapped && leftCollapsed"
           @collapse="rightCollapsed = true"
+          @toggleSwap="toggleCenterRightSwap"
+          @expandLeft="expandLeft"
           @togglePin="togglePin"
           @openPaper="onSelectPaper"
           @openOcrFromPaper="onOpenOcrFromPaper"
@@ -197,13 +212,14 @@ const rightDrawerOpen = ref(false);
 const mediaNarrow = ref(false);
 
 const columnWidthStorageKey = "coda.science.columnWidths";
+const swapStorageKey = "coda.science.swapCenterRight";
 const defaultLeftWidth = 248;
 const minLeftWidth = 200;
 const maxLeftWidth = 420;
 const defaultRightWidth = 440;
-const minRightWidth = 320;
+const minInspectorWidth = 320;
 const maxRightWidth = 760;
-const minCenterWidth = 360;
+const minChatWidth = 360;
 const columnGapWidth = 12;
 const workspaceOuterX = 24;
 
@@ -223,12 +239,36 @@ type ActiveResizeState = {
 };
 const workspaceRef = ref<HTMLElement>();
 const leftDockRef = ref<HTMLElement>();
+const centerDockRef = ref<HTMLElement>();
 const rightDockRef = ref<HTMLElement>();
 const containerWidth = ref(0);
 const resizingSide = ref<ResizeSide | null>(null);
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+function loadSavedSwap() {
+  if (typeof localStorage === "undefined") return false;
+  try {
+    return localStorage.getItem(swapStorageKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveSwap(swapped: boolean) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(swapStorageKey, swapped ? "1" : "0");
+  } catch { /* 忽略本地存储配额异常 */ }
+}
+
+const centerRightSwapped = ref(loadSavedSwap());
+
+function toggleCenterRightSwap() {
+  centerRightSwapped.value = !centerRightSwapped.value;
+  saveSwap(centerRightSwapped.value);
 }
 
 function loadSavedColumnWidths() {
@@ -242,7 +282,7 @@ function loadSavedColumnWidths() {
       ? clamp(Math.round(parsed.left), minLeftWidth, maxLeftWidth)
       : defaultLeftWidth;
     const right = typeof parsed?.right === "number" && Number.isFinite(parsed.right)
-      ? clamp(Math.round(parsed.right), minRightWidth, maxRightWidth)
+      ? clamp(Math.round(parsed.right), minInspectorWidth, maxRightWidth)
       : defaultRightWidth;
     return { left, right };
   } catch {
@@ -279,25 +319,29 @@ let initialSelectionDone = false;
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
 const effectiveLeftCollapsed = computed(() => (effectiveNarrow.value ? !leftDrawerOpen.value : leftCollapsed.value));
 const effectiveRightCollapsed = computed(() => (effectiveNarrow.value ? !rightDrawerOpen.value : rightCollapsed.value));
+const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
+const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
 
 const effectiveColumnWidths = computed(() => {
+  const minMiddle = minMiddleWidth.value;
+  const minRight = minRightSlotWidth.value;
   let left = clamp(leftWidth.value, minLeftWidth, maxLeftWidth);
-  let right = clamp(rightWidth.value, minRightWidth, maxRightWidth);
+  let right = clamp(rightWidth.value, minRight, maxRightWidth);
   if (effectiveNarrow.value || containerWidth.value <= 0) {
     return { left, right };
   }
   const leftOpen = !leftCollapsed.value;
   const rightOpen = !rightCollapsed.value;
   const resizerTotal = (leftOpen ? columnGapWidth : 0) + (rightOpen ? columnGapWidth : 0);
-  const available = Math.max(0, containerWidth.value - workspaceOuterX - minCenterWidth - resizerTotal);
+  const available = Math.max(0, containerWidth.value - workspaceOuterX - minMiddle - resizerTotal);
   if (leftOpen && !rightOpen) {
     left = Math.max(minLeftWidth, Math.min(left, available));
   } else if (!leftOpen && rightOpen) {
-    right = Math.max(minRightWidth, Math.min(right, available));
+    right = Math.max(minRight, Math.min(right, available));
   } else if (leftOpen && rightOpen && left + right > available) {
     const excess = left + right - available;
     const leftSlack = Math.max(0, left - minLeftWidth);
-    const rightSlack = Math.max(0, right - minRightWidth);
+    const rightSlack = Math.max(0, right - minRight);
     const totalSlack = leftSlack + rightSlack;
     if (totalSlack > 0) {
       const takeLeft = Math.min(leftSlack, Math.round(excess * (leftSlack / totalSlack)));
@@ -306,7 +350,7 @@ const effectiveColumnWidths = computed(() => {
       right -= takeRight;
       const remainder = left + right - available;
       if (remainder > 0) {
-        const extraRight = Math.min(Math.max(0, right - minRightWidth), remainder);
+        const extraRight = Math.min(Math.max(0, right - minRight), remainder);
         right -= extraRight;
         const extraLeft = Math.min(Math.max(0, left - minLeftWidth), remainder - extraRight);
         left -= extraLeft;
@@ -316,16 +360,30 @@ const effectiveColumnWidths = computed(() => {
   return { left: Math.round(left), right: Math.round(right) };
 });
 
+const centerDockStyle = computed(() =>
+  !effectiveNarrow.value && centerRightSwapped.value && !rightCollapsed.value
+    ? { width: `${effectiveColumnWidths.value.right}px` }
+    : undefined,
+);
+
+const rightDockStyle = computed(() =>
+  !effectiveNarrow.value && !centerRightSwapped.value
+    ? { width: `${effectiveColumnWidths.value.right}px` }
+    : undefined,
+);
+
 function maxAllowedWidth(side: ResizeSide) {
   const total = containerWidth.value || workspaceRef.value?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1280);
+  const minMiddle = minMiddleWidth.value;
   if (side === "left") {
     const other = !rightCollapsed.value ? effectiveColumnWidths.value.right : 0;
     const resizers = columnGapWidth * (1 + (!rightCollapsed.value ? 1 : 0));
-    return Math.max(minLeftWidth, Math.min(maxLeftWidth, Math.floor(total - workspaceOuterX - minCenterWidth - other - resizers)));
+    return Math.max(minLeftWidth, Math.min(maxLeftWidth, Math.floor(total - workspaceOuterX - minMiddle - other - resizers)));
   }
+  const minRight = minRightSlotWidth.value;
   const other = !leftCollapsed.value ? effectiveColumnWidths.value.left : 0;
   const resizers = columnGapWidth * (1 + (!leftCollapsed.value ? 1 : 0));
-  return Math.max(minRightWidth, Math.min(maxRightWidth, Math.floor(total - workspaceOuterX - minCenterWidth - other - resizers)));
+  return Math.max(minRight, Math.min(maxRightWidth, Math.floor(total - workspaceOuterX - minMiddle - other - resizers)));
 }
 
 function syncCompressedWidths() {
@@ -373,9 +431,11 @@ function onResizerPointerDown(side: ResizeSide, event: PointerEvent) {
   const target = event.currentTarget as HTMLElement;
   try { target.setPointerCapture(event.pointerId); } catch { /* 忽略模拟事件无捕获指针场景 */ }
   const startWidth = side === "left" ? effectiveColumnWidths.value.left : effectiveColumnWidths.value.right;
-  const minWidth = side === "left" ? minLeftWidth : minRightWidth;
+  const minWidth = side === "left" ? minLeftWidth : minRightSlotWidth.value;
   const maxWidth = maxAllowedWidth(side);
-  const dockEl = side === "left" ? (leftDockRef.value ?? null) : (rightDockRef.value ?? null);
+  const dockEl = side === "left"
+    ? (leftDockRef.value ?? null)
+    : (centerRightSwapped.value ? (centerDockRef.value ?? null) : (rightDockRef.value ?? null));
   const frozenFrames = freezeEmbeddedFrames();
   activeResize = {
     side,
@@ -435,7 +495,7 @@ function resetColumnWidth(side: ResizeSide) {
   if (side === "left") {
     leftWidth.value = clamp(defaultLeftWidth, minLeftWidth, maxAllowedWidth("left"));
   } else {
-    rightWidth.value = clamp(defaultRightWidth, minRightWidth, maxAllowedWidth("right"));
+    rightWidth.value = clamp(defaultRightWidth, minRightSlotWidth.value, maxAllowedWidth("right"));
   }
   saveColumnWidths(leftWidth.value, rightWidth.value);
 }
@@ -449,7 +509,7 @@ function onResizerKeydown(side: ResizeSide, event: KeyboardEvent) {
     if (side === "left") {
       leftWidth.value = clamp(effectiveColumnWidths.value.left + delta, minLeftWidth, maxAllowedWidth("left"));
     } else {
-      rightWidth.value = clamp(effectiveColumnWidths.value.right - delta, minRightWidth, maxAllowedWidth("right"));
+      rightWidth.value = clamp(effectiveColumnWidths.value.right - delta, minRightSlotWidth.value, maxAllowedWidth("right"));
     }
     saveColumnWidths(leftWidth.value, rightWidth.value);
     return;
@@ -460,7 +520,7 @@ function onResizerKeydown(side: ResizeSide, event: KeyboardEvent) {
   }
 }
 
-watch([effectiveNarrow, leftCollapsed, rightCollapsed], () => {
+watch([effectiveNarrow, leftCollapsed, rightCollapsed, centerRightSwapped], () => {
   if (activeResize) finishResize();
 });
 
@@ -797,6 +857,14 @@ defineExpose({
     }
   }
 
+  .leftDockWrap {
+    order: 1;
+  }
+
+  .rightDockWrap {
+    order: 5;
+  }
+
   .leftDockWrap,
   .rightDockWrap {
     flex-shrink: 0;
@@ -824,6 +892,9 @@ defineExpose({
     cursor: col-resize;
     touch-action: none;
     user-select: none;
+
+    &.left { order: 2; }
+    &.right { order: 4; }
 
     &::after {
       content: "";
@@ -867,6 +938,7 @@ defineExpose({
   }
 
   .centerDockWrap {
+    order: 3;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -888,6 +960,21 @@ defineExpose({
       font-size: var(--uiFontLabel);
 
       .errText { flex: 1; min-width: 0; }
+    }
+  }
+
+  &.swapped:not(.narrow) {
+    .rightDockWrap {
+      order: 3;
+      flex: 1;
+    }
+
+    .centerDockWrap {
+      order: 5;
+
+      &.dockedRight {
+        flex: 0 0 auto;
+      }
     }
   }
 
