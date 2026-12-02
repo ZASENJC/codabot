@@ -6,6 +6,7 @@
   "exports": {
     "./qrCode": "./src/components/qrCode.vue",
     "./promptInput": "./src/components/promptInput.vue",
+    "./xSenderComposition": "./src/xSenderComposition.ts",
     "./referenceItem": "./src/components/referenceItem.vue",
     "./mediaHistory": "./src/components/mediaHistory.vue",
     "./mediaPrice": "./src/components/mediaPrice.vue",
