@@ -154,7 +154,8 @@ pub(super) async fn handle(
             let status = optStr(input, "status", 32)?.map(str::to_owned);
             let priority = optStr(input, "priority", 32)?.map(str::to_owned);
             let assigneeId = optNullStr(input, "assigneeId", 128)?;
-            let assigneeName = optStr(input, "assigneeName", 80)?.map(str::to_owned);
+            let assigneeName = optNullStr(input, "assigneeName", 80)?
+                .map(|opt| opt.unwrap_or_default());
             let tags = optStrVec(input, "tags", 20)?;
             let dueAt = optNullI64(input, "dueAt")?;
             let linkedDocId = optNullStr(input, "linkedDocId", 128)?;

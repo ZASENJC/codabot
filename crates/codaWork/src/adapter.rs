@@ -48,6 +48,37 @@ fn offlineWriteBlockedError() -> WorkError {
     WorkError::unavailable("当前在线空间无法连接 Worker，已自动降级为离线只读缓存模式；网络恢复后才可执行写入")
 }
 
+fn insertOpt<T: serde::Serialize>(
+    body: &mut serde_json::Map<String, Value>,
+    key: &str,
+    val: Option<T>,
+) {
+    if let Some(v) = val
+        && let Ok(jv) = serde_json::to_value(v)
+        && !jv.is_null()
+    {
+        body.insert(key.to_owned(), jv);
+    }
+}
+
+fn insertTriState<T: serde::Serialize>(
+    body: &mut serde_json::Map<String, Value>,
+    key: &str,
+    val: Option<Option<T>>,
+) {
+    match val {
+        None => {}
+        Some(None) => {
+            body.insert(key.to_owned(), Value::Null);
+        }
+        Some(Some(v)) => {
+            if let Ok(jv) = serde_json::to_value(v) {
+                body.insert(key.to_owned(), jv);
+            }
+        }
+    }
+}
+
 impl WorkspaceAdapter {
     pub fn new(dataRoot: PathBuf, vaultProfile: impl Into<String>) -> WorkResult<Self> {
         let root = requireAbsoluteDataRoot(&dataRoot)?;
@@ -679,15 +710,14 @@ impl WorkspaceAdapter {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => local.upsertSpace(input),
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "id": input.id,
-                    "name": input.name,
-                    "kind": input.kind,
-                    "description": input.description.unwrap_or_default(),
-                    "sortOrder": input.sortOrder,
-                });
+                let mut body = serde_json::Map::new();
+                insertOpt(&mut body, "id", input.id);
+                body.insert("name".to_owned(), json!(input.name));
+                body.insert("kind".to_owned(), json!(input.kind));
+                insertOpt(&mut body, "description", input.description);
+                insertOpt(&mut body, "sortOrder", input.sortOrder);
                 self.remote
-                    .upsertSpace(&self.vault, workspaceId, &body, cancel)
+                    .upsertSpace(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
@@ -776,17 +806,16 @@ impl WorkspaceAdapter {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => local.createDoc(input),
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "spaceId": input.spaceId,
-                    "parentId": input.parentId,
-                    "docType": input.docType,
-                    "title": input.title,
-                    "contentMd": input.contentMd,
-                    "contentJson": input.contentJson,
-                    "metaJson": input.meta.unwrap_or_else(|| json!({})),
-                });
+                let mut body = serde_json::Map::new();
+                body.insert("spaceId".to_owned(), json!(input.spaceId));
+                insertOpt(&mut body, "parentId", input.parentId);
+                body.insert("docType".to_owned(), json!(input.docType));
+                body.insert("title".to_owned(), json!(input.title));
+                body.insert("contentMd".to_owned(), json!(input.contentMd));
+                insertOpt(&mut body, "contentJson", input.contentJson);
+                body.insert("metaJson".to_owned(), input.meta.unwrap_or_else(|| json!({})));
                 self.remote
-                    .createDoc(&self.vault, workspaceId, &body, cancel)
+                    .createDoc(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
@@ -803,16 +832,15 @@ impl WorkspaceAdapter {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => local.updateDoc(docId, input),
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "expectedRevision": input.expectedRevision,
-                    "title": input.title,
-                    "contentMd": input.contentMd,
-                    "contentJson": input.contentJson,
-                    "metaJson": input.meta,
-                    "changeSummary": input.changeSummary,
-                });
+                let mut body = serde_json::Map::new();
+                body.insert("expectedRevision".to_owned(), json!(input.expectedRevision));
+                insertOpt(&mut body, "title", input.title);
+                insertOpt(&mut body, "contentMd", input.contentMd);
+                insertOpt(&mut body, "contentJson", input.contentJson);
+                insertOpt(&mut body, "metaJson", input.meta);
+                insertOpt(&mut body, "changeSummary", input.changeSummary);
                 self.remote
-                    .updateDoc(&self.vault, workspaceId, docId, &body, cancel)
+                    .updateDoc(&self.vault, workspaceId, docId, &Value::Object(body), cancel)
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
@@ -1054,18 +1082,17 @@ impl WorkspaceAdapter {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => local.kbPropose(input),
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "spaceId": input.spaceId,
-                    "targetDocId": input.targetDocId,
-                    "baseRevision": input.baseRevision,
-                    "proposedTitle": input.proposedTitle,
-                    "proposedMd": input.proposedMd,
-                    "metaJson": input.meta.unwrap_or_else(|| json!({})),
-                    "sourceKind": input.sourceKind,
-                    "sourceDetail": input.sourceDetail.unwrap_or_default(),
-                });
+                let mut body = serde_json::Map::new();
+                body.insert("spaceId".to_owned(), json!(input.spaceId));
+                insertOpt(&mut body, "targetDocId", input.targetDocId);
+                insertOpt(&mut body, "baseRevision", input.baseRevision);
+                body.insert("proposedTitle".to_owned(), json!(input.proposedTitle));
+                body.insert("proposedMd".to_owned(), json!(input.proposedMd));
+                body.insert("metaJson".to_owned(), input.meta.unwrap_or_else(|| json!({})));
+                body.insert("sourceKind".to_owned(), json!(input.sourceKind));
+                body.insert("sourceDetail".to_owned(), json!(input.sourceDetail.unwrap_or_default()));
                 self.remote
-                    .kbPropose(&self.vault, workspaceId, &body, cancel)
+                    .kbPropose(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
@@ -1085,16 +1112,15 @@ impl WorkspaceAdapter {
                 Ok(json!({ "proposal": prop, "document": doc }))
             }
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "action": input.action,
-                    "reviewNote": input.reviewNote,
-                    "editedTitle": input.editedTitle,
-                    "editedMd": input.editedMd,
-                    "editedMetaJson": input.editedMeta,
-                    "confirmHighRiskSecrets": input.confirmHighRiskSecrets,
-                });
+                let mut body = serde_json::Map::new();
+                body.insert("action".to_owned(), json!(input.action));
+                insertOpt(&mut body, "reviewNote", input.reviewNote);
+                insertOpt(&mut body, "editedTitle", input.editedTitle);
+                insertOpt(&mut body, "editedMd", input.editedMd);
+                insertOpt(&mut body, "editedMetaJson", input.editedMeta);
+                body.insert("confirmHighRiskSecrets".to_owned(), json!(input.confirmHighRiskSecrets));
                 self.remote
-                    .kbReview(&self.vault, workspaceId, proposalId, &body, cancel)
+                    .kbReview(&self.vault, workspaceId, proposalId, &Value::Object(body), cancel)
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
@@ -1140,23 +1166,40 @@ impl WorkspaceAdapter {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => local.upsertTodo(input),
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "id": input.id,
-                    "expectedRevision": input.expectedRevision,
-                    "spaceId": input.spaceId,
-                    "title": input.title,
-                    "bodyMd": input.bodyMd,
-                    "status": input.status,
-                    "priority": input.priority,
-                    "assigneeId": input.assigneeId,
-                    "assigneeName": input.assigneeName,
-                    "tags": input.tags,
-                    "dueAt": input.dueAt,
-                    "linkedDocId": input.linkedDocId,
-                    "sortOrder": input.sortOrder,
-                });
+                let mut spaceId = input.spaceId;
+                let mut title = input.title;
+                // 兼容尚未重部署的旧版 Worker：更新已有 TODO 但调用方未重复传 spaceId / title 时自动补齐原值。
+                if let Some(tid) = input.id.as_deref().filter(|s| !s.is_empty())
+                    && (spaceId.is_none() || title.is_none())
+                    && let Ok(existingList) = self
+                        .remote
+                        .listTodos(&self.vault, workspaceId, spaceId.as_deref(), None, None, None, cancel)
+                        .await
+                    && let Some(existing) = existingList.into_iter().find(|item| item.id == tid)
+                {
+                    if spaceId.is_none() {
+                        spaceId = Some(existing.spaceId);
+                    }
+                    if title.is_none() {
+                        title = Some(existing.title);
+                    }
+                }
+                let mut body = serde_json::Map::new();
+                insertOpt(&mut body, "id", input.id);
+                insertOpt(&mut body, "expectedRevision", input.expectedRevision);
+                insertOpt(&mut body, "spaceId", spaceId);
+                insertOpt(&mut body, "title", title);
+                insertOpt(&mut body, "bodyMd", input.bodyMd);
+                insertOpt(&mut body, "status", input.status);
+                insertOpt(&mut body, "priority", input.priority);
+                insertTriState(&mut body, "assigneeId", input.assigneeId);
+                insertOpt(&mut body, "assigneeName", input.assigneeName);
+                insertOpt(&mut body, "tags", input.tags);
+                insertTriState(&mut body, "dueAt", input.dueAt);
+                insertTriState(&mut body, "linkedDocId", input.linkedDocId);
+                insertOpt(&mut body, "sortOrder", input.sortOrder);
                 self.remote
-                    .upsertTodo(&self.vault, workspaceId, &body, cancel)
+                    .upsertTodo(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
                     .map_err(|e| if isNetworkOfflineError(&e) && self.hasOfflineCache(workspaceId) { offlineWriteBlockedError() } else { e })
             }
@@ -1278,27 +1321,126 @@ impl WorkspaceAdapter {
         match self.resolveTarget(workspaceId)? {
             WorkspaceTarget::Local(local) => local.upsertSurvey(input),
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "id": input.id,
-                    "expectedRevision": input.expectedRevision,
-                    "spaceId": input.spaceId,
-                    "title": input.title,
-                    "introMd": input.introMd,
-                    "introJson": input.introJson,
-                    "schema": input.fields,
-                    "publicSlug": input.publicSlug,
-                    "isOpen": input.isOpen,
-                    "startsAt": input.startsAt,
-                    "endsAt": input.endsAt,
-                    "limitPerIp": input.limitPerIp,
-                    "privacyNotice": input.privacyNotice,
-                    "allowAttachment": input.allowAttachment,
-                    "maxFileBytes": input.maxFileBytes,
-                    "turnstileSiteKey": input.turnstileSiteKey,
-                    "linkedReportDocId": input.linkedReportDocId,
-                });
+                let UpsertSurveyInput {
+                    id,
+                    expectedRevision,
+                    mut spaceId,
+                    mut title,
+                    mut introMd,
+                    mut introJson,
+                    mut fields,
+                    mut publicSlug,
+                    mut isOpen,
+                    mut startsAt,
+                    mut endsAt,
+                    mut limitPerIp,
+                    mut privacyNotice,
+                    mut allowAttachment,
+                    mut maxFileBytes,
+                    mut turnstileSiteKey,
+                    mut linkedReportDocId,
+                } = input;
+
+                let hasOmittedField = spaceId.is_none()
+                    || title.is_none()
+                    || introMd.is_none()
+                    || introJson.is_none()
+                    || fields.is_none()
+                    || publicSlug.is_none()
+                    || isOpen.is_none()
+                    || startsAt.is_none()
+                    || endsAt.is_none()
+                    || limitPerIp.is_none()
+                    || privacyNotice.is_none()
+                    || allowAttachment.is_none()
+                    || maxFileBytes.is_none()
+                    || turnstileSiteKey.is_none()
+                    || linkedReportDocId.is_none();
+
+                // 兼容尚未重部署的旧版 Worker：部分字段更新时先读取现有记录回填未传字段，防止缺省值覆盖原配置。
+                if let Some(sid) = id.as_deref().filter(|s| !s.is_empty())
+                    && hasOmittedField
+                    && let Ok(existing) = self
+                        .remote
+                        .getSurvey(&self.vault, workspaceId, sid, cancel)
+                        .await
+                {
+                    if spaceId.is_none() {
+                        spaceId = Some(existing.spaceId);
+                    }
+                    if title.is_none() {
+                        title = Some(existing.title);
+                    }
+                    if introMd.is_none() {
+                        introMd = Some(existing.introMd);
+                    }
+                    if introJson.is_none() {
+                        introJson = Some(existing.introJson);
+                    }
+                    if fields.is_none() {
+                        fields = Some(existing.fields);
+                    }
+                    if publicSlug.is_none() {
+                        publicSlug = Some(existing.publicSlug);
+                    }
+                    if isOpen.is_none() {
+                        isOpen = Some(existing.isOpen);
+                    }
+                    if startsAt.is_none() {
+                        startsAt = Some(existing.startsAt);
+                    }
+                    if endsAt.is_none() {
+                        endsAt = Some(existing.endsAt);
+                    }
+                    if limitPerIp.is_none() {
+                        limitPerIp = Some(existing.limitPerIp);
+                    }
+                    if privacyNotice.is_none() {
+                        privacyNotice = Some(existing.privacyNotice);
+                    }
+                    if allowAttachment.is_none() {
+                        allowAttachment = Some(existing.allowAttachment);
+                    }
+                    if maxFileBytes.is_none() {
+                        maxFileBytes = Some(existing.maxFileBytes);
+                    }
+                    if turnstileSiteKey.is_none() {
+                        turnstileSiteKey = Some(existing.turnstileSiteKey);
+                    }
+                    if linkedReportDocId.is_none() {
+                        linkedReportDocId = Some(existing.linkedReportDocId);
+                    }
+                }
+
+                let mut body = serde_json::Map::new();
+                insertOpt(&mut body, "id", id);
+                insertOpt(&mut body, "expectedRevision", expectedRevision);
+                insertOpt(&mut body, "spaceId", spaceId);
+                insertOpt(&mut body, "title", title);
+                insertOpt(&mut body, "introMd", introMd);
+                insertOpt(&mut body, "introJson", introJson);
+                insertOpt(&mut body, "schema", fields);
+                match publicSlug {
+                    None => {}
+                    // 空字符串在新旧版本 Worker 中均将 publicSlug 置为 NULL。
+                    Some(None) => {
+                        body.insert("publicSlug".to_owned(), Value::String(String::new()));
+                    }
+                    Some(Some(slug)) => {
+                        body.insert("publicSlug".to_owned(), Value::String(slug));
+                    }
+                }
+                insertOpt(&mut body, "isOpen", isOpen);
+                insertTriState(&mut body, "startsAt", startsAt);
+                insertTriState(&mut body, "endsAt", endsAt);
+                insertOpt(&mut body, "limitPerIp", limitPerIp);
+                insertOpt(&mut body, "privacyNotice", privacyNotice);
+                insertOpt(&mut body, "allowAttachment", allowAttachment);
+                insertOpt(&mut body, "maxFileBytes", maxFileBytes);
+                insertOpt(&mut body, "turnstileSiteKey", turnstileSiteKey);
+                insertTriState(&mut body, "linkedReportDocId", linkedReportDocId);
                 self.remote
-                    .upsertSurvey(&self.vault, workspaceId, &body, cancel)
+                    .upsertSurvey(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
             }
         }
@@ -1496,14 +1638,13 @@ impl WorkspaceAdapter {
                 Err(WorkError::bad("离线本地空间仅包含单一本地所有者"))
             }
             WorkspaceTarget::Remote(_) => {
-                let body = json!({
-                    "id": memberId,
-                    "role": role.map(WorkspaceRole::asStr),
-                    "status": status,
-                    "displayName": displayName,
-                });
+                let mut body = serde_json::Map::new();
+                body.insert("id".to_owned(), json!(memberId));
+                insertOpt(&mut body, "role", role.map(WorkspaceRole::asStr));
+                insertOpt(&mut body, "status", status);
+                insertOpt(&mut body, "displayName", displayName);
                 self.remote
-                    .updateMember(&self.vault, workspaceId, &body, cancel)
+                    .updateMember(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
             }
         }
@@ -1537,17 +1678,12 @@ impl WorkspaceAdapter {
                 Err(WorkError::bad("离线本地空间不支持生成团队邀请码，请先部署或连接在线 Worker"))
             }
             WorkspaceTarget::Remote(_) => {
+                let mut body = serde_json::Map::new();
+                body.insert("role".to_owned(), json!(role.asStr()));
+                body.insert("maxUses".to_owned(), json!(maxUses));
+                insertOpt(&mut body, "expiresInHours", expiresHours);
                 self.remote
-                    .createInvite(
-                        &self.vault,
-                        workspaceId,
-                        &json!({
-                            "role": role.asStr(),
-                            "maxUses": maxUses,
-                            "expiresInHours": expiresHours,
-                        }),
-                        cancel,
-                    )
+                    .createInvite(&self.vault, workspaceId, &Value::Object(body), cancel)
                     .await
             }
         }
@@ -2024,6 +2160,10 @@ fn mapCacheDocRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
     let contentJsonRaw: Option<String> = r.get(6)?;
     let metaJsonRaw: String = r.get(8)?;
     let publicConfigRaw: Option<String> = r.get(10)?;
+    let metaVal = serde_json::from_str::<Value>(&metaJsonRaw)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
     Ok(DocumentRecord {
         id: r.get(0)?,
         spaceId: r.get(1)?,
@@ -2031,11 +2171,15 @@ fn mapCacheDocRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
         docType: r.get(3)?,
         title: r.get(4)?,
         contentMd: r.get(5)?,
-        contentJson: contentJsonRaw.and_then(|s| serde_json::from_str(&s).ok()),
+        contentJson: contentJsonRaw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| !v.is_null()),
         revision: r.get(7)?,
-        meta: serde_json::from_str(&metaJsonRaw).unwrap_or_else(|_| json!({})),
+        meta: metaVal,
         publicSlug: r.get(9)?,
-        publicConfig: publicConfigRaw.and_then(|s| serde_json::from_str(&s).ok()),
+        publicConfig: publicConfigRaw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| !v.is_null()),
         updatedBy: r.get(11)?,
         createdAt: r.get(12)?,
         updatedAt: r.get(13)?,

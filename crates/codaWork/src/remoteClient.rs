@@ -720,7 +720,7 @@ impl RemoteWorkspaceClient {
             .await?;
         let arr = extractArrayField(&data, "revisions")?;
         arr.iter()
-            .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+            .map(|v| serde_json::from_value(stripNullObjectFields(v)).map_err(Into::into))
             .collect()
     }
 
@@ -1136,7 +1136,24 @@ impl RemoteWorkspaceClient {
                 cancel,
             )
             .await?;
-        normalizeSurveyResponseValue(unwrapFieldOrSelf(&data, "response"))
+        let candidate = unwrapFieldOrSelf(&data, "response");
+        if candidate.get("id").is_some() && candidate.get("submittedAt").is_some() {
+            return normalizeSurveyResponseValue(candidate);
+        }
+        Ok(SurveyResponseRecord {
+            id: responseId.to_owned(),
+            surveyId: surveyId.to_owned(),
+            answers: json!({}),
+            submitterIp: None,
+            submitterIpHash: None,
+            submitterCountry: None,
+            userAgent: None,
+            flaggedInvalid: parseBoolish(
+                data.get("flaggedInvalid").or_else(|| data.get("isInvalid")),
+                isInvalid,
+            ),
+            submittedAt: 0,
+        })
     }
 
     pub async fn getSurveySummary(
@@ -1150,13 +1167,27 @@ impl RemoteWorkspaceClient {
         let data = self
             .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
             .await?;
-        let survey = normalizeSurveyValue(&data["survey"])?;
-        let totalResponses = data["totalResponses"].as_u64().unwrap_or(0) as usize;
-        let validResponses = data["validResponses"]
+        let survey = if data.get("survey").is_some_and(Value::is_object) {
+            normalizeSurveyValue(&data["survey"])?
+        } else {
+            self.getSurvey(vault, workspaceId, surveyId, cancel).await?
+        };
+        let validOpt = data["validResponses"]
+            .as_u64()
+            .or_else(|| data["totalValidResponses"].as_u64())
+            .map(|n| n as usize);
+        let totalResponses = data["totalResponses"]
             .as_u64()
             .map(|n| n as usize)
-            .unwrap_or(totalResponses);
-        let fieldStats = data.get("fieldStats").cloned().unwrap_or_else(|| json!({}));
+            .or(validOpt)
+            .unwrap_or(0);
+        let validResponses = validOpt.unwrap_or(totalResponses);
+        let fieldStats = data
+            .get("fieldStats")
+            .or_else(|| data.get("fields"))
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         let sampleAnswers = data
             .get("sampleAnswers")
             .and_then(Value::as_array)
@@ -1197,7 +1228,7 @@ impl RemoteWorkspaceClient {
             .await?;
         let arr = extractArrayField(&data, "members")?;
         arr.iter()
-            .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+            .map(|v| serde_json::from_value(stripNullObjectFields(v)).map_err(Into::into))
             .collect()
     }
 
@@ -1218,7 +1249,8 @@ impl RemoteWorkspaceClient {
                 cancel,
             )
             .await?;
-        serde_json::from_value(unwrapFieldOrSelf(&data, "member").clone()).map_err(Into::into)
+        serde_json::from_value(stripNullObjectFields(unwrapFieldOrSelf(&data, "member")))
+            .map_err(Into::into)
     }
 
     pub async fn listInvites(
@@ -1232,7 +1264,7 @@ impl RemoteWorkspaceClient {
             .await?;
         let arr = extractArrayField(&data, "invites")?;
         arr.iter()
-            .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+            .map(|v| serde_json::from_value(stripNullObjectFields(v)).map_err(Into::into))
             .collect()
     }
 
@@ -1390,7 +1422,8 @@ impl RemoteWorkspaceClient {
         let val: Value = serde_json::from_slice(&respBytes)
             .map_err(|e| WorkError::badGateway(format!("Worker 附件上传响应无效：{e}")))?;
         let data = unwrapDataEnvelope(val);
-        serde_json::from_value(unwrapFieldOrSelf(&data, "attachment").clone()).map_err(Into::into)
+        serde_json::from_value(stripNullObjectFields(unwrapFieldOrSelf(&data, "attachment")))
+            .map_err(Into::into)
     }
 
     pub async fn downloadAttachment(
@@ -1478,23 +1511,51 @@ fn extractArrayField<'a>(data: &'a Value, key: &str) -> WorkResult<&'a Vec<Value
     )))
 }
 
+fn matchesDefaultShape(candidate: &Value, defaultVal: &Value) -> bool {
+    match defaultVal {
+        Value::Array(_) => candidate.is_array(),
+        Value::Object(_) => candidate.is_object(),
+        _ => !candidate.is_null(),
+    }
+}
+
+fn coerceJsonCandidate(val: &Value, defaultVal: &Value) -> Option<Value> {
+    if val.is_null() {
+        return None;
+    }
+    if let Some(raw) = val.as_str() {
+        let parsed = serde_json::from_str::<Value>(raw).ok()?;
+        return matchesDefaultShape(&parsed, defaultVal).then_some(parsed);
+    }
+    matchesDefaultShape(val, defaultVal).then(|| val.clone())
+}
+
 fn parseJsonField(obj: &Map<String, Value>, primaryKey: &str, jsonStrKey: &str, defaultVal: Value) -> Value {
     if let Some(v) = obj.get(primaryKey)
-        && !v.is_null()
+        && let Some(coerced) = coerceJsonCandidate(v, &defaultVal)
     {
-        if let Some(raw) = v.as_str()
-            && let Ok(parsed) = serde_json::from_str::<Value>(raw)
-        {
-            return parsed;
-        }
-        return v.clone();
+        return coerced;
     }
-    if let Some(raw) = obj.get(jsonStrKey).and_then(Value::as_str)
-        && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+    if primaryKey != jsonStrKey
+        && let Some(v) = obj.get(jsonStrKey)
+        && let Some(coerced) = coerceJsonCandidate(v, &defaultVal)
     {
-        return parsed;
+        return coerced;
     }
     defaultVal
+}
+
+fn parseStringArrayField(obj: &Map<String, Value>, primaryKey: &str, jsonStrKey: &str) -> Value {
+    let parsed = parseJsonField(obj, primaryKey, jsonStrKey, json!([]));
+    match parsed {
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| Value::String(s.to_owned())))
+                .collect(),
+        ),
+        _ => json!([]),
+    }
 }
 
 fn parseOptionalJsonField(obj: &Map<String, Value>, primaryKey: &str, jsonStrKey: &str) -> Option<Value> {
@@ -1503,14 +1564,29 @@ fn parseOptionalJsonField(obj: &Map<String, Value>, primaryKey: &str, jsonStrKey
             return None;
         }
         if let Some(raw) = v.as_str() {
-            return serde_json::from_str::<Value>(raw).ok();
+            return serde_json::from_str::<Value>(raw)
+                .ok()
+                .filter(|parsed| !parsed.is_null());
         }
         return Some(v.clone());
     }
     if let Some(raw) = obj.get(jsonStrKey).and_then(Value::as_str) {
-        return serde_json::from_str::<Value>(raw).ok();
+        return serde_json::from_str::<Value>(raw)
+            .ok()
+            .filter(|parsed| !parsed.is_null());
     }
     None
+}
+
+fn stripNullObjectFields(val: &Value) -> Value {
+    match val.as_object() {
+        Some(obj) => {
+            let mut cleaned = obj.clone();
+            cleaned.retain(|_, v| !v.is_null());
+            Value::Object(cleaned)
+        }
+        None => val.clone(),
+    }
 }
 
 fn parseBoolish(val: Option<&Value>, defaultVal: bool) -> bool {
@@ -1522,7 +1598,7 @@ fn parseBoolish(val: Option<&Value>, defaultVal: bool) -> bool {
 }
 
 fn normalizeSpaceValue(val: &Value) -> WorkResult<SpaceRecord> {
-    serde_json::from_value(val.clone())
+    serde_json::from_value(stripNullObjectFields(val))
         .map_err(|e| WorkError::badGateway(format!("Space 记录格式无效：{e}")))
 }
 
@@ -1531,6 +1607,7 @@ fn normalizeDocumentValue(val: &Value, lockOverride: Option<DocLockRecord>) -> W
         .as_object()
         .ok_or_else(|| WorkError::badGateway("Document 记录格式无效"))?;
     let mut normalized = obj.clone();
+    normalized.retain(|_, v| !v.is_null());
     normalized.insert(
         "meta".to_owned(),
         parseJsonField(obj, "meta", "metaJson", json!({})),
@@ -1563,14 +1640,22 @@ fn normalizeProposalValue(val: &Value) -> WorkResult<KbProposalRecord> {
         .as_object()
         .ok_or_else(|| WorkError::badGateway("KbProposal 记录格式无效"))?;
     let mut normalized = obj.clone();
+    normalized.retain(|_, v| !v.is_null());
     normalized.insert(
         "meta".to_owned(),
         parseJsonField(obj, "meta", "metaJson", json!({})),
     );
-    normalized.insert(
-        "secretScanFlags".to_owned(),
-        parseJsonField(obj, "secretScanFlags", "secretScanFlagsJson", json!([])),
-    );
+    let rawFlags = parseJsonField(obj, "secretScanFlags", "secretScanFlagsJson", json!([]));
+    let cleanFlags = match rawFlags {
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .filter(|item| serde_json::from_value::<SecretScanFlag>(item.clone()).is_ok())
+                .collect(),
+        ),
+        _ => json!([]),
+    };
+    normalized.insert("secretScanFlags".to_owned(), cleanFlags);
     serde_json::from_value(Value::Object(normalized))
         .map_err(|e| WorkError::badGateway(format!("KbProposal 反序列化失败：{e}")))
 }
@@ -1580,9 +1665,10 @@ fn normalizeTodoValue(val: &Value) -> WorkResult<TodoRecord> {
         .as_object()
         .ok_or_else(|| WorkError::badGateway("Todo 记录格式无效"))?;
     let mut normalized = obj.clone();
+    normalized.retain(|_, v| !v.is_null());
     normalized.insert(
         "tags".to_owned(),
-        parseJsonField(obj, "tags", "tagsJson", json!([])),
+        parseStringArrayField(obj, "tags", "tagsJson"),
     );
     serde_json::from_value(Value::Object(normalized))
         .map_err(|e| WorkError::badGateway(format!("Todo 反序列化失败：{e}")))
@@ -1593,11 +1679,12 @@ fn normalizeSurveyValue(val: &Value) -> WorkResult<SurveyRecord> {
         .as_object()
         .ok_or_else(|| WorkError::badGateway("Survey 记录格式无效"))?;
     let mut normalized = obj.clone();
+    normalized.retain(|_, v| !v.is_null());
     normalized.insert(
         "introJson".to_owned(),
         parseJsonField(obj, "introJson", "introJson", json!({})),
     );
-    let fieldsVal = if obj.contains_key("fields") && !obj["fields"].is_null() {
+    let fieldsVal = if obj.get("fields").is_some_and(|v| !v.is_null()) {
         parseJsonField(obj, "fields", "schemaJson", json!([]))
     } else {
         parseJsonField(obj, "schema", "schemaJson", json!([]))
@@ -1622,6 +1709,7 @@ fn normalizeSurveyResponseValue(val: &Value) -> WorkResult<SurveyResponseRecord>
         .as_object()
         .ok_or_else(|| WorkError::badGateway("SurveyResponse 记录格式无效"))?;
     let mut normalized = obj.clone();
+    normalized.retain(|_, v| !v.is_null());
     normalized.insert(
         "answers".to_owned(),
         parseJsonField(obj, "answers", "answersJson", json!({})),
@@ -1642,9 +1730,10 @@ fn normalizeAgentTokenValue(val: &Value) -> WorkResult<AgentTokenRecord> {
         .as_object()
         .ok_or_else(|| WorkError::badGateway("AgentToken 记录格式无效"))?;
     let mut normalized = obj.clone();
+    normalized.retain(|_, v| !v.is_null());
     normalized.insert(
         "scopes".to_owned(),
-        parseJsonField(obj, "scopes", "scopesJson", json!([])),
+        parseStringArrayField(obj, "scopes", "scopesJson"),
     );
     serde_json::from_value(Value::Object(normalized))
         .map_err(|e| WorkError::badGateway(format!("AgentToken 反序列化失败：{e}")))
@@ -1671,7 +1760,7 @@ fn normalizeExportSnapshotValue(data: &Value) -> WorkResult<WorkspaceExportSnaps
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+                .map(|v| serde_json::from_value(stripNullObjectFields(v)).map_err(Into::into))
                 .collect::<WorkResult<Vec<_>>>()
         })
         .transpose()?
@@ -1705,7 +1794,7 @@ fn normalizeExportSnapshotValue(data: &Value) -> WorkResult<WorkspaceExportSnaps
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+                .map(|v| serde_json::from_value(stripNullObjectFields(v)).map_err(Into::into))
                 .collect::<WorkResult<Vec<_>>>()
         })
         .transpose()?
@@ -1741,6 +1830,36 @@ fn normalizeExportSnapshotValue(data: &Value) -> WorkResult<WorkspaceExportSnaps
     })
 }
 
+fn normalizeConflictLatestValue(latest: &Value) -> Option<Value> {
+    let obj = latest.as_object()?;
+    if obj.contains_key("tagsJson") || (obj.contains_key("priority") && obj.contains_key("status")) {
+        return normalizeTodoValue(latest)
+            .ok()
+            .and_then(|v| serde_json::to_value(v).ok());
+    }
+    if obj.contains_key("docType") {
+        return normalizeDocumentValue(latest, None)
+            .ok()
+            .and_then(|v| serde_json::to_value(v).ok());
+    }
+    if obj.contains_key("schemaJson") || obj.contains_key("limitPerIp") {
+        return normalizeSurveyValue(latest)
+            .ok()
+            .and_then(|v| serde_json::to_value(v).ok());
+    }
+    None
+}
+
+fn normalizeConflictData(mut data: Value) -> Value {
+    if let Some(obj) = data.as_object_mut()
+        && let Some(latest) = obj.get("latest")
+        && let Some(normalized) = normalizeConflictLatestValue(latest)
+    {
+        obj.insert("latest".to_owned(), normalized);
+    }
+    data
+}
+
 fn mapHttpErrorBody(status: u16, bytes: &[u8]) -> WorkError {
     let parsed: Option<Value> = serde_json::from_slice(bytes).ok();
     let msg = parsed
@@ -1761,6 +1880,7 @@ fn mapHttpErrorBody(status: u16, bytes: &[u8]) -> WorkError {
             let data = parsed
                 .as_ref()
                 .and_then(|v| v.get("data").cloned().or_else(|| Some(v.clone())))
+                .map(normalizeConflictData)
                 .unwrap_or(Value::Null);
             WorkError::conflictWithData("VERSION_CONFLICT", msg, data)
         }

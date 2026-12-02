@@ -13,10 +13,11 @@
 | `src/schemaSql.ts` | 与 `0001_init.sql` 一致的建表 SQL 数组，供 `/api/bootstrap` 幂等建表 |
 | `src/bootstrap.ts` | `/api/health` 与 `/api/bootstrap` 幂等初始化逻辑 |
 | `src/auth.ts` | `ADMIN_SECRET`、成员 Token（`coda_ws_mem_*`）与 Agent Token（`coda_ws_agent_*`）校验 |
-| `src/apiRoutes.ts` | `/api/v1/*` 业务接口（成员、邀请、Token、空间、文档与版本锁、KB 审稿、TODO、调研、导入导出） |
-| `src/domainOps.ts` | 共享领域操作（FTS5 检索、知识库提案与扫描、TODO 乐观锁、调研剥离 IP 汇总） |
+| `src/apiRoutes.ts` | `/api/v1/*` 业务接口（成员、邀请、Token、空间、文档与版本锁、KB 审稿、TODO、调研、导入导出，支持部分字段更新保留原值与三态置空） |
+| `src/domainOps.ts` | 共享领域操作（FTS5 检索、知识库提案与扫描、TODO 乐观锁部分更新、调研剥离 IP 汇总） |
 | `src/fts.ts` | 确定性 NFKC + 中日韩 UTF-16 二元组分词辅助 `tokenizeForFts` |
 | `src/secretScan.ts` | 运维知识库敏感凭据预检 `scanSecrets` |
+| `src/http.ts` | 请求体长度校验、安全响应头与防 `"null"` 形态污染的 `safeJsonStringify` / `safeJsonParse` |
 | `src/storage.ts` | R2 私有桶单入口附件读写模块（唯一接触 `env.BUCKET`） |
 | `src/rateLimit.ts` | 基于 D1 `rateLimits` 表的限频与 `CF-Connecting-IP` 提取 |
 | `src/markdown.ts` | 防 XSS Markdown 转 HTML 渲染器 |
