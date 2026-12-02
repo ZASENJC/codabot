@@ -4,7 +4,9 @@ use std::{env, fs, path::PathBuf};
 
 // 把已有工程契约、静态元数据与纯函数脚本编进宿主，编译期与运行时均不依赖外部 JS 运行时。
 fn main() {
-    let manifestDir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifestDir = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").expect("Cargo CARGO_MANIFEST_DIR"),
+    );
     let root = manifestDir.join("../..");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     println!("cargo:rerun-if-changed={}", manifestDir.join("build.rs").display());

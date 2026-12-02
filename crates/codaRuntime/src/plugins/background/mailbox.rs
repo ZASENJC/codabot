@@ -136,7 +136,7 @@ impl MailProvider {
     }
 }
 
-// 发行方在构建桌面前配置（packages/tools/mailbox/readme.md），启动时的非空环境变量可覆盖构建值。
+// 发行方在构建桌面前配置（对应 `CODA_MAIL_*` 构建时环境变量），启动时的非空环境变量可覆盖构建值。
 fn mailSetting(name: &str, built: Option<&'static str>) -> Option<String> {
     let clean = |value: &str| Some(value.trim().to_owned()).filter(|value| !value.is_empty());
     std::env::var(name)
