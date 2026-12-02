@@ -583,10 +583,43 @@ struct ToolPluginEntry {
 
 async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
     let mut map: std::collections::BTreeMap<String, ToolPluginEntry> = Default::default();
-    // N2-E / N3-D ⑩：有原生 PluginRuntime 时只以其快照为准，不再合并工具桥里的旧 v1 插件。
+    // N2-E / N3-D ⑩：有原生 PluginRuntime 时优先汇总原生内置工具与 QuickJS v2 快照，不再合并旧 v1 插件。
     if let Some(runtime) = &ctx.plugins {
         if let Ok(conf) = crate::desktop::readJson(&ctx.data, "settings.json") {
+            for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+                let id = plugin.id();
+                if matches!(crate::builtinTools::isRemoved(&ctx.data, id), Ok(true)) {
+                    continue;
+                }
+                let enabled = crate::builtinTools::isEnabled(&ctx.data, id);
+                if !enabled && id != "fishPet" {
+                    continue;
+                }
+                let merged = crate::builtinTools::mergeRuleDefaults(
+                    &plugin.configRules(),
+                    conf.pointer(&format!("/toolConfigs/{id}")),
+                );
+                let loadError = plugin.validateConfig(merged).err();
+                let desc = if plugin.description().is_empty() {
+                    plugin.prompt().lines().next().unwrap_or_default().to_owned()
+                } else {
+                    plugin.description().to_owned()
+                };
+                map.insert(
+                    id.to_owned(),
+                    ToolPluginEntry {
+                        name: id.to_owned(),
+                        displayName: plugin.displayName().to_owned(),
+                        description: desc,
+                        enabled,
+                        loadError,
+                    },
+                );
+            }
             for item in runtime.snapshot(&conf, None).await {
+                if map.contains_key(&item.id) {
+                    continue;
+                }
                 let (displayName, description, loadError) = match &item.state {
                     crate::plugins::NativeState::Ready(plugin) => {
                         let desc = plugin.description();
@@ -613,8 +646,9 @@ async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
                 );
             }
         }
-        // 首装默认停用的 fishPet 仍允许显式绑定（由后续绑定逻辑处理），检查 toolsV2 存在性补录。
+        // 首装默认停用的 fishPet 仍允许显式绑定（由后续绑定逻辑处理），过渡期检查 toolsV2 存在性补录。
         if !map.contains_key("fishPet")
+            && !crate::builtinTools::BuiltinToolRegistry::contains("fishPet")
             && ctx.data.join("toolsV2").join("fishPet.tool.js").is_file()
         {
             map.insert(

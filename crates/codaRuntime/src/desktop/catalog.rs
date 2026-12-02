@@ -309,6 +309,7 @@ async fn assemble(
             })
         })
     };
+    let mut metadata = BTreeMap::new();
     if let Some(runtime) = &input.plugins {
         // 授权后的调用身份只来自本轮已验证的入口，插件与页面都不能改写。
         let hasWorkspace = input.profile.hasWorkspace();
@@ -344,6 +345,34 @@ async fn assemble(
         } else {
             None
         };
+        for builtinPlugin in &discovered.builtin {
+            let executor: Arc<dyn ApprovedExecutor> =
+                Arc::new(crate::builtinTools::BuiltinToolExecutor {
+                    plugin: builtinPlugin.plugin,
+                    config: builtinPlugin.config.clone(),
+                    runtime: runtime.clone(),
+                    context: context.clone(),
+                    pages: input.pages.clone(),
+                    workspaceAccess: builtinWorkspaceAccess.clone(),
+                });
+            for spec in &builtinPlugin.tools {
+                let toolName = spec.descriptor.name.to_string();
+                ensure!(
+                    executors.insert(toolName.clone(), executor.clone()).is_none(),
+                    "重复的原生工具"
+                );
+                let mut meta = serde_json::Map::new();
+                if let Some(ref label) = spec.label {
+                    meta.insert("label".into(), json!(label));
+                }
+                if let Some(ref mode) = spec.executionMode {
+                    meta.insert("executionMode".into(), json!(mode));
+                }
+                if !meta.is_empty() {
+                    metadata.insert(toolName, Value::Object(meta));
+                }
+            }
+        }
         for plugin in &discovered.native {
             let workspaceAccess = if plugin.builtin {
                 builtinWorkspaceAccess.clone()
@@ -367,7 +396,6 @@ async fn assemble(
         }
     }
     let mut allowedTools = input.allowedTools;
-    let mut metadata = BTreeMap::new();
     if !discovered.nativeWorkspace && !input.profile.chatOnly() {
         native(
             &mut discovered.catalog,
