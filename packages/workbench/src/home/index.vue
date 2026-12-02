@@ -5,13 +5,13 @@
       <bg class="homeTide" />
     </div>
 
-    <div class="trackSwitch" role="tablist" aria-label="Work 首页视图">
+    <div v-if="showTrackSwitch" class="trackSwitch" role="tablist" aria-label="Work 首页视图">
       <button
         type="button"
         role="tab"
         class="trackButton"
-        :class="{ active: homeTrack === 'canvas' }"
-        :aria-selected="homeTrack === 'canvas'"
+        :class="{ active: activeTrack === 'canvas' }"
+        :aria-selected="activeTrack === 'canvas'"
         @click="homeTrack = 'canvas'">
         <icon-vector :size="15" aria-hidden="true" />
         <span>画布工程</span>
@@ -21,8 +21,8 @@
         type="button"
         role="tab"
         class="trackButton"
-        :class="{ active: homeTrack === 'collab' }"
-        :aria-selected="homeTrack === 'collab'"
+        :class="{ active: activeTrack === 'collab' }"
+        :aria-selected="activeTrack === 'collab'"
         @click="homeTrack = 'collab'">
         <icon-users-group :size="15" aria-hidden="true" />
         <span>协作空间</span>
@@ -30,7 +30,7 @@
       </button>
     </div>
 
-    <template v-if="homeTrack === 'canvas'">
+    <template v-if="activeTrack === 'canvas'">
       <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
       <template v-else>
         <div class="viewSwitch" role="group" aria-label="项目展示方式">
@@ -56,7 +56,7 @@
       </template>
     </template>
 
-    <section v-else class="collabTrack" aria-label="团队协作空间列表">
+    <section v-else class="collabTrack" :class="{ singleTrack: !showTrackSwitch }" aria-label="团队协作空间列表">
       <div class="collabContainer">
         <header class="collabTopBar">
           <div class="collabHeading">
@@ -241,6 +241,7 @@ import {
 
 const {
   workspace: workspaceStore,
+  generalSettings,
   hostCapabilities,
   requireLogin,
   isCloudRelay,
@@ -255,6 +256,13 @@ const {
   components: { actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
 
+// 首页双轨显示开关（设置 → 通用 → Coda for Work）：两项都开时显示顶部切换胶囊，仅开一项时直入对应视图。
+const rawCanvasVisible = computed(() => generalSettings.value.workCanvasVisible !== false);
+const rawCollabVisible = computed(() => generalSettings.value.workCollabVisible !== false);
+const showCanvas = computed(() => rawCanvasVisible.value || !rawCollabVisible.value);
+const showCollab = computed(() => rawCollabVisible.value);
+const showTrackSwitch = computed(() => showCanvas.value && showCollab.value);
+
 // 素材库首次打开时才加载。
 const assetLibraryDialog = defineAsyncComponent(() => import("../assetLibraryDialog.vue"));
 const assetsVisible = ref(false);
@@ -262,7 +270,7 @@ const assetsMounted = ref(false);
 watch(assetsVisible, open => { if (open) assetsMounted.value = true; });
 // 素材库从右下角的竖排按钮打开；用户、互联与设置合并在左下角的用户按钮里。
 const railItems = computed<RailItem[]>(() => [
-  ...(hostCapabilities.assetLibrary ? [{ id: "assets", label: "素材库", icon: IconLibraryPhoto, dialog: true, active: assetsVisible.value }] : []),
+  ...(showCanvas.value && hostCapabilities.assetLibrary ? [{ id: "assets", label: "素材库", icon: IconLibraryPhoto, dialog: true, active: assetsVisible.value }] : []),
 ]);
 const router = useRouter();
 const pageLifetime = new AbortController();
@@ -277,6 +285,11 @@ const homeTrackKey = "coda:homeTrack";
 const savedTrack = settingsStorage.getItem(homeTrackKey);
 const homeTrack = ref<HomeTrack>(savedTrack === JSON.stringify("collab") ? "collab" : "canvas");
 watch(homeTrack, value => settingsStorage.setItem(homeTrackKey, JSON.stringify(value)));
+const activeTrack = computed<HomeTrack>(() => {
+  if (!showCanvas.value && showCollab.value) return "collab";
+  if (showCanvas.value && !showCollab.value) return "canvas";
+  return homeTrack.value;
+});
 
 // 协作空间列表与接入弹窗
 const collabWorkspaces = ref<WorkspaceSummary[]>([]);
@@ -382,7 +395,18 @@ function selectRailItem(id: string, origin: HTMLElement) {
 onMounted(() => {
   // 接力页面或远端连接显示主机登记的项目。
   if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
-  void refreshCollabList();
+  if (showCollab.value) void refreshCollabList();
+});
+
+watch(showCollab, visible => {
+  if (visible) {
+    if (!collabWorkspaces.value.length && !collabLoading.value) void refreshCollabList();
+  } else {
+    setupVisible.value = false;
+  }
+});
+watch(showCanvas, visible => {
+  if (!visible) assetsVisible.value = false;
 });
 
 onUnmounted(() => {
@@ -669,6 +693,10 @@ async function createProject(name?: string) {
       clamp(20px, 5vw, 64px)
       calc(var(--uiSpace64) + var(--uiSpace32))
       max(clamp(20px, 5vw, 64px), var(--modeSwitchRailOffset, 0px));
+
+    &.singleTrack {
+      padding-top: calc(var(--uiSpace32) + var(--windowInsetTop));
+    }
   }
 
   .collabContainer {

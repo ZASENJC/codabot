@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded 
 import { appProduct } from "@/lib/appProduct";
 import { isWeb } from "@/lib/host";
 import { appMode, harnessAvailable, harnessRoute, lastModule, scienceAvailable, scienceRoute, workbenchAvailable, workRoute } from "@/lib/appMode";
+import { generalSettings } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { isMobile } from "@/lib/platform";
 
@@ -65,11 +66,19 @@ const router = createRouter({
   ],
 });
 
-// 按模块可用性放行路由：独立 App 只允许本产品路由；手机端与线上 Web 只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；Science 路由需 scienceAvailable。
+const isCollabPath = (path: string) => path === "/workspace" || path.startsWith("/workspace/");
+
+// 按模块可用性放行路由：独立 App 只允许本产品路由；手机端与线上 Web 只有 Coda；Work 路由需 workbenchAvailable 且受画布/协作空间显示开关约束；Harness 路由需 harnessAvailable；Science 路由需 scienceAvailable。
 router.beforeEach(to => {
   if (to.path === "/") return;
   if (appProduct === "work") {
     if (to.path === "/coda" || to.path === "/harness" || to.path === "/science" || to.path.startsWith("/module/")) {
+      return { path: "/work", replace: true };
+    }
+    if (to.path === "/workbench" && !generalSettings.value.workCanvasVisible) {
+      return { path: "/work", replace: true };
+    }
+    if (isCollabPath(to.path) && !generalSettings.value.workCollabVisible) {
       return { path: "/work", replace: true };
     }
     useWorkspaceStore().setEditing(to.path === "/workbench");
@@ -98,6 +107,12 @@ router.beforeEach(to => {
   }
   if (to.path !== "/coda") {
     if (!workbenchAvailable.value) return { path: "/coda", replace: true };
+    if (to.path === "/workbench" && !generalSettings.value.workCanvasVisible) {
+      return { path: "/work", replace: true };
+    }
+    if (isCollabPath(to.path) && !generalSettings.value.workCollabVisible) {
+      return { path: "/work", replace: true };
+    }
     useWorkspaceStore().setEditing(to.path === "/workbench");
   }
 });

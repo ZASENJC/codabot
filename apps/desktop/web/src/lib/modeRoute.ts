@@ -4,7 +4,7 @@ import { toast } from "@/components/ui/toast";
 import router from "@/router";
 import { appProduct } from "@/lib/appProduct";
 import { harnessAvailable, harnessRoute, scienceAvailable, scienceRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
-import { saveSettings } from "@/stores/settings";
+import { generalSettings, saveSettings } from "@/stores/settings";
 import { deleteHarness } from "@/lib/harnessState";
 import { deleteScience } from "@/lib/scienceState";
 import { deleteWorkbench, workbenchInstalled } from "@/lib/workbenchState";
@@ -45,7 +45,13 @@ router.beforeEach(async (to, from) => {
 // 切换一级入口：去 Coda，回到 Work 最后停留的页面，或进入 Harness / Science 页面。
 export function enterMode(mode: AppMode) {
   if (mode === "bot") return router.push("/coda");
-  if (mode === "work") return router.push(workRoute.value?.fullPath ?? "/work");
+  if (mode === "work") {
+    const saved = workRoute.value;
+    const blocked = saved
+      && ((saved.path === "/workbench" && !generalSettings.value.workCanvasVisible)
+        || (isCollabPath(saved.path) && !generalSettings.value.workCollabVisible));
+    return router.push(!blocked && saved ? saved.fullPath : "/work");
+  }
   if (mode === "harness") return router.push(harnessRoute.value?.fullPath ?? "/harness");
   if (mode === "science") return router.push(scienceRoute.value?.fullPath ?? "/science");
   return router.push("/coda");
@@ -118,6 +124,57 @@ export async function leaveScience() {
   return true;
 }
 
+// 关闭画布显示前离开画布工作台：前台工作台按离开守卫保存并释放占用，后台工作台先保存再释放占用后关闭；返回 false 表示主人留在了工作台。
+export async function leaveCanvasView() {
+  if (router.currentRoute.value.path === "/") {
+    if (workRoute.value?.path === "/workbench") workRoute.value = undefined;
+    return true;
+  }
+  if (router.currentRoute.value.path === "/workbench" && isNavigationFailure(await router.push("/work"))) return false;
+  if (workspaceInBackground.value) {
+    await currentWorkspaceControl()?.flushSave();
+    await releaseLease();
+    leaveWorkspace();
+  } else if (workRoute.value?.path === "/workbench") {
+    workRoute.value = undefined;
+  }
+  return true;
+}
+
+// 关闭协作空间显示前离开协作空间页面：由路由离开守卫确认未保存文档后再回到 /work；返回 false 表示主人留在了协作空间。
+export async function leaveCollabView() {
+  if (router.currentRoute.value.path === "/") {
+    if (isCollabPath(workRoute.value?.path ?? "")) workRoute.value = undefined;
+    return true;
+  }
+  if (isCollabPath(router.currentRoute.value.path) && isNavigationFailure(await router.push("/work"))) return false;
+  if (isCollabPath(workRoute.value?.path ?? "")) workRoute.value = undefined;
+  return true;
+}
+
+// Coda for Work 首页与页面显示开关：画布与协作空间至少保留一项显示；关闭前先安全离开对应页面再持久化。
+export async function setWorkCanvasVisible(visible: boolean) {
+  if (!visible && !generalSettings.value.workCollabVisible) return false;
+  if (!visible && !await leaveCanvasView()) return false;
+  await saveSettings(current => {
+    const raw = current.general;
+    const general = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    return { general: { ...general, workCanvasVisible: visible } };
+  });
+  return true;
+}
+
+export async function setWorkCollabVisible(visible: boolean) {
+  if (!visible && !generalSettings.value.workCanvasVisible) return false;
+  if (!visible && !await leaveCollabView()) return false;
+  await saveSettings(current => {
+    const raw = current.general;
+    const general = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    return { general: { ...general, workCollabVisible: visible } };
+  });
+  return true;
+}
+
 // 设置里的 Work 开关。关闭时先离开 Work，离开成功后才保存；保存失败原样抛出。
 export async function setWorkbenchEnabled(enabled: boolean) {
   if (!enabled && !await leaveWork()) return false;
@@ -154,7 +211,7 @@ export async function setScienceEnabled(enabled: boolean) {
 // Work 界面不可用（关闭或删除）后从前台工作台回到 Coda 或 Harness 时不留在后台：离开守卫已保存并释放占用，这里关掉它。
 // Coda 自己在后台打开的工作台不经过这里，照常留在后台。
 router.afterEach((to, from, failure) => {
-  if (!failure && from.path === "/workbench" && (to.path === "/coda" || to.path === "/harness") && !workbenchAvailable.value && workRoute.value?.path === "/workbench") {
+  if (!failure && from.path === "/workbench" && (to.path === "/coda" || to.path === "/harness") && (!workbenchAvailable.value || !generalSettings.value.workCanvasVisible) && workRoute.value?.path === "/workbench") {
     leaveWorkspace();
   }
 });
@@ -162,6 +219,14 @@ router.afterEach((to, from, failure) => {
 // 开关在其他页面或设备上被关闭、或工作台被删除时，本页同样离开 Work；离开失败时留在原处，之后的导航都只能回到 Coda。
 watch(workbenchAvailable, enabled => {
   if (!enabled) void leaveWork().catch(error => toast.error(error instanceof Error ? `工作台未能关闭：${error.message}` : "工作台未能关闭，请重试"));
+});
+
+watch(() => generalSettings.value.workCanvasVisible, visible => {
+  if (!visible) void leaveCanvasView().catch(error => toast.error(error instanceof Error ? `画布工作台未能关闭：${error.message}` : "画布工作台未能关闭，请重试"));
+});
+
+watch(() => generalSettings.value.workCollabVisible, visible => {
+  if (!visible) void leaveCollabView().catch(error => toast.error(error instanceof Error ? `协作空间未能关闭：${error.message}` : "协作空间未能关闭，请重试"));
 });
 
 watch(harnessAvailable, enabled => {

@@ -3,6 +3,7 @@ import { isNavigationFailure } from "vue-router";
 import router from "@/router";
 import { toast } from "@/components/ui/toast";
 import { pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
+import { generalSettings } from "@/stores/settings";
 
 // 从 Coda 对话卡片或对外 MCP 切到 Work 协作空间：经 pendingWorkspaceId 传入目标空间 ID 并跳转到 /workspace/:id。
 export async function openWorkspacePage(
@@ -11,6 +12,12 @@ export async function openWorkspacePage(
 ) {
   if (!workbenchAvailable.value) {
     const message = "Coda for Work 已关闭或尚未下载，可在「设置 → 模块」中开启或下载";
+    if (options?.throwOnError) throw new Error(message);
+    toast.warning(message);
+    return false;
+  }
+  if (!generalSettings.value.workCollabVisible) {
+    const message = "协作空间显示已关闭，可在「设置 → 通用 → Coda for Work」中开启";
     if (options?.throwOnError) throw new Error(message);
     toast.warning(message);
     return false;

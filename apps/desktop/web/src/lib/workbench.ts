@@ -86,8 +86,8 @@ function createWorkbenchHost(): WorkbenchHost {
     toast, confirmDialog, createEasedFollow,
     readClipboardFiles, readClipboardText, writeClipboardImage, writeClipboardText, saveFile,
     acquireLease, releaseLease, registerWorkspaceControl, waitForControlValue,
-    // 切到 Coda 或 Harness 时保留后台工作台；关闭工作台时照常保存并释放占用。
-    staysInBackground: to => (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value,
+    // 切到 Coda 或 Harness 时保留后台工作台；关闭工作台或画布显示时照常保存并释放占用。
+    staysInBackground: to => (to.path === "/coda" || to.path === "/harness") && hostCapabilities.agent && workbenchAvailable.value && generalSettings.value.workCanvasVisible,
     leaveWorkspace,
     exitProject: () => router.push("/work"),
     pendingWorkspaceId,
