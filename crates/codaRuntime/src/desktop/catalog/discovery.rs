@@ -19,7 +19,7 @@ pub(super) struct Discovered {
     pub native: Vec<ReadyPlugin>,
     /// 原生 Rust 内置工具插件（`builtinTools::BuiltinToolRegistry`）；其工具已并入 `catalog.tools`。
     pub builtin: Vec<ReadyBuiltinPlugin>,
-    /// `workspace` 已由原生 v2 插件或原生内置工具接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
+    /// `files`（原 `workspace`）已由原生 v2 插件或原生内置工具接管（含加载失败态），不再重复注册 N1-F 静态文件工具。
     pub nativeWorkspace: bool,
     /// `mediaGeneration` 由 N3-D 原生媒体注册表接管（桌面缺省；仅当未由 v2 插件与原生内置工具接管时）。
     pub nativeMedia: bool,

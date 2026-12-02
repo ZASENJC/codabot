@@ -588,6 +588,15 @@ async fn collectAvailableTools(ctx: &CollabContext) -> Vec<ToolPluginEntry> {
         if let Ok(conf) = crate::desktop::readJson(&ctx.data, "settings.json") {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
+                if id == "workspace"
+                    && ctx
+                        .host
+                        .workbench()
+                        .unwrap_or(crate::profile::Workbench::Missing)
+                        == crate::profile::Workbench::Missing
+                {
+                    continue;
+                }
                 if matches!(crate::builtinTools::isRemoved(&ctx.data, id), Ok(true)) {
                     continue;
                 }

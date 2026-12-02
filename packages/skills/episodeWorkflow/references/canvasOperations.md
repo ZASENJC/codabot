@@ -77,8 +77,8 @@
 
 - `packages/contracts/src/canvas.ts`、`crates/codaRuntime/src/builtinTools/canvas.rs`：工作台、节点、连线工具参数。
 - `packages/workbench/src/workspace/panels/canvas/useCanvasTools.ts`、`canvasHost.vue`、`components/canvasMenu.vue`：本轮上下文、工作台切换与文件树操作协调。
-- `crates/codaRuntime/src/builtinTools/workspace.rs`：内置工作区文件工具范围。
+- `crates/codaRuntime/src/builtinTools/files.rs`：内置工作区文件工具范围。
 - `crates/codaRuntime/src/builtinTools/mediaGeneration.rs`：生成节点创建前可用的只读模型能力查询。
 - `packages/nodes/textNode/src/index.vue`、`imageNode/src/index.vue`、`imageGenerationNode/src/index.vue`、`videoGenerationNode/src/index.vue`：节点公开函数和输出。
-- `apps/desktop/server/src/agent/assets.ts`、`apps/desktop/server/src/utils/assets/index.ts`：全局资产导入与工作区路径。
-- `apps/desktop/server/src/agent/skills/index.ts`、`apps/desktop/server/src/utils/skills/files.ts`：技能读取、新建及编辑契约。
+- `crates/codaRuntime/src/builtinTools/assetOperator.rs`：全局资产导入与工作区路径。
+- `crates/codaRuntime/src/builtinTools/skillOperator.rs`：技能读取、新建及编辑契约。
