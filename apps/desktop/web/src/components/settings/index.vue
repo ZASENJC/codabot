@@ -134,7 +134,6 @@ const settingsTabs: SettingsTab[] = [
     parts: [
       ...(hostCapabilities.pluginManage
         ? [
-            part("mcpServers", "MCP 服务", () => import("./panels/pluginMarket/mcpServers.vue"), true),
             part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
             part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),
             part("ocr", "OCR", () => import("./panels/ocr.vue"), true),
@@ -149,7 +148,7 @@ const settingsTabs: SettingsTab[] = [
     icon: IconPlugConnected,
     parts: [
       ...(hostCapabilities.deviceLink ? [part("deviceLink", "设备互联", () => import("./panels/deviceLink.vue"), true)] : []),
-      ...(hostCapabilities.mcp ? [part("mcp", "MCP", () => import("./panels/mcp/index.vue"))] : []),
+      ...(hostCapabilities.mcp || hostCapabilities.pluginManage ? [part("mcp", "MCP", () => import("./panels/mcp/index.vue"), true)] : []),
     ],
   },
   ...(hostCapabilities.agent
