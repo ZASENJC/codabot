@@ -520,6 +520,12 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
     names.into_iter().map(str::to_owned).collect()
 }
 
+pub(crate) fn isReservedHostToolName(name: &str) -> bool {
+    reservedHostToolNames()
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(name))
+}
+
 pub(crate) fn containsRedactedPlaceholder(value: &Value) -> bool {
     match value {
         Value::String(s) => s == "[REDACTED]",
@@ -644,6 +650,11 @@ pub(crate) async fn dryRunV2Tool(
         return Err(InstallerError::bad(
             "工具名称必须为不超过 96 字符的小驼峰且不能使用保留字",
         ));
+    }
+    if isReservedHostToolName(name) {
+        return Err(InstallerError::bad(format!(
+            "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
+        )));
     }
     if source.trim().is_empty() {
         return Err(InstallerError::bad("工具文件内容为空"));
@@ -1120,6 +1131,11 @@ pub async fn installToolV2(
     if request.guardBuiltin && isBuiltinTool(dataRoot, productBundle, builtinDir, &name) {
         return Err(InstallerError::forbidden(format!(
             "禁止改动或覆盖系统内置工具插件“{name}”；如需定制，请使用新的小驼峰名称创建独立插件"
+        )));
+    }
+    if isReservedHostToolName(&name) {
+        return Err(InstallerError::bad(format!(
+            "工具插件标识“{name}”与系统内置或宿主保留工具名冲突，请换用其他小驼峰名称"
         )));
     }
 

@@ -6,6 +6,7 @@
           class="fullWidth"
           :modelValue="draft.provider"
           fitInputWidth
+          :teleported="false"
           :popperOptions="{ strategy: 'fixed' }"
           @update:modelValue="setProvider($event)">
           <el-option label="DuckDuckGo（免 Key）" value="duckduckgo" />
@@ -66,6 +67,7 @@
           class="fullWidth"
           :modelValue="draft.defaultDepth"
           fitInputWidth
+          :teleported="false"
           :popperOptions="{ strategy: 'fixed' }"
           @update:modelValue="setDepth($event)">
           <el-option label="基础（basic）" value="basic" />
