@@ -2616,9 +2616,9 @@ impl QqOfficialBackground {
             let fileName = format!("qqOfficial-{hash}.jsonl");
             let threadPath = format!("qq/{stem}/{fileName}");
             let sessionSubdir = format!(".agent/sessions/qq/{stem}");
-            let client = format!("qq-bg-{}", Uuid::new_v4().simple());
-            if Leases::open(&home, &client).and_then(|l| l.claim()).is_ok()
-                && let Ok(dir) = HistoryDirectory::open(home.to_str()?, &sessionSubdir, &client)
+            let client = host.internalClient();
+            if Leases::open(&home, client).and_then(|l| l.claim()).is_ok()
+                && let Ok(dir) = HistoryDirectory::open(home.to_str()?, &sessionSubdir, client)
                 && !home.join(&sessionSubdir).join(&fileName).exists()
             {
                 let _ = dir.create(&fileName, None, &[]);

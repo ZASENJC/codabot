@@ -204,7 +204,12 @@ impl Execution {
             if !known {
                 return Err("工程不在最近列表中".into());
             }
-            Leases::assertWrite(&cwd, context.lease.as_deref()).map_err(|e| e.to_string())?;
+            Leases::assertWrite(&cwd, context.lease.as_deref()).map_err(|e| match e {
+                StorageError::Lost => {
+                    "该工程正被其他客户端占用，无法在后台操作工作台（leaseLost）".to_owned()
+                }
+                _ => e.to_string(),
+            })?;
             Ok(cwd.to_string_lossy().into_owned())
         });
         let mcpCaller = self
@@ -358,7 +363,9 @@ impl Execution {
             .host
             .bindModel(ctx, &self.workspace, modelId, None, &signals.cancelled)
             .await?;
-        let files = Leases::open(&self.workspace, self.host.client(ctx))?.scope("")?;
+        let files =
+            Leases::open(&self.workspace, self.host.workspaceClient(&self.workspace, ctx))?
+                .scope("")?;
         let attachments = if let Some(r) = req {
             let saved = if let Some(id) = r.input.resendFrom.as_deref() {
                 history.startResend(id)?

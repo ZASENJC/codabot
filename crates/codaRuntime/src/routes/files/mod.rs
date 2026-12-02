@@ -109,9 +109,20 @@ struct Scope {
     bots: PathBuf,
     caller: Caller,
     lease: Option<String>,
+    botSessionClient: String,
 }
 
 impl Scope {
+    /// `~/.coda` 由宿主级 `sessionClient` 持有，页面附件上传等写操作在同一进程内复用该身份；
+    /// Work / Science 工程目录仍按请求头 `x-coda-lease` 校验单端独占租约。
+    fn leaseFor<'a>(&'a self, root: &std::path::Path) -> Option<&'a str> {
+        if dunce::canonicalize(&self.bots).ok().as_deref() == Some(root) {
+            Some(&self.botSessionClient)
+        } else {
+            self.lease.as_deref()
+        }
+    }
+
     fn root(&self, directory: &str) -> Result<PathBuf, Fail> {
         fsPath::workspaceRoot(&self.data, &self.bots, &self.caller, directory)
     }
@@ -226,6 +237,7 @@ pub(super) async fn handle(
             .get("x-coda-lease")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned),
+        botSessionClient: control.desktopHost.internalClient().to_owned(),
     };
     if matches!(
         op,

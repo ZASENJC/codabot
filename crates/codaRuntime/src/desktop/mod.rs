@@ -300,6 +300,7 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
         Some("EACCES" | "EPERM") => 403,
         Some("EINVAL" | "INVALID_RESEND_TARGET" | "INVALID_SESSION_FILE") => 400,
         Some("EFBIG") => 413,
+        Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => 502,
         _ => error
             .downcast_ref::<StorageError>()
             .map(StorageError::status)
@@ -320,13 +321,16 @@ fn turnError(error: impl Into<anyhow::Error>) -> TurnError {
             })
             .unwrap_or(503),
     };
+    let message = match code {
+        Some("INVALID_TOOL_ARGUMENTS" | "UNDECLARED_TOOL") => {
+            "模型返回了无效的工具调用，请重试或切换模型".into()
+        }
+        _ if status >= 500 => "服务暂时不可用，请稍后再试".into(),
+        _ => error.to_string(),
+    };
     TurnError {
         status: StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-        message: if status >= 500 {
-            "服务暂时不可用，请稍后再试".into()
-        } else {
-            error.to_string()
-        },
+        message,
         code: code.map(str::to_owned),
     }
 }
@@ -410,6 +414,21 @@ impl DesktopHost {
             .as_deref()
             .filter(|v| !v.is_empty())
             .unwrap_or(&self.sessionClient)
+    }
+    fn isBotHome(&self, dir: &Path) -> bool {
+        dunce::canonicalize(&self.bots)
+            .ok()
+            .zip(dunce::canonicalize(dir).ok())
+            .is_some_and(|(home, target)| home == target)
+    }
+    /// `~/.coda` 由本进程各 Coda 会话、后台任务与附件上传共用，固定使用宿主级 `sessionClient`；
+    /// Work 工程仍使用页面传入的 `x-coda-lease`（`clientId()`）与单端占用保持一致。
+    pub(super) fn workspaceClient<'a>(&'a self, dir: &Path, context: &'a RequestContext) -> &'a str {
+        if self.isBotHome(dir) {
+            &self.sessionClient
+        } else {
+            self.client(context)
+        }
     }
     pub fn botRegistry(&self) -> &Arc<crate::routes::bot::BotRegistryStore> {
         &self.botRegistry
@@ -592,7 +611,7 @@ impl DesktopHost {
         sessionDir: &str,
         context: &RequestContext,
     ) -> Result<HistoryDirectory, TurnError> {
-        let client = self.client(context);
+        let client = self.workspaceClient(dir, context);
         // 先拒绝已经被另一页面接管的旧 client，再取得当前租约；不调用强制接管。
         Leases::assertWrite(dir, Some(client)).map_err(turnError)?;
         Leases::open(dir, client)
@@ -636,7 +655,8 @@ impl TurnHost for DesktopHost {
             .clone()
             .or_else(|| request.input.sessionFile.clone())
             .unwrap_or_else(|| format!("{}.jsonl", Uuid::new_v4()));
-        Leases::assertWrite(&workspace, Some(self.client(&request.context))).map_err(turnError)?;
+        Leases::assertWrite(&workspace, Some(self.workspaceClient(&workspace, &request.context)))
+            .map_err(turnError)?;
         let execution = Execution::new(self.clone(), workspace.clone(), file.clone());
         execution.setRelay(request.background.is_some());
         Ok(PreparedTurn {

@@ -65,6 +65,7 @@
 import { locale, translate } from "@coda/i18n/vue";
 import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { runWorkbenchCall } from "@/lib/modeRoute";
+import { clientId } from "@/lib/projectLease";
 import axios from "axios";
 import { IconLoader2 } from "@tabler/icons-vue";
 import { toast } from "@/components/ui/toast";
@@ -366,7 +367,7 @@ async function deleteMessage(item: AgentMessage) {
           directory, sessionFile: props.sessionFile,
           ...(item.replyTo ? { replyTo: item.replyTo } : { entryIds: [item.entryId!] }),
         },
-        headers: { "x-coda-workspace": "1" },
+        headers: { "x-coda-workspace": "1", "x-coda-lease": clientId() },
       });
       if (data.code !== 200) throw new Error(data.message || "删除消息失败");
       stats.value = data.data.stats;
@@ -392,7 +393,7 @@ function stopMessage() {
   if (scope.kind === "bot" && props.sessionFile) {
     void fetch("/api/bot", {
       method: "POST",
-      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({ sessionFile: props.sessionFile, stop: true }),
     }).then(() => { if (!streaming) emit("settled"); }).catch(() => {});
   }
@@ -435,7 +436,7 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   if (cancelled) body = JSON.stringify({ directory: canvasDirectory, callId: event.callId, error: translate("工作台操作已取消") });
   const response = await fetch("/api/agent/canvasResult", {
     method: "POST",
-    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
     body,
     keepalive: cancelled,
     signal: cancelled ? AbortSignal.timeout(5000) : signal,
@@ -459,7 +460,7 @@ async function sendWorkbenchResult(event: Extract<AgentEvent, { type: "workbench
   if (cancelled) body = JSON.stringify({ callId: event.callId, error: translate("工作台操作已取消") });
   const response = await fetch("/api/bot/workbenchResult", {
     method: "POST",
-    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+    headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
     body,
     keepalive: cancelled,
     signal: cancelled ? AbortSignal.timeout(5000) : signal,
@@ -540,7 +541,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     posted = true;
     const response = await fetch(scope.kind === "bot" ? "/api/bot" : "/api/agent", {
       method: "POST",
-      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+      headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
       body: JSON.stringify({
         prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })),
         ...(scope.kind === "bot" ? { directTo: directTo?.file, clientRequestId } : { directory }),
@@ -670,7 +671,7 @@ async function sendMessage(source?: AgentMessage, resend?: AppendResend) {
     if (scope.kind !== "bot" || stopRequested) {
       for (const callId of pendingQuestions.values()) {
         void fetch("/api/agent/answer", {
-          method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+          method: "POST", headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
           body: JSON.stringify({ directory, callId, cancelled: true }), keepalive: true,
         }).catch(() => {});
       }
@@ -733,7 +734,7 @@ async function appendMessage(directTo?: NonNullable<AgentMessage["directTo"]>) {
     try {
       const response = await fetch("/api/bot", {
         method: "POST",
-        headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1" },
+        headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-coda-workspace": "1", "x-coda-lease": clientId() },
         body: JSON.stringify({ prompt, clientRequestId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, append: true, ...(directTo ? { directTo: directTo.file } : {}) }),
         signal: requestController.signal,
       });

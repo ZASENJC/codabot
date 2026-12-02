@@ -85,7 +85,7 @@ flowchart LR
 
 嵌入 Coda Bot 的四条交互通道：
 
-1. **`botToolGroups` 折叠按需加载**：在 `@coda/bot` 注册折叠组 `"science"`，默认只占一行组摘要；对话涉及查文献、设推送或建论文库时，模型调用 `loadTools({ group: "science" })` 展开 Science 工具，不抬高日常闲聊的首轮上下文开销。
+1. **`botToolGroups` 折叠按需加载**：在 `@coda/bot` 注册折叠组 `"science"`，默认只占一行组摘要；对话涉及查文献、设推送或建论文库时，模型调用 `loadTools({ groups: ["science"] })` 展开 Science 工具，不抬高日常闲聊的首轮上下文开销。
 2. **100% 纯原生进程内直调**：文献检索、OA 下载、Zotero 同步、多模态 OCR 入库与知识库读写全部在 `crates/codaScience` 内经宿主 `Leases` 与 `WriteQueue` 直接完成，**不依赖前端挂载隐藏 WebView 组件**；后台 `routine` 定时轮次与手机同账号接力均可无感调用。若目标论文工作区恰好在前端打开，后端经轻量通知触发目录树刷新。
 3. **从漫谈“升舱”至论文工作区**：用户在 Coda Bot 聊出选题后，Coda 可串联 `createScienceProject` → 写入选题种子卡片 `knowledge/topicSeed.md` → 后台调用 `scienceKnowledge` 导入已筛选文献 → 输出 `openInScience` 动作卡，用户点击直接进入准备就绪的论文工作区。
 4. **「文献情报员」预设模板**：当处于 `Enabled` 态时，Coda Bot「新建 Coda」预设栏动态提供「文献情报员」预设，首轮通过 `askUser` 多选卡引导用户选定关注信源（如 `bioRxiv` 生信分区、`PubMed` 指定期刊、`arXiv` 分类）、关键词与推送时刻，自动创建 `routine` 每日任务。

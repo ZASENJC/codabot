@@ -66,7 +66,7 @@ impl ManagementHost for DesktopHost {
                     .to_str()
                     .ok_or_else(|| TurnError::bad("无效工作区"))?,
                 subdir,
-                self.client(context),
+                self.workspaceClient(&workspace, context),
             )
             .map_err(turnError)?
         } else {

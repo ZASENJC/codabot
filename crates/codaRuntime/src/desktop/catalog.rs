@@ -541,7 +541,7 @@ async fn assemble(
                         dataRoot: roots.data.clone(),
                         mode: coda_science::tools::ToolCatalogMode::BotGroup,
                         workspace: None,
-                        clientId: Some(leaseClient.clone()),
+                        clientId: input.lease.clone().or_else(|| Some(leaseClient.clone())),
                         model: input.host.as_ref().and_then(|h| h.model().cloned()),
                         memory: input
                             .host
