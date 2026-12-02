@@ -17,12 +17,12 @@ export async function openHarness(target: { directory: string; sessionFile?: str
   try {
     // 后台留着工作台时先回到它，之后切换工程由它的离开守卫保存并释放占用。
     if (workspaceInBackground.value && isNavigationFailure(await enterMode("work"))) return;
-    if (workspaceStore.project?.directory !== target.directory || router.currentRoute.value.path !== "/workspace") {
+    if (workspaceStore.project?.directory !== target.directory || router.currentRoute.value.path !== "/workbench") {
       // 先离开当前工作区，由其离开守卫保存并释放占用；未取得目标工程的占用时不再回到原工作区编辑。
-      if (router.currentRoute.value.path === "/workspace" && isNavigationFailure(await router.push("/home"))) return;
+      if (router.currentRoute.value.path === "/workbench" && isNavigationFailure(await router.push("/work"))) return;
       const opened = await workspaceStore.openProject(target.directory);
       if (!await acquireLease(opened.project.directory)) return;
-      await router.push("/workspace");
+      await router.push("/workbench");
     }
     const directory = workspaceStore.project?.directory;
     if (target.sessionFile && directory) harnessSession.value = { directory, file: target.sessionFile };

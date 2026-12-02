@@ -140,7 +140,7 @@
       <inlineAlert v-if="error" :title="error" type="error" showIcon />
       <inlineAlert v-else-if="savedNotice" title="OCR 配置已保存" type="success" showIcon />
       <actionButton
-        variant="primary"
+        variant="ink"
         size="medium"
         compactTouch
         nativeType="submit"
@@ -346,34 +346,34 @@ onUnmounted(() => lifetime.abort());
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--uiSpace12);
-    padding: var(--uiSpace8) 0;
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    padding: var(--uiSpace12) 0;
 
     .settingRowText {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: var(--uiSpace4);
       min-width: 0;
       flex: 1;
 
       .settingRowTitle {
-        font-size: 13px;
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
         font-weight: 500;
         color: var(--uiTextPrimary);
       }
 
       .settingRowDesc {
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
         color: var(--uiTextSecondary);
-        line-height: 1.5;
+        line-height: var(--uiLineLabel);
       }
 
       .statusHint {
         display: inline-flex;
         align-items: flex-start;
-        gap: 6px;
-        font-size: 12px;
-        line-height: 1.5;
+        gap: var(--uiSpace6);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
 
         svg {
           flex-shrink: 0;
@@ -381,11 +381,19 @@ onUnmounted(() => lifetime.abort());
         }
 
         &.ok {
-          color: var(--uiSuccess, #16a34a);
+          color: var(--uiSuccessText);
+
+          svg {
+            color: var(--uiSuccessIcon);
+          }
         }
 
         &.warn {
-          color: var(--uiWarning, #d97706);
+          color: var(--uiWarningText);
+
+          svg {
+            color: var(--uiWarningIcon);
+          }
         }
       }
     }
@@ -412,8 +420,9 @@ onUnmounted(() => lifetime.abort());
       .toggleWrap {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 12px;
+        gap: var(--uiSpace6);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
         color: var(--uiTextSecondary);
         cursor: pointer;
         white-space: nowrap;
@@ -425,9 +434,10 @@ onUnmounted(() => lifetime.abort());
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMedium);
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
 
     .seatRow {
       display: flex;
@@ -436,7 +446,8 @@ onUnmounted(() => lifetime.abort());
       gap: var(--uiSpace12);
 
       .seatRole {
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
         font-weight: 500;
         color: var(--uiTextPrimary);
         white-space: nowrap;

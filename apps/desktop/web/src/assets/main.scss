@@ -1,343 +1,8 @@
+/* 语义 Token 单一真值由 main.ts 经 @coda/tokens/tokens.css 注入（docs/designSystem.md v2.0）。
+   本文件仅保留桌面/Web/移动运行环境壳层、macGlass 双态材质、托管弹层、悬浮按钮与设置共用版式。 */
 html:root {
-  color-scheme: light;
-  --uiFontScale: 1;
   --appHeight: 100dvh;
   --appTop: 0px;
-
-  /* 2.1 表面与填充 */
-  --uiBgCanvas: #F7F7F8;
-  --uiBgApp: var(--uiBgCanvas);
-  --uiBgAppNested: var(--uiBgApp);
-  --uiBgSurface: #FFFFFF;
-  --uiBgNode: #FFFFFF;
-  --uiBgElevated: #FFFFFF;
-  --uiBgFixedWhite: #FFFFFF;
-  --uiGlassRim: 0 0 0 0 transparent;
-  --uiFillSubtle: rgba(24, 24, 27, 0.035);
-  --uiFillDefault: rgba(24, 24, 27, 0.06);
-  --uiFillStrong: rgba(24, 24, 27, 0.09);
-
-  /* 2.2 文字与分割 */
-  --uiTextPrimary: #18181B;
-  --uiTextSecondary: #52525B;
-  --uiTextTertiary: #6B6B74;
-  --uiTextDisabled: #A1A1AA;
-  --uiBorderControl: #85858E;
-  --uiBorderDefault: #E0E0E4;
-  --uiBorderSubtle: #ECECEF;
-  // 定位条刻度：未选中贴近底色、当前项中灰（对 canvas 1.85 / 7.07，与深色对称）。
-  --uiTickIdle: #B8B8B8;
-  --uiTickActive: #545454;
-
-  /* 2.3 品牌色 (#FF3D24) */
-  --uiBrand: #FF3D24;
-  --uiBrandFill: #D02E19;
-  --uiTextOnBrand: #FFFFFF;
-  --uiBrandFillHover: #BD2815;
-  --uiBrandFillPressed: #B32512;
-  --uiBrandText: #D02E19;
-  --uiBrandTint: #FFF4F2;
-  --uiBrandTintStrong: #FEE9E5;
-
-  /* 2.4 语义色（淡底 + 深字 + 图标） */
-  --uiDangerTint: #FFEFF0;
-  --uiDangerTintHover: #FEDFE2;
-  --uiDangerText: #A6344C;
-  --uiDangerIcon: #D14A65;
-  --uiWarningTint: #FEF2E1;
-  --uiWarningText: #855904;
-  --uiWarningIcon: #AB7302;
-  --uiSuccessTint: #E8F9EB;
-  --uiSuccessText: #057836;
-  --uiSuccessIcon: #059A46;
-  --uiInfoTint: #EBF5FF;
-  --uiInfoText: #0465AF;
-  --uiInfoIcon: #0683DF;
-
-  /* 3.1 12 色节点色板（浅色） */
-  --uiOnNodeSolid: #18181B;
-  --uiNode0Tint: #FEE9D4;
-  --uiNode0Text: #7A4702;
-  --uiNode0Mid: #B37736;
-  --uiNode0Selected: #FFF4EA;
-  --uiNode1Tint: #FAECC7;
-  --uiNode1Text: #695200;
-  --uiNode1Mid: #A0822A;
-  --uiNode1Selected: #FDF6E3;
-  --uiNode2Tint: #ECF1CB;
-  --uiNode2Text: #555B03;
-  --uiNode2Mid: #858D38;
-  --uiNode2Selected: #F6F8E5;
-  --uiNode3Tint: #DDF6D5;
-  --uiNode3Text: #366228;
-  --uiNode3Mid: #639653;
-  --uiNode3Selected: #EEFBEA;
-  --uiNode4Tint: #D0F8E3;
-  --uiNode4Text: #036546;
-  --uiNode4Mid: #399B73;
-  --uiNode4Selected: #E8FCF1;
-  --uiNode5Tint: #C8F8F3;
-  --uiNode5Text: #01635D;
-  --uiNode5Mid: #0D9A92;
-  --uiNode5Selected: #E4FCF9;
-  --uiNode6Tint: #CCF5FE;
-  --uiNode6Text: #02606F;
-  --uiNode6Mid: #0197AC;
-  --uiNode6Selected: #E6FAFF;
-  --uiNode7Tint: #DBF0FF;
-  --uiNode7Text: #005C84;
-  --uiNode7Mid: #388FC0;
-  --uiNode7Selected: #EDF8FF;
-  --uiNode8Tint: #E3EDFF;
-  --uiNode8Text: #35548C;
-  --uiNode8Mid: #6086C8;
-  --uiNode8Selected: #F1F6FF;
-  --uiNode9Tint: #EBEBFE;
-  --uiNode9Text: #514B8A;
-  --uiNode9Mid: #817CC5;
-  --uiNode9Selected: #F5F5FF;
-  --uiNode10Tint: #F4E7FE;
-  --uiNode10Text: #67447E;
-  --uiNode10Mid: #9B72B7;
-  --uiNode10Selected: #FAF3FF;
-  --uiNode11Tint: #FFE3F8;
-  --uiNode11Text: #763E6B;
-  --uiNode11Mid: #AF6CA0;
-  --uiNode11Selected: #FFF1FC;
-
-  --uiNodeTint: var(--uiNode0Tint);
-  --uiNodeText: var(--uiNode0Text);
-  --uiNodeMid: var(--uiNode0Mid);
-  --uiNodeSelected: var(--uiNode0Selected);
-
-  /* 4. 字体与字号阶梯 */
-  --uiFontSans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI VariableText", "Segoe UI", system-ui, "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-  --uiFontMono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  --uiFontCaption: calc(11px * var(--uiFontScale));
-  --uiLineCaption: calc(16px * var(--uiFontScale));
-  --uiFontLabel: calc(12px * var(--uiFontScale));
-  --uiLineLabel: calc(16px * var(--uiFontScale));
-  --uiFontBodySm: calc(13px * var(--uiFontScale));
-  --uiLineBodySm: calc(20px * var(--uiFontScale));
-  --uiFontBody: calc(14px * var(--uiFontScale));
-  --uiLineBody: calc(22px * var(--uiFontScale));
-  --uiFontTitleSm: calc(14px * var(--uiFontScale));
-  --uiLineTitleSm: calc(20px * var(--uiFontScale));
-  --uiFontTitle: calc(16px * var(--uiFontScale));
-  --uiLineTitle: calc(24px * var(--uiFontScale));
-  --uiFontHeading: calc(20px * var(--uiFontScale));
-  --uiLineHeading: calc(28px * var(--uiFontScale));
-  --uiFontDisplay: calc(28px * var(--uiFontScale));
-  --uiLineDisplay: calc(36px * var(--uiFontScale));
-
-  /* 5. 间距阶梯 */
-  --uiSpace2: 2px;
-  --uiSpace4: 4px;
-  --uiSpace6: 6px;
-  --uiSpace8: 8px;
-  --uiSpace12: 12px;
-  --uiSpace16: 16px;
-  --uiSpace20: 20px;
-  --uiSpace24: 24px;
-  --uiSpace32: 32px;
-  --uiSpace40: 40px;
-  --uiSpace48: 48px;
-  --uiSpace64: 64px;
-  --uiMenuItemPaddingX: 9px;
-
-  /* 6. 圆角体系（4 档固定） */
-  --uiRadiusSm: 8px;
-  --uiRadiusMd: 12px;
-  --uiRadiusLg: 18px;
-  --uiRadiusFull: 9999px;
-
-  /* 7. 阴影与表面材质 */
-  --uiCardTintMix: 16%;
-  // 分组牌与展开分组的成员头像色渐变：比单张牌更淡。
-  --uiFolderTintMix: 10%;
-  --uiShadowNode: 0 1px 2px rgba(24, 24, 27, 0.03), 0 3px 10px rgba(24, 24, 27, 0.03);
-  --uiShadowFloat: 0 1px 3px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.035);
-  --uiShadowMenu: 0 2px 8px rgba(24, 24, 27, 0.05), 0 10px 24px rgba(24, 24, 27, 0.06);
-  --uiShadowDialog: 0 6px 20px rgba(24, 24, 27, 0.08), 0 18px 40px rgba(24, 24, 27, 0.08);
-  --uiMaterialGlass: rgba(255, 255, 255, 0.84);
-  --uiScrim: rgba(15, 15, 18, 0.36);
-  --uiScrimStrong: rgba(10, 10, 12, 0.72);
-  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%2352525B' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-
-  /* 8. 层级 z-index */
-  --uiZCanvasOverlay: 10;
-  --uiZCanvasControls: 20;
-  --uiZFloatingPanel: 30;
-  --uiZSticky: 40;
-  --uiZDrag: 50;
-  --uiZPopover: 2050;
-  --uiZNotification: 2100;
-  --uiZWindowControls: 2200;
-
-  /* 9. 动效 */
-  --uiDurationInstant: 80ms;
-  --uiDurationFast: 140ms;
-  --uiDurationBase: 200ms;
-  --uiDurationSlow: 280ms;
-  --uiEaseStandard: cubic-bezier(0.2, 0, 0, 1);
-  --uiEaseEnter: cubic-bezier(0, 0, 0, 1);
-  --uiEaseExit: cubic-bezier(0.3, 0, 1, 1);
-  // 弹簧（带初速度、回弹约 10%）用于新内容出现与 Coda 实体位移；指数减速用于整体顶起，不回弹（规范 §9.3、D28）。
-  --uiDurationSpring: 560ms;
-  --uiEaseSpring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --uiEaseOutExpo: cubic-bezier(0.16, 1, 0.3, 1);
-  // Coda 分组展开/收起：两个方向同一时长，收起用对称缓入缓出，不回弹。
-  --uiDurationFold: 400ms;
-  --uiEaseInOut: cubic-bezier(0.65, 0, 0.35, 1);
-}
-
-html.dark {
-  color-scheme: dark;
-
-  /* 2.1 表面与填充 */
-  --uiBgCanvas: #181818;
-  --uiBgSurface: #1F1F21;
-  --uiBgNode: #27272A;
-  --uiBgElevated: #27272A;
-  --uiBgFixedWhite: #FFFFFF;
-  --uiFillSubtle: rgba(255, 255, 255, 0.05);
-  --uiFillDefault: rgba(255, 255, 255, 0.08);
-  --uiFillStrong: rgba(255, 255, 255, 0.12);
-
-  /* 2.2 文字与分割 */
-  --uiTextPrimary: #F4F4F5;
-  --uiTextSecondary: #B4B4BC;
-  --uiTextTertiary: #A3A3AC;
-  --uiTextDisabled: #5C5C64;
-  --uiBorderControl: #73737C;
-  --uiBorderDefault: #38383D;
-  --uiBorderSubtle: #2C2C30;
-  --uiTickIdle: #464646;
-  --uiTickActive: #A3A3A3;
-
-  /* 2.3 品牌色 */
-  --uiBrand: #FF3D24;
-  --uiBrandFill: #D02E19;
-  --uiBrandFillHover: #DA311B;
-  --uiBrandFillPressed: #C62B17;
-  --uiBrandText: #FF806B;
-  --uiBrandTint: #3B1C17;
-  --uiBrandTintStrong: #4C221B;
-
-  /* 2.4 语义色 */
-  --uiDangerTint: #3B1D22;
-  --uiDangerTintHover: #4D252B;
-  --uiDangerText: #F7A3AD;
-  --uiDangerIcon: #EA808F;
-  --uiWarningTint: #382811;
-  --uiWarningText: #E4B572;
-  --uiWarningIcon: #D49838;
-  --uiSuccessTint: #153320;
-  --uiSuccessText: #8ED09C;
-  --uiSuccessIcon: #62BB78;
-  --uiInfoTint: #152D42;
-  --uiInfoText: #8CC3FC;
-  --uiInfoIcon: #60AAF3;
-
-  /* 3.1 12 色节点色板（深色） */
-  --uiOnNodeSolid: #18181B;
-  --uiNode0Tint: #422B13;
-  --uiNode0Text: #F4C89D;
-  --uiNode0Mid: #B67F46;
-  --uiNode0Selected: #342619;
-  --uiNode1Tint: #3A2F0F;
-  --uiNode1Text: #E4CF98;
-  --uiNode1Mid: #A4893E;
-  --uiNode1Selected: #2F2816;
-  --uiNode2Tint: #303313;
-  --uiNode2Text: #D0D79F;
-  --uiNode2Mid: #8B9348;
-  --uiNode2Selected: #292B19;
-  --uiNode3Tint: #23361D;
-  --uiNode3Text: #B9DDAE;
-  --uiNode3Mid: #6D9B5F;
-  --uiNode3Selected: #212C1F;
-  --uiNode4Tint: #143829;
-  --uiNode4Text: #A4E1C3;
-  --uiNode4Mid: #4A9F7B;
-  --uiNode4Selected: #182E26;
-  --uiNode5Tint: #073835;
-  --uiNode5Text: #97E1DA;
-  --uiNode5Mid: #2CA097;
-  --uiNode5Selected: #102E2D;
-  --uiNode6Tint: #07373F;
-  --uiNode6Text: #96DFEE;
-  --uiNode6Mid: #2C9CB0;
-  --uiNode6Selected: #102D33;
-  --uiNode7Tint: #143446;
-  --uiNode7Text: #A2D9FC;
-  --uiNode7Mid: #4995C1;
-  --uiNode7Selected: #182B37;
-  --uiNode8Tint: #22304A;
-  --uiNode8Text: #B9D2FE;
-  --uiNode8Mid: #6A8CC9;
-  --uiNode8Selected: #20293A;
-  --uiNode9Tint: #2E2C48;
-  --uiNode9Text: #CCCBFE;
-  --uiNode9Mid: #8783C6;
-  --uiNode9Selected: #282638;
-  --uiNode10Tint: #382943;
-  --uiNode10Text: #E0C4F6;
-  --uiNode10Mid: #9F7BB9;
-  --uiNode10Selected: #2E2535;
-  --uiNode11Tint: #40263A;
-  --uiNode11Text: #F1BFE5;
-  --uiNode11Mid: #B274A4;
-  --uiNode11Selected: #322330;
-
-  /* 7. 阴影与表面材质（深色） */
-  --uiCardTintMix: 7%;
-  --uiFolderTintMix: 5%;
-  --uiShadowNode: 0 1px 3px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.14);
-  --uiShadowFloat: 0 2px 6px rgba(0, 0, 0, 0.20), 0 6px 16px rgba(0, 0, 0, 0.16);
-  --uiShadowMenu: 0 4px 12px rgba(0, 0, 0, 0.26), 0 12px 28px rgba(0, 0, 0, 0.22);
-  --uiShadowDialog: 0 8px 24px rgba(0, 0, 0, 0.32), 0 22px 48px rgba(0, 0, 0, 0.28);
-  --uiMaterialGlass: rgba(30, 30, 33, 0.82);
-  --uiScrim: rgba(0, 0, 0, 0.56);
-  --uiScrimStrong: rgba(0, 0, 0, 0.82);
-  --uiSelectChevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6L8 10L12 6' stroke='%23B4B4BC' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-}
-
-/* 2.5 固定白纸（D38）：小票等实物纸张不随主题变化，深色主题下也是白纸黑字。取值与浅色主题相同，改浅色值时同步这里。 */
-.uiPaperSurface {
-  color-scheme: light;
-  --uiBgCanvas: #F7F7F8;
-  --uiBgApp: #F7F7F8;
-  --uiBgAppNested: #F7F7F8;
-  --uiBgElevated: var(--uiBgFixedWhite);
-  --uiFillSubtle: rgba(24, 24, 27, 0.035);
-  --uiFillDefault: rgba(24, 24, 27, 0.06);
-  --uiFillStrong: rgba(24, 24, 27, 0.09);
-  --uiTextPrimary: #18181B;
-  --uiTextSecondary: #52525B;
-  --uiTextTertiary: #6B6B74;
-  --uiTextDisabled: #A1A1AA;
-  --uiBorderControl: #85858E;
-  --uiBrandTintStrong: #FEE9E5;
-}
-
-/* 4.1 多语言字体栈 */
-:lang(zh-TW), :lang(zh-HK) { --uiFontSans: "PingFang TC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei UI", "Noto Sans CJK TC", sans-serif; }
-:lang(ja) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", sans-serif; }
-:lang(ko) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif; }
-:lang(ar), :lang(fa), :lang(ur) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "SF Arabic", "Tahoma", "Noto Naskh Arabic", sans-serif; }
-:lang(th) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Thonburi", "Leelawadee UI", "Noto Sans Thai", sans-serif; }
-:lang(hi), :lang(mr) { --uiFontSans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Kohinoor Devanagari", "Nirmala UI", "Noto Sans Devanagari", sans-serif; }
-
-@media (prefers-reduced-motion: reduce) {
-  html:root {
-    --uiDurationInstant: 0ms;
-    --uiDurationFast: 0ms;
-    --uiDurationBase: 0ms;
-    --uiDurationSlow: 0ms;
-    --uiDurationSpring: 0ms;
-    --uiDurationFold: 0ms;
-  }
 }
 
 html,
@@ -349,6 +14,17 @@ body,
   font-family: var(--uiFontSans);
   font-size: var(--uiFontBody);
   line-height: var(--uiLineBody);
+  text-autospace: normal;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
 }
 
 html {
@@ -369,10 +45,9 @@ html {
     }
   }
 
-  // macOS 原生液态玻璃 / 毛玻璃窗口（Tauri macChrome.js 标记）：
-  // 底层半透明色膜（浅色 72% / 深色 76%）由原生 macChrome.rs 叠在 NSGlassEffectView / NSVisualEffectView 之上，
-  // 拖动窗口大小时随原生窗口同步铺满，不露深底缝隙且省去 WebView 整窗半透明叠加重绘；
-  // --uiBgElevated 保持实色以保障吸顶遮挡（设置页、滚底按钮）与非模糊控件可读；玻璃浮层改用 --uiGlassSurface / --uiGlassMenu。
+  // macOS 原生液态玻璃 / 毛玻璃窗口（Tauri macChrome.js 标记，docs/designSystem.md §7.2、D49）：
+  // 底层半透明色膜（浅色 72% / 深色 76%）由原生 macChrome.rs 叠在 NSGlassEffectView / NSVisualEffectView 之上；
+  // --uiBgElevated 保持实色以保障重阅读窗口（设置、文献、Diff）清晰可读；浮层菜单改用 92% --uiGlassMenu。
   &.macGlass {
     --uiBgApp: transparent;
     --uiBgAppNested: transparent;
@@ -380,15 +55,16 @@ html {
     --uiBgNode: rgba(255, 255, 255, 0.88);
     --uiMaterialGlass: rgba(255, 255, 255, 0.74);
     --uiGlassSurface: rgba(255, 255, 255, 0.82);
-    --uiGlassMenu: rgba(255, 255, 255, 0.88);
-    --uiFillSubtle: rgba(24, 24, 27, 0.045);
-    --uiFillDefault: rgba(24, 24, 27, 0.075);
-    --uiFillStrong: rgba(24, 24, 27, 0.11);
-    --uiBorderDefault: rgba(24, 24, 27, 0.09);
-    --uiBorderSubtle: rgba(24, 24, 27, 0.055);
-    --uiGlassRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(24, 24, 27, 0.06);
+    --uiGlassMenu: rgba(255, 255, 255, 0.92);
+    --uiFillSubtle: rgba(25, 24, 22, 0.045);
+    --uiFillDefault: rgba(25, 24, 22, 0.075);
+    --uiFillStrong: rgba(25, 24, 22, 0.11);
+    --uiBorderDefault: rgba(25, 24, 22, 0.09);
+    --uiBorderSubtle: rgba(25, 24, 22, 0.055);
+    --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 0.5px rgba(25, 24, 22, 0.06);
+    --uiGlassRim: var(--uiSurfaceRim);
     --uiChatBubbleAssistant: rgba(255, 255, 255, 0.72);
-    --uiChatBubbleUser: rgba(24, 24, 27, 0.07);
+    --uiChatBubbleUser: rgba(25, 24, 22, 0.07);
 
     &,
     body,
@@ -399,19 +75,20 @@ html {
     &.dark {
       --uiBgApp: transparent;
       --uiBgAppNested: transparent;
-      --uiBgSurface: rgba(31, 31, 33, 0.80);
-      --uiBgNode: rgba(39, 39, 42, 0.88);
-      --uiMaterialGlass: rgba(38, 38, 42, 0.74);
-      --uiGlassSurface: rgba(39, 39, 43, 0.82);
-      --uiGlassMenu: rgba(39, 39, 43, 0.88);
-      --uiFillSubtle: rgba(255, 255, 255, 0.06);
-      --uiFillDefault: rgba(255, 255, 255, 0.095);
-      --uiFillStrong: rgba(255, 255, 255, 0.135);
-      --uiBorderDefault: rgba(255, 255, 255, 0.11);
-      --uiBorderSubtle: rgba(255, 255, 255, 0.065);
-      --uiGlassRim: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
-      --uiChatBubbleAssistant: rgba(255, 255, 255, 0.065);
-      --uiChatBubbleUser: rgba(255, 255, 255, 0.105);
+      --uiBgSurface: rgba(28, 27, 26, 0.8);
+      --uiBgNode: rgba(28, 27, 26, 0.88);
+      --uiMaterialGlass: rgba(28, 27, 26, 0.78);
+      --uiGlassSurface: rgba(40, 39, 38, 0.84);
+      --uiGlassMenu: rgba(40, 39, 38, 0.92);
+      --uiFillSubtle: rgba(255, 252, 240, 0.055);
+      --uiFillDefault: rgba(255, 252, 240, 0.09);
+      --uiFillStrong: rgba(255, 252, 240, 0.13);
+      --uiBorderDefault: rgba(255, 252, 240, 0.11);
+      --uiBorderSubtle: rgba(255, 252, 240, 0.065);
+      --uiSurfaceRim: inset 0 0.5px 0 rgba(255, 252, 240, 0.09), inset 0 0 0 0.5px rgba(255, 252, 240, 0.05);
+      --uiGlassRim: var(--uiSurfaceRim);
+      --uiChatBubbleAssistant: rgba(255, 252, 240, 0.06);
+      --uiChatBubbleUser: rgba(255, 252, 240, 0.1);
     }
 
     // 主题圆形切换期间由 WebView 短暂承接实色底板，保持 View Transition 圆形扩散边界清晰。
@@ -419,7 +96,13 @@ html {
       --uiBgApp: var(--uiBgCanvas);
     }
 
+    // 家族产品左侧专用切换轨在 macOS 原生玻璃下保持透亮，无右侧分隔线。
+    .moduleRailBackdrop {
+      background: transparent;
+    }
+
     // Coda 与 Work 圆形切换期间：Work 层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
+    // 不设置 contain: paint，避免将 withModuleRail 内 position: fixed 的左下角用户/更新按钮劫持到右移 76px 的包含块内。
     .harnessLayer.modeWipingOut {
       position: fixed;
       inset: 0;
@@ -427,7 +110,6 @@ html {
       overflow: hidden;
       pointer-events: none;
       isolation: isolate;
-      contain: paint;
       -webkit-mask-image: radial-gradient(
         circle at var(--modeWipeX, 0px) var(--modeWipeY, 0px),
         transparent calc(var(--modeWipeR) - 0.5px),
@@ -438,10 +120,14 @@ html {
         transparent calc(var(--modeWipeR) - 0.5px),
         #000 calc(var(--modeWipeR) + 0.5px)
       );
+
+      &.withModuleRail {
+        left: var(--moduleRailWidth, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace16)));
+      }
     }
 
     .floatButton {
-      box-shadow: var(--uiGlassRim), var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     }
 
     // 取消 Coda 对话底部实色遮块，改为消息列表下沿柔和渐隐，让输入框与卡牌栏直接悬浮在原生玻璃上。
@@ -468,13 +154,13 @@ html {
 
     .agentConversation .messageInput:not(.mobileChat):not(.voiceActive) {
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiGlassRim), inset 0 0 0 0.5px var(--uiBorderDefault);
+      box-shadow: var(--uiSurfaceRim), inset 0 0 0 0.5px var(--uiBorderDefault);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
 
       &:focus-within {
         background: var(--uiGlassMenu);
-        box-shadow: var(--uiGlassRim), inset 0 0 0 1px var(--uiBorderDefault);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
 
@@ -483,11 +169,11 @@ html {
       background: var(--uiGlassSurface);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
       backdrop-filter: blur(20px) saturate(180%);
-      box-shadow: var(--uiGlassRim), var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .botCard.tinted:where(:not(.add):not(.open)) .surface {
-      background: color-mix(in srgb, var(--cardTint) var(--uiCardTintMix), var(--uiGlassSurface));
+      background: color-mix(in oklch, var(--cardTint) var(--uiCardTintMix), var(--uiGlassSurface));
     }
 
     .popoverSurface,
@@ -495,9 +181,9 @@ html {
     .selectPopper,
     .userMenu .flyout {
       background: var(--uiGlassMenu);
-      -webkit-backdrop-filter: blur(24px) saturate(180%);
-      backdrop-filter: blur(24px) saturate(180%);
-      box-shadow: var(--uiGlassRim), var(--uiShadowMenu);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      backdrop-filter: blur(24px) saturate(160%);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
     }
 
     .el-popper.is-light,
@@ -506,21 +192,24 @@ html {
     .el-select__popper.el-popper,
     .el-popover.el-popper {
       background: var(--uiGlassMenu) !important;
-      -webkit-backdrop-filter: blur(24px) saturate(180%);
-      backdrop-filter: blur(24px) saturate(180%);
-      box-shadow: var(--uiGlassRim), var(--uiShadowMenu) !important;
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      backdrop-filter: blur(24px) saturate(160%);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu) !important;
     }
 
-    .modalDialogPanel:not(.settingsDialog),
+    // 轻量确认框走 92% 磨砂玻璃，重阅读双栏工作窗（设置中心、素材库等）保持实底 bgElevated（§7.2）。
+    .modalDialogPanel:not(.settingsDialog):not(.dualPaneDialog),
     .el-message-box {
       background: var(--uiGlassMenu) !important;
-      -webkit-backdrop-filter: blur(28px) saturate(180%);
-      backdrop-filter: blur(28px) saturate(180%);
-      box-shadow: var(--uiGlassRim), var(--uiShadowDialog) !important;
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      backdrop-filter: blur(24px) saturate(160%);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
     }
 
-    .modalDialogPanel.settingsDialog {
-      box-shadow: var(--uiGlassRim), var(--uiShadowDialog) !important;
+    .modalDialogPanel.settingsDialog,
+    .modalDialogPanel.dualPaneDialog {
+      background: var(--uiBgElevated) !important;
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
     }
 
     @media (prefers-reduced-transparency: reduce) {
@@ -531,12 +220,11 @@ html {
       --uiMaterialGlass: #FFFFFF;
       --uiGlassSurface: var(--uiBgElevated);
       --uiGlassMenu: var(--uiBgElevated);
-      --uiFillSubtle: rgba(24, 24, 27, 0.035);
-      --uiFillDefault: rgba(24, 24, 27, 0.06);
-      --uiFillStrong: rgba(24, 24, 27, 0.09);
-      --uiBorderDefault: #E0E0E4;
-      --uiBorderSubtle: #ECECEF;
-      --uiGlassRim: 0 0 0 0 transparent;
+      --uiFillSubtle: rgba(25, 24, 22, 0.035);
+      --uiFillDefault: rgba(25, 24, 22, 0.06);
+      --uiFillStrong: rgba(25, 24, 22, 0.095);
+      --uiBorderDefault: #E2E0DB;
+      --uiBorderSubtle: #EEECE8;
       --uiChatBubbleAssistant: var(--uiFillSubtle);
       --uiChatBubbleUser: var(--uiFillDefault);
 
@@ -549,20 +237,23 @@ html {
         background: var(--uiBgSurface);
       }
 
+      .moduleRailBackdrop {
+        background: var(--uiBgCanvas);
+      }
+
       &.dark {
         --uiBgApp: var(--uiBgCanvas);
         --uiBgAppNested: var(--uiBgCanvas);
-        --uiBgSurface: #1F1F21;
-        --uiBgNode: #27272A;
-        --uiMaterialGlass: #27272A;
+        --uiBgSurface: #1C1B1A;
+        --uiBgNode: #1C1B1A;
+        --uiMaterialGlass: #282726;
         --uiGlassSurface: var(--uiBgElevated);
         --uiGlassMenu: var(--uiBgElevated);
-        --uiFillSubtle: rgba(255, 255, 255, 0.05);
-        --uiFillDefault: rgba(255, 255, 255, 0.08);
-        --uiFillStrong: rgba(255, 255, 255, 0.12);
-        --uiBorderDefault: #38383D;
-        --uiBorderSubtle: #2C2C30;
-        --uiGlassRim: 0 0 0 0 transparent;
+        --uiFillSubtle: rgba(255, 252, 240, 0.04);
+        --uiFillDefault: rgba(255, 252, 240, 0.07);
+        --uiFillStrong: rgba(255, 252, 240, 0.11);
+        --uiBorderDefault: #403E3C;
+        --uiBorderSubtle: #343331;
         --uiChatBubbleAssistant: var(--uiFillSubtle);
         --uiChatBubbleUser: var(--uiFillDefault);
       }
@@ -608,6 +299,7 @@ html {
   // macOS 拖拽窗口边缘实时缩放期间（NSWindowWillStartLiveResizeNotification）：
   // 暂停多个浮层同时执行实时 backdrop-filter 离屏模糊采样，减少每帧 GPU 合成耗时，让 WebView 画面紧跟窗口边缘。
   &.macLiveResizing {
+    .modeSwitch,
     .workspacePage .panelSwitcher,
     .workspacePage .toolMenu,
     .workspaceMenu .workspaceMenuCard,
@@ -700,7 +392,7 @@ textarea {
   font-family: inherit;
 }
 
-/* 11.3 对话框 / 设置弹窗 */
+/* 11.3 对话框 / 双栏工作窗 */
 .modalDialogOverlay {
   background-color: var(--uiScrim) !important;
 }
@@ -710,7 +402,7 @@ textarea {
   border-radius: var(--uiRadiusLg) !important;
   padding: 20px !important;
   background: var(--uiBgElevated) !important;
-  box-shadow: var(--uiShadowDialog) !important;
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog) !important;
 
   .modalDialogHeader {
     padding: 0 0 12px !important;
@@ -722,6 +414,7 @@ textarea {
     font-size: var(--uiFontTitle);
     line-height: var(--uiLineTitle);
     font-weight: 600;
+    letter-spacing: -0.012em;
   }
 
   .modalDialogBody {
@@ -729,8 +422,7 @@ textarea {
   }
 }
 
-/* 11.3 D26 / D30：对话框与工作窗为竖向卡片。宽度由各处 width 取 300 / 420 / 520 / 600，高度随内容，最高 85vh；
-   浏览器面板与全屏预览加 wideDialog 或用 fullscreen，保持横向排版。 */
+/* 11.3 D26：轻量对话框与确认框为居中竖向卡片；桌面复杂双栏工作窗（.settingsDialog / .dualPaneDialog）由自身控制双栏与内边距。 */
 .modalDialogOverlay:has(> .modalDialogPanel:not(.is-fullscreen):not(.wideDialog)) {
   display: flex;
   align-items: center;
@@ -738,7 +430,7 @@ textarea {
   padding: 16px;
 }
 
-.modalDialogPanel:not(.is-fullscreen):not(.wideDialog) {
+.modalDialogPanel:not(.is-fullscreen):not(.wideDialog):not(.settingsDialog):not(.dualPaneDialog) {
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 32px);
@@ -782,7 +474,32 @@ textarea {
   }
 }
 
-/* 悬浮按钮（规范 §11.6、§11.8）：模式开关、用户按钮与 Work 首页四角的按钮共用；位置由各组件决定。 */
+/* 11.3 D53：桌面复杂双栏工作窗（设置中心、素材库等） */
+.modalDialogPanel.settingsDialog,
+.modalDialogPanel.dualPaneDialog {
+  display: flex;
+  flex-direction: column;
+  width: min(860px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+  height: min(640px, 85vh);
+  max-height: 85vh;
+  margin: auto !important;
+  padding: 0 !important;
+  overflow: hidden;
+
+  .modalDialogHeader {
+    display: none !important;
+  }
+
+  .modalDialogBody {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+}
+
+/* 悬浮按钮（规范 §11.6、§11.8、D25 保留 scale 1.08 / 0.94）：用户按钮、更新按钮与 Work 首页四角的按钮共用。 */
 .floatButton {
   display: inline-flex;
   align-items: center;
@@ -793,12 +510,12 @@ textarea {
   border: none;
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
   color: var(--uiTextPrimary);
   cursor: pointer;
-  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSlow) var(--uiEaseSpring);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     background: var(--uiBgElevated);
@@ -894,6 +611,7 @@ textarea {
     position: relative;
     width: 100% !important;
     max-width: 100vw !important;
+    height: auto;
     max-height: calc(var(--appHeight) - max(12px, env(safe-area-inset-top))) !important;
     margin: auto 0 0 !important;
     padding-top: 24px !important;
@@ -913,6 +631,12 @@ textarea {
       background: var(--uiFillStrong);
       pointer-events: none;
     }
+  }
+
+  .modalDialogOverlay .modalDialogPanel.settingsDialog,
+  .modalDialogOverlay .modalDialogPanel.dualPaneDialog {
+    height: min(88dvh, calc(var(--appHeight) - max(12px, env(safe-area-inset-top))));
+    padding: 20px 0 calc(var(--uiSpace12) + env(safe-area-inset-bottom)) !important;
   }
 
   // 反馈弹窗提交时缩成卡片（components/feedback/sendMotion.ts），手机上改为四角圆角，与桌面一致。
@@ -957,26 +681,17 @@ textarea {
   .settingRowControl { max-width: 100%; }
 }
 
-/* 11.7 设置面板共用版式：面板内不叠底板，分组靠小标题、留白和细分隔线。设置中心与单独打开的账号登录弹窗共用。 */
+/* 11.7 设置面板共用版式：面板内不叠卡中卡，无标题后横线，分组靠排版字重、留白和设置行间细线。 */
 :root {
-  // 小节标题：一个分类小标题下的再下一级分组；标题后拖一条细线，把上下两组隔开。
   .settingSubTitle {
     display: flex;
     align-items: center;
     gap: var(--uiSpace8);
-    margin: var(--uiSpace24) 0 var(--uiSpace4);
+    margin: var(--uiSpace24) 0 var(--uiSpace8);
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
-    font-weight: 400;
+    font-weight: 500;
     line-height: var(--uiLineLabel);
-
-    &::after {
-      content: "";
-      flex: 1;
-      min-width: var(--uiSpace16);
-      height: 1px;
-      background: var(--uiBorderDefault);
-    }
 
     &:first-child { margin-top: 0; }
   }

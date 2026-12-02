@@ -236,7 +236,7 @@ async function onLineClick() {
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
     cursor: pointer;
-    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpring) var(--uiEaseSpring);
+    transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
     &:hover:not(:disabled), &:focus-visible { outline: none; background: var(--uiFillSubtle); }
     &:active:not(:disabled) { transform: scale(0.96); transition-duration: var(--uiDurationInstant); }
@@ -274,7 +274,7 @@ async function onLineClick() {
     background: linear-gradient(90deg, var(--uiTextSecondary) 30%, var(--uiTextPrimary) 50%, var(--uiTextSecondary) 70%) 0 0 / 200% 100%;
     background-clip: text;
     color: transparent;
-    animation: lineShade 2s linear infinite;
+    animation: lineShade var(--uiDurationShimmer) linear infinite;
   }
 
   .lineDetail {
@@ -313,15 +313,16 @@ async function onLineClick() {
   .memberAvatar {
     display: inline-flex;
     flex-shrink: 0;
-    padding: 0;
+    padding: 2px;
+    margin: -2px;
     border: none;
     border-radius: var(--uiRadiusFull);
-    background: none;
+    background: transparent;
     cursor: pointer;
-    transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy);
 
     &:hover { transform: scale(1.08); }
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: 2px; }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); transform: scale(1.08); }
   }
 
   .memberBody {

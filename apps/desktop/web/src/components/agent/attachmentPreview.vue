@@ -154,31 +154,36 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     align-items: flex-start;
     width: min(160px, 100%);
     height: auto;
-    padding: 6px 8px;
+    padding: var(--uiSpace6) var(--uiSpace8);
     box-sizing: border-box;
-    border: 1px solid var(--uiBorderDefault);
-    border-radius: 8px;
+    border: none;
+    border-radius: var(--uiRadiusSm);
     background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
 
     .textAttachmentButton,
     .fileAttachmentCard {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--uiSpace6);
       width: 100%;
       padding: 0;
       border: none;
+      border-radius: var(--uiRadiusSm);
       background: transparent;
       color: var(--uiTextPrimary);
       font: inherit;
-      font-size: 12px;
-      &.textAttachmentButton { cursor: pointer; }
+      font-size: var(--uiFontLabel);
+      &.textAttachmentButton {
+        cursor: pointer;
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      }
 
       svg { flex-shrink: 0; color: var(--uiBrandText); }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
 
-    .restoreAttachment { height: 20px; margin: 2px 0 0 24px; padding: 0; font-size: 11px; }
+    .restoreAttachment { height: 20px; margin: 2px 0 0 24px; padding: 0; font-size: var(--uiFontCaption); }
   }
 
   .thumbnailButton,
@@ -190,11 +195,17 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
     height: 100%;
     padding: 0;
     overflow: hidden;
-    border: 1px solid var(--uiBorderDefault);
-    border-radius: 10px;
-    background: transparent;
+    border: none;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
     color: var(--uiTextSecondary);
     cursor: pointer;
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+    }
 
     video {
       width: 100%;
@@ -206,8 +217,8 @@ watch([textPreviewVisible, () => props.attachment, () => props.directory], async
       position: absolute;
       right: 3px;
       bottom: 3px;
-      color: white;
-      filter: drop-shadow(0 1px 2px rgb(0 0 0 / 80%));
+      color: var(--uiTextOnBrand);
+      filter: drop-shadow(0 1px 2px var(--uiScrimStrong));
     }
   }
 

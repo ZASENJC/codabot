@@ -28,6 +28,8 @@ pub mod shell;
 pub mod steering;
 pub mod tools;
 pub mod turn;
+#[cfg(feature = "work")]
+pub mod workspaceCollab;
 pub mod media;
 pub mod mcpClient;
 pub(crate) mod loopback;

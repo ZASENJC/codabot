@@ -1,6 +1,6 @@
 # Coda 产品系列与模块架构
 
-> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿并落地 Science 前端宿主加载、Bot 工具组/预设与签名打包链路，详见 [`scienceDesign.md`](./scienceDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
+> 状态（2026-12-01，第三版：D8–D15 已定；2026-12-02 完成 S0 立项定稿并落地 Science 前端宿主加载、Bot 工具组/预设与签名打包链路，详见 [`scienceDesign.md`](./scienceDesign.md)；同日完成 Coda for Work 协作空间 W0 立项定稿，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)）：第 1–6 节是现行的产品分类与代码归属规则，新代码按此放置；其中标为“目标”的内容尚未实现，按第 7 节的阶段推进，每个阶段都写明开工条件。与 [`AGENTS.md`](../AGENTS.md) 冲突时以 `AGENTS.md` 为准；“现状”与源码不一致时以源码为准并更正本文。
 
 ## 1. 产品系列
 
@@ -90,13 +90,13 @@ flowchart TB
 6. **平台。** 独立 App 只有桌面版（Windows x64、macOS arm64、Linux x64）。
 7. **不互相调用源码。** 独立 App 与 Coda Bot 是两个进程，不互相导入，也不直连对方的私有通道；需要联动时只经对外 MCP 等公开接口。
 
-### 3.3 Rust 优先（D13）
+### 3.3 Rust 优先（D13 及 R0 深化）
 
-1. 客户端各产品的后端与内核尽量用原生 Rust 实现。新产品（Science）与新增能力的后端直接写在 Rust crate 里；只有对应职责尚未迁出 Bun 时才修改 `apps/desktop/server`，且不扩大 Bun 的职责。已有 Bun 代码按 [`bunFreeDesign.md`](./bunFreeDesign.md)（早期背景见 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md)）的 N1–N5 迁入 Rust。
-2. 产品后端拆成可单独链接的 Rust crate（目录命名按 `AGENTS.md`，如 `crates/codaWork`），这是独立 App 只链接本产品后端的前提。现在放在 `codaRuntime` 里的 Work、Harness 路由在 7.6 拆出。
-3. 例外沿用 `archive/clientRefactorMap.md` 第 1 节的方案 B：宿主无关的纯逻辑 TS（`packages/bot` 的提示词与 `reviewToolCall()`、插件与模块逻辑）在 `codaPluginHost` 的 QuickJS 中运行，保持一份实现；界面仍是 Vue。
-4. 独立 App 不打包 Bun：开工条件是该产品的后端已能不经 Bun 运行（7.6）。
-5. 服务端（`apps/sso`、`apps/gateway`、`apps/lite`、`apps/relay`）暂不纳入本条（D15），继续使用 Bun/TS。
+1. 客户端各产品的后端、内核与**内置工具**统一用原生 Rust 实现（客户端遗留 `apps/desktop/server` 已随 N5-B/N5-C 彻底移除）。新增客户端能力与内置工具的后端一律直接写在 Rust crate（`crates/codaRuntime::builtinTools` 等，严禁在 `packages/tools/*` 新建 TS 工具包），内置工具附带的 `.vue` 卡片与设置面板放 `apps/desktop/web` 按需懒加载；既有 15 个 `packages/tools/*` 内置包与客户端构建发版脚本正按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)（R1–R5）全量迁入原生 Rust 与 `crates/codaTask`（`cargo xtask`）。
+2. 产品后端拆成可单独链接的 Rust crate（目录命名按 `AGENTS.md`，如 `crates/codaWork`、`crates/codaHarness`、`crates/codaScience`），这是独立 App 只链接本产品后端的前提。
+3. 例外仅限两类：宿主无关的纯策略 TS（`packages/bot` 的提示词与 `reviewToolCall()`，构建期经 `oxc` 内嵌）与**用户自定义/第三方 v2 工具插件**（`.tool.js`）在 `codaPluginHost` 的 QuickJS 中运行；界面仍是 Vue。
+4. 客户端与独立 App 运行时不打包 Bun，客户端编译、构建与打包发布工具链同步按 R1–R5 去 Bun 化。
+5. 云端服务端（`apps/sso`、`apps/gateway`、`apps/lite`、`apps/relay`）暂不纳入本条（D15），继续使用 Bun/TS。
 
 ## 4. 各产品的现状与目标
 
@@ -146,10 +146,10 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 5`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（首页、画布、文件面板与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除并直接替换上线 `生产机` 生产。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除并直接替换上线 `生产机` 生产。
 - **目标**：
   - 仅桌面：线上 Web 不再提供 Work（D10，7.7 已完成）。
-  - 协作先限定为单人跨设备：沿用现有接力与工程占用（`docs/crossDeviceHandoff.md`），以及人与 Agent 的协作。多人协作后续单独立项；它需要团队账户、共享存储或同步、成员权限与团队计费，并会触及“工程不上云”的现行约束，须在该项目里由用户另行决定。
+  - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（52 条 `/api/workspace/*` 原生路由与 `"workspace"` 12 工具组）。
   - 独立 App：Coda for Work 共用构建档与 `coda-work` 底座已在 M6 就绪，产品本身待后续单独立项开发（7.6）。
 
 ### 4.4 Coda Harness
@@ -177,9 +177,9 @@ flowchart TB
 
 | 归属 | 目录 | 说明 |
 | --- | --- | --- |
-| Coda Bot 宿主 | `apps/desktop/{shell,server,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime}` | 产品后端也在宿主中常驻；独立 App 共用同一外壳源码与这些 crate（3.2） |
-| Coda Bot 本体与扩展 | `packages/{bot,tools,toolScaffold,teams,teamScaffold,skills,mcp,host}` | 人设与权限审查、工具插件、团队、技能、MCP、插件宿主契约 |
-| Coda for Work | `packages/workbench`（前端包）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
+| Coda Bot 宿主 | `apps/desktop/{shell,web,mobile,updateServer}`、`crates/{codaCore,codaHost,codaPluginHost,codaMobile,codaContracts,codaRuntime}` | 产品后端也在宿主中常驻（含 `builtinTools::{files,workspace}` 与 `/api/workspace/*` 等）；独立 App 共用同一外壳源码与这些 crate（3.2） |
+| Coda Bot 本体与扩展 | `packages/{bot,toolScaffold,teams,teamScaffold,skills,host}` | 人设与权限审查、自定义工具插件、团队、技能、插件宿主契约（原 `packages/tools/*` 15 个内置工具已按 R1–R3 全量迁入 `crates/codaRuntime/src/builtinTools/`（原工作区文件工具已改名为 `"files"`）后整目录退役） |
+| Coda for Work | `packages/workbench`（前端包）、`crates/codaWork`（后端引擎）、`apps/workspace`（自建 CF Worker 模板）、`packages/{nodes,nodeScaffold,nodeShared,ext,extScaffold,musicAudio}` | 宿主中的常驻部分：工作区文件接口、`crates/codaRuntime` 的工作台、协作空间（`routes/workspaceCollab/`、`builtinTools/workspace.rs`）与通用模块包路由（`routes/workbench.rs`）、前端 `lib/workbench.ts` 与 `lib/workbenchState.ts` |
 | Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（M3 起作为适配层）、`apps/desktop/server/src/agent/kernel/`（`codacli/` 为运行时适配，`legacyPi/` 负责旧格式） |
@@ -191,7 +191,7 @@ flowchart TB
 ## 6. 命名与标识
 
 - **显示名**：产品全称为 Coda Bot、Coda Harness、Coda for Work、Coda for Science；一级入口文案为 Coda、Work、Harness、Science（品牌名不翻译）。内核名为 codacli，终端命令沿用 NoHumanCode 的 `coda`。
-- **产品 ID**：`bot`、`harness`、`work`、`science`。新代码、设置键、路由与签名 `kind` 都用这组 ID。`cli` 不再是产品 ID（D12），只作终端程序发布产物的签名 `kind`（7.5）。旧内核设置 `"pi" | "codacli"` 只作读写兼容。已经发布的 Work 标识保留：`@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`、路由 `/home` 与 `/workspace`。
+- **产品 ID**：`bot`、`harness`、`work`、`science`。新代码、设置键、路由与签名 `kind` 都用这组 ID。`cli` 不再是产品 ID（D12），只作终端程序发布产物的签名 `kind`（7.5）。旧内核设置 `"pi" | "codacli"` 只作读写兼容。Work 前端标识沿用 `@coda/workbench`、`kind: "workbench"`、`settings.workbench.enabled`，路由已重构为 `/work`（首页）、`/workbench`（画布工作台）与 `/workspace`（协作空间），详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §2.1。
 - **旧标识冲突**：下表的旧标识改名之前，不得与 Coda Harness 混用。
 
 | 旧标识 | 实际指 | 处理 |
@@ -220,6 +220,8 @@ flowchart TB
 | M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | **已完成并上线生产**（2026-12-02）：线上 Web 只剩 Coda 与接力入口，已移除工作台打包及冗余中继/路由并直接替换上线 `生产机`；见 7.7 |
 | S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
 | S1 | Coda for Science 首期 MVP（前端宿主、Bot 工具组/预设与打包发布链路） | S0 完成 | 前端 `@coda/science`、宿主三态按需加载、Bot `"science"` 工具组与 `packScience.ts` 已落盘；与后端 `crates/codaScience` 合入联调及实机验收待推进 |
+| W0 | Coda for Work 协作空间（Workspace）立项 | 用户拍板 `W-D1`～`W-D11` | **已完成**（2026-12-02，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)），后续按 W1–W3 推进；见 7.9 |
+| W1 | Coda for Work 协作空间首期 MVP（路由正名、离线/CF Worker 底座、四大业务、AI 安全部署引导与 MCP 接入文档） | W0 完成 | **宿主与前端双线落地中**（W1a/W1b 宿主全链路：`files` 改名与启动迁移、52 条 `/api/workspace/*` 路由、`"workspace"` 12 工具组、`workspaceDeployer` 预设、`cfDeployCard.vue`/`openWorkspaceCard.vue` 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md) 已完成，实机与 CF 真部署待整合并验收） |
 
 M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 的前置 A 改 `apps/desktop/server/src/agent/` 等后端文件，前置 B 在 NoHumanCode 仓库完成，两者都可以和 M1、M2 并行。M5 只依赖前置 B，可以和 M3 并行。M6 跟随去 Bun 进度，按产品逐个开放：Harness 的后端主要是对话回合与文件、终端工具，N1-G 切流后最先满足条件；Work 需要等 N4 的工作区、素材与媒体路由迁出。S0 与其他阶段互不依赖。
 
@@ -427,6 +429,22 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 3. **双形态与 Coda Bot 嵌入（S-D7）**：模块态按 `Missing | Installed | Enabled` 三态门控，在 Coda Bot 内经 `"science"` 折叠工具组按需展开并由 `crates/codaScience` 100% 原生直调（不依赖前端后台挂载页面）；独立 App 剔除个人伴侣卡牌与社交插件，启动直入论文工作区选择页。
 4. **后续迭代（S2–S3）与宿主前置**：S2 推进期刊 RSS、双语翻译、可视滚雪球、Obsidian 联动、LaTeX 编译、Git 快照与研究流可视化；S3 推进成文 AI 同行评审、投稿追踪与 M6 独立 App 发布。对话显式工作区绑定、思考强度透明可控、长耗时流式保活与高速浏览器自动化归入 Coda Bot 宿主同步补齐。
 
+### 7.9 W0：Coda for Work 协作空间（Workspace）立项摘要
+
+完整立项边界、路由破坏性正名、离线与自定义 Cloudflare Worker 双部署形态、Coda Bot 对话式安全部署引导、共享 SQLite/D1 Schema、四大业务模块、MCP 契约与 W1–W3 分期路线唯一以 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 为准，摘要如下：
+
+1. **定位与核心决策（`W-D1`～`W-D11`）**：面向团队轻量协作与运维知识沉淀，MVP 覆盖 **TODO 类文档便签、团队运维知识库（强制人工审稿 + MCP AI 自动总结导入）、在线文档（Tiptap + 版本锁异步协同）、面向外部用户的调研文档/表格（匿名填表并收集 `CF-Connecting-IP`）** 四项核心能力。
+2. **双形态与零托管边界**：支持**离线本地模式**（本地目录 + SQLite FTS5 + `assets/`）与**用户自定义 Cloudflare Worker 模式**（仓库独立模板 `apps/workspace`，D1 + 仅 R2 可选，不建设官方团队云）；不限定同租户，由自建 Worker 独立管理成员与邀请 Token；一期 Team 内部协作仅桌面端，公网 Web 仅由自建 Worker 提供极简公开只读页与调研填表页，继续严守 M7 边界。
+3. **路由破坏性重构与入口布局**：W1 将 Work 路由统一正名为 `/work`（Work 首页，并列呈现画布工程与 Workspace 协作空间）、`/workbench`（原有画布工作台）与 `/workspace`（协作空间），`workbenchHostVersion` 升至 `6`。
+4. **AI 对话式安全部署引导、双通道 MCP 与 R 线去 Bun 对齐**：支持通过 **Coda Bot 对话引导**（独立 App 走 Work 浮窗 Agent，并保留手工兜底弹窗）完成 Cloudflare 一键部署与幂等 `/api/bootstrap` 初始化，**CF API Token 严格通过 `apps/desktop/web/src/components/builtinTools/workspace/cfDeployCard.vue` 按需懒加载安全卡直交本机 Rust 内存、绝不进模型上下文并即用即清**；客户端内嵌预编译 Worker 经纯 Rust `crates/codaBundler` 内存打包（严禁 `build.rs` 调 Bun）；原生工具在 R3a 将原文件工具改名为 `"files"` 并完成老用户一次性迁移后统一使用 `"workspace"` 折叠工具组与全小驼峰命名，经本机宿主 `ToolCatalog` + 自建 Worker 远端 `/mcp` 同构双通道暴露，物理禁止直发正式知识库，并随 W1 交付完整接入文档与 `skill.md`。
+
+### 7.10 R0：内置工具全量原生 Rust 化与客户端构建链去 Bun 立项摘要
+
+完整立项决策、15 个内置工具迁移账本、9 个 `.vue` 视图按需懒加载设计、`build.rs` 去 Bun 与 `crates/codaTask`（`cargo xtask`）全链路方案唯一以 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) 为准，摘要如下：
+
+1. **内置工具全量原生化与视图按需懒加载（`R-D1`～`R-D3`）**：`packages/tools/*` 全部 15 个内置工具后端迁入 `crates/codaRuntime/src/builtinTools/` 原生实现，8 个工具共 9 个 `.vue` 卡片/配置面板收口至 `apps/desktop/web/src/components/builtinTools/` 按需懒加载，画布共享类型收口至 `@coda/contracts/canvas`；保留 QuickJS `PluginHost` + C1 门禁 + `oxc` 子进程编译器专供用户自定义 `.tool.js` 插件使用，老用户配置、启停/卸载标记与钥匙串凭据 100% 原位继承。
+2. **客户端编译、打包与 CI 全链路去 Bun 化（`R-D4`～`R-D5`）**：新建基于 `oxc` 的纯 Rust `crates/codaBundler` 加静态 `.json` 真相源清零 `build.rs` 全部 `Command::new("bun")` 调用（解锁纯 Rust 离线 `cargo build`）；新建 `crates/codaTask`（`cargo xtask`）全量接管客户端开发、多产品打包、模块包与 CLI 打包、更新签名（直接复用 `coda_core::updateLayout`）与发布脚本，移除客户端构建容器与 GitHub Actions 对 `oven/bun` 的依赖。
+
 ## 8. 已定决策
 
 **2026-11-25**
@@ -470,4 +488,5 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
   - 历史重构地图 `docs/archive/clientRefactorMap.md` 已归档；DSH 的终态条目已于本版删除。
   - `docs/cloudRuntime.md`（M7）。
   - M2 删除 DSH 时：`docs/cloudSso.md`、`docs/newApiIntegration.md`、`docs/mediaCompatibilityLayer.md` 中把 DSH 列为网关客户端的条目，`docs/bunFreeHandoff.md` 第 18、21、23 节的 DSH 待办，`packages/dshHarness/readme.md` 随包删除。
-  - 根 `README.md` 的“产品系列”表：现状列随 M2、M5–M7 与 S0 更新。
+  - W1 落地 Coda for Work 协作空间时：同步修改 `AGENTS.md`（将 Work 路由由 `/home`、`/workspace` 改为 `/work`、`/workbench`、`/workspace`，补 `apps/workspace` 与 `"workspace"` 协作空间工具组）、`packages/workbench/readme.md`、`crates/codaWork/readme.md`、`crates/codaRuntime/readme.md`、`packages/contracts/readme.md`、`docs/projectMap.md`，并新增 `apps/workspace/readme.md` 与 `docs/workspaceMcpGuide.md`（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §9.2）。
+  - 根 `README.md` 的“产品系列”表：现状列随 M2、M5–M7、S0 与 W0 更新。

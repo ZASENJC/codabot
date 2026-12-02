@@ -54,13 +54,15 @@ export function useCardDrag({
   function lift(state: Press) {
     const rect = state.card.getBoundingClientRect();
     const ghost = state.card.cloneNode(true) as HTMLElement;
+    const rootStyle = getComputedStyle(document.documentElement);
+    const transitionMaskZ = rootStyle.getPropertyValue("--uiZTransitionMask").trim() || "3000";
     ghost.classList.remove("active", "dropTarget", "dropBefore", "dropAfter", "dragging", "selected");
     ghost.removeAttribute("data-drop");
     ghost.setAttribute("aria-hidden", "true");
     if (state.files.length > 1) ghost.dataset.count = String(state.files.length);
     Object.assign(ghost.style, {
-      position: "fixed", left: "0", top: "0", margin: "0", zIndex: "3000", pointerEvents: "none", transition: "none",
-      width: `${rect.width}px`, height: `${rect.height}px`, filter: "drop-shadow(0 16px 24px rgba(0, 0, 0, 0.18))",
+      position: "fixed", left: "0", top: "0", margin: "0", zIndex: transitionMaskZ, pointerEvents: "none", transition: "none",
+      width: `${rect.width}px`, height: `${rect.height}px`, borderRadius: "var(--uiRadiusMd)", boxShadow: "var(--uiSurfaceRim), var(--uiShadowDialog)",
     });
     state.offsetX = state.x - rect.left;
     state.offsetY = state.y - rect.top;
@@ -111,7 +113,10 @@ export function useCardDrag({
     const ghost = current?.ghost;
     if (ghost) {
       const transform = ghost.style.transform;
-      ghost.animate([{ opacity: 1, transform }, { opacity: 0, transform: `${transform} scale(${dropped ? 0.5 : 0.9})` }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)", fill: "forwards" })
+      const rootStyle = getComputedStyle(document.documentElement);
+      const duration = Number.parseFloat(rootStyle.getPropertyValue("--uiDurationBase")) || 0;
+      const easing = rootStyle.getPropertyValue("--uiEaseStandard").trim() || "ease-out";
+      ghost.animate([{ opacity: 1, transform }, { opacity: 0, transform: `${transform} scale(${dropped ? 0.5 : 0.9})` }], { duration, easing, fill: "forwards" })
         .finished.finally(() => ghost.remove());
     }
     current = undefined;

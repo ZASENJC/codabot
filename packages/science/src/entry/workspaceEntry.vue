@@ -2,9 +2,7 @@
   <main class="scienceEntryPage" :aria-busy="loadingProjects">
     <header class="entryHeader">
       <div class="brandBlock">
-        <div class="brandIconWrap" aria-hidden="true">
-          <icon-flask :size="22" />
-        </div>
+        <scienceBrandMark :size="36" />
         <div class="brandText">
           <h1 class="entryTitle">Coda for Science</h1>
           <p class="entrySubtitle">一论文一独立工作区 · 本地 Markdown 透明知识库 · 异构多模型圆桌</p>
@@ -12,26 +10,6 @@
       </div>
 
       <div class="headerActions">
-        <button
-          type="button"
-          class="zoteroPill"
-          :class="{ connected: zoteroStatus?.detected }"
-          aria-haspopup="dialog"
-          @click="zoteroDrawerOpen = true">
-          <span class="statusDot" aria-hidden="true" />
-          <icon-books :size="15" aria-hidden="true" />
-          <span v-if="zoteroStatus?.detected">
-            Zotero 只读已连接
-            <template v-if="zoteroStatus.itemCount !== undefined"> · {{ zoteroStatus.itemCount }} 条</template>
-          </span>
-          <span v-else>Zotero 只读未连接 · 指定路径</span>
-        </button>
-
-        <actionButton variant="secondary" size="medium" compactTouch @click="feedDrawerOpen = true">
-          <icon-inbox :size="16" aria-hidden="true" />
-          <span>信源订阅收件箱</span>
-        </actionButton>
-
         <actionButton
           variant="secondary"
           size="medium"
@@ -44,7 +22,7 @@
         </actionButton>
 
         <actionButton
-          variant="primary"
+          variant="ink"
           size="medium"
           compactTouch
           :disabled="busy"
@@ -55,16 +33,31 @@
       </div>
     </header>
 
-    <section v-if="!isStandaloneApp" class="scopeNotice" aria-label="工作区模式说明">
-      <icon-info-circle :size="16" class="noticeIcon" aria-hidden="true" />
-      <span class="noticeText">
-        Science 坚持「一论文一独立工作区」，不提供无工作区自由闲聊；日常泛读、跨课题早报与随想请切回 Coda Bot 进行。
-      </span>
-      <button type="button" class="noticeAction" @click="exitToBot">
-        <span>返回 Coda Bot</span>
-        <icon-arrow-right :size="14" aria-hidden="true" />
+    <div class="entryMetaStrip" aria-label="文献来源与收件箱快捷入口">
+      <button
+        type="button"
+        class="metaPill"
+        :class="{ connected: zoteroStatus?.detected }"
+        aria-haspopup="dialog"
+        @click="zoteroDrawerOpen = true">
+        <span class="statusDot" aria-hidden="true" />
+        <icon-books :size="14" aria-hidden="true" />
+        <span v-if="zoteroStatus?.detected" class="pillLabel">
+          Zotero 只读已连接
+          <template v-if="zoteroStatus.itemCount !== undefined"> · {{ zoteroStatus.itemCount }} 条</template>
+        </span>
+        <span v-else class="pillLabel">Zotero 只读未连接</span>
       </button>
-    </section>
+
+      <button
+        type="button"
+        class="metaPill"
+        aria-haspopup="dialog"
+        @click="feedDrawerOpen = true">
+        <icon-inbox :size="14" aria-hidden="true" />
+        <span class="pillLabel">信源订阅收件箱</span>
+      </button>
+    </div>
 
     <section class="entryContent" aria-label="最近论文工作区">
       <div class="sectionBar">
@@ -85,15 +78,15 @@
       </div>
 
       <div v-else-if="!loadingProjects && !projects.length" class="emptyState">
-        <div class="emptyHeroIcon" aria-hidden="true">
-          <icon-microscope :size="40" stroke="1.25" />
+        <div class="emptyHeroMark">
+          <scienceBrandMark :size="48" />
         </div>
         <h3 class="emptyTitle">尚无论文工作区</h3>
         <p class="emptyDesc">
           每篇论文或研究课题拥有独立的本地文件夹，文献全文、Markdown 结论卡与绘图版本留痕均透明存储于本地。
         </p>
         <div class="emptyActions">
-          <actionButton variant="primary" size="medium" compactTouch @click="createDialogOpen = true">
+          <actionButton variant="ink" size="medium" compactTouch @click="createDialogOpen = true">
             <icon-plus :size="16" aria-hidden="true" />
             <span>新建论文工作区</span>
           </actionButton>
@@ -131,17 +124,8 @@
             <p v-if="project.topicSeed" class="cardSeed">{{ project.topicSeed }}</p>
 
             <div class="cardStats">
-              <span class="statChip">
-                <icon-book :size="13" aria-hidden="true" />
-                <span>文献 {{ project.literatureCount }}</span>
-              </span>
-              <span class="statChip">
-                <icon-notes :size="13" aria-hidden="true" />
-                <span>知识卡 {{ project.knowledgeCount }}</span>
-              </span>
-              <span class="statChip">
-                <icon-chart-line :size="13" aria-hidden="true" />
-                <span>图表 {{ project.figureCount }}</span>
+              <span class="statMetrics">
+                文献 {{ project.literatureCount }} · 知识卡 {{ project.knowledgeCount }} · 图表 {{ project.figureCount }}
               </span>
               <span class="statTime">{{ formatScienceTime(project.updatedAt) }}</span>
             </div>
@@ -176,16 +160,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   IconAlertCircle,
   IconAlertTriangle,
-  IconArrowRight,
-  IconBook,
   IconBooks,
-  IconChartLine,
-  IconFlask,
   IconFolderOpen,
   IconInbox,
-  IconInfoCircle,
-  IconMicroscope,
-  IconNotes,
   IconPlus,
   IconRefresh,
   IconTrash,
@@ -195,11 +172,10 @@ import { formatScienceTime, shortenDirectoryPath } from "../format";
 import { useScienceHost } from "../host";
 import createProjectDialog from "./createProjectDialog.vue";
 import feedInboxDrawer from "./feedInboxDrawer.vue";
+import scienceBrandMark from "./scienceBrandMark.vue";
 import zoteroDrawer from "./zoteroDrawer.vue";
 
 const {
-  isStandaloneApp,
-  exitToBot,
   selectDirectory,
   acquireLease,
   releaseLease,
@@ -352,9 +328,8 @@ async function removeProject(project: ScienceProjectSummary) {
   padding:
     calc(var(--uiSpace24) + var(--windowInsetTop, 0px))
     max(var(--uiSpace24), var(--windowInsetRight, 0px))
-    calc(var(--uiSpace64) + var(--uiSpace48))
-    max(var(--uiSpace24), var(--windowInsetLeft, 0px));
-  background: var(--uiBgCanvas);
+    calc(var(--uiSpace48) + env(safe-area-inset-bottom))
+    max(var(--uiSpace24), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));
   color: var(--uiTextPrimary);
 
   .entryHeader {
@@ -364,24 +339,13 @@ async function removeProject(project: ScienceProjectSummary) {
     justify-content: space-between;
     gap: var(--uiSpace16);
     width: min(100%, 1160px);
-    margin: 0 auto var(--uiSpace20);
+    margin: 0 auto var(--uiSpace12);
 
     .brandBlock {
       display: flex;
       align-items: center;
       gap: var(--uiSpace12);
       min-width: 0;
-
-      .brandIconWrap {
-        display: grid;
-        place-items: center;
-        flex-shrink: 0;
-        width: 44px;
-        height: 44px;
-        border-radius: var(--uiRadiusMd);
-        background: var(--uiBrandTint);
-        color: var(--uiBrandText);
-      }
 
       .brandText {
         display: flex;
@@ -391,9 +355,12 @@ async function removeProject(project: ScienceProjectSummary) {
 
         .entryTitle {
           margin: 0;
+          font-family: var(--uiFontDisplayFamily);
           font-size: var(--uiFontHeading);
           line-height: var(--uiLineHeading);
           font-weight: 600;
+          letter-spacing: -0.018em;
+          text-wrap: balance;
         }
 
         .entrySubtitle {
@@ -410,85 +377,72 @@ async function removeProject(project: ScienceProjectSummary) {
       flex-wrap: wrap;
       align-items: center;
       gap: var(--uiSpace8);
-
-      .zoteroPill {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--uiSpace6);
-        height: 32px;
-        padding: 0 var(--uiSpace12);
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
-
-        .statusDot {
-          width: 7px;
-          height: 7px;
-          border-radius: var(--uiRadiusFull);
-          background: var(--uiWarningIcon);
-        }
-
-        &.connected {
-          background: var(--uiSuccessTint);
-          color: var(--uiSuccessText);
-          .statusDot { background: var(--uiSuccessIcon); }
-        }
-
-        &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &.connected:hover { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
-      }
     }
   }
 
-  .scopeNotice {
+  .entryMetaStrip {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--uiSpace8);
     width: min(100%, 1160px);
-    margin: 0 auto var(--uiSpace20);
-    padding: var(--uiSpace12) var(--uiSpace16);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiBgSurface);
-    color: var(--uiTextSecondary);
-    font-size: var(--uiFontBodySm);
-    line-height: var(--uiLineBodySm);
+    margin: 0 auto var(--uiSpace24);
 
-    .noticeIcon {
-      flex-shrink: 0;
-      color: var(--uiInfoIcon);
-    }
-
-    .noticeText {
-      flex: 1 1 260px;
-      min-width: 0;
-    }
-
-    .noticeAction {
+    .metaPill {
       display: inline-flex;
       align-items: center;
-      gap: var(--uiSpace4);
+      gap: var(--uiSpace6);
       height: 28px;
       padding: 0 var(--uiSpace12);
       border: 0;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiFillDefault);
-      color: var(--uiBrandText);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
       font-weight: 500;
+      font-variant-numeric: tabular-nums;
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover { background: var(--uiFillStrong); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      .statusDot {
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiWarningIcon);
+        flex-shrink: 0;
+      }
+
+      .pillLabel {
+        white-space: nowrap;
+      }
+
+      &.connected {
+        background: var(--uiSuccessTint);
+        color: var(--uiSuccessText);
+
+        .statusDot {
+          background: var(--uiSuccessIcon);
+        }
+
+        &:hover {
+          background: var(--uiSuccessTint);
+          color: var(--uiSuccessText);
+        }
+      }
+
+      &:hover {
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
+      }
     }
   }
 
@@ -511,6 +465,8 @@ async function removeProject(project: ScienceProjectSummary) {
         font-size: var(--uiFontTitle);
         line-height: var(--uiLineTitle);
         font-weight: 600;
+        letter-spacing: -0.012em;
+        text-wrap: balance;
       }
 
       .sectionRight {
@@ -521,6 +477,7 @@ async function removeProject(project: ScienceProjectSummary) {
         .countBadge {
           color: var(--uiTextTertiary);
           font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
           font-variant-numeric: tabular-nums;
         }
       }
@@ -536,7 +493,7 @@ async function removeProject(project: ScienceProjectSummary) {
       color: var(--uiDangerText);
 
       .errorIcon { flex-shrink: 0; color: var(--uiDangerIcon); }
-      .errorText { flex: 1; font-size: var(--uiFontBodySm); }
+      .errorText { flex: 1; font-size: var(--uiFontBodySm); line-height: var(--uiLineBodySm); }
     }
 
     .emptyState {
@@ -545,19 +502,14 @@ async function removeProject(project: ScienceProjectSummary) {
       align-items: center;
       justify-content: center;
       padding: var(--uiSpace64) var(--uiSpace24);
-      border-radius: var(--uiRadiusLg);
-      background: var(--uiBgSurface);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       text-align: center;
 
-      .emptyHeroIcon {
-        display: grid;
-        place-items: center;
-        width: 72px;
-        height: 72px;
+      .emptyHeroMark {
+        display: inline-flex;
         margin-bottom: var(--uiSpace16);
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillSubtle);
-        color: var(--uiTextSecondary);
       }
 
       .emptyTitle {
@@ -565,6 +517,8 @@ async function removeProject(project: ScienceProjectSummary) {
         font-size: var(--uiFontTitle);
         line-height: var(--uiLineTitle);
         font-weight: 600;
+        letter-spacing: -0.012em;
+        text-wrap: balance;
       }
 
       .emptyDesc {
@@ -573,6 +527,7 @@ async function removeProject(project: ScienceProjectSummary) {
         color: var(--uiTextSecondary);
         font-size: var(--uiFontBody);
         line-height: var(--uiLineBody);
+        text-wrap: pretty;
       }
 
       .emptyActions {
@@ -586,15 +541,15 @@ async function removeProject(project: ScienceProjectSummary) {
     .projectsGrid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-      gap: var(--uiSpace16);
+      gap: var(--uiSpace12);
 
       .projectCard {
         position: relative;
         display: flex;
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
-        box-shadow: var(--uiShadowNode);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationFast) var(--uiEaseStandard);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover {
           background: var(--uiBgElevated);
@@ -643,6 +598,7 @@ async function removeProject(project: ScienceProjectSummary) {
             font-size: var(--uiFontTitleSm);
             line-height: var(--uiLineTitleSm);
             font-weight: 600;
+            letter-spacing: -0.006em;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -666,6 +622,7 @@ async function removeProject(project: ScienceProjectSummary) {
             font-size: var(--uiFontLabel);
             line-height: var(--uiLineLabel);
             font-family: var(--uiFontMono);
+            font-variant-numeric: tabular-nums slashed-zero;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -687,24 +644,21 @@ async function removeProject(project: ScienceProjectSummary) {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
+          justify-content: space-between;
           gap: var(--uiSpace8);
           color: var(--uiTextSecondary);
           font-size: var(--uiFontCaption);
           line-height: var(--uiLineCaption);
           font-variant-numeric: tabular-nums;
 
-          .statChip {
-            display: inline-flex;
-            align-items: center;
-            gap: var(--uiSpace4);
-            padding: var(--uiSpace2) var(--uiSpace8);
-            border-radius: var(--uiRadiusFull);
-            background: var(--uiFillSubtle);
+          .statMetrics {
+            min-width: 0;
           }
 
           .statTime {
             margin-left: auto;
             color: var(--uiTextTertiary);
+            white-space: nowrap;
           }
         }
 
@@ -722,7 +676,10 @@ async function removeProject(project: ScienceProjectSummary) {
           color: var(--uiTextTertiary);
           cursor: pointer;
           opacity: 0;
-          transition: opacity var(--uiDurationFast) var(--uiEaseStandard), background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+          transition:
+            opacity var(--uiDurationFast) var(--uiEaseStandard),
+            background-color var(--uiDurationFast) var(--uiEaseStandard),
+            color var(--uiDurationFast) var(--uiEaseStandard);
 
           &:hover {
             background: var(--uiDangerTint);
@@ -754,7 +711,8 @@ async function removeProject(project: ScienceProjectSummary) {
 
 @media (max-width: 640px) {
   .scienceEntryPage {
-    padding-inline: var(--uiSpace16);
+    padding-right: max(var(--uiSpace16), var(--windowInsetRight, 0px));
+    padding-left: max(var(--uiSpace16), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));
   }
 }
 </style>

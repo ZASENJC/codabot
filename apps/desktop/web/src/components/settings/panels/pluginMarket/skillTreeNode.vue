@@ -38,7 +38,7 @@
           aria-hidden="true" />
         <icon-file v-else class="nodeIcon" :size="18" aria-hidden="true" />
         <span class="treeLabel" :title="node.label">{{ node.label }}</span>
-        <span v-if="dirtyKeys.has(node.key)" class="dirtyMark" aria-hidden="true">●</span>
+        <span v-if="dirtyKeys.has(node.key)" class="dirtyMark" aria-hidden="true" />
       </span>
     </div>
     <div v-if="isDirectory && hasChildren && expanded" class="treeChildren" role="group">
@@ -207,6 +207,7 @@ function onDragEnd() {
 .treeNode {
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace2);
 }
 
 .treeRow {
@@ -317,7 +318,10 @@ function onDragEnd() {
 
     .dirtyMark {
       flex-shrink: 0;
-      color: var(--uiWarningIcon);
+      width: 6px;
+      height: 6px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiWarningIcon);
     }
   }
 
@@ -329,5 +333,6 @@ function onDragEnd() {
 .treeChildren {
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace2);
 }
 </style>

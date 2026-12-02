@@ -54,7 +54,7 @@ watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () =
   width: 36px;
   height: 36px;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: var(--uiRadiusSm);
   background: var(--uiFillSubtle);
   color: var(--uiTextSecondary);
 

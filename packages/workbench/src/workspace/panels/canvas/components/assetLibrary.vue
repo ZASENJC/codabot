@@ -92,14 +92,16 @@
         </el-scrollbar>
         <div v-if="saveFolderName !== undefined" class="createFolderRow">
           <el-input ref="saveFolderInput" v-model="saveFolderName" aria-label="新文件夹名称" :disabled="folderSaving" @keydown.enter.prevent="createFolder" @keydown.esc.stop="saveFolderName = undefined" />
-          <el-button :loading="folderSaving" :disabled="!saveFolderName.trim()" @click="createFolder">创建</el-button>
-          <el-button text :disabled="folderSaving" @click="saveFolderName = undefined">取消</el-button>
+          <actionButton variant="ink" size="medium" :loading="folderSaving" :disabled="!saveFolderName.trim()" @click="createFolder">创建</actionButton>
+          <actionButton variant="ghost" size="medium" :disabled="folderSaving" @click="saveFolderName = undefined">取消</actionButton>
         </div>
       </div>
     </el-form>
     <template #footer>
-      <el-button :disabled="saving" @click="saveVisible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="!assetName.trim() || /[\\/]/.test(assetName) || saveFolderName !== undefined" @click="saveAsset">保存</el-button>
+      <div class="dialogFooterActions">
+        <actionButton variant="secondary" size="medium" :disabled="saving" @click="saveVisible = false">取消</actionButton>
+        <actionButton variant="ink" size="medium" :loading="saving" :disabled="!assetName.trim() || /[\\/]/.test(assetName) || saveFolderName !== undefined" @click="saveAsset">保存</actionButton>
+      </div>
     </template>
   </el-dialog>
 </template>
@@ -116,7 +118,7 @@ import assetMenu from "./assetMenu.vue";
 import assetBrowser from "./assetBrowser.vue";
 import { useHost } from "../../../../host";
 
-const { components: { mentionThumbnail }, useWorkspaceFiles } = useHost();
+const { components: { actionButton, mentionThumbnail }, useWorkspaceFiles } = useHost();
 
 type AssetEntry = { name: string; path: string; type: "file" | "directory"; children?: AssetEntry[]; draft?: boolean };
 type AssetOutput = { label: string; output: NodeOutput };
@@ -346,6 +348,9 @@ defineExpose({ openSave });
 .assetLibrary {
   width: min(320px, calc(100vw - 30px));
   max-height: calc(100dvh - 140px);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
   :deep(.el-card__body) {
     display: flex;
@@ -404,10 +409,21 @@ defineExpose({ openSave });
   }
 
   .assetTree {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+
+    :deep(.el-tree-node__children) {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      margin-top: var(--uiSpace2);
+    }
+
     :deep(.el-tree-node__content) {
       height: 36px;
       padding-right: 6px;
-      border-radius: var(--el-border-radius-base);
+      border-radius: var(--uiRadiusMd);
     }
 
     .assetEntry {
@@ -430,8 +446,8 @@ defineExpose({ openSave });
         flex-shrink: 0;
         width: 32px;
         height: 32px;
-        border-radius: var(--el-border-radius-base);
-        color: var(--el-text-color-secondary);
+        border-radius: var(--uiRadiusSm);
+        color: var(--uiTextSecondary);
       }
 
       .assetThumbnail { background: var(--el-fill-color-light); }
@@ -516,12 +532,18 @@ defineExpose({ openSave });
     .createFolderRow {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
       margin-top: 10px;
 
       .el-input { flex: 1; min-width: 0; }
-      .el-button { margin: 0; }
     }
   }
+}
+
+.dialogFooterActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--uiSpace8);
 }
 </style>

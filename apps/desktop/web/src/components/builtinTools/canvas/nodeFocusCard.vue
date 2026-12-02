@@ -95,40 +95,38 @@ async function focusNode(nodeId: string) {
 <style scoped lang="scss">
 .nodeFocusCard {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
 
   .nodeFocusChips {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--uiSpace4);
 
     .nodeFocusChip {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: var(--uiSpace4);
       min-width: 0;
       max-width: min(100%, 180px);
-      padding: 2px 6px;
+      padding: var(--uiSpace2) var(--uiSpace8);
       font: inherit;
-      color: var(--el-text-color-regular);
-      background: var(--el-fill-color-light);
-      border: 1px solid transparent;
+      color: var(--uiTextPrimary);
+      background: var(--uiFillSubtle);
+      border: 0;
       border-radius: var(--uiRadiusSm);
       cursor: pointer;
+      transition: background var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover {
-        color: var(--el-color-primary);
-        border-color: var(--el-color-primary-light-5);
-        background: var(--el-color-primary-light-9);
-      }
-
+      &:hover,
       &:focus-visible {
-        outline: 2px solid var(--el-color-primary);
-        outline-offset: 2px;
+        outline: none;
+        color: var(--uiTextPrimary);
+        background: var(--uiFillStrong);
       }
 
       svg {
         flex-shrink: 0;
+        color: var(--uiTextSecondary);
       }
 
       .nodeFocusName {

@@ -1,0 +1,226 @@
+<template>
+  <teleport to="body">
+    <transition name="collabModalFade">
+      <div
+        v-if="modelValue"
+        class="collabModalBackdrop"
+        role="presentation"
+        @mousedown.self="onBackdropClick">
+        <section
+          ref="panelRef"
+          class="collabModalPanel"
+          :class="{ wide, bare }"
+          :style="panelStyle"
+          role="dialog"
+          aria-modal="true"
+          :aria-labelledby="titleId"
+          tabindex="-1">
+          <header v-if="!bare" class="collabModalHeader">
+            <div class="collabModalTitleRow">
+              <slot name="badge" />
+              <h2 :id="titleId" class="collabModalTitle">{{ title }}</h2>
+            </div>
+            <button
+              type="button"
+              class="collabModalClose"
+              aria-label="关闭弹窗"
+              @click="close">
+              <icon-x :size="16" aria-hidden="true" />
+            </button>
+          </header>
+          <div class="collabModalBody">
+            <slot />
+          </div>
+          <footer v-if="$slots.footer" class="collabModalFooter">
+            <slot name="footer" />
+          </footer>
+        </section>
+      </div>
+    </transition>
+  </teleport>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { IconX } from "@tabler/icons-vue";
+
+const props = withDefaults(defineProps<{
+  modelValue: boolean;
+  title?: string;
+  width?: string;
+  wide?: boolean;
+  bare?: boolean;
+  closeOnBackdrop?: boolean;
+}>(), {
+  title: "",
+  width: "520px",
+  wide: false,
+  bare: false,
+  closeOnBackdrop: true,
+});
+
+const emit = defineEmits<{ "update:modelValue": [value: boolean]; close: [] }>();
+const panelRef = ref<HTMLElement>();
+const titleId = `collabModalTitle-${Math.random().toString(36).slice(2, 9)}`;
+
+const panelStyle = computed(() => ({
+  "--collabModalWidth": props.width,
+}));
+
+function close() {
+  emit("update:modelValue", false);
+  emit("close");
+}
+
+function onBackdropClick() {
+  if (props.closeOnBackdrop) close();
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && props.modelValue) {
+    event.stopPropagation();
+    close();
+  }
+}
+
+watch(
+  () => props.modelValue,
+  async open => {
+    if (open) {
+      window.addEventListener("keydown", onKeydown, true);
+      await nextTick();
+      panelRef.value?.focus({ preventScroll: true });
+    } else {
+      window.removeEventListener("keydown", onKeydown, true);
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown, true);
+});
+</script>
+
+<style scoped lang="scss">
+.collabModalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--uiZPopover, 2050);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--uiSpace16);
+  background: var(--uiScrim);
+}
+
+.collabModalPanel {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--collabModalWidth, 520px), calc(100vw - 32px));
+  max-height: min(86vh, 780px);
+  overflow: hidden;
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowDialog);
+  outline: none;
+
+  &.wide {
+    width: min(var(--collabModalWidth, 860px), calc(100vw - 32px));
+  }
+
+  &.bare .collabModalBody {
+    padding: 0;
+  }
+}
+
+.collabModalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace12);
+}
+
+.collabModalTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace12);
+  min-width: 0;
+}
+
+.collabModalTitle {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontTitle);
+  font-weight: 600;
+  line-height: var(--uiLineTitle);
+  letter-spacing: -0.012em;
+}
+
+.collabModalClose {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    background: var(--uiBrandTintStrong);
+  }
+}
+
+.collabModalBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--uiSpace4) var(--uiSpace20) var(--uiSpace20);
+}
+
+.collabModalFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12) var(--uiSpace20) var(--uiSpace20);
+}
+
+@media (max-width: 640px) {
+  .collabModalBackdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .collabModalPanel {
+    width: 100%;
+    max-height: 90dvh;
+    border-radius: var(--uiRadiusLg) var(--uiRadiusLg) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+.collabModalFade-enter-active {
+  transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+.collabModalFade-leave-active {
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+.collabModalFade-enter-from,
+.collabModalFade-leave-to {
+  opacity: 0;
+}
+</style>

@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { isNavigationFailure } from "vue-router";
 import type { ScienceHost, ScienceModelOption } from "@coda/science";
 import router from "@/router";
+import scienceMark from "@/components/bot/scienceMark.vue";
 import userMenu from "@/components/bot/userMenu.vue";
 import { botLastModel } from "@/components/bot/botState";
 import settingsPanel from "@/components/settings/index.vue";
@@ -134,6 +135,7 @@ function createScienceHost(): ScienceHost {
       selectGroup,
       selectOption,
       textInput,
+      scienceMark,
     },
   };
 }

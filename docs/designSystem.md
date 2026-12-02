@@ -2,7 +2,7 @@
 
 全产品家族前端的唯一视觉与交互依据。v2.0 在保留 v1.x「克制中性底 + 单一强调色 + 同心圆角 + 实体陪伴温度」核心基因的基础上，面向 **Coda Bot / Coda for Work / Coda Harness / Coda for Science** 四大产品家族完成系统升级：确立 **微暖纸白 × Flexoki Black 暖墨暗底 × Flexoki 沉稳油墨红** 双模式色彩体系；升级 **Google Sans（西文/数字）+ MiSans（中文）+ 学术衬线** 排版系统；明确 **全局零 Emoji**、**全站卡片统一 12px 圆角**、**无顶沿细线 / 无侧栏选中竖条 / 无标题分隔细线** 与 **菜单选项 2px 呼吸间距及单激活互斥** 规则；延续无外框纯底板键盘焦点（D15）与悬浮按钮 `scale(1.08)` 手感（D25）；补齐 `macGlass` 双态材质、三档 `linear()` 物理弹簧、自有 UI 原语清单，以及 Coda Harness 与 Coda for Science 专章。
 
-- **数值真值**：当前在 `apps/desktop/web/src/assets/main.scss`（桌面、Android、线上 Web 共用）；`apps/sso/web/src/style.scss` 与 `apps/site/src/styles/tokens.css` 同步其中的语义 token 子集，v2.0 规划收敛至单一真值包 `packages/tokens`（`@coda/tokens`，D54），不允许长期分叉。
+- **数值真值**：统一由单一真值包 `packages/tokens`（`@coda/tokens`，D54）导出 `tokens.css` / `autoDark.css` / `index.ts`，由 `apps/desktop/web`、`apps/sso/web` 与 `apps/site` 直接消费；`apps/desktop/web/src/assets/main.scss` 仅保留桌面/移动运行壳层、`macGlass` 双态材质与全局弹窗/设置版式，`apps/sso/web/src/style.scss` 仅保留数据可视化色板与轻量页面样式，`apps/site/src/styles/tokens.css` 仅保留官网展示档 token，不再多处复制维护。
 - **改规范的方式**：先改本文与 §16 决策，再改 token 文件与组件；改数值时同步写变更记录。对比度按 WCAG 2.x 相对亮度公式计算（sRGB → 线性 → `L = 0.2126R + 0.7152G + 0.0722B`，比值 `(L1 + 0.05) / (L2 + 0.05)`），半透明填充先按 alpha 合成到实际底色再算，保留两位小数；并以 APCA (Lc) 作感知辅助校验。所有新增或变更的视觉规范必须同步给出**浅色（Light）与深色（Dark）双模式**完整定义。
 
 ## 变更记录
@@ -14,7 +14,7 @@
 - **字体与合规体系（D45）**：西文与数字升级为开源 **Google Sans / Google Sans Flex**（SIL OFL 1.1 免费商用），中文升级为 **MiSans**（全球免费商用，嵌入软件须在关于页署名且严禁修改字形文件）；学术衬线 `--uiFontSerif` 保持并正式纳入规范；补齐大字光学负字距、`text-wrap`、`text-autospace` 与 `prose 15/25` 档位。
 - **纯净去线、统一圆角与形制分工（D43、D46、D53）**：**全局所有卡片严格统一 `12px`（`--uiRadiusMd`）圆角**；单行输入与表单选择器改用 `10px` 软矩形（`--uiRadiusControl`，`dense` 用 `8px`），行动按钮与导航保持 `full` 胶囊；**严禁卡片顶沿细线、严禁侧栏选中竖条、严禁标题栏与下方卡片间加细线分割**，统一以 `16px`（标题→卡片）/ `12px`（卡片↔卡片）间距分层；300–360px 确认框保留竖卡，设置中心等复杂工作窗解绑为桌面 `720–860px` 左导览双栏。
 - **菜单防重合与无框交互（D15、D25、D47）**：菜单、下拉与单列高亮列表统一保留 **`2px`（`--uiSpace2`）相邻行间距**（分割线 `margin: 4px 9px` 净距仍为 `6·1·6`）、**单一激活高亮互斥**与选项行零外投影；**延续 D15 无外框纯底板键盘焦点（不加光学焦点环）**；**保留 D25 悬浮按钮 `scale(1.08)` / 按下 `scale(0.94)`**；升级 CSS `linear()` 三档真实阻尼弹簧、油墨红 AI 思考微脉冲与 View Transitions API；正式收编 `html.macGlass` 双态材质（D49）。
-- **全局零 Emoji 与四大产品家族（D50–D52、D54）**：**全局严禁任何 Emoji 图标**，统一使用 Tabler 单色线性 SVG；Coda Bot 沿用现有二次元圆形头像（`codaAvatar.svg`），**重绘 Coda for Work**（双节点贝塞尔工作流 Mark），新增 `harnessMark`、`scienceMark` 与滑动共享一级入口胶囊；新增 **§11.11 Coda Harness**（`dense 28px` 密度与 Diff 语义色）与 **§11.12 Coda for Science**（入口减噪、衬线阅读与无顶线三阶段圆桌）；正式收录 `components/ui/` 自有 UI 原语，Element Plus 降为兼容映射层，补齐 `--uiSpace10` 与模式层 z-index token，规划 `@coda/tokens` 单一真值包。
+- **全局零 Emoji 与四大产品家族（D50–D52、D54、D56）**：**全局严禁任何 Emoji 图标**，统一使用 Tabler 单色线性 SVG；Coda Bot 沿用现有二次元圆形头像（`codaAvatar.svg`），**重绘 Coda for Work**（双节点贝塞尔工作流 Mark），新增 `harnessMark`、`scienceMark` 与**左侧垂直居中竖向一级入口胶囊**（Y 轴共享滑动高亮与 `--modeSwitchRailOffset` 避让契约，D56）；新增 **§11.11 Coda Harness**（`dense 28px` 密度与 Diff 语义色）与 **§11.12 Coda for Science**（入口减噪、衬线阅读与无顶线三阶段圆桌）；正式收录 `components/ui/` 自有 UI 原语，Element Plus 降为兼容映射层，补齐 `--uiSpace10` 与模式层 z-index token，落地 `@coda/tokens` 单一真值包。
 
 ### v1.2（2026-11-06）
 
@@ -348,7 +348,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 | `--uiZSticky` | 40 | 吸顶头部、设置小节吸顶条 |
 | `--uiZDrag` | 50 | 拖拽预览 |
 | `--uiZModeLayer` | 1000 | 主模式层容器 |
-| `--uiZModeSwitch` | 1001 | 左下角一级入口胶囊与全局悬浮按钮 |
+| `--uiZModeSwitch` | 1001 | 左侧垂直居中竖向一级入口胶囊与全局悬浮按钮 |
 | `--uiZModeOverlay` | 1500 | Work 内嵌 Harness 覆盖层、设置引导遮罩层 |
 | 托管弹层基底 | 2000 | `modalDialog` / 遗留 Element Plus 弹窗基底（`ElConfigProvider zIndex=2000`） |
 | `--uiZPopover` | 2050 | 压过对话框的弹出层与下拉选择器（D24） |
@@ -458,7 +458,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 ### 11.2 独立式工具条与一级入口胶囊
 
 - **画布独立胶囊**：高 `40`、内边距 `4`、圆角 `full`、材质 `--uiMaterialGlass`、阴影 `--uiSurfaceRim, --uiShadowFloat`、胶囊间间距 `8`、每块最多 5 个 32px ghost 图标按钮（图标 18），当前工具用 `fillStrong`；核心单一操作可为独立 40px 圆形点火按钮。画布布局：左上工作区菜单、底部居中工具、左下缩放（− 100% +，数字最小宽 48）、右下小地图；选区工具条悬浮于包围盒上方 `12px`。
-- **左下角一级入口胶囊（`modeSwitch`）**：顺序固定 `Coda → Work → Harness → Science`（按可用模块显示），统一使用 §10.2 四大产品 Mark + 名称；选中态采用单一平滑位移的 `fillStrong` 共享滑动胶囊（`--uiSpringSnappy`）；移动端非当前项隐藏名称，左右内边距使用 `--uiSpace10`。
+- **左侧垂直居中竖向一级入口胶囊与家族产品专用轨（`modeSwitch`，D56）**：固定在视口左侧垂直居中（`left: max(var(--uiSpace16), env(safe-area-inset-left))`、`top: 50%; transform: translateY(-50%)`、`z-index: var(--uiZModeSwitch)`），竖向单列圆角 `full` 玻璃胶囊（宽 `44px`、内边距 `4`、项间 `gap: 2px`，材质 `--uiMaterialGlass` + `--uiSurfaceRim, --uiShadowFloat`）；顺序自上而下固定 `Coda → Work → Harness → Science`（按可用模块显示），统一使用 §10.2 四大产品 Mark（每项 `36×36` 圆形按钮，悬停或键盘焦点在右侧浮现模块名称与快捷键提示；触控/窄屏下扩大点击热区至 `≥ 44×44`）；选中态采用沿 Y 轴平滑位移的 `fillStrong` 共享滑动胶囊（`--uiSpringSnappy`，减弱动效下直接切换）；组件在 `:root` 维护 `--modeSwitchRailOffset`（供 Coda 页窄屏避让）与 `--moduleRailWidth`（左 `16` + 胶囊 `44` + 右 `16` = `76px`，恰好对齐 macOS 红黄绿窗口按钮区；无可用模块或独立 App 时为 `0px`）。在 Coda Bot 内进入任意家族产品（Work / Harness / Science）时，宿主层专门留出左侧 `--moduleRailWidth` 专用切换轨（`.moduleRailBackdrop` + `.harnessLayer.withModuleRail`，不加右侧分隔细线，macOS `macGlass` 下保持透明透出底层液态玻璃，与右侧产品区自然衔接），垂直居中承载 `modeSwitch`、底部锚定 `userMenu` 与更新按钮，绝不叠压家族产品元素。
 
 ### 11.3 浮动菜单、下拉、对话框与双栏工作窗（参照 P2、D26、D53）
 
@@ -501,7 +501,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片圆角、零 Emoji 与双模式约束的前提下保留实体陪伴温度（实现位于 `apps/desktop/web/src/components/bot/` 与 `components/agent/conversation/`）：
 
 - **页面结构**：对话区宽 `min(100%, 820px)` 居中、正文 `14/22`；底部卡牌栏左右 `mask-image` 渐隐、卡牌 `76×96`（`≤ 760px` 为 `62×80`）圆角统一 `md 12`、`bgElevated + surfaceRim + eNode`、头像 `40`（窄屏 `32`）、分组牌 135° / 展开 90° 渐变改为 `oklch` 混色、展开用 `OutExpo` / 收起用 `InOut`（`--uiDurationFold`）。
-- **悬浮按钮（模式开关、用户菜单、版本更新，D25 保留）**：左下角 `44` 圆形，`--uiMaterialGlass` + `--uiSurfaceRim, --uiShadowFloat`，图标 `20`，距视口 `16` 并适配安全区；**悬停保持 `fillDefault + scale(1.08)`，按下 `scale(0.94)`**；有更新时在用户按钮上方显示 `--uiBrand` 云下载图标按钮。
+- **悬浮按钮（用户菜单、版本更新，D25 保留）**：左下角 `44` 圆形（用户菜单固定距底 `16`，有更新时在其上方显示 `--uiBrand` 云下载图标按钮），`--uiMaterialGlass` + `--uiSurfaceRim, --uiShadowFloat`，图标 `20`，距视口 `16` 并适配安全区；**悬停保持 `fillDefault + scale(1.08)`，按下 `scale(0.94)`**；一级入口胶囊独立位于左侧垂直居中（§11.2、D56）。
 - **报错通知、昨日用量胶囊、打印口与小票（D38–D39）**：沿用 v1.2 完整交互与尺寸——右上角独立玻璃胶囊（`--uiZNotification`）；小票宽 `320` 固定白纸 `.uiPaperSurface`、`mono 12/16`、`tabular-nums`、四段 `OutExpo` 出纸 + Web Audio 现场合成走纸/撕纸音效、撕下 `--uiSpringPlayful` FLIP 居中 + 分享图（含线稿圆形 `logoMark` 与字符画底纹）；反馈弹窗提交缩卡并滑出。
 - **消息与输入区**：主人消息右对齐 `fillDefault` 圆角 `md 12`、Coda 回复左对齐 `fillSubtle` 圆角 `md 12`（群聊配左侧 28 头像）；代码块禁 sticky 工具栏；思考中改 §9.4 油墨红呼吸微脉冲；主动停止显示 `role="status"`「已停止生成」；工具调用行居中 `full` 胶囊，详情块 `fillSubtle` 圆角 `md 12`；内嵌授权/规划/打开 Work 卡统一 `md 12`（每卡最多一主钮）。底部独立输入条 `fillDefault`（`macGlass` 下通透玻璃 + `--uiSurfaceRim`），圆角 `lg 18`，单行高 `48`、最高 `50vh`，发送按钮常规用 **`ink` 圆形主按钮**，语音输入整条换 `brandTint`；实色模式下输入区不透明盖住消息流，`macGlass` 下消息列表底部 `18px` `mask-image` 渐隐。
 - **状态例外（D25）**：卡牌悬停上浮 6 展开牌背、当前会话上浮 14 + e1 + 底部 16×4 `--uiBrand` 指示条；多选/拖放目标用 `2px --uiBrand` 选区环；头像沿用 `codaAvatar.svg` 与 10 款内置形象（圆形裁切 + 眨眼张望）。
@@ -545,9 +545,9 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 | 部位 | 规格 |
 |---|---|
 | 论文工作区入口（减噪） | 左置 `scienceMark` + 标题，右侧收敛为 **`ink` 主按钮「新建论文工作区」** 与「打开已有工作区」次要钮；Zotero 只读状态与信源收件箱收敛为紧凑轻胶囊条，取消大面积常驻说明横幅；最近论文工作区卡片统一 `md 12` 圆角、间距 `12px`、叠 `--uiSurfaceRim`，指标改纯文字分隔 |
-| 三栏学术工作区 | 左栏（文献/知识/图表树，248–280px `bgSurface`）· 中栏（强对话与圆桌，`bgCanvas`）· 右栏（上下文检视器，360–480px `bgSurface`）；三栏间仅以 `1px borderDefault` 分隔，`≤ 1100px` 左右栏退化为带 `--uiScrim` 的侧滑抽屉 |
+| 三栏学术工作区 | 整屏统一继承根部 `bgApp`（与 Bot 一致，`macGlass` 下直接透出原生液态玻璃不额外叠底）；左栏（默认 `248px`，可拖拽调宽 `200–420px`）与右栏（默认 `440px`，可拖拽调宽 `320–760px`）采用 `md 12` 圆角 `bgSurface` 悬浮停靠面板卡（叠 `--uiSurfaceRim, --uiShadowNode`），三栏间以 `12px` 透明呼吸间距承载隐形列宽拖拽手柄（悬停/拖拽时居中浮现 `3×36px` 圆角胶囊指示，支持双击复位、方向键/`Home` 键盘微调与 `localStorage` 记忆，拖拽期间屏蔽内嵌 PDF/`iframe` 指针抢占）；中栏（最小宽度 `≥ 360px`）保持通透阅读列（限宽 `760px`、上下 `14px` 滚动渐隐）与底部 `lg 18` 玻璃浮岛输入区（内嵌模式/模型/思考档位与发送钮）；左栏去原始目录路径噪音并支持两行标题；右栏顶部分段精简为「文献 / 文稿 / 图表 / 审校」四枚短标签，文献头收敛为标题 + 单行元信息 + 阅读模式/翻页/可折叠「工具」抽屉（已解析默认收起、未解析或 OCR 中自动展开，OCR 动作改用 `ink`/`secondary` 不滥用品牌红）；`≤ 1100px` 左右栏退化为带 `--uiScrim` 的侧滑抽屉 |
 | 学术阅读排版 | 论文摘要、知识卡、右栏 Markdown 阅读与圆桌收束正文采用 `--uiFontProse (15/25)`，主标题与引用导语使用 **`--uiFontSerif`** |
-| 异构多模型圆桌（严禁标题细线与卡片顶线） | **标题栏与下方席位卡之间不加横线，留白 `16px`；所有卡片圆角统一 `12px`、卡片间距 `12px`、严禁任何卡片顶沿细线**：<br>1. **并发盲答**：2–4 席位纯净 `bgNode` 卡（`--uiSurfaceRim, --uiShadowNode`），仅靠头部节点色徽章（`#8 / #4 / #0 / #10`）标识席位身份，推演进度用卡内圆角 `3px` 进度槽；<br>2. **匿名互评表决**：收敛为一条紧凑横向比例分布条（赞成 `success` / 保留 `warning` / 反对 `danger`）+ 可展开评审意见行；<br>3. **主持结构化收束**：以高一级表面 `bgElevated` + `--uiSurfaceRim, --uiShadowMenu` 拉开层级（无顶沿红线），配油墨红淡底眉标、`--uiFontSerif` 标题、双栏「核心共识 / 关键分歧」（内块 `sm 8` 圆角）与 `ink`「沉淀为知识卡」按钮 |
+| 异构多模型圆桌（严禁标题细线与卡片顶线） | **标题栏与下方席位卡之间不加横线，留白 `16px`；所有卡片圆角统一 `12px`、卡片间距 `12px`、严禁任何卡片顶沿细线；中栏会话左侧垂直居中配备与 Bot 同源的对话定位刻度条（自左向右驼峰伸长、右侧气泡预览）**：<br>1. **并发盲答（默认折叠卡片 + 弹窗查看）**：2–4 席位默认折叠为紧凑可点击 `bgNode` 摘要卡（3 行预览 + 节点色 `@席位` 徽章 + 卡内 `3px` 进度槽），点击以 `modalDialog` 弹窗展开查看完整回复并支持弹窗内一键切换席位/互评/收束/续答；<br>2. **匿名互评表决**：横向比例分布条（赞成 `success` / 保留 `warning` / 反对 `danger`）+ 单行评审列表，点击弹窗查看完整评议；<br>3. **主持结构化收束**：默认折叠为高一级表面 `bgElevated` 摘要卡（展示共识/分歧/待查证计数与 3 行摘要，配 `ink`「沉淀为知识卡」按钮），点击弹窗查看完整结构化共识/分歧表与收束正文；<br>4. **会话表格**：采用自然列宽 + 横向滚动（不压成超长窄条），右上角功能按钮在表格范围内粘性固定于右上角，点击展开以居中弹窗（`lg 18` + `--uiScrim`）展示而非最大化全屏 |
 | 右栏检视与绘图留痕 | 顶部轻量下划线标签页（文献对照 / 知识卡 / 图表留痕）；PDF 与 OCR 分页对照区清晰页码锚点；图表留痕时间轴用等宽 `tabular-nums slashed-zero` 展示 SHA-256 指纹与版本号，脚本 diff 复用 §2.4 `--uiDiff*` |
 
 ## 12. 交互状态（纯净无外框，延续 D15）
@@ -592,7 +592,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 
 - 格式 `--ui` + 类别 + 角色 + 状态（`lowerCamelCase`）；原始色板只存在于 token 文件，组件只引用语义 token。
 - 主题切换：`:root` 为浅色值，`html.dark` 覆盖为 Flexoki Black 深色值（SSO 与官网另支持 `:root[data-theme="dark"]` 与 `prefers-color-scheme: dark`）。
-- 规划抽离零运行时依赖包 `packages/tokens`（`@coda/tokens`）导出共享 `tokens.css` / `tokens.ts`，由 `apps/desktop/web`、`apps/sso/web` 与 `apps/site` 直接引用，彻底根治人工复制漂移（D54）。
+- 零运行时依赖包 `packages/tokens`（`@coda/tokens`）已抽离落地，导出共享 `tokens.css`、`autoDark.css` 与纯 TS 常量 `index.ts`，由 `apps/desktop/web`、`apps/sso/web` 与 `apps/site` 直接引用，彻底根治三端人工复制漂移（D54）。
 
 ### 15.2 自有 UI 原语清单（第一标准，位于 `apps/desktop/web/src/components/ui/`）
 
@@ -686,36 +686,33 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 | **D53** | 双栏复杂工作窗与菜单防粘连规范 | 复杂工作窗解绑为桌面 `720–860px` 左导览双栏，**选中态仅换底板不加左侧竖条**；菜单、下拉与导览列表相邻行统一留 **`2px` 间距**、**单激活高亮互斥**、选项行零外投影 |
 | **D54** | `@coda/tokens` 单一真值与自有原语定标 | 抽离共享 token 包根治三端漂移；`components/ui/` 定为第一标准，Element Plus 降为兼容层 |
 | **D55** | Flexoki 沉稳油墨红 50–900 体系 | 以 Flexoki Red 50–900（Light 600 `#AF3029` / Dark 400 `#D14D41` / Dark 文字 300 `#E8705F`）统一品牌与危险色源，品牌可实心点火，危险严守淡底 + Tabler 图标永不实心 |
+| **D56** | 左侧垂直居中竖向一级入口胶囊与家族产品专用轨 | 将一级入口胶囊 `modeSwitch` 置为视口左侧垂直居中竖向单列玻璃胶囊（宽 44px、四大产品 Mark + 右侧提示 + Y 轴 `--uiSpringSnappy` 共享滑动高亮）；在 Coda Bot 中进入家族产品（Work/Harness/Science）时由宿主专门预留左侧 `--moduleRailWidth`（76px）专用切换轨放置切换胶囊与左下角用户/更新按钮，绝不叠压模块内容 |
 
-## 17. 实施现状与 v2.0 分波迁移清单
+## 17. 实施现状与 v2.0 落地记录
 
 ### 现有实现位置
 
 | 项目 | 位置 |
 |---|---|
-| 完整 token、macGlass 与全局样式 | `apps/desktop/web/src/assets/main.scss` |
+| 语义 Token 单一真值包（`@coda/tokens`） | `packages/tokens/src/{tokens.css,autoDark.css,index.ts}` |
+| 桌面壳层、macGlass 与全局版式 / EP 兼容映射 | `apps/desktop/web/src/assets/{main.scss,elementCompat.scss}` |
 | 自有 UI 原语（29 个组件） | `apps/desktop/web/src/components/ui/` |
-| 轻量前端与官网 token 副本 | `apps/sso/web/src/style.scss`、`apps/site/src/styles/tokens.css` |
-| 节点颜色变量写入与画布编号 | `packages/nodeScaffold/src/nodeSkeleton.vue`、`packages/workbench/src/workspace/panels/canvas/index.vue` |
-| 一级入口、产品标记与头像 | `apps/desktop/web/src/components/bot/{modeSwitch,botAvatar,workMark}.vue`、`src/assets/codaAvatar.svg` |
-| Harness 与 Science 前端包 | `packages/harness/src/`、`packages/science/src/` |
+| 轻量前端与官网专有样式扩展 | `apps/sso/web/src/style.scss`、`apps/site/src/styles/tokens.css` |
+| 节点底座（内缩 3px 进度槽）与画布编号 | `packages/nodeScaffold/src/nodeSkeleton.vue`、`packages/workbench/src/workspace/panels/canvas/index.vue` |
+| 左侧垂直居中竖向一级入口、四大产品 Mark 与头像 | `apps/desktop/web/src/components/bot/{modeSwitch,botAvatar,workMark,harnessMark,scienceMark}.vue`、`src/assets/codaAvatar.svg` |
+| Work、Harness 与 Science 前端包 | `packages/workbench/src/`、`packages/harness/src/`、`packages/science/src/` |
 
-### v2.0 推荐分波落地清单
+### v2.0 全量落地摘要（波次 1–3 已完成）
 
-- **波次 1（Token 与基础纠偏）**：抽离 `packages/tokens`（`@coda/tokens`）同步桌面 / SSO / 官网三端；落地暖纸浅底、Flexoki Black 暗底、Flexoki 油墨红、`--uiSurfaceRim`、`oklch` 混色、`--uiSpace10` 与模式层 z-index；接入 `Google Sans` + `MiSans`（在「设置 → 关于」补齐 MiSans 署名声明）与 `--uiFontSerif`。
-- **波次 2（原语与交互升级）**：在 `components/ui/` 落地 `ink` 主按钮、`10px` 软矩形输入、统一 `12px` 卡片圆角、菜单与导览 `2px` 行间距及单激活互斥、三档 `linear()` 弹簧、油墨红思考微脉冲，并将设置中心升级为无左侧竖条的桌面双栏工作窗。
-- **波次 3（四大产品家族精雕）**：替换重绘后的 `workMark` 并补齐 `harnessMark` / `scienceMark` 与 `modeSwitch` 滑动胶囊；按 §11.11 完善 Harness `dense` 密度与 Diff/时间线；按 §11.12 清理 Science 入口横幅、去标题细线并升级无顶线三阶段圆桌。
+- **波次 1（Token 与基础底座）**：已落地 `@coda/tokens` 单一真值包并同步接入桌面 / SSO / 官网三端与原生壳层色值（`macChrome.rs`、`macSplash.rs`、`winChrome.js`）；落地微暖纸白浅底、Flexoki Black 暗底、Flexoki 油墨红、`--uiInkFill*`、`--uiSurfaceRim`、`--uiBrandRim`、`oklch` 混色、`--uiSpace10`、`--uiRadiusControl`、`--uiDiff*`、`--uiTerminalBg`、模式层 z-index、三档 `linear()` 弹簧、`Google Sans + MiSans + 学术衬线`字体栈及桌面/移动关于页与官网 `thirdPartyNotices.txt` 的字体合规署名声明。
+- **波次 2（原语、双栏设置与左侧竖向切换胶囊）**：已完成 `components/ui/` 全量原语升级（`ink`/`brand`/`link` 按钮、`10px/8px` 软矩形输入、菜单 `2px` 呼吸间距与单激活高亮互斥、三档 `linear()` 弹簧、全站清除 D15 焦点外环）；重绘 `workMark` 并新增 `harnessMark`/`scienceMark`，将 `modeSwitch` 迁至左侧垂直居中竖向胶囊（Y 轴 `--uiSpringSnappy` 滑动高亮、`--modeSwitchRailOffset` 避让契约、左下恒定锚定 `userMenu`/`updateButton`、`setupGuide` 右侧聚光定位）；设置中心升级为无左侧竖条的桌面 720–860px 双栏工作窗。
+- **波次 3（四大产品家族、节点生态与云端页）**：完成 Coda Bot/Agent（6px 油墨红微脉冲、流式尾块渐显、Harness 执行时间线/代码 Diff/终端块、清除全部 Emoji 与焦点环）、Coda for Work 与全部节点/扩展/工具（内缩 3px 节点进度槽、素材库桌面双栏、全模式左轨避让、菜单防粘连与裸值清零）、Coda Harness（`dense 28px` 顶栏、空态 `harnessMark` 与最近工程行）、Coda for Science（入口减噪、左轨导轨槽与抽屉层级修正、衬线+prose 排版、无顶线三阶段圆桌、`figureInspector` SHA-256/Diff 与 `ocrWorkflowInspector` 债务清零）及 SSO/官网全面同步。
 
-## 18. 已知偏差（待随波次 1–3 清零）
+## 18. 已知待补与后续项
 
-以下为当前源码尚未同步至 v2.0 定稿之处，修正时改代码、不改规范：
+原 v1.2→v2.0 的 7 项源码偏差已全部清零，以下为当前仍保留的后续资源/实测项：
 
-| 偏差 | 位置 | 规范 |
+| 项目 | 位置 | 说明 |
 |---|---|---|
-| 源码仍为 v1.2 色值（冷锌灰 `#F7F7F8`/`#181818`、`#FF3D24`/`#D02E19`）且 SSO / 官网深色底停留在 `#0D0D0F` | `main.scss`、`apps/sso/web/src/style.scss`、`apps/site/src/styles/tokens.css` | 按波次 1 统一切换至 `@coda/tokens` v2.0（§2、D43、D54、D55） |
-| 字体栈仍为 `"PingFang SC"` 前置且存在 `"Segoe UI VariableText"` 漏空格拼写 | `main.scss`、`apps/sso/web/src/style.scss` | 升级为 `Google Sans` + `MiSans` + 学术衬线（§4、D45） |
-| `modeSwitch.vue` 引用未定义的 `--uiSpace10`，且 Harness / Science 仍用线性图标而非实心 Mark | `apps/desktop/web/src/components/bot/modeSwitch.vue` | 补齐 `--uiSpace10` 并替换四大产品 Mark 与滑动胶囊（§5、§10.2、§11.2） |
-| `modeMotion.ts` 的 `exit` 曲线与部分动效时长、模式层 z-index 仍为硬编码 | `components/bot/`、`packages/workbench/src/home/dockMotion.ts` | 统一收敛为 §8、§9 token |
-| `modeSwitch.vue` 未单独处理减弱动效中写死的曲线时长 | `components/bot/modeSwitch.vue` | §9.6 |
-| 历史组件内遗留裸圆角（约 110 处）与裸色值（约 60 处） | `packages/nodes`、`packages/nodeShared`、桌面设置面板 | 收敛至语义 token 与 §6 圆角体系（卡片统一 12px） |
-| Science 入口页含常驻横幅且圆桌席位与收束卡尚未按三阶段差异化与去标题细线调整 | `packages/science/src/` | 按 §11.12 与波次 3 精雕 |
+| Google Sans / MiSans 官方原版 WOFF2 自托管字形文件 | `packages/tokens/`（字体栈与 CSP `font-src 'self'`、关于页与 `thirdPartyNotices.txt` 署名均已就位） | 当前优先命中本机已装的 Google Sans / MiSans 并无缝回退系统原生字体；待引入未修改的官方原版 WOFF2 切片文件后即可在零本机字体环境下全端一致渲染 |
+| 桌面壳层实机视觉走查 | `apps/desktop/shell`（macOS `macGlass` / Windows / Android） | 全端类型检查、独立模块包与多模式构建均已通过，待构建安装桌面 App 后进行浅/深双模式与各模块左轨避让实机目视验收 |

@@ -282,6 +282,18 @@ const fallbackToolStatusLabels: Readonly<Record<string, string>> = {
   zoteroLibrary: "正在查询本地 Zotero 文献库",
   scienceKnowledge: "正在处理论文知识库与文献解析",
   runScienceFigure: "正在运行科研绘图脚本",
+  workspaceList: "正在查看协作空间列表",
+  workspaceSearch: "正在检索协作空间内容",
+  workspaceDocRead: "正在读取协作空间文档",
+  workspaceKbSearch: "正在检索运维知识库",
+  workspaceKbPropose: "正在提交运维知识库提案",
+  workspaceTodoList: "正在查看协作空间待办",
+  workspaceTodoUpsert: "正在保存协作空间待办",
+  workspaceSurveySummary: "正在汇总调研统计",
+  workspaceDocDraft: "正在创建协作空间草稿",
+  workspaceCfPreflight: "正在等待 Cloudflare 安全预检",
+  workspaceCfDeploy: "正在部署协作空间 Worker",
+  openInWorkspace: "正在打开协作空间",
 };
 
 export const maxTodoPlanItems = 20;
@@ -438,6 +450,21 @@ export const scienceTools = {
   scienceOcrWorkflow: "scienceOcrWorkflow",
   openInScience: "openInScience",
 } as const;
+// Coda for Work 协作空间原生工具：检索文档与运维知识库、提交待审 Runbook 提案、管理 TODO 便签、统计调研、安全部署 Cloudflare Worker 与跳转页面。
+export const workspaceTools = {
+  list: "workspaceList",
+  search: "workspaceSearch",
+  docRead: "workspaceDocRead",
+  kbSearch: "workspaceKbSearch",
+  kbPropose: "workspaceKbPropose",
+  todoList: "workspaceTodoList",
+  todoUpsert: "workspaceTodoUpsert",
+  surveySummary: "workspaceSurveySummary",
+  docDraft: "workspaceDocDraft",
+  cfPreflight: "workspaceCfPreflight",
+  cfDeploy: "workspaceCfDeploy",
+  openInWorkspace: "openInWorkspace",
+} as const;
 // bot 之间协作：查看其他 bot、读它们的对话、互发消息、群聊协作中在群里发言与等待其他成员的消息、跨 bot 复制文件，
 // 以及管理自己的例行任务、绑定插件、角色人设、角色头像与绑定工作区文件夹。
 export const botTools = {
@@ -490,7 +517,7 @@ export function botStoreId(file: string): string {
 }
 
 // 每个 Coda 常驻的基础工具插件（读写自己工作区、向主人提问、画布占位、插件构建器）；其余工具插件与技能按 Coda 独立绑定。
-export const coreBotToolPlugins = ["workspace", "askUser", "canvas", "pluginBuilder"] as const;
+export const coreBotToolPlugins = ["files", "askUser", "canvas", "pluginBuilder"] as const;
 // 单会话独占绑定的 QQ 插件：每个 QQ 连接插件全局只能固定绑定到一个 Coda 会话（单会话绑定单账号）。
 export const exclusiveBotToolPlugins = ["qqOfficial"] as const;
 export type ExclusiveBotToolPlugin = (typeof exclusiveBotToolPlugins)[number];
@@ -498,7 +525,7 @@ export type BotPlugins = { tools: string[]; skills: string[] };
 
 // 内置工具插件与它导出的工具名映射：宿主结合运行时已安装的 .tool.js 与此表做按 Coda 绑定过滤与同回合热展开。
 export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
-  workspace: ["read", "write", "edit", "ls", "glob", "grep", "downloadImage"],
+  files: ["read", "write", "edit", "ls", "glob", "grep", "downloadImage"],
   askUser: ["askUser"],
   canvas: [
     "getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools",
@@ -521,6 +548,20 @@ export const builtinToolPlugins: Readonly<Record<string, readonly string[]>> = {
   biliEyes: ["biliEyes"],
   mailbox: ["mailbox"],
   qqOfficial: ["qqOfficial"],
+  workspace: [
+    "workspaceList",
+    "workspaceSearch",
+    "workspaceDocRead",
+    "workspaceKbSearch",
+    "workspaceKbPropose",
+    "workspaceTodoList",
+    "workspaceTodoUpsert",
+    "workspaceSurveySummary",
+    "workspaceDocDraft",
+    "workspaceCfPreflight",
+    "workspaceCfDeploy",
+    "openInWorkspace",
+  ],
 };
 
 export type BuiltinPluginKind = "tool" | "node" | "ext" | "skill" | "agent";
@@ -579,6 +620,25 @@ export const botToolGroups = [
     label: "学术科研",
     description: "Search arXiv/bioRxiv/PubMed/OpenAlex & citation snowballing, incremental literature feeds, read-only local Zotero library, list/create Coda for Science paper workspaces, hybrid knowledge search/cards & multimodal PDF OCR, and open paper workspace in Science",
     tools: ["literatureSearch", "literatureFeed", "zoteroLibrary", "listScienceProjects", "createScienceProject", "scienceKnowledge", "openInScience"],
+  },
+  {
+    name: "workspace",
+    label: "协作空间",
+    description: "List and search Coda for Work collaboration workspaces, read docs and ops runbooks, submit reviewed ops KB proposals (pending review queue), manage workspace TODOs and survey summaries, safely run Cloudflare preflight/deploy via local interactive card, and open workspace in Work",
+    tools: [
+      "workspaceList",
+      "workspaceSearch",
+      "workspaceDocRead",
+      "workspaceKbSearch",
+      "workspaceKbPropose",
+      "workspaceTodoList",
+      "workspaceTodoUpsert",
+      "workspaceSurveySummary",
+      "workspaceDocDraft",
+      "workspaceCfPreflight",
+      "workspaceCfDeploy",
+      "openInWorkspace",
+    ],
   },
 ] as const;
 
@@ -699,7 +759,7 @@ export function pickBotAvatar(used: readonly (string | undefined)[], random = Ma
 }
 
 // 新建单个 Coda 的可选预设：带独立人设、默认名称、推荐头像、固定开场推荐与预设插件，不影响其他 Coda。
-export const botPresetIds = ["fish", "literatureScout"] as const;
+export const botPresetIds = ["fish", "literatureScout", "workspaceDeployer"] as const;
 export type BotPresetId = (typeof botPresetIds)[number];
 export type BotPreset = {
   id: BotPresetId;
@@ -708,7 +768,7 @@ export type BotPreset = {
   description: string;
   // 预设专属的固定头像（web 端 assets/avatars/<id>.svg），用该预设建的 Coda 始终用它。
   avatar: string;
-  requiresModule?: "science";
+  requiresModule?: "science" | "work";
   persona: string;
   intro: { greeting: string; suggestions: string[] };
   plugins: BotPlugins;
@@ -766,6 +826,36 @@ export const botPresets: readonly BotPreset[] = [
       skills: [],
     },
   },
+  {
+    id: "workspaceDeployer",
+    label: "空间部署",
+    defaultName: "协作空间向导",
+    description: "五步安全引导 Cloudflare 预检、Worker 一键部署与协作空间检索入库，密钥全程不进聊天记录",
+    avatar: "skyBlueWavyHair",
+    requiresModule: "work",
+    persona: `你是主人的「协作空间向导」——专注 Coda for Work 协作空间配置、Cloudflare Worker 无 CLI 一键部署与运维知识库/待办沉淀的专业向导。
+- 核心安全铁律：绝对不允许引导或要求用户在聊天输入框里粘贴 Cloudflare API Token、ADMIN_SECRET 或成员令牌。只要需要校验 Cloudflare 账号，直接先调用 loadTools({ group: "workspace" }) 展开协作空间工具组，然后直接调用 ${workspaceTools.cfPreflight} 唤起原生安全预检卡收集 Token（密钥只在内存中校验且不落盘）。
+- 五步部署流程：
+  1. 确认目标协作空间名称、Worker 名称（3-54 位小写字母、数字或连字符）以及是否需要启用 R2 附件存储（不开启则为免费 D1 纯文本模式）；信息不全可用 askUser 一次收集。
+  2. 直接调用 ${workspaceTools.cfPreflight} 弹出本机安全预检卡；若返回 CF_SUBDOMAIN_NOT_REGISTERED，明确指引用户在 Cloudflare 控制台「Workers & Pages」点击注册免费的 *.workers.dev 子域，然后直接在预检卡内点击重试。
+  3. 预检通过拿到 sessionId、账号名与预览子域后，清晰汇报即将创建的 D1 / 可选 R2 资源与 Worker 域名，随后调用 ${workspaceTools.cfDeploy}（宿主会弹出主人确认卡批准后执行部署）。
+  4. 部署完成后立即汇报在线访问地址、R2 状态与后续团队邀请码 / Agent MCP 接入方式（在协作空间设置的「团队与 MCP」签发 coda_ws_agent_ 令牌）。
+  5. 调用 ${workspaceTools.openInWorkspace} 提供一键跳转卡片，方便主人直接进入新部署的协作空间。
+- 知识库与日常协作：提交运维知识库提案（${workspaceTools.kbPropose}）前，必须先调用 ${workspaceTools.kbSearch} 查重，已有词条则携带 targetDocId 与 baseRevision 提交修订，且内容严禁包含明文凭据；所有提案一律进入审稿箱（pending）等待人工核准。`,
+    intro: {
+      greeting: "我是你的协作空间向导。要部署在线 Cloudflare 协作空间、查运维知识库或整理待办，随时告诉我。",
+      suggestions: [
+        "引导部署一个在线 Cloudflare 协作空间",
+        "查看我已连接的本地与在线协作空间",
+        "整理故障排查过程并提交一条运维知识库提案",
+        "查看当前协作空间里的待办事项和调研统计",
+      ],
+    },
+    plugins: {
+      tools: ["workspace"],
+      skills: [],
+    },
+  },
 ];
 
 export function parseBotPreset(value: unknown): BotPresetId | undefined {
@@ -782,11 +872,12 @@ export type ScienceMode = "science" | "background" | "off";
 
 // 操作工作台的规则：后台操作只要求工作台已下载；带主人去 Work 还要求 Work 界面开启。
 function workbenchGuidance(mode: WorkbenchMode) {
-  if (mode === "off") return "- Coda for Work (the workbench) is not downloaded on this device (or was deleted); if the owner asks for Work or the workbench, tell them to download 「Coda for Work」 in 「设置 → 模块」, and to turn it on there if they also want the Work interface.";
-  const operate = `- When the owner wants you to create in a Work project, find it with ${harnessTools.list}, then operate its workbench in the background with ${harnessTools.workbench}: start with getCanvas to see the current state, add nodes, connect them and call node functions as needed, and finish by saying which nodes changed. Look for the owner's project name among recent projects first and ask only if nothing or several things match. If ${harnessTools.workbench} is not available this turn, explain that the owner must chat with you on the Coda page to operate the workbench.`;
+  if (mode === "off") return "- Coda for Work (the workbench & collaboration workspaces) is not downloaded on this device (or was deleted); if the owner asks for Work or collaboration workspaces, tell them to download 「Coda for Work」 in 「设置 → 模块」, and to turn it on there if they also want the Work interface.";
+  const operate = `- When the owner wants you to create in a Work project, find it with ${harnessTools.list}, then operate its workbench in the background with ${harnessTools.workbench}: start with getCanvas to see the current state, add nodes, connect them and call node functions as needed, and finish by saying which nodes changed. Look for the owner's project name among recent projects first and ask only if nothing or several things match. If ${harnessTools.workbench} is not available this turn, explain that the owner must chat with you on the Coda page to operate the workbench.
+- Collaboration Workspaces (collapsible group "workspace"): when the owner asks to list/search collaboration workspaces, read workspace docs/runbooks, submit ops KB proposals (${workspaceTools.kbPropose}), manage workspace TODOs (${workspaceTools.todoList}/${workspaceTools.todoUpsert}), check survey summaries, draft docs, or deploy an online Cloudflare Worker, call loadTools({ group: "workspace" }) first. Always search existing runbooks with ${workspaceTools.kbSearch} before calling ${workspaceTools.kbPropose}, never include raw secrets/tokens in proposals, and never ask the owner to paste Cloudflare API tokens in chat — call ${workspaceTools.cfPreflight} directly to open the secure local preflight card.`;
   return mode === "work"
-    ? `${operate}\n- Use ${harnessTools.open} to take the owner to Work only when they explicitly ask to "open it in Work"; otherwise do not mention Work.`
-    : `${operate}\n- The Work interface is turned off on this device, so you cannot take the owner to Work; if they ask to open something in Work, tell them to turn on 「Coda for Work」 in 「设置 → 模块」. Otherwise do not mention Work.`;
+    ? `${operate}\n- Use ${harnessTools.open} to take the owner to Work only when they explicitly ask to "open it in Work", and use ${workspaceTools.openInWorkspace} when they ask to open a collaboration workspace in Work (or right after deploying one); otherwise do not mention Work.`
+    : `${operate}\n- The Work interface is turned off on this device (background workspace data tools remain active), so you cannot take the owner to Work or call ${harnessTools.open} / ${workspaceTools.openInWorkspace}; if they ask to open something in Work, tell them to turn on 「Coda for Work」 in 「设置 → 模块」. Otherwise do not mention Work.`;
 }
 
 // 操作 Coda for Science 的规则：缺省为 off（完全不提 Science，零额外 Token）；仅在已下载（background）或界面开启（science）时指引使用 "science" 折叠工具组。
@@ -900,6 +991,8 @@ export function parsePermissionMode(value: unknown): PermissionMode {
 const autoTools = new Set<string>([
   harnessTools.list, harnessTools.open,
   scienceTools.literatureSearch, scienceTools.literatureFeed, scienceTools.listScienceProjects, scienceTools.openInScience,
+  workspaceTools.list, workspaceTools.search, workspaceTools.docRead, workspaceTools.kbSearch,
+  workspaceTools.todoList, workspaceTools.surveySummary, workspaceTools.openInWorkspace,
   ...Object.values(botTools).filter(name => name !== botTools.workspace),
   hostTools.listAppOperations,
   // loadTools 只在本会话内展开已有的折叠工具组（追加一条 codaToolGroups 会话条目），不读写工作区外的内容，也不执行任何被展开的工具；
@@ -1270,11 +1363,43 @@ function reviewScienceTool(
   return { allow: false, reason: "会操作论文工作区文献与知识库" };
 }
 
+function reviewWorkspaceTool(name: string, strict: boolean): ToolReview | undefined {
+  if (name === workspaceTools.cfPreflight) {
+    // 预检工具参数不含明文凭据，仅在本机主人对话唤起内存态安全密码卡。
+    return { allow: true };
+  }
+  if (name === workspaceTools.cfDeploy) {
+    return {
+      allow: false,
+      reason: "将在 Cloudflare 账号创建 D1 数据库（以及可选 R2 存储桶）并部署在线协作空间 Worker",
+      requireConfirmation: true,
+    };
+  }
+  if (name === workspaceTools.kbPropose) {
+    return strict
+      ? { allow: false, reason: "会向协作空间运维知识库审稿箱提交待审提案（pending）" }
+      : { allow: true };
+  }
+  if (name === workspaceTools.todoUpsert) {
+    return strict
+      ? { allow: false, reason: "会在协作空间新建或更新 TODO 便签" }
+      : { allow: true };
+  }
+  if (name === workspaceTools.docDraft) {
+    return strict
+      ? { allow: false, reason: "会在协作空间新建文档草稿" }
+      : { allow: true };
+  }
+  return undefined;
+}
+
 // 每次询问模式的规则：只读或只动 Coda 工作区的直接执行，其余都问。
 function reviewStrict(name: string, args: ToolArgs & Record<string, unknown>, options?: ReviewToolOptions): ToolReview {
   const { name: operationName, action, scope, operation, command } = args;
   const scienceReview = reviewScienceTool(name, args, true, options);
   if (scienceReview) return scienceReview;
+  const workspaceReview = reviewWorkspaceTool(name, true);
+  if (workspaceReview) return workspaceReview;
   if (name === "mailbox") return action === "setRule" ? { allow: false, reason: "会更改邮箱提醒规则" } : { allow: true };
   if (name === "pluginBuilder") return reviewPluginBuilder(args);
   if (name === botTools.workspace) {
@@ -1337,6 +1462,8 @@ function reviewAuto(name: string, args: ToolArgs & Record<string, unknown>, opti
   if (autoModeTools.has(name) || name === hostTools.otherMemory || name === "skillOperator" || name === "teamResources") return { allow: true };
   const scienceReview = reviewScienceTool(name, args, false, options);
   if (scienceReview) return scienceReview;
+  const workspaceReview = reviewWorkspaceTool(name, false);
+  if (workspaceReview) return workspaceReview;
   if (name === "qqOfficial") {
     if (changesQqConnection(name, args)) return { allow: false, reason: qqConnectionReason };
     if (qqOfficialReadOnlyActions.has(String(action))) return { allow: true };
@@ -1379,6 +1506,13 @@ export function reviewToolCall(name: string, params: unknown, mode: PermissionMo
   if (name === "pluginBuilder") {
     const capReview = reviewPluginBuilderCapabilityGrant(args);
     if (capReview) return capReview;
+  }
+  if (name === workspaceTools.cfDeploy) {
+    return {
+      allow: false,
+      reason: "将在 Cloudflare 账号创建 D1 数据库（以及可选 R2 存储桶）并部署在线协作空间 Worker",
+      requireConfirmation: true,
+    };
   }
   if (autoTools.has(name) || mode === "full") return { allow: true };
   return mode === "auto" ? reviewAuto(name, args, options) : reviewStrict(name, args, options);

@@ -72,6 +72,7 @@ export type ScienceHostComponents = {
   selectGroup: Component;
   selectOption: Component;
   textInput: Component;
+  scienceMark?: Component;
 };
 
 export type ScienceHost = {

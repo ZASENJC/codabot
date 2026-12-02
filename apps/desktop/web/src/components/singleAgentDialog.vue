@@ -46,10 +46,10 @@
                   <icon-player-play :size="16" aria-hidden="true" />
                   <span>继续</span>
                 </actionButton>
-                <actionButton v-if="busy" class="sendButton" variant="primary" iconOnly size="medium" compactTouch aria-label="停止生成" title="停止生成" @click="stop">
+                <actionButton v-if="busy" class="sendButton" variant="brand" iconOnly size="medium" compactTouch aria-label="停止生成" title="停止生成" @click="stop">
                   <icon-player-stop-filled :size="14" aria-hidden="true" />
                 </actionButton>
-                <actionButton v-else class="sendButton" variant="primary" iconOnly size="medium" compactTouch :disabled="!draft.trim() || !selectedModel" aria-label="发送消息" title="发送消息" @click="send()">
+                <actionButton v-else class="sendButton" variant="ink" iconOnly size="medium" compactTouch :disabled="!draft.trim() || !selectedModel" aria-label="发送消息" title="发送消息" @click="send()">
                   <icon-arrow-up :size="16" aria-hidden="true" />
                 </actionButton>
               </div>
@@ -396,7 +396,9 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
               color: var(--uiTextSecondary);
               font-size: var(--uiFontLabel);
               cursor: pointer;
+              border-radius: var(--uiRadiusSm);
               &::-webkit-details-marker { display: none; }
+              &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
               .thinkingChevron { flex-shrink: 0; }
             }
             &[open] summary { margin-bottom: var(--uiSpace8); }
@@ -413,10 +415,10 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
 
         .formError { max-height: 80px; margin-bottom: var(--uiSpace8); overflow: auto; color: var(--uiDangerText); overflow-wrap: anywhere; }
         .messageComposer {
-          border-radius: var(--uiRadiusLg);
+          border-radius: var(--uiRadiusMd);
           background: var(--uiFillDefault);
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-          &:focus-within { background: var(--uiBgElevated); box-shadow: var(--uiShadowNode); }
+          &:focus-within { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
 
           .composerInput {
             min-height: 80px;

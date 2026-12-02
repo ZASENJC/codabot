@@ -9,6 +9,7 @@
         isDisabled: disabled,
         isFilterable: filterable,
         sizeSmall: size === 'small',
+        sizeLarge: size === 'large',
       }"
       @click="onTriggerClick">
       <span v-if="$slots.prefix" class="selectPrefix">
@@ -84,7 +85,8 @@
           :class="popperClass"
           role="listbox"
           :aria-label="ariaLabel || undefined"
-          :style="floatingStyle">
+          :style="floatingStyle"
+          @mouseleave="onPopperMouseLeave">
           <div class="selectList">
             <slot />
           </div>
@@ -122,7 +124,8 @@ export type SelectContext = {
   updateOption: (id: string, patch: Partial<Omit<SelectOptionRecord, "id">>) => void;
   unregisterOption: (id: string) => void;
   selectOption: (value: SelectValue, disabled: boolean) => void;
-  highlightOption: (id: string) => void;
+  highlightOption: (id: string | null) => void;
+  highlightFromPointer: (id: string | null, event?: MouseEvent | PointerEvent) => void;
 };
 
 export const selectContextKey: InjectionKey<SelectContext> = Symbol("selectBox");
@@ -146,7 +149,7 @@ const props = withDefaults(
     modelValue?: SelectValue | null;
     id?: string;
     placeholder?: string;
-    size?: "small" | "default";
+    size?: "small" | "medium" | "large" | "default";
     disabled?: boolean;
     loading?: boolean;
     filterable?: boolean;
@@ -160,6 +163,7 @@ const props = withDefaults(
     fitInputWidth?: boolean;
     popperClass?: string;
     ariaLabel?: string;
+    isInsidePopper?: (target: Node) => boolean;
   }>(),
   {
     modelValue: undefined,
@@ -179,6 +183,7 @@ const props = withDefaults(
     fitInputWidth: false,
     popperClass: undefined,
     ariaLabel: undefined,
+    isInsidePopper: undefined,
   },
 );
 
@@ -210,6 +215,10 @@ let releaseZIndex: (() => void) | undefined;
 let outsideBound = false;
 let unmounted = false;
 let openToken = 0;
+let highlightSource: "pointer" | "keyboard" | null = null;
+let lastKeyboardAt = 0;
+let lastPointerX = -1;
+let lastPointerY = -1;
 
 const hasExternalFilter = computed(() => typeof props.filterMethod === "function");
 
@@ -272,20 +281,24 @@ function syncHighlightOnOpen() {
   const enabled = getOrderedEnabledOptions();
   if (!enabled.length) {
     highlightedId.value = null;
+    highlightSource = null;
     return;
   }
   const selected = enabled.find(option => Object.is(option.value, props.modelValue));
   if (selected && (!props.defaultFirstOption || !query.value.trim())) {
     highlightedId.value = selected.id;
+    highlightSource = "keyboard";
     scrollOptionIntoView(selected);
     return;
   }
   if (props.defaultFirstOption) {
     highlightedId.value = enabled[0]!.id;
+    highlightSource = "keyboard";
     scrollOptionIntoView(enabled[0]);
     return;
   }
   highlightedId.value = null;
+  highlightSource = null;
 }
 
 function syncHighlightAfterFilter() {
@@ -293,10 +306,12 @@ function syncHighlightAfterFilter() {
   const enabled = getOrderedEnabledOptions();
   if (!enabled.length) {
     highlightedId.value = null;
+    highlightSource = null;
     return;
   }
   if (props.defaultFirstOption && query.value.trim()) {
     highlightedId.value = enabled[0]!.id;
+    highlightSource = "keyboard";
     scrollOptionIntoView(enabled[0]);
     return;
   }
@@ -304,6 +319,7 @@ function syncHighlightAfterFilter() {
     return;
   }
   highlightedId.value = props.defaultFirstOption ? enabled[0]!.id : null;
+  highlightSource = highlightedId.value ? "keyboard" : null;
 }
 
 function getAnchor(): HTMLElement | null {
@@ -375,6 +391,7 @@ function handleOutsidePointerDown(event: PointerEvent) {
   const target = event.target as Node | null;
   if (!target) return;
   if (popperRef.value?.contains(target)) return;
+  if (props.isInsidePopper?.(target)) return;
   if (rootRef.value?.contains(target)) return;
   closeInternal(false);
 }
@@ -383,6 +400,7 @@ function handleOutsideContextMenu(event: MouseEvent) {
   const target = event.target as Node | null;
   if (!target) return;
   if (popperRef.value?.contains(target)) return;
+  if (props.isInsidePopper?.(target)) return;
   if (rootRef.value?.contains(target)) return;
   closeInternal(false);
 }
@@ -416,6 +434,9 @@ function closeInternal(restoreFocus: boolean) {
   openToken += 1;
   isOpen.value = false;
   highlightedId.value = null;
+  highlightSource = null;
+  lastPointerX = -1;
+  lastPointerY = -1;
   cleanupOverlay();
   if (props.filterable) {
     query.value = "";
@@ -486,6 +507,7 @@ function moveHighlight(direction: "next" | "prev" | "first" | "last") {
   const enabled = getOrderedEnabledOptions();
   if (!enabled.length) {
     highlightedId.value = null;
+    highlightSource = null;
     return;
   }
   let nextIndex = 0;
@@ -501,6 +523,8 @@ function moveHighlight(direction: "next" | "prev" | "first" | "last") {
   }
   const target = enabled[nextIndex];
   if (!target) return;
+  lastKeyboardAt = Date.now();
+  highlightSource = "keyboard";
   highlightedId.value = target.id;
   scrollOptionIntoView(target);
 }
@@ -581,8 +605,36 @@ function unregisterOption(id: string) {
   if (highlightedId.value === id) highlightedId.value = null;
 }
 
-function highlightOption(id: string) {
+function highlightOption(id: string | null) {
   highlightedId.value = id;
+  highlightSource = id ? "keyboard" : null;
+}
+
+function highlightFromPointer(id: string | null, event?: MouseEvent | PointerEvent) {
+  if (event) {
+    if (event.type === "mouseenter" && Date.now() - lastKeyboardAt < 80) return;
+    if (event.type === "pointermove" && event.clientX === lastPointerX && event.clientY === lastPointerY) return;
+    lastPointerX = event.clientX;
+    lastPointerY = event.clientY;
+  }
+  if (id === null) {
+    if (highlightSource === "pointer") {
+      highlightedId.value = null;
+      highlightSource = null;
+    }
+    return;
+  }
+  highlightedId.value = id;
+  highlightSource = "pointer";
+}
+
+function onPopperMouseLeave(event: MouseEvent) {
+  const related = event.relatedTarget as Node | null;
+  if (related && props.isInsidePopper?.(related)) return;
+  if (highlightSource === "pointer") {
+    highlightedId.value = null;
+    highlightSource = null;
+  }
 }
 
 provide(selectContextKey, {
@@ -597,6 +649,7 @@ provide(selectContextKey, {
   unregisterOption,
   selectOption,
   highlightOption,
+  highlightFromPointer,
 });
 
 watch(
@@ -677,7 +730,7 @@ defineExpose({
   min-height: 32px;
   padding: 0 var(--uiSpace12);
   border: none;
-  border-radius: var(--uiRadiusFull);
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
@@ -692,8 +745,17 @@ defineExpose({
   &.sizeSmall {
     min-height: 28px;
     padding: 0 var(--uiSpace8);
+    border-radius: var(--uiRadiusSm);
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
+  }
+
+  &.sizeLarge {
+    min-height: 40px;
+    padding: 0 var(--uiSpace12);
+    border-radius: var(--uiRadiusControl);
+    font-size: var(--uiFontBody);
+    line-height: var(--uiLineBody);
   }
 
   &:hover:not(.isDisabled):not(.isOpen):not(.isFocused) {
@@ -704,7 +766,7 @@ defineExpose({
   &.isFocused:not(.isDisabled),
   &:focus-within:not(.isDisabled) {
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   }
 
   &.isDisabled {
@@ -837,8 +899,8 @@ defineExpose({
   padding: var(--uiSpace6);
   border: none;
   border-radius: var(--uiRadiusLg);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowMenu);
+  background: var(--uiGlassMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -847,6 +909,7 @@ defineExpose({
 .selectList {
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace2);
 }
 
 .selectEmpty {
@@ -865,21 +928,31 @@ defineExpose({
 }
 
 .selectPopperFade-leave-active {
-  transition:
-    opacity var(--uiDurationFast) var(--uiEaseExit),
-    transform var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
 }
 
-.selectPopperFade-enter-from,
+.selectPopperFade-enter-from {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
 .selectPopperFade-leave-to {
   opacity: 0;
-  transform: scale(0.96);
+}
+
+:global([data-density="dense"]) .selectTrigger:not(.sizeLarge) {
+  min-height: 28px;
+  border-radius: var(--uiRadiusSm);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
 }
 
 @media (max-width: 640px), (pointer: coarse) {
   .selectTrigger,
-  .selectTrigger.sizeSmall {
+  .selectTrigger.sizeSmall,
+  .selectTrigger.sizeLarge {
     min-height: 40px;
+    border-radius: var(--uiRadiusControl);
   }
 
   .selectInput {
@@ -900,6 +973,10 @@ defineExpose({
   .selectPopperFade-enter-active,
   .selectPopperFade-leave-active {
     transition: none;
+  }
+
+  .selectPopperFade-enter-from {
+    transform: none;
   }
 
   .selectSpinner {

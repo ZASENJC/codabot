@@ -4,8 +4,44 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[build-dependencies]
+coda-bundler = { path = "../codaBundler" }
+
 [dependencies]
-coda-core = { path = "../codaCore" }
+async-trait = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+coda-contracts = { path = "../codaContracts" }
+coda-core = { path = "../codaCore", features = ["credentials", "storage"] }
+crc32fast = "1"
 dunce = "1"
-serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
+flate2 = "1"
+icu_normalizer = "2"
+jsonschema = { version = "0.62", default-features = false }
+parking_lot = "0.12"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+ring = "0.17"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sha2 = "0.10"
+similar = "2.7"
+subtle = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+zeroize = { version = "1", features = ["serde"] }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+keyring = "4.2"
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+keyring-core = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }

@@ -82,10 +82,10 @@ impl Roots {
         Ok(result)
     }
     pub fn mode(&self, conf: &Value) -> Result<WorkspaceMode> {
-        let Some((_, true)) = self.plugin("workspace")? else {
+        let Some((_, true)) = self.plugin("files")? else {
             return Ok(WorkspaceMode::Unavailable);
         };
-        let cfg = conf.pointer("/toolConfigs/workspace");
+        let cfg = conf.pointer("/toolConfigs/files");
         if let Some(v) = cfg {
             ensure!(v.is_object(), "工作区配置无效");
         }
@@ -265,7 +265,7 @@ pub(crate) fn collectProtectedPaths(
                 paths.insert(v2Dir.join(format!("{name}.removed")));
                 paths.insert(v2Dir.join("packages").join(name));
             }
-            for name in ["workspace", "askUser", "canvas", "pluginBuilder"] {
+            for name in ["files", "workspace", "askUser", "canvas", "pluginBuilder"] {
                 paths.insert(dataRoot.join(folder).join(format!("{name}.disabled")));
                 paths.insert(v2Dir.join(format!("{name}.disabled")));
             }
@@ -316,6 +316,7 @@ pub(crate) fn collectProtectedPaths(
 fn staticNames(kind: BuiltinKind) -> BTreeSet<String> {
     let names: &[&str] = match kind {
         BuiltinKind::Tool => &[
+            "files",
             "workspace",
             "askUser",
             "canvas",

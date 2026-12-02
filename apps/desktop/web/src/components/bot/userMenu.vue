@@ -3,7 +3,6 @@
     v-if="hasDesktopUpdate"
     type="button"
     class="updateButton floatButton"
-    :class="{ noModeSwitch: !hasAvailableModules }"
     :aria-label="updateButtonTitle"
     :title="updateButtonTitle"
     aria-haspopup="dialog"
@@ -11,15 +10,15 @@
     @click="openUpdateDialog">
     <icon-cloud-download :size="20" aria-hidden="true" />
   </button>
-  <popoverPanel v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :teleported="false" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="userMenuPopper" panelLabel="用户菜单" @show="onMenuShow" @hide="flyout = []">
+  <popoverPanel v-model:visible="open" trigger="click" placement="top-start" :width="156" :offset="8" :popperStyle="{ padding: 'var(--uiSpace6)' }" popperClass="userMenuPopper" panelLabel="用户菜单" @show="onMenuShow" @hide="onMenuHide">
     <template #reference>
-      <button type="button" class="userButton floatButton" :class="{ noModeSwitch: !hasAvailableModules }" :aria-label="buttonLabel" :title="buttonLabel">
+      <button type="button" class="userButton floatButton" :aria-label="buttonLabel" :title="buttonLabel">
         <img v-if="showCustomAvatar" class="userAvatarImg" :src="avatarUrl!" alt="" @error="clearBrokenAccountAvatar(avatarUrl)" />
         <span v-else-if="initial" aria-hidden="true">{{ initial }}</span>
         <icon-user v-else :size="20" aria-hidden="true" />
       </button>
     </template>
-    <nav class="userMenu" aria-label="用户菜单">
+    <nav ref="menuElement" class="userMenu" :class="{ keyboardNav }" aria-label="用户菜单" @keydown="onMenuKeydown" @pointermove="onMenuPointerMove">
       <component
         :is="entitlement?.rechargeUrl ? 'a' : 'div'"
         v-if="showQuota"
@@ -117,9 +116,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
 import axios from "axios";
-import { appMode, hasAvailableModules } from "@/lib/appMode";
+import { appMode } from "@/lib/appMode";
 import { useMenuCommand } from "@/lib/menuCommand";
 import {
   IconArrowsExchange, IconBook, IconBrandQq, IconChevronRight, IconCloudDownload, IconDevices, IconExternalLink, IconFileText, IconGauge,
@@ -149,7 +148,7 @@ import {
 import { clearBrokenAccountAvatar, useAccountAvatar } from "@/lib/accountAvatar";
 import { errorMessage } from "./botState";
 
-// Coda 与 Work 首页左下角、模式开关上方的用户按钮：优先展示自定义头像，否则显示名称首字；弹层从上到下是积分、互联、支持、反馈、设置、账号（接力中为断开接力）。
+// Coda 与 Work 首页左下角恒定锚定的用户按钮：优先展示自定义头像，否则显示名称首字；弹层从上到下是积分、互联、支持、反馈、设置、账号（接力中为断开接力）。
 // coda：挂在 Coda 页上。Coda 页隐藏保留，两边的菜单不能同时响应全局命令。
 // externalSettings：工作台等宿主已经挂了 settings 实例时打开，本组件点击“设置”改为发 openSettings 事件，不渲染第二份设置。
 const { coda = false, externalSettings = false } = defineProps<{ coda?: boolean; externalSettings?: boolean }>();
@@ -160,6 +159,8 @@ const relayDialog = defineAsyncComponent(() => import("@/components/relayDialog.
 const docsUrl = "https://github.com/ZASENJC/codabot/tree/main/docs";
 
 const open = ref(false);
+const menuElement = ref<HTMLElement>();
+const keyboardNav = ref(false);
 const accountVisible = ref(false);
 const account = ref<DesktopAccount>(peekDesktopAccount() ?? { enabled: false, signedIn: false });
 const entitlement = ref<SiteEntitlement>();
@@ -252,7 +253,28 @@ async function refresh() {
 }
 
 function onMenuShow() {
+  keyboardNav.value = false;
   void refresh();
+}
+
+function onMenuHide() {
+  flyout.value = [];
+  keyboardNav.value = false;
+}
+
+function onMenuKeydown(event: KeyboardEvent) {
+  if (["Tab", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+    keyboardNav.value = true;
+  }
+}
+
+function onMenuPointerMove(event: PointerEvent) {
+  if (event.pointerType === "touch") return;
+  if (keyboardNav.value) keyboardNav.value = false;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && menuElement.value?.contains(active) && active.matches(":focus-visible")) {
+    active.blur();
+  }
 }
 
 function openUpdateDialog() {
@@ -271,6 +293,7 @@ function openSettings(panel?: string) {
   settingsVisible.value = true;
 }
 useMenuCommand("settings", () => { if (coda === (appMode.value === "bot")) openSettings(); });
+watch(appMode, () => { open.value = false; });
 function openFeedbackDialog() {
   open.value = false;
   openFeedback();
@@ -358,27 +381,18 @@ onBeforeUnmount(() => {
 .updateButton {
   position: fixed;
   left: max(var(--uiSpace16), env(safe-area-inset-left));
-  bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + (44px + var(--uiSpace8)) * 2);
+  bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + 44px + var(--uiSpace8));
   z-index: 2;
   color: var(--uiBrand);
-
-  // 关闭工作台时没有模式开关，整列下移一格。
-  &.noModeSwitch {
-    bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + 44px + var(--uiSpace8));
-  }
 }
 
 .userButton {
   position: fixed;
-  // 叠在模式开关（44px）正上方；作为 Popover 定位锚点保持固定尺寸，避免关闭重算时浮窗位移与模糊重绘卡顿。
+  // 恒定锚定在左下角；作为 Popover 定位锚点保持固定尺寸，避免关闭重算时浮窗位移与模糊重绘卡顿。
   left: max(var(--uiSpace16), env(safe-area-inset-left));
-  bottom: calc(max(var(--uiSpace16), env(safe-area-inset-bottom)) + 44px + var(--uiSpace8));
+  bottom: max(var(--uiSpace16), env(safe-area-inset-bottom));
   z-index: 2;
   padding: 0;
-
-  &.noModeSwitch {
-    bottom: max(var(--uiSpace16), env(safe-area-inset-bottom));
-  }
   overflow: hidden;
   font: inherit;
   font-size: var(--uiFontTitle);
@@ -402,7 +416,7 @@ onBeforeUnmount(() => {
 .userMenu {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--uiSpace2);
 
   hr {
     width: calc(100% - var(--uiSpace16));
@@ -433,8 +447,7 @@ onBeforeUnmount(() => {
 
     > svg:first-child { flex-shrink: 0; color: var(--uiTextSecondary); }
 
-    &:hover:not(.plain, :disabled), &.hovered { background: var(--uiFillDefault); }
-    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFillDefault); }
     &:disabled { opacity: 0.5; cursor: default; }
     &.plain { cursor: default; }
     &.back { color: var(--uiTextSecondary); }
@@ -483,6 +496,31 @@ onBeforeUnmount(() => {
     }
   }
 
+  // 单激活高亮互斥（规范 §11.3、D53）：鼠标与键盘不产生双高亮，同级切换悬停时取消子菜单触发行残留高亮。
+  &:not(.keyboardNav) {
+    .menuRow:hover:not(.plain, :disabled),
+    .menuRow.hovered {
+      background: var(--uiFillDefault);
+
+      .rowArrow { color: var(--uiTextSecondary); }
+    }
+
+    &:has(> .menuRow:hover:not(.plain, :disabled)) > .submenuHost > .menuRow.hovered:not(:hover),
+    .flyout:has(> .menuRow:hover:not(.plain, :disabled)) > .submenuHost > .menuRow.hovered:not(:hover) {
+      background: transparent;
+
+      .rowArrow { color: var(--uiTextTertiary); }
+    }
+
+    .menuRow:active:not(.plain, :disabled) {
+      background: var(--uiFillStrong);
+    }
+  }
+
+  &.keyboardNav {
+    .menuRow:focus-visible .rowArrow { color: var(--uiTextSecondary); }
+  }
+
   .submenuHost { position: relative; }
 
   // 子菜单贴在所在行的右侧，与弹层同样的浮层底。
@@ -492,12 +530,12 @@ onBeforeUnmount(() => {
     left: calc(100% + var(--uiSpace12));
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--uiSpace2);
     width: 136px;
     padding: var(--uiSpace6);
     border-radius: var(--uiRadiusLg);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    background: var(--uiGlassMenu);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
     animation: flyoutIn var(--uiDurationBase) var(--uiEaseStandard);
 
     // 补上与所在行之间的空隙，指针移过去时不收起。

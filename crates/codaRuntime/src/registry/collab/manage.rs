@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-const coreBotToolPlugins: &[&str] = &["workspace", "askUser", "canvas", "pluginBuilder"];
+const coreBotToolPlugins: &[&str] = &["files", "askUser", "canvas", "pluginBuilder"];
 const maxCopyBytes: u64 = 100 * 1024 * 1024;
 const maxCopyFiles: usize = 2000;
 const maxTodoPlanItems: usize = 20;

@@ -320,6 +320,7 @@ async fn assemble(
             codaId: input.file.clone(),
             leaseClient: Some(leaseClient.clone()),
             isOwner: !input.profile.restricted() && input.profile.sender().owner,
+            isLocalDevice: input.profile.isLocalHost(),
             restricted: input.profile.restricted(),
             mobile: false,
             accountScope: input.accountScope.clone(),
@@ -345,12 +346,14 @@ async fn assemble(
         } else {
             None
         };
+        let hostArc = input.host.clone().map(Arc::new);
         for builtinPlugin in &discovered.builtin {
             let executor: Arc<dyn ApprovedExecutor> =
                 Arc::new(crate::builtinTools::BuiltinToolExecutor {
                     plugin: builtinPlugin.plugin,
                     config: builtinPlugin.config.clone(),
                     runtime: runtime.clone(),
+                    host: hostArc.clone(),
                     context: context.clone(),
                     pages: input.pages.clone(),
                     workspaceAccess: builtinWorkspaceAccess.clone(),
@@ -399,7 +402,7 @@ async fn assemble(
     if !discovered.nativeWorkspace && !input.profile.chatOnly() {
         native(
             &mut discovered.catalog,
-            Source::Plugin("workspace".into()),
+            Source::Plugin("files".into()),
             mode.descriptors(),
             Arc::new(FileExecutor {
                 files: files.clone(),

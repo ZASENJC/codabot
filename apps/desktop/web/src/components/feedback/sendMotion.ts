@@ -57,7 +57,7 @@ export function foldIntoCard(dialog: HTMLElement | null | undefined, face: HTMLE
     },
     async unfold() {
       await Promise.all([
-        play(dialog, [{ transform: pose(lift, 0, cardScale) }, { transform: pose(0, 0, 1) }], { duration: duration("--uiDurationSpring"), easing: token("--uiEaseSpring") }),
+        play(dialog, [{ transform: pose(lift, 0, cardScale) }, { transform: pose(0, 0, 1) }], { duration: duration("--uiDurationSpringGentle"), easing: token("--uiSpringGentle") }),
         play(face, [{ opacity: 1 }, { opacity: 0 }], { duration: base, easing: expo }),
       ]);
       restore();

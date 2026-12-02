@@ -308,7 +308,7 @@ defineExpose({ close: requestClose });
   border-radius: var(--uiRadiusLg);
   padding: 20px;
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowDialog);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   color: var(--uiTextPrimary);
   outline: none;
 }
@@ -322,6 +322,7 @@ defineExpose({ close: requestClose });
   font-size: var(--uiFontTitle);
   line-height: var(--uiLineTitle);
   font-weight: 600;
+  letter-spacing: -0.012em;
 }
 
 .modalDialogBody {
@@ -343,7 +344,7 @@ defineExpose({ close: requestClose });
   color: var(--uiTextSecondary);
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
   &:hover {
     background: var(--uiFillDefault);
@@ -370,10 +371,10 @@ defineExpose({ close: requestClose });
 }
 
 .modalDialogFade-enter-active {
-  transition: opacity var(--uiDurationBase) var(--uiEaseEnter);
+  transition: opacity var(--uiDurationSlow) var(--uiEaseEnter);
 
   .modalDialogPanel {
-    transition: transform var(--uiDurationBase) var(--uiEaseEnter), opacity var(--uiDurationBase) var(--uiEaseEnter);
+    transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo), opacity var(--uiDurationSlow) var(--uiEaseEnter);
   }
 }
 
@@ -381,21 +382,32 @@ defineExpose({ close: requestClose });
   transition: opacity var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit);
 
   .modalDialogPanel {
-    transition: transform var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit), opacity var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit);
+    transition: opacity var(--modalDialogTransitionDuration, var(--uiDurationFast)) var(--uiEaseExit);
   }
 }
 
-.modalDialogFade-enter-from,
+.modalDialogFade-enter-from {
+  opacity: 0;
+
+  .modalDialogPanel {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
 .modalDialogFade-leave-to {
   opacity: 0;
 
   .modalDialogPanel {
     opacity: 0;
-    transform: scale(0.96);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .modalDialogClose {
+    transition: none;
+  }
+
   .modalDialogFade-enter-active,
   .modalDialogFade-leave-active {
     transition: none;
@@ -403,6 +415,10 @@ defineExpose({ close: requestClose });
     .modalDialogPanel {
       transition: none;
     }
+  }
+
+  .modalDialogFade-enter-from .modalDialogPanel {
+    transform: none;
   }
 }
 </style>

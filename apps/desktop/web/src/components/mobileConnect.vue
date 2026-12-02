@@ -33,7 +33,7 @@
         <p v-if="mobileConnection.online !== true" class="description">{{ mobileConnection.online === false ? '无法连接，请检查对方是否运行及网络。' : '正在连接…' }}</p>
         <inlineAlert v-if="mobileConnectionVersionWarning" :title="mobileConnectionVersionWarning" type="warning" showIcon />
         <div class="connectionActions">
-          <actionButton variant="primary" size="medium" :disabled="submitting" @click="chooseOtherDevice">切换连接 / 账号接力</actionButton>
+          <actionButton variant="ink" size="medium" :disabled="submitting" @click="chooseOtherDevice">切换连接 / 账号接力</actionButton>
           <actionButton
             v-if="mobileConnection.kind === 'relay' && mobileConnection.pairedConnection"
             variant="secondary"
@@ -51,7 +51,8 @@
             :loading="submitting"
             @click="disconnect(true)"
           >
-            清除配对记录
+            <icon-trash :size="16" aria-hidden="true" />
+            <span>清除配对记录</span>
           </actionButton>
         </div>
       </section>
@@ -66,7 +67,7 @@
         <p class="description">配对连接成功后将优先使用此连接，允许使用自定义模型与已登录账号模型。</p>
         <inlineAlert v-if="candidateVersionWarning" :title="candidateVersionWarning" type="warning" showIcon />
         <div class="connectionActions">
-          <actionButton variant="primary" size="medium" :loading="submitting" @click="connect">连接这个设备</actionButton>
+          <actionButton variant="ink" size="medium" :loading="submitting" @click="connect">连接这个设备</actionButton>
           <actionButton variant="secondary" size="medium" :disabled="submitting" @click="scanAgain">重新扫描</actionButton>
         </div>
       </section>
@@ -81,7 +82,7 @@
             <span class="deviceMeta" dir="ltr">{{ savedPairedConnection.url }} · 允许自定义模型 + 账号模型</span>
             <span v-if="savedPairedConnection.shortFingerprint" class="deviceMeta" dir="ltr">证书核对码：{{ savedPairedConnection.shortFingerprint }}</span>
           </div>
-          <actionButton variant="primary" size="medium" compactTouch :loading="submitting" @click="reconnectSavedDirect">恢复配对</actionButton>
+          <actionButton variant="ink" size="medium" compactTouch :loading="submitting" @click="reconnectSavedDirect">恢复配对</actionButton>
         </div>
         <template v-if="accountState.signedIn">
           <div class="accountStatusBar">
@@ -133,7 +134,7 @@
                 </p>
               </div>
               <actionButton
-                variant="primary"
+                variant="ink"
                 size="medium"
                 compactTouch
                 :loading="submitting && connectingDeviceId === item.deviceId"
@@ -170,7 +171,7 @@
           </div>
           <div v-else class="emptyDevices">
             <icon-device-desktop :size="36" aria-hidden="true" />
-            <p class="description">暂未发现同一账号下的在线设备。请在桌面端或服务器后端登录同一账号（支持 Coda、AITREEZ、🍑Code），或使用内 / 公网扫码与配对码连接。</p>
+            <p class="description">暂未发现同一账号下的在线设备。请在桌面端或服务器后端登录同一账号（支持 Coda、AITREEZ、XPeach），或使用内 / 公网扫码与配对码连接。</p>
             <actionButton variant="secondary" size="medium" compactTouch :loading="loadingDevices" :disabled="submitting" @click="loadAccountDevices">刷新设备列表</actionButton>
           </div>
           <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" compactTouch :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
@@ -180,7 +181,7 @@
           <h3>尚未登录账号</h3>
           <p class="description">有账号登录态时默认使用接力（仅限使用站点模型）；无登录态时可配置内 / 公网配对连接并使用自定义模型。若同时有登录态与配对连接，默认优先走配对连接。</p>
           <div class="connectionActions">
-            <actionButton v-if="canOpenAccount" variant="primary" size="medium" :disabled="submitting" @click="openAccountLogin">前往登录账号</actionButton>
+            <actionButton v-if="canOpenAccount" variant="ink" size="medium" :disabled="submitting" @click="openAccountLogin">前往登录账号</actionButton>
             <actionButton variant="secondary" size="medium" :disabled="submitting" @click="scanAgain">使用内 / 公网配对连接</actionButton>
           </div>
         </div>
@@ -196,7 +197,7 @@
             <textInput v-model="manualCode" size="large" :disabled="submitting" placeholder="1234 5678 9012" inputmode="numeric" autocomplete="off" :maxlength="14" aria-label="12 位配对码" />
           </formField>
           <div class="manualActions">
-            <actionButton variant="primary" size="medium" nativeType="submit" :loading="submitting" :disabled="loading || submitting">连接</actionButton>
+            <actionButton variant="ink" size="medium" nativeType="submit" :loading="submitting" :disabled="loading || submitting">连接</actionButton>
             <actionButton v-if="mobileConnection.mode === 'remote'" size="medium" :disabled="submitting" @click="showCurrent">返回当前连接</actionButton>
           </div>
         </form>
@@ -212,7 +213,7 @@
           <div v-if="!scanning" class="scannerHint">
             <icon-qrcode :size="40" aria-hidden="true" />
             <span role="status">{{ starting ? '正在开启摄像头…' : cameraError || '将二维码放入框内' }}</span>
-            <actionButton variant="primary" size="medium" compactTouch :loading="starting" :disabled="loading || submitting" @click="startCamera">
+            <actionButton variant="ink" size="medium" compactTouch :loading="starting" :disabled="loading || submitting" @click="startCamera">
               <icon-camera v-if="!starting" :size="16" aria-hidden="true" />
               <span>开启摄像头</span>
             </actionButton>
@@ -238,7 +239,7 @@
 import axios from "axios";
 import jsQR from "jsqr";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconDevices, IconKeyboard, IconRefresh, IconUser } from "@tabler/icons-vue";
+import { IconCamera, IconPhoto, IconQrcode, IconDeviceDesktop, IconDevices, IconKeyboard, IconRefresh, IconTrash, IconUser } from "@tabler/icons-vue";
 import {
   changeDeviceConnection,
   deviceConnectionSupported,
@@ -763,7 +764,7 @@ onBeforeUnmount(() => {
           padding: var(--uiSpace12);
           border-radius: var(--uiRadiusMd);
           background: var(--uiBgElevated);
-          box-shadow: var(--uiShadowFloat);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
           .deviceMain {
             display: flex;

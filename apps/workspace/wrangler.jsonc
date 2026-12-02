@@ -1,0 +1,29 @@
+// Coda for Work 协作空间自建 Cloudflare Worker 模板。
+// 部署前需创建 D1 数据库并替换 database_id，且通过 wrangler secret put ADMIN_SECRET 配置初始化密钥。
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "coda-workspace",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "coda-workspace",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // 可选 R2 附件存储绑定（未开通 R2 时保持注释，Worker 将自动降级为纯文本协作模式）：
+  // "r2_buckets": [
+  //   {
+  //     "binding": "BUCKET",
+  //     "bucket_name": "coda-workspace-assets"
+  //   }
+  // ]
+}

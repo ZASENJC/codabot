@@ -1,0 +1,1530 @@
+<template>
+  <section class="surveyView" aria-label="外部用户调研">
+    <header class="moduleHeader">
+      <div class="headerLeft">
+        <h2 class="moduleTitle">用户调研文档与表格</h2>
+        <select
+          v-if="surveys.length"
+          v-model="selectedSurveyId"
+          class="surveySelect"
+          aria-label="选择调研问卷">
+          <option v-for="sv in surveys" :key="sv.id" :value="sv.id">
+            {{ sv.title }}（{{ sv.isOpen ? "收集中" : "已暂停" }}）
+          </option>
+        </select>
+        <button
+          v-if="canWrite"
+          type="button"
+          class="secBtn"
+          @click="createNewSurvey">
+          <icon-plus :size="15" aria-hidden="true" />
+          <span>新建调研</span>
+        </button>
+      </div>
+
+      <div v-if="activeSurvey" class="tabSegmented" role="tablist" aria-label="调研工作标签">
+        <button
+          type="button"
+          role="tab"
+          class="segBtn"
+          :class="{ active: activeTab === 'design' }"
+          :aria-selected="activeTab === 'design'"
+          @click="activeTab = 'design'">
+          <icon-forms :size="15" aria-hidden="true" />
+          <span>表单与说明设计</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="segBtn"
+          :class="{ active: activeTab === 'responses' }"
+          :aria-selected="activeTab === 'responses'"
+          @click="switchToResponses">
+          <icon-table :size="15" aria-hidden="true" />
+          <span>回收样本数据表</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="segBtn"
+          :class="{ active: activeTab === 'report' }"
+          :aria-selected="activeTab === 'report'"
+          @click="activeTab = 'report'">
+          <icon-sparkles :size="15" aria-hidden="true" />
+          <span>AI 调研洞察报告</span>
+        </button>
+      </div>
+    </header>
+
+    <div v-if="!activeSurvey" class="emptySurveyCard">
+      <icon-clipboard-list :size="36" stroke="1.3" aria-hidden="true" />
+      <h3>尚未创建外部调研问卷</h3>
+      <p>支持将说明文档与结构化表单合二为一，通过自建 Worker 公开链接 <code>/f/&lt;slug&gt;</code> 免登录收集，并支持 IP 风控与 AI 洞察报告。</p>
+      <button v-if="canWrite" type="button" class="inkBtn" @click="createNewSurvey">
+        <icon-plus :size="15" aria-hidden="true" />
+        <span>创建第一份调研问卷</span>
+      </button>
+    </div>
+
+    <!-- 标签 1：表单与说明设计 -->
+    <div v-else-if="activeTab === 'design'" class="designWorkspace">
+      <div class="designMain">
+        <section class="designCard">
+          <div class="twoCol">
+            <div class="fieldGroup">
+              <label class="fieldLabel">调研标题</label>
+              <input v-model="draft.title" type="text" class="textInput" :disabled="!canWrite" />
+            </div>
+            <div class="fieldGroup">
+              <label class="fieldLabel">所属空间</label>
+              <select v-model="draft.spaceId" class="textInput" :disabled="!canWrite">
+                <option v-for="sp in spaces" :key="sp.id" :value="sp.id">{{ sp.name }}</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="fieldGroup">
+            <div class="labelRow">
+              <label class="fieldLabel">调研说明文档（嵌入公网表单顶部，支持 Markdown）</label>
+              <button type="button" class="linkBtn" @click="introPreview = !introPreview">
+                {{ introPreview ? "返回编辑" : "预览效果" }}
+              </button>
+            </div>
+            <div v-if="introPreview" class="introPreviewBox" v-html="renderedIntro" />
+            <textarea
+              v-else
+              v-model="draft.introMd"
+              class="textareaInput"
+              rows="4"
+              placeholder="介绍本次调研的背景、奖品激励或产品截图说明…"
+              :disabled="!canWrite" />
+          </div>
+        </section>
+
+        <!-- 9 种字段可视化构建器 -->
+        <section class="designCard">
+          <header class="cardHead">
+            <h3>表单题目字段（{{ draft.fields.length }}）</h3>
+            <div v-if="canWrite" class="fieldPalette">
+              <button
+                v-for="ft in fieldTypeCatalog"
+                :key="ft.type"
+                type="button"
+                class="paletteChip"
+                :disabled="ft.type === 'attachment' && !r2Enabled"
+                :title="ft.type === 'attachment' && !r2Enabled ? '需在在线空间开启 R2 存储后方可使用附件字段' : `添加${ft.label}`"
+                @click="addField(ft.type)">
+                <icon-plus :size="12" aria-hidden="true" />
+                <span>{{ ft.label }}</span>
+              </button>
+            </div>
+          </header>
+
+          <div v-if="!draft.fields.length" class="fieldsEmpty">点击上方字段类型按钮添加题目</div>
+
+          <div v-else class="fieldList">
+            <div v-for="(field, index) in draft.fields" :key="field.id" class="fieldItemCard">
+              <div class="fieldItemTop">
+                <span class="fieldTypeBadge">{{ fieldTypeLabel(field.type) }}</span>
+                <input
+                  v-model="field.label"
+                  type="text"
+                  class="textInput fieldTitleInput"
+                  placeholder="请输入题目标题"
+                  :disabled="!canWrite" />
+                <label class="inlineCheck">
+                  <input v-model="field.required" type="checkbox" :disabled="!canWrite" />
+                  <span>必填</span>
+                </label>
+                <div v-if="canWrite" class="fieldOrderBtns">
+                  <button type="button" class="miniIconBtn" :disabled="index === 0" title="上移" @click="moveField(index, -1)">
+                    <icon-arrow-up :size="14" aria-hidden="true" />
+                  </button>
+                  <button type="button" class="miniIconBtn" :disabled="index === draft.fields.length - 1" title="下移" @click="moveField(index, 1)">
+                    <icon-arrow-down :size="14" aria-hidden="true" />
+                  </button>
+                  <button type="button" class="miniIconBtn danger" title="删除题目" @click="removeField(index)">
+                    <icon-trash :size="14" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="fieldExtras">
+                <input
+                  v-model="field.description"
+                  type="text"
+                  class="textInput"
+                  placeholder="补充填写提示（可选）"
+                  :disabled="!canWrite" />
+
+                <template v-if="field.type === 'singleSelect' || field.type === 'multiSelect'">
+                  <div class="optionsWrap">
+                    <span class="miniLabel">选项列表（逗号分隔）：</span>
+                    <input
+                      :value="(field.options ?? []).map(o => o.label).join(', ')"
+                      type="text"
+                      class="textInput"
+                      placeholder="选项A, 选项B, 选项C"
+                      :disabled="!canWrite"
+                      @input="updateFieldOptions(field, ($event.target as HTMLInputElement).value)" />
+                  </div>
+                </template>
+
+                <template v-else-if="field.type === 'rating' || field.type === 'number'">
+                  <div class="rangeRow">
+                    <label>最小值</label>
+                    <input v-model.number="field.min" type="number" class="textInput smallNum" :disabled="!canWrite" />
+                    <label>最大值</label>
+                    <input v-model.number="field.max" type="number" class="textInput smallNum" :disabled="!canWrite" />
+                  </div>
+                </template>
+
+                <template v-else-if="field.type === 'contact'">
+                  <select v-model="field.contactKind" class="textInput" :disabled="!canWrite">
+                    <option value="any">邮箱或手机号</option>
+                    <option value="email">仅邮箱</option>
+                    <option value="phone">仅手机号</option>
+                  </select>
+                </template>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 发布与风控配置栏 -->
+      <aside class="publishRail">
+        <div class="designCard">
+          <h3>发布与风控配置</h3>
+
+          <div v-if="workspaceMode !== 'online'" class="offlineInfo">
+            <icon-cloud-off :size="16" aria-hidden="true" />
+            <span>公网免登录收集需部署或连接在线 Cloudflare Worker；当前离线模式支持本地 CSV 样本导入与 AI 洞察分析。</span>
+          </div>
+
+          <template v-else>
+            <label class="inlineCheck">
+              <input v-model="draft.isOpen" type="checkbox" :disabled="!canWrite" />
+              <span>开放公网提交（/f/{{ draft.publicSlug || "..." }}）</span>
+            </label>
+
+            <div class="fieldGroup">
+              <label class="fieldLabel">公网短链标识 (Slug)</label>
+              <input v-model="draft.publicSlug" type="text" class="textInput mono" :disabled="!canWrite" />
+            </div>
+
+            <div v-if="publicFormUrl" class="shareUrlRow">
+              <span class="urlText">{{ publicFormUrl }}</span>
+              <button type="button" class="secBtn" @click="copyPublicUrl">
+                <icon-copy :size="14" aria-hidden="true" />
+                <span>复制</span>
+              </button>
+            </div>
+          </template>
+
+          <div class="fieldGroup">
+            <label class="fieldLabel">单 IP 最大提交次数（0 为不限）</label>
+            <input v-model.number="draft.limitPerIp" type="number" min="0" class="textInput" :disabled="!canWrite" />
+          </div>
+
+          <div class="fieldGroup">
+            <label class="fieldLabel">开始时间（可选）</label>
+            <input v-model="draft.startsDate" type="datetime-local" class="textInput" :disabled="!canWrite" />
+          </div>
+
+          <div class="fieldGroup">
+            <label class="fieldLabel">截止时间（可选）</label>
+            <input v-model="draft.endsDate" type="datetime-local" class="textInput" :disabled="!canWrite" />
+          </div>
+
+          <div class="fieldGroup">
+            <label class="fieldLabel">IP 采集隐私声明文案</label>
+            <textarea v-model="draft.privacyNotice" class="textareaInput" rows="3" :disabled="!canWrite" />
+          </div>
+
+          <label class="inlineCheck" :class="{ muted: !r2Enabled }">
+            <input v-model="draft.allowAttachment" type="checkbox" :disabled="!canWrite || !r2Enabled" />
+            <span>允许受访者上传附件{{ r2Enabled ? "" : "（需开通 R2）" }}</span>
+          </label>
+
+          <div v-if="workspaceMode === 'online'" class="fieldGroup">
+            <label class="fieldLabel">Cloudflare Turnstile Site Key（可选防刷）</label>
+            <input v-model="draft.turnstileSiteKey" type="text" class="textInput mono" placeholder="0x4AAAAAA..." :disabled="!canWrite" />
+          </div>
+
+          <button
+            v-if="canWrite"
+            type="button"
+            class="inkBtn fullWidth"
+            :disabled="savingSurvey || !draft.title.trim()"
+            @click="saveSurveyDesign">
+            <icon-device-floppy :size="15" aria-hidden="true" />
+            <span>{{ savingSurvey ? "保存中…" : "保存问卷设计" }}</span>
+          </button>
+        </div>
+      </aside>
+    </div>
+
+    <!-- 标签 2：回收样本数据表 -->
+    <div v-else-if="activeTab === 'responses'" class="responsesPanel">
+      <div class="responseToolbar">
+        <input
+          v-model="respKeyword"
+          type="search"
+          class="filterInput"
+          placeholder="搜索答案文本或国家/IP…" />
+        <select v-model="respValidityFilter" class="filterSelect">
+          <option value="all">全部样本 ({{ responses.length }})</option>
+          <option value="valid">仅有效样本</option>
+          <option value="invalid">已标无效</option>
+        </select>
+        <button v-if="canWrite && workspaceMode === 'local'" type="button" class="secBtn" @click="importModalVisible = true">
+          <icon-file-upload :size="15" aria-hidden="true" />
+          <span>导入 CSV 样本</span>
+        </button>
+        <button type="button" class="inkBtn" @click="exportModalVisible = true">
+          <icon-download :size="15" aria-hidden="true" />
+          <span>导出 CSV</span>
+        </button>
+      </div>
+
+      <div class="tableCard">
+        <div v-if="!filteredResponses.length" class="tableEmpty">暂无回收样本记录</div>
+        <table v-else class="respTable">
+          <thead>
+            <tr>
+              <th>提交时间</th>
+              <th>地区 / 来源 IP</th>
+              <th>样本状态</th>
+              <th v-for="field in activeSurvey.fields" :key="field.id">{{ field.label }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in filteredResponses" :key="row.id" :class="{ invalidRow: isRowInvalid(row) }">
+              <td class="monoCell">{{ formatTime(row.submittedAt) }}</td>
+              <td class="monoCell">
+                <span>{{ row.submitterCountry || "—" }}</span>
+                <span v-if="row.submitterIp"> · {{ row.submitterIp }}</span>
+                <span v-else-if="row.submitterIpHash"> · {{ row.submitterIpHash.slice(0, 10) }}</span>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  class="validityPill"
+                  :class="isRowInvalid(row) ? 'invalid' : 'valid'"
+                  :disabled="!canWrite"
+                  @click="toggleRowValidity(row)">
+                  {{ isRowInvalid(row) ? "无效样本" : "有效" }}
+                </button>
+              </td>
+              <td v-for="field in activeSurvey.fields" :key="field.id">
+                {{ formatAnswer(row.answers?.[field.id]) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 标签 3：AI 一键生成调研洞察报告 -->
+    <div v-else-if="activeTab === 'report'" class="reportPanel">
+      <div class="reportControlsCard">
+        <div class="reportControlLeft">
+          <select v-model="selectedModelId" class="filterSelect" aria-label="选择分析模型">
+            <option v-if="!modelChoices.length" value="">未检测到可用模型，请先在设置配置供应商</option>
+            <option v-for="m in modelChoices" :key="m.modelId" :value="m.modelId">
+              {{ m.label }}（{{ m.providerLabel }}）
+            </option>
+          </select>
+          <button
+            type="button"
+            class="brandBtn"
+            :disabled="aiBusy || !selectedModelId"
+            @click="generateAiReport">
+            <icon-sparkles :size="15" aria-hidden="true" />
+            <span>{{ aiBusy ? "正在流式分析…" : "AI 一键生成调研洞察报告" }}</span>
+          </button>
+          <button v-if="aiBusy" type="button" class="secBtn" @click="stopAiReport">停止生成</button>
+        </div>
+
+        <div class="reportControlRight">
+          <button
+            v-if="activeSurvey.linkedReportDocId"
+            type="button"
+            class="secBtn"
+            @click="emit('openDoc', activeSurvey.linkedReportDocId)">
+            <icon-file-text :size="15" aria-hidden="true" />
+            <span>打开已关联报告文档</span>
+          </button>
+          <button
+            v-if="canWrite && reportMd.trim()"
+            type="button"
+            class="inkBtn"
+            :disabled="savingReport"
+            @click="saveReportAsDoc">
+            <icon-device-floppy :size="15" aria-hidden="true" />
+            <span>{{ savingReport ? "落库中…" : "存为调研报告文档" }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="summaryData" class="summaryStatsCard">
+        <div class="statPill">总提交：{{ summaryData.totalResponses }}</div>
+        <div class="statPill">有效样本：{{ summaryData.validResponses }}</div>
+        <div class="statPill safe">已物理剥离原始 IP，仅向模型传入匿名统计与样本原话</div>
+      </div>
+
+      <div class="reportPreviewCard">
+        <div v-if="!reportMd" class="reportEmpty">
+          点击「AI 一键生成调研洞察报告」，系统会先拉取去隐私化统计摘要，再自动聚类高频痛点、定量分布与代表性原话。
+        </div>
+        <div v-else class="proseHtml" v-html="renderedReport" />
+      </div>
+    </div>
+
+    <!-- 导入 CSV 样本弹窗 -->
+    <collabModal v-model="importModalVisible" title="导入本地 CSV 调研样本" width="560px">
+      <div class="csvModalBody">
+        <div class="fieldGroup">
+          <label class="fieldLabel">选择 CSV 文件或直接粘贴内容（首行表头匹配题目标题或字段 ID）</label>
+          <input type="file" accept=".csv,text/csv" @change="onImportCsvFile" />
+        </div>
+        <textarea v-model="importCsvText" class="textareaInput" rows="9" placeholder="粘贴 CSV 文本…" />
+        <div class="modalFooterRow">
+          <button type="button" class="secBtn" @click="importModalVisible = false">取消</button>
+          <button type="button" class="inkBtn" :disabled="importingCsv || !importCsvText.trim()" @click="submitImportCsv">
+            <span>{{ importingCsv ? "导入中…" : "确认导入样本" }}</span>
+          </button>
+        </div>
+      </div>
+    </collabModal>
+
+    <!-- 导出 CSV（三档 IP 隐私模式）弹窗 -->
+    <collabModal v-model="exportModalVisible" title="导出调研样本 CSV" width="460px">
+      <div class="csvModalBody">
+        <p class="exportDesc">请选择导出文件中对受访者来源 IP 的脱敏处理档位：</p>
+        <label class="radioCard">
+          <input v-model="exportIpMode" type="radio" value="raw" />
+          <div>
+            <strong>保留原始 IP (raw)</strong>
+            <span>用于内部风控排查与渠道归因</span>
+          </div>
+        </label>
+        <label class="radioCard">
+          <input v-model="exportIpMode" type="radio" value="hash" />
+          <div>
+            <strong>掩码脱敏与哈希指纹 (hash)</strong>
+            <span>输出 IPv4 /24、IPv6 /48 掩码及哈希指纹，去重统计不暴露精确 IP</span>
+          </div>
+        </label>
+        <label class="radioCard">
+          <input v-model="exportIpMode" type="radio" value="none" />
+          <div>
+            <strong>不含任何 IP 字段 (none)</strong>
+            <span>彻底移除 IP 与哈希列，适合对外分享数据表</span>
+          </div>
+        </label>
+        <div class="modalFooterRow">
+          <button type="button" class="secBtn" @click="exportModalVisible = false">取消</button>
+          <button type="button" class="inkBtn" :disabled="exportingCsv" @click="submitExportCsv">
+            <span>{{ exportingCsv ? "导出中…" : "导出并保存" }}</span>
+          </button>
+        </div>
+      </div>
+    </collabModal>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconClipboardList,
+  IconCloudOff,
+  IconCopy,
+  IconDeviceFloppy,
+  IconDownload,
+  IconFileText,
+  IconFileUpload,
+  IconForms,
+  IconPlus,
+  IconSparkles,
+  IconTable,
+  IconTrash,
+} from "@tabler/icons-vue";
+import { useHost } from "../host";
+import collabModal from "./collabModal.vue";
+import {
+  createDoc,
+  exportSurveyCsv,
+  formatWorkspaceError,
+  getSurveySummary,
+  importSurveyCsv,
+  isCasConflictError,
+  listSurveyResponses,
+  listSurveys,
+  normalizeSurveySummary,
+  setSurveyResponseValidity,
+  upsertSurvey,
+  type SurveyFieldSchema,
+  type SurveyFieldType,
+  type SurveyResponseRecord,
+  type SurveySummaryData,
+  type WorkspaceMode,
+  type WorkspaceRole,
+  type WorkspaceSpace,
+  type WorkspaceSurvey,
+} from "./api";
+
+const props = defineProps<{
+  workspaceId: string;
+  workspaceMode: WorkspaceMode;
+  workerOrigin?: string;
+  r2Enabled: boolean;
+  role: WorkspaceRole;
+  readOnly: boolean;
+  spaces: WorkspaceSpace[];
+}>();
+
+const emit = defineEmits<{ openDoc: [docId: string] }>();
+
+const { ai, effectiveCloudSite, modelChoices, saveFile, toast, writeClipboardText } = useHost();
+
+const surveys = ref<WorkspaceSurvey[]>([]);
+const selectedSurveyId = ref("");
+const activeTab = ref<"design" | "responses" | "report">("design");
+
+const activeSurvey = computed(() => surveys.value.find(s => s.id === selectedSurveyId.value) ?? null);
+const canWrite = computed(() => !props.readOnly && props.role !== "viewer");
+
+const introPreview = ref(false);
+const savingSurvey = ref(false);
+
+const draft = reactive<{
+  id?: string;
+  spaceId: string;
+  title: string;
+  introMd: string;
+  fields: SurveyFieldSchema[];
+  publicSlug: string;
+  isOpen: boolean;
+  startsDate: string;
+  endsDate: string;
+  limitPerIp: number;
+  privacyNotice: string;
+  allowAttachment: boolean;
+  maxFileBytes: number;
+  turnstileSiteKey: string;
+  linkedReportDocId?: string | null;
+  revision?: number;
+}>({
+  spaceId: "",
+  title: "",
+  introMd: "",
+  fields: [],
+  publicSlug: "",
+  isOpen: false,
+  startsDate: "",
+  endsDate: "",
+  limitPerIp: 3,
+  privacyNotice: "本问卷将记录提交者的网络 IP 用于防刷与去重风控，不会用于其他用途。",
+  allowAttachment: false,
+  maxFileBytes: 5 * 1024 * 1024,
+  turnstileSiteKey: "",
+});
+
+const fieldTypeCatalog: { type: SurveyFieldType; label: string }[] = [
+  { type: "singleText", label: "单行文本" },
+  { type: "multiText", label: "多行文本" },
+  { type: "singleSelect", label: "单选" },
+  { type: "multiSelect", label: "多选" },
+  { type: "rating", label: "量表评分" },
+  { type: "number", label: "数字" },
+  { type: "date", label: "日期" },
+  { type: "contact", label: "联系方式" },
+  { type: "attachment", label: "附件上传" },
+];
+
+const responses = ref<SurveyResponseRecord[]>([]);
+const respKeyword = ref("");
+const respValidityFilter = ref<"all" | "valid" | "invalid">("all");
+
+const importModalVisible = ref(false);
+const importCsvText = ref("");
+const importingCsv = ref(false);
+
+const exportModalVisible = ref(false);
+const exportIpMode = ref<"raw" | "hash" | "none">("hash");
+const exportingCsv = ref(false);
+
+const selectedModelId = ref("");
+const aiBusy = ref(false);
+const savingReport = ref(false);
+const summaryData = ref<SurveySummaryData | null>(null);
+const reportMd = ref("");
+let reportAbort: AbortController | undefined;
+
+watch(
+  () => modelChoices.value,
+  choices => {
+    if (!selectedModelId.value && choices.length) {
+      selectedModelId.value = choices[0]!.modelId;
+    }
+  },
+  { immediate: true },
+);
+
+const renderedIntro = computed(() => DOMPurify.sanitize(marked.parse(draft.introMd || "*暂无说明*", { async: false, gfm: true }) as string));
+const renderedReport = computed(() => DOMPurify.sanitize(marked.parse(reportMd.value, { async: false, gfm: true }) as string));
+
+const publicFormUrl = computed(() => {
+  if (props.workspaceMode !== "online" || !props.workerOrigin || !draft.publicSlug.trim()) return "";
+  return `${props.workerOrigin.replace(/\/+$/, "")}/f/${encodeURIComponent(draft.publicSlug.trim())}`;
+});
+
+function syncDraftFromSurvey(sv: WorkspaceSurvey) {
+  draft.id = sv.id;
+  draft.spaceId = sv.spaceId;
+  draft.title = sv.title;
+  draft.introMd = sv.introMd || "";
+  draft.fields = JSON.parse(JSON.stringify(sv.fields ?? [])) as SurveyFieldSchema[];
+  draft.publicSlug = sv.publicSlug || sv.id;
+  draft.isOpen = Boolean(sv.isOpen);
+  draft.startsDate = sv.startsAt ? new Date(sv.startsAt).toISOString().slice(0, 16) : "";
+  draft.endsDate = sv.endsAt ? new Date(sv.endsAt).toISOString().slice(0, 16) : "";
+  draft.limitPerIp = sv.limitPerIp ?? 3;
+  draft.privacyNotice = sv.privacyNotice || "本问卷将记录提交者的网络 IP 用于防刷与去重风控。";
+  draft.allowAttachment = Boolean(sv.allowAttachment && props.r2Enabled);
+  draft.maxFileBytes = sv.maxFileBytes ?? 5 * 1024 * 1024;
+  draft.turnstileSiteKey = sv.turnstileSiteKey || "";
+  draft.linkedReportDocId = sv.linkedReportDocId ?? null;
+  draft.revision = sv.revision;
+}
+
+watch(activeSurvey, sv => {
+  if (sv) {
+    syncDraftFromSurvey(sv);
+    responses.value = [];
+    summaryData.value = null;
+    if (activeTab.value === "responses") void loadResponses();
+  }
+});
+
+async function loadSurveys() {
+  if (!props.workspaceId) return;
+  try {
+    const res = await listSurveys({ workspaceId: props.workspaceId });
+    surveys.value = res.surveys;
+    if (res.surveys.length && !res.surveys.some(s => s.id === selectedSurveyId.value)) {
+      selectedSurveyId.value = res.surveys[0]!.id;
+    } else if (activeSurvey.value) {
+      syncDraftFromSurvey(activeSurvey.value);
+    }
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "加载调研列表失败"));
+  }
+}
+
+onMounted(() => void loadSurveys());
+watch(() => props.workspaceId, () => {
+  selectedSurveyId.value = "";
+  void loadSurveys();
+});
+
+async function createNewSurvey() {
+  if (!canWrite.value) return;
+  const researchSpace = props.spaces.find(s => s.kind === "research") ?? props.spaces[0];
+  try {
+    const { survey } = await upsertSurvey({
+      workspaceId: props.workspaceId,
+      spaceId: researchSpace?.id || "sp-general",
+      title: `用户调研 ${surveys.value.length + 1}`,
+      introMd: "感谢参与本次用户调研，你的反馈将直接帮助我们改进产品体验。",
+      fields: [
+        { id: `f_${Date.now().toString(36)}`, type: "rating", label: "整体满意度评分", required: true, min: 1, max: 5 },
+        { id: `f_${(Date.now() + 1).toString(36)}`, type: "multiText", label: "最希望改进的功能或痛点", required: false },
+      ],
+      isOpen: false,
+      limitPerIp: 3,
+      privacyNotice: "本问卷将记录提交者的网络 IP 用于防刷与去重风控。",
+      allowAttachment: false,
+    });
+    surveys.value.unshift(survey);
+    selectedSurveyId.value = survey.id;
+    activeTab.value = "design";
+    toast.success("已新建调研问卷");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "新建调研问卷失败"));
+  }
+}
+
+function fieldTypeLabel(type: SurveyFieldType): string {
+  return fieldTypeCatalog.find(item => item.type === type)?.label || type;
+}
+
+function addField(type: SurveyFieldType) {
+  const id = `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  const field: SurveyFieldSchema = {
+    id,
+    type,
+    label: `未命名${fieldTypeLabel(type)}题`,
+    required: false,
+    ...(type === "singleSelect" || type === "multiSelect"
+      ? { options: [{ label: "选项一", value: "选项一" }, { label: "选项二", value: "选项二" }] }
+      : {}),
+    ...(type === "rating" ? { min: 1, max: 5 } : {}),
+    ...(type === "contact" ? { contactKind: "any" } : {}),
+  };
+  draft.fields.push(field);
+}
+
+function moveField(index: number, delta: -1 | 1) {
+  const target = index + delta;
+  if (target < 0 || target >= draft.fields.length) return;
+  const item = draft.fields.splice(index, 1)[0]!;
+  draft.fields.splice(target, 0, item);
+}
+
+function removeField(index: number) {
+  draft.fields.splice(index, 1);
+}
+
+function updateFieldOptions(field: SurveyFieldSchema, raw: string) {
+  field.options = raw
+    .split(/[,，]/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(label => ({ label, value: label }));
+}
+
+async function saveSurveyDesign() {
+  if (!canWrite.value || savingSurvey.value || !draft.title.trim()) return;
+  savingSurvey.value = true;
+  try {
+    const { survey } = await upsertSurvey({
+      workspaceId: props.workspaceId,
+      id: draft.id,
+      spaceId: draft.spaceId,
+      title: draft.title.trim(),
+      introMd: draft.introMd,
+      fields: draft.fields,
+      publicSlug: draft.publicSlug.trim() || null,
+      isOpen: draft.isOpen,
+      startsAt: draft.startsDate ? new Date(draft.startsDate).getTime() : null,
+      endsAt: draft.endsDate ? new Date(draft.endsDate).getTime() : null,
+      limitPerIp: draft.limitPerIp,
+      privacyNotice: draft.privacyNotice,
+      allowAttachment: props.r2Enabled && draft.allowAttachment,
+      maxFileBytes: draft.maxFileBytes,
+      turnstileSiteKey: draft.turnstileSiteKey.trim(),
+      linkedReportDocId: draft.linkedReportDocId ?? null,
+      ...(draft.id ? { expectedRevision: draft.revision ?? activeSurvey.value?.revision ?? 1 } : {}),
+    });
+    const idx = surveys.value.findIndex(s => s.id === survey.id);
+    if (idx >= 0) surveys.value.splice(idx, 1, survey);
+    syncDraftFromSurvey(survey);
+    toast.success(`调研设计已保存（v${survey.revision}）`);
+  } catch (err) {
+    if (isCasConflictError<WorkspaceSurvey>(err)) {
+      toast.warning(`调研表已在其他端更新至 v${err.latest.revision}，请先刷新或核对后再保存`);
+    } else {
+      toast.error(formatWorkspaceError(err, "保存调研设计失败"));
+    }
+  } finally {
+    savingSurvey.value = false;
+  }
+}
+
+async function copyPublicUrl() {
+  if (!publicFormUrl.value) return;
+  await writeClipboardText(publicFormUrl.value);
+  toast.success("已复制公网问卷链接");
+}
+
+function switchToResponses() {
+  activeTab.value = "responses";
+  void loadResponses();
+}
+
+async function loadResponses() {
+  if (!activeSurvey.value) return;
+  try {
+    const res = await listSurveyResponses({
+      workspaceId: props.workspaceId,
+      surveyId: activeSurvey.value.id,
+      limit: 500,
+      offset: 0,
+    });
+    responses.value = res.responses;
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "加载回收样本失败"));
+  }
+}
+
+function isRowInvalid(row: SurveyResponseRecord): boolean {
+  return Boolean(row.flaggedInvalid ?? row.isInvalid);
+}
+
+const filteredResponses = computed(() => {
+  const q = respKeyword.value.trim().toLowerCase();
+  return responses.value.filter(row => {
+    const invalid = isRowInvalid(row);
+    if (respValidityFilter.value === "valid" && invalid) return false;
+    if (respValidityFilter.value === "invalid" && !invalid) return false;
+    if (!q) return true;
+    const text = `${row.submitterCountry || ""} ${row.submitterIp || ""} ${JSON.stringify(row.answers)}`.toLowerCase();
+    return text.includes(q);
+  });
+});
+
+async function toggleRowValidity(row: SurveyResponseRecord) {
+  if (!activeSurvey.value || !canWrite.value) return;
+  const nextInvalid = !isRowInvalid(row);
+  try {
+    await setSurveyResponseValidity({
+      workspaceId: props.workspaceId,
+      surveyId: activeSurvey.value.id,
+      responseId: row.id,
+      isInvalid: nextInvalid,
+    });
+    row.flaggedInvalid = nextInvalid;
+    row.isInvalid = nextInvalid;
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "更新样本有效性失败"));
+  }
+}
+
+function formatAnswer(val: unknown): string {
+  if (val === null || val === undefined) return "—";
+  if (Array.isArray(val)) return val.join(", ");
+  return String(val);
+}
+
+async function onImportCsvFile(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  importCsvText.value = await file.text();
+}
+
+async function submitImportCsv() {
+  if (!activeSurvey.value || importingCsv.value || !importCsvText.value.trim()) return;
+  importingCsv.value = true;
+  try {
+    const res = await importSurveyCsv({
+      workspaceId: props.workspaceId,
+      surveyId: activeSurvey.value.id,
+      csvText: importCsvText.value,
+    });
+    importModalVisible.value = false;
+    importCsvText.value = "";
+    toast.success(`成功导入 ${res.importedCount} 条样本`);
+    await loadResponses();
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导入 CSV 失败"));
+  } finally {
+    importingCsv.value = false;
+  }
+}
+
+async function submitExportCsv() {
+  if (!activeSurvey.value || exportingCsv.value) return;
+  exportingCsv.value = true;
+  try {
+    const { csv, fileName } = await exportSurveyCsv({
+      workspaceId: props.workspaceId,
+      surveyId: activeSurvey.value.id,
+      ipMode: exportIpMode.value,
+    });
+    await saveFile(new Blob([csv], { type: "text/csv;charset=utf-8" }), fileName || `${activeSurvey.value.title}.csv`);
+    exportModalVisible.value = false;
+    toast.success("CSV 导出完成");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "导出 CSV 失败"));
+  } finally {
+    exportingCsv.value = false;
+  }
+}
+
+async function generateAiReport() {
+  if (!activeSurvey.value || aiBusy.value) return;
+  const model = modelChoices.value.find(m => m.modelId === selectedModelId.value) ?? modelChoices.value[0];
+  if (!model) {
+    toast.warning("请先在设置中配置可用 AI 模型");
+    return;
+  }
+  aiBusy.value = true;
+  reportMd.value = "";
+  reportAbort?.abort();
+  reportAbort = new AbortController();
+
+  try {
+    const { summary } = await getSurveySummary({
+      workspaceId: props.workspaceId,
+      surveyId: activeSurvey.value.id,
+    });
+    const normalized = normalizeSurveySummary(summary);
+    summaryData.value = normalized;
+
+    const prompt = [
+      `请基于以下已剥离原始 IP 的用户调研统计数据，撰写一份结构化的中文 Markdown 调研洞察报告。`,
+      `报告必须包含以下四个一级小节：`,
+      `1. ## 核心结论`,
+      `2. ## 定量分布统计表（使用标准 Markdown 表格呈现各题目统计与均值）`,
+      `3. ## 高频痛点聚类`,
+      `4. ## 代表性原话摘录`,
+      ``,
+      `调研结构化摘要 JSON：`,
+      "```json",
+      JSON.stringify(normalized, null, 2),
+      "```",
+    ].join("\n");
+
+    const result = await ai.run(
+      {
+        model: {
+          modelId: model.modelId,
+          label: model.label,
+          providerLabel: model.providerLabel,
+          protocol: "openai-completions",
+          streaming: model.streaming,
+        },
+        target: { directory: "", projectId: props.workspaceId, siteId: effectiveCloudSite() },
+        systemPrompt: "你是资深用户研究与数据分析师，只依据提供的匿名统计样本生成客观、可落地的中文调研洞察报告。",
+        prompt,
+        onEvent(event) {
+          if (event.type === "text") reportMd.value += event.delta;
+        },
+      },
+      reportAbort.signal,
+    );
+    if (!reportMd.value && result.text) reportMd.value = result.text;
+    toast.success("调研洞察报告生成完成");
+  } catch (err) {
+    if (!reportAbort.signal.aborted) {
+      toast.error(formatWorkspaceError(err, "生成调研洞察报告失败"));
+    }
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
+function stopAiReport() {
+  reportAbort?.abort();
+  aiBusy.value = false;
+}
+
+async function saveReportAsDoc() {
+  if (!activeSurvey.value || !reportMd.value.trim() || savingReport.value) return;
+  savingReport.value = true;
+  try {
+    const { doc } = await createDoc({
+      workspaceId: props.workspaceId,
+      spaceId: activeSurvey.value.spaceId,
+      docType: "report",
+      title: `${activeSurvey.value.title} · AI 调研洞察报告`,
+      contentMd: reportMd.value,
+    });
+    const { survey } = await upsertSurvey({
+      workspaceId: props.workspaceId,
+      id: activeSurvey.value.id,
+      spaceId: activeSurvey.value.spaceId,
+      title: activeSurvey.value.title,
+      fields: activeSurvey.value.fields,
+      linkedReportDocId: doc.id,
+      expectedRevision: activeSurvey.value.revision,
+    });
+    const idx = surveys.value.findIndex(s => s.id === survey.id);
+    if (idx >= 0) surveys.value.splice(idx, 1, survey);
+    syncDraftFromSurvey(survey);
+    toast.success("已保存为在线报告文档并关联至本调研");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "保存调研报告失败"));
+  } finally {
+    savingReport.value = false;
+  }
+}
+
+function formatTime(ts: number): string {
+  return new Date(ts).toLocaleString("zh-CN", { hour12: false });
+}
+
+onBeforeUnmount(() => {
+  reportAbort?.abort();
+});
+</script>
+
+<style scoped lang="scss">
+.surveyView {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace16);
+  height: 100%;
+  min-height: 0;
+}
+
+.moduleHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+}
+
+.headerLeft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace10, 10px);
+}
+
+.moduleTitle {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontHeading);
+  font-weight: 600;
+  letter-spacing: -0.018em;
+}
+
+.surveySelect,
+.filterSelect,
+.filterInput,
+.textInput {
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+
+  &:focus {
+    outline: none;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  }
+}
+
+.surveySelect {
+  max-width: 260px;
+}
+
+.tabSegmented {
+  display: inline-flex;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace2);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+}
+
+.segBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  height: 28px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  font-weight: 500;
+  cursor: pointer;
+
+  &.active {
+    background: var(--uiBgElevated);
+    color: var(--uiTextPrimary);
+    font-weight: 600;
+    box-shadow: var(--uiShadowNode);
+  }
+}
+
+.emptySurveyCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace12);
+  flex: 1 1 auto;
+  padding: var(--uiSpace40);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  color: var(--uiTextSecondary);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  text-align: center;
+
+  h3 { margin: 0; color: var(--uiTextPrimary); }
+  p { max-width: 460px; margin: 0; font-size: var(--uiFontBodySm); }
+}
+
+.designWorkspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: var(--uiSpace12);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.designMain,
+.publishRail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.designCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+
+  h3 {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitleSm);
+    font-weight: 600;
+  }
+}
+
+.twoCol {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--uiSpace12);
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+}
+
+.fieldLabel {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+}
+
+.labelRow,
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+}
+
+.linkBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--uiBrandText);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  cursor: pointer;
+}
+
+.textareaInput {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontLabel);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.introPreviewBox {
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  font-size: var(--uiFontBodySm);
+}
+
+.fieldPalette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace6);
+}
+
+.paletteChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 var(--uiSpace10, 10px);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  cursor: pointer;
+
+  &:hover:not(:disabled) { background: var(--uiFillStrong); }
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
+}
+
+.fieldsEmpty {
+  padding: var(--uiSpace24);
+  color: var(--uiTextTertiary);
+  text-align: center;
+  font-size: var(--uiFontLabel);
+}
+
+.fieldList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace10, 10px);
+}
+
+.fieldItemCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+}
+
+.fieldItemTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.fieldTypeBadge {
+  padding: 2px var(--uiSpace8);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgElevated);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontCaption);
+}
+
+.fieldTitleInput {
+  flex: 1 1 200px;
+}
+
+.fieldOrderBtns {
+  display: flex;
+  gap: var(--uiSpace4);
+}
+
+.miniIconBtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgElevated);
+  color: var(--uiTextSecondary);
+  cursor: pointer;
+
+  &.danger:hover {
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+  }
+}
+
+.fieldExtras {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+}
+
+.optionsWrap,
+.rangeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+
+  .miniLabel,
+  label {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+  }
+
+  .smallNum {
+    width: 84px;
+  }
+}
+
+.inlineCheck {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  font-size: var(--uiFontBodySm);
+  cursor: pointer;
+
+  &.muted { opacity: 0.5; }
+  input { accent-color: var(--uiBrand); }
+}
+
+.offlineInfo {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+  font-size: var(--uiFontLabel);
+}
+
+.shareUrlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace6) var(--uiSpace10, 10px);
+  border-radius: var(--uiRadiusSm);
+  background: var(--uiFillSubtle);
+
+  .urlText {
+    overflow: hidden;
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  button {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+}
+
+.mono {
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontLabel);
+}
+
+.responsesPanel,
+.reportPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.responseToolbar,
+.reportControlsCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+}
+
+.filterInput {
+  flex: 1 1 220px;
+}
+
+.tableCard {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+}
+
+.tableEmpty {
+  padding: var(--uiSpace40);
+  color: var(--uiTextTertiary);
+  text-align: center;
+}
+
+.respTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--uiFontLabel);
+
+  th,
+  td {
+    padding: var(--uiSpace10, 10px) var(--uiSpace12);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th {
+    position: sticky;
+    top: 0;
+    background: var(--uiBgElevated);
+    color: var(--uiTextSecondary);
+    font-weight: 600;
+  }
+
+  .invalidRow {
+    opacity: 0.55;
+  }
+
+  .monoCell {
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+    white-space: nowrap;
+  }
+}
+
+.validityPill {
+  height: 22px;
+  padding: 0 var(--uiSpace8);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  font: inherit;
+  font-size: var(--uiFontCaption);
+  cursor: pointer;
+
+  &.valid {
+    background: var(--uiSuccessTint);
+    color: var(--uiSuccessText);
+  }
+
+  &.invalid {
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+  }
+}
+
+.reportControlLeft,
+.reportControlRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+}
+
+.summaryStatsCard {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--uiSpace8);
+}
+
+.statPill {
+  padding: var(--uiSpace4) var(--uiSpace12);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiBgNode);
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontLabel);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+
+  &.safe {
+    background: var(--uiSuccessTint);
+    color: var(--uiSuccessText);
+  }
+}
+
+.reportPreviewCard {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--uiSpace20);
+  overflow-y: auto;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+}
+
+.reportEmpty {
+  padding: var(--uiSpace32);
+  color: var(--uiTextTertiary);
+  text-align: center;
+}
+
+.proseHtml {
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
+
+  :deep(table) { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  :deep(th), :deep(td) { padding: 6px 10px; border: 1px solid var(--uiBorderDefault); }
+}
+
+.csvModalBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.exportDesc {
+  margin: 0;
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontBodySm);
+}
+
+.radioCard {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace10, 10px);
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  cursor: pointer;
+
+  input { margin-top: 3px; accent-color: var(--uiBrand); }
+
+  div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+
+    strong { font-size: var(--uiFontBodySm); color: var(--uiTextPrimary); }
+    span { font-size: var(--uiFontCaption); color: var(--uiTextTertiary); }
+  }
+}
+
+.modalFooterRow {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--uiSpace8);
+}
+
+.inkBtn,
+.brandBtn,
+.secBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace6);
+  height: 32px;
+  padding: 0 var(--uiSpace14, 14px);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  font-weight: 500;
+  cursor: pointer;
+
+  &:disabled { opacity: 0.4; cursor: not-allowed; }
+}
+
+.fullWidth { width: 100%; }
+.inkBtn { background: var(--uiInkFill, var(--uiTextPrimary)); color: var(--uiTextOnInk, var(--uiBgCanvas)); }
+.brandBtn { background: var(--uiBrandFill); color: var(--uiTextOnBrand); }
+.secBtn { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+
+@media (max-width: 960px) {
+  .designWorkspace,
+  .twoCol {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

@@ -15,38 +15,91 @@
     <template v-else-if="paper">
       <header class="paperHeader">
         <div class="titleRow">
-          <h3 class="paperTitle">{{ paper.title }}</h3>
+          <h3 class="paperTitle" :title="paper.title">{{ paper.title }}</h3>
           <button
             type="button"
             class="pinToggleBtn"
             :class="{ pinned: isPinned }"
             :aria-pressed="isPinned"
             @click="emit('togglePin', { kind: 'paper', id: paper.slug, slug: paper.slug, title: paper.title })">
-            <icon-pin :size="14" aria-hidden="true" />
-            <span>{{ isPinned ? "已固定" : "固定参考" }}</span>
+            <icon-pin :size="13" aria-hidden="true" />
+            <span>{{ isPinned ? "已固定" : "固定" }}</span>
           </button>
         </div>
 
         <div class="metaLine">
-          <span v-if="paper.authors.length">{{ paper.authors.slice(0, 5).join(", ") }}{{ paper.authors.length > 5 ? " 等" : "" }}</span>
-          <span v-if="paper.venue">{{ paper.venue }}</span>
+          <span v-if="paper.authors.length" class="metaAuthors" :title="paper.authors.join(', ')">
+            {{ paper.authors.length > 2 ? `${paper.authors[0]} 等` : paper.authors.join(", ") }}
+          </span>
+          <span v-if="paper.venue" class="metaVenue" :title="paper.venue">{{ paper.venue }}</span>
           <span v-if="paper.year" class="tabularNums">{{ paper.year }}</span>
           <a
             v-if="paper.doi"
             class="doiLink"
             :href="`https://doi.org/${encodeURIComponent(paper.doi)}`"
+            :title="`DOI: ${paper.doi}`"
             target="_blank"
             rel="noopener noreferrer">
-            <span>DOI: {{ paper.doi }}</span>
-            <icon-external-link :size="12" aria-hidden="true" />
+            <span>DOI</span>
+            <icon-external-link :size="11" aria-hidden="true" />
           </a>
-          <span class="statusPill" :data-status="paper.parseStatus">
-            {{ paper.parseStatus === "ready" ? "已解析" : paper.parseStatus === "ocrRunning" ? "OCR 进行中" : "仅题录" }}
+          <span class="statusInline" :data-status="paper.parseStatus">
+            <span class="statusDot" aria-hidden="true" />
+            <span>{{ paper.parseStatus === "ready" ? "已解析" : paper.parseStatus === "ocrRunning" ? "OCR 中" : "仅题录" }}</span>
           </span>
         </div>
 
-        <!-- 引文滚雪球 + 多模态 OCR 工具条 -->
-        <div class="toolbarRow">
+        <!-- 紧凑阅读控制条 + 可收起文献工具抽屉 -->
+        <div class="readerBar">
+          <div class="viewModeSwitch" role="tablist" aria-label="文献阅读模式">
+            <button
+              v-for="mode in viewModes"
+              :key="mode.id"
+              type="button"
+              class="modeBtn"
+              role="tab"
+              :aria-selected="viewMode === mode.id"
+              @click="viewMode = mode.id">
+              {{ mode.label }}
+            </button>
+          </div>
+
+          <div class="readerBarRight">
+            <div v-if="totalPageCount > 0" class="pageControls">
+              <button
+                type="button"
+                class="pageNavBtn"
+                :disabled="currentPage <= 1"
+                aria-label="上一页"
+                @click="jumpToPage(currentPage - 1)">
+                <icon-chevron-left :size="13" aria-hidden="true" />
+              </button>
+              <span class="pageIndicator tabularNums">{{ currentPage }}/{{ totalPageCount }}</span>
+              <button
+                type="button"
+                class="pageNavBtn"
+                :disabled="currentPage >= totalPageCount"
+                aria-label="下一页"
+                @click="jumpToPage(currentPage + 1)">
+                <icon-chevron-right :size="13" aria-hidden="true" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="toolsToggleBtn"
+              :class="{ open: showToolsTray }"
+              :aria-expanded="showToolsTray"
+              title="引文滚雪球与分页 OCR 工具"
+              @click="toolsExpanded = !toolsExpanded">
+              <icon-tool :size="13" aria-hidden="true" />
+              <span>工具</span>
+              <icon-chevron-down :size="12" class="chevronIcon" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div v-if="showToolsTray" class="toolsTray">
           <div class="snowballGroup">
             <actionButton
               variant="secondary"
@@ -56,7 +109,7 @@
               :disabled="!canSnowball || Boolean(snowballLoading)"
               @click="runSnowball('citedBy')">
               <icon-arrow-up-right v-if="snowballLoading !== 'citedBy'" :size="13" aria-hidden="true" />
-              <span>查施引文献</span>
+              <span>施引文献</span>
             </actionButton>
             <actionButton
               variant="secondary"
@@ -66,7 +119,16 @@
               :disabled="!canSnowball || Boolean(snowballLoading)"
               @click="runSnowball('references')">
               <icon-git-branch v-if="snowballLoading !== 'references'" :size="13" aria-hidden="true" />
-              <span>查参考文献</span>
+              <span>参考文献</span>
+            </actionButton>
+            <actionButton
+              variant="secondary"
+              size="compact"
+              compactTouch
+              :disabled="!hasPdf"
+              @click="emit('openOcrWorkflow', paper.slug)">
+              <icon-scan :size="13" aria-hidden="true" />
+              <span>审校工作流</span>
             </actionButton>
           </div>
 
@@ -86,23 +148,14 @@
                 :value="m.id" />
             </selectBox>
             <actionButton
-              variant="secondary"
-              size="compact"
-              compactTouch
-              :disabled="!hasPdf"
-              @click="emit('openOcrWorkflow', paper.slug)">
-              <icon-scan :size="13" aria-hidden="true" />
-              <span>审校工作流</span>
-            </actionButton>
-            <actionButton
               v-if="!ocrRunning"
-              variant="primary"
+              :variant="paper.parseStatus === 'ready' ? 'secondary' : 'ink'"
               size="compact"
               compactTouch
               :disabled="!hasPdf || !visionModelId"
               @click="startOcr">
               <icon-scan :size="13" aria-hidden="true" />
-              <span>{{ paper.parseStatus === "ready" ? "重跑分页 OCR" : "运行分页 OCR" }}</span>
+              <span>{{ paper.parseStatus === "ready" ? "重跑 OCR" : "分页 OCR" }}</span>
             </actionButton>
             <actionButton
               v-else
@@ -111,7 +164,7 @@
               compactTouch
               @click="cancelOcr">
               <icon-player-stop-filled :size="12" aria-hidden="true" />
-              <span>取消 OCR</span>
+              <span>取消</span>
             </actionButton>
           </div>
         </div>
@@ -156,42 +209,6 @@
           </ul>
         </div>
       </header>
-
-      <!-- 对照阅读控制条 -->
-      <div class="readerBar">
-        <div class="viewModeSwitch" role="tablist" aria-label="文献阅读模式">
-          <button
-            v-for="mode in viewModes"
-            :key="mode.id"
-            type="button"
-            class="modeBtn"
-            role="tab"
-            :aria-selected="viewMode === mode.id"
-            @click="viewMode = mode.id">
-            {{ mode.label }}
-          </button>
-        </div>
-
-        <div v-if="totalPageCount > 0" class="pageControls">
-          <button
-            type="button"
-            class="pageNavBtn"
-            :disabled="currentPage <= 1"
-            aria-label="上一页"
-            @click="jumpToPage(currentPage - 1)">
-            <icon-chevron-left :size="14" aria-hidden="true" />
-          </button>
-          <span class="pageIndicator tabularNums">第 {{ currentPage }} / {{ totalPageCount }} 页</span>
-          <button
-            type="button"
-            class="pageNavBtn"
-            :disabled="currentPage >= totalPageCount"
-            aria-label="下一页"
-            @click="jumpToPage(currentPage + 1)">
-            <icon-chevron-right :size="14" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
 
       <!-- 并排对照 / 原文 PDF / 转译 Markdown 主区 -->
       <div class="readerContent" :data-mode="viewMode">
@@ -244,6 +261,7 @@ import {
   IconAlertCircle,
   IconArrowUpRight,
   IconBook,
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconExternalLink,
@@ -253,6 +271,7 @@ import {
   IconPin,
   IconPlayerStopFilled,
   IconScan,
+  IconTool,
   IconX,
 } from "@tabler/icons-vue";
 import {
@@ -288,9 +307,9 @@ const emit = defineEmits<{
 
 type ViewMode = "split" | "pdf" | "markdown";
 const viewModes: readonly { id: ViewMode; label: string }[] = [
-  { id: "split", label: "并排对照" },
-  { id: "pdf", label: "原文 PDF" },
-  { id: "markdown", label: "转译 Markdown" },
+  { id: "split", label: "对照" },
+  { id: "pdf", label: "PDF" },
+  { id: "markdown", label: "Markdown" },
 ];
 
 const loading = ref(false);
@@ -301,6 +320,7 @@ const hasPdf = ref(false);
 const viewMode = ref<ViewMode>("split");
 const currentPage = ref(1);
 const markdownPaneRef = ref<HTMLElement>();
+const toolsExpanded = ref(false);
 
 const visionModelId = ref("");
 const ocrRunning = ref(false);
@@ -309,6 +329,10 @@ const ocrTotal = ref(0);
 const ocrProgressText = ref("");
 let ocrController: AbortController | undefined;
 let loadController: AbortController | undefined;
+
+const showToolsTray = computed(() =>
+  toolsExpanded.value || ocrRunning.value || paper.value?.parseStatus === "metadataOnly",
+);
 
 const snowballLoading = ref<"citedBy" | "references" | null>(null);
 const snowballDirection = ref<"citedBy" | "references">("citedBy");
@@ -347,6 +371,7 @@ watch(
   ([, nextSlug]) => {
     snowballResults.value = null;
     ocrProgressText.value = "";
+    toolsExpanded.value = false;
     currentPage.value = 1;
     if (nextSlug) void loadPaper();
     else {
@@ -517,6 +542,8 @@ async function cancelOcr() {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  container-type: inline-size;
+  container-name: paperInspector;
 
   .emptyInspector,
   .noPdfNotice,
@@ -551,8 +578,7 @@ async function cancelOcr() {
     flex-direction: column;
     gap: var(--uiSpace8);
     flex-shrink: 0;
-    padding: var(--uiSpace12) var(--uiSpace16);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace10);
 
     .titleRow {
       display: flex;
@@ -562,9 +588,16 @@ async function cancelOcr() {
 
       .paperTitle {
         margin: 0;
-        font-size: var(--uiFontTitleSm);
-        line-height: var(--uiLineTitleSm);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        font-family: var(--uiFontSerif);
+        font-size: var(--uiFontTitle);
+        line-height: var(--uiLineTitle);
         font-weight: 600;
+        letter-spacing: -0.012em;
+        text-wrap: balance;
       }
 
       .pinToggleBtn {
@@ -572,7 +605,7 @@ async function cancelOcr() {
         align-items: center;
         gap: var(--uiSpace4);
         flex-shrink: 0;
-        height: 26px;
+        height: 24px;
         padding: 0 var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusFull);
@@ -581,9 +614,10 @@ async function cancelOcr() {
         font-size: var(--uiFontCaption);
         font-weight: 500;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &.pinned { background: var(--uiBrandTint); color: var(--uiBrandText); }
       }
     }
@@ -592,12 +626,20 @@ async function cancelOcr() {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: var(--uiSpace8);
-      color: var(--uiTextSecondary);
-      font-size: var(--uiFontLabel);
-      line-height: var(--uiLineLabel);
+      gap: var(--uiSpace4) var(--uiSpace8);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
 
       .tabularNums { font-variant-numeric: tabular-nums; }
+
+      .metaAuthors,
+      .metaVenue {
+        max-width: 180px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
 
       .doiLink {
         display: inline-flex;
@@ -608,23 +650,143 @@ async function cancelOcr() {
         &:hover { text-decoration: underline; }
       }
 
-      .statusPill {
-        padding: 0 var(--uiSpace8);
-        border-radius: var(--uiRadiusFull);
-        font-size: var(--uiFontCaption);
+      .statusInline {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        font-weight: 500;
 
-        &[data-status="ready"] { background: var(--uiSuccessTint); color: var(--uiSuccessText); }
-        &[data-status="ocrRunning"] { background: var(--uiInfoTint); color: var(--uiInfoText); }
-        &[data-status="metadataOnly"] { background: var(--uiWarningTint); color: var(--uiWarningText); }
+        .statusDot {
+          width: 6px;
+          height: 6px;
+          border-radius: var(--uiRadiusFull);
+        }
+
+        &[data-status="ready"] {
+          color: var(--uiSuccessText);
+          .statusDot { background: var(--uiSuccessIcon); }
+        }
+        &[data-status="ocrRunning"] {
+          color: var(--uiInfoText);
+          .statusDot { background: var(--uiInfoIcon); }
+        }
+        &[data-status="metadataOnly"] {
+          color: var(--uiWarningText);
+          .statusDot { background: var(--uiWarningIcon); }
+        }
       }
     }
 
-    .toolbarRow {
+    .readerBar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: var(--uiSpace6);
+
+      .viewModeSwitch {
+        display: inline-flex;
+        gap: var(--uiSpace2);
+        padding: var(--uiSpace2);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillSubtle);
+
+        .modeBtn {
+          height: 24px;
+          padding: 0 var(--uiSpace10);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: transparent;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          font-weight: 500;
+          cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          &:hover { color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &[aria-selected="true"] {
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+            color: var(--uiTextPrimary);
+          }
+        }
+      }
+
+      .readerBarRight {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+
+        .pageControls {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace2);
+
+          .pageNavBtn {
+            display: grid;
+            place-items: center;
+            width: 24px;
+            height: 24px;
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: transparent;
+            color: var(--uiTextSecondary);
+            cursor: pointer;
+
+            &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:disabled { opacity: 0.35; cursor: not-allowed; }
+          }
+
+          .pageIndicator {
+            padding: 0 var(--uiSpace4);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            font-variant-numeric: tabular-nums;
+          }
+        }
+
+        .toolsToggleBtn {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace4);
+          height: 26px;
+          padding: 0 var(--uiSpace8);
+          border: 0;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillSubtle);
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          font-weight: 500;
+          cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+          .chevronIcon {
+            transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+          }
+
+          &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          &.open {
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
+
+            .chevronIcon {
+              transform: rotate(180deg);
+            }
+          }
+        }
+      }
+    }
+
+    .toolsTray {
+      display: flex;
+      flex-direction: column;
       gap: var(--uiSpace8);
+      padding: var(--uiSpace10) var(--uiSpace12);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
 
       .snowballGroup,
       .ocrGroup {
@@ -635,7 +797,8 @@ async function cancelOcr() {
       }
 
       .visionModelSelect {
-        width: 170px;
+        flex: 1 1 160px;
+        min-width: 140px;
       }
     }
 
@@ -705,7 +868,7 @@ async function cancelOcr() {
       .snowballList {
         display: flex;
         flex-direction: column;
-        gap: var(--uiSpace6);
+        gap: var(--uiSpace8);
         max-height: 180px;
         overflow-y: auto;
         margin: 0;
@@ -717,9 +880,10 @@ async function cancelOcr() {
           align-items: center;
           justify-content: space-between;
           gap: var(--uiSpace8);
-          padding: var(--uiSpace6) var(--uiSpace8);
-          border-radius: var(--uiRadiusSm);
+          padding: var(--uiSpace8) var(--uiSpace10);
+          border-radius: var(--uiRadiusMd);
           background: var(--uiBgNode);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
           .snowballInfo {
             display: flex;
@@ -746,86 +910,19 @@ async function cancelOcr() {
     }
   }
 
-  .readerBar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--uiSpace8);
-    flex-shrink: 0;
-    padding: var(--uiSpace8) var(--uiSpace16);
-    border-bottom: 1px solid var(--uiBorderSubtle);
-
-    .viewModeSwitch {
-      display: inline-flex;
-      gap: var(--uiSpace2);
-      padding: var(--uiSpace2);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillDefault);
-
-      .modeBtn {
-        height: 26px;
-        padding: 0 var(--uiSpace12);
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: transparent;
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-        font-weight: 500;
-        cursor: pointer;
-
-        &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-        &[aria-selected="true"] {
-          background: var(--uiBgElevated);
-          box-shadow: var(--uiShadowFloat);
-          color: var(--uiTextPrimary);
-        }
-      }
-    }
-
-    .pageControls {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--uiSpace4);
-
-      .pageNavBtn {
-        display: grid;
-        place-items: center;
-        width: 26px;
-        height: 26px;
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillDefault);
-        color: var(--uiTextSecondary);
-        cursor: pointer;
-
-        &:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &:disabled { opacity: 0.4; cursor: not-allowed; }
-      }
-
-      .pageIndicator {
-        padding: 0 var(--uiSpace6);
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-      }
-
-      .tabularNums { font-variant-numeric: tabular-nums; }
-    }
-  }
-
   .readerContent {
     display: flex;
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    border-top: 1px solid var(--uiBorderSubtle);
 
     &[data-mode="split"] {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
 
       .pdfPane {
-        border-right: 1px solid var(--uiBorderDefault);
+        border-right: 1px solid var(--uiBorderSubtle);
       }
     }
 
@@ -834,9 +931,11 @@ async function cancelOcr() {
       min-width: 0;
       min-height: 0;
       display: flex;
-      background: var(--uiBgCanvas);
+      background: transparent;
+      overflow: hidden;
 
       .pdfFrame {
+        flex-shrink: 0;
         width: 100%;
         height: 100%;
         border: 0;
@@ -848,7 +947,8 @@ async function cancelOcr() {
       min-width: 0;
       min-height: 0;
       overflow-y: auto;
-      padding: var(--uiSpace12) var(--uiSpace16);
+      padding: var(--uiSpace12) var(--uiSpace16) var(--uiSpace20);
+      background: transparent;
 
       .pageChunkList {
         display: flex;
@@ -857,18 +957,58 @@ async function cancelOcr() {
       }
 
       .pageChunk {
-        padding: var(--uiSpace12);
+        padding: var(--uiSpace12) var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        font-size: var(--uiFontBody);
+        line-height: var(--uiLineBody);
+        text-wrap: pretty;
+        text-autospace: normal;
+        content-visibility: auto;
+        contain-intrinsic-size: auto 260px;
         cursor: pointer;
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
+        :deep(h1),
+        :deep(h2) {
+          font-family: var(--uiFontSerif);
+          font-weight: 600;
+          letter-spacing: -0.012em;
+          margin: var(--uiSpace10) 0 var(--uiSpace6);
+        }
+
+        :deep(h1) { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
+        :deep(h2) { font-size: var(--uiFontTitleSm); line-height: var(--uiLineTitleSm); }
+
+        :deep(h3),
+        :deep(h4) {
+          font-size: var(--uiFontBodySm);
+          line-height: var(--uiLineBodySm);
+          font-weight: 600;
+          margin: var(--uiSpace8) 0 var(--uiSpace4);
+        }
+
+        :deep(table) {
+          width: 100%;
+          border-collapse: collapse;
+          font-size: var(--uiFontLabel);
+          line-height: var(--uiLineLabel);
+        }
+
         &.activePage {
-          background: var(--uiFillSubtle);
+          background: var(--uiBgElevated);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+
+          .pageAnchorBadge {
+            background: var(--uiBrandTint);
+            color: var(--uiBrandText);
+            font-weight: 600;
+          }
         }
 
         .chunkAnchorRow {
-          margin-bottom: var(--uiSpace6);
+          margin-bottom: var(--uiSpace8);
 
           .pageAnchorBadge {
             display: inline-block;
@@ -877,19 +1017,27 @@ async function cancelOcr() {
             background: var(--uiFillDefault);
             color: var(--uiTextSecondary);
             font-size: var(--uiFontCaption);
+            line-height: var(--uiLineCaption);
             font-variant-numeric: tabular-nums;
           }
         }
       }
 
       .abstractOnlyBox {
-        padding: var(--uiSpace12);
+        padding: var(--uiSpace16);
         border-radius: var(--uiRadiusMd);
-        background: var(--uiFillSubtle);
+        background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        font-size: var(--uiFontProse);
+        line-height: var(--uiLineProse);
+        text-wrap: pretty;
+        text-autospace: normal;
 
         .abstractHeading {
           margin: 0 0 var(--uiSpace8);
+          font-family: var(--uiFontSerif);
           font-size: var(--uiFontTitleSm);
+          line-height: var(--uiLineTitleSm);
           font-weight: 600;
         }
       }
@@ -905,15 +1053,31 @@ async function cancelOcr() {
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 900px) {
+@container paperInspector (max-width: 560px) {
   .paperInspector .readerContent[data-mode="split"] {
     grid-template-columns: 1fr;
-    grid-template-rows: 1fr 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
 
     .pdfPane {
       border-right: 0;
       border-bottom: 1px solid var(--uiBorderDefault);
     }
   }
+}
+
+@media (max-width: 900px) {
+  .paperInspector .readerContent[data-mode="split"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+
+    .pdfPane {
+      border-right: 0;
+      border-bottom: 1px solid var(--uiBorderDefault);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation: none; }
 }
 </style>

@@ -7,8 +7,8 @@
     :viewBox="`0 0 ${viewSize} ${viewSize}`"
     role="img"
     aria-hidden="true">
-    <rect width="100%" height="100%" fill="#FFFFFF" />
-    <path :d="pathData" fill="#18181B" />
+    <rect width="100%" height="100%" fill="var(--uiBgFixedWhite)" />
+    <path :d="pathData" fill="var(--uiOnNodeSolid)" />
   </svg>
 </template>
 
@@ -234,10 +234,12 @@ const pathData = computed(() => {
   display: block;
   flex-shrink: 0;
   border-radius: var(--uiRadiusSm);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   overflow: hidden;
 
   &.borderless {
-    border-radius: 4px;
+    border-radius: var(--uiRadiusSm);
+    box-shadow: none;
   }
 }
 </style>

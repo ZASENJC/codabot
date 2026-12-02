@@ -353,13 +353,25 @@ fn loadLocalUpdateInfo(app: &AppHandle, layout: &Layout, appVersion: &str) -> Lo
     }
 }
 
-fn resolveModuleSource(baked: Option<&str>, envName: &str) -> WorkbenchSource {
-    if baked == Some("bundled")
-        || (cfg!(debug_assertions) && std::env::var(envName).as_deref() == Ok("bundled"))
-    {
-        WorkbenchSource::Bundled
-    } else {
-        WorkbenchSource::Installed
+fn resolveModuleSource(
+    baked: Option<&str>,
+    envName: &str,
+    defaultBundledInDebug: bool,
+) -> WorkbenchSource {
+    if cfg!(debug_assertions) {
+        match std::env::var(envName).ok().as_deref().map(str::trim) {
+            Some("installed") => return WorkbenchSource::Installed,
+            Some("disabled") => return WorkbenchSource::Unavailable,
+            Some("bundled") => return WorkbenchSource::Bundled,
+            _ => {}
+        }
+    }
+    match baked.map(str::trim) {
+        Some("bundled") => WorkbenchSource::Bundled,
+        Some("disabled") => WorkbenchSource::Unavailable,
+        Some("installed") => WorkbenchSource::Installed,
+        _ if cfg!(debug_assertions) && defaultBundledInDebug => WorkbenchSource::Bundled,
+        _ => WorkbenchSource::Installed,
     }
 }
 
@@ -664,6 +676,7 @@ impl Native {
             if let Some(ref b) = browser {
                 services = services.withBrowser(b.clone());
             }
+            coda_runtime::builtinTools::migrateLegacyWorkspaceToolToFiles(&roots.data, &roots.bots);
             let rt = PluginRuntime::new(
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
@@ -712,12 +725,22 @@ impl Native {
                 Some(&bundledSkillsDir),
             );
         }
-        let workbenchSource =
-            resolveModuleSource(option_env!("CODA_WEB_WORKBENCH"), "CODA_WEB_WORKBENCH");
-        let harnessSource =
-            resolveModuleSource(option_env!("CODA_WEB_HARNESS"), "CODA_WEB_HARNESS");
-        let scienceSource =
-            resolveModuleSource(option_env!("CODA_WEB_SCIENCE"), "CODA_WEB_SCIENCE");
+        let appProduct = currentAppProduct();
+        let workbenchSource = resolveModuleSource(
+            option_env!("CODA_WEB_WORKBENCH"),
+            "CODA_WEB_WORKBENCH",
+            matches!(appProduct, "bot" | "work"),
+        );
+        let harnessSource = resolveModuleSource(
+            option_env!("CODA_WEB_HARNESS"),
+            "CODA_WEB_HARNESS",
+            matches!(appProduct, "bot" | "harness"),
+        );
+        let scienceSource = resolveModuleSource(
+            option_env!("CODA_WEB_SCIENCE"),
+            "CODA_WEB_SCIENCE",
+            matches!(appProduct, "bot" | "science"),
+        );
         // N3-C / N3-D：桌面缺省启用原生工具注册、页面控制与对外 MCP 原生来源。
         let pageControlCore = coda_runtime::registry::control::PageControl::new();
         let pageControl = Some(pageControlCore.clone());
@@ -734,6 +757,7 @@ impl Native {
             pageControl.clone(),
         )
         .map_err(io::Error::other)?;
+        desktopHost.setVaultProfile(vaultProfile.clone());
         if let Some(ref b) = browser {
             desktopHost.setBrowser(b.clone());
         }

@@ -11,6 +11,7 @@ mod biliEyes;
 mod browser;
 mod canvas;
 pub mod ffmpeg;
+pub mod files;
 mod fishPet;
 mod mailbox;
 pub mod mediaGeneration;
@@ -19,7 +20,10 @@ mod qqOfficial;
 pub mod skillOperator;
 pub mod webFetch;
 mod webSearch;
+#[cfg(feature = "work")]
 pub mod workspace;
+
+pub use files::migrateLegacyWorkspaceToolToFiles;
 
 use crate::{
     approval::{ApprovedCall, CapabilityConfirmer},
@@ -88,6 +92,7 @@ pub struct BuiltinCallContext<'a> {
     pub profile: &'a str,
     pub services: &'a PluginServices,
     pub runtime: &'a Arc<PluginRuntime>,
+    pub host: Option<&'a Arc<crate::desktop::DesktopHost>>,
     pub pages: Option<&'a Arc<PageInteractions>>,
     pub workspaceAccess: Option<&'a WorkspaceAccess>,
     pub callKind: CallKind,
@@ -265,9 +270,11 @@ pub trait BuiltinToolPlugin: Send + Sync + 'static {
 
 pub struct BuiltinToolRegistry;
 
-/// 全部 15 个原生 Rust 内置工具权威表。
+/// 全部 16 个原生 Rust 内置工具权威表（其中 `workspace` 协作空间受 `feature = "work"` 门控）。
 const registeredBuiltinTools: &[&'static dyn BuiltinToolPlugin] = &[
-    &workspace::workspacePlugin,
+    &files::FilesBuiltinToolPlugin,
+    #[cfg(feature = "work")]
+    &workspace::WorkspaceBuiltinToolPlugin,
     &ffmpeg::ffmpegPlugin,
     &mediaGeneration::mediaGenerationPlugin,
     &pluginBuilder::pluginBuilderPlugin,
@@ -399,7 +406,7 @@ fn readConfiguredToolIds(path: &Path) -> BTreeSet<String> {
     configs.keys().cloned().collect()
 }
 
-fn isCodaBotToolHeader(bytes: &[u8]) -> bool {
+pub(super) fn isCodaBotToolHeader(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -554,13 +561,6 @@ pub(crate) fn textDetailsOutput(
     }))
 }
 
-pub(crate) fn toolErrorOutput(message: impl Into<String>) -> Result<BuiltinToolOutput, HostFailure> {
-    valueOutput(json!({
-        "content": [{ "type": "text", "text": message.into() }],
-        "isError": true,
-    }))
-}
-
 fn hostFailureToResult(error: &HostFailure) -> Result<KernelToolResult> {
     toolResult(json!({
         "content": [{"type": "text", "text": format!("{} ({})", error.message, error.code.as_str())}],
@@ -573,6 +573,7 @@ pub(crate) struct BuiltinToolExecutor {
     pub plugin: &'static dyn BuiltinToolPlugin,
     pub config: Arc<Map<String, Value>>,
     pub runtime: Arc<PluginRuntime>,
+    pub host: Option<Arc<crate::desktop::DesktopHost>>,
     pub context: Arc<TrustedContext>,
     pub pages: Arc<PageInteractions>,
     pub workspaceAccess: Option<WorkspaceAccess>,
@@ -590,7 +591,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
         if !isEnabled(&self.runtime.config().dataRoot, self.plugin.id()) {
             bail!("工具已停用或卸载");
         }
-        if self.plugin.id() == "workspace"
+        if self.plugin.id() == "files"
             && matches!(approved.name(), "write" | "edit" | "downloadImage")
         {
             if self.config.get("readOnly").and_then(Value::as_bool) == Some(true) {
@@ -628,6 +629,7 @@ impl ApprovedExecutor for BuiltinToolExecutor {
             profile: self.runtime.profile(),
             services: self.runtime.services(),
             runtime: &self.runtime,
+            host: self.host.as_ref(),
             pages: Some(&self.pages),
             workspaceAccess: self.workspaceAccess.as_ref(),
             callKind: CallKind::Tool,

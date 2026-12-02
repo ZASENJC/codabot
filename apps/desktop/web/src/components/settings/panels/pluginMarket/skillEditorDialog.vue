@@ -56,7 +56,7 @@
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving || moving || confirming" @click="close()">关闭</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="fileLoading || !!fileError || draft === original || confirming" @click="save">保存</actionButton>
+      <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="fileLoading || !!fileError || draft === original || confirming" @click="save">保存</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -347,6 +347,9 @@ async function save() {
     }
 
     .tree {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
       max-height: 160px;
       padding: var(--uiSpace6);
       border-radius: var(--uiRadiusMd);

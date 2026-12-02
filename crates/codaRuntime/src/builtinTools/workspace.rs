@@ -1,288 +1,111 @@
-//! 原生内置工具 `workspace`：读取、列出、查找和编辑当前工作区内的文件，以及下载公开远程图片到工作区。
+//! 原生 Rust Workspace 协作空间内置工具插件（`id = "workspace"`，受 `#[cfg(feature = "work")]` 门控）：
+//! - 对接 `crates/codaWork` 12 个小驼峰工具与 `WorkspaceHub`；
+//! - 对 `workspaceCfPreflight` / `workspaceCfDeploy` 强制执行本机主人会话校验（`isLocalDevice && isOwner && !restricted`），
+//!   受限、配对、接力及远端 MCP 一律返回 `403 FORBIDDEN`；
+//! - `openInWorkspace` 仅在 Work 模块 `Enabled` 态且主人会话下可用。
 #![allow(non_snake_case, non_upper_case_globals)]
 
 use super::{
-    BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, badRequest,
-    cancelledFailure, forbidden, makeSpec, toolErrorOutput, valueOutput,
+    BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, hostFailure,
 };
-use crate::files::{FilePolicy, ImageOptions, WorkspaceMode};
+use crate::{
+    driver::toolResult,
+    profile::Workbench,
+    workspaceCollab::{HostCfDeployCardBridge, HostWorkspaceOpener},
+};
 use coda_contracts::HostFailure;
 use coda_host::BoxFuture;
+use coda_work::{
+    WorkspaceToolCatalogMode, WorkspaceToolContext, executeWorkspaceTool, workspaceToolDescriptors,
+};
 use serde_json::{Map, Value, json};
+use std::{collections::BTreeMap, sync::Arc};
 
-pub struct WorkspacePlugin;
-pub(super) static workspacePlugin: WorkspacePlugin = WorkspacePlugin;
+pub struct WorkspaceBuiltinToolPlugin;
 
-const workspacePrompt: &str = "\
-Paths resolve against the current workspace. Never change files outside the workspace; global skill folders are read-only (skills and their bundled files).
-Read the relevant part of an existing file before changing it so you do not overwrite the user's edits.
-When an available skill matches the task, read its SKILL.md first and then only the local references it points to as needed; never load every skill at once or guess a skill's content from its name.";
-
-const workspaceReadme: &str = "\
-# 工作区文件（`workspace`）
-
-## 功能职责
-
-提供当前工作区内的文件读取、目录列表、文件写入、局部编辑、按路径/正则搜索以及公开远程图片下载能力，并支持只读访问全局技能目录。
-
-## 接口与能力
-
-- 始终提供只读工具：`read`、`ls`、`glob`、`grep`。
-- 非只读模式（`readOnly: false`）额外提供：`write`、`edit`、`downloadImage`（顺序执行，最大 20 MB，校验公网 HTTPS 与图片魔数，拒绝 SVG 与私网/本机地址）。
-
-## 配置规则
-
-- `readOnly`（布尔值，默认 `false`）：开启后仅注册只读工具，拒绝写入、编辑和下载图片。";
-
-const readOnlyGuideline: &str = "The file tools are read-only in this session; they cannot write or edit files. Other tools keep their own capabilities.";
-
-fn readParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Path to the file to read (relative or absolute)." },
-            "offset": { "type": "integer", "minimum": 1, "description": "Line number to start reading from (1-indexed)." },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Maximum number of lines to read." }
-        },
-        "required": ["path"],
-        "additionalProperties": false
-    })
+fn workspaceToolLabel(name: &str) -> &'static str {
+    match name {
+        "workspaceList" => "查看协作空间列表",
+        "workspaceSearch" => "检索协作空间内容",
+        "workspaceDocRead" => "读取协作空间文档",
+        "workspaceKbSearch" => "检索运维知识库",
+        "workspaceKbPropose" => "提交运维知识库提案",
+        "workspaceTodoList" => "查看协作空间待办",
+        "workspaceTodoUpsert" => "保存协作空间待办",
+        "workspaceSurveySummary" => "查看调研统计摘要",
+        "workspaceDocDraft" => "创建协作空间文档草稿",
+        "workspaceCfPreflight" => "预检 Cloudflare 部署环境",
+        "workspaceCfDeploy" => "部署协作空间 Worker",
+        "openInWorkspace" => "打开协作空间",
+        _ => "协作空间",
+    }
 }
 
-fn writeParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Path to the file to write (relative or absolute)." },
-            "content": { "type": "string", "description": "Content to write to the file." }
-        },
-        "required": ["path", "content"],
-        "additionalProperties": false
-    })
-}
-
-fn editParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Path to the file to edit (relative or absolute)." },
-            "edits": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["oldText", "newText"],
-                    "properties": {
-                        "oldText": {
-                            "type": "string",
-                            "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
-                        },
-                        "newText": {
-                            "type": "string",
-                            "description": "Replacement text for this targeted edit."
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally."
-            }
-        },
-        "required": ["path", "edits"],
-        "additionalProperties": false
-    })
-}
-
-fn lsParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "maxLength": 4096, "description": "Directory to list (default: current directory)." },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum number of entries to return (default: 500)." }
-        },
-        "additionalProperties": false
-    })
-}
-
-fn globParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "pattern": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "Glob pattern such as \"**/*.md\" or \"assets/*.png\". A pattern without \"/\" matches file names at any depth." },
-            "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "Directory to search, relative to the workspace. Defaults to the workspace root." }
-        },
-        "required": ["pattern"],
-        "additionalProperties": false
-    })
-}
-
-fn grepParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "pattern": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "JavaScript regular expression to search for." },
-            "path": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "File or directory to search, relative to the workspace. Defaults to the workspace root." },
-            "include": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "One glob filter for files to search, such as \"*.md\" or \"scripts/**/*.txt\"." },
-            "ignoreCase": { "type": "boolean", "description": "Case-insensitive search. Defaults to false." }
-        },
-        "required": ["pattern"],
-        "additionalProperties": false
-    })
-}
-
-fn downloadImageParameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "url": { "type": "string", "minLength": 1, "maxLength": 8192, "description": "Public HTTP(S) direct image URL." }
-        },
-        "required": ["url"],
-        "additionalProperties": false
-    })
-}
-
-impl BuiltinToolPlugin for WorkspacePlugin {
+impl BuiltinToolPlugin for WorkspaceBuiltinToolPlugin {
     fn id(&self) -> &'static str {
         "workspace"
     }
 
     fn displayName(&self) -> &'static str {
-        "工作区文件"
+        "Workspace 协作空间"
     }
 
     fn description(&self) -> &'static str {
-        "读取、列出和编辑当前工作区内的文件，下载远程图片到工作区。"
+        "连接并检索 Coda for Work 协作空间文档、运维知识库提案、TODO 便签、调研统计及安全部署 Cloudflare Worker"
     }
 
-    fn readme(&self) -> &'static str {
-        workspaceReadme
+    fn components(&self) -> &'static [&'static str] {
+        &["workspaceCfPreflight", "workspaceCfDeploy", "openInWorkspace"]
     }
 
     fn prompt(&self) -> &'static str {
-        workspacePrompt
-    }
-
-    fn configRules(&self) -> Vec<Value> {
-        vec![json!({
-            "type": "switch",
-            "field": "readOnly",
-            "title": "只读模式",
-            "value": false,
-            "info": "开启后只允许读取文件和列出目录。"
-        })]
+        "向运维知识库提交提案（workspaceKbPropose）前必须先调用 workspaceKbSearch 查重并阅读或遵循 `coda://workspace/ops-kb-skill` 规范；绝不在对话消息中收集或输出 Cloudflare API Token、ADMIN_SECRET 或成员令牌。"
     }
 
     fn validateConfig(&self, merged: Map<String, Value>) -> Result<Map<String, Value>, String> {
-        for key in merged.keys() {
-            if key != "readOnly" {
-                return Err("工作区文件配置包含未知字段".into());
-            }
+        if merged.is_empty() {
+            Ok(merged)
+        } else {
+            Err("Workspace 协作空间内置工具暂不接受自定义配置项".into())
         }
-        let readOnly = match merged.get("readOnly") {
-            None => false,
-            Some(Value::Bool(val)) => *val,
-            Some(_) => return Err("readOnly 必须是布尔值".into()),
-        };
-        let mut out = Map::new();
-        out.insert("readOnly".into(), Value::Bool(readOnly));
-        Ok(out)
     }
 
-    fn describeTools(&self, config: &Map<String, Value>) -> Vec<BuiltinToolSpec> {
-        let readOnly = config
-            .get("readOnly")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let note = if readOnly {
-            " Read-only mode: this session cannot write, edit or download files."
-        } else {
-            ""
-        };
-        let withRoGuideline = |mut list: Vec<String>| {
-            if readOnly {
-                list.push(readOnlyGuideline.to_owned());
-            }
-            list
-        };
-
-        let mut tools = vec![makeSpec(
-            "read",
-            Some("read"),
-            &format!(
-                "Read a file in the current workspace (text with line pagination or supported raster image).{note}"
-            ),
-            readParameters(),
-            withRoGuideline(vec![
-                "Use read to examine files instead of cat or sed.".to_owned(),
-            ]),
-            None,
-        )];
-
-        if !readOnly {
-            tools.push(makeSpec(
-                "write",
-                Some("write"),
-                "Write UTF-8 text content to a file in the current workspace, creating parent directories as needed.",
-                writeParameters(),
-                vec!["Use write only for new files or complete rewrites.".to_owned()],
-                None,
-            ));
-            tools.push(makeSpec(
-                "edit",
-                Some("edit"),
-                "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file.",
-                editParameters(),
+    fn describeTools(&self, _config: &Map<String, Value>) -> Vec<BuiltinToolSpec> {
+        let guidelinesByTool: BTreeMap<&str, Vec<String>> = BTreeMap::from([
+            (
+                "workspaceKbPropose",
                 vec![
-                    "Use edit for targeted changes. Batch changes to one file in a single call.".to_owned(),
-                    "Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.".to_owned(),
+                    "提交前必须先调用 workspaceKbSearch 检索已有 Runbook 避免重复；已存在时携带 targetDocId 与 baseRevision 提交修订。".into(),
+                    "正文中严禁包含真实密钥、Token 或明文连接串；所有提案一律进入待审草稿箱（pending）。".into(),
                 ],
-                None,
-            ));
-        }
-
-        tools.push(makeSpec(
-            "ls",
-            Some("ls"),
-            &format!("List directory contents in the current workspace.{note}"),
-            lsParameters(),
-            withRoGuideline(Vec::new()),
-            None,
-        ));
-        tools.push(makeSpec(
-            "glob",
-            Some("按路径查找文件"),
-            &format!(
-                "Find files matching a glob pattern inside the current workspace, sorted by modification time.{note}"
             ),
-            globParameters(),
-            withRoGuideline(vec![
-                "Use glob, not shell find or ls -R, to discover files by path pattern.".to_owned(),
-            ]),
-            Some("parallel"),
-        ));
-        tools.push(makeSpec(
-            "grep",
-            Some("搜索文件内容"),
-            &format!(
-                "Search text file contents in the current workspace by regular expression.{note}"
+            (
+                "workspaceCfPreflight",
+                vec![
+                    "必须直接调用本工具唤起原生安全预检卡收集 Cloudflare API Token，严禁让用户在聊天框里发送 Token。".into(),
+                ],
             ),
-            grepParameters(),
-            withRoGuideline(vec![
-                "Use grep, not shell grep or rg, to search file contents; use read on a matched file when you need surrounding context.".to_owned(),
-            ]),
-            Some("parallel"),
-        ));
+            (
+                "workspaceCfDeploy",
+                vec![
+                    "仅在 workspaceCfPreflight 返回 ok: true 与 sessionId 后调用；workerName 须由 3-54 位小写字母、数字与连字符组成。".into(),
+                ],
+            ),
+        ]);
 
-        if !readOnly {
-            tools.push(makeSpec(
-                "downloadImage",
-                Some("下载图片"),
-                "Download a public HTTPS image into the current workspace and return its workspace-relative path and MIME type. Supports PNG, JPEG, WebP, GIF, AVIF and BMP up to 20 MB each; rejects images behind a login, SVG, or local and private-network addresses.",
-                downloadImageParameters(),
-                Vec::new(),
-                Some("sequential"),
-            ));
-        }
-
-        tools
+        workspaceToolDescriptors()
+            .into_iter()
+            .map(|descriptor| {
+                let name = descriptor.name.as_str();
+                let guidelines = guidelinesByTool.get(name).cloned().unwrap_or_default();
+                BuiltinToolSpec {
+                    label: Some(workspaceToolLabel(name).to_owned()),
+                    executionMode: None,
+                    descriptor,
+                    guidelines,
+                }
+            })
+            .collect()
     }
 
     fn execute<'a>(
@@ -292,77 +115,111 @@ impl BuiltinToolPlugin for WorkspacePlugin {
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<BuiltinToolOutput, HostFailure>> {
         Box::pin(async move {
-            if ctx.cancel.is_cancelled() {
-                return Err(cancelledFailure());
+            let host = ctx.host.ok_or_else(|| {
+                hostFailure(
+                    503,
+                    "SERVICE_UNAVAILABLE",
+                    "当前运行环境未装配协作空间宿主服务",
+                )
+            })?;
+            if host.isMobile() {
+                return Err(hostFailure(
+                    403,
+                    "FORBIDDEN",
+                    "移动端暂不支持本机 Workspace 协作空间工具",
+                ));
             }
-            if matches!(toolName, "write" | "edit" | "downloadImage")
-                && ctx.config.get("readOnly").and_then(Value::as_bool) == Some(true)
+            let workbench = host
+                .workbench()
+                .map_err(|err| hostFailure(503, "SERVICE_UNAVAILABLE", err.to_string()))?;
+            if workbench == Workbench::Missing {
+                return Err(hostFailure(
+                    409,
+                    "CONFLICT",
+                    "Coda for Work 模块尚未下载或已删除，请在「设置 → 模块」下载后使用",
+                ));
+            }
+            if toolName == "openInWorkspace" && workbench != Workbench::Enabled {
+                return Err(hostFailure(
+                    409,
+                    "CONFLICT",
+                    "Coda for Work 界面已在设置中关闭，无法打开协作空间页面",
+                ));
+            }
+
+            let isMcpCall = ctx.trusted.sessionId.starts_with("mcp:");
+            if matches!(toolName, "workspaceCfPreflight" | "workspaceCfDeploy")
+                && (isMcpCall
+                    || !ctx.trusted.isLocalDevice
+                    || !ctx.trusted.isOwner
+                    || ctx.trusted.restricted)
             {
-                return Err(forbidden("工作区已只读"));
+                return Err(hostFailure(
+                    403,
+                    "FORBIDDEN",
+                    "Cloudflare 部署引导与执行仅允许电脑本机主人会话调用",
+                ));
             }
-            let Some(access) = ctx.workspaceAccess else {
-                return Err(forbidden("此对话未提供工作目录，无法使用文件或媒体操作"));
+            if toolName == "openInWorkspace"
+                && (isMcpCall || !ctx.trusted.isOwner || ctx.trusted.restricted)
+            {
+                return Err(hostFailure(
+                    403,
+                    "FORBIDDEN",
+                    "openInWorkspace 仅允许在启用 Work 模块的主人会话中调用",
+                ));
+            }
+
+            let hub = host
+                .workspaceHub()
+                .map_err(|err| hostFailure(err.status as i64, err.code, &err.message))?;
+            let catalogMode = if isMcpCall {
+                WorkspaceToolCatalogMode::LocalMcp
+            } else {
+                WorkspaceToolCatalogMode::BotGroup
             };
-            match toolName {
-                "read" | "write" | "edit" | "ls" | "glob" | "grep" => {
-                    let files = access.files.clone();
-                    let policyFn = access.policy.clone();
-                    let image = ImageOptions {
-                        vision: access.vision,
-                        ..Default::default()
-                    };
-                    let name = toolName.to_owned();
-                    let params = Value::Object(args);
-                    let runCancel = ctx.cancel.clone();
-                    let outcome = tokio::task::spawn_blocking(move || {
-                        let current = policyFn().map_err(|e| e.to_string())?;
-                        if matches!(name.as_str(), "write" | "edit")
-                            && current.mode != WorkspaceMode::ReadWrite
-                        {
-                            return Err("工作区已只读".to_owned());
-                        }
-                        files.execute(
-                            &name,
-                            &params,
-                            &FilePolicy {
-                                mode: current.mode,
-                                protectedPaths: &current.protectedPaths,
-                                openDocuments: &current.openDocuments,
-                                builtinSkills: &current.builtinSkills,
-                            },
-                            &image,
-                            &runCancel,
-                        )
-                    })
-                    .await
-                    .map_err(|_| super::hostFailure(500, "INTERNAL_ERROR", "文件任务中断"))?;
-                    if ctx.cancel.is_cancelled() {
-                        return Err(cancelledFailure());
-                    }
-                    match outcome {
-                        Ok(value) => valueOutput(value),
-                        Err(message) if message == "Operation aborted" => Err(cancelledFailure()),
-                        Err(message) => toolErrorOutput(message),
-                    }
-                }
-                "downloadImage" => {
-                    let outcome = crate::plugins::executor::executeDownloadImage(
-                        access,
-                        &Value::Object(args),
-                        &ctx.cancel,
-                    )
-                    .await;
-                    if ctx.cancel.is_cancelled() {
-                        return Err(cancelledFailure());
-                    }
-                    match outcome {
-                        Ok(value) => valueOutput(value),
-                        Err(message) if message == "Operation aborted" => Err(cancelledFailure()),
-                        Err(message) => toolErrorOutput(message),
-                    }
-                }
-                _ => Err(badRequest("未知的工作区工具")),
+            let workCtx = WorkspaceToolContext {
+                adapter: hub.adapter().clone(),
+                deployer: hub.deployer().clone(),
+                defaultWorkspaceId: None,
+                allowLocalOwnerActions: !isMcpCall
+                    && ctx.trusted.isLocalDevice
+                    && ctx.trusted.isOwner
+                    && !ctx.trusted.restricted,
+                workModuleEnabled: workbench == Workbench::Enabled,
+                openWorkspaceHandler: Some(Arc::new(HostWorkspaceOpener {
+                    adapter: hub.adapter().clone(),
+                    pageControl: host.pageControl().cloned(),
+                    mcpTrigger: isMcpCall,
+                })),
+                cfCardBridge: Some(Arc::new(HostCfDeployCardBridge {
+                    cfCards: hub.cfCards().clone(),
+                    update: ctx.update.cloned(),
+                })),
+            };
+
+            let argsVal = Value::Object(args);
+            let mut val = executeWorkspaceTool(&workCtx, catalogMode, toolName, &argsVal, &ctx.cancel)
+                .await
+                .map_err(|err| hostFailure(i64::from(err.status), err.code, &err.message))?;
+
+            if toolName == "openInWorkspace"
+                && let Some(wsId) = val.get("workspaceId").and_then(Value::as_str).map(str::to_owned)
+                && let Ok(overview) = hub.adapter().getOverview(&wsId, &ctx.cancel).await
+                && let Some(obj) = val.as_object_mut()
+            {
+                obj.insert("name".into(), json!(overview.workspace.name));
+                obj.insert("mode".into(), json!(overview.workspace.mode));
             }
+
+            let text = serde_json::to_string(&val)
+                .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
+            let result = toolResult(json!({
+                "content": [{ "type": "text", "text": text }],
+                "details": val,
+            }))
+            .map_err(|err| hostFailure(500, "INTERNAL_ERROR", err.to_string()))?;
+            Ok(BuiltinToolOutput::fromResult(result))
         })
     }
 }

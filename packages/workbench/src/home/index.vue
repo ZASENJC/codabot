@@ -1,35 +1,180 @@
 <template>
   <div class="home" :inert="creating || opening || workspaceStore.projectLoadingVisible">
-    <h1 class="visuallyHidden">Coda Bot</h1>
+    <h1 class="visuallyHidden">Coda for Work</h1>
     <div class="homeBackdrop" aria-hidden="true">
       <bg class="homeTide" />
     </div>
-    <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
-    <template v-else>
-      <div class="viewSwitch" role="group" aria-label="项目展示方式">
-        <button
-          v-for="option in viewOptions"
-          :key="option.value"
-          type="button"
-          class="viewButton"
-          :class="{ active: homeView === option.value }"
-          :aria-label="option.label"
-          :aria-pressed="homeView === option.value"
-          :title="option.label"
-          @click="homeView = option.value">
-          <component :is="option.icon" :size="18" aria-hidden="true" />
-        </button>
-      </div>
-      <transition name="homeView" mode="out-in">
-        <div v-if="homeView === 'film'" key="film" class="homeStage">
-          <projectCarousel :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
+
+    <div class="trackSwitch" role="tablist" aria-label="Work 首页视图">
+      <button
+        type="button"
+        role="tab"
+        class="trackButton"
+        :class="{ active: homeTrack === 'canvas' }"
+        :aria-selected="homeTrack === 'canvas'"
+        @click="homeTrack = 'canvas'">
+        <icon-vector :size="15" aria-hidden="true" />
+        <span>画布工程</span>
+        <span v-if="sortedProjects.length" class="trackCount">{{ sortedProjects.length }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="trackButton"
+        :class="{ active: homeTrack === 'collab' }"
+        :aria-selected="homeTrack === 'collab'"
+        @click="homeTrack = 'collab'">
+        <icon-users-group :size="15" aria-hidden="true" />
+        <span>协作空间</span>
+        <span v-if="collabWorkspaces.length" class="trackCount">{{ collabWorkspaces.length }}</span>
+      </button>
+    </div>
+
+    <template v-if="homeTrack === 'canvas'">
+      <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
+      <template v-else>
+        <div class="viewSwitch" role="group" aria-label="项目展示方式">
+          <button
+            v-for="option in viewOptions"
+            :key="option.value"
+            type="button"
+            class="viewButton"
+            :class="{ active: homeView === option.value }"
+            :aria-label="option.label"
+            :aria-pressed="homeView === option.value"
+            :title="option.label"
+            @click="homeView = option.value">
+            <component :is="option.icon" :size="18" aria-hidden="true" />
+          </button>
         </div>
-        <projectGrid v-else key="grid" :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
-      </transition>
+        <transition name="homeView" mode="out-in">
+          <div v-if="homeView === 'film'" key="film" class="homeStage">
+            <projectCarousel :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
+          </div>
+          <projectGrid v-else key="grid" :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
+        </transition>
+      </template>
     </template>
+
+    <section v-else class="collabTrack" aria-label="团队协作空间列表">
+      <div class="collabContainer">
+        <header class="collabTopBar">
+          <div class="collabHeading">
+            <h2 class="collabTitle">Workspace 协作空间</h2>
+            <p class="collabSubtitle">支持离线本地协作目录与自建 Cloudflare Worker，覆盖 TODO 便签、在线文档、运维知识库与外部调研。</p>
+          </div>
+          <div class="collabActions">
+            <button
+              type="button"
+              class="refreshChip"
+              :disabled="collabLoading"
+              aria-label="刷新协作空间列表"
+              @click="refreshCollabList">
+              <icon-refresh :size="15" :class="{ spin: collabLoading }" aria-hidden="true" />
+              <span>刷新</span>
+            </button>
+            <actionButton variant="secondary" size="medium" @click="openSetup('local')">
+              <icon-folder-plus :size="16" aria-hidden="true" />
+              <span>新建 / 打开本地</span>
+            </actionButton>
+            <actionButton variant="secondary" size="medium" @click="openSetup('connect')">
+              <icon-link :size="16" aria-hidden="true" />
+              <span>连接 / 邀请码</span>
+            </actionButton>
+            <actionButton variant="primary" size="medium" :loading="aiGuideBusy" @click="triggerQuickAiGuide">
+              <icon-sparkles :size="16" aria-hidden="true" />
+              <span>AI 引导部署</span>
+            </actionButton>
+          </div>
+        </header>
+
+        <div v-if="collabError" class="collabErrorBar" role="alert">
+          <icon-alert-triangle :size="16" aria-hidden="true" />
+          <span>{{ collabError }}</span>
+        </div>
+
+        <div v-if="collabLoading && !collabWorkspaces.length" class="collabEmptyCard">
+          <icon-loader-2 :size="32" class="spin emptyIcon" aria-hidden="true" />
+          <p class="emptyText">正在读取协作空间列表…</p>
+        </div>
+
+        <div v-else-if="!collabWorkspaces.length" class="collabEmptyCard">
+          <div class="emptyIconBox" aria-hidden="true">
+            <icon-users-group :size="36" stroke="1.35" />
+          </div>
+          <h3 class="emptyTitle">尚未接入团队协作空间</h3>
+          <p class="emptyText">你可以先创建离线本地空间记录文档与 TODO，或由 AI 引导一键部署属于自己团队的 Cloudflare Worker。</p>
+          <div class="emptyButtons">
+            <button type="button" class="inkAction" @click="openSetup('local')">
+              <icon-folder-plus :size="16" aria-hidden="true" />
+              <span>新建离线本地空间</span>
+            </button>
+            <button type="button" class="brandAction" :disabled="aiGuideBusy" @click="triggerQuickAiGuide">
+              <icon-rocket :size="16" aria-hidden="true" />
+              <span>AI 引导部署 Cloudflare Worker</span>
+            </button>
+            <button type="button" class="secAction" @click="openSetup('connect')">
+              <icon-link :size="16" aria-hidden="true" />
+              <span>连接已有 Worker / 粘贴邀请码</span>
+            </button>
+            <button type="button" class="secAction" @click="openSetup('cfManual')">
+              <icon-cloud-plus :size="16" aria-hidden="true" />
+              <span>手工一键部署</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-else class="collabGrid">
+          <article
+            v-for="ws in collabWorkspaces"
+            :key="ws.workspaceId"
+            class="wsCard"
+            @click="enterCollabWorkspace(ws.workspaceId)">
+            <div class="wsCardTop">
+              <div class="wsBadges">
+                <span class="wsBadge" :class="ws.mode === 'online' ? 'online' : 'local'">
+                  <component :is="ws.mode === 'online' ? IconCloud : IconDeviceDesktop" :size="13" aria-hidden="true" />
+                  <span>{{ ws.mode === "online" ? `在线 · ${formatHost(ws.workerOrigin)}` : "本地" }}</span>
+                </span>
+                <span class="wsRoleBadge">{{ roleLabel(ws.role) }}</span>
+                <span v-if="ws.offlineReadOnly" class="wsWarnBadge">只读离线缓存</span>
+                <span v-if="ws.pendingKbCount > 0" class="wsPendingBadge">待审 {{ ws.pendingKbCount }}</span>
+              </div>
+              <button
+                type="button"
+                class="wsRemoveBtn"
+                :aria-label="`移除空间 ${ws.name}`"
+                title="从本机列表移除"
+                @click.stop="confirmRemoveCollab(ws)">
+                <icon-trash :size="15" aria-hidden="true" />
+              </button>
+            </div>
+
+            <h3 class="wsName">{{ ws.name }}</h3>
+            <p class="wsPath">{{ ws.mode === "online" ? (ws.workerOrigin || "在线 Worker") : (ws.localDirectory || ws.workspaceId) }}</p>
+
+            <div class="wsStats">
+              <span>文档 {{ ws.docCount ?? 0 }}</span>
+              <span>待办 {{ ws.todoOpenCount ?? 0 }}</span>
+              <span>调研 {{ ws.surveyCount ?? 0 }}</span>
+              <span v-if="ws.mode === 'online'">{{ ws.r2Enabled ? "R2 已启用" : "纯文本模式" }}</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <userMenu />
     <homeRail :items="railItems" @select="selectRailItem" />
     <assetLibraryDialog v-if="assetsMounted" v-model="assetsVisible" />
+    <collabSetupDialog
+      v-model="setupVisible"
+      :initialTab="setupInitialTab"
+      @connected="onCollabConnected"
+      @openFloatingAgent="floatingAgentVisible = true" />
+    <floatingAgent
+      v-if="hostCapabilities.agent && isStandaloneWorkApp"
+      v-model="floatingAgentVisible" />
     <workspacePicker ref="relocationPicker" hideTrigger />
     <dropdownMenu ref="projectMenu" trigger="contextmenu" virtualTriggering :virtualRef="projectMenuAnchor" placement="bottom-start" :menuLabel="projectMenuTarget?.name" @command="handleProjectCommand">
       <template #dropdown>
@@ -48,20 +193,55 @@ import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, toRef, watch, type Component } from "vue";
 import { useRouter } from "vue-router";
 import {
-  IconCarouselHorizontal, IconEdit, IconFolderOpen,
-  IconLayoutBoard, IconLibraryPhoto, IconTrash,
+  IconAlertTriangle,
+  IconCarouselHorizontal,
+  IconCloud,
+  IconCloudPlus,
+  IconDeviceDesktop,
+  IconEdit,
+  IconFolderOpen,
+  IconFolderPlus,
+  IconLayoutBoard,
+  IconLibraryPhoto,
+  IconLink,
+  IconLoader2,
+  IconRefresh,
+  IconRocket,
+  IconSparkles,
+  IconTrash,
+  IconUsersGroup,
+  IconVector,
 } from "@tabler/icons-vue";
 import { useHost, type WorkbenchProject, type WorkspacePickerHandle } from "../host";
 import homeHero from "./homeHero.vue";
 import homeRail, { type RailItem } from "./homeRail.vue";
 import projectCarousel from "./projectCarousel.vue";
 import projectGrid from "./projectGrid.vue";
+import collabSetupDialog, { type SetupTab } from "./collabSetupDialog.vue";
+import floatingAgent from "../workspace/components/floatingAgent.vue";
 import { drawDialogFrom } from "./dockMotion";
+import {
+  formatWorkspaceError,
+  listWorkspaces,
+  removeWorkspace,
+  type WorkspaceRole,
+  type WorkspaceSummary,
+} from "../collab/api";
 
 const {
-  workspace: workspaceStore, hostCapabilities, requireLogin,
-  isCloudRelay, isRemoteConnection, acquireLease, useWorkspaceFiles, settingsStorage, confirmDialog, toast,
-  components: { userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
+  workspace: workspaceStore,
+  hostCapabilities,
+  requireLogin,
+  isCloudRelay,
+  isRemoteConnection,
+  isStandaloneWorkApp,
+  acquireLease,
+  useWorkspaceFiles,
+  settingsStorage,
+  confirmDialog,
+  toast,
+  startCfDeployGuide,
+  components: { actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
 
 // 素材库首次打开时才加载。
@@ -79,6 +259,95 @@ const creating = ref(false);
 const opening = ref(false);
 const relocationPicker = ref<WorkspacePickerHandle>();
 const projectList = toRef(workspaceStore, "projectList");
+
+// 首页双轨切换：画布工程 | 协作空间
+type HomeTrack = "canvas" | "collab";
+const homeTrackKey = "coda:homeTrack";
+const savedTrack = settingsStorage.getItem(homeTrackKey);
+const homeTrack = ref<HomeTrack>(savedTrack === JSON.stringify("collab") ? "collab" : "canvas");
+watch(homeTrack, value => settingsStorage.setItem(homeTrackKey, JSON.stringify(value)));
+
+// 协作空间列表与接入弹窗
+const collabWorkspaces = ref<WorkspaceSummary[]>([]);
+const collabLoading = ref(false);
+const collabError = ref("");
+const setupVisible = ref(false);
+const setupInitialTab = ref<SetupTab>("local");
+const aiGuideBusy = ref(false);
+const floatingAgentVisible = ref(false);
+
+async function refreshCollabList() {
+  if (isCloudRelay || isRemoteConnection) return;
+  collabLoading.value = true;
+  collabError.value = "";
+  try {
+    const { workspaces } = await listWorkspaces();
+    collabWorkspaces.value = workspaces;
+  } catch (err) {
+    collabError.value = formatWorkspaceError(err, "无法加载协作空间列表");
+  } finally {
+    collabLoading.value = false;
+  }
+}
+
+function openSetup(tab: SetupTab) {
+  setupInitialTab.value = tab;
+  setupVisible.value = true;
+}
+
+async function triggerQuickAiGuide() {
+  if (aiGuideBusy.value) return;
+  aiGuideBusy.value = true;
+  try {
+    const result = await startCfDeployGuide();
+    if (result === "floatingAgent") {
+      floatingAgentVisible.value = true;
+      openSetup("cfManual");
+      toast.info("已打开内置部署指引，可直接与 Agent 对话或使用下方手工一键部署");
+    }
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "无法启动 AI 部署引导"));
+  } finally {
+    aiGuideBusy.value = false;
+  }
+}
+
+function onCollabConnected(workspaceId: string) {
+  void refreshCollabList();
+  void enterCollabWorkspace(workspaceId);
+}
+
+async function confirmRemoveCollab(ws: WorkspaceSummary) {
+  const confirmed = await confirmDialog.confirm(
+    `确定将协作空间「${ws.name}」从本机列表移除吗？${ws.mode === "local" ? "本地文件夹内的文件不会被删除。" : "远端 Worker 数据不会被删除，仅清除本机连接记录。"}`,
+    "移除协作空间记录",
+    { confirmButtonText: "确认移除", cancelButtonText: "取消", type: "warning" },
+  ).then(() => true, () => false);
+  if (!confirmed) return;
+  try {
+    await removeWorkspace({ workspaceId: ws.workspaceId });
+    collabWorkspaces.value = collabWorkspaces.value.filter(item => item.workspaceId !== ws.workspaceId);
+    toast.success("已移除协作空间记录");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "移除失败"));
+  }
+}
+
+function formatHost(origin?: string): string {
+  if (!origin) return "Worker";
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
+function roleLabel(role: WorkspaceRole): string {
+  if (role === "owner") return "所有者";
+  if (role === "admin") return "管理员";
+  if (role === "editor") return "编辑者";
+  return "只读";
+}
 
 // 项目的两种展示方式：默认排列，也可切到幻灯片，按安装记住上次的选择。
 type HomeView = "film" | "grid";
@@ -102,16 +371,17 @@ function selectRailItem(id: string, origin: HTMLElement) {
 onMounted(() => {
   // 接力页面或远端连接显示主机登记的项目。
   if (isCloudRelay || isRemoteConnection) void workspaceStore.loadRelayProjects().catch(err => showProjectError(err, "无法读取电脑上的项目"));
+  void refreshCollabList();
 });
 
 onUnmounted(() => {
   pageLifetime.abort();
-  if (router.currentRoute.value.path !== "/workspace") workspaceStore.projectLoading = false;
+  if (router.currentRoute.value.path !== "/workbench") workspaceStore.projectLoading = false;
 });
 watch([creating, opening], ([creating, opening]) => {
   if (creating || opening) {
     workspaceStore.projectLoading = true;
-  } else if (router.currentRoute.value.path !== "/workspace") {
+  } else if (router.currentRoute.value.path !== "/workbench") {
     workspaceStore.projectLoading = false;
   }
 }, { flush: "sync" });
@@ -139,10 +409,18 @@ function handleProjectCommand(command: unknown) {
   else if (command === "remove") removeProject(project);
 }
 
-async function enterWorkspace() {
+async function enterWorkbench() {
   if (pageLifetime.signal.aborted) return;
-  await router.push("/workspace");
+  await router.push("/workbench");
 }
+
+async function enterCollabWorkspace(workspaceId?: string) {
+  if (pageLifetime.signal.aborted) return;
+  const target = workspaceId?.trim();
+  await router.push(target ? `/workspace/${encodeURIComponent(target)}` : "/workspace");
+}
+
+defineExpose({ enterCollabWorkspace });
 
 async function openProject(project: WorkbenchProject) {
   if (creating.value || opening.value || !requireLogin()) return;
@@ -166,7 +444,7 @@ async function openProject(project: WorkbenchProject) {
       workspaceStore.setEditing(false);
       return;
     }
-    await enterWorkspace();
+    await enterWorkbench();
   } catch (err) {
     workspaceStore.setEditing(false);
     toast.error(axios.isAxiosError<{ message?: string }>(err)
@@ -212,7 +490,7 @@ async function createProject(name?: string) {
       workspaceStore.setEditing(false);
       return;
     }
-    await enterWorkspace();
+    await enterWorkbench();
   } catch (err) {
     workspaceStore.setEditing(false);
     toast.error(axios.isAxiosError<{ message?: string }>(err)
@@ -244,9 +522,81 @@ async function createProject(name?: string) {
     .homeTide { z-index: 0; }
   }
 
+  .trackSwitch {
+    position: absolute;
+    top: calc(var(--uiSpace16) + var(--windowInsetTop));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace2);
+    box-sizing: border-box;
+    height: 40px;
+    padding: var(--uiSpace4);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiMaterialGlass);
+    box-shadow: var(--uiGlassRim, 0 0 0 0 transparent), var(--uiShadowFloat);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+
+    @media (prefers-reduced-transparency: reduce) {
+      background: var(--uiBgElevated);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .trackButton {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+      height: 32px;
+      padding: 0 var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover:not(.active) {
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &.active {
+        background: var(--uiFillStrong);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+      }
+    }
+
+    .trackCount {
+      min-width: 18px;
+      height: 18px;
+      padding: 0 var(--uiSpace6);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-variant-numeric: tabular-nums;
+      line-height: 18px;
+      text-align: center;
+    }
+  }
+
   .homeStage {
     position: absolute;
-    inset: calc(var(--uiSpace64) + var(--windowInsetTop)) clamp(12px, 3vw, 40px) var(--uiSpace64);
+    inset: calc(var(--uiSpace64) + var(--windowInsetTop)) max(clamp(12px, 3vw, 40px), var(--modeSwitchRailOffset, 0px)) var(--uiSpace64);
     z-index: 1;
     display: grid;
     place-items: center;
@@ -267,7 +617,7 @@ async function createProject(name?: string) {
     padding: var(--uiSpace4);
     border-radius: var(--uiRadiusFull);
     background: var(--uiMaterialGlass);
-    box-shadow: var(--uiGlassRim, 0 0 0 0 transparent), var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
 
@@ -295,6 +645,338 @@ async function createProject(name?: string) {
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
     }
   }
+
+  .collabTrack {
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    overflow-y: auto;
+    padding: calc(var(--uiSpace64) + var(--uiSpace16) + var(--windowInsetTop)) clamp(16px, 5vw, 72px) calc(var(--uiSpace64) + var(--uiSpace32));
+  }
+
+  .collabContainer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace16);
+    max-width: 1140px;
+    margin: 0 auto;
+  }
+
+  .collabTopBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--uiSpace16);
+  }
+
+  .collabHeading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace4);
+  }
+
+  .collabTitle {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontHeading);
+    font-weight: 600;
+    line-height: var(--uiLineHeading);
+    letter-spacing: -0.018em;
+  }
+
+  .collabSubtitle {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+  }
+
+  .collabActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--uiSpace8);
+  }
+
+  .refreshChip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    height: 32px;
+    padding: 0 var(--uiSpace12);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font: inherit;
+    font-size: var(--uiFontLabel);
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--uiFillDefault);
+      color: var(--uiTextPrimary);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+    }
+  }
+
+  .collabErrorBar {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace12) var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiDangerTint);
+    color: var(--uiDangerText);
+    font-size: var(--uiFontBodySm);
+  }
+
+  .collabEmptyCard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace40) var(--uiSpace24);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgNode);
+    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    text-align: center;
+  }
+
+  .emptyIconBox {
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillSubtle);
+    color: var(--uiBrand);
+  }
+
+  .emptyIcon {
+    color: var(--uiBrand);
+  }
+
+  .emptyTitle {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitle);
+    font-weight: 600;
+  }
+
+  .emptyText {
+    max-width: 520px;
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
+  }
+
+  .emptyButtons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--uiSpace8);
+    margin-top: var(--uiSpace8);
+  }
+
+  .inkAction,
+  .brandAction,
+  .secAction {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace6);
+    height: 36px;
+    padding: 0 var(--uiSpace16);
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    font: inherit;
+    font-size: var(--uiFontBodySm);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+  }
+
+  .inkAction {
+    background: var(--uiInkFill, var(--uiTextPrimary));
+    color: var(--uiTextOnInk, var(--uiBgCanvas));
+
+    &:hover:not(:disabled) { background: var(--uiInkFillHover, var(--uiTextPrimary)); }
+  }
+
+  .brandAction {
+    background: var(--uiBrandFill);
+    color: var(--uiTextOnBrand);
+    box-shadow: var(--uiBrandRim, 0 0 0 0 transparent);
+
+    &:hover:not(:disabled) { background: var(--uiBrandFillHover); }
+  }
+
+  .secAction {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+
+    &:hover:not(:disabled) { background: var(--uiFillStrong); }
+  }
+
+  .collabGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: var(--uiSpace16);
+  }
+
+  .wsCard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgNode);
+    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+    cursor: pointer;
+    transition: transform var(--uiDurationBase) var(--uiEaseOutExpo), background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover {
+      transform: translateY(-4px);
+    }
+  }
+
+  .wsCardTop {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--uiSpace8);
+  }
+
+  .wsBadges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace6);
+  }
+
+  .wsBadge,
+  .wsRoleBadge,
+  .wsWarnBadge,
+  .wsPendingBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--uiSpace4);
+    height: 22px;
+    padding: 0 var(--uiSpace8);
+    border-radius: var(--uiRadiusFull);
+    font-size: var(--uiFontCaption);
+    font-weight: 500;
+    line-height: 22px;
+  }
+
+  .wsBadge {
+    &.online {
+      background: var(--uiInfoTint);
+      color: var(--uiInfoText);
+    }
+
+    &.local {
+      background: var(--uiFillDefault);
+      color: var(--uiTextSecondary);
+    }
+  }
+
+  .wsRoleBadge {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+  }
+
+  .wsWarnBadge {
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+  }
+
+  .wsPendingBadge {
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wsRemoveBtn {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--uiRadiusFull);
+    background: transparent;
+    color: var(--uiTextTertiary);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--uiDangerTint);
+      color: var(--uiDangerText);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--uiBrandTintStrong);
+    }
+  }
+
+  .wsName {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitle);
+    font-weight: 600;
+    line-height: var(--uiLineTitle);
+  }
+
+  .wsPath {
+    margin: 0;
+    overflow: hidden;
+    color: var(--uiTextTertiary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wsStats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--uiSpace12);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .spin {
+    animation: homeSpin 1s linear infinite;
+  }
+
+  @media (max-width: 640px) {
+    .trackSwitch {
+      left: var(--uiSpace12);
+      transform: none;
+    }
+  }
+}
+
+@keyframes homeSpin {
+  to { transform: rotate(360deg); }
 }
 
 .homeView-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo); }

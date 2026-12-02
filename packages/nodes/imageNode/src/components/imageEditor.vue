@@ -35,19 +35,19 @@
   <teleport v-if="mode && toolbarTarget" :to="toolbarTarget">
     <div class="paintToolbar" @keydown.esc.stop.prevent="!busy && cancel()">
       <el-button class="exitButton" :icon="IconX" :disabled="busy" text :title="mode === 'mark' ? '取消标记' : '取消局部重绘'" :aria-label="mode === 'mark' ? '取消标记' : '取消局部重绘'" @click="cancel">{{ mode === 'mark' ? '标记' : '局部重绘' }}</el-button>
-      <el-button :icon="IconBrush" :type="tool === 'brush' ? 'primary' : 'default'" :disabled="busy" text title="画笔" aria-label="画笔" :aria-pressed="tool === 'brush'" @click="tool = 'brush'" />
+      <el-button :class="{ activeTool: tool === 'brush' }" :icon="IconBrush" :disabled="busy" text title="画笔" aria-label="画笔" :aria-pressed="tool === 'brush'" @click="tool = 'brush'" />
       <template v-if="mode === 'mark'">
-        <el-button :icon="IconSquare" :type="tool === 'rectangle' ? 'primary' : 'default'" :disabled="busy" text title="矩形" aria-label="矩形" :aria-pressed="tool === 'rectangle'" @click="tool = 'rectangle'" />
-        <el-button :icon="IconCircle" :type="tool === 'circle' ? 'primary' : 'default'" :disabled="busy" text title="圆形" aria-label="圆形" :aria-pressed="tool === 'circle'" @click="tool = 'circle'" />
-        <el-button :icon="IconTypography" :type="tool === 'text' ? 'primary' : 'default'" :disabled="busy" text title="文本" aria-label="文本" :aria-pressed="tool === 'text'" @click="tool = 'text'" />
+        <el-button :class="{ activeTool: tool === 'rectangle' }" :icon="IconSquare" :disabled="busy" text title="矩形" aria-label="矩形" :aria-pressed="tool === 'rectangle'" @click="tool = 'rectangle'" />
+        <el-button :class="{ activeTool: tool === 'circle' }" :icon="IconCircle" :disabled="busy" text title="圆形" aria-label="圆形" :aria-pressed="tool === 'circle'" @click="tool = 'circle'" />
+        <el-button :class="{ activeTool: tool === 'text' }" :icon="IconTypography" :disabled="busy" text title="文本" aria-label="文本" :aria-pressed="tool === 'text'" @click="tool = 'text'" />
       </template>
-      <el-button :icon="IconEraser" :type="tool === 'eraser' ? 'primary' : 'default'" :disabled="busy" text title="橡皮擦" aria-label="橡皮擦" :aria-pressed="tool === 'eraser'" @click="tool = 'eraser'" />
+      <el-button :class="{ activeTool: tool === 'eraser' }" :icon="IconEraser" :disabled="busy" text title="橡皮擦" aria-label="橡皮擦" :aria-pressed="tool === 'eraser'" @click="tool = 'eraser'" />
       <input v-if="mode === 'mark'" v-model="color" type="color" class="brushColor" :disabled="busy" title="画笔颜色" aria-label="画笔颜色" />
       <label class="brushSize">{{ tool === 'text' ? '字号' : '粗细' }}<input v-model.number="toolSize" type="range" :min="tool === 'text' ? 12 : 2" max="60" :disabled="busy" :aria-label="tool === 'text' ? '文本字号' : '画笔粗细'" /><span>{{ toolSize }}</span></label>
       <el-button :icon="IconArrowBackUp" :disabled="busy || !strokeCount" text title="撤销" aria-label="撤销" @click="undo" />
       <el-button :icon="IconArrowForwardUp" :disabled="busy || strokeCount === historyLength" text title="恢复" aria-label="恢复" @click="redo" />
       <el-button :icon="IconTrash" :disabled="busy || !hasDrawing" text title="清空标记" aria-label="清空标记" @click="clear" />
-      <el-button v-if="mode === 'mark'" class="saveButton" :icon="IconCheck" :disabled="!hasDrawing && !textDraft?.text.trim()" :loading="busy" type="primary" @click="saveMark">保存</el-button>
+      <el-button v-if="mode === 'mark'" class="saveButton inkPrimaryButton" :icon="IconCheck" :disabled="!hasDrawing && !textDraft?.text.trim()" :loading="busy" @click="saveMark">保存</el-button>
     </div>
   </teleport>
 </template>
@@ -411,27 +411,36 @@ defineExpose({ mode, busy, start, cancel, createInpaint });
   display: grid;
   place-items: center;
 
-  img { display: block; width: 100%; height: 100%; max-height: var(--nodeMediaMaxHeight, 240px); min-height: 0; object-fit: contain; border-radius: var(--el-border-radius-base); }
+  img { display: block; width: 100%; height: 100%; max-height: var(--nodeMediaMaxHeight, 240px); min-height: 0; object-fit: contain; border-radius: var(--uiRadiusSm); }
   .paintCanvas { position: absolute; max-width: 100%; max-height: 100%; height: 100%; touch-action: none; cursor: crosshair; }
   .paintCanvas.inpaint { opacity: 0.55; }
-  .textInput { position: absolute; z-index: 1; box-sizing: border-box; padding: 0; border: 1px dashed currentColor; outline: none; resize: none; overflow: hidden; background: rgb(255 255 255 / 85%); font-family: sans-serif; line-height: 1.25; }
+  .textInput { position: absolute; z-index: 1; box-sizing: border-box; padding: 0; border: 1px dashed currentColor; outline: none; resize: none; overflow: hidden; background: color-mix(in oklch, var(--uiBgFixedWhite) 85%, transparent); font-family: sans-serif; line-height: 1.25; }
 }
 .paintToolbar {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-primary);
-  box-shadow: var(--el-box-shadow-light);
+  gap: var(--uiSpace4);
+  padding: var(--uiSpace6);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   white-space: nowrap;
 
-  .el-button { margin: 0; padding: 0 8px; min-width: 32px; }
-  .exitButton { margin-right: 4px; }
-  .saveButton { margin-left: 8px; padding: 0 12px; }
-  .brushColor { width: 26px; height: 26px; padding: 2px; border: 1px solid var(--el-border-color); border-radius: 5px; background: transparent; cursor: pointer; }
-  .brushSize { display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; input { width: 70px; accent-color: var(--el-color-primary); } span { min-width: 18px; } }
+  .el-button { margin: 0; padding: 0 8px; min-width: 32px; border-radius: var(--uiRadiusFull); }
+  .activeTool.el-button { background: var(--uiFillStrong) !important; color: var(--uiTextPrimary) !important; }
+  .exitButton { margin-right: var(--uiSpace4); }
+  .saveButton { margin-left: var(--uiSpace8); padding: 0 12px; }
+  .inkPrimaryButton.el-button {
+    background: var(--uiInkFill) !important;
+    color: var(--uiTextOnInk) !important;
+    box-shadow: none !important;
+    &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+    &:active:not(:disabled):not(.is-disabled),
+    &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
+  }
+  .brushColor { width: 26px; height: 26px; padding: 2px; border: 0; border-radius: var(--uiRadiusSm); background: var(--uiFillDefault); cursor: pointer; }
+  .brushSize { display: flex; align-items: center; gap: var(--uiSpace6); padding: 0 var(--uiSpace8); font-size: var(--uiFontLabel); font-variant-numeric: tabular-nums; input { width: 70px; accent-color: var(--uiBrand); } span { min-width: 18px; } }
 }
 </style>

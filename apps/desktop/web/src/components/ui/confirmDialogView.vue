@@ -8,12 +8,12 @@
     :showClose="entry.options.showClose ?? true"
     :closeOnClickModal="entry.options.closeOnClickModal ?? true"
     :closeOnPressEscape="entry.options.closeOnPressEscape ?? true"
-    :dialogClass="{ confirmDialogPanel: true, hasStatus: Boolean(entry.options.type) }"
+    :dialogClass="{ confirmDialogPanel: true, hasStatus: Boolean(resolveBadgeKey(entry)) }"
     @update:modelValue="value => { if (!value) onCancel(entry.id); }"
     @opened="onOpened(entry)"
     @closed="onClosed(entry.id)">
-    <div v-if="entry.options.type" class="confirmStatusBadge" :class="entry.options.type" aria-hidden="true">
-      <component :is="statusIcons[entry.options.type]" :size="24" />
+    <div v-if="resolveBadgeKey(entry)" class="confirmStatusBadge" :class="resolveBadgeKey(entry)" aria-hidden="true">
+      <component :is="statusIcons[resolveBadgeKey(entry)!]" :size="24" />
     </div>
 
     <div class="confirmMessage">
@@ -26,12 +26,10 @@
         :ref="instance => setInputRef(entry.id, instance)"
         :modelValue="entry.inputValue"
         :placeholder="entry.options.inputPlaceholder"
+        :error="entry.errorMessage || false"
         autofocus
         @update:modelValue="value => onInputUpdate(entry, value)"
         @keydown="event => onInputKeydown(entry, event)" />
-      <p v-if="entry.errorMessage" class="confirmError" role="alert">
-        {{ entry.errorMessage }}
-      </p>
     </div>
 
     <template #footer>
@@ -44,10 +42,11 @@
           {{ entry.options.cancelButtonText || defaultCancelText }}
         </actionButton>
         <actionButton
-          variant="primary"
+          :variant="resolveConfirmVariant(entry)"
           size="medium"
           @click="onConfirm(entry)">
-          {{ entry.options.confirmButtonText || defaultConfirmText }}
+          <icon-alert-triangle v-if="resolveConfirmVariant(entry) === 'danger'" :size="16" aria-hidden="true" />
+          <span>{{ entry.options.confirmButtonText || defaultConfirmText }}</span>
         </actionButton>
       </div>
     </template>
@@ -55,13 +54,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, isVNode, nextTick, type ComponentPublicInstance, type VNode } from "vue";
-import { IconAlertCircle, IconAlertTriangle, IconCircleCheck, IconInfoCircle } from "@tabler/icons-vue";
+import { computed, isVNode, nextTick, type Component, type ComponentPublicInstance, type VNode } from "vue";
+import { IconAlertCircle, IconAlertTriangle, IconCircleCheck, IconInfoCircle, IconSparkles } from "@tabler/icons-vue";
 import { translate } from "@coda/i18n/vue";
 import actionButton from "@/components/ui/actionButton.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import textInput from "@/components/ui/textInput.vue";
-import type { ConfirmDialogEntry, ConfirmDialogType } from "./confirmDialog";
+import type { ConfirmDialogEntry, ConfirmDialogTone, ConfirmDialogType, ConfirmDialogVariant } from "./confirmDialog";
 
 const props = defineProps<{
   entries: ConfirmDialogEntry[];
@@ -70,12 +69,27 @@ const props = defineProps<{
   onRemove: (id: number) => void;
 }>();
 
-const statusIcons: Record<ConfirmDialogType, typeof IconInfoCircle> = {
+type BadgeKey = ConfirmDialogType | ConfirmDialogTone;
+
+const statusIcons: Record<BadgeKey, Component> = {
   error: IconAlertCircle,
+  danger: IconAlertTriangle,
   warning: IconAlertTriangle,
   success: IconCircleCheck,
   info: IconInfoCircle,
+  brand: IconSparkles,
 };
+
+function resolveBadgeKey(entry: ConfirmDialogEntry): BadgeKey | undefined {
+  return entry.options.tone ?? entry.options.type;
+}
+
+function resolveConfirmVariant(entry: ConfirmDialogEntry): ConfirmDialogVariant {
+  if (entry.options.confirmVariant) return entry.options.confirmVariant;
+  if (entry.options.tone === "danger" || entry.options.type === "error") return "danger";
+  if (entry.options.tone === "brand") return "brand";
+  return "ink";
+}
 
 const defaultConfirmText = computed(() => translate("确定"));
 const defaultCancelText = computed(() => translate("取消"));
@@ -199,7 +213,8 @@ function onInputKeydown(entry: ConfirmDialogEntry, event: KeyboardEvent) {
     background: var(--uiFillDefault);
     transform: translateX(-50%);
 
-    &.error {
+    &.error,
+    &.danger {
       background: var(--uiDangerTint);
       color: var(--uiDangerIcon);
     }
@@ -218,6 +233,11 @@ function onInputKeydown(entry: ConfirmDialogEntry, event: KeyboardEvent) {
       background: var(--uiInfoTint);
       color: var(--uiInfoIcon);
     }
+
+    &.brand {
+      background: var(--uiBrandTint);
+      color: var(--uiBrandFill);
+    }
   }
 
   .confirmMessage {
@@ -235,13 +255,6 @@ function onInputKeydown(entry: ConfirmDialogEntry, event: KeyboardEvent) {
   .confirmInputGroup {
     margin-top: var(--uiSpace12);
     text-align: left;
-  }
-
-  .confirmError {
-    margin: var(--uiSpace6) 0 0;
-    color: var(--uiDangerText);
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
   }
 }
 

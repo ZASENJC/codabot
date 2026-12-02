@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="generating || uploading || analyzingVision || musicStarting || transcribing"
     :topVisible="node.selected"
     :bottomVisible="node.selected"
     :bottomWidth="660"
@@ -1243,24 +1244,24 @@ nodeTools.register({
   display: flex;
   align-items: center;
 
-  .musicAssets { display: grid; gap: 8px; width: 100%; min-width: 0; }
-  .audioPreview { display: block; width: 100%; border-radius: var(--el-border-radius-base); }
-  .audioEmpty { display: grid; place-items: center; width: 100%; min-height: calc(144px * var(--nodeCardScale, 1)); color: var(--el-text-color-placeholder); }
+  .musicAssets { display: grid; gap: var(--uiSpace8); width: 100%; min-width: 0; }
+  .audioPreview { display: block; width: 100%; border-radius: var(--uiRadiusSm); }
+  .audioEmpty { display: grid; place-items: center; width: 100%; min-height: calc(144px * var(--nodeCardScale, 1)); color: var(--uiTextTertiary); }
   :deep(.el-loading-mask) { pointer-events: none; }
 }
 .taskBar {
   display: grid;
-  gap: 7px;
-  margin-top: 8px;
-  padding: 10px;
+  gap: var(--uiSpace6);
+  margin-top: var(--uiSpace8);
+  padding: var(--uiSpace10);
   border: 0;
-  border-radius: var(--uiRadiusSm, 8px);
-  background: var(--uiFillSubtle, var(--el-fill-color-light));
-  color: var(--uiTextSecondary, var(--el-text-color-secondary));
-  font-size: 12px;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
 
   > div {
-    p { margin: 4px 0 0; overflow-wrap: anywhere; }
+    p { margin: var(--uiSpace4) 0 0; overflow-wrap: anywhere; }
   }
 }
 
@@ -1269,52 +1270,58 @@ nodeTools.register({
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 12px;
+    gap: var(--uiSpace10);
+    margin-bottom: var(--uiSpace12);
   }
 
   .speechGuide {
-    margin: 0 0 10px;
+    margin: 0 0 var(--uiSpace10);
     padding: 7px 10px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillSubtle, var(--el-fill-color-light));
-    color: var(--uiTextSecondary, var(--el-text-color-secondary));
-    font-size: 12px;
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
     line-height: 1.5;
   }
 
   .audioModes {
     display: inline-flex;
     flex-shrink: 0;
-    gap: 2px;
-    padding: 3px;
-    border-radius: var(--uiRadiusSm, 8px);
-    background: var(--uiFillDefault, var(--el-fill-color));
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
 
     button {
       padding: 5px 14px;
       border: 0;
-      border-radius: 6px;
-      color: var(--uiTextSecondary, var(--el-text-color-regular));
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
       background: transparent;
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
       font-weight: 500;
       cursor: pointer;
-      transition: background-color 140ms ease, color 140ms ease;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
+        color: var(--uiTextPrimary);
+      }
+
+      &:focus-visible:not(:disabled) {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
       }
 
       &:disabled {
-        opacity: 0.45;
+        opacity: 0.4;
         cursor: not-allowed;
       }
 
       &.selected {
-        color: var(--uiTextPrimary, var(--el-text-color-primary));
-        background: var(--uiBgElevated, var(--el-bg-color));
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        color: var(--uiTextPrimary);
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
@@ -1326,50 +1333,49 @@ nodeTools.register({
   .visualToolbar {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--uiBorderSubtle, var(--el-border-color-lighter));
-    color: var(--uiTextPrimary, var(--el-text-color-primary));
-    font-size: 12px;
+    gap: var(--uiSpace8);
+    padding-bottom: var(--uiSpace8);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontLabel);
 
     .visualMetaRow {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px 10px;
+      gap: var(--uiSpace8) var(--uiSpace10);
 
       .visualTitleGroup {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: var(--uiSpace6);
 
         strong {
-          font-size: 13px;
+          font-size: var(--uiFontBodySm);
           font-weight: 600;
         }
 
         .visualBadge {
-          padding: 1px 7px;
-          border-radius: 6px;
-          background: var(--uiBrandTint, var(--el-color-primary-light-9));
-          color: var(--uiBrandText, var(--el-color-primary));
-          font-size: 11px;
+          padding: 1px var(--uiSpace8);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
+          color: var(--uiBrandText);
+          font-size: var(--uiFontCaption);
           font-weight: 500;
         }
       }
 
       .visualDescription {
         margin: 0;
-        color: var(--uiTextSecondary, var(--el-text-color-secondary));
+        color: var(--uiTextSecondary);
       }
 
       .visualSummary {
         margin-left: auto;
-        padding: 2px 8px;
-        border-radius: 6px;
-        background: var(--uiFillDefault, var(--el-fill-color));
-        color: var(--uiTextSecondary, var(--el-text-color-secondary));
-        font-size: 11px;
+        padding: 2px var(--uiSpace8);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
         max-width: 100%;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1380,12 +1386,12 @@ nodeTools.register({
     .visualControlRow {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
 
       .visualFieldLabel {
         flex: 0 0 auto;
-        color: var(--uiTextSecondary, var(--el-text-color-secondary));
-        font-size: 12px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
         font-weight: 500;
       }
 
@@ -1404,24 +1410,25 @@ nodeTools.register({
         height: 30px;
         margin: 0;
         padding: 0 12px;
-        font-size: 12px;
+        border-radius: var(--uiRadiusFull);
+        font-size: var(--uiFontLabel);
       }
     }
   }
   .promptFooter {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--uiSpace12);
 
     .modelSelect {
       width: 190px;
       min-width: 0;
-      &:deep(.el-select__wrapper) { gap: 6px; padding: 0; box-shadow: none; background: transparent; }
+      &:deep(.el-select__wrapper) { gap: var(--uiSpace6); padding: 0; box-shadow: none; background: transparent; }
     }
     .generationActions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
       margin-left: auto;
 
       .sendButton {
@@ -1429,12 +1436,21 @@ nodeTools.register({
         height: 32px;
         margin-left: 0;
         padding: 0;
-        --el-button-bg-color: var(--el-text-color-primary);
-        --el-button-border-color: transparent;
-        --el-button-text-color: var(--el-bg-color);
-        --el-button-hover-bg-color: var(--el-text-color-regular);
-        --el-button-hover-border-color: transparent;
-        --el-button-hover-text-color: var(--el-bg-color);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandFill) !important;
+        color: var(--uiTextOnBrand) !important;
+        box-shadow: var(--uiBrandRim) !important;
+
+        &:hover:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillHover) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
+
+        &:active:not(:disabled):not(.is-disabled),
+        &:focus-visible:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillPressed) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
       }
     }
   }

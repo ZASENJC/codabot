@@ -7,7 +7,7 @@
     <pluginConfigForm ref="form" :plugin="plugin" :canManage="canManage" @saved="visible = false" />
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="form?.busy" @click="requestClose">取消</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="form?.saving" :disabled="!canManage || form?.busy || !form?.ready" @click="form?.save()">保存</actionButton>
+      <actionButton variant="ink" size="medium" compactTouch :loading="form?.saving" :disabled="!canManage || form?.busy || !form?.ready" @click="form?.save()">保存</actionButton>
     </template>
   </modalDialog>
 </template>

@@ -26,8 +26,9 @@
 
 .trustColumn {
   padding: var(--uiSpace20) var(--uiSpace24) var(--uiSpace24);
-  border-radius: var(--uiRadiusLg);
+  border-radius: var(--uiRadiusMd);
   background: var(--trustTint);
+  box-shadow: var(--uiSurfaceRim);
 
   h3 {
     display: flex;
@@ -146,7 +147,8 @@
 
     [data-download] {
       background: var(--uiBrandFill);
-      color: #FFFFFF;
+      color: var(--uiTextOnBrand);
+      box-shadow: var(--uiBrandRim);
 
       &:hover { background: var(--uiBrandFillHover); }
       &:active, &:focus-visible { background: var(--uiBrandFillPressed); }
@@ -342,7 +344,7 @@
   }
 }
 
-/* 交流群：二维码卡片按产品里的卡牌语言做（白底、eNode 阴影、18 圆角），深色主题下二维码仍在白底上，保证能扫 */
+/* 交流群：二维码卡片按固定白纸（.uiPaperSurface）与 12px 卡片规范实现，深色主题下二维码仍在白底上，保证能扫 */
 .communitySection { padding-block-end: var(--uiSpaceSection); }
 
 .community {
@@ -365,6 +367,7 @@
   }
 
   h2 {
+    font-family: var(--uiFontDisplayFamily);
     font-size: var(--uiFontSection);
     font-weight: 600;
     line-height: 1.12;
@@ -410,7 +413,7 @@
 
   .icon { width: 14px; height: 14px; }
   &:hover { background: var(--uiBrandTint); }
-  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: #BD2815; }
+  &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
 }
 
 .qrCard {
@@ -422,10 +425,10 @@
   width: min(300px, 100%);
   margin: 0;
   padding: var(--uiSpace32) var(--uiSpace24) var(--uiSpace24);
-  border-radius: var(--uiRadiusLg);
-  background: #FFFFFF;
-  box-shadow: var(--uiShadowFloat);
-  color: #52525B;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgFixedWhite);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  color: var(--uiTextSecondary);
 
   > .codaFace {
     --faceSize: 56px;
@@ -433,9 +436,10 @@
     top: -28px;
     left: 50%;
     margin-inline-start: -28px;
-    background: #F1F1F2;
-    box-shadow: 0 0 0 4px #FFFFFF;
-    outline: none;
+    background: var(--uiFillDefault);
+    box-shadow: 0 0 0 4px var(--uiBgFixedWhite);
+
+    &::after { display: none; }
   }
 
   img { width: min(220px, 100%); height: auto; aspect-ratio: 1; }
@@ -470,7 +474,7 @@
     font-size: var(--uiFontBodySm);
     font-weight: 600;
 
-    img { border-radius: var(--uiRadiusFull); background: #FFFFFF; }
+    img { border-radius: var(--uiRadiusFull); background: var(--uiBgFixedWhite); }
   }
 
   .footerLinks {

@@ -247,7 +247,7 @@
         </actionButton>
 
         <actionButton
-          variant="primary"
+          variant="brand"
           size="medium"
           compactTouch
           :loading="rerunning"
@@ -525,7 +525,6 @@ function openHarnessForWorkspace() {
     gap: var(--uiSpace8);
     flex-shrink: 0;
     padding: var(--uiSpace12) var(--uiSpace16);
-    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .headerTop {
       display: flex;
@@ -544,6 +543,7 @@ function openHarnessForWorkspace() {
           font-size: var(--uiFontTitleSm);
           line-height: var(--uiLineTitleSm);
           font-weight: 600;
+          letter-spacing: -0.006em;
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -557,6 +557,7 @@ function openHarnessForWorkspace() {
           color: var(--uiTextTertiary);
           font-size: var(--uiFontCaption);
           font-family: var(--uiFontMono);
+          font-variant-numeric: tabular-nums slashed-zero;
         }
       }
 
@@ -581,10 +582,12 @@ function openHarnessForWorkspace() {
           font-weight: 500;
           cursor: pointer;
 
+          &:hover:not(:disabled) { color: var(--uiTextPrimary); }
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
           &:disabled { opacity: 0.4; cursor: not-allowed; }
           &[aria-selected="true"] {
             background: var(--uiBgElevated);
-            box-shadow: var(--uiShadowFloat);
+            box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
             color: var(--uiTextPrimary);
           }
         }
@@ -608,9 +611,11 @@ function openHarnessForWorkspace() {
         color: var(--uiTextSecondary);
         font-size: var(--uiFontCaption);
         font-family: var(--uiFontMono);
+        font-variant-numeric: tabular-nums slashed-zero;
         cursor: pointer;
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); font-weight: 600; }
 
         .activeBadge {
@@ -686,7 +691,7 @@ function openHarnessForWorkspace() {
     .integrityTableWrap {
       overflow-x: auto;
       border-radius: var(--uiRadiusSm);
-      background: var(--uiBgCanvas);
+      background: var(--uiFillSubtle);
       padding: var(--uiSpace6);
 
       .integrityTable {
@@ -701,7 +706,7 @@ function openHarnessForWorkspace() {
           border-bottom: 1px solid var(--uiBorderSubtle);
         }
 
-        .mono { font-family: var(--uiFontMono); }
+        .mono { font-family: var(--uiFontMono); font-variant-numeric: tabular-nums slashed-zero; }
       }
     }
   }
@@ -713,7 +718,7 @@ function openHarnessForWorkspace() {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace12) var(--uiSpace16);
+    padding: var(--uiSpace16);
 
     .sectionSubLabel {
       color: var(--uiTextSecondary);
@@ -751,8 +756,11 @@ function openHarnessForWorkspace() {
         font-size: var(--uiFontCaption);
         cursor: pointer;
 
+        &:hover { color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
         &[aria-pressed="true"] {
           background: var(--uiBgElevated);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
           color: var(--uiTextPrimary);
         }
       }
@@ -761,7 +769,7 @@ function openHarnessForWorkspace() {
     .compareImagesGrid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: var(--uiSpace8);
+      gap: var(--uiSpace12);
 
       .comparePane {
         display: flex;
@@ -772,6 +780,7 @@ function openHarnessForWorkspace() {
           color: var(--uiTextSecondary);
           font-size: var(--uiFontCaption);
           font-weight: 600;
+          font-variant-numeric: tabular-nums slashed-zero;
         }
       }
     }
@@ -785,7 +794,7 @@ function openHarnessForWorkspace() {
       padding: var(--uiSpace8);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgFixedWhite);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       overflow: hidden;
 
       &.compact {
@@ -833,7 +842,7 @@ function openHarnessForWorkspace() {
           overflow-wrap: anywhere;
         }
 
-        .mono { font-family: var(--uiFontMono); }
+        .mono { font-family: var(--uiFontMono); font-variant-numeric: tabular-nums slashed-zero; }
         .pkgChips {
           display: flex;
           flex-wrap: wrap;
@@ -846,6 +855,7 @@ function openHarnessForWorkspace() {
             color: var(--uiTextSecondary);
             font-size: var(--uiFontCaption);
             font-family: var(--uiFontMono);
+            font-variant-numeric: tabular-nums slashed-zero;
           }
         }
       }
@@ -854,7 +864,7 @@ function openHarnessForWorkspace() {
     .diffSection {
       display: flex;
       flex-direction: column;
-      gap: var(--uiSpace6);
+      gap: var(--uiSpace8);
 
       .diffHeader {
         display: flex;
@@ -867,10 +877,16 @@ function openHarnessForWorkspace() {
         overflow: auto;
         padding: var(--uiSpace8) 0;
         border-radius: var(--uiRadiusMd);
-        background: var(--uiBgCanvas);
+        background: var(--uiBgNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
         font-family: var(--uiFontMono);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
+        font-size: var(--uiFontMonoSize);
+        line-height: var(--uiLineMono);
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiBgElevated);
+        }
 
         .codeLine {
           display: flex;
@@ -880,13 +896,13 @@ function openHarnessForWorkspace() {
           white-space: pre;
 
           &.add {
-            background: var(--uiSuccessTint);
-            color: var(--uiSuccessText);
+            background: var(--uiDiffAddTint);
+            color: var(--uiDiffAddText);
           }
 
           &.remove {
-            background: var(--uiDangerTint);
-            color: var(--uiDangerText);
+            background: var(--uiDiffDelTint);
+            color: var(--uiDiffDelText);
           }
 
           .lineNo {
@@ -894,6 +910,7 @@ function openHarnessForWorkspace() {
             width: 3ch;
             color: var(--uiTextTertiary);
             text-align: right;
+            font-variant-numeric: tabular-nums slashed-zero;
             user-select: none;
           }
 
@@ -926,10 +943,9 @@ function openHarnessForWorkspace() {
     gap: var(--uiSpace8);
     flex-shrink: 0;
     padding: var(--uiSpace12) var(--uiSpace16);
-    border-top: 1px solid var(--uiBorderDefault);
     background: var(--uiBgSurface);
   }
 }
 
-.tabularNums { font-variant-numeric: tabular-nums; }
+.tabularNums { font-variant-numeric: tabular-nums slashed-zero; }
 </style>

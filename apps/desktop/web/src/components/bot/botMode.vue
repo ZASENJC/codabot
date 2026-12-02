@@ -29,14 +29,14 @@
           </ol>
           <div class="actions">
             <actionButton variant="secondary" size="medium" compactTouch href="https://codabot.app/#download" target="_blank" rel="noopener noreferrer">下载桌面版</actionButton>
-            <actionButton variant="primary" size="medium" compactTouch @click="relayVisible = requireLogin()">连接电脑</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch @click="relayVisible = requireLogin()">连接电脑</actionButton>
           </div>
         </section>
         <section class="edition" aria-labelledby="liteEditionTitle">
           <h2 id="liteEditionTitle">Coda Cloud</h2>
           <p>无需安装，登录后直接在线使用账号可用的模型：对话聊天，异步生成图片、视频与音乐；仅一个会话。</p>
           <div class="actions">
-            <actionButton variant="primary" size="medium" compactTouch @click="enterLite">进入 Coda Cloud</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch @click="enterLite">进入 Coda Cloud</actionButton>
           </div>
         </section>
         <relayDialog v-model="relayVisible" />
@@ -105,7 +105,7 @@ import { hostCapabilities } from "@/lib/host";
 import { requireLogin, sessionUser } from "@/lib/webSession";
 import { mobileConnection } from "@/lib/mobile";
 import { hasInsetTitlebar, isRemoteConnection } from "@/lib/platform";
-import { appMode } from "@/lib/appMode";
+import { appMode, pendingCfDeployPrompt, workbenchAvailable } from "@/lib/appMode";
 import { agentScopeKey } from "@/components/agent/scope";
 import relayDialog from "@/components/relayDialog.vue";
 import workspacePicker from "@/components/workspacePicker.vue";
@@ -257,6 +257,47 @@ async function selectCreated(bot: BotSummary) {
   await loadBots().catch(() => {});
 }
 
+let consumingCfDeployGuide = false;
+
+async function ensureWorkspaceDeployerBot(): Promise<BotSummary | undefined> {
+  const existing = bots.value.find(bot => bot.preset === "workspaceDeployer" && !bot.members);
+  if (existing) return existing;
+  if (workbenchAvailable.value) {
+    try {
+      const created = await botRequest<BotSummary>("post", "/api/bot/create", {
+        name: "协作空间向导",
+        preset: "workspaceDeployer",
+      });
+      await selectCreated(created);
+      return created;
+    } catch {
+      await loadBots().catch(() => {});
+      const afterReload = bots.value.find(bot => bot.preset === "workspaceDeployer" && !bot.members);
+      if (afterReload) return afterReload;
+    }
+  }
+  return bots.value.find(bot => bot.isDefault) ?? bots.value[0];
+}
+
+watch(() => [appMode.value === "bot", directory.value, pendingCfDeployPrompt.value] as const, async ([isBotMode, dir, pending]) => {
+  if (!isBotMode || !dir || !pending || consumingCfDeployGuide) return;
+  consumingCfDeployGuide = true;
+  try {
+    pendingCfDeployPrompt.value = undefined;
+    const targetBot = await ensureWorkspaceDeployerBot();
+    if (!targetBot) return;
+    select(targetBot.file);
+    await nextTick();
+    const workspaceName = pending.workspaceName?.trim();
+    const starterPrompt = workspaceName
+      ? `请引导我部署一个新的在线 Cloudflare 协作空间（空间名称：${workspaceName}），先帮我确认 Worker 名称与是否开启 R2 附件存储，然后弹出 Cloudflare 安全预检卡。`
+      : "请引导我部署一个新的在线 Cloudflare 协作空间，先帮我确认空间名称、Worker 名称与是否开启 R2 附件存储，然后弹出 Cloudflare 安全预检卡。";
+    chatRefs.get(targetBot.file)?.queueStarterPrompt(starterPrompt);
+  } finally {
+    consumingCfDeployGuide = false;
+  }
+}, { immediate: true });
+
 type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };
 const menu = ref<DropdownMenuHandle>();
 const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
@@ -399,7 +440,7 @@ onBeforeUnmount(() => clearInterval(poll));
   top: var(--appTop);
   bottom: auto;
   height: var(--appHeight);
-  z-index: 1000;
+  z-index: var(--uiZModeLayer);
   display: grid;
   // 列宽锁定视口：卡牌再多也只在卡牌栏里横向滚动，不把对话区和卡牌栏撑出屏幕。
   grid-template-columns: minmax(0, 1fr);
@@ -459,7 +500,7 @@ onBeforeUnmount(() => clearInterval(poll));
 
   // 卡牌栏让位给打印口：沉下用 Exit 曲线；收起小票后等小票撕走（Slow）再用弹簧弹回。
   .botDock {
-    transition: transform var(--uiDurationSpring) var(--uiEaseSpring) var(--uiDurationSlow), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--uiDurationSlow);
+    transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle) var(--uiDurationSlow), opacity var(--uiDurationBase) var(--uiEaseOutExpo) var(--uiDurationSlow);
 
     &.docked {
       opacity: 0;
@@ -488,12 +529,13 @@ onBeforeUnmount(() => clearInterval(poll));
       gap: var(--uiSpace12);
       width: min(360px, 100%);
       padding: var(--uiSpace24);
-      border: 1px solid var(--uiBorderSubtle);
-      border-radius: var(--uiRadiusLg);
+      border: none;
+      border-radius: var(--uiRadiusMd);
       background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       text-align: left;
 
-      &:first-child { border-color: var(--uiBrand); box-shadow: var(--uiShadowFloat); }
+      &:first-child { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
       p { max-width: none; }
 
       .steps {

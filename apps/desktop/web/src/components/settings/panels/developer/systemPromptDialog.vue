@@ -20,7 +20,7 @@
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="loading || !!loadError || saving" @click="draft = defaultSystemPrompt">恢复默认</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</actionButton>
+      <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="loading || !!loadError || !maxLength || draft.length > maxLength" @click="save">保存</actionButton>
     </template>
   </modalDialog>
 </template>

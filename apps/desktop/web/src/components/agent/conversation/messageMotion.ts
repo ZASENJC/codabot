@@ -12,7 +12,7 @@ function token(name: string) {
 }
 
 function springTiming() {
-  return { duration: Number.parseFloat(token("--uiDurationSpring")) || 0, easing: token("--uiEaseSpring") || "ease-out" };
+  return { duration: Number.parseFloat(token("--uiDurationSpringGentle")) || 0, easing: token("--uiSpringGentle") || "ease-out" };
 }
 
 // cubic-bezier(0.3333, 1, 0.6667, 1) 的横轴满足 x(t) === t，纵轴精确等于 1 - (1 - t)^3，保证续接计算与 WAAPI 曲线完全一致。
@@ -180,8 +180,8 @@ export function useMessageMotion(options: {
     bubbleDuration = duration;
     bubbleAnim?.cancel();
     bubbleAnim = bubble.animate([
-      { clipPath: `inset(0 ${dw.toFixed(1)}px ${dh.toFixed(1)}px 0 round var(--uiRadiusLg))` },
-      { clipPath: "inset(0 0 0 0 round var(--uiRadiusLg))" },
+      { clipPath: `inset(0 ${dw.toFixed(1)}px ${dh.toFixed(1)}px 0 round var(--uiRadiusMd))` },
+      { clipPath: "inset(0 0 0 0 round var(--uiRadiusMd))" },
     ], { duration, easing });
   }
 

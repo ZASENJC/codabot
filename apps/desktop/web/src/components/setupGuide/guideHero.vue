@@ -104,9 +104,9 @@ onUnmounted(() => tide?.destroy());
     opacity: 0;
     transition: opacity 720ms var(--uiEaseStandard);
     background:
-      radial-gradient(90% 70% at 50% 115%, color-mix(in oklab, var(--skyLow) 70%, transparent), transparent 70%),
-      radial-gradient(60% 80% at 88% -10%, color-mix(in oklab, var(--skyHigh) 60%, transparent), transparent 72%),
-      linear-gradient(180deg, color-mix(in oklab, var(--skyHigh) 26%, var(--uiOnNodeSolid)), var(--uiOnNodeSolid) 78%);
+      radial-gradient(90% 70% at 50% 115%, color-mix(in oklch, var(--skyLow) 70%, transparent), transparent 70%),
+      radial-gradient(60% 80% at 88% -10%, color-mix(in oklch, var(--skyHigh) 60%, transparent), transparent 72%),
+      linear-gradient(180deg, color-mix(in oklch, var(--skyHigh) 26%, var(--uiOnNodeSolid)), var(--uiOnNodeSolid) 78%);
 
     &.active { opacity: 1; }
     &.overview { --skyHigh: var(--uiNode8Mid); --skyLow: var(--uiBrand); }
@@ -134,10 +134,10 @@ onUnmounted(() => tide?.destroy());
 
   // 玻璃小卡片：参考图中浮在场景上的半透明控件。
   .glass {
-    background: color-mix(in srgb, var(--uiBgFixedWhite) 14%, transparent);
+    background: color-mix(in oklch, var(--uiBgFixedWhite) 14%, transparent);
     -webkit-backdrop-filter: blur(18px) saturate(170%);
     backdrop-filter: blur(18px) saturate(170%);
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--uiBgFixedWhite) 24%, transparent), var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   }
 
   .overview {
@@ -145,12 +145,12 @@ onUnmounted(() => tide?.destroy());
       position: absolute;
       border-radius: var(--uiRadiusFull);
       background:
-        radial-gradient(circle at 32% 26%, color-mix(in srgb, var(--uiBgFixedWhite) 60%, transparent), transparent 20%),
-        radial-gradient(circle at 70% 78%, color-mix(in srgb, var(--uiBrand) 40%, transparent), transparent 56%),
-        radial-gradient(circle at 50% 50%, transparent 60%, color-mix(in srgb, var(--uiBgFixedWhite) 30%, transparent) 69%, transparent 71%);
+        radial-gradient(circle at 32% 26%, color-mix(in oklch, var(--uiBgFixedWhite) 60%, transparent), transparent 20%),
+        radial-gradient(circle at 70% 78%, color-mix(in oklch, var(--uiBrand) 40%, transparent), transparent 56%),
+        radial-gradient(circle at 50% 50%, transparent 60%, color-mix(in oklch, var(--uiBgFixedWhite) 30%, transparent) 69%, transparent 71%);
       box-shadow:
-        inset -14px -20px 40px color-mix(in srgb, var(--uiInfoIcon) 34%, transparent),
-        inset 8px 10px 26px color-mix(in srgb, var(--uiBgFixedWhite) 22%, transparent);
+        inset -14px -20px 40px color-mix(in oklch, var(--uiInfoIcon) 34%, transparent),
+        inset 8px 10px 26px color-mix(in oklch, var(--uiBgFixedWhite) 22%, transparent);
     }
 
     .planet { top: 18%; left: 8%; width: 420px; height: 420px; animation: drift 9s var(--uiEaseInOut) infinite alternate; }
@@ -169,7 +169,7 @@ onUnmounted(() => tide?.destroy());
     gap: var(--uiSpace8);
     width: min(340px, 76%);
     padding: var(--uiSpace16);
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
     transform: translate(-50%, -54%);
 
     .userBubble {
@@ -177,7 +177,7 @@ onUnmounted(() => tide?.destroy());
       margin: 0;
       padding: var(--uiSpace8) var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
-      background: color-mix(in srgb, var(--uiBgFixedWhite) 22%, transparent);
+      background: color-mix(in oklch, var(--uiBgFixedWhite) 22%, transparent);
       font-size: var(--uiFontBodySm);
       line-height: var(--uiLineBodySm);
     }
@@ -187,7 +187,7 @@ onUnmounted(() => tide?.destroy());
       align-items: center;
       gap: var(--uiSpace6);
       margin: 0;
-      color: color-mix(in srgb, var(--uiBgFixedWhite) 78%, transparent);
+      color: color-mix(in oklch, var(--uiBgFixedWhite) 78%, transparent);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
     }
@@ -198,8 +198,8 @@ onUnmounted(() => tide?.destroy());
       aspect-ratio: 1;
       border-radius: var(--uiRadiusSm);
       background:
-        radial-gradient(circle at 70% 26%, color-mix(in srgb, var(--uiBgFixedWhite) 60%, transparent), transparent 24%),
-        linear-gradient(160deg, var(--tone), color-mix(in oklab, var(--tone) 40%, var(--uiOnNodeSolid)));
+        radial-gradient(circle at 70% 26%, color-mix(in oklch, var(--uiBgFixedWhite) 60%, transparent), transparent 24%),
+        linear-gradient(160deg, var(--tone), color-mix(in oklch, var(--tone) 40%, var(--uiOnNodeSolid)));
     }
   }
 
@@ -216,11 +216,11 @@ onUnmounted(() => tide?.destroy());
     padding: var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
     transform: translateX(calc(var(--slot) * 64px)) translateY(calc(var(--lift) * 10px - 8px)) rotate(calc(var(--slot) * 8deg));
-    background: color-mix(in srgb, var(--tone) 34%, color-mix(in srgb, var(--uiBgFixedWhite) 10%, transparent));
+    background: color-mix(in oklch, var(--tone) 34%, color-mix(in oklch, var(--uiBgFixedWhite) 10%, transparent));
     z-index: calc(2 - var(--lift));
 
-    .cardFace { width: 34px; height: 34px; border-radius: var(--uiRadiusFull); background: var(--tone); box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--uiBgFixedWhite) 55%, transparent); }
-    .cardLine { height: 6px; border-radius: var(--uiRadiusFull); background: color-mix(in srgb, var(--uiBgFixedWhite) 55%, transparent); }
+    .cardFace { width: 34px; height: 34px; border-radius: var(--uiRadiusFull); background: var(--tone); box-shadow: inset 0 0 0 3px color-mix(in oklch, var(--uiBgFixedWhite) 55%, transparent); }
+    .cardLine { height: 6px; border-radius: var(--uiRadiusFull); background: color-mix(in oklch, var(--uiBgFixedWhite) 55%, transparent); }
     .short { width: 60%; opacity: 0.6; }
   }
 
@@ -234,7 +234,7 @@ onUnmounted(() => tide?.destroy());
 
       path {
         fill: none;
-        stroke: color-mix(in srgb, var(--uiBgFixedWhite) 70%, transparent);
+        stroke: color-mix(in oklch, var(--uiBgFixedWhite) 70%, transparent);
         stroke-width: 1.5;
         stroke-dasharray: 5 5;
         vector-effect: non-scaling-stroke;
@@ -280,9 +280,9 @@ onUnmounted(() => tide?.destroy());
       width: 56px;
       height: 56px;
       margin-left: -28px;
-      border-radius: var(--uiRadiusLg);
+      border-radius: var(--uiRadiusMd);
       background: var(--uiBrandFill);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiBrandRim), var(--uiShadowFloat);
     }
 
     .requestPill {
@@ -309,7 +309,7 @@ onUnmounted(() => tide?.destroy());
       line-height: var(--uiLineLabel);
 
       strong { font-size: var(--uiFontBodySm); font-weight: 600; line-height: var(--uiLineBodySm); }
-      span { overflow: hidden; color: color-mix(in srgb, var(--uiBgFixedWhite) 72%, transparent); text-overflow: ellipsis; white-space: nowrap; }
+      span { overflow: hidden; color: color-mix(in oklch, var(--uiBgFixedWhite) 72%, transparent); text-overflow: ellipsis; white-space: nowrap; }
     }
 
     .requestActions {
@@ -319,14 +319,14 @@ onUnmounted(() => tide?.destroy());
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
 
-      span { padding: var(--uiSpace4) var(--uiSpace12); border-radius: var(--uiRadiusFull); background: color-mix(in srgb, var(--uiBgFixedWhite) 16%, transparent); }
+      span { padding: var(--uiSpace4) var(--uiSpace12); border-radius: var(--uiRadiusFull); background: color-mix(in oklch, var(--uiBgFixedWhite) 16%, transparent); }
       .allow { background: var(--uiBgFixedWhite); color: var(--uiOnNodeSolid); font-weight: 500; }
     }
   }
 }
 
 // 换页：新场景从下方弹入，旧场景直接淡出；两者同时进行。
-.scene-enter-active { transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
+.scene-enter-active { transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo), transform var(--uiDurationSpringGentle) var(--uiSpringGentle); }
 .scene-leave-active { transition: opacity var(--uiDurationFast) var(--uiEaseExit); }
 .scene-enter-from { opacity: 0; transform: translateY(18px) scale(0.96); }
 .scene-leave-to { opacity: 0; }
@@ -344,7 +344,7 @@ onUnmounted(() => tide?.destroy());
   .guideHero .glass {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    background: color-mix(in srgb, var(--uiBgFixedWhite) 16%, var(--uiOnNodeSolid));
+    background: color-mix(in oklch, var(--uiBgFixedWhite) 16%, var(--uiOnNodeSolid));
   }
 }
 

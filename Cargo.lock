@@ -1161,10 +1161,38 @@ dependencies = [
 name = "coda-work"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "coda-bundler",
+ "coda-contracts",
  "coda-core",
+ "crc32fast",
  "dunce",
+ "flate2",
+ "icu_normalizer",
+ "jsonschema",
+ "keyring",
+ "keyring-core",
+ "parking_lot",
+ "regex",
+ "reqwest 0.13.5",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

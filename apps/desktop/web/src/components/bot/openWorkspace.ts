@@ -1,0 +1,50 @@
+import axios from "axios";
+import { isNavigationFailure } from "vue-router";
+import router from "@/router";
+import { toast } from "@/components/ui/toast";
+import { pendingWorkspaceId, workbenchAvailable } from "@/lib/appMode";
+
+// 从 Coda 对话卡片或对外 MCP 切到 Work 协作空间：经 pendingWorkspaceId 传入目标空间 ID 并跳转到 /workspace/:id。
+export async function openWorkspacePage(
+  target: { workspaceId: string; docId?: string; section?: string },
+  options?: { signal?: AbortSignal; throwOnError?: boolean },
+) {
+  if (!workbenchAvailable.value) {
+    const message = "Coda for Work 已关闭或尚未下载，可在「设置 → 模块」中开启或下载";
+    if (options?.throwOnError) throw new Error(message);
+    toast.warning(message);
+    return false;
+  }
+  const id = target.workspaceId.trim();
+  if (!id) {
+    const message = "缺少协作空间 ID";
+    if (options?.throwOnError) throw new Error(message);
+    toast.warning(message);
+    return false;
+  }
+  try {
+    options?.signal?.throwIfAborted();
+    pendingWorkspaceId.value = id;
+    const path = `/workspace/${encodeURIComponent(id)}`;
+    const query: Record<string, string> = {};
+    if (typeof target.section === "string" && target.section.trim()) query.section = target.section.trim();
+    if (typeof target.docId === "string" && target.docId.trim()) query.docId = target.docId.trim();
+    const hasQuery = Object.keys(query).length > 0;
+    if (router.currentRoute.value.path !== path || hasQuery) {
+      const failure = await router.push(hasQuery ? { path, query } : path);
+      if (isNavigationFailure(failure)) {
+        if (pendingWorkspaceId.value === id) pendingWorkspaceId.value = undefined;
+        if (options?.throwOnError) throw new Error("打开协作空间被取消");
+        return false;
+      }
+    }
+    return true;
+  } catch (error) {
+    if (pendingWorkspaceId.value === id) pendingWorkspaceId.value = undefined;
+    if (options?.throwOnError) throw error;
+    toast.error(axios.isAxiosError<{ message?: string }>(error)
+      ? error.response?.data?.message || "无法打开协作空间，请重试"
+      : error instanceof Error ? error.message : "无法打开协作空间，请重试");
+    return false;
+  }
+}

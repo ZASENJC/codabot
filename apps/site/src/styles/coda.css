@@ -99,7 +99,7 @@
   font-size: var(--uiFontBody);
   line-height: var(--uiLineBody);
   overflow-wrap: anywhere;
-  animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+  animation: springIn var(--uiDurationSpringGentle) var(--uiSpringGentle) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
 
   &.owner {
     align-self: flex-end;
@@ -112,7 +112,7 @@
   &.reply {
     align-self: flex-start;
     padding: 10px 14px;
-    border-radius: var(--uiRadiusLg);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
     transform-origin: 0 100%;
   }
@@ -164,7 +164,7 @@
   color: var(--uiTextSecondary);
   font-size: var(--uiFontLabel);
   line-height: var(--uiLineLabel);
-  animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+  animation: springIn var(--uiDurationSpringGentle) var(--uiSpringGentle) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
 
   .icon { width: 14px; height: 14px; }
 
@@ -187,7 +187,7 @@
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiFillSubtle);
-  animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
+  animation: springIn var(--uiDurationSpringGentle) var(--uiSpringGentle) backwards, fadeIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
 
   .permissionHead {
     display: flex;
@@ -247,7 +247,7 @@
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
-      animation: springIn var(--uiDurationSpring) var(--uiEaseSpring) backwards, textSweep var(--uiDurationSweep) linear infinite;
+      animation: springIn var(--uiDurationSpringGentle) var(--uiSpringGentle) backwards, textSweep var(--uiDurationSweep) linear infinite;
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -300,11 +300,11 @@
     width: 32px;
     height: 32px;
     border-radius: var(--uiRadiusFull);
-    background: var(--uiBrandFill);
-    color: #FFFFFF;
+    background: var(--uiInkFill);
+    color: var(--uiTextOnInk);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
-    &.pressed { background: var(--uiBrandFillPressed); transform: scale(0.94); }
+    &.pressed { background: var(--uiInkFillPressed); transform: scale(0.94); }
   }
 }
 
@@ -347,7 +347,7 @@
   background: transparent;
   color: var(--uiTextSecondary);
   cursor: pointer;
-  transition: transform var(--uiDurationSpring) var(--uiEaseSpring);
+  transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
   @media (max-width: 760px) {
     --cardW: 62px;
@@ -360,7 +360,7 @@
     inset: 0;
     border-radius: inherit;
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
   }
 
@@ -408,7 +408,7 @@
     color: var(--uiTextPrimary);
     transform: translateY(-14px);
 
-    .surface { box-shadow: var(--uiShadowFloat); }
+    .surface { box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat); }
 
     &::after {
       content: "";

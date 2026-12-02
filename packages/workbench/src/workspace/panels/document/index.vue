@@ -1,8 +1,10 @@
 <template>
   <section ref="panelElement" class="documentPanel" aria-label="文档工作区">
     <div v-if="narrowScreen" class="documentNavigation" role="group" aria-label="文件与编辑器">
-      <el-button :aria-pressed="mobileFiles" :type="mobileFiles ? 'primary' : undefined" @click="mobileFiles = true">文件</el-button>
-      <el-button :aria-pressed="!mobileFiles" :type="!mobileFiles ? 'primary' : undefined" @click="mobileFiles = false">编辑器</el-button>
+      <div class="documentSegment">
+        <button type="button" class="segmentOption" :class="{ active: mobileFiles }" :aria-pressed="mobileFiles" @click="mobileFiles = true">文件</button>
+        <button type="button" class="segmentOption" :class="{ active: !mobileFiles }" :aria-pressed="!mobileFiles" @click="mobileFiles = false">编辑器</button>
+      </div>
     </div>
     <dockview-vue class="documentLayout" :theme="theme" defaultRenderer="always" :disableAutoResizing="true" :disableFloatingGroups="true" @ready="onLayoutReady" />
     <openWithDialog ref="openWithRef" />
@@ -699,6 +701,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   height: 100%;
   padding-top: var(--workspaceHeaderHeight, calc(64px + var(--windowInsetTop)));
   padding-right: var(--agentWidth, 0px);
+  padding-left: var(--modeSwitchRailOffset, 0px);
   overflow: hidden;
   // 顶栏区域与工作台、Work 一致：使用画布底色，不再额外画顶部分隔线。
   background: var(--uiBgAppNested, var(--uiBgCanvas));
@@ -706,29 +709,89 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   .documentNavigation {
     display: flex;
     flex-shrink: 0;
-    gap: var(--uiSpace8);
     padding: var(--uiSpace8) var(--uiSpace12);
-    .el-button { flex: 1; margin: 0; }
+
+    .documentSegment {
+      display: flex;
+      flex: 1;
+      gap: var(--uiSpace2);
+      padding: var(--uiSpace2);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillDefault);
+    }
+
+    .segmentOption {
+      flex: 1;
+      height: 36px;
+      padding: 0 var(--uiSpace12);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
+      line-height: var(--uiLineBodySm);
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover:not(.active) {
+        background: var(--uiFillSubtle);
+        color: var(--uiTextPrimary);
+      }
+
+      &.active {
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+        color: var(--uiTextPrimary);
+        font-weight: 600;
+      }
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiBrandTintStrong);
+        color: var(--uiTextPrimary);
+      }
+    }
   }
   .dockviewCoda {
-    --dv-background-color: var(--el-bg-color);
-    --dv-group-view-background-color: var(--el-bg-color);
-    --dv-tabs-and-actions-container-background-color: var(--el-fill-color-light);
-    --dv-activegroup-visiblepanel-tab-background-color: var(--el-bg-color);
-    --dv-activegroup-hiddenpanel-tab-background-color: var(--el-fill-color-light);
-    --dv-inactivegroup-visiblepanel-tab-background-color: var(--el-bg-color);
-    --dv-inactivegroup-hiddenpanel-tab-background-color: var(--el-fill-color-light);
-    --dv-activegroup-visiblepanel-tab-color: var(--el-text-color-primary);
-    --dv-activegroup-hiddenpanel-tab-color: var(--el-text-color-secondary);
-    --dv-inactivegroup-visiblepanel-tab-color: var(--el-text-color-regular);
-    --dv-inactivegroup-hiddenpanel-tab-color: var(--el-text-color-secondary);
-    --dv-tab-divider-color: var(--el-border-color);
-    --dv-separator-border: var(--el-border-color);
+    --dv-background-color: var(--uiBgSurface);
+    --dv-group-view-background-color: var(--uiBgSurface);
+    --dv-tabs-and-actions-container-background-color: var(--uiFillSubtle);
+    --dv-activegroup-visiblepanel-tab-background-color: var(--uiBgSurface);
+    --dv-activegroup-hiddenpanel-tab-background-color: var(--uiFillSubtle);
+    --dv-inactivegroup-visiblepanel-tab-background-color: var(--uiBgSurface);
+    --dv-inactivegroup-hiddenpanel-tab-background-color: var(--uiFillSubtle);
+    --dv-activegroup-visiblepanel-tab-color: var(--uiTextPrimary);
+    --dv-activegroup-hiddenpanel-tab-color: var(--uiTextSecondary);
+    --dv-inactivegroup-visiblepanel-tab-color: var(--uiTextPrimary);
+    --dv-inactivegroup-hiddenpanel-tab-color: var(--uiTextSecondary);
+    --dv-tab-divider-color: var(--uiBorderDefault);
+    --dv-separator-border: var(--uiBorderDefault);
     --dv-tabs-and-actions-container-height: 35px;
-    --dv-drag-over-background-color: var(--el-color-primary-light-8);
-    --dv-drag-over-border-color: var(--el-color-primary);
-    .dv-tab { padding: 0; }
-    .dv-tab.dv-active-tab { border-top: 2px solid var(--el-color-primary); }
+    --dv-drag-over-background-color: var(--uiBrandTintStrong);
+    --dv-drag-over-border-color: var(--uiBrand);
+    .dv-tab {
+      position: relative;
+      padding: 0;
+    }
+    // §11.4：禁止顶沿细线，改底部 2px 油墨红圆头指示短条。
+    .dv-tab.dv-active-tab::after {
+      content: "";
+      position: absolute;
+      right: var(--uiSpace10);
+      bottom: 0;
+      left: var(--uiSpace10);
+      height: 2px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiBrand);
+      pointer-events: none;
+    }
   }
+}
+
+html.dark .documentPanel .documentNavigation .segmentOption.active {
+  background: var(--uiFillStrong);
+  box-shadow: var(--uiSurfaceRim);
 }
 </style>
