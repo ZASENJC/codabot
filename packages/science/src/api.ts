@@ -1,8 +1,28 @@
 import axios from "axios";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
+import { tryUseScienceHost } from "./host";
 import type { DiffLine, LiteratureSource } from "./presets";
 
 const scienceHeaders = { "x-coda-workspace": "1" } as const;
+
+function resolveLeaseClientId(): string | undefined {
+  const fromHost = tryUseScienceHost()?.clientId?.();
+  if (fromHost) return fromHost;
+  try {
+    return typeof sessionStorage !== "undefined" ? (sessionStorage.getItem("coda.leaseClientId") || undefined) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildScienceHeaders(extra?: Record<string, string>): Record<string, string> {
+  const leaseClientId = resolveLeaseClientId();
+  return {
+    ...scienceHeaders,
+    ...(leaseClientId ? { "x-coda-lease": leaseClientId } : {}),
+    ...extra,
+  };
+}
 
 export type ApiEnvelope<T> = {
   code: number;
@@ -433,18 +453,23 @@ function unwrapEnvelope<T>(payload: ApiEnvelope<T> | T): T {
 async function scienceGet<T>(url: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const { data } = await axios.get<ApiEnvelope<T>>(url, {
     params,
-    headers: scienceHeaders,
+    headers: buildScienceHeaders(),
     signal,
   });
   return unwrapEnvelope(data);
 }
 
 async function sciencePost<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const { data } = await axios.post<ApiEnvelope<T>>(url, body ?? {}, {
-    headers: scienceHeaders,
-    signal,
-  });
-  return unwrapEnvelope(data);
+  try {
+    const { data } = await axios.post<ApiEnvelope<T>>(url, body ?? {}, {
+      headers: buildScienceHeaders(),
+      signal,
+    });
+    return unwrapEnvelope(data);
+  } catch (error) {
+    tryUseScienceHost()?.confirmLeaseAfterRejection?.(error);
+    throw error;
+  }
 }
 
 // 兼容 application/x-ndjson 与 text/event-stream (SSE) 的流式读取器。
@@ -455,18 +480,29 @@ export async function* readScienceStream<T extends { type: string; message?: str
 ): AsyncGenerator<T> {
   const response = await fetch(url, {
     method: "POST",
-    headers: {
-      ...scienceHeaders,
+    headers: buildScienceHeaders({
       "Content-Type": "application/json",
       Accept: "application/x-ndjson, text/event-stream, application/json",
-    },
+    }),
     body: JSON.stringify(body ?? {}),
     signal,
   });
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => null) as { message?: string } | null;
-    throw new Error(errorBody?.message || `请求失败（${response.status}）`);
+    const errorBody = await response.json().catch(() => null) as { message?: string; data?: { code?: string } } | null;
+    const message = errorBody?.message || `请求失败（${response.status}）`;
+    if (response.status === 409 && errorBody?.data?.code === "leaseLost") {
+      const leaseHost = tryUseScienceHost();
+      if (leaseHost?.confirmLeaseAfterRejection) {
+        leaseHost.confirmLeaseAfterRejection({
+          isAxiosError: true,
+          response: { status: 409, data: errorBody },
+        });
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("coda:lease-lost", { detail: { message } }));
+      }
+    }
+    throw new Error(message);
   }
 
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";

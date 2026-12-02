@@ -22,7 +22,7 @@ import { isDesktop, isRemoteConnection } from "@/lib/platform";
 import { narrowScreen } from "@/lib/viewport";
 import { harnessAvailable, pendingScienceDirectory } from "@/lib/appMode";
 import { registerScienceLeaveGuard } from "@/lib/modeRoute";
-import { acquireLease, releaseLease } from "@/lib/projectLease";
+import { acquireLease, clientId, confirmLeaseAfterRejection, releaseLease } from "@/lib/projectLease";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { loadScienceModule } from "@/lib/scienceSource";
 
@@ -113,6 +113,8 @@ function createScienceHost(): ScienceHost {
     harnessAvailable,
     narrowScreen,
     selectDirectory,
+    clientId,
+    confirmLeaseAfterRejection,
     acquireLease,
     releaseLease,
     exitToBot: () => { void router.push("/coda"); },
