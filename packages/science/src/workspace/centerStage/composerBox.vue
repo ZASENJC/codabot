@@ -436,7 +436,6 @@ defineExpose({
   gap: var(--uiSpace8);
   flex-shrink: 0;
   padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace16);
-  background: var(--uiBgCanvas);
 
   @media (max-width: 640px) {
     padding-bottom: calc(var(--uiSpace16) + env(safe-area-inset-bottom));

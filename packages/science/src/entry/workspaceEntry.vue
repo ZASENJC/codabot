@@ -330,7 +330,6 @@ async function removeProject(project: ScienceProjectSummary) {
     max(var(--uiSpace24), var(--windowInsetRight, 0px))
     calc(var(--uiSpace48) + env(safe-area-inset-bottom))
     max(var(--uiSpace24), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));
-  background: var(--uiBgCanvas);
   color: var(--uiTextPrimary);
 
   .entryHeader {

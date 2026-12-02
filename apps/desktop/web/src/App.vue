@@ -279,7 +279,7 @@ watchEffect(() => {
 </script>
 
 <style lang="scss">
-// 家族产品左侧专用切换轨底板：承载竖向 modeSwitch 胶囊与左下角用户按钮，与右侧产品内容用 1px 细线分隔。
+// 家族产品左侧专用切换轨底板：承载竖向 modeSwitch 胶囊与左下角用户按钮，与右侧产品区无分隔细线自然衔接。
 // z-index 保持 0 且位于 harnessLayer 之前，确保路由淡入淡出过渡期左下角用户按钮不会被底板遮挡。
 .moduleRailBackdrop {
   position: fixed;
@@ -290,7 +290,6 @@ watchEffect(() => {
   box-sizing: border-box;
   width: var(--moduleRailWidth, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace16)));
   background: var(--uiBgCanvas);
-  border-right: 1px solid var(--uiBorderDefault);
   pointer-events: none;
 }
 

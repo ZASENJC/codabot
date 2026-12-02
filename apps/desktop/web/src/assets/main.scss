@@ -96,7 +96,7 @@ html {
       --uiBgApp: var(--uiBgCanvas);
     }
 
-    // 家族产品左侧专用切换轨在 macOS 原生玻璃下保持透亮，仅保留右侧 1px 分隔线。
+    // 家族产品左侧专用切换轨在 macOS 原生玻璃下保持透亮，无右侧分隔线。
     .moduleRailBackdrop {
       background: transparent;
     }

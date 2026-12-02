@@ -666,7 +666,6 @@ defineExpose({
   height: var(--appHeight);
   padding-top: var(--windowInsetTop, 0px);
   padding-left: var(--modeSwitchRailOffset, 0px);
-  background: var(--uiBgCanvas);
   color: var(--uiTextPrimary);
   overflow: hidden;
 
