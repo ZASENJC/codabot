@@ -10,7 +10,7 @@ use crate::{
         WorkspaceRole, WorkspaceSummary,
     },
 };
-use chrono::{SecondsFormat, Utc};
+use chrono::Utc;
 use coda_core::storage::{LockKind, PathKey, ScopedFiles, WriteMode, WriteQueue};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -34,8 +34,8 @@ pub struct LocalRegistryRecord {
     pub workspaceId: String,
     pub name: String,
     pub directory: String,
-    pub createdAt: String,
-    pub updatedAt: String,
+    pub createdAt: i64,
+    pub updatedAt: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -46,8 +46,8 @@ struct LocalRegistryFile {
     workspaces: Vec<LocalRegistryRecord>,
 }
 
-pub fn nowIsoUtc() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+pub fn nowEpochMs() -> i64 {
+    Utc::now().timestamp_millis()
 }
 
 pub fn sha256Hex(bytes: &[u8]) -> String {
@@ -168,7 +168,7 @@ fn openWorkspaceDb(root: &Path) -> WorkResult<Connection> {
 }
 
 fn seedDefaultRows(conn: &mut Connection, workspaceId: &str) -> WorkResult<()> {
-    let now = nowIsoUtc();
+    let now = nowEpochMs();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
@@ -184,27 +184,27 @@ fn seedDefaultRows(conn: &mut Connection, workspaceId: &str) -> WorkResult<()> {
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
-        params!["initializedAt", &now],
+        params!["initializedAt", now.to_string()],
     )?;
 
     let ownerHash = sha256Hex(format!("local:{workspaceId}").as_bytes());
     tx.execute(
         "INSERT OR IGNORE INTO members (id, displayName, role, tokenHash, status, createdAt) VALUES (?1, ?2, 'owner', ?3, 'active', ?4)",
-        params!["localOwner", "本地所有者", ownerHash, &now],
+        params!["localOwner", "本地所有者", ownerHash, now],
     )?;
 
     let spaceCount: i64 = tx.query_row("SELECT COUNT(*) FROM spaces", [], |r| r.get(0))?;
     if spaceCount == 0 {
         let defaults = [
-            ("space_general", "综合空间", "general", "日常协作与公共备忘", 0i64),
-            ("space_docs", "在线文档", "docs", "团队文档与技术方案", 1i64),
-            ("space_ops", "运维知识库", "opsKb", "Runbook、故障复盘与排障手册", 2i64),
-            ("space_research", "用户调研", "research", "外部调研表单与分析报告", 3i64),
+            ("sp-general", "综合空间", "general", "日常协作与公共备忘", 0i64),
+            ("sp-docs", "在线文档", "docs", "团队文档与技术方案", 1i64),
+            ("sp-ops-kb", "运维知识库", "opsKb", "Runbook、故障复盘与排障手册", 2i64),
+            ("sp-research", "用户调研", "research", "外部调研表单与分析报告", 3i64),
         ];
         for (id, name, kind, desc, order) in defaults {
             tx.execute(
                 "INSERT INTO spaces (id, name, kind, description, sortOrder, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, name, kind, desc, order, &now],
+                params![id, name, kind, desc, order, now],
             )?;
         }
     }
@@ -304,6 +304,19 @@ pub struct LocalWorkspaceStore {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpsertSpaceInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub sortOrder: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateDocInput {
     pub spaceId: String,
     pub parentId: Option<String>,
@@ -363,8 +376,9 @@ pub struct CreateTodoInput {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub assigneeId: Option<String>,
+    pub assigneeName: Option<String>,
     pub tags: Option<Vec<String>>,
-    pub dueAt: Option<String>,
+    pub dueAt: Option<i64>,
     pub linkedDocId: Option<String>,
     pub sortOrder: Option<i64>,
 }
@@ -378,9 +392,41 @@ pub struct UpdateTodoInput {
     pub status: Option<String>,
     pub priority: Option<String>,
     pub assigneeId: Option<Option<String>>,
+    pub assigneeName: Option<String>,
     pub tags: Option<Vec<String>>,
-    pub dueAt: Option<Option<String>>,
+    pub dueAt: Option<Option<i64>>,
     pub linkedDocId: Option<Option<String>>,
+    pub sortOrder: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertTodoInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub expectedRevision: Option<i64>,
+    #[serde(default)]
+    pub spaceId: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub bodyMd: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub assigneeId: Option<Option<String>>,
+    #[serde(default)]
+    pub assigneeName: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub dueAt: Option<Option<i64>>,
+    #[serde(default)]
+    pub linkedDocId: Option<Option<String>>,
+    #[serde(default)]
     pub sortOrder: Option<i64>,
 }
 
@@ -390,14 +436,17 @@ pub struct CreateSurveyInput {
     pub spaceId: String,
     pub title: String,
     pub introMd: Option<String>,
-    pub schema: Value,
+    pub introJson: Option<Value>,
+    #[serde(alias = "schema")]
+    pub fields: Value,
     pub isOpen: Option<bool>,
-    pub startsAt: Option<String>,
-    pub endsAt: Option<String>,
+    pub startsAt: Option<i64>,
+    pub endsAt: Option<i64>,
     pub limitPerIp: Option<i64>,
     pub privacyNotice: Option<String>,
     pub allowAttachment: Option<bool>,
     pub maxFileBytes: Option<i64>,
+    pub turnstileSiteKey: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -406,14 +455,56 @@ pub struct UpdateSurveyInput {
     pub expectedRevision: i64,
     pub title: Option<String>,
     pub introMd: Option<String>,
-    pub schema: Option<Value>,
+    pub introJson: Option<Value>,
+    #[serde(default, alias = "schema")]
+    pub fields: Option<Value>,
     pub isOpen: Option<bool>,
-    pub startsAt: Option<Option<String>>,
-    pub endsAt: Option<Option<String>>,
+    pub startsAt: Option<Option<i64>>,
+    pub endsAt: Option<Option<i64>>,
     pub limitPerIp: Option<i64>,
     pub privacyNotice: Option<String>,
     pub allowAttachment: Option<bool>,
     pub maxFileBytes: Option<i64>,
+    pub turnstileSiteKey: Option<String>,
+    pub linkedReportDocId: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertSurveyInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub expectedRevision: Option<i64>,
+    #[serde(default)]
+    pub spaceId: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub introMd: Option<String>,
+    #[serde(default)]
+    pub introJson: Option<Value>,
+    #[serde(default, alias = "schema")]
+    pub fields: Option<Value>,
+    #[serde(default)]
+    pub publicSlug: Option<Option<String>>,
+    #[serde(default)]
+    pub isOpen: Option<bool>,
+    #[serde(default)]
+    pub startsAt: Option<Option<i64>>,
+    #[serde(default)]
+    pub endsAt: Option<Option<i64>>,
+    #[serde(default)]
+    pub limitPerIp: Option<i64>,
+    #[serde(default)]
+    pub privacyNotice: Option<String>,
+    #[serde(default)]
+    pub allowAttachment: Option<bool>,
+    #[serde(default)]
+    pub maxFileBytes: Option<i64>,
+    #[serde(default)]
+    pub turnstileSiteKey: Option<String>,
+    #[serde(default)]
     pub linkedReportDocId: Option<Option<String>>,
 }
 
@@ -446,7 +537,7 @@ impl LocalWorkspaceStore {
                     name: cleanName.to_owned(),
                     mode: "local".to_owned(),
                     schemaVersion: workspaceSchemaVersion,
-                    createdAt: nowIsoUtc(),
+                    createdAt: nowEpochMs(),
                 };
                 let bytes = serde_json::to_vec_pretty(&m)?;
                 writeAtomicViaQueue(&canonDir, manifestFileName, &bytes)?;
@@ -458,14 +549,14 @@ impl LocalWorkspaceStore {
         let mut conn = openWorkspaceDb(&canonDir)?;
         seedDefaultRows(&mut conn, &manifest.workspaceId)?;
 
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         upsertRegistry(
             dataRoot,
             LocalRegistryRecord {
                 workspaceId: manifest.workspaceId.clone(),
                 name: manifest.name.clone(),
                 directory: canonDir.to_string_lossy().into_owned(),
-                createdAt: manifest.createdAt.clone(),
+                createdAt: manifest.createdAt,
                 updatedAt: now,
             },
         )?;
@@ -539,29 +630,29 @@ impl LocalWorkspaceStore {
         )?;
         let surveyCount: i64 =
             conn.query_row("SELECT COUNT(*) FROM surveys", [], |r| r.get(0))?;
-        let updatedAt: String = conn
+        let updatedAt: i64 = conn
             .query_row(
                 "SELECT COALESCE(MAX(updatedAt), ?1) FROM documents",
-                params![&self.manifest.createdAt],
+                params![self.manifest.createdAt],
                 |r| r.get(0),
             )
-            .unwrap_or_else(|_| self.manifest.createdAt.clone());
+            .unwrap_or(self.manifest.createdAt);
 
         Ok(WorkspaceSummary {
             workspaceId: self.manifest.workspaceId.clone(),
             name: self.manifest.name.clone(),
             mode: WorkspaceMode::Local,
             role: WorkspaceRole::Owner,
-            directory: Some(self.root.to_string_lossy().into_owned()),
+            localDirectory: Some(self.root.to_string_lossy().into_owned()),
             workerOrigin: None,
             r2Enabled: true,
             pendingKbCount: pendingKbCount.max(0) as usize,
             todoOpenCount: todoOpenCount.max(0) as usize,
             docCount: docCount.max(0) as usize,
             surveyCount: surveyCount.max(0) as usize,
-            hasOfflineCache: false,
+            offlineCacheReady: false,
             offlineReadOnly: false,
-            createdAt: self.manifest.createdAt.clone(),
+            createdAt: self.manifest.createdAt,
             updatedAt,
         })
     }
@@ -584,20 +675,50 @@ impl LocalWorkspaceStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    pub fn createSpace(
-        &self,
-        name: &str,
-        kind: &str,
-        description: Option<&str>,
-    ) -> WorkResult<SpaceRecord> {
-        let cleanName = name.trim();
+    pub fn upsertSpace(&self, input: UpsertSpaceInput) -> WorkResult<SpaceRecord> {
+        let cleanName = input.name.trim();
         if cleanName.is_empty() || cleanName.encode_utf16().count() > 80 {
             return Err(WorkError::bad("分区名称长度无效"));
         }
-        if !matches!(kind, "general" | "docs" | "opsKb" | "research") {
+        if !matches!(input.kind.as_str(), "general" | "docs" | "opsKb" | "research") {
             return Err(WorkError::bad("不支持的分区类型"));
         }
         let conn = self.conn()?;
+        if let Some(ref existingId) = input.id.as_deref().filter(|s| !s.is_empty()) {
+            let existing: Option<SpaceRecord> = conn
+                .query_row(
+                    "SELECT id, name, kind, description, sortOrder, createdAt FROM spaces WHERE id = ?1",
+                    params![existingId],
+                    |r| {
+                        Ok(SpaceRecord {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            kind: r.get(2)?,
+                            description: r.get(3)?,
+                            sortOrder: r.get(4)?,
+                            createdAt: r.get(5)?,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(prev) = existing {
+                let nextDesc = input.description.unwrap_or(prev.description);
+                let nextOrder = input.sortOrder.unwrap_or(prev.sortOrder);
+                conn.execute(
+                    "UPDATE spaces SET name = ?1, kind = ?2, description = ?3, sortOrder = ?4 WHERE id = ?5",
+                    params![cleanName, &input.kind, nextDesc.trim(), nextOrder, existingId],
+                )?;
+                return Ok(SpaceRecord {
+                    id: prev.id,
+                    name: cleanName.to_owned(),
+                    kind: input.kind,
+                    description: nextDesc.trim().to_owned(),
+                    sortOrder: nextOrder,
+                    createdAt: prev.createdAt,
+                });
+            }
+        }
+
         let maxOrder: i64 = conn
             .query_row(
                 "SELECT COALESCE(MAX(sortOrder), -1) FROM spaces",
@@ -606,29 +727,63 @@ impl LocalWorkspaceStore {
             )
             .unwrap_or(-1);
         let rec = SpaceRecord {
-            id: format!("space_{}", Uuid::new_v4().simple()),
+            id: input
+                .id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("sp-{}", Uuid::new_v4().simple())),
             name: cleanName.to_owned(),
-            kind: kind.to_owned(),
-            description: description.unwrap_or_default().trim().to_owned(),
-            sortOrder: maxOrder + 1,
-            createdAt: nowIsoUtc(),
+            kind: input.kind,
+            description: input.description.unwrap_or_default().trim().to_owned(),
+            sortOrder: input.sortOrder.unwrap_or(maxOrder + 1),
+            createdAt: nowEpochMs(),
         };
         conn.execute(
             "INSERT INTO spaces (id, name, kind, description, sortOrder, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![&rec.id, &rec.name, &rec.kind, &rec.description, rec.sortOrder, &rec.createdAt],
+            params![&rec.id, &rec.name, &rec.kind, &rec.description, rec.sortOrder, rec.createdAt],
         )?;
         Ok(rec)
     }
 
+    pub fn createSpace(
+        &self,
+        name: &str,
+        kind: &str,
+        description: Option<&str>,
+    ) -> WorkResult<SpaceRecord> {
+        self.upsertSpace(UpsertSpaceInput {
+            id: None,
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            description: description.map(str::to_owned),
+            sortOrder: None,
+        })
+    }
+
     fn readDocFromConn(conn: &Connection, docId: &str) -> WorkResult<DocumentRecord> {
-        let rec = conn
+        let mut rec = conn
             .query_row(
-                "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, deletedAt FROM documents WHERE id = ?1 AND deletedAt IS NULL",
+                "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt FROM documents WHERE id = ?1 AND deletedAt IS NULL",
                 params![docId],
                 mapDocumentRow,
             )
             .optional()?
             .ok_or_else(|| WorkError::notFound(format!("未找到文档：{docId}")))?;
+        let now = nowEpochMs();
+        rec.lock = conn
+            .query_row(
+                "SELECT docId, holderId, holderName, acquiredAt, expiresAt FROM docLocks WHERE docId = ?1 AND expiresAt > ?2",
+                params![docId, now],
+                |r| {
+                    Ok(DocLockRecord {
+                        docId: r.get(0)?,
+                        holderId: r.get(1)?,
+                        holderName: r.get(2)?,
+                        acquiredAt: r.get(3)?,
+                        expiresAt: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
         Ok(rec)
     }
 
@@ -639,7 +794,7 @@ impl LocalWorkspaceStore {
     ) -> WorkResult<Vec<DocumentRecord>> {
         let conn = self.conn()?;
         let mut sql = String::from(
-            "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, deletedAt FROM documents WHERE deletedAt IS NULL",
+            "SELECT id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt FROM documents WHERE deletedAt IS NULL",
         );
         let mut args: Vec<String> = Vec::new();
         if let Some(sid) = spaceId.filter(|s| !s.is_empty()) {
@@ -681,7 +836,7 @@ impl LocalWorkspaceStore {
         }
 
         let id = format!("doc_{}", Uuid::new_v4().simple());
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let author = input
             .authorId
             .as_deref()
@@ -697,7 +852,7 @@ impl LocalWorkspaceStore {
             .transpose()?;
 
         tx.execute(
-            "INSERT INTO documents (id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, updatedBy, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10)",
+            "INSERT INTO documents (id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, updatedBy, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?10)",
             params![
                 &id,
                 &input.spaceId,
@@ -708,11 +863,21 @@ impl LocalWorkspaceStore {
                 &contentJsonStr,
                 &metaJson,
                 &author,
-                &now,
+                now,
             ],
         )?;
         upsertDocFts(&tx, &id, &input.spaceId, &input.docType, title, &input.contentMd, &meta)?;
-        insertRevision(&tx, &id, 1, title, &input.contentMd, "初始创建", &author, &now)?;
+        insertRevision(
+            &tx,
+            &id,
+            1,
+            title,
+            &input.contentMd,
+            "初始创建",
+            &author,
+            "本地所有者",
+            now,
+        )?;
         tx.commit()?;
         self.getDoc(&id)
     }
@@ -744,7 +909,7 @@ impl LocalWorkspaceStore {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let author = input
             .authorId
             .as_deref()
@@ -760,7 +925,7 @@ impl LocalWorkspaceStore {
                 &contentJsonStr,
                 &metaJson,
                 &author,
-                &now,
+                now,
                 docId,
                 input.expectedRevision,
             ],
@@ -784,9 +949,51 @@ impl LocalWorkspaceStore {
             .as_deref()
             .unwrap_or("更新文档")
             .to_owned();
-        insertRevision(&tx, docId, nextRev, &nextTitle, &nextMd, &summary, &author, &now)?;
+        insertRevision(
+            &tx,
+            docId,
+            nextRev,
+            &nextTitle,
+            &nextMd,
+            &summary,
+            &author,
+            "本地所有者",
+            now,
+        )?;
         tx.commit()?;
         self.getDoc(docId)
+    }
+
+    pub fn verifyDoc(
+        &self,
+        docId: &str,
+        expectedRevision: Option<i64>,
+    ) -> WorkResult<DocumentRecord> {
+        let current = self.getDoc(docId)?;
+        let expRev = expectedRevision.unwrap_or(current.revision);
+        if current.revision != expRev {
+            return Err(docConflictError(&current));
+        }
+        let mut nextMeta = if current.meta.is_object() {
+            current.meta.clone()
+        } else {
+            json!({})
+        };
+        if let Some(obj) = nextMeta.as_object_mut() {
+            obj.insert("lastVerifiedAt".to_owned(), json!(nowEpochMs()));
+        }
+        self.updateDoc(
+            docId,
+            UpdateDocInput {
+                expectedRevision: expRev,
+                title: None,
+                contentMd: None,
+                contentJson: None,
+                meta: Some(nextMeta),
+                changeSummary: Some("核验运维词条".to_owned()),
+                authorId: None,
+            },
+        )
     }
 
     pub fn deleteDoc(&self, docId: &str, expectedRevision: i64) -> WorkResult<()> {
@@ -796,10 +1003,10 @@ impl LocalWorkspaceStore {
         if current.revision != expectedRevision {
             return Err(docConflictError(&current));
         }
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let affected = tx.execute(
             "UPDATE documents SET deletedAt = ?1, revision = revision + 1, updatedAt = ?1 WHERE id = ?2 AND revision = ?3 AND deletedAt IS NULL",
-            params![&now, docId, expectedRevision],
+            params![now, docId, expectedRevision],
         )?;
         if affected == 0 {
             let latest = Self::readDocFromConn(&tx, docId)?;
@@ -813,7 +1020,7 @@ impl LocalWorkspaceStore {
     pub fn listDocRevisions(&self, docId: &str) -> WorkResult<Vec<DocRevisionRecord>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, docId, revision, title, contentMd, changeSummary, authorId, createdAt FROM docRevisions WHERE docId = ?1 ORDER BY revision DESC LIMIT 100",
+            "SELECT id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt FROM docRevisions WHERE docId = ?1 ORDER BY revision DESC LIMIT 100",
         )?;
         let rows = stmt.query_map(params![docId], |r| {
             Ok(DocRevisionRecord {
@@ -824,7 +1031,8 @@ impl LocalWorkspaceStore {
                 contentMd: r.get(4)?,
                 changeSummary: r.get(5)?,
                 authorId: r.get(6)?,
-                createdAt: r.get(7)?,
+                authorName: r.get(7)?,
+                createdAt: r.get(8)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -869,14 +1077,12 @@ impl LocalWorkspaceStore {
         ttlSeconds: i64,
     ) -> WorkResult<DocLockRecord> {
         let conn = self.conn()?;
-        let now = Utc::now();
-        let acquiredAt = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-        let expiresAt = (now + chrono::Duration::seconds(ttlSeconds.clamp(10, 300)))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let acquiredAt = nowEpochMs();
+        let expiresAt = acquiredAt + ttlSeconds.clamp(10, 300) * 1000;
         conn.execute(
             "INSERT INTO docLocks (docId, holderId, holderName, acquiredAt, expiresAt) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(docId) DO UPDATE SET holderId = excluded.holderId, holderName = excluded.holderName, acquiredAt = excluded.acquiredAt, expiresAt = excluded.expiresAt",
-            params![docId, holderId, holderName, &acquiredAt, &expiresAt],
+            params![docId, holderId, holderName, acquiredAt, expiresAt],
         )?;
         Ok(DocLockRecord {
             docId: docId.to_owned(),
@@ -971,7 +1177,12 @@ impl LocalWorkspaceStore {
 
         docs.retain(|doc| {
             if let Some(svc) = service.filter(|s| !s.trim().is_empty()) {
-                let val = doc.meta.get("service").and_then(Value::as_str).unwrap_or("");
+                let val = doc
+                    .meta
+                    .get("serviceName")
+                    .or_else(|| doc.meta.get("service"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if !val.eq_ignore_ascii_case(svc.trim()) {
                     return false;
                 }
@@ -1014,7 +1225,7 @@ impl LocalWorkspaceStore {
     ) -> WorkResult<Vec<KbProposalRecord>> {
         let conn = self.conn()?;
         let mut sql = String::from(
-            "SELECT id, spaceId, targetDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE 1=1",
+            "SELECT id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE 1=1",
         );
         let mut args: Vec<String> = Vec::new();
         if let Some(sid) = spaceId.filter(|s| !s.is_empty()) {
@@ -1057,7 +1268,7 @@ impl LocalWorkspaceStore {
         let meta = input.meta.unwrap_or_else(|| json!({}));
         let metaJson = serde_json::to_string(&meta)?;
         let id = format!("kbp_{}", Uuid::new_v4().simple());
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let submittedBy = input
             .submittedBy
             .as_deref()
@@ -1067,7 +1278,7 @@ impl LocalWorkspaceStore {
         let sourceDetail = input.sourceDetail.unwrap_or_default();
 
         conn.execute(
-            "INSERT INTO kbProposals (id, spaceId, targetDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)",
+            "INSERT INTO kbProposals (id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, createdAt) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)",
             params![
                 &id,
                 &input.spaceId,
@@ -1080,7 +1291,7 @@ impl LocalWorkspaceStore {
                 &sourceDetail,
                 &flagsJson,
                 &submittedBy,
-                &now,
+                now,
             ],
         )?;
 
@@ -1088,6 +1299,7 @@ impl LocalWorkspaceStore {
             id,
             spaceId: input.spaceId,
             targetDocId: input.targetDocId,
+            publishedDocId: None,
             baseRevision: input.baseRevision,
             proposedTitle: title.to_owned(),
             proposedMd: input.proposedMd,
@@ -1116,7 +1328,7 @@ impl LocalWorkspaceStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let proposal = tx
             .query_row(
-                "SELECT id, spaceId, targetDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE id = ?1",
+                "SELECT id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE id = ?1",
                 params![proposalId],
                 mapProposalRow,
             )
@@ -1126,7 +1338,7 @@ impl LocalWorkspaceStore {
             return Err(WorkError::conflict("ALREADY_REVIEWED", "该提案已审核完成"));
         }
 
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let reviewer = input
             .reviewerId
             .as_deref()
@@ -1137,10 +1349,10 @@ impl LocalWorkspaceStore {
         if input.action == "reject" {
             tx.execute(
                 "UPDATE kbProposals SET status = 'rejected', reviewedBy = ?1, reviewNote = ?2, reviewedAt = ?3 WHERE id = ?4",
-                params![&reviewer, &input.reviewNote, &now, proposalId],
+                params![&reviewer, &input.reviewNote, now, proposalId],
             )?;
             let updated = tx.query_row(
-                "SELECT id, spaceId, targetDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE id = ?1",
+                "SELECT id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE id = ?1",
                 params![proposalId],
                 mapProposalRow,
             )?;
@@ -1184,7 +1396,7 @@ impl LocalWorkspaceStore {
                     &finalMd,
                     &finalMetaJson,
                     &reviewer,
-                    &now,
+                    now,
                     targetDocId,
                     current.revision,
                 ],
@@ -1210,13 +1422,14 @@ impl LocalWorkspaceStore {
                 &finalMd,
                 "审核发布运维知识库修订",
                 &reviewer,
-                &now,
+                "本地所有者",
+                now,
             )?;
             targetDocId.clone()
         } else {
             let newDocId = format!("doc_{}", Uuid::new_v4().simple());
             tx.execute(
-                "INSERT INTO documents (id, spaceId, parentId, docType, title, contentMd, revision, metaJson, updatedBy, updatedAt) VALUES (?1, ?2, NULL, 'runbook', ?3, ?4, 1, ?5, ?6, ?7)",
+                "INSERT INTO documents (id, spaceId, parentId, docType, title, contentMd, revision, metaJson, updatedBy, createdAt, updatedAt) VALUES (?1, ?2, NULL, 'runbook', ?3, ?4, 1, ?5, ?6, ?7, ?7)",
                 params![
                     &newDocId,
                     &proposal.spaceId,
@@ -1224,7 +1437,7 @@ impl LocalWorkspaceStore {
                     &finalMd,
                     &finalMetaJson,
                     &reviewer,
-                    &now,
+                    now,
                 ],
             )?;
             upsertDocFts(
@@ -1244,13 +1457,14 @@ impl LocalWorkspaceStore {
                 &finalMd,
                 "审核发布运维知识库词条",
                 &reviewer,
-                &now,
+                "本地所有者",
+                now,
             )?;
             newDocId
         };
 
         tx.execute(
-            "UPDATE kbProposals SET targetDocId = ?1, proposedTitle = ?2, proposedMd = ?3, metaJson = ?4, secretScanFlagsJson = ?5, status = 'approved', reviewedBy = ?6, reviewNote = ?7, reviewedAt = ?8 WHERE id = ?9",
+            "UPDATE kbProposals SET publishedDocId = ?1, proposedTitle = ?2, proposedMd = ?3, metaJson = ?4, secretScanFlagsJson = ?5, status = 'approved', reviewedBy = ?6, reviewNote = ?7, reviewedAt = ?8 WHERE id = ?9",
             params![
                 &publishedDocId,
                 &finalTitle,
@@ -1259,12 +1473,12 @@ impl LocalWorkspaceStore {
                 &finalFlagsJson,
                 &reviewer,
                 &input.reviewNote,
-                &now,
+                now,
                 proposalId,
             ],
         )?;
         let updatedProposal = tx.query_row(
-            "SELECT id, spaceId, targetDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE id = ?1",
+            "SELECT id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt FROM kbProposals WHERE id = ?1",
             params![proposalId],
             mapProposalRow,
         )?;
@@ -1282,7 +1496,7 @@ impl LocalWorkspaceStore {
     ) -> WorkResult<Vec<TodoRecord>> {
         let conn = self.conn()?;
         let mut sql = String::from(
-            "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE 1=1",
+            "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE 1=1",
         );
         let mut args: Vec<String> = Vec::new();
         if let Some(sid) = spaceId.filter(|s| !s.is_empty()) {
@@ -1324,13 +1538,14 @@ impl LocalWorkspaceStore {
         }
         let conn = self.conn()?;
         let id = format!("todo_{}", Uuid::new_v4().simple());
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let tags = input.tags.unwrap_or_default();
         let tagsJson = serde_json::to_string(&tags)?;
         let bodyMd = input.bodyMd.unwrap_or_default();
+        let assigneeName = input.assigneeName.unwrap_or_default();
         let sortOrder = input.sortOrder.unwrap_or(0);
         conn.execute(
-            "INSERT INTO todos (id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)",
+            "INSERT INTO todos (id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, 'localOwner', ?13, ?13)",
             params![
                 &id,
                 &input.spaceId,
@@ -1339,15 +1554,16 @@ impl LocalWorkspaceStore {
                 status,
                 priority,
                 &input.assigneeId,
+                &assigneeName,
                 &tagsJson,
                 &input.dueAt,
                 &input.linkedDocId,
                 sortOrder,
-                &now,
+                now,
             ],
         )?;
         conn.query_row(
-            "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE id = ?1",
+            "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE id = ?1",
             params![&id],
             mapTodoRow,
         )
@@ -1359,7 +1575,7 @@ impl LocalWorkspaceStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = tx
             .query_row(
-                "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE id = ?1",
+                "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE id = ?1",
                 params![todoId],
                 mapTodoRow,
             )
@@ -1389,40 +1605,44 @@ impl LocalWorkspaceStore {
             return Err(WorkError::bad("不支持的 TODO 优先级"));
         }
         let nextAssignee = input.assigneeId.unwrap_or(current.assigneeId.clone());
+        let nextAssigneeName = input
+            .assigneeName
+            .unwrap_or_else(|| current.assigneeName.clone());
         let nextTags = input.tags.unwrap_or_else(|| current.tags.clone());
         let nextTagsJson = serde_json::to_string(&nextTags)?;
-        let nextDueAt = input.dueAt.unwrap_or(current.dueAt.clone());
+        let nextDueAt = input.dueAt.unwrap_or(current.dueAt);
         let nextLinkedDoc = input.linkedDocId.unwrap_or(current.linkedDocId.clone());
         let nextSortOrder = input.sortOrder.unwrap_or(current.sortOrder);
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
 
         let affected = tx.execute(
-            "UPDATE todos SET title = ?1, bodyMd = ?2, status = ?3, priority = ?4, assigneeId = ?5, tagsJson = ?6, dueAt = ?7, linkedDocId = ?8, sortOrder = ?9, revision = revision + 1, updatedAt = ?10 WHERE id = ?11 AND revision = ?12",
+            "UPDATE todos SET title = ?1, bodyMd = ?2, status = ?3, priority = ?4, assigneeId = ?5, assigneeName = ?6, tagsJson = ?7, dueAt = ?8, linkedDocId = ?9, sortOrder = ?10, updatedBy = 'localOwner', revision = revision + 1, updatedAt = ?11 WHERE id = ?12 AND revision = ?13",
             params![
                 &nextTitle,
                 &nextBody,
                 &nextStatus,
                 &nextPriority,
                 &nextAssignee,
+                &nextAssigneeName,
                 &nextTagsJson,
                 &nextDueAt,
                 &nextLinkedDoc,
                 nextSortOrder,
-                &now,
+                now,
                 todoId,
                 input.expectedRevision,
             ],
         )?;
         if affected == 0 {
             let latest = tx.query_row(
-                "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE id = ?1",
+                "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE id = ?1",
                 params![todoId],
                 mapTodoRow,
             )?;
             return Err(todoConflictError(&latest));
         }
         let updated = tx.query_row(
-            "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE id = ?1",
+            "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE id = ?1",
             params![todoId],
             mapTodoRow,
         )?;
@@ -1430,23 +1650,74 @@ impl LocalWorkspaceStore {
         Ok(updated)
     }
 
-    pub fn deleteTodo(&self, todoId: &str, expectedRevision: i64) -> WorkResult<()> {
+    pub fn upsertTodo(&self, input: UpsertTodoInput) -> WorkResult<TodoRecord> {
+        if let Some(todoId) = input.id.as_deref().filter(|s| !s.is_empty()) {
+            let expectedRevision = input
+                .expectedRevision
+                .ok_or_else(|| WorkError::bad("更新现有 TODO 时必须传入 expectedRevision"))?;
+            return self.updateTodo(
+                todoId,
+                UpdateTodoInput {
+                    expectedRevision,
+                    title: input.title,
+                    bodyMd: input.bodyMd,
+                    status: input.status,
+                    priority: input.priority,
+                    assigneeId: input.assigneeId,
+                    assigneeName: input.assigneeName,
+                    tags: input.tags,
+                    dueAt: input.dueAt,
+                    linkedDocId: input.linkedDocId,
+                    sortOrder: input.sortOrder,
+                },
+            );
+        }
+        let spaceId = input
+            .spaceId
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| WorkError::bad("新建 TODO 时必须传入 spaceId"))?;
+        let title = input
+            .title
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| WorkError::bad("新建 TODO 时必须传入 title"))?;
+        self.createTodo(CreateTodoInput {
+            spaceId,
+            title,
+            bodyMd: input.bodyMd,
+            status: input.status,
+            priority: input.priority,
+            assigneeId: input.assigneeId.flatten(),
+            assigneeName: input.assigneeName,
+            tags: input.tags,
+            dueAt: input.dueAt.flatten(),
+            linkedDocId: input.linkedDocId.flatten(),
+            sortOrder: input.sortOrder,
+        })
+    }
+
+    pub fn deleteTodo(&self, todoId: &str, expectedRevision: Option<i64>) -> WorkResult<()> {
         let conn = self.conn()?;
         let current = conn
             .query_row(
-                "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt FROM todos WHERE id = ?1",
+                "SELECT id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt FROM todos WHERE id = ?1",
                 params![todoId],
                 mapTodoRow,
             )
             .optional()?
             .ok_or_else(|| WorkError::notFound("找不到目标 TODO"))?;
-        if current.revision != expectedRevision {
+        if let Some(exp) = expectedRevision
+            && current.revision != exp
+        {
             return Err(todoConflictError(&current));
         }
-        let affected = conn.execute(
-            "DELETE FROM todos WHERE id = ?1 AND revision = ?2",
-            params![todoId, expectedRevision],
-        )?;
+        let affected = if let Some(exp) = expectedRevision {
+            conn.execute(
+                "DELETE FROM todos WHERE id = ?1 AND revision = ?2",
+                params![todoId, exp],
+            )?
+        } else {
+            conn.execute("DELETE FROM todos WHERE id = ?1", params![todoId])?
+        };
         if affected == 0 {
             return Err(WorkError::conflict("VERSION_CONFLICT", "TODO 版本冲突"));
         }
@@ -1456,7 +1727,7 @@ impl LocalWorkspaceStore {
     pub fn listSurveys(&self, spaceId: Option<&str>) -> WorkResult<Vec<SurveyRecord>> {
         let conn = self.conn()?;
         let mut sql = String::from(
-            "SELECT id, spaceId, title, introMd, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, linkedReportDocId, revision FROM surveys",
+            "SELECT id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt FROM surveys",
         );
         let mut args: Vec<String> = Vec::new();
         if let Some(sid) = spaceId.filter(|s| !s.is_empty()) {
@@ -1471,7 +1742,7 @@ impl LocalWorkspaceStore {
     pub fn getSurvey(&self, surveyId: &str) -> WorkResult<SurveyRecord> {
         let conn = self.conn()?;
         conn.query_row(
-            "SELECT id, spaceId, title, introMd, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, linkedReportDocId, revision FROM surveys WHERE id = ?1",
+            "SELECT id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt FROM surveys WHERE id = ?1",
             params![surveyId],
             mapSurveyRow,
         )
@@ -1484,19 +1755,22 @@ impl LocalWorkspaceStore {
         if title.is_empty() || title.encode_utf16().count() > 240 {
             return Err(WorkError::bad("调研表标题不能为空"));
         }
-        if !input.schema.is_array() {
-            return Err(WorkError::bad("调研表字段 schema 必须是数组"));
+        if !input.fields.is_array() {
+            return Err(WorkError::bad("调研表字段 schema/fields 必须是数组"));
         }
         let conn = self.conn()?;
         let id = format!("srv_{}", Uuid::new_v4().simple());
-        let schemaJson = serde_json::to_string(&input.schema)?;
+        let now = nowEpochMs();
+        let schemaJson = serde_json::to_string(&input.fields)?;
+        let introJson = serde_json::to_string(&input.introJson.unwrap_or_else(|| json!({})))?;
         conn.execute(
-            "INSERT INTO surveys (id, spaceId, title, introMd, schemaJson, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1)",
+            "INSERT INTO surveys (id, spaceId, title, introMd, introJson, schemaJson, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, revision, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?15, ?15)",
             params![
                 &id,
                 &input.spaceId,
                 title,
                 input.introMd.as_deref().unwrap_or(""),
+                &introJson,
                 &schemaJson,
                 if input.isOpen.unwrap_or(true) { 1 } else { 0 },
                 &input.startsAt,
@@ -1505,6 +1779,8 @@ impl LocalWorkspaceStore {
                 input.privacyNotice.as_deref().unwrap_or("本调研仅用于团队内部产品与运维改进"),
                 if input.allowAttachment.unwrap_or(false) { 1 } else { 0 },
                 input.maxFileBytes.unwrap_or(10 * 1024 * 1024),
+                input.turnstileSiteKey.as_deref().unwrap_or(""),
+                now,
             ],
         )?;
         self.getSurvey(&id)
@@ -1515,7 +1791,7 @@ impl LocalWorkspaceStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = tx
             .query_row(
-                "SELECT id, spaceId, title, introMd, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, linkedReportDocId, revision FROM surveys WHERE id = ?1",
+                "SELECT id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt FROM surveys WHERE id = ?1",
                 params![surveyId],
                 mapSurveyRow,
             )
@@ -1536,8 +1812,9 @@ impl LocalWorkspaceStore {
             .unwrap_or(&current.title)
             .to_owned();
         let nextIntro = input.introMd.unwrap_or(current.introMd);
-        let nextSchema = input.schema.unwrap_or(current.schema);
-        let nextSchemaJson = serde_json::to_string(&nextSchema)?;
+        let nextIntroJson = serde_json::to_string(&input.introJson.unwrap_or(current.introJson))?;
+        let nextFields = input.fields.unwrap_or(current.fields);
+        let nextSchemaJson = serde_json::to_string(&nextFields)?;
         let nextIsOpen = input.isOpen.unwrap_or(current.isOpen);
         let nextStarts = input.startsAt.unwrap_or(current.startsAt);
         let nextEnds = input.endsAt.unwrap_or(current.endsAt);
@@ -1545,13 +1822,16 @@ impl LocalWorkspaceStore {
         let nextNotice = input.privacyNotice.unwrap_or(current.privacyNotice);
         let nextAllowAtt = input.allowAttachment.unwrap_or(current.allowAttachment);
         let nextMaxBytes = input.maxFileBytes.unwrap_or(current.maxFileBytes);
+        let nextTurnstile = input.turnstileSiteKey.unwrap_or(current.turnstileSiteKey);
         let nextReportDoc = input.linkedReportDocId.unwrap_or(current.linkedReportDocId);
+        let now = nowEpochMs();
 
         let affected = tx.execute(
-            "UPDATE surveys SET title = ?1, introMd = ?2, schemaJson = ?3, isOpen = ?4, startsAt = ?5, endsAt = ?6, limitPerIp = ?7, privacyNotice = ?8, allowAttachment = ?9, maxFileBytes = ?10, linkedReportDocId = ?11, revision = revision + 1 WHERE id = ?12 AND revision = ?13",
+            "UPDATE surveys SET title = ?1, introMd = ?2, introJson = ?3, schemaJson = ?4, isOpen = ?5, startsAt = ?6, endsAt = ?7, limitPerIp = ?8, privacyNotice = ?9, allowAttachment = ?10, maxFileBytes = ?11, turnstileSiteKey = ?12, linkedReportDocId = ?13, revision = revision + 1, updatedAt = ?14 WHERE id = ?15 AND revision = ?16",
             params![
                 &nextTitle,
                 &nextIntro,
+                &nextIntroJson,
                 &nextSchemaJson,
                 if nextIsOpen { 1 } else { 0 },
                 &nextStarts,
@@ -1560,7 +1840,9 @@ impl LocalWorkspaceStore {
                 &nextNotice,
                 if nextAllowAtt { 1 } else { 0 },
                 nextMaxBytes,
+                &nextTurnstile,
                 &nextReportDoc,
+                now,
                 surveyId,
                 input.expectedRevision,
             ],
@@ -1572,6 +1854,56 @@ impl LocalWorkspaceStore {
         self.getSurvey(surveyId)
     }
 
+    pub fn upsertSurvey(&self, input: UpsertSurveyInput) -> WorkResult<SurveyRecord> {
+        if let Some(surveyId) = input.id.as_deref().filter(|s| !s.is_empty()) {
+            let expectedRevision = input
+                .expectedRevision
+                .ok_or_else(|| WorkError::bad("更新现有调研表时必须传入 expectedRevision"))?;
+            return self.updateSurvey(
+                surveyId,
+                UpdateSurveyInput {
+                    expectedRevision,
+                    title: input.title,
+                    introMd: input.introMd,
+                    introJson: input.introJson,
+                    fields: input.fields,
+                    isOpen: input.isOpen,
+                    startsAt: input.startsAt,
+                    endsAt: input.endsAt,
+                    limitPerIp: input.limitPerIp,
+                    privacyNotice: input.privacyNotice,
+                    allowAttachment: input.allowAttachment,
+                    maxFileBytes: input.maxFileBytes,
+                    turnstileSiteKey: input.turnstileSiteKey,
+                    linkedReportDocId: input.linkedReportDocId,
+                },
+            );
+        }
+        let spaceId = input
+            .spaceId
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| WorkError::bad("新建调研表时必须传入 spaceId"))?;
+        let title = input
+            .title
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| WorkError::bad("新建调研表时必须传入 title"))?;
+        self.createSurvey(CreateSurveyInput {
+            spaceId,
+            title,
+            introMd: input.introMd,
+            introJson: input.introJson,
+            fields: input.fields.unwrap_or_else(|| json!([])),
+            isOpen: input.isOpen,
+            startsAt: input.startsAt.flatten(),
+            endsAt: input.endsAt.flatten(),
+            limitPerIp: input.limitPerIp,
+            privacyNotice: input.privacyNotice,
+            allowAttachment: input.allowAttachment,
+            maxFileBytes: input.maxFileBytes,
+            turnstileSiteKey: input.turnstileSiteKey,
+        })
+    }
+
     pub fn listSurveyResponses(
         &self,
         surveyId: &str,
@@ -1581,10 +1913,32 @@ impl LocalWorkspaceStore {
         let conn = self.conn()?;
         let capped = limit.clamp(1, 500) as i64;
         let mut stmt = conn.prepare(
-            "SELECT id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, submittedAt FROM surveyResponses WHERE surveyId = ?1 ORDER BY submittedAt DESC LIMIT ?2 OFFSET ?3",
+            "SELECT id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, isInvalid, submittedAt FROM surveyResponses WHERE surveyId = ?1 ORDER BY submittedAt DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(params![surveyId, capped, offset as i64], mapSurveyResponseRow)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn setSurveyResponseValidity(
+        &self,
+        surveyId: &str,
+        responseId: &str,
+        isInvalid: bool,
+    ) -> WorkResult<SurveyResponseRecord> {
+        let conn = self.conn()?;
+        let affected = conn.execute(
+            "UPDATE surveyResponses SET isInvalid = ?1 WHERE id = ?2 AND surveyId = ?3",
+            params![if isInvalid { 1 } else { 0 }, responseId, surveyId],
+        )?;
+        if affected == 0 {
+            return Err(WorkError::notFound("找不到目标调研回收样本"));
+        }
+        conn.query_row(
+            "SELECT id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, isInvalid, submittedAt FROM surveyResponses WHERE id = ?1",
+            params![responseId],
+            mapSurveyResponseRow,
+        )
+        .map_err(Into::into)
     }
 
     pub fn importSurveyCsv(&self, surveyId: &str, csvText: &str) -> WorkResult<usize> {
@@ -1597,13 +1951,13 @@ impl LocalWorkspaceStore {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut imported = 0usize;
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         for row in rows.iter().skip(1) {
             if row.iter().all(|c| c.trim().is_empty()) {
                 continue;
             }
             let mut answers = Map::new();
-            let mut submittedAt = now.clone();
+            let mut submittedAt = now;
             for (idx, colName) in headers.iter().enumerate() {
                 let key = colName.trim();
                 if key.is_empty() {
@@ -1611,10 +1965,15 @@ impl LocalWorkspaceStore {
                 }
                 let val = row.get(idx).map(String::as_str).unwrap_or("").trim();
                 if key == "submittedAt" && !val.is_empty() {
-                    submittedAt = val.to_owned();
+                    if let Ok(ms) = val.parse::<i64>() {
+                        submittedAt = ms;
+                    }
                     continue;
                 }
-                if matches!(key, "id" | "submitterIp" | "submitterIpHash" | "submitterCountry") {
+                if matches!(
+                    key,
+                    "id" | "submitterIp" | "submitterIpHash" | "submitterCountry" | "flaggedInvalid" | "isInvalid"
+                ) {
                     continue;
                 }
                 answers.insert(key.to_owned(), Value::String(val.to_owned()));
@@ -1622,8 +1981,8 @@ impl LocalWorkspaceStore {
             let id = format!("sr_{}", Uuid::new_v4().simple());
             let answersJson = serde_json::to_string(&Value::Object(answers))?;
             tx.execute(
-                "INSERT INTO surveyResponses (id, surveyId, answersJson, submittedAt) VALUES (?1, ?2, ?3, ?4)",
-                params![&id, surveyId, &answersJson, &submittedAt],
+                "INSERT INTO surveyResponses (id, surveyId, answersJson, isInvalid, submittedAt) VALUES (?1, ?2, ?3, 0, ?4)",
+                params![&id, surveyId, &answersJson, submittedAt],
             )?;
             imported += 1;
         }
@@ -1638,105 +1997,19 @@ impl LocalWorkspaceStore {
     ) -> WorkResult<String> {
         let survey = self.getSurvey(surveyId)?;
         let responses = self.listSurveyResponses(surveyId, 5000, 0)?;
-
-        let mut fieldKeys: Vec<String> = Vec::new();
-        if let Some(arr) = survey.schema.as_array() {
-            for field in arr {
-                if let Some(k) = field
-                    .get("id")
-                    .or_else(|| field.get("key"))
-                    .or_else(|| field.get("name"))
-                    .and_then(Value::as_str)
-                {
-                    fieldKeys.push(k.to_owned());
-                }
-            }
-        }
-        for resp in &responses {
-            if let Some(obj) = resp.answers.as_object() {
-                for k in obj.keys() {
-                    if !fieldKeys.contains(k) {
-                        fieldKeys.push(k.clone());
-                    }
-                }
-            }
-        }
-
-        let mut headerCols = vec!["id".to_owned(), "submittedAt".to_owned()];
-        match ipMode {
-            SurveyIpExportMode::Raw => {
-                headerCols.push("submitterIp".to_owned());
-                headerCols.push("submitterCountry".to_owned());
-            }
-            SurveyIpExportMode::Hash => {
-                headerCols.push("submitterIpHash".to_owned());
-                headerCols.push("submitterCountry".to_owned());
-            }
-            SurveyIpExportMode::None => {}
-        }
-        headerCols.extend(fieldKeys.iter().cloned());
-
-        let mut out = String::new();
-        out.push_str(&formatCsvRow(&headerCols));
-        for resp in responses {
-            let mut cols = vec![resp.id, resp.submittedAt];
-            match ipMode {
-                SurveyIpExportMode::Raw => {
-                    cols.push(resp.submitterIp.unwrap_or_default());
-                    cols.push(resp.submitterCountry.unwrap_or_default());
-                }
-                SurveyIpExportMode::Hash => {
-                    cols.push(resp.submitterIpHash.unwrap_or_default());
-                    cols.push(resp.submitterCountry.unwrap_or_default());
-                }
-                SurveyIpExportMode::None => {}
-            }
-            for k in &fieldKeys {
-                let cell = resp
-                    .answers
-                    .get(k)
-                    .map(valueToCellText)
-                    .unwrap_or_default();
-                cols.push(cell);
-            }
-            out.push_str(&formatCsvRow(&cols));
-        }
-        Ok(out)
+        Ok(formatSurveyCsv(&survey, &responses, ipMode))
     }
 
     pub fn getSurveySummary(&self, surveyId: &str) -> WorkResult<SurveySummary> {
         let survey = self.getSurvey(surveyId)?;
         let responses = self.listSurveyResponses(surveyId, 500, 0)?;
-        let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-        let mut samples = Vec::new();
-        for resp in &responses {
-            if samples.len() < 30 {
-                samples.push(json!({
-                    "id": resp.id,
-                    "submittedAt": resp.submittedAt,
-                    "answers": resp.answers,
-                }));
-            }
-            if let Some(obj) = resp.answers.as_object() {
-                for (k, v) in obj {
-                    let entry = counts.entry(k.clone()).or_default();
-                    let label = valueToCellText(v);
-                    if !label.is_empty() {
-                        *entry.entry(label).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-        Ok(SurveySummary {
-            survey,
-            totalResponses: responses.len(),
-            fieldStats: serde_json::to_value(counts)?,
-            sampleAnswers: samples,
-        })
+        Ok(summarizeSurveyResponses(survey, &responses))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn saveAttachment(
         &self,
+        spaceId: Option<&str>,
         ownerType: &str,
         ownerId: &str,
         fileName: &str,
@@ -1766,13 +2039,19 @@ impl LocalWorkspaceStore {
         writeAtomicViaQueue(&self.root, &storageKey, bytes)?;
 
         let sha = sha256Hex(bytes);
-        let now = nowIsoUtc();
+        let now = nowEpochMs();
         let creator = createdBy.unwrap_or("localOwner").to_owned();
+        let cleanSpaceId = spaceId
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sp-general")
+            .to_owned();
         let conn = self.conn()?;
         conn.execute(
-            "INSERT INTO attachments (id, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO attachments (id, spaceId, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 &id,
+                &cleanSpaceId,
                 ownerType,
                 ownerId,
                 &cleanName,
@@ -1781,11 +2060,12 @@ impl LocalWorkspaceStore {
                 &sha,
                 &storageKey,
                 &creator,
-                &now,
+                now,
             ],
         )?;
         Ok(AttachmentRecord {
             id,
+            spaceId: cleanSpaceId,
             ownerType: ownerType.to_owned(),
             ownerId: ownerId.to_owned(),
             fileName: cleanName,
@@ -1802,20 +2082,21 @@ impl LocalWorkspaceStore {
         let conn = self.conn()?;
         let rec = conn
             .query_row(
-                "SELECT id, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt FROM attachments WHERE id = ?1",
+                "SELECT id, spaceId, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt FROM attachments WHERE id = ?1",
                 params![attachmentId],
                 |r| {
                     Ok(AttachmentRecord {
                         id: r.get(0)?,
-                        ownerType: r.get(1)?,
-                        ownerId: r.get(2)?,
-                        fileName: r.get(3)?,
-                        mime: r.get(4)?,
-                        sizeBytes: r.get(5)?,
-                        sha256: r.get(6)?,
-                        storageKey: r.get(7)?,
-                        createdBy: r.get(8)?,
-                        createdAt: r.get(9)?,
+                        spaceId: r.get(1)?,
+                        ownerType: r.get(2)?,
+                        ownerId: r.get(3)?,
+                        fileName: r.get(4)?,
+                        mime: r.get(5)?,
+                        sizeBytes: r.get(6)?,
+                        sha256: r.get(7)?,
+                        storageKey: r.get(8)?,
+                        createdBy: r.get(9)?,
+                        createdAt: r.get(10)?,
                     })
                 },
             )
@@ -1831,7 +2112,7 @@ impl LocalWorkspaceStore {
         let documents = self.listDocs(None, None)?;
 
         let mut revStmt = conn.prepare(
-            "SELECT id, docId, revision, title, contentMd, changeSummary, authorId, createdAt FROM docRevisions ORDER BY createdAt ASC",
+            "SELECT id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt FROM docRevisions ORDER BY createdAt ASC",
         )?;
         let docRevisions = revStmt
             .query_map([], |r| {
@@ -1843,7 +2124,8 @@ impl LocalWorkspaceStore {
                     contentMd: r.get(4)?,
                     changeSummary: r.get(5)?,
                     authorId: r.get(6)?,
-                    createdAt: r.get(7)?,
+                    authorName: r.get(7)?,
+                    createdAt: r.get(8)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1853,28 +2135,29 @@ impl LocalWorkspaceStore {
         let surveys = self.listSurveys(None)?;
 
         let mut respStmt = conn.prepare(
-            "SELECT id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, submittedAt FROM surveyResponses ORDER BY submittedAt ASC",
+            "SELECT id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, isInvalid, submittedAt FROM surveyResponses ORDER BY submittedAt ASC",
         )?;
         let surveyResponses = respStmt
             .query_map([], mapSurveyResponseRow)?
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut attStmt = conn.prepare(
-            "SELECT id, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt FROM attachments ORDER BY createdAt ASC",
+            "SELECT id, spaceId, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt FROM attachments ORDER BY createdAt ASC",
         )?;
         let attachments = attStmt
             .query_map([], |r| {
                 Ok(AttachmentRecord {
                     id: r.get(0)?,
-                    ownerType: r.get(1)?,
-                    ownerId: r.get(2)?,
-                    fileName: r.get(3)?,
-                    mime: r.get(4)?,
-                    sizeBytes: r.get(5)?,
-                    sha256: r.get(6)?,
-                    storageKey: r.get(7)?,
-                    createdBy: r.get(8)?,
-                    createdAt: r.get(9)?,
+                    spaceId: r.get(1)?,
+                    ownerType: r.get(2)?,
+                    ownerId: r.get(3)?,
+                    fileName: r.get(4)?,
+                    mime: r.get(5)?,
+                    sizeBytes: r.get(6)?,
+                    sha256: r.get(7)?,
+                    storageKey: r.get(8)?,
+                    createdBy: r.get(9)?,
+                    createdAt: r.get(10)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1883,7 +2166,7 @@ impl LocalWorkspaceStore {
             schemaVersion: workspaceSchemaVersion,
             workspaceId: self.manifest.workspaceId.clone(),
             name: self.manifest.name.clone(),
-            exportedAt: nowIsoUtc(),
+            exportedAt: nowEpochMs(),
             spaces,
             documents,
             docRevisions,
@@ -1913,7 +2196,7 @@ impl LocalWorkspaceStore {
         for s in &snapshot.spaces {
             tx.execute(
                 "INSERT OR REPLACE INTO spaces (id, name, kind, description, sortOrder, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![&s.id, &s.name, &s.kind, &s.description, s.sortOrder, &s.createdAt],
+                params![&s.id, &s.name, &s.kind, &s.description, s.sortOrder, s.createdAt],
             )?;
         }
         for d in &snapshot.documents {
@@ -1928,8 +2211,9 @@ impl LocalWorkspaceStore {
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?;
+            let createdAt = if d.createdAt > 0 { d.createdAt } else { d.updatedAt };
             tx.execute(
-                "INSERT OR REPLACE INTO documents (id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, updatedAt, deletedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT OR REPLACE INTO documents (id, spaceId, parentId, docType, title, contentMd, contentJson, revision, metaJson, publicSlug, publicConfigJson, updatedBy, createdAt, updatedAt, deletedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     &d.id,
                     &d.spaceId,
@@ -1943,8 +2227,9 @@ impl LocalWorkspaceStore {
                     &d.publicSlug,
                     &publicConfigStr,
                     &d.updatedBy,
-                    &d.updatedAt,
-                    &d.deletedAt,
+                    createdAt,
+                    d.updatedAt,
+                    d.deletedAt,
                 ],
             )?;
             if d.deletedAt.is_none() {
@@ -1953,19 +2238,20 @@ impl LocalWorkspaceStore {
         }
         for r in &snapshot.docRevisions {
             tx.execute(
-                "INSERT OR REPLACE INTO docRevisions (id, docId, revision, title, contentMd, changeSummary, authorId, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![&r.id, &r.docId, r.revision, &r.title, &r.contentMd, &r.changeSummary, &r.authorId, &r.createdAt],
+                "INSERT OR REPLACE INTO docRevisions (id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![&r.id, &r.docId, r.revision, &r.title, &r.contentMd, &r.changeSummary, &r.authorId, &r.authorName, r.createdAt],
             )?;
         }
         for k in &snapshot.kbProposals {
             let metaJson = serde_json::to_string(&k.meta)?;
             let flagsJson = serde_json::to_string(&k.secretScanFlags)?;
             tx.execute(
-                "INSERT OR REPLACE INTO kbProposals (id, spaceId, targetDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                "INSERT OR REPLACE INTO kbProposals (id, spaceId, targetDocId, publishedDocId, baseRevision, proposedTitle, proposedMd, metaJson, sourceKind, sourceDetail, secretScanFlagsJson, status, submittedBy, reviewedBy, reviewNote, createdAt, reviewedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     &k.id,
                     &k.spaceId,
                     &k.targetDocId,
+                    &k.publishedDocId,
                     &k.baseRevision,
                     &k.proposedTitle,
                     &k.proposedMd,
@@ -1977,15 +2263,16 @@ impl LocalWorkspaceStore {
                     &k.submittedBy,
                     &k.reviewedBy,
                     &k.reviewNote,
-                    &k.createdAt,
-                    &k.reviewedAt,
+                    k.createdAt,
+                    k.reviewedAt,
                 ],
             )?;
         }
         for t in &snapshot.todos {
             let tagsJson = serde_json::to_string(&t.tags)?;
+            let createdAt = if t.createdAt > 0 { t.createdAt } else { t.updatedAt };
             tx.execute(
-                "INSERT OR REPLACE INTO todos (id, spaceId, title, bodyMd, status, priority, assigneeId, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                "INSERT OR REPLACE INTO todos (id, spaceId, title, bodyMd, status, priority, assigneeId, assigneeName, tagsJson, dueAt, linkedDocId, revision, sortOrder, updatedBy, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     &t.id,
                     &t.spaceId,
@@ -1994,42 +2281,53 @@ impl LocalWorkspaceStore {
                     &t.status,
                     &t.priority,
                     &t.assigneeId,
+                    &t.assigneeName,
                     &tagsJson,
-                    &t.dueAt,
+                    t.dueAt,
                     &t.linkedDocId,
                     t.revision,
                     t.sortOrder,
-                    &t.updatedAt,
+                    &t.updatedBy,
+                    createdAt,
+                    t.updatedAt,
                 ],
             )?;
         }
         for sv in &snapshot.surveys {
-            let schemaJson = serde_json::to_string(&sv.schema)?;
+            let introJson = serde_json::to_string(&sv.introJson)?;
+            let schemaJson = serde_json::to_string(&sv.fields)?;
+            let now = nowEpochMs();
+            let createdAt = if sv.createdAt > 0 { sv.createdAt } else { now };
+            let updatedAt = if sv.updatedAt > 0 { sv.updatedAt } else { now };
             tx.execute(
-                "INSERT OR REPLACE INTO surveys (id, spaceId, title, introMd, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, linkedReportDocId, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT OR REPLACE INTO surveys (id, spaceId, title, introMd, introJson, schemaJson, publicSlug, isOpen, startsAt, endsAt, limitPerIp, privacyNotice, allowAttachment, maxFileBytes, turnstileSiteKey, linkedReportDocId, revision, createdAt, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     &sv.id,
                     &sv.spaceId,
                     &sv.title,
                     &sv.introMd,
+                    &introJson,
                     &schemaJson,
                     &sv.publicSlug,
                     if sv.isOpen { 1 } else { 0 },
-                    &sv.startsAt,
-                    &sv.endsAt,
+                    sv.startsAt,
+                    sv.endsAt,
                     sv.limitPerIp,
                     &sv.privacyNotice,
                     if sv.allowAttachment { 1 } else { 0 },
                     sv.maxFileBytes,
+                    &sv.turnstileSiteKey,
                     &sv.linkedReportDocId,
                     sv.revision,
+                    createdAt,
+                    updatedAt,
                 ],
             )?;
         }
         for sr in &snapshot.surveyResponses {
             let answersJson = serde_json::to_string(&sr.answers)?;
             tx.execute(
-                "INSERT OR REPLACE INTO surveyResponses (id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, submittedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT OR REPLACE INTO surveyResponses (id, surveyId, answersJson, submitterIp, submitterIpHash, submitterCountry, userAgent, isInvalid, submittedAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     &sr.id,
                     &sr.surveyId,
@@ -2038,15 +2336,17 @@ impl LocalWorkspaceStore {
                     &sr.submitterIpHash,
                     &sr.submitterCountry,
                     &sr.userAgent,
-                    &sr.submittedAt,
+                    if sr.flaggedInvalid { 1 } else { 0 },
+                    sr.submittedAt,
                 ],
             )?;
         }
         for a in &snapshot.attachments {
             tx.execute(
-                "INSERT OR REPLACE INTO attachments (id, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT OR REPLACE INTO attachments (id, spaceId, ownerType, ownerId, fileName, mime, sizeBytes, sha256, storageKey, createdBy, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     &a.id,
+                    &a.spaceId,
                     &a.ownerType,
                     &a.ownerId,
                     &a.fileName,
@@ -2055,13 +2355,129 @@ impl LocalWorkspaceStore {
                     &a.sha256,
                     &a.storageKey,
                     &a.createdBy,
-                    &a.createdAt,
+                    a.createdAt,
                 ],
             )?;
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+pub fn summarizeSurveyResponses(
+    survey: SurveyRecord,
+    responses: &[SurveyResponseRecord],
+) -> SurveySummary {
+    let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut samples = Vec::new();
+    let mut validResponses = 0usize;
+    for resp in responses {
+        if resp.flaggedInvalid {
+            continue;
+        }
+        validResponses += 1;
+        if samples.len() < 30 {
+            samples.push(json!({
+                "id": resp.id,
+                "submittedAt": resp.submittedAt,
+                "answers": resp.answers,
+            }));
+        }
+        if let Some(obj) = resp.answers.as_object() {
+            for (k, v) in obj {
+                let entry = counts.entry(k.clone()).or_default();
+                let label = valueToCellText(v);
+                if !label.is_empty() {
+                    *entry.entry(label).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    SurveySummary {
+        survey,
+        totalResponses: responses.len(),
+        validResponses,
+        fieldStats: serde_json::to_value(counts).unwrap_or_else(|_| json!({})),
+        sampleAnswers: samples,
+    }
+}
+
+pub fn formatSurveyCsv(
+    survey: &SurveyRecord,
+    responses: &[SurveyResponseRecord],
+    ipMode: SurveyIpExportMode,
+) -> String {
+    let mut fieldKeys: Vec<String> = Vec::new();
+    if let Some(arr) = survey.fields.as_array() {
+        for field in arr {
+            if let Some(k) = field
+                .get("id")
+                .or_else(|| field.get("key"))
+                .or_else(|| field.get("name"))
+                .and_then(Value::as_str)
+            {
+                fieldKeys.push(k.to_owned());
+            }
+        }
+    }
+    for resp in responses {
+        if let Some(obj) = resp.answers.as_object() {
+            for k in obj.keys() {
+                if !fieldKeys.contains(k) {
+                    fieldKeys.push(k.clone());
+                }
+            }
+        }
+    }
+
+    let mut headerCols = vec![
+        "id".to_owned(),
+        "submittedAt".to_owned(),
+        "flaggedInvalid".to_owned(),
+    ];
+    match ipMode {
+        SurveyIpExportMode::Raw => {
+            headerCols.push("submitterIp".to_owned());
+            headerCols.push("submitterCountry".to_owned());
+        }
+        SurveyIpExportMode::Hash => {
+            headerCols.push("submitterIpHash".to_owned());
+            headerCols.push("submitterCountry".to_owned());
+        }
+        SurveyIpExportMode::None => {}
+    }
+    headerCols.extend(fieldKeys.iter().cloned());
+
+    let mut out = String::new();
+    out.push_str(&formatCsvRow(&headerCols));
+    for resp in responses {
+        let mut cols = vec![
+            resp.id.clone(),
+            resp.submittedAt.to_string(),
+            resp.flaggedInvalid.to_string(),
+        ];
+        match ipMode {
+            SurveyIpExportMode::Raw => {
+                cols.push(resp.submitterIp.clone().unwrap_or_default());
+                cols.push(resp.submitterCountry.clone().unwrap_or_default());
+            }
+            SurveyIpExportMode::Hash => {
+                cols.push(resp.submitterIpHash.clone().unwrap_or_default());
+                cols.push(resp.submitterCountry.clone().unwrap_or_default());
+            }
+            SurveyIpExportMode::None => {}
+        }
+        for k in &fieldKeys {
+            let cell = resp
+                .answers
+                .get(k)
+                .map(valueToCellText)
+                .unwrap_or_default();
+            cols.push(cell);
+        }
+        out.push_str(&formatCsvRow(&cols));
+    }
+    out
 }
 
 pub fn docConflictError(current: &DocumentRecord) -> WorkError {
@@ -2129,12 +2545,13 @@ fn insertRevision(
     contentMd: &str,
     changeSummary: &str,
     authorId: &str,
-    createdAt: &str,
+    authorName: &str,
+    createdAt: i64,
 ) -> WorkResult<()> {
     let id = format!("rev_{}", Uuid::new_v4().simple());
     conn.execute(
-        "INSERT INTO docRevisions (id, docId, revision, title, contentMd, changeSummary, authorId, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![id, docId, revision, title, contentMd, changeSummary, authorId, createdAt],
+        "INSERT INTO docRevisions (id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![id, docId, revision, title, contentMd, changeSummary, authorId, authorName, createdAt],
     )?;
     Ok(())
 }
@@ -2156,36 +2573,39 @@ fn mapDocumentRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentRecord> {
         publicSlug: r.get(9)?,
         publicConfig: publicConfigRaw.and_then(|s| serde_json::from_str(&s).ok()),
         updatedBy: r.get(11)?,
-        updatedAt: r.get(12)?,
-        deletedAt: r.get(13)?,
+        createdAt: r.get(12)?,
+        updatedAt: r.get(13)?,
+        deletedAt: r.get(14)?,
+        lock: None,
     })
 }
 
 fn mapProposalRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<KbProposalRecord> {
-    let metaRaw: String = r.get(6)?;
-    let flagsRaw: String = r.get(9)?;
+    let metaRaw: String = r.get(7)?;
+    let flagsRaw: String = r.get(10)?;
     Ok(KbProposalRecord {
         id: r.get(0)?,
         spaceId: r.get(1)?,
         targetDocId: r.get(2)?,
-        baseRevision: r.get(3)?,
-        proposedTitle: r.get(4)?,
-        proposedMd: r.get(5)?,
+        publishedDocId: r.get(3)?,
+        baseRevision: r.get(4)?,
+        proposedTitle: r.get(5)?,
+        proposedMd: r.get(6)?,
         meta: serde_json::from_str(&metaRaw).unwrap_or_else(|_| json!({})),
-        sourceKind: r.get(7)?,
-        sourceDetail: r.get(8)?,
+        sourceKind: r.get(8)?,
+        sourceDetail: r.get(9)?,
         secretScanFlags: serde_json::from_str(&flagsRaw).unwrap_or_default(),
-        status: r.get(10)?,
-        submittedBy: r.get(11)?,
-        reviewedBy: r.get(12)?,
-        reviewNote: r.get(13)?,
-        createdAt: r.get(14)?,
-        reviewedAt: r.get(15)?,
+        status: r.get(11)?,
+        submittedBy: r.get(12)?,
+        reviewedBy: r.get(13)?,
+        reviewNote: r.get(14)?,
+        createdAt: r.get(15)?,
+        reviewedAt: r.get(16)?,
     })
 }
 
 fn mapTodoRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<TodoRecord> {
-    let tagsRaw: String = r.get(7)?;
+    let tagsRaw: String = r.get(8)?;
     Ok(TodoRecord {
         id: r.get(0)?,
         spaceId: r.get(1)?,
@@ -2194,40 +2614,49 @@ fn mapTodoRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<TodoRecord> {
         status: r.get(4)?,
         priority: r.get(5)?,
         assigneeId: r.get(6)?,
+        assigneeName: r.get(7)?,
         tags: serde_json::from_str(&tagsRaw).unwrap_or_default(),
-        dueAt: r.get(8)?,
-        linkedDocId: r.get(9)?,
-        revision: r.get(10)?,
-        sortOrder: r.get(11)?,
-        updatedAt: r.get(12)?,
+        dueAt: r.get(9)?,
+        linkedDocId: r.get(10)?,
+        revision: r.get(11)?,
+        sortOrder: r.get(12)?,
+        updatedBy: r.get(13)?,
+        createdAt: r.get(14)?,
+        updatedAt: r.get(15)?,
     })
 }
 
 fn mapSurveyRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<SurveyRecord> {
-    let schemaRaw: String = r.get(4)?;
-    let isOpenInt: i64 = r.get(6)?;
-    let allowAttInt: i64 = r.get(11)?;
+    let introJsonRaw: String = r.get(4)?;
+    let schemaRaw: String = r.get(5)?;
+    let isOpenInt: i64 = r.get(7)?;
+    let allowAttInt: i64 = r.get(12)?;
     Ok(SurveyRecord {
         id: r.get(0)?,
         spaceId: r.get(1)?,
         title: r.get(2)?,
         introMd: r.get(3)?,
-        schema: serde_json::from_str(&schemaRaw).unwrap_or_else(|_| json!([])),
-        publicSlug: r.get(5)?,
+        introJson: serde_json::from_str(&introJsonRaw).unwrap_or_else(|_| json!({})),
+        fields: serde_json::from_str(&schemaRaw).unwrap_or_else(|_| json!([])),
+        publicSlug: r.get(6)?,
         isOpen: isOpenInt != 0,
-        startsAt: r.get(7)?,
-        endsAt: r.get(8)?,
-        limitPerIp: r.get(9)?,
-        privacyNotice: r.get(10)?,
+        startsAt: r.get(8)?,
+        endsAt: r.get(9)?,
+        limitPerIp: r.get(10)?,
+        privacyNotice: r.get(11)?,
         allowAttachment: allowAttInt != 0,
-        maxFileBytes: r.get(12)?,
-        linkedReportDocId: r.get(13)?,
-        revision: r.get(14)?,
+        maxFileBytes: r.get(13)?,
+        turnstileSiteKey: r.get(14)?,
+        linkedReportDocId: r.get(15)?,
+        revision: r.get(16)?,
+        createdAt: r.get(17)?,
+        updatedAt: r.get(18)?,
     })
 }
 
 fn mapSurveyResponseRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<SurveyResponseRecord> {
     let answersRaw: String = r.get(2)?;
+    let isInvalidInt: i64 = r.get(7)?;
     Ok(SurveyResponseRecord {
         id: r.get(0)?,
         surveyId: r.get(1)?,
@@ -2236,7 +2665,8 @@ fn mapSurveyResponseRow(r: &rusqlite::Row<'_>) -> rusqlite::Result<SurveyRespons
         submitterIpHash: r.get(4)?,
         submitterCountry: r.get(5)?,
         userAgent: r.get(6)?,
-        submittedAt: r.get(7)?,
+        flaggedInvalid: isInvalidInt != 0,
+        submittedAt: r.get(8)?,
     })
 }
 

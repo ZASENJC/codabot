@@ -2,10 +2,11 @@ use crate::{
     adapter::WorkspaceAdapter,
     cfDeployer::{CfDeployParams, CfDeployResult, CfDeployer, CfPreflightResult},
     error::{WorkError, WorkResult},
-    localStore::{CreateDocInput, CreateTodoInput, KbProposeInput, UpdateTodoInput},
+    localStore::{CreateDocInput, KbProposeInput, UpsertTodoInput},
     types::SurveySummary,
 };
 use async_trait::async_trait;
+use chrono::DateTime;
 use coda_contracts::ToolDescriptor;
 use serde_json::{Value, json};
 use std::{
@@ -140,6 +141,7 @@ fn workspaceKbSearchDescriptor() -> ToolDescriptor {
             "properties": {
                 "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
                 "query": { "type": "string", "maxLength": 500 },
+                "serviceName": { "type": "string", "maxLength": 128 },
                 "service": { "type": "string", "maxLength": 128 },
                 "environment": { "type": "string", "maxLength": 64 },
                 "tag": { "type": "string", "maxLength": 64 },
@@ -211,7 +213,7 @@ fn workspaceTodoUpsertDescriptor() -> ToolDescriptor {
                 "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
                 "assigneeId": { "type": ["string", "null"], "maxLength": 128 },
                 "tags": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 20 },
-                "dueAt": { "type": ["string", "null"], "maxLength": 64 },
+                "dueAt": { "type": ["integer", "string", "null"], "maxLength": 64 },
                 "linkedDocId": { "type": ["string", "null"], "maxLength": 128 },
                 "sortOrder": { "type": "integer" }
             },
@@ -466,13 +468,16 @@ async fn executeInner(
         "workspaceKbSearch" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
             let query = args.get("query").and_then(Value::as_str);
-            let service = args.get("service").and_then(Value::as_str);
+            let serviceName = args
+                .get("serviceName")
+                .or_else(|| args.get("service"))
+                .and_then(Value::as_str);
             let environment = args.get("environment").and_then(Value::as_str);
             let tag = args.get("tag").and_then(Value::as_str);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(15) as usize;
             let items = ctx
                 .adapter
-                .kbSearch(&wsId, query, service, environment, tag, limit, cancel)
+                .kbSearch(&wsId, query, serviceName, environment, tag, limit, cancel)
                 .await?;
             Ok(json!({ "items": items }))
         }
@@ -524,95 +529,51 @@ async fn executeInner(
         }
         "workspaceTodoUpsert" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
-            if let Some(todoId) = args
+            let dueAt = parseOptionalEpochMs(args.get("dueAt"))?;
+            let tags = args.get("tags").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+            let todoId = args
                 .get("todoId")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-            {
-                let expectedRevision = args
-                    .get("expectedRevision")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| WorkError::bad("更新现有 TODO 时必须传入 expectedRevision"))?;
-                let input = UpdateTodoInput {
-                    expectedRevision,
-                    title: args.get("title").and_then(Value::as_str).map(str::to_owned),
-                    bodyMd: args
-                        .get("bodyMd")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    status: args
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    priority: args
-                        .get("priority")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    assigneeId: args
-                        .get("assigneeId")
-                        .map(|v| v.as_str().map(str::to_owned)),
-                    tags: args.get("tags").and_then(Value::as_array).map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    }),
-                    dueAt: args.get("dueAt").map(|v| v.as_str().map(str::to_owned)),
-                    linkedDocId: args
-                        .get("linkedDocId")
-                        .map(|v| v.as_str().map(str::to_owned)),
-                    sortOrder: args.get("sortOrder").and_then(Value::as_i64),
-                };
-                let todo = ctx.adapter.updateTodo(&wsId, todoId, input, cancel).await?;
-                Ok(serde_json::to_value(todo)?)
-            } else {
-                let spaceId = args
+                .map(str::to_owned);
+            let input = UpsertTodoInput {
+                id: todoId,
+                expectedRevision: args.get("expectedRevision").and_then(Value::as_i64),
+                spaceId: args
                     .get("spaceId")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| WorkError::bad("新建 TODO 时必须传入 spaceId"))?
-                    .to_owned();
-                let title = args
-                    .get("title")
+                    .map(str::to_owned),
+                title: args.get("title").and_then(Value::as_str).map(str::to_owned),
+                bodyMd: args
+                    .get("bodyMd")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| WorkError::bad("新建 TODO 时必须传入 title"))?
-                    .to_owned();
-                let input = CreateTodoInput {
-                    spaceId,
-                    title,
-                    bodyMd: args
-                        .get("bodyMd")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    status: args
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    priority: args
-                        .get("priority")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    assigneeId: args
-                        .get("assigneeId")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    tags: args.get("tags").and_then(Value::as_array).map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    }),
-                    dueAt: args.get("dueAt").and_then(Value::as_str).map(str::to_owned),
-                    linkedDocId: args
-                        .get("linkedDocId")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    sortOrder: args.get("sortOrder").and_then(Value::as_i64),
-                };
-                let todo = ctx.adapter.createTodo(&wsId, input, cancel).await?;
-                Ok(serde_json::to_value(todo)?)
-            }
+                    .map(str::to_owned),
+                status: args
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                priority: args
+                    .get("priority")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                assigneeId: args
+                    .get("assigneeId")
+                    .map(|v| v.as_str().map(str::to_owned)),
+                assigneeName: None,
+                tags,
+                dueAt,
+                linkedDocId: args
+                    .get("linkedDocId")
+                    .map(|v| v.as_str().map(str::to_owned)),
+                sortOrder: args.get("sortOrder").and_then(Value::as_i64),
+            };
+            let todo = ctx.adapter.upsertTodo(&wsId, input, cancel).await?;
+            Ok(serde_json::to_value(todo)?)
         }
         "workspaceSurveySummary" => {
             let wsId = resolveWorkspaceId(ctx, args)?;
@@ -727,5 +688,28 @@ async fn executeInner(
             }))
         }
         _ => Err(WorkError::notFound(format!("未知协作空间工具：{name}"))),
+    }
+}
+
+fn parseOptionalEpochMs(val: Option<&Value>) -> WorkResult<Option<Option<i64>>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    match v {
+        Value::Null => Ok(Some(None)),
+        Value::Number(n) => Ok(Some(n.as_i64())),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(Some(None));
+            }
+            if let Ok(ms) = trimmed.parse::<i64>() {
+                return Ok(Some(Some(ms)));
+            }
+            let dt = DateTime::parse_from_rfc3339(trimmed)
+                .map_err(|_| WorkError::bad("dueAt 时间格式无效，请使用 Unix 毫秒或 RFC3339 字符串"))?;
+            Ok(Some(Some(dt.timestamp_millis())))
+        }
+        _ => Err(WorkError::bad("dueAt 参数类型无效")),
     }
 }

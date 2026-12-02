@@ -28,7 +28,8 @@ pub use fts::{buildFtsMatchQuery, extractMetaText, tokenizeForFts};
 pub use localStore::{
     CreateDocInput, CreateSurveyInput, CreateTodoInput, KbProposeInput, KbReviewInput,
     LocalRegistryRecord, LocalWorkspaceStore, UpdateDocInput, UpdateSurveyInput, UpdateTodoInput,
-    listLocalRegistry, unregisterLocalWorkspace,
+    UpsertSpaceInput, UpsertSurveyInput, UpsertTodoInput, formatSurveyCsv, listLocalRegistry,
+    nowEpochMs, summarizeSurveyResponses, unregisterLocalWorkspace,
 };
 pub use remoteClient::{
     BootstrapOutcome, RedeemInviteOutcome, RemoteWorkspaceClient, WorkerHealthInfo,

@@ -1,14 +1,15 @@
 use crate::{
     error::{WorkError, WorkResult},
+    localStore::formatSurveyCsv,
     types::{
         AgentTokenRecord, AttachmentRecord, DocLockRecord, DocRevisionRecord, DocumentRecord,
-        InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SpaceRecord, SurveyIpExportMode,
-        SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord, WorkspaceExportSnapshot,
-        WorkspaceOverview, WorkspaceRole,
+        InviteRecord, KbProposalRecord, MemberRecord, SearchHit, SecretScanFlag, SpaceRecord,
+        SurveyIpExportMode, SurveyRecord, SurveyResponseRecord, SurveySummary, TodoRecord,
+        WorkspaceExportSnapshot, WorkspaceMode, WorkspaceOverview, WorkspaceRole,
+        WorkspaceSummary,
     },
     vaultStore::{WorkspaceVaultStore, normalizeAndValidateWorkerOrigin},
 };
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STD};
 use coda_core::origin::resolvePublicAddresses;
 use reqwest::{
     Client, Method, Response,
@@ -16,15 +17,12 @@ use reqwest::{
     redirect::Policy,
 };
 use rustls_platform_verifier::BuilderVerifierExt;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub const connectTimeout: Duration = Duration::from_secs(15);
@@ -35,14 +33,23 @@ pub const maxAttachmentResponseBytes: usize = 64 * 1024 * 1024;
 
 const workUserAgent: &str = "CodaWork/0.1 (Desktop Workspace Client)";
 
+fn defaultTrue() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerHealthInfo {
+    #[serde(default = "defaultTrue")]
     pub ok: bool,
+    #[serde(default)]
+    pub initialized: bool,
     #[serde(default)]
     pub apiVersion: u32,
     #[serde(default)]
     pub schemaVersion: u32,
+    #[serde(default)]
+    pub syncMode: String,
     #[serde(default)]
     pub r2Enabled: bool,
     #[serde(default)]
@@ -206,7 +213,8 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         method: Method,
         pathAndQuery: &str,
-        jsonBody: Option<&Value>,
+        contentType: Option<&str>,
+        rawBody: Option<Vec<u8>>,
         maxBytes: usize,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<u8>> {
@@ -215,17 +223,13 @@ impl RemoteWorkspaceClient {
             .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
         let token = vault.loadBoundToken(workspaceId, &rec.workerOrigin)?;
         let fullUrl = format!("{}{}", rec.workerOrigin, pathAndQuery);
-        let (ct, body) = match jsonBody {
-            Some(v) => (Some("application/json"), Some(serde_json::to_vec(v)?)),
-            None => (None, None),
-        };
         let (status, bytes) = self
             .sendRaw(
                 method,
                 &fullUrl,
                 Some(&token),
-                ct,
-                body,
+                contentType,
+                rawBody,
                 &[],
                 apiRequestTimeout,
                 maxBytes,
@@ -240,7 +244,7 @@ impl RemoteWorkspaceClient {
         Err(mapHttpErrorBody(status, &bytes))
     }
 
-    async fn callAuthedJson<T: for<'de> Deserialize<'de>>(
+    async fn callAuthedDataValue(
         &self,
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
@@ -248,23 +252,26 @@ impl RemoteWorkspaceClient {
         pathAndQuery: &str,
         jsonBody: Option<&Value>,
         cancel: &CancellationToken,
-    ) -> WorkResult<T> {
+    ) -> WorkResult<Value> {
+        let (ct, body) = match jsonBody {
+            Some(v) => (Some("application/json"), Some(serde_json::to_vec(v)?)),
+            None => (None, None),
+        };
         let bytes = self
             .callAuthedBytes(
                 vault,
                 workspaceId,
                 method,
                 pathAndQuery,
-                jsonBody,
+                ct,
+                body,
                 maxApiResponseBytes,
                 cancel,
             )
             .await?;
         let val: Value = serde_json::from_slice(&bytes)
             .map_err(|e| WorkError::badGateway(format!("Worker 响应 JSON 无效：{e}")))?;
-        let payload = unwrapDataEnvelope(val);
-        serde_json::from_value(payload)
-            .map_err(|e| WorkError::badGateway(format!("Worker 响应字段格式不匹配：{e}")))
+        Ok(unwrapDataEnvelope(val))
     }
 
     pub async fn checkHealth(
@@ -301,14 +308,18 @@ impl RemoteWorkspaceClient {
         adminSecret: Zeroizing<String>,
         workspaceName: &str,
         ownerDisplayName: &str,
+        rotateOwnerToken: bool,
         cancel: &CancellationToken,
     ) -> WorkResult<BootstrapOutcome> {
         let origin = normalizeAndValidateWorkerOrigin(workerOrigin)?;
         let url = format!("{origin}/api/bootstrap");
-        let body = json!({
+        let mut body = json!({
             "name": workspaceName.trim(),
             "ownerDisplayName": ownerDisplayName.trim(),
         });
+        if rotateOwnerToken && let Some(obj) = body.as_object_mut() {
+            obj.insert("rotateOwnerToken".to_owned(), Value::Bool(true));
+        }
         let (status, bytes) = self
             .sendRaw(
                 Method::POST,
@@ -338,12 +349,10 @@ impl RemoteWorkspaceClient {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| WorkError::badGateway("Worker bootstrap 未返回 ownerToken"))?
             .to_owned();
-        let name = data["name"]
+        let name = data["name"].as_str().unwrap_or(workspaceName).to_owned();
+        let memberId = data["ownerMemberId"]
             .as_str()
-            .unwrap_or(workspaceName)
-            .to_owned();
-        let memberId = data["memberId"]
-            .as_str()
+            .or_else(|| data["memberId"].as_str())
             .unwrap_or("owner")
             .to_owned();
         let role = data["role"]
@@ -370,7 +379,7 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<RedeemInviteOutcome> {
         let origin = normalizeAndValidateWorkerOrigin(workerOrigin)?;
-        let url = format!("{origin}/api/invites/redeem");
+        let url = format!("{origin}/api/v1/invites/accept");
         let body = json!({
             "code": inviteCode.as_str().trim(),
             "displayName": displayName.trim(),
@@ -398,14 +407,21 @@ impl RemoteWorkspaceClient {
             .as_str()
             .ok_or_else(|| WorkError::badGateway("Worker 兑换邀请码未返回 workspaceId"))?
             .to_owned();
-        let memberToken = data["memberToken"]
+        let memberToken = data["token"]
             .as_str()
-            .ok_or_else(|| WorkError::badGateway("Worker 兑换邀请码未返回 memberToken"))?
+            .or_else(|| data["memberToken"].as_str())
+            .ok_or_else(|| WorkError::badGateway("Worker 兑换邀请码未返回 token"))?
             .to_owned();
         let name = data["name"].as_str().unwrap_or("在线协作空间").to_owned();
-        let memberId = data["memberId"].as_str().unwrap_or("").to_owned();
-        let role = data["role"]
-            .as_str()
+        let memberObj = data.get("member");
+        let memberId = memberObj
+            .and_then(|m| m["id"].as_str())
+            .or_else(|| data["memberId"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        let role = memberObj
+            .and_then(|m| m["role"].as_str())
+            .or_else(|| data["role"].as_str())
             .and_then(WorkspaceRole::parse)
             .unwrap_or(WorkspaceRole::Editor);
         let r2Enabled = data["r2Enabled"].as_bool().unwrap_or(false);
@@ -425,8 +441,64 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceOverview> {
-        self.callAuthedJson(vault, workspaceId, Method::GET, "/api/v1/overview", None, cancel)
-            .await
+        let rec = vault
+            .getRemoteWorkspace(workspaceId)?
+            .ok_or_else(|| WorkError::notFound("找不到目标在线协作空间"))?;
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, "/api/v1/overview", None, cancel)
+            .await?;
+
+        let name = data["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&rec.name)
+            .to_owned();
+        let r2Enabled = data["r2Enabled"].as_bool().unwrap_or(rec.r2Enabled);
+        let role = data["currentMember"]["role"]
+            .as_str()
+            .and_then(WorkspaceRole::parse)
+            .unwrap_or(rec.role);
+        let _ = vault.updateMetadata(workspaceId, Some(&name), Some(role), Some(r2Enabled));
+
+        let spaces: Vec<SpaceRecord> = match data.get("spaces") {
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(normalizeSpaceValue)
+                .collect::<WorkResult<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
+
+        let counts = &data["counts"];
+        let pendingKbCount = counts["pendingProposals"].as_u64().unwrap_or(0) as usize;
+        let todoOpenCount = counts["openTodos"].as_u64().unwrap_or(0) as usize;
+        let docCount = (counts["docs"].as_u64().unwrap_or(0)
+            + counts["runbooks"].as_u64().unwrap_or(0)) as usize;
+        let surveyCount = counts["surveys"].as_u64().unwrap_or(0) as usize;
+
+        Ok(WorkspaceOverview {
+            workspace: WorkspaceSummary {
+                workspaceId: data["workspaceId"]
+                    .as_str()
+                    .unwrap_or(&rec.workspaceId)
+                    .to_owned(),
+                name,
+                mode: WorkspaceMode::Online,
+                role,
+                localDirectory: None,
+                workerOrigin: Some(rec.workerOrigin),
+                r2Enabled,
+                pendingKbCount,
+                todoOpenCount,
+                docCount,
+                surveyCount,
+                offlineCacheReady: false,
+                offlineReadOnly: false,
+                createdAt: rec.createdAt,
+                updatedAt: rec.updatedAt,
+            },
+            spaces,
+            offlineReadOnly: false,
+        })
     }
 
     pub async fn listSpaces(
@@ -435,19 +507,31 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<SpaceRecord>> {
-        self.callAuthedJson(vault, workspaceId, Method::GET, "/api/v1/spaces", None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, "/api/v1/spaces", None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "spaces")?;
+        arr.iter().map(normalizeSpaceValue).collect()
     }
 
-    pub async fn createSpace(
+    pub async fn upsertSpace(
         &self,
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<SpaceRecord> {
-        self.callAuthedJson(vault, workspaceId, Method::POST, "/api/v1/spaces", Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/spaces/upsert",
+                Some(body),
+                cancel,
+            )
+            .await?;
+        normalizeSpaceValue(unwrapFieldOrSelf(&data, "space"))
     }
 
     pub async fn listDocs(
@@ -459,8 +543,13 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<DocumentRecord>> {
         let path = buildQueryPath("/api/v1/docs", &[("spaceId", spaceId), ("docType", docType)]);
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "docs")?;
+        arr.iter()
+            .map(|item| normalizeDocumentValue(item, None))
+            .collect()
     }
 
     pub async fn getDoc(
@@ -471,8 +560,13 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<DocumentRecord> {
         let path = format!("/api/v1/docs/{}", encodePathSegment(docId));
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let lockOverride = data
+            .get("lock")
+            .and_then(|v| (!v.is_null()).then(|| serde_json::from_value::<DocLockRecord>(v.clone()).ok()).flatten());
+        normalizeDocumentValue(unwrapFieldOrSelf(&data, "doc"), lockOverride)
     }
 
     pub async fn createDoc(
@@ -482,8 +576,17 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<DocumentRecord> {
-        self.callAuthedJson(vault, workspaceId, Method::POST, "/api/v1/docs", Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/docs/create",
+                Some(body),
+                cancel,
+            )
+            .await?;
+        normalizeDocumentValue(unwrapFieldOrSelf(&data, "doc"), None)
     }
 
     pub async fn updateDoc(
@@ -494,9 +597,34 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<DocumentRecord> {
-        let path = format!("/api/v1/docs/{}", encodePathSegment(docId));
-        self.callAuthedJson(vault, workspaceId, Method::PUT, &path, Some(body), cancel)
-            .await
+        let path = format!("/api/v1/docs/{}/save", encodePathSegment(docId));
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
+            .await?;
+        normalizeDocumentValue(unwrapFieldOrSelf(&data, "doc"), None)
+    }
+
+    pub async fn verifyDoc(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        docId: &str,
+        expectedRevision: Option<i64>,
+        cancel: &CancellationToken,
+    ) -> WorkResult<DocumentRecord> {
+        let path = format!("/api/v1/docs/{}/verify", encodePathSegment(docId));
+        let body = match expectedRevision {
+            Some(rev) => json!({ "expectedRevision": rev }),
+            None => json!({}),
+        };
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&body), cancel)
+            .await?;
+        let val = unwrapFieldOrSelf(&data, "doc");
+        if val.get("title").is_none() {
+            return self.getDoc(vault, workspaceId, docId, cancel).await;
+        }
+        normalizeDocumentValue(val, None)
     }
 
     pub async fn deleteDoc(
@@ -507,12 +635,16 @@ impl RemoteWorkspaceClient {
         expectedRevision: i64,
         cancel: &CancellationToken,
     ) -> WorkResult<()> {
-        let path = format!(
-            "/api/v1/docs/{}?expectedRevision={expectedRevision}",
-            encodePathSegment(docId)
-        );
-        let _: Value = self
-            .callAuthedJson(vault, workspaceId, Method::DELETE, &path, None, cancel)
+        let path = format!("/api/v1/docs/{}/delete", encodePathSegment(docId));
+        let _ = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                &path,
+                Some(&json!({ "expectedRevision": expectedRevision })),
+                cancel,
+            )
             .await?;
         Ok(())
     }
@@ -525,8 +657,13 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<DocRevisionRecord>> {
         let path = format!("/api/v1/docs/{}/revisions", encodePathSegment(docId));
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "revisions")?;
+        arr.iter()
+            .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+            .collect()
     }
 
     pub async fn restoreDocRevision(
@@ -538,8 +675,10 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<DocumentRecord> {
         let path = format!("/api/v1/docs/{}/restore", encodePathSegment(docId));
-        self.callAuthedJson(vault, workspaceId, Method::POST, &path, Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
+            .await?;
+        normalizeDocumentValue(unwrapFieldOrSelf(&data, "doc"), None)
     }
 
     pub async fn acquireDocLock(
@@ -551,8 +690,10 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<DocLockRecord> {
         let path = format!("/api/v1/docs/{}/lock", encodePathSegment(docId));
-        self.callAuthedJson(vault, workspaceId, Method::POST, &path, Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
+            .await?;
+        serde_json::from_value(unwrapFieldOrSelf(&data, "lock").clone()).map_err(Into::into)
     }
 
     pub async fn releaseDocLock(
@@ -562,9 +703,9 @@ impl RemoteWorkspaceClient {
         docId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<()> {
-        let path = format!("/api/v1/docs/{}/lock", encodePathSegment(docId));
-        let _: Value = self
-            .callAuthedJson(vault, workspaceId, Method::DELETE, &path, None, cancel)
+        let path = format!("/api/v1/docs/{}/unlock", encodePathSegment(docId));
+        let _ = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&json!({})), cancel)
             .await?;
         Ok(())
     }
@@ -578,8 +719,23 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<DocumentRecord> {
         let path = format!("/api/v1/docs/{}/share", encodePathSegment(docId));
-        self.callAuthedJson(vault, workspaceId, Method::POST, &path, Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
+            .await?;
+        let val = unwrapFieldOrSelf(&data, "doc");
+        if val.get("title").is_some() {
+            return normalizeDocumentValue(val, None);
+        }
+        let mut doc = self.getDoc(vault, workspaceId, docId, cancel).await?;
+        if let Some(slug) = data.get("publicSlug").and_then(Value::as_str) {
+            doc.publicSlug = Some(slug.to_owned());
+        } else if data.get("publicSlug").is_some_and(Value::is_null) {
+            doc.publicSlug = None;
+        }
+        if let Some(cfg) = data.get("publicConfig") {
+            doc.publicConfig = if cfg.is_null() { None } else { Some(cfg.clone()) };
+        }
+        Ok(doc)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -603,8 +759,59 @@ impl RemoteWorkspaceClient {
                 ("limit", Some(limitStr.as_str())),
             ],
         );
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        if let Some(arr) = data.as_array() {
+            return arr
+                .iter()
+                .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+                .collect();
+        }
+        let mut hits = Vec::new();
+        if let Some(docs) = data.get("docs").and_then(Value::as_array) {
+            for item in docs {
+                if let Ok(doc) = normalizeDocumentValue(item, None) {
+                    let snippet = item["snippet"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| doc.contentMd.chars().take(240).collect());
+                    hits.push(SearchHit {
+                        kind: "document".to_owned(),
+                        id: doc.id,
+                        spaceId: doc.spaceId,
+                        docType: Some(doc.docType),
+                        title: doc.title,
+                        snippet,
+                        revision: doc.revision,
+                        updatedAt: doc.updatedAt,
+                        score: item["score"].as_f64().unwrap_or(1.0),
+                    });
+                }
+            }
+        }
+        if docType.is_none()
+            && let Some(todos) = data.get("todos").and_then(Value::as_array)
+        {
+            for item in todos {
+                if let Ok(todo) = normalizeTodoValue(item) {
+                    let snippet = todo.bodyMd.chars().take(240).collect();
+                    hits.push(SearchHit {
+                        kind: "todo".to_owned(),
+                        id: todo.id,
+                        spaceId: todo.spaceId,
+                        docType: None,
+                        title: todo.title,
+                        snippet,
+                        revision: todo.revision,
+                        updatedAt: todo.updatedAt,
+                        score: item["score"].as_f64().unwrap_or(0.5),
+                    });
+                }
+            }
+        }
+        hits.truncate(limit.clamp(1, 50));
+        Ok(hits)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -613,7 +820,7 @@ impl RemoteWorkspaceClient {
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         query: Option<&str>,
-        service: Option<&str>,
+        serviceName: Option<&str>,
         environment: Option<&str>,
         tag: Option<&str>,
         limit: usize,
@@ -624,14 +831,19 @@ impl RemoteWorkspaceClient {
             "/api/v1/kb/search",
             &[
                 ("q", query),
-                ("service", service),
+                ("serviceName", serviceName),
                 ("environment", environment),
                 ("tag", tag),
                 ("limit", Some(limitStr.as_str())),
             ],
         );
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "runbooks")?;
+        arr.iter()
+            .map(|item| normalizeDocumentValue(item, None))
+            .collect()
     }
 
     pub async fn kbListProposals(
@@ -646,8 +858,11 @@ impl RemoteWorkspaceClient {
             "/api/v1/kb/proposals",
             &[("spaceId", spaceId), ("status", status)],
         );
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "proposals")?;
+        arr.iter().map(normalizeProposalValue).collect()
     }
 
     pub async fn kbPropose(
@@ -657,15 +872,24 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<KbProposalRecord> {
-        self.callAuthedJson(
-            vault,
-            workspaceId,
-            Method::POST,
-            "/api/v1/kb/proposals",
-            Some(body),
-            cancel,
-        )
-        .await
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/kb/propose",
+                Some(body),
+                cancel,
+            )
+            .await?;
+        let mut prop = normalizeProposalValue(unwrapFieldOrSelf(&data, "proposal"))?;
+        if prop.secretScanFlags.is_empty()
+            && let Some(flagsVal) = data.get("secretScanFlags")
+            && let Ok(flags) = serde_json::from_value::<Vec<SecretScanFlag>>(flagsVal.clone())
+        {
+            prop.secretScanFlags = flags;
+        }
+        Ok(prop)
     }
 
     pub async fn kbReview(
@@ -677,8 +901,22 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<Value> {
         let path = format!("/api/v1/kb/proposals/{}/review", encodePathSegment(proposalId));
-        self.callAuthedJson(vault, workspaceId, Method::POST, &path, Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(body), cancel)
+            .await?;
+        let proposal = data
+            .get("proposal")
+            .map(normalizeProposalValue)
+            .transpose()?;
+        let document = data
+            .get("document")
+            .filter(|v| !v.is_null())
+            .map(|v| normalizeDocumentValue(v, None))
+            .transpose()?;
+        if let Some(p) = proposal {
+            return Ok(json!({ "proposal": p, "document": document }));
+        }
+        Ok(data)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -701,39 +939,31 @@ impl RemoteWorkspaceClient {
                 ("tag", tag),
             ],
         );
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "todos")?;
+        arr.iter().map(normalizeTodoValue).collect()
     }
 
-    pub async fn createTodo(
+    pub async fn upsertTodo(
         &self,
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<TodoRecord> {
-        self.callAuthedJson(
-            vault,
-            workspaceId,
-            Method::POST,
-            "/api/v1/todos",
-            Some(body),
-            cancel,
-        )
-        .await
-    }
-
-    pub async fn updateTodo(
-        &self,
-        vault: &WorkspaceVaultStore,
-        workspaceId: &str,
-        todoId: &str,
-        body: &Value,
-        cancel: &CancellationToken,
-    ) -> WorkResult<TodoRecord> {
-        let path = format!("/api/v1/todos/{}", encodePathSegment(todoId));
-        self.callAuthedJson(vault, workspaceId, Method::PATCH, &path, Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/todos/upsert",
+                Some(body),
+                cancel,
+            )
+            .await?;
+        normalizeTodoValue(unwrapFieldOrSelf(&data, "todo"))
     }
 
     pub async fn deleteTodo(
@@ -741,15 +971,16 @@ impl RemoteWorkspaceClient {
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         todoId: &str,
-        expectedRevision: i64,
+        expectedRevision: Option<i64>,
         cancel: &CancellationToken,
     ) -> WorkResult<()> {
-        let path = format!(
-            "/api/v1/todos/{}?expectedRevision={expectedRevision}",
-            encodePathSegment(todoId)
-        );
-        let _: Value = self
-            .callAuthedJson(vault, workspaceId, Method::DELETE, &path, None, cancel)
+        let path = format!("/api/v1/todos/{}/delete", encodePathSegment(todoId));
+        let body = match expectedRevision {
+            Some(rev) => json!({ "expectedRevision": rev }),
+            None => json!({}),
+        };
+        let _ = self
+            .callAuthedDataValue(vault, workspaceId, Method::POST, &path, Some(&body), cancel)
             .await?;
         Ok(())
     }
@@ -762,8 +993,11 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<SurveyRecord>> {
         let path = buildQueryPath("/api/v1/surveys", &[("spaceId", spaceId)]);
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "surveys")?;
+        arr.iter().map(normalizeSurveyValue).collect()
     }
 
     pub async fn getSurvey(
@@ -774,39 +1008,30 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<SurveyRecord> {
         let path = format!("/api/v1/surveys/{}", encodePathSegment(surveyId));
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        normalizeSurveyValue(unwrapFieldOrSelf(&data, "survey"))
     }
 
-    pub async fn createSurvey(
+    pub async fn upsertSurvey(
         &self,
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<SurveyRecord> {
-        self.callAuthedJson(
-            vault,
-            workspaceId,
-            Method::POST,
-            "/api/v1/surveys",
-            Some(body),
-            cancel,
-        )
-        .await
-    }
-
-    pub async fn updateSurvey(
-        &self,
-        vault: &WorkspaceVaultStore,
-        workspaceId: &str,
-        surveyId: &str,
-        body: &Value,
-        cancel: &CancellationToken,
-    ) -> WorkResult<SurveyRecord> {
-        let path = format!("/api/v1/surveys/{}", encodePathSegment(surveyId));
-        self.callAuthedJson(vault, workspaceId, Method::PUT, &path, Some(body), cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/surveys/upsert",
+                Some(body),
+                cancel,
+            )
+            .await?;
+        normalizeSurveyValue(unwrapFieldOrSelf(&data, "survey"))
     }
 
     pub async fn listSurveyResponses(
@@ -822,8 +1047,38 @@ impl RemoteWorkspaceClient {
             "/api/v1/surveys/{}/responses?limit={limit}&offset={offset}",
             encodePathSegment(surveyId)
         );
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "responses")?;
+        arr.iter().map(normalizeSurveyResponseValue).collect()
+    }
+
+    pub async fn setSurveyResponseValidity(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        surveyId: &str,
+        responseId: &str,
+        isInvalid: bool,
+        cancel: &CancellationToken,
+    ) -> WorkResult<SurveyResponseRecord> {
+        let path = format!(
+            "/api/v1/surveys/{}/responses/{}/validity",
+            encodePathSegment(surveyId),
+            encodePathSegment(responseId)
+        );
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                &path,
+                Some(&json!({ "isInvalid": isInvalid })),
+                cancel,
+            )
+            .await?;
+        normalizeSurveyResponseValue(unwrapFieldOrSelf(&data, "response"))
     }
 
     pub async fn getSurveySummary(
@@ -834,8 +1089,28 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<SurveySummary> {
         let path = format!("/api/v1/surveys/{}/summary", encodePathSegment(surveyId));
-        self.callAuthedJson(vault, workspaceId, Method::GET, &path, None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, &path, None, cancel)
+            .await?;
+        let survey = normalizeSurveyValue(&data["survey"])?;
+        let totalResponses = data["totalResponses"].as_u64().unwrap_or(0) as usize;
+        let validResponses = data["validResponses"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or(totalResponses);
+        let fieldStats = data.get("fieldStats").cloned().unwrap_or_else(|| json!({}));
+        let sampleAnswers = data
+            .get("sampleAnswers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(SurveySummary {
+            survey,
+            totalResponses,
+            validResponses,
+            fieldStats,
+            sampleAnswers,
+        })
     }
 
     pub async fn exportSurveyCsv(
@@ -846,28 +1121,11 @@ impl RemoteWorkspaceClient {
         ipMode: SurveyIpExportMode,
         cancel: &CancellationToken,
     ) -> WorkResult<String> {
-        let modeStr = match ipMode {
-            SurveyIpExportMode::Raw => "raw",
-            SurveyIpExportMode::Hash => "hash",
-            SurveyIpExportMode::None => "none",
-        };
-        let path = format!(
-            "/api/v1/surveys/{}/export?ipMode={modeStr}",
-            encodePathSegment(surveyId)
-        );
-        let bytes = self
-            .callAuthedBytes(
-                vault,
-                workspaceId,
-                Method::GET,
-                &path,
-                None,
-                maxApiResponseBytes,
-                cancel,
-            )
+        let survey = self.getSurvey(vault, workspaceId, surveyId, cancel).await?;
+        let responses = self
+            .listSurveyResponses(vault, workspaceId, surveyId, 5000, 0, cancel)
             .await?;
-        String::from_utf8(bytes)
-            .map_err(|_| WorkError::badGateway("Worker CSV 导出结果不是有效 UTF-8"))
+        Ok(formatSurveyCsv(&survey, &responses, ipMode))
     }
 
     pub async fn listMembers(
@@ -876,8 +1134,33 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<MemberRecord>> {
-        self.callAuthedJson(vault, workspaceId, Method::GET, "/api/v1/members", None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, "/api/v1/members", None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "members")?;
+        arr.iter()
+            .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+            .collect()
+    }
+
+    pub async fn updateMember(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        body: &Value,
+        cancel: &CancellationToken,
+    ) -> WorkResult<MemberRecord> {
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/members/update",
+                Some(body),
+                cancel,
+            )
+            .await?;
+        serde_json::from_value(unwrapFieldOrSelf(&data, "member").clone()).map_err(Into::into)
     }
 
     pub async fn listInvites(
@@ -886,8 +1169,13 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<InviteRecord>> {
-        self.callAuthedJson(vault, workspaceId, Method::GET, "/api/v1/invites", None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, "/api/v1/invites", None, cancel)
+            .await?;
+        let arr = extractArrayField(&data, "invites")?;
+        arr.iter()
+            .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+            .collect()
     }
 
     pub async fn createInvite(
@@ -897,15 +1185,35 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<Value> {
-        self.callAuthedJson(
+        self.callAuthedDataValue(
             vault,
             workspaceId,
             Method::POST,
-            "/api/v1/invites",
+            "/api/v1/invites/create",
             Some(body),
             cancel,
         )
         .await
+    }
+
+    pub async fn revokeInvite(
+        &self,
+        vault: &WorkspaceVaultStore,
+        workspaceId: &str,
+        inviteId: &str,
+        cancel: &CancellationToken,
+    ) -> WorkResult<()> {
+        let _ = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/invites/revoke",
+                Some(&json!({ "id": inviteId })),
+                cancel,
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn listAgentTokens(
@@ -914,15 +1222,18 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<Vec<AgentTokenRecord>> {
-        self.callAuthedJson(
-            vault,
-            workspaceId,
-            Method::GET,
-            "/api/v1/agentTokens",
-            None,
-            cancel,
-        )
-        .await
+        let data = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::GET,
+                "/api/v1/agentTokens",
+                None,
+                cancel,
+            )
+            .await?;
+        let arr = extractArrayField(&data, "agentTokens")?;
+        arr.iter().map(normalizeAgentTokenValue).collect()
     }
 
     pub async fn createAgentToken(
@@ -932,11 +1243,11 @@ impl RemoteWorkspaceClient {
         body: &Value,
         cancel: &CancellationToken,
     ) -> WorkResult<Value> {
-        self.callAuthedJson(
+        self.callAuthedDataValue(
             vault,
             workspaceId,
             Method::POST,
-            "/api/v1/agentTokens",
+            "/api/v1/agentTokens/create",
             Some(body),
             cancel,
         )
@@ -950,9 +1261,15 @@ impl RemoteWorkspaceClient {
         tokenId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<()> {
-        let path = format!("/api/v1/agentTokens/{}", encodePathSegment(tokenId));
-        let _: Value = self
-            .callAuthedJson(vault, workspaceId, Method::DELETE, &path, None, cancel)
+        let _ = self
+            .callAuthedDataValue(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/agentTokens/revoke",
+                Some(&json!({ "id": tokenId })),
+                cancel,
+            )
             .await?;
         Ok(())
     }
@@ -962,6 +1279,7 @@ impl RemoteWorkspaceClient {
         &self,
         vault: &WorkspaceVaultStore,
         workspaceId: &str,
+        spaceId: &str,
         ownerType: &str,
         ownerId: &str,
         fileName: &str,
@@ -969,22 +1287,52 @@ impl RemoteWorkspaceClient {
         bytes: &[u8],
         cancel: &CancellationToken,
     ) -> WorkResult<AttachmentRecord> {
-        let body = json!({
-            "ownerType": ownerType,
-            "ownerId": ownerId,
-            "fileName": fileName,
-            "mime": mime,
-            "dataBase64": BASE64_STD.encode(bytes),
-        });
-        self.callAuthedJson(
-            vault,
-            workspaceId,
-            Method::POST,
-            "/api/v1/attachments",
-            Some(&body),
-            cancel,
-        )
-        .await
+        let safeFileName = fileName.replace(['"', '\r', '\n'], "_");
+        let safeMime = if mime.trim().is_empty() || mime.contains(['\r', '\n']) {
+            "application/octet-stream"
+        } else {
+            mime.trim()
+        };
+        let boundary = format!("----CodaWorkAtt{}", Uuid::new_v4().simple());
+        let mut body = Vec::with_capacity(bytes.len() + 512);
+        for (fieldName, fieldVal) in [
+            ("spaceId", spaceId),
+            ("ownerType", ownerType),
+            ("ownerId", ownerId),
+        ] {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{fieldName}\"\r\n\r\n{fieldVal}\r\n")
+                    .as_bytes(),
+            );
+        }
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"file\"; filename=\"{safeFileName}\"\r\nContent-Type: {safeMime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let ct = format!("multipart/form-data; boundary={boundary}");
+        let respBytes = self
+            .callAuthedBytes(
+                vault,
+                workspaceId,
+                Method::POST,
+                "/api/v1/attachments/upload",
+                Some(&ct),
+                Some(body),
+                maxApiResponseBytes,
+                cancel,
+            )
+            .await?;
+        let val: Value = serde_json::from_slice(&respBytes)
+            .map_err(|e| WorkError::badGateway(format!("Worker 附件上传响应无效：{e}")))?;
+        let data = unwrapDataEnvelope(val);
+        serde_json::from_value(unwrapFieldOrSelf(&data, "attachment").clone()).map_err(Into::into)
     }
 
     pub async fn downloadAttachment(
@@ -1001,6 +1349,7 @@ impl RemoteWorkspaceClient {
             Method::GET,
             &path,
             None,
+            None,
             maxAttachmentResponseBytes,
             cancel,
         )
@@ -1013,8 +1362,10 @@ impl RemoteWorkspaceClient {
         workspaceId: &str,
         cancel: &CancellationToken,
     ) -> WorkResult<WorkspaceExportSnapshot> {
-        self.callAuthedJson(vault, workspaceId, Method::GET, "/api/v1/export", None, cancel)
-            .await
+        let data = self
+            .callAuthedDataValue(vault, workspaceId, Method::GET, "/api/v1/export", None, cancel)
+            .await?;
+        normalizeExportSnapshotValue(&data)
     }
 
     pub async fn importSnapshot(
@@ -1025,7 +1376,7 @@ impl RemoteWorkspaceClient {
         cancel: &CancellationToken,
     ) -> WorkResult<Value> {
         let body = serde_json::to_value(snapshot)?;
-        self.callAuthedJson(
+        self.callAuthedDataValue(
             vault,
             workspaceId,
             Method::POST,
@@ -1045,6 +1396,287 @@ fn unwrapDataEnvelope(val: Value) -> Value {
         return data.clone();
     }
     val
+}
+
+fn unwrapFieldOrSelf<'a>(data: &'a Value, key: &str) -> &'a Value {
+    if let Some(obj) = data.as_object()
+        && let Some(inner) = obj.get(key)
+        && !inner.is_null()
+    {
+        return inner;
+    }
+    data
+}
+
+fn extractArrayField<'a>(data: &'a Value, key: &str) -> WorkResult<&'a Vec<Value>> {
+    if let Some(arr) = data.as_array() {
+        return Ok(arr);
+    }
+    if let Some(arr) = data.get(key).and_then(Value::as_array) {
+        return Ok(arr);
+    }
+    Err(WorkError::badGateway(format!(
+        "Worker 响应缺少列表字段 {key}"
+    )))
+}
+
+fn parseJsonField(obj: &Map<String, Value>, primaryKey: &str, jsonStrKey: &str, defaultVal: Value) -> Value {
+    if let Some(v) = obj.get(primaryKey)
+        && !v.is_null()
+    {
+        if let Some(raw) = v.as_str()
+            && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+        {
+            return parsed;
+        }
+        return v.clone();
+    }
+    if let Some(raw) = obj.get(jsonStrKey).and_then(Value::as_str)
+        && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+    {
+        return parsed;
+    }
+    defaultVal
+}
+
+fn parseOptionalJsonField(obj: &Map<String, Value>, primaryKey: &str, jsonStrKey: &str) -> Option<Value> {
+    if let Some(v) = obj.get(primaryKey) {
+        if v.is_null() {
+            return None;
+        }
+        if let Some(raw) = v.as_str() {
+            return serde_json::from_str::<Value>(raw).ok();
+        }
+        return Some(v.clone());
+    }
+    if let Some(raw) = obj.get(jsonStrKey).and_then(Value::as_str) {
+        return serde_json::from_str::<Value>(raw).ok();
+    }
+    None
+}
+
+fn parseBoolish(val: Option<&Value>, defaultVal: bool) -> bool {
+    match val {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        _ => defaultVal,
+    }
+}
+
+fn normalizeSpaceValue(val: &Value) -> WorkResult<SpaceRecord> {
+    serde_json::from_value(val.clone())
+        .map_err(|e| WorkError::badGateway(format!("Space 记录格式无效：{e}")))
+}
+
+fn normalizeDocumentValue(val: &Value, lockOverride: Option<DocLockRecord>) -> WorkResult<DocumentRecord> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("Document 记录格式无效"))?;
+    let mut normalized = obj.clone();
+    normalized.insert(
+        "meta".to_owned(),
+        parseJsonField(obj, "meta", "metaJson", json!({})),
+    );
+    match parseOptionalJsonField(obj, "contentJson", "contentJson") {
+        Some(cj) => {
+            normalized.insert("contentJson".to_owned(), cj);
+        }
+        None => {
+            normalized.remove("contentJson");
+        }
+    }
+    match parseOptionalJsonField(obj, "publicConfig", "publicConfigJson") {
+        Some(pc) => {
+            normalized.insert("publicConfig".to_owned(), pc);
+        }
+        None => {
+            normalized.remove("publicConfig");
+        }
+    }
+    if let Some(lock) = lockOverride {
+        normalized.insert("lock".to_owned(), serde_json::to_value(lock)?);
+    }
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| WorkError::badGateway(format!("Document 反序列化失败：{e}")))
+}
+
+fn normalizeProposalValue(val: &Value) -> WorkResult<KbProposalRecord> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("KbProposal 记录格式无效"))?;
+    let mut normalized = obj.clone();
+    normalized.insert(
+        "meta".to_owned(),
+        parseJsonField(obj, "meta", "metaJson", json!({})),
+    );
+    normalized.insert(
+        "secretScanFlags".to_owned(),
+        parseJsonField(obj, "secretScanFlags", "secretScanFlagsJson", json!([])),
+    );
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| WorkError::badGateway(format!("KbProposal 反序列化失败：{e}")))
+}
+
+fn normalizeTodoValue(val: &Value) -> WorkResult<TodoRecord> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("Todo 记录格式无效"))?;
+    let mut normalized = obj.clone();
+    normalized.insert(
+        "tags".to_owned(),
+        parseJsonField(obj, "tags", "tagsJson", json!([])),
+    );
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| WorkError::badGateway(format!("Todo 反序列化失败：{e}")))
+}
+
+fn normalizeSurveyValue(val: &Value) -> WorkResult<SurveyRecord> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("Survey 记录格式无效"))?;
+    let mut normalized = obj.clone();
+    normalized.insert(
+        "introJson".to_owned(),
+        parseJsonField(obj, "introJson", "introJson", json!({})),
+    );
+    let fieldsVal = if obj.contains_key("fields") && !obj["fields"].is_null() {
+        parseJsonField(obj, "fields", "schemaJson", json!([]))
+    } else {
+        parseJsonField(obj, "schema", "schemaJson", json!([]))
+    };
+    normalized.insert("fields".to_owned(), fieldsVal);
+    normalized.insert(
+        "isOpen".to_owned(),
+        Value::Bool(parseBoolish(obj.get("isOpen"), true)),
+    );
+    normalized.insert(
+        "allowAttachment".to_owned(),
+        Value::Bool(parseBoolish(obj.get("allowAttachment"), false)),
+    );
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| WorkError::badGateway(format!("Survey 反序列化失败：{e}")))
+}
+
+fn normalizeSurveyResponseValue(val: &Value) -> WorkResult<SurveyResponseRecord> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("SurveyResponse 记录格式无效"))?;
+    let mut normalized = obj.clone();
+    normalized.insert(
+        "answers".to_owned(),
+        parseJsonField(obj, "answers", "answersJson", json!({})),
+    );
+    let invalid = parseBoolish(
+        obj.get("flaggedInvalid").or_else(|| obj.get("isInvalid")),
+        false,
+    );
+    normalized.insert("flaggedInvalid".to_owned(), Value::Bool(invalid));
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| WorkError::badGateway(format!("SurveyResponse 反序列化失败：{e}")))
+}
+
+fn normalizeAgentTokenValue(val: &Value) -> WorkResult<AgentTokenRecord> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("AgentToken 记录格式无效"))?;
+    let mut normalized = obj.clone();
+    normalized.insert(
+        "scopes".to_owned(),
+        parseJsonField(obj, "scopes", "scopesJson", json!([])),
+    );
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| WorkError::badGateway(format!("AgentToken 反序列化失败：{e}")))
+}
+
+fn normalizeExportSnapshotValue(data: &Value) -> WorkResult<WorkspaceExportSnapshot> {
+    let obj = data
+        .as_object()
+        .ok_or_else(|| WorkError::badGateway("导出快照格式无效"))?;
+    let spaces: Vec<SpaceRecord> = obj
+        .get("spaces")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(normalizeSpaceValue).collect())
+        .transpose()?
+        .unwrap_or_default();
+    let documents: Vec<DocumentRecord> = obj
+        .get("documents")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(|v| normalizeDocumentValue(v, None)).collect())
+        .transpose()?
+        .unwrap_or_default();
+    let docRevisions: Vec<DocRevisionRecord> = obj
+        .get("docRevisions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+                .collect::<WorkResult<Vec<_>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let kbProposals: Vec<KbProposalRecord> = obj
+        .get("kbProposals")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(normalizeProposalValue).collect())
+        .transpose()?
+        .unwrap_or_default();
+    let todos: Vec<TodoRecord> = obj
+        .get("todos")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(normalizeTodoValue).collect())
+        .transpose()?
+        .unwrap_or_default();
+    let surveys: Vec<SurveyRecord> = obj
+        .get("surveys")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(normalizeSurveyValue).collect())
+        .transpose()?
+        .unwrap_or_default();
+    let surveyResponses: Vec<SurveyResponseRecord> = obj
+        .get("surveyResponses")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(normalizeSurveyResponseValue).collect())
+        .transpose()?
+        .unwrap_or_default();
+    let attachments: Vec<AttachmentRecord> = obj
+        .get("attachments")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| serde_json::from_value(v.clone()).map_err(Into::into))
+                .collect::<WorkResult<Vec<_>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+
+    Ok(WorkspaceExportSnapshot {
+        schemaVersion: obj
+            .get("schemaVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as u32,
+        workspaceId: obj
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        name: obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        exportedAt: obj
+            .get("exportedAt")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(crate::localStore::nowEpochMs),
+        spaces,
+        documents,
+        docRevisions,
+        kbProposals,
+        todos,
+        surveys,
+        surveyResponses,
+        attachments,
+    })
 }
 
 fn mapHttpErrorBody(status: u16, bytes: &[u8]) -> WorkError {
@@ -1072,7 +1704,9 @@ fn mapHttpErrorBody(status: u16, bytes: &[u8]) -> WorkError {
         }
         413 => WorkError::tooLarge(msg),
         429 => WorkError::rateLimited(msg),
-        500..=599 => WorkError::unavailable(format!("远端 Worker 服务不可用（HTTP {status}）：{msg}")),
+        500..=599 => {
+            WorkError::unavailable(format!("远端 Worker 服务不可用（HTTP {status}）：{msg}"))
+        }
         _ => WorkError::badGateway(format!("远端 Worker 返回异常状态码 HTTP {status}：{msg}")),
     }
 }
@@ -1135,10 +1769,4 @@ fn buildQueryPath(base: &str, pairs: &[(&str, Option<&str>)]) -> String {
     } else {
         base.to_owned()
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteErrorMarker {
-    pub offlineReadOnly: bool,
 }
