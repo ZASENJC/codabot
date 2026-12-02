@@ -10,6 +10,7 @@ import {
 } from "@coda/contracts/productModules";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile } from "@/lib/platform";
+import { appProduct, isStandaloneApp } from "@/lib/appProduct";
 import { harnessBundleInstalled, harnessDisabled, harnessDownloadable } from "@/lib/harnessState";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { settings } from "@/stores/settings";
@@ -61,7 +62,7 @@ export function isModuleEnabled(id: ProductModuleId): boolean {
 }
 
 // Work 开关（设置 → 模块）：关闭后界面只剩 Coda（Work 首页、工作台不再进入），已下载的工作台仍供 Coda 后台操作。缺省为开启。
-export const workbenchEnabled = computed(() => isModuleEnabled("work"));
+export const workbenchEnabled = computed(() => isStandaloneApp ? appProduct === "work" : isModuleEnabled("work"));
 // 工作台可用：开关开启且本机有工作台（桌面客户端须已下载与本版本一致的工作台）。
 export const workbenchAvailable = computed(() => workbenchEnabled.value && workbenchInstalled.value);
 
@@ -69,12 +70,12 @@ export const workbenchAvailable = computed(() => workbenchEnabled.value && workb
 export const harnessInstalled = computed(() =>
   !isMobile && !isWeb && !harnessDisabled && hostCapabilities.agent && (!harnessDownloadable || harnessBundleInstalled.value),
 );
-export const harnessEnabled = computed(() => isModuleEnabled("harness"));
+export const harnessEnabled = computed(() => isStandaloneApp ? appProduct === "harness" : isModuleEnabled("harness"));
 export const harnessAvailable = computed(() => harnessEnabled.value && harnessInstalled.value);
 
 // Science 在有模块包之前始终为不可用，不展示一级入口与设置条目。
 export const scienceInstalled = computed(() => false);
-export const scienceEnabled = computed(() => isModuleEnabled("science"));
+export const scienceEnabled = computed(() => isStandaloneApp ? appProduct === "science" : isModuleEnabled("science"));
 export const scienceAvailable = computed(() => false);
 
 export function isModuleInstalled(id: ProductModuleId): boolean {
@@ -89,9 +90,9 @@ export function isModuleAvailable(id: ProductModuleId): boolean {
   return scienceAvailable.value;
 }
 
-// 手机端不显示任何模块入口；桌面/Web 按产品模块注册表固定顺序返回当前可用模块。
+// 手机端与独立桌面 App 不显示模块切换栏；桌面/Web Coda Bot 按产品模块注册表固定顺序返回当前可用模块。
 export const availableProductModules = computed<readonly ProductModuleMeta[]>(() =>
-  isMobile ? [] : productModuleList.filter(item => isModuleAvailable(item.id)),
+  isMobile || isStandaloneApp ? [] : productModuleList.filter(item => isModuleAvailable(item.id)),
 );
 export const hasAvailableModules = computed(() => availableProductModules.value.length > 0);
 export const primaryEntries = computed(() =>
@@ -100,8 +101,10 @@ export const primaryEntries = computed(() =>
     : [],
 );
 
-export const appMode = ref<AppMode>(savedMode() ?? "bot");
-watch(appMode, saveMode);
+export const appMode = ref<AppMode>(isStandaloneApp ? appProduct : (savedMode() ?? "bot"));
+watch(appMode, value => {
+  if (!isStandaloneApp) saveMode(value);
+});
 
 // 记录最近使用的非 Coda 模块，供 ⌘⇧B / Ctrl+Shift+B 在 Coda 与最近模块间切换。
 export const lastModule = ref<ProductModuleId | undefined>(appMode.value !== "bot" ? appMode.value : undefined);

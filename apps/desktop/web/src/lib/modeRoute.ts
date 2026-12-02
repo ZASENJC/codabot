@@ -2,6 +2,7 @@ import { computed, ref, watch } from "vue";
 import { isNavigationFailure, loadRouteLocation } from "vue-router";
 import { toast } from "@/components/ui/toast";
 import router from "@/router";
+import { appProduct } from "@/lib/appProduct";
 import { harnessAvailable, harnessRoute, workbenchAvailable, workRoute, type AppMode } from "@/lib/appMode";
 import { saveSettings } from "@/stores/settings";
 import { deleteHarness } from "@/lib/harnessState";
@@ -15,6 +16,12 @@ export const onCoda = computed(() => router.currentRoute.value.path === "/coda")
 export const onHarness = computed(() => router.currentRoute.value.path === "/harness");
 // 在 Coda 或 Harness 时，Work 最后停在工作台则工作台留在后台（隐藏但保留布局），Work 的 Agent 与 Coda 的工作台调用都在这里执行。
 export const workspaceInBackground = computed(() => (onCoda.value || onHarness.value) && hostCapabilities.agent && workRoute.value?.path === "/workspace");
+// 自动更新检查：Coda Bot 需回到 /coda 且无后台工作台；独立 Work App 需在 /home 且无后台工作台；独立 Harness App 在 /harness 即可。
+export const canAutoUpdateLeave = computed(() => {
+  if (appProduct === "work") return router.currentRoute.value.path === "/home" && !workspaceInBackground.value;
+  if (appProduct === "harness") return router.currentRoute.value.path === "/harness";
+  return onCoda.value && !workspaceInBackground.value;
+});
 // Coda 自己在后台打开的工程；主人在 Work 里打开它之后就归主人。
 const codaProject = ref<string>();
 router.afterEach((to, _from, failure) => {
@@ -48,9 +55,10 @@ export function leaveWorkspace() {
 // 关闭工作台前离开 Work：前台工作台按它的离开守卫保存并释放占用（主人可在确认里取消），再回到 Coda；
 // 后台工作台先保存再释放占用后关闭，保存失败原样抛出。返回 false 表示主人留在了 Work。
 export async function leaveWork() {
-  // 首次导航前（设置刚加载）不导航，由路由守卫直接进入 Coda。
+  // 首次导航前（设置刚加载）不导航，由路由守卫直接进入目标页面。
   if (router.currentRoute.value.path === "/") return true;
   if (router.currentRoute.value.path === "/workspace" && isNavigationFailure(await router.push("/home"))) return false;
+  if (appProduct === "work") return router.currentRoute.value.path !== "/workspace";
   if (!onCoda.value && !onHarness.value && isNavigationFailure(await router.push("/coda"))) return false;
   if (workspaceInBackground.value) {
     await currentWorkspaceControl()?.flushSave();
@@ -62,6 +70,7 @@ export async function leaveWork() {
 
 // 关闭 Harness 前离开 /harness 回到 Coda；导航被取消时返回 false。
 export async function leaveHarness() {
+  if (appProduct === "harness") return true;
   harnessRoute.value = undefined;
   if (router.currentRoute.value.path === "/") return true;
   if (onHarness.value && isNavigationFailure(await router.push("/coda"))) return false;

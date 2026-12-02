@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync } from "@coda/file";
 import { file } from "@coda/file/bun";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { desktopProductProfiles, productUpdatePrefix, resolveDesktopProduct, type DesktopAppProduct } from "./desktopConfig";
 
 export const projectDir = resolve(import.meta.dirname, "../../../..");
 // Bun shell 合併父環境；不能靠「從 env 物件刪除」來阻止私鑰傳給編譯器、smoke 或被啟動的應用。
@@ -21,7 +22,24 @@ export function desktopTarget() {
   throw new Error("Tauri 只支持 macOS ARM64、Windows x64 与 Linux x64 发布目标");
 }
 export const tauriStage = () => resolve(projectDir, "build/desktop/tauri", desktopTarget());
-export const releaseArchive = (manifest: string) => manifest.replace(/update\.json$/, manifest.includes("-macos-") ? "CodaBot.app.tar.zst" : "CodaBot.tar.zst");
+export function releaseArchive(manifest: string, product: DesktopAppProduct = resolveDesktopProduct()) {
+  const top = desktopProductProfiles[product].topDirOther;
+  return manifest.replace(/update\.json$/, manifest.includes("-macos-") ? `${top}.app.tar.zst` : `${top}.tar.zst`);
+}
+
+export function parseManifestName(name: string, product: DesktopAppProduct): { channel: string; platform: string; arch: string } | undefined {
+  const match = product === "bot"
+    ? /^([a-z0-9]+)-(win|macos|linux)-(x64|arm64)-tauri-update\.json$/.exec(name)
+    : new RegExp(`^([a-z0-9]+)-${product}-(win|macos|linux)-(x64|arm64)-tauri-update\\.json$`).exec(name);
+  if (!match) return undefined;
+  return { channel: match[1]!, platform: match[2]!, arch: match[3]! };
+}
+
+export function productReleaseDir(target: TargetName, version: string, product: DesktopAppProduct = resolveDesktopProduct()) {
+  return product === "bot"
+    ? join(projectDir, "build/desktop/releases", target, version)
+    : join(projectDir, "build/desktop/releases", product, target, version);
+}
 
 // 更新包布局版本，写在随包 version.json、清单与布局 2 签名载荷的 layoutVersion（缺省按 1）。1 是带 Bun 的 sidecar 布局，2 是 N5-B 起的单 Rust 宿主布局。
 export const bunLayout = 1 as const;
@@ -45,17 +63,45 @@ export const versionPattern =/^\d+\.\d+\.\d+(?:-(?:dev|alpha|beta|rc)\.[1-9]\d*)
 
 export const targetNames = ["windowsX64", "macArm64", "linuxX64", "androidArm64"] as const;
 export type TargetName = typeof targetNames[number];
+export type TargetMeta = { label: string; installers: (version: string) => string[]; isInstaller: (name: string) => boolean; manifest?: string };
+
+export const targetNamesForProduct = (product: DesktopAppProduct): TargetName[] =>
+  product === "bot" ? [...targetNames] : ["windowsX64", "macArm64", "linuxX64"];
 
 export const linuxPackageFormats = ["deb", "rpm", "flatpak"] as const;
-export const linuxInstallers = (version: string, architecture = "x64") =>
-  linuxPackageFormats.map(format => `coda-${version}-linux-${architecture}.${format}`);
+export const linuxInstallers = (version: string, architecture = "x64", product: DesktopAppProduct = "bot") =>
+  linuxPackageFormats.map(format => `${desktopProductProfiles[product].slug}-${version}-linux-${architecture}.${format}`);
 
-export const targets: Record<TargetName, { label: string; installers: (version: string) => string[]; isInstaller: (name: string) => boolean; manifest?: string }> = {
-  windowsX64: { label: "Windows x64", installers: version => [`coda-${version}-Setup.exe`], isInstaller: name => name.endsWith("-Setup.exe"), manifest: "stable-win-x64-tauri-update.json" },
-  macArm64: { label: "macOS ARM64", installers: () => ["macos-arm64-CodaBot.dmg"], isInstaller: name => name.endsWith(".dmg"), manifest: "stable-macos-arm64-tauri-update.json" },
-  linuxX64: { label: "Linux x64", installers: linuxInstallers, isInstaller: name => name.endsWith(".deb"), manifest: "stable-linux-x64-tauri-update.json" },
-  androidArm64: { label: "Android ARM64", installers: version => [`coda-${version}-android-arm64.apk`], isInstaller: name => name.endsWith(".apk") },
-};
+export function targetsForProduct(product: DesktopAppProduct = resolveDesktopProduct()): Record<TargetName, TargetMeta> {
+  const profile = desktopProductProfiles[product];
+  return {
+    windowsX64: {
+      label: "Windows x64",
+      installers: version => [`${profile.slug}-${version}-Setup.exe`],
+      isInstaller: name => name.endsWith("-Setup.exe"),
+      manifest: `${productUpdatePrefix(product, "stable", "win", "x64")}update.json`,
+    },
+    macArm64: {
+      label: "macOS ARM64",
+      installers: () => [profile.dmgName],
+      isInstaller: name => name.endsWith(".dmg"),
+      manifest: `${productUpdatePrefix(product, "stable", "macos", "arm64")}update.json`,
+    },
+    linuxX64: {
+      label: "Linux x64",
+      installers: version => linuxInstallers(version, "x64", product),
+      isInstaller: name => name.endsWith(".deb"),
+      manifest: `${productUpdatePrefix(product, "stable", "linux", "x64")}update.json`,
+    },
+    androidArm64: {
+      label: "Android ARM64",
+      installers: version => [`coda-${version}-android-arm64.apk`],
+      isInstaller: name => name.endsWith(".apk"),
+    },
+  };
+}
+
+export const targets = targetsForProduct("bot");
 
 export function parseVersion(raw: string | undefined) {
   const version = raw?.replace(/^v/, "");
@@ -63,12 +109,13 @@ export function parseVersion(raw: string | undefined) {
   return version;
 }
 
-export function parseTargets(raw: string | undefined): TargetName[] {
+export function parseTargets(raw: string | undefined, product: DesktopAppProduct = "bot"): TargetName[] {
+  const allowed = targetNamesForProduct(product);
   const names = (raw || "all").split(",").map(name => name.trim()).filter(Boolean);
-  if (names.includes("all")) return [...targetNames];
-  const unknown = names.filter(name => !targetNames.includes(name as TargetName));
+  if (names.includes("all")) return allowed;
+  const unknown = names.filter(name => !allowed.includes(name as TargetName));
   if (!names.length || unknown.length) throw new Error(`不支持的平台：${unknown.join(",") || "（空）"}`);
-  return targetNames.filter(name => names.includes(name));
+  return allowed.filter(name => names.includes(name));
 }
 
 // semver 中数字预发布标识低于字母标识，dev 映射为 0 后顺序为 dev < alpha < beta < rc < 正式版。

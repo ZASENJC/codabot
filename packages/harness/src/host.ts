@@ -38,6 +38,7 @@ export type HarnessHost = {
     readonly agent: boolean;
   };
   hasInsetTitlebar: boolean;
+  isStandaloneApp?: boolean;
   appMode: Readonly<Ref<PrimaryEntryId>>;
   useMenuCommand(command: "settings", handler: () => void): void;
   agentScopeKey: InjectionKey<HarnessAgentScope>;

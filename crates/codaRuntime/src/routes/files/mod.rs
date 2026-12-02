@@ -34,7 +34,9 @@ pub(super) enum Op {
     Check,
     Clone,
     List,
+    #[cfg(feature = "work")]
     ProjectList,
+    #[cfg(feature = "work")]
     ProjectSave,
     FileCopy,
     FileImportImage,
@@ -65,7 +67,9 @@ impl Op {
             "/api/workspaces/check" if get => Self::Check,
             "/api/workspaces/clone" if post => Self::Clone,
             "/api/workspaces/list" if get => Self::List,
+            #[cfg(feature = "work")]
             "/api/workspaces/projects/list" if get => Self::ProjectList,
+            #[cfg(feature = "work")]
             "/api/workspaces/projects/save" if post => Self::ProjectSave,
             "/api/workspaces/files/copy" if post => Self::FileCopy,
             "/api/workspaces/files/importimage" if post => Self::FileImportImage,
@@ -83,15 +87,12 @@ impl Op {
 
     /// 成功时带 `Cache-Control: no-store` 的 JSON 接口；文件响应自行设置。
     pub(super) fn noStore(self) -> bool {
-        matches!(
-            self,
-            Self::AssetList
-                | Self::Check
-                | Self::List
-                | Self::ProjectList
-                | Self::FileList
-                | Self::FileRead
-        )
+        match self {
+            Self::AssetList | Self::Check | Self::List | Self::FileList | Self::FileRead => true,
+            #[cfg(feature = "work")]
+            Self::ProjectList => true,
+            _ => false,
+        }
     }
 }
 
@@ -253,9 +254,10 @@ pub(super) async fn handle(
             blocking(move || assets::handle(op, &scope, &input)).await
         }
         Op::AssetRead => assets::read(scope, parts, input).await,
-        Op::Check | Op::List | Op::ProjectList => {
-            blocking(move || directories::handle(op, &scope, &input)).await
-        }
+        Op::Check | Op::List => blocking(move || directories::handle(op, &scope, &input)).await,
+        #[cfg(feature = "work")]
+        Op::ProjectList => blocking(move || directories::handle(op, &scope, &input)).await,
+        #[cfg(feature = "work")]
         Op::ProjectSave => directories::save(control, caller, &input).await,
         Op::Clone => clone::handle(scope, input).await,
         Op::FileImportImage => importImage::handle(scope, input).await,

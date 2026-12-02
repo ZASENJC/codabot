@@ -13,41 +13,47 @@ const MENU_QUIT: &str = "menu:quit";
 // macOS 原生選單列與系統快速鍵：編輯與視窗類由系統原生角色提供，設定（⌘,）、新建 Coda（⌘N）、重新載入（⌘R）與退出（⌘Q）由宿主接管。
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let pkg = app.package_info();
+    let appName = crate::native::currentAppName();
     let about = AboutMetadata {
-        name: Some("Coda Bot".into()),
+        name: Some(appName.into()),
         version: Some(pkg.version.to_string()),
         ..Default::default()
     };
 
     let app_menu = Submenu::with_items(
         app,
-        "Coda Bot",
+        appName,
         true,
         &[
-            &PredefinedMenuItem::about(app, Some("关于 Coda Bot"), Some(about))?,
+            &PredefinedMenuItem::about(app, Some(&format!("关于 {appName}")), Some(about))?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, MENU_SETTINGS, "设置…", true, Some("CmdOrCtrl+,"))?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::services(app, Some("服务"))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, Some("隐藏 Coda Bot"))?,
+            &PredefinedMenuItem::hide(app, Some(&format!("隐藏 {appName}")))?,
             &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
             &PredefinedMenuItem::show_all(app, Some("全部显示"))?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, MENU_QUIT, "退出 Coda Bot", true, Some("CmdOrCtrl+Q"))?,
+            &MenuItem::with_id(
+                app,
+                MENU_QUIT,
+                format!("退出 {appName}"),
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?,
         ],
     )?;
 
-    let file_menu = Submenu::with_items(
-        app,
-        "文件",
-        true,
-        &[
-            &MenuItem::with_id(app, MENU_NEW_CODA, "新建 Coda", true, Some("CmdOrCtrl+N"))?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::close_window(app, Some("关闭窗口"))?,
-        ],
-    )?;
+    let is_bot = crate::native::currentAppProduct() == "bot";
+    let close_window = PredefinedMenuItem::close_window(app, Some("关闭窗口"))?;
+    let file_menu = if is_bot {
+        let new_coda = MenuItem::with_id(app, MENU_NEW_CODA, "新建 Coda", true, Some("CmdOrCtrl+N"))?;
+        let sep = PredefinedMenuItem::separator(app)?;
+        Submenu::with_items(app, "文件", true, &[&new_coda, &sep, &close_window])?
+    } else {
+        Submenu::with_items(app, "文件", true, &[&close_window])?
+    };
 
     let edit_menu = Submenu::with_items(
         app,
@@ -94,10 +100,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     )?;
     app.set_menu(menu)?;
 
-    app.on_menu_event(|app, event| match event.id().as_ref() {
+    app.on_menu_event(move |app, event| match event.id().as_ref() {
         MENU_QUIT => app.exit(0),
         MENU_SETTINGS => dispatch_page_command(app, "settings"),
-        MENU_NEW_CODA => dispatch_page_command(app, "newCoda"),
+        MENU_NEW_CODA if is_bot => dispatch_page_command(app, "newCoda"),
         MENU_RELOAD => reload_main_page(app),
         _ => (),
     });

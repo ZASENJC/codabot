@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory, type RouteLocationNormalizedLoaded } from "vue-router";
+import { appProduct } from "@/lib/appProduct";
 import { isWeb } from "@/lib/host";
 import { appMode, harnessAvailable, harnessRoute, lastModule, workbenchAvailable, workRoute } from "@/lib/appMode";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -8,9 +9,11 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     {
-      // 启动时回到本页上次的一级入口（目标入口不可用或首次启动时进入 Coda）。
+      // 启动时回到本页上次的一级入口（独立 App 直接进入自身主路由；目标入口不可用或首次启动时进入 Coda）。
       path: "/",
       redirect: () => {
+        if (appProduct === "work") return "/home";
+        if (appProduct === "harness") return "/harness";
         if (isMobile || isWeb) return "/coda";
         if (appMode.value === "work" && workbenchAvailable.value) return "/home";
         if (appMode.value === "harness" && harnessAvailable.value) return "/harness";
@@ -47,9 +50,21 @@ const router = createRouter({
   ],
 });
 
-// 按模块可用性放行路由：手机端与线上 Web 只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable；不可用时回到 /coda。
+// 按模块可用性放行路由：独立 App 只允许本产品路由；手机端与线上 Web 只有 Coda；Work 路由需 workbenchAvailable；Harness 路由需 harnessAvailable。
 router.beforeEach(to => {
   if (to.path === "/") return;
+  if (appProduct === "work") {
+    if (to.path === "/coda" || to.path === "/harness" || to.path.startsWith("/module/")) {
+      return { path: "/home", replace: true };
+    }
+    useWorkspaceStore().setEditing(to.path === "/workspace");
+    return;
+  }
+  if (appProduct === "harness") {
+    if (to.path !== "/harness") return { path: "/harness", replace: true };
+    useWorkspaceStore().setEditing(false);
+    return;
+  }
   if ((isMobile || isWeb) && to.path !== "/coda") return { path: "/coda", replace: true };
   if (to.path === "/harness" || to.path.startsWith("/module/")) {
     if (!harnessAvailable.value) return { path: "/coda", replace: true };

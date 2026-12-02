@@ -59,6 +59,7 @@
 import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from "vue";
 import type { Component } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
+import { appProduct } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { appMode } from "@/lib/appMode";
 import dotBadge from "@/components/ui/dotBadge.vue";
@@ -80,6 +81,8 @@ type SettingsTab = { id: string; label: string; icon: Component; parts: Settings
 const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false): SettingsPart =>
   ({ id, label, component: defineAsyncComponent(load), needsVisible });
 
+const canUseWorkSettings = !isWeb && (appProduct === "bot" || appProduct === "work");
+
 // 分类合并为六个（规范 §11.3 工作窗）：零散的小面板并入同一分类，分类内按小标题依次排开。
 const settingsTabs: SettingsTab[] = [
   {
@@ -88,7 +91,7 @@ const settingsTabs: SettingsTab[] = [
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
-      ...(!isWeb ? [part("canvas", "工作台", () => import("./panels/general/index.vue"))] : []),
+      ...(canUseWorkSettings ? [part("canvas", "工作台", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),
     ],
   },

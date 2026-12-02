@@ -1,24 +1,33 @@
 //! 插件导出与桌面统一远端安装原生路由（2 条）：
 //! - `GET /api/plugins/export`
 //! - `POST /api/desktop/plugins/install`
+#[cfg(feature = "work")]
 use super::{
     badRequest, ext,
     manifest::{mapInstallerError, validCamelName, validExtName},
     nodes, notFound, requireLocal, tools,
 };
+#[cfg(not(feature = "work"))]
+use super::{
+    badRequest,
+    manifest::{mapInstallerError, validCamelName},
+    notFound, requireLocal, tools,
+};
+#[cfg(feature = "work")]
+use crate::registry::teams::{exportTeamFiles, installTeam, validTeamName};
 use crate::{
     plugins::{
         installer::{installGlobalSkill, maxArchiveEntries, maxArtifactBytes, packZip},
         services::skills::{Scope, SkillService},
     },
-    registry::teams::{exportTeamFiles, installTeam, validTeamName},
     routes::{
         Caller, Control, Fail, Out,
         files::{fsPath::fail, sendFile},
         guard, invalidField, strictObject, text,
     },
-    turn::TurnError,
 };
+#[cfg(feature = "work")]
+use crate::turn::TurnError;
 use axum::{
     body::Body,
     http::{HeaderValue, StatusCode, header},
@@ -150,7 +159,11 @@ pub(super) async fn handleExport(
 ) -> Result<Out, Fail> {
     strictObject(input, &["type", "name"])?;
     let pluginType = text(input, "type", 1, 16)?;
-    if !matches!(pluginType, "node" | "tool" | "skill" | "agent" | "ext") {
+    #[cfg(feature = "work")]
+    let allowedType = matches!(pluginType, "node" | "tool" | "skill" | "agent" | "ext");
+    #[cfg(not(feature = "work"))]
+    let allowedType = matches!(pluginType, "tool" | "skill");
+    if !allowedType {
         return Err(invalidField("type"));
     }
     let name = text(input, "name", 1, 96)?;
@@ -165,6 +178,7 @@ pub(super) async fn handleExport(
     let nameOwned = name.to_owned();
 
     let response = tokio::task::spawn_blocking(move || -> Result<Response, Fail> {
+        #[cfg(feature = "work")]
         if pluginTypeOwned == "agent" {
             let files = exportTeamFiles(&dataRoot, &nameOwned).map_err(|e| {
                 TurnError::new(
@@ -194,11 +208,14 @@ pub(super) async fn handleExport(
             .map_err(|_| badRequest("插件目录无效"))?;
 
         if pluginTypeOwned != "skill" {
+            #[cfg(feature = "work")]
             let valid = if pluginTypeOwned == "ext" {
                 validExtName(&nameOwned)
             } else {
                 validCamelName(&nameOwned)
             };
+            #[cfg(not(feature = "work"))]
+            let valid = validCamelName(&nameOwned);
             if !valid {
                 return Err(badRequest("插件名称无效"));
             }
@@ -327,8 +344,14 @@ pub(super) async fn handleDesktopInstall(
             ));
         }
         "tool" => tools::installRemote(control, url, None, false, guardBuiltin).await?,
+        #[cfg(feature = "work")]
         "node" => nodes::installRemote(control, url, None, false, guardBuiltin).await?,
+        #[cfg(feature = "work")]
         "ext" => ext::installRemote(control, url, None, false, guardBuiltin).await?,
+        #[cfg(not(feature = "work"))]
+        "node" | "ext" | "agent" => {
+            return Err(badRequest("当前应用不支持此插件类型"));
+        }
         "skill" => {
             let fileName = tools::extractUrlFileName(url)?;
             if fileName.is_empty() {
@@ -370,6 +393,7 @@ pub(super) async fn handleDesktopInstall(
             .map_err(mapInstallerError)?;
             json!({ "name": outcome.name })
         }
+        #[cfg(feature = "work")]
         "agent" => {
             let fileName = tools::extractUrlFileName(url)?;
             if fileName.is_empty() {

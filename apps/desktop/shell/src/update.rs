@@ -191,7 +191,7 @@ impl Updater {
             eprintln!("更新助手收尾失敗：{error}");
             app.dialog()
                 .message("無法確認更新助手已結束，已保留目前的安裝及視窗。")
-                .title("Coda Bot")
+                .title(crate::native::currentAppName())
                 .kind(MessageDialogKind::Error)
                 .blocking_show();
             return false;
@@ -215,7 +215,7 @@ impl Updater {
                     eprintln!("保留目前安裝：{error}");
                     app.dialog()
                         .message("無法確認桌面服務已全部退出，未更換應用程式。請先結束受管服務。")
-                        .title("Coda Bot")
+                        .title(crate::native::currentAppName())
                         .kind(MessageDialogKind::Error)
                         .blocking_show();
                     self.reserved.store(false, Ordering::SeqCst);
@@ -231,9 +231,10 @@ impl Updater {
         if ok {
             self.reserved.store(false, Ordering::SeqCst);
         } else {
+            let app_name = crate::native::currentAppName();
             app.dialog()
-                .message("未更換應用程式，無法恢復原服務。請重新開啟 Coda Bot。")
-                .title("Coda Bot")
+                .message(format!("未更換應用程式，無法恢復原服務。請重新開啟 {app_name}。"))
+                .title(app_name)
                 .kind(MessageDialogKind::Error)
                 .blocking_show();
             self.stop_before_exit(app, 1);

@@ -6,41 +6,55 @@
 //! - 钥匙串故障直接返回 503，不静默降级回明文文件；
 //! - 远端团队连接强制公网 HTTPS（无内嵌账号密码与 fragment）、DNS 钉 IP 禁私网/loopback SSRF、
 //!   禁止重定向，且校验 Agent Card 中声明的接口地址与同源凭据边界。
-use super::{
-    super::{
-        Caller, Control, Fail, Reply,
-        files::{
-            fsPath::{badRequest, fail, forbidden},
-            outbound::{self, DownloadError},
-        },
-        invalidField, strictObject, text,
+use super::super::{
+    Fail,
+    files::{
+        fsPath::{badRequest, fail, forbidden},
+        outbound::{self, DownloadError},
     },
+};
+#[cfg(feature = "work")]
+use super::{
+    super::{Caller, Control, Reply, invalidField, strictObject, text},
     a2aBaseUrl, mapTeamError, requireLocal,
 };
+#[cfg(feature = "work")]
 use crate::registry::teams::{self, validTeamName};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use coda_core::credentials::{CredentialHandle, Vault, VaultError};
+use axum::http::{HeaderValue, StatusCode, header};
+use coda_core::credentials::Vault;
+#[cfg(feature = "work")]
+use coda_core::credentials::{CredentialHandle, VaultError};
 use parking_lot::Mutex;
+#[cfg(feature = "work")]
 use ring::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
 };
-use serde_json::{Map, Value, json};
-use std::{fs, path::Path, time::Duration};
+use serde_json::Value;
+#[cfg(feature = "work")]
+use serde_json::{Map, json};
+#[cfg(feature = "work")]
+use std::{fs, path::Path};
+use std::time::Duration;
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
+#[cfg(feature = "work")]
 const a2aServerScope: &str = "server";
+#[cfg(feature = "work")]
 const a2aServerBinding: &str = "coda.a2a.server.v1";
 const connectTimeout: Duration = Duration::from_secs(20);
 const maxCardBytes: usize = 2 * 1024 * 1024;
+#[cfg(feature = "work")]
 const thinkingLevels: &[&str] = &[
     "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 
+#[cfg(feature = "work")]
 static a2aSaveLock: Mutex<()> = Mutex::new(());
 pub(super) static remoteMigrateLock: Mutex<()> = Mutex::new(());
 
+#[cfg(feature = "work")]
 fn vaultFail(err: VaultError) -> Fail {
     let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     let message = match err {
@@ -55,6 +69,7 @@ fn vaultFail(err: VaultError) -> Fail {
     fail(status, message)
 }
 
+#[cfg(feature = "work")]
 fn generateHexToken() -> Result<Zeroizing<String>, Fail> {
     let mut bytes = [0u8; 32];
     SystemRandom::new()
@@ -68,6 +83,7 @@ fn generateHexToken() -> Result<Zeroizing<String>, Fail> {
     Ok(Zeroizing::new(hex))
 }
 
+#[cfg(feature = "work")]
 struct StoredA2a {
     enabled: bool,
     directory: String,
@@ -77,6 +93,7 @@ struct StoredA2a {
     legacyToken: Option<String>,
 }
 
+#[cfg(feature = "work")]
 fn parseStoredA2a(map: &Map<String, Value>) -> StoredA2a {
     let obj = map.get("a2a").and_then(Value::as_object);
     let enabled = obj
@@ -118,6 +135,7 @@ fn parseStoredA2a(map: &Map<String, Value>) -> StoredA2a {
     }
 }
 
+#[cfg(feature = "work")]
 fn buildA2aResponse(
     enabled: bool,
     directory: &str,
@@ -143,6 +161,7 @@ fn buildA2aResponse(
     Value::Object(out)
 }
 
+#[cfg(feature = "work")]
 fn resolveA2aWorkspace(raw: &str) -> Result<String, Fail> {
     let path = Path::new(raw);
     if !path.is_absolute() {
@@ -166,10 +185,11 @@ fn resolveA2aWorkspace(raw: &str) -> Result<String, Fail> {
     Ok(resolved.to_string_lossy().into_owned())
 }
 
+#[cfg(feature = "work")]
 pub(super) async fn handleGet(
     control: &Control,
     caller: &Caller,
-    headers: &HeaderMap,
+    headers: &axum::http::HeaderMap,
 ) -> Reply {
     requireLocal(caller, "请在桌面端或服务器本机读取 A2A 设置")?;
     let settings = control.settings.clone();
@@ -207,10 +227,11 @@ pub(super) async fn handleGet(
     Ok((data, "成功"))
 }
 
+#[cfg(feature = "work")]
 pub(super) async fn handleSave(
     control: &Control,
     caller: &Caller,
-    headers: &HeaderMap,
+    headers: &axum::http::HeaderMap,
     input: &Map<String, Value>,
 ) -> Reply {
     strictObject(
@@ -356,6 +377,7 @@ pub(super) async fn handleSave(
 }
 
 /// 校验并解析 A2A 团队运行目录与模型配置（确保目录未被替换为指向他处的符号链接）。
+#[cfg(feature = "work")]
 pub(super) async fn a2aWorkspaceAndModel(
     settings: &std::sync::Arc<crate::routes::SettingsStore>,
 ) -> Result<(std::path::PathBuf, String, Option<String>), String> {
@@ -389,6 +411,7 @@ pub(super) async fn a2aWorkspaceAndModel(
 
 /// 核验入站 `/a2a` Bearer 令牌（`a2aServer.rs` 调用）；明文凭据始终留在 Rust 钥匙串内，
 /// 成功时只返回 SHA-256 `userId`。
+#[cfg(feature = "work")]
 pub async fn verifyIncomingA2aBearer(
     settings: &std::sync::Arc<crate::routes::SettingsStore>,
     vaultProfile: &str,
@@ -717,6 +740,7 @@ pub(super) async fn fetchRemoteAgentCard(cardUrl: &Url, token: Option<&str>) -> 
     validateRemoteAgentCard(&cardJson, &cardOrigin, token.is_some_and(|s| !s.is_empty()))
 }
 
+#[cfg(feature = "work")]
 pub(super) async fn handleConnect(
     control: &Control,
     caller: &Caller,

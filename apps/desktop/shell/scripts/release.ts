@@ -4,9 +4,11 @@ import { file } from "@coda/file/bun";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import desktopConfig, { updatePublicKeys } from "./desktopConfig";
-import { buildEnvironment, bunLayout, compareVersions, desktopTarget, layoutFiles, nativeLayout, parseLayoutVersion, parseVersion, projectDir, releaseArchive, targets, tauriStage, versionPattern } from "./releaseShared";
+import desktopConfig, { productEnv, updatePublicKeys } from "./desktopConfig";
+import { buildEnvironment, bunLayout, compareVersions, desktopTarget, layoutFiles, nativeLayout, parseLayoutVersion, parseVersion, productReleaseDir, projectDir, releaseArchive, targetsForProduct, tauriStage, versionPattern } from "./releaseShared";
 
+const profile = desktopConfig.app;
+const productTargets = targetsForProduct(profile.product);
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { initial: { type: "boolean" }, auto: { type: "boolean" }, packageOnly: { type: "boolean" } },
@@ -14,7 +16,7 @@ const { values, positionals } = parseArgs({
 if (values.packageOnly ? positionals.length || values.initial || values.auto : positionals.length !== 1 || (values.initial && values.auto)) {
   throw new Error("用法：release.ts <版本> [--auto | --initial] 或 release.ts --packageOnly");
 }
-const version = parseVersion(values.packageOnly ? desktopConfig.app.version : positionals[0]);
+const version = parseVersion(values.packageOnly ? profile.version : positionals[0]);
 if (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN === undefined) throw new Error("构建桌面应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN；无需账号服务时设为空字符串。");
 const target = desktopTarget();
 const isMac = target === "macArm64";
@@ -22,11 +24,11 @@ const isWin = target === "windowsX64";
 const platform = isMac ? "macos" : isWin ? "win" : "linux";
 const stage = tauriStage();
 const artifactDir = join(stage, "artifacts");
-const releasesDir = join(projectDir, "build/desktop/releases", target);
-const releaseDir = join(releasesDir, version);
+const releaseDir = productReleaseDir(target, version, profile.product);
+const releasesDir = join(releaseDir, "..");
 if (!values.packageOnly && existsSync(releaseDir)) throw new Error(`版本已保留，请使用新版本号：${releaseDir}`);
-const manifestName = targets[target].manifest!;
-const archiveName = releaseArchive(manifestName);
+const manifestName = productTargets[target].manifest!;
+const archiveName = releaseArchive(manifestName, profile.product);
 const baseUrl = desktopConfig.release.baseUrl.replace(/\/+$/, "");
 
 async function previousRelease() {
@@ -36,7 +38,7 @@ async function previousRelease() {
   if (values.auto && response.status === 404) return;
   if (!response.ok) throw new Error(`读取 Tauri 更新基线失败（HTTP ${response.status}）：${manifestName}`);
   const previous = await response.json();
-  if (previous?.schemaVersion !== 1 || previous.platform !== platform || previous.arch !== process.arch || previous.identifier !== desktopConfig.app.identifier ||
+  if (previous?.schemaVersion !== 1 || previous.platform !== platform || previous.arch !== process.arch || previous.identifier !== profile.identifier ||
       previous.channel !== "stable" || typeof previous.version !== "string" || !versionPattern.test(previous.version) ||
       typeof previous.hash !== "string" || !/^[a-zA-Z0-9]{1,64}$/.test(previous.hash) || previous.artifact?.file !== archiveName) {
     throw new Error(`Tauri 基线清单的平台、标识、版本、Hash 或归档名无效：${manifestName}`);
@@ -47,15 +49,15 @@ async function previousRelease() {
 }
 
 const previous = await previousRelease();
-console.log(previous ? `读取到服务器基线：${previous.version}（布局 ${previous.layoutVersion}）→ ${version}` : `构建 Tauri 完整包：${version}`);
+console.log(previous ? `读取到服务器基线：${previous.version}（布局 ${previous.layoutVersion}）→ ${version}` : `构建 Tauri 完整包（${profile.name}）：${version}`);
 const hash = randomUUID().replaceAll("-", "");
-const env = { ...buildEnvironment(), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash };
+const env = { ...buildEnvironment(), ...productEnv(profile), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash };
 await $`${process.execPath} run --cwd apps/desktop/shell package:tauri`.cwd(projectDir).env(env);
-const name = isMac ? "Coda Bot.app" : "CodaBot";
+const name = isMac ? profile.topDirMac : profile.topDirOther;
 const resources = join(stage, name, isMac ? "Contents/Resources" : "Resources");
 const built = await file(join(resources, "version.json")).json();
 const layoutVersion = built.layoutVersion === bunLayout || built.layoutVersion === nativeLayout ? built.layoutVersion : undefined;
-if (built.updateTrack !== "tauri" || built.identifier !== desktopConfig.app.identifier || built.channel !== "stable" || built.hash !== hash || built.version !== version ||
+if (built.updateTrack !== "tauri" || built.identifier !== profile.identifier || built.channel !== "stable" || built.hash !== hash || built.version !== version ||
     layoutVersion === undefined || layoutFiles(layoutVersion, platform).some(path => !existsSync(join(stage, name, path)))) {
   throw new Error("Tauri 产物缺少该布局必需文件，或内嵌版本信息与布局版本不符");
 }
@@ -79,7 +81,7 @@ try {
 writeAtomicSync(join(artifactDir, manifestName), JSON.stringify({
   schemaVersion: 1, identifier: built.identifier, channel: "stable", version, hash, platform, arch: process.arch, layoutVersion, artifact: { file: archiveName },
 }));
-const installers = targets[target].installers(version);
+const installers = productTargets[target].installers(version);
 if (isMac) copyFileSync(join(stage, installers[0]!), join(artifactDir, installers[0]!));
 else await $`${process.execPath} ${isWin ? "apps/desktop/shell/scripts/packageWindows.ts" : "apps/desktop/shell/scripts/packageLinux.ts"}`.cwd(projectDir).env(env);
 

@@ -52,13 +52,14 @@ impl Backend {
         *self.native.lock().unwrap() = Some(native);
         self.generationId.fetch_add(1, Ordering::AcqRel);
         self.running.store(true, Ordering::Release);
+        let appName = crate::native::currentAppName();
         if let Err(err) = window::event(
             app,
             window::Event::Navigate {
                 port,
                 remote,
-                open: "打开 Coda Bot".into(),
-                quit: "退出 Coda Bot".into(),
+                open: format!("打开 {appName}"),
+                quit: format!("退出 {appName}"),
             },
         ) {
             if let Err(stopErr) = self.stop() {

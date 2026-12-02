@@ -4,7 +4,7 @@ import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import desktopConfig from "./desktopConfig";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
-import { targets, tauriStage } from "./releaseShared";
+import { targetsForProduct, tauriStage } from "./releaseShared";
 
 if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("NSIS 打包需要 Windows x64 环境。");
@@ -12,9 +12,11 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 
 const projectDir = realpathSync(resolve(import.meta.dirname, "../../../.."));
 process.chdir(projectDir);
+const profile = desktopConfig.app;
+const productTargets = targetsForProduct(profile.product);
 const nsisDir = resolve("build/desktop/nsis");
 const artifactDir = join(tauriStage(), "artifacts");
-const outputFile = join(artifactDir, `coda-${desktopConfig.app.version}-Setup.exe`);
+const outputFile = join(artifactDir, productTargets.windowsX64.installers(profile.version)[0]!);
 const installerDir = resolve("apps/desktop/shell/installer");
 const appIcon = resolve("apps/desktop/shell/assets/icon.ico");
 const makensis = process.env.NSIS_PATH ?? "C:/Program Files (x86)/NSIS/makensis.exe";
@@ -75,21 +77,21 @@ foreach ($file in @(${quotePowerShell(loader)}, ${quotePowerShell(webViewCore)},
 const stagingDir = mkdtempSync(join(nsisDir, "payload"));
 const tarFile = join(stagingDir, "app.tar");
 try {
-  const manifest = await file(join(artifactDir, targets.windowsX64.manifest!)).json();
+  const manifest = await file(join(artifactDir, productTargets.windowsX64.manifest!)).json();
   // ACT: 平台、通道和 Hash 由本机 SDK 生成，只检查独立打包时容易遗留的旧版本。
-  if (manifest.version !== desktopConfig.app.version) throw new Error("构建产物版本不一致，请重新构建。");
+  if (manifest.version !== profile.version) throw new Error("构建产物版本不一致，请重新构建。");
   // ACT: NSIS 仅打包原始 tar，安装时释放应用并保留它作为增量更新基线。
   const archive = await file(join(artifactDir, manifest.artifact.file)).arrayBuffer();
   await write(tarFile, Bun.zstdDecompressSync(archive));
   if (windowsSigningConfigured()) {
     // 抽查更新包里的启动器：postBuild 钩子没签到应用目录时直接失败，不产出程序未签名的发布包。
-    const launcher = `${desktopConfig.app.name.replace(/\s+/g, "")}/bin/launcher.exe`;
+    const launcher = `${profile.topDirOther}/bin/launcher.exe`;
     await $`${join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")} -xf app.tar ${launcher}`.cwd(stagingDir);
     assertWindowsSigned(join(stagingDir, launcher));
   }
-  await $`${makensis} /INPUTCHARSET UTF8 /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappVersion=${
-    desktopConfig.app.version
-  } /DappIdentifier=${desktopConfig.app.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} ${join(installerDir, "installer.nsi")}`;
+  await $`${makensis} /INPUTCHARSET UTF8 /DappIcon=${appIcon} /DwebView2Dir=${webViewDir} /DrunningChecker=${runningChecker} /DappName=${
+    profile.name
+  } /DappDirName=${profile.topDirOther} /DappVersion=${profile.version} /DappIdentifier=${profile.identifier} /DappTar=${tarFile} /DappHash=${manifest.hash} /DoutputFile=${outputFile} ${join(installerDir, "installer.nsi")}`;
   signWindowsFiles([outputFile]);
   console.log(`NSIS 安装包：${outputFile}`);
 } finally {

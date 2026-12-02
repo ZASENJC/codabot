@@ -2,12 +2,13 @@ import { $ } from "bun";
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from "@coda/file";
 import { join, resolve } from "node:path";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
-import desktopConfig from "./desktopConfig";
+import desktopConfig, { productEnv } from "./desktopConfig";
 import { buildEnvironment, versionPattern } from "./releaseShared";
 
 const shell = resolve(import.meta.dir, "..");
 const repo = resolve(shell, "../../..");
-const version = desktopConfig.app.version;
+const profile = desktopConfig.app;
+const version = profile.version;
 const hash = process.env.CODA_DESKTOP_BUILD_HASH ?? crypto.randomUUID().replaceAll("-", "");
 if (!version || !versionPattern.test(version) || !hash || !/^[a-zA-Z0-9]{1,64}$/.test(hash)) {
   throw new Error("package:tauri 須提供合法的 appVersion 和本次唯一的 CODA_DESKTOP_BUILD_HASH");
@@ -19,7 +20,16 @@ if (!mac && !win && !linux) throw new Error("Tauri 正式打包只支援 macOS A
 const stage = join(repo, "build/tauri");
 const target = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
 const output = join(repo, "build/desktop/tauri", mac ? "macArm64" : win ? "windowsX64" : "linuxX64");
-const env: NodeJS.ProcessEnv = { ...buildEnvironment(), appVersion: version, CODA_DESKTOP_BUILD_HASH: hash, CARGO_TARGET_DIR: target, CODA_WEB_WORKBENCH: "installed", CODA_WEB_HARNESS: "installed" };
+const cargoFeatureArgs = profile.product === "bot" ? [] : ["--no-default-features", "--features", profile.cargoFeature];
+const env: NodeJS.ProcessEnv = {
+  ...buildEnvironment(),
+  ...productEnv(profile),
+  appVersion: version,
+  CODA_DESKTOP_BUILD_HASH: hash,
+  CARGO_TARGET_DIR: target,
+  CODA_WEB_WORKBENCH: profile.workbenchMode,
+  CODA_WEB_HARNESS: profile.harnessMode,
+};
 async function detectLocalMacIdentity(): Promise<{ hash: string; name: string } | undefined> {
   const output = await $`security find-identity -v -p codesigning`.nothrow().text();
   const identities = output
@@ -98,19 +108,29 @@ try {
     for (const name of native) {
       await $`codesign --force --options runtime ${timestamp} --sign ${identity} ${join(stage, name)}`;
     }
-    const settings = { version, bundle: { macOS: { signingIdentity: identity }, resources: {
-      "../../../build/tauri/app/": "app/", "../../../build/tauri/version.json": "version.json",
-    } } };
-    await $`${process.execPath} run tauri build --ci --bundles app,dmg --config ${JSON.stringify(settings)} -- --locked`.cwd(shell).env(env);
+    const settings = {
+      productName: profile.name,
+      identifier: profile.identifier,
+      version,
+      bundle: {
+        macOS: { signingIdentity: identity },
+        resources: {
+          "../../../build/tauri/app/": "app/",
+          "../../../build/tauri/version.json": "version.json",
+        },
+      },
+    };
+    await $`${process.execPath} run tauri build --ci --bundles app,dmg --config ${JSON.stringify(settings)} -- --locked ${cargoFeatureArgs}`.cwd(shell).env(env);
     const bundle = join(target, "release/bundle");
-    await cp(join(bundle, "macos/Coda Bot.app"), join(work, "Coda Bot.app"), { recursive: true, verbatimSymlinks: true });
+    const appDirName = profile.topDirMac;
+    await cp(join(bundle, "macos", appDirName), join(work, appDirName), { recursive: true, verbatimSymlinks: true });
     for (const name of native) {
-      await $`codesign --verify --strict ${join(work, "Coda Bot.app/Contents/Resources", name)}`;
+      await $`codesign --verify --strict ${join(work, appDirName, "Contents/Resources", name)}`;
     }
-    await $`codesign --verify --deep --strict ${join(work, "Coda Bot.app")}`;
+    await $`codesign --verify --deep --strict ${join(work, appDirName)}`;
     const names = (await readdir(join(bundle, "dmg"))).filter(name => name.endsWith(`_${version}_aarch64.dmg`));
-    if (names.length !== 1) throw new Error("未找到本次 Coda Bot DMG");
-    const dmg = join(work, "macos-arm64-CodaBot.dmg");
+    if (names.length !== 1) throw new Error(`未找到本次 ${profile.name} DMG`);
+    const dmg = join(work, profile.dmgName);
     await cp(join(bundle, "dmg", names[0]!), dmg);
     if (env.macCodesign === "1") {
       // Tauri 给 .app 提交公证，作为下载入口的最终 DMG 需单独取得票据。
@@ -120,16 +140,19 @@ try {
       await $`xcrun stapler validate ${dmg}`;
     }
   } else {
-    env.TAURI_CONFIG = JSON.stringify({ version });
-    await $`cargo build --release --locked -p coda-desktop --bin coda-desktop`.cwd(repo).env(env);
-    const app = join(work, "CodaBot");
+    env.TAURI_CONFIG = JSON.stringify({ productName: profile.name, identifier: profile.identifier, version });
+    await $`cargo build --release --locked -p coda-desktop --bin coda-desktop ${cargoFeatureArgs}`.cwd(repo).env(env);
+    const app = join(work, profile.topDirOther);
     const resources = join(app, "Resources");
     await mkdir(join(app, "bin"), { recursive: true });
     await cp(join(stage, "app"), join(resources, "app"), { recursive: true });
     await cp(join(stage, "version.json"), join(resources, "version.json"));
     await cp(join(target, "release", win ? "coda-desktop.exe" : "coda-desktop"), join(app, "bin", win ? "launcher.exe" : "launcher"));
     if (win) {
-      await $`cargo build --release --locked -p coda-desktop --features forwarder --bin coda-forward`.cwd(repo).env(env);
+      const forwarderFeatureArgs = profile.product === "bot"
+        ? ["--features", "forwarder"]
+        : ["--no-default-features", "--features", `${profile.cargoFeature},forwarder`];
+      await $`cargo build --release --locked -p coda-desktop ${forwarderFeatureArgs} --bin coda-forward`.cwd(repo).env(env);
       for (const name of ["startupLauncher", "protocolLauncher"]) {
         await cp(join(target, "release/coda-forward.exe"), join(resources, `app/${name}.exe`));
       }

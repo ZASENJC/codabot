@@ -60,18 +60,32 @@ pub fn resolveWorkspace(
     context: &Caller,
     path: &str,
 ) -> Result<PathBuf, TurnError> {
-    let raw = Path::new(path);
-    if !raw.is_absolute() {
-        return Err(TurnError::bad("工作目录必须是绝对路径"));
-    }
-    let dir = dunce::canonicalize(raw)
-        .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, "工作目录不存在，请重新选择文件夹"))?;
-    if !dir.is_dir() {
-        return Err(TurnError::new(
-            StatusCode::NOT_FOUND,
-            "工作目录不是文件夹，请重新选择",
-        ));
-    }
+    #[cfg(feature = "harness")]
+    let dir = coda_harness::validateCodingDirectory(path).map_err(|err| match err {
+        coda_harness::WorkspaceDirError::NotAbsolute => TurnError::bad("工作目录必须是绝对路径"),
+        coda_harness::WorkspaceDirError::NotFound => {
+            TurnError::new(StatusCode::NOT_FOUND, "工作目录不存在，请重新选择文件夹")
+        }
+        coda_harness::WorkspaceDirError::NotDirectory => {
+            TurnError::new(StatusCode::NOT_FOUND, "工作目录不是文件夹，请重新选择")
+        }
+    })?;
+    #[cfg(not(feature = "harness"))]
+    let dir = {
+        let raw = Path::new(path);
+        if !raw.is_absolute() {
+            return Err(TurnError::bad("工作目录必须是绝对路径"));
+        }
+        let dir = dunce::canonicalize(raw)
+            .map_err(|_| TurnError::new(StatusCode::NOT_FOUND, "工作目录不存在，请重新选择文件夹"))?;
+        if !dir.is_dir() {
+            return Err(TurnError::new(
+                StatusCode::NOT_FOUND,
+                "工作目录不是文件夹，请重新选择",
+            ));
+        }
+        dir
+    };
     let paired = matches!(context.source, RequestSource::Paired(_));
     if context.localOwner && !paired {
         return Ok(dir);

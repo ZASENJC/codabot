@@ -29,6 +29,7 @@ pub enum WorkAction {
 }
 impl WorkAction {
     pub(crate) fn lookup(method: &Method, path: &str) -> Option<Self> {
+        #[cfg(feature = "bot")]
         if *method == Method::POST && path.eq_ignore_ascii_case("/api/bot/workbenchResult") {
             return Some(Self::WorkbenchResult);
         }

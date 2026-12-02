@@ -9,7 +9,8 @@ import { file, write } from "@coda/file/bun";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { buildEnvironment, desktopTarget, layoutFiles, releaseArchive, targets } from "./releaseShared";
+import desktopConfig from "./desktopConfig";
+import { buildEnvironment, desktopTarget, layoutFiles, releaseArchive, targetsForProduct } from "./releaseShared";
 
 const startTimeoutMs = 120_000;
 const stayUpMs = 5_000;
@@ -38,9 +39,10 @@ try {
 }
 
 async function extract(releaseDir: string) {
-  const manifestName = targets[desktopTarget()].manifest!;
+  const product = desktopConfig.app.product;
+  const manifestName = targetsForProduct(product)[desktopTarget()].manifest!;
   const manifest = JSON.parse(readFileSync(join(releaseDir, manifestName), "utf8"));
-  if (manifest.artifact?.file !== releaseArchive(manifestName)) throw new Error("Tauri 发布清单引用的归档名称无效");
+  if (manifest.artifact?.file !== releaseArchive(manifestName, product)) throw new Error("Tauri 发布清单引用的归档名称无效");
   const tarPath = join(workDir, "app.tar");
   await write(tarPath, Bun.zstdDecompressSync(await file(join(releaseDir, manifest.artifact.file)).arrayBuffer()));
   const appDir = join(workDir, "app");
@@ -128,18 +130,23 @@ async function expectReady(port: number, fail: (reason: string) => Error) {
   const body = await response.text();
   if (!response.ok || !/<html/i.test(body)) throw fail(`首页返回 HTTP ${response.status}，不是应用页面`);
 
-  let workbenchResp: Response;
-  try {
-    workbenchResp = await fetch(`${origin}/api/workbench/state`, {
-      headers: { Origin: origin },
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch (error) {
-    throw fail(`原生工作台状态接口无响应：${error instanceof Error ? error.message : String(error)}`);
+  const product = desktopConfig.app.product;
+  if (product === "bot" || product === "work" || product === "harness") {
+    const statePath = product === "harness" ? "/api/harness/state" : "/api/workbench/state";
+    const stateLabel = product === "harness" ? "Harness" : "工作台";
+    let stateResp: Response;
+    try {
+      stateResp = await fetch(`${origin}${statePath}`, {
+        headers: { Origin: origin },
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      throw fail(`原生${stateLabel}状态接口无响应：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!stateResp.ok) throw fail(`${statePath} 返回 HTTP ${stateResp.status}`);
+    const stateJson = await stateResp.json().catch(() => null) as { code?: number } | null;
+    if (stateJson?.code !== 200) throw fail(`${statePath} 返回异常载荷`);
   }
-  if (!workbenchResp.ok) throw fail(`/api/workbench/state 返回 HTTP ${workbenchResp.status}`);
-  const workbenchJson = await workbenchResp.json().catch(() => null) as { code?: number } | null;
-  if (workbenchJson?.code !== 200) throw fail(`/api/workbench/state 返回异常载荷`);
 
   let connResp: Response;
   try {

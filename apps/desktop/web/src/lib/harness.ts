@@ -9,6 +9,7 @@ import selectBox from "@/components/ui/selectBox.vue";
 import selectOption from "@/components/ui/selectOption.vue";
 import { toast } from "@/components/ui/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { hasInsetTitlebar } from "@/lib/platform";
 import { appMode } from "@/lib/appMode";
@@ -22,6 +23,7 @@ function createHarnessHost(): HarnessHost {
     workspace: useWorkspaceStore(),
     hostCapabilities,
     hasInsetTitlebar,
+    isStandaloneApp,
     appMode,
     useMenuCommand,
     agentScopeKey,

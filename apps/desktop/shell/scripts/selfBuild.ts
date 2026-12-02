@@ -11,22 +11,28 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
+import desktopConfig, { productEnv } from "./desktopConfig";
 import {
-  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, projectDir, publishConfig, targets, versionPattern, type TargetName,
+  assertRemoteNotNewer, buildEnvironment, compareVersions, git, parseTargets, parseVersion, productReleaseDir, projectDir, publishConfig, targetsForProduct, versionPattern, type TargetName,
 } from "./releaseShared";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { initial: { type: "boolean" }, skipPublish: { type: "boolean" } },
 });
+const profile = desktopConfig.app;
+const product = profile.product;
+const isStandalone = product !== "bot";
+const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
-const selected = parseTargets(positionals[1]);
+const selected = parseTargets(positionals[1], product);
 const releaseMode = values.initial ? "--initial" : "--auto";
 // 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机 在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
 if (!bunVersion) throw new Error("根 package.json 的 packageManager 须写成 bun@X.Y.Z。");
 if (Bun.version !== bunVersion) throw new Error(`本机 bun 为 ${Bun.version}，与 packageManager 指定的 ${bunVersion} 不一致。`);
 const origins = {
+  ...productEnv(profile),
   CODA_DESKTOP_ACCOUNT_ORIGIN: "https://auth.codabot.app",
   CODA_DESKTOP_GATEWAY_ORIGIN: "https://gateway.codabot.app",
   CODA_DESKTOP_WORKBENCH_ORIGIN: "https://web.codabot.app",
@@ -127,18 +133,19 @@ if (!values.skipPublish) publishConfig(commit);
 
 // 同一提交：工作树干净、标签指向 HEAD，远端都检出这个提交。
 if (git("status", "--porcelain")) throw new Error("工作树有未提交改动；自构建发布只构建已提交的代码。");
+const gitTag = isStandalone ? `${product}-v${version}` : `v${version}`;
 let tagCommit = "";
 try {
-  tagCommit = git("rev-parse", `v${version}^{commit}`);
+  tagCommit = git("rev-parse", `${gitTag}^{commit}`);
 } catch {
-  throw new Error(`缺少标签 v${version}；先运行 bun run version <阶段> --tag。`);
+  throw new Error(`缺少标签 ${gitTag}；请先为当前提交创建 ${gitTag} 标签。`);
 }
-if (tagCommit !== commit) throw new Error(`v${version} 指向 ${tagCommit.slice(0, 8)}，不是当前 HEAD ${commit.slice(0, 8)}。`);
+if (tagCommit !== commit) throw new Error(`${gitTag} 指向 ${tagCommit.slice(0, 8)}，不是当前 HEAD ${commit.slice(0, 8)}。`);
 for (const target of selected) {
-  if (existsSync(join(releasesRoot, target, version))) throw new Error(`${target} 已有 ${version} 的产物目录；版本号不能重复构建。`);
+  if (existsSync(productReleaseDir(target, version, product))) throw new Error(`${target} 已有 ${version} 的产物目录；版本号不能重复构建。`);
 }
 // 先挡住回退：线上清单已是更高版本时不必花时间构建。
-if (!values.skipPublish) await assertRemoteNotNewer(version, selected.flatMap(name => targets[name].manifest ?? []));
+if (!values.skipPublish) await assertRemoteNotNewer(version, selected.flatMap(name => productTargets[name].manifest ?? []));
 
 const sshNoise = /post-quantum|store now, decrypt later|may need to be upgraded/;
 // 远端构建要几十分钟且常长时间无输出：保活防止连接被判超时；异步执行，三台机器才能真正并行。
@@ -176,13 +183,14 @@ if (selected.includes("linuxX64")) {
     "docker info >/dev/null && df --output=avail -BG <服务器路径> | tail -1 | tr -dc 0-9"], "Linux 构建机", true)));
 }
 
-const workDir = join(tmpdir(), `codaSelfBuild-${version}`);
+const workDir = join(tmpdir(), `codaSelfBuild-${product}-${version}`);
 rmSync(workDir, { recursive: true, force: true });
 mkdirSync(workDir, { recursive: true });
 const bundle = join(workDir, "coda.bundle");
-git("bundle", "create", bundle, `v${version}`);
+git("bundle", "create", bundle, gitTag);
 
 async function buildMac() {
+  const outDir = productReleaseDir("macArm64", version, product);
   const env = {
     ...buildEnvironment(), ...origins, appVersion: version,
     // 既有发布环境可继续使用原证书与公证凭据，新构建工具只接收 Apple 的标准变量。
@@ -192,8 +200,10 @@ async function buildMac() {
     APPLE_API_KEY_PATH: process.env.APPLE_API_KEY_PATH || process.env.ELECTROBUN_APPLEAPIKEYPATH,
   };
   await $`bun run release:desktop ${version} ${releaseMode}`.cwd(projectDir).env(env);
-  await $`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
-  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${join(releasesRoot, "macArm64", version)}`.cwd(projectDir).env(env);
+  if (!isStandalone) {
+    await $`bun apps/desktop/shell/scripts/packCli.ts build --target macArm64 --appVersion ${version} --outDir ${outDir}`.cwd(projectDir).env(env);
+  }
+  await $`bun apps/desktop/shell/scripts/smokeLaunch.ts ${outDir}`.cwd(projectDir).env(env);
 }
 
 async function buildAndroid() {
@@ -204,13 +214,15 @@ async function buildAndroid() {
   };
   await $`bun run --cwd apps/desktop/mobile setup`.cwd(projectDir).env(env);
   await $`bun run --cwd apps/desktop/mobile build`.cwd(projectDir).env(env);
-  const directory = join(releasesRoot, "androidArm64", version);
+  const directory = productReleaseDir("androidArm64", version, product);
   mkdirSync(directory, { recursive: true });
-  copyFileSync(join(projectDir, "build/mobile/codaMobile.apk"), join(directory, targets.androidArm64.installers(version)[0]!));
+  copyFileSync(join(projectDir, "build/mobile/codaMobile.apk"), join(directory, productTargets.androidArm64.installers(version)[0]!));
 }
 
 // Windows：PowerShell 脚本里设好环境，检出同一提交，构建并启动检查，产物取回本机。
 async function buildWindows() {
+  const winOutRel = isStandalone ? `build\\desktop\\releases\\${product}\\windowsX64\\${version}` : `build\\desktop\\releases\\windowsX64\\${version}`;
+  const remoteRel = winOutRel.replace(/\\/g, "/");
   const envLines = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `$env:${key} = '${value.replace(/'/g, "''")}'`);
   const script = [
     "$ErrorActionPreference = 'Stop'",
@@ -228,7 +240,7 @@ async function buildWindows() {
     `New-Item -ItemType Directory -Force -Path ${winRepo} | Out-Null`,
     `Set-Location ${winRepo}`,
     "Run git @('init', '-q')",
-    `Run git @('fetch', '${winHome}\\coda.bundle', 'refs/tags/v${version}:refs/tags/v${version}', '--force')`,
+    `Run git @('fetch', '${winHome}\\coda.bundle', 'refs/tags/${gitTag}:refs/tags/${gitTag}', '--force')`,
     `Run git @('checkout', '--force', '--detach', '${commit}')`,
     "Run git @('clean', '-fdq', '-e', 'node_modules', '-e', 'build/desktop/releases')",
     // 远端产物只作中转：开工前清空，既不累积，也让同一版本在上次失败后能重跑。
@@ -237,9 +249,9 @@ async function buildWindows() {
     "$env:CODA_WINDOWS_SIGNING_PFX_BASE64 = $signingPfx",
     "$env:CODA_WINDOWS_SIGNING_PASSWORD = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signingPassword))",
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
-    `Run bun @('apps/desktop/shell/scripts/packCli.ts', 'build', '--target', 'windowsX64', '--appVersion', '${version}', '--outDir', 'build\\desktop\\releases\\windowsX64\\${version}')`,
+    ...(isStandalone ? [] : [`Run bun @('apps/desktop/shell/scripts/packCli.ts', 'build', '--target', 'windowsX64', '--appVersion', '${version}', '--outDir', '${winOutRel}')`]),
     "Remove-Item Env:CODA_WINDOWS_SIGNING_PFX_BASE64, Env:CODA_WINDOWS_SIGNING_PASSWORD",
-    `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', 'build\\desktop\\releases\\windowsX64\\${version}')`,
+    `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', '${winOutRel}')`,
   ].join("\r\n");
   const scriptPath = join(workDir, "winBuild.ps1");
   // PowerShell 5 按系统代码页读无 BOM 的脚本，中文提示会乱码，写入 UTF-8 BOM。
@@ -247,15 +259,15 @@ async function buildWindows() {
   await scp(bundle, `Windows 构建机:${winHome.replace(/\\/g, "/")}/coda.bundle`);
   await scp(scriptPath, `Windows 构建机:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
   await ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`, windowsSigningInput);
-  const directory = join(releasesRoot, "windowsX64", version);
+  const directory = productReleaseDir("windowsX64", version, product);
   mkdirSync(directory, { recursive: true });
-  await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/build/desktop/releases/windowsX64/${version}/*`, directory);
+  await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/${remoteRel}/*`, directory);
 }
 
 // Linux：在 Linux 构建机 用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
 async function buildLinux() {
   const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}='${value.replace(/'/g, "'\\''")}'`).join(" ");
-  const output = `build/desktop/releases/linuxX64/${version}`;
+  const output = isStandalone ? `build/desktop/releases/${product}/linuxX64/${version}` : `build/desktop/releases/linuxX64/${version}`;
   await scp(bundle, "Linux 构建机:/tmp/coda.bundle");
   await ssh("Linux 构建机", [
     "set -euo pipefail",
@@ -266,16 +278,16 @@ async function buildLinux() {
     `mkdir -p ${linuxRepo}`,
     `cd ${linuxRepo}`,
     "git init -q",
-    `git fetch /tmp/coda.bundle 'refs/tags/v${version}:refs/tags/v${version}' --force`,
+    `git fetch /tmp/coda.bundle 'refs/tags/${gitTag}:refs/tags/${gitTag}' --force`,
     `git checkout --force --detach ${commit}`,
     "git clean -fdq -e node_modules -e build/desktop/releases",
     "rm -rf build/desktop/releases",
     `test "$(uname -m)" = x86_64`,
     `docker build --build-arg BUN_VERSION=${bunVersion} -t coda-linux-build:${bunVersion} - < apps/desktop/shell/scripts/linuxContainer.dockerfile`,
     `docker run --rm --name coda-linux ${env} -v ${linuxRepo}:/app -v coda-linux-nm:/app/node_modules -v coda-linux-cargo:/opt/cargo -v coda-linux-rustup:/opt/rustup -w /app coda-linux-build:${bunVersion} ${version} ${releaseMode}`,
-    `docker run --rm --name coda-linux-smoke -v ${linuxRepo}:/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
+    `docker run --rm --name coda-linux-smoke ${env} -v ${linuxRepo}:/app:ro -v coda-linux-nm:/app/node_modules:ro -w /app oven/bun:${bunVersion} bash apps/desktop/shell/scripts/linuxSmoke.sh ${version}`,
   ].join("\n"));
-  const directory = join(releasesRoot, "linuxX64", version);
+  const directory = productReleaseDir("linuxX64", version, product);
   mkdirSync(directory, { recursive: true });
   await scp("-r", `Linux 构建机:${linuxRepo}/${output}/*`, directory);
 }
@@ -289,7 +301,7 @@ const build = async (name: TargetName) => {
   const since = Date.now();
   await builders[name]();
   passed.add(name);
-  console.log(`${targets[name].label} 构建并启动检查通过，用时 ${minutes(since)}`);
+  console.log(`${productTargets[name].label} 构建并启动检查通过，用时 ${minutes(since)}`);
 };
 // 远端两台与本机并行；本机的 Mac 与 Android 共用工作树，依次构建。
 const local: TargetName[] = selected.filter(name => name === "macArm64" || name === "androidArm64");
@@ -299,7 +311,7 @@ const jobs = [
 ];
 const results = await Promise.allSettled(jobs.map(job => job.run()));
 const failed = results.flatMap((result, index) => result.status === "rejected" ? [`${jobs[index]!.names.join("+")}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
-const commandEnv = "bun --env-file ~/.<发布环境文件>";
+const commandEnv = isStandalone ? `CODA_APP_PRODUCT=${product} bun --env-file ~/.<发布环境文件>` : "bun --env-file ~/.<发布环境文件>";
 const publishCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`;
 rmSync(workDir, { recursive: true, force: true });
 if (failed.length) {
@@ -315,11 +327,11 @@ if (failed.length) {
 
 const kernel = readKernelInfo();
 for (const target of selected) {
-  const files = readdirSync(join(releasesRoot, target, version));
-  for (const installer of targets[target].installers(version)) {
+  const files = readdirSync(productReleaseDir(target, version, product));
+  for (const installer of productTargets[target].installers(version)) {
     if (!files.includes(installer)) throw new Error(`${target} 缺少安装包 ${installer}`);
   }
-  if (isCliTarget(target)) {
+  if (!isStandalone && isCliTarget(target)) {
     const cliArchive = cliArchiveName(target, kernel.version);
     if (!files.includes(cliArchive)) throw new Error(`${target} 缺少 CLI 归档 ${cliArchive}`);
   }
@@ -330,16 +342,19 @@ if (values.skipPublish) {
 } else {
   const publishStart = Date.now();
   try {
-    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")} --source selfBuild`.cwd(projectDir);
+    await $`bun apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")} --source selfBuild`
+      .cwd(projectDir)
+      .env({ ...process.env, ...productEnv(profile) });
   } catch (error) {
     // 发布可安全重跑：已有草稿会追加文件，已上传的对象会覆盖。
     throw new Error(`发布失败，产物已保留；排除原因后重跑：${publishCommand}`, { cause: error });
   }
   console.log(`发布完成，用时 ${minutes(publishStart)}；全程 ${minutes(startedAt)}`);
   // 已发布的旧版本在 GitHub Release 与更新源各有一份，补丁基线也取自线上，本机只留本次版本。
+  const productReleasesBase = isStandalone ? join(releasesRoot, product) : releasesRoot;
   for (const target of selected) {
-    for (const old of readdirSync(join(releasesRoot, target))) {
-      if (versionPattern.test(old) && compareVersions(old, version) < 0) rmSync(join(releasesRoot, target, old), { recursive: true, force: true });
+    for (const old of readdirSync(join(productReleasesBase, target))) {
+      if (versionPattern.test(old) && compareVersions(old, version) < 0) rmSync(join(productReleasesBase, target, old), { recursive: true, force: true });
     }
   }
 }

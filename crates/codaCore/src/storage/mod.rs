@@ -78,7 +78,16 @@ fn installedData(
                 Some(path) => absolute(path)?.to_owned(),
                 None => _home.join(".local/share"),
             };
-            return Ok(base.join("coda-bot/data"));
+            let dirName = match crate::update::AppTarget::current()
+                .map(|app| app.product())
+                .unwrap_or("bot")
+            {
+                "work" => "coda-work/data",
+                "harness" => "coda-harness/data",
+                "science" => "coda-science/data",
+                _ => "coda-bot/data",
+            };
+            return Ok(base.join(dirName));
         }
     }
     Ok(data)

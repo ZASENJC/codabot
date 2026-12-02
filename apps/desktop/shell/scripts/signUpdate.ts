@@ -10,8 +10,11 @@ import { parseArgs } from "node:util";
 import { createZstdDecompress } from "node:zlib";
 import type { desktopReleasePayload } from "@coda/contracts/desktop";
 import desktopConfig from "./desktopConfig";
-import { layoutFiles, nativeLayout, parseLayoutVersion, releaseArchive, targets, versionPattern, type LayoutVersion } from "./releaseShared";
+import { layoutFiles, nativeLayout, parseLayoutVersion, parseManifestName, releaseArchive, targetsForProduct, versionPattern, type LayoutVersion } from "./releaseShared";
 import { loadSigningKey, signPayload } from "./updateSigning";
+
+const profile = desktopConfig.app;
+const productTargets = targetsForProduct(profile.product);
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { generate: { type: "boolean" } } });
 if (positionals.length !== 1) throw new Error("用法：bun run sign:update <产物目录>；生成密钥：bun run sign:update --generate <私钥文件>");
@@ -45,7 +48,7 @@ async function tarSha256(path: string, manifest: Omit<desktopReleasePayload, "ta
         callback(null, chunk);
       },
     }), createWriteStream(tar, { flags: "wx", mode: 0o600 }));
-    const top = manifest.platform === "macos" ? "Coda Bot.app" : "CodaBot";
+    const top = manifest.platform === "macos" ? profile.topDirMac : profile.topDirOther;
     const tool = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32/tar.exe") : "tar";
     const built = JSON.parse(execFileSync(tool, ["-xOf", "app.tar", `${top}/${manifest.platform === "macos" ? "Contents/" : ""}Resources/version.json`], { cwd: scratch, encoding: "utf8", maxBuffer: 65536 }));
     const builtLayout = parseLayoutVersion(built.layoutVersion);
@@ -61,16 +64,16 @@ async function tarSha256(path: string, manifest: Omit<desktopReleasePayload, "ta
 
 const directory = resolve(positionals[0]!);
 const names = readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
-const manifests = Object.values(targets).flatMap(target => target.manifest && names.includes(target.manifest) ? [target.manifest] : []);
+const manifests = Object.values(productTargets).flatMap(target => target.manifest && names.includes(target.manifest) ? [target.manifest] : []);
 if (!manifests.length) throw new Error("产物目录缺少 Tauri 更新清单。");
 for (const name of manifests) {
   const manifest = JSON.parse(readFileSync(join(directory, name), "utf8"));
-  const [, platform, arch] = name.split("-");
+  const parsedName = parseManifestName(name, profile.product);
   const layoutVersion = parseLayoutVersion(manifest.layoutVersion);
-  if (manifest.schemaVersion !== 1 || manifest.platform !== platform || manifest.arch !== arch || manifest.channel !== "stable" ||
-      manifest.identifier !== desktopConfig.app.identifier || typeof manifest.version !== "string" || !versionPattern.test(manifest.version) ||
+  if (!parsedName || manifest.schemaVersion !== 1 || manifest.platform !== parsedName.platform || manifest.arch !== parsedName.arch || manifest.channel !== "stable" ||
+      manifest.identifier !== profile.identifier || typeof manifest.version !== "string" || !versionPattern.test(manifest.version) ||
       typeof manifest.hash !== "string" || !/^[a-zA-Z0-9]{1,64}$/.test(manifest.hash)) throw new Error(`Tauri 更新清单无效：${name}`);
-  const archiveName = releaseArchive(name);
+  const archiveName = releaseArchive(name, profile.product);
   if (manifest.artifact?.file !== archiveName || !names.includes(archiveName)) throw new Error(`更新清单的归档无效：${name}`);
   const release = { identifier: manifest.identifier, channel: manifest.channel, platform: manifest.platform, arch: manifest.arch, version: manifest.version, hash: manifest.hash };
   const digest = await tarSha256(join(directory, archiveName), release, layoutVersion);

@@ -445,6 +445,7 @@ impl DesktopHost {
     }
 
     /// 供原生 `/a2a/:name` 服务端启动一次内存团队运行实例（支持 `inputRequired` 续跑）。
+    #[cfg_attr(not(feature = "work"), allow(dead_code))]
     pub(crate) async fn openA2aTeam(
         &self,
         name: &str,
