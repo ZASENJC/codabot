@@ -8,6 +8,7 @@
 
 use super::{
     BuiltinCallContext, BuiltinToolOutput, BuiltinToolPlugin, BuiltinToolSpec, hostFailure,
+    makeSpec,
 };
 use crate::{
     driver::toolResult,
@@ -144,13 +145,17 @@ impl BuiltinToolPlugin for FilesBuiltinToolPlugin {
             .unwrap_or(false);
         let mut specs = Vec::new();
         for raw in baseFileCatalog.iter() {
-            let name = raw["name"].as_str().unwrap_or("");
+            let name = raw["name"].as_str().expect("内置文件工具缺少 name");
             if readOnly && matches!(name, "write" | "edit" | "downloadImage") {
                 continue;
             }
-            let Ok(descriptor) = serde_json::from_value(raw.clone()) else {
-                continue;
-            };
+            let description = raw["description"]
+                .as_str()
+                .expect("内置文件工具缺少 description");
+            let parameters = raw
+                .get("parameters")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object" }));
             let mut guidelines: Vec<String> = raw
                 .get("promptGuidelines")
                 .and_then(Value::as_array)
@@ -167,15 +172,14 @@ impl BuiltinToolPlugin for FilesBuiltinToolPlugin {
                         .into(),
                 );
             }
-            specs.push(BuiltinToolSpec {
-                descriptor,
+            specs.push(makeSpec(
+                name,
+                raw.get("label").and_then(Value::as_str),
+                description,
+                parameters,
                 guidelines,
-                label: raw.get("label").and_then(Value::as_str).map(str::to_owned),
-                executionMode: raw
-                    .get("executionMode")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            });
+                raw.get("executionMode").and_then(Value::as_str),
+            ));
         }
         specs
     }

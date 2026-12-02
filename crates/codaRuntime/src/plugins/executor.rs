@@ -1,5 +1,5 @@
 //! 授权后的插件工具执行器：构造受信 `Invocation`，驱动 QuickJS 实例，回收旧代结果。
-//! 内置 `workspace` v2 插件的读写、编辑、列目录、搜索与图片下载直接共用 N1 原生 `files/` 后端，
+//! 原生 `files` 工具与工作区文件逻辑直接共用 N1 原生 `files/` 后端，
 //! 保留完整路径授权、打开文档保护、图片缩放与 SHA-256 CAS，不另写一套文件逻辑。
 use super::services::{CallScope, WorkspaceAccess, outbound};
 use super::{CallKind, PluginRuntime, ReadyPlugin, TrustedContext};
@@ -239,6 +239,7 @@ pub(crate) async fn executeDownloadImage(
 }
 
 impl PluginExecutor {
+    // 保留旧方法名以承接 v2 插件内触发的工作区文件动作，底层已统一由 `files` 后端处理。
     async fn executeWorkspace(
         &self,
         approved: ApprovedCall,
