@@ -31,69 +31,74 @@ const maxSignatureBytes: usize = 16 * 1024;
 const signatureTimeout: Duration = Duration::from_secs(30);
 const fileTimeout: Duration = Duration::from_secs(5 * 60);
 
-const workbenchSpec: ModuleSpec<'static> = ModuleSpec {
-    kind: "workbench",
-    expectedHostVersion: 5,
-    jsName: "workbench.js",
-    cssName: "workbench.css",
-};
-
-const harnessSpec: ModuleSpec<'static> = ModuleSpec {
-    kind: "harness",
-    expectedHostVersion: 1,
-    jsName: "harness.js",
-    cssName: "harness.css",
-};
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BundleKind {
+    #[cfg(feature = "work")]
     Workbench,
+    #[cfg(feature = "harness")]
     Harness,
 }
 
 impl BundleKind {
     fn spec(self) -> ModuleSpec<'static> {
         match self {
-            Self::Workbench => workbenchSpec,
-            Self::Harness => harnessSpec,
+            #[cfg(feature = "work")]
+            Self::Workbench => coda_work::workbenchSpec,
+            #[cfg(feature = "harness")]
+            Self::Harness => coda_harness::harnessSpec,
         }
     }
 
     fn dirName(self) -> &'static str {
         match self {
+            #[cfg(feature = "work")]
             Self::Workbench => "workbench",
+            #[cfg(feature = "harness")]
             Self::Harness => "harness",
         }
     }
 
     fn sigName(self) -> &'static str {
         match self {
+            #[cfg(feature = "work")]
             Self::Workbench => "workbench.sig.json",
+            #[cfg(feature = "harness")]
             Self::Harness => "harness.sig.json",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
+            #[cfg(feature = "work")]
             Self::Workbench => "工作台",
+            #[cfg(feature = "harness")]
             Self::Harness => "Harness",
         }
     }
 
     fn settingsPointer(self) -> &'static str {
         match self {
+            #[cfg(feature = "work")]
             Self::Workbench => "/settings/workbench/enabled",
+            #[cfg(feature = "harness")]
             Self::Harness => "/settings/harness/enabled",
         }
     }
 
     fn reconcileMcp(self) -> bool {
-        matches!(self, Self::Workbench)
+        #[cfg(feature = "work")]
+        if matches!(self, Self::Workbench) {
+            return true;
+        }
+        let _ = self;
+        false
     }
 
     fn source(self, shell: &dyn Shell) -> WorkbenchSource {
         match self {
+            #[cfg(feature = "work")]
             Self::Workbench => shell.workbenchSource(),
+            #[cfg(feature = "harness")]
             Self::Harness => shell.harnessSource(),
         }
     }
@@ -101,6 +106,7 @@ impl BundleKind {
     fn shouldAutoInstall(self, data: &Path) -> bool {
         let settings = readSettingsJson(data);
         match self {
+            #[cfg(feature = "work")]
             Self::Workbench => {
                 let hasProjects = settings
                     .get("knownProjects")
@@ -112,6 +118,7 @@ impl BundleKind {
                     == Some("harness");
                 hasProjects || choseWork
             }
+            #[cfg(feature = "harness")]
             Self::Harness => settings.pointer("/settings/codaWork/harness").is_some(),
         }
     }
@@ -130,13 +137,21 @@ impl Op {
         let get = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
         let post = *method == axum::http::Method::POST;
         Some(match path {
+            #[cfg(feature = "work")]
             "/api/workbench/state" if get => Self::State(BundleKind::Workbench),
+            #[cfg(feature = "work")]
             "/api/workbench/install" if post => Self::Install(BundleKind::Workbench),
+            #[cfg(feature = "work")]
             "/api/workbench/remove" if post => Self::Remove(BundleKind::Workbench),
+            #[cfg(feature = "work")]
             "/api/workbench/files" if get => Self::Files(BundleKind::Workbench),
+            #[cfg(feature = "harness")]
             "/api/harness/state" if get => Self::State(BundleKind::Harness),
+            #[cfg(feature = "harness")]
             "/api/harness/install" if post => Self::Install(BundleKind::Harness),
+            #[cfg(feature = "harness")]
             "/api/harness/remove" if post => Self::Remove(BundleKind::Harness),
+            #[cfg(feature = "harness")]
             "/api/harness/files" if get => Self::Files(BundleKind::Harness),
             _ => return None,
         })
@@ -186,7 +201,9 @@ impl Default for ModuleBundleManager {
 
 fn managerFor(control: &Arc<Control>, kind: BundleKind) -> &Arc<ModuleBundleManager> {
     match kind {
+        #[cfg(feature = "work")]
         BundleKind::Workbench => &control.workbench,
+        #[cfg(feature = "harness")]
         BundleKind::Harness => &control.harness,
     }
 }

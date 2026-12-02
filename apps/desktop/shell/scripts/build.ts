@@ -1,9 +1,11 @@
 import { $ } from "bun";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "@coda/file";
 import { resolve } from "node:path";
+import desktopConfig, { productEnv } from "./desktopConfig";
 import stage from "./stage";
 
 const projectDir = resolve(import.meta.dir, "../../../..");
+const profile = desktopConfig.app;
 const isMac = process.platform === "darwin";
 const isLinux = process.platform === "linux";
 if (process.env.CODA_DESKTOP_ACCOUNT_ORIGIN === undefined) throw new Error("构建桌面应用前请显式设置 CODA_DESKTOP_ACCOUNT_ORIGIN；无需账号服务时设为空字符串。");
@@ -68,8 +70,11 @@ if (isMac) {
 if (isLinux) {
   // ACT: Bun 1.3.14 在 Linux 的 --filter 会误读含大写字母的工作区目录，Linux 下统一用 --cwd 构建。
   // 只构建有 package.json 的目录：已删除插件被忽略的残留（如 node_modules）检出后仍在，否则 bun run 会向上落到根 build 脚本。
-  await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
-  for (const group of ["nodes", "tools", "ext", "teams"]) {
+  if (profile.copyWorkAssets) {
+    await $`${process.execPath} run build:musicAudio`.cwd(projectDir);
+  }
+  const groups = profile.copyWorkAssets ? ["nodes", "tools", "ext", "teams"] : ["tools"];
+  for (const group of groups) {
     const groupDir = resolve(projectDir, "packages", group);
     const outputDirectory = group === "teams" ? "agents" : group;
     if (group === "tools") {
@@ -95,13 +100,21 @@ if (isLinux) {
   await $`${process.execPath} run --filter './packages/tools/*' build:v2`
     .cwd(projectDir)
     .env({ ...process.env, NODE_ENV: "production" });
-  for (const script of [
-    "build:nodes",
-    "build:ext",
-    "build:teams",
-  ]) {
-    await $`${process.execPath} run ${script}`.cwd(projectDir);
+  if (profile.copyWorkAssets) {
+    for (const script of [
+      "build:nodes",
+      "build:ext",
+      "build:teams",
+    ]) {
+      await $`${process.execPath} run ${script}`.cwd(projectDir);
+    }
   }
 }
-await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir);
+const webEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  ...productEnv(profile),
+  CODA_WEB_WORKBENCH: process.env.CODA_WEB_WORKBENCH ?? profile.workbenchMode,
+  CODA_WEB_HARNESS: process.env.CODA_WEB_HARNESS ?? profile.harnessMode,
+};
+await $`${process.execPath} run --cwd apps/desktop/web build`.cwd(projectDir).env(webEnv);
 await stage(projectDir);

@@ -10,8 +10,11 @@
 //! - 扩展（6）：`/api/ext/{list,read,install,save,setEnabled,uninstall}`
 #![allow(non_snake_case, non_upper_case_globals)]
 mod export;
+#[cfg(feature = "work")]
 mod ext;
+#[cfg_attr(not(feature = "work"), allow(dead_code))]
 pub(crate) mod manifest;
+#[cfg(feature = "work")]
 mod nodes;
 mod tools;
 
@@ -61,17 +64,29 @@ pub(super) enum Op {
     ToolsUninstall,
     PluginsExport,
     DesktopPluginsInstall,
+    #[cfg(feature = "work")]
     NodesFiles,
+    #[cfg(feature = "work")]
     NodesGet,
+    #[cfg(feature = "work")]
     NodesInstall,
+    #[cfg(feature = "work")]
     NodesSave,
+    #[cfg(feature = "work")]
     NodesSetEnabled,
+    #[cfg(feature = "work")]
     NodesUninstall,
+    #[cfg(feature = "work")]
     ExtList,
+    #[cfg(feature = "work")]
     ExtRead,
+    #[cfg(feature = "work")]
     ExtInstall,
+    #[cfg(feature = "work")]
     ExtSave,
+    #[cfg(feature = "work")]
     ExtSetEnabled,
+    #[cfg(feature = "work")]
     ExtUninstall,
 }
 
@@ -93,24 +108,41 @@ impl Op {
             "/api/tools/uninstall" if del => Self::ToolsUninstall,
             "/api/plugins/export" if get => Self::PluginsExport,
             "/api/desktop/plugins/install" if post => Self::DesktopPluginsInstall,
+            #[cfg(feature = "work")]
             "/api/nodes/files" if get => Self::NodesFiles,
+            #[cfg(feature = "work")]
             "/api/nodes/get" if get => Self::NodesGet,
+            #[cfg(feature = "work")]
             "/api/nodes/install" if post => Self::NodesInstall,
+            #[cfg(feature = "work")]
             "/api/nodes/save" if put => Self::NodesSave,
+            #[cfg(feature = "work")]
             "/api/nodes/setenabled" if put => Self::NodesSetEnabled,
+            #[cfg(feature = "work")]
             "/api/nodes/uninstall" if del => Self::NodesUninstall,
+            #[cfg(feature = "work")]
             "/api/ext/list" if get => Self::ExtList,
+            #[cfg(feature = "work")]
             "/api/ext/read" if get => Self::ExtRead,
+            #[cfg(feature = "work")]
             "/api/ext/install" if post => Self::ExtInstall,
+            #[cfg(feature = "work")]
             "/api/ext/save" if put => Self::ExtSave,
+            #[cfg(feature = "work")]
             "/api/ext/setenabled" if put => Self::ExtSetEnabled,
+            #[cfg(feature = "work")]
             "/api/ext/uninstall" if del => Self::ExtUninstall,
             _ => return None,
         })
     }
 
     pub(super) fn noStore(self) -> bool {
-        matches!(self, Self::NodesGet | Self::ExtList | Self::PluginsExport)
+        match self {
+            Self::PluginsExport => true,
+            #[cfg(feature = "work")]
+            Self::NodesGet | Self::ExtList => true,
+            _ => false,
+        }
     }
 }
 
@@ -129,6 +161,8 @@ pub(super) async fn handle(
     body: Body,
 ) -> Result<Out, Fail> {
     let map = input(parts, body).await?;
+    #[cfg(not(feature = "work"))]
+    let _ = parts;
     match op {
         Op::ToolsGet => tools::handleGet(control, caller).await,
         Op::ToolsClient => tools::handleClient(control, &map).await,
@@ -140,17 +174,29 @@ pub(super) async fn handle(
         Op::ToolsUninstall => tools::handleUninstall(control, caller, &map).await,
         Op::PluginsExport => export::handleExport(control, caller, &map).await,
         Op::DesktopPluginsInstall => export::handleDesktopInstall(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::NodesFiles => nodes::handleFiles(control, parts, &map).await,
+        #[cfg(feature = "work")]
         Op::NodesGet => nodes::handleGet(control, caller).await,
+        #[cfg(feature = "work")]
         Op::NodesInstall => nodes::handleInstall(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::NodesSave => nodes::handleSave(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::NodesSetEnabled => nodes::handleSetEnabled(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::NodesUninstall => nodes::handleUninstall(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::ExtList => ext::handleList(control, caller).await,
+        #[cfg(feature = "work")]
         Op::ExtRead => ext::handleRead(control, parts, &map).await,
+        #[cfg(feature = "work")]
         Op::ExtInstall => ext::handleInstall(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::ExtSave => ext::handleSave(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::ExtSetEnabled => ext::handleSetEnabled(control, caller, &map).await,
+        #[cfg(feature = "work")]
         Op::ExtUninstall => ext::handleUninstall(control, caller, &map).await,
     }
 }

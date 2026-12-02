@@ -1,5 +1,7 @@
 //! 日常页面使用的只读接口，来源只取已认证的入口。
-use super::{DesktopHost, canonicalDirectory, model, optional, turnError};
+#[cfg(feature = "bot")]
+use crate::desktop::model;
+use crate::desktop::{DesktopHost, canonicalDirectory, optional, turnError};
 use crate::{
     approval::redactSecrets,
     dispatch::{RequestContext, RequestSource},
@@ -10,13 +12,12 @@ use axum::{
     http::{Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use coda_core::{
-    oidc::Tenant,
-    storage::{ScopedFiles, WriteMode},
-};
+use coda_core::storage::{ScopedFiles, WriteMode};
+use coda_core::oidc::Tenant;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use uuid::Uuid;
+#[cfg_attr(not(feature = "bot"), allow(dead_code))]
 mod bots;
 mod settings;
 pub(crate) use bots::{listBotSummaries, readBotSummary, storeId};
@@ -24,7 +25,9 @@ pub(super) use bots::summary;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Route {
+    #[cfg(feature = "bot")]
     State,
+    #[cfg(feature = "bot")]
     List,
     Settings,
     Models,
@@ -36,7 +39,9 @@ impl Route {
         }
         let path = path.strip_suffix('/').unwrap_or(path);
         [
+            #[cfg(feature = "bot")]
             ("/api/bot/state", Self::State),
+            #[cfg(feature = "bot")]
             ("/api/bot/list", Self::List),
             ("/api/settings/get", Self::Settings),
             ("/api/ai/models", Self::Models),
@@ -66,6 +71,7 @@ impl Route {
                 .await;
         }
         let data = match self {
+            #[cfg(feature = "bot")]
             Self::State => {
                 let dir = host.ensureBotHome()?;
                 let files = ScopedFiles::openUnleased(&dir).map_err(turnError)?;
@@ -74,6 +80,7 @@ impl Route {
                 })?;
                 json!({"directory":dir,"projectId":binding.projectId})
             }
+            #[cfg(feature = "bot")]
             Self::List => {
                 let host = host.clone();
                 let context = context.clone();

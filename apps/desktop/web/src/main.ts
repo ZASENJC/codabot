@@ -23,6 +23,7 @@ import { startDesktopUpdateAutoCheck } from "@/stores/desktopUpdate";
 import { registerLanguage } from "@/lib/i18n";
 import { registerElementPlusApp } from "@/lib/elementPlus";
 import { locale, translate } from "@coda/i18n/vue";
+import { appProductName } from "@/lib/appProduct";
 import { isWeb } from "@/lib/host";
 import { refreshHarnessState } from "@/lib/harnessState";
 import { refreshWorkbenchState } from "@/lib/workbenchState";
@@ -73,13 +74,13 @@ const desktopPage = isDesktop && window.top === window ? {
     this.leave = id;
     this.approved = null;
     try {
-      const { leaveHarness, leaveWork, onCoda, workspaceInBackground } = await import("@/lib/modeRoute");
+      const { canAutoUpdateLeave, leaveHarness, leaveWork } = await import("@/lib/modeRoute");
       const allowed = (await leaveWork()) && (await leaveHarness());
       if (this.leave !== id) return;
-      this.approved = allowed && onCoda.value && !workspaceInBackground.value;
+      this.approved = allowed && canAutoUpdateLeave.value;
       if (this.approved) {
-        stopLeaveWatch = watch([onCoda, workspaceInBackground], ([coda, background]) => {
-          if (!coda || background) {
+        stopLeaveWatch = watch(canAutoUpdateLeave, safeToLeave => {
+          if (!safeToLeave) {
             this.approved = false;
             stopLeaveWatch?.();
           }
@@ -150,7 +151,7 @@ async function disconnectRemote() {
 function formatStartupLogs(error: unknown) {
   const cause = error instanceof Error ? error.stack || `${error.name}: ${error.message}` : String(error);
   const recent = recentFeedbackLogs().map(item => `${new Date(item.at).toISOString()} [${item.level}] ${item.message}`);
-  return [`Coda Bot v${import.meta.env.appVersion} · ${navigator.userAgent}`, cause, ...recent].join("\n\n");
+  return [`${appProductName} v${import.meta.env.appVersion} · ${navigator.userAgent}`, cause, ...recent].join("\n\n");
 }
 
 function mountMobileStartupError(error: unknown) {
@@ -203,7 +204,7 @@ function mountMobileStartupError(error: unknown) {
 
 // ACT: 已安装客户端的自动更新不经过 NSIS；启动时阻止缺少所需 API 的旧 WebView2 进入业务页面。
 (requiresWebView2Update
-  ? Promise.reject(new Error("当前 Microsoft Edge WebView2 Runtime 版本过旧。请以管理员身份运行微软最新版安装器；若仍提示已安装，请修复 WebView2 或联系管理员检查更新服务。更新完成后，请完全退出 Coda Bot 再重新打开。"))
+  ? Promise.reject(new Error(`当前 Microsoft Edge WebView2 Runtime 版本过旧。请以管理员身份运行微软最新版安装器；若仍提示已安装，请修复 WebView2 或联系管理员检查更新服务。更新完成后，请完全退出 ${appProductName} 再重新打开。`))
   : requiresMobileWebViewUpdate
   ? Promise.reject(new Error("当前移动端浏览器内核缺少 Coda Bot 所需能力。请更新 Coda Bot 和系统浏览器内核；部分系统需要通过系统更新升级。更新完成后，请完全退出并重新打开 Coda Bot。"))
   : bootSettings()).then(async () => {

@@ -1,7 +1,7 @@
 <template>
   <div class="about">
     <div class="brand">
-      <h3 class="brandTitle">Coda Bot</h3>
+      <h3 class="brandTitle">{{ appProductName }}</h3>
       <div class="brandMeta">
         <span v-if="currentVersion" class="brandVersion">v{{ currentVersion }}</span>
         <span class="settingTag">{{ currentStageLabel }}</span>
@@ -68,6 +68,7 @@ import { translate } from "@coda/i18n/vue";
 import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import axios from "axios";
 import { isDesktop, isRemoteConnection } from "@/lib/platform";
+import { appProductName } from "@/lib/appProduct";
 import { getVersionStageLabel } from "@/lib/versionStage";
 import qqCommunityQr from "@/assets/qqCommunity.png";
 import {

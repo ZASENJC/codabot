@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import axios from "axios";
 import { createManifest, readManifest, writeManifest, blankCanvas, defaultCanvasName, type ProjectManifest, type ProjectOrigin, type SiteId } from "@/lib/projectManifest";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { appProduct } from "@/lib/appProduct";
 import { hostCapabilities } from "@/lib/host";
 import { isCloudRelay, isMobile, isRemoteConnection } from "@/lib/platform";
 import { selectedSite } from "@/lib/cloudClient";
@@ -132,9 +133,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
   function setEditing(value: boolean) { editing.value = value; }
 
-  // 本机最近项目登记到桌面服务端，线上 Web 接力时据此列出本机项目；接力页面改为读取这份列表。
+  // 本机最近项目登记到桌面服务端，线上 Web 接力时据此列出本机项目；接力页面改为读取这份列表（仅 bot / work 启用）。
   let registerTimer: ReturnType<typeof setTimeout> | undefined;
-  if (hostCapabilities.desktopAccount && !isMobile && !isRemoteConnection && !isCloudRelay) {
+  if ((appProduct === "bot" || appProduct === "work") && hostCapabilities.desktopAccount && !isMobile && !isRemoteConnection && !isCloudRelay) {
     watch(projectList, list => {
       clearTimeout(registerTimer);
       registerTimer = setTimeout(() => {

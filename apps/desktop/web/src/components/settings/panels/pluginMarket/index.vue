@@ -21,16 +21,16 @@
             <icon-upload v-if="!installing" :size="16" aria-hidden="true" />
             <span>安装插件</span>
           </actionButton>
-          <input ref="pluginFileInput" type="file" :accept="agentMarketEnabled ? '.umd.js,.tool.js,.agent.zip,.zip,.md,.tar,.tar.gz,.tgz' : '.umd.js,.tool.js,.zip,.md,.tar,.tar.gz,.tgz'" hidden @change="installFile" />
+          <input ref="pluginFileInput" type="file" :accept="acceptedPluginFiles" hidden @change="installFile" />
         </div>
       </div>
-      <div class="typeFilters" role="group" aria-label="插件类型">
+      <div class="typeFilters" role="group" aria-label="插件类型" :style="{ '--filterCount': visiblePluginTypeKeys.length + 1 }">
         <button class="filterButton" type="button" :aria-pressed="selectedType === 'all'" @click="selectedType = 'all'">
           <span class="filterLabel">全部</span>
           <span v-if="installedCounts.all !== undefined" class="settingTag filterCount">{{ installedCounts.all }}</span>
         </button>
         <button
-          v-for="(category, type) in pluginTypes"
+          v-for="type in visiblePluginTypeKeys"
           :key="type"
           class="filterButton"
           type="button"
@@ -38,7 +38,7 @@
           :title="type === 'agent' && !agentMarketEnabled ? '测试阶段，暂未开放' : undefined"
           :aria-pressed="selectedType === type"
           @click="selectedType = type">
-          <span class="filterLabel">{{ category.label }}</span>
+          <span class="filterLabel">{{ pluginTypes[type].label }}</span>
           <span v-if="installedCounts[type] !== undefined" class="settingTag filterCount">{{ installedCounts[type] }}</span>
         </button>
       </div>
@@ -293,6 +293,7 @@ import agentEditorDialog from "./agentEditorDialog.vue";
 import agentConnectDialog from "./agentConnectDialog.vue";
 import a2aSettingsDialog from "./a2aSettingsDialog.vue";
 import type { Plugin, PluginType } from "./types";
+import { appProduct, isStandaloneApp } from "@/lib/appProduct";
 import { workbenchInstalled } from "@/lib/workbenchState";
 import { installPluginFile } from "../../installPluginFile";
 
@@ -304,13 +305,24 @@ const associationsMounted = ref(false);
 watch(associationsVisible, open => { if (open) associationsMounted.value = true; });
 // ACT: Agent 插件仍在测试，暂时关闭入口。
 const agentMarketEnabled = false;
+const canUseWorkPlugins = appProduct === "bot" || appProduct === "work";
+const botOnlyToolPlugins = new Set(["qqOfficial", "qqOnebot", "mailbox", "fishPet"]);
+const acceptedPluginFiles = [
+  ...(canUseWorkPlugins ? [".umd.js"] : []),
+  ".tool.js",
+  ...(agentMarketEnabled ? [".agent.zip"] : []),
+  ".zip,.md,.tar,.tar.gz,.tgz",
+].join(",");
 const pluginTypes = {
-  node: { label: "节点", path: "nodes", icon: IconBox, tagType: "primary" },
-  ext: { label: "文件扩展", path: "ext", icon: IconFileText, tagType: "info" },
+  node: { label: "节点", path: canUseWorkPlugins ? "nodes" : null, icon: IconBox, tagType: "primary" },
+  ext: { label: "文件扩展", path: canUseWorkPlugins ? "ext" : null, icon: IconFileText, tagType: "info" },
   skill: { label: "技能", path: "skills", icon: IconBook, tagType: "success" },
   tool: { label: "工具", path: "tools", icon: IconTool, tagType: "warning" },
   agent: { label: "Agent", path: agentMarketEnabled ? "agents" : null, icon: IconSparkles2, tagType: "danger" },
 } as const;
+const visiblePluginTypeKeys = (Object.keys(pluginTypes) as PluginType[]).filter(
+  (type) => canUseWorkPlugins || (type !== "node" && type !== "ext"),
+);
 // ACT: 在线插件市场已关闭，列表展示本机已安装插件与内置可选插件；恢复市场需重新接入 tf 列表与安装接口。
 const selectedType = ref<PluginType | "all">("all");
 const installedPlugins = ref<Plugin[]>([]);
@@ -367,7 +379,7 @@ const installedCounts = computed(() => {
   const counts: Partial<Record<PluginType | "all", number>> = {};
   if (loading.value) return counts;
   if (!Object.keys(loadErrors.value).length) counts.all = installedPlugins.value.length;
-  for (const type of Object.keys(pluginTypes) as PluginType[]) {
+  for (const type of visiblePluginTypeKeys) {
     if (!loadErrors.value[type]) counts[type] = installedPlugins.value.filter((plugin) => plugin.type === type).length;
   }
   return counts;
@@ -448,7 +460,7 @@ watch(
     canManageAgents.value = false;
     installedPlugins.value = [];
     const results = await Promise.all(
-      (Object.keys(pluginTypes) as PluginType[]).map(async (type) => {
+      visiblePluginTypeKeys.map(async (type) => {
         const category = pluginTypes[type];
         if (!category.path) return [];
         try {
@@ -462,7 +474,10 @@ watch(
           if (controller.signal.aborted) return [];
           if (type === "tool") canManageTools.value = data.data.canManage === true;
           if (type === "agent") canManageAgents.value = data.data.canManage === true;
-          return items.map((item) => ({
+          const filteredItems = isStandaloneApp && type === "tool"
+            ? items.filter((item) => !botOnlyToolPlugins.has(item.name))
+            : items;
+          return filteredItems.map((item) => ({
             ...item,
             type,
             key: `${type}:${item.name}`,
@@ -528,7 +543,10 @@ async function installFile(event: Event) {
       : /\.(zip|md|tar|tar\.gz|tgz)$/i.test(file.name)
       ? "skill"
       : undefined;
-    if (!type) throw new Error("请选择文件扩展 ext-*.umd.js、Agent .agent.zip、节点 .umd.js、工具 .tool.js 或技能 .zip、.md、.tar、.tar.gz、.tgz 文件");
+    if (!type) throw new Error(canUseWorkPlugins
+      ? "请选择文件扩展 ext-*.umd.js、Agent .agent.zip、节点 .umd.js、工具 .tool.js 或技能 .zip、.md、.tar、.tar.gz、.tgz 文件"
+      : "请选择工具 .tool.js 或技能 .zip、.md、.tar、.tar.gz、.tgz 文件");
+    if (!canUseWorkPlugins && (type === "node" || type === "ext")) throw new Error(`当前应用不支持安装${pluginTypes[type].label}插件`);
     if (type === "agent" && !agentMarketEnabled) throw new Error("Agent 功能处于测试阶段，暂未开放安装");
     await installPluginFile(type, file);
     toast.success(`${pluginTypes[type].label}已安装`);
@@ -659,7 +677,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
     .typeFilters {
       display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+      grid-template-columns: repeat(var(--filterCount, 6), minmax(0, 1fr));
       gap: var(--uiSpace2);
       padding: var(--uiSpace2);
       border-radius: var(--uiRadiusFull);

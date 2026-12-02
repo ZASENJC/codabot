@@ -6,7 +6,8 @@
 import { readFileSync } from "@coda/file";
 import { resolve } from "node:path";
 import { readKernelInfo } from "./cliRelease";
-import { currentRepo, gh, git, listReleases, targetNames, targets, type ReleaseInfo, type TargetName } from "./releaseShared";
+import { desktopProductProfiles, type DesktopAppProduct } from "./desktopConfig";
+import { currentRepo, gh, git, listReleases, targetNamesForProduct, targetsForProduct, type ReleaseInfo, type TargetName } from "./releaseShared";
 
 const zhMarker = "<!-- lang:zh -->";
 export const pendingMarker = "<!-- notes:pending -->";
@@ -19,9 +20,11 @@ const stripEmoji = (text: string) => text.replace(/[\p{Extended_Pictographic}\u{
 type Sections = { features: string[]; fixes: string[] };
 
 // 上一版：所选平台中最早的上一次发布，单平台发布也不漏掉该平台没发过的改动。
-function previousRef(releases: ReleaseInfo[], tag: string, selected: TargetName[], commit: string) {
+function previousRef(releases: ReleaseInfo[], tag: string, selected: TargetName[], commit: string, product: DesktopAppProduct) {
+  const productTargets = targetsForProduct(product);
+  const tagMatches = (releaseTag: string) => product === "bot" ? /^v\d/.test(releaseTag) : releaseTag.startsWith(`${product}-v`);
   const previous = selected
-    .map(name => releases.find(r => !r.draft && r.tag !== tag && r.assets.some(targets[name].isInstaller)))
+    .map(name => releases.find(r => !r.draft && r.tag !== tag && tagMatches(r.tag) && r.assets.some(productTargets[name].isInstaller)))
     .filter((r): r is ReleaseInfo => Boolean(r))
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
   if (previous) {
@@ -74,12 +77,12 @@ function deepseekKey() {
 const isList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
 
 // 一次请求同时拿到英文与中文，按 JSON 返回，由本脚本排版，模型不决定格式。
-async function translate(sections: Sections): Promise<{ en: Sections; zh: Sections } | string> {
+async function translate(sections: Sections, productName = "Coda Bot"): Promise<{ en: Sections; zh: Sections } | string> {
   const key = deepseekKey();
   if (!key) return "未配置 DEEPSEEK_API_KEY";
   const prompt = [
-    "You write release notes for Coda Bot, a desktop AI assistant. Below are this release's changes, taken from commit subjects (mostly Chinese).",
-    "Rewrite them as short, user-facing items. Merge duplicates, drop purely internal ones, keep product names (Coda, Work, SSO, MCP) as they are, never use emoji.",
+    `You write release notes for ${productName}, a desktop AI application. Below are this release's changes, taken from commit subjects (mostly Chinese).`,
+    "Rewrite them as short, user-facing items. Merge duplicates, drop purely internal ones, keep product names (Coda, Work, Harness, Science, SSO, MCP) as they are, never use emoji.",
     'Reply with JSON only: {"en":{"features":[...],"fixes":[...]},"zh":{"features":[...],"fixes":[...]}} where "zh" is Simplified Chinese with the same items.',
     "",
     JSON.stringify(sections),
@@ -118,9 +121,12 @@ async function translate(sections: Sections): Promise<{ en: Sections; zh: Sectio
 export type ReleaseNotes = { body: string; bodyWithoutNotice: string; complete: boolean; reason?: string };
 
 // 生成说明，不抛出 DeepSeek 的错误：说明写不成也不阻塞发布。
-export async function writeNotes(options: { repo: string; version: string; commit: string; selected: TargetName[]; buildMarker: string; manualReinstallNotice?: boolean }): Promise<ReleaseNotes> {
-  const tag = `v${options.version}`;
-  const from = previousRef(listReleases(options.repo), tag, options.selected, options.commit);
+export async function writeNotes(options: {
+  repo: string; version: string; commit: string; selected: TargetName[]; buildMarker: string; manualReinstallNotice?: boolean; product?: DesktopAppProduct; tag?: string;
+}): Promise<ReleaseNotes> {
+  const product = options.product ?? "bot";
+  const tag = options.tag ?? (product === "bot" ? `v${options.version}` : `${product}-v${options.version}`);
+  const from = previousRef(listReleases(options.repo), tag, options.selected, options.commit, product);
   const sections = collectSections(from ? `${from}..${options.commit}` : options.commit);
   const kernel = readKernelInfo();
   const kernelEn = `Embedded kernel: \`codacli\` ${kernel.version} (\`${kernel.shortCommit}\`)`;
@@ -138,7 +144,7 @@ export async function writeNotes(options: { repo: string; version: string; commi
       complete: true,
     };
   }
-  const result = await translate(sections);
+  const result = await translate(sections, desktopProductProfiles[product].name);
   if (typeof result === "string") {
     console.warn(`::warning::DeepSeek 未写出发布说明：${result}`);
     return {
@@ -179,11 +185,14 @@ async function retry(tags: string[]) {
   const todo = releases.filter(r => r.body.includes(pendingMarker) && (!tags.length || tags.includes(r.tag)));
   console.log(`待补写：${todo.map(r => r.tag).join(" ") || "无"}`);
   for (const release of todo) {
-    const version = release.tag.slice(1);
-    const selected = targetNames.filter(name => release.assets.some(targets[name].isInstaller));
+    const productMatch = /^(work|harness|science)-v(.+)$/.exec(release.tag);
+    const product: DesktopAppProduct = (productMatch?.[1] as DesktopAppProduct | undefined) ?? "bot";
+    const version = productMatch ? productMatch[2]! : release.tag.slice(1);
+    const productTargets = targetsForProduct(product);
+    const selected = targetNamesForProduct(product).filter(name => release.assets.some(productTargets[name].isInstaller));
     const buildMarker = /<!-- build:\w+ -->/.exec(release.body)?.[0] ?? "";
     const manualReinstallNotice = release.body.includes(manualReinstallMarker);
-    const notes = await writeNotes({ repo, version, commit: git("rev-list", "-n", "1", release.tag), selected, buildMarker, manualReinstallNotice });
+    const notes = await writeNotes({ repo, version, commit: git("rev-list", "-n", "1", release.tag), selected, buildMarker, manualReinstallNotice, product, tag: release.tag });
     if (!notes.complete) {
       console.warn(`::warning::${release.tag}：${notes.reason}；下次再试`);
       return;

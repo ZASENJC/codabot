@@ -949,6 +949,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-harness"
+version = "0.1.0"
+dependencies = [
+ "coda-core",
+ "dunce",
+]
+
+[[package]]
 name = "coda-host"
 version = "0.1.0"
 dependencies = [
@@ -1052,9 +1060,11 @@ dependencies = [
  "chrono",
  "coda-contracts",
  "coda-core",
+ "coda-harness",
  "coda-host",
  "coda-kernel",
  "coda-plugin-host",
+ "coda-work",
  "crc32fast",
  "dunce",
  "encoding_rs",
@@ -1133,6 +1143,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "coda-work"
+version = "0.1.0"
+dependencies = [
+ "coda-core",
+ "dunce",
+ "serde_json",
  "uuid",
 ]
 

@@ -231,7 +231,7 @@ pub fn event(app: &AppHandle, event: Event) -> tauri::Result<()> {
                 let handle = app.clone();
                 let opener = app.clone();
                 let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                    .title("Coda Bot")
+                    .title(crate::native::currentAppName())
                     .incognito(cfg!(debug_assertions))
                     .on_page_load(|window, payload| {
                         if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {

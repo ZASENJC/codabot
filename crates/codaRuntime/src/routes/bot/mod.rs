@@ -6,19 +6,27 @@
 //! - `DELETE /api/bot/{folder/remove,remove,timer/remove}`
 #![allow(non_snake_case, non_upper_case_globals)]
 
+#[cfg_attr(not(feature = "bot"), allow(dead_code))]
 pub(crate) mod avatar;
+#[cfg_attr(not(feature = "bot"), allow(dead_code))]
 pub(crate) mod crud;
+#[cfg(feature = "bot")]
 mod intro;
+#[cfg_attr(not(feature = "bot"), allow(dead_code))]
 pub mod registry;
 pub mod scheduler;
 
 pub use registry::{BotRegistry, BotRegistryStore};
 pub use scheduler::BotScheduler;
 
+#[cfg(feature = "bot")]
 use super::{Caller, Control, Fail, Out, guard};
+#[cfg(feature = "bot")]
 use axum::http::Method;
+#[cfg(feature = "bot")]
 use serde_json::{Map, Value};
 
+#[cfg(feature = "bot")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Op {
     AvatarSave,
@@ -37,6 +45,7 @@ pub(super) enum Op {
     WorkspaceSave,
 }
 
+#[cfg(feature = "bot")]
 impl Op {
     /// `path` 已去掉末尾斜杠并转小写。
     pub(super) fn lookup(method: &Method, path: &str) -> Option<Self> {
@@ -66,6 +75,7 @@ impl Op {
     }
 }
 
+#[cfg(feature = "bot")]
 pub(super) async fn handle(
     op: Op,
     control: &Control,

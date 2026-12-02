@@ -311,6 +311,7 @@ pub(crate) async fn verifyV2Bundle(
 }
 
 /// 在独立子进程中校验任意前端 UMD 脚本（节点、文件扩展等）的 JS 语法，宿主进程内不直接调 oxc。
+#[cfg_attr(not(feature = "work"), allow(dead_code))]
 pub(crate) async fn verifyJsSyntax(
     source: &str,
     label: &str,

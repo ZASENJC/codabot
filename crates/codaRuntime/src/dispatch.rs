@@ -75,6 +75,7 @@ impl Route {
         if method != Method::POST {
             return None;
         }
+        #[cfg(feature = "bot")]
         if path.eq_ignore_ascii_case("/api/bot") {
             return Some(Self::Persistent(Entry::Bot));
         }

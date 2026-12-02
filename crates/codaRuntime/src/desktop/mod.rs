@@ -359,6 +359,7 @@ impl DesktopHost {
     pub(crate) fn isSessionActive(&self, home: &Path, file: &str) -> bool {
         self.active(home, file).is_some()
     }
+    #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     pub(crate) fn hasActiveBotThreads(&self, home: &Path, file: &str) -> bool {
         if self.groupBus.isMemberInGroupRun(home, file) {
             return true;

@@ -32,6 +32,43 @@ const defaultAccountOrigin: &str = "https://auth.codabot.app";
 const defaultGatewayOrigin: &str = "https://gateway.codabot.app";
 const defaultWorkbenchOrigin: &str = "https://web.codabot.app";
 
+pub(crate) fn currentAppProduct() -> &'static str {
+    match option_env!("CODA_APP_PRODUCT")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some("work") => "work",
+        Some("harness") => "harness",
+        Some("science") => "science",
+        Some("bot") => "bot",
+        _ if cfg!(feature = "product-work") && !cfg!(feature = "product-bot") => "work",
+        _ if cfg!(feature = "product-harness") && !cfg!(feature = "product-bot") => "harness",
+        _ if cfg!(feature = "product-science") && !cfg!(feature = "product-bot") => "science",
+        _ => "bot",
+    }
+}
+
+pub(crate) fn currentAppIdentifier() -> String {
+    if let Some(id) = option_env!("CODA_APP_IDENTIFIER")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return id.to_owned();
+    }
+    coda_core::update::AppTarget::forProduct(currentAppProduct())
+        .map(|app| app.identifier().to_owned())
+        .unwrap_or_else(|_| "local.coda.desktop".to_owned())
+}
+
+pub(crate) fn currentAppName() -> &'static str {
+    match currentAppProduct() {
+        "work" => "Coda for Work",
+        "harness" => "Coda Harness",
+        "science" => "Coda for Science",
+        _ => "Coda Bot",
+    }
+}
+
 fn resolveServiceOrigin(envName: &str, baked: Option<&str>, fallback: &str) -> Option<String> {
     if let Ok(runtimeVal) = std::env::var(envName) {
         let trimmed = runtimeVal.trim();
@@ -260,7 +297,7 @@ fn loadLocalUpdateInfo(app: &AppHandle, layout: &Layout, appVersion: &str) -> Lo
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| appVersion.to_owned());
         return LocalUpdateInfo {
-            identifier: "local.coda.desktop.dev".to_owned(),
+            identifier: format!("{}.dev", currentAppIdentifier()),
             version,
             channel: "dev".to_owned(),
             hash: "dev".to_owned(),
@@ -287,7 +324,8 @@ fn loadLocalUpdateInfo(app: &AppHandle, layout: &Layout, appVersion: &str) -> Lo
             .unwrap_or(fallback)
             .to_owned()
     };
-    let identifier = readStr("identifier", "local.coda.desktop");
+    let defaultIdentifier = currentAppIdentifier();
+    let identifier = readStr("identifier", &defaultIdentifier);
     let version = readStr("version", appVersion);
     let channel = readStr("channel", "stable");
     let hash = readStr("hash", "");
@@ -485,8 +523,24 @@ impl Native {
         layout: &Layout,
         gateway: &mut GatewayHost,
     ) -> io::Result<Self> {
+        let appProduct = currentAppProduct();
+        let appName = currentAppName();
+        let _ = coda_core::lease::setAppName(appName);
+        let standaloneApp = appProduct != "bot";
         let (roots, _, isolatedVaultProfile) = layout.resolve_data_roots()?;
+        let isolatedVaultProfile = isolatedVaultProfile || standaloneApp;
         std::fs::create_dir_all(&roots.data)?;
+        let vaultProfile = if cfg!(debug_assertions) {
+            if standaloneApp {
+                format!("{}.dev:{}", currentAppIdentifier(), roots.data.display())
+            } else {
+                format!("coda.dev:{}", roots.data.display())
+            }
+        } else if standaloneApp {
+            currentAppIdentifier()
+        } else {
+            "coda".into()
+        };
         let ssoOrigin = resolveServiceOrigin(
             "CODA_DESKTOP_ACCOUNT_ORIGIN",
             option_env!("CODA_DESKTOP_ACCOUNT_ORIGIN"),
@@ -599,11 +653,7 @@ impl Native {
                 providers: Some(providers.clone()),
                 model: model.clone(),
                 overlay: Some(Arc::new(crate::overlay::TauriOverlay::new(app.clone()))),
-                profile: if cfg!(debug_assertions) {
-                    format!("coda.dev:{}", roots.data.display())
-                } else {
-                    "coda".into()
-                },
+                profile: vaultProfile.clone(),
             })
             .withFfmpeg(ffmpegBridge)
             .withAsr(asrBridge);
@@ -623,34 +673,41 @@ impl Native {
             Some(rt)
         };
         let updateInfo = loadLocalUpdateInfo(app, layout, &appVersion);
-        // N5-B 前置：随包内置节点、扩展、技能与团队由 Rust 宿主启动时同步，桌面不再依赖 Bun 初始化。
+        // N5-B 前置：随包内置节点、扩展、技能与团队由 Rust 宿主启动时同步，独立 App 按产品档跳过无关目录。
         let pluginRevision = (!updateInfo.hash.is_empty()).then_some(updateInfo.hash.as_str());
-        let bundledNodesDir = assets.join("nodes");
-        let bundledExtDir = assets.join("ext");
-        let bundledSkillsDir = if cfg!(debug_assertions) {
-            layout.install.join("packages/skills")
-        } else {
-            assets.join("skills")
-        };
-        let bundledAgentsDir = assets.join("agents");
-        coda_runtime::plugins::syncBundledNodes(
-            &roots.data.join("nodes"),
-            Some(&bundledNodesDir),
-            pluginRevision,
-        );
-        coda_runtime::plugins::syncBundledExt(
-            &roots.data.join("ext"),
-            Some(&bundledExtDir),
-            pluginRevision,
-        );
-        coda_runtime::plugins::syncBundledDirectories(
-            &roots.data.join("skills"),
-            Some(&bundledSkillsDir),
-        );
-        coda_runtime::plugins::syncBundledDirectories(
-            &roots.data.join("agents"),
-            Some(&bundledAgentsDir),
-        );
+        let syncWorkAssets = cfg!(feature = "product-bot") || cfg!(feature = "product-work");
+        let syncSkills =
+            cfg!(feature = "product-bot") || cfg!(feature = "product-work") || cfg!(feature = "product-harness");
+        if syncWorkAssets {
+            let bundledNodesDir = assets.join("nodes");
+            let bundledExtDir = assets.join("ext");
+            let bundledAgentsDir = assets.join("agents");
+            coda_runtime::plugins::syncBundledNodes(
+                &roots.data.join("nodes"),
+                Some(&bundledNodesDir),
+                pluginRevision,
+            );
+            coda_runtime::plugins::syncBundledExt(
+                &roots.data.join("ext"),
+                Some(&bundledExtDir),
+                pluginRevision,
+            );
+            coda_runtime::plugins::syncBundledDirectories(
+                &roots.data.join("agents"),
+                Some(&bundledAgentsDir),
+            );
+        }
+        if syncSkills {
+            let bundledSkillsDir = if cfg!(debug_assertions) {
+                layout.install.join("packages/skills")
+            } else {
+                assets.join("skills")
+            };
+            coda_runtime::plugins::syncBundledDirectories(
+                &roots.data.join("skills"),
+                Some(&bundledSkillsDir),
+            );
+        }
         let workbenchSource =
             resolveModuleSource(option_env!("CODA_WEB_WORKBENCH"), "CODA_WEB_WORKBENCH");
         let harnessSource =
@@ -754,8 +811,8 @@ impl Native {
             None => routes.clone(),
         };
         // N4-E1：桌面缺省启用 10 条模型/媒体/用量原生路由与插件 MediaTasks 15 个持久化任务动作（唯一 `.coda/tasks.json` 写者）。
-        // N4-G2：桌面端缺省由 Rust 原生接管 Bot 本体管理路由、单一注册表写者与例行任务调度器。
-        let nativeBot = true;
+        // N4-G2：Coda Bot 档由 Rust 原生接管 Bot 本体管理路由与例行任务调度器；独立 App 不启用。
+        let nativeBot = cfg!(feature = "product-bot");
         let mediaEngine =
             coda_runtime::media::MediaTaskEngine::new(account.clone(), providers.clone());
         let mediaService = coda_runtime::media::NativeMediaTasks::new(
@@ -799,11 +856,7 @@ impl Native {
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
             bundleTools: Some(assets.join("toolsV2")),
             protectedRoots: protected,
-            vaultProfile: if cfg!(debug_assertions) {
-                format!("coda.dev:{}", roots.data.display())
-            } else {
-                "coda".into()
-            },
+            vaultProfile: vaultProfile.clone(),
         });
         if let Some(ref control) = pageControl {
             controlCore.setMcpControl(control.clone());
@@ -817,14 +870,9 @@ impl Native {
             runtime: plugins.clone(),
             productToolsDir: None,
             v2BuiltinDir: Some(assets.join("toolsV2")),
-            nodesDir: Some(assets.join("nodes")),
-            extDir: Some(assets.join("ext")),
+            nodesDir: syncWorkAssets.then(|| assets.join("nodes")),
+            extDir: syncWorkAssets.then(|| assets.join("ext")),
         });
-        let vaultProfile = if cfg!(debug_assertions) {
-            format!("coda.dev:{}", roots.data.display())
-        } else {
-            "coda".into()
-        };
         let control = ControlRoutes::new(controlCore, routes.clone(), inner);
         desktopHost.setOperationRouter(control.clone());
         if let Some(ref link) = mobileLink {
@@ -852,22 +900,26 @@ impl Native {
                 link.startRuntime().await;
             });
         }
-        let backgroundPlugins = plugins.as_ref().map(|pluginRuntime| {
-            let devForBg = device.clone();
-            let bg = BackgroundPlugins::start(
-                tauri::async_runtime::handle().inner(),
-                roots.data.clone(),
-                vaultProfile,
-                pluginRuntime.clone(),
-                desktopHost.clone(),
-                routes.clone(),
-                settings.clone(),
-                account.clone(),
-                Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
-            );
-            control.control().setBackgroundPlugins(bg.clone());
-            bg
-        });
+        let backgroundPlugins = nativeBot
+            .then(|| {
+                plugins.as_ref().map(|pluginRuntime| {
+                    let devForBg = device.clone();
+                    let bg = BackgroundPlugins::start(
+                        tauri::async_runtime::handle().inner(),
+                        roots.data.clone(),
+                        vaultProfile,
+                        pluginRuntime.clone(),
+                        desktopHost.clone(),
+                        routes.clone(),
+                        settings.clone(),
+                        account.clone(),
+                        Arc::new(move || *devForBg.read() == ExecutionDevice::Local),
+                    );
+                    control.control().setBackgroundPlugins(bg.clone());
+                    bg
+                })
+            })
+            .flatten();
         let botScheduler = nativeBot.then(|| {
             let devForSched = device.clone();
             Arc::new(BotScheduler::startWithBackground(

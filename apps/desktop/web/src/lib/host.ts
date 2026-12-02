@@ -1,4 +1,5 @@
 import { isCloudRelay, isDesktop, isMobile, isRemoteConnection } from "./platform";
+import { isStandaloneApp } from "./appProduct";
 
 // 宿主决定工程存放位置与可用功能。web 为线上 Web 端：SSO 登录、工程存浏览器选择的本地目录，由构建时的 VITE_CODA_HOST 决定，
 // 运行时不能切换；其余宿主沿用启动参数判断。页面只读这里的开关，服务端仍逐接口校验权限。
@@ -16,7 +17,7 @@ export const hostCapabilities = {
   // 本机账号（系统浏览器 OIDC 登录）与离线自定义供应商；web 使用页面 SSO 会话。
   desktopAccount: localAccount,
   remoteConnection: isRemoteConnection,
-  modules: ownDevice,
+  modules: ownDevice && !isStandaloneApp,
   revealFile: ownDevice,
   pluginManage: toolHost,
   pluginInstall: toolHost && !isRemoteConnection && !isCloudRelay,

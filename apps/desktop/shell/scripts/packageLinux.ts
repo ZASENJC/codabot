@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, r
 import { file, write } from "@coda/file/bun";
 import { dirname, join, resolve } from "node:path";
 import desktopConfig from "./desktopConfig";
-import { linuxInstallers, parseVersion, targets, tauriStage } from "./releaseShared";
+import { linuxInstallers, parseVersion, targetsForProduct, tauriStage } from "./releaseShared";
 
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("Linux 桌面打包需要 Linux x64 环境。");
@@ -12,8 +12,13 @@ if (process.platform !== "linux" || process.arch !== "x64") {
 const projectDir = realpathSync(resolve(import.meta.dirname, "../../../.."));
 process.chdir(projectDir);
 
+const profile = desktopConfig.app;
+const isBot = profile.product === "bot";
+const pkgSlug = isBot ? "coda-bot" : profile.slug;
+const optDirName = isBot ? "codaBot" : profile.topDirOther;
+const flatpakAppId = isBot ? "app.codabot.Coda" : `app.codabot.${profile.topDirOther}`;
 const artifactDir = join(tauriStage(), "artifacts");
-const version = parseVersion(desktopConfig.app.version);
+const version = parseVersion(profile.version);
 const packageArch = "x86_64";
 const workRoot = resolve("build/desktop/linuxPackages");
 for (const command of ["dpkg-deb", "rpmbuild", "flatpak", "ldconfig"]) {
@@ -21,12 +26,12 @@ for (const command of ["dpkg-deb", "rpmbuild", "flatpak", "ldconfig"]) {
 }
 mkdirSync(workRoot, { recursive: true });
 const stagingDir = mkdtempSync(join(workRoot, "pkg-"));
-const outputFiles = linuxInstallers(version, process.arch);
+const outputFiles = linuxInstallers(version, process.arch, profile.product);
 
 try {
-  const manifestName = targets.linuxX64.manifest!;
+  const manifestName = targetsForProduct(profile.product).linuxX64.manifest!;
   const manifest = await file(join(artifactDir, manifestName)).json();
-  if (manifest.version !== desktopConfig.app.version) {
+  if (manifest.version !== profile.version) {
     throw new Error("构建产物版本不一致，请重新构建。");
   }
 
@@ -41,7 +46,7 @@ try {
   const sourceAppDir = entries.length === 1 ? join(extractDir, entries[0]!.name) : extractDir;
 
   const nativeRoot = join(stagingDir, "native");
-  const optDir = join(nativeRoot, "opt/codaBot");
+  const optDir = join(nativeRoot, "opt", optDirName);
   const binDir = join(nativeRoot, "usr/bin");
   const applicationsDir = join(nativeRoot, "usr/share/applications");
   const pixmapsDir = join(nativeRoot, "usr/share/pixmaps");
@@ -54,39 +59,39 @@ try {
   mkdirSync(pixmapsDir, { recursive: true });
 
   cpSync(sourceAppDir, optDir, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
-  copyFileSync(resolve("apps/desktop/shell/assets/iconWhiteSquare.png"), join(pixmapsDir, "coda-bot.png"));
+  copyFileSync(resolve("apps/desktop/shell/assets/iconWhiteSquare.png"), join(pixmapsDir, `${pkgSlug}.png`));
 
   const launcherScript = (format: "deb" | "rpm") => [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
     `export CODA_LINUX_PACKAGE_FORMAT=${format}`,
-    "exec /opt/codaBot/bin/launcher \"$@\"",
+    `exec /opt/${optDirName}/bin/launcher "$@"`,
     "",
   ].join("\n");
-  const usrBinLauncher = join(binDir, "coda-bot");
+  const usrBinLauncher = join(binDir, pkgSlug);
   writeAtomicSync(usrBinLauncher, launcherScript("deb"), { mode: 0o755 });
   chmodSync(usrBinLauncher, 0o755);
 
   const desktopEntry = [
     "[Desktop Entry]",
-    "Name=Coda Bot",
-    "Comment=Coda Bot AI 创作助手",
-    "Exec=/usr/bin/coda-bot %u",
-    "Icon=coda-bot",
+    `Name=${profile.name}`,
+    `Comment=${profile.name} AI 创作助手`,
+    `Exec=/usr/bin/${pkgSlug} %u`,
+    `Icon=${pkgSlug}`,
     "Terminal=false",
     "Type=Application",
     "Categories=Utility;Development;",
-    "MimeType=x-scheme-handler/coda;",
-    "StartupWMClass=coda",
+    ...(isBot ? ["MimeType=x-scheme-handler/coda;"] : []),
+    `StartupWMClass=${profile.slug}`,
     "",
   ].join("\n");
-  writeAtomicSync(join(applicationsDir, "coda-bot.desktop"), desktopEntry, { mode: 0o644 });
+  writeAtomicSync(join(applicationsDir, `${pkgSlug}.desktop`), desktopEntry, { mode: 0o644 });
 
   cpSync(nativeRoot, debRoot, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
   mkdirSync(debianDir, { recursive: true });
   const debArch = "amd64";
   const controlContent = [
-    "Package: coda-bot",
+    `Package: ${pkgSlug}`,
     `Version: ${version}`,
     "Section: utils",
     "Priority: optional",
@@ -95,7 +100,7 @@ try {
     `Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1, librsvg2-2, xdg-utils`,
     "Recommends: ffmpeg, zenity",
     "Maintainer: Coda Bot <support@codabot.app>",
-    "Description: Coda Bot AI 创作助手桌面客户端",
+    `Description: ${profile.name} 桌面客户端`,
     "",
   ].join("\n");
   writeAtomicSync(join(debianDir, "control"), controlContent, { mode: 0o644 });
@@ -133,28 +138,28 @@ async function packageRpm(nativeRoot: string, outputFile: string) {
     mkdirSync(join(rpmDir, directory), { recursive: true });
   }
   const rpmVersion = version.replace("-dev.", "~0.dev.").replace("-", "~");
-  const specPath = join(rpmDir, "SPECS/codaBot.spec");
+  const specPath = join(rpmDir, `SPECS/${optDirName}.spec`);
   writeAtomicSync(specPath, [
     "%global debug_package %{nil}",
     "%global __os_install_post %{nil}",
     "%global _build_id_links none",
-    "Name: coda-bot",
+    `Name: ${pkgSlug}`,
     `Version: ${rpmVersion}`,
     "Release: 1",
-    "Summary: Coda Bot AI 创作助手桌面客户端",
+    `Summary: ${profile.name} 桌面客户端`,
     "License: MIT",
     "URL: https://codabot.app",
     `BuildArch: ${packageArch}`,
-    // ACT: /opt/codaBot 为自包含应用目录，关闭自动依赖与提供扫描，避免将内置扩展或私有库误推导为系统依赖（如裸 libc.so()(64bit)）。
+    // ACT: /opt/<appDir> 为自包含应用目录，关闭自动依赖与提供扫描，避免将内置扩展或私有库误推导为系统依赖（如裸 libc.so()(64bit)）。
     "AutoReqProv: no",
-    "Source0: codaBot.tar",
+    `Source0: ${optDirName}.tar`,
     "Requires: /bin/bash, xdg-utils",
     "Requires: libgtk-3.so.0()(64bit), libwebkit2gtk-4.1.so.0()(64bit)",
     "Requires: libayatana-appindicator3.so.1()(64bit), librsvg-2.so.2()(64bit)",
     "Recommends: ffmpeg, zenity",
     "",
     "%description",
-    "Coda Bot AI 创作助手桌面客户端",
+    `${profile.name} 桌面客户端`,
     "",
     "%prep",
     "%build",
@@ -164,10 +169,10 @@ async function packageRpm(nativeRoot: string, outputFile: string) {
     "",
     "%files",
     "%defattr(-,root,root,-)",
-    "/opt/codaBot",
-    "/usr/bin/coda-bot",
-    "/usr/share/applications/coda-bot.desktop",
-    "/usr/share/pixmaps/coda-bot.png",
+    `/opt/${optDirName}`,
+    `/usr/bin/${pkgSlug}`,
+    `/usr/share/applications/${pkgSlug}.desktop`,
+    `/usr/share/pixmaps/${pkgSlug}.png`,
     "",
     "%post",
     "if command -v update-desktop-database >/dev/null 2>&1; then",
@@ -180,24 +185,24 @@ async function packageRpm(nativeRoot: string, outputFile: string) {
     "fi",
     "",
   ].join("\n"));
-  await $`tar -cf ${join(rpmDir, "SOURCES/codaBot.tar")} -C ${nativeRoot} .`;
+  await $`tar -cf ${join(rpmDir, `SOURCES/${optDirName}.tar`)} -C ${nativeRoot} .`;
   await $`rpmbuild -bb --target ${packageArch} --define ${`_topdir ${rpmDir}`} ${specPath}`;
-  copyFileSync(join(rpmDir, "RPMS", packageArch, `coda-bot-${rpmVersion}-1.${packageArch}.rpm`), outputFile);
+  copyFileSync(join(rpmDir, "RPMS", packageArch, `${pkgSlug}-${rpmVersion}-1.${packageArch}.rpm`), outputFile);
 }
 
 async function packageFlatpak(sourceAppDir: string, desktopEntry: string, outputFile: string) {
-  const appId = "app.codabot.Coda";
+  const appId = flatpakAppId;
   const runtimeVersion = "49";
   const flatpakDir = join(stagingDir, "flatpak");
   const filesDir = join(flatpakDir, "files");
   const libraryDir = join(filesDir, "lib");
   const iconDir = join(filesDir, "share/icons/hicolor/512x512/apps");
-  for (const directory of ["bin", "lib", "codaBot", "share/applications", "share/licenses"]) {
+  for (const directory of ["bin", "lib", optDirName, "share/applications", "share/licenses"]) {
     mkdirSync(join(filesDir, directory), { recursive: true });
   }
   mkdirSync(iconDir, { recursive: true });
   mkdirSync(join(flatpakDir, "var"), { recursive: true });
-  cpSync(sourceAppDir, join(filesDir, "codaBot"), { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  cpSync(sourceAppDir, join(filesDir, optDirName), { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
   const libraryCache = (await $`ldconfig -p`.text()).split("\n");
   const libraryArchitecture = "x86_64-linux-gnu";
   for (const library of [
@@ -220,17 +225,17 @@ async function packageFlatpak(sourceAppDir: string, desktopEntry: string, output
     `sdk=org.gnome.Sdk/${packageArch}/${runtimeVersion}`,
     "",
   ].join("\n"));
-  writeAtomicSync(join(filesDir, "bin/coda-bot"), [
+  writeAtomicSync(join(filesDir, `bin/${pkgSlug}`), [
     "#!/bin/sh",
     "export CODA_LINUX_PACKAGE_FORMAT=flatpak",
     "export LD_LIBRARY_PATH=\"/app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"",
-    "exec /app/codaBot/bin/launcher \"$@\"",
+    `exec /app/${optDirName}/bin/launcher "$@"`,
     "",
   ].join("\n"), { mode: 0o755 });
   writeAtomicSync(join(filesDir, "share/applications", `${appId}.desktop`),
-    desktopEntry.replace("Exec=/usr/bin/coda-bot", "Exec=coda-bot").replace("Icon=coda-bot", `Icon=${appId}`));
+    desktopEntry.replace(`Exec=/usr/bin/${pkgSlug}`, `Exec=${pkgSlug}`).replace(`Icon=${pkgSlug}`, `Icon=${appId}`));
   copyFileSync(resolve("brand/logo/web/icon512.png"), join(iconDir, `${appId}.png`));
-  await $`flatpak build-finish --no-inherit-permissions --command=coda-bot --share=ipc --share=network --socket=x11 --socket=wayland --socket=pulseaudio --device=dri --filesystem=host --talk-name=org.kde.StatusNotifierWatcher --talk-name=org.freedesktop.portal.Flatpak ${flatpakDir}`;
+  await $`flatpak build-finish --no-inherit-permissions --command=${pkgSlug} --share=ipc --share=network --socket=x11 --socket=wayland --socket=pulseaudio --device=dri --filesystem=host --talk-name=org.kde.StatusNotifierWatcher --talk-name=org.freedesktop.portal.Flatpak ${flatpakDir}`;
   const repoDir = join(stagingDir, "flatpakRepo");
   await $`flatpak build-export --disable-sandbox --arch=${packageArch} ${repoDir} ${flatpakDir} stable`;
   await $`flatpak build-bundle --arch=${packageArch} --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo ${repoDir} ${outputFile} ${appId} stable`;

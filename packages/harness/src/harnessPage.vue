@@ -5,6 +5,7 @@
       <header class="piHeader">
         <div class="headerLeft">
           <button
+            v-if="embedded || !isStandaloneApp"
             class="exitHomeButton"
             type="button"
             :aria-label="exitLabel"
@@ -44,6 +45,14 @@
               @click="pickProjectDirectory">
               <icon-folder-plus :size="16" aria-hidden="true" />
             </button>
+            <button
+              class="iconActionButton"
+              type="button"
+              aria-label="设置"
+              title="设置"
+              @click="settingsVisible = true">
+              <icon-settings :size="16" aria-hidden="true" />
+            </button>
           </template>
           <span v-else-if="currentDirectory" class="projectBadge" :title="currentDirectory">
             <icon-folder :size="14" aria-hidden="true" />
@@ -75,11 +84,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, provide, ref, toRef, watch } from "vue";
-import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus } from "@tabler/icons-vue";
+import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSettings } from "@tabler/icons-vue";
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
 
 const {
-  workspace: workspaceStore, hasInsetTitlebar, appMode, useMenuCommand, agentScopeKey, toast, exitHarness,
+  workspace: workspaceStore, hasInsetTitlebar, isStandaloneApp = false, appMode, useMenuCommand, agentScopeKey, toast, exitHarness,
   components: { agent, settings, actionButton, selectBox, selectOption, workspacePicker },
 } = useHost();
 
@@ -119,13 +128,14 @@ function exitPage() {
     emit("exit");
     return;
   }
+  if (isStandaloneApp) return;
   void exitHarness();
 }
 
 watch(agentVisible, visible => {
   if (!visible) {
     agentVisible.value = true;
-    exitPage();
+    if (props.embedded || !isStandaloneApp) exitPage();
   }
 });
 

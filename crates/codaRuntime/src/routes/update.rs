@@ -209,6 +209,7 @@ fn getUpdateSource(data: &Path, local: &LocalUpdateInfo) -> UpdateSource {
 }
 
 /// 工作台包只发布到主源与自定义源；GitHub 备源只同步安装包，不含工作台。
+#[cfg_attr(not(any(feature = "work", feature = "harness")), allow(dead_code))]
 pub(super) fn workbenchSourceUrls(data: &Path, local: &LocalUpdateInfo) -> Vec<String> {
     let github = configuredUrl(&local.githubUrl);
     getUpdateSource(data, local)

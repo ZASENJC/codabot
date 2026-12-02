@@ -397,13 +397,13 @@ M4 即 [`archive/clientRefactorMap.md`](./archive/clientRefactorMap.md) 第 5 �
 
 ### 7.6 M6：独立 App
 
-按产品逐个开放，每个产品满足开工条件后单独实施。
+按产品逐个开放，每个产品满足开工条件后单独实施。M6A（跨 App 工程租约 `.coda/lease.{lock,json}` 与 `coda_core::update::AppTarget`）及 M6B（构建档、后端拆 crate、按 App 更新脚手架与独立前端装配）已完成源码落地与本地编译/构建校验（尚未对外发布首个独立 App）。
 
-1. **构建档**：`apps/desktop/shell` 增加按产品的构建档（应用名、bundle ID、图标、链接的产品 crate、打包的前端），由 `scripts/desktopConfig.ts` 汇总。Coda Bot 档保持现有名称、bundle ID、签名与安装位置。独立 App 的 bundle ID 在首次发布前确定，发布后不改。
-2. **拆 crate**：产品后端拆成可单独链接的 Rust crate；现在放在 `codaRuntime` 里的该产品路由一并拆出，共用部分留在 `codaCore`、`codaRuntime`。Coda Bot 仍链接全部产品 crate。
-3. **跨 App 工程占用**：把工程占用扩展到同机的多个 App（例如以工程目录内的系统文件锁为准），他端接管仍须用户确认；同一 App 内与跨设备的现有语义不变。
-4. **更新**：独立 App 的清单与签名绑定 App 身份，使用带产品段的新前缀；`selfBuild.ts`、`publishRelease.ts` 按 App 构建与发布，各 App 只读写自己的前缀。Coda Bot 的现有前缀与清单不变。
-5. **账号**：独立 App 作为原生公开客户端经同一 SSO 登录，令牌存本 App 的钥匙串条目；沿用现有桌面客户端登记还是各自登记，在本阶段确定。
+1. **构建档**：`apps/desktop/shell/scripts/desktopConfig.ts` 按 `CODA_APP_PRODUCT`（`"bot" | "work" | "harness" | "science"`，缺省 `"bot"`）汇总产品构建档，与 `coda_core::update::AppTarget` 一一对应：`bot`（`Coda Bot` / `local.coda.desktop` / `product-bot`）、`work`（`Coda for Work` / `local.coda.work` / `product-work` / 内嵌 `@coda/workbench` 并停用 Harness）、`harness`（`Coda Harness` / `local.coda.harness` / `product-harness` / 内嵌 `@coda/harness` 并停用 Workbench）、`science`（`Coda for Science` / `local.coda.science` / `product-science`）。`apps/desktop/web` 按 `VITE_CODA_PRODUCT` 在独立 App 下直接进入自身主路由（`/home` 或 `/harness`），不挂载 `botMode` 与左下角 `modeSwitch`，隐藏不适用模块页、退出按钮与伴侣/社交插件。
+2. **拆 crate**：新增 `crates/codaWork`（`coda-work`）与 `crates/codaHarness`（`coda-harness`），并在 `crates/codaRuntime/Cargo.toml` 定义 `default = ["bot", "work", "harness"]` 及 `bot` / `work` / `harness` / `science` features 按构建档控制路由暴露与依赖链接。Coda Bot 仍链接全部产品 crate 并保持 210 条路由不变。
+3. **跨 App 工程占用**：M6A 已通过 `coda_core::lease::Leases` 对含 `.coda.json` 的工程目录同步 `.coda/lease.{lock,json}` 文件锁（支持按 `appName` 展示占用方）；M6B 在 `native.rs` 启动时注入各产品 `setAppName`。
+4. **更新**：独立 App 使用带产品段的前缀 `stable-<product>-<平台>-<架构>-tauri-*`（由 `coda_core::update::AppTarget` 与 `releaseShared.ts`/`signUpdate.ts` 绑定验证）；`selfBuild.ts`、`publishRelease.ts` 与 `releaseNotes.ts` 支持按 `CODA_APP_PRODUCT` 发布独立版本（tag 为 `<product>-v<版本>`，不上传 Coda Bot 专属模块按需包与 CLI 归档，不覆盖 Coda Bot 的 GitHub `latest`）。Coda Bot 的现有前缀与清单不变。
+5. **账号**（已定）：独立 App 统一沿用 SSO 已登记的公开原生客户端 `codaDesktop`（回环回调 `http://127.0.0.1:{port}/oidc/callback`），无需修改 SSO；本机系统钥匙串与数据目录按各自独立的安装位置、`identifier`（`local.coda.<product>`）及独立 App vault profile 自然隔离。
 6. **验证**：三个桌面平台构建与启动（Windows 在 `Windows 构建机`）；同机同时安装 Coda Bot 与独立 App 时，同一工程的占用与接管；更新包不能跨 App 安装；独立 App 安装包不含 Bun。
 7. 同步修改 `AGENTS.md`“跨平台与桌面发布”“本地测试与桌面落地”与 `docs/development.md`。
 

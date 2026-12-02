@@ -1,6 +1,14 @@
 # `coda-runtime`（`crates/codaRuntime`）
 
-客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host` 与 `coda-plugin-host`，对外提供对话回合、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*` 与 `/api/harness/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+客户端（Tauri 桌面与 Android）的全部原生业务运行时核心，整合 `coda-core`、`coda-kernel`、`coda-host`、`coda-plugin-host` 及按 Cargo feature 可选链接的 `coda-work`、`coda-harness`，对外提供对话回合、工具与插件宿主、内外部 MCP、媒体任务引擎、手机端回环网关及原生 HTTP 路由（含 `/api/workbench/*` 与 `/api/harness/*` 通用模块包分发），由桌面外壳 [`apps/desktop/shell/src/native.rs`](../../apps/desktop/shell/src/native.rs) 与移动端 [`apps/desktop/shell/src/mobile.rs`](../../apps/desktop/shell/src/mobile.rs) 统一装配。完整开发规则、锁模型与跨语言内嵌清单唯一以 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md) 为准。
+
+## 产品特性门控
+
+- 默认 feature 为 `default = ["bot", "work", "harness"]`（供 Coda Bot 桌面与 Android 使用，保持 210 条路由与 `packages/contracts/frontendApi.json` 一致）。
+- `bot`：控制 `/api/bot/*`（含 `/api/bot/workbenchResult`、`/api/bot/state`、`/api/bot/list`）与 Bot 定时调度挂载。
+- `work = ["dep:coda-work"]`：链接 `coda-work`，控制 `/api/workbench/*`、`/api/nodes/*`、`/api/ext/*`、`/api/agents/*`、`/a2a/*` 及 `/api/workspaces/projects/{list,save}`。
+- `harness = ["dep:coda-harness"]`：链接 `coda-harness`，控制 `/api/harness/*` 与 `coda_harness::validateCodingDirectory`。
+- `science = []`：为 Coda for Science 独立桌面 App 预留的特性门控。
 
 ## 模块分区
 

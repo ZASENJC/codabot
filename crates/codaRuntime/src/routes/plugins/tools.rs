@@ -1237,6 +1237,7 @@ pub(super) async fn downloadRemoteBytes(
     Ok(bytes)
 }
 
+#[cfg_attr(not(feature = "work"), allow(dead_code))]
 pub(super) fn readToolSourceUtf8(bytes: &[u8]) -> Result<String, Fail> {
     std::str::from_utf8(bytes)
         .map(str::to_owned)

@@ -1,25 +1,22 @@
 //! 工作目录核验、服务器工作区浏览与最近项目。
+#[cfg(feature = "work")]
+use super::super::{Caller, Control, invalidField};
 use super::{
-    super::{Caller, Control, Fail, invalidField, strictObject, workspace},
     super::{guard, text},
-    Op, Out, Scope,
+    Fail, Op, Out, Scope,
     assets::compareNames,
-    fsPath::{self, coded, fail, forbidden, ioFail},
+    fsPath::{self, fail, forbidden, ioFail},
     optional,
 };
+#[cfg(feature = "work")]
+use super::{super::workspace, fsPath::coded};
+#[cfg(not(feature = "work"))]
+use super::super::workspace;
+#[cfg(feature = "work")]
 use crate::{desktop::readJson, turn::TurnError};
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
-use std::{
-    collections::HashSet,
-    fs, io,
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
-use uuid::Uuid;
-
-const maxProjects: usize = 500;
-const maxSavedProjects: usize = 200;
+use std::{fs, io};
 
 pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Result<Out, Fail> {
     match op {
@@ -28,7 +25,9 @@ pub(super) fn handle(op: Op, scope: &Scope, input: &Map<String, Value>) -> Resul
             Ok(Out::Data(json!({"directory": directory.to_string_lossy()})))
         }
         Op::List => list(scope, optional(input, "path", 0, 4096)?.unwrap_or_default()),
-        _ => projects(scope),
+        #[cfg(feature = "work")]
+        Op::ProjectList => projects(scope),
+        _ => Err(super::super::unavailable()),
     }
 }
 
@@ -96,41 +95,11 @@ fn list(scope: &Scope, requested: &str) -> Result<Out, Fail> {
 }
 
 /// 只读 `settings.json`；主工作区置顶，只返回当前来源打得开的项目。
+#[cfg(feature = "work")]
 fn projects(scope: &Scope) -> Result<Out, Fail> {
     let settings =
         readJson(&scope.data, "settings.json").map_err(|_| super::super::unavailable())?;
-    let mut projects = settings["knownProjects"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let primary = settings["cloudRelay"]["primaryDirectory"]
-        .as_str()
-        .unwrap_or_default();
-    if !primary.is_empty() {
-        match projects
-            .iter()
-            .position(|item| item["directory"] == primary)
-        {
-            Some(index) => {
-                let item = projects.remove(index);
-                projects.insert(0, item);
-            }
-            None => {
-                let name = Path::new(primary)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "主工作区".into());
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                projects.insert(
-                    0,
-                    json!({"directory": primary, "name": name, "lastOpenedAt": now}),
-                );
-            }
-        }
-    }
+    let mut projects = coda_work::projects::orderProjects(&settings);
     projects.retain(|item| {
         item["directory"]
             .as_str()
@@ -139,74 +108,21 @@ fn projects(scope: &Scope) -> Result<Out, Fail> {
     Ok(Out::Data(Value::Array(projects)))
 }
 
-fn project(value: &Value) -> Result<Value, Fail> {
-    let invalid = || invalidField("projects");
-    let item = value.as_object().ok_or_else(invalid)?;
-    strictObject(item, &["directory", "name", "projectId", "lastOpenedAt"])?;
-    let directory = text(item, "directory", 1, 4096)?;
-    let name = super::super::trimmed(item, "name", 1, 200)?;
-    let opened = item
-        .get("lastOpenedAt")
-        .and_then(Value::as_f64)
-        .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= 9_007_199_254_740_991.0)
-        .ok_or_else(invalid)?;
-    let mut clean = json!({"directory": directory, "name": name, "lastOpenedAt": opened as u64});
-    if let Some(id) = item.get("projectId") {
-        let id = id
-            .as_str()
-            .filter(|id| id.len() == 36 && Uuid::parse_str(id).is_ok())
-            .ok_or_else(invalid)?;
-        clean["projectId"] = Value::String(id.to_owned());
-    }
-    Ok(clean)
-}
-
 /// 只有本机页面可以登记最近项目；经 `SettingsStore` 单一写者原子落盘，保留 `settings.json` 其余记录。
+#[cfg(feature = "work")]
 pub(super) async fn save(
     control: &Control,
     caller: &Caller,
     input: &Map<String, Value>,
 ) -> Result<Out, Fail> {
-    strictObject(input, &["projects"])?;
-    let items = input
-        .get("projects")
-        .and_then(Value::as_array)
-        .filter(|items| items.len() <= maxProjects)
-        .ok_or_else(|| invalidField("projects"))?;
-    let mut projects = items.iter().map(project).collect::<Result<Vec<_>, _>>()?;
+    let projects = coda_work::projects::parseProjectsInput(input)
+        .map_err(|field| invalidField(&field))?;
     if !caller.localOwner {
         return Err(forbidden("只有本机客户端可以登记项目"));
     }
     let store = control.settings.clone();
     let saved = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, Fail> {
-        // 与旧 saveKnownProjects 一致：按 lastOpenedAt 降序取前 200 条，跳过非绝对路径、不存在、非目录或重复路径。
-        projects.sort_by(|left, right| {
-            let l = left["lastOpenedAt"].as_u64().unwrap_or(0);
-            let r = right["lastOpenedAt"].as_u64().unwrap_or(0);
-            r.cmp(&l)
-        });
-        let mut cleaned = Vec::new();
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        for mut item in projects.into_iter().take(maxSavedProjects) {
-            let Some(rawDir) = item["directory"].as_str() else {
-                continue;
-            };
-            let path = Path::new(rawDir);
-            if !path.is_absolute() {
-                continue;
-            }
-            let Ok(canonical) = dunce::canonicalize(path) else {
-                continue;
-            };
-            if !fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
-                continue;
-            }
-            if !seen.insert(canonical.clone()) {
-                continue;
-            }
-            item["directory"] = Value::String(canonical.to_string_lossy().into_owned());
-            cleaned.push(item);
-        }
+        let cleaned = coda_work::projects::normalizeSavedProjects(projects);
         store
             .update(|map| {
                 map.insert("knownProjects".into(), Value::Array(cleaned.clone()));

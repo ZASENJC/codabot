@@ -27,6 +27,7 @@ mod relay;
 mod shell;
 mod update;
 pub(crate) mod usage;
+#[cfg(any(feature = "work", feature = "harness"))]
 mod workbench;
 mod settings;
 mod workspace;
@@ -195,13 +196,16 @@ pub struct Control {
     mcpClients: Option<Arc<McpClients>>,
     mobileLink: Option<Arc<mobileLink::NativeLink>>,
     remoteClient: std::sync::OnceLock<Arc<connection::RemoteClient>>,
+    #[cfg(feature = "work")]
     a2aServer: Arc<teams::A2aServer>,
     avatarQueue: tokio::sync::Mutex<()>,
     lyrics: std::sync::OnceLock<PathBuf>,
     netease: music::NeteaseCache,
     saveDialog: Arc<desktop::SaveDialog>,
     update: Arc<update::UpdateManager>,
+    #[cfg(feature = "work")]
     workbench: Arc<workbench::ModuleBundleManager>,
+    #[cfg(feature = "harness")]
     harness: Arc<workbench::ModuleBundleManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
@@ -210,6 +214,7 @@ pub struct Control {
     teamsConfig: std::sync::OnceLock<TeamsConfig>,
     desktopHost: Arc<DesktopHost>,
     botRegistry: Arc<BotRegistryStore>,
+    #[cfg_attr(not(feature = "bot"), allow(dead_code))]
     nativeBot: bool,
     pageControl: std::sync::OnceLock<Arc<PageControl>>,
     mcpAccess: std::sync::OnceLock<Arc<Access>>,
@@ -256,13 +261,16 @@ impl Control {
             mcpClients,
             mobileLink,
             remoteClient: std::sync::OnceLock::new(),
+            #[cfg(feature = "work")]
             a2aServer: Arc::new(teams::A2aServer::default()),
             avatarQueue: Default::default(),
             lyrics: std::sync::OnceLock::new(),
             netease: music::NeteaseCache::default(),
             saveDialog: Default::default(),
             update: Default::default(),
+            #[cfg(feature = "work")]
             workbench: Default::default(),
+            #[cfg(feature = "harness")]
             harness: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
@@ -284,6 +292,7 @@ impl Control {
 
     /// 停服时取消全部入站 `/a2a` 团队任务并清空内存任务表。
     pub fn shutdownA2a(&self) {
+        #[cfg(feature = "work")]
         self.a2aServer.shutdown();
     }
 
@@ -311,6 +320,7 @@ impl Control {
             .and_then(|c| c.bundleTools.as_deref())
     }
 
+    #[cfg_attr(not(feature = "work"), allow(dead_code))]
     pub(crate) fn protectedRoots(&self) -> &[PathBuf] {
         self.teamsConfig
             .get()
@@ -403,10 +413,12 @@ impl Control {
             .and_then(|c| c.v2BuiltinDir.as_deref())
     }
 
+    #[cfg_attr(not(feature = "work"), allow(dead_code))]
     pub(crate) fn pluginNodesBundle(&self) -> Option<&std::path::Path> {
         self.pluginAdmin.get().and_then(|c| c.nodesDir.as_deref())
     }
 
+    #[cfg_attr(not(feature = "work"), allow(dead_code))]
     pub(crate) fn pluginExtBundle(&self) -> Option<&std::path::Path> {
         self.pluginAdmin.get().and_then(|c| c.extDir.as_deref())
     }
@@ -441,6 +453,7 @@ enum Route {
     /// N4-C：桌面更新。
     Update(update::Op),
     /// N4-C：Work 工作台与 Harness 模块安装与文件分发。
+    #[cfg(any(feature = "work", feature = "harness"))]
     Workbench(workbench::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
@@ -455,10 +468,12 @@ enum Route {
     /// N4-E1：文本生成、模型目录、媒体生成与任务管理、每日用量（10 条）。
     Ai(ai::Op),
     /// N4-G3：团队与 A2A 配置路由（9 条，桌面缺省启用）。
+    #[cfg(feature = "work")]
     Teams(teams::Op),
     /// N4-G3：技能目录与文件管理路由（10 条，桌面缺省启用）。
     Skills(skills::Op),
     /// N4-G2：Bot 本体管理路由（14 条，另 4 条由 N1 原生接管并共享注册表）。
+    #[cfg(feature = "bot")]
     Bot(bot::Op),
     /// N4-H2：MCP 管理、状态/技能与页面控制（桌面缺省启用）。
     Mcp(mcp::Op),
@@ -471,6 +486,7 @@ enum Route {
     /// N5-B：本机桌面设备连接状态路由（`/api/connection/*`）。
     Connection(connection::Op),
     /// N5-B：原生入站 `/a2a/:name` 团队服务端（AgentCard + JSON-RPC 1.0）。
+    #[cfg(feature = "work")]
     A2aServer,
 }
 impl Route {
@@ -521,15 +537,19 @@ impl Route {
                     Self::Desktop(op)
                 } else if let Some(op) = update::Op::lookup(method, other) {
                     Self::Update(op)
-                } else if let Some(op) = workbench::Op::lookup(method, other) {
-                    Self::Workbench(op)
                 } else if let Some(op) = mobileLink::Op::lookup(method, other) {
                     Self::MobileLink(op)
                 } else if let Some(op) = ai::Op::lookup(method, other) {
                     Self::Ai(op)
-                } else if let Some(op) = bot::Op::lookup(method, other) {
-                    Self::Bot(op)
                 } else {
+                    #[cfg(any(feature = "work", feature = "harness"))]
+                    if let Some(op) = workbench::Op::lookup(method, other) {
+                        return Some(Self::Workbench(op));
+                    }
+                    #[cfg(feature = "bot")]
+                    if let Some(op) = bot::Op::lookup(method, other) {
+                        return Some(Self::Bot(op));
+                    }
                     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     if let Some(op) = ffmpeg::Op::lookup(method, other) {
                         return Some(Self::Ffmpeg(op));
@@ -541,6 +561,7 @@ impl Route {
                     if let Some(op) = music::Op::lookup(method, other) {
                         return Some(Self::Music(op));
                     }
+                    #[cfg(feature = "work")]
                     if let Some(op) = teams::Op::lookup(method, other) {
                         return Some(Self::Teams(op));
                     }
@@ -562,6 +583,7 @@ impl Route {
                     if let Some(op) = connection::Op::lookup(method, other) {
                         return Some(Self::Connection(op));
                     }
+                    #[cfg(feature = "work")]
                     if teams::a2aServer::matchesPath(method, other) {
                         return Some(Self::A2aServer);
                     }
@@ -575,6 +597,18 @@ impl Route {
         if matches!(self, Self::Ffmpeg(_) | Self::Audio(_)) {
             return false;
         }
+        #[cfg(any(feature = "work", feature = "harness"))]
+        if matches!(self, Self::Workbench(_)) {
+            return false;
+        }
+        #[cfg(feature = "work")]
+        if matches!(self, Self::Teams(_) | Self::A2aServer) {
+            return false;
+        }
+        #[cfg(feature = "bot")]
+        if matches!(self, Self::Bot(_)) {
+            return false;
+        }
         !matches!(
             self,
             Self::Lease(_)
@@ -583,18 +617,14 @@ impl Route {
                 | Self::Music(_)
                 | Self::Desktop(_)
                 | Self::Update(_)
-                | Self::Workbench(_)
                 | Self::MobileLink(_)
                 | Self::Ai(_)
-                | Self::Teams(_)
                 | Self::Skills(_)
-                | Self::Bot(_)
                 | Self::Mcp(_)
                 | Self::Browser(_)
                 | Self::Plugins(_)
                 | Self::Agent(_)
                 | Self::Connection(_)
-                | Self::A2aServer
         )
     }
     fn noStore(self) -> bool {
@@ -603,6 +633,7 @@ impl Route {
             Self::Music(op) => op.noStore(),
             Self::Desktop(op) => op.noStore(),
             Self::Update(_) => true,
+            #[cfg(any(feature = "work", feature = "harness"))]
             Self::Workbench(_) => false,
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
@@ -611,14 +642,18 @@ impl Route {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Audio(op) => op.noStore(),
             Self::Ai(op) => op.noStore(),
+            #[cfg(feature = "work")]
             Self::Teams(op) => op.noStore(),
             Self::Skills(op) => op.noStore(),
+            #[cfg(feature = "bot")]
             Self::Bot(op) => op.noStore(),
             Self::Mcp(op) => op.noStore(),
             Self::Browser(op) => op.noStore(),
             Self::Plugins(op) => op.noStore(),
             Self::Agent(op) => op.noStore(),
-            Self::Connection(_) | Self::A2aServer => true,
+            Self::Connection(_) => true,
+            #[cfg(feature = "work")]
+            Self::A2aServer => true,
             _ => matches!(
                 self,
                 Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
@@ -654,6 +689,7 @@ impl ControlRoutes {
         if matches!(route, Route::MobileLink(_)) && self.control.mobileLink.is_none() {
             return None;
         }
+        #[cfg(feature = "bot")]
         if matches!(route, Route::Bot(_)) && !self.control.nativeBot {
             return None;
         }
@@ -756,6 +792,7 @@ impl ControlRoutes {
                 .await
                 .map(renderOut),
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
+            #[cfg(any(feature = "work", feature = "harness"))]
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
                 .await
@@ -769,6 +806,7 @@ impl ControlRoutes {
                 .aiRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
+            #[cfg(feature = "bot")]
             Route::Bot(op) => self
                 .botRoute(op, &parts, body, &caller)
                 .await
@@ -793,6 +831,7 @@ impl ControlRoutes {
                 .connectionRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
+            #[cfg(feature = "work")]
             Route::A2aServer => self
                 .a2aServerRoute(&parts, body, &caller)
                 .await
@@ -911,6 +950,7 @@ impl ControlRoutes {
         update::handle(op, &self.control, caller, parts).await
     }
 
+    #[cfg(any(feature = "work", feature = "harness"))]
     async fn workbenchRoute(
         &self,
         op: workbench::Op,
@@ -959,6 +999,7 @@ impl ControlRoutes {
         ai::handle(op, &self.control, caller, parts, body).await
     }
 
+    #[cfg(feature = "bot")]
     async fn botRoute(
         &self,
         op: bot::Op,
@@ -1056,6 +1097,7 @@ impl ControlRoutes {
         connection::handle(op, &self.control, parts, body, caller).await
     }
 
+    #[cfg(feature = "work")]
     async fn a2aServerRoute(
         &self,
         parts: &axum::http::request::Parts,
@@ -1109,23 +1151,27 @@ impl ControlRoutes {
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Audio(op) => audio::handle(op, control, caller, &input).await,
+            #[cfg(feature = "work")]
             Route::Teams(op) => teams::handle(op, control, caller, &parts.headers, &input).await,
             Route::Skills(op) => skills::handle(op, control, caller, &input).await,
             Route::Mcp(op) => mcp::handleServer(op, control, caller, &input).await,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Route::Ffmpeg(_) => Err(unavailable()),
+            #[cfg(any(feature = "work", feature = "harness"))]
+            Route::Workbench(_) => Err(unavailable()),
+            #[cfg(feature = "bot")]
+            Route::Bot(_) => Err(unavailable()),
+            #[cfg(feature = "work")]
+            Route::A2aServer => Err(unavailable()),
             Route::Files(_)
             | Route::Music(_)
             | Route::Desktop(_)
             | Route::Update(_)
-            | Route::Workbench(_)
             | Route::Ai(_)
-            | Route::Bot(_)
             | Route::Browser(_)
             | Route::Plugins(_)
             | Route::Agent(_)
-            | Route::Connection(_)
-            | Route::A2aServer => Err(unavailable()),
+            | Route::Connection(_) => Err(unavailable()),
         }
     }
 }

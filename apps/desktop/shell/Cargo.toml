@@ -15,6 +15,11 @@ path = "src/launcher.rs"
 required-features = ["forwarder"]
 
 [features]
+default = ["product-bot"]
+product-bot = ["coda-runtime/bot", "coda-runtime/work", "coda-runtime/harness"]
+product-work = ["coda-runtime/work"]
+product-harness = ["coda-runtime/harness"]
+product-science = ["coda-runtime/science"]
 forwarder = []
 custom-protocol = ["tauri/custom-protocol"]
 
@@ -30,7 +35,7 @@ tauri-plugin-opener = "2"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false }
 coda-core = { path = "../../../crates/codaCore", features = ["gateway", "supervisor", "storage", "offlineProviders", "desktopAccount", "lanTls"] }
-coda-runtime = { path = "../../../crates/codaRuntime" }
+coda-runtime = { path = "../../../crates/codaRuntime", default-features = false }
 coda-contracts = { path = "../../../crates/codaContracts" }
 async-trait = "0.1"
 parking_lot = "0.12"
@@ -44,7 +49,7 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "android")'.dependencies]
 coda-core = { path = "../../../crates/codaCore", default-features = false, features = ["desktopAccount", "lanTls", "offlineProviders", "storage"] }
 coda-mobile = { path = "../../../crates/codaMobile" }
-coda-runtime = { path = "../../../crates/codaRuntime" }
+coda-runtime = { path = "../../../crates/codaRuntime", default-features = false }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]

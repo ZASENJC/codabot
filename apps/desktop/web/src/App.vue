@@ -14,10 +14,10 @@
       </router-view>
     </div>
     <!-- Coda 页首次进入时挂载，之后在模块页中隐藏保留，进行中的回复和工作台调用不中断。显式标注 persisted 避免构建期省略导致异步组件首次挂载触发两次 @enter。 -->
-    <transition v-if="botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
+    <transition v-if="!isStandaloneApp && botMounted" :css="false" persisted @enter="onBotEnter" @leave="onBotLeave">
       <botMode v-show="onCoda" :inert="setupGuidePending" />
     </transition>
-    <modeSwitch v-if="modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
+    <modeSwitch v-if="!isStandaloneApp && modeReady" v-show="hasAvailableModules" :inert="setupGuidePending" />
     <!-- 首次启动先看设置引导（叠在真实界面上，逐页切换模式）。 -->
     <transition name="chooserFade">
       <setupGuide v-if="setupGuidePending" />
@@ -68,6 +68,7 @@ import { IconAlertTriangle } from "@tabler/icons-vue";
 import { useRoute, type RouteLocationNormalizedLoaded } from "vue-router";
 import type { updateSnapshot } from "@coda/contracts/desktop";
 import { currentOverlayZIndex } from "@/lib/floating";
+import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
@@ -131,10 +132,11 @@ const otherActive = computed(() => !onCoda.value && !onWorkspace.value && route.
 const otherHolding = computed(() => harnessHolding.value && lastNonCodaRoute.value?.path !== "/workspace");
 const otherRoute = computed(() => (otherActive.value ? undefined : (otherHolding.value ? lastNonCodaRoute.value : undefined)));
 const otherMounted = computed(() => otherActive.value || (otherHolding.value && Boolean(lastNonCodaRoute.value)));
-let initialBotEnter = !isMobile && onCoda.value;
+let initialBotEnter = !isStandaloneApp && !isMobile && onCoda.value;
 let botVisible = false;
 if (!initialBotEnter) markInitialBotReady();
 watch(onCoda, (active, previous) => {
+  if (isStandaloneApp) return;
   if (active) {
     botMounted.value = true;
     if (previous === false && !isMobile && !initialBotEnter && lastNonCodaRoute.value) harnessHolding.value = true;
