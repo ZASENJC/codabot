@@ -22,7 +22,7 @@
 
 ### 2.1 Cargo Workspace 与命名约定
 
-- **统一锁文件**：所有客户端 Rust 包（`apps/desktop/shell` 与 `crates/*` 当前共 11 个成员，R1/R4 新增 `codaBundler` 与 `codaTask` 后同入根 workspace）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。唯一例外是 `packages/musicAudio`（独立构建的 `wasm32-unknown-unknown` 音频核心，保留自有锁文件）。
+- **统一锁文件**：所有客户端 Rust 包（`apps/desktop/shell` 与 `crates/*` 当前共 12 个成员，含 R1 新增的 `codaBundler`，R4 新增 `codaTask` 后同入根 workspace）必须在根目录 `Cargo.toml` 的 `[workspace]` 显式登记，共用根 `Cargo.lock`；编译与检查统一带 `--locked`。唯一例外是 `packages/musicAudio`（独立构建的 `wasm32-unknown-unknown` 音频核心，保留自有锁文件）。
 - **命名规则**：
   - 目录名使用**小驼峰**（如 `crates/codaCore`、`crates/codaPluginHost`、`crates/codaTask`）。
   - Cargo 包名使用 Cargo 惯例短横线小写（如 `coda-core`、`coda-plugin-host`、`coda-task`）。
@@ -31,10 +31,11 @@
 
 ### 2.2 模块划分与单向依赖边界
 
-客户端 Rust 按职责拆分为 10 个核心 crate 与 1 个桌面外壳（另有 R1/R4 立项的构建与任务编排 crate `coda-bundler`、`coda-task`，见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4），依赖方向严格单向（下层不得反向依赖上层）：
+客户端 Rust 按职责拆分为 10 个核心 crate、1 个编译期辅助 crate（`coda-bundler`）与 1 个桌面外壳（另有 R4 立项的任务编排 crate `coda-task`，见 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4），依赖方向严格单向（下层不得反向依赖上层）：
 
 | Crate（目录） | 依赖下层 | 核心职责与边界 |
 | --- | --- | --- |
+| [`coda-bundler`](../crates/codaBundler/readme.md)（`crates/codaBundler`） | `oxc`、`serde_json` | 编译期纯 Rust 构建辅助库（仅作 `build-dependencies`）：TS 去类型转译、浏览器预检函数提取与 `@coda/bot` 白名单受限 ESM 打包 |
 | [`coda-contracts`](../crates/codaContracts/readme.md)（`crates/codaContracts`） | `serde`、`serde_json` | C1–C4 跨语言线上传输与存档生成类型（`HostCall`、`KernelEvent`、`SessionEntry`、`PluginManifestV2`、`ApiInventory` 等） |
 | [`coda-core`](../crates/codaCore/readme.md)（`crates/codaCore`） | `coda-contracts`（可选 `model`） | 基础权威原语：`DataRoots`、`ScopedFiles`、`WriteQueue`、`Leases`、OS 钥匙串 `Vault`、`DesktopAccountAuthority`、`RelayAgent`、`OfflineProviderStore`、`LanTlsManager`、`Gateway`/`GatewayHost`、`processGroup`、Ed25519 更新验签与 `updateLayout` |
 | [`coda-host`](../crates/codaHost/readme.md)（`crates/codaHost`） | `coda-contracts`、`coda-core` | C1 插件宿主能力门禁：`Invocation::new(&declared, &granted)`、`Dispatcher`、`FsMounts`、`kv`、`lease`、`secret`、`ws`、`fetch`、`routes` 及 `BrowserBridge`/`FfmpegBridge`/`AsrBridge`/`ServiceBridge` trait |
@@ -71,18 +72,18 @@
 
 ### 2.6 构建期跨语言内嵌同步清单（必查项）
 
-> **构建期去 Bun 红线（R1）**：客户端 crate 的 `build.rs` **严禁新增任何 `Command::new("bun")` 或外调 JS 运行时的步骤**。下表中尚由 `build.rs` 调 `bun` 的既有条目正按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) §4.1 在 R1–R3 收敛为纯 Rust `coda-bundler`（`oxc` 进程内转译打包）与静态 `.json` 双端共读真相源，确保纯 Rust 离线 `cargo check / clippy / build` 直接通过。**修改左侧任一源定义时，必须重新编译对应 Rust crate 并验证双端一致性**：
+> **构建期去 Bun 红线（R1 已落地）**：客户端 crate 的 `build.rs` 已全面清除 `Command::new("bun")` 与外调 JS 运行时依赖——脚本转译打包统一由纯 Rust [`coda-bundler`](../crates/codaBundler/readme.md)（`oxc` 进程内处理）承担，静态元数据与过渡 Schema 统一改读已校验的静态 `.json` 真相源（`canvasOperations.json`、`mediaSchemas.json` 暂存 `crates/codaRuntime/data/`，待 R3 原生化后内聚），纯 Rust 离线 `cargo check --workspace --locked` 可直接通过。**修改左侧任一源定义时，必须同步对应静态 `.json`（如适用）并重新编译对应 Rust crate 验证双端一致性**：
 
-| 源位置（及 R1–R3 收口目标） | Rust 消费位置与构建方式 | 维护约束 |
+| 源位置（及 R2–R3 后续收口） | Rust 消费位置与构建方式 | 维护约束 |
 | --- | --- | --- |
-| `packages/bot`（6 个白名单源文件） | `crates/codaPluginHost`（当前 `buildPolicy.rs` → R1 切 `coda-bundler` 内存产出 `botPolicy.js`） | 纯函数、零 Node/Bun I/O 依赖，QuickJS 内运行 `reviewToolCall` 等策略 |
-| `packages/bot/src/index.ts`（R1 抽静态 `botCards.json`） | `crates/codaRuntime` → `botCards.json` | 预设角色卡、开场白与内置工具插件映射 |
-| `packages/tools/canvas/src/runtime.ts`（R2 迁 `@coda/contracts/canvas`，R3 原生化） | `crates/codaRuntime` → `canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
-| `packages/tools/mediaGeneration/src/runtime.ts`、`packages/music/src`（R3 迁 `builtinTools/mediaGeneration.rs`） | `crates/codaRuntime` → `mediaSchemas.json` | 媒体与音乐工具参数 Schema |
-| `packages/contracts/src/modelData.ts`、`packages/bot/src/workPrompt.ts`（R1 抽静态文件） | `crates/codaRuntime` → `models.json`、`workPrompt.json` | 内置模型元数据与 Work 系统提示词 |
-| `packages/bot/src/operationSpecs.ts`（R1 抽静态 `appOperations.json`） | `crates/codaRuntime` → `appOperations.json` | `appOperation` 管理动作定义 |
-| `apps/desktop/web/src/lib/browserCapabilities.ts` | `crates/codaRuntime`（R1 切 `coda-bundler` 产出 `browserProbe.js`） | 移动端系统 WebView 浏览器能力预检脚本 |
-| `packages/contracts/src/{projectManifest,nodeMenu}.ts` | `crates/codaRuntime`（R1 切 `coda-bundler` 产出 `manifest.js`、`nodeMenu.js`） | 工程清单与节点菜单内嵌校验脚本 |
+| `packages/bot`（`policyAdapter.js` + 6 个白名单 `src/*.ts`） | `crates/codaPluginHost`（`buildPolicy.rs` → `coda-bundler` 内存打包 `botPolicy.js`） | 纯函数、零外部依赖，QuickJS 内运行 `reviewToolCall` 等策略 |
+| `packages/bot/data/botCards.json`（同步自 `packages/bot/src/index.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/botCards.json` | 预设角色卡、开场白与内置工具插件映射 |
+| `crates/codaRuntime/data/canvasOperations.json`（R1 过渡静态真相源；R2 迁 `@coda/contracts/canvas`，R3 原生化） | `crates/codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
+| `crates/codaRuntime/data/mediaSchemas.json`（R1 过渡静态真相源；R3 迁 `builtinTools/mediaGeneration.rs`） | `crates/codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` | 媒体与音乐工具参数 Schema |
+| `packages/contracts/data/models.json`（`modelData.ts` 共读）、`packages/bot/data/workPrompt.json`（`workPrompt.ts` 共读） | `crates/codaRuntime/build.rs` → `OUT_DIR/{models,workPrompt}.json` | 内置模型元数据与 Work 系统提示词 |
+| `packages/bot/data/appOperations.json`（对应 `packages/bot/src/operationSpecs.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/appOperations.json` | `appOperation` 管理动作定义 |
+| `apps/desktop/web/src/lib/browserCapabilities.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 提取 `browserProbe.js`） | 移动端系统 WebView 浏览器能力预检脚本 |
+| `packages/contracts/src/{projectManifest,nodeMenu}.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 转译 `manifest.js`、`nodeMenu.js`） | 工程清单与节点菜单内嵌校验脚本 |
 | `packages/contracts`（Zod Schemas） | `exportContracts` + `cargo-typify` → `crates/codaContracts/src/generated.rs` | 改契约必须重跑导出命令并一并提交 TS、JSON Schema 与 Rust |
 | `packages/i18n` 语言词条 | `crates/codaRuntime/src/desktop/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
 | `petSprites.json`（现位于 `packages/tools/fishPet/src/`，R3 随原生 `fishPet` 收归宿主静态资源） | `crates/codaRuntime/src/plugins/services/companion.rs`（`include_str!`） | 巨型单行资源，勿在终端直接整文件输出 |
