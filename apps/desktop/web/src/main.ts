@@ -33,6 +33,8 @@ import windowControls from "@/components/windowControls.vue";
 import mobileStartupError from "@/components/mobile/mobileStartupError.vue";
 import actionButton from "@/components/ui/actionButton.vue";
 
+document.title = appProductName;
+
 // 桌面融合标题栏独立于业务 App 挂载：启动等待、设置加载失败与 WebView2 升级提示页均保留窗口拖动与右上角控制按钮。
 if (hasInsetTitlebar) {
   document.documentElement.classList.toggle("macWindowInset", isMacWindow);

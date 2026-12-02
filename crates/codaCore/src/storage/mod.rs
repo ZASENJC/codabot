@@ -66,22 +66,33 @@ fn installedData(
     _home: &Path,
     _xdg: Option<&Path>,
 ) -> Result<PathBuf, StorageError> {
+    let product = crate::update::AppTarget::current()
+        .map(|app| app.product())
+        .unwrap_or("bot");
+    #[cfg(target_os = "macos")]
+    let data = install.join(match product {
+        "work" => "data-work",
+        "harness" => "data-harness",
+        "science" => "data-science",
+        _ => "data",
+    });
+    #[cfg(not(target_os = "macos"))]
     let data = install.join("data");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::{Access, AtFlags, CWD, accessat};
         // This is the trusted shell layout, not a scoped plugin path. Keep
         // following an existing data mount/symlink exactly as the shell does.
         let candidate = if data.exists() { &data } else { install };
         if accessat(CWD, candidate, Access::WRITE_OK, AtFlags::empty()).is_err() {
+            #[cfg(target_os = "macos")]
+            let base = _home.join("Library/Application Support");
+            #[cfg(target_os = "linux")]
             let base = match _xdg.filter(|p| !p.as_os_str().is_empty()) {
                 Some(path) => absolute(path)?.to_owned(),
                 None => _home.join(".local/share"),
             };
-            let dirName = match crate::update::AppTarget::current()
-                .map(|app| app.product())
-                .unwrap_or("bot")
-            {
+            let dirName = match product {
                 "work" => "coda-work/data",
                 "harness" => "coda-harness/data",
                 "science" => "coda-science/data",
