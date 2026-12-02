@@ -32,6 +32,28 @@ fn optionalText(dir: &Path, name: &str) -> Result<Option<String>> {
         .map_err(Into::into)
 }
 impl DesktopHost {
+    pub(crate) fn science(&self) -> Result<crate::profile::ScienceState> {
+        use crate::profile::ScienceState;
+        if self.isMobile() {
+            return Ok(ScienceState::Missing);
+        }
+        let bundled = option_env!("CODA_WEB_SCIENCE") == Some("bundled")
+            || (cfg!(debug_assertions)
+                && std::env::var("CODA_WEB_SCIENCE").as_deref() == Ok("bundled"));
+        let installed = bundled
+            || crate::routes::workbench::isScienceInstalled(&self.data, &self.appVersion);
+        if !installed {
+            return Ok(ScienceState::Missing);
+        }
+        Ok(
+            if self.settings()?.pointer("/settings/science/enabled") == Some(&Value::Bool(false)) {
+                ScienceState::Installed
+            } else {
+                ScienceState::Enabled
+            },
+        )
+    }
+
     pub(crate) fn workbench(&self) -> Result<Workbench> {
         if self.isMobile() {
             return Ok(Workbench::Missing);
@@ -225,7 +247,8 @@ impl DesktopHost {
         } else {
             Platform::Desktop
         };
-        let profile = Profile::new(platform, entry, workbench, memoryEnabled);
+        let science = self.science()?;
+        let profile = Profile::new(platform, entry, workbench, memoryEnabled).withScience(science);
         let boundWorkspace = if profile.ownerContext() {
             meta["workspace"]
                 .as_str()

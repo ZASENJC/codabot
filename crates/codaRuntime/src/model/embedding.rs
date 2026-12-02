@@ -314,3 +314,151 @@ impl ModelAuthority {
         });
     }
 }
+
+fn normalizeEmbeddingsJson(bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, (u16, String)> {
+    let parsed: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| (502u16, "向量响应 JSON 解析失败".to_owned()))?;
+    let Some(items) = parsed.get("data").and_then(serde_json::Value::as_array) else {
+        return Err((502, "向量响应缺少 data 字段".to_owned()));
+    };
+    let mut rows: Vec<(usize, Vec<f32>)> = Vec::with_capacity(items.len());
+    for (fallbackIdx, item) in items.iter().enumerate() {
+        let idx = item
+            .get("index")
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(fallbackIdx);
+        let Some(arr) = item.get("embedding").and_then(serde_json::Value::as_array) else {
+            return Err((502, "向量响应条目缺少 embedding 数组".to_owned()));
+        };
+        let mut vec = Vec::with_capacity(arr.len());
+        for num in arr {
+            let Some(v) = num.as_f64() else {
+                return Err((502, "向量元素必须为数值".to_owned()));
+            };
+            vec.push(v as f32);
+        }
+        let normSq: f32 = vec.iter().map(|x| x * x).sum();
+        if normSq.is_finite() && normSq > 0.0 {
+            let norm = normSq.sqrt();
+            for x in &mut vec {
+                *x /= norm;
+            }
+        }
+        rows.push((idx, vec));
+    }
+    rows.sort_by_key(|(idx, _)| *idx);
+    let out: Vec<Vec<f32>> = rows.into_iter().map(|(_, v)| v).collect();
+    if out.len() != expected {
+        return Err((502, "返回向量条数与请求文本数量不一致".to_owned()));
+    }
+    Ok(out)
+}
+
+/// 经由 `ModelAuthority` 代理（线上 SSO `/v1/embeddings` 或本机自定义供应商）批量计算并 L2 归一化文本向量。
+pub(crate) async fn embedTexts(
+    authority: &ModelAuthority,
+    modelId: &str,
+    localOwner: bool,
+    texts: &[String],
+    maxBytes: usize,
+) -> std::result::Result<Vec<Vec<f32>>, (u16, String)> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(rest) = modelId.strip_prefix("custom:") {
+        if !localOwner {
+            return Err((403, "远端连接不能调用本机自定义向量模型".to_owned()));
+        }
+        let Some((providerId, upstreamModelId)) = rest.split_once(':') else {
+            return Err((400, "自定义向量模型标识格式无效".to_owned()));
+        };
+        if providerId.is_empty() || upstreamModelId.is_empty() {
+            return Err((400, "自定义向量模型标识不完整".to_owned()));
+        }
+        let list = authority
+            .providers
+            .list()
+            .await
+            .map_err(|e| (e.status(), "无法读取自定义供应商列表".to_owned()))?;
+        let Some(provider) = list.into_iter().find(|p| p.id == providerId && p.enabled) else {
+            return Err((403, "所选自定义供应商不存在或已禁用".to_owned()));
+        };
+        if provider.protocol == coda_core::offlineProviders::OfflineProviderProtocol::Anthropic {
+            return Err((400, "Anthropic 协议供应商不支持向量模型".to_owned()));
+        }
+        let token = Uuid::new_v4().to_string();
+        let router = customRouter(authority.providers.clone(), token.clone());
+        let embedder = BackgroundCustomEmbedding {
+            modelId: modelId.to_owned(),
+            upstreamModelId: upstreamModelId.to_owned(),
+            providerId: provider.id,
+            baseUrl: provider.baseUrl,
+            updatedAt: provider.updatedAt,
+            router,
+            token,
+        };
+        let bytes = embedder
+            .embed(modelId, texts, maxBytes)
+            .await
+            .map_err(|e| (e.status, e.message))?;
+        return normalizeEmbeddingsJson(&bytes, texts.len());
+    }
+
+    if !routes::isEmbedding(modelId) {
+        return Err((409, "所选模型不属于向量模型目录".to_owned()));
+    }
+    let current = authority
+        .account
+        .currentAccount()
+        .await
+        .map_err(|e| (e.status(), "无法读取账号状态".to_owned()))?;
+    let Some(snapshot) = current.snapshot else {
+        return Err((401, "账号向量模型需要先登录".to_owned()));
+    };
+    let models = authority
+        .account
+        .listGatewayModels(Some(snapshot.tenant), true)
+        .await
+        .map_err(|e| (e.status(), "无法核验账号向量模型".to_owned()))?;
+    if models.snapshot != snapshot || models.stale == Some(true) || !models.modelIds.iter().any(|m| m == modelId) {
+        return Err((409, "所选网关向量模型当前不可用或已过期".to_owned()));
+    }
+    let token = Uuid::new_v4().to_string();
+    let router = proxy::router(authority.account.clone(), Arc::new(token.clone().into()));
+    let embedder = BackgroundAccountEmbedding {
+        account: authority.account.clone(),
+        modelId: modelId.to_owned(),
+        snapshot,
+        router,
+        token,
+    };
+    let bytes = embedder
+        .embed(modelId, texts, maxBytes)
+        .await
+        .map_err(|e| (e.status, e.message))?;
+    normalizeEmbeddingsJson(&bytes, texts.len())
+}
+
+/// 若已配置全局向量模型或账号网关存在可用向量模型，则返回其模型标识。
+pub(crate) async fn resolveScienceEmbeddingModel(
+    authority: &ModelAuthority,
+    memory: &MemoryStore,
+    localOwner: bool,
+) -> Option<String> {
+    if let Ok(Some(configured)) = memory.embeddingModel() {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() && (!trimmed.starts_with("custom:") || localOwner) {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Ok(models) = authority.account.listGatewayModels(None, true).await
+        && models.stale != Some(true)
+    {
+        return models
+            .modelIds
+            .into_iter()
+            .find(|id| routes::isEmbedding(id));
+    }
+    None
+}

@@ -22,6 +22,7 @@ pub mod mobile;
 pub mod model;
 pub mod policy;
 pub mod profile;
+pub mod science;
 pub mod shell;
 pub mod steering;
 pub mod tools;

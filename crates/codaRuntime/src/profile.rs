@@ -27,6 +27,13 @@ pub enum Workbench {
     Enabled,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScienceState {
+    Missing,
+    Installed,
+    Enabled,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct PageBridges {
     pub question: bool,
@@ -98,6 +105,7 @@ pub struct Profile {
     platform: Platform,
     entry: Entry,
     workbench: Workbench,
+    science: ScienceState,
     memoryEnabled: bool,
 }
 
@@ -135,8 +143,14 @@ impl Profile {
             platform,
             entry,
             workbench,
+            science: ScienceState::Missing,
             memoryEnabled,
         }
+    }
+
+    pub fn withScience(mut self, science: ScienceState) -> Self {
+        self.science = science;
+        self
     }
 
     /// Work 子文件沿用父页面、设备、工作区与记忆授权，只增加向父回合上报的身份。
@@ -153,6 +167,9 @@ impl Profile {
     }
     pub fn workbench(&self) -> Workbench {
         self.workbench
+    }
+    pub fn science(&self) -> ScienceState {
+        self.science
     }
 
     pub fn channel(&self) -> Option<&BotChannel> {
@@ -283,6 +300,12 @@ impl Profile {
     pub fn hasWorkbenchBridge(&self) -> bool {
         matches!(self.channel(), Some(BotChannel::Page { bridges, .. }) if bridges.workbench)
             && self.workbench != Workbench::Missing
+            && !self.chatOnly()
+    }
+
+    pub fn hasSciencePageBridge(&self) -> bool {
+        matches!(self.channel(), Some(BotChannel::Page { .. }))
+            && self.science == ScienceState::Enabled
             && !self.chatOnly()
     }
 

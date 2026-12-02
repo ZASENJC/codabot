@@ -4,7 +4,7 @@
 mod entries;
 mod groups;
 use crate::policy::{BotPolicy, SenderTool};
-use crate::profile::{BotChannel, BotSeat, Entry, MemberTurn, Profile, Workbench};
+use crate::profile::{BotChannel, BotSeat, Entry, MemberTurn, Profile, ScienceState, Workbench};
 use coda_contracts::ToolDescriptor;
 use coda_plugin_host::{Cancellation, PluginError, Result};
 pub use entries::{McpTools, SingleReference, TeamMember, mcpTools, singleAgentTools, teamTools};
@@ -184,6 +184,15 @@ fn hostReserved(name: &str) -> bool {
                 | "getSettings"
                 | "updateSettings"
                 | "runAgent"
+                | "literatureSearch"
+                | "literatureFeed"
+                | "zoteroLibrary"
+                | "listScienceProjects"
+                | "createScienceProject"
+                | "scienceKnowledge"
+                | "runScienceFigure"
+                | "openInScience"
+                | "openScienceProject"
         )
 }
 
@@ -234,6 +243,13 @@ fn hostVisible(profile: &Profile, name: &str) -> bool {
         "listProjects" => bot && profile.workbench() != Workbench::Missing,
         "openInHarness" => bot && profile.workbench() == Workbench::Enabled,
         "workbench" => profile.hasWorkbenchBridge(),
+        "literatureSearch"
+        | "literatureFeed"
+        | "listScienceProjects"
+        | "createScienceProject"
+        | "scienceKnowledge" => bot && profile.science() != ScienceState::Missing,
+        "zoteroLibrary" => bot && profile.science() != ScienceState::Missing && !profile.restricted(),
+        "openInScience" => bot && profile.hasSciencePageBridge(),
         "listBots" | "readBotChat" | "messageBot" | "copyBotFile" | "routine" | "bash"
         | "otherAgentMemory" => bot,
         "postToGroup" | "waitGroup" => groupRun,
@@ -259,6 +275,16 @@ fn mcpVisible(profile: &Profile, name: &str) -> bool {
             "getAppState" | "getSettings" | "updateSettings" | "runAgent" | "listAppOperations"
             | "appOperation" => true,
             "openProject" => profile.workbench() == Workbench::Enabled,
+            "literatureSearch"
+            | "literatureFeed"
+            | "listScienceProjects"
+            | "createScienceProject"
+            | "scienceKnowledge"
+            | "runScienceFigure" => profile.science() != ScienceState::Missing,
+            "zoteroLibrary" => {
+                profile.science() != ScienceState::Missing && !profile.restricted()
+            }
+            "openScienceProject" => profile.science() == ScienceState::Enabled,
             n => document(n) && profile.workbench() != Workbench::Missing,
         }
 }

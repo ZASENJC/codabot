@@ -29,6 +29,7 @@ pub(super) struct Live {
     allowed: Option<Vec<String>>,
     metadata: BTreeMap<String, Value>,
     checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
+    checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
     pub active: RwLock<Option<Active>>,
     pub approval: OnceLock<Weak<TurnApproval>>,
     pub handles: OnceLock<crate::driver::WeakDriverHandles>,
@@ -51,6 +52,7 @@ impl Live {
         allowed: Option<Vec<String>>,
         metadata: BTreeMap<String, Value>,
         checkWorkbench: Option<Arc<dyn Fn() -> Result<Workbench> + Send + Sync>>,
+        checkScience: Option<Arc<dyn Fn() -> Result<ScienceState> + Send + Sync>>,
     ) -> Self {
         Self {
             probe,
@@ -68,6 +70,7 @@ impl Live {
             allowed,
             metadata,
             checkWorkbench,
+            checkScience,
             active: RwLock::new(None),
             approval: OnceLock::new(),
             handles: OnceLock::new(),
@@ -192,6 +195,21 @@ impl Live {
                     | "writeDocument"
             ) {
                 ensure!(check()? != Workbench::Missing, "工作台尚未下载或已删除");
+            }
+        }
+        if let Some(check) = &self.checkScience
+            && crate::science::toolBridge::isScienceToolName(name)
+        {
+            if name == "openInScience" {
+                ensure!(
+                    check()? == ScienceState::Enabled,
+                    "Coda for Science 已关闭或尚未下载"
+                );
+            } else {
+                ensure!(
+                    check()? != ScienceState::Missing,
+                    "Coda for Science 尚未下载或已删除"
+                );
             }
         }
         Ok(rev)

@@ -25,13 +25,17 @@ use base64::{Engine, engine::general_purpose::STANDARD as base64Standard};
 use coda_core::storage::WriteMode;
 use image::{GenericImageView, ImageFormat, imageops::FilterType};
 use serde::{Deserialize, Serialize};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     pin::Pin,
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 use tempfile::TempDir;
@@ -176,6 +180,8 @@ pub struct OcrProgressUpdate {
     pub paperSlug: String,
     pub completedPages: u32,
     pub totalPages: u32,
+    pub latestPage: Option<u32>,
+    pub latestMarkdown: Option<String>,
 }
 
 pub type OcrProgressCallback = Arc<dyn Fn(OcrProgressUpdate) + Send + Sync>;
@@ -888,6 +894,7 @@ pub async fn importPaperIntoWorkspace(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| ScienceError::bad("视觉 OCR 必须指定 visionModelId"))?;
 
+                let prevStatus = meta.status.clone();
                 meta.status = "processing".to_owned();
                 meta.updatedAt = nowIsoUtc();
                 writePaperMeta(&root, clientId, &meta)?;
@@ -902,6 +909,7 @@ pub async fn importPaperIntoWorkspace(
                 ensureWorkspaceDirs(&root, clientId, &[&cacheDirRel])?;
 
                 let concurrency = options.concurrency.unwrap_or(defaultOcrConcurrency).clamp(1, 6);
+                let totalTarget = endPage - startPage + 1;
                 let mut pageTexts: Vec<(u32, String)> = Vec::new();
                 let mut pendingPages: Vec<u32> = Vec::new();
 
@@ -912,6 +920,16 @@ pub async fn importPaperIntoWorkspace(
                         && !cached.trim().is_empty()
                     {
                         cachedPagesReused += 1;
+                        let snippet: String = cached.trim().chars().take(320).collect();
+                        if let Some(cb) = &progress {
+                            cb(OcrProgressUpdate {
+                                paperSlug: meta.paperSlug.clone(),
+                                completedPages: cachedPagesReused,
+                                totalPages: totalTarget,
+                                latestPage: Some(p),
+                                latestMarkdown: Some(snippet),
+                            });
+                        }
                         pageTexts.push((p, cached));
                         continue;
                     }
@@ -923,80 +941,101 @@ pub async fn importPaperIntoWorkspace(
                     let tempPdf = tempDir.path().join("source.pdf");
                     fs::write(&tempPdf, bytes)?;
 
-                    let mut completedNow = cachedPagesReused;
-                    let totalTarget = endPage - startPage + 1;
-
-                    let chunks: Vec<&[u32]> = pendingPages.chunks(rasterBatchPages as usize).collect();
-                    for batch in chunks {
-                        if cancel.is_cancelled() {
-                            return Err(ScienceError::cancelled());
-                        }
-                        let batchMin = *batch.first().unwrap_or(&startPage);
-                        let batchMax = *batch.last().unwrap_or(&endPage);
-                        let batchDir = tempDir.path().join(format!("batch-{batchMin}-{batchMax}"));
-                        fs::create_dir_all(&batchDir)?;
-                        let rendered = rasterizePdfBatch(&tempPdf, batchMin, batchMax, &batchDir, cancel).await?;
-                        let batchSet: HashSet<u32> = batch.iter().copied().collect();
-                        let targets: Vec<(u32, Vec<u8>)> = rendered
-                            .into_iter()
-                            .filter(|(p, _)| batchSet.contains(p))
-                            .collect();
-
-                        let sem = Arc::new(Semaphore::new(concurrency));
-                        let futs = targets.into_iter().map(|(pageNum, pngBytes)| {
-                            let sem = Arc::clone(&sem);
-                            let rootRef = &root;
-                            let cacheRel = format!("{cacheDirRel}/page-{pageNum:04}.md");
-                            let titleRef = meta.title.as_str();
-                            let customPid = options.visionCustomProviderId.as_deref();
-                            async move {
-                                let _permit = sem
-                                    .acquire()
-                                    .await
-                                    .map_err(|_| ScienceError::cancelled())?;
-                                if cancel.is_cancelled() {
-                                    return Err(ScienceError::cancelled());
-                                }
-                                let b64 = base64Standard.encode(&pngBytes);
-                                let out = vision
-                                    .transcribePage(VisionPageRequest {
-                                        modelId,
-                                        customProviderId: customPid,
-                                        pageNumber: pageNum,
-                                        totalPages: inspection.pageCount,
-                                        pngBase64: &b64,
-                                        systemPrompt: visionOcrSystemPrompt(),
-                                        paperTitle: Some(titleRef),
-                                        cancel,
-                                    })
-                                    .await?;
-                                let cleanMd = out.markdown.trim().to_owned();
-                                writeWorkspaceText(
-                                    rootRef,
-                                    clientId,
-                                    &cacheRel,
-                                    &cleanMd,
-                                    WriteMode::Atomic,
-                                    None,
-                                )?;
-                                Ok::<(u32, String), ScienceError>((pageNum, cleanMd))
+                    let completedCounter = Arc::new(AtomicU32::new(cachedPagesReused));
+                    let visionLoop: ScienceResult<()> = async {
+                        let chunks: Vec<&[u32]> =
+                            pendingPages.chunks(rasterBatchPages as usize).collect();
+                        for batch in chunks {
+                            if cancel.is_cancelled() {
+                                return Err(ScienceError::cancelled());
                             }
-                        });
+                            let batchMin = *batch.first().unwrap_or(&startPage);
+                            let batchMax = *batch.last().unwrap_or(&endPage);
+                            let batchDir =
+                                tempDir.path().join(format!("batch-{batchMin}-{batchMax}"));
+                            fs::create_dir_all(&batchDir)?;
+                            let rendered =
+                                rasterizePdfBatch(&tempPdf, batchMin, batchMax, &batchDir, cancel)
+                                    .await?;
+                            let batchSet: HashSet<u32> = batch.iter().copied().collect();
+                            let targets: Vec<(u32, Vec<u8>)> = rendered
+                                .into_iter()
+                                .filter(|(p, _)| batchSet.contains(p))
+                                .collect();
 
-                        let batchResults = futures_util::future::join_all(futs).await;
-                        for res in batchResults {
-                            let (p, text) = res?;
-                            processedPages += 1;
-                            completedNow += 1;
-                            pageTexts.push((p, text));
-                            if let Some(cb) = &progress {
-                                cb(OcrProgressUpdate {
-                                    paperSlug: meta.paperSlug.clone(),
-                                    completedPages: completedNow,
-                                    totalPages: totalTarget,
+                            let sem = Arc::new(Semaphore::new(concurrency));
+                            let mut futs = FuturesUnordered::new();
+                            for (pageNum, pngBytes) in targets {
+                                let sem = Arc::clone(&sem);
+                                let rootRef = &root;
+                                let cacheRel = format!("{cacheDirRel}/page-{pageNum:04}.md");
+                                let titleRef = meta.title.as_str();
+                                let customPid = options.visionCustomProviderId.as_deref();
+                                futs.push(async move {
+                                    let _permit = sem
+                                        .acquire()
+                                        .await
+                                        .map_err(|_| ScienceError::cancelled())?;
+                                    if cancel.is_cancelled() {
+                                        return Err(ScienceError::cancelled());
+                                    }
+                                    let b64 = base64Standard.encode(&pngBytes);
+                                    let out = vision
+                                        .transcribePage(VisionPageRequest {
+                                            modelId,
+                                            customProviderId: customPid,
+                                            pageNumber: pageNum,
+                                            totalPages: inspection.pageCount,
+                                            pngBase64: &b64,
+                                            systemPrompt: visionOcrSystemPrompt(),
+                                            paperTitle: Some(titleRef),
+                                            cancel,
+                                        })
+                                        .await?;
+                                    let cleanMd = out.markdown.trim().to_owned();
+                                    writeWorkspaceText(
+                                        rootRef,
+                                        clientId,
+                                        &cacheRel,
+                                        &cleanMd,
+                                        WriteMode::Atomic,
+                                        None,
+                                    )?;
+                                    Ok::<(u32, String), ScienceError>((pageNum, cleanMd))
                                 });
                             }
+
+                            while let Some(res) = futs.next().await {
+                                let (p, text) = res?;
+                                processedPages += 1;
+                                let completedNow =
+                                    completedCounter.fetch_add(1, Ordering::AcqRel) + 1;
+                                if let Some(cb) = &progress {
+                                    let snippet: String = text.trim().chars().take(320).collect();
+                                    cb(OcrProgressUpdate {
+                                        paperSlug: meta.paperSlug.clone(),
+                                        completedPages: completedNow,
+                                        totalPages: totalTarget,
+                                        latestPage: Some(p),
+                                        latestMarkdown: Some(snippet),
+                                    });
+                                }
+                                pageTexts.push((p, text));
+                            }
                         }
+                        Ok(())
+                    }
+                    .await;
+
+                    if let Err(err) = visionLoop {
+                        meta.status = if prevStatus == "processing" {
+                            "pdfAttached".to_owned()
+                        } else {
+                            prevStatus
+                        };
+                        meta.updatedAt = nowIsoUtc();
+                        let _ = writePaperMeta(&root, clientId, &meta);
+                        return Err(err);
                     }
                 }
 

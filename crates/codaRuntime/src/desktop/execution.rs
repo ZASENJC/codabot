@@ -405,6 +405,7 @@ impl Execution {
             {
                 bridges.canvas = true;
                 bridges.question = false;
+                let prevScience = r.profile.science();
                 r.profile = crate::profile::Profile::new(
                     crate::profile::Platform::Desktop,
                     crate::profile::Entry::Work {
@@ -415,7 +416,8 @@ impl Execution {
                     },
                     r.profile.workbench(),
                     r.profile.ownerMemory(),
-                );
+                )
+                .withScience(prevScience);
             }
             let f = req
                 .filter(|r| r.entry == Entry::Bot)
@@ -524,6 +526,11 @@ impl Execution {
             Arc::new(move || host.workbench())
                 as Arc<dyn Fn() -> Result<crate::profile::Workbench> + Send + Sync>
         };
+        let checkScience = {
+            let host = self.host.clone();
+            Arc::new(move || host.science())
+                as Arc<dyn Fn() -> Result<crate::profile::ScienceState> + Send + Sync>
+        };
         let accountScope = if self.host.plugins.is_some() {
             crate::plugins::currentAccountScope(self.host.account().map(Arc::as_ref)).await
         } else {
@@ -561,6 +568,7 @@ impl Execution {
                 pageControl: self.host.pageControl.clone(),
                 resolveDirectory: Some(resolveDirectory),
                 checkWorkbench: Some(checkWorkbench),
+                checkScience: Some(checkScience),
                 pinnedWorkPage: mcpPinned,
                 accountScope,
                 host: Some(self.host.clone()),

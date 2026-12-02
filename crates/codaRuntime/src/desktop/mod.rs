@@ -72,8 +72,18 @@ pub struct DesktopHost {
     operationRouter: Arc<std::sync::OnceLock<OperationRouter>>,
     mobile: Arc<std::sync::atomic::AtomicBool>,
     userHome: Arc<std::sync::OnceLock<PathBuf>>,
+    claimedLeases: Arc<Mutex<HashMap<(PathBuf, String), String>>>,
+    scienceOutbound: Arc<std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     browser: Arc<std::sync::OnceLock<Arc<crate::executors::browser::NativeBrowserBridge>>>,
+}
+
+fn sourceLeaseKey(source: &RequestSource) -> String {
+    match source {
+        RequestSource::Local => "local".to_owned(),
+        RequestSource::Relay(scope) => format!("relay:{scope}"),
+        RequestSource::Paired(id) => format!("paired:{id}"),
+    }
 }
 
 impl DesktopHost {
@@ -122,6 +132,52 @@ impl DesktopHost {
 
     pub(crate) fn account(&self) -> Option<&Arc<coda_core::desktopAccount::DesktopAccountAuthority>> {
         self.model.as_ref().map(ModelAuthority::account)
+    }
+
+    pub(crate) fn model(&self) -> Option<&ModelAuthority> {
+        self.model.as_ref()
+    }
+
+    pub(crate) fn memory(&self) -> &Arc<crate::memory::MemoryStore> {
+        &self.memory
+    }
+
+    pub(crate) fn scienceOutbound(
+        &self,
+    ) -> Result<Arc<coda_science::outbound::ScienceOutbound>> {
+        if let Some(existing) = self.scienceOutbound.get() {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(
+            coda_science::outbound::ScienceOutbound::new()
+                .map_err(|e| anyhow::anyhow!(e.message))?,
+        );
+        let _ = self.scienceOutbound.set(created.clone());
+        Ok(self.scienceOutbound.get().cloned().unwrap_or(created))
+    }
+
+    pub(crate) fn recordClaimedLease(&self, dir: &Path, source: &RequestSource, clientId: &str) {
+        let canon = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.claimedLeases
+            .lock()
+            .insert((canon, sourceLeaseKey(source)), clientId.to_owned());
+    }
+
+    pub(crate) fn clearClaimedLease(&self, dir: &Path, source: &RequestSource, clientId: &str) {
+        let canon = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let key = (canon, sourceLeaseKey(source));
+        let mut map = self.claimedLeases.lock();
+        if map.get(&key).is_some_and(|existing| existing == clientId) {
+            map.remove(&key);
+        }
+    }
+
+    pub(crate) fn lookupClaimedLease(&self, dir: &Path, source: &RequestSource) -> Option<String> {
+        let canon = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.claimedLeases
+            .lock()
+            .get(&(canon, sourceLeaseKey(source)))
+            .cloned()
     }
 }
 
@@ -188,6 +244,8 @@ pub fn routesWithRegistry(
         operationRouter: Arc::new(std::sync::OnceLock::new()),
         mobile: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         userHome: Arc::new(std::sync::OnceLock::new()),
+        claimedLeases: Default::default(),
+        scienceOutbound: Arc::new(std::sync::OnceLock::new()),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         browser: Arc::new(std::sync::OnceLock::new()),
         interactions: Interactions::new(),

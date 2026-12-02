@@ -350,6 +350,7 @@ impl DesktopHost {
         *exec.mcpCanvas.lock() = canvasBinding;
 
         let workbench = self.workbench()?;
+        let science = self.science()?;
         let conf = self.settings()?;
         let memoryEnabled =
             conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
@@ -368,7 +369,8 @@ impl DesktopHost {
             },
             workbench,
             memoryEnabled,
-        );
+        )
+        .withScience(science);
         exec.setInherited(resources);
         let (tx, mut rx) = mpsc::channel(256);
         exec.setSink(tx);
@@ -479,6 +481,7 @@ impl DesktopHost {
         *exec.mcpCanvas.lock() = canvasBinding;
 
         let workbench = self.workbench()?;
+        let science = self.science()?;
         let conf = self.settings()?;
         let memoryEnabled =
             conf.pointer("/settings/personalization/memoryEnabled") != Some(&Value::Bool(false));
@@ -497,7 +500,8 @@ impl DesktopHost {
             },
             workbench,
             memoryEnabled,
-        );
+        )
+        .withScience(science);
         exec.setInherited(resources);
         let (tx, mut rx) = mpsc::channel(256);
         exec.setSink(tx);
