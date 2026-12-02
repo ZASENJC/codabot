@@ -247,7 +247,7 @@ fn nowMs() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn sha256Hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256Hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -327,6 +327,11 @@ pub(crate) fn builtinToolNames(
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
+    names.extend(
+        crate::builtinTools::BuiltinToolRegistry::all()
+            .iter()
+            .map(|p| p.id().to_owned()),
+    );
     for root in [productBundle, builtinDir].into_iter().flatten() {
         if let Ok(files) = ScopedFiles::openUnleased(root)
             && let Ok(entries) = files.list("")
@@ -428,11 +433,16 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "arrangeCanvas",
         "fitCanvas",
         "nodeTools",
+        "web_search",
         "webSearch",
+        "web_fetch",
         "webFetch",
         "browser",
         "ffmpeg",
+        "ffprobe",
+        "transcribeAudio",
         "listMediaModels",
+        "getMediaStatus",
         "generateImage",
         "generateVideo",
         "generateAudio",
@@ -441,6 +451,14 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "recoverMusic",
         "stopMusic",
         "musicWorks",
+        "listMusicWorks",
+        "getMusicConnection",
+        "resolveMusicBilibili",
+        "extractMusicBilibili",
+        "createMusicUpload",
+        "sendMusicUpload",
+        "getMusicUpload",
+        "removeMusicUpload",
         "assetOperator",
         "skillOperator",
         "pluginBuilder",
@@ -477,7 +495,6 @@ pub(crate) fn reservedHostToolNames() -> BTreeSet<String> {
         "memory",
         "otherAgentMemory",
         "loadTools",
-        "getMediaStatus",
         "teamResources",
         "codaNotice",
         "listBots",
@@ -804,7 +821,7 @@ pub(crate) async fn dryRunV2Tool(
 }
 
 /// 原子写文件（同目录临时文件 + 0600 + sync_all + rename）。
-fn writeAtomicFile(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn writeAtomicFile(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("目标路径缺少父目录"))?;
@@ -1527,11 +1544,17 @@ pub(crate) async fn uninstallToolV2Locked(
     if !validToolId(name) {
         return Err(InstallerError::bad("工具名称无效"));
     }
-    let builtin = isBuiltinTool(dataRoot, productBundle, builtinDir, name);
+    let nativeBuiltin = crate::builtinTools::BuiltinToolRegistry::contains(name);
+    let builtin = nativeBuiltin || isBuiltinTool(dataRoot, productBundle, builtinDir, name);
     if guardBuiltin && builtin {
         return Err(InstallerError::forbidden(format!(
             "禁止卸载系统内置工具插件“{name}”"
         )));
+    }
+    if nativeBuiltin
+        && crate::builtinTools::isRemoved(dataRoot, name).map_err(InstallerError::conflict)?
+    {
+        return Err(InstallerError::gateway(404, "工具不存在"));
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
     let legacyDir = dataRoot.join("tools");
@@ -1561,7 +1584,7 @@ pub(crate) async fn uninstallToolV2Locked(
     let legacyPath = legacyDir.join(format!("{name}.tool.js"));
     let v2Meta = fs::symlink_metadata(&publishedPath).ok();
     let legacyMeta = fs::symlink_metadata(&legacyPath).ok();
-    if v2Meta.is_none() && legacyMeta.is_none() {
+    if !nativeBuiltin && v2Meta.is_none() && legacyMeta.is_none() {
         return Err(InstallerError::gateway(404, "工具不存在"));
     }
     if v2Meta.as_ref().is_some_and(|m| !m.is_file())
@@ -1590,7 +1613,7 @@ pub(crate) async fn uninstallToolV2Locked(
 
     if builtin {
         let _ = writeAtomicFile(&toolsV2Dir.join(format!("{name}.removed")), b"");
-        if legacyDir.is_dir() {
+        if nativeBuiltin || legacyDir.is_dir() {
             let _ = writeAtomicFile(&legacyDir.join(format!("{name}.removed")), b"");
         }
     }
@@ -1645,6 +1668,59 @@ pub(crate) async fn setToolEnabledLocked(
     }
     let toolsV2Dir = dataRoot.join("toolsV2");
     let legacyDir = dataRoot.join("tools");
+    if let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(name) {
+        if crate::builtinTools::isRemoved(dataRoot, name).map_err(InstallerError::conflict)? {
+            return Err(InstallerError::gateway(404, "工具未安装"));
+        }
+        let disabledV2 = toolsV2Dir.join(format!("{name}.disabled"));
+        let disabledLegacy = legacyDir.join(format!("{name}.disabled"));
+        if fs::symlink_metadata(&disabledV2)
+            .ok()
+            .is_some_and(|m| !m.is_file())
+            || fs::symlink_metadata(&disabledLegacy)
+                .ok()
+                .is_some_and(|m| !m.is_file())
+        {
+            return Err(InstallerError::conflict("工具状态文件无效"));
+        }
+        if enabled {
+            let confValue = SettingsStore::open(dataRoot)
+                .ok()
+                .and_then(|s| s.read().ok())
+                .map(Value::Object)
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            let saved = confValue
+                .pointer(&format!("/toolConfigs/{name}"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(rt) = runtime {
+                rt.validateToolConfig(name, saved)
+                    .await
+                    .map_err(|(status, msg)| InstallerError {
+                        status: i64::from(status),
+                        message: msg,
+                    })?;
+            } else {
+                let merged = crate::builtinTools::mergeRuleDefaults(
+                    &plugin.configRules(),
+                    Some(&Value::Object(saved)),
+                );
+                plugin
+                    .validateConfig(merged)
+                    .map_err(InstallerError::bad)?;
+            }
+            let _ = fs::remove_file(&disabledV2);
+            let _ = fs::remove_file(&disabledLegacy);
+        } else {
+            if let Some(rt) = runtime {
+                rt.unload(name).await;
+            }
+            writeAtomicFile(&disabledLegacy, b"")
+                .map_err(|e| InstallerError::gateway(500, format!("写入停用标记失败：{e}")))?;
+        }
+        return Ok(());
+    }
     fs::create_dir_all(&toolsV2Dir)
         .map_err(|e| InstallerError::gateway(500, format!("无法访问工具目录：{e}")))?;
     let v2Tool = toolsV2Dir.join(format!("{name}.tool.js"));
@@ -1725,6 +1801,66 @@ pub(crate) async fn setToolEnabledLocked(
     Ok(())
 }
 
+/// 供设置页恢复已卸载的原生内置工具（清除 `.removed` 与 `.disabled` 标记并返回安装结果）。
+pub async fn reinstallBuiltinTool(
+    dataRoot: &Path,
+    name: &str,
+    guardBuiltin: bool,
+) -> Result<InstallToolOutcome, InstallerError> {
+    if !validToolId(name) {
+        return Err(InstallerError::bad("工具名称无效"));
+    }
+    let Some(plugin) = crate::builtinTools::BuiltinToolRegistry::get(name) else {
+        return Err(InstallerError::gateway(404, "未找到该内置工具"));
+    };
+    if guardBuiltin {
+        return Err(InstallerError::forbidden(format!(
+            "禁止改动或重装系统内置工具插件“{name}”"
+        )));
+    }
+    let _toolLock = lockTool(name).await;
+    for folder in ["tools", "toolsV2"] {
+        let dir = dataRoot.join(folder);
+        for suffix in ["removed", "disabled"] {
+            let path = dir.join(format!("{name}.{suffix}"));
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                    fs::remove_file(&path).map_err(|e| {
+                        InstallerError::gateway(500, format!("清除内置工具状态标记失败：{e}"))
+                    })?;
+                }
+                Ok(_) => return Err(InstallerError::conflict("工具状态文件无效")),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(InstallerError::gateway(
+                        500,
+                        format!("读取内置工具状态失败：{err}"),
+                    ));
+                }
+            }
+        }
+    }
+    let defaults = crate::builtinTools::mergeRuleDefaults(&plugin.configRules(), None);
+    let validated = plugin.validateConfig(defaults).unwrap_or_default();
+    let exportedTools = plugin
+        .describeTools(&validated)
+        .into_iter()
+        .map(|spec| ExportedToolInfo {
+            name: spec.descriptor.name.to_string(),
+            description: spec.descriptor.description,
+        })
+        .collect();
+    let sha256 = sha256Hex(format!("builtin:{}:{}", plugin.id(), plugin.version()).as_bytes());
+    Ok(InstallToolOutcome {
+        name: plugin.id().to_owned(),
+        version: plugin.version().to_owned(),
+        sha256,
+        exportedTools,
+        grantedCapabilities: HostCapabilities::default(),
+        savedConfig: None,
+    })
+}
+
 /// 启动同步随包内置 v2 工具：只复制缺失或与上次内置哈希一致的文件，不覆盖用户修改或已删除项；
 /// 同时尊重 `<data>/tools/<name>.removed` 历史卸载标记，对首次安装的 `fishPet` 写入 `.disabled`，
 /// 并清理已退役的内置包（`qqOnebot`）。
@@ -1788,7 +1924,7 @@ pub fn syncBundledV2(installDir: &Path, builtinDir: Option<&Path>) {
         let Some(name) = fileName.strip_suffix(".tool.js") else {
             continue;
         };
-        if !validToolId(name) {
+        if !validToolId(name) || crate::builtinTools::BuiltinToolRegistry::contains(name) {
             continue;
         }
         if targetCanonical.join(format!("{name}.removed")).exists()
@@ -1922,7 +2058,7 @@ fn wyhash64(data: &[u8]) -> u64 {
     wyhashMum(lo ^ s0 ^ (len as u64), hi ^ s1)
 }
 
-fn matchesBundledHash(recorded: &str, bytes: &[u8], sha256: &str) -> bool {
+pub(crate) fn matchesBundledHash(recorded: &str, bytes: &[u8], sha256: &str) -> bool {
     if recorded == sha256 {
         return true;
     }

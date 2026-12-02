@@ -979,6 +979,24 @@ fn inspectAction(
     .collect();
 
     let mut installedToolsMap: BTreeMap<String, Value> = BTreeMap::new();
+    for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
+        let toolName = plugin.id();
+        if matches!(crate::builtinTools::isRemoved(dataRoot, toolName), Ok(true)) {
+            continue;
+        }
+        let enabled = crate::builtinTools::isEnabled(dataRoot, toolName);
+        installedToolsMap.insert(
+            toolName.to_owned(),
+            json!({
+                "name": toolName,
+                "displayName": plugin.displayName(),
+                "version": plugin.version(),
+                "format": "native",
+                "builtin": true,
+                "enabled": enabled,
+            }),
+        );
+    }
     for (folder, formatLabel) in [("tools", "v1"), ("toolsV2", "v2")] {
         let dir = dataRoot.join(folder);
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -993,7 +1011,9 @@ fn inspectAction(
             let Some(toolName) = fileName.strip_suffix(".tool.js") else {
                 continue;
             };
-            if !validToolId(toolName) {
+            if !validToolId(toolName)
+                || crate::builtinTools::BuiltinToolRegistry::contains(toolName)
+            {
                 continue;
             }
             let disabled = dir.join(format!("{toolName}.disabled")).exists()

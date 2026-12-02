@@ -619,7 +619,7 @@ impl Drop for TurnApproval {
 /// - 否则（如从工作区预埋 `.tool.js` 清单读取到未在入参声明的能力）通过本回合的 `Asker` 现场弹出
 ///   含具体能力清单的主人授权卡，无提问通道或主人拒绝一律报错不签发。
 #[derive(Clone)]
-pub(crate) struct CapabilityConfirmer {
+pub struct CapabilityConfirmer {
     toolCallId: String,
     ownerAccess: bool,
     preConfirmed: Option<coda_contracts::HostCapabilities>,
