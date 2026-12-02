@@ -1,0 +1,1772 @@
+<template>
+  <section class="docEditorView" aria-label="在线文档编辑器">
+    <div v-if="!doc && !loading" class="emptyDocCard">
+      <icon-file-text :size="36" stroke="1.3" aria-hidden="true" />
+      <h3>选择或新建一篇协作文档</h3>
+      <p>支持富文本与 Markdown 双模编辑、Mermaid 流程图预览、软锁防撞与历史版本快照恢复。</p>
+      <button v-if="canWrite" type="button" class="inkBtn" @click="emit('createFirstDoc')">
+        <icon-plus :size="15" aria-hidden="true" />
+        <span>新建第一篇文档</span>
+      </button>
+    </div>
+
+    <template v-else-if="doc">
+      <!-- 软锁占用提示条 -->
+      <div v-if="foreignLock" class="lockNotice" role="status">
+        <div class="lockInfo">
+          <icon-lock :size="16" aria-hidden="true" />
+          <span>
+            <strong>{{ foreignLock.holderName }}</strong> 正在编辑此文档（{{ formatRelative(foreignLock.acquiredAt) }} 活跃）
+          </span>
+        </div>
+        <div class="lockActions">
+          <button type="button" class="secBtn" @click="reloadDoc">
+            <icon-refresh :size="14" aria-hidden="true" />
+            <span>刷新最新</span>
+          </button>
+          <button v-if="canWrite" type="button" class="warnBtn" @click="forceTakeoverLock">
+            强制接管编辑
+          </button>
+        </div>
+      </div>
+
+      <header class="docHeader">
+        <div class="docTitleWrap">
+          <input
+            v-if="isEditing"
+            v-model="draftTitle"
+            type="text"
+            class="docTitleInput"
+            aria-label="文档标题"
+            placeholder="无标题文档" />
+          <h2 v-else class="docTitleHeading">{{ doc.title }}</h2>
+          <div class="docMetaRow">
+            <span class="metaChip">v{{ doc.revision }}</span>
+            <span v-if="doc.docType === 'runbook'" class="metaChip accent">运维手册</span>
+            <span v-else-if="doc.docType === 'report'" class="metaChip accent">调研报告</span>
+            <span v-if="doc.publicConfig?.enabled && doc.publicSlug" class="metaChip info">已公开分享</span>
+            <span v-if="isDirty" class="metaChip dirty">未保存</span>
+            <span class="metaText">更新于 {{ formatTime(doc.updatedAt) }} · {{ doc.updatedBy || "本地" }}</span>
+          </div>
+        </div>
+
+        <div class="docActionGroup">
+          <button
+            type="button"
+            class="secBtn"
+            :class="{ activeBtn: showOutline }"
+            @click="showOutline = !showOutline">
+            <icon-list-tree :size="15" aria-hidden="true" />
+            <span>大纲</span>
+          </button>
+          <button type="button" class="secBtn" @click="openHistory">
+            <icon-history :size="15" aria-hidden="true" />
+            <span>历史快照</span>
+          </button>
+          <button type="button" class="secBtn" @click="openShare">
+            <icon-share :size="15" aria-hidden="true" />
+            <span>分享</span>
+          </button>
+
+          <template v-if="!isEditing">
+            <button
+              v-if="canWrite"
+              type="button"
+              class="inkBtn"
+              :disabled="locking"
+              @click="enterEditMode(false)">
+              <icon-edit :size="15" aria-hidden="true" />
+              <span>{{ locking ? "锁定中…" : "进入编辑" }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="secBtn"
+              @click="sourceMode = !sourceMode">
+              <icon-code :size="15" aria-hidden="true" />
+              <span>{{ sourceMode ? "富文本" : "Markdown" }}</span>
+            </button>
+            <button
+              type="button"
+              class="inkBtn"
+              :disabled="saving || !draftTitle.trim()"
+              @click="saveCurrent">
+              <icon-device-floppy :size="15" aria-hidden="true" />
+              <span>{{ saving ? "保存中…" : "保存" }}</span>
+            </button>
+            <button type="button" class="secBtn" @click="exitEditMode">退出编辑</button>
+          </template>
+
+          <button
+            v-if="canWrite"
+            type="button"
+            class="dangerIconBtn"
+            aria-label="删除文档"
+            title="删除文档"
+            @click="confirmDeleteDoc">
+            <icon-trash :size="15" aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <!-- 编辑工具栏 -->
+      <div v-if="isEditing && !sourceMode" class="editorToolbar" role="toolbar" aria-label="文档格式工具">
+        <button type="button" class="toolBtn" title="一级标题" @mousedown.prevent @click="runCmd('h1')">H1</button>
+        <button type="button" class="toolBtn" title="二级标题" @mousedown.prevent @click="runCmd('h2')">H2</button>
+        <button type="button" class="toolBtn" title="三级标题" @mousedown.prevent @click="runCmd('h3')">H3</button>
+        <span class="toolSep" aria-hidden="true" />
+        <button type="button" class="toolBtn" title="加粗" @mousedown.prevent @click="runCmd('bold')"><icon-bold :size="14" /></button>
+        <button type="button" class="toolBtn" title="斜体" @mousedown.prevent @click="runCmd('italic')"><icon-italic :size="14" /></button>
+        <button type="button" class="toolBtn" title="高亮" @mousedown.prevent @click="runCmd('highlight')"><icon-highlight :size="14" /></button>
+        <span class="toolSep" aria-hidden="true" />
+        <button type="button" class="toolBtn" title="无序列表" @mousedown.prevent @click="runCmd('bullet')"><icon-list :size="14" /></button>
+        <button type="button" class="toolBtn" title="有序列表" @mousedown.prevent @click="runCmd('ordered')"><icon-list-numbers :size="14" /></button>
+        <button type="button" class="toolBtn" title="任务列表" @mousedown.prevent @click="runCmd('task')"><icon-checkbox :size="14" /></button>
+        <button type="button" class="toolBtn" title="引用块" @mousedown.prevent @click="runCmd('quote')"><icon-quote :size="14" /></button>
+        <button type="button" class="toolBtn" title="代码块" @mousedown.prevent @click="runCmd('code')"><icon-code :size="14" /></button>
+        <button type="button" class="toolBtn" title="插入表格" @mousedown.prevent @click="runCmd('table')"><icon-table :size="14" /></button>
+        <span class="toolSep" aria-hidden="true" />
+        <button type="button" class="toolChipBtn" @mousedown.prevent @click="insertMermaidTemplate('flowchart')">
+          <icon-git-fork :size="14" aria-hidden="true" />
+          <span>Mermaid 图</span>
+        </button>
+        <button type="button" class="toolChipBtn" @mousedown.prevent @click="triggerImageUpload">
+          <icon-photo-plus :size="14" aria-hidden="true" />
+          <span>插入图片</span>
+        </button>
+        <button type="button" class="toolChipBtn" @mousedown.prevent @click="todoPickerVisible = true">
+          <icon-link :size="14" aria-hidden="true" />
+          <span>引用 @todo</span>
+        </button>
+        <button type="button" class="toolChipBtn" @mousedown.prevent @click="slashOpen = !slashOpen">
+          <span>/ 块菜单</span>
+        </button>
+        <span class="toolSep" aria-hidden="true" />
+        <button type="button" class="toolBtn" title="撤销" @mousedown.prevent @click="runCmd('undo')"><icon-arrow-back-up :size="14" /></button>
+        <button type="button" class="toolBtn" title="重做" @mousedown.prevent @click="runCmd('redo')"><icon-arrow-forward-up :size="14" /></button>
+      </div>
+
+      <!-- 隐藏的图片上传输入 -->
+      <input
+        ref="imageInputRef"
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        class="hiddenInput"
+        @change="onImageFilePicked" />
+
+      <div class="docBodyWorkspace" :class="{ withOutline: showOutline }">
+        <div class="docMainColumn">
+          <!-- / 快捷块插入菜单 -->
+          <div v-if="isEditing && slashOpen" class="slashMenu" role="menu" aria-label="快捷插入块">
+            <button
+              v-for="item in slashItems"
+              :key="item.id"
+              type="button"
+              role="menuitem"
+              class="slashItem"
+              @click="applySlashItem(item.id)">
+              <span class="slashLabel">{{ item.label }}</span>
+              <span class="slashHint">{{ item.hint }}</span>
+            </button>
+          </div>
+
+          <template v-if="isEditing">
+            <textarea
+              v-if="sourceMode"
+              v-model="draftMd"
+              class="markdownSourceArea"
+              spellcheck="false"
+              aria-label="编辑 Markdown 源码" />
+            <div v-else class="tiptapSurface">
+              <editor-content v-if="editor" :editor="editor" class="tiptapContent" />
+            </div>
+          </template>
+
+          <!-- 只读阅读态：支持点击 @todo 链接与内联 Mermaid SVG -->
+          <article v-else class="readSurface" @click="onReadArticleClick">
+            <template v-for="(seg, idx) in readSegments" :key="idx">
+              <div v-if="seg.kind === 'html'" class="proseContent" v-html="seg.html" />
+              <mermaidBlock v-else :code="seg.code" />
+            </template>
+          </article>
+
+          <!-- 编辑态实时 Mermaid 图表预览区 -->
+          <div v-if="isEditing && mermaidBlocks.length" class="liveMermaidStrip">
+            <h3 class="stripTitle">Mermaid 实时图表预览（{{ mermaidBlocks.length }}）</h3>
+            <mermaidBlock v-for="(code, idx) in mermaidBlocks" :key="idx" :code="code" />
+          </div>
+        </div>
+
+        <aside v-if="showOutline" class="outlineRail" aria-label="文档大纲">
+          <h3 class="outlineTitle">目录大纲</h3>
+          <ul v-if="outlineHeadings.length" class="outlineList">
+            <li
+              v-for="(h, idx) in outlineHeadings"
+              :key="idx"
+              class="outlineItem"
+              :style="{ paddingLeft: `${(h.level - 1) * 12 + 8}px` }"
+              @click="scrollToHeading(h.text)">
+              {{ h.text }}
+            </li>
+          </ul>
+          <p v-else class="outlineEmpty">添加标题（H1–H3）后将自动生成大纲</p>
+        </aside>
+      </div>
+    </template>
+
+    <!-- 409 版本冲突双栏合并弹窗 -->
+    <docConflictModal
+      v-if="conflictLatest"
+      v-model="conflictModalVisible"
+      :latest="conflictLatest"
+      :localTitle="draftTitle"
+      :localMd="draftMd"
+      :busy="saving"
+      @resolve="handleConflictResolve" />
+
+    <!-- 历史版本快照抽屉弹窗 -->
+    <collabModal v-model="historyVisible" title="历史版本快照" width="840px" wide>
+      <div class="historyBody">
+        <div v-if="revisionsLoading" class="historyEmpty">正在加载历史快照…</div>
+        <div v-else-if="!revisions.length" class="historyEmpty">当前文档暂无历史版本记录</div>
+        <div v-else class="historyGrid">
+          <ul class="revList">
+            <li
+              v-for="rev in revisions"
+              :key="rev.id"
+              class="revItem"
+              :class="{ active: selectedRevision?.id === rev.id }"
+              @click="selectedRevision = rev">
+              <div class="revTop">
+                <strong>v{{ rev.revision }}</strong>
+                <span>{{ formatTime(rev.createdAt) }}</span>
+              </div>
+              <div class="revSub">{{ rev.changeSummary || rev.title }}</div>
+              <div class="revAuthor">{{ rev.authorName || rev.authorId }}</div>
+            </li>
+          </ul>
+          <div v-if="selectedRevision" class="revDetail">
+            <header class="revDetailHead">
+              <div>
+                <strong>v{{ selectedRevision.revision }} · {{ selectedRevision.title }}</strong>
+                <span class="revTime">（对比当前版本 v{{ doc?.revision }}）</span>
+              </div>
+              <button
+                v-if="canWrite"
+                type="button"
+                class="inkBtn"
+                :disabled="restoring"
+                @click="restoreSelectedRevision">
+                <icon-restore :size="15" aria-hidden="true" />
+                <span>{{ restoring ? "恢复中…" : "恢复为此版本" }}</span>
+              </button>
+            </header>
+            <div class="revDiffLines">
+              <div
+                v-for="(line, idx) in revisionDiff"
+                :key="idx"
+                class="diffRow"
+                :class="line.kind">
+                <span class="linePrefix">{{ line.kind === "del" ? "-" : line.kind === "add" ? "+" : " " }}</span>
+                <code>{{ line.text }}</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </collabModal>
+
+    <!-- 公开分享设置弹窗 -->
+    <collabModal v-model="shareVisible" title="公开只读分享设置" width="480px">
+      <div v-if="workspaceMode !== 'online'" class="shareOfflineCard">
+        <icon-cloud-off :size="24" aria-hidden="true" />
+        <p>当前为离线本地协作空间。连接或部署在线 Cloudflare Worker 后，可为单篇文档开启公网只读链接 <code>/p/&lt;slug&gt;</code>、设置访问密码与有效期。</p>
+      </div>
+      <form v-else class="shareForm" @submit.prevent="saveShareConfig">
+        <label class="switchRow">
+          <input v-model="shareForm.enabled" type="checkbox" />
+          <span>开启公网只读分享（/p/slug）</span>
+        </label>
+        <div class="fieldGroup">
+          <label class="fieldLabel" for="shareSlug">自定义短链标识 (Slug)</label>
+          <input
+            id="shareSlug"
+            v-model="shareForm.publicSlug"
+            type="text"
+            class="textInput mono"
+            placeholder="例如：api-runbook-v1"
+            :disabled="!shareForm.enabled || readOnly" />
+        </div>
+        <div v-if="shareUrl" class="shareUrlBox">
+          <span class="shareUrlText">{{ shareUrl }}</span>
+          <button type="button" class="secBtn" @click="copyShareUrl">
+            <icon-copy :size="14" aria-hidden="true" />
+            <span>复制</span>
+          </button>
+        </div>
+        <div class="fieldGroup">
+          <label class="fieldLabel" for="sharePass">访问密码（留空则保持当前设置）</label>
+          <input
+            id="sharePass"
+            v-model="shareForm.password"
+            type="password"
+            class="textInput"
+            placeholder="输入新密码以启用或修改保护"
+            :disabled="!shareForm.enabled || readOnly" />
+          <label v-if="doc?.publicConfig?.passwordProtected" class="switchRow">
+            <input v-model="shareForm.clearPassword" type="checkbox" :disabled="readOnly" />
+            <span>清除现有访问密码</span>
+          </label>
+        </div>
+        <div class="fieldGroup">
+          <label class="fieldLabel" for="shareExpires">过期时间（可选）</label>
+          <input
+            id="shareExpires"
+            v-model="shareForm.expiresDate"
+            type="datetime-local"
+            class="textInput"
+            :disabled="!shareForm.enabled || readOnly" />
+        </div>
+        <label class="switchRow">
+          <input v-model="shareForm.noindex" type="checkbox" :disabled="!shareForm.enabled || readOnly" />
+          <span>禁止搜索引擎收录（noindex）</span>
+        </label>
+        <div class="modalFooterRow">
+          <button type="button" class="secBtn" @click="shareVisible = false">取消</button>
+          <button v-if="canWrite" type="submit" class="inkBtn" :disabled="shareSaving">
+            <span>{{ shareSaving ? "保存中…" : "保存分享配置" }}</span>
+          </button>
+        </div>
+      </form>
+    </collabModal>
+
+    <!-- 引用 @todo 弹窗 -->
+    <collabModal v-model="todoPickerVisible" title="引用关联 TODO 便签" width="440px">
+      <div class="todoPickerList">
+        <p v-if="!todos.length" class="pickerEmpty">当前空间暂无 TODO 便签</p>
+        <button
+          v-for="item in todos"
+          :key="item.id"
+          type="button"
+          class="pickerItem"
+          @click="insertTodoMention(item)">
+          <span class="pickerTitle">{{ item.title }}</span>
+          <span class="pickerMeta">{{ item.status }} · {{ item.priority }}</span>
+        </button>
+      </div>
+    </collabModal>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { Editor, EditorContent } from "@tiptap/vue-3";
+import { StarterKit } from "@tiptap/starter-kit";
+import { Markdown } from "@tiptap/markdown";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { TableKit } from "@tiptap/extension-table";
+import { Image } from "@tiptap/extension-image";
+import { Highlight } from "@tiptap/extension-highlight";
+import { Superscript } from "@tiptap/extension-superscript";
+import { Subscript } from "@tiptap/extension-subscript";
+import { TextAlign } from "@tiptap/extension-text-align";
+import { FindAndReplace } from "@tiptap/extension-find-and-replace";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+import {
+  IconArrowBackUp,
+  IconArrowForwardUp,
+  IconBold,
+  IconCheckbox,
+  IconCloudOff,
+  IconCode,
+  IconCopy,
+  IconDeviceFloppy,
+  IconEdit,
+  IconFileText,
+  IconGitFork,
+  IconHighlight,
+  IconHistory,
+  IconItalic,
+  IconLink,
+  IconList,
+  IconListNumbers,
+  IconListTree,
+  IconLock,
+  IconPhotoPlus,
+  IconPlus,
+  IconQuote,
+  IconRefresh,
+  IconRestore,
+  IconShare,
+  IconTable,
+  IconTrash,
+} from "@tabler/icons-vue";
+import { useHost } from "../host";
+import collabModal from "./collabModal.vue";
+import docConflictModal from "./docConflictModal.vue";
+import mermaidBlock from "./mermaidBlock.vue";
+import { computeLineDiff } from "./diffUtils";
+import {
+  attachmentReadUrl,
+  createDoc,
+  deleteDoc,
+  fileToBase64,
+  formatWorkspaceError,
+  getDoc,
+  isCasConflictError,
+  listDocRevisions,
+  lockDoc,
+  restoreDocRevision,
+  saveDoc,
+  shareDoc,
+  unlockDoc,
+  uploadAttachment,
+  type WorkspaceDocLock,
+  type WorkspaceDocRevision,
+  type WorkspaceDocument,
+  type WorkspaceMode,
+  type WorkspaceRole,
+  type WorkspaceSpace,
+  type WorkspaceTodo,
+} from "./api";
+
+const props = defineProps<{
+  workspaceId: string;
+  workspaceMode: WorkspaceMode;
+  workerOrigin?: string;
+  r2Enabled: boolean;
+  role: WorkspaceRole;
+  readOnly: boolean;
+  docId?: string;
+  spaces: WorkspaceSpace[];
+  todos: WorkspaceTodo[];
+}>();
+
+const emit = defineEmits<{
+  updated: [doc: WorkspaceDocument];
+  created: [doc: WorkspaceDocument];
+  deleted: [docId: string];
+  openTodo: [todoId: string];
+  createFirstDoc: [];
+  dirtyChange: [dirty: boolean];
+}>();
+
+const { confirmDialog, toast, writeClipboardText } = useHost();
+
+const doc = ref<WorkspaceDocument | null>(null);
+const loading = ref(false);
+const isEditing = ref(false);
+const sourceMode = ref(false);
+const showOutline = ref(false);
+const slashOpen = ref(false);
+
+const draftTitle = ref("");
+const draftMd = ref("");
+const saving = ref(false);
+const locking = ref(false);
+const holdingLock = ref(false);
+let lockRenewalTimer: ReturnType<typeof setInterval> | undefined;
+
+const conflictModalVisible = ref(false);
+const conflictLatest = ref<WorkspaceDocument | null>(null);
+
+const historyVisible = ref(false);
+const revisionsLoading = ref(false);
+const revisions = ref<WorkspaceDocRevision[]>([]);
+const selectedRevision = ref<WorkspaceDocRevision | null>(null);
+const restoring = ref(false);
+
+const shareVisible = ref(false);
+const shareSaving = ref(false);
+const shareForm = reactive({
+  enabled: false,
+  publicSlug: "",
+  password: "",
+  clearPassword: false,
+  expiresDate: "",
+  noindex: false,
+});
+
+const todoPickerVisible = ref(false);
+const imageInputRef = ref<HTMLInputElement>();
+
+const editor = shallowRef<Editor>();
+
+const canWrite = computed(() => !props.readOnly && props.role !== "viewer");
+const isDirty = computed(() => {
+  if (!doc.value || !isEditing.value) return false;
+  return draftTitle.value !== doc.value.title || draftMd.value !== doc.value.contentMd;
+});
+
+watch(isDirty, val => emit("dirtyChange", val), { immediate: true });
+
+const foreignLock = computed<WorkspaceDocLock | null>(() => {
+  const lock = doc.value?.lock;
+  if (!lock || holdingLock.value) return null;
+  if (lock.expiresAt && lock.expiresAt < Date.now()) return null;
+  return lock;
+});
+
+const slashItems = [
+  { id: "h1", label: "一级标题", hint: "# H1" },
+  { id: "h2", label: "二级标题", hint: "## H2" },
+  { id: "h3", label: "三级标题", hint: "### H3" },
+  { id: "task", label: "任务清单", hint: "- [ ]" },
+  { id: "table", label: "表格块", hint: "3×3 表格" },
+  { id: "code", label: "代码块", hint: "```" },
+  { id: "mermaidFlow", label: "Mermaid 流程图", hint: "flowchart" },
+  { id: "mermaidSeq", label: "Mermaid 时序图", hint: "sequence" },
+  { id: "image", label: "上传图片附件", hint: "Image" },
+  { id: "todo", label: "引用 @todo 便签", hint: "@todo" },
+] as const;
+
+const outlineHeadings = computed(() => {
+  const source = isEditing.value ? draftMd.value : (doc.value?.contentMd || "");
+  const headings: { level: number; text: string }[] = [];
+  for (const line of source.split("\n")) {
+    const m = line.match(/^(#{1,3})\s+(.+)$/);
+    if (m) headings.push({ level: m[1]!.length, text: m[2]!.trim() });
+  }
+  return headings;
+});
+
+const mermaidBlocks = computed(() => {
+  const source = isEditing.value ? draftMd.value : (doc.value?.contentMd || "");
+  const blocks: string[] = [];
+  const re = /```mermaid[ \t]*\r?\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source)) !== null) {
+    if (match[1]?.trim()) blocks.push(match[1].trim());
+  }
+  return blocks;
+});
+
+const readSegments = computed(() => {
+  const source = doc.value?.contentMd || "";
+  const segments: ({ kind: "html"; html: string } | { kind: "mermaid"; code: string })[] = [];
+  const re = /```mermaid[ \t]*\r?\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  const pushMarkdown = (mdChunk: string) => {
+    if (!mdChunk.trim()) return;
+    const rawHtml = marked.parse(mdChunk, { async: false, gfm: true }) as string;
+    segments.push({ kind: "html", html: DOMPurify.sanitize(rawHtml) });
+  };
+  while ((match = re.exec(source)) !== null) {
+    pushMarkdown(source.slice(lastIndex, match.index));
+    segments.push({ kind: "mermaid", code: match[1]!.trim() });
+    lastIndex = match.index + match[0].length;
+  }
+  pushMarkdown(source.slice(lastIndex));
+  if (!segments.length) segments.push({ kind: "html", html: "<p>暂无正文内容</p>" });
+  return segments;
+});
+
+const revisionDiff = computed(() => {
+  if (!selectedRevision.value || !doc.value) return [];
+  return computeLineDiff(selectedRevision.value.contentMd || "", doc.value.contentMd || "");
+});
+
+const shareUrl = computed(() => {
+  if (!props.workerOrigin || !shareForm.publicSlug.trim()) return "";
+  return `${props.workerOrigin.replace(/\/+$/, "")}/p/${encodeURIComponent(shareForm.publicSlug.trim())}`;
+});
+
+function destroyEditor() {
+  editor.value?.destroy();
+  editor.value = undefined;
+}
+
+function rebuildEditor() {
+  destroyEditor();
+  if (!isEditing.value || sourceMode.value || !doc.value) return;
+  const initialHtml = DOMPurify.sanitize(marked.parse(draftMd.value || "", { async: false, gfm: true }) as string);
+  editor.value = new Editor({
+    extensions: [
+      StarterKit.configure({ link: { openOnClick: false } }),
+      Markdown.configure({ markedOptions: { gfm: true } }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      TableKit,
+      Image.configure({ inline: false }),
+      Highlight,
+      Superscript,
+      Subscript,
+      TextAlign.configure({ types: ["heading", "paragraph"] }),
+      FindAndReplace,
+    ],
+    content: initialHtml,
+    editable: !props.readOnly,
+    editorProps: {
+      attributes: {
+        class: "collabProseMirror",
+        "aria-label": "协作文档富文本编辑器",
+      },
+      handleKeyDown(_view, event) {
+        if (event.key === "/") {
+          const selection = editor.value?.state.selection;
+          if (selection) {
+            const { $from } = selection;
+            const before = $from.parent.textContent.slice(0, $from.parentOffset);
+            if (!before || before.endsWith(" ")) {
+              slashOpen.value = true;
+            }
+          }
+        } else if (event.key === "Escape" && slashOpen.value) {
+          slashOpen.value = false;
+          return true;
+        }
+        return false;
+      },
+    },
+    onUpdate({ editor: current }) {
+      if (sourceMode.value) return;
+      try {
+        draftMd.value = current.markdown?.serialize(current.getJSON()) ?? current.getText();
+      } catch {
+        draftMd.value = current.getText();
+      }
+    },
+  });
+}
+
+watch([isEditing, sourceMode], () => rebuildEditor());
+
+async function loadDocument(targetDocId?: string) {
+  await releaseLockIfHeld();
+  isEditing.value = false;
+  sourceMode.value = false;
+  slashOpen.value = false;
+  destroyEditor();
+  if (!targetDocId || !props.workspaceId) {
+    doc.value = null;
+    return;
+  }
+  loading.value = true;
+  try {
+    const res = await getDoc({ workspaceId: props.workspaceId, docId: targetDocId });
+    doc.value = res.doc;
+    draftTitle.value = res.doc.title;
+    draftMd.value = res.doc.contentMd;
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "加载文档失败"));
+  } finally {
+    loading.value = false;
+  }
+}
+
+watch(() => [props.workspaceId, props.docId] as const, ([, id]) => {
+  void loadDocument(id);
+}, { immediate: true });
+
+async function reloadDoc() {
+  if (doc.value) await loadDocument(doc.value.id);
+}
+
+function stopRenewalTimer() {
+  if (lockRenewalTimer) {
+    clearInterval(lockRenewalTimer);
+    lockRenewalTimer = undefined;
+  }
+}
+
+async function releaseLockIfHeld() {
+  stopRenewalTimer();
+  const currentId = doc.value?.id;
+  if (!holdingLock.value || !currentId) {
+    holdingLock.value = false;
+    return;
+  }
+  holdingLock.value = false;
+  if (props.workspaceMode === "online") {
+    try {
+      await unlockDoc({ workspaceId: props.workspaceId, docId: currentId });
+    } catch {
+      // 锁释放失败不阻断退出流程。
+    }
+  }
+}
+
+function startLockRenewal(docId: string) {
+  stopRenewalTimer();
+  if (props.workspaceMode !== "online") return;
+  lockRenewalTimer = setInterval(() => {
+    if (!holdingLock.value || doc.value?.id !== docId) return;
+    void lockDoc({ workspaceId: props.workspaceId, docId }).catch(() => {});
+  }, 25_000);
+}
+
+async function enterEditMode(force = false) {
+  if (!doc.value || !canWrite.value || locking.value) return;
+  const targetId = doc.value.id;
+  locking.value = true;
+  try {
+    // 刷新最新文档以避免在旧快照上开始编辑。
+    const latestRes = await getDoc({ workspaceId: props.workspaceId, docId: targetId });
+    doc.value = latestRes.doc;
+    draftTitle.value = latestRes.doc.title;
+    draftMd.value = latestRes.doc.contentMd;
+
+    if (props.workspaceMode === "online") {
+      const { lock } = await lockDoc({ workspaceId: props.workspaceId, docId: targetId, ...(force ? { force: true } : {}) });
+      doc.value = { ...doc.value, lock };
+      holdingLock.value = true;
+      startLockRenewal(targetId);
+    } else {
+      holdingLock.value = true;
+    }
+    isEditing.value = true;
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "无法进入编辑状态，可能被其他成员锁定"));
+  } finally {
+    locking.value = false;
+  }
+}
+
+async function forceTakeoverLock() {
+  const ok = await confirmDialog.confirm(
+    `确认强制接管「${foreignLock.value?.holderName || "其他成员"}」的编辑锁吗？若对方仍有未保存内容，保存时将触发版本冲突对比。`,
+    "强制接管编辑",
+    { confirmButtonText: "接管编辑", cancelButtonText: "取消", type: "warning" },
+  ).then(() => true, () => false);
+  if (ok) await enterEditMode(true);
+}
+
+async function exitEditMode() {
+  if (isDirty.value) {
+    const leave = await confirmDialog.confirm("当前文档尚有未保存改动，是否放弃改动并退出编辑？", "放弃未保存修改", {
+      confirmButtonText: "放弃修改",
+      cancelButtonText: "继续编辑",
+      type: "warning",
+    }).then(() => true, () => false);
+    if (!leave) return;
+  }
+  await releaseLockIfHeld();
+  isEditing.value = false;
+  sourceMode.value = false;
+  slashOpen.value = false;
+  destroyEditor();
+  if (doc.value) {
+    draftTitle.value = doc.value.title;
+    draftMd.value = doc.value.contentMd;
+  }
+}
+
+async function saveCurrent(): Promise<boolean> {
+  if (!doc.value || !canWrite.value || saving.value || !draftTitle.value.trim()) return false;
+  saving.value = true;
+  try {
+    const { doc: saved } = await saveDoc({
+      workspaceId: props.workspaceId,
+      docId: doc.value.id,
+      expectedRevision: doc.value.revision,
+      title: draftTitle.value.trim(),
+      contentMd: draftMd.value,
+      contentJson: editor.value ? (editor.value.getJSON() as Record<string, unknown>) : doc.value.contentJson ?? null,
+    });
+    doc.value = saved;
+    draftTitle.value = saved.title;
+    draftMd.value = saved.contentMd;
+    emit("updated", saved);
+    toast.success(`已保存（v${saved.revision}）`);
+    return true;
+  } catch (err) {
+    if (isCasConflictError<WorkspaceDocument>(err)) {
+      conflictLatest.value = err.latest;
+      conflictModalVisible.value = true;
+      return false;
+    }
+    toast.error(formatWorkspaceError(err, "保存文档失败"));
+    return false;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handleConflictResolve(payload: { action: "merge" | "saveCopy" | "loadRemote"; title?: string; contentMd?: string }) {
+  if (!doc.value || !conflictLatest.value) return;
+  if (payload.action === "loadRemote") {
+    doc.value = conflictLatest.value;
+    draftTitle.value = conflictLatest.value.title;
+    draftMd.value = conflictLatest.value.contentMd;
+    conflictModalVisible.value = false;
+    conflictLatest.value = null;
+    rebuildEditor();
+    emit("updated", doc.value);
+    toast.info(`已加载远端最新版本 v${doc.value.revision}`);
+    return;
+  }
+  saving.value = true;
+  try {
+    if (payload.action === "saveCopy") {
+      const { doc: copyDoc } = await createDoc({
+        workspaceId: props.workspaceId,
+        spaceId: doc.value.spaceId,
+        parentId: doc.value.parentId,
+        docType: doc.value.docType,
+        title: `${payload.title || draftTitle.value} (冲突副本)`,
+        contentMd: payload.contentMd ?? draftMd.value,
+      });
+      conflictModalVisible.value = false;
+      conflictLatest.value = null;
+      emit("created", copyDoc);
+      toast.success(`已另存为新文档「${copyDoc.title}」`);
+      return;
+    }
+    const { doc: mergedDoc } = await saveDoc({
+      workspaceId: props.workspaceId,
+      docId: doc.value.id,
+      expectedRevision: conflictLatest.value.revision,
+      title: payload.title || draftTitle.value,
+      contentMd: payload.contentMd ?? draftMd.value,
+    });
+    doc.value = mergedDoc;
+    draftTitle.value = mergedDoc.title;
+    draftMd.value = mergedDoc.contentMd;
+    conflictModalVisible.value = false;
+    conflictLatest.value = null;
+    rebuildEditor();
+    emit("updated", mergedDoc);
+    toast.success(`已合并保存为 v${mergedDoc.revision}`);
+  } catch (err) {
+    if (isCasConflictError<WorkspaceDocument>(err)) {
+      conflictLatest.value = err.latest;
+    } else {
+      toast.error(formatWorkspaceError(err, "冲突处理失败"));
+    }
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function confirmDeleteDoc() {
+  if (!doc.value || !canWrite.value) return;
+  const target = doc.value;
+  const ok = await confirmDialog.confirm(`确定删除文档「${target.title}」吗？`, "删除文档", {
+    confirmButtonText: "确认删除",
+    cancelButtonText: "取消",
+    type: "warning",
+  }).then(() => true, () => false);
+  if (!ok) return;
+  try {
+    await releaseLockIfHeld();
+    await deleteDoc({
+      workspaceId: props.workspaceId,
+      docId: target.id,
+      expectedRevision: target.revision,
+    });
+    toast.success("文档已删除");
+    emit("deleted", target.id);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "删除文档失败"));
+  }
+}
+
+function runCmd(cmd: string) {
+  const ed = editor.value;
+  if (!ed) return;
+  const chain = ed.chain().focus();
+  if (cmd === "h1") chain.toggleHeading({ level: 1 }).run();
+  else if (cmd === "h2") chain.toggleHeading({ level: 2 }).run();
+  else if (cmd === "h3") chain.toggleHeading({ level: 3 }).run();
+  else if (cmd === "bold") chain.toggleBold().run();
+  else if (cmd === "italic") chain.toggleItalic().run();
+  else if (cmd === "highlight") chain.toggleHighlight().run();
+  else if (cmd === "bullet") chain.toggleBulletList().run();
+  else if (cmd === "ordered") chain.toggleOrderedList().run();
+  else if (cmd === "task") chain.toggleTaskList().run();
+  else if (cmd === "quote") chain.toggleBlockquote().run();
+  else if (cmd === "code") chain.toggleCodeBlock().run();
+  else if (cmd === "table") chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+  else if (cmd === "undo") chain.undo().run();
+  else if (cmd === "redo") chain.redo().run();
+}
+
+function insertMermaidTemplate(kind: "flowchart" | "sequence") {
+  const snippet = kind === "flowchart"
+    ? "```mermaid\nflowchart LR\n  A[请求入口] --> B{鉴权校验}\n  B -->|通过| C[处理业务]\n  B -->|拒绝| D[返回 403]\n```"
+    : "```mermaid\nsequenceDiagram\n  User->>Worker: POST /api/v1/docs\n  Worker->>D1: CAS UPDATE revision + 1\n  D1-->>Worker: Updated Row\n  Worker-->>User: 200 OK\n```";
+  if (sourceMode.value || !editor.value) {
+    draftMd.value = `${draftMd.value.trimEnd()}\n\n${snippet}\n`;
+  } else {
+    editor.value.chain().focus().insertContent({
+      type: "codeBlock",
+      attrs: { language: "mermaid" },
+      content: [{ type: "text", text: snippet.replace(/^```mermaid\n|\n```$/g, "") }],
+    }).run();
+  }
+}
+
+function triggerImageUpload() {
+  if (props.workspaceMode === "online" && !props.r2Enabled) {
+    toast.warning("当前在线 Worker 未开通 R2 存储，处于纯文本模式，暂不支持上传图片附件");
+    return;
+  }
+  imageInputRef.value?.click();
+}
+
+async function onImageFilePicked(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || !doc.value) return;
+  try {
+    const dataBase64 = await fileToBase64(file);
+    const { attachment } = await uploadAttachment({
+      workspaceId: props.workspaceId,
+      spaceId: doc.value.spaceId,
+      ownerType: "doc",
+      ownerId: doc.value.id,
+      fileName: file.name,
+      mime: file.type || "image/png",
+      dataBase64,
+    });
+    const url = attachmentReadUrl(props.workspaceId, attachment.id);
+    if (sourceMode.value || !editor.value) {
+      draftMd.value = `${draftMd.value.trimEnd()}\n\n![${attachment.fileName}](${url})\n`;
+    } else {
+      editor.value.chain().focus().setImage({ src: url, alt: attachment.fileName }).run();
+    }
+    toast.success("图片已上传并插入文档");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "上传图片失败"));
+  }
+}
+
+function insertTodoMention(item: WorkspaceTodo) {
+  todoPickerVisible.value = false;
+  const linkMd = `[TODO: ${item.title}](#todo:${item.id})`;
+  if (sourceMode.value || !editor.value) {
+    draftMd.value = `${draftMd.value}${draftMd.value.endsWith(" ") ? "" : " "}${linkMd}`;
+  } else {
+    editor.value.chain().focus().insertContent(`<a href="#todo:${item.id}">TODO: ${escapeHtml(item.title)}</a> `).run();
+  }
+}
+
+function escapeHtml(raw: string): string {
+  return raw.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function applySlashItem(id: string) {
+  slashOpen.value = false;
+  // 若光标前刚输入了 "/"，先退格清理触发符。
+  if (editor.value) {
+    const { from } = editor.value.state.selection;
+    if (from > 1 && editor.value.state.doc.textBetween(from - 1, from) === "/") {
+      editor.value.chain().focus().deleteRange({ from: from - 1, to: from }).run();
+    }
+  }
+  if (id === "mermaidFlow") insertMermaidTemplate("flowchart");
+  else if (id === "mermaidSeq") insertMermaidTemplate("sequence");
+  else if (id === "image") triggerImageUpload();
+  else if (id === "todo") todoPickerVisible.value = true;
+  else runCmd(id);
+}
+
+function onReadArticleClick(event: MouseEvent) {
+  const anchor = (event.target as HTMLElement | null)?.closest("a");
+  if (!anchor) return;
+  const href = anchor.getAttribute("href") || "";
+  if (href.startsWith("#todo:")) {
+    event.preventDefault();
+    emit("openTodo", href.slice("#todo:".length));
+  }
+}
+
+function scrollToHeading(text: string) {
+  const root = document.querySelector(".docMainColumn");
+  if (!root) return;
+  const candidates = root.querySelectorAll("h1, h2, h3");
+  for (const el of candidates) {
+    if (el.textContent?.trim() === text) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      break;
+    }
+  }
+}
+
+async function openHistory() {
+  if (!doc.value) return;
+  historyVisible.value = true;
+  revisionsLoading.value = true;
+  try {
+    const res = await listDocRevisions({ workspaceId: props.workspaceId, docId: doc.value.id });
+    revisions.value = res.revisions;
+    selectedRevision.value = res.revisions[0] ?? null;
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "加载历史快照失败"));
+  } finally {
+    revisionsLoading.value = false;
+  }
+}
+
+async function restoreSelectedRevision() {
+  if (!doc.value || !selectedRevision.value || restoring.value) return;
+  restoring.value = true;
+  try {
+    const { doc: restored } = await restoreDocRevision({
+      workspaceId: props.workspaceId,
+      docId: doc.value.id,
+      revisionId: selectedRevision.value.id,
+      expectedRevision: doc.value.revision,
+    });
+    doc.value = restored;
+    draftTitle.value = restored.title;
+    draftMd.value = restored.contentMd;
+    historyVisible.value = false;
+    rebuildEditor();
+    emit("updated", restored);
+    toast.success(`已恢复为新版本 v${restored.revision}`);
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "恢复版本失败"));
+  } finally {
+    restoring.value = false;
+  }
+}
+
+function openShare() {
+  if (!doc.value) return;
+  shareForm.enabled = Boolean(doc.value.publicConfig?.enabled);
+  shareForm.publicSlug = doc.value.publicSlug || doc.value.id;
+  shareForm.password = "";
+  shareForm.clearPassword = false;
+  shareForm.noindex = Boolean(doc.value.publicConfig?.noindex);
+  shareForm.expiresDate = doc.value.publicConfig?.expiresAt
+    ? new Date(doc.value.publicConfig.expiresAt).toISOString().slice(0, 16)
+    : "";
+  shareVisible.value = true;
+}
+
+async function saveShareConfig() {
+  if (!doc.value || shareSaving.value) return;
+  shareSaving.value = true;
+  try {
+    const expiresAt = shareForm.expiresDate ? new Date(shareForm.expiresDate).getTime() : null;
+    const { doc: updated } = await shareDoc({
+      workspaceId: props.workspaceId,
+      docId: doc.value.id,
+      enabled: shareForm.enabled,
+      publicSlug: shareForm.publicSlug.trim() || undefined,
+      ...(shareForm.password ? { password: shareForm.password } : {}),
+      ...(shareForm.clearPassword ? { clearPassword: true } : {}),
+      expiresAt,
+      noindex: shareForm.noindex,
+    });
+    doc.value = updated;
+    shareVisible.value = false;
+    emit("updated", updated);
+    toast.success(shareForm.enabled ? "已更新公开分享设置" : "已关闭公开分享");
+  } catch (err) {
+    toast.error(formatWorkspaceError(err, "保存分享配置失败"));
+  } finally {
+    shareSaving.value = false;
+  }
+}
+
+async function copyShareUrl() {
+  if (!shareUrl.value) return;
+  await writeClipboardText(shareUrl.value);
+  toast.success("已复制公网只读链接");
+}
+
+function formatTime(ts: number): string {
+  if (!ts) return "";
+  return new Date(ts).toLocaleString("zh-CN", { hour12: false });
+}
+
+function formatRelative(ts: number): string {
+  const diffSec = Math.max(1, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec} 秒前`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  return `${Math.floor(diffSec / 3600)} 小时前`;
+}
+
+function onEditorKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && isEditing.value) {
+    event.preventDefault();
+    void saveCurrent();
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", onEditorKeydown));
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onEditorKeydown);
+  destroyEditor();
+  void releaseLockIfHeld();
+});
+
+defineExpose({
+  hasUnsavedChanges: () => isDirty.value,
+  saveCurrent,
+});
+</script>
+
+<style scoped lang="scss">
+.docEditorView {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  height: 100%;
+  min-height: 0;
+}
+
+.emptyDocCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace12);
+  flex: 1 1 auto;
+  padding: var(--uiSpace40);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  color: var(--uiTextSecondary);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  text-align: center;
+
+  h3 {
+    margin: 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontTitle);
+  }
+
+  p {
+    max-width: 440px;
+    margin: 0;
+    font-size: var(--uiFontBodySm);
+  }
+}
+
+.lockNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace10, 10px) var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiWarningTint);
+  color: var(--uiWarningText);
+  font-size: var(--uiFontLabel);
+
+  .lockInfo {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+  }
+
+  .lockActions {
+    display: flex;
+    gap: var(--uiSpace6);
+  }
+}
+
+.docHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--uiSpace12);
+}
+
+.docTitleWrap {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+  min-width: 0;
+}
+
+.docTitleHeading {
+  margin: 0;
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontHeading);
+  font-weight: 600;
+  line-height: var(--uiLineHeading);
+  letter-spacing: -0.018em;
+}
+
+.docTitleInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
+  font-size: var(--uiFontTitle);
+  font-weight: 600;
+
+  &:focus {
+    outline: none;
+    background: var(--uiBgElevated);
+    box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  }
+}
+
+.docMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace8);
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+}
+
+.metaChip {
+  height: 20px;
+  padding: 0 var(--uiSpace8);
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiFillDefault);
+  color: var(--uiTextSecondary);
+  font-family: var(--uiFontMono);
+  line-height: 20px;
+
+  &.accent {
+    background: var(--uiBrandTint);
+    color: var(--uiBrandText);
+    font-family: var(--uiFontSans);
+  }
+
+  &.info {
+    background: var(--uiInfoTint);
+    color: var(--uiInfoText);
+    font-family: var(--uiFontSans);
+  }
+
+  &.dirty {
+    background: var(--uiWarningTint);
+    color: var(--uiWarningText);
+    font-family: var(--uiFontSans);
+  }
+}
+
+.docActionGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace6);
+}
+
+.inkBtn,
+.secBtn,
+.warnBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--uiSpace6);
+  height: 32px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  font-weight: 500;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.inkBtn {
+  background: var(--uiInkFill, var(--uiTextPrimary));
+  color: var(--uiTextOnInk, var(--uiBgCanvas));
+}
+
+.secBtn {
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+
+  &:hover:not(:disabled) { background: var(--uiFillStrong); }
+  &.activeBtn { background: var(--uiFillStrong); }
+}
+
+.warnBtn {
+  background: var(--uiBgElevated);
+  color: var(--uiWarningText);
+}
+
+.dangerIconBtn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--uiRadiusFull);
+  background: var(--uiDangerTint);
+  color: var(--uiDangerText);
+  cursor: pointer;
+}
+
+.editorToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--uiSpace4);
+  padding: var(--uiSpace6) var(--uiSpace8);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+}
+
+.toolBtn,
+.toolChipBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--uiSpace4);
+  height: 28px;
+  border: 0;
+  border-radius: var(--uiRadiusSm);
+  background: transparent;
+  color: var(--uiTextSecondary);
+  font: inherit;
+  font-size: var(--uiFontLabel);
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillDefault);
+    color: var(--uiTextPrimary);
+  }
+}
+
+.toolBtn {
+  min-width: 28px;
+  padding: 0 var(--uiSpace6);
+}
+
+.toolChipBtn {
+  padding: 0 var(--uiSpace8);
+}
+
+.toolSep {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--uiSpace2);
+  background: var(--uiBorderSubtle);
+}
+
+.hiddenInput {
+  display: none;
+}
+
+.docBodyWorkspace {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--uiSpace12);
+  flex: 1 1 auto;
+  min-height: 0;
+
+  &.withOutline {
+    grid-template-columns: minmax(0, 1fr) 220px;
+  }
+}
+
+.docMainColumn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.slashMenu {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace6);
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiGlassMenu, var(--uiBgElevated));
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowMenu);
+}
+
+.slashItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  height: 34px;
+  padding: 0 var(--uiMenuItemPaddingX, 9px);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: transparent;
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillDefault);
+  }
+
+  .slashHint {
+    color: var(--uiTextTertiary);
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+  }
+}
+
+.tiptapSurface,
+.readSurface,
+.markdownSourceArea {
+  flex: 1 1 auto;
+  min-height: 320px;
+  padding: var(--uiSpace20);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+}
+
+.markdownSourceArea {
+  box-sizing: border-box;
+  width: 100%;
+  border: 0;
+  color: var(--uiTextPrimary);
+  caret-color: var(--uiBrand);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontBodySm);
+  line-height: 1.7;
+  resize: none;
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.tiptapContent {
+  :deep(.collabProseMirror) {
+    min-height: 280px;
+    outline: none;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBody);
+    line-height: var(--uiLineBody);
+  }
+
+  :deep(h1), :deep(h2), :deep(h3) { margin: 1.1em 0 0.5em; font-weight: 600; }
+  :deep(p) { margin: 0.55em 0; }
+  :deep(ul[data-type="taskList"]) { list-style: none; padding-left: 4px; }
+  :deep(li[data-type="taskItem"]) { display: flex; align-items: flex-start; gap: 8px; }
+  :deep(pre) {
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiTerminalBg, var(--uiFillSubtle));
+    font-family: var(--uiFontMono);
+    overflow-x: auto;
+  }
+  :deep(table) { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  :deep(th), :deep(td) {
+    padding: 6px 10px;
+    border: 1px solid var(--uiBorderDefault);
+    text-align: left;
+  }
+  :deep(img) { max-width: 100%; border-radius: var(--uiRadiusSm); }
+}
+
+.readSurface {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.proseContent {
+  color: var(--uiTextPrimary);
+  font-size: var(--uiFontBody);
+  line-height: var(--uiLineBody);
+
+  :deep(h1), :deep(h2), :deep(h3) { margin: 1.1em 0 0.5em; font-weight: 600; }
+  :deep(p) { margin: 0.55em 0; }
+  :deep(a) { color: var(--uiBrandText); text-decoration: none; &:hover { text-decoration: underline; } }
+  :deep(pre) {
+    padding: var(--uiSpace12);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiTerminalBg, var(--uiFillSubtle));
+    font-family: var(--uiFontMono);
+    overflow-x: auto;
+  }
+  :deep(table) { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  :deep(th), :deep(td) { padding: 6px 10px; border: 1px solid var(--uiBorderDefault); }
+  :deep(img) { max-width: 100%; border-radius: var(--uiRadiusSm); }
+}
+
+.liveMermaidStrip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+
+  .stripTitle {
+    margin: 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
+    font-weight: 600;
+  }
+}
+
+.outlineRail {
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgNode);
+  box-shadow: var(--uiSurfaceRim, 0 0 0 0 transparent), var(--uiShadowNode);
+  overflow-y: auto;
+}
+
+.outlineTitle {
+  margin: 0 0 var(--uiSpace8);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  font-weight: 600;
+}
+
+.outlineList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.outlineItem {
+  padding: var(--uiSpace4) var(--uiSpace8);
+  border-radius: var(--uiRadiusSm);
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--uiFillSubtle);
+    color: var(--uiTextPrimary);
+  }
+}
+
+.outlineEmpty {
+  margin: 0;
+  color: var(--uiTextTertiary);
+  font-size: var(--uiFontCaption);
+}
+
+.historyGrid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--uiSpace12);
+  min-height: 340px;
+}
+
+.revList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 440px;
+  overflow-y: auto;
+}
+
+.revItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+  padding: var(--uiSpace8) var(--uiSpace10, 10px);
+  border-radius: var(--uiRadiusMd);
+  cursor: pointer;
+
+  &:hover { background: var(--uiFillSubtle); }
+  &.active { background: var(--uiFillDefault); }
+
+  .revTop {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--uiFontLabel);
+  }
+
+  .revSub,
+  .revAuthor {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.revDetail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace8);
+  min-width: 0;
+}
+
+.revDetailHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+
+  .revTime {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+  }
+}
+
+.revDiffLines {
+  max-height: 380px;
+  overflow: auto;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  font-family: var(--uiFontMono);
+  font-size: var(--uiFontCaption);
+  line-height: 1.55;
+}
+
+.diffRow {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  padding: 1px var(--uiSpace8);
+
+  &.add {
+    background: var(--uiDiffAddTint, var(--uiSuccessTint));
+    color: var(--uiDiffAddText, var(--uiSuccessText));
+  }
+
+  &.del {
+    background: var(--uiDiffDelTint, var(--uiDangerTint));
+    color: var(--uiDiffDelText, var(--uiDangerText));
+  }
+}
+
+.historyEmpty {
+  padding: var(--uiSpace24);
+  color: var(--uiTextTertiary);
+  text-align: center;
+}
+
+.shareOfflineCard {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace12);
+  padding: var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiInfoTint);
+  color: var(--uiInfoText);
+  font-size: var(--uiFontBodySm);
+
+  p { margin: 0; }
+}
+
+.shareForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace12);
+}
+
+.switchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--uiSpace8);
+  font-size: var(--uiFontBodySm);
+  cursor: pointer;
+
+  input { accent-color: var(--uiBrand); }
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace6);
+}
+
+.fieldLabel {
+  color: var(--uiTextSecondary);
+  font-size: var(--uiFontLabel);
+}
+
+.textInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusControl, var(--uiRadiusSm));
+  background: var(--uiFillDefault);
+  color: var(--uiTextPrimary);
+  font: inherit;
+
+  &.mono { font-family: var(--uiFontMono); font-size: var(--uiFontLabel); }
+}
+
+.shareUrlBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace8) var(--uiSpace12);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+
+  .shareUrlText {
+    overflow: hidden;
+    font-family: var(--uiFontMono);
+    font-size: var(--uiFontCaption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.modalFooterRow {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--uiSpace8);
+}
+
+.todoPickerList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace4);
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.pickerItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace8) var(--uiSpace12);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
+  color: var(--uiTextPrimary);
+  font: inherit;
+  font-size: var(--uiFontBodySm);
+  text-align: left;
+  cursor: pointer;
+
+  &:hover { background: var(--uiFillDefault); }
+
+  .pickerMeta {
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontCaption);
+  }
+}
+
+.pickerEmpty {
+  color: var(--uiTextTertiary);
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .docBodyWorkspace.withOutline,
+  .historyGrid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
