@@ -632,7 +632,7 @@ impl Native {
             Arc::new(PluginRootResolver {
                 dataRoot: roots.data.clone(),
                 botsRoot: roots.bots.clone(),
-                bundleTools: Some(assets.join("toolsV2")),
+                bundleTools: None,
                 extraProtected: protected.clone(),
             });
         let ffmpegBridge = Arc::new(coda_runtime::executors::ffmpeg::NativeFfmpegBridge::new(
@@ -668,7 +668,7 @@ impl Native {
                 PluginRuntimeConfig {
                     installDir: roots.data.join("toolsV2"),
                     productBundle: None,
-                    builtinDir: Some(assets.join("toolsV2")),
+                    builtinDir: None,
                     dataRoot: roots.data.clone(),
                 },
                 services,
@@ -725,7 +725,7 @@ impl Native {
             roots.data.clone(),
             roots.bots.clone(),
             model.clone(),
-            Some(assets.join("toolsV2")),
+            None,
             protected.clone(),
             appVersion.clone(),
             memory.clone(),
@@ -789,7 +789,7 @@ impl Native {
             let source = coda_runtime::registry::mcpSource::NativeMcpSource::new(
                 roots.data.clone(),
                 roots.bots.clone(),
-                Some(assets.join("toolsV2")),
+                None,
                 protected.clone(),
                 control.clone(),
                 plugins.clone(),
@@ -867,7 +867,7 @@ impl Native {
         controlCore.setSystemOcrBin(systemOcrBin);
         // N4-G3：桌面端缺省整体接管 19 条团队、A2A 与技能原生路由。
         controlCore.setTeamsConfig(coda_runtime::routes::TeamsConfig {
-            bundleTools: Some(assets.join("toolsV2")),
+            bundleTools: None,
             protectedRoots: protected,
             vaultProfile: vaultProfile.clone(),
         });
@@ -882,7 +882,7 @@ impl Native {
             enabled: true,
             runtime: plugins.clone(),
             productToolsDir: None,
-            v2BuiltinDir: Some(assets.join("toolsV2")),
+            v2BuiltinDir: None,
             nodesDir: syncWorkAssets.then(|| assets.join("nodes")),
             extDir: syncWorkAssets.then(|| assets.join("ext")),
         });

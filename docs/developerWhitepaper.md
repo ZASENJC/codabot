@@ -12,7 +12,7 @@
    - 各主文件夹（`apps/`、`crates/`、`packages/`、`compat/`、`brand/`）及各子包/crate 的 `readme.md` 只说明本目录职责、公开入口与常用命令，并链接至本文，不再重复维护独立规则。
 2. **变更闭环铁律**：进行任何功能新增、重构或契约/路由修改前，必须先按 [`docs/docMap.md`](./docMap.md) 阅读本白皮书与目标目录 `readme.md`；修改完成后必须在同一次改动中实时同步对应文档并清理过期描述。
 3. **当前多端运行形态**：
-   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP、回合与**内置工具**由 `crates/codaRuntime` 原生承载（既有 `packages/tools/*` 15 个内置工具正按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入 `codaRuntime::builtinTools`、专属 `.vue` 卡片/面板迁入 `apps/desktop/web` 按需懒加载，**新内置工具严禁再建 TS 子包**）；用户导入或经 `pluginBuilder` 生成的**自定义/第三方 v2 工具插件**（`.tool.js`）运行于 `crates/codaPluginHost` 的 QuickJS 沙箱。**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役移除**。
+   - **Tauri 2 桌面端（Windows / macOS / Linux）**：单 Rust 宿主架构（`apps/desktop/shell` + `crates/*`，安装包不含 Bun），对话内核进程内链接 `codacli`（`crates/codaKernel`），全部业务路由、MCP、回合与 15 个**内置工具**由 `crates/codaRuntime/src/builtinTools/` 原生承载、9 个专属 `.vue` 卡片与配置面板在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（原 `packages/tools/*` 15 个内置子包与 `build/toolsV2` 随包构建已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 全量迁入并退役删除，**新内置工具严禁再建 TS 子包**）；用户导入或经 `pluginBuilder` 生成的**自定义/第三方 v2 工具插件**（`.tool.js`）运行于 `crates/codaPluginHost` 的 QuickJS 沙箱。**旧版 v1 工具插件、受限模块运行时（`ModuleRuntime`）、DSH 兼容与客户端 Bun 后端已全面退役移除**。
    - **Android 客户端**：同样采用进程内单 Rust 宿主架构（`apps/desktop/mobile` Kotlin 前台服务 + `apps/desktop/shell/src/mobile.rs` + `crates/codaMobile` + `crates/codaRuntime/src/mobile/`，APK 不含 `libbun.so` 或 `server.js`），未连接电脑时运行本机 `Platform::Phone` 纯聊天回合与媒体创作，凭据经 `AndroidKeyStore` AES-256-GCM 硬件密封；连接电脑时代理至桌面 Rust 宿主。手机本机不加载插件或对外 MCP。
    - **线上 Web 工作台（`apps/lite/server`）**：多用户 OIDC BFF，仅提供 Coda Cloud 与跨端接力入口，不运行桌面工具或团队插件。
 
@@ -72,21 +72,21 @@
 
 ### 2.6 构建期跨语言内嵌同步清单（必查项）
 
-> **构建期去 Bun 红线（R1 已落地）**：客户端 crate 的 `build.rs` 已全面清除 `Command::new("bun")` 与外调 JS 运行时依赖——脚本转译打包统一由纯 Rust [`coda-bundler`](../crates/codaBundler/readme.md)（`oxc` 进程内处理）承担，静态元数据与过渡 Schema 统一改读已校验的静态 `.json` 真相源（`canvasOperations.json`、`mediaSchemas.json` 暂存 `crates/codaRuntime/data/`，待 R3 原生化后内聚），纯 Rust 离线 `cargo check --workspace --locked` 可直接通过。**修改左侧任一源定义时，必须同步对应静态 `.json`（如适用）并重新编译对应 Rust crate 验证双端一致性**：
+> **构建期去 Bun 红线（R1–R3 已落地）**：客户端 crate 的 `build.rs` 已全面清除 `Command::new("bun")` 与外调 JS 运行时依赖——脚本转译打包统一由纯 Rust [`coda-bundler`](../crates/codaBundler/readme.md)（`oxc` 进程内处理）承担，静态元数据与 Schema 真相源改读静态 `.json`（`canvasOperations.json`、`mediaSchemas.json` 位于 `crates/codaRuntime/data/`），纯 Rust 离线 `cargo check --workspace --locked` 可直接通过。**修改左侧任一源定义时，必须同步对应静态 `.json`（如适用）并重新编译对应 Rust crate 验证双端一致性**：
 
-| 源位置（及 R2–R3 后续收口） | Rust 消费位置与构建方式 | 维护约束 |
+| 源位置 | Rust 消费位置与构建方式 | 维护约束 |
 | --- | --- | --- |
 | `packages/bot`（`policyAdapter.js` + 6 个白名单 `src/*.ts`） | `crates/codaPluginHost`（`buildPolicy.rs` → `coda-bundler` 内存打包 `botPolicy.js`） | 纯函数、零外部依赖，QuickJS 内运行 `reviewToolCall` 等策略 |
 | `packages/bot/data/botCards.json`（同步自 `packages/bot/src/index.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/botCards.json` | 预设角色卡、开场白与内置工具插件映射 |
-| `crates/codaRuntime/data/canvasOperations.json`（R1 过渡静态真相源；R2 迁 `@coda/contracts/canvas`，R3 原生化） | `crates/codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
-| `crates/codaRuntime/data/mediaSchemas.json`（R1 过渡静态真相源；R3 迁 `builtinTools/mediaGeneration.rs`） | `crates/codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` | 媒体与音乐工具参数 Schema |
+| `crates/codaRuntime/data/canvasOperations.json`（与 `@coda/contracts/canvas` 对齐） | `crates/codaRuntime/build.rs` → `OUT_DIR/canvasOperations.json` | 工作台画布工具 Schema 与操作定义 |
+| `crates/codaRuntime/data/mediaSchemas.json`（供原生 `mediaGeneration` 消费） | `crates/codaRuntime/build.rs` → `OUT_DIR/mediaSchemas.json` | 媒体与音乐工具参数 Schema |
 | `packages/contracts/data/models.json`（`modelData.ts` 共读）、`packages/bot/data/workPrompt.json`（`workPrompt.ts` 共读） | `crates/codaRuntime/build.rs` → `OUT_DIR/{models,workPrompt}.json` | 内置模型元数据与 Work 系统提示词 |
 | `packages/bot/data/appOperations.json`（对应 `packages/bot/src/operationSpecs.ts`） | `crates/codaRuntime/build.rs` → `OUT_DIR/appOperations.json` | `appOperation` 管理动作定义 |
 | `apps/desktop/web/src/lib/browserCapabilities.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 提取 `browserProbe.js`） | 移动端系统 WebView 浏览器能力预检脚本 |
 | `packages/contracts/src/{projectManifest,nodeMenu}.ts` | `crates/codaRuntime/build.rs`（`coda-bundler` 转译 `manifest.js`、`nodeMenu.js`） | 工程清单与节点菜单内嵌校验脚本 |
 | `packages/contracts`（Zod Schemas） | `exportContracts` + `cargo-typify` → `crates/codaContracts/src/generated.rs` | 改契约必须重跑导出命令并一并提交 TS、JSON Schema 与 Rust |
 | `packages/i18n` 语言词条 | `crates/codaRuntime/src/desktop/locale.rs`（`include_str!`） | 遵循 `AGENTS.md` 多语言规则 |
-| `petSprites.json`（现位于 `packages/tools/fishPet/src/`，R3 随原生 `fishPet` 收归宿主静态资源） | `crates/codaRuntime/src/plugins/services/companion.rs`（`include_str!`） | 巨型单行资源，勿在终端直接整文件输出 |
+| `crates/codaRuntime/assets/petSprites.json` | `crates/codaRuntime/src/plugins/services/companion.rs`（`include_str!`） | 巨型单行资源，勿在终端直接整文件输出 |
 | `packages/contracts/src/hostApi.ts`、`packages/ffmpeg` 白名单 | `crates/codaHost/src/{service,ffmpeg}.rs`（**手工镜像**） | **改一侧必须手工同步另一侧**，未列名动作一律拒绝 |
 
 ---
@@ -106,7 +106,7 @@
 2. **受限文件（`fs.*`）与租约（`lease.*`）**：路径只能使用具名根（`workspace`、`pluginData` 等）加相对路径，封堵 `..`、反斜线、符号链接、Windows 重解析点与跨根 glob；`read/stat/list/glob` 需 `read` 权限，`write/mkdir` 需 `write` 权限，`remove` 需 `remove` 权限，`move` 源需额外 `remove` 权限。
 3. **受限出站网络（`fetch.*` / `socket.*`）**：
    - 仅允许精确列名的规范化公网 `https://` origin（无用户名密码、无通配符、禁止自动跟随重定向）；每次连接核验全部 DNS 解析结果并固定实际远端公网 IP，拒绝回环、私网、链路本地、云元数据及纯 TUN Fake-IP（`198.18.0.0/15`；若同时解析出 Fake-IP 与真实公网 IP，仅连接真实公网 IP，混入其他保留地址则整笔拒绝）。
-   - `requestOrigin: true` 仅代表允许向主人弹出单次精确 origin 授权卡（不跨调用、无提问通道即拒绝、不附带任何凭据）；R3 迁完前尚未迁出的随包内置插件保留单次无凭据公网 `GET`/`HEAD` 只读槽位例外，R3 内置工具全量原生化后自定义 v2 插件严格遵循显式 `origins` 或主人单次授权卡。
+   - `requestOrigin: true` 仅代表允许向主人弹出单次精确 origin 授权卡（不跨调用、无提问通道即拒绝、不附带任何凭据）；15 个内置工具已完成全量原生化，自定义 v2 插件严格遵循显式 `origins` 或主人单次授权卡。
    - **凭据注入与 WebSocket 鉴权**：插件自填的 `Authorization`、`Cookie`、`Host` 等敏感头一律丢弃，上游响应中的令牌/Cookie 一律剥离。连接后鉴权统一走 `socket.authenticate`，由 Rust 核对绑定的 `pluginAccount` 与预注册协议策略，严禁把含令牌的帧回传插件或写入日志。
 4. **私有存储（`kv.*` / `sqlite.transaction`）与受控桥（`ffmpeg` / `asr` / `browser` / `routes` / `service`）**：SQLite 仅限插件私有库参数化事务，禁止 `ATTACH`、扩展加载与文件/网络函数；`ffmpeg`/`asr`/`browser` 独立授权且不暴露原生 shell 或任意 CDP socket；`routes.*` 仅限插件自有命名空间，不得遮蔽 `/api`、`/v1`、`/oidc`、`/mcp`，不得把配对/接力请求当作 loopback；`service` 仅转发 `codaHost/src/service.rs` 明确登记的动作并再次经过 `toolsForSender()` 与 `reviewToolCall()`。
 
@@ -150,7 +150,7 @@ bun run typecheck
 
 | 类型 | 源码 / 脚手架目录 | 清单版本 | 标识规则 | 构建产物路径 | 运行时目录 | 运行位置 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **内置工具**（原生） | `crates/codaRuntime/src/builtinTools/*` + `apps/desktop/web/src/components/builtinTools/*`（既有 `packages/tools/*` 于 R1–R3 迁入后退役） | 宿主原生 `BuiltinToolPlugin` | `id`: `/^[a-z][a-zA-Z0-9]*$/` | 后端随 Rust 宿主编译；`.vue` 卡片/面板随 Vite 异步分块 | 配置与启停：`data/toolData/<id>/`、`data/tools/<id>.*` | 桌面 `codaRuntime` 原生执行；前端按需懒加载 |
+| **内置工具**（原生） | `crates/codaRuntime/src/builtinTools/*` + `apps/desktop/web/src/components/builtinTools/*`（原 `packages/tools/*` 15 个子包已于 R1–R3 迁入并退役移除） | 宿主原生 `BuiltinToolPlugin` | `id`: `/^[a-z][a-zA-Z0-9]*$/` | 后端随 Rust 宿主编译；`.vue` 卡片/面板随 Vite 异步分块 | 配置与启停：`data/toolData/<id>/`、`data/tools/<id>.*` | 桌面 `codaRuntime` 原生执行；前端按需懒加载 |
 | `tool`（自定义 v2 插件） | `pluginBuilder` / `@coda/tools-scaffold` | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/`（禁遮蔽内置名） | 单文件 `.tool.js` | `data/toolsV2/<name>.tool.js` | 桌面 `codaPluginHost` QuickJS（经 C1 门禁） |
 | `module`（v2，已停用） | 受限模块历史格式（M2 已随 `/api/modules/*` 与 `ModuleRuntime` 移除） | `schemaVersion: 2`<br>`apiVersion: 2` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | 首行 `/*! codaModule:<JSON> */` ESM | — | 仅保留清单 schema，桌面端不再加载 |
 | `node` | `@coda/nodes-scaffold` · `packages/nodes/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/nodes/<name>.umd.js` | `data/nodes/<name>.umd.js` | Work 画布页面（WebView / 浏览器） |
@@ -204,7 +204,7 @@ bun run typecheck
    - `409`（覆盖与冲突保护）：非强制安装（`force !== true`）时，若同名已安装插件版本损坏、待安装版本不高于现有版本（`compareSemver(next, installed) <= 0`），或团队目录存在本地修改 / 缺失 `.codaInstall.json` SHA-256 指纹，一律拒绝并返回 `409`；开发者选项开启 `force: true` 时跳过版本顺序与指纹比较并清除 `.removed` 标记。
    - **桌面能力授权门槛**：通过 HTTP 直接安装声明了非空宿主 `capabilities` 的第三方 v2 插件会返回 `403`，引导经 `pluginBuilder` 弹出主人能力授权卡确认后写入 `<data>/toolsV2/grants.json`。
 2. **内置管理、卸载保留与随包同步（`.disabled`、`.removed`、`.invalid`）**：
-   - 内置原生工具常驻 `codaRuntime` 编译产物（R3 完成前暂由 `syncBundledV2` 同步 `app/toolsV2/`，R3 合入后停止同步内置 `.tool.js` 并自动清理 `<data>/toolsV2/` 中未改动的历史内置同名文件），`<data>/toolsV2/` 专供用户安装的自定义第三方 v2 工具插件；节点与扩展同步至 `<data>/{nodes,ext}/`；技能与团队在首次启动未见 `initialized` 标记时初始化，后续保留用户增删改。
+   - 内置原生工具常驻 `codaRuntime` 编译产物（R3 已停止打包与随包同步内置 `toolsV2/*.tool.js`，启动时由 `reconcileStartup` 自动清理 `<data>/toolsV2/` 中未改动的历史内置同名文件），`<data>/toolsV2/` 专供用户安装的自定义第三方 v2 工具插件；节点与扩展同步至 `<data>/{nodes,ext}/`；技能与团队在首次启动未见 `initialized` 标记时初始化，后续保留用户增删改。
    - 首次安装默认禁用策略（如 `fishPet.disabled` `disabledOnFirstInstall`）与用户主动卸载标记（`<data>/tools/<name>.removed`）对内置原生工具同样生效，重启与升级均不自动恢复已卸载项；用户在设置页点击恢复/重装内置工具时删除 `.removed`。
    - 列表接口的 `builtin` 字段只按宿主编译内置工具表（及内置节点/扩展发行集合）判定，严禁按 `author === "Coda Bot"` 判定。
 3. **非本机限权与敏感字段脱敏（`redactSecrets`）**：
@@ -218,7 +218,7 @@ bun run typecheck
 ### 5.1 工具开发双轨分工（原生内置工具 vs 自定义 v2 插件）
 
 1. **新增或修改客户端内置工具（强制原生 Rust + 前端按需懒加载）**：
-   - **严禁在 `packages/tools/*` 新建任何 TS 工具子包**（既有 15 个内置包按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 迁完即删）。
+   - **严禁在 `packages/tools/*` 新建任何 TS 工具子包**（原 15 个内置包已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 迁入并退役删除）。
    - **后端实现**：在 `crates/codaRuntime/src/builtinTools/<name>.rs`（单文件用小写单词、多词用小驼峰）实现 `BuiltinToolPlugin`（元数据 `id`/`displayName`/`description`/`version`、`prompt`、`configRules`、`validateConfig`、工具描述符与 `ApprovedExecutor` 执行器、可选设置面板 `handleAction`），遵守第 3.2 节全部安全与锁原语约束。
    - **前端组件（可选）**：若工具带专属对话卡片或设置配置面板，在 `apps/desktop/web/src/components/builtinTools/<name>/` 下创建小驼峰 `.vue` 组件（区块顺序 `<template>` → `<script>` → `<style>`），并在 `builtinTools/registry.ts` 以动态 `import()` 注册按需懒加载。对话组件接收 `{ tool: ToolCall, directory?: string }`（须兼容仅有 `args/result` 的历史回放消息）；配置组件接收 `modelValue`、`disabled`、`callAction(action, input?)`（调用 `/api/tools/action` 按工具名互斥串行执行）。
 2. **自定义 / 第三方 v2 工具插件（`pluginBuilder` 生成或外部安装）**：
@@ -234,7 +234,7 @@ bun run typecheck
 
 ### 5.3 独立插件子包 7 章节 `readme.md` 硬性模板
 
-所有独立插件子包（`packages/nodes/*`、`packages/ext/*`、`packages/teams/*`，以及 R3 退役前的 `packages/tools/*`），其 `readme.md` 必须完整包含以下 7 个一级或二级标准章节：
+所有独立插件子包（`packages/nodes/*`、`packages/ext/*`、`packages/teams/*`），其 `readme.md` 必须完整包含以下 7 个一级或二级标准章节：
 1. `清单与标识`
 2. `功能职责`
 3. `接口与能力`
@@ -279,6 +279,6 @@ bun run typecheck
    - Rust 宿主与模块：`cargo check --workspace --locked`（及受影响 crate 的 `cargo clippy --locked`；R1 后须在无 `bun` 环境下可独立通过）
    - TS 前端与共享包：执行前端与受影响包 `typecheck`
 3. **前端与扩展资源构建验证**：
-   - 构建受影响的前端包、画布节点、文档扩展与团队包（R3 前若修改了尚未迁完的遗留 `packages/tools/*` 需同步跑 `build:tools`，R3 后不再存在该步骤）
+   - 构建受影响的前端包、画布节点、文档扩展与团队包（原 `build:tools` 与 `build/toolsV2` 已随 R3 退役移除）
 4. **运行与桌面落地验证**：使用临时隔离数据目录（`CODA_DEV_ROOT`）验证启动、接口状态码（`400`/`403`/`409`）、权限审查与 `redactSecrets` 脱敏；涉及客户端交付收尾时，按 [`AGENTS.md`「本地测试与桌面落地」](../AGENTS.md#本地测试与桌面落地) 先征询用户同意再执行桌面构建安装。
 5. **文档实时收口**：核对受影响的主文件夹 `readme.md`、模块 `readme.md`、本白皮书与 [`docs/versionCheckpoints.md`](./versionCheckpoints.md) 已同步更新，且无残留死链或重复规则文档。
