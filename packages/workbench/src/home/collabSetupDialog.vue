@@ -109,7 +109,7 @@
       <div v-else-if="activeTab === 'cfManual'" class="panelForm">
         <div class="infoNote">
           <icon-shield-lock :size="16" aria-hidden="true" />
-          <span>需要 Cloudflare Token 权限：Workers Scripts (Edit)、D1 (Edit)、Account Settings (Read)，启用附件加选 Workers R2 Storage (Edit)。Token 仅暂存本机 Rust 内存，关闭窗口即销毁。</span>
+          <span>自托管零平台抽成（Cloudflare 免费额度含 D1 5GB 存储与每日读写配额、可选 R2 10GB 附件存储）。需要 Token 权限：Workers Scripts (Edit)、D1 (Edit)、Account Settings (Read)，启用附件加选 Workers R2 Storage (Edit)。Token 仅暂存本机 Rust 内存，关闭窗口即销毁。</span>
         </div>
 
         <div class="fieldGroup">

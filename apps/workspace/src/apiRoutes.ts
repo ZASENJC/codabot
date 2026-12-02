@@ -658,7 +658,10 @@ async function handleKbProposalReview(
   const finalMetaJson =
     body.editedMetaJson !== undefined ? safeJsonStringify(body.editedMetaJson, "{}") : proposal.metaJson;
 
-  const effectiveFlags = scanSecrets(`${finalTitle}\n${finalMd}`);
+  const effectiveFlags = [
+    ...scanSecrets(finalTitle).map(f => ({ ...f, line: 0 })),
+    ...scanSecrets(finalMd),
+  ];
   const hasHighRisk = effectiveFlags.some(flag => flag.severity === "high");
   if (hasHighRisk && !confirmHighRiskSecrets) {
     throw new ApiError(409, "检测到高危敏感信息告警，请编辑脱敏或二次确认后再发布", {
@@ -941,16 +944,34 @@ async function handleExport(env: Env, actor: AuthenticatedMember): Promise<Respo
   });
 }
 
+function toJsonColumnText(primary: unknown, secondary: unknown, fallback: string): string {
+  const candidate = primary !== undefined && primary !== null ? primary : secondary;
+  if (candidate === undefined || candidate === null) return fallback;
+  if (typeof candidate === "string") return candidate;
+  try {
+    return JSON.stringify(candidate);
+  } catch {
+    return fallback;
+  }
+}
+
+function toSqliteIntBool(primary: unknown, secondary: unknown, fallback: number): number {
+  const candidate = primary !== undefined && primary !== null ? primary : secondary;
+  if (typeof candidate === "boolean") return candidate ? 1 : 0;
+  if (typeof candidate === "number" && Number.isFinite(candidate)) return candidate !== 0 ? 1 : 0;
+  return fallback;
+}
+
 async function handleImport(request: Request, env: Env, actor: AuthenticatedMember): Promise<Response> {
   requireRole(actor, ["owner", "admin"]);
   const body = await readJsonBody(request, 10 * 1024 * 1024);
 
   const spaces = Array.isArray(body.spaces) ? (body.spaces as Record<string, unknown>[]) : [];
-  const documents = Array.isArray(body.documents) ? (body.documents as DocumentRow[]) : [];
+  const documents = Array.isArray(body.documents) ? (body.documents as Record<string, unknown>[]) : [];
   const docRevisions = Array.isArray(body.docRevisions) ? (body.docRevisions as Record<string, unknown>[]) : [];
   const kbProposals = Array.isArray(body.kbProposals) ? (body.kbProposals as Record<string, unknown>[]) : [];
-  const todos = Array.isArray(body.todos) ? (body.todos as TodoRow[]) : [];
-  const surveys = Array.isArray(body.surveys) ? (body.surveys as SurveyRow[]) : [];
+  const todos = Array.isArray(body.todos) ? (body.todos as Record<string, unknown>[]) : [];
+  const surveys = Array.isArray(body.surveys) ? (body.surveys as Record<string, unknown>[]) : [];
   const surveyResponses = Array.isArray(body.surveyResponses) ? (body.surveyResponses as Record<string, unknown>[]) : [];
   const attachments = Array.isArray(body.attachments) ? (body.attachments as Record<string, unknown>[]) : [];
 
@@ -966,6 +987,28 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
   }
 
   for (const doc of documents) {
+    const contentJsonStr = toJsonColumnText(doc.contentJson, undefined, "{}");
+    const metaJsonStr = toJsonColumnText(doc.metaJson, doc.meta, "{}");
+    const publicConfigJsonStr = toJsonColumnText(doc.publicConfigJson, doc.publicConfig, "{}");
+    const docRow: DocumentRow = {
+      id: String(doc.id ?? ""),
+      spaceId: String(doc.spaceId ?? "sp-docs"),
+      parentId: typeof doc.parentId === "string" ? doc.parentId : null,
+      docType: (doc.docType === "runbook" ? "runbook" : "doc"),
+      title: String(doc.title ?? ""),
+      contentMd: typeof doc.contentMd === "string" ? doc.contentMd : "",
+      contentJson: contentJsonStr,
+      revision: typeof doc.revision === "number" ? doc.revision : 1,
+      metaJson: metaJsonStr,
+      publicSlug: typeof doc.publicSlug === "string" ? doc.publicSlug : null,
+      publicConfigJson: publicConfigJsonStr,
+      updatedBy: typeof doc.updatedBy === "string" ? doc.updatedBy : actor.id,
+      updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : Date.now(),
+      createdAt: typeof doc.createdAt === "number" && doc.createdAt > 0
+        ? doc.createdAt
+        : (typeof doc.updatedAt === "number" ? doc.updatedAt : Date.now()),
+      deletedAt: typeof doc.deletedAt === "number" ? doc.deletedAt : null,
+    };
     await env.DB
       .prepare(
         `INSERT INTO documents (
@@ -980,26 +1023,26 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
           updatedAt = excluded.updatedAt, deletedAt = excluded.deletedAt`,
       )
       .bind(
-        doc.id,
-        doc.spaceId,
-        doc.parentId ?? null,
-        doc.docType,
-        doc.title,
-        doc.contentMd ?? "",
-        doc.contentJson ?? "{}",
-        doc.revision ?? 1,
-        doc.metaJson ?? "{}",
-        doc.publicSlug ?? null,
-        doc.publicConfigJson ?? "{}",
-        doc.updatedBy ?? actor.id,
-        doc.updatedAt ?? Date.now(),
-        doc.createdAt ?? Date.now(),
-        doc.deletedAt ?? null,
+        docRow.id,
+        docRow.spaceId,
+        docRow.parentId,
+        docRow.docType,
+        docRow.title,
+        docRow.contentMd,
+        docRow.contentJson,
+        docRow.revision,
+        docRow.metaJson,
+        docRow.publicSlug,
+        docRow.publicConfigJson,
+        docRow.updatedBy,
+        docRow.updatedAt,
+        docRow.createdAt,
+        docRow.deletedAt,
       )
       .run();
 
-    if (!doc.deletedAt) {
-      await upsertDocumentFts(env.DB, doc);
+    if (!docRow.deletedAt) {
+      await upsertDocumentFts(env.DB, docRow);
     }
   }
 
@@ -1025,6 +1068,8 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
   }
 
   for (const prop of kbProposals) {
+    const metaJsonStr = toJsonColumnText(prop.metaJson, prop.meta, "{}");
+    const flagsJsonStr = toJsonColumnText(prop.secretScanFlagsJson, prop.secretScanFlags, "[]");
     await env.DB
       .prepare(
         `INSERT OR IGNORE INTO kbProposals (
@@ -1035,15 +1080,15 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
       )
       .bind(
         prop.id,
-        prop.spaceId,
+        prop.spaceId ?? "sp-ops-kb",
         prop.targetDocId ?? null,
         prop.baseRevision ?? null,
         prop.proposedTitle,
         prop.proposedMd ?? "",
-        prop.metaJson ?? "{}",
+        metaJsonStr,
         prop.sourceKind ?? "manual",
         prop.sourceDetail ?? "",
-        prop.secretScanFlagsJson ?? "[]",
+        flagsJsonStr,
         prop.status ?? "pending",
         prop.submittedBy ?? actor.id,
         prop.reviewedBy ?? null,
@@ -1056,6 +1101,7 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
   }
 
   for (const todo of todos) {
+    const tagsJsonStr = toJsonColumnText(todo.tagsJson, todo.tags, "[]");
     await env.DB
       .prepare(
         `INSERT INTO todos (
@@ -1071,26 +1117,31 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
       )
       .bind(
         todo.id,
-        todo.spaceId,
+        todo.spaceId ?? "sp-general",
         todo.title,
         todo.bodyMd ?? "",
         todo.status ?? "todo",
         todo.priority ?? "medium",
         todo.assigneeId ?? null,
         todo.assigneeName ?? "",
-        todo.tagsJson ?? "[]",
+        tagsJsonStr,
         todo.dueAt ?? null,
         todo.linkedDocId ?? null,
         todo.revision ?? 1,
         todo.sortOrder ?? 0,
         todo.updatedBy ?? actor.id,
         todo.updatedAt ?? Date.now(),
-        todo.createdAt ?? Date.now(),
+        typeof todo.createdAt === "number" && todo.createdAt > 0 ? todo.createdAt : (todo.updatedAt ?? Date.now()),
       )
       .run();
   }
 
   for (const srv of surveys) {
+    const introJsonStr = toJsonColumnText(srv.introJson, undefined, "{}");
+    const schemaJsonStr = toJsonColumnText(srv.schemaJson, srv.fields ?? srv.schema, "[]");
+    const isOpenInt = toSqliteIntBool(srv.isOpen, undefined, 1);
+    const allowAttInt = toSqliteIntBool(srv.allowAttachment, undefined, 0);
+    const nowMs = Date.now();
     await env.DB
       .prepare(
         `INSERT INTO surveys (
@@ -1108,29 +1159,31 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
       )
       .bind(
         srv.id,
-        srv.spaceId,
+        srv.spaceId ?? "sp-research",
         srv.title,
         srv.introMd ?? "",
-        srv.introJson ?? "{}",
-        srv.schemaJson ?? "[]",
+        introJsonStr,
+        schemaJsonStr,
         srv.publicSlug ?? null,
-        srv.isOpen ?? 0,
+        isOpenInt,
         srv.startsAt ?? null,
         srv.endsAt ?? null,
         srv.limitPerIp ?? 3,
         srv.privacyNotice ?? "",
-        srv.allowAttachment ?? 0,
+        allowAttInt,
         srv.maxFileBytes ?? 5_242_880,
         srv.turnstileSiteKey ?? "",
         srv.linkedReportDocId ?? null,
         srv.revision ?? 1,
-        srv.updatedAt ?? Date.now(),
-        srv.createdAt ?? Date.now(),
+        typeof srv.updatedAt === "number" && srv.updatedAt > 0 ? srv.updatedAt : nowMs,
+        typeof srv.createdAt === "number" && srv.createdAt > 0 ? srv.createdAt : nowMs,
       )
       .run();
   }
 
   for (const resp of surveyResponses) {
+    const answersJsonStr = toJsonColumnText(resp.answersJson, resp.answers, "{}");
+    const isInvalidInt = toSqliteIntBool(resp.isInvalid, resp.flaggedInvalid, 0);
     await env.DB
       .prepare(
         `INSERT OR IGNORE INTO surveyResponses (
@@ -1141,8 +1194,8 @@ async function handleImport(request: Request, env: Env, actor: AuthenticatedMemb
       .bind(
         resp.id,
         resp.surveyId,
-        resp.answersJson ?? "{}",
-        resp.isInvalid ?? 0,
+        answersJsonStr,
+        isInvalidInt,
         resp.submitterIp ?? "",
         resp.submitterIpHash ?? "",
         resp.submitterCountry ?? "",

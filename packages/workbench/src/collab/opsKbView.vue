@@ -1132,9 +1132,16 @@ function formatTime(ts: number): string {
   .secretList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace4);
+    gap: var(--uiSpace6);
     margin: 0;
     padding-left: var(--uiSpace20);
+
+    li {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace8);
+    }
   }
 
   .sevTag {

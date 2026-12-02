@@ -1603,6 +1603,8 @@ fn normalizeSurveyValue(val: &Value) -> WorkResult<SurveyRecord> {
         parseJsonField(obj, "schema", "schemaJson", json!([]))
     };
     normalized.insert("fields".to_owned(), fieldsVal);
+    normalized.remove("schema");
+    normalized.remove("schemaJson");
     normalized.insert(
         "isOpen".to_owned(),
         Value::Bool(parseBoolish(obj.get("isOpen"), true)),
@@ -1624,11 +1626,13 @@ fn normalizeSurveyResponseValue(val: &Value) -> WorkResult<SurveyResponseRecord>
         "answers".to_owned(),
         parseJsonField(obj, "answers", "answersJson", json!({})),
     );
+    normalized.remove("answersJson");
     let invalid = parseBoolish(
         obj.get("flaggedInvalid").or_else(|| obj.get("isInvalid")),
         false,
     );
     normalized.insert("flaggedInvalid".to_owned(), Value::Bool(invalid));
+    normalized.remove("isInvalid");
     serde_json::from_value(Value::Object(normalized))
         .map_err(|e| WorkError::badGateway(format!("SurveyResponse 反序列化失败：{e}")))
 }
