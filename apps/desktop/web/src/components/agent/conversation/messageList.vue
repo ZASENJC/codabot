@@ -158,9 +158,10 @@
 
 <script lang="ts">
 import { ref, shallowRef } from "vue";
+import { builtinToolComponentNames } from "@/components/builtinTools/registry";
 
 // 自定义卡片工具名决定哪些工具调用合并成居中提醒；各会话共用一份，避免每次打开会话先按默认值分组、读到后再重排行高。
-const customCardTools = shallowRef<ReadonlySet<string>>(new Set(["qqOfficial"]));
+const customCardTools = shallowRef<ReadonlySet<string>>(new Set(builtinToolComponentNames));
 const customCardToolsReady = ref(false);
 // 首次打开：行高测量就绪后再连续这么多帧不变才显示；异步内容迟迟不就位时最多隐藏这么久。
 const revealFrames = 3;
@@ -175,7 +176,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { defaultRangeExtractor, measureElement, observeElementRect, useVirtualizer, type VirtualItem } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowUpRight, IconAt, IconAtom, IconChevronDown, IconChevronRight, IconChevronUp, IconClock, IconCopy, IconMessageForward, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
 import { botTools, harnessTools, readToolTodoPlan, type TodoPlanPayload } from "@coda/bot";
-import { isBrowserTool } from "@coda/tool-browser/client";
+import { isBrowserTool } from "@/components/builtinTools/browser/browserClient";
 import { ensureElementPlus } from "@/lib/elementPlus";
 import { mentionAssetType } from "@coda/contracts/agent/mentionSources";
 import type { AgentToolCall } from "@coda/contracts/agent/types";
@@ -197,7 +198,7 @@ import { useMessageMotion } from "./messageMotion";
 
 const browserPanel = defineAsyncComponent(async () => {
   await ensureElementPlus();
-  return import("@coda/tool-browser/panel");
+  return import("@/components/builtinTools/browser/browserPanel.vue");
 });
 
 const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; voiceActive: boolean; intro?: AgentIntro; bottomInset?: number }>();
@@ -292,7 +293,7 @@ onMounted(() => {
   void import("@coda/tools-scaffold/client")
     .then(({ getCustomRendererToolNames }) => getCustomRendererToolNames())
     .then(names => {
-      const next = new Set(["qqOfficial", ...names]);
+      const next = new Set([...builtinToolComponentNames, ...names]);
       const current = customCardTools.value;
       if (next.size !== current.size || [...next].some(name => !current.has(name))) customCardTools.value = next;
     })

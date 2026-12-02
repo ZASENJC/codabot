@@ -2,7 +2,6 @@ import { createToolConfig } from "@coda/tools-scaffold";
 
 await createToolConfig({
   name: "biliEyes",
-  configComponent: "src/loginPanel.vue",
   displayName: "B 站冲浪",
   description: "Bilibili 观察与阅读工具，支持首页个性化推荐流、热门与分区排行榜、WBI 视频搜索、视频详情、弹幕热力与梗点分析、字幕文稿提取、视频封面与关键帧截帧看片、热门评论读取与 UP 主投稿列表查询。",
   entry: "src/v2.ts",

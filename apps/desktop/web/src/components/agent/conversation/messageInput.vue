@@ -93,7 +93,7 @@ import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFi
 import { toast } from "@/components/ui/toast";
 import { getReadableFileMimeType, readableFileAccept } from "@coda/contracts/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@coda/contracts/agent/types";
-import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import type { CanvasContext } from "@coda/contracts/canvas";
 import { readNodeModelId } from "@coda/nodes-scaffold/nodeAi";
 import { modelChoices } from "@/stores/settings";
 import { resolveThinkingBadge } from "@/lib/thinkingLevel";

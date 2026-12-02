@@ -80,7 +80,7 @@ import type { AgentEvent } from "@coda/contracts/agent/types";
 import { pendingBotMessages } from "./pendingBotMessages";
 import { createConversationStream, isStreamDetached, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
-import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import type { CanvasContext } from "@coda/contracts/canvas";
 import { botTools } from "@coda/bot";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";

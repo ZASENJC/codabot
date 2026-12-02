@@ -3,10 +3,10 @@ import type { PluginManifestV2 } from "@coda/contracts/pluginManifest";
 import type { Rule } from "@form-create/element-ui";
 import { z } from "zod";
 import { parsePluginManifest, pluginLimits, pluginNamePattern, pluginSpecificFields, readPluginHeader, type PluginManifest } from "@coda/contracts/pluginManifest";
-import type { CanvasToolCall } from "@coda/contracts/agent/toolCalls";
 
 export type { MediaModel, MediaReference, MediaGenerationRequest, GeneratedMedia, MediaContext } from "@coda/media/types";
 export type { CanvasToolCall, QuestionAnswer, QuestionField, QuestionRequest, ToolCall } from "@coda/contracts/agent/toolCalls";
+export type { NodeToolInfo, NodeToolCall, NodeToolsContext, CanvasInfo, CanvasContext } from "@coda/contracts/canvas";
 
 export type { FfmpegFactory, FfmpegCommand, FfprobeData } from "@coda/ffmpeg/types";
 
@@ -38,37 +38,6 @@ export function parseToolMetadata(source: string, name: string): ToolMetadata {
   if (specific.data.name !== name) throw Object.assign(new Error("工具文件名与元数据中的工具名称不一致"), { status: 400 });
   if (!common.description) throw Object.assign(new Error("工具清单缺少 description"), { status: 400 });
   return { ...common, ...specific.data, configRules: specific.data.configRules as Rule[] };
-}
-
-export interface NodeToolInfo {
-  nodeId: string;
-  name: `node:${string}`;
-  nodeLabel?: string;
-  description: string;
-  parameters: Record<string, unknown>;
-}
-
-export interface NodeToolCall {
-  nodeId: string;
-  name: `node:${string}`;
-  args: Record<string, unknown>;
-}
-
-export interface NodeToolsContext {
-  readonly tools: NodeToolInfo[];
-  readonly version: number;
-  list(nodeIds: string[], names?: string[]): IterableIterator<NodeToolInfo>;
-  call(request: NodeToolCall, signal?: AbortSignal): Promise<unknown>;
-}
-
-export interface CanvasInfo {
-  id: string;
-  tools: NodeToolInfo[];
-}
-
-export interface CanvasContext extends CanvasInfo {
-  getNodeLabel?(nodeId: string): string | undefined;
-  call(request: CanvasToolCall, signal?: AbortSignal): Promise<unknown>;
 }
 
 // Only the virtual @coda/host module provides I/O.

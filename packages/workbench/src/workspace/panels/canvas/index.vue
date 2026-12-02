@@ -159,7 +159,7 @@ import {
   type XYPosition,
 } from "@vue-flow/core";
 import { useCanvasTools } from "./useCanvasTools";
-import type { CanvasContext } from "@coda/tool-canvas/runtime";
+import type { CanvasContext } from "@coda/contracts/canvas";
 import { loadNodeComponent, rejectObsoleteNodeAi } from "./loadNodeComponent";
 import { useCanvasHistory } from "./useCanvasHistory";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";

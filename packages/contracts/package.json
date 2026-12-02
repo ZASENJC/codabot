@@ -22,7 +22,8 @@
     "./agent/toolCalls": "./src/agent/toolCalls.ts",
     "./pluginManifest": "./src/pluginManifest.ts",
     "./settingsSave": "./src/settingsSave.ts",
-    "./modelData": "./src/modelData.ts"
+    "./modelData": "./src/modelData.ts",
+    "./canvas": "./src/canvas.ts"
   },
   "scripts": {
     "typecheck": "tsc",
