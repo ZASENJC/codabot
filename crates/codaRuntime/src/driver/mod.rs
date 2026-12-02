@@ -161,6 +161,7 @@ impl Driver {
             history: Default::default(),
             singleImages: Default::default(),
             toolFailure: Default::default(),
+            deniedCalls: Default::default(),
             single: config.target == EventTarget::Single,
             session: session.clone(),
             run: config.runId.clone(),
