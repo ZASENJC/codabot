@@ -181,7 +181,7 @@ pub(super) async fn handle(
             .await
             .map(Out::Data),
 
-        Op::LiteratureFeed => literature::feed(control, caller, lease.as_deref(), &input)
+        Op::LiteratureFeed => literature::feed(control, caller, &input)
             .await
             .map(Out::Data),
         Op::LiteratureSearch => literature::search(control, &input).await.map(Out::Data),
@@ -323,25 +323,14 @@ pub(super) fn relayIdentityFor(caller: &Caller) -> Option<(Tenant, String)> {
     (!userId.is_empty()).then(|| (tenant, userId.to_owned()))
 }
 
-pub(super) fn effectiveLeaseForScience(
-    control: &Control,
-    caller: &Caller,
-    dir: &Path,
-    headerLease: Option<&str>,
-) -> Option<String> {
-    if let Some(explicit) = headerLease.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(explicit.to_owned());
-    }
-    control.desktopHost.lookupClaimedLease(dir, &caller.source)
-}
-
 pub(super) fn requireAuthorizedWriteLease(
-    control: &Control,
-    caller: &Caller,
     dir: &Path,
     headerLease: Option<&str>,
 ) -> Result<Option<String>, Fail> {
-    let eff = effectiveLeaseForScience(control, caller, dir, headerLease);
+    let eff = headerLease
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     checkWriteLease(dir, eff.as_deref())?;
     Ok(eff)
 }

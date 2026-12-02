@@ -17,7 +17,6 @@ use super::{
 use crate::{
     approval::{ApprovedCall, ApprovalHost, ApprovalOptions, ToolCall, TurnApproval, redactResult, redactSecrets},
     desktop::DesktopHost,
-    dispatch::RequestSource,
     driver::{ApprovedExecutor, DriverFilePolicy},
     files::{FileGrant, FilePolicy, ImageOptions, WorkspaceFiles, WorkspaceMode},
     interactions::{CanvasCaller, PageInteractions},
@@ -87,6 +86,18 @@ struct ResolvedTarget {
     connection: Option<ConnectionSnapshot>,
     directory: Option<PathBuf>,
     leaseClient: Option<String>,
+}
+
+fn matchedConnectionLease(conn: Option<&ConnectionSnapshot>, canon: &Path) -> Option<String> {
+    let conn = conn?;
+    let connDir = conn
+        .state
+        .directory
+        .as_deref()
+        .and_then(|d| dunce::canonicalize(d).ok())?;
+    (connDir == canon)
+        .then(|| conn.leaseClient.clone())
+        .flatten()
 }
 
 impl NativeMcpSource {
@@ -773,9 +784,7 @@ impl NativeMcpSource {
                         obj.insert("directory".into(), json!(canon.to_string_lossy().into_owned()));
                     }
                     let res = self.resolveTarget(&targetWithDir, false)?;
-                    let lc = res
-                        .leaseClient
-                        .or_else(|| self.desktop.lookupClaimedLease(&canon, &RequestSource::Local));
+                    let lc = matchedConnectionLease(res.connection.as_ref(), &canon);
                     (canon, lc)
                 } else {
                     let res = self.resolveTarget(target, true)?;
@@ -786,10 +795,7 @@ impl NativeMcpSource {
                             json!(canon.to_string_lossy().into_owned()),
                         );
                     }
-                    let lc = res
-                        .leaseClient
-                        .or_else(|| self.desktop.lookupClaimedLease(&canon, &RequestSource::Local));
-                    (canon, lc)
+                    (canon, res.leaseClient)
                 };
                 let mutating = (name == "scienceKnowledge"
                     && matches!(
@@ -809,7 +815,7 @@ impl NativeMcpSource {
                 leaseClient = resolvedLease;
             }
             "createScienceProject" => {
-                let _ = self.resolveTarget(target, false)?;
+                let resolved = self.resolveTarget(target, false)?;
                 if let Some(raw) = args
                     .get("directory")
                     .and_then(Value::as_str)
@@ -822,9 +828,7 @@ impl NativeMcpSource {
                     }
                     if p.exists() {
                         let canon = resolveCanonicalDirectory(Some(raw))?;
-                        let lc = self
-                            .desktop
-                            .lookupClaimedLease(&canon, &RequestSource::Local);
+                        let lc = matchedConnectionLease(resolved.connection.as_ref(), &canon);
                         Leases::assertWrite(&canon, lc.as_deref())
                             .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;
                         leaseClient = lc;
@@ -847,12 +851,7 @@ impl NativeMcpSource {
                             json!(canon.to_string_lossy().into_owned()),
                         );
                     }
-                    let lc = resolved
-                        .leaseClient
-                        .filter(|_| {
-                            resolved.directory.as_ref().is_some_and(|d| d == &canon)
-                        })
-                        .or_else(|| self.desktop.lookupClaimedLease(&canon, &RequestSource::Local));
+                    let lc = matchedConnectionLease(resolved.connection.as_ref(), &canon);
                     if args.get("markSeen").and_then(Value::as_bool).unwrap_or(true) {
                         Leases::assertWrite(&canon, lc.as_deref())
                             .map_err(|e| format!("工作区已被其他客户端占用（{}）", e.code()))?;

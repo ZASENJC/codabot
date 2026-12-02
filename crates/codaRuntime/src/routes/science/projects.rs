@@ -150,7 +150,7 @@ pub(super) async fn create(
     )?;
     let (leaseOwned, checkExisting) = if targetDir.exists() {
         (
-            requireAuthorizedWriteLease(control, caller, &targetDir, lease)?,
+            requireAuthorizedWriteLease(&targetDir, lease)?,
             true,
         )
     } else {

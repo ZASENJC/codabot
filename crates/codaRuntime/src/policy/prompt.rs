@@ -25,8 +25,17 @@ pub enum WorkbenchMode {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ScienceMode {
+    Science,
+    Background,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum BotPreset {
     Fish,
+    LiteratureScout,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,6 +87,8 @@ pub struct PromptInput {
     #[serde(default)]
     pub chatOnly: bool,
     pub workbench: Option<WorkbenchMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub science: Option<ScienceMode>,
 }
 
 /// 宿主注入 Work 默认全文；已保存文本的旧模板在 JS 中按原规则展开。

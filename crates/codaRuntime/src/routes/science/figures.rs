@@ -293,7 +293,7 @@ pub(super) async fn activate(
     validateVersionTag(&version).map_err(mapScienceError)?;
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
     let cancel = CancellationToken::new();
 
     let manifest = rollbackFigure(
@@ -338,7 +338,7 @@ pub(super) async fn rerun(
     validateVersionTag(&baseVersion).map_err(mapScienceError)?;
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
     let cancel = CancellationToken::new();
 
     let manifest = rollbackFigure(

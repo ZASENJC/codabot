@@ -564,7 +564,7 @@ pub(super) async fn start(
     }
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let authority = requireModelAuthority(control)?.clone();
     let relayId = relayIdentityFor(caller);
@@ -1033,7 +1033,7 @@ pub(super) async fn followUp(
     let (_, pinnedCore) = parsePinnedRefs(input.get("pinnedRefs"));
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let authority = requireModelAuthority(control)?.clone();
     let isLocal = isDesktopLocalOwner(caller);

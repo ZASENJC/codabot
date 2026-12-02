@@ -83,7 +83,7 @@ pub(super) async fn save(
         .map(str::to_owned);
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let relOwned = relPath.to_owned();
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
@@ -208,7 +208,7 @@ pub(super) async fn saveCard(
     }
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
         let saved = saveKnowledgeCard(

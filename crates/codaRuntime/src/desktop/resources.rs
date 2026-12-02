@@ -473,6 +473,7 @@ impl DesktopHost {
                     qqGroupMemorySection: None,
                     chatOnly: false,
                     workbench: None,
+                    science: None,
                 },
                 Cancellation::new(),
             )?;

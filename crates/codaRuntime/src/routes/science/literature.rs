@@ -139,7 +139,6 @@ fn validateExternalPdfPath(rawPath: &str) -> Result<PathBuf, Fail> {
 pub(super) async fn feed(
     control: &Control,
     caller: &Caller,
-    lease: Option<&str>,
     input: &Map<String, Value>,
 ) -> Result<Value, Fail> {
     let srcRaw = trimmed(input, "source", 1, 64)?;
@@ -173,17 +172,13 @@ pub(super) async fn feed(
         .map(|n| (n as usize).clamp(1, 50))
         .unwrap_or(25);
 
-    let wsInfo = match input
+    let wsDir = match input
         .get("directory")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => {
-            let dir = resolveAuthorizedDir(control, caller, raw)?;
-            let effLease = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
-            Some((dir, effLease))
-        }
+        Some(raw) => Some(resolveAuthorizedDir(control, caller, raw)?),
         None => None,
     };
 
@@ -191,11 +186,11 @@ pub(super) async fn feed(
     let cancel = CancellationToken::new();
     let fetchLimit = (limit + cursorOffset).min(50);
 
-    let resp = match wsInfo {
-        Some((ref dir, ref effLease)) => {
+    let resp = match wsDir {
+        Some(ref dir) => {
             let target = FeedTarget::Workspace {
                 workspace: dir,
-                clientId: effLease.as_deref(),
+                clientId: None,
             };
             runLiteratureFeed(
                 &outbound,
@@ -403,7 +398,7 @@ pub(super) async fn import(
     let rawDir = requireDirectoryField(input, "directory")?;
     let source = trimmed(input, "source", 1, 32)?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let importSource = match source {
         "public" => {
@@ -574,7 +569,7 @@ pub(super) async fn ocrStream(
     }
 
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let dirMetaCheck = dir.clone();
     let slugMetaCheck = slug.clone();
@@ -818,7 +813,7 @@ pub(super) async fn saveRadarConfig(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let keywords: Vec<String> = input
         .get("keywords")
@@ -890,7 +885,7 @@ pub(super) async fn refreshRadar(
 ) -> Result<Value, Fail> {
     let rawDir = requireDirectoryField(input, "directory")?;
     let dir = resolveAuthorizedDir(control, caller, rawDir)?;
-    let leaseOwned = requireAuthorizedWriteLease(control, caller, &dir, lease)?;
+    let leaseOwned = requireAuthorizedWriteLease(&dir, lease)?;
 
     let dirRead = dir.clone();
     let mut cfg = tokio::task::spawn_blocking(move || readRadarConfigFromDisk(&dirRead))

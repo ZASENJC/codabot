@@ -2,7 +2,9 @@
 #![allow(non_snake_case)]
 
 mod resources;
-use crate::policy::{BotIdentity, BotPolicy, PromptInput, PromptOutput, Sender, WorkbenchMode};
+use crate::policy::{
+    BotIdentity, BotPolicy, PromptInput, PromptOutput, ScienceMode, Sender, WorkbenchMode,
+};
 use coda_plugin_host::{Cancellation, Result as PolicyResult};
 pub use resources::{PromptResources, ResourceReload};
 
@@ -413,6 +415,11 @@ impl Profile {
             Workbench::Background => WorkbenchMode::Background,
             Workbench::Missing => WorkbenchMode::Off,
         });
+        input.science = Some(match self.science {
+            ScienceState::Enabled => ScienceMode::Science,
+            ScienceState::Installed => ScienceMode::Background,
+            ScienceState::Missing => ScienceMode::Off,
+        });
         if self.chatOnly() {
             input.identity = input.identity.map(|id| BotIdentity {
                 name: id.name,
@@ -422,6 +429,7 @@ impl Profile {
                 ..Default::default()
             });
             input.workbench = None;
+            input.science = None;
         }
         if self.chatOnly() || !self.ownerMemory() {
             input.pinned = None;
