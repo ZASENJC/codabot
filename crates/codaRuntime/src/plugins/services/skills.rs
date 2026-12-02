@@ -26,7 +26,7 @@ pub(crate) enum Scope {
 }
 
 impl Scope {
-    pub(super) fn parse(value: &Value) -> Option<Self> {
+    pub(crate) fn parse(value: &Value) -> Option<Self> {
         match value.as_str()? {
             "workspace" => Some(Self::Workspace),
             "global" => Some(Self::Global),
@@ -54,9 +54,9 @@ pub(crate) struct SkillService {
 }
 
 /// 一次受信调用的技能范围：工作区目录与租约身份只来自宿主。
-pub(super) struct SkillCall<'a> {
-    pub workspace: &'a Path,
-    pub leaseClient: Option<&'a str>,
+pub(crate) struct SkillCall<'a> {
+    pub(crate) workspace: &'a Path,
+    pub(crate) leaseClient: Option<&'a str>,
 }
 
 pub(crate) struct Skill {
@@ -395,7 +395,7 @@ impl SkillService {
         merged
     }
 
-    pub(super) fn list(&self, call: &SkillCall, scope: Option<Scope>) -> Value {
+    pub(crate) fn list(&self, call: &SkillCall, scope: Option<Scope>) -> Value {
         let skills: Vec<Value> = self
             .discover(call, scope)
             .into_iter()
@@ -496,7 +496,7 @@ impl SkillService {
         })
     }
 
-    pub(super) fn read(
+    pub(crate) fn read(
         &self,
         call: &SkillCall,
         name: &str,
@@ -522,7 +522,7 @@ impl SkillService {
         }))
     }
 
-    pub(super) fn write(
+    pub(crate) fn write(
         &self,
         call: &SkillCall,
         name: &str,

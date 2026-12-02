@@ -93,7 +93,7 @@ fn supportedImage(mimeType: &str) -> bool {
     )
 }
 
-pub(super) fn execute(
+pub(crate) fn execute(
     dataRoot: &Path,
     workspace: &WorkspaceAccess,
     action: &str,

@@ -119,7 +119,7 @@ fn detectImageFormat(bytes: &[u8]) -> std::result::Result<(&'static str, &'stati
     })
 }
 
-async fn executeDownloadImage(
+pub(crate) async fn executeDownloadImage(
     access: &WorkspaceAccess,
     params: &Value,
     cancel: &CancellationToken,

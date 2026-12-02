@@ -114,7 +114,7 @@ pub fn mediaDescriptors(perms: MediaPermissions) -> Vec<Value> {
         out.push(json!({
             "name": "generateMusic",
             "label": "生成音乐",
-            "description": "Submit a music generation task. Call listMediaModels first and fill input according to the model's music capabilities: op must be one of its operations, and only fields in its supportedParams are allowed. For op \"generate\", mode is required: \"simple\" takes prompt (plus instrumental, vocalGender, duration); \"custom\" takes title plus style or lyrics, needs lyrics unless instrumental is true, and must not include prompt. requestId is a UUID that must stay the same in later queries.",
+            "description": "Submit a music generation task. User-facing categories: 音乐与音频创作 (generate 歌曲创作, sounds 音效采样, speech 自然语音), 词曲辅助 (lyrics 自动写歌词, boost_style 优化风格), 改编与续写 (cover 翻唱改编, extend 音乐续写, add_vocals 添加人声, add_instrumental 添加伴奏, mashup 双曲混搭, replace_section 片段替换, inspire 参考创作), 人声与分轨 (vocal_separation 人声分离, stem_separation 全部分轨, stem_extract 提取指定乐器). Call listMediaModels first and fill input according to the model's music capabilities: op must be one of its operations, and only fields in its supportedParams are allowed. For op \"generate\", mode is required: on SunoAPI (-3) models, \"custom\" takes at least one of style/lyrics/negativeTags (title optional, duration 10-360, no sources or prompt), and \"simple\" takes optional prompt plus at least one of style, lyrics, or uploaded sources (1-5); on other models, \"simple\" takes prompt and \"custom\" takes title plus style/lyrics (lyrics required unless instrumental). For op \"speech\", mode defaults to \"custom\" (script in prompt up to 5000 chars, optional style/variety/vocalGender/backgroundMusic/title); models with simpleMode=true (such as music-speech-3) also support mode \"simple\" (prompt up to 3000 chars only, without style/variety/vocalGender/backgroundMusic). requestId is a UUID that must stay the same in later queries.",
             "parameters": schemas["musicGenerate"],
         }));
         for (name, label) in [
@@ -139,11 +139,27 @@ pub fn mediaDescriptors(perms: MediaPermissions) -> Vec<Value> {
             ("resolveMusicBilibili", "识别 B 站来源", "musicBilibiliResolve"),
             ("extractMusicBilibili", "提取 B 站来源", "musicBilibiliExtract"),
         ] {
+            let mut parameters = schemas[schemaKey].clone();
+            if name == "createMusicUpload"
+                && let Some(props) = parameters.get_mut("properties").and_then(Value::as_object_mut)
+            {
+                props.entry("op").or_insert_with(|| {
+                    json!({
+                        "type": "string",
+                        "enum": [
+                            "generate", "lyrics", "boost_style", "sounds", "inspire", "speech",
+                            "cover", "extend", "replace_section", "add_vocals", "add_instrumental",
+                            "mashup", "vocal_separation", "stem_separation", "stem_extract"
+                        ],
+                        "description": "Operation this upload is intended for. Uploads are preprocessed for recreation (M/S anti-phase); vocal_separation/stem_separation/stem_extract analyze the audio itself and are exempt, so pass the op when the upload is meant for stem separation."
+                    })
+                });
+            }
             out.push(json!({
                 "name": name,
                 "label": label,
                 "description": "Operate on a music source only when the user explicitly asks. Keep the requestId; if the outcome is unknown, only query the original request.",
-                "parameters": schemas[schemaKey],
+                "parameters": parameters,
             }));
         }
     }
