@@ -4,7 +4,7 @@
 
 ## 项目介绍与开发总纲
 
-[简体中文 README](../README.md) 是唯一持续维护的项目介绍；[AGENTS.md](../AGENTS.md) 是全仓最高优先级的唯一硬性总纲。任何功能更新、重构或变更前必须先按 [文档地图](./docMap.md) 阅读对应文档，变更完成后必须实时同步更新文档并清理过期内容，保持每类规则唯一权威来源。
+[简体中文 README](../README.md) 是唯一持续维护的项目介绍（分「面向用户」与「面向开发者」两篇，配图存放于 `docs/assets/readme/`，提供浅色与深色双模式自适应版本）；[AGENTS.md](../AGENTS.md) 是全仓最高优先级的唯一硬性总纲。任何功能更新、重构或变更前必须先按 [文档地图](./docMap.md) 阅读对应文档，变更完成后必须实时同步更新文档并清理过期内容，保持每类规则唯一权威来源。
 
 ## 核心规范白皮书（唯一规则源）
 
@@ -18,7 +18,7 @@
 ## 使用、运维与架构现状
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
-- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、约 205 条原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
+- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、310 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
@@ -64,19 +64,23 @@
 | [apps/sso/server](../apps/sso/server/readme.md) · [apps/sso/web](../apps/sso/web/readme.md) | 三租户统一身份与计费服务端及账户中心前端 |
 | [apps/gateway](../apps/gateway/readme.md) | 独立进程的 `/v1`、`/v1beta` 模型与计费网关 |
 | [apps/lite/server](../apps/lite/server/readme.md) | 线上 Web 工作台后端，OIDC 机密客户端（BFF） |
-| [apps/relay](../apps/relay/readme.md) · [apps/site](../apps/site/readme.md) · [apps/telemetry](../apps/telemetry/readme.md) · [apps/feedback](../apps/feedback/readme.md) | Cloudflare Workers：跨端接力中继、官网与下载、匿名统计、问题反馈 |
+| [apps/relay](../apps/relay/readme.md) · [apps/site](../apps/site/readme.md) · [apps/workspace](../apps/workspace/readme.md) · [apps/telemetry](../apps/telemetry/readme.md) · [apps/feedback](../apps/feedback/readme.md) | Cloudflare Workers：跨端接力中继、官网与下载、用户自建协作空间模板（D1 / R2）、匿名统计、问题反馈 |
 
 ### 客户端 Rust 核心（`crates/`）
 
 | Crate | 职责 |
 | --- | --- |
+| [codaBundler](../crates/codaBundler/readme.md) | 编译期纯 Rust `oxc` TS 转译与 `@coda/bot` 白名单 ESM 打包（消除 `build.rs` 对 Bun 的调用） |
 | [codaContracts](../crates/codaContracts/readme.md) | C1–C4 跨语言契约生成类型 |
 | [codaCore](../crates/codaCore/readme.md) | 数据目录、工程租约 `Leases`、写队列 `WriteQueue`、系统钥匙串 `Vault`、桌面账号/接力/离线供应商/LAN TLS、网关、进程组与更新验签 |
 | [codaHost](../crates/codaHost/readme.md) | C1 插件宿主能力门禁与受控资源分发 |
 | [codaKernel](../crates/codaKernel/readme.md) | `codacli` 进程内嵌入适配、C3 v2 会话树与 `codaKernel/1.1` 媒体引用块 |
-| [codaPluginHost](../crates/codaPluginHost/readme.md) | QuickJS（`rquickjs`）v2 插件沙箱与 `@coda/bot` 策略 `PolicyWorker` |
+| [codaPluginHost](../crates/codaPluginHost/readme.md) | QuickJS（`rquickjs`）自定义 v2 插件沙箱与 `@coda/bot` 策略 `PolicyWorker` |
+| [codaWork](../crates/codaWork/readme.md) | Coda for Work 专属后端（工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 工具） |
+| [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定） |
+| [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面全部原生业务：回合、审查、上下文与记忆、原生工具与执行器、插件编译安装、内外部 MCP、媒体任务与约 205 条路由 |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 310 条前端登记路由 |
 
 ### 共享包（`packages/`）
 
