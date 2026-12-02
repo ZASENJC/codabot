@@ -53,9 +53,12 @@ import botTodoCard from "@/components/bot/botTodoCard.vue";
 import { useAgentScope } from "./scope";
 import { ensureElementPlus } from "@/lib/elementPlus";
 
-// bot 之间的协作只显示一行状态，群聊里成员的回复显示为成员消息。
+// bot 之间的协作与原生宿主/科研工具只显示一行状态，群聊里成员的回复显示为成员消息。
 const botLineTools = new Set<string>(Object.values(botTools));
-const hostLineTools = new Set<string>(Object.values(hostTools));
+const hostLineTools = new Set<string>([
+  ...Object.values(hostTools),
+  ...Object.values(scienceTools).filter(name => name !== scienceTools.openInScience),
+]);
 const questionCard = defineAsyncComponent(async () => {
   await ensureElementPlus();
   return import("@coda/tool-ask-user/questionCard");

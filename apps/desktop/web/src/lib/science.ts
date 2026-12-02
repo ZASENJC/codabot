@@ -57,20 +57,19 @@ async function openInHarness(directory: string) {
   }
   const workspaceStore = useWorkspaceStore();
   const previousProject = workspaceStore.project;
-  const previousManifest = workspaceStore.manifest;
-  const previousEditing = workspaceStore.editing;
   try {
-    await workspaceStore.openProject(directory);
+    // 仅在内存中先设定目标目录供 Harness 挂载读取；离开守卫保存并释放租约之后，再由 harnessPage 写入项目清单，避免取消跳转留下磁盘副作用。
+    workspaceStore.project = {
+      directory,
+      name: directory.split(/[\\/]/).filter(Boolean).at(-1) || directory,
+      lastOpenedAt: Date.now(),
+    };
     const failure = await router.push("/harness");
     if (isNavigationFailure(failure)) {
       workspaceStore.project = previousProject;
-      workspaceStore.manifest = previousManifest;
-      workspaceStore.editing = previousEditing;
     }
   } catch (error) {
     workspaceStore.project = previousProject;
-    workspaceStore.manifest = previousManifest;
-    workspaceStore.editing = previousEditing;
     toast.error(error instanceof Error ? error.message : "无法在 Harness 中打开工作区");
   }
 }
