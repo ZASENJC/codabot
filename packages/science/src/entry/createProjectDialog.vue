@@ -77,7 +77,7 @@
     </form>
 
     <template #footer>
-      <actionButton variant="primary" size="medium" compactTouch :loading="creating" :disabled="!canSubmit" @click="submitCreate">
+      <actionButton variant="ink" size="medium" compactTouch :loading="creating" :disabled="!canSubmit" @click="submitCreate">
         创建并进入工作区
       </actionButton>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="creating" @click="visible = false">
@@ -224,6 +224,7 @@ async function submitCreate() {
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: var(--uiFontMono);
+      font-variant-numeric: tabular-nums slashed-zero;
     }
   }
 

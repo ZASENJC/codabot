@@ -218,7 +218,28 @@ fn pluginVisible(profile: &Profile, name: &str, plugin: &str, readOnly: bool) ->
         "askUser" => profile.hasQuestion(),
         "mailbox" => profile.mainMailbox(),
         "skillOperator" | "pluginBuilder" | "mediaGeneration" => profile.hasWorkspace(),
-        "workspace" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
+        "files" => !(readOnly && matches!(name, "write" | "edit" | "downloadImage")),
+        "workspace" => {
+            if profile.workbench() == Workbench::Missing {
+                return false;
+            }
+            match name {
+                "workspaceCfPreflight" | "workspaceCfDeploy" => {
+                    !matches!(profile.entry(), Entry::Mcp)
+                        && !profile.restricted()
+                        && profile.isLocalHost()
+                }
+                "openInWorkspace" => {
+                    !matches!(profile.entry(), Entry::Mcp)
+                        && !profile.restricted()
+                        && profile.sender().owner
+                        && profile.workbench() == Workbench::Enabled
+                        && (matches!(profile.channel(), Some(BotChannel::Page { .. }))
+                            || matches!(profile.entry(), Entry::Work { .. }))
+                }
+                _ => true,
+            }
+        }
         _ => true,
     }
 }

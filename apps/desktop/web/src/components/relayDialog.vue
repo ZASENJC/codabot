@@ -35,7 +35,7 @@
               @change="value => toggle(device, value)" />
           </span>
         </tooltipHint>
-        <actionButton variant="primary" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
+        <actionButton variant="ink" size="medium" compactTouch :disabled="!device.enabled || !!switching" @click="openDevice(device.id)">进入</actionButton>
       </div>
     </div>
     <inlineAlert v-if="error" :title="error" type="error" />

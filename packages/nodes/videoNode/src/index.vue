@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="uploading || exporting"
     :topVisible="node.selected"
     topWidth="max-content"
     :downloadUrl="exporting ? '' : previewUrl"
@@ -174,15 +175,15 @@ function showError(error: unknown, fallback: string) {
   place-items: center;
   min-height: calc(144px * var(--nodeCardScale, 1));
   overflow: hidden;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--uiRadiusSm);
 
   .exportLoading {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
-    padding: 20px;
-    color: var(--el-text-color-secondary);
+    gap: var(--uiSpace12);
+    padding: var(--uiSpace20);
+    color: var(--uiTextSecondary);
   }
 
   .fileInput {
@@ -194,10 +195,11 @@ function showError(error: unknown, fallback: string) {
     height: 100%;
     min-height: calc(144px * var(--nodeCardScale, 1));
     padding: 0;
-    color: var(--el-text-color-placeholder);
+    border-radius: var(--uiRadiusSm);
+    color: var(--uiTextTertiary);
 
     &:hover {
-      color: var(--el-color-primary);
+      color: var(--uiBrandText);
     }
   }
 }

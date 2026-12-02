@@ -282,7 +282,7 @@ const canvasDotsStyle = computed(() => {
   const gap = Math.max(1, 20 * zoom);
   const radius = Math.max(0.5, 0.5 * zoom);
   return {
-    backgroundImage: `radial-gradient(circle, var(--uiBorderDefault) ${radius.toFixed(2)}px, transparent ${(radius + 0.35).toFixed(2)}px)`,
+    backgroundImage: `radial-gradient(circle, var(--uiCanvasDot) ${radius.toFixed(2)}px, transparent ${(radius + 0.35).toFixed(2)}px)`,
     backgroundSize: `${gap.toFixed(2)}px ${gap.toFixed(2)}px`,
     backgroundPosition: `${(x % gap).toFixed(2)}px ${(y % gap).toFixed(2)}px`,
   };
@@ -1468,9 +1468,9 @@ const defaultEdgeOptions = markRaw({
   }
 
   :deep(.vue-flow__selection) {
-    border: 0;
+    border: 1px solid var(--uiBrand);
     border-radius: var(--uiRadiusSm);
-    background: var(--uiBrandTint);
+    background: color-mix(in oklch, var(--uiBrand) 6%, transparent);
   }
 
   :deep(.vue-flow__nodesselection-rect) {

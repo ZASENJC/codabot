@@ -43,9 +43,26 @@ impl DesktopHost {
             if self.isMobile() {
                 return Ok(ScienceState::Missing);
             }
-            let bundled = option_env!("CODA_WEB_SCIENCE") == Some("bundled")
-                || (cfg!(debug_assertions)
-                    && std::env::var("CODA_WEB_SCIENCE").as_deref() == Ok("bundled"));
+            let runtimeVal = if cfg!(debug_assertions) {
+                std::env::var("CODA_WEB_SCIENCE").ok()
+            } else {
+                None
+            };
+            let mode = runtimeVal
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    option_env!("CODA_WEB_SCIENCE")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            let bundled = match mode {
+                Some("bundled") => true,
+                Some("installed") => false,
+                Some("disabled") => return Ok(ScienceState::Missing),
+                _ => cfg!(debug_assertions),
+            };
             let installed = bundled
                 || crate::routes::workbench::isScienceInstalled(&self.data, &self.appVersion);
             if !installed {
@@ -66,8 +83,26 @@ impl DesktopHost {
         if self.isMobile() {
             return Ok(Workbench::Missing);
         }
-        let bundled = cfg!(debug_assertions)
-            && std::env::var("CODA_WEB_WORKBENCH").as_deref() == Ok("bundled");
+        let runtimeVal = if cfg!(debug_assertions) {
+            std::env::var("CODA_WEB_WORKBENCH").ok()
+        } else {
+            None
+        };
+        let mode = runtimeVal
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                option_env!("CODA_WEB_WORKBENCH")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let bundled = match mode {
+            Some("bundled") => true,
+            Some("installed") => false,
+            Some("disabled") => return Ok(Workbench::Missing),
+            _ => cfg!(debug_assertions) && cfg!(feature = "work"),
+        };
         let files = ScopedFiles::openUnleased(&self.data)?;
         if !bundled {
             let Some(bytes) = optional(&files, "workbench/current.json", 16384)? else {

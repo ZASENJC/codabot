@@ -33,7 +33,7 @@
             <span>{{ editor.state.loaded ? "重新加载" : "重试" }}</span>
           </actionButton>
           <actionButton
-            :variant="canSave(editor.state) || editor.state.saving ? 'primary' : 'secondary'"
+            :variant="canSave(editor.state) || editor.state.saving ? 'ink' : 'secondary'"
             size="medium"
             compactTouch
             :loading="editor.state.saving"
@@ -160,7 +160,7 @@
         </actionButton>
         <actionButton
           v-if="memoryEditing"
-          :variant="canSave(memoryDocument) || memoryDocument.saving ? 'primary' : 'secondary'"
+          :variant="canSave(memoryDocument) || memoryDocument.saving ? 'ink' : 'secondary'"
           size="medium"
           compactTouch
           :loading="memoryDocument.saving"
@@ -170,7 +170,7 @@
           <icon-device-floppy v-if="!memoryDocument.saving" :size="16" aria-hidden="true" />
           <span>保存</span>
         </actionButton>
-        <actionButton v-else variant="primary" size="medium" compactTouch :disabled="memoryDocument.loading" aria-label="编辑本地记忆" @click="memoryEditing = true">
+        <actionButton v-else variant="ink" size="medium" compactTouch :disabled="memoryDocument.loading" aria-label="编辑本地记忆" @click="memoryEditing = true">
           <icon-edit :size="16" aria-hidden="true" />
           <span>编辑</span>
         </actionButton>

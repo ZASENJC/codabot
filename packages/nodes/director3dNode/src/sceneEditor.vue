@@ -546,31 +546,31 @@ onBeforeUnmount(() => {
 .sceneSettingsPanel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--uiSpace8);
+  font-size: var(--uiFontBodySm);
 
   .settingRow {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--uiSpace12);
   }
 }
 .lightingPanel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--uiSpace8);
   max-height: min(440px, calc(100dvh - 80px));
   overflow-x: hidden;
   overflow-y: auto;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
+  font-size: var(--uiFontBodySm);
+  color: var(--uiTextPrimary);
 
   .lightingRow {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--uiSpace12);
 
     .el-input-number {
       width: 100px;
@@ -579,25 +579,25 @@ onBeforeUnmount(() => {
     .lightingInputs {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
     }
 
     small {
-      margin-left: 4px;
-      color: var(--el-text-color-secondary);
-      font-size: 11px;
+      margin-left: var(--uiSpace4);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
     }
   }
 }
 .directorHeader {
   display: flex;
   align-items: center;
-  gap: 10px;
-  color: var(--el-text-color-primary);
+  gap: var(--uiSpace10);
+  color: var(--uiTextPrimary);
   small {
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     font-weight: 400;
-    color: var(--el-text-color-secondary);
+    color: var(--uiTextSecondary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -606,7 +606,7 @@ onBeforeUnmount(() => {
 .directorWorkspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 24px;
+  gap: var(--uiSpace24);
   height: min(760px, calc(100dvh - 148px));
   min-height: 0;
   .stagePanel {
@@ -622,7 +622,8 @@ onBeforeUnmount(() => {
       flex: 1;
       min-height: 180px;
       overflow: hidden;
-      background: var(--el-fill-color-light);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
       .sceneCanvas,
       .captureFlash {
         width: min(100cqw, calc(100cqh * var(--sceneAspect)));
@@ -632,25 +633,23 @@ onBeforeUnmount(() => {
         display: block;
         object-fit: contain;
         touch-action: none;
-        outline: 3px solid transparent;
-        outline-offset: -3px;
-        transition: outline-color 0.2s, box-shadow 0.2s;
+        outline: none;
+        transition: box-shadow var(--uiDurationBase) var(--uiEaseStandard);
         &.playing {
-          outline-color: var(--el-color-primary);
-          box-shadow: 0 0 18px color-mix(in srgb, var(--el-color-primary) 35%, transparent);
+          box-shadow: inset 0 0 0 2px var(--uiBrand), 0 0 18px color-mix(in oklch, var(--uiBrand) 35%, transparent);
         }
       }
       .captureFlash {
         position: absolute;
         inset: 0;
         margin: auto;
-        background: #fff;
+        background: var(--uiBgFixedWhite);
         opacity: 0;
         pointer-events: none;
-        animation: directorCapture 280ms ease-out;
+        animation: directorCapture var(--uiDurationSlow) var(--uiEaseOutExpo);
         @media (prefers-reduced-motion: reduce) {
           background: transparent;
-          box-shadow: inset 0 0 0 2px var(--el-color-primary);
+          box-shadow: inset 0 0 0 2px var(--uiBrand);
           animation-timing-function: step-end;
         }
       }
@@ -661,9 +660,9 @@ onBeforeUnmount(() => {
         right: 16px;
         display: flex;
         justify-content: space-between;
-        color: #fff;
-        font-size: 11px;
-        text-shadow: 0 1px 4px #000;
+        color: var(--uiTextOnBrand);
+        font-size: var(--uiFontCaption);
+        text-shadow: 0 1px 4px var(--uiScrimStrong);
         pointer-events: none;
         font-variant-numeric: tabular-nums;
       }
@@ -672,12 +671,12 @@ onBeforeUnmount(() => {
         inset: 0;
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: var(--uiSpace12);
         align-items: center;
         justify-content: center;
-        background: var(--el-bg-color-overlay);
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+        background: var(--uiBgElevated);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
         .loadingIcon {
           animation: directorLoading 1s linear infinite;
         }
@@ -687,14 +686,15 @@ onBeforeUnmount(() => {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
-      padding: 10px 0;
+      gap: var(--uiSpace12);
+      padding: var(--uiSpace10) 0;
       flex-shrink: 0;
       .iconButton {
         width: 30px;
         height: 30px;
         padding: 0;
         margin: 0;
+        border-radius: var(--uiRadiusFull);
       }
       .el-slider {
         flex: 1;
@@ -703,8 +703,8 @@ onBeforeUnmount(() => {
         --el-slider-button-size: 12px;
       }
       .timeLabel {
-        color: var(--el-text-color-secondary);
-        font-size: 11px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
         white-space: nowrap;
         font-variant-numeric: tabular-nums;
       }
@@ -717,40 +717,42 @@ onBeforeUnmount(() => {
       }
     }
     .controlHint {
-      color: var(--el-text-color-placeholder);
-      font-size: 11px;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontCaption);
       line-height: 1.6;
     }
     .referenceHeader {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 18px 0 10px;
-      font-size: 12px;
-      color: var(--el-text-color-regular);
+      padding: var(--uiSpace16) 0 var(--uiSpace10);
+      font-size: var(--uiFontLabel);
+      color: var(--uiTextPrimary);
       small {
-        color: var(--el-text-color-secondary);
-        font-size: 11px;
-        margin-left: 4px;
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontCaption);
+        margin-left: var(--uiSpace4);
+        font-variant-numeric: tabular-nums;
       }
     }
     .referenceList {
       display: flex;
-      gap: 10px;
+      gap: var(--uiSpace10);
       min-height: 72px;
       flex-shrink: 0;
       overflow-x: auto;
-      padding: 2px;
+      padding: var(--uiSpace2);
       scrollbar-width: thin;
       .referenceItem {
         position: relative;
         flex: 0 0 108px;
         height: 64px;
-        border: 1px solid transparent;
-        border-radius: var(--el-border-radius-base);
+        border: 0;
+        border-radius: var(--uiRadiusSm);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
         overflow: hidden;
         &.selected {
-          border-color: var(--el-color-primary);
+          box-shadow: inset 0 0 0 2px var(--uiBrand), var(--uiShadowNode);
         }
         .referenceImage {
           display: flex;
@@ -760,9 +762,14 @@ onBeforeUnmount(() => {
           height: 64px;
           border: 0;
           padding: 0;
-          background: var(--el-fill-color);
-          color: var(--el-text-color-placeholder);
+          background: var(--uiFillDefault);
+          color: var(--uiTextTertiary);
           cursor: grab;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+          &:focus-visible {
+            outline: none;
+            background: var(--uiBrandTintStrong);
+          }
           img {
             width: 100%;
             height: 100%;
@@ -772,11 +779,12 @@ onBeforeUnmount(() => {
             position: absolute;
             bottom: 5px;
             left: 7px;
-            color: #fff;
-            background: #0006;
-            padding: 1px 4px;
-            border-radius: 3px;
+            color: var(--uiTextOnBrand);
+            background: var(--uiScrimStrong);
+            padding: 1px 5px;
+            border-radius: var(--uiRadiusFull);
             font-size: 10px;
+            font-variant-numeric: tabular-nums;
           }
         }
         .removeReference {
@@ -786,13 +794,13 @@ onBeforeUnmount(() => {
           width: 22px;
           height: 22px;
           padding: 0;
-          background: var(--el-bg-color-overlay);
-          color: var(--el-text-color-regular);
+          background: var(--uiBgElevated);
+          color: var(--uiTextPrimary);
           opacity: 0;
         }
         .exportReference {
           position: absolute; right: 3px; bottom: 3px; width: 22px; height: 22px; padding: 0; margin: 0; opacity: 0;
-          background: var(--el-bg-color-overlay); color: var(--el-text-color-regular);
+          background: var(--uiBgElevated); color: var(--uiTextPrimary);
         }
         &:hover .exportReference, &:focus-within .exportReference { opacity: 1; }
         &:hover .removeReference,

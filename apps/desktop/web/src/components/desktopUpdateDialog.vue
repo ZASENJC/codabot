@@ -51,20 +51,21 @@
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch @click="visible = false">关闭</actionButton>
       <actionButton v-if="updateError && !snapshot?.installFailure && !updateInProgress" variant="secondary" size="medium" compactTouch :href="downloadPageUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
-      <actionButton v-if="snapshot?.installFailure?.downloadUrl" variant="primary" size="medium" compactTouch :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
-      <actionButton v-else-if="snapshot?.updating && !working" variant="primary" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
+      <actionButton v-if="snapshot?.installFailure?.downloadUrl" variant="brand" size="medium" compactTouch :href="snapshot.installFailure.downloadUrl" target="_blank" rel="noopener noreferrer">前往下载页</actionButton>
+      <actionButton v-else-if="snapshot?.updating && !working" variant="ink" size="medium" compactTouch @click="triggerUpdateAction('read')">重新读取状态</actionButton>
       <actionButton
         v-else-if="snapshot?.canUpdate && snapshot.updateAvailable"
-        :variant="snapshot.updateReady ? 'danger' : 'primary'"
+        :variant="snapshot.updateReady ? 'danger' : 'brand'"
         size="medium"
         compactTouch
         :loading="working"
         @click="triggerUpdateAction(snapshot.updateReady ? 'apply' : 'download')">
+        <icon-refresh v-if="snapshot.updateReady && !working" :size="16" aria-hidden="true" />
         {{ snapshot.updateReady ? "重启并更新" : "下载更新" }}
       </actionButton>
       <actionButton
         v-else-if="snapshot?.updateAvailable"
-        variant="primary"
+        variant="brand"
         size="medium"
         compactTouch
         :href="downloadPageUrl"

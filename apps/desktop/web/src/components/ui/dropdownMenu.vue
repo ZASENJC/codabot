@@ -20,7 +20,8 @@
         :aria-label="menuLabel || undefined"
         tabindex="-1"
         :style="floatingStyle"
-        @keydown="onMenuKeydown">
+        @keydown="onMenuKeydown"
+        @mouseleave="onMenuMouseLeave">
         <slot name="dropdown" />
       </div>
     </Transition>
@@ -28,9 +29,12 @@
 </template>
 
 <script lang="ts">
-import type { InjectionKey } from "vue";
+import type { InjectionKey, Ref } from "vue";
 
 export type DropdownContext = {
+  activeId: Ref<string | null>;
+  setActive: (id: string | null) => void;
+  setActiveFromPointer: (id: string | null, event?: MouseEvent | PointerEvent) => void;
   select: (command: any) => void;
   close: () => void;
 };
@@ -85,6 +89,7 @@ const menuId = `dropdownMenu${++menuIdSeq}`;
 const triggerRef = ref<HTMLElement | null>(null);
 const menuRef = ref<HTMLElement | null>(null);
 const open = ref(false);
+const activeId = ref<string | null>(null);
 const position = ref({ top: 0, left: 0, transformOrigin: "top left" });
 const zIndex = ref(2050);
 
@@ -100,6 +105,11 @@ let ariaTarget: HTMLElement | null = null;
 let outsideBound = false;
 let unmounted = false;
 let openToken = 0;
+let openViaKeyboard = false;
+let activeSource: "pointer" | "keyboard" | null = null;
+let lastKeyboardAt = 0;
+let lastPointerX = -1;
+let lastPointerY = -1;
 
 const floatingStyle = computed(() => ({
   top: `${position.value.top}px`,
@@ -151,8 +161,17 @@ function getMenuItems(): HTMLElement[] {
 
 function focusMenu() {
   const items = getMenuItems();
-  const target = items[0] ?? menuRef.value;
-  target?.focus({ preventScroll: true });
+  if (openViaKeyboard && items[0]) {
+    openViaKeyboard = false;
+    activeId.value = items[0].dataset.dropdownItemId ?? null;
+    activeSource = activeId.value ? "keyboard" : null;
+    items[0].focus({ preventScroll: true });
+    return;
+  }
+  openViaKeyboard = false;
+  activeId.value = null;
+  activeSource = null;
+  menuRef.value?.focus({ preventScroll: true });
 }
 
 function restoreTriggerFocus() {
@@ -258,6 +277,11 @@ function closeMenu(restoreFocus: boolean) {
   if (!open.value) return;
   openToken += 1;
   open.value = false;
+  activeId.value = null;
+  activeSource = null;
+  openViaKeyboard = false;
+  lastPointerX = -1;
+  lastPointerY = -1;
   cleanupOverlay();
   emit("visibleChange", false);
   if (restoreFocus) restoreTriggerFocus();
@@ -271,8 +295,12 @@ function onTriggerClick(event: MouseEvent) {
   if (props.trigger !== "click" || props.disabled) return;
   const target = event.target as HTMLElement | null;
   if (target?.closest("[disabled], [aria-disabled='true']")) return;
-  if (open.value) closeMenu(false);
-  else void handleOpen();
+  if (open.value) {
+    closeMenu(false);
+    return;
+  }
+  openViaKeyboard = event.detail === 0;
+  void handleOpen();
 }
 
 function onTriggerContextMenu(event: MouseEvent) {
@@ -280,7 +308,37 @@ function onTriggerContextMenu(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (target?.closest("[disabled], [aria-disabled='true']")) return;
   event.preventDefault();
+  openViaKeyboard = false;
   void handleOpen();
+}
+
+function onMenuMouseLeave() {
+  if (activeSource === "pointer") {
+    activeId.value = null;
+    activeSource = null;
+  }
+}
+
+function setActive(id: string | null) {
+  activeId.value = id;
+  activeSource = id ? "keyboard" : null;
+}
+
+function setActiveFromPointer(id: string | null, event?: MouseEvent | PointerEvent) {
+  if (event) {
+    if (event.type === "mouseenter" && Date.now() - lastKeyboardAt < 80) return;
+    if (event.type === "pointermove" && event.clientX === lastPointerX && event.clientY === lastPointerY) return;
+    lastPointerX = event.clientX;
+    lastPointerY = event.clientY;
+  }
+  activeId.value = id;
+  activeSource = id ? "pointer" : null;
+  if (menuRef.value && typeof document !== "undefined") {
+    const focused = document.activeElement;
+    if (focused && focused !== menuRef.value && menuRef.value.contains(focused)) {
+      menuRef.value.focus({ preventScroll: true });
+    }
+  }
 }
 
 function onMenuKeydown(event: KeyboardEvent) {
@@ -292,8 +350,13 @@ function onMenuKeydown(event: KeyboardEvent) {
   const items = getMenuItems();
   if (!items.length) return;
   event.preventDefault();
-  const active = document.activeElement as HTMLElement | null;
-  const currentIndex = active ? items.indexOf(active) : -1;
+  lastKeyboardAt = Date.now();
+  const activeEl = activeId.value
+    ? (items.find(item => item.dataset.dropdownItemId === activeId.value) ?? null)
+    : null;
+  const focusedEl = document.activeElement as HTMLElement | null;
+  const currentEl = activeEl ?? (focusedEl && items.includes(focusedEl) ? focusedEl : null);
+  const currentIndex = currentEl ? items.indexOf(currentEl) : -1;
   let nextIndex = 0;
   if (event.key === "ArrowDown") {
     nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % items.length;
@@ -302,10 +365,18 @@ function onMenuKeydown(event: KeyboardEvent) {
   } else if (event.key === "End") {
     nextIndex = items.length - 1;
   }
-  items[nextIndex]?.focus({ preventScroll: true });
+  const nextItem = items[nextIndex];
+  if (nextItem) {
+    activeId.value = nextItem.dataset.dropdownItemId ?? null;
+    activeSource = activeId.value ? "keyboard" : null;
+    nextItem.focus({ preventScroll: true });
+  }
 }
 
 provide(dropdownContextKey, {
+  activeId,
+  setActive,
+  setActiveFromPointer,
   select(command: any) {
     closeMenu(!props.virtualTriggering);
     emit("command", command);
@@ -357,6 +428,7 @@ defineExpose({
   position: fixed;
   display: flex;
   flex-direction: column;
+  gap: var(--uiSpace2);
   box-sizing: border-box;
   min-width: 160px;
   max-width: min(320px, calc(100vw - 24px));
@@ -365,8 +437,8 @@ defineExpose({
   padding: var(--uiSpace6);
   border: none;
   border-radius: var(--uiRadiusLg);
-  background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowMenu);
+  background: var(--uiGlassMenu);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
   color: var(--uiTextPrimary);
   font-family: var(--uiFontSans);
   outline: none;
@@ -379,14 +451,26 @@ defineExpose({
 }
 
 .dropdownMenuFade-leave-active {
-  transition:
-    opacity var(--uiDurationFast) var(--uiEaseExit),
-    transform var(--uiDurationFast) var(--uiEaseExit);
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
 }
 
-.dropdownMenuFade-enter-from,
+.dropdownMenuFade-enter-from {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
 .dropdownMenuFade-leave-to {
   opacity: 0;
-  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dropdownMenuFade-enter-active,
+  .dropdownMenuFade-leave-active {
+    transition: none;
+  }
+
+  .dropdownMenuFade-enter-from {
+    transform: none;
+  }
 }
 </style>

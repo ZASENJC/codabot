@@ -46,7 +46,7 @@
         </label>
         <div class="buttonRow">
           <button type="button" :disabled="formLocked" @click="cancelChallenge">返回</button>
-          <button type="submit" class="primaryButton" :disabled="formLocked" :aria-busy="busy">
+          <button type="submit" class="inkButton" :disabled="formLocked" :aria-busy="busy">
             {{ verifyMethod === "passkey" ? "使用通行密钥验证" : "验证并登录" }}
           </button>
         </div>
@@ -132,7 +132,7 @@
         />
         <div class="buttonRow">
           <button type="button" :disabled="formLocked" @click="switchView('login')">返回登录</button>
-          <button type="submit" class="primaryButton" :disabled="formLocked" :aria-busy="busy">重置密码</button>
+          <button type="submit" class="inkButton" :disabled="formLocked" :aria-busy="busy">重置密码</button>
         </div>
       </form>
 
@@ -236,14 +236,14 @@
         />
         <div class="buttonRow">
           <button type="button" :disabled="formLocked" @click="switchView('login')">已有账号登录</button>
-          <button type="submit" class="primaryButton" :disabled="formLocked" :aria-busy="busy">注册账号</button>
+          <button type="submit" class="inkButton" :disabled="formLocked" :aria-busy="busy">注册账号</button>
         </div>
       </form>
 
       <div v-else-if="currentOptions?.federatedLogin" class="buttonRow federatedRow">
         <button
           type="button"
-          class="primaryButton"
+          class="inkButton"
           :disabled="formLocked || !currentTenant?.available"
           :aria-busy="busy"
           @click="startFederatedLogin()"
@@ -304,7 +304,7 @@
         <div class="buttonRow">
           <button v-if="selectedTenant === 'coda'" type="button" :disabled="formLocked" @click="switchView('reset')">找回密码</button>
           <button v-if="currentOptions?.registration" type="button" :disabled="formLocked" @click="switchView('register')">注册新账号</button>
-          <button type="submit" class="primaryButton" :disabled="formLocked || !currentTenant?.available" :aria-busy="busy">登录</button>
+          <button type="submit" class="inkButton" :disabled="formLocked || !currentTenant?.available" :aria-busy="busy">登录</button>
         </div>
       </form>
 
@@ -743,11 +743,12 @@ form > .buttonRow {
     min-height: 44px;
   }
 
-  > .primaryButton {
+  > .primaryButton,
+  > .inkButton {
     font-size: var(--uiFontBody);
   }
 
-  > button:not(.primaryButton) {
+  > button:not(.primaryButton):not(.inkButton) {
     background: transparent;
     color: var(--uiTextSecondary);
 

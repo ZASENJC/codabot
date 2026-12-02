@@ -340,7 +340,7 @@ onBeforeUnmount(() => {
 
   // 刻度整体位移（进入时上滑、展开时补满）只动 translate。
   &.settled .locatorTrack > li {
-    transition: translate var(--uiDurationSpring) var(--uiEaseOutExpo);
+    transition: translate var(--uiDurationSpringGentle) var(--uiSpringGentle);
   }
 
   &.expanded .locatorTrack {
@@ -388,7 +388,7 @@ onBeforeUnmount(() => {
     &.pulsing .locatorTick {
       i {
         transform: scaleX(calc(0.25 + var(--pulse, 0) * 0.6));
-        background: color-mix(in srgb, var(--uiTextPrimary) calc(var(--pulseGlow, 0) * 100%), var(--uiTickIdle));
+        background: color-mix(in oklch, var(--uiTextPrimary) calc(var(--pulseGlow, 0) * 100%), var(--uiTickIdle));
         transition: transform var(--uiDurationInstant) linear, background-color var(--uiDurationInstant) linear;
       }
 
@@ -412,7 +412,7 @@ onBeforeUnmount(() => {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusLg);
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
     opacity: 0;
     visibility: hidden;
     translate: var(--uiSpace4) -50%;

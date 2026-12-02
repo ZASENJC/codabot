@@ -101,9 +101,9 @@ async function explainError() {
     text-align: left;
 
     .errorLabel {
-      margin-bottom: 4px;
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
+      margin-bottom: var(--uiSpace4);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontLabel);
     }
 
     .errorDetail {
@@ -111,24 +111,32 @@ async function explainError() {
       overflow: auto;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
+
+      &:focus-visible {
+        outline: none;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
+      }
     }
 
     .explainControls {
-      margin-top: 12px;
+      margin-top: var(--uiSpace12);
 
       .modelChoices {
         display: block;
         max-height: min(240px, 30vh);
         overflow: auto;
-        border: 1px solid var(--el-border-color);
-        border-radius: var(--el-border-radius-base);
+        border: 0;
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
         .modelGroup {
-          padding: 4px 8px;
+          padding: var(--uiSpace4) var(--uiSpace8);
 
           .modelGroupLabel {
-            color: var(--el-text-color-secondary);
-            font-size: 12px;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
             overflow-wrap: anywhere;
           }
 
@@ -145,26 +153,32 @@ async function explainError() {
       }
 
       .explainButton {
-        margin-top: 8px;
+        margin-top: var(--uiSpace8);
       }
     }
 
     .explanation {
-      margin-top: 12px;
-      padding-top: 12px;
-      border-top: 1px solid var(--el-border-color-lighter);
+      margin-top: var(--uiSpace12);
+      padding-top: var(--uiSpace12);
+      border-top: 1px solid var(--uiBorderSubtle);
 
       .explanationText {
         max-height: 30vh;
         overflow: auto;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
+
+        &:focus-visible {
+          outline: none;
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+        }
       }
 
       .explanationHint {
-        margin-top: 8px;
-        color: var(--el-text-color-secondary);
-        font-size: 12px;
+        margin-top: var(--uiSpace8);
+        color: var(--uiTextSecondary);
+        font-size: var(--uiFontLabel);
       }
     }
   }

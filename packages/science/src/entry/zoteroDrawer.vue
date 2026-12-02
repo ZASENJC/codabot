@@ -86,7 +86,7 @@
               </selectBox>
               <span v-else class="noProjectHint">暂无工作区，请先新建后再同步</span>
               <actionButton
-                variant="primary"
+                variant="ink"
                 size="medium"
                 compactTouch
                 :loading="syncing"
@@ -308,7 +308,7 @@ async function syncSelected() {
 .scienceDrawerOverlay {
   position: fixed;
   inset: 0;
-  z-index: var(--uiZPopover);
+  z-index: var(--uiZModeOverlay);
   display: flex;
   justify-content: flex-end;
   background: var(--uiScrim);
@@ -321,7 +321,7 @@ async function syncSelected() {
   height: 100%;
   padding-top: var(--windowInsetTop, 0px);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowDialog);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   color: var(--uiTextPrimary);
 
   .drawerHeader {
@@ -330,7 +330,6 @@ async function syncSelected() {
     justify-content: space-between;
     gap: var(--uiSpace12);
     padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .drawerTitleGroup {
       display: flex;
@@ -342,6 +341,7 @@ async function syncSelected() {
       font-size: var(--uiFontTitle);
       line-height: var(--uiLineTitle);
       font-weight: 600;
+      letter-spacing: -0.012em;
     }
 
     .drawerSubtitle {
@@ -372,7 +372,7 @@ async function syncSelected() {
     flex-direction: column;
     gap: var(--uiSpace12);
     padding: var(--uiSpace12) var(--uiSpace20);
-    border-bottom: 1px solid var(--uiBorderDefault);
+    background: var(--uiFillSubtle);
 
     .pathRow,
     .filterRow,
@@ -461,7 +461,7 @@ async function syncSelected() {
   .zoteroList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -473,7 +473,7 @@ async function syncSelected() {
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiBgNode);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
@@ -542,7 +542,7 @@ async function syncSelected() {
           line-height: var(--uiLineLabel);
 
           .tabularNums { font-variant-numeric: tabular-nums; }
-          .monoTag { font-family: var(--uiFontMono); color: var(--uiTextTertiary); }
+          .monoTag { font-family: var(--uiFontMono); font-variant-numeric: tabular-nums slashed-zero; color: var(--uiTextTertiary); }
         }
       }
     }
@@ -551,7 +551,7 @@ async function syncSelected() {
 
 .drawerSlide-enter-active {
   transition: opacity var(--uiDurationBase) var(--uiEaseEnter);
-  .scienceDrawerPanel { transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo); }
+  .scienceDrawerPanel { transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle); }
 }
 
 .drawerSlide-leave-active {

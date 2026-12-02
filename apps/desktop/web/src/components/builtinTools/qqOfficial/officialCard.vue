@@ -377,20 +377,27 @@ onBeforeUnmount(() => {
 
 <style scoped lang="scss">
 .qqOfficialCard {
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
   .cardHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--uiSpace8);
 
     .cardTitle {
+      color: var(--uiTextPrimary);
       font-weight: 600;
     }
   }
 
   .summaryText {
-    margin: 8px 0 0;
-    font-size: 13px;
+    margin: var(--uiSpace8) 0 0;
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontBodySm);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -399,24 +406,29 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    margin-top: 12px;
+    gap: var(--uiSpace8);
+    margin-top: var(--uiSpace12);
 
     .qrImage {
       display: block;
       width: 200px;
       height: 200px;
       object-fit: contain;
-      border-radius: 8px;
-      background: #ffffff;
-      padding: 6px;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBgFixedWhite);
+      padding: var(--uiSpace6);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .qrHint {
       margin: 0;
-      font-size: 12px;
-      color: var(--el-text-color-secondary);
+      font-size: var(--uiFontLabel);
+      color: var(--uiTextSecondary);
       text-align: center;
+    }
+
+    :deep(.el-button) {
+      border-radius: var(--uiRadiusFull);
     }
   }
 }

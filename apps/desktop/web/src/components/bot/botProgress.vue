@@ -1,5 +1,6 @@
 <template>
   <div class="botProgress" role="status">
+    <span v-if="summary" class="progressPulseDot" aria-hidden="true" />
     <!-- 每换一句，旧的上移淡出、新的从下方弹入。文字上有循环动画，指明只等过渡，否则 Vue 会按循环动画的时长才移除。 -->
     <transition name="progressSwap" type="transition">
       <span v-if="summary" :key="summary" class="progressText">{{ summary }}</span>
@@ -178,6 +179,25 @@ const meta = computed(() => {
   padding-left: 52px;
   text-align: right;
 
+  .progressPulseDot {
+    position: relative;
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiBrand);
+    animation: progressPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: color-mix(in oklch, var(--uiBrand) 34%, transparent);
+      animation: progressPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+    }
+  }
+
   // 一道明暗变化持续扫过文字，表示还在进行；两端同色，循环时没有接缝。
   .progressText {
     min-width: 0;
@@ -189,7 +209,7 @@ const meta = computed(() => {
     line-height: var(--uiLineBodySm);
     text-overflow: ellipsis;
     white-space: nowrap;
-    animation: progressShade 2s linear infinite;
+    animation: progressShade var(--uiDurationShimmer) linear infinite;
   }
 
   .progressMeta {
@@ -202,7 +222,7 @@ const meta = computed(() => {
   }
 }
 
-.progressSwap-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpring) var(--uiEaseSpring); }
+.progressSwap-enter-active { transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo), transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy); }
 // 离开的一句叠在原位淡出，不占位置。
 .progressSwap-leave-active {
   position: absolute;
@@ -213,16 +233,32 @@ const meta = computed(() => {
 .progressSwap-enter-from { opacity: 0; transform: translateY(8px); }
 .progressSwap-leave-to { opacity: 0; transform: translateY(-8px); }
 
+@keyframes progressPulseCore {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.16); opacity: 1; }
+}
+
+@keyframes progressPulseHalo {
+  0% { transform: scale(1); opacity: 0.55; }
+  70%, 100% { transform: scale(2.5); opacity: 0; }
+}
+
 @keyframes progressShade {
   from { background-position: 200% 0; }
   to { background-position: 0 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .botProgress .progressText {
-    background: none;
-    color: var(--uiTextSecondary);
-    animation: none;
+  .botProgress {
+    .progressPulseDot,
+    .progressPulseDot::after { animation: none; }
+    .progressPulseDot::after { opacity: 0; }
+
+    .progressText {
+      background: none;
+      color: var(--uiTextSecondary);
+      animation: none;
+    }
   }
 }
 </style>

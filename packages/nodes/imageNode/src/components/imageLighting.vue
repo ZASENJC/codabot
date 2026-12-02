@@ -114,79 +114,95 @@ function selectPreset(preset: typeof lightingPresets[number]) {
 <style scoped lang="scss">
 .lightingPanel {
   box-sizing: border-box;
-  padding: 14px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 14px;
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-primary);
-  box-shadow: var(--el-box-shadow-light);
-  font-size: 12px;
+  padding: var(--uiSpace16);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  font-size: var(--uiFontLabel);
 
   .panelHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 10px;
-    > div { display: flex; align-items: center; gap: 8px; }
-    strong { font-size: 14px; }
-    span { margin-left: 4px; color: var(--el-text-color-secondary); }
-    .el-button { width: 26px; height: 26px; padding: 0; }
+    margin-bottom: var(--uiSpace16);
+    > div { display: flex; align-items: center; gap: var(--uiSpace8); }
+    strong { font-size: var(--uiFontTitleSm); }
+    span { margin-left: var(--uiSpace4); color: var(--uiTextSecondary); }
+    .el-button { width: 26px; height: 26px; padding: 0; border-radius: var(--uiRadiusFull); }
   }
   .lightingWorkspace {
     display: grid;
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-    gap: 18px;
+    gap: var(--uiSpace16);
     .stageColumn {
       min-width: 0;
       .directionButtons {
         display: flex;
-        gap: 4px;
-        margin-top: 8px;
-        button { flex: 1; padding: 5px 0; font-size: 11px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; background: var(--el-fill-color-light); color: inherit; cursor: pointer; }
-        button[aria-pressed="true"] { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-        button:disabled { opacity: .5; cursor: default; }
+        gap: var(--uiSpace4);
+        margin-top: var(--uiSpace8);
+        button {
+          flex: 1; padding: 5px 0; font-size: var(--uiFontCaption); font-weight: 500;
+          border: 0; border-radius: var(--uiRadiusFull); background: var(--uiFillDefault); color: var(--uiTextSecondary); cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+        }
+        button:hover:not(:disabled) { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
+        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        button[aria-pressed="true"] { color: var(--uiBrandText); background: var(--uiBrandTint); }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
       }
     }
     .parameterColumn {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 12px;
-      padding: 4px 2px;
+      gap: var(--uiSpace12);
+      padding: var(--uiSpace4) var(--uiSpace2);
       .lightSelector {
-        display: flex; gap: 4px; padding: 3px; border-radius: 8px; background: var(--el-fill-color-light);
-        button { flex: 1; padding: 6px 3px; border: 0; border-radius: 5px; color: var(--el-text-color-secondary); background: transparent; font: inherit; cursor: pointer; }
-        button[aria-pressed="true"] { color: var(--el-color-primary); background: var(--el-bg-color-overlay); box-shadow: 0 1px 3px #0001; }
-        button:disabled { opacity: .5; cursor: default; }
+        display: flex; gap: var(--uiSpace2); padding: var(--uiSpace2); border-radius: var(--uiRadiusFull); background: var(--uiFillDefault);
+        button {
+          flex: 1; padding: 6px 8px; border: 0; border-radius: var(--uiRadiusFull); color: var(--uiTextSecondary); background: transparent; font: inherit; font-weight: 500; cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+        }
+        button:hover:not(:disabled) { color: var(--uiTextPrimary); }
+        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
       }
       .rangeControl {
         display: grid;
-        gap: 10px;
+        gap: var(--uiSpace10);
         span { display: flex; justify-content: space-between; }
-        b { color: var(--el-text-color-secondary); font-weight: 500; font-variant-numeric: tabular-nums; }
-        input { width: 100%; margin: 0; accent-color: var(--el-color-primary); cursor: pointer; }
+        b { color: var(--uiTextSecondary); font-weight: 500; font-variant-numeric: tabular-nums; }
+        input { width: 100%; margin: 0; accent-color: var(--uiBrand); cursor: pointer; }
       }
       .colorControl {
         display: flex; align-items: center; justify-content: space-between;
-        > div { display: flex; align-items: center; gap: 4px; }
-        input { width: 28px; height: 28px; padding: 2px; border: 1px solid var(--el-border-color); border-radius: 7px; background: transparent; cursor: pointer; }
+        > div { display: flex; align-items: center; gap: var(--uiSpace4); }
+        input { width: 28px; height: 28px; padding: 2px; border: 0; border-radius: var(--uiRadiusSm); background: var(--uiFillDefault); cursor: pointer; }
       }
     }
   }
   .switchControl { display: flex; align-items: center; justify-content: space-between; }
   .presetSection {
-    margin-top: 16px;
-    .sectionLabel { color: var(--el-text-color-secondary); }
+    margin-top: var(--uiSpace16);
+    .sectionLabel { color: var(--uiTextSecondary); }
     .presetGrid {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px;
-      button { padding: 7px 4px; border: 1px solid var(--el-border-color-lighter); border-radius: 7px; color: var(--el-text-color-regular); background: var(--el-fill-color-light); cursor: pointer; font: inherit; }
-      button.active { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-      button:disabled { opacity: .5; cursor: default; }
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--uiSpace6); margin-top: var(--uiSpace8);
+      button {
+        padding: 7px 6px; border: 0; border-radius: var(--uiRadiusFull); color: var(--uiTextPrimary); background: var(--uiFillDefault); cursor: pointer; font: inherit; font-weight: 500;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+      }
+      button:hover:not(:disabled) { background: var(--uiFillStrong); }
+      button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      button.active { color: var(--uiBrandText); background: var(--uiBrandTint); }
+      button:disabled { opacity: 0.4; cursor: not-allowed; }
     }
   }
   .smartSection {
-    margin-top: 10px;
-    .el-textarea { margin-top: 6px; }
+    margin-top: var(--uiSpace12);
+    .el-textarea { margin-top: var(--uiSpace6); }
   }
 }
 </style>

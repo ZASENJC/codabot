@@ -104,19 +104,23 @@ async function copyText() {
 <style scoped lang="scss">
 .nodeMarkdownEditor {
   display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0;
-  .editorToolbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0 8px; flex-shrink: 0;
-    button { border: 1px solid var(--el-border-color); border-radius: 4px; padding: 4px 8px; color: var(--el-text-color-primary); background: var(--el-bg-color); cursor: pointer;
-      &:hover { border-color: var(--el-color-primary); }
-      &:disabled { opacity: 0.45; cursor: default; }
+  .editorToolbar { display: flex; flex-wrap: wrap; gap: var(--uiSpace4); padding: var(--uiSpace4) 0 var(--uiSpace8); flex-shrink: 0;
+    button { border: 0; border-radius: var(--uiRadiusFull); padding: 4px 10px; color: var(--uiTextPrimary); background: var(--uiFillDefault); font-size: var(--uiFontLabel); font-weight: 500; cursor: pointer; transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+      &:hover:not(:disabled) { background: var(--uiFillStrong); }
+      &:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &[aria-pressed="true"] { background: var(--uiInkFill); color: var(--uiTextOnInk); }
+      &:disabled { opacity: 0.4; cursor: not-allowed; }
     }
     .toolbarSpacer { flex: 1; }
   }
-  .editorError { flex-shrink: 0; margin: 0 0 6px; color: var(--el-color-danger); }
-  .sourceEditor, .richHost { box-sizing: border-box; width: 100%; border: 0; border-radius: var(--uiRadiusSm, 8px); background: var(--uiFillDefault, var(--el-bg-color)); }
-  .sourceEditor { flex: 1; min-height: 0; resize: none; padding: 12px; color: var(--el-text-color-primary); font: 14px/1.8 var(--uiFontMono); }
+  .editorError { flex-shrink: 0; margin: 0 0 var(--uiSpace6); color: var(--uiDangerText); font-size: var(--uiFontLabel); }
+  .sourceEditor, .richHost { box-sizing: border-box; width: 100%; border: 0; border-radius: var(--uiRadiusMd); background: var(--uiFillDefault); caret-color: var(--uiBrand); transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+    &:focus, &:focus-within { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+  }
+  .sourceEditor { flex: 1; min-height: 0; resize: none; padding: var(--uiSpace12); color: var(--uiTextPrimary); font: 14px/1.8 var(--uiFontMono); }
   .richHost { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
-    :deep(.ProseMirror) { min-height: 180px; padding: 12px 16px; outline: none; white-space: pre-wrap; word-break: break-word; }
-    :deep(.ProseMirror-selectednode) { outline: 2px solid var(--el-color-primary); }
+    :deep(.ProseMirror) { min-height: 180px; padding: var(--uiSpace12) var(--uiSpace16); outline: none; white-space: pre-wrap; word-break: break-word; }
+    :deep(.ProseMirror-selectednode) { border-radius: var(--uiRadiusSm); background: var(--uiBrandTint); }
   }
 }
 </style>

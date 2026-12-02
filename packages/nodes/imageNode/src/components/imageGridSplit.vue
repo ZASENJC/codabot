@@ -8,7 +8,7 @@
     :persistent="false"
     :showArrow="false"
     :disabled="disabled || !src"
-    :popperStyle="{ maxWidth: 'calc(100vw - 24px)', padding: '16px', borderRadius: '12px' }">
+    :popperStyle="{ maxWidth: 'calc(100vw - 24px)', padding: '16px', borderRadius: 'var(--uiRadiusLg)' }">
     <div class="gridSplitPanel nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @keydown.esc.prevent="visible = false; trigger?.focus()">
       <div class="panelHeader">
         <strong>宫格切分</strong>
@@ -196,82 +196,84 @@ async function splitImage() {
 
 <style scoped lang="scss">
 .gridSplitPanel {
-  color: var(--el-text-color-primary);
+  color: var(--uiTextPrimary);
 
   .panelHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    margin-bottom: var(--uiSpace16);
 
-    span { color: var(--el-text-color-secondary); font-size: 12px; }
+    span { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); }
   }
 
   .gridPresets {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
+    gap: var(--uiSpace8);
 
     .presetButton {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 6px;
-      padding: 10px 4px;
-      border: 1px solid var(--el-border-color-light);
-      border-radius: 8px;
-      background: var(--el-fill-color-blank);
-      color: var(--el-text-color-regular);
+      gap: var(--uiSpace6);
+      padding: var(--uiSpace10) var(--uiSpace4);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextPrimary);
       font: inherit;
-      font-size: 13px;
+      font-size: var(--uiFontBodySm);
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover, &.active { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-      &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-      &:disabled { cursor: wait; opacity: 0.65; }
+      &:hover:not(:disabled) { background: var(--uiFillDefault); }
+      &.active { color: var(--uiBrandText); background: var(--uiBrandTint); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:disabled { cursor: wait; opacity: 0.4; }
 
       .presetIcon {
         display: grid;
-        gap: 2px;
+        gap: var(--uiSpace2);
         width: 26px;
         height: 26px;
-        margin-bottom: 2px;
+        margin-bottom: var(--uiSpace2);
 
         i { border-radius: 1px; background: currentColor; opacity: 0.65; }
       }
 
-      small { font-size: 11px; opacity: 0.7; }
+      small { font-size: var(--uiFontCaption); opacity: 0.7; font-variant-numeric: tabular-nums; }
     }
   }
 
   .customGrid {
     display: flex;
     align-items: flex-end;
-    gap: 10px;
-    margin: 14px 0;
+    gap: var(--uiSpace10);
+    margin: var(--uiSpace16) 0;
 
     label {
       display: flex;
       flex: 1;
       flex-direction: column;
-      gap: 6px;
+      gap: var(--uiSpace6);
       min-width: 0;
-      font-size: 12px;
-      color: var(--el-text-color-regular);
+      font-size: var(--uiFontLabel);
+      color: var(--uiTextSecondary);
 
       .el-input-number { width: 100%; }
     }
 
-    .gridMultiply { line-height: 32px; color: var(--el-text-color-secondary); }
+    .gridMultiply { line-height: 32px; color: var(--uiTextSecondary); }
   }
 
   .previewArea {
     display: grid;
     place-items: center;
     height: 156px;
-    padding: 8px;
-    border-radius: 8px;
-    background: var(--el-fill-color-light);
+    padding: var(--uiSpace8);
+    border-radius: var(--uiRadiusSm);
+    background: var(--uiFillSubtle);
     overflow: hidden;
 
     .previewImage {
@@ -285,15 +287,15 @@ async function splitImage() {
         inset: 0;
         display: grid;
         overflow: hidden;
-        outline: 1px solid rgba(255, 255, 255, 0.8);
+        box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--uiBgFixedWhite) 80%, transparent);
 
         > span {
           min-width: 0;
           min-height: 0;
           overflow: hidden;
-          outline: 1px solid rgba(255, 255, 255, 0.8);
+          box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--uiBgFixedWhite) 80%, transparent);
 
-          small { display: inline-block; padding: 0 3px; background: rgba(0, 0, 0, 0.45); color: #fff; font-size: 10px; line-height: 14px; }
+          small { display: inline-block; padding: 0 3px; background: var(--uiScrimStrong); color: var(--uiTextOnBrand); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
         }
       }
     }
@@ -302,11 +304,11 @@ async function splitImage() {
   .splitSummary {
     display: flex;
     justify-content: space-between;
-    gap: 8px;
-    margin: 10px 0 14px;
-    font-size: 12px;
+    gap: var(--uiSpace8);
+    margin: var(--uiSpace10) 0 var(--uiSpace16);
+    font-size: var(--uiFontLabel);
 
-    span:last-child { color: var(--el-text-color-secondary); }
+    span:last-child { color: var(--uiTextSecondary); }
   }
 
   .splitButton { width: 100%; }

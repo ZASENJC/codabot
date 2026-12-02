@@ -59,7 +59,7 @@
   width: 224px;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgNode);
-  box-shadow: var(--uiShadowNode);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
   cursor: grab;
   touch-action: pan-x pan-y;
   user-select: none;
@@ -77,20 +77,6 @@
     padding: 0 var(--uiSpace8) 0 10px;
     color: var(--uiTextSecondary);
 
-    &::after {
-      content: "";
-      position: absolute;
-      right: var(--uiSpace12);
-      bottom: 0;
-      left: var(--uiSpace12);
-      height: 2px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiNodeMid);
-      opacity: 0;
-      transform: scaleX(0);
-      transform-origin: 0 50%;
-    }
-
     strong {
       overflow: hidden;
       color: var(--uiTextPrimary);
@@ -102,10 +88,35 @@
     }
   }
 
-  &.running header::after {
+  /* 运行进度（§3.2、§11.5）：内容区顶部内缩 3px 圆角胶囊进度槽，严禁贴附标题底沿或卡片顶沿裁切细线。 */
+  .nodeProgress {
+    height: 3px;
+    margin: 0 var(--uiSpace12) var(--uiSpace6);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--uiDurationFast) var(--uiEaseStandard);
+
+    span {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiNodeMid);
+      transform: scaleX(0);
+      transform-origin: 0 50%;
+    }
+  }
+
+  &.running .nodeProgress {
     opacity: 1;
-    transform: scaleX(1);
-    transition: transform var(--runDuration, 900ms) linear;
+
+    span {
+      transform: scaleX(1);
+      transition: transform var(--runDuration, 900ms) linear;
+    }
   }
 
   .serial {
@@ -162,7 +173,7 @@
       margin: -20px 0 0 -20px;
       border-radius: var(--uiRadiusFull);
       background: var(--uiMaterialGlass);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     }
 
     &.isAudio {
@@ -242,7 +253,7 @@
   padding: var(--uiSpace12);
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
 
@@ -302,7 +313,7 @@
   height: 104px;
   border-radius: var(--uiRadiusMd);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   overflow: hidden;
 
   i {
@@ -348,7 +359,8 @@
   border: none;
   border-radius: var(--uiRadiusFull);
   background: var(--uiBrandFill);
-  color: #FFFFFF;
+  color: var(--uiTextOnBrand);
+  box-shadow: var(--uiBrandRim);
   cursor: pointer;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), transform var(--uiDurationInstant) var(--uiEaseStandard);
 
@@ -372,7 +384,7 @@
   padding: 0 var(--uiSpace12);
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   color: var(--uiTextSecondary);
 
   span {

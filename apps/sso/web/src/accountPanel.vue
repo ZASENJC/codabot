@@ -85,7 +85,7 @@
         </div>
         <button
           type="button"
-          class="primaryButton"
+          class="inkButton"
           :disabled="busy"
           @click="openPasswordModal"
         >
@@ -119,7 +119,12 @@
               >
                 重新配置
               </button>
-              <button v-if="canRemove" type="button" class="dangerButton" :disabled="busy" @click="openRemoveModal(item.id)">删除</button>
+              <button v-if="canRemove" type="button" class="dangerButton" :disabled="busy" @click="openRemoveModal(item.id)">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2.5 4.5H13.5M6 4.5V3C6 2.45 6.45 2 7 2H9C9.55 2 10 2.45 10 3V4.5M4 4.5L4.6 12.6C4.65 13.38 5.3 14 6.09 14H9.91C10.7 14 11.35 13.38 11.4 12.6L12 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>删除</span>
+              </button>
             </template>
             <button
               v-else
@@ -247,11 +252,14 @@
             <button type="button" class="ghostButton" :disabled="busy" @click="closeSecurityModal">取消</button>
             <button
               type="submit"
-              :class="securityModalMode === 'remove' ? 'dangerButton' : 'primaryButton'"
+              :class="securityModalMode === 'remove' ? 'dangerButton' : 'inkButton'"
               :disabled="busy || (securityModalMode === 'passkeyEnable' && !passkeySupported)"
               :aria-busy="busy"
             >
-              {{ securitySubmitLabel }}
+              <svg v-if="securityModalMode === 'remove'" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4.5H13.5M6 4.5V3C6 2.45 6.45 2 7 2H9C9.55 2 10 2.45 10 3V4.5M4 4.5L4.6 12.6C4.65 13.38 5.3 14 6.09 14H9.91C10.7 14 11.35 13.38 11.4 12.6L12 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>{{ securitySubmitLabel }}</span>
             </button>
           </div>
         </form>
@@ -303,7 +311,7 @@
           </label>
           <div class="buttonRow">
             <button type="button" class="ghostButton" :disabled="busy" @click="closeSecurityModal">取消</button>
-            <button type="submit" class="primaryButton" :disabled="busy" :aria-busy="busy">确认修改</button>
+            <button type="submit" class="inkButton" :disabled="busy" :aria-busy="busy">确认修改</button>
           </div>
         </form>
 
@@ -338,7 +346,7 @@
           <li v-for="code in recoveryCodesModal" :key="code" class="codeBadge">{{ code }}</li>
         </ul>
         <div class="buttonRow">
-          <button type="button" class="primaryButton" @click="closeRecoveryModal">我已安全保存</button>
+          <button type="button" class="inkButton" @click="closeRecoveryModal">我已安全保存</button>
         </div>
       </div>
     </div>
@@ -703,7 +711,7 @@ onUnmounted(() => setNavigationBlocked(false));
   height: 40px;
   border-radius: var(--uiRadiusFull);
   background: var(--uiMaterialGlass);
-  box-shadow: var(--uiShadowFloat);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   backdrop-filter: blur(20px) saturate(180%);
 }
@@ -870,8 +878,7 @@ onUnmounted(() => setNavigationBlocked(false));
 }
 
 .stepUpFields {
-  padding-top: var(--uiSpace16);
-  border-top: 1px solid var(--uiBorderSubtle);
+  padding-top: var(--uiSpace4);
 }
 
 .stepUpFields legend {

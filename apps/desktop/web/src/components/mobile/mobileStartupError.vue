@@ -15,7 +15,7 @@
       </details>
       <p v-if="actionError" class="actionError" role="alert">{{ actionError }}</p>
       <div v-if="!busy" class="errorActions">
-        <actionButton variant="primary" size="medium" compactTouch @click="emit('retry')">重试</actionButton>
+        <actionButton variant="ink" size="medium" compactTouch @click="emit('retry')">重试</actionButton>
         <actionButton v-if="remote" variant="secondary" size="medium" compactTouch @click="emit('disconnect')">断开并独立运行</actionButton>
         <actionButton v-if="reinstall" variant="secondary" size="medium" compactTouch :href="downloadUrl" target="_blank" rel="noopener noreferrer">下载最新版</actionButton>
       </div>
@@ -122,11 +122,14 @@ async function copyLogs() {
     text-align: left;
 
     summary {
-      padding: var(--uiSpace8) 0;
+      padding: var(--uiSpace8) var(--uiSpace6);
+      margin-inline: calc(var(--uiSpace6) * -1);
+      border-radius: var(--uiRadiusSm);
       color: var(--uiTextTertiary);
       font-size: var(--uiFontLabel);
       cursor: pointer;
-      &:focus-visible { outline: none; border-radius: var(--uiRadiusSm); box-shadow: 0 0 0 2px var(--uiBrandTintStrong); }
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     }
 
     pre {
@@ -143,7 +146,7 @@ async function copyLogs() {
       line-height: 1.5;
       white-space: pre-wrap;
       word-break: break-all;
-      &:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiFillDefault); }
     }
   }
 

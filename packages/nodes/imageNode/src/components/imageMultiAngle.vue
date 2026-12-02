@@ -112,75 +112,94 @@ function reset() {
 <style scoped lang="scss">
 .multiAnglePanel {
   box-sizing: border-box;
-  padding: 14px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 14px;
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-primary);
-  box-shadow: var(--el-box-shadow-light);
-  font-size: 12px;
+  padding: var(--uiSpace16);
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgElevated);
+  color: var(--uiTextPrimary);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+  font-size: var(--uiFontLabel);
 
   .panelHeader {
-    display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
-    .panelTitle { display: flex; align-items: center; gap: 8px; strong { font-size: 14px; } }
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--uiSpace16);
+    .panelTitle { display: flex; align-items: center; gap: var(--uiSpace8); strong { font-size: var(--uiFontTitleSm); } }
     .headerActions {
-      display: flex; align-items: center; gap: 4px;
-      .el-button { margin-left: 0; }
+      display: flex; align-items: center; gap: var(--uiSpace4);
+      .el-button { margin-left: 0; border-radius: var(--uiRadiusFull); }
       .el-button:last-child { width: 26px; height: 26px; padding: 0; }
     }
   }
   .angleWorkspace {
-    display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px;
+    display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--uiSpace12);
     .presetColumn {
-      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 28px repeat(5, minmax(0, 1fr)); gap: 7px;
-      > span { grid-column: 1 / -1; display: flex; align-items: center; color: var(--el-text-color-secondary); }
-      button { min-height: 39px; padding: 7px 4px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; color: inherit; background: var(--el-fill-color-light); font: inherit; cursor: pointer; }
-      button[aria-pressed="true"] { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-      button:disabled { opacity: .5; cursor: default; }
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 28px repeat(5, minmax(0, 1fr)); gap: var(--uiSpace6);
+      > span { grid-column: 1 / -1; display: flex; align-items: center; color: var(--uiTextSecondary); }
+      button {
+        min-height: 36px; padding: 6px 4px; border: 0; border-radius: var(--uiRadiusFull); color: var(--uiTextPrimary); background: var(--uiFillDefault); font: inherit; font-weight: 500; cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+      }
+      button:hover:not(:disabled) { background: var(--uiFillStrong); }
+      button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      button[aria-pressed="true"] { color: var(--uiBrandText); background: var(--uiBrandTint); }
+      button:disabled { opacity: 0.4; cursor: not-allowed; }
     }
     .stageColumn {
       min-width: 0;
       .stageHeader {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px;
-        > span { color: var(--el-text-color-secondary); }
+        display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); margin-bottom: var(--uiSpace8);
+        > span { color: var(--uiTextSecondary); }
         .viewSwitch {
-          display: flex; gap: 3px; padding: 3px; border-radius: 8px; background: var(--el-fill-color-light);
-          button { padding: 4px 10px; border: 0; border-radius: 5px; color: var(--el-text-color-secondary); background: transparent; font: inherit; cursor: pointer; }
-          button[aria-pressed="true"] { color: var(--el-color-primary); background: var(--el-bg-color-overlay); box-shadow: 0 1px 3px #0001; }
-          button:disabled { opacity: .5; cursor: default; }
+          display: flex; gap: var(--uiSpace2); padding: var(--uiSpace2); border-radius: var(--uiRadiusFull); background: var(--uiFillDefault);
+          button {
+            padding: 4px 10px; border: 0; border-radius: var(--uiRadiusFull); color: var(--uiTextSecondary); background: transparent; font: inherit; font-weight: 500; cursor: pointer;
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+          }
+          button:hover:not(:disabled) { color: var(--uiTextPrimary); }
+          button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+          button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          button:disabled { opacity: 0.4; cursor: not-allowed; }
         }
       }
     }
   }
   .parameterRow {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 16px;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--uiSpace16); margin-top: var(--uiSpace16);
     .rangeControl {
-      display: grid; gap: 10px; min-width: 0;
+      display: grid; gap: var(--uiSpace10); min-width: 0;
       .rangeHeader {
-        display: flex; align-items: center; justify-content: space-between; gap: 4px; white-space: nowrap;
+        display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace4); white-space: nowrap;
         .numberControl {
-          display: flex; align-items: center; gap: 4px; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums;
-          input { width: 62px; min-width: 0; box-sizing: border-box; padding: 3px 4px; border: 1px solid var(--el-border-color); border-radius: 5px; color: inherit; background: var(--el-bg-color); font: inherit; }
-          input:focus { outline: 1px solid var(--el-color-primary); border-color: var(--el-color-primary); }
-          input:disabled { opacity: .5; }
+          display: flex; align-items: center; gap: var(--uiSpace4); color: var(--uiTextSecondary); font-variant-numeric: tabular-nums;
+          input {
+            width: 62px; min-width: 0; box-sizing: border-box; padding: 3px 6px; border: 0; border-radius: var(--uiRadiusSm); color: var(--uiTextPrimary); background: var(--uiFillDefault); caret-color: var(--uiBrand); font: inherit;
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+          }
+          input:hover:not(:disabled) { background: var(--uiFillStrong); }
+          input:focus { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          input:disabled { opacity: 0.4; }
         }
       }
-      > input { width: 100%; margin: 0; accent-color: var(--el-color-primary); cursor: pointer; }
-      input:disabled { cursor: default; }
+      > input { width: 100%; margin: 0; accent-color: var(--uiBrand); cursor: pointer; }
+      input:disabled { cursor: not-allowed; }
     }
   }
   .lensRow {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace12); margin-top: var(--uiSpace16);
     .lensControl {
-      display: flex; align-items: center; gap: 12px;
+      display: flex; align-items: center; gap: var(--uiSpace12);
       .lensSwitch {
-        display: flex; gap: 3px; padding: 3px; border-radius: 8px; background: var(--el-fill-color-light);
-        button { min-width: 54px; padding: 5px 8px; border: 0; border-radius: 5px; color: var(--el-text-color-secondary); background: transparent; font: inherit; cursor: pointer; }
-        button[aria-pressed="true"] { color: var(--el-color-primary); background: var(--el-bg-color-overlay); box-shadow: 0 1px 3px #0001; }
-        button:disabled { opacity: .5; cursor: default; }
+        display: flex; gap: var(--uiSpace2); padding: var(--uiSpace2); border-radius: var(--uiRadiusFull); background: var(--uiFillDefault);
+        button {
+          min-width: 54px; padding: 5px 10px; border: 0; border-radius: var(--uiRadiusFull); color: var(--uiTextSecondary); background: transparent; font: inherit; font-weight: 500; cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+        }
+        button:hover:not(:disabled) { color: var(--uiTextPrimary); }
+        button:focus-visible:not(:disabled) { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+        button[aria-pressed="true"] { color: var(--uiTextPrimary); background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
       }
     }
-    .angleSummary { color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
+    .angleSummary { color: var(--uiTextSecondary); font-variant-numeric: tabular-nums; }
   }
 }
 </style>

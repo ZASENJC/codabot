@@ -11,7 +11,7 @@
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch @click="loginPrompt = false">稍后</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="busy" :disabled="sessionBusy" @click="submit">
+      <actionButton variant="ink" size="medium" compactTouch :loading="busy" :disabled="sessionBusy" @click="submit">
         {{ busy ? "正在跳转…" : "登录" }}
       </actionButton>
     </template>

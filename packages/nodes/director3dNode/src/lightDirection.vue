@@ -233,13 +233,14 @@ onBeforeUnmount(() => {
 .directionControl {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px;
-  gap: 4px 8px;
+  gap: var(--uiSpace4) var(--uiSpace8);
 
   .directionViewport {
     position: relative;
     height: 220px;
-    border-radius: var(--el-border-radius-base);
-    background: var(--el-fill-color-light);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     overflow: hidden;
 
     canvas {
@@ -250,8 +251,8 @@ onBeforeUnmount(() => {
     .sceneLabel {
       position: absolute;
       transform: translate(-50%, 4px);
-      color: var(--el-text-color-secondary);
-      font-size: 11px;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
       pointer-events: none;
     }
     .directionHandle {
@@ -261,30 +262,32 @@ onBeforeUnmount(() => {
       height: 26px;
       padding: 5px;
       border: 0;
-      border-radius: 50%;
+      border-radius: var(--uiRadiusFull);
       background: transparent;
       cursor: grab;
       touch-action: none;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
       &::after {
         content: "";
         display: block;
         width: 100%;
         height: 100%;
-        border-radius: 50%;
-        box-shadow: 0 0 0 2px var(--el-bg-color-overlay);
+        border-radius: var(--uiRadiusFull);
+        box-shadow: 0 0 0 2px var(--uiBgElevated);
       }
       &.azimuth::after {
-        background: #38bd83;
+        background: var(--uiNode4Mid);
       }
       &.elevation::after {
-        background: #ed79b0;
+        background: var(--uiNode11Mid);
       }
       &:active {
         cursor: grabbing;
       }
       &:focus-visible {
-        outline: 2px solid var(--el-color-primary);
+        outline: none;
+        background: var(--uiBrandTintStrong);
       }
     }
   }
@@ -294,19 +297,21 @@ onBeforeUnmount(() => {
     flex-direction: column;
     align-items: center;
     justify-content: space-between;
-    padding: 4px 0;
-    color: #cc528d;
-    font-size: 12px;
+    padding: var(--uiSpace4) 0;
+    color: var(--uiNode11Text);
+    font-size: var(--uiFontLabel);
+    font-variant-numeric: tabular-nums;
   }
   .angleControl {
     grid-column: 1 / -1;
-    padding: 0 8px;
+    padding: 0 var(--uiSpace8);
     .angleLabel {
       display: flex;
       justify-content: space-between;
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
+      font-variant-numeric: tabular-nums;
       .azimuthLabel {
-        color: #26996a;
+        color: var(--uiNode4Text);
       }
     }
   }

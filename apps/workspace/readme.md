@@ -1,0 +1,55 @@
+# Coda for Work 协作空间自建 Worker (`apps/workspace`)
+
+`apps/workspace` 是面向 Coda for Work 团队协作空间（Workspace）的自包含 Cloudflare Worker 模板工程，零 `@coda/*`、零 `Bun.*` 与零第三方运行时依赖，仅使用标准 Cloudflare Workers API（`D1Database`、可选 `R2Bucket`、`fetch`、Web Crypto）实现。该目录同时支持用户通过 `wrangler` 独立部署，以及由桌面端 `crates/codaBundler` 在构建期纯 Rust 打包内嵌并一键部署。
+
+## 目录结构
+
+| 路径 | 用途 |
+| --- | --- |
+| `wrangler.jsonc` | Wrangler 配置（默认绑定 D1 `DB`，可选注释说明 R2 `BUCKET`） |
+| `migrations/0001_init.sql` | 15 张协作空间 D1/SQLite 共享表的初始化迁移 SQL |
+| `src/worker.ts` | Worker 唯一入口与路由分发 |
+| `src/workerTypes.ts` | 最小精简 D1 / R2 / ExecutionContext / Env 类型声明 |
+| `src/schemaSql.ts` | 与 `0001_init.sql` 一致的建表 SQL 数组，供 `/api/bootstrap` 幂等建表 |
+| `src/bootstrap.ts` | `/api/health` 与 `/api/bootstrap` 幂等初始化逻辑 |
+| `src/auth.ts` | `ADMIN_SECRET`、成员 Token（`coda_ws_mem_*`）与 Agent Token（`coda_ws_agent_*`）校验 |
+| `src/apiRoutes.ts` | `/api/v1/*` 业务接口（成员、邀请、Token、空间、文档与版本锁、KB 审稿、TODO、调研、导入导出） |
+| `src/domainOps.ts` | 共享领域操作（FTS5 检索、知识库提案与扫描、TODO 乐观锁、调研剥离 IP 汇总） |
+| `src/fts.ts` | 确定性 NFKC + 中日韩 UTF-16 二元组分词辅助 `tokenizeForFts` |
+| `src/secretScan.ts` | 运维知识库敏感凭据预检 `scanSecrets` |
+| `src/storage.ts` | R2 私有桶单入口附件读写模块（唯一接触 `env.BUCKET`） |
+| `src/rateLimit.ts` | 基于 D1 `rateLimits` 表的限频与 `CF-Connecting-IP` 提取 |
+| `src/markdown.ts` | 防 XSS Markdown 转 HTML 渲染器 |
+| `src/publicPages.ts` | 对外公开只读文档页 `/p/:slug` 与匿名调研填表 `/f/:slug`、`/f/:slug/submit` |
+| `src/mcp.ts` | 远端受限 MCP Streamable HTTP 端点 `POST /mcp`（8 个受限工具与 `opsKbSkill` 资源） |
+
+## 环境变量与绑定
+
+| 名称 | 类型 | 必填 | 说明 |
+| --- | --- | :---: | --- |
+| `DB` | D1 Binding | 是 | 协作空间主数据库（绑定名固定为 `DB`） |
+| `BUCKET` | R2 Binding | 否 | 可选私有附件桶；未绑定时 `/api/health` 返回 `r2Enabled: false` 并自动降级为纯文本模式 |
+| `ADMIN_SECRET` | Secret | 是 | 初始化密钥（`wrangler secret put ADMIN_SECRET`），用于 `POST /api/bootstrap` |
+| `TURNSTILE_SECRET_KEY` | Secret | 否 | 可选 Cloudflare Turnstile 后端校验密钥（与调研表 `turnstileSiteKey` 配合使用） |
+
+## 公开入口
+
+- `GET /api/health`：返回服务版本、`r2Enabled` 与初始化状态
+- `POST /api/bootstrap`：凭 `ADMIN_SECRET` 幂等建表、初始化 4 个默认空间并签发首个 Owner Token
+- `/api/v1/*`：成员 Bearer 鉴权管理与协同读写接口（`POST /api/v1/invites/accept` 为免令牌兑换入口并附带 `workspaceId` / `name` / `r2Enabled`；普通文档接口出站自动剥离 `publicConfigJson` 中的 `passwordHash` 与 `passwordSalt`，仅 `owner/admin` 专用的全量备份导出 `GET /api/v1/export` 保留原始备份结构）
+- `GET/POST /p/:slug`：公开只读文档页（支持可选访问密码、过期时间与 `noindex`）
+- `GET /f/:slug`、`POST /f/:slug/submit`：公开匿名调研页与提交接口（仅采信 `CF-Connecting-IP`）
+- `POST /mcp`：远端受限 MCP Streamable HTTP（仅接受 `coda_ws_agent_*` 令牌）
+
+## 常用命令
+
+```sh
+bun run typecheck   # 在仓库根安装依赖后执行类型检查
+bun run dev         # 应用本地 D1 迁移并在 http://127.0.0.1:8787 启动本地调试
+bun run migrate     # 将 migrations/ 应用到远端 D1
+bun run deploy      # 应用远端迁移并部署 Worker
+```
+
+## 相关文档
+
+- [Coda for Work 协作空间（Workspace）立项与架构设计](../../docs/workWorkspaceDesign.md)

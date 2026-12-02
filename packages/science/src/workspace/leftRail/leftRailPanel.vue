@@ -5,31 +5,32 @@
         type="button"
         class="railIconBtn"
         aria-label="返回论文工作区入口"
-        title="切换或返回工作区入口"
+        title="返回工作区入口"
         @click="emit('exitWorkspace')">
         <icon-arrow-left :size="16" aria-hidden="true" />
       </button>
-      <div class="workspaceTitleBox" :title="directory">
+      <div class="workspaceTitleBox" :title="`${tree?.title || fallbackTitle}\n${directory}`">
         <span class="workspaceTitle">{{ tree?.title || fallbackTitle }}</span>
-        <span class="workspacePath">{{ shortenDirectoryPath(directory) }}</span>
       </div>
-      <button
-        type="button"
-        class="railIconBtn"
-        :disabled="loading"
-        aria-label="刷新目录树"
-        title="刷新工作区目录"
-        @click="emit('refresh')">
-        <icon-refresh :size="15" :class="{ spin: loading }" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="railIconBtn"
-        aria-label="收起左栏"
-        title="收起左栏"
-        @click="emit('collapse')">
-        <icon-layout-sidebar-left-collapse :size="16" aria-hidden="true" />
-      </button>
+      <div class="headerBtns">
+        <button
+          type="button"
+          class="railIconBtn"
+          :disabled="loading"
+          aria-label="刷新目录树"
+          title="刷新工作区"
+          @click="emit('refresh')">
+          <icon-refresh :size="15" :class="{ spin: loading }" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="railIconBtn"
+          aria-label="收起左栏"
+          title="收起左栏"
+          @click="emit('collapse')">
+          <icon-layout-sidebar-left-collapse :size="16" aria-hidden="true" />
+        </button>
+      </div>
     </header>
 
     <!-- 固定参考上下文（Pinned References） -->
@@ -60,27 +61,42 @@
     </section>
 
     <div class="railScroll" :aria-busy="loading">
-      <!-- 1. 文献库 literature/ -->
+      <!-- 1. 文献库 -->
       <section class="treeGroup" aria-label="文献库">
         <div class="groupHeader">
-          <span class="groupTitle">文献库 (literature/)</span>
+          <span class="groupTitle">
+            <span>文献</span>
+            <span v-if="tree?.literature.length" class="groupCount tabularNums">{{ tree.literature.length }}</span>
+          </span>
           <div class="groupActions">
-            <button type="button" class="miniPillBtn" @click="emit('openOcrWorkflow')">
-              <icon-scan :size="13" aria-hidden="true" />
-              <span>审校</span>
+            <button
+              type="button"
+              class="groupIconBtn"
+              aria-label="OCR 审校工作流"
+              title="OCR 审校工作流"
+              @click="emit('openOcrWorkflow')">
+              <icon-scan :size="14" aria-hidden="true" />
             </button>
-            <button type="button" class="miniPillBtn" @click="radarOpen = true">
-              <icon-radar :size="13" aria-hidden="true" />
-              <span>雷达</span>
+            <button
+              type="button"
+              class="groupIconBtn"
+              aria-label="课题文献雷达"
+              title="课题文献雷达"
+              @click="radarOpen = true">
+              <icon-radar :size="14" aria-hidden="true" />
             </button>
-            <button type="button" class="miniPillBtn brand" @click="importOpen = true">
-              <icon-plus :size="13" aria-hidden="true" />
-              <span>导入文献</span>
+            <button
+              type="button"
+              class="miniPillBtn"
+              title="导入文献（公开信源 / Zotero / 本地 PDF）"
+              @click="importOpen = true">
+              <icon-plus :size="12" aria-hidden="true" />
+              <span>导入</span>
             </button>
           </div>
         </div>
 
-        <p v-if="!tree?.literature.length" class="groupEmpty">暂无文献，点击「导入文献」入库公开信源、Zotero 或本地 PDF。</p>
+        <p v-if="!tree?.literature.length" class="groupEmpty">暂无文献，点击右上「导入」添加 PDF 或题录。</p>
 
         <ul v-else class="assetList">
           <li
@@ -98,13 +114,14 @@
               @click.stop="emit('togglePin', { kind: 'paper', id: paper.slug, slug: paper.slug, title: paper.title })">
               <icon-check v-if="isPinned('paper', paper.slug)" :size="11" aria-hidden="true" />
             </button>
-            <button type="button" class="rowMainBtn" @click="emit('selectPaper', paper.slug)">
+            <button type="button" class="rowMainBtn" :title="paper.title" @click="emit('selectPaper', paper.slug)">
               <span class="rowTitle">{{ paper.title }}</span>
               <span class="rowSub">
-                <span v-if="paper.authors.length">{{ paper.authors[0] }}</span>
+                <span v-if="paper.authors.length" class="subAuthor">{{ paper.authors[0] }}</span>
                 <span v-if="paper.year" class="tabularNums">{{ paper.year }}</span>
-                <span class="statusBadge" :data-status="paper.parseStatus">
-                  {{ statusLabel(paper.parseStatus) }}
+                <span class="statusInline" :data-status="paper.parseStatus">
+                  <span class="statusDot" aria-hidden="true" />
+                  <span>{{ statusLabel(paper.parseStatus) }}</span>
                 </span>
               </span>
             </button>
@@ -112,19 +129,26 @@
         </ul>
       </section>
 
-      <!-- 2. 知识卡片 knowledge/ -->
+      <!-- 2. 知识卡片 -->
       <section class="treeGroup" aria-label="知识卡片">
         <div class="groupHeader">
-          <span class="groupTitle">知识卡片 (knowledge/)</span>
+          <span class="groupTitle">
+            <span>知识卡</span>
+            <span v-if="tree?.knowledge.length" class="groupCount tabularNums">{{ tree.knowledge.length }}</span>
+          </span>
           <div class="groupActions">
-            <button type="button" class="miniPillBtn" @click="createNote('knowledge')">
-              <icon-plus :size="13" aria-hidden="true" />
-              <span>新建笔记</span>
+            <button
+              type="button"
+              class="groupIconBtn"
+              aria-label="新建知识卡片"
+              title="新建笔记"
+              @click="createNote('knowledge')">
+              <icon-plus :size="14" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <p v-if="!tree?.knowledge.length" class="groupEmpty">尚无知识卡片，可在研讨回复右上角点击「沉淀至知识库」。</p>
+        <p v-if="!tree?.knowledge.length" class="groupEmpty">尚无知识卡，可在研讨回复右上角一键沉淀。</p>
 
         <ul v-else class="assetList">
           <li
@@ -142,63 +166,71 @@
               @click.stop="emit('togglePin', { kind: 'knowledge', id: card.path, path: card.path, title: card.title })">
               <icon-check v-if="isPinned('knowledge', card.path)" :size="11" aria-hidden="true" />
             </button>
-            <button type="button" class="rowMainBtn" @click="emit('selectMarkdown', card)">
+            <button type="button" class="rowMainBtn" :title="card.path" @click="emit('selectMarkdown', card)">
               <span class="rowTitle">
                 <icon-sparkles v-if="card.path.endsWith('topicSeed.md')" :size="12" class="seedIcon" aria-hidden="true" />
                 <span>{{ card.title || card.slug }}</span>
               </span>
-              <span class="rowSub">
-                <span class="monoSlug">{{ card.path }}</span>
-                <span v-if="card.updatedAt" class="tabularNums">{{ formatScienceTime(card.updatedAt) }}</span>
+              <span v-if="card.updatedAt" class="rowSub">
+                <span class="tabularNums">{{ formatScienceTime(card.updatedAt) }}</span>
               </span>
             </button>
           </li>
         </ul>
       </section>
 
-      <!-- 3. 科研图表与文稿 figures/ & manuscript/ -->
+      <!-- 3. 图表与文稿 -->
       <section class="treeGroup" aria-label="科研图表与文稿">
         <div class="groupHeader">
-          <span class="groupTitle">图表与文稿 (figures/ &amp; manuscript/)</span>
+          <span class="groupTitle">
+            <span>图表与文稿</span>
+            <span v-if="figuresAndManuscriptsCount" class="groupCount tabularNums">{{ figuresAndManuscriptsCount }}</span>
+          </span>
           <div class="groupActions">
-            <button type="button" class="miniPillBtn" @click="createNote('manuscript')">
-              <icon-plus :size="13" aria-hidden="true" />
-              <span>新建文稿</span>
+            <button
+              type="button"
+              class="groupIconBtn"
+              aria-label="新建论文文稿"
+              title="新建文稿"
+              @click="createNote('manuscript')">
+              <icon-plus :size="14" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <p v-if="!tree?.figures.length && !tree?.manuscripts.length" class="groupEmpty">
-          图表留痕版本与文稿草稿将自动归档至此。
+        <p v-if="!figuresAndManuscriptsCount" class="groupEmpty">
+          图表版本与文稿草稿将自动归档至此。
         </p>
 
         <ul v-else class="assetList">
           <li
-            v-for="fig in tree.figures"
+            v-for="fig in tree?.figures"
             :key="fig.figId"
             class="assetRow"
             :class="{ active: activeKind === 'figure' && activeId === fig.figId }">
             <span class="itemTypeIcon" aria-hidden="true"><icon-chart-line :size="15" /></span>
-            <button type="button" class="rowMainBtn" @click="emit('selectFigure', fig.figId)">
+            <button type="button" class="rowMainBtn" :title="fig.title || fig.figId" @click="emit('selectFigure', fig.figId)">
               <span class="rowTitle">{{ fig.title || fig.figId }}</span>
               <span class="rowSub">
-                <span class="versionPill tabularNums">{{ fig.currentVersion }}</span>
-                <span class="integrityDot" :data-integrity="fig.integrityStatus" :title="integrityTitle(fig.integrityStatus)" />
-                <span>{{ integrityShort(fig.integrityStatus) }}</span>
+                <span class="versionLabel tabularNums">{{ fig.currentVersion }}</span>
+                <span class="integrityInline" :data-integrity="fig.integrityStatus" :title="integrityTitle(fig.integrityStatus)">
+                  <span class="integrityDot" aria-hidden="true" />
+                  <span>{{ integrityShort(fig.integrityStatus) }}</span>
+                </span>
               </span>
             </button>
           </li>
 
           <li
-            v-for="doc in tree.manuscripts"
+            v-for="doc in tree?.manuscripts"
             :key="doc.path"
             class="assetRow"
             :class="{ active: activeKind === 'markdown' && activeId === doc.path }">
             <span class="itemTypeIcon" aria-hidden="true"><icon-file-text :size="15" /></span>
-            <button type="button" class="rowMainBtn" @click="emit('selectMarkdown', doc)">
+            <button type="button" class="rowMainBtn" :title="doc.path" @click="emit('selectMarkdown', doc)">
               <span class="rowTitle">{{ doc.title || doc.slug }}</span>
               <span class="rowSub">
-                <span class="monoSlug">{{ doc.path }}</span>
+                <span class="subFileName">{{ doc.path.replace(/^manuscript\//, "") }}</span>
               </span>
             </button>
           </li>
@@ -238,7 +270,7 @@ import {
   type SciencePaper,
   type ScienceWorkspaceTree,
 } from "../../api";
-import { formatScienceTime, sanitizeFolderSlug, shortenDirectoryPath } from "../../format";
+import { formatScienceTime, sanitizeFolderSlug } from "../../format";
 import { useScienceHost } from "../../host";
 import importPaperModal from "./importPaperModal.vue";
 import topicRadarModal from "./topicRadarModal.vue";
@@ -270,13 +302,14 @@ const importOpen = ref(false);
 const radarOpen = ref(false);
 
 const fallbackTitle = computed(() => props.directory.split(/[\\/]/).filter(Boolean).at(-1) || "论文工作区");
+const figuresAndManuscriptsCount = computed(() => (props.tree?.figures.length ?? 0) + (props.tree?.manuscripts.length ?? 0));
 
 function isPinned(kind: PinnedReference["kind"], id: string): boolean {
   return props.pinnedRefs.some(item => item.kind === kind && item.id === id);
 }
 
 function statusLabel(status: PaperParseStatus): string {
-  if (status === "ready") return "ready";
+  if (status === "ready") return "已解析";
   if (status === "ocrRunning") return "OCR 中";
   return "仅题录";
 }
@@ -346,10 +379,11 @@ async function createNote(kind: "knowledge" | "manuscript") {
 .leftRail {
   display: flex;
   flex-direction: column;
-  width: 320px;
+  width: 100%;
+  min-width: 0;
   height: 100%;
   min-height: 0;
-  background: var(--uiBgSurface);
+  background: transparent;
   color: var(--uiTextPrimary);
 
   .railHeader {
@@ -357,34 +391,31 @@ async function createNote(kind: "knowledge" | "manuscript") {
     align-items: center;
     gap: var(--uiSpace6);
     flex-shrink: 0;
-    height: 48px;
-    padding: 0 var(--uiSpace8);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    height: 44px;
+    padding: var(--uiSpace6) var(--uiSpace8) 0;
 
     .workspaceTitleBox {
       display: flex;
-      flex-direction: column;
+      align-items: center;
       flex: 1;
       min-width: 0;
 
       .workspaceTitle {
-        font-size: var(--uiFontBodySm);
-        line-height: var(--uiLineBodySm);
+        font-size: var(--uiFontTitleSm);
+        line-height: var(--uiLineTitleSm);
         font-weight: 600;
+        letter-spacing: -0.006em;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+    }
 
-      .workspacePath {
-        color: var(--uiTextTertiary);
-        font-size: var(--uiFontCaption);
-        line-height: var(--uiLineCaption);
-        font-family: var(--uiFontMono);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
+    .headerBtns {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace2);
+      flex-shrink: 0;
     }
 
     .railIconBtn {
@@ -399,6 +430,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
@@ -411,8 +443,9 @@ async function createNote(kind: "knowledge" | "manuscript") {
     flex-direction: column;
     gap: var(--uiSpace6);
     flex-shrink: 0;
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    margin: 0 var(--uiSpace8) var(--uiSpace4);
+    padding: var(--uiSpace8) var(--uiSpace10);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
     .pinnedHeader {
@@ -456,7 +489,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
         max-width: 100%;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
         .chipFocus {
           display: inline-flex;
@@ -472,8 +505,10 @@ async function createNote(kind: "knowledge" | "manuscript") {
           font-size: var(--uiFontCaption);
           cursor: pointer;
 
+          &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+
           .chipText {
-            max-width: 150px;
+            max-width: 136px;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -493,6 +528,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
           cursor: pointer;
 
           &:hover { background: var(--uiDangerTint); color: var(--uiDangerText); }
+          &:focus-visible { outline: none; background: var(--uiDangerTintHover); color: var(--uiDangerText); }
         }
       }
     }
@@ -502,11 +538,10 @@ async function createNote(kind: "knowledge" | "manuscript") {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    // 为左下角宿主悬浮的用户菜单与一级入口胶囊留出安全间距
-    padding: var(--uiSpace8) var(--uiSpace8) calc(var(--uiSpace64) + var(--uiSpace48));
+    padding: var(--uiSpace12) var(--uiSpace8) var(--uiSpace16);
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace16);
+    gap: var(--uiSpace20);
   }
 
   .treeGroup {
@@ -519,54 +554,74 @@ async function createNote(kind: "knowledge" | "manuscript") {
       align-items: center;
       justify-content: space-between;
       gap: var(--uiSpace6);
-      padding: 0 var(--uiSpace4);
+      padding: 0 var(--uiSpace6);
 
       .groupTitle {
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontCaption);
-        line-height: var(--uiLineCaption);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+        min-width: 0;
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
         font-weight: 600;
-        overflow: hidden;
-        text-overflow: ellipsis;
         white-space: nowrap;
+
+        .groupCount {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+          font-weight: 500;
+        }
       }
 
       .groupActions {
         display: inline-flex;
         align-items: center;
-        gap: var(--uiSpace4);
+        gap: var(--uiSpace2);
         flex-shrink: 0;
+      }
+
+      .groupIconBtn {
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: transparent;
+        color: var(--uiTextSecondary);
+        cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
       }
 
       .miniPillBtn {
         display: inline-flex;
         align-items: center;
-        gap: var(--uiSpace2);
-        height: 22px;
+        gap: var(--uiSpace4);
+        height: 24px;
         padding: 0 var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusFull);
         background: var(--uiFillDefault);
-        color: var(--uiTextSecondary);
+        color: var(--uiTextPrimary);
         font-size: var(--uiFontCaption);
         line-height: var(--uiLineCaption);
         font-weight: 500;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &.brand {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-        }
-
-        &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
-        &.brand:hover { background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
+        &:hover { background: var(--uiFillStrong); }
         &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
       }
     }
 
     .groupEmpty {
       margin: 0;
-      padding: var(--uiSpace8) var(--uiSpace8);
+      padding: var(--uiSpace8) var(--uiSpace10);
       border-radius: var(--uiRadiusSm);
       background: var(--uiFillSubtle);
       color: var(--uiTextTertiary);
@@ -585,21 +640,28 @@ async function createNote(kind: "knowledge" | "manuscript") {
       .assetRow {
         display: flex;
         align-items: flex-start;
-        gap: var(--uiSpace6);
-        padding: var(--uiSpace6);
+        gap: var(--uiSpace8);
+        padding: var(--uiSpace8);
         border-radius: var(--uiRadiusSm);
         transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
         &:hover { background: var(--uiFillSubtle); }
-        &.active { background: var(--uiFillDefault); }
+        &:has(.rowMainBtn:focus-visible) { background: var(--uiFillDefault); }
+        &.active {
+          background: var(--uiFillDefault);
+
+          .rowTitle {
+            font-weight: 600;
+          }
+        }
 
         .pinCheck {
           display: inline-flex;
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
-          width: 16px;
-          height: 16px;
+          width: 15px;
+          height: 15px;
           margin-top: 2px;
           padding: 0;
           border: 0;
@@ -608,7 +670,9 @@ async function createNote(kind: "knowledge" | "manuscript") {
           box-shadow: inset 0 0 0 1.5px var(--uiBorderControl);
           color: var(--uiTextOnBrand);
           cursor: pointer;
+          transition: background-color var(--uiDurationInstant) var(--uiEaseStandard);
 
+          &:hover { box-shadow: inset 0 0 0 1.5px var(--uiTextSecondary); }
           &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
           &.checked {
             background: var(--uiBrand);
@@ -619,7 +683,7 @@ async function createNote(kind: "knowledge" | "manuscript") {
         .itemTypeIcon {
           flex-shrink: 0;
           margin-top: 2px;
-          color: var(--uiTextSecondary);
+          color: var(--uiTextTertiary);
         }
 
         .rowMainBtn {
@@ -638,19 +702,20 @@ async function createNote(kind: "knowledge" | "manuscript") {
           &:focus-visible { outline: none; }
 
           .rowTitle {
-            display: flex;
-            align-items: center;
-            gap: var(--uiSpace4);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
             color: var(--uiTextPrimary);
             font-size: var(--uiFontBodySm);
-            line-height: var(--uiLineBodySm);
+            line-height: 1.4;
             font-weight: 500;
             overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            overflow-wrap: anywhere;
 
             .seedIcon {
-              flex-shrink: 0;
+              display: inline-block;
+              vertical-align: -2px;
+              margin-right: var(--uiSpace4);
               color: var(--uiBrandText);
             }
           }
@@ -665,49 +730,64 @@ async function createNote(kind: "knowledge" | "manuscript") {
             line-height: var(--uiLineCaption);
 
             .tabularNums { font-variant-numeric: tabular-nums; }
-            .monoSlug {
-              font-family: var(--uiFontMono);
+
+            .subAuthor,
+            .subFileName {
+              max-width: 120px;
               overflow: hidden;
               text-overflow: ellipsis;
               white-space: nowrap;
-              max-width: 140px;
             }
 
-            .statusBadge {
-              padding: 0 var(--uiSpace6);
-              border-radius: var(--uiRadiusFull);
-              font-size: var(--uiFontCaption);
+            .statusInline,
+            .integrityInline {
+              display: inline-flex;
+              align-items: center;
+              gap: var(--uiSpace4);
+            }
 
+            .statusDot,
+            .integrityDot {
+              width: 6px;
+              height: 6px;
+              border-radius: var(--uiRadiusFull);
+              flex-shrink: 0;
+            }
+
+            .statusInline {
               &[data-status="ready"] {
-                background: var(--uiSuccessTint);
                 color: var(--uiSuccessText);
+                .statusDot { background: var(--uiSuccessIcon); }
               }
               &[data-status="ocrRunning"] {
-                background: var(--uiInfoTint);
                 color: var(--uiInfoText);
+                .statusDot { background: var(--uiInfoIcon); }
               }
               &[data-status="metadataOnly"] {
-                background: var(--uiWarningTint);
                 color: var(--uiWarningText);
+                .statusDot { background: var(--uiWarningIcon); }
               }
             }
 
-            .versionPill {
-              padding: 0 var(--uiSpace6);
-              border-radius: var(--uiRadiusFull);
-              background: var(--uiFillDefault);
-              color: var(--uiTextSecondary);
+            .versionLabel {
               font-family: var(--uiFontMono);
+              font-variant-numeric: tabular-nums slashed-zero;
+              color: var(--uiTextSecondary);
             }
 
-            .integrityDot {
-              width: 7px;
-              height: 7px;
-              border-radius: var(--uiRadiusFull);
-
-              &[data-integrity="verified"] { background: var(--uiSuccessIcon); }
-              &[data-integrity="modified"] { background: var(--uiWarningIcon); }
-              &[data-integrity="missing"] { background: var(--uiDangerIcon); }
+            .integrityInline {
+              &[data-integrity="verified"] {
+                color: var(--uiSuccessText);
+                .integrityDot { background: var(--uiSuccessIcon); }
+              }
+              &[data-integrity="modified"] {
+                color: var(--uiWarningText);
+                .integrityDot { background: var(--uiWarningIcon); }
+              }
+              &[data-integrity="missing"] {
+                color: var(--uiDangerText);
+                .integrityDot { background: var(--uiDangerIcon); }
+              }
             }
           }
         }

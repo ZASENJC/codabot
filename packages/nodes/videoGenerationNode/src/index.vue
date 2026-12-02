@@ -1,6 +1,7 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    :running="generating || uploading"
     :bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -473,7 +474,7 @@ nodeTools.register({
   place-items: center;
   min-height: calc(144px * var(--nodeCardScale, 1));
   overflow: hidden;
-  border-radius: var(--el-border-radius-base);
+  border-radius: var(--uiRadiusSm);
 
   // 手动调整过尺寸的卡片：播放器铺满卡片内的可用区域（自身按比例完整显示），空态图标随卡片大小缩放。
   &.fitted {
@@ -489,7 +490,7 @@ nodeTools.register({
     display: grid;
     place-items: center;
     min-height: calc(144px * var(--nodeCardScale, 1));
-    color: var(--el-text-color-placeholder);
+    color: var(--uiTextTertiary);
   }
 
   :deep(.el-loading-mask) {
@@ -500,23 +501,23 @@ nodeTools.register({
 
 .promptCard {
   .referenceHint {
-    margin: 8px 0;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
+    margin: var(--uiSpace8) 0;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
   }
 
   .promptFooter {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: 12px;
+    gap: var(--uiSpace12);
 
     .modelSelect {
       width: 190px;
       min-width: 0;
 
       &:deep(.el-select__wrapper) {
-        gap: 6px;
+        gap: var(--uiSpace6);
         padding: 0;
         box-shadow: none;
         background: transparent;
@@ -526,7 +527,7 @@ nodeTools.register({
     .generationActions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
       margin-left: auto;
 
       .sendButton {
@@ -534,12 +535,21 @@ nodeTools.register({
         height: 32px;
         margin-left: 0;
         padding: 0;
-        --el-button-bg-color: var(--el-text-color-primary);
-        --el-button-border-color: transparent;
-        --el-button-text-color: var(--el-bg-color);
-        --el-button-hover-bg-color: var(--el-text-color-regular);
-        --el-button-hover-border-color: transparent;
-        --el-button-hover-text-color: var(--el-bg-color);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandFill) !important;
+        color: var(--uiTextOnBrand) !important;
+        box-shadow: var(--uiBrandRim) !important;
+
+        &:hover:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillHover) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
+
+        &:active:not(:disabled):not(.is-disabled),
+        &:focus-visible:not(:disabled):not(.is-disabled) {
+          background: var(--uiBrandFillPressed) !important;
+          color: var(--uiTextOnBrand) !important;
+        }
       }
     }
   }

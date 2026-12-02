@@ -27,7 +27,7 @@
           @click="selectFile(file.path)">
           <icon-file :size="16" aria-hidden="true" />
           <span class="fileName">{{ file.path }}</span>
-          <span v-if="file.content !== file.original" class="dirtyMark">●</span>
+          <span v-if="file.content !== file.original" class="dirtyMark" aria-hidden="true" />
         </button>
       </nav>
       <div class="fileContent">
@@ -37,7 +37,7 @@
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving || confirming" @click="close()">关闭</actionButton>
-      <actionButton v-if="canManage" variant="primary" size="medium" compactTouch :loading="saving" :disabled="loading || !selectedFile || selectedFile.content === selectedFile.original" @click="save">保存当前文件</actionButton>
+      <actionButton v-if="canManage" variant="ink" size="medium" compactTouch :loading="saving" :disabled="loading || !selectedFile || selectedFile.content === selectedFile.original" @click="save">保存当前文件</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -166,7 +166,11 @@ async function save() {
       }
 
       .dirtyMark {
-        color: var(--uiWarningIcon);
+        flex-shrink: 0;
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiWarningIcon);
       }
 
       svg {
@@ -181,14 +185,13 @@ async function save() {
         background: var(--uiBgElevated);
         color: var(--uiTextPrimary);
         font-weight: 500;
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
 
       &:focus-visible {
         outline: 0;
-        background: var(--uiBgElevated);
+        background: var(--uiBrandTintStrong);
         color: var(--uiTextPrimary);
-        box-shadow: var(--uiShadowNode);
       }
 
       &:disabled {

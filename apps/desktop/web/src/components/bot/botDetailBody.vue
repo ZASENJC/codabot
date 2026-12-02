@@ -44,7 +44,7 @@
           </ul>
           <p v-else class="detailEmpty">没有可添加的其他 Coda。</p>
           <div class="addActions">
-            <actionButton variant="primary" size="medium" compactTouch :loading="addingSaving" :disabled="!pickedToAdd.length" @click="submitAddMembers">
+            <actionButton variant="ink" size="medium" compactTouch :loading="addingSaving" :disabled="!pickedToAdd.length" @click="submitAddMembers">
               添加{{ pickedToAdd.length ? `（${pickedToAdd.length}）` : "" }}
             </actionButton>
             <actionButton variant="secondary" size="medium" compactTouch :disabled="addingSaving" @click="cancelAddMembers">取消</actionButton>
@@ -411,7 +411,10 @@ async function runFileCommand(command: unknown) {
     text-align: left;
     cursor: pointer;
 
-    &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+    &:hover { background: var(--uiFillDefault); }
+    &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
   }
 
   .itemIcon { flex-shrink: 0; color: var(--uiTextSecondary); }

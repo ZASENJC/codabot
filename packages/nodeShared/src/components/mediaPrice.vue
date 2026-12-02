@@ -71,22 +71,26 @@ watch([() => JSON.stringify(props.input), () => props.supported, currentDirector
 .mediaPrice {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--uiSpace4);
   flex-shrink: 0;
   max-width: 160px;
-  padding: 0;
+  padding: 2px var(--uiSpace6);
+  margin: -2px calc(var(--uiSpace6) * -1);
   border: 0;
-  background: none;
-  color: var(--el-text-color-secondary);
+  border-radius: var(--uiRadiusFull);
+  background: transparent;
+  color: var(--uiTextSecondary);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: help;
+  transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
   > span { overflow: hidden; text-overflow: ellipsis; }
   > svg { flex-shrink: 0; transform: translateY(1px); }
-  &:hover { color: var(--el-text-color-primary); }
-  &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; border-radius: 2px; }
+  &:hover { color: var(--uiTextPrimary); background: var(--uiFillSubtle); }
+  &:focus-visible { outline: none; color: var(--uiTextPrimary); background: var(--uiBrandTintStrong); }
 }
 </style>

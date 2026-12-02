@@ -452,6 +452,7 @@ onBeforeUnmount(() => {
       .menuList {
         display: flex;
         flex-direction: column;
+        gap: var(--uiSpace2);
         min-width: 0;
 
         .menuRow {

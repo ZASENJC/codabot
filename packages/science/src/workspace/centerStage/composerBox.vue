@@ -1,67 +1,6 @@
 <template>
   <div class="composerDock">
-    <!-- 模式切换与显式思考强度栏 -->
-    <div class="modeAndThinkingBar">
-      <div class="modeSegmented" role="tablist" aria-label="研讨模式切换">
-        <button
-          type="button"
-          class="modeTabBtn"
-          role="tab"
-          :aria-selected="mode === 'single'"
-          :disabled="streaming"
-          @click="mode = 'single'">
-          单模型对话
-        </button>
-        <button
-          type="button"
-          class="modeTabBtn"
-          role="tab"
-          :aria-selected="mode === 'roundtable'"
-          :disabled="streaming"
-          @click="mode = 'roundtable'">
-          异构圆桌研讨
-        </button>
-      </div>
-
-      <template v-if="mode === 'single'">
-        <selectBox
-          :modelValue="singleModelId"
-          size="small"
-          filterable
-          class="singleModelSelect"
-          placeholder="选择模型"
-          ariaLabel="选择单模型对话模型"
-          :disabled="streaming"
-          @change="selectSingleModel(String($event))">
-          <template #prefix>
-            <modelIcon v-if="singleModelId" :model="singleModelId" :size="14" />
-          </template>
-          <selectOption
-            v-for="m in availableModels"
-            :key="m.id"
-            :label="m.label"
-            :value="m.id" />
-        </selectBox>
-
-        <!-- 透明思考强度胶囊（显式展示当前实际生效档位，绝不隐式隐藏） -->
-        <div class="thinkingPills" role="radiogroup" aria-label="思考强度档位">
-          <span class="thinkingBarLabel">思考强度</span>
-          <button
-            v-for="lvl in activeModelThinkingLevels"
-            :key="lvl"
-            type="button"
-            class="thinkingPill"
-            role="radio"
-            :aria-checked="singleThinkingLevel === lvl"
-            :disabled="streaming"
-            @click="singleThinkingLevel = lvl">
-            {{ thinkingLevelLabels[lvl] }}
-          </button>
-        </div>
-      </template>
-    </div>
-
-    <!-- 圆桌席位配置条 -->
+    <!-- 圆桌席位配置条（仅圆桌模式展开） -->
     <seatConfigBar
       v-if="mode === 'roundtable'"
       v-model:seats="roundtableSeats"
@@ -75,7 +14,7 @@
       <span class="steerBannerText">
         {{
           mode === "roundtable"
-            ? "圆桌运行中：输入框保持开放，发送普通消息即全局插话，或 @席位名 定向插话"
+            ? "圆桌运行中：发送消息即全局插话，或 @席位名 定向插话"
             : "模型生成中：可随时输入追加指令或点击停止"
         }}
       </span>
@@ -93,10 +32,10 @@
 
     <div v-else-if="detectedTargetSeat" class="followUpBanner" role="status">
       <icon-at :size="14" aria-hidden="true" />
-      <span>将仅唤醒「{{ detectedTargetSeat.roleName }}」针对最近圆桌单独续答（不重跑其余席位）</span>
+      <span>将仅唤醒「{{ detectedTargetSeat.roleName }}」针对最近圆桌单独续答</span>
     </div>
 
-    <!-- 输入主框（带 @席位自动补全浮层） -->
+    <!-- 一体化悬浮输入岛（与 Coda Bot 保持同一视觉家族） -->
     <div class="inputShell">
       <div v-if="mentionMenuOpen && filteredMentionSeats.length" class="mentionAutocomplete" role="listbox" aria-label="选择要 @ 的圆桌席位">
         <button
@@ -107,6 +46,7 @@
           :class="{ active: idx === mentionHighlightIndex }"
           role="option"
           :aria-selected="idx === mentionHighlightIndex"
+          @mouseenter="mentionHighlightIndex = idx"
           @mousedown.prevent="applyMentionCandidate(seat.roleName)">
           <span class="mentionRole">@{{ seat.roleName }}</span>
           <span class="mentionModel">{{ displayModelId(seat.modelId) }}</span>
@@ -124,30 +64,88 @@
         @keydown="onTextareaKeydown" />
 
       <div class="composerBottomActions">
-        <span class="pinnedNotice" :class="{ hasPinned: pinnedCount > 0 }">
-          {{ pinnedCount > 0 ? `已附带 ${pinnedCount} 份固定参考上下文` : "可在左栏勾选固定文献或知识卡作为上下文" }}
-        </span>
+        <div class="composerControls">
+          <div class="modeSegmented" role="tablist" aria-label="研讨模式切换">
+            <button
+              type="button"
+              class="modeTabBtn"
+              role="tab"
+              :aria-selected="mode === 'single'"
+              :disabled="streaming"
+              @click="mode = 'single'">
+              单模型
+            </button>
+            <button
+              type="button"
+              class="modeTabBtn"
+              role="tab"
+              :aria-selected="mode === 'roundtable'"
+              :disabled="streaming"
+              @click="mode = 'roundtable'">
+              圆桌
+            </button>
+          </div>
+
+          <template v-if="mode === 'single'">
+            <selectBox
+              :modelValue="singleModelId"
+              size="small"
+              filterable
+              class="singleModelSelect"
+              placeholder="选择模型"
+              ariaLabel="选择单模型对话模型"
+              :disabled="streaming"
+              @change="selectSingleModel(String($event))">
+              <template #prefix>
+                <modelIcon v-if="singleModelId" :model="singleModelId" :size="14" />
+              </template>
+              <selectOption
+                v-for="m in availableModels"
+                :key="m.id"
+                :label="m.label"
+                :value="m.id" />
+            </selectBox>
+
+            <div class="thinkingPills" role="radiogroup" aria-label="思考强度档位" title="思考强度档位">
+              <button
+                v-for="lvl in activeModelThinkingLevels"
+                :key="lvl"
+                type="button"
+                class="thinkingPill"
+                role="radio"
+                :aria-checked="singleThinkingLevel === lvl"
+                :disabled="streaming"
+                @click="singleThinkingLevel = lvl">
+                {{ thinkingLevelLabels[lvl] }}
+              </button>
+            </div>
+          </template>
+
+          <span v-if="pinnedCount > 0" class="pinnedNotice tabularNums">
+            已附带 {{ pinnedCount }} 份参考
+          </span>
+        </div>
 
         <div class="sendButtons">
           <actionButton
             v-if="streaming"
             variant="danger"
-            size="medium"
+            size="small"
             compactTouch
             aria-label="停止生成"
             @click="emit('stop')">
-            <icon-player-stop-filled :size="14" aria-hidden="true" />
+            <icon-player-stop-filled :size="13" aria-hidden="true" />
             <span>停止</span>
           </actionButton>
 
           <actionButton
-            variant="primary"
-            size="medium"
+            :variant="submitVariant"
+            size="small"
             compactTouch
             :disabled="!canSend"
             @click="submit">
-            <icon-arrow-up :size="15" aria-hidden="true" />
-            <span>{{ streaming ? "发送插话" : detectedTargetSeat ? "定向续答" : mode === "roundtable" ? "发起圆桌" : "发送" }}</span>
+            <icon-arrow-up :size="14" aria-hidden="true" />
+            <span>{{ streaming ? "插话" : detectedTargetSeat ? "续答" : mode === "roundtable" ? "发起圆桌" : "发送" }}</span>
           </actionButton>
         </div>
       </div>
@@ -291,6 +289,10 @@ const canSend = computed(() => {
   return roundtableSeats.value.length >= 2 && roundtableSeats.value.every(s => Boolean(s.modelId));
 });
 
+const submitVariant = computed<"ink" | "brand">(() =>
+  !props.streaming && !detectedTargetSeat.value && mode.value === "roundtable" ? "brand" : "ink",
+);
+
 function detectInlineTargetSeat(text: string) {
   const match = /^[@＠](\S+)/.exec(text.trimStart());
   if (!match) return undefined;
@@ -430,80 +432,13 @@ defineExpose({
   flex-direction: column;
   gap: var(--uiSpace8);
   flex-shrink: 0;
-  padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace12);
-  border-top: 1px solid var(--uiBorderDefault);
-  background: var(--uiBgCanvas);
+  width: min(100%, 784px);
+  margin: 0 auto;
+  padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace4);
+  box-sizing: border-box;
 
-  .modeAndThinkingBar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--uiSpace8);
-
-    .modeSegmented {
-      display: inline-flex;
-      gap: var(--uiSpace2);
-      padding: var(--uiSpace2);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillDefault);
-
-      .modeTabBtn {
-        height: 26px;
-        padding: 0 var(--uiSpace12);
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: transparent;
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-        font-weight: 500;
-        cursor: pointer;
-
-        &:disabled { opacity: 0.4; cursor: not-allowed; }
-        &[aria-selected="true"] {
-          background: var(--uiBgElevated);
-          box-shadow: var(--uiShadowFloat);
-          color: var(--uiTextPrimary);
-        }
-      }
-    }
-
-    .singleModelSelect {
-      width: 210px;
-    }
-
-    .thinkingPills {
-      display: inline-flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--uiSpace4);
-
-      .thinkingBarLabel {
-        color: var(--uiTextTertiary);
-        font-size: var(--uiFontCaption);
-        margin-right: var(--uiSpace2);
-      }
-
-      .thinkingPill {
-        height: 24px;
-        padding: 0 var(--uiSpace8);
-        border: 0;
-        border-radius: var(--uiRadiusFull);
-        background: var(--uiFillSubtle);
-        color: var(--uiTextSecondary);
-        font-size: var(--uiFontCaption);
-        font-weight: 500;
-        cursor: pointer;
-
-        &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-        &[aria-checked="true"] {
-          background: var(--uiBrandTint);
-          color: var(--uiBrandText);
-          font-weight: 600;
-        }
-        &:disabled { opacity: 0.4; cursor: not-allowed; }
-      }
-    }
+  @media (max-width: 640px) {
+    padding-bottom: calc(var(--uiSpace12) + env(safe-area-inset-bottom));
   }
 
   .steerHintBar {
@@ -511,17 +446,31 @@ defineExpose({
     flex-wrap: wrap;
     align-items: center;
     gap: var(--uiSpace8);
-    padding: var(--uiSpace6) var(--uiSpace12);
+    padding: var(--uiSpace8) var(--uiSpace12);
     border-radius: var(--uiRadiusMd);
-    background: var(--uiInfoTint);
-    color: var(--uiInfoText);
+    background: var(--uiBgNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
 
     .pulseDot {
-      width: 7px;
-      height: 7px;
+      position: relative;
+      flex-shrink: 0;
+      width: 6px;
+      height: 6px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiInfoIcon);
+      background: var(--uiBrand);
+      animation: composerPulseCore var(--uiDurationPulse) var(--uiEaseInOut) infinite;
+
+      &::after {
+        position: absolute;
+        inset: -4px;
+        border-radius: var(--uiRadiusFull);
+        background: color-mix(in oklch, var(--uiBrand) 32%, transparent);
+        animation: composerPulseHalo var(--uiDurationPulse) var(--uiEaseOutExpo) infinite;
+        content: "";
+      }
     }
 
     .steerBannerText {
@@ -538,12 +487,13 @@ defineExpose({
         padding: 0 var(--uiSpace8);
         border: 0;
         border-radius: var(--uiRadiusFull);
-        background: var(--uiBgElevated);
+        background: var(--uiFillDefault);
         color: var(--uiTextPrimary);
         font-size: var(--uiFontCaption);
         font-weight: 600;
         cursor: pointer;
         &:hover { background: var(--uiBrandTint); color: var(--uiBrandText); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
       }
     }
   }
@@ -563,15 +513,18 @@ defineExpose({
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace6);
-    padding: var(--uiSpace8) var(--uiSpace12);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillDefault);
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace12) var(--uiSpace12) var(--uiSpace10);
+    border-radius: var(--uiRadiusLg);
+    background: var(--uiMaterialGlass);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
     &:focus-within {
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      background: var(--uiGlassMenu);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .mentionAutocomplete {
@@ -586,25 +539,26 @@ defineExpose({
       max-width: 320px;
       padding: var(--uiSpace6);
       border-radius: var(--uiRadiusLg);
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowMenu);
+      background: var(--uiGlassMenu);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
 
       .mentionCandidate {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: var(--uiSpace8);
-        height: 32px;
-        padding: 0 var(--uiSpace8);
+        height: 34px;
+        padding: 0 var(--uiMenuItemPaddingX);
         border: 0;
         border-radius: var(--uiRadiusMd);
         background: transparent;
         color: var(--uiTextPrimary);
         font-size: var(--uiFontBodySm);
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &.active,
-        &:hover { background: var(--uiFillDefault); }
+        &.active { background: var(--uiFillDefault); }
+        &:focus-visible { outline: none; background: var(--uiFillDefault); }
 
         .mentionRole { font-weight: 600; color: var(--uiBrandText); }
         .mentionModel { color: var(--uiTextTertiary); font-size: var(--uiFontCaption); }
@@ -613,9 +567,10 @@ defineExpose({
 
     .composerTextarea {
       width: 100%;
-      min-height: 48px;
-      max-height: 200px;
-      padding: 0;
+      min-height: 44px;
+      max-height: 180px;
+      padding: 0 var(--uiSpace4);
+      box-sizing: border-box;
       border: 0;
       outline: none;
       resize: vertical;
@@ -636,22 +591,115 @@ defineExpose({
       justify-content: space-between;
       gap: var(--uiSpace8);
 
-      .pinnedNotice {
-        color: var(--uiTextTertiary);
-        font-size: var(--uiFontCaption);
+      .composerControls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--uiSpace6);
+        min-width: 0;
+        flex: 1 1 auto;
 
-        &.hasPinned {
+        .modeSegmented {
+          display: inline-flex;
+          gap: var(--uiSpace2);
+          padding: var(--uiSpace2);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillSubtle);
+
+          .modeTabBtn {
+            height: 24px;
+            padding: 0 var(--uiSpace10);
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: transparent;
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            font-weight: 500;
+            cursor: pointer;
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+            &:hover:not(:disabled) { color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &:disabled { opacity: 0.4; cursor: not-allowed; }
+            &[aria-selected="true"] {
+              background: var(--uiBgElevated);
+              box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
+              color: var(--uiTextPrimary);
+            }
+          }
+        }
+
+        .singleModelSelect {
+          width: clamp(136px, 22vw, 196px);
+        }
+
+        .thinkingPills {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--uiSpace2);
+          padding: var(--uiSpace2);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiFillSubtle);
+
+          .thinkingPill {
+            height: 22px;
+            padding: 0 var(--uiSpace6);
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: transparent;
+            color: var(--uiTextTertiary);
+            font-size: var(--uiFontCaption);
+            font-weight: 500;
+            cursor: pointer;
+            transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+
+            &:hover:not(:disabled) { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+            &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+            &[aria-checked="true"] {
+              background: var(--uiBrandTint);
+              color: var(--uiBrandText);
+              font-weight: 600;
+            }
+            &:disabled { opacity: 0.4; cursor: not-allowed; }
+          }
+        }
+
+        .pinnedNotice {
+          padding: var(--uiSpace2) var(--uiSpace8);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrandTint);
           color: var(--uiBrandText);
+          font-size: var(--uiFontCaption);
           font-weight: 500;
+          font-variant-numeric: tabular-nums;
         }
       }
 
       .sendButtons {
         display: flex;
         align-items: center;
-        gap: var(--uiSpace8);
+        gap: var(--uiSpace6);
+        flex-shrink: 0;
+        margin-left: auto;
       }
     }
+  }
+}
+
+@keyframes composerPulseCore {
+  0%, 100% { transform: scale(0.9); opacity: 0.8; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes composerPulseHalo {
+  0% { transform: scale(0.7); opacity: 0.55; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composerDock .steerHintBar .pulseDot,
+  .composerDock .steerHintBar .pulseDot::after {
+    animation: none;
   }
 }
 </style>

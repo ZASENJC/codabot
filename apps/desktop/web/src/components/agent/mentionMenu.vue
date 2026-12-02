@@ -19,7 +19,7 @@
               <div v-else-if="loadError" class="mentionStatus" role="alert"><span>{{ loadError }}</span><actionButton class="mentionRetry" compactTouch @click="loadList()">重试</actionButton></div>
               <div v-else-if="!rows.length" class="mentionStatus" role="status">{{ emptyText }}</div>
               <div class="mentionRows" :style="{ height: `${listVirtualizer.getTotalSize()}px` }">
-                <button v-for="{ row, index, start } in visibleRows" :id="`${listId}-${index}`" :key="`${row.kind}-${row.id}`" class="mentionItem" :style="{ transform: `translateY(${start}px)` }" :class="{ active: index === activeIndex, unavailable: !row.available, checked: row.kind === 'output' && selectedOutputs.includes(row.id) }" type="button" role="option" :aria-selected="row.kind === 'output' ? selectedOutputs.includes(row.id) : index === activeIndex" :aria-disabled="!row.available || selecting" :aria-posinset="index + 1" :aria-setsize="rows.length" :title="row.name" @mouseenter="activeIndex = index" @mousedown.prevent @click="chooseRow(row)">
+                <button v-for="{ row, index, start } in visibleRows" :id="`${listId}-${index}`" :key="`${row.kind}-${row.id}`" class="mentionItem" :style="{ transform: `translateY(${start}px)` }" :class="{ active: index === activeIndex, unavailable: !row.available, checked: row.kind === 'output' && selectedOutputs.includes(row.id) }" type="button" role="option" :aria-selected="row.kind === 'output' ? selectedOutputs.includes(row.id) : index === activeIndex" :aria-disabled="!row.available || selecting" :aria-posinset="index + 1" :aria-setsize="rows.length" :title="row.name" @mouseenter="activeIndex = index" @focus="activeIndex = index" @mousedown.prevent @click="chooseRow(row)">
                   <mentionThumbnail :thumbnail="row.thumbnail" :directory="directory" :globalAsset="row.kind === 'file'"><component :is="row.kind === 'canvas' ? IconVector : row.kind === 'directory' ? IconFolder : row.dataType === 'image' || row.dataType === 'mask' ? IconPhoto : row.dataType === 'video' ? IconVideo : row.dataType === 'audio' ? IconMusic : row.dataType ? IconFileText : IconBox" :size="18" /></mentionThumbnail>
                   <span class="mentionContent"><span class="mentionName">{{ row.name }}</span><span v-if="row.description" class="mentionDescription">{{ row.description }}</span></span>
                   <span v-if="!row.available" class="mentionState">{{ row.kind === 'file' ? '不支持' : '暂无输出' }}</span>
@@ -30,7 +30,7 @@
               <actionButton v-if="hasMore && !loadError" class="mentionMore" size="medium" compactTouch :loading="loading" :disabled="selecting" @click="loadMore">加载更多</actionButton>
             </div>
           </div>
-          <div class="mentionFooter"><span>{{ selectedNode ? `已选 ${selectedOutputs.length} 项` : '↑ ↓ 选择 · Enter 确认 · Esc 关闭' }}</span><actionButton v-if="selectedNode" primary compactTouch :loading="selecting" :disabled="!selectedOutputs.length" @click="confirmOutputs">插入引用</actionButton><span v-else-if="selecting">正在插入…</span></div>
+          <div class="mentionFooter"><span>{{ selectedNode ? `已选 ${selectedOutputs.length} 项` : '↑ ↓ 选择 · Enter 确认 · Esc 关闭' }}</span><actionButton v-if="selectedNode" variant="ink" compactTouch :loading="selecting" :disabled="!selectedOutputs.length" @click="confirmOutputs">插入引用</actionButton><span v-else-if="selecting">正在插入…</span></div>
           <div v-if="selectionError" class="mentionError" role="alert">{{ selectionError }}</div>
         </div>
       </div>
@@ -100,6 +100,7 @@ const listVirtualizer = useVirtualizer<HTMLElement, HTMLButtonElement>(computed(
   getScrollElement: () => listScrollbar.value,
   getItemKey: (index: number) => `${rows.value[index]!.kind}-${rows.value[index]!.id}`,
   estimateSize: () => 52,
+  gap: 2,
   overscan: 3,
   enabled: visible.value,
 })));
@@ -385,7 +386,7 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
 .mentionMenu {
   flex-shrink: 0;
 
-  &.mentionOverlay { position: fixed; z-index: 3001; font-size: 13px; }
+  &.mentionOverlay { position: fixed; z-index: var(--uiZPopover); font-size: var(--uiFontBodySm); }
 
   .mentionButton { width: 24px; height: 24px; padding: 0; }
 
@@ -394,8 +395,10 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
     box-sizing: border-box;
     padding: 0;
     border-radius: var(--uiRadiusLg);
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowMenu);
+    background: var(--uiGlassMenu);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowMenu);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(24px) saturate(160%);
     overflow-y: auto;
     overscroll-behavior: contain;
     color: var(--uiTextPrimary);
@@ -405,51 +408,56 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
       overscroll-behavior: contain;
     }
 
-    .mentionHeader { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px 0; font-size: 13px; }
+    .mentionHeader { display: flex; align-items: center; justify-content: space-between; padding: var(--uiSpace8) var(--uiSpace10) 0; font-size: var(--uiFontBodySm); }
     .mentionScopes {
       display: flex;
-      gap: 3px;
-      padding: 6px 9px;
+      gap: var(--uiSpace2);
+      padding: var(--uiSpace6) var(--uiMenuItemPaddingX);
 
       button {
         flex: 1;
         min-width: 0;
-        padding: 6px 2px;
+        padding: var(--uiSpace6) var(--uiSpace4);
         border: 0;
-        border-radius: 5px;
+        border-radius: var(--uiRadiusFull);
         background: transparent;
         color: var(--uiTextSecondary);
         font: inherit;
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
         white-space: nowrap;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
+        &:hover { background: var(--uiFillSubtle); color: var(--uiTextPrimary); }
         &.selected { background: var(--uiBrandTint); color: var(--uiBrandText); }
-        &:focus-visible { outline: 2px solid var(--uiBrandText); outline-offset: -2px; }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiBrandText); }
       }
     }
     .mentionBreadcrumb {
       display: flex;
       align-items: center;
-      gap: 3px;
-      padding: 0 8px 4px;
-      font-size: 12px;
+      gap: var(--uiSpace4);
+      padding: 0 var(--uiSpace8) var(--uiSpace4);
+      font-size: var(--uiFontLabel);
 
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
-    .mentionSearch { padding: 0 9px 7px; }
+    .mentionSearch { padding: 0 var(--uiMenuItemPaddingX) var(--uiSpace8); }
     .mentionList {
-      padding: 0 5px 5px;
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
+      padding: 0 var(--uiSpace6) var(--uiSpace6);
 
       .mentionStatus {
         display: flex;
         align-items: center;
         justify-content: center;
         flex-wrap: wrap;
-        gap: 4px;
-        padding: 22px 10px;
+        gap: var(--uiSpace4);
+        padding: var(--uiSpace20) var(--uiSpace10);
         color: var(--uiTextSecondary);
-        font-size: 12px;
+        font-size: var(--uiFontLabel);
         overflow-wrap: anywhere;
 
         .mentionRetry { color: var(--uiBrandText); }
@@ -463,53 +471,56 @@ defineExpose({ handleKeydown, openMenu, closeMenu });
           left: 0;
           display: flex;
           align-items: center;
-          gap: 8px;
+          gap: var(--uiSpace8);
           width: 100%;
           height: 52px;
           box-sizing: border-box;
-          padding: 8px 7px;
+          padding: var(--uiSpace8) var(--uiMenuItemPaddingX);
           border: 0;
-          border-radius: 5px;
+          border-radius: var(--uiRadiusMd);
           background: transparent;
           color: var(--uiTextPrimary);
           text-align: left;
           font: inherit;
           cursor: pointer;
+          transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-          &.active, &:focus-visible { background: var(--uiFillSubtle); }
           &.checked { background: var(--uiBrandTint); }
+          &.active { background: var(--uiFillDefault); }
+          &.active.checked { background: var(--uiBrandTintStrong); }
+          &:focus-visible { outline: none; }
           &.unavailable { opacity: 0.5; cursor: not-allowed; }
           .mentionContent {
             display: flex;
             flex: 1;
             flex-direction: column;
-            gap: 3px;
+            gap: var(--uiSpace2);
             min-width: 0;
 
             .mentionName, .mentionDescription { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-            .mentionName { font-size: 13px; }
-            .mentionDescription { color: var(--uiTextSecondary); font-size: 11px; }
+            .mentionName { font-size: var(--uiFontBodySm); }
+            .mentionDescription { color: var(--uiTextSecondary); font-size: var(--uiFontCaption); }
           }
-          .mentionState { flex-shrink: 0; font-size: 11px; color: var(--uiTextSecondary); }
+          .mentionState { flex-shrink: 0; font-size: var(--uiFontCaption); color: var(--uiTextSecondary); }
           .mentionArrow { flex-shrink: 0; color: var(--uiTextSecondary); }
           .mentionCheck {
             display: flex;
             align-items: center;
             justify-content: center;
             flex-shrink: 0;
-            width: 14px;
-            height: 14px;
-            border: 1px solid var(--uiBorderDefault);
-            border-radius: 3px;
+            width: 16px;
+            height: 16px;
+            border: 1px solid var(--uiBorderControl);
+            border-radius: 4px;
 
-            &.selected { background: var(--uiBrandFill); border-color: var(--uiBrandFill); color: var(--uiTextOnBrand); }
+            &.selected { background: var(--uiBrand); border-color: var(--uiBrand); color: var(--uiTextOnBrand); }
           }
         }
       }
-      .mentionMore { width: 100%; font-size: 12px; }
+      .mentionMore { width: 100%; font-size: var(--uiFontLabel); }
     }
-    .mentionFooter { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 34px; padding: 5px 10px; border-top: 1px solid var(--uiBorderSubtle); color: var(--uiTextSecondary); font-size: 11px; }
-    .mentionError { padding: 0 10px 8px; color: var(--uiDangerText); font-size: 12px; overflow-wrap: anywhere; }
+    .mentionFooter { display: flex; align-items: center; justify-content: space-between; gap: var(--uiSpace6); min-height: 34px; padding: var(--uiSpace6) var(--uiSpace10); border-top: 1px solid var(--uiBorderSubtle); color: var(--uiTextSecondary); font-size: var(--uiFontCaption); }
+    .mentionError { padding: 0 var(--uiSpace10) var(--uiSpace8); color: var(--uiDangerText); font-size: var(--uiFontLabel); overflow-wrap: anywhere; }
   }
 }
 </style>

@@ -248,8 +248,8 @@ async function renameHistory(item: AgentHistory) {
         border: 0;
         border-radius: var(--uiRadiusFull);
         background: var(--uiBrandFill);
-        color: #ffffff;
-        font-size: 10px;
+        color: var(--uiTextOnBrand);
+        font-size: var(--uiFontCaption);
         font-weight: 600;
         line-height: 15px;
         font-variant-numeric: tabular-nums;
@@ -279,7 +279,7 @@ async function renameHistory(item: AgentHistory) {
   .subAgentList {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--uiSpace2);
     max-height: 360px;
     padding: 0;
     margin: 0;
@@ -293,19 +293,20 @@ async function renameHistory(item: AgentHistory) {
       .subAgentSelect {
         display: flex;
         align-items: flex-start;
-        gap: 10px;
+        gap: var(--uiSpace10);
         width: 100%;
-        padding: 10px 8px;
+        padding: var(--uiSpace8) var(--uiMenuItemPaddingX);
         border: 0;
-        border-radius: var(--uiRadiusSm);
+        border-radius: var(--uiRadiusMd);
         background: transparent;
         color: var(--uiTextPrimary);
         font: inherit;
         text-align: left;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &:hover, &.selected { background: var(--uiFillSubtle); }
-        &:focus-visible { outline: 2px solid var(--uiBrand); outline-offset: -2px; }
+        &.selected { background: var(--uiFillSubtle); }
+        &:hover, &:focus-visible { outline: none; background: var(--uiFillDefault); }
 
         .statusDot {
           flex-shrink: 0;
@@ -357,14 +358,14 @@ async function renameHistory(item: AgentHistory) {
 .historyList {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--uiSpace2);
   max-height: 320px;
   overflow-y: auto;
 
   .historyTips {
-    margin: 12px 8px;
+    margin: var(--uiSpace12) var(--uiSpace8);
     color: var(--uiTextSecondary);
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     line-height: 1.7;
     text-align: center;
   }
@@ -373,12 +374,18 @@ async function renameHistory(item: AgentHistory) {
     display: flex;
     align-items: center;
     width: 100%;
-    border-radius: var(--uiRadiusSm);
+    border-radius: var(--uiRadiusMd);
     color: var(--uiTextPrimary);
+    transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover, &.selected {
+    &.selected {
       color: var(--uiBrandText);
       background: var(--uiFillSubtle);
+    }
+
+    &:hover,
+    &:focus-within {
+      background: var(--uiFillDefault);
     }
 
     .historySelect {
@@ -386,8 +393,8 @@ async function renameHistory(item: AgentHistory) {
       flex: 1;
       min-width: 0;
       align-items: center;
-      gap: 8px;
-      padding: 9px 8px;
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace8) var(--uiMenuItemPaddingX);
       border: 0;
       border-radius: inherit;
       color: inherit;
@@ -395,6 +402,10 @@ async function renameHistory(item: AgentHistory) {
       font: inherit;
       text-align: left;
       cursor: pointer;
+
+      &:focus-visible {
+        outline: none;
+      }
 
       .historyName {
         flex: 1;

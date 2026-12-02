@@ -7,6 +7,7 @@
         isTextarea,
         disabled,
         readonly,
+        isError: hasError,
         hasPrefix: !isTextarea && Boolean($slots.prefix),
       },
       attrs.class,
@@ -27,6 +28,8 @@
       :placeholder="placeholder"
       :readonly="readonly"
       :disabled="disabled"
+      :aria-invalid="hasError || undefined"
+      :aria-describedby="describedBy"
       :style="{ resize: resolvedResize }"
       @input="onInput"
       @change="onChange"
@@ -46,6 +49,8 @@
       :placeholder="placeholder"
       :readonly="readonly"
       :disabled="disabled"
+      :aria-invalid="hasError || undefined"
+      :aria-describedby="describedBy"
       @input="onInput"
       @change="onChange"
       @focus="onFocus"
@@ -61,9 +66,7 @@
         aria-label="清空"
         @mousedown.prevent
         @click="onClear">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-          <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-        </svg>
+        <icon-x :size="14" aria-hidden="true" />
       </button>
 
       <button
@@ -75,15 +78,8 @@
         :disabled="disabled"
         @mousedown.prevent
         @click="togglePassword">
-        <svg v-if="passwordVisible" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-          <path d="M3 12C5.2 7.8 8.4 6 12 6C15.6 6 18.8 7.8 21 12C18.8 16.2 15.6 18 12 18C8.4 18 5.2 16.2 3 12Z" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
-          <circle cx="12" cy="12" r="2.75" stroke="currentColor" stroke-width="1.75" />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-          <path d="M4 4L20 20" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-          <path d="M10.58 10.58A2.5 2.5 0 0 0 13.42 13.42" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-          <path d="M9.88 6.24A9.8 9.8 0 0 1 12 6C15.6 6 18.8 7.8 21 12A13.6 13.6 0 0 1 17.94 15.86M6.34 8.34A13.5 13.5 0 0 0 3 12C5.2 16.2 8.4 18 12 18C13.3 18 14.54 17.76 15.68 17.32" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+        <icon-eye v-if="passwordVisible" :size="16" aria-hidden="true" />
+        <icon-eye-off v-else :size="16" aria-hidden="true" />
       </button>
 
       <span v-if="showLimit" class="wordLimit">{{ displayValue.length }} / {{ resolvedMaxlength }}</span>
@@ -91,10 +87,15 @@
 
     <span v-if="isTextarea && showLimit" class="wordLimit textareaLimit">{{ displayValue.length }} / {{ resolvedMaxlength }}</span>
   </div>
+  <p v-if="errorText" :id="errorId" class="textInputError" role="alert">
+    <icon-alert-circle class="textInputErrorIcon" :size="14" aria-hidden="true" />
+    <span>{{ errorText }}</span>
+  </p>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, watch, type StyleValue } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, useId, watch, type StyleValue } from "vue";
+import { IconAlertCircle, IconEye, IconEyeOff, IconX } from "@tabler/icons-vue";
 
 defineOptions({ inheritAttrs: false });
 
@@ -118,6 +119,7 @@ const props = withDefaults(defineProps<{
   disabled?: boolean;
   autofocus?: boolean;
   placeholder?: string;
+  error?: boolean | string;
 }>(), {
   modelValue: "",
   type: "text",
@@ -130,6 +132,7 @@ const props = withDefaults(defineProps<{
   readonly: false,
   disabled: false,
   autofocus: false,
+  error: false,
 });
 
 const emit = defineEmits<{
@@ -144,6 +147,7 @@ const emit = defineEmits<{
 }>();
 
 const attrs = useAttrs();
+const errorId = useId();
 const inputRef = ref<HTMLInputElement | HTMLTextAreaElement>();
 const passwordVisible = ref(false);
 let resizeObserver: ResizeObserver | undefined;
@@ -151,8 +155,18 @@ let lastObservedWidth = 0;
 
 const rootStyle = computed(() => attrs.style as StyleValue);
 const controlAttrs = computed(() => {
-  const { class: _class, style: _style, ...rest } = attrs;
+  const { class: _class, style: _style, "aria-describedby": _ariaDescribedBy, ...rest } = attrs;
   return rest;
+});
+
+const hasError = computed(() => (
+  typeof props.error === "string" ? props.error.trim().length > 0 : Boolean(props.error)
+));
+const errorText = computed(() => (typeof props.error === "string" ? props.error.trim() : ""));
+const describedBy = computed(() => {
+  const external = typeof attrs["aria-describedby"] === "string" ? attrs["aria-describedby"].trim() : "";
+  if (!errorText.value) return external || undefined;
+  return external ? `${external} ${errorId}` : errorId;
 });
 
 const isTextarea = computed(() => props.type === "textarea");
@@ -340,12 +354,13 @@ defineExpose({ focus, blur, select, input: inputRef });
   min-width: 0;
   height: 32px;
   padding: 0 var(--uiSpace12);
-  border-radius: var(--uiRadiusFull);
+  border-radius: var(--uiRadiusControl);
   background: var(--uiFillDefault);
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
   &.sizeSmall {
     height: 28px;
+    border-radius: var(--uiRadiusSm);
 
     .inputControl {
       font-size: var(--uiFontLabel);
@@ -378,7 +393,20 @@ defineExpose({ focus, blur, select, input: inputRef });
 
   &:focus-within:not(.disabled) {
     background: var(--uiBgElevated);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  }
+
+  &.isError {
+    background: var(--uiDangerTint);
+
+    &:hover:not(.disabled):not(:focus-within) {
+      background: var(--uiDangerTintHover);
+    }
+
+    &:focus-within:not(.disabled) {
+      background: var(--uiDangerTint);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    }
   }
 
   &.disabled {
@@ -518,6 +546,33 @@ defineExpose({ focus, blur, select, input: inputRef });
     .actionIconButton {
       transition: none;
     }
+  }
+}
+
+.textInputError {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--uiSpace4);
+  margin: var(--uiSpace4) 0 0;
+  color: var(--uiDangerText);
+  font-size: var(--uiFontLabel);
+  line-height: var(--uiLineLabel);
+  overflow-wrap: anywhere;
+
+  .textInputErrorIcon {
+    flex: none;
+    margin-top: 1px;
+    color: var(--uiDangerIcon);
+  }
+}
+
+:global([data-density="dense"]) .textInput:not(.isTextarea):not(.sizeLarge) {
+  height: 28px;
+  border-radius: var(--uiRadiusSm);
+
+  .inputControl {
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
   }
 }
 </style>

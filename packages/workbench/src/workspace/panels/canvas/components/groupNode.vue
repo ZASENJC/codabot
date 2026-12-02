@@ -184,11 +184,12 @@ watch(
   height: 100%;
   border: 0;
   border-radius: var(--uiRadiusMd);
-  background: color-mix(in srgb, var(--uiFillSubtle), var(--uiBgNode));
+  background: color-mix(in oklch, var(--uiFillSubtle), var(--uiBgNode));
+  box-shadow: var(--uiSurfaceRim);
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
   &.selected {
-    background: color-mix(in srgb, var(--uiFillDefault), var(--uiBgNode));
+    background: color-mix(in oklch, var(--uiFillDefault), var(--uiBgNode));
   }
 
   &:hover,
@@ -209,13 +210,20 @@ watch(
 
   .groupLabel {
     color: var(--uiTextSecondary);
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     font-weight: 500;
     user-select: none;
     display: inline-block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    &:focus-visible {
+      outline: none;
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBrandTintStrong);
+      color: var(--uiTextPrimary);
+    }
   }
 
   .groupLabelInput {
@@ -226,10 +234,16 @@ watch(
     border-radius: var(--uiRadiusSm);
     outline: none;
     background: var(--uiFillDefault);
+    caret-color: var(--uiBrand);
     color: var(--uiTextPrimary);
     font-family: inherit;
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     font-weight: 500;
+
+    &:focus {
+      background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    }
   }
 
   .resizeHandle {
@@ -252,11 +266,11 @@ watch(
       width: 8px;
       height: 8px;
       border: 0;
-      border-radius: 2px;
+      border-radius: var(--uiRadiusFull);
       background: var(--uiBrand);
       opacity: 0;
 
-      &:focus-visible { opacity: 1; }
+      &:focus-visible { outline: none; opacity: 1; }
       &.topLeft { top: -4px; left: -4px; cursor: nwse-resize; }
       &.topRight { top: -4px; right: -4px; cursor: nesw-resize; }
       &.bottomLeft { bottom: -4px; left: -4px; cursor: nesw-resize; }

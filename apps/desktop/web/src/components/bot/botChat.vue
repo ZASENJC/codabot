@@ -476,7 +476,22 @@ function canEvict(): boolean {
   return true;
 }
 
-defineExpose({ canEvict });
+const queuedStarterPrompt = ref<string>();
+
+function queueStarterPrompt(prompt: string) {
+  const clean = prompt.trim();
+  if (clean) queuedStarterPrompt.value = clean;
+}
+
+watch(() => [active, session.value, view.value, modelId.value, queuedStarterPrompt.value] as const, async ([isActive, currentSession, conversationView, _model, prompt]) => {
+  if (!isActive || !currentSession || !conversationView || !prompt) return;
+  await nextTick();
+  if (!active || queuedStarterPrompt.value !== prompt) return;
+  queuedStarterPrompt.value = undefined;
+  await conversationView.sendPrompt(prompt);
+}, { immediate: true });
+
+defineExpose({ canEvict, queueStarterPrompt });
 </script>
 
 <style scoped lang="scss">
@@ -491,6 +506,10 @@ defineExpose({ canEvict });
   min-height: 0;
   // 顶部没有标题，只避开 macOS 的窗口拖动带。
   padding-top: var(--windowInsetTop);
+
+  @media (max-width: 960px) {
+    padding-left: max(var(--uiSpace16), var(--modeSwitchRailOffset, 0px));
+  }
 
   .chatBody {
     display: flex;
@@ -519,7 +538,7 @@ defineExpose({ canEvict });
       box-sizing: border-box;
       max-width: 85%;
       padding: 10px 14px;
-      border-radius: var(--uiRadiusLg);
+      border-radius: var(--uiRadiusMd);
       background: var(--uiChatBubbleAssistant, var(--uiFillSubtle));
       box-shadow: var(--uiGlassRim, none);
     }
@@ -561,7 +580,7 @@ defineExpose({ canEvict });
       width: 8px;
       height: 8px;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiSuccessIcon, #22c55e);
+      background: var(--uiSuccessIcon);
     }
   }
 }

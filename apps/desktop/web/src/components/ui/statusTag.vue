@@ -48,21 +48,46 @@ withDefaults(defineProps<{
   &.primary {
     background: var(--uiBrandTint);
     color: var(--uiBrandText);
+
+    :deep(svg) {
+      color: var(--uiBrand);
+    }
   }
 
   &.success {
     background: var(--uiSuccessTint);
     color: var(--uiSuccessText);
+
+    :deep(svg) {
+      color: var(--uiSuccessIcon);
+    }
   }
 
   &.warning {
     background: var(--uiWarningTint);
     color: var(--uiWarningText);
+
+    :deep(svg) {
+      color: var(--uiWarningIcon);
+    }
   }
 
   &.danger {
     background: var(--uiDangerTint);
     color: var(--uiDangerText);
+
+    :deep(svg) {
+      color: var(--uiDangerIcon);
+    }
+  }
+
+  &.info {
+    background: var(--uiInfoTint);
+    color: var(--uiInfoText);
+
+    :deep(svg) {
+      color: var(--uiInfoIcon);
+    }
   }
 }
 </style>

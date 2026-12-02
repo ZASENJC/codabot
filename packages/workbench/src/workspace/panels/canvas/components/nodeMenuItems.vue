@@ -1,16 +1,19 @@
 <template>
   <li class="nodeMenuItems" role="none">
-    <div ref="menuList" class="menuEntries" role="menu" @keydown.stop="handleKeydown" @click.stop>
+    <div ref="menuList" class="menuEntries" role="menu" @keydown.stop="handleKeydown" @click.stop @mouseleave="onMenuLeave">
       <template v-for="item in items" :key="item.id">
         <button
           v-if="item.type"
           type="button"
           class="menuButton"
+          :class="{ active: activeKey === item.id }"
           role="menuitem"
           :title="item.label"
-          @mouseenter="focusItem($event, item)"
+          @focus="activeKey = item.id"
+          @mouseenter="focusItem($event, item.id, item)"
+          @pointermove="onItemPointerMove($event, item.id, item)"
           @click="emit('select', item.type)">
-          <component :is="nodeByType.get(item.type)?.icon ?? IconBox" class="menuIcon" :size="14" />
+          <component :is="nodeByType.get(item.type)?.icon ?? IconBox" class="menuIcon" :size="15" />
           <span class="menuLabel">{{ item.label }}</span>
         </button>
         <el-popover
@@ -35,14 +38,16 @@
             <button
               type="button"
               class="menuButton"
-              :class="{ expanded: openGroupId === item.id }"
+              :class="{ expanded: openGroupId === item.id, active: activeKey === item.id }"
               role="menuitem"
               aria-haspopup="menu"
               :aria-expanded="openGroupId === item.id"
               :title="item.label"
-              @mouseenter="focusItem($event, item)"
+              @focus="activeKey = item.id"
+              @mouseenter="focusItem($event, item.id, item)"
+              @pointermove="onItemPointerMove($event, item.id, item)"
               @click="openGroup(item.id)">
-              <component :is="openGroupId === item.id ? IconFolderOpen : IconFolder" class="menuIcon" :size="14" aria-hidden="true" />
+              <component :is="openGroupId === item.id ? IconFolderOpen : IconFolder" class="menuIcon" :size="15" aria-hidden="true" />
               <span class="menuLabel">{{ item.label }}</span>
               <icon-chevron-right class="nextIcon" :size="14" />
             </button>
@@ -59,8 +64,17 @@
       </template>
       <template v-if="uploadDisabled !== undefined">
         <el-divider />
-        <button type="button" class="menuButton" role="menuitem" :disabled="uploadDisabled" @mouseenter="focusItem($event)" @click="emit('upload')">
-          <icon-upload class="menuIcon" :size="14" />
+        <button
+          type="button"
+          class="menuButton"
+          :class="{ active: activeKey === uploadItemKey }"
+          role="menuitem"
+          :disabled="uploadDisabled"
+          @focus="activeKey = uploadItemKey"
+          @mouseenter="focusItem($event, uploadItemKey)"
+          @pointermove="onItemPointerMove($event, uploadItemKey)"
+          @click="emit('upload')">
+          <icon-upload class="menuIcon" :size="15" />
           <span class="menuLabel">上传</span>
         </button>
       </template>
@@ -80,12 +94,15 @@ const props = withDefaults(defineProps<{
   uploadDisabled?: boolean;
 }>(), { uploadDisabled: undefined });
 const emit = defineEmits<{ select: [type: string]; upload: []; close: [] }>();
+const uploadItemKey = "__upload__";
 const menuList = ref<HTMLElement>();
 const menuHost = shallowRef<HTMLElement>();
 const openGroupId = ref<string>();
+const activeKey = ref<string>();
 const childMenus = new Map<string, { focusFirst: (keyboard?: boolean) => void; hasKeyboardFocus: () => boolean; closeSubmenu: () => void }>();
 let keyboardNavigation = false;
 let groupTimer: ReturnType<typeof setTimeout> | undefined;
+let lastPointer: { x: number; y: number } | undefined;
 const nodeByType = computed(() => new Map(props.nodes.map(node => [node.type, node])));
 
 onMounted(() => {
@@ -105,6 +122,7 @@ function clearGroupTimer() {
 function closeSubmenu() {
   clearGroupTimer();
   openGroupId.value = undefined;
+  if (!menuList.value?.contains(document.activeElement)) activeKey.value = undefined;
   childMenus.forEach(child => child.closeSubmenu());
 }
 
@@ -128,8 +146,13 @@ function setChildMenu(id: string, instance: Element | ComponentPublicInstance | 
 }
 
 function updateVisible(id: string, visible: boolean) {
-  if (visible) openGroupId.value = id;
-  else if (openGroupId.value === id && !childMenus.get(id)?.hasKeyboardFocus()) openGroupId.value = undefined;
+  if (visible) {
+    openGroupId.value = id;
+    activeKey.value = id;
+  } else if (openGroupId.value === id && !childMenus.get(id)?.hasKeyboardFocus()) {
+    openGroupId.value = undefined;
+    if (activeKey.value === id && !menuList.value?.contains(document.activeElement)) activeKey.value = undefined;
+  }
 }
 
 function hasKeyboardFocus(): boolean {
@@ -137,9 +160,10 @@ function hasKeyboardFocus(): boolean {
   return [...childMenus.values()].some(child => child.hasKeyboardFocus());
 }
 
-async function focusItem(event: MouseEvent, item?: NodeMenuItem) {
+async function focusItem(event: MouseEvent, key: string, item?: NodeMenuItem) {
   const button = event.currentTarget as HTMLButtonElement;
   keyboardNavigation = false;
+  activeKey.value = key;
   clearGroupTimer();
   const nextGroupId = item && !item.type ? item.id : undefined;
   if (!openGroupId.value || openGroupId.value === nextGroupId) {
@@ -154,8 +178,19 @@ async function focusItem(event: MouseEvent, item?: NodeMenuItem) {
   focusButton(button);
 }
 
+function onItemPointerMove(event: PointerEvent, key: string, item?: NodeMenuItem) {
+  if (lastPointer && lastPointer.x === event.clientX && lastPointer.y === event.clientY) return;
+  lastPointer = { x: event.clientX, y: event.clientY };
+  if (activeKey.value !== key) void focusItem(event, key, item);
+}
+
+function onMenuLeave() {
+  if (!openGroupId.value && !menuList.value?.contains(document.activeElement)) activeKey.value = undefined;
+}
+
 async function openGroup(id: string, keyboard = false) {
   clearGroupTimer();
+  activeKey.value = id;
   openGroupId.value = id;
   await nextTick();
   childMenus.get(id)?.focusFirst(keyboard);
@@ -207,46 +242,61 @@ defineExpose({ focusFirst, hasKeyboardFocus, closeSubmenu });
   min-width: 180px;
 
   .menuEntries {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
     max-height: min(480px, calc(100dvh - 100px));
     overflow-y: auto;
     overscroll-behavior: contain;
 
+    :deep(.el-divider--horizontal) {
+      width: auto;
+      margin: var(--uiSpace4) var(--uiMenuItemPaddingX);
+      border-top-color: var(--uiBorderSubtle);
+    }
+
     .menuButton {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--uiSpace8);
       width: 100%;
       min-width: 180px;
       max-width: 300px;
+      min-height: 34px;
       margin: 0;
       border: 0;
       border-radius: var(--uiRadiusMd);
-      padding: 5px var(--uiMenuItemPaddingX);
+      padding: 6px var(--uiMenuItemPaddingX);
       background: transparent;
-      color: var(--el-text-color-regular);
+      box-shadow: none;
+      color: var(--uiTextPrimary);
       font: inherit;
-      font-size: var(--el-font-size-base);
-      line-height: 22px;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
       text-align: left;
       cursor: pointer;
 
-      &:hover,
-      &:focus-visible,
-      &.expanded {
+      &:focus-visible {
         outline: none;
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
+      }
+
+      // D53 单激活互斥：唯一 activeKey 驱动中性底板高亮，不并存 hover 与 expanded 双高亮。
+      &.active:not(:disabled) {
+        outline: none;
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
       }
 
       &:disabled {
         background: transparent;
-        color: var(--el-text-color-disabled);
+        color: var(--uiTextDisabled);
         cursor: not-allowed;
       }
 
       .menuIcon,
       .nextIcon {
         flex-shrink: 0;
+        color: var(--uiTextSecondary);
       }
 
       .menuLabel {
@@ -265,12 +315,12 @@ defineExpose({ focusFirst, hasKeyboardFocus, closeSubmenu });
   padding: 0;
   list-style: none;
   overflow: hidden;
-  border-radius: max(0px, calc(var(--el-popover-border-radius) - 1px));
+  border-radius: var(--uiRadiusMd);
 }
 
 :global(.nodeChildMenu.el-fade-in-linear-enter-active),
 :global(.nodeChildMenu.el-fade-in-linear-leave-active) {
-  transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: opacity var(--uiDurationFast) var(--uiEaseOutExpo);
 }
 
 :global(.nodeChildMenu.el-fade-in-linear-leave-active) {

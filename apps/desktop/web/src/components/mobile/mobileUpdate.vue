@@ -26,8 +26,8 @@
     </div>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch @click="mobileUpdateVisible = false">{{ available ? "稍后" : "关闭" }}</actionButton>
-      <actionButton v-if="available && update?.url" variant="primary" size="medium" compactTouch :href="update.url" target="_blank" rel="noopener noreferrer" @click="mobileUpdateVisible = false">下载新版</actionButton>
-      <actionButton v-else-if="mobileUpdateError" variant="primary" size="medium" compactTouch :loading="mobileUpdateChecking" @click="retry">重新检查</actionButton>
+      <actionButton v-if="available && update?.url" variant="brand" size="medium" compactTouch :href="update.url" target="_blank" rel="noopener noreferrer" @click="mobileUpdateVisible = false">下载新版</actionButton>
+      <actionButton v-else-if="mobileUpdateError" variant="ink" size="medium" compactTouch :loading="mobileUpdateChecking" @click="retry">重新检查</actionButton>
     </template>
   </modalDialog>
 </template>
@@ -93,7 +93,7 @@ function retry() {
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
 
-    &:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--uiBrandTintStrong); }
+    &:focus-visible { outline: none; background: var(--uiFillDefault); }
     .emptyNotes { margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontBody); text-align: center; }
   }
 }

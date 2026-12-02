@@ -49,7 +49,7 @@
             </selectOption>
           </selectGroup>
         </selectBox>
-        <actionButton variant="secondary" size="medium" compactTouch :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
+        <actionButton :variant="!ready && !downloaded ? 'brand' : 'secondary'" size="medium" compactTouch :loading="submitting || busy" :disabled="!canDownload" @click="submitDownload('download')">
           <icon-download v-if="!(submitting || busy)" :size="16" aria-hidden="true" />
           <span>{{ busy ? phaseLabels[download.phase] : download.phase === 'error' ? '重试安装' : downloaded || download.phase === 'completed' ? '重新安装' : '下载并安装' }}</span>
         </actionButton>
@@ -340,12 +340,18 @@ onBeforeUnmount(stopReading);
     display: inline-flex;
     align-items: center;
     gap: var(--uiSpace2);
+    padding-inline: var(--uiSpace2);
+    border-radius: var(--uiRadiusSm);
     color: var(--uiBrandText);
     text-decoration: none;
 
-    &:hover,
+    &:hover {
+      text-decoration: underline;
+    }
+
     &:focus-visible {
       outline: 0;
+      background: var(--uiBrandTintStrong);
       text-decoration: underline;
     }
   }

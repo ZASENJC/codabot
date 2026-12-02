@@ -79,10 +79,11 @@ const columns = computed(() => {
     justify-content: center;
     box-sizing: border-box;
     height: 100%;
-    padding: calc(var(--windowInsetTop) + var(--uiSpace64)) var(--sideSpace) calc(var(--uiSpace64) + var(--uiSpace32) + env(safe-area-inset-bottom));
+    padding: calc(var(--windowInsetTop) + var(--uiSpace64)) var(--sideSpace) calc(var(--uiSpace64) + var(--uiSpace32) + env(safe-area-inset-bottom)) max(var(--sideSpace), var(--modeSwitchRailOffset, 0px));
     overflow: hidden auto;
     overscroll-behavior: contain;
     scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 calc(var(--windowInsetTop) + var(--fadeSize)), #000 calc(100% - var(--fadeSize) - var(--uiSpace32)), transparent calc(100% - var(--uiSpace8)));
     mask-image: linear-gradient(to bottom, transparent, #000 calc(var(--windowInsetTop) + var(--fadeSize)), #000 calc(100% - var(--fadeSize) - var(--uiSpace32)), transparent calc(100% - var(--uiSpace8)));
 
     &::-webkit-scrollbar { display: none; }
@@ -107,10 +108,10 @@ const columns = computed(() => {
     list-style: none;
   }
 
-  // 主体错峰淡入，最多错峰 12 项；排列切换是整体出现，不用弹簧。
+  // 主体错峰淡入，最多错峰 10 项（规范 §9.3）；排列切换是整体出现，不用弹簧。
   .gridItem {
     animation: gridItemIn var(--uiDurationSlow) var(--uiEaseOutExpo) backwards;
-    animation-delay: calc(min(var(--index), 12) * 40ms);
+    animation-delay: calc(min(var(--index), 10) * 40ms);
   }
 
   // 与两侧悬浮按钮在同一行。

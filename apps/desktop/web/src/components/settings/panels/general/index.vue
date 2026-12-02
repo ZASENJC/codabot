@@ -69,11 +69,11 @@ import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import canvasShortcuts from "./canvasShortcuts.vue";
 import nodeMenuSettings from "./nodeMenuSettings.vue";
 
-const defaultEdgeColor = "#ff3d24";
+const defaultEdgeColor = "#C03E35";
 
 function normalizeHexColor(value: string | undefined): string {
   const trimmed = value?.trim() ?? "";
-  return /^#[\da-f]{6}$/i.test(trimmed) ? trimmed.toLowerCase() : defaultEdgeColor;
+  return /^#[\da-f]{6}$/i.test(trimmed) ? trimmed.toLowerCase() : defaultEdgeColor.toLowerCase();
 }
 
 const edgeColor = computed(() => normalizeHexColor(generalSettings.value.canvasEdgeColor));
@@ -118,7 +118,7 @@ function onEdgeColorChange(event: Event) {
 
     &:has(:focus-visible) {
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     .colorPickerDot {

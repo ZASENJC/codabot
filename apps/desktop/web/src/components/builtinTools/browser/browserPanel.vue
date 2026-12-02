@@ -491,22 +491,30 @@ onBeforeUnmount(() => {
   .browserHeader {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: var(--uiSpace6);
     min-width: 0;
-    > svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
+    > svg { flex-shrink: 0; color: var(--uiTextSecondary); }
     .browserTitle {
       flex: 1;
       min-width: 0;
       overflow: hidden;
-      color: var(--el-text-color-regular);
-      font-size: 12px;
+      color: var(--uiTextPrimary);
+      font-size: var(--uiFontLabel);
       font-weight: 500;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .el-button { flex-shrink: 0; height: 24px; margin: 0; padding: 4px 6px; color: var(--el-text-color-secondary); font-size: 11px; }
+    .el-button {
+      flex-shrink: 0;
+      height: 24px;
+      margin: 0;
+      padding: var(--uiSpace4) var(--uiSpace6);
+      border-radius: var(--uiRadiusFull);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+    }
   }
-  .el-button > span { display: inline-flex; align-items: center; gap: 4px; }
+  .el-button > span { display: inline-flex; align-items: center; gap: var(--uiSpace4); }
 }
 .browserPanel {
   position: relative;
@@ -517,42 +525,40 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 10px;
-  background: var(--el-bg-color-overlay);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--el-text-color-primary) 4%, transparent);
-  .browserHeader { flex-shrink: 0; height: 30px; padding: 0 6px 0 8px; }
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+  .browserHeader { flex-shrink: 0; height: 30px; padding: 0 var(--uiSpace6) 0 var(--uiSpace8); }
   .browserFooter {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 8px;
-    min-height: 22px;
-    padding: 3px 8px;
-    border-top: 1px solid var(--el-border-color-extra-light);
-    color: var(--el-text-color-secondary);
-    font-size: 10px;
-    line-height: 16px;
+    gap: var(--uiSpace8);
+    min-height: 24px;
+    padding: var(--uiSpace4) var(--uiSpace8);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontCaption);
+    line-height: var(--uiLineCaption);
     .browserOperation { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .browserStatus {
       display: inline-flex;
       flex-shrink: 0;
       align-items: center;
-      gap: 5px;
-      .statusDot { width: 5px; height: 5px; border-radius: 50%; background: var(--el-text-color-placeholder); }
-      &.liveStatus .statusDot { background: var(--el-color-success); }
+      gap: var(--uiSpace4);
+      .statusDot { width: 5px; height: 5px; border-radius: var(--uiRadiusFull); background: var(--uiTextDisabled); }
+      &.liveStatus .statusDot { background: var(--uiSuccessIcon); }
     }
   }
   .browserToolError {
     flex-shrink: 0;
     max-height: 120px;
     margin: 0;
-    padding: 9px 11px;
+    padding: var(--uiSpace8) var(--uiSpace12);
     overflow: auto;
-    border-top: 1px solid var(--el-border-color-extra-light);
-    color: var(--el-color-danger);
-    background: var(--el-color-danger-light-9);
-    font-size: 12px;
+    color: var(--uiDangerText);
+    background: var(--uiDangerTint);
+    font-size: var(--uiFontLabel);
     line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -571,8 +577,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
   user-select: none;
   touch-action: none;
-  background: var(--el-fill-color-light);
-  &.expandedScreen { aspect-ratio: auto; height: min(72vh, calc(100dvh - 130px)); max-height: none; border-radius: 6px; }
+  background: var(--uiFillSubtle);
+  &.expandedScreen { aspect-ratio: auto; height: min(72vh, calc(100dvh - 130px)); max-height: none; border-radius: var(--uiRadiusSm); }
   .browserFrame { display: block; width: 100%; height: 100%; object-fit: contain; }
   .browserKeyboardInput { position: absolute; bottom: 8px; left: 8px; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
   .browserNotice {
@@ -582,29 +588,38 @@ onBeforeUnmount(() => {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 10px;
-    padding: 16px;
-    color: var(--el-text-color-regular);
-    background: color-mix(in srgb, var(--el-bg-color-overlay) 92%, transparent);
-    font-size: 12px;
+    gap: var(--uiSpace10);
+    padding: var(--uiSpace16);
+    color: var(--uiTextPrimary);
+    background: color-mix(in oklch, var(--uiBgSurface) 92%, transparent);
+    font-size: var(--uiFontLabel);
     text-align: center;
     overflow-wrap: anywhere;
   }
 }
 .browserPanelDialog.el-dialog {
-  padding: 12px;
-  border-radius: 10px;
-  .el-dialog__header { margin: 0; padding: 0 0 10px; }
+  padding: var(--uiSpace12);
+  border-radius: var(--uiRadiusLg);
+  background: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+  .el-dialog__header { margin: 0; padding: 0 0 var(--uiSpace10); }
   .el-dialog__body { padding: 0; }
   .browserNavigation {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin-top: 10px;
-    .el-button { flex-shrink: 0; height: 28px; margin: 0; padding: 4px 7px; font-size: 12px; }
+    gap: var(--uiSpace6);
+    margin-top: var(--uiSpace10);
+    .el-button {
+      flex-shrink: 0;
+      height: 28px;
+      margin: 0;
+      padding: var(--uiSpace4) var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      font-size: var(--uiFontLabel);
+    }
     .browserAddressInput { flex: 1; min-width: 0; }
   }
-  .browserNavigationError { margin: 0 0 8px; color: var(--el-color-danger); font-size: 12px; overflow-wrap: anywhere; }
+  .browserNavigationError { margin: 0 0 var(--uiSpace8); color: var(--uiDangerText); font-size: var(--uiFontLabel); overflow-wrap: anywhere; }
   @media (max-width: 600px) {
     .browserNavigation { flex-wrap: wrap; .browserAddressInput { flex-basis: 100%; } }
   }

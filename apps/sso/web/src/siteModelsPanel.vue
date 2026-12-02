@@ -75,7 +75,7 @@
         </div>
         <button
           type="button"
-          class="primaryButton"
+          class="inkButton"
           :disabled="loading || saving"
           @click="openCreateModal($event)"
         >
@@ -411,7 +411,7 @@
             />
 
             <div class="dialogActions">
-              <button type="submit" class="primaryButton" :disabled="saving" :aria-busy="saving">
+              <button type="submit" class="inkButton" :disabled="saving" :aria-busy="saving">
                 {{ modalMode === "edit" ? "保存修改" : "保存声明" }}
               </button>
               <button
@@ -1095,8 +1095,9 @@ async function toggleDeclaredModel(item: SsoAdminSiteModelItem, nextEnabled: boo
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--uiSpace16);
   margin: 0;
-  padding-top: var(--uiSpace12);
-  border-top: 1px solid var(--uiBorderSubtle);
+  padding: var(--uiSpace12) var(--uiSpace16);
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiFillSubtle);
 }
 
 .statItem {
@@ -1136,8 +1137,6 @@ async function toggleDeclaredModel(item: SsoAdminSiteModelItem, nextEnabled: boo
   display: grid;
   grid-template-columns: minmax(220px, 1fr) minmax(180px, 240px);
   gap: var(--uiSpace12);
-  padding-top: var(--uiSpace12);
-  border-top: 1px solid var(--uiBorderSubtle);
 }
 
 @media (max-width: 640px) {

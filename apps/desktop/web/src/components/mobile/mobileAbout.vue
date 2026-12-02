@@ -27,6 +27,9 @@
       <p class="aboutContact">
         <a :href="siteLink" target="_blank" rel="noopener noreferrer"><span class="srText">官网 {{ texts.site }}</span><span aria-hidden="true">{{ shown.site }}</span></a>
       </p>
+      <p class="aboutFonts">
+        界面中文使用小米官方 MiSans 字体（遵循 MiSans 字体知识产权许可协议，严禁二次修改字形）；西文与数字使用 Google Sans / Google Sans Flex（SIL Open Font License 1.1）。
+      </p>
     </footer>
   </section>
 </template>
@@ -226,9 +229,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
-// 关于页用系统衬线字体，显得文艺安静；设备没有中文衬线字体时中文退回系统黑体（规范 D10：不打包 Web 字体）。
-$serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "Noto Serif", Georgia, serif;
-
 .mobileAbout {
   display: flex;
   flex-direction: column;
@@ -237,7 +237,7 @@ $serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC"
   min-height: 100%;
   padding: var(--uiSpace24) var(--uiSpace24) max(var(--uiSpace24), env(safe-area-inset-bottom));
   overflow: hidden;
-  font-family: $serif;
+  font-family: var(--uiFontSerif);
   text-align: center;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
@@ -320,6 +320,18 @@ $serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC"
     }
 
     p { margin: 0; white-space: nowrap; }
+
+    .aboutFonts {
+      max-width: 300px;
+      margin-top: var(--uiSpace8);
+      color: var(--uiTextTertiary);
+      font-family: var(--uiFontSans);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+      letter-spacing: 0.01em;
+      white-space: normal;
+      text-wrap: pretty;
+    }
   }
 
   .aboutVersion { font-variant-numeric: tabular-nums; }

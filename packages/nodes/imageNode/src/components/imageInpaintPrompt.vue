@@ -3,7 +3,7 @@
     <el-card v-show="!!target" class="inpaintPrompt" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
       <promptInput v-model="promptModel" v-model:text="prompt" :references="[]" expandable />
       <div class="promptFooter">
-        <el-button type="primary" :icon="IconCheck" :loading="creating" :disabled="disabled || !prompt.trim()" @click="confirmInpaint">确认</el-button>
+        <el-button class="inkPrimaryButton" :icon="IconCheck" :loading="creating" :disabled="disabled || !prompt.trim()" @click="confirmInpaint">确认</el-button>
       </div>
     </el-card>
   </teleport>
@@ -52,13 +52,24 @@ async function confirmInpaint() {
 <style scoped lang="scss">
 .inpaintPrompt {
   box-sizing: border-box;
-  border: 1px solid var(--el-card-border-color, var(--el-border-color-light));
-  background-color: var(--el-card-bg-color, var(--el-bg-color-overlay));
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background-color: var(--uiBgElevated);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
   .promptFooter {
     display: flex;
     justify-content: flex-end;
-    margin-top: 8px;
+    margin-top: var(--uiSpace8);
+  }
+
+  .inkPrimaryButton.el-button {
+    background: var(--uiInkFill) !important;
+    color: var(--uiTextOnInk) !important;
+    box-shadow: none !important;
+    &:hover:not(:disabled):not(.is-disabled) { background: var(--uiInkFillHover) !important; color: var(--uiTextOnInk) !important; }
+    &:active:not(:disabled):not(.is-disabled),
+    &:focus-visible:not(:disabled):not(.is-disabled) { background: var(--uiInkFillPressed) !important; color: var(--uiTextOnInk) !important; }
   }
 }
 </style>

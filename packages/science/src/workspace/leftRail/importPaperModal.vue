@@ -76,7 +76,7 @@
             aria-label="公开信源关键词"
             @keydown.enter.prevent="searchPublic" />
           <actionButton
-            variant="primary"
+            variant="ink"
             size="medium"
             compactTouch
             :loading="searchingPublic"
@@ -269,7 +269,7 @@
     <template #footer>
       <actionButton
         v-if="activeTab === 'zotero'"
-        variant="primary"
+        variant="ink"
         size="medium"
         compactTouch
         :loading="syncingZotero"
@@ -279,7 +279,7 @@
       </actionButton>
       <actionButton
         v-else-if="activeTab === 'localPdf'"
-        variant="primary"
+        variant="ink"
         size="medium"
         compactTouch
         :loading="importingPdf"
@@ -605,20 +605,20 @@ async function importLocalPdfFile() {
   .tabBar {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--uiSpace4);
-    padding: var(--uiSpace4);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
+    gap: var(--uiSpace2);
+    padding: var(--uiSpace2);
+    border-radius: var(--uiRadiusFull);
+    background: var(--uiFillDefault);
 
     .tabButton {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: var(--uiSpace6);
-      height: 32px;
+      height: 30px;
       padding: 0 var(--uiSpace8);
       border: 0;
-      border-radius: var(--uiRadiusSm);
+      border-radius: var(--uiRadiusFull);
       background: transparent;
       color: var(--uiTextSecondary);
       font-size: var(--uiFontBodySm);
@@ -631,7 +631,7 @@ async function importLocalPdfFile() {
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
       &[aria-selected="true"] {
         background: var(--uiBgElevated);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
         color: var(--uiTextPrimary);
       }
     }
@@ -797,7 +797,7 @@ async function importLocalPdfFile() {
   .resultList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
     max-height: 300px;
     overflow-y: auto;
     margin: 0;
@@ -810,8 +810,8 @@ async function importLocalPdfFile() {
       gap: var(--uiSpace4);
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
-      background: var(--uiBgSurface);
-      box-shadow: var(--uiShadowNode);
+      background: var(--uiBgNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
       &.selectable { cursor: pointer; }
       &.selectable:hover { background: var(--uiFillSubtle); }
@@ -874,7 +874,7 @@ async function importLocalPdfFile() {
         font-size: var(--uiFontLabel);
       }
 
-      .monoTag { font-family: var(--uiFontMono); color: var(--uiTextTertiary); }
+      .monoTag { font-family: var(--uiFontMono); font-variant-numeric: tabular-nums slashed-zero; color: var(--uiTextTertiary); }
       .tabularNums { font-variant-numeric: tabular-nums; }
 
       .resultAbstract {

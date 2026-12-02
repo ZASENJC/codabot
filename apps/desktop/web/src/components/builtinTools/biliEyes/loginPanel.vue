@@ -2,7 +2,7 @@
   <section class="biliLoginPanel" :aria-busy="busy || closing">
     <p role="status" aria-live="polite">{{ statusText }}</p>
     <div class="actions">
-      <el-button :disabled="disabled || busy || closing" type="primary" @click="perform('startQr')">{{ status?.qrUrl ? "刷新二维码" : "扫码登录" }}</el-button>
+      <el-button class="inkPrimaryButton" :disabled="disabled || busy || closing" @click="perform('startQr')">{{ status?.qrUrl ? "刷新二维码" : "扫码登录" }}</el-button>
       <el-button :disabled="disabled || busy || closing" @click="perform(status?.loginId ? 'pollQr' : 'status')">检查状态</el-button>
       <el-button v-if="status?.loginId" :disabled="disabled || busy || closing" @click="perform('cancelQr')">取消扫码</el-button>
       <el-button v-if="canLogout" :disabled="disabled || busy || closing" @click="perform('logout')">退出本机登录</el-button>
@@ -11,7 +11,7 @@
       <qrCode :value="status.qrUrl" :size="220" />
       <p>使用哔哩哔哩 App 扫码，并在手机上确认。</p>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error" class="errorText" role="alert">{{ error }}</p>
     <el-form labelPosition="top" :disabled="disabled || busy || closing">
       <el-form-item label="手动 Cookie（可选；已扫码时优先使用扫码账号）">
         <el-input :modelValue="draft.cookie" type="password" autocomplete="off" @update:modelValue="setField('cookie', $event)" />
@@ -128,8 +128,26 @@ onBeforeUnmount(() => { void prepareClose().catch(() => {}); });
   display: grid;
   gap: var(--uiSpace12);
   .actions { display: flex; flex-wrap: wrap; gap: var(--uiSpace8); }
+  .actions :deep(.el-button) { border-radius: var(--uiRadiusFull); }
   .actions :deep(.el-button + .el-button) { margin-left: 0; }
+  .actions :deep(.inkPrimaryButton.el-button) {
+    border: 0 !important;
+    background: var(--uiInkFill) !important;
+    color: var(--uiTextOnInk) !important;
+    box-shadow: none !important;
+    &:hover:not(.is-disabled) {
+      background: var(--uiInkFillHover) !important;
+      color: var(--uiTextOnInk) !important;
+    }
+    &:active:not(.is-disabled),
+    &:focus-visible:not(.is-disabled) {
+      outline: none;
+      background: var(--uiInkFillPressed) !important;
+      color: var(--uiTextOnInk) !important;
+    }
+  }
   .qrArea { display: grid; justify-items: center; gap: var(--uiSpace8); }
+  .errorText { color: var(--uiDangerText); }
   .hint { color: var(--uiTextSecondary); }
   p { margin: 0; }
 }

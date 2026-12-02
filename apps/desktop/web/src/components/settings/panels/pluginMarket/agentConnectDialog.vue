@@ -12,7 +12,7 @@
     </form>
     <template #footer>
       <actionButton variant="secondary" size="medium" compactTouch :disabled="saving" @click="visible = false">取消</actionButton>
-      <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="!name.trim() || !cardUrl.trim()" @click="connect">连接</actionButton>
+      <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="!name.trim() || !cardUrl.trim()" @click="connect">连接</actionButton>
     </template>
   </modalDialog>
 </template>

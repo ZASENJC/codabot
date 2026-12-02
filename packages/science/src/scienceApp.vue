@@ -171,6 +171,6 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   min-height: var(--appHeight);
-  background: var(--uiBgCanvas);
+  background: var(--uiBgApp);
 }
 </style>

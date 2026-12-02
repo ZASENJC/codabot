@@ -8,6 +8,7 @@
           type="button"
           class="inspectorTabBtn"
           role="tab"
+          :title="tab.title"
           :aria-selected="activeTab === tab.id"
           @click="emit('update:activeTab', tab.id)">
           <component :is="tab.icon" :size="14" aria-hidden="true" />
@@ -72,11 +73,11 @@ import paperInspector from "./paperInspector.vue";
 
 export type InspectorTab = "paper" | "markdown" | "figure" | "ocrWorkflow";
 
-const tabs: readonly { id: InspectorTab; label: string; icon: typeof IconBook }[] = [
-  { id: "paper", label: "文献对照", icon: IconBook },
-  { id: "markdown", label: "知识与文稿", icon: IconNotes },
-  { id: "figure", label: "图表留痕", icon: IconChartLine },
-  { id: "ocrWorkflow", label: "OCR 审校", icon: IconScan },
+const tabs: readonly { id: InspectorTab; label: string; title: string; icon: typeof IconBook }[] = [
+  { id: "paper", label: "文献", title: "文献对照阅读", icon: IconBook },
+  { id: "markdown", label: "文稿", title: "知识卡片与文稿", icon: IconNotes },
+  { id: "figure", label: "图表", title: "科研图表留痕", icon: IconChartLine },
+  { id: "ocrWorkflow", label: "审校", title: "OCR 与三审三校工作流", icon: IconScan },
 ];
 
 defineProps<{
@@ -114,50 +115,89 @@ defineExpose({
 .rightInspector {
   display: flex;
   flex-direction: column;
-  width: clamp(380px, 38vw, 620px);
+  width: 100%;
+  min-width: 0;
   height: 100%;
   min-height: 0;
-  background: var(--uiBgSurface);
+  background: transparent;
   color: var(--uiTextPrimary);
 
   .inspectorTabs {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace6);
     flex-shrink: 0;
-    height: 48px;
-    padding: 0 var(--uiSpace12);
-    border-bottom: 1px solid var(--uiBorderSubtle);
+    height: 44px;
+    padding: var(--uiSpace4) var(--uiSpace12) 0;
 
     .tabButtons {
       display: inline-flex;
-      gap: var(--uiSpace4);
-      padding: var(--uiSpace2);
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiFillSubtle);
+      align-items: center;
+      gap: var(--uiSpace2);
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+
+      &::-webkit-scrollbar {
+        display: none;
+      }
 
       .inspectorTabBtn {
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: var(--uiSpace4);
-        height: 28px;
-        padding: 0 var(--uiSpace12);
+        flex-shrink: 0;
+        height: 34px;
+        padding: 0 var(--uiSpace10);
         border: 0;
-        border-radius: var(--uiRadiusFull);
+        border-radius: var(--uiRadiusSm);
         background: transparent;
         color: var(--uiTextSecondary);
-        font-size: var(--uiFontLabel);
-        line-height: var(--uiLineLabel);
+        font-size: var(--uiFontBodySm);
+        line-height: var(--uiLineBodySm);
         font-weight: 500;
+        white-space: nowrap;
         cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &:hover { color: var(--uiTextPrimary); }
-        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
-        &[aria-selected="true"] {
-          background: var(--uiBgElevated);
-          box-shadow: var(--uiShadowFloat);
+        &::after {
+          position: absolute;
+          left: 50%;
+          bottom: 2px;
+          width: 20px;
+          height: 2px;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiBrand);
+          transform: translateX(-50%) scaleX(0);
+          opacity: 0;
+          transition:
+            transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+            opacity var(--uiDurationFast) var(--uiEaseStandard);
+          content: "";
+        }
+
+        &:hover {
+          background: var(--uiFillSubtle);
           color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: none;
+          background: var(--uiBrandTintStrong);
+          color: var(--uiTextPrimary);
+        }
+
+        &[aria-selected="true"] {
+          color: var(--uiTextPrimary);
+
+          &::after {
+            transform: translateX(-50%) scaleX(1);
+            opacity: 1;
+          }
         }
       }
     }
@@ -175,7 +215,7 @@ defineExpose({
       cursor: pointer;
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
+      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     }
   }
 
@@ -183,6 +223,12 @@ defineExpose({
     flex: 1;
     min-height: 0;
     overflow: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rightInspector .inspectorTabs .tabButtons .inspectorTabBtn::after {
+    transition: none;
   }
 }
 </style>

@@ -1026,6 +1026,16 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
 :global(.canvasActionMenu .deleteAction) { color: var(--el-color-danger); }
 
 .moveDestinations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace2);
+
+  :deep(.el-scrollbar__view) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+  }
+
   .el-button {
     display: flex;
     justify-content: flex-start;
@@ -1045,8 +1055,8 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
 
 .menuExtension {
   position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
+  top: calc(100% + var(--uiSpace8));
+  left: max(0px, calc(var(--modeSwitchRailOffset, 0px) - var(--uiSpace16)));
 }
 
 .canvasMenuGroup {
@@ -1065,7 +1075,7 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
     background: var(--uiMaterialGlass);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
     backdrop-filter: blur(16px) saturate(140%);
-    box-shadow: var(--uiShadowFloat);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
 
     .menuContent {
       display: flex;
@@ -1164,7 +1174,7 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
           border: 0;
           border-radius: var(--uiRadiusFull);
           background: var(--uiBrandFill);
-          color: #ffffff;
+          color: var(--uiTextOnBrand);
           font-size: 10px;
           font-weight: 600;
           line-height: 16px;
@@ -1238,8 +1248,8 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
       flex-direction: column;
       gap: 4px;
       padding: 8px 10px;
-      border-radius: var(--el-border-radius-base);
-      background: var(--el-fill-color-lighter);
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiFillSubtle);
 
       .taskRow {
         display: flex;
@@ -1251,8 +1261,8 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
           flex-shrink: 0;
           width: 7px;
           height: 7px;
-          border-radius: 50%;
-          background: var(--el-text-color-placeholder);
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiTextTertiary);
 
           &[data-state="queued"], &[data-state="running"] { background: var(--el-color-primary); }
           &[data-state="succeeded"] { background: var(--el-color-success); }

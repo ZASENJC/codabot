@@ -170,7 +170,7 @@ impl NativeMcpSource {
         let mut catalog = ToolCatalog::default();
         if mode != WorkspaceMode::Unavailable {
             catalog.plugins.insert(
-                "workspace".into(),
+                "files".into(),
                 PluginState::Ready {
                     prompt: String::new(),
                     readOnly: mode == WorkspaceMode::ReadOnly,
@@ -202,7 +202,10 @@ impl NativeMcpSource {
         if self.plugins.is_some() {
             for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
                 let id = plugin.id();
-                if id == "workspace" {
+                if id == "workspace" && workbench == Workbench::Missing {
+                    continue;
+                }
+                if id == "files" {
                     nativeWorkspace = true;
                 }
                 owned.insert(id.to_owned());
@@ -233,7 +236,7 @@ impl NativeMcpSource {
                 let state = match plugin.validateConfig(merged) {
                     Err(message) => PluginState::Failed(message),
                     Ok(validated) => {
-                        let readOnly = id == "workspace"
+                        let readOnly = id == "files"
                             && validated
                                 .get("readOnly")
                                 .and_then(Value::as_bool)
@@ -244,6 +247,16 @@ impl NativeMcpSource {
                             config: configArc.clone(),
                         };
                         for spec in plugin.describeTools(&configArc) {
+                            if id == "workspace"
+                                && matches!(
+                                    spec.descriptor.name.as_str(),
+                                    "workspaceCfPreflight"
+                                        | "workspaceCfDeploy"
+                                        | "openInWorkspace"
+                                )
+                            {
+                                continue;
+                            }
                             builtinPlugins.insert(spec.descriptor.name.to_string(), ready.clone());
                             catalog.tools.push(Registration {
                                 source: Source::Plugin(id.to_owned()),
@@ -263,7 +276,7 @@ impl NativeMcpSource {
         }
         if let Some(runtime) = &self.plugins {
             for item in runtime.snapshot(&conf, None).await {
-                if item.id == "workspace" {
+                if item.id == "files" {
                     nativeWorkspace = true;
                 }
                 owned.insert(item.id.clone());
@@ -295,7 +308,7 @@ impl NativeMcpSource {
             for raw in mode.descriptors() {
                 catalog
                     .tools
-                    .push(registrationFromRaw(Source::Plugin("workspace".into()), &raw)?);
+                    .push(registrationFromRaw(Source::Plugin("files".into()), &raw)?);
             }
         }
         if !owned.contains("mediaGeneration")
@@ -745,10 +758,24 @@ impl NativeMcpSource {
                     if !crate::builtinTools::isEnabled(&self.data, builtin.plugin.id()) {
                         return Err("工具已禁用或未安装".to_owned());
                     }
-                    let resolved = self.resolveTarget(&target, true)?;
-                    let dir = resolved.directory.expect("requireDirectory");
-                    let isReadOnlyCall = (builtin.plugin.id() == "workspace"
-                        && matches!(name, "read" | "ls" | "glob" | "grep"))
+                    let isCollabWorkspace = builtin.plugin.id() == "workspace";
+                    if isCollabWorkspace
+                        && matches!(
+                            name,
+                            "workspaceCfPreflight" | "workspaceCfDeploy" | "openInWorkspace"
+                        )
+                    {
+                        return Err("对外 MCP 不开放该协作空间工具".to_owned());
+                    }
+                    let resolved = self.resolveTarget(&target, !isCollabWorkspace)?;
+                    let dir = if isCollabWorkspace {
+                        resolved.directory.unwrap_or_else(|| self.data.clone())
+                    } else {
+                        resolved.directory.expect("requireDirectory")
+                    };
+                    let isReadOnlyCall = isCollabWorkspace
+                        || (builtin.plugin.id() == "files"
+                            && matches!(name, "read" | "ls" | "glob" | "grep"))
                         || (builtin.plugin.id() == "mediaGeneration"
                             && matches!(
                                 name,
@@ -785,7 +812,7 @@ impl NativeMcpSource {
                     let resolved = self.resolveTarget(&target, true)?;
                     let dir = resolved.directory.expect("requireDirectory");
                     let workspaceReadOnly = plugin.builtin
-                        && plugin.id == "workspace"
+                        && plugin.id == "files"
                         && matches!(name, "read" | "ls" | "glob" | "grep");
                     if !workspaceReadOnly {
                         Leases::assertWrite(&dir, resolved.leaseClient.as_deref())
@@ -1038,6 +1065,7 @@ impl NativeMcpSource {
             codaId: None,
             leaseClient: Some(clientId.clone()),
             isOwner: true,
+            isLocalDevice: true,
             restricted: false,
             mobile: false,
             accountScope,
@@ -1120,6 +1148,7 @@ impl NativeMcpSource {
                     plugin: builtin.plugin,
                     config: builtin.config.clone(),
                     runtime: runtime.clone(),
+                    host: Some(self.desktop.clone()),
                     context: trusted,
                     pages,
                     workspaceAccess,
@@ -1241,9 +1270,22 @@ impl ToolSource for NativeMcpSource {
     fn listResources(&self, _context: CallContext) -> SourceFuture<'_, ListResourcesResult> {
         Box::pin(async move {
             let data = self.data.clone();
-            tokio::task::spawn_blocking(move || listSkillResources(&data))
+            #[cfg_attr(not(feature = "work"), allow(unused_mut))]
+            let mut result = tokio::task::spawn_blocking(move || listSkillResources(&data))
                 .await
-                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))??;
+            #[cfg(feature = "work")]
+            if self.desktop.workbench().unwrap_or(Workbench::Missing) != Workbench::Missing {
+                let mut res = rmcp::model::Resource::new(
+                    "coda://workspace/ops-kb-skill",
+                    "workspace/ops-kb-skill",
+                );
+                res.description =
+                    Some("Coda for Work 运维知识库提案规范、格式模板与脱敏红线".into());
+                res.mime_type = Some("text/markdown".into());
+                result.resources.push(res);
+            }
+            Ok(result)
         })
     }
 
@@ -1253,6 +1295,23 @@ impl ToolSource for NativeMcpSource {
         _context: CallContext,
     ) -> SourceFuture<'_, ReadResourceResult> {
         Box::pin(async move {
+            #[cfg(feature = "work")]
+            if uri == "coda://workspace/ops-kb-skill" {
+                if self.desktop.workbench().unwrap_or(Workbench::Missing) == Workbench::Missing {
+                    return Err(ErrorData::resource_not_found(
+                        "Coda for Work 模块尚未下载或已删除",
+                        None,
+                    ));
+                }
+                return Ok(rmcp::model::ReadResourceResult::new(vec![
+                    rmcp::model::ResourceContents::TextResourceContents {
+                        uri,
+                        mime_type: Some("text/markdown".into()),
+                        text: coda_work::opsKbSkillMarkdown().to_owned(),
+                        meta: None,
+                    },
+                ]));
+            }
             let data = self.data.clone();
             tokio::task::spawn_blocking(move || readSkillResource(&data, &uri))
                 .await
@@ -1420,10 +1479,10 @@ fn resolveWorkspaceMode(
     bundleTools: Option<&Path>,
     conf: &Value,
 ) -> Result<WorkspaceMode> {
-    let Some((_, true)) = crate::plugins::installedTool(data, bundleTools, "workspace")? else {
+    let Some((_, true)) = crate::plugins::installedTool(data, bundleTools, "files")? else {
         return Ok(WorkspaceMode::Unavailable);
     };
-    let cfg = conf.pointer("/toolConfigs/workspace");
+    let cfg = conf.pointer("/toolConfigs/files");
     if let Some(value) = cfg {
         anyhow::ensure!(value.is_object(), "工作区配置无效");
     }

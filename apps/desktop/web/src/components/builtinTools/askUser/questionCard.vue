@@ -34,7 +34,7 @@
         <el-text v-if="draftAnswer.length > 8000" type="danger">回答（含选项）不能超过 8000 字</el-text>
       </template>
       <div class="questionActions">
-        <el-button type="primary" :loading="submitting" :disabled="(!toolSessionId && !directory) || (formRules.length ? !formApi : !draftAnswer || draftAnswer.length > 8000)" @click="submitAnswer(false)">
+        <el-button class="inkPrimaryButton" :loading="submitting" :disabled="(!toolSessionId && !directory) || (formRules.length ? !formApi : !draftAnswer || draftAnswer.length > 8000)" @click="submitAnswer(false)">
           提交回答
         </el-button>
         <el-button :disabled="(!toolSessionId && !directory) || submitting" @click="submitAnswer(true)">跳过</el-button>
@@ -173,13 +173,20 @@ async function submitAnswer(skip: boolean) {
 
 <style scoped lang="scss">
 .questionCard {
+  border: 0;
+  border-radius: var(--uiRadiusMd);
+  background: var(--uiBgSurface);
+  box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
   .questionHeader {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--uiSpace8);
 
     .questionTitle {
       min-width: 0;
+      color: var(--uiTextPrimary);
+      font-weight: 600;
       overflow-wrap: anywhere;
     }
 
@@ -197,18 +204,24 @@ async function submitAnswer(skip: boolean) {
   }
 
   .errorDetails {
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
 
     summary {
       cursor: pointer;
+      border-radius: var(--uiRadiusSm);
+
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillDefault);
+      }
     }
 
     .errorText {
       max-height: 240px;
       margin-bottom: 0;
       overflow: auto;
-      font-family: var(--el-font-family);
+      font-family: var(--uiFontMono);
     }
   }
 
@@ -216,15 +229,16 @@ async function submitAnswer(skip: boolean) {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
-    margin-bottom: 12px;
+    gap: var(--uiSpace8);
+    margin-bottom: var(--uiSpace12);
 
     .el-radio,
     .el-checkbox {
       width: 100%;
       height: auto;
       margin: 0;
-      padding: 8px 12px;
+      padding: var(--uiSpace8) var(--uiSpace12);
+      border-radius: var(--uiRadiusSm);
 
       :deep(.el-radio__label),
       :deep(.el-checkbox__label) {
@@ -237,11 +251,31 @@ async function submitAnswer(skip: boolean) {
   .questionActions {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin-top: 12px;
+    gap: var(--uiSpace12);
+    margin-top: var(--uiSpace12);
 
     .el-button {
       margin: 0;
+      border-radius: var(--uiRadiusFull);
+    }
+
+    .inkPrimaryButton.el-button {
+      border: 0 !important;
+      background: var(--uiInkFill) !important;
+      color: var(--uiTextOnInk) !important;
+      box-shadow: none !important;
+
+      &:hover:not(.is-disabled) {
+        background: var(--uiInkFillHover) !important;
+        color: var(--uiTextOnInk) !important;
+      }
+
+      &:active:not(.is-disabled),
+      &:focus-visible:not(.is-disabled) {
+        outline: none;
+        background: var(--uiInkFillPressed) !important;
+        color: var(--uiTextOnInk) !important;
+      }
     }
   }
 }

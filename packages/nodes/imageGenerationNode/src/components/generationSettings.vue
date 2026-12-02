@@ -59,40 +59,44 @@ function ratioStyle(value: string) {
 
 .settingsButton {
   flex-shrink: 0;
-  :deep(> span) { gap: 6px; }
+  :deep(> span) { gap: var(--uiSpace6); }
 }
 
 .generationSettings {
   text-align: left;
   .sectionLabel {
-    margin-bottom: 8px;
-    color: var(--el-text-color-secondary);
-    font-size: 12px;
+    margin-bottom: var(--uiSpace8);
+    color: var(--uiTextSecondary);
+    font-size: var(--uiFontLabel);
     font-weight: 500;
   }
 
   .sizeOptions {
     display: flex;
-    gap: 8px;
-    margin-bottom: 14px;
+    gap: var(--uiSpace6);
+    margin-bottom: var(--uiSpace16);
     .el-radio-button {
       flex: 1;
-      --el-radio-button-checked-bg-color: var(--el-fill-color);
-      --el-radio-button-checked-text-color: var(--el-text-color-primary);
-      --el-radio-button-checked-border-color: var(--el-text-color-regular);
+      --el-radio-button-checked-bg-color: var(--uiBrandTint);
+      --el-radio-button-checked-text-color: var(--uiBrandText);
+      --el-radio-button-checked-border-color: transparent;
 
       :deep(.el-radio-button__inner) {
         width: 100%;
         padding: 8px 12px;
-        border: 1px solid var(--el-border-color);
-        border-radius: var(--el-border-radius-base);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        color: var(--uiTextSecondary);
         box-shadow: none;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &:hover { color: var(--el-text-color-primary); }
+        &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
       }
 
       &.is-active :deep(.el-radio-button__inner) {
-        border-color: var(--el-text-color-regular);
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
       }
     }
   }
@@ -100,30 +104,33 @@ function ratioStyle(value: string) {
   .ratioOptions {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
+    gap: var(--uiSpace8);
 
     .ratioButton {
       height: 60px;
       margin: 0;
       padding: 8px 4px;
-      color: var(--el-text-color-secondary);
-      --el-button-bg-color: var(--el-fill-color-light);
-      --el-button-hover-bg-color: var(--el-fill-color);
-      --el-button-hover-text-color: var(--el-text-color-primary);
-      --el-button-hover-border-color: var(--el-border-color-darker);
+      border-radius: var(--uiRadiusMd);
+      color: var(--uiTextSecondary) !important;
+      background: var(--uiFillSubtle) !important;
+
+      &:hover:not(:disabled) {
+        color: var(--uiTextPrimary) !important;
+        background: var(--uiFillDefault) !important;
+      }
 
       &[aria-pressed="true"] {
-        color: var(--el-text-color-primary);
-        border-color: var(--el-text-color-regular);
-        background: var(--el-fill-color);
+        color: var(--uiBrandText) !important;
+        background: var(--uiBrandTint) !important;
       }
 
       .ratioContent {
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 8px;
-        font-size: 12px;
+        gap: var(--uiSpace8);
+        font-size: var(--uiFontLabel);
+        font-variant-numeric: tabular-nums;
       }
     }
   }

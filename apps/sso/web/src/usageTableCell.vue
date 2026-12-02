@@ -46,11 +46,15 @@
     </template>
     <template v-else>
       <div class="tokenLine monoPrimary">
-        <span class="tokenArrow" aria-hidden="true">↓</span>
+        <svg class="tokenArrow" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 3V13M4.5 9.5L8 13L11.5 9.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
         <span>{{ formatInt(row.inputTokens) }}</span>
       </div>
       <div class="tokenLine monoPrimary">
-        <span class="tokenArrow" aria-hidden="true">↑</span>
+        <svg class="tokenArrow" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8 13V3M4.5 6.5L8 3L11.5 6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
         <span>{{ formatInt(row.outputTokens) }}</span>
         <span
           v-if="cacheBadge"
@@ -314,6 +318,7 @@ function capitalize(text: string): string {
   line-height: var(--uiLineLabel);
 
   .tokenArrow {
+    flex-shrink: 0;
     color: var(--uiTextTertiary);
   }
 }

@@ -197,6 +197,15 @@ fn collectInstalledTools(
     let mut list = Vec::new();
     for &plugin in crate::builtinTools::BuiltinToolRegistry::all() {
         let name = plugin.id().to_owned();
+        if name == "workspace"
+            && control
+                .desktopHost
+                .workbench()
+                .unwrap_or(crate::profile::Workbench::Missing)
+                == crate::profile::Workbench::Missing
+        {
+            continue;
+        }
         match crate::builtinTools::isRemoved(dataRoot, &name) {
             Ok(true) => continue,
             Ok(false) => {}
@@ -699,6 +708,7 @@ pub(super) async fn handleAction(
         codaId: None,
         leaseClient: None,
         isOwner: true,
+        isLocalDevice: matches!(caller.source, RequestSource::Local),
         restricted: false,
         mobile: false,
         accountScope: None,
@@ -1150,6 +1160,7 @@ pub(super) async fn handleSave(
             codaId: None,
             leaseClient: None,
             isOwner: true,
+            isLocalDevice: matches!(caller.source, RequestSource::Local),
             restricted: false,
             mobile: false,
             accountScope: None,

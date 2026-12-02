@@ -40,7 +40,7 @@
           >
             切换为配对连接
           </actionButton>
-          <actionButton variant="primary" size="medium" compactTouch :loading="saving" @click="disconnectRemote(false)">断开并独立运行</actionButton>
+          <actionButton variant="ink" size="medium" compactTouch :loading="saving" @click="disconnectRemote(false)">断开并独立运行</actionButton>
           <actionButton
             v-if="mobileConnection.kind !== 'relay' || mobileConnection.pairedConnection"
             variant="danger"
@@ -49,7 +49,8 @@
             :loading="saving"
             @click="disconnectRemote(true)"
           >
-            清除配对记录并断开
+            <icon-trash v-if="!saving" :size="16" aria-hidden="true" />
+            <span>清除配对记录并断开</span>
           </actionButton>
         </div>
       </div>
@@ -63,7 +64,7 @@
           <actionButton
             v-for="peer in onlinePeerDevices"
             :key="peer.deviceId"
-            variant="primary"
+            variant="ink"
             compactTouch
             :loading="connectingPeerId === peer.deviceId"
             :disabled="saving || Boolean(connectingPeerId)"
@@ -162,7 +163,7 @@
           <div class="settingRowControl">
             <span class="settingTag">{{ peer.online ? "在线" : "离线" }}</span>
             <actionButton
-              variant="primary"
+              variant="ink"
               compactTouch
               :loading="connectingPeerId === peer.deviceId"
               :disabled="busy || !peer.online || Boolean(connectingPeerId)"
@@ -208,11 +209,12 @@
           </div>
         </div>
         <div class="settingRowControl">
-          <actionButton variant="primary" compactTouch :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
+          <actionButton variant="ink" compactTouch :loading="saving" :disabled="busy" @click="reconnectSavedDirect">
             恢复连接
           </actionButton>
-          <actionButton variant="danger" compactTouch :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
-            清除配对记录
+          <actionButton class="compactIconButton" variant="danger" compactTouch :loading="saving" :disabled="busy" @click="clearSavedDirectRecord">
+            <icon-trash v-if="!saving" :size="14" aria-hidden="true" />
+            <span>清除配对记录</span>
           </actionButton>
         </div>
       </div>
@@ -245,7 +247,7 @@
           </div>
           <div class="settingRowControl">
             <textInput v-model="form.publicUrl" class="urlInput" dir="ltr" :disabled="busy || !status" placeholder="https://coda.example.com" aria-label="公网 HTTPS 地址" />
-            <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="busy || !status || form.publicUrl.trim() === status.publicUrl" @click="saveConfig()">保存地址</actionButton>
           </div>
         </div>
         <div class="settingRow" aria-labelledby="pairingTitle">
@@ -423,7 +425,7 @@
 
         <div class="settingRow">
           <div class="settingRowControl">
-            <actionButton variant="primary" size="medium" compactTouch :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</actionButton>
+            <actionButton variant="ink" size="medium" compactTouch :loading="saving" :disabled="busy || !status || !dirty" @click="saveConfig()">保存修改</actionButton>
           </div>
         </div>
       </template>
@@ -872,7 +874,8 @@ onBeforeUnmount(() => {
   .codeText {
     color: var(--uiTextSecondary);
     font-family: var(--uiFontMono);
-    font-size: var(--uiFontMono);
+    font-size: var(--uiFontMonoSize);
+    line-height: var(--uiLineMono);
     overflow-wrap: anywhere;
     user-select: text;
   }
@@ -903,7 +906,8 @@ onBeforeUnmount(() => {
       flex-shrink: 0;
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
-      background: #FFFFFF;
+      background: var(--uiBgFixedWhite);
+      box-shadow: var(--uiSurfaceRim);
 
       :deep(svg) {
         display: block;
@@ -994,9 +998,13 @@ onBeforeUnmount(() => {
         color: var(--uiTextTertiary);
         cursor: pointer;
 
-        &:hover,
+        &:hover {
+          color: var(--uiTextPrimary);
+        }
+
         &:focus-visible {
           outline: 0;
+          background: var(--uiBrandTintStrong);
           color: var(--uiTextPrimary);
         }
       }

@@ -147,7 +147,6 @@
       <div class="providerEditor">
         <div class="sectionHeader">
           <h3 class="sectionTitle">连接</h3>
-          <span class="sectionRule" aria-hidden="true" />
         </div>
 
         <div class="fieldGrid">
@@ -227,10 +226,9 @@
         <div class="sectionHeader">
           <h3 class="sectionTitle">模型</h3>
           <span class="settingTag">{{ modelCountText }}</span>
-          <span class="sectionRule" aria-hidden="true" />
           <button
             type="button"
-            class="ghostBtn"
+            class="ghostBtn sectionAction"
             :disabled="fetchingRemote || !formBaseUrl.trim()"
             :aria-busy="fetchingRemote"
             @click="handleFetchRemoteModels"
@@ -336,7 +334,7 @@
       <template #footer>
         <actionButton variant="secondary" size="medium" compactTouch :disabled="busyAction" @click="closeEditor">取消</actionButton>
         <actionButton
-          variant="primary"
+          variant="ink"
           size="medium"
           compactTouch
           :loading="saving"
@@ -926,7 +924,7 @@ onBeforeUnmount(() => {
     min-height: var(--uiSpace32);
     padding: var(--uiSpace6) var(--uiSpace12);
     border: 0;
-    border-radius: var(--uiRadiusFull);
+    border-radius: var(--uiRadiusControl);
     background: var(--uiFillDefault);
     color: var(--uiTextPrimary);
     caret-color: var(--uiBrand);
@@ -948,7 +946,7 @@ onBeforeUnmount(() => {
     &:focus-visible {
       outline: none;
       background: var(--uiBgElevated);
-      box-shadow: var(--uiShadowNode);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     }
 
     &:disabled {
@@ -977,7 +975,12 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard),
-      color var(--uiDurationFast) var(--uiEaseStandard);
+      color var(--uiDurationFast) var(--uiEaseStandard),
+      transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+    &:active:not(:disabled) {
+      transform: scale(0.97);
+    }
 
     &:focus-visible {
       outline: none;
@@ -990,16 +993,16 @@ onBeforeUnmount(() => {
   }
 
   .primaryBtn {
-    background: var(--uiBrandFill);
-    color: #FFFFFF;
+    background: var(--uiInkFill);
+    color: var(--uiTextOnInk);
 
     &:hover:not(:disabled) {
-      background: var(--uiBrandFillHover);
+      background: var(--uiInkFillHover);
     }
 
     &:active:not(:disabled),
     &:focus-visible:not(:disabled) {
-      background: var(--uiBrandFillPressed);
+      background: var(--uiInkFillPressed);
     }
   }
 
@@ -1117,11 +1120,11 @@ onBeforeUnmount(() => {
     line-height: var(--uiLineBodySm);
   }
 
-  // 自定义供应商各自一张 fillSubtle 底板卡片，卡片之间留间距，不再用行间分隔线。
+  // 自定义供应商各自一张 fillSubtle 底板卡片，统一 12px 圆角与 12px 间距（§5、§11.7）。
   .providerList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
     min-width: 0;
     padding-top: var(--uiSpace8);
 
@@ -1129,6 +1132,7 @@ onBeforeUnmount(() => {
       padding: var(--uiSpace12);
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
+      box-shadow: var(--uiSurfaceRim);
 
       & + .providerRow { border-top: 0; }
 
@@ -1179,8 +1183,10 @@ onBeforeUnmount(() => {
       width: var(--uiSpace16);
       aspect-ratio: 1;
       border-radius: var(--uiRadiusFull);
-      background: var(--uiBgElevated);
-      transition: transform var(--uiDurationFast) var(--uiEaseStandard);
+      background: var(--uiBorderControl);
+      transform: scale(0.75);
+      transition: transform var(--uiDurationInstant) var(--uiEaseStandard),
+        background-color var(--uiDurationInstant) var(--uiEaseStandard);
     }
 
     &.switchOn {
@@ -1188,13 +1194,18 @@ onBeforeUnmount(() => {
       box-shadow: none;
 
       .switchThumb {
+        background: var(--uiTextOnBrand);
         transform: translateX(var(--uiSpace16));
+      }
+
+      &:focus-visible:not(:disabled) {
+        background: var(--uiBrandFillPressed);
       }
     }
 
     &:focus-visible {
       outline: none;
-      box-shadow: var(--uiShadowNode);
+      background: var(--uiBrandTintStrong);
     }
 
     &:disabled {
@@ -1225,15 +1236,12 @@ onBeforeUnmount(() => {
       margin: 0;
       color: var(--uiTextSecondary);
       font-size: var(--uiFontLabel);
-      font-weight: 400;
+      font-weight: 500;
       line-height: var(--uiLineLabel);
     }
 
-    .sectionRule {
-      flex: 1;
-      min-width: var(--uiSpace16);
-      height: 1px;
-      background: var(--uiBorderDefault);
+    .sectionAction {
+      margin-left: auto;
     }
   }
 
@@ -1335,11 +1343,16 @@ onBeforeUnmount(() => {
     }
   }
 
-  // 行规格同菜单（§11.3 对话框内的列表）：高 34、左右 9、悬停圆角 12，不另加容器内边距。
+  // 行规格同菜单（§11.3 对话框内的列表）：高 34、左右 9、悬停圆角 12、相邻行 2px 间隙、单激活高亮互斥。
   .modelList {
     display: flex;
     flex-direction: column;
+    gap: var(--uiSpace2);
     min-width: 0;
+
+    &:has(.modelRow:hover) .modelRow:focus-within:not(:hover) {
+      background: transparent;
+    }
 
     .modelRow {
       display: flex;
@@ -1403,6 +1416,7 @@ onBeforeUnmount(() => {
       .modelTypeSelect {
         min-height: 28px;
         padding: var(--uiSpace2) var(--uiSpace8);
+        border-radius: var(--uiRadiusSm);
         background: transparent;
         color: var(--uiTextSecondary);
         font-size: var(--uiFontLabel);

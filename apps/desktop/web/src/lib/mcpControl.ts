@@ -139,10 +139,10 @@ export function useMcpControl() {
             const openedDirectory = workspaceStore.project?.directory;
             calls.set(request.callId, controller);
             callSignal.throwIfAborted();
-            await router.push("/workspace");
+            await router.push("/workbench");
             await waitForControlValue(() => workspaceControl.value, callSignal);
             callSignal.throwIfAborted();
-            if (router.currentRoute.value.path !== "/workspace" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
+            if (router.currentRoute.value.path !== "/workbench" || workspaceStore.project?.directory !== openedDirectory) throw new Error("工作区打开已取消");
             result = getState();
           } else if (request.name === "openScienceProject" || request.name === "openInScience") {
             if (!scienceAvailable.value) throw new Error("Coda for Science 已关闭或尚未下载，不能打开论文工作区");
@@ -150,6 +150,15 @@ export function useMcpControl() {
             if (typeof directory !== "string" || !directory.trim()) throw new Error("缺少论文工作区目录");
             const { openScience } = await import("@/components/bot/openScience");
             await openScience({ directory }, { signal: callSignal, throwOnError: true });
+            result = getState();
+          } else if (request.name === "openWorkspace" || request.name === "openInWorkspace") {
+            if (!workbenchAvailable.value) throw new Error("Coda for Work 已关闭或尚未下载，不能打开协作空间");
+            const workspaceId = request.args.workspaceId;
+            if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error("缺少协作空间 ID");
+            const docId = typeof request.args.docId === "string" ? request.args.docId : undefined;
+            const section = typeof request.args.section === "string" ? request.args.section : undefined;
+            const { openWorkspacePage } = await import("@/components/bot/openWorkspace");
+            await openWorkspacePage({ workspaceId, docId, section }, { signal: callSignal, throwOnError: true });
             result = getState();
           } else {
             const control = workspaceControl.value;

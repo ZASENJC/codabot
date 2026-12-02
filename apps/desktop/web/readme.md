@@ -8,22 +8,22 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/assets/` | 全局样式（`main.scss`）、角色头像（`avatars/`）与静态图标图片资源 |
-| `src/components/` | 公共与领域组件：`agent/`（内置 Agent 对话与工具渲染）、`builtinTools/`（按需动态 `import()` 懒加载的内置工具对话卡片、浏览器实时面板与设置配置面板，含 `registry.ts` 注册表）、`bot/`（Coda 界面、授权卡、工具标签 `botToolLabels.ts`、新建预设过滤 `botCreate.vue`、`openScience.ts` / `scienceTaskCard.vue` 与一级入口胶囊 `modeSwitch.vue`）、`settings/`（设置侧栏与「模块」等各配置面板）、`setupGuide/`（本机首次启动的设置引导，叠在真实界面上逐页切换入口并高亮对应元素），以及登录、模型与思考强度选择（`modelPopover.vue`、`thinkingLevel.ts`）、设备互联、更新提示等组件 |
+| `src/assets/` | 桌面运行壳层与 `macGlass` 双态样式（`main.scss`）、Element Plus 兼容映射（`elementCompat.scss`）、角色头像（`avatars/`）与静态图标图片资源（设计语义 Token 单一真值由 `@coda/tokens` 注入） |
+| `src/components/` | 公共与领域组件：`ui/`（29 个 v2.0 自有 UI 原语）、`agent/`（内置 Agent 对话、工具渲染与 Harness 执行时间线/Diff/终端块）、`builtinTools/`（按需动态 `import()` 懒加载的内置工具对话卡片、浏览器实时面板与设置配置面板，含 `registry.ts` 注册表及 `workspace/{cfDeployCard,openWorkspaceCard}.vue`）、`bot/`（Coda 界面、授权卡、工具标签 `botToolLabels.ts`、新建预设过滤 `botCreate.vue`、`openScience.ts` / `scienceTaskCard.vue` / `openWorkspace.ts`、四大产品 Mark `workMark`/`harnessMark`/`scienceMark` 与左侧垂直居中竖向一级入口胶囊 `modeSwitch.vue`）、`settings/`（桌面双栏设置中心与「模块」「关于」等配置面板）、`setupGuide/`（本机首次启动的设置引导，叠在真实界面上逐页切换入口并高亮对应元素），以及登录、模型与思考强度选择（`modelPopover.vue`、`thinkingLevel.ts`）、设备互联、更新提示等组件 |
 | `src/lib/` | 前端核心基础设施：工作区文件（`workspaceFiles.ts`）、工程清单与占用租约（`projectManifest.ts`、`projectLease.ts`）、线上 Web 会话与账号状态（`webSession.ts`、`cloudClient.ts`）、宿主与内核能力检测（`host.ts`、`platform.ts`、`browserCapabilities.ts`）、桌面构建档产品身份（`appProduct.ts`）、一级入口状态与模块路由（`appMode.ts`、`modeRoute.ts`）、通用模块包状态与按需加载（`moduleBundleState.ts`、`moduleBundleInstalled.ts`）、工作台 / Harness / Science 宿主加载（`workbench*.ts`、`harness*.ts`、`science*.ts`）、思考档位展示归一化（`thinkingLevel.ts`）与桌面协议/下载桥接（`desktopProtocol.ts`、`saveFile.ts`） |
-| `src/pages/` | `hello/`（字符潮汐背景，Work 首页与设置引导共用）；Work 的首页与画布工作台在 [`@coda/workbench`](../../../packages/workbench/readme.md)（由 `/home`、`/workspace` 经 `lib/workbench.ts` 加载），Coda Harness 页面在 [`@coda/harness`](../../../packages/harness/readme.md)（由 `/harness` 经 `lib/harness.ts` 加载），Coda for Science 页面在 [`@coda/science`](../../../packages/science/readme.md)（由 `/science` 经 `lib/science.ts` 加载） |
-| `src/router/` | Vue Router 路由表（`index.ts`），按 `@coda/contracts/productModules` 模块可用性与独立桌面 App 身份管理 `/coda`、`/home`、`/workspace`、`/harness`（保留 `/module/*` 重定向）、`/science` 与一级入口状态同步 |
+| `src/pages/` | `hello/`（字符潮汐背景，Work 首页与设置引导共用）；Work 的双轨首页、画布工作台与协作空间在 [`@coda/workbench`](../../../packages/workbench/readme.md)（由 `/work`、`/workbench`、`/workspace/:id?` 经 `lib/workbench.ts` 加载），Coda Harness 页面在 [`@coda/harness`](../../../packages/harness/readme.md)（由 `/harness` 经 `lib/harness.ts` 加载），Coda for Science 页面在 [`@coda/science`](../../../packages/science/readme.md)（由 `/science` 经 `lib/science.ts` 加载） |
+| `src/router/` | Vue Router 路由表（`index.ts`），按 `@coda/contracts/productModules` 模块可用性与独立桌面 App 身份管理 `/coda`、`/work`（兼容 `/home` 重定向）、`/workbench`、`/workspace/:id?`、`/harness`（保留 `/module/*` 重定向）、`/science` 与一级入口状态同步 |
 | `src/stores/` | Pinia Store：`settings.ts`（应用设置与模型列表）、`workspace.ts`（当前项目与编辑状态）、`desktopUpdate.ts`（桌面更新状态）、`developer.ts`（开发者选项） |
 | `src/types/` | 自动生成的组件类型声明（`components.d.ts`） |
 | `src/main.ts` | 前端启动入口：挂载 `webSession` 拦截器、执行 WebView 内核能力预检、拉取工作台、Harness 与 Science 模块状态并通知桌面宿主就绪 |
-| `src/App.vue` | 根组件：常驻保活 Coda 页面与后台 Work 工作区（切到 `/coda` 或 `/harness` 时均保持挂载；切到 `/science` 前经离开守卫保存并释放 `/workspace` 租约） |
+| `src/App.vue` | 根组件：常驻保活 Coda 页面与后台 Work 画布工作台（切到 `/coda` 或 `/harness` 时均保持挂载；切到 `/science` 前经离开守卫保存并释放 `/workbench` 租约） |
 
 其他目录：`public/` 存放站点与品牌静态图标资源。
 
 ## 模块边界
 
 - **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 通过 Rust 宿主网关托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 前端运行（仅保留 Coda Cloud 与接力入口，不打包 `@coda/workbench`、`@coda/harness` 与 `@coda/science`）；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主及 `codaRuntime` 构建期内嵌做内核预检。
-- **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/harness`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/harness.ts` 的 `loadHarness()` 加载公开入口，宿主在加载前注入 `HarnessHost`）、`@coda/science`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/science.ts` 的 `loadScience()` 加载公开入口，宿主在加载前注入 `ScienceHost`）、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/node-shared`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`（仅保留第三方自定义 v2 插件回退加载）、`@coda/workbench`（仅桌面开发打包与桌面按需下载，不随 `--mode web` 打包或提供；工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。
+- **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/tokens`（v2.0 设计语义 Token 单一真值包）、`@coda/harness`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/harness.ts` 的 `loadHarness()` 加载公开入口，宿主在加载前注入 `HarnessHost`）、`@coda/science`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/science.ts` 的 `loadScience()` 加载公开入口，宿主在加载前注入 `ScienceHost`）、`@coda/i18n`、`@coda/identity`、`@coda/model-icons`、`@coda/node-shared`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`（仅保留第三方自定义 v2 插件回退加载）、`@coda/workbench`（仅桌面开发打包与桌面按需下载，不随 `--mode web` 打包或提供；工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。
 - **明确不做**：不直接接触 S3 或持有上游站点 Key；桌面端 OIDC 令牌与离线自定义供应商明文 Key 不进入页面或 `localStorage`；不为单端维护分裂的前端代码分支。
 
 ## 开发与构建命令

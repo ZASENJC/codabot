@@ -80,10 +80,21 @@ export function createReplyStream(reply: AgentMessage) {
     }
     if (event.type === "tool") {
       const part = parts.find((part): part is Extract<AgentMessagePart, { type: "tool" }> => part.type === "tool" && part.id === event.blockId);
-      if (part) Object.assign(part.tool, event.tool);
-      else {
+      const now = performance.now();
+      if (part) {
+        if (part.startedAt === undefined && event.tool.status === "running") part.startedAt = now;
+        Object.assign(part.tool, event.tool);
+        if (part.startedAt !== undefined && part.durationMs === undefined && event.tool.status !== "running") {
+          part.durationMs = Math.max(0, Math.round(now - part.startedAt));
+        }
+      } else {
         finishThinking();
-        parts.push({ id: event.blockId, type: "tool", tool: event.tool });
+        parts.push({
+          id: event.blockId,
+          type: "tool",
+          tool: event.tool,
+          ...(event.tool.status === "running" ? { startedAt: now } : {}),
+        });
       }
       return;
     }
@@ -112,8 +123,14 @@ export function createReplyStream(reply: AgentMessage) {
     finishThinking();
     reply.content = parts.filter(part => part.type === "text").map(part => part.content).join("\n\n");
     reply.streaming = false;
+    const finishedAt = performance.now();
     for (const part of parts) {
-      if (part.type === "tool" && part.tool.status === "running") part.tool.status = "interrupted";
+      if (part.type === "tool" && part.tool.status === "running") {
+        part.tool.status = "interrupted";
+        if (part.startedAt !== undefined && part.durationMs === undefined) {
+          part.durationMs = Math.max(0, Math.round(finishedAt - part.startedAt));
+        }
+      }
     }
   }
 

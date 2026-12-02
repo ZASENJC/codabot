@@ -126,7 +126,7 @@ function selectTheme(event: MouseEvent, value: string) {
   .languageCards {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
     margin-top: var(--uiSpace4);
 
     :deep(.languageGrid) {
@@ -145,26 +145,26 @@ function selectTheme(event: MouseEvent, value: string) {
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
-      box-shadow: none;
+      box-shadow: var(--uiSurfaceRim);
       color: var(--uiTextPrimary);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       &:hover {
         border: 0;
         background: var(--uiFillDefault);
-        box-shadow: none;
+        box-shadow: var(--uiSurfaceRim);
       }
 
       &:focus-visible {
         outline: 0;
         background: var(--uiBrandTintStrong);
-        box-shadow: none;
+        box-shadow: var(--uiSurfaceRim);
       }
 
       &[aria-checked="true"] {
         border: 0;
         background: var(--uiBrandTint);
-        box-shadow: none;
+        box-shadow: var(--uiSurfaceRim);
         color: var(--uiBrandText);
 
         .systemIcon,
@@ -251,7 +251,7 @@ function selectTheme(event: MouseEvent, value: string) {
   .themeOptions {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--uiSpace8);
+    gap: var(--uiSpace12);
     width: 100%;
     margin-top: var(--uiSpace4);
 
@@ -266,6 +266,7 @@ function selectTheme(event: MouseEvent, value: string) {
       border: 0;
       border-radius: var(--uiRadiusMd);
       background: var(--uiFillSubtle);
+      box-shadow: var(--uiSurfaceRim);
       color: var(--uiTextPrimary);
       font: inherit;
       cursor: pointer;

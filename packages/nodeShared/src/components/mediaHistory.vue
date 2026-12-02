@@ -35,7 +35,7 @@
     </div>
     <template #footer>
       <el-button @click="visible = false">关闭</el-button>
-      <el-button type="primary" :disabled="disabled || loading || !selected || !previewUrl || !previewReady || !!previewError" @click="selectOutput">设为当前结果</el-button>
+      <el-button class="inkPrimaryButton" :disabled="disabled || loading || !selected || !previewUrl || !previewReady || !!previewError" @click="selectOutput">设为当前结果</el-button>
     </template>
   </el-dialog>
 </template>
@@ -128,29 +128,33 @@ function selectOutput() {
   .historyContent {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: var(--uiSpace12);
 
     .historyList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace2);
       max-height: 160px;
       overflow: auto;
 
       .historyItem {
         display: block;
         width: 100%;
-        padding: 10px;
-        border: 1px solid transparent;
-        border-radius: var(--el-border-radius-base);
+        padding: var(--uiSpace10);
+        border: 0;
+        border-radius: var(--uiRadiusMd);
         background: transparent;
-        color: var(--el-text-color-primary);
+        color: var(--uiTextPrimary);
         font: inherit;
         text-align: left;
         cursor: pointer;
+        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-        &:hover { background: var(--el-fill-color-light); }
-        &.selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+        &:hover { background: var(--uiFillDefault); }
+        &.selected { background: var(--uiBrandTint); }
+        &:focus-visible { outline: none; background: var(--uiBrandTintStrong); }
         .fileName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .currentLabel { color: var(--el-color-primary); font-size: 12px; }
+        .currentLabel { color: var(--uiBrandText); font-size: var(--uiFontLabel); }
       }
     }
 
@@ -159,13 +163,32 @@ function selectOutput() {
       place-items: center;
       height: 240px;
       min-width: 0;
-      background: var(--el-fill-color-light);
-      border-radius: var(--el-border-radius-base);
+      padding: var(--uiSpace4);
+      background: var(--uiFillSubtle);
+      border-radius: var(--uiRadiusMd);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
 
-      img, video { width: 100%; max-height: 240px; object-fit: contain; }
+      img, video { width: 100%; max-height: 232px; border-radius: var(--uiRadiusSm); object-fit: contain; }
     }
   }
 
-  .el-pagination { justify-content: center; margin-top: 16px; }
+  .el-pagination { justify-content: center; margin-top: var(--uiSpace16); }
+}
+
+.inkPrimaryButton.el-button {
+  background: var(--uiInkFill) !important;
+  color: var(--uiTextOnInk) !important;
+  box-shadow: none !important;
+
+  &:hover:not(:disabled):not(.is-disabled) {
+    background: var(--uiInkFillHover) !important;
+    color: var(--uiTextOnInk) !important;
+  }
+
+  &:active:not(:disabled):not(.is-disabled),
+  &:focus-visible:not(:disabled):not(.is-disabled) {
+    background: var(--uiInkFillPressed) !important;
+    color: var(--uiTextOnInk) !important;
+  }
 }
 </style>

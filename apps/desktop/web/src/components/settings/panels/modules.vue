@@ -2,7 +2,7 @@
   <div class="modules">
     <p v-if="isRemoteConnection" class="moduleHint" role="status">当前连接到远程电脑，请在电脑本机管理模块。</p>
     <template v-else>
-      <div v-for="entry in moduleEntries" :key="entry.id" class="settingRow">
+      <div v-for="entry in moduleEntries" :key="entry.id" class="settingRow moduleCard">
         <div class="settingRowText">
           <span :id="`moduleTitle-${entry.id}`" class="settingRowTitle">{{ entry.displayName }}</span>
           <span class="settingRowDesc">{{ entry.description }}</span>
@@ -32,13 +32,14 @@
           </template>
           <actionButton
             v-else
-            variant="primary"
+            variant="brand"
             size="medium"
             compactTouch
             :loading="entry.downloading"
             :disabled="entry.busy"
             @click="startDownload(entry)">
-            {{ entry.downloading ? "正在下载" : entry.error ? "重新下载" : "下载" }}
+            <icon-download v-if="!entry.downloading" :size="16" aria-hidden="true" />
+            <span>{{ entry.downloading ? "正在下载" : entry.error ? "重新下载" : "下载" }}</span>
           </actionButton>
         </div>
       </div>
@@ -47,7 +48,7 @@
 </template>
 
 <script setup lang="ts">
-import { IconTrash } from "@tabler/icons-vue";
+import { IconDownload, IconTrash } from "@tabler/icons-vue";
 import { computed, reactive, watch } from "vue";
 import { productModuleList, type ProductModuleId } from "@coda/contracts/productModules";
 import actionButton from "@/components/ui/actionButton.vue";
@@ -259,8 +260,19 @@ watch(() => props.visible, visible => {
 .modules {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace12);
   min-width: 0;
+
+  .moduleCard {
+    padding: var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
+
+    & + .moduleCard {
+      border-top: 0;
+    }
+  }
 
   .moduleError {
     color: var(--uiDangerText);

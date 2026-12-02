@@ -9,7 +9,7 @@
       documentNode: documentTarget,
       selected: node.selected,
       resizing: !!resize,
-      running: loading,
+      running: isRunning,
     }"
     :style="skeletonStyle"
     @wheel.capture="zoomCanvas"
@@ -151,6 +151,7 @@
     </div>
     <div v-show="!documentTarget" class="titleBar">
       <span class="serialBadge" :aria-label="`节点编号 #${displaySerial}`">#{{ displaySerial }}</span>
+      <component :is="icon" v-if="icon" class="titleIcon" :size="16" :stroke="1.75" aria-hidden="true" />
       <input
         v-if="editingLabel && !readOnly"
         ref="labelInput"
@@ -193,6 +194,9 @@
         shadow="never"
         :bodyStyle="{ padding: '4px 12px 12px' }"
         :style="{ minHeight: `${cardHeight}px` }">
+        <div v-if="isRunning" class="runningTrack" role="progressbar" aria-label="节点运行中">
+          <span class="runningBar" aria-hidden="true" />
+        </div>
         <div v-if="loading" class="loadingContent" role="status" aria-label="节点加载中">
           <icon-loader2 class="loadingIcon" :size="24" aria-hidden="true" />
           <span>加载中...</span>
@@ -284,6 +288,7 @@ const props = withDefaults(
     NodeData & {
       icon?: Component;
       loading?: boolean;
+      running?: boolean;
       readOnly?: boolean;
       previewReady?: boolean;
       topWidth?: string | number;
@@ -297,6 +302,7 @@ const props = withDefaults(
     label: "未命名节点",
     handles: () => [],
     outputs: () => ({}),
+    running: false,
     previewReady: true,
     readOnly: false,
     fullscreenVisible: true,
@@ -304,19 +310,20 @@ const props = withDefaults(
     bottomWidth: "20vw",
   }
 );
+const isRunning = computed(() => Boolean(props.loading || props.running));
 const nodeColorOptions = [
-  { index: 0, label: "珊瑚红" },
-  { index: 1, label: "柑橘橙" },
-  { index: 2, label: "琥珀金" },
-  { index: 3, label: "赭黄" },
-  { index: 4, label: "青柠绿" },
-  { index: 5, label: "翡翠绿" },
-  { index: 6, label: "青碧" },
-  { index: 7, label: "晴空蓝" },
-  { index: 8, label: "靛蓝" },
-  { index: 9, label: "堇紫" },
-  { index: 10, label: "梅紫" },
-  { index: 11, label: "玫瑰粉" },
+  { index: 0, label: "琥珀" },
+  { index: 1, label: "黄" },
+  { index: 2, label: "黄绿" },
+  { index: 3, label: "绿" },
+  { index: 4, label: "翠绿" },
+  { index: 5, label: "青绿" },
+  { index: 6, label: "青" },
+  { index: 7, label: "天蓝" },
+  { index: 8, label: "蓝" },
+  { index: 9, label: "靛" },
+  { index: 10, label: "紫" },
+  { index: 11, label: "粉" },
 ] as const;
 
 const handleGroups = computed(() => [
@@ -871,31 +878,22 @@ watch(
   &:not(.documentNode) {
     border-radius: var(--uiRadiusMd);
     background-color: var(--uiBgNode);
-    box-shadow: var(--uiShadowNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &.selected {
       background-color: var(--uiNodeSelected);
     }
 
-    &.running::after {
-      content: "";
-      position: absolute;
-      left: 10px;
-      right: 10px;
-      bottom: 0;
-      height: 2px;
-      border-radius: var(--uiRadiusFull);
-      background: var(--uiBrand);
-      animation: nodeProgressPulse 1.4s var(--uiEaseStandard) infinite;
-      pointer-events: none;
+    .cardContainer .contentCard {
+      box-shadow: none;
     }
   }
 
   &.documentNode {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--uiSpace16);
     width: 100% !important;
     height: auto !important;
     min-width: 0;
@@ -916,7 +914,7 @@ watch(
       .contentCard {
         border-radius: var(--uiRadiusMd);
         background-color: var(--uiBgNode);
-        box-shadow: var(--uiShadowNode);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
       }
     }
   }
@@ -950,7 +948,7 @@ watch(
       background: var(--uiMaterialGlass);
       -webkit-backdrop-filter: blur(16px) saturate(140%);
       backdrop-filter: blur(16px) saturate(140%);
-      box-shadow: var(--uiShadowFloat);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
       transform: translateZ(0);
       backface-visibility: hidden;
     }
@@ -966,7 +964,7 @@ watch(
       &:deep(.el-card__body) {
         display: flex;
         align-items: center;
-        gap: 2px;
+        gap: var(--uiSpace2);
       }
 
       &:deep(.el-button) {
@@ -975,7 +973,7 @@ watch(
         height: 32px;
         margin: 0;
         padding: 0 8px;
-        border-radius: var(--uiRadiusSm);
+        border-radius: var(--uiRadiusFull);
         text-decoration: none;
       }
     }
@@ -988,10 +986,10 @@ watch(
     height: 36px;
     min-height: 36px;
     align-items: center;
-    gap: 6px;
+    gap: var(--uiSpace8);
     padding: 0 8px 0 10px;
-    font-size: 13px;
-    line-height: 18px;
+    font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
 
     .serialBadge {
       display: inline-flex;
@@ -1006,12 +1004,19 @@ watch(
       background-color: var(--uiNodeTint);
       color: var(--uiNodeText);
       font-family: var(--uiFontMono);
-      font-size: 11px;
+      font-size: var(--uiFontCaption);
       line-height: 20px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       user-select: none;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    .titleIcon {
+      flex-shrink: 0;
+      width: 16px;
+      height: 16px;
+      color: var(--uiTextSecondary);
     }
 
     .labelText {
@@ -1020,11 +1025,17 @@ watch(
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font-size: 13px;
-      line-height: 18px;
-      font-weight: 600;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      font-weight: 500;
       color: var(--uiTextPrimary);
       user-select: none;
+
+      &:focus-visible {
+        outline: none;
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiBrandTintStrong);
+      }
     }
 
     .labelInput {
@@ -1035,28 +1046,35 @@ watch(
       padding: 0 6px;
       border: 0;
       border-radius: var(--uiRadiusSm);
-      outline: 2px solid var(--uiBrand);
-      outline-offset: -2px;
+      outline: none;
       background: var(--uiFillDefault);
       color: var(--uiTextPrimary);
+      caret-color: var(--uiBrand);
       font: inherit;
-      font-size: 13px;
-      font-weight: 600;
+      font-size: var(--uiFontBodySm);
+      font-weight: 500;
       line-height: 18px;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
+
+      &:focus {
+        background: var(--uiBgElevated);
+        box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+        caret-color: var(--uiBrand);
+      }
     }
 
     .nodeActions {
       visibility: hidden;
       display: flex;
       flex-shrink: 0;
-      gap: 2px;
+      gap: var(--uiSpace2);
 
       .el-button {
         width: 24px;
         height: 24px;
         margin: 0;
         padding: 0;
-        border-radius: var(--uiRadiusSm);
+        border-radius: var(--uiRadiusFull);
       }
       .touchNodeMenu { display: none; }
     }
@@ -1094,8 +1112,8 @@ watch(
       border: 0;
       border-radius: 0 0 var(--uiRadiusMd) var(--uiRadiusMd);
       background: transparent;
-      font-size: 13px;
-      line-height: 20px;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
 
       &:deep(> .el-card__body) {
         flex: 1;
@@ -1103,6 +1121,31 @@ watch(
         flex-direction: column;
         min-height: 0;
         box-sizing: border-box;
+      }
+
+      .runningTrack {
+        position: relative;
+        flex-shrink: 0;
+        height: 3px;
+        margin-bottom: var(--uiSpace4);
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiFillDefault);
+        overflow: hidden;
+
+        .runningBar {
+          position: absolute;
+          inset: 0 auto 0 0;
+          width: 42%;
+          border-radius: var(--uiRadiusFull);
+          background: var(--uiNodeMid);
+          animation: nodeProgressSlide var(--uiDurationShimmer) var(--uiEaseInOut) infinite;
+
+          @media (prefers-reduced-motion: reduce) {
+            width: 100%;
+            opacity: 0.72;
+            animation: none;
+          }
+        }
       }
 
       .nodeBodySlot {
@@ -1119,9 +1162,9 @@ watch(
       min-height: 84px;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: var(--uiSpace8);
       color: var(--uiTextSecondary);
-      font-size: 12px;
+      font-size: var(--uiFontLabel);
 
       .loadingIcon {
         color: var(--uiBrand);
@@ -1156,7 +1199,7 @@ watch(
         background: var(--uiBgNode);
         opacity: 0;
 
-        &:focus-visible { opacity: 1; }
+        &:focus-visible { outline: none; opacity: 1; }
         &.topLeft { top: -4px; left: -4px; cursor: nwse-resize; }
         &.topRight { top: -4px; right: -4px; cursor: nesw-resize; }
         &.bottomLeft { bottom: -4px; left: -4px; cursor: nesw-resize; }
@@ -1186,7 +1229,7 @@ watch(
         content: "";
         position: absolute;
         inset: -12px;
-        border-radius: 50%;
+        border-radius: var(--uiRadiusFull);
       }
 
       .handleDot {
@@ -1194,7 +1237,7 @@ watch(
         width: 10px;
         height: 10px;
         box-sizing: border-box;
-        border-radius: 50%;
+        border-radius: var(--uiRadiusFull);
         background-color: var(--uiBgNode);
         border: 2px solid var(--uiNodeMid);
         transform: translate(var(--handleX, 0px), var(--handleY, 0px));
@@ -1235,13 +1278,13 @@ watch(
 .colorMenuTrigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--uiSpace8);
   width: 100%;
 
   .currentColorDot {
     width: 10px;
     height: 10px;
-    border-radius: 50%;
+    border-radius: var(--uiRadiusFull);
     margin-left: auto;
     flex-shrink: 0;
   }
@@ -1255,13 +1298,13 @@ watch(
 .nodeColorPalette {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 4px;
+  gap: var(--uiSpace8);
+  padding: var(--uiSpace4);
 
   .colorGrid {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
-    gap: 6px;
+    gap: var(--uiSpace6);
   }
 
   .colorDotButton {
@@ -1272,13 +1315,15 @@ watch(
     height: 22px;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--uiRadiusFull);
     background: var(--dotColor);
     color: var(--uiOnNodeSolid);
     cursor: pointer;
     transition: transform var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover {
+    &:hover,
+    &:focus-visible {
+      outline: none;
       transform: scale(1.12);
     }
 
@@ -1292,16 +1337,21 @@ watch(
     height: 28px;
     padding: 0 8px;
     border: 0;
-    border-radius: var(--uiRadiusSm);
+    border-radius: var(--uiRadiusFull);
     background: var(--uiFillSubtle);
     color: var(--uiTextPrimary);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--uiFontLabel);
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
     &:hover:not(:disabled) {
       background: var(--uiFillDefault);
+    }
+
+    &:focus-visible:not(:disabled) {
+      outline: none;
+      background: var(--uiBrandTintStrong);
     }
 
     &:disabled {
@@ -1326,12 +1376,12 @@ watch(
   }
 }
 
-@keyframes nodeProgressPulse {
-  0%, 100% {
-    opacity: 0.45;
+@keyframes nodeProgressSlide {
+  0% {
+    transform: translateX(-100%);
   }
-  50% {
-    opacity: 1;
+  100% {
+    transform: translateX(240%);
   }
 }
 </style>

@@ -1,6 +1,6 @@
 # 新版本内核、插件与 Bot 架构关系图
 
-最初依据 2026-11-08 的源码整理，2026-12-02 按单 Rust 宿主主线与 R1–R3 落地同步更新：桌面与 Android 客户端均已切换为进程内单 Rust 宿主（`crates/codaRuntime`，旧 `apps/desktop/server` 已移除）；15 个客户端内置工具已全面收敛至 `crates/codaRuntime/src/builtinTools/` 原生实现、9 个专属 `.vue` 视图在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（原 `packages/tools/*` 与 `build/toolsV2` 已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 退役移除），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
+最初依据 2026-11-08 的源码整理，2026-12-02 按单 Rust 宿主主线与 R1–R3 落地同步更新：桌面与 Android 客户端均已切换为进程内单 Rust 宿主（`crates/codaRuntime`，旧 `apps/desktop/server` 已移除）；16 个客户端原生内置工具组已全面收敛至 `crates/codaRuntime/src/builtinTools/` 原生实现（含原 `workspace` 改名为 `files` 的工作区文件工具及 Work 协作空间 12 工具组 `workspace`）、11 个专属 `.vue` 视图在 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（原 `packages/tools/*` 与 `build/toolsV2` 已按 [`nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) R1–R3 退役移除），QuickJS 沙箱（`crates/codaPluginHost` + C1 门禁）专用于用户自定义/第三方 v2 工具插件与 `@coda/bot` 纯策略求值。图示不代表已安装客户端或线上部署版本。
 
 Coda 与 Work 复用同一个 Agent 执行内核。Bot 核心提供身份与策略，宿主负责装配和持久化，插件通过各自的接口提供能力。产品层面的划分（Coda Bot、Coda Harness、Coda for Work、Coda for Science，以及共用内核 codacli）见 [产品系列与模块架构](./productFamily.md)；本文只描述内核与插件的关系。“共享 Agent 内核”是自研内核 codacli（N0a 起取代 pi），桌面经 `crates/codaKernel` 进程内链接。
 

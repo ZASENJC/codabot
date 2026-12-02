@@ -42,7 +42,7 @@
     </div>
 
     <template #footer>
-      <actionButton class="confirmButton" variant="primary" size="medium" compactTouch @click="visible = false">开始使用<icon-arrow-right :size="16" aria-hidden="true" /></actionButton>
+      <actionButton class="confirmButton" variant="ink" size="medium" compactTouch @click="visible = false">开始使用<icon-arrow-right :size="16" aria-hidden="true" /></actionButton>
     </template>
   </modalDialog>
 </template>

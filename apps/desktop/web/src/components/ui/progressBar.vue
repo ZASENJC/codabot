@@ -132,7 +132,7 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
     left: 0;
     width: 40%;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-    animation: progressIndeterminate 1.4s var(--uiEaseInOut) infinite;
+    animation: progressIndeterminate var(--uiDurationShimmer) var(--uiEaseInOut) infinite;
   }
 
   .progressText {

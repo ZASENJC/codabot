@@ -20,7 +20,7 @@ import type { Component } from "vue";
 
 export type RailItem = { id: string; label: string; icon: Component; active?: boolean; dialog?: boolean };
 
-// Work 首页右下角的竖排按钮，与左下角的用户按钮、模式开关同一规格。
+// Work 首页右下角的竖排按钮，与左下角的用户按钮及左侧垂直居中一级入口同一材质规格。
 defineProps<{ items: RailItem[] }>();
 const emit = defineEmits<{ select: [id: string, origin: HTMLElement] }>();
 </script>

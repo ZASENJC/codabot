@@ -40,7 +40,7 @@
           </svg>
           <span>使用其他账号</span>
         </button>
-        <button type="button" class="primaryButton" :disabled="busy" @click="$emit('continueAccount')">继续使用此账号</button>
+        <button type="button" class="inkButton" :disabled="busy" @click="$emit('continueAccount')">继续使用此账号</button>
       </div>
   </authStage>
 
@@ -68,7 +68,7 @@
             </svg>
             <span>拒绝</span>
           </button>
-          <button type="button" class="primaryButton" :disabled="busy" :aria-busy="busy" @click="decide('approve')">同意并继续</button>
+          <button type="button" class="inkButton" :disabled="busy" :aria-busy="busy" @click="decide('approve')">同意并继续</button>
         </div>
       </template>
       <p v-else-if="busy" class="mutedText" role="status" aria-busy="true">正在读取授权信息…</p>
