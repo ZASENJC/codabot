@@ -237,6 +237,28 @@ pub(super) fn validateSettingsSave<'a>(
         }
     }
 
+    // 5b. science
+    if let Some(value) = settings.get("science") {
+        match value.as_object() {
+            Some(science) => {
+                if let Some(enabled) = science.get("enabled")
+                    && !enabled.is_boolean()
+                {
+                    issues.push(
+                        "settings.science.enabled",
+                        &invalidType(language, "boolean", typeName(Some(enabled))),
+                        true,
+                    );
+                }
+            }
+            None => issues.push(
+                "settings.science",
+                &invalidType(language, "object", typeName(Some(value))),
+                true,
+            ),
+        }
+    }
+
     // 6. agent
     if let Some(value) = settings.get("agent") {
         match value.as_object() {

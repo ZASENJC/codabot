@@ -27,7 +27,8 @@ mod relay;
 mod shell;
 mod update;
 pub(crate) mod usage;
-mod workbench;
+pub(crate) mod workbench;
+mod science;
 mod settings;
 mod workspace;
 mod skills;
@@ -203,6 +204,9 @@ pub struct Control {
     update: Arc<update::UpdateManager>,
     workbench: Arc<workbench::ModuleBundleManager>,
     harness: Arc<workbench::ModuleBundleManager>,
+    science: Arc<workbench::ModuleBundleManager>,
+    scienceRuns: Arc<crate::science::ScienceRunRegistry>,
+    scienceOutbound: std::sync::OnceLock<Arc<coda_science::outbound::ScienceOutbound>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ffmpeg: Arc<ffmpeg::FfmpegManager>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -264,6 +268,9 @@ impl Control {
             update: Default::default(),
             workbench: Default::default(),
             harness: Default::default(),
+            science: Default::default(),
+            scienceRuns: Arc::new(crate::science::ScienceRunRegistry::default()),
+            scienceOutbound: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             ffmpeg,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -294,6 +301,27 @@ impl Control {
 
     pub fn remoteClient(&self) -> Option<&Arc<connection::RemoteClient>> {
         self.remoteClient.get()
+    }
+
+    pub(crate) fn scienceOutbound(
+        &self,
+    ) -> Result<Arc<coda_science::outbound::ScienceOutbound>, Fail> {
+        if let Some(existing) = self.scienceOutbound.get() {
+            return Ok(existing.clone());
+        }
+        let created = Arc::new(
+            coda_science::outbound::ScienceOutbound::new().map_err(|_| unavailable())?,
+        );
+        let _ = self.scienceOutbound.set(created.clone());
+        Ok(self
+            .scienceOutbound
+            .get()
+            .cloned()
+            .unwrap_or(created))
+    }
+
+    pub fn scienceState(&self) -> crate::profile::ScienceState {
+        workbench::resolveScienceState(self)
     }
 
     /// 注入团队、A2A 与技能原生路由运行配置（开关门控、内置资源路径与安全存储 profile）。
@@ -440,8 +468,10 @@ enum Route {
     Desktop(desktop::Op),
     /// N4-C：桌面更新。
     Update(update::Op),
-    /// N4-C：Work 工作台与 Harness 模块安装与文件分发。
+    /// N4-C：Work 工作台、Harness 与 Science 模块安装与文件分发。
     Workbench(workbench::Op),
+    /// Coda for Science 科研工作区原生路由（36 条）。
+    Science(science::Op),
     /// N4-D：设置、个性化、记忆与音频转写配置。
     Settings(settings::Op),
     /// N4-I：配对、同账号接力与设备互联配置（桌面缺省启用）。
@@ -523,6 +553,8 @@ impl Route {
                     Self::Update(op)
                 } else if let Some(op) = workbench::Op::lookup(method, other) {
                     Self::Workbench(op)
+                } else if let Some(op) = science::Op::lookup(method, other) {
+                    Self::Science(op)
                 } else if let Some(op) = mobileLink::Op::lookup(method, other) {
                     Self::MobileLink(op)
                 } else if let Some(op) = ai::Op::lookup(method, other) {
@@ -584,6 +616,7 @@ impl Route {
                 | Self::Desktop(_)
                 | Self::Update(_)
                 | Self::Workbench(_)
+                | Self::Science(_)
                 | Self::MobileLink(_)
                 | Self::Ai(_)
                 | Self::Teams(_)
@@ -604,6 +637,7 @@ impl Route {
             Self::Desktop(op) => op.noStore(),
             Self::Update(_) => true,
             Self::Workbench(_) => false,
+            Self::Science(op) => op.noStore(),
             Self::Settings(op) => op.noStore(),
             Self::MobileLink(op) => op.noStore(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -758,6 +792,10 @@ impl ControlRoutes {
             Route::Update(op) => self.updateRoute(op, &parts, &caller).await.map(renderOut),
             Route::Workbench(op) => self
                 .workbenchRoute(op, &parts, &caller)
+                .await
+                .map(renderOut),
+            Route::Science(op) => self
+                .scienceRoute(op, &parts, body, &caller)
                 .await
                 .map(renderOut),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -924,6 +962,22 @@ impl ControlRoutes {
             parts.uri.query(),
         )?;
         workbench::handle(op, &self.control, caller, parts).await
+    }
+
+    async fn scienceRoute(
+        &self,
+        op: science::Op,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        caller: &Caller,
+    ) -> Result<Out, Fail> {
+        devicePolicy(
+            &caller.source,
+            &parts.method,
+            parts.uri.path(),
+            parts.uri.query(),
+        )?;
+        science::handle(op, &self.control, caller, parts, body).await
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1119,6 +1173,7 @@ impl ControlRoutes {
             | Route::Desktop(_)
             | Route::Update(_)
             | Route::Workbench(_)
+            | Route::Science(_)
             | Route::Ai(_)
             | Route::Bot(_)
             | Route::Browser(_)

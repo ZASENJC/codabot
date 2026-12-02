@@ -17,6 +17,7 @@ coda-core = { path = "../codaCore", features = ["desktopAccount", "gateway", "la
 coda-host = { path = "../codaHost" }
 coda-kernel = { path = "../codaKernel" }
 coda-plugin-host = { path = "../codaPluginHost" }
+coda-science = { path = "../codaScience" }
 dunce = "1"
 encoding_rs = "0.8"
 futures-util = "0.3"

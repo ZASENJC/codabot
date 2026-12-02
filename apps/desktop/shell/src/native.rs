@@ -332,6 +332,7 @@ struct NativeShell {
     updateInfo: LocalUpdateInfo,
     workbenchSource: WorkbenchSource,
     harnessSource: WorkbenchSource,
+    scienceSource: WorkbenchSource,
 }
 #[async_trait::async_trait]
 impl Shell for NativeShell {
@@ -473,6 +474,9 @@ impl Shell for NativeShell {
     }
     fn harnessSource(&self) -> WorkbenchSource {
         self.harnessSource
+    }
+    fn scienceSource(&self) -> WorkbenchSource {
+        self.scienceSource
     }
     fn setRemoteMode(&self, remote: bool) {
         self.app.state::<window::Navigation>().set_remote(remote);
@@ -655,6 +659,8 @@ impl Native {
             resolveModuleSource(option_env!("CODA_WEB_WORKBENCH"), "CODA_WEB_WORKBENCH");
         let harnessSource =
             resolveModuleSource(option_env!("CODA_WEB_HARNESS"), "CODA_WEB_HARNESS");
+        let scienceSource =
+            resolveModuleSource(option_env!("CODA_WEB_SCIENCE"), "CODA_WEB_SCIENCE");
         // N3-C / N3-D：桌面缺省启用原生工具注册、页面控制与对外 MCP 原生来源。
         let pageControlCore = coda_runtime::registry::control::PageControl::new();
         let pageControl = Some(pageControlCore.clone());
@@ -703,6 +709,7 @@ impl Native {
             updateInfo,
             workbenchSource,
             harnessSource,
+            scienceSource,
         });
         // 先于 McpHost 恢复已保存的客户端连接并确定 `device` 初值，避免恢复为远端连接时本机 MCP 被短暂拉起或写运行文件。
         let remoteClient = RemoteClient::open(RemoteClientConfig {

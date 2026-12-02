@@ -236,6 +236,7 @@ impl TemporaryDriver for DesktopHost {
             pageControl: None,
             resolveDirectory: None,
             checkWorkbench: None,
+            checkScience: None,
             pinnedWorkPage: None,
             accountScope,
             host: None,

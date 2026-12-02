@@ -74,6 +74,8 @@ pub(super) async fn handle(
         directory.to_owned(),
         client.to_owned(),
     );
+    let desktopHost = control.desktopHost.clone();
+    let reqSource = shared.context.source.clone();
     let name = label(&shared.context.source);
     tokio::task::spawn_blocking(move || -> Reply {
         let dir = workspace::resolveWorkspace(&data, &bots, &context, &directory)?;
@@ -82,6 +84,7 @@ pub(super) async fn handle(
                 let lease = Leases::openWithLabel(&dir, &client, name).map_err(storage)?;
                 match lease.claimDetailed(force) {
                     LeaseOutcome::Granted { expiresAt } => {
+                        desktopHost.recordClaimedLease(&dir, &reqSource, &client);
                         Ok((json!({"expiresAt": expiresAt}), "成功"))
                     }
                     LeaseOutcome::Held { holderLabel } => Err(conflict(
@@ -98,6 +101,7 @@ pub(super) async fn handle(
                 .renewDetailed()
             {
                 LeaseOutcome::Granted { expiresAt } => {
+                    desktopHost.recordClaimedLease(&dir, &reqSource, &client);
                     Ok((json!({"expiresAt": expiresAt}), "成功"))
                 }
                 LeaseOutcome::Lost { holderLabel } => Err(conflict(
@@ -111,6 +115,7 @@ pub(super) async fn handle(
             },
             Op::Release => {
                 Leases::open(&dir, &client).map_err(storage)?.release();
+                desktopHost.clearClaimedLease(&dir, &reqSource, &client);
                 Ok((json!({"released": true}), "成功"))
             }
         }

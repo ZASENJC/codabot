@@ -74,6 +74,15 @@ pub fn isNativeOwnedHostTool(name: &str) -> bool {
             | "listAppOperations"
             | "appOperation"
             | "otherAgentMemory"
+            | "literatureSearch"
+            | "literatureFeed"
+            | "zoteroLibrary"
+            | "listScienceProjects"
+            | "createScienceProject"
+            | "scienceKnowledge"
+            | "runScienceFigure"
+            | "openInScience"
+            | "openScienceProject"
     )
 }
 

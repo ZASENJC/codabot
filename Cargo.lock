@@ -1055,6 +1055,7 @@ dependencies = [
  "coda-host",
  "coda-kernel",
  "coda-plugin-host",
+ "coda-science",
  "crc32fast",
  "dunce",
  "encoding_rs",
