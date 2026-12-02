@@ -90,7 +90,9 @@ pub(super) async fn handle(
             let roleStr = reqStr(input, "role", 32)?;
             let role = WorkspaceRole::parse(roleStr).ok_or_else(|| invalidField("role"))?;
             let maxUses = optI64(input, "maxUses")?.unwrap_or(1).clamp(1, 1000);
-            let expiresInHours = optI64(input, "expiresInHours")?.map(|v| v.clamp(1, 24 * 365));
+            let expiresInHours = optI64(input, "expiresInHours")?
+                .or(optI64(input, "expiresHours")?)
+                .map(|v| v.clamp(1, 24 * 365));
             let val = adapter
                 .createInvite(&wsId, role, maxUses, expiresInHours, cancel)
                 .await
@@ -99,7 +101,9 @@ pub(super) async fn handle(
         }
         Op::InvitesRevoke => {
             let wsId = reqWorkspaceId(input)?;
-            let id = reqStr(input, "id", 128)?;
+            let id = optStr(input, "id", 128)?
+                .or(optStr(input, "inviteId", 128)?)
+                .ok_or_else(|| invalidField("id"))?;
             adapter
                 .revokeInvite(&wsId, id, cancel)
                 .await
@@ -129,7 +133,9 @@ pub(super) async fn handle(
         }
         Op::AgentTokensRevoke => {
             let wsId = reqWorkspaceId(input)?;
-            let id = reqStr(input, "id", 128)?;
+            let id = optStr(input, "id", 128)?
+                .or(optStr(input, "tokenId", 128)?)
+                .ok_or_else(|| invalidField("id"))?;
             adapter
                 .revokeAgentToken(&wsId, id, cancel)
                 .await
@@ -138,7 +144,7 @@ pub(super) async fn handle(
         }
         Op::AttachmentsUpload => {
             let wsId = reqWorkspaceId(input)?;
-            let spaceId = reqStr(input, "spaceId", 128)?;
+            let spaceId = optStr(input, "spaceId", 128)?.unwrap_or("sp-general");
             let ownerType = reqStr(input, "ownerType", 32)?;
             let ownerId = reqStr(input, "ownerId", 128)?;
             let fileName = reqStr(input, "fileName", 240)?;
@@ -231,9 +237,12 @@ pub(super) async fn handle(
             }
         }
         Op::ArchiveImport => {
-            let targetWsId = optStr(input, "targetWorkspaceId", 128)?;
-            let createLocalDir = optStr(input, "createLocalDir", 4096)?;
-            let createLocalName = optStr(input, "createLocalName", 120)?;
+            let targetWsId = optStr(input, "targetWorkspaceId", 128)?
+                .or(optStr(input, "workspaceId", 128)?);
+            let createLocalDir = optStr(input, "createLocalDir", 4096)?
+                .or(optStr(input, "directory", 4096)?);
+            let createLocalName = optStr(input, "createLocalName", 120)?
+                .or(optStr(input, "name", 120)?);
             if targetWsId.is_none() && createLocalDir.is_none() {
                 return Err(TurnError::bad("必须指定 targetWorkspaceId 或 createLocalDir").into());
             }
