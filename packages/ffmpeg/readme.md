@@ -15,7 +15,7 @@
 ## 职责与边界
 
 - **内部依赖**：`@coda/file`、`@coda/i18n`（及 `@renmu/fluent-ffmpeg`、`eventsource-parser`）。
-- **使用方**：`apps/lite/server`、`@coda/providers`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`、`@coda/tool-ffmpeg`、`@coda/node-audio`、`@coda/node-video`（客户端宿主白名单镜像在 `crates/codaHost/src/ffmpeg.rs`）。
+- **使用方**：`apps/lite/server`、`@coda/providers`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`、`@coda/node-audio`、`@coda/node-video`（客户端原生 `ffmpeg` 内置工具在 `crates/codaRuntime/src/builtinTools/ffmpeg.rs`，宿主白名单镜像在 `crates/codaHost/src/ffmpeg.rs`）。
 - **明确不做**：
   - 不修改 `@renmu/fluent-ffmpeg` 的全局原型；每个 `createFfmpeg(directory)` 实例通过独立原型链绑定各自的工作区根目录。
   - 文件操作统一经 `@coda/file` 与 `@coda/file/bun` 执行；安装流程在 `ffmpeg` 与 `ffprobe` 均通过 SHA-256 及 `-version` 校验后才整体替换目录。

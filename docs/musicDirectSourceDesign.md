@@ -1,7 +1,7 @@
 # 音乐生成节点「改编续写」与分轨提取直连来源设计
 
 > 状态：第二阶段实现已完成（2026-12-01，已按用户拍板全部 5 项推荐方案落地至分支 `claude/music-direct-source-844855`，待主线审查合入与生产发布）。
-> 适用范围：macOS 单 Rust 桌面宿主（`apps/desktop/shell`、`crates/codaCore`、`crates/codaRuntime`）、模型网关（`apps/gateway`）、共享目录与节点前端（`packages/music`、`packages/ssoData`、`packages/providers`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`packages/tools/mediaGeneration`）。Android（`apps/desktop/server`）暂不改动，记为后续。
+> 适用范围：macOS 单 Rust 桌面宿主（`apps/desktop/shell`、`crates/codaCore`、`crates/codaRuntime`）、模型网关（`apps/gateway`）、共享目录与节点前端（`packages/music`、`packages/ssoData`、`packages/providers`、`packages/nodeShared`、`packages/nodes/audioGenerationNode`、`crates/codaRuntime/src/builtinTools/mediaGeneration.rs`）。Android（`apps/desktop/server`）暂不改动，记为后续。
 
 ---
 
@@ -81,7 +81,7 @@
   - `musicComposer.vue` 在 `sourceOp` 模式下，当 `draft.op === "mashup"` 或非 `sourceOp`（如 `inspire`、司凤模板页）时显示 `<slot name="sources" />`（即 `musicSources.vue`）。
   - `musicComposer.vue:227` 的 `sourceError` 把「来源数量不够」「操作不支持」「模型不支持」「上传通道未开放」揉成同一句「来源数量或类型不符合操作和模型要求」。
 - 工具与 MCP（`AGENTS.md`「工具化与 MCP」）：
-  - `packages/tools/mediaGeneration/src/v2.ts` 与 `packages/bot/src/index.ts` 已存在 `createMusicUpload` / `sendMusicUpload` / `getMusicUpload` / `removeMusicUpload` 及 `reviewToolCall` 风险登记（归为对外上传/删除，需主人授权）。直连来源复用并对齐同一套服务动作，确保节点、Coda 对话与对外 MCP 共用同一份 Rust 宿主实现，不另写双份逻辑。
+  - `crates/codaRuntime/src/builtinTools/mediaGeneration.rs` 与 `packages/bot/src/index.ts` 已存在 `createMusicUpload` / `sendMusicUpload` / `getMusicUpload` / `removeMusicUpload` 及 `reviewToolCall` 风险登记（归为对外上传/删除，需主人授权）。直连来源复用并对齐同一套服务动作，确保节点、Coda 对话与对外 MCP 共用同一份 Rust 宿主实现，不另写双份逻辑。
 
 ---
 
@@ -266,7 +266,7 @@ sources: z.object({ min: z.number().int().nonnegative(), max: z.number().int().n
 - **音乐能力与配置**（`media/musicCatalog.rs`、`media/tasks.rs`、`plugins/services/media.rs`、`routes/music/manifest.rs`）：
   - 不再把网关返回的 `music.sources.upload` 强行覆写为 `false`（仅对离线自定义供应商和 `sources.work` 维持 `false`）；
   - `GET /api/ai/music/config` 的 `sourceUpload` 根据当前登录账号模型目录中是否存在 `sources.upload === true` 的在线音乐模型（或网关能力响应）动态返回 `true`/`false`，`workSources` 与 `bilibiliAudio` 维持 `false`。
-- **Coda 工具与对外 MCP**（`packages/tools/mediaGeneration/src/v2.ts`、`crates/codaRuntime/src/media/service.rs`、`packages/bot/src/index.ts`）：
+- **Coda 工具与对外 MCP**（`crates/codaRuntime/src/builtinTools/mediaGeneration.rs`、`crates/codaRuntime/src/media/service.rs`、`packages/bot/src/index.ts`）：
   - `createMusicUpload`、`getMusicUpload`、`removeMusicUpload`、`generateMusic` 继续走同一份 `NativeMediaTasks` 宿主执行器与 `reviewToolCall` 权限审查（对外上传/删除默认需主人授权），满足「一份实现，多处对接」。
 
 #### 3.6.3 节点前端（`packages/nodes/audioGenerationNode`、`packages/nodeShared`）

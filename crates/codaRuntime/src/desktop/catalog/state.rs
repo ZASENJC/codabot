@@ -162,9 +162,12 @@ pub(crate) fn collectProtectedPaths(
         for root in extraProtected {
             if root.file_name().is_some_and(|n| n == folder) {
                 sources.push(root.clone());
-            }
-            if kind == BuiltinKind::Skill && root.file_name().is_some_and(|n| n == "packages") {
-                sources.push(root.join("skills"));
+            } else if root.file_name().is_some_and(|n| n == "packages") {
+                if kind == BuiltinKind::Skill {
+                    sources.push(root.join("skills"));
+                }
+            } else {
+                sources.push(root.join(folder));
             }
         }
         for root in &sources {

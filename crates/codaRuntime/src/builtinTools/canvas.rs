@@ -185,14 +185,14 @@ impl BuiltinToolPlugin for CanvasPlugin {
             })?;
 
             let text = serde_json::to_string(&raw).map_err(|e| {
-                hostFailure(500, "UPSTREAM_ERROR", &format!("序列化工作台结果失败：{e}"))
+                hostFailure(500, "UPSTREAM_ERROR", format!("序列化工作台结果失败：{e}"))
             })?;
             let result = toolResult(json!({
                 "content": [{ "type": "text", "text": text }],
                 "details": raw
             }))
             .map_err(|e| {
-                hostFailure(500, "UPSTREAM_ERROR", &format!("构造工作台结果失败：{e}"))
+                hostFailure(500, "UPSTREAM_ERROR", format!("构造工作台结果失败：{e}"))
             })?;
             Ok(BuiltinToolOutput::from(result))
         })
