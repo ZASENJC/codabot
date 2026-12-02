@@ -37,7 +37,7 @@ Windows 的 Tauri 主窗不顯示系統標題列。頁內按鈕可最小化、�
 
 ## 安装约定
 
-- **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级，macOS 位于 `.app` 所在目录，Linux 系统级只读安装回退到 `<XDG_DATA_HOME 或 ~/.local/share>/coda-bot/data`），由 `coda_core::storage::DataRoots::resolve` 统一解析，更新安装或 `.deb` 覆盖安装均不覆盖用户数据（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。
+- **独立数据目录**：生产环境数据目录固定位于安装目录的 `data/`（Windows 与 `app/` 同级；macOS 位于 `.app` 所在目录，Coda Bot 用 `data/`、独立 App 按产品用 `data-work` / `data-harness` / `data-science` 以免同目录共存冲突，只读目录回退 `~/Library/Application Support/coda-<product>/data`；Linux 系统级只读安装回退到 `<XDG_DATA_HOME 或 ~/.local/share>/coda-<product>/data`），由 `coda_core::storage::DataRoots::resolve` 统一解析，更新安装或 `.deb` 覆盖安装均不覆盖用户数据（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。
 - **构建 Origin 配置**：构建桌面应用时须显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`（以及网关与工作台 Origin），不得把 `/sso/` 页面路径当作 Origin 或回退到旧域名（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
 - **本地清理与安装边界**：本地重装与构建清理只限本项目桌面 APP 与构建产物，必须保留数据库、工程、素材、凭据与配置（见 [AGENTS.md §本地测试与桌面落地](../../../AGENTS.md)）。
 - **文件操作规范**：自有脚本与运行时代码统一使用 `@coda/file`（及 `@coda/file/bun`）读写磁盘（见 [AGENTS.md §模块边界](../../../AGENTS.md)）。

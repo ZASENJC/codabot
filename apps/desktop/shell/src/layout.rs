@@ -58,7 +58,8 @@ impl Layout {
         let bot_override = env_absolute_path("CODA_BOT_HOME")?;
         let xdg_data_home = env_absolute_path("XDG_DATA_HOME")?;
         let inject_bot_home = cfg!(debug_assertions) || cfg!(windows) || bot_override.is_some();
-        let isolated_vault_profile = cfg!(debug_assertions) || data_override.is_some();
+        let isolated_vault_profile =
+            cfg!(debug_assertions) || data_override.is_some() || crate::native::currentAppProduct() != "bot";
         let roots = DataRoots::resolve(TrustedLayout {
             install: &self.install,
             home: &home,
