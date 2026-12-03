@@ -780,6 +780,8 @@ textarea {
     font-size: var(--uiFontLabel);
     font-weight: 500;
     line-height: var(--uiLineLabel);
+    -webkit-user-select: none;
+    user-select: none;
 
     &:first-child { margin-top: 0; }
   }
@@ -841,6 +843,8 @@ textarea {
     font-size: var(--uiFontBodySm);
     font-weight: 400;
     line-height: var(--uiLineBodySm);
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .settingRowDesc {
@@ -866,6 +870,8 @@ textarea {
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
     white-space: nowrap;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 

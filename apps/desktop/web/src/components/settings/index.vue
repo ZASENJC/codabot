@@ -361,6 +361,8 @@ onBeforeUnmount(() => {
     border-right: 1px solid var(--uiBorderSubtle);
     background: var(--uiFillSubtle);
     overflow-y: auto;
+    -webkit-user-select: none;
+    user-select: none;
 
     .sidebarHeader {
       display: flex;
@@ -493,6 +495,8 @@ onBeforeUnmount(() => {
       padding: var(--uiSpace10) var(--uiSpace16) 0 var(--uiSpace24);
       border-bottom: 1px solid var(--uiBorderSubtle);
       background: var(--uiBgElevated);
+      -webkit-user-select: none;
+      user-select: none;
 
       &.singleHeader {
         justify-content: flex-end;

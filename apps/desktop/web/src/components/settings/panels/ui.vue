@@ -343,6 +343,8 @@ function applyCustomFont() {
       color: var(--uiTextPrimary);
       font: inherit;
       cursor: pointer;
+      -webkit-user-select: none;
+      user-select: none;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       .themeName {
@@ -391,6 +393,8 @@ function applyCustomFont() {
       color: var(--uiTextPrimary);
       font: inherit;
       cursor: pointer;
+      -webkit-user-select: none;
+      user-select: none;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 
       .fontName {

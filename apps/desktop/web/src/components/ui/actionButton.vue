@@ -55,6 +55,8 @@ const sizeClass = computed(() => (props.size && props.size !== "compact" ? props
   line-height: var(--uiLineLabel);
   text-decoration: none;
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
   touch-action: manipulation;
   transition:
     background-color var(--uiDurationFast) var(--uiEaseStandard),

@@ -33,6 +33,8 @@ withDefaults(defineProps<{
   font-weight: 500;
   line-height: var(--uiLineLabel);
   white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
 
   &.small {
     min-height: 20px;

@@ -98,6 +98,7 @@ provide(selectGroupContextKey, {
   white-space: nowrap;
   text-overflow: clip;
   scrollbar-width: none;
+  -webkit-user-select: none;
   user-select: none;
 
   &::-webkit-scrollbar {

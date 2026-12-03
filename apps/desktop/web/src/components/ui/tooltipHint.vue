@@ -218,6 +218,8 @@ onBeforeUnmount(() => {
   font-size: var(--uiFontLabel);
   line-height: var(--uiLineLabel);
   overflow-wrap: anywhere;
+  -webkit-user-select: none;
+  user-select: none;
 
   &.nonEnterable {
     pointer-events: none;

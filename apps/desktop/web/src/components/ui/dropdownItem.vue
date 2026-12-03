@@ -100,6 +100,8 @@ onBeforeUnmount(() => {
   line-height: var(--uiLineBodySm);
   text-align: left;
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
   touch-action: manipulation;
   transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 

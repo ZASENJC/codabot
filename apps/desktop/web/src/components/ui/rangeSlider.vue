@@ -150,6 +150,8 @@ function onChange(event: Event) {
   // 两端预留半个圆钮宽度，确保圆钮在 0% / 100% 端点不被容器裁切且与原生 range 拇指对齐。
   padding-inline: calc(var(--thumbSize) / 2);
   border-radius: var(--uiRadiusFull);
+  -webkit-user-select: none;
+  user-select: none;
   touch-action: pan-y;
 
   &.small {

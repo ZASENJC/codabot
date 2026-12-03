@@ -289,6 +289,8 @@ onBeforeUnmount(() => {
     line-height: var(--uiLineBodySm);
     white-space: nowrap;
     cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
     touch-action: manipulation;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 

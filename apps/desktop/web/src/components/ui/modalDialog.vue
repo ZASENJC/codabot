@@ -315,6 +315,8 @@ defineExpose({ close: requestClose });
 
 .modalDialogHeader {
   padding: 0 0 12px;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .modalDialogTitle {

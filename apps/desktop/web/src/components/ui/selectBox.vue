@@ -737,6 +737,8 @@ defineExpose({
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
   touch-action: manipulation;
   transition:
     background-color var(--uiDurationFast) var(--uiEaseStandard),
@@ -808,6 +810,8 @@ defineExpose({
   color: var(--uiTextPrimary);
   font: inherit;
   caret-color: var(--uiBrand);
+  -webkit-user-select: text;
+  user-select: text;
 
   &:focus-visible {
     outline: none;
@@ -918,6 +922,7 @@ defineExpose({
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
   text-align: center;
+  -webkit-user-select: none;
   user-select: none;
 }
 

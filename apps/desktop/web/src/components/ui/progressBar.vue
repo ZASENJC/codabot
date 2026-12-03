@@ -143,6 +143,8 @@ const circleDashOffset = computed(() => circleCircumference.value * (1 - clamped
     line-height: var(--uiLineLabel);
     font-variant-numeric: tabular-nums;
     text-align: right;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .circleSvg {

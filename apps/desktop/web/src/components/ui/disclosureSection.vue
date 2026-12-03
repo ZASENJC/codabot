@@ -86,6 +86,8 @@ function toggle() {
     line-height: var(--uiLineBodySm);
     text-align: start;
     cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
     touch-action: manipulation;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 

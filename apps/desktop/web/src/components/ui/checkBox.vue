@@ -63,6 +63,7 @@ function onChange(event: Event) {
   font-size: var(--uiFontBodySm);
   line-height: var(--uiLineBodySm);
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
   touch-action: manipulation;
 

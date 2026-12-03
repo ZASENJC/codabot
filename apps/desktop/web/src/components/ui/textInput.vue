@@ -504,6 +504,7 @@ defineExpose({ focus, blur, select, input: inputRef });
     font-size: var(--uiFontCaption);
     line-height: var(--uiLineCaption);
     font-variant-numeric: tabular-nums;
+    -webkit-user-select: none;
     user-select: none;
   }
 
