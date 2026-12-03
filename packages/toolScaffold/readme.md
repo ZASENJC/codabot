@@ -151,7 +151,7 @@ await createToolConfig({
 }, import.meta.url);
 ```
 
-外部账号凭据或 API Key 不得经 `validateConfig` 落盘至普通 `toolConfigs`（`settings.json`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle`；若 `configRules` 中存在 `sensitive: true` 或密码框字段，管理接口与 MCP 返回中统一由 `redactSecrets` 脱敏。
+外部账号凭据或 API Key 不得经 `validateConfig` 落盘至普通 `toolConfigs`（`settings.json`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle`；`configRules` 中的 `sensitive: true` 或密码框标记仅影响对外 MCP、管理操作输出、审批预览与受限只读视图等 `redactSecrets` 脱敏路径（本机主人调用 `GET /api/tools/get` 编辑设置时仍会返回合并配置，非本机请求 `config` 为 `{}`），不可替代 `secretStore.bind` 保存真实凭据。
 
 新增工具后还需完成宿主登记，清单见 [`docs/developerWhitepaper.md` 第 6 章](../../docs/developerWhitepaper.md#6-宿主登记清单与交付验证流程)。
 

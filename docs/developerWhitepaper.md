@@ -209,7 +209,7 @@ bun run typecheck
    - 列表接口的 `builtin` 字段只按宿主编译内置工具表（及内置节点/扩展发行集合）判定，严禁按 `author === "Coda Bot"` 判定。
 3. **非本机限权与敏感字段脱敏（`redactSecrets`）**：
    - 工具与插件的安装、启停、卸载与配置保存只接受本机请求（配对设备与接力返回 `403`；非本机读取列表时 `canManage`/`canConfigure` 为 `false` 且 `config` 返回 `{}`）。
-   - 凡涉及密钥、Token、Cookie、密码的表单字段，必须在 `configRules` 中标记 `sensitive: true` 或 `props: { type: "password", showPassword: true }`。宿主在管理输出与对外 MCP 返回中对敏感字段及键名匹配 `/(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$/i` 的非空值统一替换为 `"[REDACTED]"`；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止覆盖真实密钥。
+   - 外部真实凭据须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle`；若配置表单仍有涉及密钥、Token、Cookie、密码的字段，必须在 `configRules` 中标记 `sensitive: true` 或 `props: { type: "password", showPassword: true }`。宿主在管理操作输出、对外 MCP 返回、审批预览及受限只读视图中对敏感字段及键名匹配 `/(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$/i` 的非空值统一替换为 `"[REDACTED]"`（本机主人调用 `GET /api/tools/get` 回填设置表单时返回合并配置，非本机请求 `config` 固定返回 `{}`）；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止覆盖真实密钥。
 
 ---
 
