@@ -3,7 +3,9 @@
       || location.pathname !== "/" || new URLSearchParams(location.search).get("desktop") !== "1") return;
 
   const actions = new Set(["minimize", "toggleMaximize", "close", "sync"]);
-  const send = action => window.chrome.webview.postMessage(["codaWindow", action]);
+  // 必須發字串：wry 先註冊的 IPC 處理器讀非字串消息會失敗，WebView2 隨即不再呼叫後註冊的 codaWindow 處理器。
+  // ACT: wry 會把這串字轉交 Tauri IPC，解析失敗只在頁面 console 留一條錯誤；要消除須改走受限的 Tauri 命令。
+  const send = action => window.chrome.webview.postMessage(JSON.stringify(["codaWindow", action]));
   // 沿用已發行頁面的按鈕契約；不提供任意宿主消息，也不把舊引擎帶進新包。
   Object.defineProperty(window, "__electrobunSendToHost", {
     value: message => { if (message?.type === "windowControl" && actions.has(message.action)) send(message.action); },
