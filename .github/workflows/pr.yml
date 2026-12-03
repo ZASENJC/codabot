@@ -1,5 +1,6 @@
 name: PR checks
-# 每个开向 dev 或 main 的非草稿 PR 自动校验分支来源、构建各平台并运行启动检查，不签名、不使用任何机密。
+# 开向 main 的 PR 只校验来源必须为本仓库 dev（合入 main 后由 release.yml 统一执行四平台签名构建、启动检查与发布）；
+# 开向 dev 的非草稿 PR（如外部 Fork 或特性 PR）自动在托管机执行四平台无签名构建与启动检查，不使用任何机密。
 
 on:
   pull_request:
@@ -31,14 +32,14 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           if [[ "$HEAD_REPO" != "$BASE_REPO" || "$HEAD_REF" != "dev" ]]; then
-            echo "::error::开向 main 的 PR 只能来自本仓库（${BASE_REPO}）的 dev 分支，当前来源：${HEAD_REPO:-<unknown>}:${HEAD_REF}"
+            echo "::error::开向 main 的 PR 只能来自本仓库（${BASE_REPO}）的 dev 分支，当前来源：${HEAD_REPO:-<unknown>}:${HEAD_REF}。日常开发与外部贡献请将 PR 目标分支改为 dev。"
             exit 1
           fi
           echo "来源校验通过：${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:main"
 
   macArm64:
     name: macOS 构建与启动
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -76,7 +77,7 @@ jobs:
 
   windowsX64:
     name: Windows 构建与启动
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -126,7 +127,7 @@ jobs:
 
   linuxX64:
     name: Linux 构建与启动
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -163,7 +164,7 @@ jobs:
 
   androidArm64:
     name: Android 构建
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:

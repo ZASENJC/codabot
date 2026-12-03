@@ -125,7 +125,7 @@ jobs:
   build:
     name: 构建 ${{ matrix.target }}
     needs: prepare
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     environment: ${{ inputs.environment }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90

@@ -271,10 +271,10 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 
 | 工作流 | 运行器 | 触发方式与用途 |
 | --- | --- | --- |
-| [PR checks](../.github/workflows/pr.yml) | macOS `macos-15`、Windows `windows-2025`、Linux & Android `ubuntu-24.04` | 开向 `dev` 或 `main` 的非草稿 PR（外部贡献者须维护者审批后运行）：核对开向 `main` 的 PR 仅来自本仓库 `dev`，并执行各平台无签名构建与启动检查 |
+| [PR checks](../.github/workflows/pr.yml) | macOS `macos-15`、Windows `windows-2025`、Linux & Android `ubuntu-24.04` | 开向 `main` 的 PR 仅校验来源必须为本仓库 `dev`；开向 `dev` 的非草稿 PR（外部贡献者须维护者审批后运行）执行四平台无签名构建与启动检查 |
 | [AI PR review](../.github/workflows/review.yml) | `ubuntu-24.04`（绑定 `review` 环境） | `pull_request_target` 仅通过 API 读取 diff 并发表审查评论，不检出也不执行 PR 代码；所有者与协作者 PR 自动审查，外部 PR 须打 `ai-review` 标签触发 |
-| [Release Coda Bot](../.github/workflows/release.yml) | Windows `windows-2025`、macOS `macos-15`、Linux & Android `ubuntu-24.04`（绑定 `release` 环境） | 仅允许在 `main` 分支通过 **Actions → Release Coda Bot → Run workflow** 手动触发，须审批 `release` 环境部署后构建、签名、启动检查并经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布 |
-| [Release notes](../.github/workflows/releaseNotes.yml) | `ubuntu-24.04`（绑定 `review` 环境） | 每天定时运行或手动触发，补写带 `<!-- notes:pending -->` 标记的发布说明 |
+| [Release Coda Bot](../.github/workflows/release.yml) | Windows `windows-2025`、macOS `macos-15`、Linux & Android `ubuntu-24.04`（绑定 `release` 环境） | `dev` → `main` 的 PR 经代码所有者批准合入 `main` 后自动触发（检测到 `package.json` 新版本号时执行四平台签名构建、启动检查并经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布）；也支持仓库所有者在 `main` 上手动 `workflow_dispatch`（用于部分平台补发或 `dryRun` 预演） |
+| [Release notes](../.github/workflows/releaseNotes.yml) | `ubuntu-24.04`（绑定 `review` 环境） | 每天在默认主分支 `main` 定时运行或手动触发，补写带 `<!-- notes:pending -->` 标记的发布说明 |
 
 所有正式发布均经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则如下：
 
@@ -303,14 +303,14 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
   build/desktop/releases/macArm64/<版本> build/desktop/releases/windowsX64/<版本> build/desktop/releases/linuxX64/<版本>
 ```
 
-**正式发布流程（`dev` → `main` → 手动审批发布）**
+**正式发布流程（`dev` → `main` → 自动 CI 检查并发布）**
 
-1. 在 `dev` 分支推进版本号（`bun run version <阶段>`）并合入待发布改动。
-2. 开一个 `dev` → `main` 的 PR，等待 `PR 来自 dev` 与 `macOS 构建与启动`（及 Windows/Linux/Android 与 AI 审查）通过，由代码所有者批准后以 **merge commit** 合入 `main`。
-3. 在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，分支选择 `main`，填写版本号（如 `0.1.2` 或 `2.0.0`），`targets` 保持 `all`（或指定单个/多个平台），`ref` 留空后触发。
-4. 在本次运行页面批准 `release` 环境的部署审批；托管机构建全部平台并完成启动检查后，由 `publishRelease.ts` 自动创建 `v<版本号>` 标签、上传 R2 更新源并公开 GitHub Release。
+1. 日常开发默认在 `dev` 分支提交与推送（`dev` 禁止强推与删除，不卡 PR）。准备发版时在 `dev` 推进版本号（`bun run version <阶段>`）并推送到 `dev`。
+2. 仅在维护者明确要求时开启 `dev` → `main` 的 PR；PR 自动完成 `PR 来自 dev` 来源校验与 AI diff 审查。
+3. 维护者（CODEOWNERS）在 PR 上手动点击**批准并合并（仅限 merge commit）**进 `main`。
+4. 合入 `main` 后自动触发 **Release Coda Bot**（`release.yml`）：检测到 `package.json` 版本号尚无对应 `v<版本号>` 标签时，在 GitHub 托管运行器并行完成四平台构建、签名与启动检查（`smokeLaunch.ts` / `linuxSmoke.sh`）；全部通过后由 `publishRelease.ts` 自动创建 `v<版本号>` 标签、上传 R2 更新源并公开 GitHub Release（任一平台失败则中止，不发布）。若合入 `main` 的改动未递增版本号（如纯文档或 CI 调整），工作流会自动跳过发布。
 
-发布工作流已移除 `v*` 标签推送自动触发，只接受在 `main` 上手动触发；`v*` 标签受规则集保护，禁止删除和改指向，只允许仓库管理员与发布工作流创建。
+也可由仓库所有者在 `main` 分支通过 **Actions → Release Coda Bot → Run workflow** 手动触发（例如补发单个平台或执行 `dryRun: true` 预演）。发布工作流已移除 `v*` 标签推送自动触发；`v*` 标签受规则集保护，禁止删除和改指向，仅允许仓库管理员（及在 `release` 环境配置的本仓细粒度令牌 `CODA_RELEASE_TOKEN`）创建。
 
 **发版前检查：本机加密记录的结构兼容**
 
@@ -323,7 +323,7 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 
 **一次构建全部或部分平台**
 
-在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，分支选择 `main`，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行，并在本次运行页面批准 `release` 环境的部署审批。`targets` 默认 `all`，也可填 `windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个（英文逗号分隔），例如只发 Windows 填 `windowsX64`。工作流要求 `ref` 只能指向 `main` 历史上的提交；启用签名构建（配置了 macOS、Windows 或 Android 发布签名 Secret）时进一步要求 `ref` 与触发提交一致，不允许借此切换到其他提交。
+需要只发部分平台或预演时，由仓库所有者在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，分支选择 `main`，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。`targets` 默认 `all`，也可填 `windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个（英文逗号分隔），例如只发 Windows 填 `windowsX64`。工作流要求 `ref` 只能指向 `main` 历史上的提交；启用签名构建（配置了 macOS、Windows 或 Android 发布签名 Secret）时进一步要求 `ref` 与触发提交一致，不允许借此切换到其他提交。
 
 **各平台与多产品更新互不影响**：同一主源目录里，Coda Bot 每个平台读写自己前缀的文件（`stable-win-x64-tauri-*`、`stable-macos-arm64-tauri-*` 等），独立桌面 App（`CODA_APP_PRODUCT=work|harness|science`）则各自读写带产品段的独立前缀（`stable-<product>-win-x64-tauri-*`、`stable-<product>-macos-arm64-tauri-*` 等），补丁也只基于同产品同平台上一次发布的清单生成，且独立 App 的更新包因 `AppTarget` 校验绑定 `identifier` 而无法跨 App 安装。独立 App 发布使用 `<product>-v<版本号>` 标签，不上传 Coda Bot 专属的按需模块包与 CLI 归档，也不覆盖 Coda Bot 的 GitHub `latest`。只发 Windows 时，Mac 用户的清单、签名和补丁链都不会变动，反之亦然。版本号全仓唯一且递增，建议每个版本号只发布一次：例如 `0.0.2-dev.1` 只发 Windows，`0.0.2-dev.2` 只发 Mac，`0.0.2-dev.3` 再发 Windows（Windows 补丁基于 `dev.1`，跳过的版本不影响补丁链）。工作流允许在**同一提交**上用同一版本号补发另一个平台，但会覆盖该 Release 的说明且不设为 latest，因此不作为常规做法；标签已指向其他提交时直接中止。
 
@@ -391,7 +391,7 @@ rm pair.pem
 **推送到更新源与环境隔离**
 
 仓库级不存放任何机密，所有机密按用途分别放入两个 GitHub Environment：
-- **`release` 环境**：部署分支只允许 `main`，每次部署须维护者审批（不开启“禁止自我审批”），存放更新签名私钥、R2 读写密钥、R2 端点/目标变量、各平台代码签名凭据、GitHub 备源令牌与发布说明用 `DEEPSEEK_API_KEY`。
+- **`release` 环境**：部署分支只允许 `main`（合入 `main` 已强制经 CODEOWNERS 手动批准，不再设二次环境审批；手动 `workflow_dispatch` 另限定仅仓库所有者可触发），存放更新签名私钥、R2 读写密钥、R2 端点/目标变量、各平台代码签名凭据、可选 `CODA_RELEASE_TOKEN`（仅限本仓的细粒度 PAT，供发布工作流创建 `v*` 标签）、GitHub 备源令牌与发布说明用 `DEEPSEEK_API_KEY`。
 - **`review` 环境**：部署分支允许 `dev` 与 `main`，存放一把单独设置了消费上限的 `DEEPSEEK_API_KEY`（供 `review.yml` 与 `releaseNotes.yml` 使用，不与 `release` 环境的发布密钥共用）。
 
 `publishRelease.ts` 在签名后推送到主源与可选备源；任一必需配置缺失会在创建 Release 前中止。`release` 环境使用下表的 Secret 与变量：
@@ -442,7 +442,7 @@ rm pair.pem
 
 缺少 Secret、没有唯一有效的 Developer ID Application 身份、Apple 拒绝公证或验收失败都会中止构建，不回退为未签名或未公证包。临时 P12 在导入步骤结束后删除；P8 与钥匙串在构建成功、失败或取消后的清理步骤中删除，均放在运行器临时目录。证书 Base64、密码和 P8 Base64 只注入凭据准备步骤，公证 API 标识只额外传给 ARM 构建步骤。公证等待计入工作流现有的 90 分钟超时，超时不会发布。
 
-公开仓库只从 `main` 分支的手动发布工作流（审批 `release` 环境后）触发签名，不接入 `pull_request` / `pull_request_target` 或 `v*` 标签推送。请保持 `main`、`dev` 与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；签名构建会执行所选提交的代码，有权修改发布代码或工作流的人也处于 Secrets 的信任边界内。证书导入方式参见 [GitHub 官方说明](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)。
+公开仓库只在 `main` 分支的 `release.yml`（合入 `main` 自动触发或仓库所有者手动触发，绑定仅限 `main` 的 `release` 环境）触发签名，不接入 `pull_request` / `pull_request_target` 或 `v*` 标签推送。请保持 `main`、`dev` 与 `v*` 标签的 GitHub Rulesets 开启并限制仓库写权限；签名构建会执行所选提交的代码，有权修改发布代码或工作流的人也处于 Secrets 的信任边界内。证书导入方式参见 [GitHub 官方说明](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)。
 
 ARM 的 CI 构建在配置签名 Secret 后强制同时签名与公证，本机构建默认不启用。公证无需上架 App Store，首次打开仍可能出现确认打开互联网下载应用的提示。CI 验收不代替实际 Mac 上从浏览器下载、安装、启动及升级的验证，参见 [Apple 安全打开应用说明](https://support.apple.com/en-us/102445)。
 

@@ -26,7 +26,7 @@ abstract class RustlsVerifierVersion : ValueSource<String, RustlsVerifierVersion
 }
 
 val rustlsPlatformVerifierVersion = providers.of(RustlsVerifierVersion::class.java) {
-  parameters.lockFile.set(layout.projectDirectory.file("../../../../../Cargo.lock"))
+  parameters.lockFile.set(layout.projectDirectory.file("../../../../../../Cargo.lock"))
 }
 
 configurations.configureEach {
@@ -44,10 +44,10 @@ plugins {
 }
 
 val stagingDirPath = providers.gradleProperty("tauriStagingDir").orNull
-  ?: "../../../../../build/mobile/tauri/staging"
+  ?: "../../../../../../build/mobile/tauri/staging"
 val stagingDir = file(stagingDirPath)
 val outBuildDir = providers.gradleProperty("tauriGradleBuildDir").orNull
-  ?: "../../../../../build/mobile/tauri/gradleApp"
+  ?: "../../../../../../build/mobile/tauri/gradleApp"
 layout.buildDirectory.set(file(outBuildDir))
 
 fun signingProperty(name: String): String? =
