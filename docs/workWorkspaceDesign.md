@@ -365,7 +365,7 @@ W1 实施时必须按 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 
 | `apps/desktop/web/src/components/bot/botToolLabels.ts` | **必须** | 在 `toolActions` 中为 12 个工具登记 `[动词, 宾语]` 对话进度行标签 |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | **必须** | 以动态 `import()` 按需懒加载登记 `workspace/cfDeployCard.vue` 与 `workspace/openWorkspaceCard.vue` |
 | `crates/codaRuntime/src/routes/mod.rs`、`crates/codaWork/src/lib.rs` 与 `packages/contracts/frontendApi.json` | **必须** | 登记全部 `/api/workspace/*`（单数，与既有本机目录路由 `/api/workspaces/*` 复数严格区分不混用）原生路由至 C4 清单与 `isWorkRoutePath`（确保非 Work 独立 App 按 `--no-default-features` 完整裁剪）；复用 `guard::devicePolicy`、`guard::localClient`（CF 部署与凭据管理路由仅限本机，同步纳入非本机 `403` 守卫）、`guard::appRequest` 与 `{ code, data, message }` 响应信封；Android `mobileLocalApiAllowlist` 一期不开放 |
-| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 52 条 `/api/workspace/*` 路由已登记进 C4 `frontendApi.json`（全仓共 310 条）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
+| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 52 条 `/api/workspace/*` 路由已登记进 C4 `frontendApi.json`（全仓共 311 条）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
 | `crates/codaRuntime/readme.md` 与 `crates/codaWork/readme.md` | **必须** | 同步原生内置工具与协作空间模块目录说明 |
 
 ### 7.4 随 W1 同步交付的 MCP 接入文档与资源规范
