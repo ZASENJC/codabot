@@ -1,10 +1,10 @@
 name: PR checks
-# 开向 main 的 PR 只校验来源必须为本仓库 dev（合入 main 后由 release.yml 统一执行四平台签名构建、启动检查与发布）；
-# 开向 dev 的非草稿 PR（如外部 Fork 或特性 PR）自动在托管机执行四平台无签名构建与启动检查，不使用任何机密。
+# 开向 main 的非草稿 PR 仅校验来源必须为本仓库 dev 分支（约 5 秒，不使用任何机密）。
+# 代码审查与多平台构建发布由维护者在自有受控环境完成。
 
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -21,7 +21,7 @@ defaults:
 jobs:
   checkDevSource:
     name: PR 来自 dev
-    if: ${{ !github.event.pull_request.draft && github.base_ref == 'main' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -36,177 +36,3 @@ jobs:
             exit 1
           fi
           echo "来源校验通过：${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:main"
-
-  macArm64:
-    name: macOS 构建与启动
-    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
-    runs-on: macos-15
-    timeout-minutes: 90
-    env:
-      macCodesign: "0"
-      CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN || 'https://auth.codabot.app' }}
-      CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN || 'https://gateway.codabot.app' }}
-      CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN || 'https://web.codabot.app' }}
-      CODA_DESKTOP_UPDATE_URL: ${{ vars.CODA_DESKTOP_UPDATE_URL || 'https://dl.codabot.app/desktop' }}
-      CODA_DESKTOP_UPDATE_GITHUB_URL: ${{ vars.CODA_DESKTOP_UPDATE_GITHUB_URL }}
-      CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-          no-cache: true
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable 分支 2026-12
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
-      - name: 安装 wasm-bindgen CLI
-        run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
-      - name: 安装依赖
-        run: bun install --frozen-lockfile
-      - name: 读取版本号
-        run: |
-          appVersion="$(bun -e 'import metadata from "./package.json"; console.log(metadata.version)')"
-          printf 'appVersion=%s\n' "$appVersion" >> "$GITHUB_ENV"
-      - name: 构建 macOS 应用（不签名）
-        run: bun run release:desktop "$appVersion" --initial
-      - name: 启动检查（macOS）
-        run: bun apps/desktop/shell/scripts/smokeLaunch.ts "build/desktop/releases/macArm64/$appVersion"
-
-  windowsX64:
-    name: Windows 构建与启动
-    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
-    runs-on: windows-2025
-    timeout-minutes: 90
-    env:
-      CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN || 'https://auth.codabot.app' }}
-      CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN || 'https://gateway.codabot.app' }}
-      CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN || 'https://web.codabot.app' }}
-      CODA_DESKTOP_UPDATE_URL: ${{ vars.CODA_DESKTOP_UPDATE_URL || 'https://dl.codabot.app/desktop' }}
-      CODA_DESKTOP_UPDATE_GITHUB_URL: ${{ vars.CODA_DESKTOP_UPDATE_GITHUB_URL }}
-      CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-          no-cache: true
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable 分支 2026-12
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
-      - name: 安装 wasm-bindgen CLI
-        run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
-      - name: 安装依赖
-        run: bun install --frozen-lockfile
-      - name: 准备 NSIS
-        shell: pwsh
-        run: |
-          $nsisPath = 'C:/Program Files (x86)/NSIS/makensis.exe'
-          if (!(Test-Path -LiteralPath $nsisPath)) {
-            choco install nsis --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'NSIS 安装失败' }
-          }
-          if (!(Test-Path -LiteralPath $nsisPath)) { throw '找不到 makensis.exe' }
-          "NSIS_PATH=$nsisPath" >> $env:GITHUB_ENV
-      - name: 读取版本号
-        shell: pwsh
-        run: |
-          $version = (bun -e 'import metadata from "./package.json"; console.log(metadata.version)').Trim()
-          "appVersion=$version" >> $env:GITHUB_ENV
-      - name: 构建 Windows 应用（不签名）
-        shell: pwsh
-        run: bun run release:desktop "$env:appVersion" --initial
-      - name: 启动检查（Windows）
-        shell: pwsh
-        run: bun apps/desktop/shell/scripts/smokeLaunch.ts "build/desktop/releases/windowsX64/$env:appVersion"
-
-  linuxX64:
-    name: Linux 构建与启动
-    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN || 'https://auth.codabot.app' }}
-      CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN || 'https://gateway.codabot.app' }}
-      CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN || 'https://web.codabot.app' }}
-      CODA_DESKTOP_UPDATE_URL: ${{ vars.CODA_DESKTOP_UPDATE_URL || 'https://dl.codabot.app/desktop' }}
-      CODA_DESKTOP_UPDATE_GITHUB_URL: ${{ vars.CODA_DESKTOP_UPDATE_GITHUB_URL }}
-      CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-          no-cache: true
-      - name: 读取版本号
-        run: |
-          appVersion="$(bun -e 'import metadata from "./package.json"; console.log(metadata.version)')"
-          printf 'appVersion=%s\n' "$appVersion" >> "$GITHUB_ENV"
-      - name: 在原生 x64 容器内构建 Linux 应用
-        run: |
-          test "$(uname -m)" = x86_64
-          bunVersion="$(bun -e 'console.log(Bun.version)')"
-          docker build --build-arg "BUN_VERSION=$bunVersion" -t "coda-linux-build:$bunVersion" - < apps/desktop/shell/scripts/linuxContainer.dockerfile
-          docker run --rm -v "$PWD:/app" -e CODA_DESKTOP_ACCOUNT_ORIGIN -e CODA_DESKTOP_GATEWAY_ORIGIN \
-            -e CODA_DESKTOP_WORKBENCH_ORIGIN -e CODA_DESKTOP_UPDATE_URL -e CODA_DESKTOP_UPDATE_GITHUB_URL -e CODA_DESKTOP_UPDATE_PUBLIC_KEYS \
-            "coda-linux-build:$bunVersion" "$appVersion" --initial
-      - name: 启动检查（Linux，只按 deb 依赖安装）
-        run: |
-          docker run --rm -v "$PWD:/app:ro" -w /app "oven/bun:$(bun -e 'console.log(Bun.version)')" \
-            bash apps/desktop/shell/scripts/linuxSmoke.sh "$appVersion"
-
-  androidArm64:
-    name: Android 构建
-    if: ${{ !github.event.pull_request.draft && github.base_ref == 'dev' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      androidRelease: "0"
-      CODA_DESKTOP_ACCOUNT_ORIGIN: ${{ vars.CODA_DESKTOP_ACCOUNT_ORIGIN || 'https://auth.codabot.app' }}
-      CODA_DESKTOP_GATEWAY_ORIGIN: ${{ vars.CODA_DESKTOP_GATEWAY_ORIGIN || 'https://gateway.codabot.app' }}
-      CODA_DESKTOP_WORKBENCH_ORIGIN: ${{ vars.CODA_DESKTOP_WORKBENCH_ORIGIN || 'https://web.codabot.app' }}
-      CODA_DESKTOP_UPDATE_URL: ${{ vars.CODA_DESKTOP_UPDATE_URL || 'https://dl.codabot.app/desktop' }}
-      CODA_DESKTOP_UPDATE_GITHUB_URL: ${{ vars.CODA_DESKTOP_UPDATE_GITHUB_URL }}
-      CODA_DESKTOP_UPDATE_PUBLIC_KEYS: ${{ vars.CODA_DESKTOP_UPDATE_PUBLIC_KEYS }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-          no-cache: true
-      - name: 准备 Android JDK 与 SDK 目录
-        run: |
-          if [[ ! -x "${JAVA_HOME_17_X64:-}/bin/javac" ]]; then
-            echo "::error::找不到运行器 JDK 17"
-            exit 1
-          fi
-          if [[ -z "${ANDROID_HOME:-}" || ! -d "$ANDROID_HOME" ]]; then
-            echo "::error::找不到运行器 Android SDK 目录"
-            exit 1
-          fi
-          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ -x "$sdkmanager" ]]; then
-            awk 'BEGIN{for(i=0;i<50;i++)print "y"}' | "$sdkmanager" --licenses > /dev/null 2>&1 || true
-          fi
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable 分支 2026-12
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown,aarch64-linux-android
-      - name: 安装 wasm-bindgen CLI
-        run: cargo install wasm-bindgen-cli --version 0.2.105 --locked
-      - name: 安装依赖
-        run: bun install --frozen-lockfile
-      - name: 准备 Android 构建依赖
-        run: bun run --cwd apps/desktop/mobile setup
-      - name: 构建 Android 调试包
-        run: bun run --cwd apps/desktop/mobile build

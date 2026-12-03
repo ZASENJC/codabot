@@ -59,6 +59,8 @@ try {
   mkdirSync(pixmapsDir, { recursive: true });
 
   cpSync(sourceAppDir, optDir, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  // 确保 /opt/<appDir> 下全部资源与可执行文件对普通用户可读/可执行（避免 writeAtomic 0600 导致非 root 启动 EACCES）。
+  await $`chmod -R a+rX ${optDir}`;
   copyFileSync(resolve("apps/desktop/shell/assets/iconWhiteSquare.png"), join(pixmapsDir, `${pkgSlug}.png`));
 
   const launcherScript = (format: "deb" | "rpm") => [
@@ -203,6 +205,7 @@ async function packageFlatpak(sourceAppDir: string, desktopEntry: string, output
   mkdirSync(iconDir, { recursive: true });
   mkdirSync(join(flatpakDir, "var"), { recursive: true });
   cpSync(sourceAppDir, join(filesDir, optDirName), { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  await $`chmod -R a+rX ${join(filesDir, optDirName)}`;
   const libraryCache = (await $`ldconfig -p`.text()).split("\n");
   const libraryArchitecture = "x86_64-linux-gnu";
   for (const library of [

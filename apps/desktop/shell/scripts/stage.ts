@@ -41,5 +41,5 @@ export default async function stage(repo: string) {
     updateTrack: "tauri",
     layoutVersion: nativeLayout,
     baseUrl: config.release.baseUrl,
-  }));
+  }), { mode: 0o644 });
 }

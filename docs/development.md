@@ -257,7 +257,7 @@ xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"
 
 开启下一版本周期时，可执行 `bun run version patch`、`bun run version minor` 或 `bun run version major`（`0.x.y` 周期默认直接递增无后缀的 `0.Y.Z` 开发版，进入 `1.0.0` 及以上默认进入 `-dev.1`，也可追加 `stable` 等阶段名如 `bun run version major stable`）。
 
-**托管 CI 发布链路与 PR 检查**
+**发布与更新链路**
 
 Tauri 安裝後更新自己時，Rust 安裝助手由安裝位置辨識平臺，核對來源、簽名、版本及原始 tar，再於同卷準備新版。套用只交換 `.app`（macOS）或受管安裝根下的 `app`（Windows、Linux）；不換 `data`、使用者目錄或 WebView 資料。Linux 系統套件只給原格式手動覆蓋。私有管線的 `ready` 並非換包授權：先回應 apply、停妥本機服務，再送 `commit`，收到 `armed` 並核對同次批准才真正退出。若交接失敗，取消並在原進程恢復原服務；無法確認後代退出時不重啟第二份。只有新版首次可信主視窗的 `confirm ready` 成功後才清備份；新版早退或未確認時，先等待真正退出，再換回並啟動舊版。Windows 使用同卷暫存備份，不提供斷電自動復原。
 
@@ -265,16 +265,12 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 
 歸檔內 `version.json`、清單與布局 2 簽名載荷共用 `layoutVersion`（缺省或 1 是現行帶 Bun 的 sidecar 布局，2 是單 Rust 宿主布局，顯式 `null` 與其餘值拒絕）決定必需檔案。1 驗非空的 `app/sidecar.js` 與更新助手；2 驗真實宿主（macOS 為 `Contents/MacOS/coda-desktop`，其他平台為 `bin/launcher[.exe]`）、更新助手、`app/web/index.html`（macOS 另驗 `Contents/Info.plist`），宿主與助手在 Unix 還須帶執行位，不能以空 JS 占位。內置策略編譯進宿主可執行檔，不是獨立檔案，由 tar 摘要與平臺簽名覆蓋。下載後的歸檔掃描（含差分重建後的完整 tar，並拒絕越界或非 Normal 路徑與 Windows 大小寫重複）與安裝助手解包後的目錄檢查共用 `crates/codaCore/src/updateLayout.rs` 的同一份表，`signUpdate.ts`、`release.ts`、`smokeLaunch.ts` 經 `releaseShared.ts` 的 `layoutFiles` 對應（只驗存在）。布局 2 簽名載荷顯式寫入 `layoutVersion: 2`，跨布局在檢查與安裝期一律攔截且跳過跨布局差分補丁；發布切換到布局 2 時發布說明自動附上大版本破壞性更新、建議先卸載舊版再重裝，以及 `pi` 切換至 `codacli` 內核與歷史對話遷移（自動無損轉換與「設定 → 關於 → 開發者選項 → 轉換舊會話」一鍵批量轉換）說明。自 N5-B 起打包腳本已切換產出布局 2（單 Rust 宿主，不含 Bun）。
 
-不上傳的發布預演：可在 `main` 分支手動執行 **Release Coda Bot** 並勾選 `dryRun: true`，或在本機保留快照後執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取（含選用平台的 CLI 歸檔與 `cli-<CLI版本>.sig.json`），`release/` 包含選定安裝包、CLI 歸檔及 `SHA256SUMS`，`npm/` 為待發布套件目錄，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組；舊快照未帶 CLI 歸檔時會略過 CLI 分發並印出警告（需強制要求时可加 `--requireCli`）。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
+不上傳的發布預演：在本機執行 `selfBuild.ts <版本> <平台> --skipPublish`（或使用已保留的快照）後，執行 `bun apps/desktop/shell/scripts/publishRelease.ts <版本> <平台> --dryRun <尚不存在的本機目錄>`。預演用一次性 Ed25519 金鑰，或用 `--previewKey <隔離測試私鑰檔>` 指定非官方測試金鑰；不需要發布憑據，不連 GitHub、R2、工作台更新源或說明服務。`desktop/` 可供本機 `apps/desktop/updateServer` 的 `createApp()` 讀取（含選用平台的 CLI 歸檔與 `cli-<CLI版本>.sig.json`），`release/` 包含選定安裝包、CLI 歸檔及 `SHA256SUMS`，`npm/` 為待發布套件目錄，`publicKey.txt` 是隔離用的公鑰。來源快照與其正式簽名不變。預演不驗證遠端版本閘門、簽名憑據或公開 Release，也不取代原生啟動檢查。舊快照搭配的工作台重新從目前工作樹建構，不重現歷史工作台位元組；舊快照未帶 CLI 歸檔時會略過 CLI 分發並印出警告（需強制要求时可加 `--requireCli`）。指定的預演私鑰不能對應內建公鑰或目前設定的發布公鑰（含輪替中的公鑰）。
 
-全仓库统一使用 GitHub 托管运行器，不依赖自托管运行器：
+GitHub 仓库本身不保存任何发布与签名密钥，GitHub Actions 仅保留 [PR checks](../.github/workflows/pr.yml)（校验开向 `main` 的 PR 必须来自本仓库 `dev` 分支）。PR 自动审查与多平台构建发布均由维护者在自有受控环境完成（编排配置经环境变量注入，不入公开仓库）：
 
-| 工作流 | 运行器 | 触发方式与用途 |
-| --- | --- | --- |
-| [PR checks](../.github/workflows/pr.yml) | macOS `macos-15`、Windows `windows-2025`、Linux & Android `ubuntu-24.04` | 开向 `main` 的 PR 仅校验来源必须为本仓库 `dev`；开向 `dev` 的非草稿 PR（外部贡献者须维护者审批后运行）执行四平台无签名构建与启动检查 |
-| [AI PR review](../.github/workflows/review.yml) | `ubuntu-24.04`（绑定 `review` 环境） | `pull_request_target` 仅通过 API 读取 diff 并发表审查评论，不检出也不执行 PR 代码；所有者与协作者 PR 自动审查，外部 PR 须打 `ai-review` 标签触发 |
-| [Release Coda Bot](../.github/workflows/release.yml) | Windows `windows-2025`、macOS `macos-15`、Linux & Android `ubuntu-24.04`（绑定 `release` 环境） | `dev` → `main` 的 PR 经代码所有者批准合入 `main` 后自动触发（检测到 `package.json` 新版本号时执行四平台签名构建、启动检查并经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布）；也支持仓库所有者在 `main` 上手动 `workflow_dispatch`（用于部分平台补发或 `dryRun` 预演） |
-| [Release notes](../.github/workflows/releaseNotes.yml) | `ubuntu-24.04`（绑定 `review` 环境） | 每天在默认主分支 `main` 定时运行或手动触发，补写带 `<!-- notes:pending -->` 标记的发布说明 |
+1. **分支与审查**：日常开发推送到 `dev`；PR 过来后由维护者自部署的只读审查服务拉取 diff 做自动代码审查并写回 PR 评论与状态（不执行 PR 中的任何代码）。
+2. **确认合入 `main` 后构建发布**：`dev` → `main` PR 经审查并由代码所有者手动合入 `main`（仅限 merge commit）后，若 `package.json` 版本号尚无对应 `v*` 标签，自有编排服务自动检出干净的 `main` 提交，通过 [`selfBuild.ts`](../apps/desktop/shell/scripts/selfBuild.ts) 在各目标平台指定机器并行构建、签名并运行启动检查，全部通过后统一经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts) 发布。
 
 所有正式发布均经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则如下：
 
@@ -283,13 +279,13 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 3. **草稿先行**：先建草稿 Release 并上传安装包、CLI 归档与 `SHA256SUMS`，R2 按“安装包、完整包、补丁、工作台/Harness/Science 模块包与 CLI 归档 → 签名（含 `cli-<CLI版本>.sig.json`） → 清单”上传完成后才公开；上传失败只留下草稿。工作台包（`workbench-<版本>.js`、`.css`、`.sig.json`）、Harness 包（`harness-<版本>.js`、`.css`、`.sig.json`）与 Science 包（`science-<版本>.js`、`.css`、`.sig.json`）均与平台无关且跟随主版本号，由 `packWorkbench.ts` / `packHarness.ts` / `packScience.ts`（共用 `packModule.ts`）在发布时构建并用同一把更新密钥签名，线上已有同版本签名时跳过；桌面客户端按自己的版本号下载，所以每个发布版本都必须经 `publishRelease.ts` 上传这些模块包（详见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)、[`packages/harness/readme.md`](../packages/harness/readme.md) 与 [`packages/science/readme.md`](../packages/science/readme.md)）。
 4. **latest 只给最高版本**：主仓库只有全平台正式版（主版本号 `>= 1` 且无预发布后缀）才设 latest，且仓库里不能已有更高的已发布正式版；公开后再核对一次，latest 必须落在最高的全平台正式版上（两次发布同时进行时会各自判断成最新）。重跑的旧版本晚发布也不会抢走 latest。GitHub 备源同理，但预发布版（含 `0.x.y` dev 版）也参与，因为客户端经 `releases/latest/download` 读取。
 5. **SHA256SUMS**：Release 附带一份 `SHA256SUMS`，覆盖本次所有安装包与桌面 CLI 归档，可用 `shasum -a 256 -c SHA256SUMS`（Linux 为 `sha256sum -c`）核对下载。
-6. **中英文发布说明**：先按提交类型整理出 Features / Bug Fixes，再交给 DeepSeek 一次写出英文与简体中文，正文为英文、`<!-- lang:zh -->` 标记后为中文，格式仍是 `## <版本>` + `### Features` / `### Bug Fixes`，并在各语言部分尾部附上本次链入的 `codacli` 版本与短提交号，无 emoji。DeepSeek 失败（未配置、余额不足、返回无法解析）时**照常发布**，正文退回提交标题并带 `<!-- notes:pending -->` 标记，同时在仓库唯一一个标题为“发布说明未生成中英文版本”的 issue 中留言写明原因；之后 [Release notes 工作流](../.github/workflows/releaseNotes.yml) 每天补写（读取 `review` 环境中的限额密钥），也可手动触发该工作流或在本机运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry`。补写只改带待补标记的发布，DeepSeek 一失败就停，等下次再试；手写说明时删掉该标记即不再被改动。发布含桌面平台时，同一份说明（去掉手动重装提示与其他标记，保留 `<!-- lang:zh -->` 分段）另存为各平台共用的 `coda-<版本>-notes.md`（独立 App 为 `coda-<product>-<版本>-notes.md`），先于清单上传到 R2 主源，供桌面“更新已准备完成”弹窗按界面语言取英文或中文段（GitHub 备源不带说明，经备源检查成功时不显示说明；读不到时弹窗同样不显示说明）；之后补写只改 GitHub Release，不回写这份文件。
+6. **中英文发布说明**：先按提交类型整理出 Features / Bug Fixes，再交给 DeepSeek 一次写出英文与简体中文，正文为英文、`<!-- lang:zh -->` 标记后为中文，格式仍是 `## <版本>` + `### Features` / `### Bug Fixes`，并在各语言部分尾部附上本次链入的 `codacli` 版本与短提交号，无 emoji。DeepSeek 失败（未配置、余额不足、返回无法解析）时**照常发布**，正文退回提交标题并带 `<!-- notes:pending -->` 标记，同时在仓库唯一一个标题为“发布说明未生成中英文版本”的 issue 中留言写明原因；恢复后在维护者环境运行 `bun apps/desktop/shell/scripts/releaseNotes.ts retry` 补写（只改带待补标记的发布；手写说明时删掉该标记即不再被改动）。发布含桌面平台时，同一份说明（去掉手动重装提示与其他标记，保留 `<!-- lang:zh -->` 分段）另存为各平台共用的 `coda-<版本>-notes.md`（独立 App 为 `coda-<product>-<版本>-notes.md`），先于清单上传到 R2 主源，供桌面“更新已准备完成”弹窗按界面语言取英文或中文段（GitHub 备源不带说明，经备源检查成功时不显示说明；读不到时弹窗同样不显示说明）；之后补写只改 GitHub Release，不回写这份文件。
 
 **Harness CLI 形态分发与 npm 包（`packCli.ts` / `cliRelease.ts`）**
 
 `coda` 终端程序作为 **Coda Harness** 的 CLI 形态随桌面发布链路统一构建（Android 不含 CLI），版本号沿用 `crates/codaKernel/Cargo.toml` 与根 `Cargo.lock` 中锁定的 `codacli` SemVer 版本：
 
-- **本机与各平台构建**：[`packCli.ts`](../apps/desktop/shell/scripts/packCli.ts) 的 `build` 子命令按 `Cargo.lock` 锁定的精确 40 位提交（优先复用本机 Cargo git 缓存，支持 `--offline` / `CARGO_NET_OFFLINE=true`）以 `cargo build --locked --release --bin coda --features standalone` 编译终端二进制并验证 `--version`，打包为 `coda-cli-<CLI版本>-macos-arm64.tar.gz`、`coda-cli-<CLI版本>-win-x64.zip`、`coda-cli-<CLI版本>-linux-x64.tar.gz`；在 `.github/workflows/debug.yml`（及 `release.yml`）中随三大桌面平台同步产出（Windows 配置签名证书时对 `coda.exe` 做 Authenticode 签名）。
+- **本机与各平台构建**：[`packCli.ts`](../apps/desktop/shell/scripts/packCli.ts) 的 `build` 子命令按 `Cargo.lock` 锁定的精确 40 位提交（优先复用本机 Cargo git 缓存，支持 `--offline` / `CARGO_NET_OFFLINE=true`）以 `cargo build --locked --release --bin coda --features standalone` 编译终端二进制并验证 `--version`，打包为 `coda-cli-<CLI版本>-macos-arm64.tar.gz`、`coda-cli-<CLI版本>-win-x64.zip`、`coda-cli-<CLI版本>-linux-x64.tar.gz`；在 `selfBuild.ts` 中随三大桌面平台同步产出（Windows 配置签名证书时对 `coda.exe` 做 Authenticode 签名）。
 - **单一信任根签名**：`publishRelease.ts` 调用 `packCli.ts pack` 使用同一把 Ed25519 私钥签名生成 `cli-<CLI版本>.sig.json`（payload 固定 `kind: "cli"`，包含 `version`、`commit`、`codaBotVersion` 及各平台的归档与二进制 `{ file, sha256, size }`，与桌面更新及 `workbench` 签名严格隔离）。部分平台发布或补发平台时，脚本会读取并验签线上同版本同提交的 `cli-<CLI版本>.sig.json`，合并未重构建平台的签名条目。
 - **npm 包目录与首次发布**：`packCli.ts pack` 同时在 `<staging>/npm/` 生成主包 `@codabot/cli`（含轻量跨平台启动器 `bin/coda.mjs` 与 `optionalDependencies`）及三个平台包 `@codabot/cli-darwin-arm64`、`@codabot/cli-win32-x64`、`@codabot/cli-linux-x64`（内含与发布归档字节完全一致的 `bin/coda[.exe]`，可用 `CODA_CLI_NPM_SCOPE` / `CODA_CLI_NPM_NAME` 覆盖包名）。`publishRelease.ts` **绝不自动执行 `npm publish`**；首次或后续发布到 npm 须经用户明确同意后，在三平台产物齐全且验证通过的前提下显式执行（先发三个平台子包再发主包，或对 `packCli.ts pack` 传入 `--publishNpm`）：
 
@@ -303,14 +299,14 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
   build/desktop/releases/macArm64/<版本> build/desktop/releases/windowsX64/<版本> build/desktop/releases/linuxX64/<版本>
 ```
 
-**正式发布流程（`dev` → `main` → 自动 CI 检查并发布）**
+**正式发布流程（`dev` → `main` → 自部署构建检查与发布）**
 
 1. 日常开发默认在 `dev` 分支提交与推送（`dev` 禁止强推与删除，不卡 PR）。准备发版时在 `dev` 推进版本号（`bun run version <阶段>`）并推送到 `dev`。
-2. 仅在维护者明确要求时开启 `dev` → `main` 的 PR；PR 自动完成 `PR 来自 dev` 来源校验与 AI diff 审查。
-3. 维护者（CODEOWNERS）在 PR 上手动点击**批准并合并（仅限 merge commit）**进 `main`。
-4. 合入 `main` 后自动触发 **Release Coda Bot**（`release.yml`）：检测到 `package.json` 版本号尚无对应 `v<版本号>` 标签时，在 GitHub 托管运行器并行完成四平台构建、签名与启动检查（`smokeLaunch.ts` / `linuxSmoke.sh`）；全部通过后由 `publishRelease.ts` 自动创建 `v<版本号>` 标签、上传 R2 更新源并公开 GitHub Release（任一平台失败则中止，不发布）。若合入 `main` 的改动未递增版本号（如纯文档或 CI 调整），工作流会自动跳过发布。
+2. 仅在维护者明确要求时开启 `dev` → `main` 的 PR；GitHub Actions 自动校验 `PR 来自 dev`，维护者自部署的只读审查服务自动拉取 diff 完成审查并写回 PR 评论与状态。
+3. 审查通过后，维护者在 PR 上手动确认并合并（仅限 merge commit）进 `main`。
+4. 合入 `main` 后，维护者自部署的发布编排服务检测到 `main` 上的新版本（`package.json` 版本号尚无对应 `v*` 标签），在独立干净工作区自动通过 `selfBuild.ts` 调度各平台指定机器并行构建、签名并运行启动检查（`smokeLaunch.ts` / `linuxSmoke.sh`）；全部通过后自动执行 `publishRelease.ts` 上传 R2 更新源并公开 GitHub Release（任一平台失败则中止，不发布）。若合入 `main` 的改动未递增版本号，则自动跳过发布。
 
-也可由仓库所有者在 `main` 分支通过 **Actions → Release Coda Bot → Run workflow** 手动触发（例如补发单个平台或执行 `dryRun: true` 预演）。发布工作流已移除 `v*` 标签推送自动触发；`v*` 标签受规则集保护，禁止删除和改指向，仅允许仓库管理员（及在 `release` 环境配置的本仓细粒度令牌 `CODA_RELEASE_TOKEN`）创建。
+`v*` 标签受规则集保护，禁止删除和改指向，仅允许仓库管理员创建。
 
 **发版前检查：本机加密记录的结构兼容**
 
@@ -323,7 +319,7 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 
 **一次构建全部或部分平台**
 
-需要只发部分平台或预演时，由仓库所有者在 GitHub 仓库打开 **Actions → Release Coda Bot → Run workflow**，分支选择 `main`，填写版本号（例如 `2.0.1`），将 `ref` 留空后运行。`targets` 默认 `all`，也可填 `windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个（英文逗号分隔），例如只发 Windows 填 `windowsX64`。工作流要求 `ref` 只能指向 `main` 历史上的提交；启用签名构建（配置了 macOS、Windows 或 Android 发布签名 Secret）时进一步要求 `ref` 与触发提交一致，不允许借此切换到其他提交。
+需要只发部分平台时，可在维护者环境执行 `bun --env-file <发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本号> <平台,...>`（`windowsX64`、`macArm64`、`linuxX64`、`androidArm64` 中的一个或多个，英文逗号分隔）。
 
 **各平台与多产品更新互不影响**：同一主源目录里，Coda Bot 每个平台读写自己前缀的文件（`stable-win-x64-tauri-*`、`stable-macos-arm64-tauri-*` 等），独立桌面 App（`CODA_APP_PRODUCT=work|harness|science`）则各自读写带产品段的独立前缀（`stable-<product>-win-x64-tauri-*`、`stable-<product>-macos-arm64-tauri-*` 等），补丁也只基于同产品同平台上一次发布的清单生成，且独立 App 的更新包因 `AppTarget` 校验绑定 `identifier` 而无法跨 App 安装。独立 App 发布使用 `<product>-v<版本号>` 标签，不上传 Coda Bot 专属的按需模块包与 CLI 归档，也不覆盖 Coda Bot 的 GitHub `latest`。只发 Windows 时，Mac 用户的清单、签名和补丁链都不会变动，反之亦然。版本号全仓唯一且递增，建议每个版本号只发布一次：例如 `0.0.2-dev.1` 只发 Windows，`0.0.2-dev.2` 只发 Mac，`0.0.2-dev.3` 再发 Windows（Windows 补丁基于 `dev.1`，跳过的版本不影响补丁链）。工作流允许在**同一提交**上用同一版本号补发另一个平台，但会覆盖该 Release 的说明且不设为 latest，因此不作为常规做法；标签已指向其他提交时直接中止。
 
@@ -365,7 +361,7 @@ Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與通用 `Mo
 bun run sign:update --generate ~/codaUpdateSigning.pem
 ```
 
-命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到 `release` 环境的 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份（仓库级不保留机密）；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名只在 `publishRelease.ts` 中执行：CI 只把私钥注入绑定 `release` 环境的发布任务，不进入各平台构建任务；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
+命令只新建私钥文件（权限 600）并打印公钥。私钥仅保存在维护者本机的发布环境文件（权限 600，不入库、不存 GitHub）并离线备份；公钥写入构建环境变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（与 `updateKeys.json` 对齐）。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名只在 `publishRelease.ts` 中执行，私钥不传到远端构建机；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
 
 **Windows 代码签名**
 
@@ -373,8 +369,8 @@ Windows 安装包与程序另用 Authenticode 签名，和上面的更新签名�
 
 - **证书**：当前是自签证书 `CN=codabot, O=codacode`（RSA 4096，有效期至 2036-11-10）。Windows 不信任自签证书：UAC 与 SmartScreen 仍显示“未知发布者”，codabot 只出现在文件属性的“数字签名”页，并提示证书链不受信任。
 - **签名范围**：沿用 Tauri 安装包与更新树的代码签名流程，签名材料由构建环境提供。
-- **未配置时**：本地构建、PR 检查与手动调试构建照常生成未签名包。
-- **CI**：在 `release` 环境 Secrets 配置 `CODA_WINDOWS_SIGNING_PFX_BASE64`（PFX 的 Base64）与 `CODA_WINDOWS_SIGNING_PASSWORD` 后，`release.yml` 审批通过时 Windows 构建自动签名。证书只注入构建 Windows 的那一步，且与 macOS 签名构建一样只使用触发工作流的 `main` 提交。
+- **未配置时**：本地测试构建照常生成未签名包；正式发布含 `windowsX64` 时必须配置签名凭据，缺失即在开工前报错。
+- **传递方式**：`selfBuild.ts` 将 PFX 与口令经 SSH 标准输入传入内存变量，不在远端落盘，且在 `bun install` 之后才注入 `release:desktop` 环境变量，构建结束即清除。
 - **PFX 格式**：须为 Windows 兼容格式（3DES 加密、SHA1 校验并注明 CSP）。OpenSSL 3 起默认导出的 AES 格式在 Windows PowerShell 中导入后找不到密钥提供程序，签名会失败。可由现有 PFX 转换，证书与私钥不变：
 
 ```sh
@@ -385,34 +381,28 @@ openssl pkcs12 -export -in pair.pem -name codabot -certpbe PBE-SHA1-3DES -keypbe
 rm pair.pem
 ```
 
-- **私钥落点**：签名时私钥临时导入计算机密钥库，签完即删除该密钥容器；托管运行器在任务结束后即销毁。
+- **私钥落点**：签名时私钥临时导入计算机密钥库，签完即删除该密钥容器；若签名进程被强制中断，可在 `C:\ProgramData\Microsoft\Crypto\RSA\MachineKeys` 按修改时间核对清理残留。
 - **换正规证书**：OV、EV 证书的私钥只能放在硬件令牌或云端签名服务中，届时把 `windowsSigning.ts` 换成对应的签名工具，并加时间戳服务器。
 
-**推送到更新源与环境隔离**
+**推送到更新源与环境变量**
 
-仓库级不存放任何机密，所有机密按用途分别放入两个 GitHub Environment：
-- **`release` 环境**：部署分支只允许 `main`（合入 `main` 已强制经 CODEOWNERS 手动批准，不再设二次环境审批；手动 `workflow_dispatch` 另限定仅仓库所有者可触发），存放更新签名私钥、R2 读写密钥、R2 端点/目标变量、各平台代码签名凭据、可选 `CODA_RELEASE_TOKEN`（仅限本仓的细粒度 PAT，供发布工作流创建 `v*` 标签）、GitHub 备源令牌与发布说明用 `DEEPSEEK_API_KEY`。
-- **`review` 环境**：部署分支允许 `dev` 与 `main`，存放一把单独设置了消费上限的 `DEEPSEEK_API_KEY`（供 `review.yml` 与 `releaseNotes.yml` 使用，不与 `release` 环境的发布密钥共用）。
-
-`publishRelease.ts` 在签名后推送到主源与可选备源；任一必需配置缺失会在创建 Release 前中止。`release` 环境使用下表的 Secret 与变量：
+GitHub 仓库与 Actions 不保存任何发布密钥，所有发布凭据与远端构建机地址一律留在维护者本机的发布环境文件（权限 600，不入库）中。`publishRelease.ts` 在签名后推送到主源与可选备源；任一必需配置缺失会在创建 Release 前中止：
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
-| `CODA_UPDATE_SIGNING_KEY` | `release` Secret | Ed25519 私钥 PEM。 |
-| `CODA_UPDATE_S3_ENDPOINT` | `release` 变量 | 主源对象存储的 S3 接口，R2 为 `https://<账户 ID>.r2.cloudflarestorage.com`。 |
-| `CODA_UPDATE_S3_TARGET` | `release` 变量 | `s3://<桶>/<目录>`，公开访问地址须与 `CODA_DESKTOP_UPDATE_URL` 对应。 |
-| `CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY` | `release` Secret | 仅限该桶写入的 API 令牌。 |
-| `CODA_UPDATE_GITHUB_REPOSITORY` | `release` 变量，可选 | 公开发布仓库 `owner/name`，须至少有一个提交；未设置时跳过备源并给出警告。 |
-| `CODA_UPDATE_GITHUB_TOKEN` | `release` Secret | 对该仓库有 Contents 写权限的细粒度令牌。 |
-| `DEEPSEEK_API_KEY` | `release` Secret，可选 | 写中英文发布说明；未设置时按“说明写不成”处理，照常发布并留 issue 提醒。可用 `DEEPSEEK_MODEL` 改模型（默认 `deepseek-v4-pro`）。 |
+| `CODA_UPDATE_SIGNING_KEY` / `CODA_UPDATE_SIGNING_KEY_FILE` | 机密 | Ed25519 私钥 PEM 或私钥文件路径。 |
+| `CODA_UPDATE_S3_ENDPOINT` | 环境变量 | 主源对象存储的 S3 接口，R2 为 `https://<账户 ID>.r2.cloudflarestorage.com`。 |
+| `CODA_UPDATE_S3_TARGET` | 环境变量 | `s3://<桶>/<目录>`，公开访问地址须与 `CODA_DESKTOP_UPDATE_URL` 对应。 |
+| `CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY` | 机密 | 仅限该桶写入的 API 令牌。 |
+| `CODA_UPDATE_GITHUB_REPOSITORY` | 环境变量，可选 | 公开发布仓库 `owner/name`，须至少有一个提交；未设置时跳过备源并给出警告。 |
+| `CODA_UPDATE_GITHUB_TOKEN` | 机密，可选 | 对备源仓库有 Contents 写权限的细粒度令牌。 |
+| `DEEPSEEK_API_KEY` | 机密，可选 | 写中英文发布说明；未设置时按“说明写不成”处理，照常发布并留 issue 提醒。可用 `DEEPSEEK_MODEL` 改模型（默认 `deepseek-v4-pro`）。 |
 
 主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Rust 更新客户端（`crates/codaCore/src/download.rs`）除补丁外的请求都附带时间戳参数 `transaction`（补丁按旧 hash 命名，请求不带参数），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
-[Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release，且不绑定 `release` 环境（不签名、不含任何机密）。默认只打完整包，勾选 `generatePatch` 可验证增量构建。各平台构建后都会做启动检查（见“托管 CI 发布链路与 PR 检查”）；它验证应用能启动并提供本机服务，不等于验证了真实安装流程、窗口界面或 macOS Gatekeeper。
+**ARM 签名与公证（可选）**
 
-**ARM 自动签名与公证：首次配置**
-
-在 GitHub 仓库的 **Settings → Environments → `release` → Environment secrets** 添加：
+在维护者本机发布环境文件中配置以下变量后，macOS 构建可自动使用 Developer ID 签名并提交公证：
 
 | Secret | 内容 |
 | --- | --- |

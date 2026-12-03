@@ -130,7 +130,7 @@ const needLinux = selected.includes("linuxX64");
 const winHost = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOST", needWindows);
 const winHome = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOME", needWindows);
 const winRepo = remoteSetting("CODA_SELF_BUILD_WINDOWS_REPO", needWindows);
-const winPath = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:USERPROFILE + '\\.cargo\\bin'";
+const winPath = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:USERPROFILE + '\\.bun\\bin;' + $env:USERPROFILE + '\\.cargo\\bin;C:\\Program Files (x86)\\NSIS'";
 const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST", needLinux);
 const linuxRepo = remoteSetting("CODA_SELF_BUILD_LINUX_REPO", needLinux);
 
@@ -189,7 +189,7 @@ if (needWindows) {
 }
 if (needLinux) {
   assertFree(linuxHost, Number(await run(["ssh", ...keepAlive, linuxHost,
-    `docker info >/dev/null && df --output=avail -BG ${posix.dirname(linuxRepo)} | tail -1 | tr -dc 0-9`], linuxHost, true)));
+    `mkdir -p ${posix.dirname(linuxRepo)} && docker info >/dev/null && df --output=avail -BG ${posix.dirname(linuxRepo)} | tail -1 | tr -dc 0-9`], linuxHost, true)));
 }
 
 const workDir = join(tmpdir(), `codaSelfBuild-${product}-${version}`);
@@ -260,7 +260,49 @@ async function buildWindows() {
     `Run bun @('run', 'release:desktop', '${version}', '${releaseMode}')`,
     ...(isStandalone ? [] : [`Run bun @('apps/desktop/shell/scripts/packCli.ts', 'build', '--target', 'windowsX64', '--appVersion', '${version}', '--outDir', '${winOutRel}')`]),
     "Remove-Item Env:CODA_WINDOWS_SIGNING_PFX_BASE64, Env:CODA_WINDOWS_SIGNING_PASSWORD",
-    `Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', '${winOutRel}')`,
+    // SSH 处于非交互 Session 0 时无法创建 WebView2 窗口（0x80070578），自动通过交互式一次性计划任务在当前活动桌面会话运行 smokeLaunch。
+    "if ((Get-Process -Id $PID).SessionId -eq 0) {",
+    `  $smokeLog = '${winHome}\\codaSmoke.log'`,
+    `  $smokeCode = '${winHome}\\codaSmoke.code'`,
+    `  $smokeRunner = '${winHome}\\codaSmokeRunner.ps1'`,
+    "  Remove-Item $smokeLog, $smokeCode, $smokeRunner -Force -ErrorAction SilentlyContinue",
+    "  $runnerBody = @'",
+    "$ErrorActionPreference = 'Continue'",
+    winPath,
+    `Set-Location '${winRepo}'`,
+    "try {",
+    `  & bun apps/desktop/shell/scripts/smokeLaunch.ts '${winOutRel}' *>&1 | Tee-Object -FilePath '${winHome}\\codaSmoke.log'`,
+    "  $code = $LASTEXITCODE",
+    "} catch {",
+    `  $_ | Out-File -FilePath '${winHome}\\codaSmoke.log' -Append -Encoding utf8`,
+    "  $code = 1",
+    "}",
+    `Set-Content -Path '${winHome}\\codaSmoke.code' -Value $code -Encoding ascii`,
+    "'@",
+    "  [IO.File]::WriteAllText($smokeRunner, $runnerBody + \"`r`n\", (New-Object System.Text.UTF8Encoding($true)))",
+    "  $taskName = 'CodaSelfBuildSmoke'",
+    "  $taskCmd = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$smokeRunner`\"\"",
+    "  schtasks /Delete /TN $taskName /F 2>$null | Out-Null",
+    "  schtasks /Create /TN $taskName /SC ONCE /ST 00:00 /RL HIGHEST /IT /F /TR $taskCmd | Out-Null",
+    "  if ($LASTEXITCODE -ne 0) { throw '创建交互式启动检查计划任务失败（请确认 Windows 构建机存在已登录的桌面会话）' }",
+    "  try {",
+    "    schtasks /Run /TN $taskName | Out-Null",
+    "    if ($LASTEXITCODE -ne 0) { throw '触发交互式启动检查计划任务失败' }",
+    "    $deadline = (Get-Date).AddSeconds(240)",
+    "    while (-not (Test-Path $smokeCode)) {",
+    "      if ((Get-Date) -gt $deadline) { throw '交互式桌面启动检查超时（240 秒），请确认 Windows 构建机已登录交互会话' }",
+    "      Start-Sleep -Seconds 2",
+    "    }",
+    "    if (Test-Path $smokeLog) { Get-Content $smokeLog -Encoding utf8 | Write-Output }",
+    "    $rc = [int]((Get-Content $smokeCode -Raw).Trim())",
+    "    if ($rc -ne 0) { throw \"Windows 交互桌面启动检查失败（退出码 $rc）\" }",
+    "  } finally {",
+    "    schtasks /Delete /TN $taskName /F 2>$null | Out-Null",
+    "    Remove-Item $smokeLog, $smokeCode, $smokeRunner -Force -ErrorAction SilentlyContinue",
+    "  }",
+    "} else {",
+    `  Run bun @('apps/desktop/shell/scripts/smokeLaunch.ts', '${winOutRel}')`,
+    "}",
   ].join("\r\n");
   const scriptPath = join(workDir, "winBuild.ps1");
   // PowerShell 5 按系统代码页读无 BOM 的脚本，中文提示会乱码，写入 UTF-8 BOM。
