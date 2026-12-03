@@ -20,14 +20,6 @@ import { buildEnvironment, desktopTarget, parseVersion, projectDir, sha256File }
 import { loadSigningKey, signPayload } from "./updateSigning";
 import { assertWindowsSigned, signWindowsFiles, windowsSigningConfigured } from "./windowsSigning";
 
-const [mode, ...restArgs] = process.argv.slice(2);
-if (mode !== "build" && mode !== "pack") {
-  throw new Error("用法：packCli.ts <build|pack> [选项]");
-}
-
-if (mode === "build") await runBuild(restArgs);
-else await runPack(restArgs);
-
 // 从本机 Cargo git 缓存定位与 Cargo.lock 锁定提交一致的 NoHumanCode 源码目录。
 function findCachedKernelSource(kernel: KernelInfo): string | undefined {
   const cargoHome = process.env.CARGO_HOME?.trim() || join(homedir(), ".cargo");
@@ -627,3 +619,11 @@ async function runPack(args: string[]) {
   }
   execFileSync("npm", ["publish", "--access", "public"], { cwd: mainDir, env: publishEnv, stdio: "inherit" });
 }
+
+const [mode, ...restArgs] = process.argv.slice(2);
+if (mode !== "build" && mode !== "pack") {
+  throw new Error("用法：packCli.ts <build|pack> [选项]");
+}
+
+if (mode === "build") await runBuild(restArgs);
+else await runPack(restArgs);
