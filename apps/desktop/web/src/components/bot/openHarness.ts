@@ -6,7 +6,10 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { generalSettings } from "@/stores/settings";
 import { acquireLease } from "@/lib/projectLease";
 import { harnessSession, workbenchAvailable } from "@/lib/appMode";
+import { hostCapabilities } from "@/lib/host";
 import { enterMode, workspaceInBackground } from "@/lib/modeRoute";
+
+const workSettingsPath = hostCapabilities.modules ? "设置 → 模块 → Coda for Work 设置" : "设置 → 通用 → Coda for Work";
 
 // 从 Coda 切到 Work：按首页同样的规则打开工程（单端占用由用户决定），再交给工程的 Agent 面板打开会话。
 export async function openHarness(target: { directory: string; sessionFile?: string }) {
@@ -15,7 +18,7 @@ export async function openHarness(target: { directory: string; sessionFile?: str
     return;
   }
   if (!generalSettings.value.workCanvasVisible) {
-    toast.warning("画布显示已关闭，可在「设置 → 模块 → Coda for Work 设置」中开启");
+    toast.warning(`画布显示已关闭，可在「${workSettingsPath}」中开启`);
     return;
   }
   const workspaceStore = useWorkspaceStore();

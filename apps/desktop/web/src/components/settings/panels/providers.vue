@@ -850,7 +850,9 @@ const handleAddManualModel = (): boolean => {
   }
   const label = newModelLabel.value.trim() || id;
   const type: ModelType = textOnlyProtocol.value ? "text" : newModelType.value;
-  formModels.value = formModels.value.some(m => m.id === id)
+  const existed = formModels.value.some(m => m.id === id);
+  if (existed) stopModelTest(id);
+  formModels.value = existed
     ? formModels.value.map(m => (m.id === id ? { ...m, label, type } : m))
     : [...formModels.value, { id, label, type }];
   newModelId.value = "";
@@ -897,9 +899,9 @@ const handleTestModel = async (item: ProviderModelItem) => {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    if (currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || modelTestControllers.get(item.id) !== controller) return;
     const json = await res.json().catch(() => null);
-    if (currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || modelTestControllers.get(item.id) !== controller) return;
     if (!res.ok || !json || json.code !== 200 || !json.data) {
       throw new Error(json?.message || "测试模型失败，请检查 Base URL、API Key 或网络");
     }
@@ -921,7 +923,7 @@ const handleTestModel = async (item: ProviderModelItem) => {
           },
     };
   } catch (err) {
-    if (controller.signal.aborted || currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || modelTestControllers.get(item.id) !== controller) return;
     modelTestStates.value = {
       ...modelTestStates.value,
       [item.id]: {
@@ -938,24 +940,25 @@ const handleTestModel = async (item: ProviderModelItem) => {
 
 const handleTestAllModels = async () => {
   const baseUrl = formBaseUrl.value.trim();
-  const targets = [...formModels.value];
-  if (!baseUrl || targets.length === 0 || testingAllModels.value) return;
+  const targetIds = formModels.value.map(m => m.id);
+  if (!baseUrl || targetIds.length === 0 || testingAllModels.value) return;
   const currentEditorSession = editorSessionId;
   const currentBatchSession = ++testAllSessionId;
   testingAllModels.value = true;
   testAllDone.value = 0;
-  testAllTotal.value = targets.length;
+  testAllTotal.value = targetIds.length;
   let cursor = 0;
-  const concurrency = Math.min(3, targets.length);
+  const concurrency = Math.min(3, targetIds.length);
   const runWorker = async () => {
-    while (cursor < targets.length) {
+    while (cursor < targetIds.length) {
       if (currentEditorSession !== editorSessionId || currentBatchSession !== testAllSessionId) return;
-      const item = targets[cursor++];
-      if (!item || !formModels.value.some(m => m.id === item.id)) {
+      const modelId = targetIds[cursor++];
+      const currentItem = modelId ? formModels.value.find(m => m.id === modelId) : undefined;
+      if (!currentItem) {
         if (currentBatchSession === testAllSessionId) testAllDone.value += 1;
         continue;
       }
-      await handleTestModel(item);
+      await handleTestModel(currentItem);
       if (currentBatchSession === testAllSessionId) {
         testAllDone.value += 1;
       }
