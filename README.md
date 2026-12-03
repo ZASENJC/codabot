@@ -172,12 +172,14 @@ export default plugin;
 该示例调用了 `kv.get` / `kv.set`，因此配套 `buildV2.ts` 的 `createToolConfig` 需显式声明 `capabilities: { kv: true }`：
 
 ```ts
-// buildV2.ts
+// buildV2.ts（插件目录下另需 package.json 提供 SemVer 2.0.0 的 version）
 import { createToolConfig } from "@coda/tools-scaffold";
+
 await createToolConfig({
   name: "helloNote",
+  displayName: "笔记工具",
+  description: "向插件私有 KV 写入或读取一条笔记。",
   entry: "src/v2.ts",
-  outDir: "dist",
   capabilities: { kv: true },
 }, import.meta.url);
 ```

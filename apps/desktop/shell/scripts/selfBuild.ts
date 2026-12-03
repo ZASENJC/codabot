@@ -288,6 +288,7 @@ async function buildWindows() {
     "    $runnerBody = @'",
     "$ErrorActionPreference = 'Continue'",
     winPath,
+    ...envLines,
     `Set-Location '${winRepo}'`,
     "try {",
     `  & bun apps/desktop/shell/scripts/smokeLaunch.ts '${winOutRel}' *>&1 | Tee-Object -FilePath '${winHome}\\codaSmoke-${smokeRunId}.log'`,
