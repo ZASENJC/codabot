@@ -201,7 +201,7 @@ export function publishConfig(commit: string) {
   const publicKeys = (process.env.CODA_DESKTOP_UPDATE_PUBLIC_KEYS ?? "").split(",").map(key => key.trim()).filter(Boolean);
   const accessKeyId = process.env.CODA_UPDATE_S3_ACCESS_KEY_ID ?? process.env.AWS_ACCESS_KEY_ID;
   const secretAccessKey = process.env.CODA_UPDATE_S3_SECRET_ACCESS_KEY ?? process.env.AWS_SECRET_ACCESS_KEY;
-  const s3Endpoint = (process.env.CODA_UPDATE_S3_ENDPOINT || "https://<R2 账号 ID>.r2.cloudflarestorage.com").replace(/\/+$/, "");
+  const s3Endpoint = (process.env.CODA_UPDATE_S3_ENDPOINT ?? "").trim().replace(/\/+$/, "");
   const s3Target = /^s3:\/\/([^/]+)\/?(.*)$/.exec((process.env.CODA_UPDATE_S3_TARGET || "s3://coda-updates/desktop").replace(/\/+$/, ""));
   const mirrorRepo = process.env.CODA_UPDATE_GITHUB_REPOSITORY?.trim();
   const missing = [
@@ -209,6 +209,7 @@ export function publishConfig(commit: string) {
     !publicKeys.length && "CODA_DESKTOP_UPDATE_PUBLIC_KEYS",
     !accessKeyId && "CODA_UPDATE_S3_ACCESS_KEY_ID",
     !secretAccessKey && "CODA_UPDATE_S3_SECRET_ACCESS_KEY",
+    !s3Endpoint && "CODA_UPDATE_S3_ENDPOINT（https://<账号 ID>.r2.cloudflarestorage.com）",
     !s3Target && "CODA_UPDATE_S3_TARGET（s3://<桶>/<目录>）",
     mirrorRepo && !process.env.CODA_UPDATE_GITHUB_TOKEN && "CODA_UPDATE_GITHUB_TOKEN",
   ].filter(Boolean);

@@ -23,7 +23,7 @@
 
 ## 3. 登记步骤
 
-1. **取上游信息**：在 `/api/pricing` 中找到该模型，记下 `billing_usage_schema` 的 `resolution.enum`、`seconds` 或 `requests` 字段，以及 `billing_expr`。本机 DNS 可能被代理劫持，可以改用 `ssh Linux 构建机 'curl -s https://aitreez.com/api/pricing'`。可选时长、素材数量与请求格式不在公开字段里，以插件说明或实测为准，不猜测。
+1. **取上游信息**：在 `/api/pricing` 中找到该模型，记下 `billing_usage_schema` 的 `resolution.enum`、`seconds` 或 `requests` 字段，以及 `billing_expr`。可选时长、素材数量与请求格式不在公开字段里，以插件说明或实测为准，不猜测。
 2. **确定插件**：在 NewAPI 后台查看该模型所在渠道绑定的任务插件。
    - 请求格式与现有适配器一致：放进该适配器（`flow2api.ts`：Veo、Omni；`botcf.ts`：Seedance、MiniMax H3；`video03.ts`：插件 `video-03` 的 Seedance、MiniMax H3、Wan）。
    - 渠道绑定见生产库 `channels.setting` 的 `task_plugin_key`，插件源码见 `task_plugins` 中该 key 的启用版本（`source_hash` 与源码 SHA-256 一致）；只读查询，不取 `key` 列。
@@ -44,7 +44,7 @@
 7. **收尾**：
    - 确认后台提醒消失后，再启用模型或调整计费分组。
    - 在 `docs/cloudSso.md` 的视频渠道适配器段落补上新模型或新适配器。
-   - 按 `docs/versionCheckpoints.md` 提交并打 checkpoint 标签。
+   - 在提交说明中记录新增模型与验证情况。
 
 ## 4. 检查清单
 
@@ -58,4 +58,4 @@
 | 登记点 | `registrations` 中只出现一次；旧 ID 未删除 |
 | 校验 | 不合规的请求在网关返回 400，且发生在预扣之前 |
 | 发布 | SSO 与网关、Web 工作台已重建；桌面端已记入下次发版 |
-| 记录 | `docs/cloudSso.md` 与 `docs/versionCheckpoints.md` 已更新 |
+| 记录 | `docs/cloudSso.md` 已更新，提交说明已写明依据 |

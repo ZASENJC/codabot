@@ -1,4 +1,4 @@
-# Linux 构建机 开发环境入口；上游只监听宿主机 loopback。
+# 单机反向代理参考配置；上游只监听宿主机 loopback。
 # Cloudflare 网段来自 GET /client/v4/ips（2026-11-11）；变更时同步更新。
 {
   servers {

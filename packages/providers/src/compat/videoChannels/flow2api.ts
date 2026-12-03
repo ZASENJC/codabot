@@ -3,7 +3,7 @@ import type { MediaInput, VideoRequest } from "../types";
 import { invalid, mediaInputToDataOrUrl } from "../endpoints";
 import type { VideoChannelAdapter, VideoChannelModel } from "./index";
 
-// 上游站点 plugins/tasks/flow2api（openai_video）：Flow 自选画面尺寸，拒绝 resolution/size/quality/generate_audio；
+// 上游任务插件 flow2api（openai_video）：Flow 自选画面尺寸，拒绝 resolution/size/quality/generate_audio；
 // 文生 4/6/8 秒；普通图生 1-2 张（首帧、尾帧）且 4/6 秒；r2v 1-3 张参考图且 8 秒；omni 0-3 张参考图 4/6/8/10 秒；比例 16:9 或 9:16。
 const veo = (tier: string): VideoChannelModel => ({
   label: `Veo 3.1 ${tier}`,

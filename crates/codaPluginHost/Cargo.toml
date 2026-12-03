@@ -3,6 +3,7 @@ name = "coda-plugin-host"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 build = "../../packages/bot/buildPolicy.rs"
 
 [build-dependencies]

@@ -3,7 +3,7 @@ import type { VideoRequest } from "../types";
 import { invalid, mediaInputToDataOrUrl } from "../endpoints";
 import type { VideoChannelAdapter, VideoChannelModel } from "./index";
 
-// 上游站点 插件 video-03 1.0.1（AITREEZ 渠道「<上游供应商> Video (03)」，openai_video，源码 sha256 940a78d9…42dde87d1）：
+// 上游任务插件 video-03（openai_video）：
 // 提示词必填，整数秒与分辨率按模型档位；首尾帧与参考图一律并入 images 作参考图（不区分首尾帧），提示词里的
 // @Image/参考图、@Video/参考视频、@Audio/参考音频 序号不能超过素材数；比例见 allRatios / standardRatios（adaptive 会被改成 16:9）；
 // 普通版 2.0、Fast 2.0 与 Fast GW 必带至少一张参考图，普通版 2.0 另限制六种比例与 8000 码点提示词上限；

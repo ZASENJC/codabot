@@ -29,7 +29,7 @@
 
 1. 先读 `AGENTS.md`、`docs/docMap.md`，再读本规范和上面两份关联规范。
 2. 运行 `git status`。存在不是本次产生的未提交改动时，不要覆盖，在汇报里列出这些文件。
-3. 需要上游信息时，读站点 `/api/pricing`。本机 DNS 可能被代理劫持，可以改用 `ssh Linux 构建机 'curl -s https://aitreez.com/api/pricing'`。插件归属、时长、素材数量这类公开字段里没有的信息，以 NewAPI 后台的插件说明或实测为准，不猜测。拿不到依据的模型不要登记，在汇报里写明缺什么。
+3. 需要上游信息时，读站点 `/api/pricing`。插件归属、时长、素材数量这类公开字段里没有的信息，以 NewAPI 后台的插件说明或实测为准，不猜测。拿不到依据的模型不要登记，在汇报里写明缺什么。
 4. 不发起付费的生成调用。实测需要花钱时，先问管理员。
 
 ## 4. 视频模型
@@ -65,8 +65,8 @@
 
 1. 运行受影响范围的类型检查：`packages/providers`、`packages/music`、`apps/gateway`、`apps/sso/server`、`apps/desktop/server`、`apps/lite/server`。
 2. 视频模型用一次性 `bun -e` 核对：`findVideoChannelAdapter(id)` 能认领，`resolveUpstreamCompatModel(id).durationResolutionMap` 与上游枚举一致。音乐模型核对 `getDirectMusicCapabilities(id)` 有返回值。不新增测试文件。
-3. 在 `docs/cloudSso.md` 的视频渠道适配器段落补上新模型或新适配器。按 `docs/versionCheckpoints.md` 提交并打 checkpoint 标签。只在后台填写能力时不需要提交代码。
-4. 不要自行发布。代码登记要重建 SSO 与网关、Web 工作台（`codaweb`），桌面端随下次发版。生产发布按 `docs/productionDeployment.md` 执行，须管理员同意。
+3. 在 `docs/cloudSso.md` 的视频渠道适配器段落补上新模型或新适配器，并在提交说明中写清登记点与依据。只在后台填写能力时不需要提交代码。
+4. 不要自行发布。代码登记要重建 SSO 与网关、Web 工作台（`codaweb`），桌面端随下次发版。生产发布按维护者私有运维规程执行，须管理员同意。
 5. 汇报写清楚：
    - 每个模型的处理结果：已登记（登记点和依据）、只给出后台 JSON、或未处理（缺什么依据）；
    - 类型检查结果和提交号；

@@ -1,4 +1,4 @@
-/*
+/*! @license
  * Glyph Tide — https://github.com/starx/Glyph-Tide
  * MIT License
  * Copyright (c) 2026 Nabin Nepal

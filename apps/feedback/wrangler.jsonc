@@ -14,7 +14,7 @@
   "ratelimits": [
     { "name": "IP_LIMIT", "namespace_id": "4201", "simple": { "limit": 5, "period": 60 } }
   ],
-  "vars": { "GITHUB_REPOSITORY": "ZASENJC/codabot" },
+  "vars": { "GITHUB_REPOSITORY": "ZASENJC/codabot-feedback" },
   // 每 30 分钟补同步 GitHub，北京时间每天第一次运行时顺带清理超过保留期的反馈。
   // 账号是 Workers 免费版，整个账号只有 5 个定时触发器名额，这里只占 1 个；新增前先确认名额。
   "triggers": { "crons": ["*/30 * * * *"] }

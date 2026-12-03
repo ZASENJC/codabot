@@ -3,6 +3,7 @@ name = "coda-core"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 credentials = ["dep:apple-native-keyring-store", "dep:keyring", "dep:keyring-core", "dep:memchr", "dep:reqwest", "dep:tokio", "dep:zeroize", "tokio/sync", "tokio/time"]

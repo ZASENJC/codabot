@@ -28,24 +28,11 @@
 - [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)：严格工程清单、本地目录权威、Web 24h 生成中继与跨端接力规则。
 - [双端模块边界](./moduleBoundaries.md)：共享业务核心与轻量在线版、客户端的组装边界及独立 Harness 模块现状。
 - [多用户后端](./cloudRuntime.md)：线上 Web 工作台的对象存储、任务幂等与会话边界。
-- [生产机 生产部署与热更新](./productionDeployment.md)：生产机蓝绿部署、备份恢复与切流规程。
-- [SSO / Gateway 上游统一管理架构设计](./codaSsoGatewayUnifiedDesign.md)、[NewAPI 接入契约](./newApiIntegration.md) 与 [PeachCode 合作站点协议](./xpeachPartner/readme.md)：合作站点协议、19 种端点网关与分组路由策略。
-- [视频与音频兼容层规范](./mediaCompatibilityLayer.md)、[音乐直连来源设计](./musicDirectSourceDesign.md) 与 [Video 03 定价核对](./video03Pricing.md)：固定通用端口、`@coda/providers/compat` 与网关私有桶音乐来源中继。
-- [去 Bun 进度与交接](./bunFreeHandoff.md) 与 [去 Bun 实施设计](./bunFreeDesign.md)：桌面单 Rust 宿主已完成记录及 Android N1-H / N5-C 待办交接。
+- [SSO / Gateway 上游统一管理架构设计](./codaSsoGatewayUnifiedDesign.md)与 [NewAPI 接入契约](./newApiIntegration.md)：合作站点协议、19 种端点网关与分组路由策略。
+- [视频与音频兼容层规范](./mediaCompatibilityLayer.md)与 [音乐直连来源设计](./musicDirectSourceDesign.md)：固定通用端口、`@coda/providers/compat` 与网关私有桶音乐来源中继。
 - [内置工具全量原生 Rust 化与客户端构建链去 Bun 立项设计](./nativeToolsAndRustBuildDesign.md)：15 个内置工具迁入原生 Rust、9 个 `.vue` 组件按需懒加载与 `build.rs` 去 Bun（R1–R3 已落地），以及 `crates/codaTask`（`cargo xtask`）客户端构建发布全链路去 Bun（R4–R5）规划。
 - [Coda for Science 立项与架构设计](./scienceDesign.md)：双安装形态边界、嵌入 Coda Bot 三态门控与工具组、强制论文独立工作区、公开学术信源与网关多模态 OCR、异构多模型圆桌及 S1–S3 路线。
 - [Coda for Work 协作空间（Workspace）立项与架构设计](./workWorkspaceDesign.md) 与 [Workspace MCP 接入指南](./workspaceMcpGuide.md)：`/work` `/workbench` `/workspace` 路由正名、离线本地与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、TODO 便签、运维知识库强制审稿箱、双通道 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）、匿名调研表及 Coda Bot 安全部署引导。
-- [版本 checkpoint 说明](./versionCheckpoints.md)：每个功能或修复版本的行为变化、验证与回退位置。
-
-## 归档（`archive/`）
-
-以下文档记录历史阶段设计、已被合并取代的旧版规范或一次性排查记录，**不作为现行规则**：
-
-- [插件清单与运行规范（v1 归档）](./archive/pluginSpecificationV1.md)与[客户端重构 P0 契约（归档）](./archive/clientContractsP0.md)：N2 切流前的 v1 单轨插件规范与 P0 接口冻结稿，已合并升级为 [开发者规则与架构白皮书](./developerWhitepaper.md)。
-- [客户端重构地图（归档）](./archive/clientRefactorMap.md)：2026-11-22 早期 P0–P5 规划图，桌面已按 N0–N5-B 落地，现行进度见 [去 Bun 进度与交接](./bunFreeHandoff.md)。
-- [SSO 登录验证码与响应头修复](./archive/ssoAuthSecurity.md)、[网关安全报告复核](./archive/gatewaySecurity.md)与[Windows v0.0.1b 修复日志](./archive/windowsFixLog.md)：2026 年 11 月一次性安全复核与早期 Electrobun Windows 验收记录。
-- [双 NewAPI 站点身份与权益设计](./archive/dualSiteIdentityDesign.md)、[四大核心解耦规划](./archive/coreRefactorPlan.md)、[SSO 整改实施规范](./archive/ssoRemediationPlan.md)、[AITREEZ 伙伴授权方案](./archive/aitreezPartnerAuthorizationPlan.md)、[视频生产 SaaS 顶层架构](./archive/videoSaasArchitecture.md)与[站点接口规范白皮书](./archive/siteApiWhitepaper.md)：Cloud SSO 之前的历史设计与阶段记录。
-- [首个公测修复验收指南](./archive/betaReleaseValidation.md)、[2026-11-11 整合审查记录](./archive/localDevReview20261111.md)、[历史实现与验证记录](./archive/legacyRecords.md)、[设计规范 v1.0 PDF](./archive/designSystemV1.0.pdf) 与 [`superpowers/`](./archive/superpowers/)。
 
 ## 主目录、应用、Crate 与包说明
 
@@ -91,4 +78,4 @@
 | 媒体与音乐 | [media](../packages/media/readme.md)、[providers](../packages/providers/readme.md)、[ffmpeg](../packages/ffmpeg/readme.md)、[music](../packages/music/readme.md)、[musicServer](../packages/musicServer/readme.md)、[musicAudio](../packages/musicAudio/readme.md)、[asr](../packages/asr/readme.md) |
 | 工作台、Harness、Science、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[i18n](../packages/i18n/readme.md)（含[回归记录](../packages/i18n/regression.md)）、[modelIcons](../packages/modelIcons/readme.md) |
 
-移动或归档文档时必须同步更新全仓 Markdown 相对链接。
+移动或删除文档时必须同步更新全仓 Markdown 相对链接。

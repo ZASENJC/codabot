@@ -6,7 +6,7 @@
 
 ## 🧩 插件与模型扩展
 
-在线插件市场已关闭，客户端不再请求市场列表，也不提供网页版市场入口。设置侧栏将「插件」单独成栏，其余扩展能力归入「扩展」：在「设置 → 插件」中通过本地文件安装，并启停、配置、导出或卸载已安装的节点、工具、文件扩展、技能与 Agent 团队；在「设置 → 扩展」中管理 FFmpeg、音频转写、OCR 与独立模块；在「设置 → 连接 → MCP」中统一管理外部 MCP 服务接入与对外提供 MCP 服务。完整的清单契约、C1 宿主能力门禁、桌面 v2 与 Android v1 双轨构建、版本校验与宿主登记流程唯一详见 [开发者规则与架构白皮书](./developerWhitepaper.md)。
+在线插件市场已关闭，客户端不再请求市场列表，也不提供网页版市场入口。设置侧栏将「模块」与「插件」各自单独成栏，其余扩展能力归入「扩展」：在「设置 → 模块」中管理 Coda for Work、Coda Harness 与 Coda for Science 等独立模块，并经模块卡片的「设置」按钮弹窗配置各模块专属设置（如 Coda for Work 的功能显示、画布外观与性能、节点菜单与快捷键）；在「设置 → 插件」中通过本地文件安装，并启停、配置、导出或卸载已安装的节点、工具、文件扩展、技能与 Agent 团队；在「设置 → 扩展」中管理 FFmpeg、音频转写与 OCR；在「设置 → 连接 → MCP」中统一管理外部 MCP 服务接入与对外提供 MCP 服务。完整的清单契约、C1 宿主能力门禁、桌面 v2 与 Android v1 双轨构建、版本校验与宿主登记流程唯一详见 [开发者规则与架构白皮书](./developerWhitepaper.md)。
 
 | 扩展类型 | 用途 | 开发入口 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@
 
 媒体接口包含图片、视频和音频，实际能力由当前站点目录与权益共同决定。`packages/providers` 只包含服务端内部的 NewAPI 协议实现，不是可安装供应商体系；不接受用户手工 Key、自定义上游或第三方供应商插件。技能既可以全局安装，也可以放在当前工作区的 `skill/` 目录，同名时优先使用工作区版本。
 
-需要从外部 Coding 工具操作 Coda Bot 时，在「设置 → 连接 → MCP」开启服务并复制客户端配置，支持 HTTP 与 stdio 连接。工作台和节点等界面操作需要保持 Coda Bot 窗口或网页打开，详见 [MCP 接入说明](../packages/mcp/readme.md)。
+需要从外部 Coding 工具操作 Coda Bot 时，在「设置 → 连接 → MCP」开启服务并复制客户端配置，支持 HTTP 与 stdio 连接。工作台和节点等界面操作需要保持 Coda Bot 窗口或网页打开，详见 [运行时与 MCP 说明](../crates/codaRuntime/readme.md)。
 
 <details>
 <summary><strong>通过网页唤起桌面安装插件</strong></summary>
@@ -111,37 +111,15 @@ macOS 系统助手随桌面包构建，构建机需提供 macOS 26+ Speech SDK�
 
 ### 本地测试与桌面落地
 
-何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`（账户中心页面 `/sso/`），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均部署在生产机 生产机。本地桌面直接使用上述服务。
+何时构建与构建流程按 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)：任务结束时，改动涉及桌面安装包内容（`apps/desktop/**`、`packages/**`、根依赖或构建脚本）才询问是否构建安装，同意后移除本项目已安装的桌面 APP，再从当前工作树完整构建、安装、启动并验证；工作树里有非本会话的未提交改动时先不构建。线上 SSO 为 `https://auth.codabot.app`（账户中心页面 `/sso/`），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，均部署在生产机。本地桌面直接使用上述服务。
 
-执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（由 `desktopConfig.ts` 读取 `updateKeys.json`，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载 `~/.<发布环境文件>` 使用 `androidRelease=1` 私有发布签名）。账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
+执行前核实资源归属并保护持久数据。本地构建与安装客户端须与线上发布版本保持一致以支持后续应用内直接升级：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN=https://auth.codabot.app`、`CODA_DESKTOP_GATEWAY_ORIGIN=https://gateway.codabot.app`、`CODA_DESKTOP_WORKBENCH_ORIGIN=https://web.codabot.app`（接力中继与素材上传等 `/api/cloud` 接口，未设置时与 SSO 同源），并保留默认主更新源 `https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（由 `desktopConfig.ts` 读取 `updateKeys.json`，仅在显式置空或改走自定义更新源时关闭；Android 本地安装加载维护者本机的发布环境文件（不入库）使用 `androidRelease=1` 私有发布签名）。账户中心总览在 SSO 根路径，`/sso/` 是子页面路径，API 使用 `/api/sso/`，OIDC issuer 为 `<SSO Origin>/oidc`，不能将页面路径写入 Origin。
 
 ### 跨平台开发与 Windows 验证
 
 硬性约定见[开发规范](../AGENTS.md)中的“跨平台与桌面发布”。日常开发在 macOS 上进行，Windows、Linux、Android 与之共用 `dev` 一条主线：差异写进平台适配层，由 Windows 测试机验证，不靠分支同步。
 
-**Windows 测试机**：`ssh Windows 构建机`，Windows Server 2025（10.0.26100），8 逻辑核、约 4 GB 内存，当前账户为管理员，SSH 默认进入 `cmd`（命令建议用 `powershell -NoProfile -Command` 包一层）。2026-11-09 已装好：
-
-| 工具 | 版本或位置 |
-| --- | --- |
-| Git | 2.55，`C:\Program Files\Git\cmd` |
-| Bun | 1.4.4（2026-11-12 由 1.3.14 升级），`C:\bun\bin` |
-| NSIS | 3.12，`C:\Program Files (x86)\NSIS` |
-| Rust | stable MSVC + `wasm32-unknown-unknown`，`%USERPROFILE%\.cargo\bin` |
-| wasm-bindgen-cli | 0.2.105 |
-| VS 2022 Build Tools | 仅 C++ 工具集与 Windows 11 SDK（Rust MSVC 链接器所需） |
-| .NET Framework `csc.exe` | 系统自带，编译 `installer/*.cs` |
-
-前三项已写入系统 `Path`；Cargo 目录只在 Administrator 的用户 `Path` 中，非交互 SSH 会话需手动追加。仓库在 `<Windows 仓库目录>`（`core.autocrlf=false`）；自构建发布另用 `<Windows 发布目录>`（见“自构建链路发布”）。C 盘 2026-11-12 清理后剩余约 14.7 GB，`node_modules` 与 Rust 构建缓存较大，空间不足时先清 `target/` 与 `build/`。该机直连 GitHub 很慢（实测约 10 KB/s），升级 Bun 等大文件时在本机下载、核对官方 `SHA256SUMS` 后经 scp 传过去。断开 SSH 不会结束该机上的远端进程。
-
-测试机没有 GitHub 凭据，代码通过本机 `git bundle` 传过去，不在该机推送：
-
-```sh
-git bundle create /tmp/coda.bundle dev
-scp /tmp/coda.bundle Windows 构建机:<Windows 用户目录>/coda.bundle
-ssh Windows 构建机 "git -C <Windows 仓库目录> pull <Windows 用户目录>\coda.bundle dev"
-```
-
-改动涉及平台分支、`native/`、`installer/`、打包脚本或新依赖时，在该机检出同一提交，依次运行：
+改动涉及平台分支、`native/`、`installer/`、打包脚本或新依赖时，在 Windows 测试机检出同一提交，依次运行：
 
 ```powershell
 bun install --frozen-lockfile
@@ -293,7 +271,7 @@ Tauri 沿用既有信任公鑰與平面目錄，只讀寫 `stable-<平台>-<架�
 | 链路 | 构建位置 | 怎么触发 |
 | --- | --- | --- |
 | CI 链路 | 全部在 GitHub 托管运行器：Windows/Android `windows-2025`、macOS `macos-15`、Linux `ubuntu-24.04` | 推送 `v*` 标签，或 **Actions → Release Coda Bot → Run workflow** |
-| 自构建链路 | macOS ARM64 与 Android ARM64 在本机 维护者本机；Windows x64 在局域网虚拟机 `ssh Windows 构建机`；Linux x64 在开发机 `ssh Linux 构建机` 的原生 amd64 容器 | 本机运行 `bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [平台]` |
+| 自构建链路 | macOS ARM64 与 Android ARM64 在发布机本机；Windows x64 在 Windows 构建机；Linux x64 在 Linux 构建机的原生 amd64 容器 | 本机运行 `bun --env-file <发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [平台]` |
 
 两条链路只是构建位置不同，发布都经 [`publishRelease.ts`](../apps/desktop/shell/scripts/publishRelease.ts)，规则完全一致：
 
@@ -324,26 +302,26 @@ CODA_UPDATE_SIGNING_KEY="$(cat ~/codaUpdateSigning.pem)" \
 
 **自构建链路发布**
 
-用户要求“使用自构建链路构建并发布 xxx”时按此执行，不再询问。前提：工作树干净、HEAD 已打 `v<版本>` 标签（`bun run version <阶段> --tag`）、本机能免密 `ssh Windows 构建机` 与 `ssh Linux 构建机`、本机与 Windows 构建机 的 bun 等于根 `package.json` 的 `packageManager`（当前 `bun@1.4.4`，CI 经 `bun-version-file` 用同一版本，Linux 容器镜像也按它选取；升级 bun 时改这一处并同步两台机器）。
+用户要求“使用自构建链路构建并发布 xxx”时按此执行，不再询问。前提：工作树干净、HEAD 已打 `v<版本>` 标签（`bun run version <阶段> --tag`）、本机能免密 SSH 登录 Windows 构建机与 Linux 构建机、本机与 Windows 构建机的 bun 等于根 `package.json` 的 `packageManager`（当前 `bun@1.4.4`，CI 经 `bun-version-file` 用同一版本，Linux 容器镜像也按它选取；升级 bun 时改这一处并同步两台机器）。
 
 ```sh
-bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
+bun --env-file <发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <版本> [macArm64,androidArm64,windowsX64,linuxX64]
 ```
 
-凭据放在本机 `~/.<发布环境文件>`（权限 600，`export 名称=值` 或 `名称=值` 每行一项，路径写绝对路径），不要写在命令行里留进 shell 历史：`CODA_DESKTOP_UPDATE_PUBLIC_KEYS`、`CODA_UPDATE_SIGNING_KEY_FILE`、`CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY`、`CODA_ANDROID_KEYSTORE`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`、`CODA_WINDOWS_SIGNING_PFX`、`CODA_WINDOWS_SIGNING_PASSWORD`，可选 `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`。`bun --env-file` 读入后子进程（含 `publishRelease.ts`）一并继承。
+凭据与远端主机放在维护者本机的发布环境文件（不入库，权限 600，`export 名称=值` 或 `名称=值` 每行一项，路径写绝对路径），不要写在命令行里留进 shell 历史：`CODA_DESKTOP_UPDATE_PUBLIC_KEYS`、`CODA_UPDATE_SIGNING_KEY_FILE`、`CODA_UPDATE_S3_ENDPOINT`、`CODA_UPDATE_S3_ACCESS_KEY_ID`、`CODA_UPDATE_S3_SECRET_ACCESS_KEY`、`CODA_SELF_BUILD_WINDOWS_HOST`、`CODA_SELF_BUILD_WINDOWS_HOME`、`CODA_SELF_BUILD_WINDOWS_REPO`、`CODA_SELF_BUILD_LINUX_HOST`、`CODA_SELF_BUILD_LINUX_REPO`、`CODA_ANDROID_KEYSTORE`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`、`CODA_WINDOWS_SIGNING_PFX`、`CODA_WINDOWS_SIGNING_PASSWORD`，可选 `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`。`bun --env-file` 读入后子进程（含 `publishRelease.ts`）一并继承。
 
-脚本先核对本机 bun 版本并取得本机锁（Git 共用目录下的 `codaSelfBuild.lock`，各工作树共用，同一时间本机只跑一次自构建；持锁进程已退出时自动接管）；要发布时（未加 `--skipPublish`）先把发布配置查完：签名私钥与公钥匹配、R2 凭据、`gh` 登录与 `rclone`、HEAD 提交已推送到 GitHub。再确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错；含 `windowsX64` 时校验 `CODA_WINDOWS_SIGNING_PFX` 或 `CODA_WINDOWS_SIGNING_PFX_BASE64` 与 `CODA_WINDOWS_SIGNING_PASSWORD`，缺失即报错，见下文“Windows 代码签名”）、线上清单没有更高版本、两台远端连得上（Windows 构建机 的 bun 版本一致，Linux 构建机 的 Docker 可用）且剩余空间不少于 5 GB，再用 `git bundle` 把这个提交同步到两台远端的专用发布目录，三处并行构建（本机的 macOS 与 Android 依次进行）。远端的 `build/desktop/releases` 只作中转，每次开工前清空：
+脚本先核对本机 bun 版本并取得本机锁（Git 共用目录下的 `codaSelfBuild.lock`，各工作树共用，同一时间本机只跑一次自构建；持锁进程已退出时自动接管）；要发布时（未加 `--skipPublish`）先把发布配置查完：签名私钥与公钥匹配、R2 凭据、`gh` 登录与 `rclone`、HEAD 提交已推送到 GitHub。再确认标签指向 HEAD、所选平台所需的签名配置齐全（含 `androidArm64` 时在构建开始前即校验 `CODA_ANDROID_KEYSTORE` 或 `CODA_ANDROID_KEYSTORE_BASE64`、`CODA_ANDROID_KEYSTORE_PASSWORD`、`CODA_ANDROID_KEY_ALIAS`、`CODA_ANDROID_KEY_PASSWORD`，缺失或指向仓库默认密钥时直接报错；含 `windowsX64` 时校验 `CODA_WINDOWS_SIGNING_PFX` 或 `CODA_WINDOWS_SIGNING_PFX_BASE64` 与 `CODA_WINDOWS_SIGNING_PASSWORD`，缺失即报错，见下文“Windows 代码签名”）、线上清单没有更高版本、两台远端连得上（Windows 构建机的 bun 版本一致，Linux 构建机的 Docker 可用）且剩余空间不少于 5 GB，再用 `git bundle` 把这个提交同步到两台远端的专用发布目录，三处并行构建（本机的 macOS 与 Android 依次进行）。远端的 `build/desktop/releases` 只作中转，每次开工前清空：
 
 | 平台 | 机器 | 做法 |
 | --- | --- | --- |
 | macOS ARM64 | 本机 | `bun run release:desktop <版本> --auto`（首次缺 macOS 安装器时自动准备），再启动检查 |
 | Android ARM64 | 本机 | `ANDROID_HOME` 默认 `/opt/homebrew/share/android-commandlinetools`，JDK 默认 Homebrew `openjdk@17`（可用 `JAVA_HOME_17` 覆盖）；`setup` 后以 `androidRelease=1` 使用私有发布密钥构建并校验 APK |
-| Windows x64 | `Windows 构建机`（`<Windows 发布目录>`） | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、取全局互斥量 `Global\codaSelfBuild`（被占用即停）、首次使用时 `git init`、检出该提交、`bun install --frozen-lockfile`、`release:desktop`（带 Windows 签名）、启动检查。签名证书与口令经 ssh 标准输入传入脚本变量，不写入远端文件，`bun install` 之后才放进环境变量，`release:desktop` 结束即移除 |
-| Linux x64 | `Linux 构建机`（`<服务器路径>`） | 先 `flock` 锁住 `codaRelease.lock`，并确认没有遗留的 `coda-linux` / `coda-linux-smoke` 容器（有则停下，不强删）；首次使用时 `git init`，以 `oven/bun` 为基础的原生构建镜像 `coda-linux-build:<Bun版本>` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器 `coda-linux-smoke` 运行 `linuxSmoke.sh` |
+| Windows x64 | Windows 构建机 | 上传 UTF-8 BOM 的 PowerShell 脚本：补 PATH、取全局互斥量 `Global\codaSelfBuild`（被占用即停）、首次使用时 `git init`、检出该提交、`bun install --frozen-lockfile`、`release:desktop`（带 Windows 签名）、启动检查。签名证书与口令经 ssh 标准输入传入脚本变量，不写入远端文件，`bun install` 之后才放进环境变量，`release:desktop` 结束即移除 |
+| Linux x64 | Linux 构建机 | 先 `flock` 锁住 `codaRelease.lock`，并确认没有遗留的 `coda-linux` / `coda-linux-smoke` 容器（有则停下，不强删）；首次使用时 `git init`，以 `oven/bun` 为基础的原生构建镜像 `coda-linux-build:<Bun版本>` 运行 [`linuxRelease.sh`](../apps/desktop/shell/scripts/linuxRelease.sh)（缓存卷 `coda-linux-nm`、`coda-linux-cargo`、`coda-linux-rustup` 保留），再在另一个干净容器 `coda-linux-smoke` 运行 `linuxSmoke.sh` |
 
-两台远端的发布目录只给自构建用：`<Windows 仓库目录>` 是 Windows 验证用仓库，`<服务器路径>` 是 Linux 构建机 上已退役的 SSO、网关与 Web 工作台部署源码，自构建不检出或清理它们。2026-11-15 起生产服务在 生产机，旧开发机 的旧 Coda 容器和部署入口已停用；本节的 Linux 自构建目录仍保留。生产热更新按 [`productionDeployment.md`](./productionDeployment.md) 执行。本机中断（Ctrl+C、断网）后远端构建可能仍在运行：Windows 断开 ssh 不会结束远端进程，Linux 容器也会继续。下一次自构建会在远端锁或遗留容器处停下；等它结束，或确认无人使用后 `ssh Linux 构建机 docker rm -f <容器名>`，再重新发布。
+两台远端的发布目录只给自构建用，自构建不检出或清理远端的其他目录。本机中断（Ctrl+C、断网）后远端构建可能仍在运行：Windows 断开 ssh 不会结束远端进程，Linux 容器也会继续。下一次自构建会在远端锁或遗留容器处停下；等它结束，或确认无人使用后在 Linux 构建机上执行 `docker rm -f <容器名>`，再重新发布。
 
-全部通过后产物归入本机 `build/desktop/releases/<平台>/<版本>/`，自动调用 `publishRelease.ts`。每个平台的构建与发布都打印用时。发布成功后，本机删掉这些平台更低版本的快照（它们在 GitHub Release 与更新源各有一份，补丁基线也取自线上），只留本次版本。某平台失败时不发布，并打印只重建失败平台再整体发布的两条命令；发布步骤失败时产物保留，按提示重跑 `publishRelease.ts` 即可（`gh` 调用遇断连、超时、5xx 会自动重试两次；新建 Release 不是幂等操作，不重试）。只想构建不发布时加 `--skipPublish`，之后单独运行 `bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/publishRelease.ts <版本> <平台>`。首次发布某平台（更新源没有基线）加 `--initial`。Linux x64 不能在本机 Docker 经 Rosetta 构建（历史 Electrobun 构建曾报 `rosetta error: bss_size overflow`）。某平台晚到时可先发其余平台，之后用同一版本号单独发该平台：同一提交上的草稿或部分平台 Release 会追加安装包并更新 `SHA256SUMS`，已公开的全平台 Release 不允许覆盖。
+全部通过后产物归入本机 `build/desktop/releases/<平台>/<版本>/`，自动调用 `publishRelease.ts`。每个平台的构建与发布都打印用时。发布成功后，本机删掉这些平台更低版本的快照（它们在 GitHub Release 与更新源各有一份，补丁基线也取自线上），只留本次版本。某平台失败时不发布，并打印只重建失败平台再整体发布的两条命令；发布步骤失败时产物保留，按提示重跑 `publishRelease.ts` 即可（`gh` 调用遇断连、超时、5xx 会自动重试两次；新建 Release 不是幂等操作，不重试）。只想构建不发布时加 `--skipPublish`，之后单独运行 `bun --env-file <发布环境文件> apps/desktop/shell/scripts/publishRelease.ts <版本> <平台>`。首次发布某平台（更新源没有基线）加 `--initial`。Linux x64 不能在本机 Docker 经 Rosetta 构建（历史 Electrobun 构建曾报 `rosetta error: bss_size overflow`）。某平台晚到时可先发其余平台，之后用同一版本号单独发该平台：同一提交上的草稿或部分平台 Release 会追加安装包并更新 `SHA256SUMS`，已公开的全平台 Release 不允许覆盖。
 
 **通过版本标签自动发布（CI 链路）**
 
@@ -353,7 +331,7 @@ bun --env-file ~/.<发布环境文件> apps/desktop/shell/scripts/selfBuild.ts <
 2. 填写完整标签名，例如 `v2.0.0`，确认标签指向要发布的提交。
 3. 在左侧标签列表右键这个新标签，选择 **推送标签**，目标选择正式仓库 `origin`。只推送本次标签，不勾选“推送所有标签”。
 
-推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建并启动检查全部平台，全部成功后交给 `publishRelease.ts` 发布（只发部分平台改用手动运行并填写 `targets`）。Release 标题固定为 `Coda Bot v<版本号>`，正文格式见上文“中英文发布说明”，不附带下载表格、安装教程或自动生成的 Changelog 链接。GitHub Actions 账单异常时运行器不会启动（2026-11-09 起 dev.12 之后的发布即因此失败），改用自构建链路。
+推送标签会一并上传它所引用的提交，无需创建或推送发布分支。GitHub Actions 会自动运行 **Release Coda Bot v2.0.0**，构建并启动检查全部平台，全部成功后交给 `publishRelease.ts` 发布（只发部分平台改用手动运行并填写 `targets`）。Release 标题固定为 `Coda Bot v<版本号>`，正文格式见上文“中英文发布说明”，不附带下载表格、安装教程或自动生成的 Changelog 链接。托管运行器不可用时改用自构建链路。
 
 也可在仓库终端执行下面两条命令（将 `2.0.0` 换成本次版本）：
 
@@ -417,7 +395,7 @@ Rust 核心 `crates/codaCore/src/update.rs` 提供 `verifyRelease` 與通用 `Mo
 bun run sign:update --generate ~/codaUpdateSigning.pem
 ```
 
-命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名只在 `publishRelease.ts` 中执行：CI 只把私钥注入发布任务，不进入各平台构建任务；自构建链路的私钥只在本机，不传到 Windows 构建机 或 Linux 构建机；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
+命令只新建私钥文件（权限 600）并打印公钥。私钥内容保存到仓库 Secret `CODA_UPDATE_SIGNING_KEY` 后离线备份；公钥写入仓库变量 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`。私钥泄露时，先在公钥列表中加入新公钥并发布一版，再用新私钥签名、移除旧公钥；已安装的旧客户端只认构建时的公钥，丢失全部私钥后只能通过完整安装包升级。签名只在 `publishRelease.ts` 中执行：CI 只把私钥注入发布任务，不进入各平台构建任务；自构建链路的私钥只在本机，不传到 Windows 或 Linux 构建机；签名脚本会确认私钥对应的公钥在 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 中。
 
 **Windows 代码签名**
 
@@ -437,12 +415,12 @@ openssl pkcs12 -export -in pair.pem -name codabot -certpbe PBE-SHA1-3DES -keypbe
 rm pair.pem
 ```
 
-- **私钥落点**：Windows 构建机 经 SSH 公钥登录，会话取不到用户的 DPAPI 主密钥，私钥写不进用户密钥库。签名时私钥临时导入计算机密钥库，签完即删除该密钥容器；签名进程被强制结束时，可能在 `C:\ProgramData\Microsoft\Crypto\RSA\MachineKeys` 留下密钥文件，按修改时间核对后删除。
+- **私钥落点**：Windows 构建机经 SSH 公钥登录，会话取不到用户的 DPAPI 主密钥，私钥写不进用户密钥库。签名时私钥临时导入计算机密钥库，签完即删除该密钥容器；签名进程被强制结束时，可能在 `C:\ProgramData\Microsoft\Crypto\RSA\MachineKeys` 留下密钥文件，按修改时间核对后删除。
 - **换正规证书**：OV、EV 证书的私钥只能放在硬件令牌或云端签名服务中，届时把 `windowsSigning.ts` 换成对应的签名工具，并加时间戳服务器。
 
 **推送到更新源**
 
-`publishRelease.ts` 在签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止。CI 用下表的仓库 Secret 与变量，自构建链路用同名环境变量（私钥也可用 `CODA_UPDATE_SIGNING_KEY_FILE` 指向文件，S3 端点与目标默认为当前 R2 主源）：
+`publishRelease.ts` 在签名后推送到两个源；任一必需配置缺失会在创建 Release 前中止。CI 用下表的仓库 Secret 与变量，自构建链路用同名环境变量（私钥也可用 `CODA_UPDATE_SIGNING_KEY_FILE` 指向文件，S3 目标默认为当前 R2 主源，S3 端点必填）：
 
 | 名称 | 类型 | 内容 |
 | --- | --- | --- |
@@ -454,7 +432,7 @@ rm pair.pem
 | `CODA_UPDATE_GITHUB_TOKEN` | Secret | 对该仓库有 Contents 写权限的细粒度令牌。 |
 | `DEEPSEEK_API_KEY` | Secret，可选 | 写中英文发布说明；未设置时按“说明写不成”处理，照常发布并留 issue 提醒。可用 `DEEPSEEK_MODEL` 改模型（默认 `deepseek-v4-pro`）。 |
 
-主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。开发机经代理上网时，本机 `dig` 可能被代理的 fake-ip DNS 劫持并缓存 NXDOMAIN（连指定权威服务器的查询也会被拦截），核对解析请改用 DNS over HTTPS，例如 `curl --doh-url https://cloudflare-dns.com/dns-query`。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Rust 更新客户端（`crates/codaCore/src/download.rs`）除补丁外的请求都附带时间戳参数 `transaction`（补丁按旧 hash 命名，请求不带参数），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
+主源使用独立的公开桶并绑定自定义域，不复用 Web 工作台的 `coda-r2`（该桶有定时清理）。当前部署（2026-11-06）：R2 桶 `coda-updates`（r2.dev 地址关闭），自定义域 `dl.codabot.app`（最低 TLS 1.2），桌面更新目录为 `desktop/`，即 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop`、`CODA_UPDATE_S3_TARGET=s3://coda-updates/desktop`。已通过公网核对：缺失文件返回 404、根路径不列目录、`Cache-Control` 原样返回且不被 CDN 缓存、TLS 1.1 及以下被拒绝。写入令牌须在 **R2 → 管理 API 令牌** 中创建（对象读写、仅限该桶），Wrangler 的 OAuth 登录无权创建 API 令牌。发布脚本先上传安装包、完整包和补丁，再上传签名，最后上传清单；旧补丁保留，使落后多个版本的客户端仍可按补丁链升级。Rust 更新客户端（`crates/codaCore/src/download.rs`）除补丁外的请求都附带时间戳参数 `transaction`（补丁按旧 hash 命名，请求不带参数），CDN 默认按查询参数区分缓存，这些请求会回源；不要配置忽略查询参数的缓存规则，否则固定文件名的完整包可能取到旧版本。即使取到旧文件，安装前的 tar SHA-256 核对也会拦下。GitHub 备源先创建草稿上传全部文件，再公开；仓库里没有更高版本时才设为 latest；`latest` 只带最新一跳补丁，落后多个版本的客户端会改下完整包。只发部分平台的版本不同步备源，此时备源停在上一次全平台版本，客户端“自动选择”仍优先读主源。网盘分享链接需要登录、会过期且限速，不作为自动更新源，只适合放安装包供人工下载。
 
 [Debug 工作流](../.github/workflows/debug.yml) 可单独选择平台或全部平台，产物保留 7 天，不创建 Release。默认只打完整包，勾选 `generatePatch` 可验证增量构建。各平台构建后都会做启动检查（见“两条发布链路”）；它验证应用能启动并提供本机服务，不等于验证了真实安装流程、窗口界面或 macOS Gatekeeper。
 
@@ -519,7 +497,7 @@ chmod 600 ~/codaAndroidRelease.jks
 | `CODA_ANDROID_KEY_ALIAS` | 密钥别名（如 `coda`）。 |
 | `CODA_ANDROID_KEY_PASSWORD` | 密钥密码（PKCS12 格式与 `CODA_ANDROID_KEYSTORE_PASSWORD` 相同）。 |
 
-本机自构建（`selfBuild.ts`，凭据写在 `~/.<发布环境文件>`，见“自构建链路发布”）或手动执行 `androidRelease=1 bun run --cwd apps/desktop/mobile build` 时，在凭据环境中导出同名环境变量（Keystore 可直接设文件路径 `CODA_ANDROID_KEYSTORE`，或设 `CODA_ANDROID_KEYSTORE_BASE64`；写进 `~/.<发布环境文件>` 时用绝对路径，`bun --env-file` 不展开 `~`）。构建结束时通过 `apksigner verify --verbose --print-certs` 打印发布证书 SHA-256 指纹，若检测到仍为仓库默认调试密钥则立即报错失败。此前装过仓库默认密钥签名旧测试包的设备，首次升级到私有发布密钥签名的版本时须先卸载旧包再安装新包。
+本机自构建（`selfBuild.ts`，凭据写在维护者本机的发布环境文件（不入库），见“自构建链路发布”）或手动执行 `androidRelease=1 bun run --cwd apps/desktop/mobile build` 时，在凭据环境中导出同名环境变量（Keystore 可直接设文件路径 `CODA_ANDROID_KEYSTORE`，或设 `CODA_ANDROID_KEYSTORE_BASE64`；写进发布环境文件时用绝对路径，`bun --env-file` 不展开 `~`）。构建结束时通过 `apksigner verify --verbose --print-certs` 打印发布证书 SHA-256 指纹，若检测到仍为仓库默认调试密钥则立即报错失败。此前装过仓库默认密钥签名旧测试包的设备，首次升级到私有发布密钥签名的版本时须先卸载旧包再安装新包。
 
 **本机打包与独立更新服务**
 
@@ -567,7 +545,7 @@ apps/
   site/                官网 Worker
 crates/                客户端原生 Rust 核心模块（codaContracts/Core/Host/Kernel/Mobile/PluginHost/Runtime）
 packages/              共享包、插件、脚手架与 Bot 本体（见 packages/readme.md）
-docs/                  开发文档与白皮书，历史记录在 docs/archive/
+docs/                  开发文档与白皮书
 build/                 构建产物
 data/                  本机运行数据，不提交到仓库
 ```

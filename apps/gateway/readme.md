@@ -41,7 +41,7 @@
 
 - `dockerfile`：构建 `@coda/gateway` 并生成暴露 `3020` 端口的独立运行镜像。
 - `../sso/server/compose.yaml`：定义 `database`、`sso` 与 `gateway` 三个容器服务，`gateway` 依赖 `sso` 健康检查通过后启动。
-- `../sso/server/caddyfile` 保存了 Linux 构建机 退役前的入口配置。现行生产入口由 生产机 的 Nginx 提供，见[生产部署说明](../../docs/productionDeployment.md)。旧配置中，网关主机的全部路径都转发到同一进程，不按代理解码后的 `/v1` 前缀分流。仅信任 Cloudflare 官方网段提供的客户端 IP，未知 Host 返回 421。
+- `../sso/server/caddyfile` 保存了单机反向代理参考配置（生产部署规程见维护者私有运维文档）：网关主机的全部路径都转发到同一进程，不按代理解码后的 `/v1` 前缀分流。仅信任 Cloudflare 官方网段提供的客户端 IP，未知 Host 返回 421。
 
 ## 关键约定
 

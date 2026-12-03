@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 适用范围 | Coda SSO、网关与三类上游（coda 渠道、AITREEZ、PeachCode）之间的登录、权益、分组策略与全端点模型调用 |
-| 代码基线 | Coda `dev` 分支 `f6482a3`（0.0.2-dev.13）；上游合作站点 `42a7e3b43`（v4.0.63） |
-| 参考实现与测试站 | AITREEZ（上游合作站点），本地栈 `http://<合作方测试栈>` |
-| 状态 | 设计定稿。阶段 0–7 实现与阶段 8 文档收口已完成；生产发布按 §13 与现行部署文档执行 |
+| 代码基线 | Coda `dev` 分支 `f6482a3`（0.0.2-dev.13） |
+| 参考实现与测试站 | AITREEZ |
+| 状态 | 设计定稿。阶段 0–7 实现与阶段 8 文档收口已完成；生产发布按 §13 与生产发布流程（维护者私有运维文档）执行 |
 
-> 本文初始基于两个仓库的源码只读分析形成，「现状」均对应到上述基线的具体文件；后续实现偏差、实际验证与保留限制以 `cloudSso.md`、`newApiIntegration.md` 和 `versionCheckpoints.md` 为准。
+> 本文初始基于 Coda 源码与合作站点协议行为的只读分析形成，「现状」均对应到上述基线的具体文件；后续实现偏差、实际验证与保留限制以 `cloudSso.md`、`newApiIntegration.md` 和版本检查点（维护者私有运维文档）为准。
 
 ---
 
@@ -40,7 +40,7 @@
 | 维度 | coda | siteA（AITREEZ） | siteB（PeachCode） |
 | --- | --- | --- | --- |
 | 登录 | SSO 自建账号 + OIDC | SSO 代收站点账密，调 `/api/user/login`（`@coda/identity/newApi`） | 联邦 XPeach SSO，`peachcode:credentials` 凭据桥 |
-| 上游凭据 | 管理员渠道签发的分组固定 sk-，AAD 绑定 `billingGroup:<id>:<channelId>:<upstreamGroupId>` | 用户 Dashboard 登录令牌（整站登录态），上游合作站点 Dashboard Relay | 用户系统 accessToken，经 `/api/token` 查找或创建 `coda:<group>` sk- |
+| 上游凭据 | 管理员渠道签发的分组固定 sk-，AAD 绑定 `billingGroup:<id>:<channelId>:<upstreamGroupId>` | 用户 Dashboard 登录令牌（整站登录态），站点 Dashboard Relay | 用户系统 accessToken，经 `/api/token` 查找或创建 `coda:<group>` sk- |
 | 账单 | SSO 积分账本，预扣 / 结算 | 站点扣费，SSO 只写用量审计 | 同左 |
 | 模型与分组事实 | `channels` → `channelCatalogs` → `billingGroups` → `modelBillingGroups` → `modelPrices` | 每请求实时读 `/api/user/self`、`/api/user/models`、`/api/pricing`、`/api/user/self/groups` | 同左 |
 | 条目 ID | 主分组裸模型 ID，其余 `<model>@<分组UUID>` | 主分组裸模型 ID，其余 `<model>@<encodeURIComponent(group)>` | 同左 |
@@ -56,7 +56,6 @@
 - 网关协议校验：`apps/gateway/src/utils/gateway/text.ts` `assertDeclaredProtocolSupport`
 - 网关派发：`apps/gateway/src/utils/gateway/upstream.ts`（站点分支，`${site.origin}${path}`，只发标准 `X-Coda-Group`）
 - 网关鉴权：`apps/gateway/src/utils/gateway/auth.ts` L15，只认 `Authorization: Bearer`
-- AITREEZ 侧：`middleware/auth.go` `authenticateDashboardRelay`（L433–565）；伙伴协议 `router/partner-router.go`、`controller/partner_oauth.go`、`middleware/partner_key.go`
 
 ### 1.2 现状链路示意
 
@@ -75,7 +74,7 @@ flowchart LR
 
 | # | 问题 | 说明 |
 | --- | --- | --- |
-| P1 | 端点声明是模型级 | NewAPI 的 `supported_endpoint_types` 是一个模型在所有渠道上的并集（上游站点 `model/pricing.go` L243–256），分组差异被抹平。实际常见「某分组背后是 Codex 类渠道，只接 Responses」。coda 侧取全局定价来源的声明，也不按分组 |
+| P1 | 端点声明是模型级 | NewAPI 的 `supported_endpoint_types` 是一个模型在所有渠道上的并集，分组差异被抹平。实际常见「某分组背后是 Codex 类渠道，只接 Responses」。coda 侧取全局定价来源的声明，也不按分组 |
 | P2 | 回退不可靠 | 网关只有在上游返回 `no_charge` 或 `x-partner-no-charge` 时才改写为 `endpoint_not_supported` 让客户端回退；其他拒绝直接失败或进入对账，且每个客户端要先失败一次 |
 | P3 | 两套分组模型不对称 | coda `billingGroups` 完整；站点 `siteGroups` 只有 `hidden` |
 | P4 | 配置分散 | 站点模型声明在环境变量；`coda_usable_groups` 在站点后台；分组头硬编码 |
@@ -83,7 +82,7 @@ flowchart LR
 | P6 | siteA 凭据过大 | Coda 经手用户的 AITREEZ 密码，持有的是整站登录态；用户在 AITREEZ 侧看不到也撤不掉 Coda |
 | P7 | siteB 凭据过大且留痕 | 持有系统访问令牌；在用户账号里自动建永久 `sk-`；每请求列令牌、按用户串行（§16） |
 | P8 | 协议覆盖不全 | 网关没有 Anthropic Messages、Gemini、Responses compact、Completions、语音识别、重排、审核等入口；端点词表只有两种文本协议 |
-| P9 | 字段漂移 | Coda 读 `coda_usable_groups`，上游合作站点 HEAD 输出的是 `toneagent_usable_groups`（`controller/group.go:93`、`controller/pricing.go:161`）。若生产相同，会出现「目录能选、调用 403」 |
+| P9 | 字段漂移 | Coda 读 `coda_usable_groups`，站点当时输出的是旧名 `toneagent_usable_groups`。若生产相同，会出现「目录能选、调用 403」 |
 
 ---
 
@@ -255,7 +254,7 @@ sequenceDiagram
   else 允许
     G->>D: 用量审计 hold（站点不计费）
     G->>A: POST /v1/messages（同一份字节签名；X-Partner-Session；X-Coda-Group；Idempotency-Key = usageId）
-    A->>A: TokenAuth → 会话 → coda.models → 分组选择（Dashboard Relay 同款）→ 渠道
+    A->>A: 验签与会话 → coda.models → 分组选择（与 Dashboard Relay 相同）→ 渠道
     A-->>G: SSE 流（用户钱包或订阅扣费）
     G-->>C: SSE 流（按协议原样透传）
     G->>D: 结算审计（usage 按协议解析）
@@ -277,26 +276,20 @@ X-Request-Id: <requestId>
 Content-Type: <原样>
 ```
 
-- 不发 `Authorization`、`x-api-key`、`x-goog-api-key`。站点侧 `X-Partner-Session` 优先于任何密钥头（上游站点 `middleware/auth.go` L625）。
+- 不发 `Authorization`、`x-api-key`、`x-goog-api-key`。站点侧 `X-Partner-Session` 优先于任何密钥头。
 - 签名覆盖实际发送的原始字节：JSON 先序列化成 `Buffer` 再签名并发送同一个 `Buffer`；multipart（图片编辑、语音识别）对已编码的整段字节签名。
 - 凭据按前缀分流：`pts_` 走签名 + 会话；其他值（旧 Dashboard 令牌、siteB 的 sk-）走 Bearer。进行中的异步任务保留原 `queryCredentials`，不会中途切换。
 
-### 5.3 AITREEZ 侧处理
+### 5.3 站点侧处理
 
-```
-TokenAuth
- ├─ 读到 X-Partner-Session → authenticatePartnerSession
- │    ├─ 路径预检：所有 scope 的放行并集
- │    ├─ S2S 验签、时间窗 ±300 秒、nonce 10 分钟一次性
- │    ├─ 会话解析 → 按会话 scope 复核路径
- │    └─ coda.models 且路径不在 /api/partner/ 下 → 打标 ContextKeyPartnerModelRelay
- ├─ 打标请求：清空 partner_purpose（关掉音乐专属严格逻辑）
- │    → setupUserRelayToken(c, userID, userCache, "CODA")
- │      （即 authenticateDashboardRelay 后半段：候选分组、X-Coda-Group、IP 限制、TokenId=0 合成令牌、auto 分组）
- └─ 后续 Distribute → Relay → 渠道，与 Coda 现在生产使用的 Dashboard Relay 完全相同
-```
+站点收到带 `X-Partner-Session` 的请求时，需要满足以下行为（AITREEZ 已按此实现）：
 
-清空 `partner_purpose` 是关键：音乐专属逻辑全部以它为开关（`distributor.go:51/69`、`relay.go:782/1029`、`utils.go:40`、`music_moderation.go`、`task_sensitive.go`）。
+- 按伙伴会话鉴权，`X-Partner-Session` 优先于任何密钥头。
+- 先按所有 scope 的放行路径并集做预检，再做 S2S 验签（时间窗 ±300 秒、nonce 10 分钟一次性，§6.3）；解析会话后按会话 scope 复核路径（§6.6）。
+- `coda.models` 会话调用 `/api/partner/` 以外的模型路径时，按该用户本人的普通模型调用处理：按 `X-Coda-Group` 与候选分组规则选组（§6.5），分组 IP 限制照常生效；不占用用户已有令牌（TokenId=0），调用日志中的令牌名为 `CODA`，费用从用户钱包或订阅扣除（§6.8）。
+- 之后的渠道分发与计费与 Coda 现在生产使用的 Dashboard Relay 完全相同。
+
+关键是模型调用不得进入音乐专属逻辑：音乐的严格校验与 `X-Partner-No-Charge` 等只作用于 `coda.music` 会话。
 
 ### 5.4 coda 租户
 
@@ -338,7 +331,7 @@ TokenAuth
 - grant 按客户端保存 scope 并集，只增不减；是否需要再次确认，看「请求 scope 是否已全部被授权」。
 - 授权码记录本次请求的 scope，换取的会话只拿本次 scope，所以音乐连接会话不会获得模型调用权。
 - 站点总开关 `models_scope_enabled`（默认关闭）：关闭时新授权返回 `invalid_scope`，已有 `coda.models` 会话的模型调用返回 401。
-- 客户端显示名统一为「Coda」：由于全部 scope 都是 `coda.*`，「按 scope 显示」即固定显示「Coda」。前端常量 `PARTNER_CLIENT_NAME` 改为 `Coda`，服务端 `ClientDisplayName` 默认值同步改为 `Coda`（授权确认页与「已授权应用」卡片都用它）。
+- 客户端显示名统一为「Coda」：由于全部 scope 都是 `coda.*`，「按 scope 显示」即固定显示「Coda」，站点的授权确认页与「已授权应用」卡片都显示「Coda」。
 
 ### 6.3 签名（与现有协议逐字节一致）
 
@@ -358,10 +351,10 @@ X-Coda-Signature = "v1=" + hex(HMAC-SHA256(client_secret, StringToSign))
 | POST | `/api/partner/coda/v1/oauth/token` | S2S | 授权码换会话 | 已有，会话 scope 取自授权码 |
 | POST | `/api/partner/coda/v1/sessions/refresh` | S2S + 会话 | 轮换会话 | 已有 |
 | DELETE | `/api/partner/coda/v1/sessions/current` | S2S + 会话 | 退出当前会话 | 已有 |
-| GET | `/api/partner/coda/v1/models/self` | S2S + 会话 + `coda.models` | `{id, username, display_name, status, role, group, quota, used_quota}` | 新增小处理器（不复用 `GetSelf`，它会带出 `aff_code`、`setting`、`stripe_customer`） |
-| GET | `/api/partner/coda/v1/models/user-models` | 同上 | 与 `/api/user/models` 相同 | 挂现有 `GetUserModels` |
-| GET | `/api/partner/coda/v1/models/groups` | 同上 | 与 `/api/user/self/groups` 相同 | 挂现有 `GetUserGroups` |
-| GET | `/api/partner/coda/v1/models/pricing` | 同上 | 与 `/api/pricing`（已登录视角）相同 | 挂现有 `GetPricing`，不改其输出 |
+| GET | `/api/partner/coda/v1/models/self` | S2S + 会话 + `coda.models` | `{id, username, display_name, status, role, group, quota, used_quota}` | 新增；只返回左列字段，不带出 `aff_code`、`setting`、`stripe_customer` 等账号私有字段 |
+| GET | `/api/partner/coda/v1/models/user-models` | 同上 | 与 `/api/user/models` 相同 | 复用原接口实现 |
+| GET | `/api/partner/coda/v1/models/groups` | 同上 | 与 `/api/user/self/groups` 相同 | 复用原接口实现 |
+| GET | `/api/partner/coda/v1/models/pricing` | 同上 | 与 `/api/pricing`（已登录视角）相同 | 复用原接口实现，不改其输出 |
 | GET | `/api/partner/coda/v1/models/endpoints` | 同上 | 分组 × 模型的端点类型（§7.4） | 新增 |
 | * | `/v1/*`、`/v1beta/models/*`、`/music/v1/*` | S2S + 会话 + `coda.models` | 全部模型调用 | 放行 |
 
@@ -417,12 +410,7 @@ X-Coda-Signature = "v1=" + hex(HMAC-SHA256(client_secret, StringToSign))
 
 签名算法与 StringToSign 不变（`METHOD\npathWithQuery\nts\nnonce\nhex(sha256(body))`，不含头名）；路径改名后 `pathWithQuery` 自然变为新路径。
 
-AITREEZ 涉及位置：
-
-- 常量与路由：`service/partner/s2s.go`（4 个头常量）、`router/partner-router.go`（3 个路由组前缀）、`controller/partner_oauth.go`（scope 常量、`PartnerOAuthConsentPath`）、`controller/partner_session.go`（`partnerDefaultScope`、`partnerAdminScope` 及硬编码的 `"tone.admin"`）。
-- 中间件路径前缀：`middleware/partner_key.go`、`partner_upload.go`、`partner_noframe.go`、`log_query.go`、`partner_s2s.go`。
-- 前端：`web/src/routes/oauth/tone/consent.tsx` 移到 `routes/oauth/coda/consent.tsx` 并重新生成 `routeTree.gen.ts`；`partner-consent/api.ts`、`shared/partner/grant-api.ts` 的请求路径；`shared/partner/scopes.ts` 的 scope 键与 `PARTNER_CLIENT_NAME`。
-- 测试与文档：`router/partner_*_test.go`、`middleware/partner_*_test.go` 等用例中的路径、头与 scope；`docs/partner-tone.md`、`docs/partner-source-uploads.md`、`docs/partner-source-uploads.openapi.json`、`docs/authentication.md`。
+站点侧需要同步改名的是上表全部对外契约（签名头、路由前缀、scope、浏览器授权页路由与请求路径、客户端显示名），并同步更新站点自己的测试与对外文档。
 
 Coda 涉及位置：
 
@@ -431,21 +419,11 @@ Coda 涉及位置：
 - 新增的 `partnerSignature.ts`（C1）与网关签名（G2）直接使用新头名。
 - `docs/newApiIntegration.md`、`docs/cloudSso.md` 中的路径引用。
 
-不改名（内部标识，改名需要数据迁移或会使已有数据失效，且不对外暴露）：
-
-| 标识 | 位置 | 原因 |
-| --- | --- | --- |
-| 令牌用途 `tone`、影子令牌前缀 `toneshadow`、专用 key 前缀 `tone_` | `model/partner_key.go`、`service/partner/secrets.go` | 已写入令牌表，改名需迁移存量令牌 |
-| 密钥加密 AAD `<合作方密钥前缀>` | `service/partner/keys.go` | 改了会导致已加密的 key 无法解密 |
-| 对象存储前缀 `<合作方存储前缀>` | `service/partner_upload.go` | 已有上传对象的存储路径 |
-| 注册来源 `tone`、Turnstile action `tone_oauth_consent` | `controller/partner_tone.go`、`partner_oauth.go` | 已写入 grant 记录 / 与验证码配置绑定 |
-| 环境变量 `<合作方密钥变量>(_PREVIOUS)` | `service/partner/secrets.go` | 部署配置；可在后续运维窗口单独改 |
-| Go 文件名、设置名 `partner_tone_setting` | 源码与 options 表 | 不影响对外契约 |
-| `X-ToneAgent-Group` | Dashboard Relay | Coda 已不再发送；`m043StandardSiteGroupHeader` 固化仅使用 `X-Coda-Group` |
+不改名：站点内部存储标识（已写入数据库的令牌用途与前缀、密钥加密参数、对象存储路径、注册来源、部署配置与源码文件名等）不对外暴露，改名需要数据迁移或会使已有数据失效，不属于协议契约，不随本次切换改名。Coda 侧旧分组头 `X-ToneAgent-Group` 已不再发送，`m043StandardSiteGroupHeader` 固化仅使用 `X-Coda-Group`。
 
 存量数据：
 
-- `partner_sessions.scope`、`partner_grants.scope` 一次性改写（授权码现无 scope 列且 60 秒过期，不需处理）：把 `tone.` 前缀替换为 `coda.`（三库通用的 `REPLACE(scope, 'tone.', 'coda.')`），作为一次性迁移随阶段 1 上线，保证现有音乐连接不需要重新授权。
+- 站点存量会话与授权记录中的 scope 一次性改写（授权码 60 秒过期，不需处理）：把 `tone.` 前缀替换为 `coda.`，作为一次性迁移随阶段 1 上线，保证现有音乐连接不需要重新授权。
 - 如果选择不迁移，则上线后所有旧会话的 scope 校验失败，用户需重新连接一次；两种方式都不需要代码兼容层。
 
 ---
@@ -454,7 +432,7 @@ Coda 涉及位置：
 
 ### 7.1 端点类型词表与网关入口
 
-词表沿用 NewAPI 的 `EndpointType` 字符串（`relaykit/types/endpoint_type.go`），站点声明可以原样使用，不用翻译。NewAPI 没有的类型由 Coda 扩展（标「扩展」）。
+词表沿用 NewAPI 的 `EndpointType` 字符串，站点声明可以原样使用，不用翻译。NewAPI 没有的类型由 Coda 扩展（标「扩展」）。
 
 | 端点类型 | 族 | 网关入口 | 客户端鉴权头 | 流式 | coda 计费 | 网关现状 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -478,7 +456,7 @@ Coda 涉及位置：
 | `music`（扩展） | 音乐 | `/v1/music/tasks` → 上游 `/music/v1/tasks` | Bearer | 任务 | perCall | 已有 |
 | `moderation`（扩展） | 审核 | `POST /v1/moderations` | Bearer | 否 | 免费或 perCall | 新增 |
 
-模型列表：`GET /v1/models` 默认 OpenAI 格式；带 `anthropic-version` 头时返回 Anthropic 格式；`GET /v1beta/models` 返回 Gemini 格式。与 NewAPI `router/relay-router.go` 的分流规则一致。
+模型列表：`GET /v1/models` 默认 OpenAI 格式；带 `anthropic-version` 头时返回 Anthropic 格式；`GET /v1beta/models` 返回 Gemini 格式。与 NewAPI 的分流规则一致。
 
 不支持（v1）：OpenAI Realtime、Responses WebSocket、Gemini Live（均为 WebSocket）；Files、Batch、Fine-tuning、Assistants（有状态资源，与逐请求计费模型不符）；NewAPI 私有的 `openai-alpha-search`。
 
@@ -515,7 +493,7 @@ interface EndpointAdapter {
 | Completions | `max_tokens` | 与 Chat 相同 |
 | 语音识别 | 无 | `usage`（tokens 或 seconds）；缺失时按 perCall |
 | 重排 | 无 | `usage.total_tokens`（缺失按 perCall） |
-| `count_tokens` / `countTokens` | 无 | 不计费、不预扣；仍做鉴权与权益校验。上游不支持时（上游站点 的 `/v1/messages/count_tokens` 目前未开）由网关用现有 `estimatePromptTokens` 本地估算，并在响应头标注为估算 |
+| `count_tokens` / `countTokens` | 无 | 不计费、不预扣；仍做鉴权与权益校验。上游不支持时（例如站点未开放 `/v1/messages/count_tokens`）由网关用现有 `estimatePromptTokens` 本地估算，并在响应头标注为估算 |
 
 Gemini 流式 v1 只支持 `alt=sse`；没有 `alt=sse` 的 JSON 数组流返回 400。主流 SDK（google-genai、Gemini CLI）默认使用 `alt=sse`。
 
@@ -531,9 +509,9 @@ NewAPI 现有接口里，能拿到端点类型的有：
 
 | 接口 | 字段 | 粒度 | 结论 |
 | --- | --- | --- | --- |
-| `/api/pricing` | `data[].supported_endpoint_types` | 模型级，所有渠道并集（`model/pricing.go` L243–256） | 作为模型级声明，Coda 已在读，但只解析了两种文本协议 |
+| `/api/pricing` | `data[].supported_endpoint_types` | 模型级，所有渠道并集 | 作为模型级声明，Coda 已在读，但只解析了两种文本协议 |
 | `/api/pricing` | 顶层 `supported_endpoint`（类型 → `{path, method}`） | 全局，含模型元数据里的自定义端点 | 作为路径映射参考；Coda 网关入口固定，仅用于识别站点自定义端点 |
-| `/v1/models`（令牌鉴权） | `data[].supported_endpoint_types` | 模型列表按令牌分组过滤，但端点类型仍是同一个全局值（`controller/model.go:179`） | 不能解决分组差异 |
+| `/v1/models`（令牌鉴权） | `data[].supported_endpoint_types` | 模型列表按令牌分组过滤，但端点类型仍是同一个全局值 | 不能解决分组差异 |
 | `/api/user/models` | 模型名数组 | 用户 × 分组 | 无端点信息 |
 | `/api/models`、`/api/models/*` | 渠道类型 → 模型；模型元数据 `endpoints` | 管理员视角 | 不可用于用户 |
 
@@ -554,7 +532,7 @@ NewAPI 现有接口里，能拿到端点类型的有：
 }
 ```
 
-   AITREEZ 实现：在 `updatePricing` 遍历 abilities 的同一个循环里，按 `ability.Group` 多建一张 `group → model → []EndpointType`（复用 `getPricingEndpointTypesForAbility`），模型元数据自定义端点按现有规则追加。`/api/pricing` 的输出不变。
+   站点侧要求：按分组背后实际渠道计算每个「分组 × 模型」的端点类型，规则与 `/api/pricing` 模型级声明相同，模型元数据中的自定义端点同样追加；`/api/pricing` 的输出不变。
 3. 策略：SSO 分组策略按 §8.2 修正，覆盖上面两层都不准或缺失的情况（例如 PeachCode，或 NewAPI 低报了会做格式转换的端点）。
 
 缓存：端点声明只决定「用哪个端点调」，不是授权，网关按「站点 + 站点用户」在进程内缓存 60 秒。授权相关的 4 个读取仍逐请求实时。接口返回 404 时（站点未实现）静默回退到模型级。
@@ -628,7 +606,7 @@ effective 与条目 mediaType 对应的族无交集 → 不列出，原因「端
 
 - 保留在站点后台，作为站点侧上限：AITREEZ 的分组选择（§6.5）、`/models/endpoints` 与目录都按它过滤。
 - SSO 策略在其之下收窄。两者叠加，不互相替代。
-- 修复字段漂移（P9）：Coda 先读 `/api/pricing` 的 `coda_usable_groups`，缺失时回退读 `/api/user/self/groups` 的同名字段，读取逻辑不变。AITREEZ 一次性去掉旧名 `toneagent_usable_groups`，只保留 `coda_usable_groups`：`/api/pricing` 与 `/api/user/self/groups` 的响应字段、后台设置键 `group_ratio_setting.coda_usable_groups` 与后台界面同时改名；存量设置由启动迁移 `MigrateCodaUsableGroupsOption` 把旧键改写为新键（新键已存在时以新键为准并删除旧键），不保留旧名兼容。
+- 修复字段漂移（P9）：Coda 先读 `/api/pricing` 的 `coda_usable_groups`，缺失时回退读 `/api/user/self/groups` 的同名字段，读取逻辑不变。AITREEZ 一次性去掉旧名 `toneagent_usable_groups`，`/api/pricing` 与 `/api/user/self/groups` 的响应字段只保留 `coda_usable_groups`，站点后台设置与界面同步改名，存量设置一次性迁移为新名，不保留旧名兼容。
 
 ### 8.4 coda 租户端点来源修正
 
@@ -801,25 +779,9 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 
 ## 11. 改动清单
 
-### 11.1 AITREEZ（上游合作站点）
+站点侧（AITREEZ）的实现由站点在其仓库内完成，需满足 §6 契约、§7.4 分组端点声明与 §8.3 字段改名；本节只列 Coda 侧改动。
 
-| # | 文件 | 改动 | 估算 |
-| --- | --- | --- | --- |
-| T1 | `setting/operation_setting/partner_tone_setting.go` | `ModelsScopeEnabled`（`models_scope_enabled`，默认关闭） | 3 |
-| T2 | `controller/partner_oauth.go` | `normalizePartnerScope` 替换常量校验；Info / Decide 用请求 scope；grant 合并；授权码写 scope；换会话传授权码 scope（旧授权码为空时回退 grant） | 40–60 |
-| T3 | `model/partner_store.go` | `PartnerOAuthCode.Scope varchar(64)`；`HasPartnerGrantScope` 改「覆盖」语义；`SavePartnerGrantTx` 合并 | 25–35 |
-| T4 | `controller/partner_tone.go` / `partner_session.go` | `partnerRespondLoginGuarded` 增加 scope 参数；`RequirePartnerScope`；`PartnerModelsSelf`；`partnerScopeHas` 下沉到 `service/partner` | 30–40 |
-| T5 | `middleware/partner_key.go` | 两段式路径校验；放行前缀含 `/v1beta/models/`；拒绝 realtime 与 WebSocket；打标 `ContextKeyPartnerModelRelay` | 35–50 |
-| T6 | `middleware/auth.go` | 抽出 `setupUserRelayToken`；读取 `X-Coda-Group`；伙伴会话打标请求清空 `partner_purpose` 后走公共函数（令牌名 `CODA`） | 50–70（大部分为移动） |
-| T7 | `router/partner-router.go` | `/models` 路由组（5 个 GET） | 12 |
-| T8 | `controller/group.go`、`controller/pricing.go`、`setting/ratio_setting`、`model/coda_option_migration.go`、后台分组设置页 | 去掉 `toneagent_usable_groups`，响应字段与设置键统一为 `coda_usable_groups`；旧设置键启动时迁移 | 30–40 |
-| T9 | `model/pricing.go` + `controller/partner_models.go` | `updatePricing` 同循环建分组端点表；`GetGroupModelEndpointTypes`；`PartnerModelsEndpoints`（按用户可用分组与 `coda_usable_groups` 过滤） | 50–70 |
-| T10 | `web/src/shared/partner/scopes.ts` + i18n | `coda.models` 授权文案；scope 键改 `coda.*`；`PARTNER_CLIENT_NAME` 改为 `Coda` | 15–25 |
-| T11 | `docs/partner-tone.md` 等 4 份文档 | `coda.models` 一节；全文路径、头、scope 改名（与工作树未提交改动合并） | 文档 |
-| T12 | Go 单测 | 见 §14.2 | 测试 |
-| T13 | §6.9 所列文件 | 命名切换：头常量、路由前缀、scope 常量、中间件前缀、前端路由与请求路径、`ClientDisplayName` 默认值；存量 scope 一次性改写迁移；同步更新现有测试 | 40–60（以替换为主） |
-
-### 11.2 Coda：身份与 SSO
+### 11.1 Coda：身份与 SSO
 
 | # | 文件 | 改动 | 估算 |
 | --- | --- | --- | --- |
@@ -828,12 +790,12 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 | C3 | `packages/identity/src/newApi.ts`、`types.ts` | `EndpointType` 词表常量；`parseSupportedEndpoints`；条目 `supportedEndpoints` / `preferredEndpoint`，派生旧字段 | 40–60 |
 | C4 | `packages/identity/src/partnerSite.ts`（新） | `createPartnerSiteProvider`：授权地址、换码、`profile`、`refresh`、`logout`；结构对照 `federation.ts` | 120–150 |
 | C5 | `packages/ssoData/src/sites.ts` | `CODA_SITE_A_LOGIN_MODE`（`password` 或 `partner`）、`CODA_SITE_A_PARTNER_CLIENT_ID/SECRET`（回退 `MUSIC_` 变量）；与 OIDC 互斥；站点条目暴露签名器 | 30–40 |
-| C6 | 文档 | `cloudSso.md`、`newApiIntegration.md`、`versionCheckpoints.md`；网关持伙伴密钥的约定同步 `AGENTS.md` | 文档 |
-| C7 | `apps/sso/server/src/utils/sso/musicPartner.ts`、`apps/lite/server/src/utils/music/sourceUploads.ts`、`bilibiliSources.ts` | 音乐连接切到新命名：`/api/partner/coda/v1`、`X-Coda-*` 签名头、`/oauth/coda/authorize`、`scope: "coda.music"`；与 AITREEZ T13 同一窗口发布 | 10–15 |
+| C6 | 文档 | `cloudSso.md`、`newApiIntegration.md`、版本检查点；网关持伙伴密钥的约定同步 `AGENTS.md` | 文档 |
+| C7 | `apps/sso/server/src/utils/sso/musicPartner.ts`、`apps/lite/server/src/utils/music/sourceUploads.ts`、`bilibiliSources.ts` | 音乐连接切到新命名：`/api/partner/coda/v1`、`X-Coda-*` 签名头、`/oauth/coda/authorize`、`scope: "coda.music"`；与 AITREEZ 命名切换（§6.9）同一窗口发布 | 10–15 |
 
 回调地址沿用 `${ssoOrigin}/api/sso/sites/federation/callback`，加入 AITREEZ `redirect_uris`；`authPanel.vue` 已支持跳转登录渠道，不用改。
 
-### 11.3 Coda：网关
+### 11.2 Coda：网关
 
 | # | 文件 | 改动 | 估算 |
 | --- | --- | --- | --- |
@@ -847,7 +809,7 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 | G8 | `protocols/openaiExtra.ts` + 路由 | Responses compact、Completions、语音识别与翻译（multipart）、重排、审核 | 300–400 |
 | G9 | `routes/models.ts`、`routes/v1beta/models.ts` | OpenAI / Anthropic / Gemini 三种模型列表格式 | 60–80 |
 
-### 11.4 Coda：分组策略
+### 11.3 Coda：分组策略
 
 | # | 文件 | 改动 |
 | --- | --- | --- |
@@ -863,9 +825,9 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 
 | 阶段 | 内容 | 退出条件 |
 | --- | --- | --- |
-| 0 小修 | AITREEZ T8；Coda C3（只读解析完整词表，行为不变）与 §8.4 coda 端点来源修正；在 本地合作方测试栈 实测 P9 | 只输出 `coda_usable_groups`；同模型两分组不同声明的用例通过 |
-| 1 AITREEZ 协议 | T1–T7、T9、T12、T13，独立 worktree | Go 单测全绿（SQLite 必跑，条件允许三库）；Dashboard Relay 回归通过 |
-| 2 AITREEZ 前端与本地部署 | T10、T11；本地合作方测试栈 只重建应用容器 | 浏览器走通授权与拒绝（E1、E2） |
+| 0 小修 | AITREEZ 字段改名（§8.3）；Coda C3（只读解析完整词表，行为不变）与 §8.4 coda 端点来源修正；在测试站实测 P9 | 只输出 `coda_usable_groups`；同模型两分组不同声明的用例通过 |
+| 1 AITREEZ 协议 | 站点侧实现 §6 协议（`coda.models` 授权范围、伙伴会话模型调用、`/models/*` 只读接口、§7.4 分组端点声明）与 §6.9 命名切换（含存量 scope 改写迁移） | 站点侧测试通过；Dashboard Relay 回归通过 |
+| 2 AITREEZ 前端与测试站部署 | 授权页 `coda.models` 文案与客户端显示名「Coda」；站点协议文档；测试站部署 | 浏览器走通授权与拒绝（E1、E2） |
 | 3 Coda 登录 | C1、C2、C4、C5、C7 | E1–E4、E11–E13、E16 |
 | 4 网关签名 | G1–G3 | 现有全部模态经签名调用通过（E5–E10、E14、E15） |
 | 5 端点全支持 | G4–G9 | §14.3 协议矩阵 E17–E24 通过 |
@@ -882,7 +844,7 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 
 上线顺序：
 
-1. 命名切换窗口：AITREEZ 阶段 0–2（含 T13 与 scope 改写迁移）与 Coda C7 在同一窗口发布。命名切换不做兼容，两边之间的间隔内音乐连接不可用，因此先发 AITREEZ、紧接着发 Coda，窗口控制在分钟级。其余改动向后兼容：`models_scope_enabled` 默认关闭；Dashboard Relay 只多认一个头；分组白名单字段改名为 `coda_usable_groups`（Coda 早已只读新名）。可走现有蓝绿发布。
+1. 命名切换窗口：AITREEZ 阶段 0–2（含命名切换与 scope 改写迁移）与 Coda C7 在同一窗口发布。命名切换不做兼容，两边之间的间隔内音乐连接不可用，因此先发 AITREEZ、紧接着发 Coda，窗口控制在分钟级。其余改动向后兼容：`models_scope_enabled` 默认关闭；Dashboard Relay 只多认一个头；分组白名单字段改名为 `coda_usable_groups`（Coda 早已只读新名）。可走现有蓝绿发布。
 2. 打开 `models_scope_enabled`，`redirect_uris` 加入 Coda SSO 回调。
 3. Coda 上线阶段 3–4，`CODA_SITE_A_LOGIN_MODE` 仍为 `password`，行为不变；再切换为 `partner`。
 4. 阶段 5–7 按常规版本发布；策略表迁移按「先停旧网关」规则。
@@ -905,26 +867,14 @@ GRANT SELECT ON "upstreamSiteSettings" TO "codaGateway";
 
 ### 14.1 环境
 
-- AITREEZ 本地栈：compose 项目 `new-api-tree-v2-12-beta`（`<本机外置卷>/Code/上游站点/work/new-api-tree-v2.12-beta/compose.yml`），只重建应用：`docker compose up -d --no-deps --force-recreate new-api`，不重启数据库、Redis、代理。
+- 站点测试站：AITREEZ 提供的测试环境（维护者私有），部署时只重建站点应用，不重启数据库、Redis、代理。
 - 伙伴设置：启用、测试客户端、`redirect_uris` 含本地 SSO 回调、`models_scope_enabled=true`、`skip_consent=false`。
 - 渠道：每种模态配置 mock 或免费渠道；准备一个只支持 Responses 的分组（Codex 类渠道）、一个 Anthropic 渠道分组、一个 Gemini 渠道分组、一个订阅分组、一个用户无权分组。未经授权不发起付费调用。
-- Coda：本地 SSO 与网关，`CODA_SITE_A_ORIGIN=http://<合作方测试栈>`，`CODA_SITE_A_LOGIN_MODE=partner`。
+- Coda：本地 SSO 与网关，`CODA_SITE_A_ORIGIN` 指向测试站，`CODA_SITE_A_LOGIN_MODE=partner`。
 
-### 14.2 AITREEZ Go 单测
+### 14.2 站点侧测试
 
-| 用例 | 断言 |
-| --- | --- |
-| scope 解析 | 合法子集通过、顺序无关；未知 / 空 / 开关关闭返回 `invalid_scope` |
-| grant 合并 | `coda.music` 后再授权 `coda.models` 得并集；子集不再要求确认；不降级 |
-| 授权码 scope | 会话 scope 等于授权码 scope；旧授权码回退 grant |
-| 路径复核 | `coda.music` 会话调 `/v1/chat/completions` 返回 401；`coda.models` 调 `/v1/realtime` 或 WebSocket 返回 401；`/v1beta/models/*` 放行；`/api/user/*` 不可达 |
-| 模型调用上下文 | `partner_purpose` 为空、TokenId=0、按 `X-Coda-Group` 选组；不在候选返回 403 |
-| Dashboard Relay 回归 | 原有用例全部通过；`X-Coda-Group` 优先级 |
-| 权益接口 | 5 个接口在 `coda.models` 下可用、结构与原接口一致；`coda.music` 会话返回 403 |
-| 分组端点 | 同模型在两个分组背后渠道类型不同，`/models/endpoints` 返回不同集合；只含用户可用分组；与 `coda_usable_groups` 求交 |
-| 字段改名 | 配置白名单后 `/api/user/self/groups` 与 `/api/pricing` 只输出 `coda_usable_groups`；旧设置键迁移为新键且重复执行幂等 |
-| 命名切换 | 新路径、`X-Coda-*` 头、`coda.*` scope 全部通过；旧前缀 `/api/partner/tone/*`、`/oauth/tone/*` 返回 404；只带 `X-Tone-*` 头返回 401；`tone.*` scope 返回 `invalid_scope` |
-| scope 改写迁移 | SQLite / MySQL / PostgreSQL 下 `tone.music`、`tone.basic tone.music` 等存量值改写为 `coda.*`；重复执行幂等 |
+站点侧协议实现的单元测试由站点自行维护，覆盖 §6 授权范围、路径复核、模型调用上下文、只读接口、§8.3 字段改名与 §6.9 命名切换的行为；Coda 侧以 §14.3 端到端矩阵作为验收标准。
 
 ### 14.3 端到端矩阵（经 Coda 网关）
 
@@ -1016,7 +966,7 @@ sequenceDiagram
    - 方案 C：`/v1` 接受 XPeach SSO 签发的窄 scope 访问令牌（OAuth 资源服务器），并为受信客户端签发免重复同意的刷新令牌；
    - 完整契约：伙伴 OAuth + S2S 签名 + 会话 + 5 个只读接口 + `/v1*` 放行。同为 NewAPI 二开的站点，改动量与 AITREEZ 相当。
 3. 需先向 XPeach 确认：凭据桥是否会重新生成系统令牌；`sk-` 是否支持多分组；能否签发免重复同意的刷新令牌。
-4. 完整契约的 PeachCode 侧参考实现（只含 `coda.models`，可插拔）与 Coda 侧切换步骤见 [`xpeachPartner/readme.md`](./xpeachPartner/readme.md)。
+4. 完整契约的 PeachCode 侧参考实现（只含 `coda.models`，可插拔）与 Coda 侧切换步骤另行维护（维护者私有运维文档）。
 
 ---
 
@@ -1037,7 +987,6 @@ sequenceDiagram
 | 撤销 grant 连带音乐连接 | 同一客户端 | 文档写明 |
 | 命名切换无兼容 | AITREEZ 与 Coda 发布间隔内音乐连接不可用；漏改一处即 404 / 401 | 同一窗口连续发布；上线前全仓检索旧名（§6.9 清单）为零；E25 作为发布门禁 |
 | `skip_consent=true` 时新 scope 自动授权 | `coda.models` 涉及扣费 | 生产保持 `false` |
-| 上游合作站点 工作树有未提交改动 | 其他会话的修改 | 独立 worktree；`docs/partner-tone.md` 合并处理 |
 
 ---
 
@@ -1052,8 +1001,8 @@ sequenceDiagram
 | 3 | `coda_usable_groups` | 保留为站点侧上限，SSO 策略在其之下收窄；AITREEZ 去掉旧名 `toneagent_usable_groups`，响应字段与设置键只保留 `coda_usable_groups`（§8.3） |
 | 4 | 分组展示名 / 排序覆盖 | 不支持，已从数据模型与后台移除 |
 | 5 | 站点接入方式 | 采用合作站点协议（原方案 D），AITREEZ 先行并作为测试站 |
-| 6 | 客户端显示名 | 统一显示「Coda」（全部 scope 均为 `coda.*`，§6.2、T10） |
-| 7 | 命名切换 | scope、伙伴接口路径、签名头全部由 `tone` 改为 `coda`，旧服务已下线，不做兼容；内部存储标识不改（§6.9、T13、C7） |
+| 6 | 客户端显示名 | 统一显示「Coda」（全部 scope 均为 `coda.*`，§6.2） |
+| 7 | 命名切换 | scope、伙伴接口路径、签名头全部由 `tone` 改为 `coda`，旧服务已下线，不做兼容；内部存储标识不改（§6.9、C7） |
 
 ### 18.2 待确认
 

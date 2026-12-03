@@ -60,7 +60,7 @@ SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理�
 
 ## 3. 处理流程
 
-1. **核对上游**：在 `/api/pricing` 中找到该模型，必要时到 NewAPI 后台查看渠道绑定的插件。本机 DNS 可能被代理劫持，可以改用 `ssh Linux 构建机 'curl -s https://aitreez.com/api/pricing'`。能力以上游说明或实测为准，不猜测。
+1. **核对上游**：在 `/api/pricing` 中找到该模型，必要时到 NewAPI 后台查看渠道绑定的插件。能力以上游说明或实测为准，不猜测。
 2. **视频**：按 [`videoChannelRegistration.md`](./videoChannelRegistration.md) 第 3 节登记适配器。登记并部署前，谨慎起见可以先在模型列表里停用。
 3. **音乐**：
    - 属于已有音乐插件（如 Suno V6 系列）的新 ID：在 `musicProfiles` 的对应循环或映射里补上 ID。
@@ -72,7 +72,7 @@ SSO 后台通过只读接口 `GET /api/sso/admin/pendingModels`（校验管理�
 5. **发布**：
    - 代码登记（视频、音乐）要重建 SSO 与网关，以及 Web 工作台（`codaweb`）；桌面端随下次发版。视频的具体范围见视频规范第 3 节第 6 步。
    - 后台「能力规格（JSON）」保存后立即生效，不用发版。
-6. **记录**：代码登记按 `docs/versionCheckpoints.md` 提交并打 checkpoint 标签。只在后台填写「能力规格（JSON）」时，不用提交代码。
+6. **记录**：代码登记在提交说明中写清新增模型、登记点与依据。只在后台填写「能力规格（JSON）」时，不用提交代码。
 
 ## 4. 限制
 

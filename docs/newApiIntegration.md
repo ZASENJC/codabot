@@ -23,7 +23,7 @@
 
 ### 1.1 多模态兼容层与视频适配器边界
 
-视频、音频与音乐的固定通用端口与上游端口协议转换收敛在独立模块 `@coda/providers/compat`（`packages/providers/src/compat/`），覆盖 Seedance、海螺（Hailuo）、Veo（Flow2API）、<上游供应商> Video 03、Suno、MiniMax Music、Lyria 及 Seed Audio / OpenAI Speech 语音接口；详见 [视频与音频固定通用端口及独立兼容层规范](./mediaCompatibilityLayer.md)。在线三租户统一由 SSO 认证、经 `/v1` 网关路由（`coda` 租户扣 SSO 积分，站点租户由所属站点结算、SSO 只记审计）；上游视频任务插件的请求体方言与参数预检必须在 `packages/providers/src/compat/videoChannels/` 按精确模型 ID 登记，流程见 [`videoChannelRegistration.md`](./videoChannelRegistration.md)。
+视频、音频与音乐的固定通用端口与上游端口协议转换收敛在独立模块 `@coda/providers/compat`（`packages/providers/src/compat/`），覆盖 Seedance、海螺（Hailuo）、Veo（Flow2API）、Video 03、Suno、MiniMax Music、Lyria 及 Seed Audio / OpenAI Speech 语音接口；详见 [视频与音频固定通用端口及独立兼容层规范](./mediaCompatibilityLayer.md)。在线三租户统一由 SSO 认证、经 `/v1` 网关路由（`coda` 租户扣 SSO 积分，站点租户由所属站点结算、SSO 只记审计）；上游视频任务插件的请求体方言与参数预检必须在 `packages/providers/src/compat/videoChannels/` 按精确模型 ID 登记，流程见 [`videoChannelRegistration.md`](./videoChannelRegistration.md)。
 
 ## 2. 通用约定
 
@@ -83,14 +83,14 @@ type SiteAuthBundle = {
 ```
 
 - SSO 会话最长 7 天，并受上游凭据刷新上限约束；浏览器只持有 SSO 签发的随机 `HttpOnly` Cookie（`__Host-codaSso`）。
-- 线上 Web 工作台会话的跨标签页 Web Locks 串行、`revision` 广播与 `x-coda-user` 比对见 [Cloud SSO 规则](./cloudSso.md) §12 与 [双站点设计](./archive/dualSiteIdentityDesign.md) §17.4。
+- 线上 Web 工作台会话的跨标签页 Web Locks 串行、`revision` 广播与 `x-coda-user` 比对见 [Cloud SSO 规则](./cloudSso.md) §12。
 
 ### 3.3 合作站点协议 `codaPartnerV1` 完整契约
 
 1. **命名规范（`tone` → `coda`，无旧名兼容）**：
    - 路由前缀固定为 `/api/partner/coda/v1/*`、`/api/partner/coda/oauth/*`，浏览器授权页为 `/oauth/coda/authorize` 与 `/oauth/coda/consent`，签名头为 `X-Coda-*`，权限范围为 `coda.basic`、`coda.music`、`coda.models`、`coda.admin`，客户端显示名默认 `Coda`。
    - 旧 `/api/partner/tone/*` 返回 404，旧 `X-Tone-*` 头按未签名返回 `401 invalid_signature`，旧 `tone.*` scope 返回 `invalid_scope`；存量 `partner_sessions` 与 `partner_grants` 由站点启动迁移 `MigratePartnerScopesToCoda` 幂等改写。
-   - 站点分组开放白名单统一为 `coda_usable_groups`（后台设置键 `group_ratio_setting.coda_usable_groups`，由 `MigrateCodaUsableGroupsOption` 迁入并删除旧 `toneagent_usable_groups`）。站点内部存储键（如 `partner_tone_setting`、`<合作方密钥变量>`、`<合作方密钥前缀>`、`<合作方存储前缀>`）保持原名不变。
+   - 站点分组开放白名单统一为 `coda_usable_groups`（后台设置键 `group_ratio_setting.coda_usable_groups`，由 `MigrateCodaUsableGroupsOption` 迁入并删除旧 `toneagent_usable_groups`）。
 2. **OAuth 2.0 授权、Scope 隔离与总开关**：
    - 浏览器跳转 `GET /oauth/coda/authorize`（纯 OAuth 2.0 授权码 + PKCE `S256`，不签发 `id_token`），`scope` 必须为 `{coda.music, coda.models}` 的非空单空格分隔子集。
    - 站点 `partner_grants` 记录用户已同意的 scope 并集（只增不减，生产 `skip_consent = false`），授权码表 `partner_o_auth_codes.scope` 精确记录当次请求范围，`POST /api/partner/coda/v1/oauth/token` 签发的 `pts_` 会话仅携带该授权码的 scope（因此音乐连接会话绝无 `coda.models` 权限；非 OAuth 登录签发的伙伴会话自动剥离 `coda.models`）。
@@ -168,9 +168,9 @@ type SiteEntitlement = {
    - `enabled = false` 的声明模型在对应站点目录中强制屏蔽；`upstreamSiteSettings.declaredModelsOnly = true` 时仅放行已声明且启用的模型与实时权益的交集，`declaredModelsOnly = false` 时未声明模型按 `@coda/providers/compat`（`resolveUpstreamCompatModel`）与 `@coda/music`（`getDirectMusicCapabilities`）推导通用规格。
    - 管理员在 SSO 后台「模型与能力」（顶部切换 `AITREEZ` / `🍑Code`）维护声明，并可从下方聚合自 `siteGroupModels` 的「未声明观察候选」一键预填登记（自动识别模态并提示 `videoAdapter` / `musicCapability` / `genericSpecs` 缺口）。
 3. **视频渠道代码适配器硬边界**：
-   - 上游 NewAPI 视频模型由任务插件（如 Flow2API Veo、BotCF Seedance/H3、<上游供应商> `video-03`）执行，其专有请求体组装与时长/分辨率/参考图校验必须在代码侧 `packages/providers/src/compat/videoChannels/`（唯一登记点 `videoChannels/index.ts`）按精确模型 ID 登记，遵循 [`videoChannelRegistration.md`](./videoChannelRegistration.md)；仅在后台新增 JSON 声明不能替代代码适配器。
+   - 上游 NewAPI 视频模型由任务插件（如 Flow2API Veo、BotCF Seedance/H3、`video-03`）执行，其专有请求体组装与时长/分辨率/参考图校验必须在代码侧 `packages/providers/src/compat/videoChannels/`（唯一登记点 `videoChannels/index.ts`）按精确模型 ID 登记，遵循 [`videoChannelRegistration.md`](./videoChannelRegistration.md)；仅在后台新增 JSON 声明不能替代代码适配器。
 
-#4. **声明写入版本与音乐能力门槛**：
+4. **声明写入版本与音乐能力门槛**：
    - 新建声明必须提交 `expectedUpdatedAt: null`，编辑、启停与删除必须提交读取时的 `expectedUpdatedAt`；服务端在管理事务行锁内核对，记录已存在、已更新或已删除时返回 409，不用 UPSERT 覆盖或复活陈旧版本。
    - 启用的音乐模型必须已有 `specs.music` 或代码音乐档案；后台保存与环境变量首次种子都执行同一校验，缺少能力的预登记只能保持停用。
 
@@ -265,9 +265,9 @@ type SiteEntitlement = {
 - **词元树早期受理验证（2026-10-27）**：验证了 `deepseek-v4.1-flash`、`music-v6-generate-2` 异步提交/轮询/产物下载及 `MiniMax-H3-768P` 任务受理与 4xx 拒绝处理。
 
 ### 上游统一管理与合作站点协议联调记录（2026-11-16 ~ 2026-11-17）
-- **实测环境**：本机一次性 PostgreSQL 16（跑完 `m001`–`m042` 迁移）+ 真实 SSO + 真实网关（`codaGateway` 最小权限角色自检通过），对接本地 AITREEZ 测试站 `<合作方测试栈>`（部署 `codaPartnerV1` 分支 `2714997da`，测试分组 `Coda-E2E` 绑定本地模拟渠道）与模拟伙伴站点/渠道。
+- **实测环境**：本机一次性 PostgreSQL 16（跑完 `m001`–`m042` 迁移）+ 真实 SSO + 真实网关（`codaGateway` 最小权限角色自检通过），对接本地隔离合作站点测试实例与模拟渠道。
 - **已验证通过**：
   1. `codaPartnerV1` 协议：`/oauth/coda/authorize`（`scope=coda.models`）同意与拒绝回跳、老账密用户切换 `partner` 登录进入同一 Coda 用户 UUID、`pts_` 会话轮换、站点解除授权立即 401、退出登录只撤当前 `coda.models` 会话且保留 `coda.music` 连接；旧 `/api/partner/tone/v1/*` 返回 404，未签名请求返回 `401 invalid_signature`。
   2. 网关签名与全协议入口：`pts_` 会话经网关调用 `/v1/chat/completions`（流式与非流式）、`/v1/responses`、`/v1/messages`（Anthropic）、`/v1beta/models/*`（Gemini `alt=sse` 与向量）、`/v1/embeddings`、`/v1/images/{generations,edits}`（含 multipart 整段字节签名）、`/v1/{completions,responses/compact,rerank,moderations}`、`/v1/audio/{transcriptions,translations}` 及三种模型列表格式全部通过；AITREEZ 日志记录令牌名 `CODA`、`TokenId = 0`、分组 `Coda-E2E`；错误伙伴密钥返回 `502` 不删会话，关闭 `models_scope_enabled` 立即 401。
   3. 两阶段分组策略、观察目录与站点声明：分组级 `restrict: ["openai-response"]` 使客户端首次直连 `/v1/responses`、直调 Chat 返回 `400 endpoint_not_supported`（`no_charge: true`，`requestId` 可复用）；同组单模型 `override: ["anthropic"]` 放行 `/v1/messages`、单模型 `hidden` 返回 403；子表 `resetModel` 原地更新递增修订号并触发未派发预扣 `409 channel_changed` 全额退分；`CODA_SITE_*_MODELS` 首次启动幂等种入且重启不覆盖修改；`siteGroupModels` 观察落库与候选缺口推导、5 种模态声明往返、`declaredModelsOnly` 白名单过滤及 `groupHeaders` 切换单头 `["X-Coda-Group"]`（上游不再收到 `X-ToneAgent-Group`）全部通过。
-- **未验证边界**：语音合成（E8）与视频/音频/音乐异步任务（E9）在伙伴签名链路下的状态轮询与 12 小时临期刷新未端到端跑通；真实 Claude Code / Gemini CLI / Codex CLI 客户端及付费上游真实用量字段未实测；生产环境（`生产机` 与生产 AITREEZ）尚未执行上线切换，分步上线、回滚与下线 `X-ToneAgent-Group` 操作清单见 [Cloud SSO 规则](./cloudSso.md) §17.7 与 [`productionDeployment.md`](./productionDeployment.md)。
+- **未验证边界**：语音合成（E8）与视频/音频/音乐异步任务（E9）在伙伴签名链路下的状态轮询与 12 小时临期刷新未端到端跑通；外部编码 CLI 客户端及付费上游真实用量字段未实测；生产环境上线切换与回滚清单见维护者私有运维文档。

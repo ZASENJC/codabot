@@ -131,7 +131,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## 身份与数据
 
-身份、积分与模型权益全部由三租户 SSO 负责（见 [Cloud SSO 规则](./cloudSso.md)）。工作台服务端作为 OIDC 机密客户端经 `apps/lite/server/src/utils/cloud/identity.ts` 登录，浏览器只持有工作台自己的 HttpOnly Cookie，不接触 SSO 令牌；项目、素材、任务查询都限定已认证用户，素材以不透明 ID 访问，不返回服务器绝对路径。旧双站点直连的登录、站点列表、设备授权与验证记录已移到[归档](./archive/legacyRecords.md#多用户后端)。
+身份、积分与模型权益全部由三租户 SSO 负责（见 [Cloud SSO 规则](./cloudSso.md)）。工作台服务端作为 OIDC 机密客户端经 `apps/lite/server/src/utils/cloud/identity.ts` 登录，浏览器只持有工作台自己的 HttpOnly Cookie，不接触 SSO 令牌；项目、素材、任务查询都限定已认证用户，素材以不透明 ID 访问，不返回服务器绝对路径。
 
 ### 网页跨标签页会话与预期身份
 

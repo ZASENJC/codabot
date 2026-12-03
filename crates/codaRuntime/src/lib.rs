@@ -1,4 +1,4 @@
-//! Coda 客户端的原生产品运行时（去 Bun 的 N1–N4，设计见 `docs/bunFreeDesign.md`）。
+//! Coda 客户端的原生产品运行时（模块边界见 `crates/codaRuntime/readme.md`）。
 //!
 //! 由桌面外壳装配（Android 仍走 Bun，N1-H 接线前不链接本 crate），向下依赖 `coda-kernel`、`coda-plugin-host`、`coda-host`、
 //! `coda-core` 与 `coda-contracts`，不得被它们反向依赖。产品回合、入口分派、工具注册与业务 I/O

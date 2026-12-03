@@ -1,4 +1,4 @@
-本规范适用于整个仓库，是全仓最高优先级的唯一总纲硬性约束；与其他文档冲突时一律以本文件为准。客户端 Rust 模块、跨语言契约与插件体系的唯一技术规范白皮书为 [`docs/developerWhitepaper.md`](docs/developerWhitepaper.md)。新对话与每次任务开始前必须先读 [`docs/docMap.md`](docs/docMap.md)，按任务类型确定必读文档。
+本规范适用于整个仓库，是全仓最高优先级的唯一总纲硬性约束；与其他文档冲突时一律以本文件为准。客户端 Rust 模块、跨语言契约与插件体系的唯一技术规范白皮书为 [`docs/developerWhitepaper.md`](docs/developerWhitepaper.md)。新对话与每次任务开始前必须先读 [`docs/docMap.md`](docs/docMap.md)，按任务类型确定必读文档。维护者的生产运维、发布机器与版本记录规则不在本仓库：本机存在同级目录 `../codaOps/` 时，开工前另读其中的 `AGENTS.md`。
 
 # 开发规范
 
@@ -6,7 +6,12 @@
 
 - **变更前必先读文档**：进行任何功能新增、更新、重构或接口/契约变更前，必须先按 [`docs/docMap.md`](docs/docMap.md) 阅读本规范、目标主文件夹与模块的 `readme.md` 以及对应领域的唯一规范文档（如客户端 Rust 与插件读 [`docs/developerWhitepaper.md`](docs/developerWhitepaper.md)、身份与计费网关读 [`docs/cloudSso.md`](docs/cloudSso.md)、前端视觉读 [`docs/designSystem.md`](docs/designSystem.md)、产品归属读 [`docs/productFamily.md`](docs/productFamily.md)），核清模块边界与既有约束后再编码。
 - **更改后实时更新文档**：完成功能更新、重构或行为/契约/目录变更后，必须在同一次改动中实时修改或补齐受影响的主文件夹 `readme.md`、子包/crate `readme.md`、领域规范与文档索引，严禁源码已改而文档滞后。
-- **清理过期与保证规则唯一性**：同一领域的现行开发规则只允许保留唯一权威文档，各文件夹 `readme.md` 只说明本目录职责、公开入口、运行边界与常用命令并链接到对应唯一规范，不得复制维护第二份规则。每次变更顺手清理或更正过期表述；已被取代的旧版规范、阶段规划与一次性排查记录统一归档至 `docs/archive/`（并在文件头注明替代文档）或删除，严禁新旧两套规则文档并存。
+- **清理过期与保证规则唯一性**：同一领域的现行开发规则只允许保留唯一权威文档，各文件夹 `readme.md` 只说明本目录职责、公开入口、运行边界与常用命令并链接到对应唯一规范，不得复制维护第二份规则。每次变更顺手清理或更正过期表述；已被取代的旧版规范、阶段规划与一次性排查记录直接删除（维护者需要留存时移入私有运维仓库归档），严禁新旧两套规则文档并存。
+
+## 公开仓库内容边界
+
+- 本仓库公开：代码、注释、文档、提交说明与推送的标签说明都不写主机别名与 IP、本机或服务器路径、凭据与密钥标识（含 Access Key ID、账号 ID）、生产数据与运行记录、合作方私有源码位置与商务信息，也不署 agent 名称。这些内容只放维护者私有运维仓库。
+- 维护者专用脚本需要的主机、目录与凭据一律经环境变量读取，不在源码里写死。
 
 ## 命名与代码风格
 
@@ -79,7 +84,7 @@
 
 ## Bot 本体（详见 `docs/botMode.md`）
 
-- bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；Work（Coda for Work）、Harness（Coda Harness）、Science（Coda for Science）等产品系列模块装进 Coda Bot 使用，不是与 Coda 并列的“两种模式”。Coda 与各已安装启用模块按路由与左侧垂直居中竖向一级入口胶囊切换（`appMode` 取值 `"bot" | "work" | "harness" | "science"`，Coda 为 `/coda`、Work 为 `/work`、`/workbench` 与 `/workspace`、Harness 为 `/harness`、Science 为 `/science`，保留 `/home`、`/canvas`、`/module/*` 重定向）；切换不得中断另一边进行中的工作（切到 `/coda` 或 `/harness` 时已打开的 `/workbench` 留在后台保活；进入 `/science` 前先经守卫释放后台 `/workbench` 与 `/workspace` 租约与状态，离开 `/science` 前先经 `registerScienceLeaveGuard` 保存并释放租约）。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），客户端原生回合的装配放 `crates/codaRuntime`（桌面 `src/desktop/`、Android `src/mobile/`），由外壳注入网关、模型和工具权威。桌面与 Android 均已完成单 Rust 宿主切流且不再携带 Bun；进度与验收边界见 `docs/bunFreeDesign.md` 与 `docs/bunFreeHandoff.md`。
+- bot（界面名 Coda）是产品本体，工作区在 `~/.coda`，每个 Coda 有专属文件夹 `cd-<uuid>`，顶层 `shared/` 共用；Work（Coda for Work）、Harness（Coda Harness）、Science（Coda for Science）等产品系列模块装进 Coda Bot 使用，不是与 Coda 并列的“两种模式”。Coda 与各已安装启用模块按路由与左侧垂直居中竖向一级入口胶囊切换（`appMode` 取值 `"bot" | "work" | "harness" | "science"`，Coda 为 `/coda`、Work 为 `/work`、`/workbench` 与 `/workspace`、Harness 为 `/harness`、Science 为 `/science`，保留 `/home`、`/canvas`、`/module/*` 重定向）；切换不得中断另一边进行中的工作（切到 `/coda` 或 `/harness` 时已打开的 `/workbench` 留在后台保活；进入 `/science` 前先经守卫释放后台 `/workbench` 与 `/workspace` 租约与状态，离开 `/science` 前先经 `registerScienceLeaveGuard` 保存并释放租约）。宿主无关的人设、提示词、回复决策与权限放 `packages/bot`（不读写磁盘、不导入 `apps/*`），客户端原生回合的装配放 `crates/codaRuntime`（桌面 `src/desktop/`、Android `src/mobile/`），由外壳注入网关、模型和工具权威。桌面与 Android 均已完成单 Rust 宿主切流且不再携带 Bun。
 - 本体运行在用户自己的设备上，桌面、安卓、设备互联与 Web 接力共用 `apps/desktop/web` 与 `crates/codaRuntime`。Android 只提供 Coda：连接电脑后端时直连代理电脑，未连接时运行进程内单 Rust 宿主（`Platform::Phone` 纯对话，工具目录为空，不含群聊协作），凭据经 `AndroidKeyStore` AES-256-GCM 密封保存；另有「创作」页经 `/api/ai/media/*` 在 Coda 工作区提交图片、视频、音乐异步任务（不作为对话工具）。Coda 回复与媒体任务在页面断开后继续运行，只有主人点停止才中止；手机本机由前台服务保活 Rust 宿主。数据保存在实际执行的本机，云端宿主须用户另行确认。
 - bot 与 Work 的会话互不出现。bot 只经 `workbench` 工具操作最近项目中、通过当前请求工作区校验的工作台，由发起对话的页面在后台执行（主人正在 Work 编辑别的工程或他端占用时拒绝），不直接改工作台 JSON；没有页面的轮次不提供该工具。bot 文件工具只在 `~/.coda` 内读写：写限于当前 Coda 的 `cd-<uuid>/` 与顶层 `shared/`、`assets/`、`skill/`，`.agent/`、`.coda.json`、`bots.json` 只读。
 - bot 的每次工具调用都经 `packages/bot` 的 `reviewToolCall()` 按主人选的权限模式（自动 / 每次询问 / 完全访问）审查：需要授权的操作须主人在授权卡上允许，没有提问通道时直接拒绝；自动模式下主人本轮原话已明确要求的操作可经复核执行，复核失败退回授权；硬性禁止的破坏性命令在任何模式下都不执行。harness 工具、bot 间协作与例行任务工具只对主人开放，统一由 `toolsForSender()` 判定；宿主和插件都不能放宽。
@@ -109,22 +114,21 @@
 - **单仓单主线**：Windows、macOS、Linux、Android 共用 `dev` 一条主线，不建长期平台分支或平台专属仓库；平台改动用几天内合回的短期功能分支。依赖不兼容时换跨平台依赖、用 `optionalDependencies` + `os` 字段按平台安装，或打补丁（`patchedDependencies`），不为单个平台维护另一份锁文件。
 - **差异收口**：桌面外壳的平台差异收在 `apps/desktop/shell/src/` 对应的 Rust 平台实现，业务只调用平台接口。Server 与 packages 只在系统交互处判断平台，并收在所属模块的单个函数里（能共用的放 `@coda/file` 或 `@coda/server-kit`）；前端只经 `@/lib/platform` 判断。已有散落分支改到该模块时顺带迁移。
 - **默认跨平台写法**：路径一律用 `node:path` 拼接与比较，不手拼分隔符，不假设大小写敏感；子进程用参数数组，不拼 shell 字符串；新依赖须能在 Windows x64、macOS arm64、Linux x64 上安装。
-- **Windows 验证**：本地测试机为 `ssh Windows 构建机`（Windows Server 2025，环境准备见文档）。改动涉及平台分支、原生辅助程序、安装器、打包脚本或新依赖时，在该机检出同一提交，显式运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 Windows 构建，如实报告结果。不在 CI 中新增自动检查入口；唯一例外是用户要求的发布前启动检查（`smokeLaunch.ts`），只在发布构建中运行，不扩展为测试。
+- **Windows 验证**：改动涉及平台分支、原生辅助程序、安装器、打包脚本或新依赖时，在 Windows x64 机器上检出同一提交，显式运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 Windows 构建，如实报告结果。不在 CI 中新增自动检查入口；唯一例外是用户要求的发布前启动检查（`smokeLaunch.ts`），只在发布构建中运行，不扩展为测试。
 - **更新链路按平台与产品独立**：同一 R2 主源目录（`coda-updates/desktop`）内，Coda Bot 各平台读写前缀 `stable-<平台>-<架构>-tauri-*` 的清单、签名、完整包与补丁，独立 App 各读写自己产品前缀 `stable-<product>-<平台>-<架构>-tauri-*`（不互相兼容，也不覆盖 Coda Bot 文件与 GitHub `latest`），补丁基线也按产品与平台读取；发布可只选部分平台，未选平台的更新文件保持不动。版本号仍全仓唯一且递增，未参与的平台直接跳过该版本；部分平台的发布或独立 App 发布均不设为 GitHub latest，且部分平台不同步 GitHub 备源。
 - **更新信任根**：Rust 桌面端沿用 `apps/desktop/shell/updateKeys.json` 的官方預設公鑰，建置期以 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS` 配置；不得用執行時參數改寫，也不另建 Tauri 或工作台用的信任根。`crates/codaCore` 的驗證器沿用現行 Ed25519 信封與未壓縮 tar 的 SHA-256。
-- **两条发布链路，一个发布脚本**：CI 链路全部在 GitHub 托管运行器构建（`.github/workflows/release.yml`）；自构建链路由 `apps/desktop/shell/scripts/selfBuild.ts` 编排，macOS 与 Android 在本机，Windows 在 `ssh Windows 构建机`，Linux 在 `ssh Linux 构建机` 的原生 amd64 容器（不得在本机 Rosetta 模拟构建）。用户要求“使用自构建链路构建并发布”时直接走自构建链路。两条链路都只经 `publishRelease.ts` 发布，不另写发布逻辑：每个平台先启动检查；线上清单已是更高版本时停止；草稿 Release 带安装包与 `SHA256SUMS`，R2 传完才公开；latest 只给最高的全平台正式版；说明由 DeepSeek 写中英文，失败时照常发布、标记待补并在提醒 issue 留言。Release 只带桌面与移动端安装包、Coda Harness CLI 压缩归档（`coda-cli-<CLI版本>-<平台>-<架构>.(tar.gz|zip)`，同时作为 `@codabot/cli` 及平台可选依赖 npm 包的同一份已验签二进制来源；首次发布 npm 须经用户同意）及 `SHA256SUMS`；`stable-*` 更新文件、`cli-<CLI版本>.sig.json`（`kind: "cli"`）与平台无关的 `workbench-<版本>.*`、`harness-<版本>.*`、`science-<版本>.*` 模块签名包只进 R2（每个版本只上传一次，先于平台清单），版本说明自动记录所链入的 `codacli` 提交。步骤见 `docs/development.md`「两条发布链路」。
+- **两条发布链路，一个发布脚本**：CI 链路全部在 GitHub 托管运行器构建（`.github/workflows/release.yml`）；自构建链路由 `apps/desktop/shell/scripts/selfBuild.ts` 编排，macOS 与 Android 在本机，Windows 与 Linux 在维护者经环境变量指定的远端构建机（Linux 用原生 amd64 容器，不得在本机 Rosetta 模拟构建）。用户要求“使用自构建链路构建并发布”时直接走自构建链路。两条链路都只经 `publishRelease.ts` 发布，不另写发布逻辑：每个平台先启动检查；线上清单已是更高版本时停止；草稿 Release 带安装包与 `SHA256SUMS`，R2 传完才公开；latest 只给最高的全平台正式版；说明由 DeepSeek 写中英文，失败时照常发布、标记待补并在提醒 issue 留言。Release 只带桌面与移动端安装包、Coda Harness CLI 压缩归档（`coda-cli-<CLI版本>-<平台>-<架构>.(tar.gz|zip)`，同时作为 `@codabot/cli` 及平台可选依赖 npm 包的同一份已验签二进制来源；首次发布 npm 须经用户同意）及 `SHA256SUMS`；`stable-*` 更新文件、`cli-<CLI版本>.sig.json`（`kind: "cli"`）与平台无关的 `workbench-<版本>.*`、`harness-<版本>.*`、`science-<版本>.*` 模块签名包只进 R2（每个版本只上传一次，先于平台清单），版本说明自动记录所链入的 `codacli` 提交。步骤见 `docs/development.md`「两条发布链路」。
 
-## 生产热更新（详见 `docs/productionDeployment.md`）
+## 生产部署
 
-- 用户要求“热更新上生产”时，按 `生产机` 的 `<服务器路径>` 流程执行：读取 `state.json`、核对镜像与源码差异、隔离预演、维护排空、冷备、切槽及观察。不手改 Nginx 绕过门槛，不重建基础数据库，不重新启用 旧开发机 旧部署。Coda Nginx 的代理连接、读取和发送超时统一保持 `360s`，正式配置与发布模板同步。
-- Web 数据目录只允许一个实例持有；当前蓝绿是短维护窗口切换，不承诺零停机。有数据库迁移、数据格式不兼容、密钥轮换、未结束任务或未建立一致恢复方案的 R2 素材时停止自动发布，不降低门槛。切换后的生产新写入必须保留，不直接恢复旧库或只回切 DNS。
+- 生产部署、热更新与回滚规程属维护者私有运维文档，不在本仓库。本仓库只描述服务的构建与配置方式；不得擅自部署、修改或清理生产服务及桶内既有数据。
 
 ## 本地测试与桌面落地
 
-- **何时构建**：任务全部完成、收尾时，若本次改动涉及 `apps/desktop/**`、`packages/**`、根 `package.json` / 锁文件或构建脚本，先询问用户是否构建安装，得到同意后再执行；一个任务只在结束时问一次，中途不反复构建。只改文档或 `apps/sso`、`apps/gateway`、`apps/lite`、`apps/site` 时不提桌面构建，按各自方式验证（类型检查、构建或已授权的生产发布）；不再默认部署到已停用的 旧开发机 Coda 环境。用户主动要求本地测试、重新构建或重新安装时直接执行。
+- **何时构建**：任务全部完成、收尾时，若本次改动涉及 `apps/desktop/**`、`packages/**`、根 `package.json` / 锁文件或构建脚本，先询问用户是否构建安装，得到同意后再执行；一个任务只在结束时问一次，中途不反复构建。只改文档或 `apps/sso`、`apps/gateway`、`apps/lite`、`apps/site` 时不提桌面构建，按各自方式验证（类型检查、构建或已授权的生产发布）。用户主动要求本地测试、重新构建或重新安装时直接执行。
 - **构建前核对工作树**：对照 `git status`（含暂存区），存在不是本会话产生的未提交改动时不构建，列出这些文件说明原因，由用户决定；用户仍要求构建时，避免覆盖其他会话成果或中断其正在运行的任务。
 - **构建流程**：停用并删除本项目已安装的桌面 APP，用当前工作树完整构建、安装并启动桌面 APP，验证应用启动、页面和受影响的关键功能。
-- **本地构建与发布版保持一致（支持后续直接升级）**：默认不在本地安装或部署 Web 服务和 S3。线上 SSO 为 `https://auth.codabot.app`（OIDC issuer `/oidc`，`/sso/` 只是页面路径，不能作为 Origin），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，都部署在生产机 `生产机`；`Linux 构建机` 的旧 Coda 服务已停用，只保留恢复材料和原有 Linux 自构建用途，不得按“开发数据可丢弃”的旧规则操作生产；官网由 `apps/site` Cloudflare Worker 提供。本地构建与安装客户端时必须与线上发布版保持同一套配置：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`、`CODA_DESKTOP_GATEWAY_ORIGIN`、`CODA_DESKTOP_WORKBENCH_ORIGIN` 为上述三个地址，保留主更新源 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（`desktopConfig.ts` 默认从 `updateKeys.json` 读取官方公钥，除非用户明确要求隔离测试否则严禁置空；Android 真机安装同样加载 `~/.<发布环境文件>` 以 `androidRelease=1` 使用私有发布密钥签名），确保本机安装版后续可直接通过应用内自动更新或覆盖安装无缝升级。已有同提交正式发布归档时，优先安装该发布归档并同步 `self-extraction/<hash>.tar` 补丁基线。桌面安装版的 Work 工作台按应用版本号从主更新源下载；该版本尚未经 `publishRelease.ts` 发布时没有工作台包，本地验证工作台改用 `bun run dev` 或 `dev:desktop`（开发窗口加载工作台），不得为此改动验签或更新源。连接公网服务不等于验证了远端部署版本；不得擅自部署、修改或清理生产服务及桶内既有数据。
+- **本地构建与发布版保持一致（支持后续直接升级）**：默认不在本地安装或部署 Web 服务和 S3。线上 SSO 为 `https://auth.codabot.app`（OIDC issuer `/oidc`，`/sso/` 只是页面路径，不能作为 Origin），网关为 `https://gateway.codabot.app`，Web 工作台为 `https://web.codabot.app`，都是线上生产服务，不得当作可丢弃的开发环境操作；官网由 `apps/site` Cloudflare Worker 提供。本地构建与安装客户端时必须与线上发布版保持同一套配置：显式设置 `CODA_DESKTOP_ACCOUNT_ORIGIN`、`CODA_DESKTOP_GATEWAY_ORIGIN`、`CODA_DESKTOP_WORKBENCH_ORIGIN` 为上述三个地址，保留主更新源 `CODA_DESKTOP_UPDATE_URL=https://dl.codabot.app/desktop` 与官方更新签名公钥 `CODA_DESKTOP_UPDATE_PUBLIC_KEYS`（`desktopConfig.ts` 默认从 `updateKeys.json` 读取官方公钥，除非用户明确要求隔离测试否则严禁置空；Android 真机安装同样以 `androidRelease=1` 使用维护者私有发布密钥签名），确保本机安装版后续可直接通过应用内自动更新或覆盖安装无缝升级。已有同提交正式发布归档时，优先安装该发布归档并同步 `self-extraction/<hash>.tar` 补丁基线。桌面安装版的 Work 工作台按应用版本号从主更新源下载；该版本尚未经 `publishRelease.ts` 发布时没有工作台包，本地验证工作台改用 `bun run dev` 或 `dev:desktop`（开发窗口加载工作台），不得为此改动验签或更新源。连接公网服务不等于验证了远端部署版本；不得擅自部署、修改或清理生产服务及桶内既有数据。
 - 构建落地过程中需要联调时，用开发入口 `bun run dev`（`CODA_DEV_ROOT` 指向临时目录）或仓库外临时检出联调，测完删除临时数据，不作为最终安装版本。账号测试用上述公网 SSO；验证目标或用户要求隔离环境时另起独立环境，不影响生产数据。
 - 清理只限已核实属于本项目的本地 APP、容器和可重新生成的构建产物；保留数据库、项目、素材、凭据、配置及持久数据卷，不清理其他项目或共享资源，必要时先备份。
 - macOS 应用与 DMG 卷名：Coda Bot 固定为 **Coda Bot**（`Coda Bot.app`、`macos-arm64-CodaBot.dmg`）；独立 App 分别为 **Coda for Work**（`Coda for Work.app`、`macos-arm64-CodaForWork.dmg`）、**Coda Harness**（`Coda Harness.app`、`macos-arm64-CodaHarness.dmg`）与 **Coda for Science**（`Coda for Science.app`、`macos-arm64-CodaForScience.dmg`），安装于 `~/Applications/` 或 `/Applications/`。完整构建使用 `bun run build:desktop`（可通过 `CODA_APP_PRODUCT=work|harness|science` 指定独立 App）。
@@ -133,7 +137,7 @@
 
 - 回复始终使用中文；默认使用 TypeScript；优先给出最小可运行实现。
 - **只实现当前明确要求的内容。** 新建组件、弹窗或面板时只搭指定的结构与交互，不自行添加占位文案、空状态、示例数据或后端逻辑。按用户指定的阶段推进，完成并验证后停下，等待下一步指示。
-- 每个独立功能或修复版本都写简短中文说明，保存于提交、带说明的 checkpoint 标签和 `docs/versionCheckpoints.md`；说明具体行为变化、实际验证及已知限制，让后续会话无需聊天记录也能判断版本用途与回退位置。格式遵循该文档，不覆盖旧标签。
+- 每个独立功能或修复版本都写简短中文说明，保存于提交说明；说明具体行为变化、实际验证及已知限制，让后续会话无需聊天记录也能判断版本用途与回退位置。维护者的 checkpoint 标签与版本记录按私有运维仓库的规则登记，不覆盖旧标签。
 
 # ACT 资深开发模式
 

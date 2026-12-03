@@ -190,7 +190,7 @@ bun run dev           # 启动单个 Rust 宿主 (cargo run) + Vite 热更新窗
 | **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓 `apps/`、`crates/`、`packages/` 索引 |
 | **Rust 与插件白皮书** | [开发者规则与架构白皮书](./docs/developerWhitepaper.md) | 客户端 Rust 模块边界、C1–C4 跨语言契约、构建期内嵌同步清单与全类型插件规范 |
 | **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v2.0](./docs/designSystem.md) | 产品 ID 与代码归属、模块下载/验签/独立 App 规则；暖纸/Flexoki Black/油墨红视觉与零 Emoji 规范 |
-| **云端身份与网关** | [Cloud SSO 规则](./docs/cloudSso.md) · [生产部署规程](./docs/productionDeployment.md) | 三租户 OIDC、积分账本、19 协议模型网关与蓝绿热更新边界 |
+| **云端身份与网关** | [Cloud SSO 规则](./docs/cloudSso.md) · [SSO / Gateway 架构设计](./docs/codaSsoGatewayUnifiedDesign.md) | 三租户 OIDC、积分账本、19 协议模型网关与合作站点协议 |
 | **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、打包与双发布链路、全仓全景快照与 PR 提交流程 |
 
 ---
