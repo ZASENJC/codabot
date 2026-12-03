@@ -182,8 +182,11 @@ const assertFree = (host: string, freeGb: number) => {
   if (!(freeGb >= minFreeGb)) throw new Error(`${host} 剩余空间 ${freeGb} GB，少于 ${minFreeGb} GB；先清理再发布。`);
 };
 if (needWindows) {
+  // 远端 OpenSSH 默认壳可能是 cmd 也可能是 PowerShell，用 -EncodedCommand 规避双引号内变量提前展开。
+  const probeScript = `$ProgressPreference = 'SilentlyContinue'; ${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)`;
+  const encodedProbe = Buffer.from(probeScript, "utf16le").toString("base64");
   const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, winHost,
-    `powershell -NoProfile -Command "${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)"`], winHost, true)).split(/\r?\n/);
+    `powershell -NoProfile -OutputFormat Text -EncodedCommand ${encodedProbe}`], winHost, true)).split(/\r?\n/);
   if (remoteBun?.trim() !== bunVersion) throw new Error(`${winHost} 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
   assertFree(winHost, Number(freeGb));
 }
@@ -282,12 +285,11 @@ async function buildWindows() {
     "  [IO.File]::WriteAllText($smokeRunner, $runnerBody + \"`r`n\", (New-Object System.Text.UTF8Encoding($true)))",
     "  $taskName = 'CodaSelfBuildSmoke'",
     "  $taskCmd = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$smokeRunner`\"\"",
-    "  schtasks /Delete /TN $taskName /F 2>$null | Out-Null",
-    "  schtasks /Create /TN $taskName /SC ONCE /ST 00:00 /RL HIGHEST /IT /F /TR $taskCmd | Out-Null",
-    "  if ($LASTEXITCODE -ne 0) { throw '创建交互式启动检查计划任务失败（请确认 Windows 构建机存在已登录的桌面会话）' }",
+    "  function invokeSchtasks { param([string[]]$rest) $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & schtasks @rest 2>&1 | Out-Null; return $LASTEXITCODE } finally { $ErrorActionPreference = $prev } }",
+    "  $null = invokeSchtasks @('/Delete', '/TN', $taskName, '/F')",
+    "  if ((invokeSchtasks @('/Create', '/TN', $taskName, '/SC', 'ONCE', '/ST', '00:00', '/RL', 'HIGHEST', '/IT', '/F', '/TR', $taskCmd)) -ne 0) { throw '创建交互式启动检查计划任务失败（请确认 Windows 构建机存在已登录的桌面会话）' }",
     "  try {",
-    "    schtasks /Run /TN $taskName | Out-Null",
-    "    if ($LASTEXITCODE -ne 0) { throw '触发交互式启动检查计划任务失败' }",
+    "    if ((invokeSchtasks @('/Run', '/TN', $taskName)) -ne 0) { throw '触发交互式启动检查计划任务失败' }",
     "    $deadline = (Get-Date).AddSeconds(240)",
     "    while (-not (Test-Path $smokeCode)) {",
     "      if ((Get-Date) -gt $deadline) { throw '交互式桌面启动检查超时（240 秒），请确认 Windows 构建机已登录交互会话' }",
@@ -297,7 +299,7 @@ async function buildWindows() {
     "    $rc = [int]((Get-Content $smokeCode -Raw).Trim())",
     "    if ($rc -ne 0) { throw \"Windows 交互桌面启动检查失败（退出码 $rc）\" }",
     "  } finally {",
-    "    schtasks /Delete /TN $taskName /F 2>$null | Out-Null",
+    "    $null = invokeSchtasks @('/Delete', '/TN', $taskName, '/F')",
     "    Remove-Item $smokeLog, $smokeCode, $smokeRunner -Force -ErrorAction SilentlyContinue",
     "  }",
     "} else {",
