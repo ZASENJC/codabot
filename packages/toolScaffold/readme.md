@@ -155,7 +155,7 @@ await createToolConfig({
 
 新增工具后还需完成宿主登记，清单见 [`docs/developerWhitepaper.md` 第 6 章](../../docs/developerWhitepaper.md#6-宿主登记清单与交付验证流程)。
 
-在“设置 → 插件”中安装本地 `.tool.js`（或通过 `pluginBuilder` 构建安装）、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。自定义第三方工具插件安装于 `<data>/toolsV2/<name>.tool.js`（内置工具已原生编译进 `crates/codaRuntime/src/builtinTools/`，启动时 `reconcileStartup` 自动清理历史随包内置 `.tool.js` 残留并保留 `.disabled`/`.removed` 状态）。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
+在“设置 → 插件与 MCP”中导入本地零能力 `.tool.js`（声明非空 `capabilities` 如 `capabilities: { kv: true }` 的自定义工具插件直接经设置 HTTP 导入或 `coda://install` 会返回 HTTP `403`，须通过对话内 `pluginBuilder` 弹出主人能力授权卡确认后安装）、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。自定义第三方工具插件安装于 `<data>/toolsV2/<name>.tool.js`（内置工具已原生编译进 `crates/codaRuntime/src/builtinTools/`，启动时 `reconcileStartup` 自动清理历史随包内置 `.tool.js` 残留并保留 `.disabled`/`.removed` 状态）。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
 
 文件首行 `/*! codaTool:<JSON> */` 包含由 `pluginHeader("tool", metadata)` 生成的清单（`schemaVersion: 2`、`type: "tool"`、`apiVersion: 2`、`backend: "esm"`、`capabilities`、公共清单字段与工具专属字段），随单个 `.tool.js` 文件安装和分享。宿主只解析首行注释而不执行插件脚本；缺失或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 均抛出 `PluginManifestError`（HTTP `400`），在已安装列表中通过 `loadError` 显示原因。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 

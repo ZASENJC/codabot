@@ -106,7 +106,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。除 Coda Bot 外，
 
 ## 面向插件与扩展开发者
 
-Coda 从架构层就围绕**可扩展、可审查、一次实现多端复用**设计：无论你想写一段 Markdown 流程规范，还是打造自定义工具、画布积木、文件编辑器或多角色团队，都可以独立构建、分享并通过「设置 → 插件与 MCP」本地导入或 `coda://install` 协议唤起确认安装；外部 MCP 服务则可在「设置 → 插件与 MCP → MCP 服务」中直接添加连接。
+Coda 从架构层就围绕**可扩展、可审查、一次实现多端复用**设计：无论你想写一段 Markdown 流程规范，还是打造自定义工具、画布积木、文件编辑器或多角色团队，都可以独立构建与分享——其中 Work 画布节点、文件扩展、技能、多角色团队及**零额外宿主机能力的自定义 v2 工具**可通过「设置 → 插件与 MCP」本地导入或 `coda://install` 协议唤起确认安装，而声明了非空 `capabilities`（如读写私有 KV 或文件系统）的自定义 v2 工具插件须经对话内 `pluginBuilder` 弹出主人能力授权卡确认后安装；外部 MCP 服务则可在「设置 → 插件与 MCP → MCP 服务」中直接添加连接。
 
 <p align="center">
   <picture>
@@ -169,7 +169,20 @@ const plugin: ToolPluginV2 = {
 export default plugin;
 ```
 
-完整构建配置（`buildV2.ts`）、Vue 卡片/配置面板与 `capabilities` 声明见 [`packages/toolScaffold/readme.md`](./packages/toolScaffold/readme.md) 与 [开发者规则与架构白皮书](./docs/developerWhitepaper.md)。
+该示例调用了 `kv.get` / `kv.set`，因此配套 `buildV2.ts` 的 `createToolConfig` 需显式声明 `capabilities: { kv: true }`：
+
+```ts
+// buildV2.ts
+import { createToolConfig } from "@coda/tools-scaffold";
+await createToolConfig({
+  name: "helloNote",
+  entry: "src/v2.ts",
+  outDir: "dist",
+  capabilities: { kv: true },
+}, import.meta.url);
+```
+
+> **安装方式说明**：因本例声明了非空宿主能力（`capabilities.kv: true`），直接在「设置 → 插件与 MCP」导入或通过 `coda://install` 安装会被宿主能力门禁以 HTTP `403` 拒绝（仅放行零能力工具插件）；请通过对话内 `pluginBuilder` 弹出主人能力授权卡确认后安装（授权结果记入 `<data>/toolsV2/grants.json`）。完整构建配置、Vue 卡片/配置面板与 `capabilities` 声明见 [`packages/toolScaffold/readme.md`](./packages/toolScaffold/readme.md) 与 [开发者规则与架构白皮书](./docs/developerWhitepaper.md)。
 
 </details>
 
@@ -192,7 +205,7 @@ bun run --cwd packages/ext/myViewer build
 - **静态首行清单与严格版本保护**：单文件插件在首行写入 `/*! codaTool:<JSON> */`（或 `codaNode` / `codaExt`），宿主扫描列表时**不执行插件代码**；非强制覆盖安装必须提供更高的严格 SemVer 2.0.0 版本（冲突返回 HTTP `409`，格式或版本越界返回 `400`）。
 - **C1 实时能力交集门禁与前后端边界**：自定义 v2 工具插件声明的 `capabilities` 只是申请，且 QuickJS 沙箱（单运行时堆上限 32 MiB、CPU 预算 1.5s）与 Rust `codaHost` 交集门禁（**`清单声明 ∩ 主人已授权 ∩ 当次上下文 ∩ 设备限制`**，限制命名文件根及阻断私网/回环 SSRF 与自动重定向的公网 HTTPS origin）仅约束**后端 `.tool.js` 代码执行**。若插件附带 Vue 对话卡片或配置面板（`/*! codaToolClient:<JSON> */`），该前端 UMD 脚本会由宿主经 `/api/tools/client` 插入页面 `<script>` 直接运行于宿主页面 DOM 并拥有**宿主同源页面权限**（不经过 QuickJS，与 Work 画布节点、文档扩展相同）；安装含前端 UI 的第三方插件前务必审阅其前端源码或构建产物。
 - **凭据隔离与输出脱敏（两层分离）**：外部 API Key、Token 等真实凭据不得经 `validateConfig` 写入普通 `settings.json`（`toolConfigs`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle` 在宿主侧注入出站请求；表单规则（`configRules`）中的 `sensitive: true` 或密码框标记仅作用于特定输出脱敏路径（如对外 MCP 返回、管理操作结果、审批预览及受限只读设置视图，由 `redactSecrets` 替换为 `"[REDACTED]"`），本机工作区页面及已认证的同账号跨端接力工作区页面（均满足 `caller.localOwner`）经 `GET /api/tools/get` 打开设置表单时仍会收到合并后的配置原值，仅本地扫码/配对直连的受限设备等非主人调用方 `config` 固定返回 `{}`，切勿仅依赖表单标记替代钥匙串保存真实凭据。
-- **本地导入与协议唤起**：支持在「设置 → 插件与 MCP」导入本地产物，也支持网页通过 `coda://install?type=<tool|node|ext|skill|agent>&url=<https://...>` 唤起桌面端并由用户二次确认后安装（含前端 UI 的自定义 v2 工具客户端包、画布节点与文件扩展会以宿主同源权限执行，确认安装前请核验来源与代码，详见 [开发与扩展指南](./docs/development.md)）。
+- **本地导入与协议唤起**：支持在「设置 → 插件与 MCP」导入本地产物，也支持网页通过 `coda://install?type=<tool|node|ext|skill|agent>&url=<https://...>` 唤起桌面端并由用户二次确认后安装。其中 `type=tool` 经设置直接 HTTP 导入或 `coda://install` 仅放行**零能力** v2 工具插件；声明非空 `capabilities` 的工具插件会返回 HTTP `403`，须通过对话内 `pluginBuilder` 弹出主人能力授权卡确认安装（含前端 UI 的自定义 v2 工具客户端包、画布节点与文件扩展均会以宿主同源权限执行，确认安装前请核验来源与代码，详见 [开发与扩展指南](./docs/development.md)）。
 
 ---
 
