@@ -96,10 +96,11 @@
 
       <div v-else class="projectsGrid" role="list" aria-label="论文工作区卡片列表">
         <article
-          v-for="project in projects"
+          v-for="(project, idx) in projects"
           :key="project.directory"
           class="projectCard"
           :class="{ missing: project.missing, opening: enteringDirectory === project.directory }"
+          :style="{ '--staggerIndex': Math.min(idx, 9) }"
           role="listitem">
           <button
             type="button"
@@ -388,7 +389,12 @@ async function removeProject(project: ScienceProjectSummary) {
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),
-        color var(--uiDurationFast) var(--uiEaseStandard);
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:active:not(:disabled) {
+        transform: scale(0.97);
+      }
 
       .statusDot {
         width: 6px;
@@ -532,10 +538,21 @@ async function removeProject(project: ScienceProjectSummary) {
         border-radius: var(--uiRadiusMd);
         background: var(--uiBgNode);
         box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+        animation:
+          sciCardRise var(--uiDurationSpringGentle) var(--uiSpringGentle) calc(var(--staggerIndex, 0) * 36ms) both,
+          sciCardFade var(--uiDurationSlow) var(--uiEaseOutExpo) calc(var(--staggerIndex, 0) * 36ms) both;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
 
         &:hover {
           background: var(--uiBgElevated);
+          transform: translateY(-3px);
+        }
+
+        &:active {
+          transform: scale(0.985);
+          transition-duration: var(--uiDurationInstant);
         }
 
         .cardPrimaryTrigger {
@@ -662,7 +679,12 @@ async function removeProject(project: ScienceProjectSummary) {
           transition:
             opacity var(--uiDurationFast) var(--uiEaseStandard),
             background-color var(--uiDurationFast) var(--uiEaseStandard),
-            color var(--uiDurationFast) var(--uiEaseStandard);
+            color var(--uiDurationFast) var(--uiEaseStandard),
+            transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+          &:active:not(:disabled) {
+            transform: scale(0.94);
+          }
 
           &:hover {
             background: var(--uiDangerTint);
@@ -696,6 +718,25 @@ async function removeProject(project: ScienceProjectSummary) {
   .scienceEntryPage {
     padding-right: max(var(--uiSpace16), var(--windowInsetRight, 0px));
     padding-left: max(var(--uiSpace16), var(--windowInsetLeft, 0px), var(--modeSwitchRailOffset, 0px));
+  }
+}
+
+@keyframes sciCardRise {
+  from { transform: translateY(10px); }
+  to { transform: translateY(0); }
+}
+
+@keyframes sciCardFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scienceEntryPage .entryMetaStrip .metaPill,
+  .scienceEntryPage .entryContent .projectsGrid .projectCard,
+  .scienceEntryPage .entryContent .projectsGrid .projectCard .removeBtn {
+    animation: none;
+    transition: none;
   }
 }
 </style>

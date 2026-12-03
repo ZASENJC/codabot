@@ -402,6 +402,42 @@ pub fn sanitizeSlug(input: &str, fallback: &str, maxLen: usize) -> String {
     }
 }
 
+pub const manuscriptDirectTextExts: &[&str] = &[
+    "md", "markdown", "mdx", "txt", "text", "tex", "latex", "rst", "adoc", "asciidoc", "org",
+];
+
+pub const manuscriptNativeRichExts: &[&str] = &[
+    "docx", "docm", "odt", "rtf", "html", "htm", "xhtml", "doc",
+];
+
+pub const manuscriptReadOnlyExts: &[&str] = &[
+    "pdf", "epub", "ppt", "pps", "pot", "pptx", "pptm", "ppsx", "ppsm", "xls", "xlsx", "xlsm",
+    "xlsb", "ods", "odp", "csv", "tsv",
+];
+
+pub fn isDirectTextManuscriptExtension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    manuscriptDirectTextExts.contains(&lower.as_str())
+}
+
+pub fn isNativeRichManuscriptExtension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    manuscriptNativeRichExts.contains(&lower.as_str())
+}
+
+pub fn isDirectlyEditableManuscriptExtension(ext: &str) -> bool {
+    isDirectTextManuscriptExtension(ext) || isNativeRichManuscriptExtension(ext)
+}
+
+pub fn isConvertibleManuscriptExtension(ext: &str) -> bool {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    isNativeRichManuscriptExtension(&lower) || manuscriptReadOnlyExts.contains(&lower.as_str())
+}
+
+pub fn isSupportedManuscriptExtension(ext: &str) -> bool {
+    isDirectTextManuscriptExtension(ext) || isConvertibleManuscriptExtension(ext)
+}
+
 pub fn validateSlug(slug: &str, label: &str) -> ScienceResult<()> {
     if slug.is_empty()
         || slug.len() > 96
@@ -884,6 +920,7 @@ pub fn createScienceProject(
             ".coda/sessions",
             ".coda/science",
             ".coda/science/ocrCache",
+            ".coda/science/suggestions",
         ],
     )?;
 
@@ -1213,7 +1250,7 @@ fn inspectScienceProject(
     let paperCount = countSubdirManifests(&dir.join("literature"), "meta.json");
     let knowledgeCount = countExtFiles(&dir.join("knowledge"), &["md"]);
     let figureCount = countSubdirManifests(&dir.join("figures"), "manifest.json");
-    let manuscriptCount = countExtFiles(&dir.join("manuscript"), &["md", "tex"]);
+    let manuscriptCount = countSupportedManuscriptFiles(&dir.join("manuscript"));
 
     let mut latestMtime: Option<SystemTime> = None;
     for rel in [".coda.json", "literature", "knowledge", "figures", "manuscript"] {
@@ -1310,6 +1347,30 @@ fn countExtFiles(dir: &Path, extensions: &[&str]) -> usize {
     count
 }
 
+fn countSupportedManuscriptFiles(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if isSymlinkMeta(&meta) || !meta.is_file() {
+            continue;
+        }
+        let extOk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(isSupportedManuscriptExtension);
+        if extOk {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub fn readPaperMeta(workspace: &Path, paperSlug: &str) -> ScienceResult<PaperMeta> {
     validateSlug(paperSlug, "paperSlug")?;
     let rel = format!("literature/{paperSlug}/meta.json");
@@ -1385,17 +1446,27 @@ pub fn listMarkdownEntries(workspace: &Path, folder: &str) -> ScienceResult<Vec<
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let isMd = path
+        let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("tex"));
-        if !isMd {
+            .unwrap_or("");
+        let supported = if folder == "manuscript" {
+            isSupportedManuscriptExtension(ext)
+        } else {
+            ext.eq_ignore_ascii_case("md")
+        };
+        if !supported {
             continue;
         }
         let relPath = format!("{folder}/{name}");
-        let title = readWorkspaceText(&root, &relPath, 1024 * 1024)
-            .ok()
-            .and_then(|text| extractMarkdownTitle(&text));
+        let isDirectText = folder != "manuscript" || isDirectTextManuscriptExtension(ext);
+        let title = if isDirectText {
+            readWorkspaceText(&root, &relPath, 1024 * 1024)
+                .ok()
+                .and_then(|text| extractMarkdownTitle(&text))
+        } else {
+            None
+        };
         let modifiedAt = meta
             .modified()
             .map(systemTimeToIso)

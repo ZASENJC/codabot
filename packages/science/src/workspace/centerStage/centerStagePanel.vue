@@ -3,15 +3,17 @@
     <!-- 顶栏：展开左右栏、会话切换、新建会话、固定参考计数 -->
     <header class="stageTopBar">
       <div class="barLeft">
-        <button
-          v-if="leftCollapsed"
-          type="button"
-          class="barIconBtn"
-          aria-label="展开文献与知识栏"
-          title="展开左栏"
-          @click="emit('expandLeft')">
-          <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-        </button>
+        <transition name="sciCheckPop">
+          <button
+            v-if="leftCollapsed"
+            type="button"
+            class="barIconBtn"
+            aria-label="展开文献与知识栏"
+            title="展开左栏"
+            @click="emit('expandLeft')">
+            <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
+          </button>
+        </transition>
 
         <selectBox
           v-if="sessions.length"
@@ -57,15 +59,17 @@
           <span>在 Harness 中打开</span>
         </actionButton>
 
-        <button
-          v-if="rightCollapsed"
-          type="button"
-          class="barIconBtn"
-          :aria-label="swapped ? '展开功能区' : '展开上下文检视抽屉'"
-          :title="swapped ? '展开功能区' : '展开右栏'"
-          @click="emit('expandRight')">
-          <icon-layout-sidebar-right-expand :size="16" aria-hidden="true" />
-        </button>
+        <transition name="sciCheckPop">
+          <button
+            v-if="rightCollapsed"
+            type="button"
+            class="barIconBtn"
+            :aria-label="swapped ? '展开功能区' : '展开上下文检视抽屉'"
+            :title="swapped ? '展开功能区' : '展开右栏'"
+            @click="emit('expandRight')">
+            <icon-layout-sidebar-right-expand :size="16" aria-hidden="true" />
+          </button>
+        </transition>
       </div>
     </header>
 
@@ -93,12 +97,13 @@
           </p>
         </div>
 
-        <div v-else class="messagesColumn">
+        <transition-group v-else name="sciMsg" tag="div" class="messagesColumn">
           <div
             v-for="msg in messages"
             :key="msg.id"
             class="messageItem"
-            :class="msg.role"
+            :class="[msg.role, { flashTarget: flashMessageId === msg.id }]"
+            :data-message-id="msg.id"
             :data-locator-id="locatorIdSet.has(msg.id) ? msg.id : undefined">
           <!-- 用户消息 -->
           <div v-if="msg.role === 'user'" class="userBubble">
@@ -107,7 +112,37 @@
                 @{{ r.title }}
               </span>
             </div>
-            <template v-if="userQuoteParts.get(msg.id)">
+            <template v-if="resolvedQuotesFor(msg).length">
+              <div v-if="stripQuotedPromptTail(msg.content, resolvedQuotesFor(msg).length)" class="userText">
+                {{ stripQuotedPromptTail(msg.content, resolvedQuotesFor(msg).length) }}
+              </div>
+              <div class="userBoundQuotes" role="list" aria-label="提问附带引用与对应评论">
+                <div
+                  v-for="(q, qIdx) in resolvedQuotesFor(msg)"
+                  :key="q.id || qIdx"
+                  class="userBoundQuoteItem"
+                  role="listitem">
+                  <button
+                    type="button"
+                    class="userBoundQuoteSource"
+                    :title="`点击定位来源：${quoteSourceLabel(q)}`"
+                    @click="locateQuote(q)">
+                    <span class="quoteCardHead">
+                      <span v-if="resolvedQuotesFor(msg).length > 1" class="quoteNum tabularNums">#{{ qIdx + 1 }}</span>
+                      <icon-quote v-else :size="12" class="quoteInlineIcon" aria-hidden="true" />
+                      <span class="quoteSourceName">{{ quoteShortBadge(q) }}</span>
+                      <icon-arrow-up-right :size="12" class="quoteJumpIcon" aria-hidden="true" />
+                    </span>
+                    <span class="quoteCardBody">{{ q.text }}</span>
+                  </button>
+                  <div v-if="q.comment" class="userBoundQuoteComment">
+                    <icon-corner-down-right :size="13" class="commentArrow" aria-hidden="true" />
+                    <span class="commentBody">{{ q.comment }}</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <template v-else-if="userQuoteParts.get(msg.id)">
               <div v-if="userQuoteParts.get(msg.id)!.text" class="userText">{{ userQuoteParts.get(msg.id)!.text }}</div>
               <blockquote class="userQuote">{{ userQuoteParts.get(msg.id)!.quote }}</blockquote>
             </template>
@@ -129,6 +164,16 @@
                   variant="ghost"
                   size="compact"
                   compactTouch
+                  title="引用该回复继续提问"
+                  @click="quoteAssistantReply(msg)">
+                  <icon-quote :size="13" aria-hidden="true" />
+                  <span>引用</span>
+                </actionButton>
+                <actionButton
+                  v-if="msg.content && !msg.streaming"
+                  variant="ghost"
+                  size="compact"
+                  compactTouch
                   @click="copyContent(msg.content)">
                   <icon-copy :size="13" aria-hidden="true" />
                   <span>复制</span>
@@ -143,10 +188,38 @@
                     content: msg.content,
                     entryId: msg.entryId,
                     seats: msg.modelId ? [{ roleName: '单模型研讨', modelId: msg.modelId, thinkingLevel: msg.thinkingLevel }] : undefined,
+                    paperSlugs: extractQuotedPaperSlugs(msg.quotes),
                   })">
                   <icon-bookmark-plus :size="13" aria-hidden="true" />
                   <span>沉淀至知识库</span>
                 </actionButton>
+              </div>
+            </div>
+
+            <div v-if="resolvedQuotesFor(msg).length" class="replyBoundQuotes" aria-label="该回复绑定的引用与评论">
+              <span class="boundTitle">
+                <icon-link :size="12" aria-hidden="true" />
+                <span>回复绑定引用 ({{ resolvedQuotesFor(msg).length }})</span>
+              </span>
+              <div class="boundQuoteList">
+                <button
+                  v-for="(q, qIdx) in resolvedQuotesFor(msg)"
+                  :key="q.id || qIdx"
+                  type="button"
+                  class="boundQuoteCard"
+                  :title="formatQuoteTooltip(q)"
+                  @click="locateQuote(q)">
+                  <div class="boundCardTop">
+                    <span v-if="resolvedQuotesFor(msg).length > 1" class="pillIdx tabularNums">#{{ qIdx + 1 }}</span>
+                    <span class="pillSource">{{ quoteShortBadge(q) }}</span>
+                    <span class="pillExcerpt">{{ plainSummary(q.text).slice(0, 48) }}</span>
+                    <icon-arrow-up-right :size="11" class="pillArrow" aria-hidden="true" />
+                  </div>
+                  <div v-if="q.comment" class="boundCardComment">
+                    <icon-corner-down-right :size="12" class="commentArrow" aria-hidden="true" />
+                    <span class="commentText">{{ q.comment }}</span>
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -161,9 +234,11 @@
                 <span>思考链</span>
                 <span v-if="msg.thinkingDuration !== undefined" class="tabularNums">{{ msg.thinkingDuration.toFixed(1) }}s</span>
               </button>
-              <div v-if="!(msg.thinkingCollapsed ?? true)" class="thinkingBody">
-                <messageMarkdown :content="msg.thinking" :streaming="Boolean(msg.streaming && !msg.content)" :directory="directory" />
-              </div>
+              <transition name="sciPanelDown">
+                <div v-if="!(msg.thinkingCollapsed ?? true)" class="thinkingBody">
+                  <messageMarkdown :content="msg.thinking" :streaming="Boolean(msg.streaming && !msg.content)" :directory="directory" />
+                </div>
+              </transition>
             </div>
 
             <!-- 工具调用状态行与内联授权卡片 -->
@@ -223,6 +298,7 @@
               v-if="msg.content"
               class="assistantBody"
               :data-quote-kind="msg.streaming ? undefined : 'reply'"
+              :data-quote-message-id="msg.id"
               :data-quote-title="msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : '学术助手')">
               <messageMarkdown :content="msg.content" :streaming="Boolean(msg.streaming)" :directory="directory" />
             </div>
@@ -240,10 +316,13 @@
             v-else-if="msg.role === 'roundtable' && msg.roundtable"
             :directory="directory"
             :turn="msg.roundtable"
+            :quotes="msg.quotes"
             @mentionSeat="onMentionSeat"
-            @saveCard="openSaveCardModal" />
+            @saveCard="payload => openSaveCardModal({ ...payload, paperSlugs: extractQuotedPaperSlugs(msg.quotes) })"
+            @openQuote="locateQuote"
+            @convertToSuggestions="payload => emit('convertRoundtableToSuggestions', payload)" />
         </div>
-        </div>
+        </transition-group>
       </div>
     </div>
 
@@ -294,17 +373,21 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   IconAlertCircle,
+  IconArrowUpRight,
   IconAtom,
   IconBookmarkPlus,
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconCornerDownRight,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightExpand,
+  IconLink,
   IconLoader2,
   IconMessagePlus,
   IconMessages,
   IconPin,
+  IconQuote,
   IconShieldCheck,
   IconTerminal2,
   IconTool,
@@ -331,7 +414,18 @@ import {
 } from "../../api";
 import { useScienceHost } from "../../host";
 import { thinkingLevelLabels } from "../../presets";
-import { quoteActionPrompts, quoteMarkdown, quoteSourceLabel, splitTrailingQuote, type ScienceQuote } from "../../quote";
+import {
+  formatQuoteTooltip,
+  hydrateQuotesFromContent,
+  normalizeQuoteText,
+  quoteActionPrompts,
+  quoteMarkdown,
+  quoteShortBadge,
+  quoteSourceLabel,
+  splitTrailingQuote,
+  stripQuotedPromptTail,
+  type ScienceQuote,
+} from "../../quote";
 import composerBox from "./composerBox.vue";
 import roundtableTurnView from "./roundtableTurnView.vue";
 import scienceChatLocator, { type ScienceLocatorItem } from "./scienceChatLocator.vue";
@@ -358,6 +452,9 @@ const emit = defineEmits<{
   expandRight: [];
   treeRefresh: [];
   cardSaved: [item: ScienceMarkdownItem];
+  openQuote: [quote: ScienceQuote];
+  manuscriptSuggestionsUpdated: [path: string];
+  convertRoundtableToSuggestions: [payload: { synthesisContent: string; entryId?: string }];
 }>();
 
 const sessions = ref<ScienceSessionSummary[]>([]);
@@ -369,10 +466,12 @@ const activeStreamKind = ref<"single" | "roundtable" | null>(null);
 const scrollViewportRef = ref<HTMLElement>();
 const composerRef = ref<InstanceType<typeof composerBox>>();
 const activeLocatorId = ref<string>();
+const flashMessageId = ref<string>();
 
 let streamController: AbortController | undefined;
 let historyController: AbortController | undefined;
 let locatorScrollRaf: number | null = null;
+let flashTimer: ReturnType<typeof setTimeout> | undefined;
 let activeRoundId = "";
 
 function plainSummary(markdown?: string): string {
@@ -382,6 +481,28 @@ function plainSummary(markdown?: string): string {
     .replace(/[#>*_`~|\[\]]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function resolvedQuotesFor(msg: ScienceChatMessage): ScienceQuote[] {
+  if (msg.role === "user") {
+    return hydrateQuotesFromContent(msg.content, msg.quotes) ?? [];
+  }
+  return msg.quotes ?? [];
+}
+
+function summarizeUserMessage(msg: ScienceChatMessage): string {
+  const quotes = resolvedQuotesFor(msg);
+  if (quotes.length) {
+    const overall = plainSummary(stripQuotedPromptTail(msg.content, quotes.length));
+    if (overall) return overall;
+    const commentLine = quotes
+      .map((q, idx) => (q.comment ? `${quotes.length > 1 ? `#${idx + 1} ` : ""}${plainSummary(q.comment)}` : ""))
+      .filter(Boolean)
+      .join(" · ");
+    if (commentLine) return commentLine;
+    return `引用 ${quotes.length} 条片段`;
+  }
+  return plainSummary(msg.content) || "提问";
 }
 
 const locatorItems = computed<ScienceLocatorItem[]>(() => {
@@ -398,7 +519,7 @@ const locatorItems = computed<ScienceLocatorItem[]>(() => {
         const seatFallback = next.roundtable.seats.map(s => plainSummary(s.content)).find(Boolean) ?? "";
         reply = `圆桌 · ${next.roundtable.seats.length} 席位${mod || seatFallback ? ` · ${mod || seatFallback}` : ""}`;
       }
-      list.push({ id: msg.id, text: plainSummary(msg.content) || "提问", reply });
+      list.push({ id: msg.id, text: summarizeUserMessage(msg), reply });
     } else if (i === 0 || messages.value[i - 1]?.role !== "user") {
       const text = msg.role === "roundtable" && msg.roundtable
         ? `圆桌研讨 · ${msg.roundtable.seats.length} 席位`
@@ -514,6 +635,7 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(locatorScrollRaf);
     locatorScrollRaf = null;
   }
+  if (flashTimer) clearTimeout(flashTimer);
   streamController?.abort();
   historyController?.abort();
 });
@@ -590,7 +712,7 @@ async function ensureActiveSession(mode: "single" | "roundtable"): Promise<strin
   return created.sessionId;
 }
 
-async function handleSendSingle(payload: { prompt: string; modelId: string; thinkingLevel: ThinkingLevel }) {
+async function handleSendSingle(payload: { prompt: string; quotes?: ScienceQuote[]; modelId: string; thinkingLevel: ThinkingLevel }) {
   if (streaming.value) return;
   let sessionId = "";
   try {
@@ -600,11 +722,13 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
     return;
   }
 
+  const boundQuotes = payload.quotes?.length ? payload.quotes.map(q => ({ ...q })) : undefined;
   const userMsg: ScienceChatMessage = {
     id: `u-${Date.now()}`,
     role: "user",
     content: payload.prompt,
     pinnedRefs: props.pinnedRefs.length ? [...props.pinnedRefs] : undefined,
+    quotes: boundQuotes,
     createdAt: new Date().toISOString(),
   };
   const assistantMsg = reactive<ScienceChatMessage>({
@@ -617,6 +741,7 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
     modelId: payload.modelId,
     modelLabel: modelLabelFor(payload.modelId),
     thinkingLevel: payload.thinkingLevel,
+    quotes: boundQuotes,
     streaming: true,
     createdAt: new Date().toISOString(),
   });
@@ -638,6 +763,7 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
         modelId: payload.modelId,
         thinkingLevel: payload.thinkingLevel,
         pinnedRefs: [...props.pinnedRefs],
+        quotes: boundQuotes,
       },
       streamController.signal,
     );
@@ -663,7 +789,19 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
         } else {
           assistantMsg.tools.push(event.tool);
         }
-        if (event.tool.status === "success") emit("treeRefresh");
+        if (event.tool.status === "success") {
+          emit("treeRefresh");
+          if (event.tool.name === "scienceManuscript") {
+            const resultObj = event.tool.result as { path?: unknown } | undefined;
+            const argsObj = event.tool.args as { path?: unknown } | undefined;
+            const updatedPath = typeof resultObj?.path === "string"
+              ? resultObj.path
+              : typeof argsObj?.path === "string"
+              ? argsObj.path
+              : "";
+            if (updatedPath) emit("manuscriptSuggestionsUpdated", updatedPath);
+          }
+        }
       } else if (event.type === "approval") {
         assistantMsg.tools ??= [];
         const existing = assistantMsg.tools.find(t => t.id === event.approval.toolCallId);
@@ -706,6 +844,7 @@ async function handleSendSingle(payload: { prompt: string; modelId: string; thin
 
 async function handleSendRoundtable(payload: {
   prompt: string;
+  quotes?: ScienceQuote[];
   seats: RoundtableSeatConfig[];
   moderator: RoundtableModeratorConfig;
   enablePeerReview: boolean;
@@ -719,11 +858,13 @@ async function handleSendRoundtable(payload: {
     return;
   }
 
+  const boundQuotes = payload.quotes?.length ? payload.quotes.map(q => ({ ...q })) : undefined;
   const userMsg: ScienceChatMessage = {
     id: `u-${Date.now()}`,
     role: "user",
     content: payload.prompt,
     pinnedRefs: props.pinnedRefs.length ? [...props.pinnedRefs] : undefined,
+    quotes: boundQuotes,
     createdAt: new Date().toISOString(),
   };
 
@@ -760,6 +901,7 @@ async function handleSendRoundtable(payload: {
     id: `rt-${Date.now()}`,
     role: "roundtable",
     content: "",
+    quotes: boundQuotes,
     roundtable: turn,
     createdAt: new Date().toISOString(),
   });
@@ -780,6 +922,7 @@ async function handleSendRoundtable(payload: {
         moderator: payload.moderator,
         enablePeerReview: payload.enablePeerReview,
         pinnedRefs: [...props.pinnedRefs],
+        quotes: boundQuotes,
       },
       streamController.signal,
     );
@@ -879,14 +1022,16 @@ async function handleSendRoundtable(payload: {
   }
 }
 
-async function handleSteer(payload: { content: string; targetSeatId?: string; targetSeatName?: string }) {
+async function handleSteer(payload: { content: string; quotes?: ScienceQuote[]; targetSeatId?: string; targetSeatName?: string }) {
   if (!activeSessionId.value) return;
   try {
+    const boundQuotes = payload.quotes?.length ? payload.quotes.map(q => ({ ...q })) : undefined;
     const res = await scienceApi.steerRoundtable({
       directory: props.directory,
       sessionId: activeSessionId.value,
       roundId: activeRoundId || undefined,
       content: payload.content,
+      quotes: boundQuotes,
       targetSeatId: payload.targetSeatId,
       targetSeatName: payload.targetSeatName,
     });
@@ -894,6 +1039,7 @@ async function handleSteer(payload: { content: string; targetSeatId?: string; ta
       lastRoundtableRound.value.steers.push({
         id: res.id || `steer-${Date.now()}`,
         content: payload.content,
+        quotes: boundQuotes,
         targetSeatId: payload.targetSeatId,
         targetSeatName: payload.targetSeatName,
         createdAt: new Date().toISOString(),
@@ -905,15 +1051,17 @@ async function handleSteer(payload: { content: string; targetSeatId?: string; ta
   }
 }
 
-async function handleFollowUp(payload: { prompt: string; targetSeatId: string; targetSeatName: string }) {
+async function handleFollowUp(payload: { prompt: string; quotes?: ScienceQuote[]; targetSeatId: string; targetSeatName: string }) {
   const turn = lastRoundtableRound.value;
   if (!turn || !activeSessionId.value || streaming.value) return;
   const seat = turn.seats.find(s => s.seatId === payload.targetSeatId) ?? turn.seats[0];
   if (!seat) return;
 
+  const boundQuotes = payload.quotes?.length ? payload.quotes.map(q => ({ ...q })) : undefined;
   const fu = reactive({
     id: `fu-${Date.now()}`,
     prompt: payload.prompt,
+    quotes: boundQuotes,
     targetSeatId: payload.targetSeatId,
     targetSeatName: payload.targetSeatName,
     modelId: seat.modelId,
@@ -941,6 +1089,7 @@ async function handleFollowUp(payload: { prompt: string; targetSeatId: string; t
         targetSeatName: payload.targetSeatName,
         prompt: payload.prompt,
         pinnedRefs: [...props.pinnedRefs],
+        quotes: boundQuotes,
       },
       streamController.signal,
     );
@@ -1100,6 +1249,45 @@ function formatToolPayload(value: unknown): string {
   }
 }
 
+function extractQuotedPaperSlugs(quotes?: readonly ScienceQuote[]): string[] | undefined {
+  if (!quotes?.length) return undefined;
+  const fromQuotes = quotes.map(q => q.paperSlug).filter((s): s is string => Boolean(s));
+  const fromPinned = props.pinnedRefs.filter(item => item.kind === "paper").map(item => item.slug || item.id);
+  const merged = [...new Set([...fromQuotes, ...fromPinned])];
+  return merged.length ? merged : undefined;
+}
+
+function quoteAssistantReply(msg: ScienceChatMessage) {
+  const { text, truncated } = normalizeQuoteText(msg.content);
+  if (!text) return;
+  const title = msg.modelLabel || (msg.modelId ? displayModelId(msg.modelId) : "学术助手");
+  composerRef.value?.attachQuote({
+    text,
+    kind: "reply",
+    title,
+    sourceMessageId: msg.id,
+    truncated: truncated || undefined,
+  });
+}
+
+function locateQuote(quote: ScienceQuote) {
+  if (quote.kind === "reply" && quote.sourceMessageId) {
+    const viewport = scrollViewportRef.value;
+    const target = viewport?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(quote.sourceMessageId)}"]`);
+    if (target) {
+      const reduce = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+      flashMessageId.value = quote.sourceMessageId;
+      if (flashTimer) clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => {
+        flashMessageId.value = undefined;
+      }, 1600);
+      return;
+    }
+  }
+  emit("openQuote", quote);
+}
+
 function quoteSelection(quote: ScienceQuote) {
   composerRef.value?.attachQuote(quote);
 }
@@ -1119,12 +1307,30 @@ function saveQuoteAsCard(quote: ScienceQuote) {
   });
 }
 
+function sendQuickSinglePrompt(prompt: string): boolean {
+  const ok = composerRef.value?.sendQuickSingle(prompt) ?? false;
+  if (!ok) {
+    toast.info(streaming.value ? "当前回复仍在生成，已把改写请求填入输入框" : "请先选择单模型，已把改写请求填入输入框");
+  }
+  return ok;
+}
+
+function sendQuickRoundtablePrompt(prompt: string): boolean {
+  const ok = composerRef.value?.sendQuickRoundtable(prompt) ?? false;
+  if (!ok) {
+    toast.info(streaming.value ? "当前回合仍在运行，已把挑刺请求填入输入框" : "请先配置至少 2 个圆桌席位，已把挑刺请求填入输入框");
+  }
+  return ok;
+}
+
 defineExpose({
   isStreaming: () => streaming.value,
   stopStream: stopActiveStream,
   quoteSelection,
   quickAskQuote,
   saveQuoteAsCard,
+  sendQuickSinglePrompt,
+  sendQuickRoundtablePrompt,
 });
 </script>
 
@@ -1189,9 +1395,13 @@ defineExpose({
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
     }
 
@@ -1312,6 +1522,12 @@ defineExpose({
     .messageItem {
       display: flex;
       flex-direction: column;
+      border-radius: var(--uiRadiusMd);
+      transition: box-shadow var(--uiDurationNormal) var(--uiEaseStandard);
+
+      &.flashTarget {
+        box-shadow: 0 0 0 2px var(--uiBrand);
+      }
 
       &.user {
         align-items: flex-end;
@@ -1345,6 +1561,105 @@ defineExpose({
           line-height: var(--uiLineBody);
           white-space: pre-wrap;
           overflow-wrap: anywhere;
+        }
+
+        .userBoundQuotes {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace6);
+          margin-top: var(--uiSpace2);
+
+          .userBoundQuoteItem {
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace4);
+            padding: var(--uiSpace6) var(--uiSpace10);
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiSurfaceRim);
+
+            .userBoundQuoteSource {
+              display: flex;
+              flex-direction: column;
+              gap: 2px;
+              width: 100%;
+              padding: 0 0 0 var(--uiSpace8);
+              border: 0;
+              border-left: 2px solid var(--uiBrand);
+              background: transparent;
+              color: var(--uiTextPrimary);
+              text-align: left;
+              cursor: pointer;
+              transition:
+                opacity var(--uiDurationFast) var(--uiEaseStandard),
+                transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+              &:hover { opacity: 0.85; }
+              &:active { transform: scale(0.99); }
+
+              .quoteCardHead {
+                display: flex;
+                align-items: center;
+                gap: var(--uiSpace6);
+                color: var(--uiBrandText);
+                font-size: var(--uiFontCaption);
+                font-weight: 500;
+
+                .quoteNum {
+                  padding: 0 var(--uiSpace4);
+                  border-radius: var(--uiRadiusFull);
+                  background: var(--uiBrandTint);
+                }
+
+                .quoteInlineIcon { flex-shrink: 0; }
+
+                .quoteSourceName {
+                  flex: 1;
+                  min-width: 0;
+                  overflow: hidden;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+
+                .quoteJumpIcon { flex-shrink: 0; opacity: 0.75; }
+              }
+
+              .quoteCardBody {
+                display: -webkit-box;
+                overflow: hidden;
+                color: var(--uiTextSecondary);
+                font-family: var(--uiFontSerif);
+                font-size: var(--uiFontBodySm);
+                line-height: var(--uiLineBodySm);
+                -webkit-box-orient: vertical;
+                -webkit-line-clamp: 2;
+              }
+            }
+
+            .userBoundQuoteComment {
+              display: flex;
+              align-items: flex-start;
+              gap: var(--uiSpace6);
+              padding-top: var(--uiSpace4);
+              border-top: 1px solid var(--uiBorderSubtle);
+              color: var(--uiTextPrimary);
+              font-size: var(--uiFontBodySm);
+              line-height: var(--uiLineBodySm);
+
+              .commentArrow {
+                flex-shrink: 0;
+                margin-top: 3px;
+                color: var(--uiBrandText);
+              }
+
+              .commentBody {
+                flex: 1;
+                min-width: 0;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+              }
+            }
+          }
         }
 
         .userQuote {
@@ -1411,6 +1726,113 @@ defineExpose({
         &:hover .assistantHead .msgActions,
         &:focus-within .assistantHead .msgActions {
           opacity: 1;
+        }
+
+        .replyBoundQuotes {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace6);
+          padding: var(--uiSpace8) var(--uiSpace10);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiFillSubtle);
+
+          .boundTitle {
+            display: inline-flex;
+            align-items: center;
+            gap: var(--uiSpace4);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontCaption);
+            font-weight: 500;
+          }
+
+          .boundQuoteList {
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace4);
+          }
+
+          .boundQuoteCard {
+            display: flex;
+            flex-direction: column;
+            gap: var(--uiSpace2);
+            width: 100%;
+            padding: var(--uiSpace6) var(--uiSpace8);
+            border: 0;
+            border-left: 2px solid var(--uiBrand);
+            border-radius: var(--uiRadiusSm);
+            background: var(--uiBgElevated);
+            box-shadow: var(--uiSurfaceRim);
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontCaption);
+            text-align: left;
+            cursor: pointer;
+            transition:
+              background-color var(--uiDurationFast) var(--uiEaseStandard),
+              color var(--uiDurationFast) var(--uiEaseStandard),
+              transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+            &:hover { background: var(--uiBrandTint); }
+            &:active { transform: scale(0.99); }
+
+            .boundCardTop {
+              display: flex;
+              align-items: center;
+              gap: var(--uiSpace4);
+              min-width: 0;
+            }
+
+            .pillIdx {
+              flex-shrink: 0;
+              font-weight: 600;
+              color: var(--uiBrandText);
+            }
+
+            .pillSource {
+              flex-shrink: 0;
+              font-weight: 500;
+              color: var(--uiBrandText);
+              white-space: nowrap;
+            }
+
+            .pillExcerpt {
+              flex: 1;
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+              color: var(--uiTextSecondary);
+            }
+
+            .pillArrow {
+              flex-shrink: 0;
+              color: var(--uiTextTertiary);
+              opacity: 0.75;
+            }
+
+            .boundCardComment {
+              display: flex;
+              align-items: flex-start;
+              gap: var(--uiSpace4);
+              color: var(--uiTextPrimary);
+              font-size: var(--uiFontBodySm);
+              line-height: var(--uiLineBodySm);
+
+              .commentArrow {
+                flex-shrink: 0;
+                margin-top: 3px;
+                color: var(--uiBrandText);
+              }
+
+              .commentText {
+                display: -webkit-box;
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                -webkit-box-orient: vertical;
+                -webkit-line-clamp: 2;
+              }
+            }
+          }
         }
 
         .thinkingBlock {
@@ -1738,6 +2160,11 @@ defineExpose({
   .thinkingPulse .pulseCore::after,
   .thinkingPulse .pulseLabel {
     animation: none;
+  }
+
+  .userBoundQuoteSource,
+  .boundQuoteCard {
+    transition: none;
   }
 
   .thinkingPulse .pulseLabel {

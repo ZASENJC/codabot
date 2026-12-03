@@ -1,0 +1,1711 @@
+<template>
+  <div class="manuscriptEditorRoot" :class="{ maximized }">
+    <!-- 顶部格式工具栏 -->
+    <div class="editorToolbar" role="toolbar" aria-label="文稿格式工具栏">
+      <div class="toolbarGroup">
+        <button
+          type="button"
+          class="toolBtn"
+          :class="{ active: outlineOpen }"
+          :aria-pressed="outlineOpen"
+          title="大纲导航"
+          @mousedown.prevent
+          @click="outlineOpen = !outlineOpen">
+          <icon-list-tree :size="15" aria-hidden="true" />
+          <span class="btnLabel">大纲</span>
+        </button>
+
+        <template v-if="!sourceMode">
+          <span class="toolSep" aria-hidden="true" />
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('heading', { level: 1 }) }"
+            title="一级标题"
+            @mousedown.prevent
+            @click="runCmd('h1')">
+            H1
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('heading', { level: 2 }) }"
+            title="二级标题"
+            @mousedown.prevent
+            @click="runCmd('h2')">
+            H2
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('heading', { level: 3 }) }"
+            title="三级标题"
+            @mousedown.prevent
+            @click="runCmd('h3')">
+            H3
+          </button>
+          <span class="toolSep" aria-hidden="true" />
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('bold') }"
+            title="加粗"
+            @mousedown.prevent
+            @click="runCmd('bold')">
+            <icon-bold :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('italic') }"
+            title="斜体"
+            @mousedown.prevent
+            @click="runCmd('italic')">
+            <icon-italic :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('highlight') }"
+            title="高亮"
+            @mousedown.prevent
+            @click="runCmd('highlight')">
+            <icon-highlight :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('superscript') }"
+            title="上标"
+            @mousedown.prevent
+            @click="runCmd('superscript')">
+            <icon-superscript :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('subscript') }"
+            title="下标"
+            @mousedown.prevent
+            @click="runCmd('subscript')">
+            <icon-subscript :size="14" aria-hidden="true" />
+          </button>
+          <span class="toolSep" aria-hidden="true" />
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('bulletList') }"
+            title="无序列表"
+            @mousedown.prevent
+            @click="runCmd('bullet')">
+            <icon-list :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('orderedList') }"
+            title="有序列表"
+            @mousedown.prevent
+            @click="runCmd('ordered')">
+            <icon-list-numbers :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            :class="{ active: editor?.isActive('blockquote') }"
+            title="引用块"
+            @mousedown.prevent
+            @click="runCmd('quote')">
+            <icon-quote :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            title="插入表格"
+            @mousedown.prevent
+            @click="runCmd('table')">
+            <icon-table :size="14" aria-hidden="true" />
+          </button>
+          <span class="toolSep" aria-hidden="true" />
+          <button
+            type="button"
+            class="toolBtn"
+            title="插入行内公式 ($...$)"
+            @mousedown.prevent
+            @click="insertMathNode(false)">
+            <icon-math :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            title="插入块级公式 ($$...$$)"
+            @mousedown.prevent
+            @click="insertMathNode(true)">
+            <icon-sum :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolChipBtn"
+            title="输入 [@ 插入工作区文献引文"
+            @mousedown.prevent
+            @click="triggerCitationPicker">
+            <icon-at :size="13" aria-hidden="true" />
+            <span>引文</span>
+          </button>
+          <span class="toolSep" aria-hidden="true" />
+          <button
+            type="button"
+            class="toolBtn"
+            title="撤销"
+            @mousedown.prevent
+            @click="runCmd('undo')">
+            <icon-arrow-back-up :size="14" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="toolBtn"
+            title="重做"
+            @mousedown.prevent
+            @click="runCmd('redo')">
+            <icon-arrow-forward-up :size="14" aria-hidden="true" />
+          </button>
+        </template>
+      </div>
+
+      <div class="toolbarRight">
+        <button
+          type="button"
+          class="toolChipBtn"
+          :class="{ active: sourceMode }"
+          :aria-pressed="sourceMode"
+          title="在所见即所得富文本与 Markdown 源码之间切换"
+          @click="toggleSourceMode">
+          <icon-code :size="13" aria-hidden="true" />
+          <span>{{ sourceMode ? "富文本" : "源码" }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- AI 修改建议汇总审阅条 -->
+    <transition name="sciPanelDown">
+      <div v-if="pendingSuggestions.length" class="suggestionsBanner" role="region" aria-label="AI 修改建议审阅">
+        <div class="bannerMain">
+          <span class="bannerBadge tabularNums">
+            <icon-git-compare :size="14" aria-hidden="true" />
+            <span>{{ pendingSuggestions.length }} 条待审阅修改建议</span>
+          </span>
+          <span v-if="driftedSuggestions.length" class="driftWarn tabularNums">
+            （其中 {{ driftedSuggestions.length }} 条与当前正文存在冲突）
+          </span>
+        </div>
+
+        <div class="bannerActions">
+          <button
+            v-if="anchoredSuggestions.length"
+            type="button"
+            class="bannerBtn"
+            @click="stepSuggestion(-1)">
+            上一条
+          </button>
+          <button
+            v-if="anchoredSuggestions.length"
+            type="button"
+            class="bannerBtn"
+            @click="stepSuggestion(1)">
+            下一条
+          </button>
+          <button
+            v-if="driftedSuggestions.length"
+            type="button"
+            class="bannerBtn"
+            @click="showDriftedDrawer = !showDriftedDrawer">
+            {{ showDriftedDrawer ? "收起冲突" : "查看冲突" }}
+          </button>
+          <button
+            v-if="anchoredSuggestions.length && !sourceMode"
+            type="button"
+            class="bannerBtn accept"
+            @click="acceptAllAnchored">
+            全部接受
+          </button>
+          <button
+            type="button"
+            class="bannerBtn reject"
+            @click="rejectAllPending">
+            全部拒绝
+          </button>
+          <slot name="suggestionActions" />
+        </div>
+      </div>
+    </transition>
+
+    <!-- 冲突（未命中正文）建议回退卡片列表 -->
+    <transition name="sciPanelDown">
+      <div v-if="showDriftedDrawer && driftedSuggestions.length" class="driftedPanel">
+        <div v-for="item in driftedSuggestions" :key="item.id" class="driftedCard">
+          <div class="driftedHead">
+            <span class="driftTag">正文已变更 · 需人工核对</span>
+            <span class="driftRationale">{{ item.rationale }}</span>
+            <div class="driftBtns">
+              <button type="button" class="miniBtn" @click="copyReplacement(item.replacement)">复制建议</button>
+              <button type="button" class="miniBtn danger" @click="emit('resolveSuggestions', [item.id], 'rejected')">拒绝</button>
+            </div>
+          </div>
+          <div class="driftedCompare">
+            <div class="diffCol old"><strong>原记录：</strong>{{ item.originalText }}</div>
+            <div class="diffCol new"><strong>建议改写：</strong>{{ item.replacement }}</div>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- 主编辑区（左侧可选大纲 + 右侧编辑器） -->
+    <div class="editorWorkspace" :class="{ withOutline: outlineOpen }">
+      <transition name="sciSlideX">
+        <aside v-if="outlineOpen" class="outlineRail" aria-label="文稿大纲导航">
+          <header class="outlineHead">
+            <span class="outlineTitle">大纲导航</span>
+            <span class="outlineCount tabularNums">{{ outlineHeadings.length }}</span>
+          </header>
+          <ul v-if="outlineHeadings.length" class="outlineList">
+            <li v-for="(h, idx) in outlineHeadings" :key="`${h.pos}-${idx}`">
+              <button
+                type="button"
+                class="outlineItem"
+                :style="{ paddingLeft: `${(h.level - 1) * 12 + 10}px` }"
+                :title="h.text"
+                @click="scrollToHeading(h)">
+                <span class="headingLevel tabularNums">H{{ h.level }}</span>
+                <span class="headingText">{{ h.text }}</span>
+              </button>
+            </li>
+          </ul>
+          <p v-else class="outlineEmpty">添加一级至四级标题后将在此自动生成大纲目录</p>
+        </aside>
+      </transition>
+
+      <div ref="surfaceWrapRef" class="editorMainPane">
+        <textarea
+          v-if="sourceMode"
+          ref="sourceAreaRef"
+          :value="modelValue"
+          class="markdownSourceArea"
+          spellcheck="false"
+          aria-label="Markdown 源码编辑"
+          @input="onSourceInput"
+          @keydown.meta.s.prevent="emit('save')"
+          @keydown.ctrl.s.prevent="emit('save')" />
+
+        <div
+          v-else
+          ref="tiptapScrollRef"
+          class="tiptapScroll"
+          @pointerup="scheduleSelectionSync"
+          @keyup="scheduleSelectionSync">
+          <div class="writingMeasure">
+            <editor-content v-if="editor" :editor="editor" class="scienceProseContent" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <citationPickerMenu
+      ref="citationPickerRef"
+      :visible="citationPicker.open"
+      :query="citationPicker.query"
+      :papers="papers"
+      :coords="citationPicker.coords"
+      v-model:highlightIndex="citationPicker.highlightIndex"
+      @select="onSelectCitationPaper" />
+
+    <citationPopover
+      :visible="citationHover.open"
+      :directory="directory"
+      :detail="citationHover.detail"
+      :papers="papers"
+      @keepOpen="cancelHoverClose"
+      @scheduleClose="scheduleHoverClose"
+      @updateLocator="onUpdateCitationLocator"
+      @openPaperPage="onOpenPaperFromPopover" />
+
+    <editorSelectionMenu
+      :visible="selectionBar.open"
+      :rect="selectionBar.rect"
+      @rewrite="onTriggerRewrite"
+      @roundtableCritique="onTriggerRoundtable"
+      @quote="onTriggerQuote" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import type { Editor as CoreEditor } from "@tiptap/core";
+import { Editor, EditorContent } from "@tiptap/vue-3";
+import Highlight from "@tiptap/extension-highlight";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import Subscript from "@tiptap/extension-subscript";
+import Superscript from "@tiptap/extension-superscript";
+import { TableKit } from "@tiptap/extension-table";
+import { Markdown } from "@tiptap/markdown";
+import StarterKit from "@tiptap/starter-kit";
+import {
+  IconArrowBackUp,
+  IconArrowForwardUp,
+  IconAt,
+  IconBold,
+  IconCode,
+  IconGitCompare,
+  IconHighlight,
+  IconItalic,
+  IconList,
+  IconListNumbers,
+  IconListTree,
+  IconMath,
+  IconQuote,
+  IconSubscript,
+  IconSum,
+  IconSuperscript,
+  IconTable,
+} from "@tabler/icons-vue";
+import type { ManuscriptSuggestion, SciencePaper } from "../../../api";
+import { useScienceHost } from "../../../host";
+import citationPickerMenu from "./citationPickerMenu.vue";
+import citationPopover from "./citationPopover.vue";
+import editorSelectionMenu from "./editorSelectionMenu.vue";
+import {
+  formatPandocCitation,
+  scienceCitationExtension,
+  type CitationHoverDetail,
+} from "./citationExtension";
+import { blockMathExtension, inlineMathExtension } from "./mathExtension";
+import {
+  buildDocTextMap,
+  matchSuggestionInDoc,
+  suggestionDiffExtension,
+  suggestionDiffPluginKey,
+} from "./suggestionDiffExtension";
+
+type OutlineHeading = {
+  level: number;
+  text: string;
+  pos: number;
+  line?: number;
+};
+
+const { toast } = useScienceHost();
+
+const props = defineProps<{
+  directory: string;
+  path: string;
+  modelValue: string;
+  papers: readonly SciencePaper[];
+  suggestions: readonly ManuscriptSuggestion[];
+  maximized?: boolean;
+  sourceMode: boolean;
+}>();
+
+const emit = defineEmits<{
+  "update:modelValue": [value: string];
+  "update:sourceMode": [value: boolean];
+  save: [];
+  acceptSuggestions: [ids: string[]];
+  resolveSuggestions: [ids: string[], status: "accepted" | "rejected"];
+  openPaperPage: [slug: string, page?: number];
+  requestRewrite: [payload: { selectedText: string; instruction: string; contextBefore?: string; contextAfter?: string }];
+  requestRoundtableCritique: [payload: { selectedText: string }];
+  quoteSelection: [payload: { text: string }];
+}>();
+
+const editor = shallowRef<Editor>();
+const surfaceWrapRef = ref<HTMLElement>();
+const tiptapScrollRef = ref<HTMLElement>();
+const sourceAreaRef = ref<HTMLTextAreaElement>();
+const citationPickerRef = ref<InstanceType<typeof citationPickerMenu>>();
+
+const outlineOpen = ref(Boolean(props.maximized));
+const showDriftedDrawer = ref(false);
+const activeSuggestionId = ref<string | null>(null);
+const outlineHeadings = ref<OutlineHeading[]>([]);
+
+let lastEmittedMd = props.modelValue;
+let suppressDocUpdate = false;
+let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined;
+let selectionSyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+const citationPicker = reactive<{
+  open: boolean;
+  query: string;
+  from: number;
+  to: number;
+  coords: { left: number; top: number };
+  highlightIndex: number;
+}>({
+  open: false,
+  query: "",
+  from: 0,
+  to: 0,
+  coords: { left: 0, top: 0 },
+  highlightIndex: 0,
+});
+
+const citationHover = reactive<{
+  open: boolean;
+  pinned: boolean;
+  detail: CitationHoverDetail | null;
+}>({
+  open: false,
+  pinned: false,
+  detail: null,
+});
+
+const selectionBar = reactive<{
+  open: boolean;
+  selectedText: string;
+  contextBefore: string;
+  contextAfter: string;
+  rect: { left: number; top: number; width: number; bottom: number } | null;
+}>({
+  open: false,
+  selectedText: "",
+  contextBefore: "",
+  contextAfter: "",
+  rect: null,
+});
+
+const pendingSuggestions = computed(() =>
+  props.suggestions.filter(item => item.status === "pending"),
+);
+
+const anchoredSuggestions = computed(() => {
+  const current = editor.value;
+  if (!current || props.sourceMode) {
+    return pendingSuggestions.value.filter(item => item.anchorStatus === "matched");
+  }
+  const docMap = buildDocTextMap(current.state.doc);
+  return pendingSuggestions.value.filter(item => matchSuggestionInDoc(docMap, item).matched);
+});
+
+const driftedSuggestions = computed(() => {
+  const anchoredIds = new Set(anchoredSuggestions.value.map(item => item.id));
+  return pendingSuggestions.value.filter(item => !anchoredIds.has(item.id));
+});
+
+watch(
+  () => props.maximized,
+  max => {
+    if (max) outlineOpen.value = true;
+  },
+);
+
+function serializeEditor(instance: CoreEditor): string {
+  try {
+    return instance.getMarkdown();
+  } catch {
+    return instance.getText();
+  }
+}
+
+function refreshOutline() {
+  if (props.sourceMode || !editor.value) {
+    const headings: OutlineHeading[] = [];
+    let inFence = false;
+    const lines = props.modelValue.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i]!.trim();
+      if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (m) headings.push({ level: m[1]!.length, text: m[2]!.trim(), pos: i, line: i + 1 });
+    }
+    outlineHeadings.value = headings;
+    return;
+  }
+
+  const headings: OutlineHeading[] = [];
+  editor.value.state.doc.descendants((node, pos) => {
+    if (node.type.name === "heading") {
+      const level = Number(node.attrs.level ?? 1);
+      const text = node.textContent.trim();
+      if (text && level >= 1 && level <= 4) {
+        headings.push({ level, text, pos });
+      }
+    }
+  });
+  outlineHeadings.value = headings;
+}
+
+function syncDiffDecorations() {
+  const current = editor.value;
+  if (!current) return;
+  const tr = current.state.tr.setMeta(suggestionDiffPluginKey, {
+    suggestions: [...props.suggestions],
+    activeId: activeSuggestionId.value,
+  });
+  current.view.dispatch(tr);
+}
+
+function clearSelectionBar() {
+  selectionBar.open = false;
+  selectionBar.selectedText = "";
+  selectionBar.contextBefore = "";
+  selectionBar.contextAfter = "";
+  selectionBar.rect = null;
+}
+
+function updateCitationAutocomplete(instance: CoreEditor) {
+  const { state, view } = instance;
+  const { selection } = state;
+  if (!selection.empty) {
+    citationPicker.open = false;
+    return;
+  }
+  const $from = selection.$from;
+  if ($from.parent.type.spec.code) {
+    citationPicker.open = false;
+    return;
+  }
+  const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+  const match = /(?:^|\s)\[@([^\s@＠\]]*)$/.exec(textBefore);
+  if (!match) {
+    citationPicker.open = false;
+    return;
+  }
+  const query = match[1] ?? "";
+  const triggerLen = `[@${query}`.length;
+  const to = selection.from;
+  const from = to - triggerLen;
+  const coords = view.coordsAtPos(to);
+  citationPicker.query = query;
+  citationPicker.from = from;
+  citationPicker.to = to;
+  citationPicker.coords = { left: coords.left, top: coords.bottom };
+  citationPicker.highlightIndex = 0;
+  citationPicker.open = true;
+}
+
+function syncSelectionMenu() {
+  const current = editor.value;
+  if (!current || props.sourceMode) {
+    clearSelectionBar();
+    return;
+  }
+  const { state, view } = current;
+  if (state.selection.empty) {
+    clearSelectionBar();
+    return;
+  }
+  const docMap = buildDocTextMap(state.doc);
+  const { from, to } = state.selection;
+  let startIdx = -1;
+  let endIdx = -1;
+  for (let i = 0; i < docMap.posAt.length; i++) {
+    const pStart = docMap.posAt[i]!;
+    const pEnd = docMap.endPosAt[i]!;
+    if (pEnd > from && pStart < to) {
+      if (startIdx < 0) startIdx = i;
+      endIdx = i + 1;
+    }
+  }
+  const selectedText = startIdx >= 0 && endIdx > startIdx
+    ? docMap.text.slice(startIdx, endIdx).trim()
+    : state.doc.textBetween(from, to, "\n").trim();
+  if (!selectedText || selectedText.length < 2) {
+    clearSelectionBar();
+    return;
+  }
+
+  const startCoord = view.coordsAtPos(from);
+  const endCoord = view.coordsAtPos(to);
+  const left = Math.min(startCoord.left, endCoord.left);
+  const right = Math.max(startCoord.right, endCoord.right);
+  const top = Math.min(startCoord.top, endCoord.top);
+  const bottom = Math.max(startCoord.bottom, endCoord.bottom);
+  selectionBar.selectedText = selectedText;
+  selectionBar.contextBefore = startIdx > 0 ? docMap.text.slice(Math.max(0, startIdx - 48), startIdx) : "";
+  selectionBar.contextAfter = endIdx >= 0 ? docMap.text.slice(endIdx, Math.min(docMap.text.length, endIdx + 48)) : "";
+  selectionBar.rect = {
+    left,
+    top,
+    width: Math.max(24, right - left),
+    bottom,
+  };
+  selectionBar.open = true;
+}
+
+function scheduleSelectionSync() {
+  if (selectionSyncTimer) clearTimeout(selectionSyncTimer);
+  selectionSyncTimer = setTimeout(syncSelectionMenu, 40);
+}
+
+function cancelHoverClose() {
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer);
+    hoverCloseTimer = undefined;
+  }
+}
+
+function scheduleHoverClose() {
+  cancelHoverClose();
+  if (citationHover.pinned) return;
+  hoverCloseTimer = setTimeout(() => {
+    citationHover.open = false;
+  }, 180);
+}
+
+function buildEditor() {
+  editor.value?.destroy();
+  editor.value = undefined;
+  if (props.sourceMode) {
+    refreshOutline();
+    return;
+  }
+
+  const instance = new Editor({
+    extensions: [
+      StarterKit.configure({
+        link: { openOnClick: false },
+      }),
+      Markdown.configure({ markedOptions: { gfm: true } }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      TableKit,
+      Highlight,
+      Superscript,
+      Subscript,
+      inlineMathExtension,
+      blockMathExtension,
+      scienceCitationExtension.configure({
+        getPapers: () => props.papers,
+        onHoverEnter: detail => {
+          cancelHoverClose();
+          citationHover.pinned = false;
+          citationHover.detail = detail;
+          citationHover.open = true;
+        },
+        onHoverLeave: () => {
+          scheduleHoverClose();
+        },
+        onClick: detail => {
+          cancelHoverClose();
+          citationHover.pinned = true;
+          citationHover.detail = detail;
+          citationHover.open = true;
+        },
+      }),
+      suggestionDiffExtension.configure({
+        onAccept: (suggestion, range) => {
+          void acceptSingleSuggestion(suggestion, range);
+        },
+        onReject: suggestion => {
+          emit("resolveSuggestions", [suggestion.id], "rejected");
+        },
+        onFocus: suggestion => {
+          activeSuggestionId.value = suggestion.id;
+          syncDiffDecorations();
+        },
+      }),
+    ],
+    content: props.modelValue || "",
+    contentType: "markdown",
+    editorProps: {
+      attributes: {
+        class: "scienceTipTapProse",
+        "aria-label": "论文文稿富文本编辑器",
+      },
+      handleKeyDown: (_view, event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          emit("save");
+          return true;
+        }
+        if (citationPicker.open) {
+          const list = citationPickerRef.value?.filteredPapers ?? [];
+          if (event.key === "ArrowDown" && list.length) {
+            event.preventDefault();
+            citationPicker.highlightIndex = (citationPicker.highlightIndex + 1) % list.length;
+            return true;
+          }
+          if (event.key === "ArrowUp" && list.length) {
+            event.preventDefault();
+            citationPicker.highlightIndex = (citationPicker.highlightIndex - 1 + list.length) % list.length;
+            return true;
+          }
+          if ((event.key === "Enter" || event.key === "Tab") && list.length) {
+            event.preventDefault();
+            const chosen = list[citationPicker.highlightIndex];
+            if (chosen) onSelectCitationPaper(chosen);
+            return true;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            citationPicker.open = false;
+            return true;
+          }
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: cur }) => {
+      if (suppressDocUpdate) return;
+      const md = serializeEditor(cur);
+      lastEmittedMd = md;
+      emit("update:modelValue", md);
+      refreshOutline();
+      updateCitationAutocomplete(cur);
+    },
+    onSelectionUpdate: ({ editor: cur }) => {
+      updateCitationAutocomplete(cur);
+      scheduleSelectionSync();
+    },
+  });
+
+  editor.value = instance;
+  lastEmittedMd = props.modelValue;
+  refreshOutline();
+  syncDiffDecorations();
+}
+
+onMounted(() => {
+  buildEditor();
+  document.addEventListener("pointerdown", onGlobalPointerDown);
+});
+
+onBeforeUnmount(() => {
+  cancelHoverClose();
+  if (selectionSyncTimer) clearTimeout(selectionSyncTimer);
+  document.removeEventListener("pointerdown", onGlobalPointerDown);
+  editor.value?.destroy();
+});
+
+function onGlobalPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  if (citationHover.open && !target.closest(".citationPopover") && !target.closest(".scienceCitationChip")) {
+    citationHover.pinned = false;
+    citationHover.open = false;
+  }
+  if (citationPicker.open && !target.closest(".citationPickerMenu")) {
+    citationPicker.open = false;
+  }
+}
+
+watch(
+  () => props.sourceMode,
+  () => {
+    clearSelectionBar();
+    citationPicker.open = false;
+    buildEditor();
+  },
+);
+
+watch(
+  () => props.path,
+  () => {
+    clearSelectionBar();
+    citationPicker.open = false;
+    citationHover.open = false;
+    activeSuggestionId.value = null;
+    if (!props.sourceMode && editor.value) {
+      suppressDocUpdate = true;
+      editor.value.commands.setContent(props.modelValue || "", { contentType: "markdown" });
+      lastEmittedMd = props.modelValue;
+      suppressDocUpdate = false;
+      refreshOutline();
+      syncDiffDecorations();
+    }
+  },
+);
+
+watch(
+  () => props.modelValue,
+  next => {
+    if (next === lastEmittedMd) {
+      refreshOutline();
+      return;
+    }
+    lastEmittedMd = next;
+    if (!props.sourceMode && editor.value) {
+      suppressDocUpdate = true;
+      editor.value.commands.setContent(next || "", { contentType: "markdown" });
+      suppressDocUpdate = false;
+      syncDiffDecorations();
+    }
+    refreshOutline();
+  },
+);
+
+watch(
+  () => [props.suggestions, activeSuggestionId.value] as const,
+  () => {
+    syncDiffDecorations();
+  },
+  { deep: true },
+);
+
+function onSourceInput(event: Event) {
+  const val = (event.target as HTMLTextAreaElement).value;
+  lastEmittedMd = val;
+  emit("update:modelValue", val);
+  refreshOutline();
+}
+
+function toggleSourceMode() {
+  emit("update:sourceMode", !props.sourceMode);
+}
+
+function runCmd(cmd: string) {
+  const cur = editor.value;
+  if (!cur) return;
+  const chain = cur.chain().focus();
+  if (cmd === "h1") chain.toggleHeading({ level: 1 }).run();
+  else if (cmd === "h2") chain.toggleHeading({ level: 2 }).run();
+  else if (cmd === "h3") chain.toggleHeading({ level: 3 }).run();
+  else if (cmd === "bold") chain.toggleBold().run();
+  else if (cmd === "italic") chain.toggleItalic().run();
+  else if (cmd === "highlight") chain.toggleHighlight().run();
+  else if (cmd === "superscript") chain.toggleSuperscript().run();
+  else if (cmd === "subscript") chain.toggleSubscript().run();
+  else if (cmd === "bullet") chain.toggleBulletList().run();
+  else if (cmd === "ordered") chain.toggleOrderedList().run();
+  else if (cmd === "quote") chain.toggleBlockquote().run();
+  else if (cmd === "table") chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+  else if (cmd === "undo") chain.undo().run();
+  else if (cmd === "redo") chain.redo().run();
+}
+
+function insertMathNode(displayMode: boolean) {
+  const cur = editor.value;
+  if (!cur) return;
+  const { from, to } = cur.state.selection;
+  const selected = from < to ? cur.state.doc.textBetween(from, to, " ") : "";
+  cur.chain().focus().insertContent({
+    type: displayMode ? "blockMath" : "inlineMath",
+    attrs: { latex: selected || (displayMode ? "y = \\beta_0 + \\beta_1 x + \\varepsilon" : "x_i") },
+  }).run();
+}
+
+function triggerCitationPicker() {
+  const cur = editor.value;
+  if (!cur) return;
+  cur.chain().focus().insertContent("[@").run();
+  void nextTick(() => updateCitationAutocomplete(cur));
+}
+
+function onSelectCitationPaper(paper: SciencePaper) {
+  const cur = editor.value;
+  if (!cur) return;
+  const citeKey = paper.citeKey || paper.slug;
+  cur.chain()
+    .focus()
+    .deleteRange({ from: citationPicker.from, to: citationPicker.to })
+    .insertContent([
+      { type: "scienceCitation", attrs: { citeKey, locator: "" } },
+      { type: "text", text: " " },
+    ])
+    .run();
+  citationPicker.open = false;
+}
+
+function onUpdateCitationLocator(pos: number, locator: string) {
+  const cur = editor.value;
+  if (!cur) return;
+  cur.chain().focus().setNodeSelection(pos).updateAttributes("scienceCitation", { locator }).run();
+  if (citationHover.detail) {
+    citationHover.detail = { ...citationHover.detail, locator };
+  }
+}
+
+function onOpenPaperFromPopover(slug: string, page?: number) {
+  citationHover.pinned = false;
+  citationHover.open = false;
+  emit("openPaperPage", slug, page);
+}
+
+function scrollToHeading(h: OutlineHeading) {
+  if (props.sourceMode) {
+    const area = sourceAreaRef.value;
+    if (!area || !h.line) return;
+    const total = Math.max(1, props.modelValue.split(/\r?\n/).length);
+    area.scrollTop = Math.round(((h.line - 1) / total) * area.scrollHeight);
+    area.focus();
+    return;
+  }
+  const cur = editor.value;
+  if (!cur) return;
+  cur.chain().focus().setTextSelection(h.pos + 1).scrollIntoView().run();
+}
+
+function acceptSingleSuggestion(suggestion: ManuscriptSuggestion, range?: { from: number; to: number }) {
+  const cur = editor.value;
+  if (!cur) return;
+  let targetRange = range;
+  if (!targetRange) {
+    const docMap = buildDocTextMap(cur.state.doc);
+    const matched = matchSuggestionInDoc(docMap, suggestion);
+    if (!matched.matched) {
+      toast.warning("该建议对应原文已被修改，请先核对冲突内容");
+      return;
+    }
+    targetRange = { from: matched.from, to: matched.to };
+  }
+  const chain = cur.chain().focus().deleteRange(targetRange);
+  if (suggestion.replacement) {
+    chain.insertContentAt(targetRange.from, suggestion.replacement, { contentType: "markdown" });
+  }
+  chain.run();
+  emit("acceptSuggestions", [suggestion.id]);
+}
+
+function acceptAllAnchored() {
+  const cur = editor.value;
+  if (!cur) return;
+  const docMap = buildDocTextMap(cur.state.doc);
+  const targets = anchoredSuggestions.value
+    .map(item => ({ item, anchor: matchSuggestionInDoc(docMap, item) }))
+    .filter(x => x.anchor.matched)
+    .sort((a, b) => b.anchor.from - a.anchor.from);
+
+  if (!targets.length) return;
+
+  const acceptedIds: string[] = [];
+  let prevStart = Number.POSITIVE_INFINITY;
+  for (const { item, anchor } of targets) {
+    if (anchor.to > prevStart) continue;
+    const chain = cur.chain().deleteRange({ from: anchor.from, to: anchor.to });
+    if (item.replacement) {
+      chain.insertContentAt(anchor.from, item.replacement, { contentType: "markdown" });
+    }
+    chain.run();
+    prevStart = anchor.from;
+    acceptedIds.push(item.id);
+  }
+  if (acceptedIds.length) {
+    emit("acceptSuggestions", acceptedIds);
+  }
+}
+
+function rejectAllPending() {
+  const ids = pendingSuggestions.value.map(item => item.id);
+  if (ids.length) emit("resolveSuggestions", ids, "rejected");
+}
+
+function stepSuggestion(delta: number) {
+  const list = anchoredSuggestions.value;
+  if (!list.length) return;
+  const idx = list.findIndex(item => item.id === activeSuggestionId.value);
+  const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+  const chosen = list[nextIdx]!;
+  activeSuggestionId.value = chosen.id;
+  syncDiffDecorations();
+  void nextTick(() => {
+    const el = tiptapScrollRef.value?.querySelector<HTMLElement>(`[data-suggestion-id="${chosen.id}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
+async function copyReplacement(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success("已复制建议文本");
+  } catch {
+    toast.error("复制失败");
+  }
+}
+
+function onTriggerRewrite(instruction: string) {
+  const text = selectionBar.selectedText;
+  const contextBefore = selectionBar.contextBefore;
+  const contextAfter = selectionBar.contextAfter;
+  clearSelectionBar();
+  if (!text) return;
+  emit("requestRewrite", { selectedText: text, instruction, contextBefore, contextAfter });
+}
+
+function onTriggerRoundtable() {
+  const text = selectionBar.selectedText;
+  clearSelectionBar();
+  if (!text) return;
+  emit("requestRoundtableCritique", { selectedText: text });
+}
+
+function onTriggerQuote() {
+  const text = selectionBar.selectedText;
+  clearSelectionBar();
+  if (!text) return;
+  emit("quoteSelection", { text });
+}
+
+function insertMarkdownAtEnd(markdown: string) {
+  const cur = editor.value;
+  const trimmed = markdown.trim();
+  if (!trimmed) return;
+  if (props.sourceMode || !cur) {
+    const base = props.modelValue.trimEnd();
+    const next = base ? `${base}\n\n${trimmed}\n` : `${trimmed}\n`;
+    lastEmittedMd = next;
+    emit("update:modelValue", next);
+    return;
+  }
+  if (cur.isEmpty) {
+    cur.commands.setContent(trimmed, { contentType: "markdown" });
+    cur.commands.focus("end");
+    return;
+  }
+  const endPos = cur.state.doc.content.size;
+  cur.chain()
+    .focus("end")
+    .insertContentAt(endPos, `\n\n${trimmed}\n`, { contentType: "markdown" })
+    .scrollIntoView()
+    .run();
+}
+
+function insertCitationAtCursor(citeKey: string, locator?: string) {
+  const md = formatPandocCitation(citeKey, locator);
+  const cur = editor.value;
+  if (props.sourceMode || !cur) {
+    insertMarkdownAtEnd(md);
+    return;
+  }
+  cur.chain()
+    .focus()
+    .insertContent([
+      { type: "scienceCitation", attrs: { citeKey, locator: locator ?? "" } },
+      { type: "text", text: " " },
+    ])
+    .run();
+}
+
+defineExpose({
+  insertMarkdownAtEnd,
+  insertCitationAtCursor,
+  refreshOutline,
+});
+</script>
+
+<style scoped lang="scss">
+.manuscriptEditorRoot {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+
+  .editorToolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace6);
+    flex-shrink: 0;
+    padding: var(--uiSpace6) var(--uiSpace12);
+    border-top: 1px solid var(--uiBorderSubtle);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiBgSurface);
+
+    .toolbarGroup {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+
+      &::-webkit-scrollbar {
+        display: none;
+      }
+    }
+
+    .toolbarRight {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      flex-shrink: 0;
+    }
+
+    .toolSep {
+      flex-shrink: 0;
+      width: 1px;
+      height: 14px;
+      margin: 0 var(--uiSpace4);
+      background: var(--uiBorderSubtle);
+    }
+
+    .toolBtn,
+    .toolChipBtn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      height: 26px;
+      padding: 0 7px;
+      border: 0;
+      border-radius: var(--uiRadiusSm);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+      }
+
+      &:active {
+        transform: scale(0.94);
+      }
+
+      &.active {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+      }
+    }
+
+    .toolChipBtn {
+      padding: 0 var(--uiSpace8);
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+    }
+  }
+
+  .suggestionsBanner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--uiSpace6);
+    flex-shrink: 0;
+    padding: var(--uiSpace6) var(--uiSpace12);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiSuccessTint);
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontCaption);
+
+    .bannerMain {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace6);
+
+      .bannerBadge {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--uiSpace4);
+        color: var(--uiSuccessText);
+        font-weight: 600;
+      }
+
+      .driftWarn {
+        color: var(--uiWarningText);
+      }
+    }
+
+    .bannerActions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--uiSpace4);
+
+      .bannerBtn {
+        height: 24px;
+        padding: 0 var(--uiSpace8);
+        border: 0;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBgElevated);
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+        &:hover {
+          background: var(--uiFillDefault);
+        }
+
+        &:active {
+          transform: scale(0.96);
+        }
+
+        &.accept {
+          background: var(--uiSuccessIcon);
+          color: #fff;
+        }
+
+        &.reject {
+          background: var(--uiDangerTint);
+          color: var(--uiDangerText);
+        }
+      }
+    }
+  }
+
+  .driftedPanel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace6);
+    max-height: 180px;
+    overflow-y: auto;
+    padding: var(--uiSpace8) var(--uiSpace12);
+    border-bottom: 1px solid var(--uiBorderSubtle);
+    background: var(--uiWarningTint);
+
+    .driftedCard {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+      padding: var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiBgElevated);
+      font-size: var(--uiFontCaption);
+
+      .driftedHead {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace6);
+
+        .driftTag {
+          color: var(--uiWarningText);
+          font-weight: 600;
+        }
+
+        .driftRationale {
+          flex: 1;
+          min-width: 0;
+          color: var(--uiTextSecondary);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .driftBtns {
+          display: flex;
+          gap: var(--uiSpace4);
+
+          .miniBtn {
+            height: 22px;
+            padding: 0 var(--uiSpace8);
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiFillDefault);
+            color: var(--uiTextPrimary);
+            font-size: var(--uiFontCaption);
+            cursor: pointer;
+
+            &.danger {
+              background: var(--uiDangerTint);
+              color: var(--uiDangerText);
+            }
+          }
+        }
+      }
+
+      .driftedCompare {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: var(--uiSpace6);
+
+        .diffCol {
+          padding: var(--uiSpace6);
+          border-radius: var(--uiRadiusSm);
+          line-height: 1.45;
+          word-break: break-word;
+
+          &.old {
+            background: var(--uiDangerTint);
+          }
+
+          &.new {
+            background: var(--uiSuccessTint);
+          }
+        }
+      }
+    }
+  }
+
+  .editorWorkspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+
+    .outlineRail {
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      width: 204px;
+      border-right: 1px solid var(--uiBorderSubtle);
+      background: var(--uiBgSurface);
+      overflow: hidden;
+
+      .outlineHead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: var(--uiSpace8) var(--uiSpace10);
+        border-bottom: 1px solid var(--uiBorderSubtle);
+
+        .outlineTitle {
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          font-weight: 600;
+        }
+
+        .outlineCount {
+          color: var(--uiTextTertiary);
+          font-size: var(--uiFontCaption);
+        }
+      }
+
+      .outlineList {
+        flex: 1;
+        margin: 0;
+        padding: var(--uiSpace6) 0;
+        list-style: none;
+        overflow-y: auto;
+
+        .outlineItem {
+          display: flex;
+          align-items: baseline;
+          gap: var(--uiSpace6);
+          width: 100%;
+          padding: var(--uiSpace4) var(--uiSpace10);
+          border: 0;
+          background: transparent;
+          color: var(--uiTextSecondary);
+          font-size: var(--uiFontCaption);
+          text-align: left;
+          cursor: pointer;
+
+          &:hover {
+            background: var(--uiFillSubtle);
+            color: var(--uiTextPrimary);
+          }
+
+          .headingLevel {
+            flex-shrink: 0;
+            color: var(--uiTextTertiary);
+            font-family: var(--uiFontMono);
+            font-size: 10px;
+          }
+
+          .headingText {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+      }
+
+      .outlineEmpty {
+        margin: 0;
+        padding: var(--uiSpace12);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        line-height: 1.5;
+      }
+    }
+
+    .editorMainPane {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+
+      .markdownSourceArea {
+        flex: 1;
+        width: 100%;
+        height: 100%;
+        padding: var(--uiSpace16);
+        border: 0;
+        outline: none;
+        resize: none;
+        background: transparent;
+        color: var(--uiTextPrimary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontMonoSize);
+        line-height: var(--uiLineMono);
+        caret-color: var(--uiBrand);
+      }
+
+      .tiptapScroll {
+        flex: 1;
+        min-width: 0;
+        overflow-y: auto;
+        padding: var(--uiSpace16);
+
+        .writingMeasure {
+          width: 100%;
+          margin: 0 auto;
+        }
+      }
+    }
+  }
+
+  &.maximized {
+    .editorWorkspace .editorMainPane .tiptapScroll {
+      padding: var(--uiSpace24) var(--uiSpace32);
+
+      .writingMeasure {
+        max-width: 760px;
+      }
+    }
+
+    .editorWorkspace .outlineRail {
+      width: 236px;
+    }
+  }
+
+  .scienceProseContent {
+    color: var(--uiTextPrimary);
+    font-size: var(--uiFontProse);
+    line-height: var(--uiLineProse);
+
+    :deep(.ProseMirror) {
+      min-height: 360px;
+      outline: none;
+
+      > :first-child {
+        margin-top: 0;
+      }
+
+      h1,
+      h2 {
+        font-family: var(--uiFontSerif);
+        font-weight: 600;
+        letter-spacing: -0.012em;
+        margin: var(--uiSpace16) 0 var(--uiSpace8);
+      }
+
+      h1 { font-size: var(--uiFontHeading); line-height: var(--uiLineHeading); }
+      h2 { font-size: var(--uiFontTitle); line-height: var(--uiLineTitle); }
+
+      h3,
+      h4 {
+        font-size: var(--uiFontTitleSm);
+        line-height: var(--uiLineTitleSm);
+        font-weight: 600;
+        margin: var(--uiSpace12) 0 var(--uiSpace6);
+      }
+
+      p {
+        margin: 0 0 var(--uiSpace10);
+      }
+
+      blockquote {
+        margin: var(--uiSpace10) 0;
+        padding: var(--uiSpace6) var(--uiSpace12);
+        border-left: 3px solid var(--uiBrand);
+        background: var(--uiFillSubtle);
+        border-radius: 0 var(--uiRadiusSm) var(--uiRadiusSm) 0;
+        font-family: var(--uiFontSerif);
+        color: var(--uiTextSecondary);
+      }
+
+      ul,
+      ol {
+        margin: 0 0 var(--uiSpace10);
+        padding-left: var(--uiSpace20);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: var(--uiSpace12) 0;
+        font-size: var(--uiFontBodySm);
+      }
+
+      th,
+      td {
+        padding: var(--uiSpace6) var(--uiSpace8);
+        border: 1px solid var(--uiBorderSubtle);
+        text-align: left;
+      }
+
+      th {
+        background: var(--uiFillSubtle);
+        font-weight: 600;
+      }
+
+      code {
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: var(--uiFillSubtle);
+        font-family: var(--uiFontMono);
+        font-size: 0.9em;
+      }
+
+      pre {
+        padding: var(--uiSpace12);
+        border-radius: var(--uiRadiusMd);
+        background: var(--uiFillSubtle);
+        overflow-x: auto;
+      }
+
+      mark {
+        padding: 0 2px;
+        border-radius: 3px;
+        background: var(--uiWarningTint);
+      }
+
+      .scienceCitationChip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0 var(--uiSpace6);
+        margin: 0 2px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+        font-size: 0.88em;
+        font-weight: 500;
+        line-height: 1.5;
+        cursor: pointer;
+        user-select: none;
+        vertical-align: baseline;
+
+        &:hover {
+          background: var(--uiBrandTintStrong);
+        }
+      }
+
+      .scienceInlineMath {
+        display: inline-flex;
+        align-items: center;
+        padding: 0 3px;
+        border-radius: 4px;
+        cursor: pointer;
+
+        &:hover {
+          background: var(--uiFillSubtle);
+        }
+      }
+
+      .scienceBlockMath {
+        margin: var(--uiSpace12) 0;
+        padding: var(--uiSpace10) var(--uiSpace12);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiFillSubtle);
+        text-align: center;
+        cursor: pointer;
+
+        &:hover {
+          background: var(--uiFillDefault);
+        }
+      }
+
+      .mathEmpty {
+        color: var(--uiTextTertiary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontCaption);
+      }
+
+      .mathEditBox {
+        display: inline-flex;
+        width: 100%;
+
+        .mathSourceInput {
+          width: 100%;
+          min-width: 160px;
+          padding: 3px 6px;
+          border: 1px solid var(--uiBrand);
+          border-radius: var(--uiRadiusSm);
+          background: var(--uiBgElevated);
+          color: var(--uiTextPrimary);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontCaption);
+          outline: none;
+        }
+      }
+
+      .scienceDiffDel {
+        background: var(--uiDangerTint);
+        color: var(--uiDangerText);
+        text-decoration: line-through;
+        border-radius: 3px;
+
+        &.active {
+          outline: 2px solid var(--uiDangerIcon);
+        }
+      }
+
+      .scienceDiffWidget {
+        display: inline-flex;
+        flex-direction: column;
+        gap: 4px;
+        max-width: 100%;
+        margin: 4px 0 4px 6px;
+        padding: var(--uiSpace6) var(--uiSpace8);
+        border: 1px solid var(--uiSuccessIcon);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiSuccessTint);
+        vertical-align: middle;
+
+        &.active {
+          box-shadow: 0 0 0 2px var(--uiBrandTintStrong);
+        }
+
+        .diffInsText {
+          color: var(--uiSuccessText);
+          font-size: var(--uiFontBodySm);
+          line-height: 1.5;
+          white-space: pre-wrap;
+        }
+
+        .diffMetaRow {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: var(--uiSpace6);
+          font-size: var(--uiFontCaption);
+
+          .diffSourceBadge {
+            padding: 1px 6px;
+            border-radius: var(--uiRadiusFull);
+            background: var(--uiBgElevated);
+            color: var(--uiBrandText);
+            font-weight: 600;
+          }
+
+          .diffRationale {
+            flex: 1;
+            min-width: 120px;
+            color: var(--uiTextSecondary);
+          }
+
+          .diffActionBtn {
+            height: 22px;
+            padding: 0 var(--uiSpace8);
+            border: 0;
+            border-radius: var(--uiRadiusFull);
+            font-size: var(--uiFontCaption);
+            font-weight: 500;
+            cursor: pointer;
+
+            &.accept {
+              background: var(--uiSuccessIcon);
+              color: #fff;
+            }
+
+            &.reject {
+              background: var(--uiBgElevated);
+              color: var(--uiDangerText);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  .tabularNums { font-variant-numeric: tabular-nums; }
+}
+</style>

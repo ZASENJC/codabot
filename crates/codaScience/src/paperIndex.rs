@@ -331,7 +331,13 @@ fn collectSourceFiles(workspace: &Path) -> ScienceResult<Vec<WorkspaceSourceFile
                 && path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                    .is_some_and(|e| {
+                        if folder == "manuscript" {
+                            crate::workspace::isDirectlyEditableManuscriptExtension(e)
+                        } else {
+                            e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+                        }
+                    })
             {
                 names.push(name.to_owned());
             }
@@ -339,7 +345,29 @@ fn collectSourceFiles(workspace: &Path) -> ScienceResult<Vec<WorkspaceSourceFile
         names.sort();
         for name in names {
             let relPath = format!("{folder}/{name}");
-            let text = readWorkspaceText(&root, &relPath, maxWorkspaceReadBytes)?;
+            let ext = Path::new(&name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
+            let text = if folder == "knowledge"
+                || crate::workspace::isDirectTextManuscriptExtension(ext)
+            {
+                readWorkspaceText(&root, &relPath, maxWorkspaceReadBytes)?
+            } else {
+                let Ok(rawBytes) =
+                    crate::workspace::readWorkspaceBytes(&root, &relPath, 8 * 1024 * 1024)
+                else {
+                    continue;
+                };
+                match crate::manuscriptFormat::extractNativeEditableBytesToMarkdown(&rawBytes, ext) {
+                    Ok(Some(parsed)) => parsed,
+                    Ok(None) => match crate::manuscriptFormat::extractOle2DocFallback(&rawBytes) {
+                        Ok(parsed) => parsed,
+                        Err(_) => continue,
+                    },
+                    Err(_) => continue,
+                }
+            };
             let hash = sha256Hex(text.as_bytes());
             files.push(WorkspaceSourceFile {
                 relPath,

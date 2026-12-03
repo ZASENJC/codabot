@@ -142,6 +142,7 @@ fn excludedFromTeam(name: &str) -> bool {
             | "listScienceProjects"
             | "createScienceProject"
             | "scienceKnowledge"
+            | "scienceManuscript"
             | "runScienceFigure"
             | "scienceOcrWorkflow"
             | "openInScience"

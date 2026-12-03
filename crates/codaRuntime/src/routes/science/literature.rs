@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use coda_core::storage::WriteMode;
 use coda_science::{
     feed::{FeedTarget, LiteratureFeedRequest, runLiteratureFeed},
+    manuscript::readPaperPageExcerpt,
     ocr::{
         ImportPaperOptions, OcrMode, OcrProgressUpdate, PaperImportServices, PaperImportSource,
         importPaperIntoWorkspace,
@@ -1059,4 +1060,37 @@ pub(super) async fn refreshRadar(
         "items": items,
         "newCount": newCount,
     }))
+}
+
+pub(super) async fn excerpt(
+    control: &Control,
+    caller: &Caller,
+    input: &Map<String, Value>,
+) -> Result<Value, Fail> {
+    let rawDir = requireDirectoryField(input, "directory")?;
+    let keyOrSlug = input
+        .get("citeKey")
+        .or_else(|| input.get("slug"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalidField("citeKey"))?
+        .to_owned();
+    let parsePageField = |key: &str| -> Option<u32> {
+        input.get(key).and_then(|v| {
+            v.as_u64()
+                .map(|n| n as u32)
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u32>().ok()))
+        })
+    };
+    let page = parsePageField("page");
+    let pageEnd = parsePageField("pageEnd");
+    let dir = resolveAuthorizedDir(control, caller, rawDir)?;
+
+    tokio::task::spawn_blocking(move || -> Result<Value, Fail> {
+        let excerpt = readPaperPageExcerpt(&dir, &keyOrSlug, page, pageEnd).map_err(mapScienceError)?;
+        Ok(serde_json::to_value(excerpt).map_err(|_| unavailable())?)
+    })
+    .await
+    .map_err(|_| unavailable())?
 }

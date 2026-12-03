@@ -1,0 +1,290 @@
+/* Coda for Science 共享动效原语（严格遵守 docs/designSystem.md §9 & §12）：
+   - 弹簧曲线仅作用于 transform，opacity 始终使用 --uiEaseOutExpo / --uiEaseExit；
+   - 菜单与浮层退出只做淡出（Fast），卡片禁止阴影/尺寸/滤镜动画；
+   - prefers-reduced-motion 统一归零。 */
+
+.sciPopover-enter-active {
+  transform-origin: bottom left;
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+  &[data-placement="bottom"] {
+    transform-origin: top left;
+  }
+}
+
+.sciPopover-leave-active {
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciPopover-enter-from {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+
+  &[data-placement="bottom"] {
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+
+.sciPopover-leave-to {
+  opacity: 0;
+}
+
+.sciToolbar-enter-active {
+  transform-origin: bottom center;
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+  &[data-placement="bottom"] {
+    transform-origin: top center;
+  }
+}
+
+.sciToolbar-leave-active {
+  transform-origin: bottom center;
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+
+  &[data-placement="bottom"] {
+    transform-origin: top center;
+  }
+}
+
+.sciToolbar-enter-from,
+.sciToolbar-leave-to {
+  opacity: 0;
+  transform: translateY(5px) scale(0.95);
+
+  &[data-placement="bottom"] {
+    transform: translateY(-5px) scale(0.95);
+  }
+}
+
+.sciPanel-enter-active {
+  transform-origin: bottom center;
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.sciPanel-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciPanel-enter-from,
+.sciPanel-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+
+.sciPanelDown-enter-active {
+  transform-origin: top center;
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.sciPanelDown-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciPanelDown-enter-from,
+.sciPanelDown-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.985);
+}
+
+.sciSlideX-enter-active {
+  transition:
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.sciSlideX-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciSlideX-enter-from {
+  opacity: 0;
+  transform: translateX(-16px);
+}
+
+.sciSlideX-leave-to {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+.sciDrawerLeft-enter-active,
+.sciDrawerRight-enter-active {
+  transition:
+    opacity var(--uiDurationSlow) var(--uiEaseOutExpo),
+    visibility var(--uiDurationSpringGentle) linear;
+
+  .drawerSheet {
+    transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+  }
+}
+
+.sciDrawerLeft-leave-active,
+.sciDrawerRight-leave-active {
+  transition: opacity var(--uiDurationBase) var(--uiEaseExit);
+
+  .drawerSheet {
+    transition: transform var(--uiDurationBase) var(--uiEaseExit);
+  }
+}
+
+.sciDrawerLeft-enter-from,
+.sciDrawerLeft-leave-to {
+  opacity: 0;
+
+  .drawerSheet {
+    transform: translateX(-100%);
+  }
+}
+
+.sciDrawerRight-enter-from,
+.sciDrawerRight-leave-to {
+  opacity: 0;
+
+  .drawerSheet {
+    transform: translateX(100%);
+  }
+}
+
+.sciPage-enter-active {
+  transition:
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
+    opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+}
+
+.sciPage-leave-active {
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciPage-enter-from {
+  opacity: 0;
+  transform: translateY(8px) scale(0.992);
+}
+
+.sciPage-leave-to {
+  opacity: 0;
+}
+
+.sciListItem-move,
+.sciListItem-enter-active {
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.sciListItem-leave-active {
+  transition:
+    transform var(--uiDurationFast) var(--uiEaseExit),
+    opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciListItem-enter-from,
+.sciListItem-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+}
+
+.sciMsg-enter-active {
+  transition:
+    transform var(--uiDurationSpringGentle) var(--uiSpringGentle),
+    opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+}
+
+.sciMsg-leave-active {
+  transition: opacity var(--uiDurationFast) var(--uiEaseExit);
+}
+
+.sciMsg-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.sciMsg-leave-to {
+  opacity: 0;
+}
+
+.sciCheckPop-enter-active {
+  transition:
+    transform var(--uiDurationSpringSnappy) var(--uiSpringSnappy),
+    opacity var(--uiDurationInstant) var(--uiEaseOutExpo);
+}
+
+.sciCheckPop-leave-active {
+  transition: opacity var(--uiDurationInstant) var(--uiEaseExit);
+}
+
+.sciCheckPop-enter-from,
+.sciCheckPop-leave-to {
+  opacity: 0;
+  transform: scale(0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sciPopover-enter-active,
+  .sciPopover-leave-active,
+  .sciToolbar-enter-active,
+  .sciToolbar-leave-active,
+  .sciPanel-enter-active,
+  .sciPanel-leave-active,
+  .sciPanelDown-enter-active,
+  .sciPanelDown-leave-active,
+  .sciSlideX-enter-active,
+  .sciSlideX-leave-active,
+  .sciDrawerLeft-enter-active,
+  .sciDrawerLeft-leave-active,
+  .sciDrawerRight-enter-active,
+  .sciDrawerRight-leave-active,
+  .sciDrawerLeft-enter-active .drawerSheet,
+  .sciDrawerLeft-leave-active .drawerSheet,
+  .sciDrawerRight-enter-active .drawerSheet,
+  .sciDrawerRight-leave-active .drawerSheet,
+  .sciPage-enter-active,
+  .sciPage-leave-active,
+  .sciListItem-move,
+  .sciListItem-enter-active,
+  .sciListItem-leave-active,
+  .sciMsg-enter-active,
+  .sciMsg-leave-active,
+  .sciCheckPop-enter-active,
+  .sciCheckPop-leave-active {
+    transition: none;
+  }
+
+  .sciPopover-enter-from,
+  .sciPopover-leave-to,
+  .sciToolbar-enter-from,
+  .sciToolbar-leave-to,
+  .sciPanel-enter-from,
+  .sciPanel-leave-to,
+  .sciPanelDown-enter-from,
+  .sciPanelDown-leave-to,
+  .sciSlideX-enter-from,
+  .sciSlideX-leave-to,
+  .sciDrawerLeft-enter-from .drawerSheet,
+  .sciDrawerLeft-leave-to .drawerSheet,
+  .sciDrawerRight-enter-from .drawerSheet,
+  .sciDrawerRight-leave-to .drawerSheet,
+  .sciPage-enter-from,
+  .sciListItem-enter-from,
+  .sciListItem-leave-to,
+  .sciMsg-enter-from,
+  .sciCheckPop-enter-from,
+  .sciCheckPop-leave-to {
+    transform: none;
+  }
+}

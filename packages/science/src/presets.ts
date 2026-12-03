@@ -187,6 +187,146 @@ export function pickDistinctModelsForPreset(
   };
 }
 
+export type CustomRoundtableSeat = {
+  roleName: string;
+  modelId: string;
+  thinkingLevel: ThinkingLevel;
+};
+
+export type CustomRoundtablePreset = {
+  id: string;
+  label: string;
+  enablePeerReview: boolean;
+  seats: CustomRoundtableSeat[];
+  moderator: { modelId: string; thinkingLevel: ThinkingLevel };
+  updatedAt: number;
+};
+
+export const maxCustomRoundtablePresets = 20;
+const customRoundtablePresetsStorageKey = "codaScience.customRoundtablePresets.v1";
+
+function isValidCustomSeat(raw: unknown): raw is CustomRoundtableSeat {
+  if (!raw || typeof raw !== "object") return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    typeof obj.roleName === "string" &&
+    typeof obj.modelId === "string" &&
+    typeof obj.thinkingLevel === "string" &&
+    thinkingLevels.includes(obj.thinkingLevel as ThinkingLevel)
+  );
+}
+
+export function loadCustomRoundtablePresets(): CustomRoundtablePreset[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(customRoundtablePresetsStorageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: CustomRoundtablePreset[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const modRaw = obj.moderator;
+      if (
+        !id ||
+        !label ||
+        !Array.isArray(obj.seats) ||
+        obj.seats.length < 2 ||
+        obj.seats.length > 4 ||
+        !obj.seats.every(isValidCustomSeat) ||
+        !modRaw ||
+        typeof modRaw !== "object"
+      ) {
+        continue;
+      }
+      const modObj = modRaw as Record<string, unknown>;
+      if (
+        typeof modObj.modelId !== "string" ||
+        typeof modObj.thinkingLevel !== "string" ||
+        !thinkingLevels.includes(modObj.thinkingLevel as ThinkingLevel)
+      ) {
+        continue;
+      }
+      out.push({
+        id,
+        label,
+        enablePeerReview: typeof obj.enablePeerReview === "boolean" ? obj.enablePeerReview : true,
+        seats: obj.seats.map(s => ({
+          roleName: s.roleName.trim() || "席位",
+          modelId: s.modelId,
+          thinkingLevel: s.thinkingLevel,
+        })),
+        moderator: {
+          modelId: modObj.modelId,
+          thinkingLevel: modObj.thinkingLevel as ThinkingLevel,
+        },
+        updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : Date.now(),
+      });
+      if (out.length >= maxCustomRoundtablePresets) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomRoundtablePresets(presets: readonly CustomRoundtablePreset[]): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(
+      customRoundtablePresetsStorageKey,
+      JSON.stringify(presets.slice(0, maxCustomRoundtablePresets)),
+    );
+  } catch {
+    // 忽略受限环境或配额异常
+  }
+}
+
+export function resolveCustomRoundtablePreset(
+  preset: CustomRoundtablePreset,
+  models: readonly ScienceModelOption[],
+  defaultModelId?: string,
+  defaultThinking?: string,
+) {
+  let hasFallbackModels = false;
+  const used = new Set<string>();
+  const pickFallback = () =>
+    models.find(m => !used.has(m.id)) ??
+    (defaultModelId ? models.find(m => m.id === defaultModelId) : undefined) ??
+    models[0];
+
+  const seats = preset.seats.map((saved, idx) => {
+    const exact = models.find(m => m.id === saved.modelId);
+    const chosen = exact ?? pickFallback();
+    if (!exact && models.length) hasFallbackModels = true;
+    if (chosen) used.add(chosen.id);
+    return {
+      seatId: `seat-${idx + 1}`,
+      roleName: saved.roleName.trim() || `席位${idx + 1}`,
+      modelId: chosen?.id ?? defaultModelId ?? "",
+      thinkingLevel: resolveActiveThinkingLevel(chosen, saved.thinkingLevel, defaultThinking),
+    };
+  });
+
+  const exactMod = models.find(m => m.id === preset.moderator.modelId);
+  const modChosen = exactMod ?? models.find(m => m.id === defaultModelId) ?? models[0];
+  if (!exactMod && models.length) hasFallbackModels = true;
+
+  return {
+    seats,
+    moderator: {
+      modelId: modChosen?.id ?? seats[0]?.modelId ?? defaultModelId ?? "",
+      thinkingLevel: resolveActiveThinkingLevel(modChosen, preset.moderator.thinkingLevel, defaultThinking),
+    },
+    enablePeerReview: preset.enablePeerReview,
+    hasDuplicateModels: new Set(seats.map(s => s.modelId).filter(Boolean)).size < seats.filter(s => s.modelId).length,
+    hasFallbackModels,
+  };
+}
+
 export type DiffLine = {
   type: "context" | "add" | "remove";
   oldLine?: number;

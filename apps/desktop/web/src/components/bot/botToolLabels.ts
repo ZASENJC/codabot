@@ -12,6 +12,7 @@ const toolActions: Record<string, [verb: string, object: string]> = {
   [scienceTools.listScienceProjects]: ["查看", "论文工作区"],
   [scienceTools.createScienceProject]: ["新建", "论文工作区"],
   [scienceTools.scienceKnowledge]: ["操作", "文献知识库"],
+  [scienceTools.scienceManuscript]: ["处理", "论文文稿"],
   [scienceTools.runScienceFigure]: ["运行", "科研绘图脚本"],
   [scienceTools.scienceOcrWorkflow]: ["运行", "OCR 与审校工作流"],
   [scienceTools.openInScience]: ["打开", "Science"],
@@ -105,6 +106,12 @@ const scienceActionLabels: Record<string, Record<string, [string, string]>> = {
     read: ["精读", "文献笔记"],
     saveCard: ["保存", "研究知识卡"],
     importPaper: ["导入", "学术文献"],
+  },
+  [scienceTools.scienceManuscript]: {
+    read: ["读取", "论文文稿"],
+    listSuggestions: ["查看", "文稿修改建议"],
+    proposeEdit: ["提交", "文稿修改建议"],
+    create: ["新建", "论文文稿"],
   },
   [scienceTools.zoteroLibrary]: {
     status: ["检测", "Zotero 文献库"],

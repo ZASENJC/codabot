@@ -12,8 +12,8 @@ Coda for Science 前端独立模块包，供桌面端在内置打包、按需下
 - **仅依赖宿主注入**：不直接导入 `apps/*`、`packages/workbench/*` 或 `packages/harness/*`，共享设置、可用模型列表、目录/PDF 选择、工程租约与基础组件统一通过 [`installScience`](src/host.ts) 注入的 `ScienceHost` 契约取用。
 - **页面结构**：
   - `src/entry/`：强制论文工作区入口页（最近工作区卡片、新建/打开、Zotero 只读状态与分类浏览器、公开信源订阅收件箱）。
-  - `src/workspace/`：三栏克制学术工作台（桌面端支持中栏对话与右栏功能区一键互换位置并持久化布局偏好，收起按钮旁提供切换入口），包含左栏文献与知识脉络（`literature/`、`knowledge/`、`figures/ & manuscript/`、三合一导入文献、课题文献雷达、固定参考持久化）、中栏强对话与 2–4 席位异构多模型圆桌（并发盲答、匿名互评表决、主持结构化收束、流中 `@席位名` 定向插话与收束后追问、沉淀知识卡）、右栏上下文检视抽屉（页锚点对照阅读与分页 OCR、带溯源的 Markdown 预览/编辑、科研图表版本时间轴/SHA-256 数据校验/环境指纹与只读脚本 diff，以及可自由编排的「OCR 审校」工作流视图：系统级快速 OCR、可选多模态中文标红标黄内联高亮与未配置提醒、三大模型三审三校投票矩阵与一致定稿导出），以及跨栏划词引用工具条（`workspace/selectionQuoteMenu.vue`：可划词区域以 `data-quote-*` 属性声明出处，引用提问 / 解释 / 翻译 / 存为知识卡，规则见 `docs/scienceDesign.md` §3.1）。
-  - `src/quote.ts`：划词引用的出处描述、提问拼装（问题在前、引用块在后）与用户气泡引用块拆分。
+  - `src/workspace/`：三栏克制学术工作台（桌面端支持中栏对话与右栏功能区一键互换位置并持久化布局偏好，支持右栏一键放大专注写作并从右侧滑出保活的 Coda 对话/圆桌抽屉），包含左栏文献与知识脉络（`literature/`、`knowledge/`、`figures/ & manuscript/`、三合一导入文献、课题文献雷达、保留原生格式或转 `.md` 的多格式文稿导入与快捷创建多种可编辑格式、固定参考持久化）、中栏强对话与 2–4 席位异构多模型圆桌（底部可折叠对齐式圆桌席位配置表、内置与 `localStorage` 自定义保存/覆盖/删除圆桌预设、多引用叠加托盘与回复绑定溯源条、并发盲答、匿名互评表决、主持结构化收束与手动「转为文稿修改建议」、流中 `@席位名` 定向插话与收束后追问、沉淀知识卡）、右栏上下文检视抽屉（页锚点对照阅读与分页 OCR、基于 TipTap 3 的所见即所得富文本/Markdown 源码双模文稿与知识卡编辑器 `rightInspector/editor/`——含 H1–H4 大纲导航、KaTeX 行内/块级公式、`[@citeKey]` Pandoc 引文芯片与悬停回看原文页、AI 内联 diff 建议逐条接受/拒绝与待审建议栏一键写入/导出 Word 原生修订与批注、`.docx`/`.docm`/`.odt`/`.rtf`/`.html`/`.doc` 原生直编与壳层保留保存、旧版 `.doc` 与只读原件一键转为 `.md`/`.docx`、以及 `.docx`/`.doc`/`.rtf`/`.tex`/`.html`/`.md`/`.txt` 七种格式导出、科研图表版本时间轴/SHA-256 数据校验/环境指纹与只读脚本 diff，以及可自由编排的「OCR 审校」工作流视图），以及紧凑纯图标悬停文字标签划词菜单（`workspace/selectionQuoteMenu.vue` 与 `editor/editorSelectionMenu.vue`）。
+  - `src/quote.ts`：划词引用的出处描述、多引用去重/编号拼装、每条引用独立评论 1 对 1 绑定、用户气泡结构化绑定剥离与跨栏溯源徽标（评论随 `quotes[].comment` 持久化至工作区会话文件）。
   - `src/api.ts`：面向 Rust 宿主 `/api/science/*` 路由的类型定义、流式读取（SSE / NDJSON）与统一解包封装。
   - `src/presets.ts`：科研角色预设（机制审稿人 / 方法学家 / 实验设计师 / 反方质询者 / 写作润色）与思考强度枚举映射。
 - **构建产物**：`vite build` 输出 IIFE 包至 `../../build/science/science.{js,css}`，全局名 `codaScience`，外部依赖映射到 `codaScienceHost.*`。
