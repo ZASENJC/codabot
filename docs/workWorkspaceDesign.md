@@ -1,7 +1,7 @@
 # Coda for Work 协作空间（Workspace）立项与架构设计
 
 > 状态（2026-12-02，标签 `checkpoint/20261202/workWorkspace/01`）：W1a + W1b + W2 离线本地 SQLite、本地 `wrangler dev` Worker、双通道 MCP、便携归档（`.codaWorkspace.zip`）与宿主/前端全链路已完成本地实测（同步完成匿名附件扩展名与 MIME 安全白名单、自动随机持久化 `ipHashSalt` 与 `limitPerIp` 单条 SQL 原子防超额加固）；**连接真实公网 Cloudflare 账号的一键部署待实测验收**（决策 `W-D1`～`W-D11` 已拍板并对齐 R1/R2/R3a 原生内置工具与去 Bun 契约；W3 按需演进待后续立项）。
-> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、原生内置工具与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，内置工具原生化与客户端构建链去 Bun 路线服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，三租户 SSO 隔离红线服从 [`docs/cloudSso.md`](./cloudSso.md)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda for Work 协作空间（Workspace）** 立项范围、路由重构、离线/自定义 Cloudflare Worker 双部署形态、Coda Bot 对话式安全部署引导、统一数据模型、MCP 体系与 W1–W3 分期路线的唯一设计文档。
+> 权威边界：全仓通用红线服从 [`AGENTS.md`](../AGENTS.md)，客户端单 Rust 宿主、C1–C4 契约、原生内置工具与插件规范服从 [`docs/developerWhitepaper.md`](./developerWhitepaper.md)，内置工具原生化与客户端构建链去 Bun 路线服从 [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md)，产品系列公共规则服从 [`docs/productFamily.md`](./productFamily.md) 第 1–6 节，三租户在线身份隔离红线服从 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)，前端视觉与交互服从 [`docs/designSystem.md`](./designSystem.md)。本文档是 **Coda for Work 协作空间（Workspace）** 立项范围、路由重构、离线/自定义 Cloudflare Worker 双部署形态、Coda Bot 对话式安全部署引导、统一数据模型、MCP 体系与 W1–W3 分期路线的唯一设计文档。
 
 ---
 
@@ -54,7 +54,7 @@ W1 执行该破坏性更新时必须同步收口的受影响清单：
 ### 2.2 与既有产品、线上 Web（M7）及三租户 SSO 的边界
 
 - **与线上 Web（M7）完全隔离**：`apps/lite` 与 `build:web`（`--mode web`）继续不打包也不提供 `@coda/workbench` 与团队内部协作界面。外部用户访问公开只读文档或匿名调研表时，直接访问用户自部署的 `apps/workspace` Worker 域名，不经过 `apps/lite` 或 `apps/relay`。
-- **与三租户 Cloud SSO 红线零冲突**：`apps/sso` 仍严格执行 `coda` / `siteA` / `siteB` 三租户隔离，绝不合并账号、绝不跨租户共享会话或积分。由于 `apps/workspace` 是用户独立部署的协作服务且采用独立成员 Token 认证（`W-D8`），不同租户或未登录 Coda 账号的成员均可受邀加入同一自建协作空间，不触碰 SSO 信任边界。
+- **与三租户在线身份红线零冲突**：在线账号仍严格执行 `coda` / `siteA` / `siteB` 三租户隔离，绝不合并账号、绝不跨租户共享会话或资源。由于 `apps/workspace` 是用户独立部署的协作服务且采用独立成员 Token 认证（`W-D8`），不同租户或未登录 Coda 账号的成员均可受邀加入同一自建协作空间，不触碰在线身份信任边界。
 - **与本地画布工程租约解耦**：本地画布工程继续使用 `coda_core::lease::Leases`（含跨 App `.coda/lease.{lock,json}` 单端独占写锁）；协作空间独立使用文档/条目级乐观版本号 CAS 与短 TTL 软锁（§5.2），两者生命周期互不干扰，允许跨界面按链接互相引用。
 - **与 Coda Harness / Science 的协同**：协作空间专注文档、TODO、运维知识库与调研，不做代码 IDE 或科研文献圆桌；运维排障代码与脚本执行交由 Coda Harness（并可通过 MCP 自动将排障结论回写至运维知识库审稿箱）。
 

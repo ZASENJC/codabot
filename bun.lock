@@ -92,23 +92,6 @@
         "vue-tsc": "^3.3.11",
       },
     },
-    "apps/gateway": {
-      "name": "@coda/gateway",
-      "dependencies": {
-        "@coda/billing": "workspace:*",
-        "@coda/identity": "workspace:*",
-        "@coda/media": "workspace:*",
-        "@coda/music": "workspace:*",
-        "@coda/providers": "workspace:*",
-        "@coda/server-kit": "workspace:*",
-        "@coda/sso-data": "workspace:*",
-        "express": "^5.2.1",
-        "zod": "^4.6.6",
-      },
-      "devDependencies": {
-        "@types/express": "^5.0.6",
-      },
-    },
     "apps/lite/server": {
       "name": "@coda/lite-server",
       "dependencies": {
@@ -136,41 +119,6 @@
         "@coda/tokens": "workspace:*",
       },
     },
-    "apps/sso/server": {
-      "name": "@coda/cloud-sso",
-      "dependencies": {
-        "@coda/billing": "workspace:*",
-        "@coda/file": "workspace:*",
-        "@coda/i18n": "workspace:*",
-        "@coda/identity": "workspace:*",
-        "@coda/media": "workspace:*",
-        "@coda/music": "workspace:*",
-        "@coda/providers": "workspace:*",
-        "@coda/server-kit": "workspace:*",
-        "@coda/sso-data": "workspace:*",
-        "express": "^5.2.1",
-        "zod": "^4.6.6",
-      },
-      "devDependencies": {
-        "@types/express": "^5.0.6",
-      },
-    },
-    "apps/sso/web": {
-      "name": "@coda/cloud-sso-web",
-      "dependencies": {
-        "@coda/identity": "workspace:*",
-        "@coda/node-shared": "workspace:*",
-        "@coda/tokens": "workspace:*",
-        "vue": "^3.5.42",
-      },
-      "devDependencies": {
-        "@vitejs/plugin-vue": "^6.0.8",
-        "sass": "^1.104.0",
-        "typescript": "~6.0.3",
-        "vite": "^8.2.4",
-        "vue-tsc": "^3.3.11",
-      },
-    },
     "packages/agentKernel": {
       "name": "@coda/agent-kernel",
       "version": "0.0.0",
@@ -181,14 +129,6 @@
     "packages/asr": {
       "name": "@coda/asr",
       "version": "0.0.0",
-    },
-    "packages/billing": {
-      "name": "@coda/billing",
-      "version": "0.0.0",
-      "dependencies": {
-        "@coda/identity": "workspace:*",
-        "zod": "^4.6.6",
-      },
     },
     "packages/bot": {
       "name": "@coda/bot",
@@ -765,18 +705,6 @@
         "express": "^5.2.1",
       },
     },
-    "packages/ssoData": {
-      "name": "@coda/sso-data",
-      "version": "0.0.0",
-      "dependencies": {
-        "@coda/billing": "workspace:*",
-        "@coda/identity": "workspace:*",
-        "@coda/music": "workspace:*",
-        "@coda/providers": "workspace:*",
-        "@coda/server-kit": "workspace:*",
-        "zod": "^4.6.6",
-      },
-    },
     "packages/teamScaffold": {
       "name": "@coda/teams-scaffold",
       "version": "0.0.0",
@@ -966,13 +894,7 @@
 
     "@coda/asr": ["@coda/asr@workspace:packages/asr"],
 
-    "@coda/billing": ["@coda/billing@workspace:packages/billing"],
-
     "@coda/bot": ["@coda/bot@workspace:packages/bot"],
-
-    "@coda/cloud-sso": ["@coda/cloud-sso@workspace:apps/sso/server"],
-
-    "@coda/cloud-sso-web": ["@coda/cloud-sso-web@workspace:apps/sso/web"],
 
     "@coda/contracts": ["@coda/contracts@workspace:packages/contracts"],
 
@@ -993,8 +915,6 @@
     "@coda/ffmpeg": ["@coda/ffmpeg@workspace:packages/ffmpeg"],
 
     "@coda/file": ["@coda/file@workspace:packages/file"],
-
-    "@coda/gateway": ["@coda/gateway@workspace:apps/gateway"],
 
     "@coda/harness": ["@coda/harness@workspace:packages/harness"],
 
@@ -1047,8 +967,6 @@
     "@coda/server-kit": ["@coda/server-kit@workspace:packages/serverKit"],
 
     "@coda/site": ["@coda/site@workspace:apps/site"],
-
-    "@coda/sso-data": ["@coda/sso-data@workspace:packages/ssoData"],
 
     "@coda/team-storyboard": ["@coda/team-storyboard@workspace:packages/teams/storyboardTeam"],
 
@@ -2403,8 +2321,6 @@
     "zwitch": ["zwitch@2.0.4", "https://registry.npmmirror.com/zwitch/-/zwitch-2.0.4.tgz", {}, "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A=="],
 
     "@aws-sdk/credential-provider-sso/@aws-sdk/token-providers": ["@aws-sdk/token-providers@3.1129.0", "https://registry.npmmirror.com/@aws-sdk/token-providers/-/token-providers-3.1129.0.tgz", { "dependencies": { "@aws-sdk/core": "^3.978.0", "@aws-sdk/nested-clients": "^3.997.45", "@aws-sdk/types": "^3.974.5", "@smithy/core": "^3.33.3", "@smithy/types": "^4.17.2", "tslib": "^2.6.2" } }, "sha512-Sbl3rpzQdsG4ZK2zh0JWUYyZPKKorJlVOddA2T0DVbKJFrsW8J6wgnslxxUH04+WaBMr4A1HzJZvZX0xUvkniA=="],
-
-    "@coda/cloud-sso-web/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@coda/ext-canvas-node/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

@@ -27,7 +27,7 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 ### `GET /stats?days=7|30|90`（管理后台汇总）
 
-只给 SSO 管理后台「使用统计」页用：浏览器访问 SSO，SSO 服务端带 `Authorization: Bearer <STATS_SECRET>` 来取，见 `docs/cloudSso.md`。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；结果按 `days` 在本机房缓存 30 秒。
+只给管理后台「使用统计」页用：管理端服务端带 `Authorization: Bearer <STATS_SECRET>` 来取。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；结果按 `days` 在本机房缓存 30 秒。
 
 - 密钥：`bunx wrangler@4 secret put STATS_SECRET` 写入，至少 32 位，与 SSO 的 `CODA_TELEMETRY_STATS_SECRET` 相同；换密钥时两边一起换。未配置返回 503，密钥不对返回 401，`days` 不合法返回 400。
 - 口径：按北京时间切日，会话计入最后一次上报那天；“当前在线”是最近 2 分钟有上报的匿名 ID 数；匿名 ID 首个活跃日为新用户日，次日或第 7 天再出现计为留存（只统计已完整过去的日子）；画布与节点类型取每个匿名 ID 最近一次带画布的上报。

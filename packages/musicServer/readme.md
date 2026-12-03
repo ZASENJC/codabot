@@ -36,4 +36,3 @@ bun run --cwd packages/musicServer typecheck
 - [AGENTS.md · 模块边界](../../AGENTS.md#模块边界)
 - [AGENTS.md · 工程清单与工程位置](../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)
 - [双端模块边界（`docs/moduleBoundaries.md`）](../../docs/moduleBoundaries.md)
-- [Cloud SSO 规范（`docs/cloudSso.md`）](../../docs/cloudSso.md)

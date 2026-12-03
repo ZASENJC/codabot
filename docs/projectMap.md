@@ -24,20 +24,20 @@ flowchart TB
   workbench["Work 工作台签名包<br/>packages/workbench"]
   kernelRepo["codacli 内核<br/>NoHumanCode（git 依赖）"]
 
-  subgraph cloud["云端服务"]
-    sso["SSO<br/>auth.codabot.app<br/>apps/sso"]
-    gateway["模型网关<br/>gateway.codabot.app<br/>apps/gateway"]
+  subgraph cloud["本仓云端与边缘服务"]
     lite["线上 Web 后端<br/>web.codabot.app<br/>apps/lite（暂时下线）"]
     relay["接力中继 Worker<br/>relay.codabot.app<br/>apps/relay"]
     site["官网与下载 Worker<br/>codabot.app<br/>apps/site"]
     fb["feedback / telemetry Worker"]
   end
+  subgraph ext["外部在线服务"]
+    sso["在线身份认证（OIDC）<br/>auth.codabot.app"]
+    gateway["在线模型网关（/v1）<br/>gateway.codabot.app"]
+  end
   subgraph store["存储"]
-    pg[("PostgreSQL<br/>SSO 与网关共用")]
-    r2[("R2 / S3<br/>更新包 · Web 中继 · 音乐来源")]
+    r2[("R2 / S3<br/>更新包 · Web 产物中继")]
     d1[("D1 / Durable Object")]
   end
-  upstream["上游模型站点<br/>NewAPI 等"]
 
   desktop --> web
   android --> web
@@ -52,11 +52,6 @@ flowchart TB
   lite --> sso
   lite --> gateway
   relay --> sso
-  gateway --> pg
-  sso --> pg
-  gateway --> upstream
-  sso --> upstream
-  gateway --> r2
   lite --> r2
   site --> r2
   relay --> d1
@@ -68,10 +63,8 @@ flowchart TB
 | 目录 | 内容 |
 | --- | --- |
 | `apps/desktop/` | 客户端：`shell`（Tauri 外壳，Rust）、`web`（统一前端）、`mobile`（Android）、`updateServer`（本地更新静态服务） |
-| `apps/sso/` | `server`（三租户身份、OIDC、积分与充值）、`web`（账户中心前端） |
-| `apps/gateway/` | 独立进程的模型与计费网关 |
-| `apps/lite/` | 线上 Web 工作台后端（只有 `server/`） |
-| `apps/relay`、`apps/site`、`apps/feedback`、`apps/telemetry` | Cloudflare Worker |
+| `apps/lite/` | 线上 Web 工作台后端（`server/`） |
+| `apps/relay`、`apps/site`、`apps/workspace`、`apps/feedback`、`apps/telemetry` | Cloudflare Worker |
 | `crates/` | 客户端 Rust 核心：`codaBundler`、`codaContracts`、`codaCore`、`codaHarness`、`codaHost`、`codaKernel`、`codaMobile`、`codaPluginHost`、`codaRuntime`、`codaScience`、`codaWork` |
 | `packages/` | TS 包：插件生态、领域库、服务端共享库、工作台前端包 |
 | `docs/` | 规则、设计、进度与历史记录（入口 [`docs/readme.md`](./readme.md)） |
@@ -81,7 +74,7 @@ flowchart TB
 | `.github/workflows/` | 桌面构建与发布（第 9 节） |
 | `build/`、`target/`、`data/`、`.tauriDev/`、`work/` 等 | 产物与本机数据，均被 `.gitignore` 忽略 |
 
-工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/sso/*`、`apps/gateway`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`；Cargo workspace 覆盖 `apps/desktop/shell` 与 11 个 crate，排除独立构建的 `packages/musicAudio`。
+工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`；Cargo workspace 覆盖 `apps/desktop/shell` 与 11 个 crate，排除独立构建的 `packages/musicAudio`。
 
 ## 3. 客户端 Rust 宿主
 
@@ -359,47 +352,34 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | --- | --- | --- |
 | `@coda/file` | 文件原语、原子写入、按路径排队（唯一允许直接用 `fs` 的地方） | 几乎所有 TS 应用与包 |
 | `@coda/contracts` | 前后端契约：hostApi、kernelEvent、sessionFile、projectManifest、desktop、apiInventory、modelData 等 18 个子路径；生成 `codaContracts` | desktop/web、desktop/shell、packages/bot |
-| `@coda/server-kit` | 路由生成、响应、校验、限流、网络、i18n | 云端服务（SSO、网关、lite） |
-| `@coda/identity` | 注册、登录、会话、OIDC 客户端、伙伴签名、设备 | SSO、网关、lite、前端 |
-| `@coda/sso-data` | SSO 与网关共用的数据库、令牌核验、积分账本、站点与分组策略（9 个子路径） | SSO、网关 |
-| `@coda/billing` | 积分换算与价格快照 | 网关、SSO |
-| `@coda/providers` | 模型协议与媒体兼容层 `src/compat/`；视频渠道登记 `videoChannels/index.ts` 的 `registrations()`（flow2api、video-botcf01、video-03 三个渠道） | 各后端、media、musicServer |
+| `@coda/server-kit` | 路由生成、响应、校验、限流、网络、i18n | `apps/lite/server` 及独立云端服务 |
+| `@coda/identity` | 通用会话、Express Cookie 鉴权、浏览器客户端、OIDC 工具与设备校验 | `apps/lite/server`、前端 |
+| `@coda/providers` | 模型协议与媒体兼容层 `src/compat/`；视频渠道登记 `videoChannels/index.ts` 的 `registrations`（flow2api、video-botcf01、video-03 三个渠道） | 各后端、media、musicServer |
 | `@coda/media` | 媒体生成类型、校验、编排、轮询 | 前后端、节点 |
 | `@coda/music` / `@coda/music-server` / `@coda/music-audio` | 共用操作定义与音乐档案（`src/catalog.ts`）/ 服务端目录、伙伴、网易云与 B 站提取 / Rust 写的 WASM 音频核心（独立构建） | 前后端 / lite / nodeShared |
 | `@coda/ffmpeg`、`@coda/asr` | ffmpeg 命令工厂与浏览器桥；浏览器语音识别 | 节点、工具、后端 |
 | `@coda/i18n`、`@coda/model-icons` | 多语言（词条也内嵌进 Rust）；模型图标组件 | 前端为主 |
 
-## 8. 云端服务
+## 8. 云端与边缘服务
+
+本仓库内的云端与边缘应用如下（在线身份认证 `auth.codabot.app` 与模型网关 `gateway.codabot.app` 作为外部 HTTP / OIDC 服务接入）：
 
 | 应用 | 运行时与入口 | 规模 | 存储 | 部署 |
 | --- | --- | --- | --- | --- |
-| `apps/sso/server`（`@coda/cloud-sso`） | Bun + Express，`src/index.ts`，端口 3010 | 55 个路由文件（`/oidc/*` 8，`/api/sso/*` 47），45 个迁移 | PostgreSQL | 生产机蓝绿，`auth.codabot.app` |
-| `apps/sso/web` | Vue 3 + Vite | 34 个文件 | — | 由 SSO 托管于 `/`、`/sso/*` |
-| `apps/gateway`（`@coda/gateway`） | Bun + Express，端口 3020，每 60 秒对账 | 40 个路由文件 | PostgreSQL（最小权限角色 `codaGateway`）、私有 R2 桶（音乐来源） | 生产机，`gateway.codabot.app` |
 | `apps/lite/server`（`@coda/lite-server`） | Bun + Express，端口 3000 | 66 个路由文件 | SQLite `state.sqlite`、R2 中继 | `web.codabot.app`，自 2026-11-20 暂时下线 |
-| `apps/relay` | Cloudflare Worker `coda-relay` | 4 个源文件 | Durable Object `RelayAccount`（按 SSO 用户分实例） | `relay.codabot.app` |
+| `apps/relay` | Cloudflare Worker `coda-relay` | 4 个源文件 | Durable Object `RelayAccount`（按账号用户分实例） | `relay.codabot.app` |
 | `apps/site`（`@coda/site`） | Worker `coda-site` | 静态资源 + 语言分流、`/api/latest`、`/download/*` | R2 `coda-updates`（只读） | `codabot.app` |
 | `apps/feedback` / `apps/telemetry` | Worker | — | D1 | `feedback.codabot.app` / `telemetry.codabot.app` |
 | `apps/workspace` | 用户自建 Cloudflare Worker 模板 | 15 个源文件（零 `@coda/*` 依赖） | D1 + 可选 R2 | 用户自部署 `*.workers.dev` / 自定义域名（`docs/workspaceMcpGuide.md`） |
 
-SSO 能力分组：OIDC（`routes/oidc/*`、`utils/sso/oidc.ts`）；登录与 2FA（`routes/sso/auth/*`、`account/{totp,passkey}`）；积分与充值（`routes/sso/pay/*`，EZpay、支付宝、微信、Stripe）；管理后台（`routes/sso/admin/*`，`utils/sso/admin*.ts` 22 个）；站点与伙伴（`routes/sso/sites/*`、`routes/sso/music/*`）；模型能力登记（`adminModelRegistration.ts`、`adminCapabilityDrift.ts`）；接力地址（`routes/sso/account/relay.ts`）。
-
-网关：`src/core.ts` 把 `routes/v1beta/` 挂到 `/v1beta/models`（Gemini），其余加 `/v1`；`/v1/messages` 是 Anthropic 协议；协议声明在 `utils/gateway/protocols/registry.ts`；`utils/gateway/auth.ts` 验 ES256（`aud=codaGateway`）后实时查库；预扣与结算调 `@coda/sso-data` 的 `billing`；`musicSourceStorage.ts` 是网关里唯一创建 S3 客户端的地方。
-
 ```mermaid
 flowchart LR
-  ssoWeb["sso/web"] --> sso["SSO"]
-  lite["lite"] -->|OIDC BFF / 权益 / 接力地址| sso
-  lite -->|/v1| gw["gateway"]
+  lite["lite"] -->|OIDC BFF / 权益 / 接力地址| sso["在线身份服务"]
+  lite -->|/v1| gw["在线模型网关"]
   lite -->|设备与开关| relay["relay"]
   relay -->|jwks · auth/me| sso
   relay -->|票据续签| lite
-  sso -->|/stats| tel["telemetry"]
-  sso --> up["上游站点 · 支付渠道"]
-  gw -->|Bearer / S2S 签名| up
   fb["feedback"] --> gh["GitHub issue"]
-  sso --- pg[("PostgreSQL")]
-  gw --- pg
 ```
 
 生产部署与蓝绿流程见维护者私有运维文档。服务端部署没有 CI workflow。
@@ -413,11 +393,11 @@ flowchart LR
 | `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 另出 DMG） |
 | `bun run package` / `package:desktop` | `scripts/release.ts --packageOnly` 生成安装包 |
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
-| `dev:cloudSso`、`dev:gateway`、`dev:liteServer` 等 | 各服务端开发入口 |
+| `dev:liteServer`、`dev:webWorkbench` 等 | 线上轻量服务端与 Web 模式开发入口 |
 
-`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机）、`publishRelease.ts`（两条链路共用的唯一发布脚本）、`smokeLaunch.ts`（发布前启动检查）、`desktopConfig.ts`、`packWorkbench.ts`、签名与版本脚本。
+`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机）、`publishRelease.ts`（唯一发布脚本）、`smokeLaunch.ts`（发布前启动检查）、`desktopConfig.ts`、`packWorkbench.ts`、签名与版本脚本。
 
-CI（`.github/workflows/`）：`debug.yml`（四平台矩阵构建、签名、公证、启动检查）、`release.yml`（复用 debug 后调 `publishRelease.ts` 发 Release 并上传 R2 `coda-updates`）、`releaseNotes.yml`（每小时用 DeepSeek 补写待补的发布说明）。
+CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR 来自本仓库 `dev`，仓库零机密）；多平台构建、签名公证、启动检查与发布统一由维护者自部署链路执行。
 
 更新链路：R2 主源 `dl.codabot.app/desktop`，各平台只读写 `stable-<平台>-<架构>-tauri-*`；工作台签名包 `workbench-<版本>.*` 与平台无关；更新布局 2 起不含 Bun，跨布局需手动重装一次。
 
@@ -448,7 +428,7 @@ CI（`.github/workflows/`）：`debug.yml`（四平台矩阵构建、签名、�
 | Bun 遗留清理 | 已彻底移除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与全部 15 个工具插件的 v1 Bun 入口/构建（`build.rs` 编译期内嵌与 C4 校验已迁入 `@coda/contracts` / `@coda/bot`，`SKILL.md` 已迁入 `codaRuntime/src/routes/mcp/skill.md`）；Android 端 `apps/desktop/mobile` 已移除 `src/server.ts` 及 `@coda/server` / `@coda/server-kit` 依赖并切至进程内单 Rust 宿主 |
 | 产品系列路线 | M1 一级入口、M2 拆 Harness 并删除 DSH、M5 CLI 分发、M6 独立 App、M7 Work 退出线上 Web（[`productFamily.md`](./productFamily.md) 第 7 节） |
 | 发版前待办 | 最新安装版手测结论、连接批 P2、正式发版流程（维护者私有运维文档） |
-| 最近完成 | 音乐直连来源（网关私有桶中继、伪立体声预处理修复）、Work 背景透出修复、产品系列文档第三版统一 |
+| 最近完成 | 音乐生成节点直连来源支持、伪立体声预处理修复、Work 背景透出修复、产品系列文档第三版统一 |
 
 ## 12. 已知遗留与清理记录
 

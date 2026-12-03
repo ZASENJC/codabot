@@ -5,7 +5,7 @@
 - **桌面宿主执行**：由 `crates/codaPluginHost`（`rquickjs`）注入虚拟模块 `@coda/host`（导出 `call` 与 `events`），底层经进程内 `crates/codaHost`（`Invocation` / `Dispatcher`）执行权限交集校验。
 - **静态源码检查入口**：脚手架与构建器使用 `@coda/host/source`（`./src/source.ts`）扫描并校验插件导入图，确保打包产物仅保留 `@coda/host` 唯一外部导入。
 
-完整 C1–C4 契约、权限交集算法与安全红线唯一以 [`docs/developerWhitepaper.md` 第 3 章](../../docs/developerWhitepaper.md#3-跨语言契约体系c1c4规范) 为准。
+完整 C1–C4 契约、权限交集算法与安全红线唯一以 [`docs/developerWhitepaper.md` 第 3 章](../../docs/developerWhitepaper.md#3-跨语言契约体系c1c4与原生内置工具规范) 为准。
 
 ```ts
 import { call } from "@coda/host";

@@ -156,8 +156,8 @@ export type SiteModelPricing = {
 
 export type OpenAiWireProtocol = "openai-completions" | "openai-responses";
 
-// NewAPI 系站点 `supported_endpoint_types` 的规范化端点词表（与 NewAPI constant.EndpointType 对齐，统一短横线小写）。
-// 网关按 `@coda/identity/endpoints` 的族规则校验请求端点（设计文档 §7.5）。
+// NewAPI 系站点 `supported_endpoint_types` 的规范化端点词表（统一短横线小写）。
+// 在线模型网关按端点族规则校验请求端点。
 export const endpointTypes = [
   "openai",
   "openai-response",
@@ -285,7 +285,7 @@ export type SiteCatalogReadOptions = {
 };
 
 // 站点提供方读出的原始权益。codaUsableGroups 是登录态下站点返回的站点上限：数组为上限分组，null 为站点未配置上限，
-// 缺省为本次未读到。只供 SSO 后台观察记录，由 @coda/sso-data 剥离后再合成对外权益，不作授权或计费输入。
+// 缺省为本次未读到。只供身份服务侧观察记录并剥离后再合成对外权益，不作授权或计费输入。
 export type SiteEntitlementSource = SiteEntitlement & { codaUsableGroups?: string[] | null };
 
 export type SiteEntitlementProvider = IdentityProvider & {

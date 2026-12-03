@@ -22,7 +22,7 @@
 
 - **调用方**：线上 Web 前端（`apps/desktop/web` 的 web 构建产物 `build/webWorkbench`）、接力中继服务 `apps/relay` 的浏览器票据续签请求，以及桌面 Rust 宿主对音乐伙伴连接与 B 站音频提取的调用。跨端接力本身不经本服务：浏览器入口的设备列表、开关与进入都由本服务代表当前会话调用中继服务。
 - **依赖的 `@coda/*` 包**：`@coda/contracts`、`@coda/ffmpeg`、`@coda/file`、`@coda/i18n`、`@coda/identity`、`@coda/media`、`@coda/music`、`@coda/music-server`、`@coda/providers`、`@coda/server-kit`。
-- **边界与不做事项**：与 `apps/sso/server`、`apps/gateway` 及客户端源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 SSO `/v1` 网关，不持有上游站点 Key；不加载工作台画布、本机文件系统、插件安装与 Agent 本机工具。
+- **边界与不做事项**：与独立部署的 Cloud SSO、模型网关及客户端源码互不导入，只经 HTTP 交互；只作为 OIDC 机密客户端接入 SSO，只读请求可本地验签（`aud="codaWorkbench"`），写请求调用 SSO `/oidc/introspect` 实时核验；在线模型调用走 `/v1` 网关，不持有上游站点 Key；不加载工作台画布、本机文件系统、插件安装与 Agent 本机工具。
 
 ## 开发与构建命令
 
@@ -45,13 +45,13 @@
 
 ## 关键约定
 
-- 线上 Web 业务只保留 Coda Cloud、用户设置与浏览器接力入口，作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.codabot.app`（见 [`AGENTS.md` 三租户身份与 Cloud SSO](../../../AGENTS.md#三租户身份与-cloud-sso)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
+- 线上 Web 业务只保留 Coda Cloud、用户设置与浏览器接力入口，作为 OIDC 机密客户端（BFF）接入 SSO，线上域名为 `https://web.codabot.app`（见 [`AGENTS.md` 在线身份与模型网关接入边界](../../../AGENTS.md#在线身份与模型网关接入边界)、[`AGENTS.md` 本地测试与桌面落地](../../../AGENTS.md#本地测试与桌面落地)）。
 - 素材字节只经 `src/utils/cloud/objectStorage.ts` 的 `createCloudObjects()` 读写，预览与下载经 `/api/cloud/assets/read`（预览返回 600 秒签名地址），缺少 `CODA_S3_*` 配置时直接启动失败（见 [`AGENTS.md` 云端对象存储](../../../AGENTS.md#云端对象存储详见-docscloudruntimemd)）。
 - 浏览器接力入口在 `src/utils/cloud/relay.ts`（`/api/cloud/relay/devices`、`toggle`、`open`、`renew`）：设备列表与开关转调中继服务，进入与续签签发浏览器票据；本服务不保存接力状态，也不转发接力请求（见 [`AGENTS.md` 工程清单与工程位置](../../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
 
 ## 相关文档
 
-- [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
+- [多用户后端](../../../docs/cloudRuntime.md)
 - [跨端接力](../../../docs/crossDeviceHandoff.md)
 - [模块边界](../../../docs/moduleBoundaries.md)
 - [开发指南](../../../docs/development.md)

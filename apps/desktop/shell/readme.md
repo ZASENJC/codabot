@@ -46,5 +46,4 @@ Windows 的 Tauri 主窗不顯示系統標題列。頁內按鈕可最小化、�
 
 - [开发与构建指南](../../../docs/development.md)
 - [模块边界说明](../../../docs/moduleBoundaries.md)
-- [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
 - [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)

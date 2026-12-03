@@ -18,7 +18,7 @@ export function isPrintTodayCommand(prompt: string) {
 const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
 const pad = (value: number) => String(value).padStart(2, "0");
 const trimmed = (value: number, digits: number) => Number(value.toFixed(digits)).toString();
-// 目录单价以美元计；积分按 SSO 标准汇率换算（docs/cloudSso.md：1 积分 = 1 美元）。
+// 目录单价以美元计；积分按在线账号标准汇率换算（1 积分 = 1 美元）。
 // ACT: 桌面拿不到 SSO 后台配置的 pointsPerUsd，管理员改了汇率时这行积分会偏差；以后可由账号接口下发汇率。
 const pointsPerUsd = 1;
 

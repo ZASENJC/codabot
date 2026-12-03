@@ -22,7 +22,7 @@
 
 节点、工具与文件扩展的配置表单统一使用 `@form-create/element-ui` 的规则；有必填项未填写时，配置按钮会显示红点。工具只接收自身配置，宿主不向工具直接传递完整应用设置。配置规则中标记 `sensitive: true`、`props.type === "password"` 或键名匹配敏感凭据（含 `cookie`、`token`、`apiKey`、`password`、`secret` 等）的字段，在管理接口与 MCP 输出中统一由 `redactSecrets` 脱敏为 `"[REDACTED]"`。
 
-媒体接口包含图片、视频和音频，实际能力由当前站点目录与权益共同决定。`packages/providers` 只包含服务端内部的 NewAPI 协议实现，不是可安装供应商体系；不接受用户手工 Key、自定义上游或第三方供应商插件。技能既可以全局安装，也可以放在当前工作区的 `skill/` 目录，同名时优先使用工作区版本。
+媒体接口包含图片、视频和音频，实际能力由当前在线模型目录与权益共同决定。`packages/providers` 提供在线网关协议与多模态兼容层实现，不是可安装插件体系；桌面端离线自定义供应商在「设置 → 账号 → 供应商」配置，不支持第三方供应商代码插件。技能既可以全局安装，也可以放在当前工作区的 `skill/` 目录，同名时优先使用工作区版本。
 
 需要从外部 Coding 工具操作 Coda Bot 时，在「设置 → 连接 → MCP」开启服务并复制客户端配置，支持 HTTP 与 stdio 连接。工作台和节点等界面操作需要保持 Coda Bot 窗口或网页打开，详见 [运行时与 MCP 说明](../crates/codaRuntime/readme.md)。
 
@@ -222,7 +222,7 @@ bun run --cwd apps/lite/server start
 
 自定义 `CODA_SERVER_PORT` 时，开发模式的 Lite Server 与 Vite 要使用相同值，以便代理到正确端口。完整部署还需 `build/nodes` 与 `build/ext`，Linux 按 `apps/lite/Dockerfile`（编排见 `apps/lite/compose.yaml`）逐包构建。Compose 显式使用项目名 `coda`；已有部署曾用 `-p` 时须沿用原项目名，以挂载原有 `codaData` 卷。`apps/lite/server` 始终初始化多用户工作台，不读取 `CODA_SERVER_MODE`；路由变更后在 `apps/lite/server` 执行 `bun run routes`。云端不初始化或监听本机 MCP 服务，也不提供本地工作区文件接口。
 
-音乐伙伴连接由 SSO 管理站点客户端凭据与回调；配置步骤见 [音乐伙伴部署](cloudRuntime.md#音乐伙伴部署)。历史双站点直连验证不构成当前 SSO 链路的验收结论。
+本服务仅通过当前已认证会话转发只读音乐辅助请求，不在本地配置上游站点密钥，说明见 [音乐辅助接口](cloudRuntime.md#音乐辅助接口)。
 
 </details>
 
@@ -497,17 +497,14 @@ bun run publish:update build/desktop/releases/macArm64/2.0.1
 apps/
   desktop/
     web/               Vue 3 前端，桌面、Android、设备互联与线上 Web 共用
-    server/            本机业务接口、Agent 运行时与 Bot 宿主
     shell/             Tauri Rust 桌面外壳、构建与发布脚本
     mobile/            Android 客户端
     updateServer/      独立更新文件服务器
-  sso/{server,web}/    三租户统一身份与计费
-  gateway/             独立的 /v1 模型与计费网关
   lite/
     server/            线上 Web 工作台后端（OIDC BFF）
-  relay/               跨端接力中继服务（Cloudflare Worker，只依赖 SSO）
+  relay/               跨端接力中继服务（Cloudflare Worker）
   site/                官网 Worker
-crates/                客户端原生 Rust 核心模块（codaContracts/Core/Host/Kernel/Mobile/PluginHost/Runtime）
+crates/                客户端原生 Rust 核心模块（codaContracts/Core/Host/Kernel/Mobile/PluginHost/Runtime 等）
 packages/              共享包、插件、脚手架与 Bot 本体（见 packages/readme.md）
 docs/                  开发文档与白皮书
 build/                 构建产物

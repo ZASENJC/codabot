@@ -17,7 +17,7 @@ Coda 是一个产品系列，以 **Coda Bot** 为主体，连接系列内的所�
 | **Coda for Work** | `work` | 工作台画布、工作管理与 workspace，面向专业用户与协作任务用户；协作先限定为单人跨设备（D10） | 仅桌面：Coda Bot 模块、独立 App | 作为模块可关可删 |
 | **Coda for Science** | `science` | 面向科研工作者；范围由单独立项确定（D9） | 仅桌面：Coda Bot 模块、独立 App | 作为模块可关可删 |
 
-SSO、模型网关、接力中继、线上 Web 后端、官网、统计与反馈等服务端（`apps/sso`、`apps/gateway`、`apps/relay`、`apps/lite`、`apps/site`、`apps/telemetry`、`apps/feedback`）服务整个系列，不属于任何一个产品。`AGENTS.md` 的“四大核心”按部署单元划分，本文按客户端产品划分，两者互不替代。
+接力中继、线上 Web 后端、官网、统计与反馈等服务端（`apps/relay`、`apps/lite`、`apps/site`、`apps/telemetry`、`apps/feedback`）服务整个系列，不属于任何一个产品。`AGENTS.md` 按部署单元划分，本文按客户端产品划分，两者互不替代。
 
 ## 2. 总体结构
 
@@ -96,7 +96,7 @@ flowchart TB
 2. 产品后端拆成可单独链接的 Rust crate（目录命名按 `AGENTS.md`，如 `crates/codaWork`、`crates/codaHarness`、`crates/codaScience`），这是独立 App 只链接本产品后端的前提。
 3. 例外仅限两类：宿主无关的纯策略 TS（`packages/bot` 的提示词与 `reviewToolCall()`，构建期经 `oxc` 内嵌）与**用户自定义/第三方 v2 工具插件**（`.tool.js`）在 `codaPluginHost` 的 QuickJS 中运行；界面仍是 Vue。
 4. 客户端与独立 App 运行时不打包 Bun，客户端编译、构建与打包发布工具链同步按 R1–R5 去 Bun 化。
-5. 云端服务端（`apps/sso`、`apps/gateway`、`apps/lite`、`apps/relay`）暂不纳入本条（D15），继续使用 Bun/TS。
+5. 云端服务端与边缘 Worker（`apps/lite`、`apps/relay`、`apps/site`、`apps/workspace` 等）暂不纳入本条（D15），继续使用 Bun/TS。
 
 ## 4. 各产品的现状与目标
 
@@ -183,8 +183,8 @@ flowchart TB
 | Coda Harness | `packages/harness`（前端包）；CLI 形态在 NoHumanCode 仓库（由 `apps/desktop/shell/scripts/{cliRelease,packCli}.ts` 打包分发） | 宿主中的常驻部分：`/api/agent/*`（内置 Agent，Work 画布浮窗也用）、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）、前端 `lib/harness.ts` 与 `lib/harnessState.ts`；DSH 兼容与 `/api/modules/*` 已随 M2 移除 |
 | Coda for Science | `packages/science`（前端包）、`crates/codaScience`（后端，D14） | 宿主侧常驻接入：`lib/science.ts`、`lib/scienceState.ts`、`openScience.ts`、`crates/codaRuntime/src/routes/workbench.rs`（通用模块包分发）与 `@coda/bot` `"science"` 工具组 |
 | codacli 内核 | [Waitforw1nd/NoHumanCode](https://github.com/Waitforw1nd/NoHumanCode) | 本仓库的接入面：`packages/agentKernel`、`@coda/contracts` 的 `kernelEvent` 与 `sessionFile`、`crates/codaKernel`（codacli `Engine` 嵌入适配层）、`crates/codaRuntime/src/history/legacy.rs`（旧 pi 格式转换） |
-| 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,billing,ssoData}` | 契约、文件、模型与媒体协议、身份与计费 |
-| 系列共用服务端 | `apps/{sso,gateway,lite,relay,site,telemetry,feedback}` | 不属于任何产品 |
+| 系列共用基础 | `packages/{contracts,serverKit,file,providers,media,music,musicServer,asr,ffmpeg,modelIcons,i18n,identity,tokens}` | 契约、文件、模型与媒体协议、通用身份与 OIDC、多语言与设计 Token |
+| 系列共用服务端 | `apps/{lite,relay,site,telemetry,feedback}` | 不属于任何产品 |
 
 新增代码先按上表判断归属。跨产品共用的放进“系列共用基础”或宿主，不放进某个模块包。内核能力在 NoHumanCode 仓库实现，本仓库只写适配，不在两处各写一份。新增后端按 3.3 优先写在 Rust。
 
@@ -470,7 +470,7 @@ M4 即客户端重构地图（维护者私有运维文档）第 5 节的 N0，�
 | D12 | Coda CLI 的去向 | 并入 Harness，作为 Harness 的 CLI 形态；内核名保留 codacli；`cli` 不再是产品 ID | 第 1 节、4.2、第 6 节、7.5 |
 | D13 | 实现语言 | 客户端的后端与内核尽量用原生 Rust | 3.3 |
 | D14 | Coda for Science 的代码位置 | 放本仓库，共用 Rust 核心、统一版本与发布链路 | 4.5、第 5 节 |
-| D15 | 服务端是否纳入 Rust 优先 | 暂不纳入，先不处理；`apps/sso`、`apps/gateway`、`apps/lite`、`apps/relay` 继续用 Bun/TS | 3.3 |
+| D15 | 服务端是否纳入 Rust 优先 | 暂不纳入，先不处理；`apps/lite`、`apps/relay` 等服务端继续用 Bun/TS | 3.3 |
 
 ## 9. 实施时需同步修改的规范条目
 
@@ -487,6 +487,6 @@ M4 即客户端重构地图（维护者私有运维文档）第 5 节的 N0，�
   - `packages/workbench/readme.md`（M2）。
   - 历史重构地图已移至维护者私有运维文档；DSH 的终态条目已于本版删除。
   - `docs/cloudRuntime.md`（M7）。
-  - M2 删除 DSH 时：`docs/cloudSso.md`、`docs/newApiIntegration.md`、`docs/mediaCompatibilityLayer.md` 中把 DSH 列为网关客户端的条目，去 Bun 交接文档（维护者私有运维文档）第 18、21、23 节的 DSH 待办，`packages/dshHarness/readme.md` 随包删除。
+  - M2 删除 DSH 时：`docs/mediaCompatibilityLayer.md` 中把 DSH 列为网关客户端的条目，去 Bun 交接文档（维护者私有运维文档）中的 DSH 待办，`packages/dshHarness/readme.md` 随包删除。
   - W1 落地 Coda for Work 协作空间时：同步修改 `AGENTS.md`（将 Work 路由由 `/home`、`/workspace` 改为 `/work`、`/workbench`、`/workspace`，补 `apps/workspace` 与 `"workspace"` 协作空间工具组）、`packages/workbench/readme.md`、`crates/codaWork/readme.md`、`crates/codaRuntime/readme.md`、`packages/contracts/readme.md`、`docs/projectMap.md`，并新增 `apps/workspace/readme.md` 与 `docs/workspaceMcpGuide.md`（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) §9.2）。
   - 根 `README.md` 的“产品系列”表：现状列随 M2、M5–M7、S0 与 W0 更新。

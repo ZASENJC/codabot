@@ -175,4 +175,4 @@ flowchart LR
 | 对外 MCP 复用工具注册 | [mcpServer/](../crates/codaRuntime/src/mcpServer/mod.rs)、[registry/mcpSource.rs](../crates/codaRuntime/src/registry/mcpSource.rs) |
 | 内置工具、自定义插件、节点、团队与扩展规范 | [白皮书](./developerWhitepaper.md)、[原生工具与构建去 Bun 设计](./nativeToolsAndRustBuildDesign.md)、[工具脚手架](../packages/toolScaffold/readme.md)、[节点](../packages/nodeScaffold/readme.md)、[团队](../packages/teamScaffold/readme.md)、[界面扩展](../packages/extScaffold/readme.md) |
 
-详细行为参见 [Coda 本体与模块入口](./botMode.md)、[记忆与上下文](./memoryAndContext.md)、[跨端接力](./crossDeviceHandoff.md) 与 [Cloud SSO](./cloudSso.md)。
+详细行为参见 [Coda 本体与模块入口](./botMode.md)、[记忆与上下文](./memoryAndContext.md) 与 [跨端接力](./crossDeviceHandoff.md)。

@@ -1,6 +1,6 @@
 # `coda-host`（`crates/codaHost`）
 
-C1（wire 1）插件宿主侧能力门禁与请求分发核心。v2 工具插件与受限模块通过 `@coda/host` 发起的每一次有副作用操作都必须经过本 crate 的权限交集校验。完整安全边界唯一以 [`docs/developerWhitepaper.md` 第 3.1 节](../../docs/developerWhitepaper.md#31-c1-宿主能力门禁铁律cratescodahost) 为准。
+C1（wire 1）插件宿主侧能力门禁与请求分发核心。v2 工具插件与受限模块通过 `@coda/host` 发起的每一次有副作用操作都必须经过本 crate 的权限交集校验。完整安全边界唯一以 [`docs/developerWhitepaper.md` 第 3.1 节](../../docs/developerWhitepaper.md#31-c1-宿主能力门禁铁律cratescodahost面向-quickjs-v2-插件) 为准。
 
 ## 模块结构
 

@@ -21,7 +21,7 @@
 ## 职责与边界
 
 - 依赖 `@coda/file`、`@coda/identity` 和 `@coda/i18n`；Express 声明为同伴依赖。
-- [SSO 服务](../../apps/sso/server)、[模型网关](../../apps/gateway)、[轻量工作台服务](../../apps/lite/server)和 [`@coda/sso-data`](../ssoData) 使用本包。
+- [轻量工作台服务](../../apps/lite/server)使用本包提供路由挂载、输入校验与统一响应。
 - 路由生成默认挂载在 `/api` 下，宿主可覆盖；字段校验默认读取请求体，不将解析结果写回请求。
 - 本包提供工具而不单独启动 HTTP 服务；具体路由装配、请求授权和业务规则由宿主负责。
 
@@ -42,4 +42,4 @@
 ## 相关规范
 
 - [仓库模块边界](../../AGENTS.md#模块边界)
-- [Cloud SSO：模块与目录](../../docs/cloudSso.md#2-模块与目录)
+- [多用户后端](../../docs/cloudRuntime.md)

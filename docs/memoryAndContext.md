@@ -64,9 +64,9 @@
 ## 向量检索
 
 - 默认关闭：主人在「设置 → 个性化 → 向量检索」选了模型才启用（应用设置 `personalization.embeddingModelId`），选项是当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。选了之后记忆条目会发给该模型生成向量，设置页显示已生成向量的条数。
-- 向量模型按名称识别（`@coda/providers/compat` 的 `isEmbeddingModelId`：含 `embed`，或 `bge-`、`gte-`、`e5-`、`voyage-` 开头，不含 `rerank`），不进聊天模型列表；自定义供应商获取模型列表时自动标成“向量”类型，也可以手动改。上游 NewAPI 目录不区分向量模型，以后上游给出类型时改用上游字段。
-- 网关 `POST /v1/embeddings`（`apps/gateway/src/utils/gateway/embeddings.ts`）：鉴权与其他 `/v1` 接口相同；只收文本输入（字符串或最多 256 条字符串，单条 3.2 万字、合计 40 万字）与 `float` 编码，可选 `dimensions`，其他参数一律 400，不透传给上游。按文本模型的同一套上游 token 定价计费（`mediaType: "text"`、只允许 `tokens` 计费），按输入字节数预扣、只预留 1 个输出 token，结算用上游的 `prompt_tokens`、输出记 0；`coda` 租户缺少权威用量时按结果未知处理（与文本接口相同）。上游结果的条数、下标、维度与数值逐一校验，不符时按上游响应无效处理。回执只记条数、维度与用量，不存向量；重复的 `request_id` 返回请求状态，不重放结果。
-- 客户端（桌面 `crates/codaRuntime/src/memory/`，Android `apps/desktop/server/src/utils/memoryVector.ts`）：账号模型经网关调用（带 `request_id`），自定义供应商直接请求它的 `/v1/embeddings`（不带 `request_id`），都禁止重定向；结果归一化后以 Float32 字节存进记忆库的 `embedding` 列，同时记下生成它的模型 `embeddingModel`（旧库打开时自动补列）。换了模型时旧向量不参与检索，由后台补齐。
+- 向量模型按名称识别（`@coda/providers/compat` 的 `isEmbeddingModelId`：含 `embed`，或 `bge-`、`gte-`、`e5-`、`voyage-` 开头，不含 `rerank`），不进聊天模型列表；自定义供应商获取模型列表时自动标成“向量”类型，也可以手动改。在线模型目录未单独标注向量类型时按名称识别，返回显式类型时优先使用目录字段。
+- 在线网关 `POST /v1/embeddings`：鉴权与其他 `/v1` 接口相同；只收文本输入（字符串或最多 256 条字符串，单条 3.2 万字、合计 40 万字）与 `float` 编码，可选 `dimensions`，其他参数一律 400。上游结果的条数、下标、维度与数值逐一校验，不存向量。
+- 客户端（桌面与 Android 统一在 `crates/codaRuntime/src/memory/`）：账号模型经网关调用（带 `request_id`），自定义供应商直接请求它的 `/v1/embeddings`（不带 `request_id`），都禁止重定向；结果归一化后以 Float32 字节存进记忆库的 `embedding` 列，同时记下生成它的模型 `embeddingModel`（旧库打开时自动补列）。换了模型时旧向量不参与检索，由后台补齐。
 - 后台补齐：新增或更新记忆、检索、打开设置页时触发，每批 32 条、单次最多 20 批，同一时间只跑一个；失败后一分钟内不再请求。条目在请求向量期间被删除或失效时跳过。
 - 检索：`memory` 工具的 `search` 有查询词且选了模型时，查询词先生成向量（最多等 8 秒），与记忆库里同一模型的向量逐条算余弦（低于 0.2 的不算），关键词与向量各取前 20 名按 RRF（k = 60）融合，再按条数与字数上限返回，结果带 `retrieval: "hybrid"`。没选模型、模型不可用或超时时只用关键词（`retrieval: "keyword"`），并在 `degraded` 里说明原因，不阻塞对话。`add` 返回的相近旧条目、压缩时整理的候选仍只用关键词。
 - 模型的语言能力决定效果：实测本机 LM Studio 的 `nomic-embed-text-v1.5`（英文模型）对英文的近义查询有效（“pet” 找到养狗的记忆、“package manager” 找到 bun），中文与跨语言查询基本无效；中文记忆建议选 bge-m3 这类多语言模型。
@@ -80,12 +80,12 @@
 | 3 | 记忆库与 `memory` 工具升级、置顶上限 | 已实现（记忆库条目暂无设置页面查看入口，可让 Coda 检索） |
 | 4 | 工具按组展开 | 已实现（仅 Coda 会话；Work 以工作台与生成为主，保持全部工具常驻） |
 | 5 | 压缩时自动整理记忆 | 已实现 |
-| 6 | 网关 embeddings 与向量检索 | 已实现。自定义供应商（本机 LM Studio）实测可用；网关接口只用桩对象核对过预扣、转发、校验与结算，2026-11-05 时 AITREEZ 公开目录里没有向量模型、当时旧开发环境的 coda 租户没有渠道（该旧服务已退役），账号模型的向量调用还没有真实跑通 |
+| 6 | 向量检索与 `/v1/embeddings` 接入 | 已实现。自定义供应商（本机 LM Studio）实测可用；在线账号模型的向量调用取决于当前目录是否开放向量模型，尚未完成端到端实测 |
 
 ### 实现位置
 
-- 压缩：`apps/desktop/server/src/agent/runtime/context.ts`（`createToolResultPruner`、`compactionPolicy`、`shouldCompactEarly`），在 `run()` 里经 `session.transformMessages()` 接入裁剪，每轮发送前判断是否先 `session.compact()`；用户停止时同时 `abortCompaction()`。窗口减去预留 16,384 的估算与阈值在 `agent/kernel/historyEstimate.ts`，回合内压缩由 `agent/kernel/codacli/session.ts` 的 `beforeRequest` 回调决定。提前压缩（`reason: "manual"`）失败时 `compaction_end` 带错误信息，带 `stopHostRun` 的失败会停止本轮。裁剪边界与工具组的展开状态都记在会话分支上：裁剪器每次从当前分支读取边界，重发历史消息切换分支后重新读取展开状态并刷新工具与提示词。
-- 群聊线程：`apps/desktop/server/src/utils/bot/groupThread.ts`，`runBotTurn()` 遇到群聊主持交来的回合时换用线程会话。
-- 记忆库：`packages/file/src/sqlite.ts`（`@coda/file/sqlite` 的 `openDatabase`）、`apps/desktop/server/src/utils/memoryStore.ts`、`apps/desktop/server/src/agent/tools/memory.ts`；作用域规则在 `packages/bot` 的 `memoryAccess()`，宿主换成存储键在 `utils/bot/index.ts` 的 `botMemory()`。
-- 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`（媒体生成、音乐服务、音视频处理、浏览器、素材库），`loadTools` 在 `apps/desktop/server/src/agent/tools/loadTools.ts`。全部工具先注册进会话，再用宿主会话的 `setActiveTools()` 切到当前可用的；展开时经 codacli 的 `setTools` 更新工具声明，内核在同一轮的下一次模型请求前读取。系统提示词与工具集合无关，不随展开变化。按实测的工具定义，折叠的 5 组合计约 2 万字符。
-- 自动整理：`packages/bot/src/memory.ts`（提示词与解析）、`apps/desktop/server/src/utils/bot/memoryExtraction.ts`。压缩成功（`compaction_end` 带摘要）后在后台调用一次本会话的模型，最多 5 条操作；只在主人在场的 Coda 会话（单聊与群聊主持）里进行，只写这一轮可写的作用域，只能更新或失效给模型看过的已有条目；等模型回复期间主人关闭记忆、清空记忆或删除了对应 Coda（`memoryGeneration()` 变化）时放弃写入；失败只记日志。
+- 压缩与回合上下文：`crates/codaRuntime/src/context/` 与 `crates/codaRuntime/src/turn/`（旧工具输出裁剪、窗口阈值判断与回合内 `codacli` 压缩回调；裁剪边界与工具组展开状态记在会话分支上）。
+- 群聊线程：`crates/codaRuntime/src/bot/`，群聊主持交来的回合使用独立线程会话。
+- 记忆库与向量检索：`crates/codaRuntime/src/memory/`（SQLite 存储、Float32 向量列与 RRF 混合检索）；作用域规则在 `packages/bot` 的 `memoryAccess()`。
+- 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/registry/tools.rs`。
+- 自动整理：`packages/bot/src/memory.ts`（提示词与解析）与 `crates/codaRuntime/src/memory/`（压缩成功后后台提炼，记忆关闭/清空或目标 Coda 已删除时放弃写入）。

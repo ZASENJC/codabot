@@ -1,4 +1,4 @@
-/* 供 apps/sso/web 与 apps/site 引入：在未显式指定亮/暗主题时跟随系统深色偏好（与 tokens.css Flexoki Black 深色保持完全一致）。 */
+/* 供 apps/site 及独立认证前端引入：在未显式指定亮/暗主题时跟随系统深色偏好（与 tokens.css Flexoki Black 深色保持完全一致）。 */
 @media (prefers-color-scheme: dark) {
   :root:not(.light):not([data-theme="light"]):not(.dark):not([data-theme="dark"]) {
     color-scheme: dark;

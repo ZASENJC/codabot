@@ -141,7 +141,7 @@ Coda 在工程上坚持三条不可违背的架构红线：
 | **客户端 Rust 核心（11 Crates）** | [`crates/`](./crates/readme.md)：`codaCore`（底座与钥匙串）、`codaRuntime`（310 路由与 16 原生工具组）、`codaKernel`（嵌入 `codacli`）、`codaPluginHost`（QuickJS）、`codaHost`（C1 门禁）、`codaContracts`、`codaBundler`（`oxc`）、`codaWork`、`codaHarness`、`codaScience`、`codaMobile` |
 | **Bot 策略与跨语言契约** | [`packages/bot`](./packages/bot/readme.md)（纯策略与 `reviewToolCall()`）、[`packages/contracts`](./packages/contracts/readme.md)（C1–C4 Zod 源与生成脚本）、[`packages/tokens`](./packages/tokens/readme.md)（v2.0 设计语义 Token 真值） |
 | **插件脚手架与内置集合** | 自定义 v2 工具 [`toolScaffold`](./packages/toolScaffold/readme.md) + [`host`](./packages/host/readme.md)；9 个画布节点 [`nodes`](./packages/nodes/readme.md)；5 个文档扩展 [`ext`](./packages/ext/readme.md)；团队 [`teams`](./packages/teams/readme.md)；技能 [`skills`](./packages/skills/readme.md) |
-| **云端四大核心与边缘 Workers** | [`apps/sso`](./apps/sso/readme.md)（三租户身份与计费）、[`apps/gateway`](./apps/gateway/readme.md)（模型网关）、[`apps/lite`](./apps/lite/readme.md)（线上 Web BFF）、[`apps/relay`](./apps/relay/readme.md)、[`apps/site`](./apps/site/readme.md)、[`apps/workspace`](./apps/workspace/readme.md)（自建协作空间 Worker）、[`apps/feedback`](./apps/feedback/readme.md)、[`apps/telemetry`](./apps/telemetry/readme.md) |
+| **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md)（线上 Web BFF）、[`apps/relay`](./apps/relay/readme.md)（跨端接力中继）、[`apps/site`](./apps/site/readme.md)（官网与下载）、[`apps/workspace`](./apps/workspace/readme.md)（自建协作空间 Worker）、[`apps/feedback`](./apps/feedback/readme.md)、[`apps/telemetry`](./apps/telemetry/readme.md) |
 
 ### 快速开始（本地开发与构建）
 
@@ -170,7 +170,7 @@ bun run dev           # 启动单个 Rust 宿主 (cargo run) + Vite 热更新窗
 | `bun run typecheck` | 运行全仓 `@coda/*` TypeScript / Vue 类型检查 |
 | `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 同时生成 DMG；可通过 `CODA_APP_PRODUCT=work\|harness\|science` 构建独立桌面 App） |
 | `bun run package` / `package:desktop` | 经 `scripts/release.ts --packageOnly` 生成当前平台安装包 |
-| `bun run dev:cloudSso` / `dev:gateway` / `dev:liteServer` | 分别启动云端 SSO、模型网关与线上 Web 后端开发服务 |
+| `bun run dev:liteServer` / `dev:webWorkbench` | 启动线上轻量 Web 后端与 Web 模式前端开发服务 |
 
 > 升级提示：旧 Electrobun 版及旧布局（v1）用户请手动覆盖安装新版 Tauri 布局 2 安装包。客户端构建脚本正按 [`docs/nativeToolsAndRustBuildDesign.md`](./docs/nativeToolsAndRustBuildDesign.md)（R4–R5）推进纯 Rust `cargo xtask` 迁移，请勿在客户端代码与脚本中新增 `Bun.*` 依赖。
 
@@ -190,7 +190,7 @@ bun run dev           # 启动单个 Rust 宿主 (cargo run) + Vite 热更新窗
 | **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓 `apps/`、`crates/`、`packages/` 索引 |
 | **Rust 与插件白皮书** | [开发者规则与架构白皮书](./docs/developerWhitepaper.md) | 客户端 Rust 模块边界、C1–C4 跨语言契约、构建期内嵌同步清单与全类型插件规范 |
 | **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v2.0](./docs/designSystem.md) | 产品 ID 与代码归属、模块下载/验签/独立 App 规则；暖纸/Flexoki Black/油墨红视觉与零 Emoji 规范 |
-| **云端身份与网关** | [Cloud SSO 规则](./docs/cloudSso.md) · [SSO / Gateway 架构设计](./docs/codaSsoGatewayUnifiedDesign.md) | 三租户 OIDC、积分账本、19 协议模型网关与合作站点协议 |
+| **线上 Web 与跨端接力** | [跨端工程交接](./docs/crossDeviceHandoff.md) · [多用户后端](./docs/cloudRuntime.md) | 严格工程清单、本地目录权威、Web 24h 生成中继与跨端接力规则 |
 | **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、打包与双发布链路、全仓全景快照与 PR 提交流程 |
 
 ---

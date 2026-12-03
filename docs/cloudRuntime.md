@@ -1,8 +1,6 @@
 # 多用户后端
 
-> 身份、模型调用、计费、音乐伙伴、设备授权及其验证记录已由 [Cloud SSO 规则](./cloudSso.md) 取代；本文其他涉及旧双站点直连的内容仅作历史记录，不能作为当前部署指引。素材对象存储、工程和工作区相关规则继续适用。
-
-`apps/lite/server` 提供线上 Web 所需的登录会话、Coda Cloud 轻量对话与持久媒体任务、R2 生成产物存储、用户设置以及跨端接力浏览器入口，作为服务端 OIDC 机密客户端（BFF）接入三租户 SSO，前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`，仅保留 Coda Cloud 与接力入口，不打包工作台与 Harness；旧 `apps/lite/web` 已移除）提供；身份、积分、充值、音乐伙伴和模型网关由 `apps/sso/server` 与 `apps/gateway` 承担。所有新模型生成经 SSO `/v1`，不向浏览器或桌面暴露上游凭据。
+`apps/lite/server` 提供线上 Web 所需的登录会话、Coda Cloud 轻量对话与持久媒体任务、R2 生成产物存储、用户设置以及跨端接力浏览器入口，作为服务端 OIDC 机密客户端（BFF）接入外部身份认证服务（接入边界见 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)），前端由 `apps/desktop/web` 的 Web 模式（`build/webWorkbench`，仅保留 Coda Cloud 与接力入口，不打包工作台与 Harness；旧 `apps/lite/web` 已移除）提供。所有在线模型生成统一经 `/v1` 模型网关调用，不向浏览器或客户端暴露上游凭据。
 
 ## 启动与配置
 
@@ -30,13 +28,11 @@
 | `CODA_S3_SESSION_TOKEN` | 可选。临时凭据的会话令牌；与 access key 成对使用。设置后请求签名会附带 `X-Amz-Security-Token`，临时凭据失效后上传、预览和下载会一起失败，需重启并换用有效凭据。R2 临时凭据使用同一字段，但该集成仍未验证 |
 | `CODA_S3_VIRTUAL_HOSTED_STYLE=1` | 可选。使用虚拟主机风格地址；默认 path-style。需与 Bucket 的 DNS 和证书匹配；R2 默认 path-style，虚拟主机风格仍未验证 |
 
-站点 Origin、模型声明和音乐伙伴凭据仅由 SSO 配置，不由工作台读取；详见 [Cloud SSO 部署配置](./cloudSso.md#172-环境变量清单)。cloud 模式缺少任一必填 `CODA_S3_*` 配置时，服务在监听前直接退出，不会回退到服务器本地素材目录。切换 Bucket、Endpoint 或密钥前先按下方「素材迁移与备份」处理已有对象。
+站点 Origin 与模型声明不在本服务配置。cloud 模式缺少任一必填 `CODA_S3_*` 配置时，服务在监听前直接退出，不会回退到服务器本地素材目录。切换 Bucket、Endpoint 或密钥前先按下方「素材迁移与备份」处理已有对象。
 
-### 音乐伙伴部署
+### 音乐辅助接口
 
-音乐伙伴授权、站点客户端凭据和回调由 SSO 管理，配置方式见 [Cloud SSO 音乐伙伴规则](./cloudSso.md#71-合作站点协议转发分组条目与三租户路由策略)。工作台只以当前已认证的 SSO 会话调用 SSO，不配置站点伙伴密钥或旧工作台回调。历史伙伴任务只查不重发；新任务的伙伴专用来源上传和作品引用暂不开放。
-
-此前双站点直连环境对伙伴连接和来源上传的验收不构成 SSO 迁移后的联调结论。当前验证与未验证范围见 [Cloud SSO 验证边界](./cloudSso.md#18-已验证范围与未验证边界)。
+本服务仅以当前已认证的会话调用远端身份接口及提供 B 站公开视频音频提取辅助，不在本地配置上游站点密钥。历史伙伴音乐任务只查不重发；新任务的伙伴专用来源上传和作品引用暂不开放。
 
 ### Cloudflare R2（主要目标）
 
@@ -131,7 +127,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 ## 身份与数据
 
-身份、积分与模型权益全部由三租户 SSO 负责（见 [Cloud SSO 规则](./cloudSso.md)）。工作台服务端作为 OIDC 机密客户端经 `apps/lite/server/src/utils/cloud/identity.ts` 登录，浏览器只持有工作台自己的 HttpOnly Cookie，不接触 SSO 令牌；项目、素材、任务查询都限定已认证用户，素材以不透明 ID 访问，不返回服务器绝对路径。
+身份、积分与模型权益全部由独立三租户 SSO 服务负责（接入边界见 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)）。工作台服务端作为 OIDC 机密客户端经 `apps/lite/server/src/utils/cloud/identity.ts` 登录，浏览器只持有工作台自己的 HttpOnly Cookie，不接触 SSO 令牌；项目、素材、任务查询都限定已认证用户，素材以不透明 ID 访问，不返回服务器绝对路径。
 
 ### 网页跨标签页会话与预期身份
 
@@ -184,11 +180,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 数据库 `user_version=4` 增加 `projects.origin`（默认 `cloud`）、`assets.kind`（默认 `input`，可选 `generated`/`export`）、`assets.clientRef` 以及部分唯一索引 `(userId, projectId, clientRef) WHERE clientRef IS NOT NULL`。`user_version=5` 增加独立的 `aiRequests` 表，保存流式文本与 Agent 请求的归属、摘要和密封会话/结果，不混入 `chatTurns` 历史。`user_version=6` 不可逆执行 `DROP TABLE IF EXISTS credentials`，不读取密封值；既有工程、素材、任务、对话和审计字段均保留。
 
-### 桌面本机受限代理
-
-`apps/desktop/server/src/utils/desktop/account.ts` 的设备凭据之外另有进程内 `cloudFetch`：动作名决定方法与云端路径，目前只开放线上工作台相关的项目 `list/get/create`、素材 `list/download/upload`、线上来源工程历史任务 `status/recover` 与音乐伙伴连接/来源上传，调用方不能传任意 URL。文本、媒体与音乐生成、模型目录和任务列表由桌面本机凭 SSO 站点会话经兼容层直连站点，不经此代理。设备 Bearer 只在本机进程内使用，不返回页面、不写 localStorage；下载固定走服务端转发，保留 `Content-Length`、`Content-Disposition` 与错误状态。指定本地 `directory`/`path` 时由本机服务流式落盘并 exclusive 创建，目标已存在返回 409 且不删除原文件。
-
-本机 `assetDownload` 从成功取得上游 Response 起，把响应准备、流式转发准备、工作区锁获取和落盘纳入同一异常取消边界；这些阶段出错都会尝试 `upstream.body.cancel()`。正常流式转发、临时文件、硬链接发布、下载凭据和发布后回滚边界不变。
+### 任务请求格式
 
 任务提交接收 `{ projectId, requestId, mediaType, modelId, input }`。projectId 和 requestId 均为 UUID；`modelId` 是纯模型 ID，`input` 复用独立媒体模块的参数，引用素材的 path 填素材 ID，不传 providerId、本机目录或 outputDirectory。浏览器可使用 `createMediaClient(createCloudMediaTransport())`，以项目 ID 作为 scope。
 
@@ -258,8 +250,8 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 队列状态、原请求摘要、请求标识和结果存入 SQLite。相同用户的相同 requestId 与相同内容返回原记录；内容不同返回 409，不建立第二次调用。已结束的请求也不自动重提。
 
 - `queued` 尚未越过付费调用边界，重启后可继续处理；在调用模型前以事务持久化 `running`。提交阶段尚未记录 `upstreamTaskId` 时，上游真实 HTTP 4xx（429 除外）标记为明确拒绝 `upstreamRejected`，任务记为 `failed`，并将脱敏后的拒绝原因摘要（前 200 字，剔除疑似令牌与 URL）写入密封任务 `result`，供客户端与桌面节点直接展示。
-- 网络异常、超时、429、5xx、进程重启后残留的 `running` 和轮询阶段的临时失败保持 `unknown`，向客户端返回“生成结果待确认，请勿重复提交”，不假设未扣费、自动重发付费 POST 或伪造成功。启动恢复保留原请求和已报告的上游任务 ID；只有带 `upstreamTaskId` 的 NewAPI 视频任务会自动按原任务只查恢复，无上游 ID、旧供应商任务或用户取消而 `recoveryBlocked` 的任务不自动重发或恢复。`failed` 与 `unknown` 均进入内部短期令牌撤销流程。
-- NewAPI 视频适配器在受理主生成任务后通过 `reportTask` 保存实际上游任务 ID，不用参考素材上传等辅助任务 ID 替代。恢复只查询原上游任务并复用结果保存，不重新读取参考素材发起新 POST。
+- 网络异常、超时、429、5xx、进程重启后残留的 `running` 和轮询阶段的临时失败保持 `unknown`，向客户端返回“生成结果待确认，请勿重复提交”，不假设未扣费、自动重发付费 POST 或伪造成功。启动恢复保留原请求和已报告的上游任务 ID；只有带 `upstreamTaskId` 的异步视频任务会自动按原任务只查恢复，无上游 ID、旧供应商任务或用户取消而 `recoveryBlocked` 的任务不自动重发或恢复。
+- 视频适配器在受理主生成任务后通过 `reportTask` 保存实际上游任务 ID，不用参考素材上传等辅助任务 ID 替代。恢复只查询原上游任务并复用结果保存，不重新读取参考素材发起新 POST。
 - 取消 queued 可直接结束；取消已调用模型的任务保持待确认，不能承诺撤单或退款。服务关闭会等待活动任务结束及撤销尝试完成，再停止素材服务和关闭数据库。
 
 后台任务执行前重新确认提交者会话、工程和实时权益；设备任务还核对原设备授权，旧设备记录缺关联时失败关闭。设备退出或会话退出会立即中止关联的文本、对话与媒体任务，不影响其他会话或设备。模型调用直接使用刷新后的登录会话 Access Token，不创建或销毁临时 `sk-` 令牌，不读取用户手工 Key，也不复用全局密钥。付费 POST 不自动重试。
@@ -270,7 +262,7 @@ Web 工作台首页只对已知的 `build/webWorkbench/index.html` 放开 dotfil
 
 `POST /chat/send` 接收 `{ projectId, requestId, modelId, prompt }`，返回已持久化记录；`GET /chat/status` 按 projectId、requestId 查询。原请求、回复与 `sessionId` 使用服务端密钥加密，按用户和项目隔离。相同用户、requestId 和 requestHash 返回原记录，内容冲突返回 409；后台先验证提交者、工程归属和模型权益，再发送一次纯文本、非流式请求。跨过模型调用边界后的网络异常或进程中断保持 unknown，不自动重发，当前不会自动查询或找回未知文本结果。
 
-`POST /ai/generate` 使用独立 `aiRequests` 记录承载 OpenAI Completions SSE，支持声明的文本 delta、工具调用和 usage；`aiContextSchema` 最多支持 128 个工具，工具名匹配 `^[a-zA-Z0-9_-]{1,64}$`。重复 requestId 一律返回 409/`duplicate_request`，不重放流、不重新计费，新请求必须由用户明确发起。付费 POST 不自动重试。上游在产生任何文本、推理或工具调用增量前返回真实 HTTP 4xx（429 除外）时，`aiRequests` 记为 `failed`，保存脱敏拒绝原因并通过 SSE `error` 事件返回客户端；网络异常、超时、429、5xx 或已产生流式增量后的中断仍记为 `unknown`。内部短期令牌在 `succeeded`、`failed`、`unknown` 和中止时均执行撤销。图片与视频参考素材在读取前先核验文本生成开关、工程能力与模型权益；参考素材按引用次数合计不超过 20 MiB（重复引用同样计入，超过返回 413），同一素材只读取一次并复用同一份 Base64，读取并发最多 3，客户端断开时取消读取。
+`POST /ai/generate` 使用独立 `aiRequests` 记录承载 OpenAI Completions SSE，支持声明的文本 delta、工具调用和 usage；`aiContextSchema` 最多支持 128 个工具，工具名匹配 `^[a-zA-Z0-9_-]{1,64}$`。重复 requestId 一律返回 409/`duplicate_request`，不重放流、不重新计费，新请求必须由用户明确发起。付费 POST 不自动重试。上游在产生任何文本、推理或工具调用增量前返回真实 HTTP 4xx（429 除外）时，`aiRequests` 记为 `failed`，保存脱敏拒绝原因并通过 SSE `error` 事件返回客户端；网络异常、超时、429、5xx 或已产生流式增量后的中断仍记为 `unknown`。图片与视频参考素材在读取前先核验文本生成开关、工程能力与模型权益；参考素材按引用次数合计不超过 20 MiB（重复引用同样计入，超过返回 413），同一素材只读取一次并复用同一份 Base64，读取并发最多 3，客户端断开时取消读取。
 
 桌面 `/api/ai/models` 与 `/api/ai/generate` 保留本机页面协议，内部只经设备 Bearer 的受限 `cloudFetch` 调 SaaS；`fetchDesktopAi` 在 4xx 时拼接服务端返回的最多前 3 条校验明细，并在流式 `error` 事件中透传具体拒绝原因。本地文件参考和 Agent 工具仍在桌面处理，不把绝对路径或本地工具执行能力发送到云端。
 
@@ -292,4 +284,4 @@ SQLite 使用 WAL、FULL 同步提交和独立运行锁数据库；相同数据�
 
 备份时先停止该云端服务，再备份整个 cloud 目录，包括可能存在的 WAL/SHM 文件，并单独安全备份服务端密钥；S3 对象须同时备份，详见上方「素材迁移与备份」。不能只复制运行中的 state.sqlite。更换密钥前必须实现重加密迁移，直接改密钥会被启动校验拒绝。
 
-当前文本与媒体只使用固定 NewAPI 协议和服务端按任务创建的内部短期令牌，不保留旧供应商适配器、用户手工 Key 或新旧模式开关。支付与充值只跳转当前站点的 `/console` 和 `/console/topup`，本工具不实现支付、订单或钱包。
+当前文本与媒体均以 OIDC 访问令牌经在线 `/v1` 模型网关调用，不保留旧供应商适配器、用户手工 Key 或新旧模式开关；本服务不实现支付、订单或钱包。

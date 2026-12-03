@@ -11,15 +11,15 @@
 | 生成核心 | `@coda/media/generation` | 请求转换、静态协议调用、输出校验和失败回滚；协议与存储由宿主注入 |
 | 媒体内容 | `@coda/media/assets` | 媒体类型识别、结果解码、下载和大小上限；不负责磁盘保存 |
 | 媒体客户端 | `@coda/media/client` | 单次提交、批量查询、取消和暂时断线处理，不依赖 Vue、Pinia 或工作台 |
-| 站点协议 | `@coda/providers/media/newApi`、`@coda/providers/chat` | 服务端内部 NewAPI 图片/视频/音频与文本协议，不读取用户供应商配置 |
-| 模型声明 | `@coda/providers/compat` 的 `modelCatalogEntrySchema` | SSO 站点声明与客户端目录共用的严格校验；工作台只消费 SSO 的 `modelSpec`，上游模型配置仅由 SSO 读取 |
-| 媒体兼容层 | `@coda/providers/compat` | 图片/视频/音频固定通用端口契约、双站点与离线自定义 BaseURL/Key 路由，以及五大核心模型家族（Seedance、海螺、Suno、MiniMax Music、Lyria）、图片与语音官方端口适配转换；详见 [兼容层规范](./mediaCompatibilityLayer.md) |
-| 本地引用读取 | 桌面：`crates/codaRuntime/src/media/`；Android：`apps/desktop/server/src/utils/media/storage.ts` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
-| 持久任务 | `apps/lite/server/src/utils/cloud/tasks.ts` | 云端任务幂等、状态、取消、只查恢复与旧内部令牌冲突阻断，不使用旧内存队列 |
+| 网关协议 | `@coda/providers/media/newApi`、`@coda/providers/chat` | 服务端在线图片/视频/音频与文本协议适配，不读取用户供应商配置 |
+| 模型声明 | `@coda/providers/compat` 的 `modelCatalogEntrySchema` | 在线模型目录与客户端共用的严格校验；客户端与线上 Web 只消费已校验的 `modelSpec` |
+| 媒体兼容层 | `@coda/providers/compat` | 图片/视频/音频固定通用端口契约、离线自定义 BaseURL/Key 路由，以及五大核心模型家族（Seedance、海螺、Suno、MiniMax Music、Lyria）、图片与语音官方端口适配转换；详见 [兼容层规范](./mediaCompatibilityLayer.md) |
+| 本地引用读取 | `crates/codaRuntime/src/media/` | 在已授权工作区内读取并校验媒体引用，不承担旧供应商生成落盘 |
+| 持久任务 | `apps/lite/server/src/utils/cloud/tasks.ts` | 云端任务幂等、状态、取消、只查恢复与旧凭据冲突阻断，不使用旧内存队列 |
 | Work 前端 | `@coda/workbench` | 仅桌面与按需下载（不进线上 Web）：Work 首页、画布、文件面板与素材库；不导入 `apps/*` 或 `@coda/harness` / `@coda/science`，宿主经 `apps/desktop/web/src/lib/workbench.ts` 的 `loadWorkbench()` 注入 `WorkbenchHost`（`workbenchHostVersion = 5`）后按需加载，Coda 只经页面控制接口调用工作台。详见 [工作台包说明](../packages/workbench/readme.md) |
 | Harness 前端 | `@coda/harness` | 仅桌面与按需下载（不进线上 Web）：独立编程 Agent 页（`/harness`）及经宿主 `embeddedHarness` 转接进 Work 工作区顶部的覆盖层；宿主经 `apps/desktop/web/src/lib/harness.ts` 的 `loadHarness()` 注入 `HarnessHost`（`harnessHostVersion = 1`）。详见 [Harness 包说明](../packages/harness/readme.md) |
 | Science 前端 | `@coda/science` | 仅桌面与按需下载（不进线上 Web）：论文工作区入口、文献与知识脉络、异构多模型圆桌与对照/图表留痕（`/science`）；宿主经 `apps/desktop/web/src/lib/science.ts` 的 `loadScience()` 注入 `ScienceHost`（`scienceHostVersion = 1`），安装版经 `moduleBundleInstalled.ts` 同时挂载 `codaScienceHost`。详见 [Science 包说明](../packages/science/readme.md) |
-| 跨端接力 | `apps/relay`（Worker）；桌面：`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/`；Android：`apps/desktop/server/src/utils/mobileLink/cloudRelay.ts`、`remoteConnection.ts` | 独立中继服务只依赖 SSO：直接核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
+| 跨端接力 | `apps/relay`（Worker）；客户端：`crates/codaCore/src/desktopAccount/`、`crates/codaRuntime/src/routes/connection/` | 独立中继服务只依赖在线身份服务：核验工作台访问令牌，按账号保管电脑连接、设备与客户端元数据并转发接力请求；线上 Web 只作浏览器入口（`apps/lite/server/src/utils/cloud/relay.ts`），下线不影响桌面与 App 接力。详见 [跨端接力](./crossDeviceHandoff.md) 第 4 节 |
 
 核心模块不从 `apps/*`、节点脚手架或工具插件反向导入。宿主通过公开子路径使用核心，节点和工具再通过现有宿主接口调用业务。音频工作台由 `@coda/node-shared/musicAudioWorkbench` 提供，依赖 `@coda/music-audio`；公共音频操作组件将 Worker 与 WASM 内联在节点插件中，并通过工作区接口写入新素材和创建普通音频节点。
 
@@ -27,7 +27,7 @@
 
 ## 本地与云端的适配方式
 
-生成核心不接收 `directory`，只通过 `MediaStorage` 读取引用和保存结果。桌面本机通过系统浏览器完成 OIDC 授权码 + PKCE 登录，仅密封保存 SSO 令牌；`@coda/providers/compat` 将生成请求发送到 SSO `/v1` 网关，由 SSO 实时鉴权和计费。本机仍直接读取工作区参考素材，将结果写入 `assets/generated/<assetId>.<ext>` 与 `.coda.json`。`apps/sso/server` 独立承担身份、计费、上游对接与 PostgreSQL 数据管理，冻结工作台经 OIDC BFF 接入；云端业务适配器继续管理项目和私有素材，不向浏览器暴露服务器绝对路径。详见 [Cloud SSO 规则](./cloudSso.md)。
+生成核心不接收 `directory`，只通过 `MediaStorage` 读取引用和保存结果。客户端本机通过系统浏览器完成 OIDC 授权码 + PKCE 登录，在系统钥匙串中密封保存访问令牌，将在线生成请求发送到 `/v1` 模型网关鉴权并把结果写入 `assets/generated/<assetId>.<ext>` 与 `.coda.json`。线上轻量后端经 OIDC BFF 接入同一身份服务，管理云端会话任务与 R2 生成产物，不向浏览器暴露服务器绝对路径。详见 [`AGENTS.md`](../AGENTS.md#在线身份与模型网关接入边界)。
 
 云端素材由 SQLite 元数据和 S3 对象共同组成，不再是服务器上的私有素材目录。`apps/lite/server/src/utils/cloud/objectStorage.ts` 是唯一 S3 入口，负责对象键 `users/<userId>/projects/<projectId>/assets/<assetId>`、写入、签名、转发下载和删除；对象级 ACL 已全部移除；私有性不依赖对象 ACL，主要目标 Cloudflare R2 使用默认私有 Bucket 与限定该 Bucket 的 `Object Read & Write` API Token，AWS 兼容服务使用 Bucket Policy 与 Block Public Access。其余模块不得自行初始化 S3。`apps/lite/server/src/utils/cloud/assets.ts` 负责配额、状态机、失败清理、24 小时自动清理与迁移冲突判定，只允许“本地大小等于记录、远端大小不符”这一种情况覆盖已有对象。Work 退出线上 Web 后，浏览器素材上传入口 `/api/cloud/assets/upload` 已移除，R2 仅保存 Coda Cloud 异步生成结果与内部音乐提取写入，预览返回 600 秒单对象签名地址且先核对对象存在与大小，下载由服务端转发以保留文件名和 Range，Bucket 不公开。
 

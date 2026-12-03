@@ -53,4 +53,3 @@
 - [模块边界说明](../../../docs/moduleBoundaries.md)
 - [Coda 本体与模块入口](../../../docs/botMode.md)
 - [跨端接力与工程清单](../../../docs/crossDeviceHandoff.md)
-- [三租户身份与 Cloud SSO](../../../docs/cloudSso.md)
