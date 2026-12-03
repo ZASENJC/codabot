@@ -54,6 +54,7 @@ const excluded: &[&str] = &[
     "listScienceProjects",
     "createScienceProject",
     "scienceKnowledge",
+    "scienceManuscript",
     "runScienceFigure",
     "scienceOcrWorkflow",
     "openInScience",

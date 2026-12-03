@@ -151,6 +151,7 @@ pub fn isScienceToolName(name: &str) -> bool {
             | "listScienceProjects"
             | "createScienceProject"
             | "scienceKnowledge"
+            | "scienceManuscript"
             | "runScienceFigure"
             | "scienceOcrWorkflow"
             | "openInScience"
@@ -280,6 +281,11 @@ impl ScienceHostExecutor {
                 && matches!(
                     params.get("action").and_then(Value::as_str),
                     Some("saveCard" | "importPaper")
+                ))
+            || (name == "scienceManuscript"
+                && matches!(
+                    params.get("action").and_then(Value::as_str),
+                    Some("proposeEdit" | "create")
                 ))
             || (name == "runScienceFigure"
                 && matches!(

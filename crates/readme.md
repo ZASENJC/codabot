@@ -14,9 +14,9 @@
 | `codaPluginHost/` | `coda-plugin-host` | `coda-contracts`、`coda-host` | QuickJS（`rquickjs`）自定义 v2 工具插件沙箱，以及编译期内嵌 `@coda/bot` 的 `PolicyWorker` | [codaPluginHost/readme.md](./codaPluginHost/readme.md) |
 | `codaWork/` | `coda-work` | `coda-contracts`、`coda-core`（构建期 `[build-dependencies]` 依赖 `coda-bundler`） | Coda for Work 专属后端（`workbench` 模块规格、最近工程列表、离线协作空间 SQLite FTS5、CF 一键部署器、Secret Scanner、钥匙串凭据、`.codaWorkspace.zip` 便携归档与 12 个协作空间工具，由 `coda-runtime` `work` feature 可选链接） | [codaWork/readme.md](./codaWork/readme.md) |
 | `codaHarness/` | `coda-harness` | — | Coda Harness 专属后端（`harness` 模块规格、编程工作区目录校验与路由判定，由 `coda-runtime` `harness` feature 可选链接） | [codaHarness/readme.md](./codaHarness/readme.md) |
-| `codaScience/` | `coda-science` | `coda-contracts`、`coda-core` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、系统 OCR 与分页多模态 OCR、异构圆桌与绘图留痕，由 `coda-runtime` `science` feature 可选链接） | [codaScience/readme.md](./codaScience/readme.md) |
+| `codaScience/` | `coda-science` | `coda-contracts`、`coda-core` | Coda for Science 原生科研后端（强制论文独立工作区、BibTeX 同步、`rusqlite` FTS5+向量 RRF 索引、四大公开信源、Zotero 只读桥接、系统 OCR 与分页多模态 OCR、文稿修改建议账本与按页摘录、异构圆桌与绘图留痕，由 `coda-runtime` `science` feature 可选链接） | [codaScience/readme.md](./codaScience/readme.md) |
 | `codaMobile/` | `coda-mobile` | `coda-core`（可选） | 移动端协议校验、Android Keystore 凭据存储与前台服务 JNI 桥、iOS 登录/接力适配 | [codaMobile/readme.md](./codaMobile/readme.md) |
-| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`host`、`kernel`、`plugin-host`、`work`（可选）、`harness`（可选）、`science`（可选） | 桌面与 Android 全部客户端原生业务实现：按 `bot`/`work`/`harness`/`science` feature 组装对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、手机回环网关及全部原生路由（默认链接全部桌面产品，共 311 条前端登记路由，含 `/api/science/*` 46 条与 `/api/workspace/*` 52 条） | [codaRuntime/readme.md](./codaRuntime/readme.md) |
+| `codaRuntime/` | `coda-runtime` | `contracts`、`core`、`host`、`kernel`、`plugin-host`、`work`（可选）、`harness`（可选）、`science`（可选） | 桌面与 Android 全部客户端原生业务实现：按 `bot`/`work`/`harness`/`science` feature 组装对话回合、审查授权、上下文与记忆、原生工具与执行器、v2 插件编译安装、内外部 MCP、媒体任务、手机回环网关及全部原生路由（默认链接全部桌面产品，共 314 条前端登记路由，含 `/api/science/*` 49 条与 `/api/workspace/*` 52 条） | [codaRuntime/readme.md](./codaRuntime/readme.md) |
 
 ## 开发硬性要求摘要
 

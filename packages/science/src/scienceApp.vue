@@ -1,13 +1,15 @@
 <template>
   <div class="scienceAppRoot">
-    <workspaceEntry v-if="!activeProject" @enterWorkspace="onEnterWorkspace" />
-    <scienceWorkspace
-      v-else
-      :key="activeProject.directory"
-      ref="workspaceRef"
-      :directory="activeProject.directory"
-      :initialProject="activeProject"
-      @exitWorkspace="handleExitToEntry" />
+    <transition name="sciPage" mode="out-in">
+      <workspaceEntry v-if="!activeProject" key="entry" @enterWorkspace="onEnterWorkspace" />
+      <scienceWorkspace
+        v-else
+        :key="activeProject.directory"
+        ref="workspaceRef"
+        :directory="activeProject.directory"
+        :initialProject="activeProject"
+        @exitWorkspace="handleExitToEntry" />
+    </transition>
     <userMenu externalSettings @openSettings="openSettingsPanel" />
     <settings v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
   </div>
@@ -16,6 +18,7 @@
 <script setup lang="ts">
 import { getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
+import "./motion.scss";
 import { scienceApi, scienceErrorMessage, type ScienceProjectSummary } from "./api";
 import workspaceEntry from "./entry/workspaceEntry.vue";
 import { useScienceHost } from "./host";

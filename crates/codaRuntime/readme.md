@@ -8,14 +8,14 @@
 - `bot`：控制 `/api/bot/*`（含 `/api/bot/workbenchResult`、`/api/bot/state`、`/api/bot/list`）、Bot 定时调度挂载，以及内置个人伴侣与社交连接器（`fishPet`、`mailbox`、`qqOfficial`）和 `BackgroundPlugins` 后台协调器。
 - `work = ["dep:coda-work"]`：链接 `coda-work`，控制 `/api/workbench/*`、52 条 `/api/workspace/*`（`src/routes/workspaceCollab/`）、`/api/nodes/*`、`/api/ext/*`、`/api/agents/*`、`/a2a/*`、`/api/workspaces/projects/{list,save}` 及原生内置协作空间工具组 `"workspace"`（`src/builtinTools/workspace.rs`、`src/workspaceCollab/`）。
 - `harness = ["dep:coda-harness"]`：链接 `coda-harness`，控制 `/api/harness/*` 与 `coda_harness::validateCodingDirectory`。
-- `science = ["dep:coda-science"]`：链接 `coda-science`，控制 `/api/science/*`（含 4 条签名包管理路由与 42 条科研工作区业务路由，共 46 条前端登记路由）及 Coda for Science 三态门控（未启用时 `DesktopHost::science()` 固定返回 `ScienceState::Missing`）。
+- `science = ["dep:coda-science"]`：链接 `coda-science`，控制 `/api/science/*`（含 4 条签名包管理路由与 49 条科研工作区业务路由，共 53 条前端登记路由；含 `routes/science/manuscript.rs` 复用 `coda_science::manuscriptFormat` 与 `docExtract` 实现 36 种格式分层直编/兼容预览、`.coda/science/backups/` 首写备份、`upgradeDocx` 升级、`applyTrackChanges` 原生修订写回与 8 种导出）及 Coda for Science 三态门控（未启用时 `DesktopHost::science()` 固定返回 `ScienceState::Missing`）。
 
 ## 模块分区
 
 | 分区 | 目录 / 文件 | 核心职责 |
 | --- | --- | --- |
 | **宿主组合与路由入口** | `src/desktop/`、`src/mobile/`、`src/dispatch.rs`、`src/routes/`、`src/loopback.rs` | `DesktopHost`、`MobileHost`（Android 单进程宿主与回环网关）、`routesWithRegistry`、`NativeDispatch`（对话流式端点）与 `ControlRoutes`（全部 `/api/*` 业务路由，含 `routes/workbench.rs` 通用模块包管理、`routes/workspaceCollab/` 协作空间业务路由与 `routes/science/` 科研业务路由） |
-| **协作空间与科研集成** | `src/workspaceCollab/`、`src/routes/workspaceCollab/`、`src/science/`、`src/routes/science/` | `WorkspaceHub`（持有唯一 `WorkspaceAdapter`、`CfDeployer` 与 `CfCardRegistry` 预检交互等待通道）及 52 条 `/api/workspace/*` 原生路由（`localClient` 与 `devicePolicy` 守卫、`{ code: 0, data, message }` 信封与 `409` 冲突数据透传）；以及 `coda-science`、`ScienceRunRegistry`、Science 三态门控与 42 条 `/api/science/*` 科研工作区业务路由 |
+| **协作空间与科研集成** | `src/workspaceCollab/`、`src/routes/workspaceCollab/`、`src/science/`、`src/routes/science/` | `WorkspaceHub`（持有唯一 `WorkspaceAdapter`、`CfDeployer` 与 `CfCardRegistry` 预检交互等待通道）及 52 条 `/api/workspace/*` 原生路由（`localClient` 与 `devicePolicy` 守卫、`{ code: 0, data, message }` 信封与 `409` 冲突数据透传）；以及 `coda-science`、`ScienceRunRegistry`、Science 三态门控与 49 条 `/api/science/*` 科研工作区业务路由 |
 | **对话回合与历史** | `src/turn/`、`src/driver/`、`src/events/`、`src/steering.rs`、`src/profile.rs`、`src/history/`、`src/management/` | Coda / Work / Harness / 临时会话共用的回合驱动、NDJSON 事件流、插话队列、C3 v2 历史树（`LockKind::Owner` 会话占有锁 + 原文件 SHA-256 CAS + 旧会话转换） |
 | **权限审查与页面交互** | `src/policy/`、`src/approval/`、`src/interactions.rs` | 调用 `PolicyWorker` 执行 `reviewToolCall`、签发一次性执行许可 `TurnApproval`、结算主人授权卡/提问卡/模型选择卡与工作台页面桥调用 |
 | **模型、上下文与记忆** | `src/model/`、`src/context/`、`src/memory/` | `ModelAuthority` 逐次复核模型授权并记录 `dailyUsage.json`；请求前消息裁剪投影、Token 估算与压缩；基于 `rusqlite` 的作用域隔离记忆库 `MemoryStore` 与向量混合检索 |

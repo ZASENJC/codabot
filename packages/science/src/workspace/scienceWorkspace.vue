@@ -6,40 +6,50 @@
       narrow: effectiveNarrow,
       standalone: Boolean(host.isStandaloneApp),
       swapped: centerRightSwapped,
+      maximized: !effectiveNarrow && inspectorMaximized,
+      chatDrawerOpen: !effectiveNarrow && inspectorMaximized && maximizedChatOpen,
       isResizing: resizingSide !== null,
     }"
     :aria-busy="loadingTree && !tree">
     <!-- 桌面停靠左栏 / 窄屏抽屉 -->
     <template v-if="!effectiveNarrow">
-      <div v-show="!leftCollapsed" ref="leftDockRef" class="leftDockWrap" :style="{ width: `${effectiveColumnWidths.left}px` }">
-        <leftRailPanel
-          :directory="directory"
-          :tree="tree"
-          :loading="loadingTree"
-          :pinnedRefs="pinnedRefs"
-          :activeKind="activeTreeKind"
-          :activeId="activeTreeId"
-          @exitWorkspace="emit('exitWorkspace')"
-          @collapse="leftCollapsed = true"
-          @refresh="loadTree"
-          @togglePin="togglePin"
-          @clearPinned="clearPinned"
-          @selectPaper="onSelectPaper"
-          @selectMarkdown="onSelectMarkdown"
-          @selectFigure="onSelectFigure"
-          @openOcrWorkflow="onOpenOcrWorkflow" />
+      <div
+        ref="leftDockRef"
+        class="leftDockWrap"
+        :class="{ isCollapsed: leftDockHidden }"
+        :style="{ '--dockWidth': `${effectiveColumnWidths.left}px` }"
+        :inert="leftDockHidden || undefined"
+        :aria-hidden="leftDockHidden || undefined">
+        <div class="dockInner">
+          <leftRailPanel
+            :directory="directory"
+            :tree="tree"
+            :loading="loadingTree"
+            :pinnedRefs="pinnedRefs"
+            :activeKind="activeTreeKind"
+            :activeId="activeTreeId"
+            @exitWorkspace="emit('exitWorkspace')"
+            @collapse="leftCollapsed = true"
+            @refresh="loadTree"
+            @togglePin="togglePin"
+            @clearPinned="clearPinned"
+            @selectPaper="onSelectPaper"
+            @selectMarkdown="onSelectMarkdown"
+            @selectFigure="onSelectFigure"
+            @openOcrWorkflow="onOpenOcrWorkflow" />
+        </div>
       </div>
       <div
-        v-show="!leftCollapsed"
         class="columnResizer left"
-        :class="{ active: resizingSide === 'left' }"
+        :class="{ active: resizingSide === 'left', isCollapsed: leftDockHidden }"
         role="separator"
         aria-orientation="vertical"
         aria-label="调整左侧文献栏宽度（双击恢复默认）"
         :aria-valuemin="minLeftWidth"
         :aria-valuemax="maxLeftWidth"
         :aria-valuenow="effectiveColumnWidths.left"
-        tabindex="0"
+        :aria-hidden="leftDockHidden || undefined"
+        :tabindex="leftDockHidden ? -1 : 0"
         title="拖拽调整左栏宽度，双击恢复默认"
         @pointerdown="onResizerPointerDown('left', $event)"
         @pointermove="onResizerPointerMove"
@@ -49,69 +59,82 @@
         @dblclick="resetColumnWidth('left')"
         @keydown="onResizerKeydown('left', $event)" />
     </template>
-    <div
-      v-else-if="leftDrawerOpen"
-      class="drawerBackdrop left"
-      role="presentation"
-      @click.self="leftDrawerOpen = false">
-      <div class="drawerSheet left" role="dialog" aria-label="文献与知识脉络抽屉">
-        <leftRailPanel
-          :directory="directory"
-          :tree="tree"
-          :loading="loadingTree"
-          :pinnedRefs="pinnedRefs"
-          :activeKind="activeTreeKind"
-          :activeId="activeTreeId"
-          @exitWorkspace="emit('exitWorkspace')"
-          @collapse="leftDrawerOpen = false"
-          @refresh="loadTree"
-          @togglePin="togglePin"
-          @clearPinned="clearPinned"
-          @selectPaper="onSelectPaper"
-          @selectMarkdown="onSelectMarkdown"
-          @selectFigure="onSelectFigure"
-          @openOcrWorkflow="onOpenOcrWorkflow" />
-      </div>
-    </div>
+    <template v-else>
+      <transition name="sciDrawerLeft">
+        <div
+          v-if="leftDrawerOpen"
+          class="drawerBackdrop left"
+          role="presentation"
+          @click.self="leftDrawerOpen = false">
+          <div class="drawerSheet left" role="dialog" aria-label="文献与知识脉络抽屉">
+            <leftRailPanel
+              :directory="directory"
+              :tree="tree"
+              :loading="loadingTree"
+              :pinnedRefs="pinnedRefs"
+              :activeKind="activeTreeKind"
+              :activeId="activeTreeId"
+              @exitWorkspace="emit('exitWorkspace')"
+              @collapse="leftDrawerOpen = false"
+              @refresh="loadTree"
+              @togglePin="togglePin"
+              @clearPinned="clearPinned"
+              @selectPaper="onSelectPaper"
+              @selectMarkdown="onSelectMarkdown"
+              @selectFigure="onSelectFigure"
+              @openOcrWorkflow="onOpenOcrWorkflow" />
+          </div>
+        </div>
+      </transition>
+    </template>
 
     <!-- 中栏：强对话与异构多模型圆桌（可与右侧功能区互换位置） -->
     <main
       ref="centerDockRef"
       class="centerDockWrap"
-      :class="{ dockedRight: !effectiveNarrow && centerRightSwapped && !rightCollapsed }"
-      :style="centerDockStyle">
-      <div v-if="treeError" class="treeErrorBanner" role="alert">
-        <icon-alert-circle :size="15" aria-hidden="true" />
-        <span class="errText">{{ treeError }}</span>
-        <actionButton variant="secondary" size="compact" compactTouch @click="loadTree">重试加载</actionButton>
-      </div>
+      :class="{ dockedRight: !effectiveNarrow && centerRightSwapped && !rightCollapsed && !inspectorMaximized }"
+      :style="centerDockStyle"
+      :inert="centerDockHidden || undefined"
+      :aria-hidden="centerDockHidden || undefined">
+      <div class="centerDockInner">
+        <transition name="sciPanelDown">
+          <div v-if="treeError" class="treeErrorBanner" role="alert">
+            <icon-alert-circle :size="15" aria-hidden="true" />
+            <span class="errText">{{ treeError }}</span>
+            <actionButton variant="secondary" size="compact" compactTouch @click="loadTree">重试加载</actionButton>
+          </div>
+        </transition>
 
-      <centerStagePanel
-        ref="centerStageRef"
-        :directory="directory"
-        :pinnedRefs="pinnedRefs"
-        :leftCollapsed="effectiveLeftCollapsed && !(centerRightSwapped && !effectiveNarrow && !rightCollapsed)"
-        :rightCollapsed="effectiveRightCollapsed"
-        :swapped="centerRightSwapped && !effectiveNarrow"
-        @expandLeft="expandLeft"
-        @expandRight="expandRight"
-        @treeRefresh="loadTree"
-        @cardSaved="onCardSaved" />
+        <centerStagePanel
+          ref="centerStageRef"
+          :directory="directory"
+          :pinnedRefs="pinnedRefs"
+          :leftCollapsed="effectiveLeftCollapsed && !(centerRightSwapped && !effectiveNarrow && !rightCollapsed)"
+          :rightCollapsed="effectiveRightCollapsed || (!effectiveNarrow && inspectorMaximized)"
+          :swapped="centerRightSwapped && !effectiveNarrow"
+          @expandLeft="expandLeft"
+          @expandRight="expandRight"
+          @treeRefresh="loadTree"
+          @cardSaved="onCardSaved"
+          @openQuote="onOpenBoundQuote"
+          @manuscriptSuggestionsUpdated="onManuscriptSuggestionsUpdated"
+          @convertRoundtableToSuggestions="onConvertRoundtableToSuggestions" />
+      </div>
     </main>
 
     <!-- 桌面停靠右栏 / 窄屏抽屉（桌面下可与中间对话互换位置） -->
     <template v-if="!effectiveNarrow">
       <div
-        v-show="!rightCollapsed"
         class="columnResizer right"
-        :class="{ active: resizingSide === 'right' }"
+        :class="{ active: resizingSide === 'right', isCollapsed: rightResizerHidden }"
         role="separator"
         aria-orientation="vertical"
         :aria-label="centerRightSwapped ? '调整右侧对话栏宽度（双击恢复默认）' : '调整右侧检视栏宽度（双击恢复默认）'"
         :aria-valuemin="minRightSlotWidth"
         :aria-valuemax="maxRightWidth"
         :aria-valuenow="effectiveColumnWidths.right"
-        tabindex="0"
+        :aria-hidden="rightResizerHidden || undefined"
+        :tabindex="rightResizerHidden ? -1 : 0"
         :title="centerRightSwapped ? '拖拽调整右侧对话栏宽度，双击恢复默认' : '拖拽调整右栏宽度，双击恢复默认'"
         @pointerdown="onResizerPointerDown('right', $event)"
         @pointermove="onResizerPointerMove"
@@ -120,59 +143,131 @@
         @lostpointercapture="finishResize()"
         @dblclick="resetColumnWidth('right')"
         @keydown="onResizerKeydown('right', $event)" />
-      <div v-show="!rightCollapsed" ref="rightDockRef" class="rightDockWrap" :style="rightDockStyle">
-        <rightInspectorPanel
-          ref="rightInspectorRef"
-          v-model:activeTab="inspectorTab"
-          :directory="directory"
-          :tree="tree"
-          :selectedPaperSlug="selectedPaperSlug"
-          :selectedMarkdown="selectedMarkdown"
-          :selectedFigureId="selectedFigureId"
-          :pinnedRefs="pinnedRefs"
-          :canSwap="!effectiveNarrow"
-          :swapped="centerRightSwapped"
-          :showExpandLeft="centerRightSwapped && leftCollapsed"
-          @collapse="rightCollapsed = true"
-          @toggleSwap="toggleCenterRightSwap"
-          @expandLeft="expandLeft"
-          @togglePin="togglePin"
-          @openPaper="onSelectPaper"
-          @openOcrFromPaper="onOpenOcrFromPaper"
-          @openOcrFromMarkdown="onOpenOcrFromMarkdown"
-          @treeRefresh="loadTree" />
+      <div
+        ref="rightDockRef"
+        class="rightDockWrap"
+        :class="{ isCollapsed: rightDockHidden }"
+        :style="rightDockStyle"
+        :inert="rightDockHidden || undefined"
+        :aria-hidden="rightDockHidden || undefined">
+        <div class="dockInner">
+          <rightInspectorPanel
+            ref="rightInspectorRef"
+            v-model:activeTab="inspectorTab"
+            :directory="directory"
+            :tree="tree"
+            :selectedPaperSlug="selectedPaperSlug"
+            :selectedMarkdown="selectedMarkdown"
+            :selectedFigureId="selectedFigureId"
+            :pinnedRefs="pinnedRefs"
+            :canSwap="!effectiveNarrow"
+            :swapped="centerRightSwapped"
+            :canMaximize="!effectiveNarrow"
+            :maximized="!effectiveNarrow && inspectorMaximized"
+            :chatDrawerOpen="maximizedChatOpen"
+            :streaming="centerStageRef?.isStreaming() ?? false"
+            :showExpandLeft="centerRightSwapped && leftCollapsed"
+            @collapse="rightCollapsed = true"
+            @toggleSwap="toggleCenterRightSwap"
+            @toggleMaximize="toggleInspectorMaximize"
+            @toggleChatDrawer="maximizedChatOpen = !maximizedChatOpen"
+            @expandLeft="expandLeft"
+            @togglePin="togglePin"
+            @openPaper="onSelectPaper"
+            @openOcrFromPaper="onOpenOcrFromPaper"
+            @openOcrFromMarkdown="onOpenOcrFromMarkdown"
+            @switchMarkdown="onSelectMarkdown"
+            @requestRewrite="onRequestRewrite"
+            @requestRoundtableCritique="onRequestRoundtableCritique"
+            @quoteSelection="onEditorQuoteSelection"
+            @treeRefresh="loadTree" />
+        </div>
       </div>
     </template>
-    <div
-      v-else-if="rightDrawerOpen"
-      class="drawerBackdrop right"
-      role="presentation"
-      @click.self="rightDrawerOpen = false">
-      <div class="drawerSheet right" role="dialog" aria-label="上下文检视与图表留痕抽屉">
-        <rightInspectorPanel
-          ref="rightInspectorRef"
-          v-model:activeTab="inspectorTab"
-          :directory="directory"
-          :tree="tree"
-          :selectedPaperSlug="selectedPaperSlug"
-          :selectedMarkdown="selectedMarkdown"
-          :selectedFigureId="selectedFigureId"
-          :pinnedRefs="pinnedRefs"
-          @collapse="rightDrawerOpen = false"
-          @togglePin="togglePin"
-          @openPaper="onSelectPaper"
-          @openOcrFromPaper="onOpenOcrFromPaper"
-          @openOcrFromMarkdown="onOpenOcrFromMarkdown"
-          @treeRefresh="loadTree" />
-      </div>
-    </div>
+    <template v-else>
+      <transition name="sciDrawerRight">
+        <div
+          v-if="rightDrawerOpen"
+          class="drawerBackdrop right"
+          role="presentation"
+          @click.self="rightDrawerOpen = false">
+          <div class="drawerSheet right" role="dialog" aria-label="上下文检视与图表留痕抽屉">
+            <rightInspectorPanel
+              ref="rightInspectorRef"
+              v-model:activeTab="inspectorTab"
+              :directory="directory"
+              :tree="tree"
+              :selectedPaperSlug="selectedPaperSlug"
+              :selectedMarkdown="selectedMarkdown"
+              :selectedFigureId="selectedFigureId"
+              :pinnedRefs="pinnedRefs"
+              @collapse="rightDrawerOpen = false"
+              @togglePin="togglePin"
+              @openPaper="onSelectPaper"
+              @openOcrFromPaper="onOpenOcrFromPaper"
+              @openOcrFromMarkdown="onOpenOcrFromMarkdown"
+              @switchMarkdown="onSelectMarkdown"
+              @requestRewrite="onRequestRewrite"
+              @requestRoundtableCritique="onRequestRoundtableCritique"
+              @quoteSelection="onEditorQuoteSelection"
+              @treeRefresh="loadTree" />
+          </div>
+        </div>
+      </transition>
+    </template>
 
     <selectionQuoteMenu :root="workspaceRef" @action="onQuoteAction" />
+
+    <!-- 选择或新建目标文稿弹窗（用于划词插入文稿 / 圆桌转修改建议） -->
+    <modalDialog v-model="manuscriptPicker.open" width="440px" alignCenter>
+      <template #header="{ titleId, titleClass }">
+        <span :id="titleId" :class="titleClass">
+          {{ manuscriptPicker.mode === "insertQuote" ? "选择要插入的论文文稿" : "选择要生成修改建议的文稿" }}
+        </span>
+      </template>
+
+      <div class="pickerModalBody">
+        <div v-if="tree?.manuscripts.length" class="pickerGroup">
+          <p class="pickerLabel">已有文稿</p>
+          <ul class="pickerDocList">
+            <li v-for="doc in tree.manuscripts" :key="doc.path">
+              <button type="button" class="pickerDocBtn" @click="confirmPickManuscript(doc)">
+                <span class="docName">{{ doc.title || doc.slug }}</span>
+                <span class="docRelPath">{{ doc.path }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <div class="pickerCreateBox">
+          <p class="pickerLabel">或新建文稿</p>
+          <div class="createRow">
+            <textInput
+              v-model="manuscriptPicker.newTitle"
+              maxlength="100"
+              placeholder="输入新文稿名称（如 introduction）"
+              @keydown.enter.prevent="createAndPickManuscript" />
+            <actionButton
+              variant="ink"
+              size="compact"
+              :loading="manuscriptPicker.creating"
+              :disabled="!manuscriptPicker.newTitle.trim() || manuscriptPicker.creating"
+              @click="createAndPickManuscript">
+              新建并继续
+            </actionButton>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <actionButton variant="secondary" size="small" @click="manuscriptPicker.open = false">取消</actionButton>
+      </template>
+    </modalDialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { IconAlertCircle } from "@tabler/icons-vue";
 import {
   isAbortError,
@@ -183,8 +278,16 @@ import {
   type ScienceProjectSummary,
   type ScienceWorkspaceTree,
 } from "../api";
+import { sanitizeFolderSlug } from "../format";
 import { useScienceHost } from "../host";
-import type { ScienceQuote, ScienceQuoteAction } from "../quote";
+import {
+  buildManuscriptRewritePrompt,
+  buildManuscriptRoundtablePrompt,
+  buildRoundtableToSuggestionPrompt,
+  formatManuscriptQuoteBlock,
+  type ScienceQuote,
+  type ScienceQuoteAction,
+} from "../quote";
 import centerStagePanel from "./centerStage/centerStagePanel.vue";
 import leftRailPanel from "./leftRail/leftRailPanel.vue";
 import rightInspectorPanel, { type InspectorTab } from "./rightInspector/rightInspectorPanel.vue";
@@ -194,7 +297,8 @@ const host = useScienceHost();
 const {
   confirmDialog,
   narrowScreen,
-  components: { actionButton },
+  toast,
+  components: { actionButton, modalDialog, textInput },
 } = host;
 
 const props = defineProps<{
@@ -213,7 +317,34 @@ const leftCollapsed = ref(false);
 const rightCollapsed = ref(false);
 const leftDrawerOpen = ref(false);
 const rightDrawerOpen = ref(false);
+const inspectorMaximized = ref(false);
+const maximizedChatOpen = ref(false);
 const mediaNarrow = ref(false);
+
+const manuscriptPicker = reactive<{
+  open: boolean;
+  mode: "insertQuote" | "convertRoundtable";
+  pendingBlock: string;
+  pendingSynthesis: string;
+  newTitle: string;
+  creating: boolean;
+}>({
+  open: false,
+  mode: "insertQuote",
+  pendingBlock: "",
+  pendingSynthesis: "",
+  newTitle: "",
+  creating: false,
+});
+
+function toggleInspectorMaximize() {
+  inspectorMaximized.value = !inspectorMaximized.value;
+  if (inspectorMaximized.value) {
+    rightCollapsed.value = false;
+  } else {
+    maximizedChatOpen.value = false;
+  }
+}
 
 const columnWidthStorageKey = "coda.science.columnWidths";
 const swapStorageKey = "coda.science.swapCenterRight";
@@ -323,6 +454,10 @@ let initialSelectionDone = false;
 const effectiveNarrow = computed(() => Boolean(narrowScreen?.value) || mediaNarrow.value);
 const effectiveLeftCollapsed = computed(() => (effectiveNarrow.value ? !leftDrawerOpen.value : leftCollapsed.value));
 const effectiveRightCollapsed = computed(() => (effectiveNarrow.value ? !rightDrawerOpen.value : rightCollapsed.value));
+const leftDockHidden = computed(() => leftCollapsed.value || inspectorMaximized.value);
+const rightResizerHidden = computed(() => rightCollapsed.value || inspectorMaximized.value);
+const rightDockHidden = computed(() => rightCollapsed.value && !inspectorMaximized.value);
+const centerDockHidden = computed(() => !effectiveNarrow.value && inspectorMaximized.value && !maximizedChatOpen.value);
 const minMiddleWidth = computed(() => (centerRightSwapped.value ? minInspectorWidth : minChatWidth));
 const minRightSlotWidth = computed(() => (centerRightSwapped.value ? minChatWidth : minInspectorWidth));
 
@@ -364,15 +499,15 @@ const effectiveColumnWidths = computed(() => {
   return { left: Math.round(left), right: Math.round(right) };
 });
 
-const centerDockStyle = computed(() =>
-  !effectiveNarrow.value && centerRightSwapped.value && !rightCollapsed.value
-    ? { width: `${effectiveColumnWidths.value.right}px` }
+const centerDockStyle = computed<Record<string, string> | undefined>(() =>
+  !effectiveNarrow.value && centerRightSwapped.value && !inspectorMaximized.value
+    ? { "--dockWidth": `${effectiveColumnWidths.value.right}px` }
     : undefined,
 );
 
-const rightDockStyle = computed(() =>
-  !effectiveNarrow.value && !centerRightSwapped.value
-    ? { width: `${effectiveColumnWidths.value.right}px` }
+const rightDockStyle = computed<Record<string, string> | undefined>(() =>
+  !effectiveNarrow.value
+    ? { "--dockWidth": `${effectiveColumnWidths.value.right}px` }
     : undefined,
 );
 
@@ -422,7 +557,7 @@ function flushResizeFrame() {
   if (!activeResize) return;
   const width = activeResize.currentWidth;
   if (activeResize.dockEl) {
-    activeResize.dockEl.style.width = `${width}px`;
+    activeResize.dockEl.style.setProperty("--dockWidth", `${width}px`);
   }
   activeResize.target.setAttribute("aria-valuenow", String(width));
 }
@@ -483,7 +618,7 @@ function finishResize(event?: PointerEvent) {
     }
   } catch { /* 忽略已释放指针 */ }
   if (finished.dockEl) {
-    finished.dockEl.style.width = `${finished.currentWidth}px`;
+    finished.dockEl.style.setProperty("--dockWidth", `${finished.currentWidth}px`);
   }
   if (finished.side === "left") {
     leftWidth.value = finished.currentWidth;
@@ -547,7 +682,16 @@ function syncNarrowMedia() {
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && !effectiveNarrow.value) {
+    event.preventDefault();
+    toggleInspectorMaximize();
+    return;
+  }
   if (event.key !== "Escape") return;
+  if (inspectorMaximized.value && maximizedChatOpen.value) {
+    maximizedChatOpen.value = false;
+    return;
+  }
   if (rightDrawerOpen.value) {
     rightDrawerOpen.value = false;
     return;
@@ -738,7 +882,7 @@ async function ensureMarkdownFlushed(): Promise<boolean> {
     .then(() => true, () => false);
 }
 
-function onSelectPaper(slug: string) {
+function onSelectPaper(slug: string, page?: number) {
   selectedPaperSlug.value = slug;
   inspectorTab.value = "paper";
   if (effectiveNarrow.value) {
@@ -746,6 +890,9 @@ function onSelectPaper(slug: string) {
     rightDrawerOpen.value = true;
   } else {
     rightCollapsed.value = false;
+  }
+  if (page && page > 0) {
+    void nextTick(() => rightInspectorRef.value?.openPaperPage(page));
   }
 }
 
@@ -801,6 +948,84 @@ async function onCardSaved(item: ScienceMarkdownItem) {
   await onSelectMarkdown(item);
 }
 
+function resolveCiteKeyForQuote(quote: ScienceQuote): string | undefined {
+  if (quote.kind !== "paper" || !quote.paperSlug) return undefined;
+  const matched = tree.value?.literature.find(item => item.slug === quote.paperSlug);
+  return matched?.citeKey || quote.paperSlug;
+}
+
+async function applyInsertToManuscript(doc: ScienceMarkdownItem, block: string) {
+  await onSelectMarkdown(doc);
+  await nextTick();
+  rightInspectorRef.value?.insertIntoManuscript(block);
+  toast.success(`已插入到「${doc.title || doc.slug}」`);
+}
+
+function dispatchRoundtableToSuggestions(docPath: string, synthesisContent: string) {
+  const stage = centerStageRef.value;
+  if (!stage) return;
+  if (!effectiveNarrow.value && inspectorMaximized.value) {
+    maximizedChatOpen.value = true;
+  }
+  const prompt = buildRoundtableToSuggestionPrompt({ path: docPath, synthesisContent });
+  stage.sendQuickSinglePrompt(prompt);
+}
+
+async function confirmPickManuscript(doc: ScienceMarkdownItem) {
+  manuscriptPicker.open = false;
+  if (manuscriptPicker.mode === "insertQuote") {
+    await applyInsertToManuscript(doc, manuscriptPicker.pendingBlock);
+    manuscriptPicker.pendingBlock = "";
+  } else {
+    dispatchRoundtableToSuggestions(doc.path, manuscriptPicker.pendingSynthesis);
+    manuscriptPicker.pendingSynthesis = "";
+  }
+}
+
+async function createAndPickManuscript() {
+  const title = manuscriptPicker.newTitle.trim();
+  if (!title || manuscriptPicker.creating) return;
+  manuscriptPicker.creating = true;
+  const slug = sanitizeFolderSlug(title);
+  const path = `manuscript/${slug}.md`;
+  try {
+    await scienceApi.saveKnowledge({
+      directory: props.directory,
+      path,
+      content: `# ${title}\n\n`,
+    });
+    await loadTree();
+    const created: ScienceMarkdownItem = tree.value?.manuscripts.find(m => m.path === path) ?? {
+      path,
+      slug,
+      title,
+      kind: "manuscript",
+    };
+    manuscriptPicker.newTitle = "";
+    await confirmPickManuscript(created);
+  } catch (error) {
+    toast.error(scienceErrorMessage(error, "新建文稿失败"));
+  } finally {
+    manuscriptPicker.creating = false;
+  }
+}
+
+function onOpenBoundQuote(quote: ScienceQuote) {
+  if (quote.kind === "paper" && quote.paperSlug) {
+    onSelectPaper(quote.paperSlug, quote.page);
+    return;
+  }
+  if ((quote.kind === "manuscript" || quote.kind === "knowledge") && quote.path) {
+    const allDocs = [...(tree.value?.manuscripts ?? []), ...(tree.value?.knowledge ?? [])];
+    const found = allDocs.find(item => item.path === quote.path);
+    if (found) {
+      void onSelectMarkdown(found);
+      return;
+    }
+    toast.info(`未在当前工作区找到「${quote.path}」`);
+  }
+}
+
 function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
   const stage = centerStageRef.value;
   if (!stage) return;
@@ -808,13 +1033,108 @@ function onQuoteAction(action: ScienceQuoteAction, quote: ScienceQuote) {
     stage.saveQuoteAsCard(quote);
     return;
   }
+  if (action === "insertManuscript") {
+    const block = formatManuscriptQuoteBlock(quote, resolveCiteKeyForQuote(quote));
+    if (inspectorTab.value === "markdown" && selectedMarkdown.value?.kind === "manuscript") {
+      rightInspectorRef.value?.insertIntoManuscript(block);
+      toast.success(`已插入到「${selectedMarkdown.value.title || selectedMarkdown.value.slug}」`);
+      return;
+    }
+    manuscriptPicker.mode = "insertQuote";
+    manuscriptPicker.pendingBlock = block;
+    manuscriptPicker.pendingSynthesis = "";
+    manuscriptPicker.newTitle = "";
+    manuscriptPicker.open = true;
+    return;
+  }
   // 窄屏下抽屉盖住输入框，提问前先收起。
   if (effectiveNarrow.value) {
     leftDrawerOpen.value = false;
     rightDrawerOpen.value = false;
+  } else if (inspectorMaximized.value) {
+    maximizedChatOpen.value = true;
   }
   if (action === "ask") stage.quoteSelection(quote);
   else stage.quickAskQuote(quote, action);
+}
+
+function onRequestRewrite(payload: {
+  path: string;
+  selectedText: string;
+  instruction: string;
+  contextBefore?: string;
+  contextAfter?: string;
+}) {
+  const stage = centerStageRef.value;
+  if (!stage) return;
+  if (effectiveNarrow.value) rightDrawerOpen.value = false;
+  else if (inspectorMaximized.value) maximizedChatOpen.value = true;
+  const prompt = buildManuscriptRewritePrompt(payload);
+  stage.sendQuickSinglePrompt(prompt);
+}
+
+function onRequestRoundtableCritique(payload: { path: string; selectedText: string }) {
+  const stage = centerStageRef.value;
+  if (!stage) return;
+  if (effectiveNarrow.value) rightDrawerOpen.value = false;
+  else if (inspectorMaximized.value) maximizedChatOpen.value = true;
+  const prompt = buildManuscriptRoundtablePrompt(payload);
+  stage.sendQuickRoundtablePrompt(prompt);
+}
+
+function onEditorQuoteSelection(payload: {
+  path: string;
+  kind: "knowledge" | "manuscript";
+  title: string;
+  text: string;
+}) {
+  const stage = centerStageRef.value;
+  if (!stage) return;
+  if (effectiveNarrow.value) rightDrawerOpen.value = false;
+  else if (inspectorMaximized.value) maximizedChatOpen.value = true;
+  stage.quoteSelection({
+    text: payload.text,
+    kind: payload.kind,
+    title: payload.title,
+    path: payload.path,
+  });
+}
+
+function onConvertRoundtableToSuggestions(payload: { synthesisContent: string; entryId?: string }) {
+  if (selectedMarkdown.value) {
+    dispatchRoundtableToSuggestions(selectedMarkdown.value.path, payload.synthesisContent);
+    return;
+  }
+  const manuscripts = tree.value?.manuscripts ?? [];
+  if (manuscripts.length === 1) {
+    dispatchRoundtableToSuggestions(manuscripts[0]!.path, payload.synthesisContent);
+    return;
+  }
+  manuscriptPicker.mode = "convertRoundtable";
+  manuscriptPicker.pendingSynthesis = payload.synthesisContent;
+  manuscriptPicker.pendingBlock = "";
+  manuscriptPicker.newTitle = "";
+  manuscriptPicker.open = true;
+}
+
+async function onManuscriptSuggestionsUpdated(updatedPath: string) {
+  await loadTree();
+  if (selectedMarkdown.value?.path === updatedPath && inspectorTab.value === "markdown") {
+    await rightInspectorRef.value?.reloadManuscriptSuggestions();
+    toast.success("已生成文稿修改建议，可在正文内联逐条审阅");
+    return;
+  }
+  const found = [...(tree.value?.manuscripts ?? []), ...(tree.value?.knowledge ?? [])].find(
+    item => item.path === updatedPath,
+  );
+  if (found) {
+    toast.info({
+      message: `「${found.title || found.slug}」收到新的修改建议，点击前往审阅`,
+      onClick: () => {
+        void onSelectMarkdown(found);
+      },
+    });
+  }
 }
 
 defineExpose({
@@ -852,6 +1172,15 @@ defineExpose({
     cursor: col-resize;
     user-select: none;
 
+    .leftDockWrap,
+    .rightDockWrap,
+    .centerDockWrap,
+    .columnResizer,
+    .dockInner,
+    .centerDockInner {
+      transition: none !important;
+    }
+
     :deep(iframe),
     :deep(embed),
     :deep(object) {
@@ -879,23 +1208,68 @@ defineExpose({
 
   .leftDockWrap {
     order: 1;
+    justify-content: flex-end;
+
+    > .dockInner {
+      transform: translateX(0);
+    }
+
+    &.isCollapsed > .dockInner {
+      transform: translateX(-16px);
+    }
   }
 
   .rightDockWrap {
     order: 5;
+    justify-content: flex-start;
+
+    > .dockInner {
+      transform: translateX(0);
+    }
+
+    &.isCollapsed > .dockInner {
+      transform: translateX(16px);
+    }
   }
 
   .leftDockWrap,
   .rightDockWrap {
-    flex-shrink: 0;
+    display: flex;
+    flex: 0 0 auto;
+    width: var(--dockWidth);
     min-width: 0;
     height: 100%;
     min-height: 0;
+    opacity: 1;
     border-radius: var(--uiRadiusMd);
     background: var(--uiBgSurface);
     box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
     contain: layout style;
     overflow: hidden;
+    transition:
+      width var(--uiDurationFold) var(--uiEaseOutExpo),
+      opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+    > .dockInner {
+      flex: 0 0 auto;
+      width: var(--dockWidth);
+      height: 100%;
+      min-height: 0;
+      transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+    }
+
+    &.isCollapsed {
+      width: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition:
+        width var(--uiDurationSlow) var(--uiEaseOutExpo),
+        opacity var(--uiDurationFast) var(--uiEaseExit);
+
+      > .dockInner {
+        transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+      }
+    }
   }
 
   &.standalone :deep(.leftRail .railScroll) {
@@ -908,13 +1282,27 @@ defineExpose({
     flex-shrink: 0;
     width: var(--uiSpace12);
     height: 100%;
+    opacity: 1;
+    overflow: hidden;
     background: transparent;
     cursor: col-resize;
     touch-action: none;
     user-select: none;
+    transition:
+      width var(--uiDurationFold) var(--uiEaseOutExpo),
+      opacity var(--uiDurationBase) var(--uiEaseOutExpo);
 
     &.left { order: 2; }
     &.right { order: 4; }
+
+    &.isCollapsed {
+      width: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition:
+        width var(--uiDurationSlow) var(--uiEaseOutExpo),
+        opacity var(--uiDurationFast) var(--uiEaseExit);
+    }
 
     &::after {
       content: "";
@@ -967,6 +1355,16 @@ defineExpose({
     min-height: 0;
     contain: layout style;
 
+    > .centerDockInner {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      width: 100%;
+      min-width: 0;
+      height: 100%;
+      min-height: 0;
+    }
+
     .treeErrorBanner {
       display: flex;
       align-items: center;
@@ -986,15 +1384,173 @@ defineExpose({
   &.swapped:not(.narrow) {
     .rightDockWrap {
       order: 3;
-      flex: 1;
+      flex: 1 1 0%;
+      width: auto;
+      transition:
+        flex-grow var(--uiDurationFold) var(--uiEaseOutExpo),
+        opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+      > .dockInner {
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 320px;
+      }
+
+      &.isCollapsed {
+        flex: 0 0 0%;
+        width: 0;
+        opacity: 0;
+        pointer-events: none;
+        transition:
+          flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo),
+          opacity var(--uiDurationFast) var(--uiEaseExit);
+
+        > .dockInner {
+          transform: translateX(-16px);
+        }
+      }
     }
 
     .centerDockWrap {
       order: 5;
+      flex: 1 1 var(--dockWidth);
+      transition: flex-grow var(--uiDurationSlow) var(--uiEaseOutExpo);
 
       &.dockedRight {
-        flex: 0 0 auto;
+        flex: 0 0 var(--dockWidth);
+        transition: flex-grow var(--uiDurationFold) var(--uiEaseOutExpo);
       }
+    }
+  }
+
+  &.maximized:not(.narrow) {
+    .rightDockWrap {
+      order: 3;
+      flex: 1 1 0%;
+      width: auto;
+      opacity: 1;
+
+      > .dockInner {
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
+        transform: none;
+      }
+    }
+
+    .centerDockWrap {
+      display: flex;
+      flex-direction: row;
+      justify-content: flex-start;
+      order: 5;
+      flex: 0 0 0px;
+      width: 0;
+      margin-left: 0;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+      border-radius: var(--uiRadiusMd);
+      background: var(--uiBgSurface);
+      box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
+      transition:
+        width var(--uiDurationSlow) var(--uiEaseOutExpo),
+        flex-basis var(--uiDurationSlow) var(--uiEaseOutExpo),
+        margin-left var(--uiDurationSlow) var(--uiEaseOutExpo),
+        opacity var(--uiDurationFast) var(--uiEaseExit);
+
+      > .centerDockInner {
+        flex: 0 0 auto;
+        width: min(420px, 44vw);
+        transform: translateX(16px);
+        transition: transform var(--uiDurationSlow) var(--uiEaseOutExpo);
+      }
+    }
+
+    &.chatDrawerOpen .centerDockWrap {
+      flex: 0 0 min(420px, 44vw);
+      width: min(420px, 44vw);
+      margin-left: var(--uiSpace12);
+      opacity: 1;
+      pointer-events: auto;
+      transition:
+        width var(--uiDurationFold) var(--uiEaseOutExpo),
+        flex-basis var(--uiDurationFold) var(--uiEaseOutExpo),
+        margin-left var(--uiDurationFold) var(--uiEaseOutExpo),
+        opacity var(--uiDurationBase) var(--uiEaseOutExpo);
+
+      > .centerDockInner {
+        transform: translateX(0);
+        transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle);
+      }
+    }
+  }
+
+  .pickerModalBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace12);
+
+    .pickerLabel {
+      margin: 0 0 var(--uiSpace6);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 600;
+    }
+
+    .pickerDocList {
+      display: flex;
+      flex-direction: column;
+      gap: var(--uiSpace4);
+      max-height: 200px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      overflow-y: auto;
+
+      .pickerDocBtn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--uiSpace8);
+        width: 100%;
+        padding: var(--uiSpace8) var(--uiSpace10);
+        border: 1px solid var(--uiBorderSubtle);
+        border-radius: var(--uiRadiusSm);
+        background: var(--uiBgSurface);
+        color: var(--uiTextPrimary);
+        text-align: left;
+        cursor: pointer;
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          border-color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+        &:hover {
+          border-color: var(--uiBrand);
+          background: var(--uiBrandTint);
+        }
+
+        &:active {
+          transform: scale(0.985);
+        }
+
+        .docName {
+          font-size: var(--uiFontBodySm);
+          font-weight: 500;
+        }
+
+        .docRelPath {
+          color: var(--uiTextTertiary);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontCaption);
+        }
+      }
+    }
+
+    .createRow {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace8);
     }
   }
 
@@ -1023,6 +1579,38 @@ defineExpose({
         width: min(480px, calc(100vw - var(--uiSpace32)));
         max-width: 100%;
       }
+    }
+  }
+}
+
+:global(html.macLiveResizing) .scienceWorkspace {
+  .leftDockWrap,
+  .rightDockWrap,
+  .centerDockWrap,
+  .columnResizer,
+  .dockInner,
+  .centerDockInner {
+    transition: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scienceWorkspace {
+    .leftDockWrap,
+    .rightDockWrap,
+    .centerDockWrap,
+    .columnResizer,
+    .dockInner,
+    .centerDockInner,
+    .pickerModalBody .pickerDocList .pickerDocBtn {
+      transition: none;
+    }
+
+    .leftDockWrap.isCollapsed > .dockInner,
+    .rightDockWrap.isCollapsed > .dockInner,
+    &.swapped:not(.narrow) .rightDockWrap.isCollapsed > .dockInner,
+    &.maximized:not(.narrow) .centerDockWrap > .centerDockInner {
+      transform: none;
     }
   }
 }

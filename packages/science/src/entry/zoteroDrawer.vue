@@ -551,9 +551,12 @@ async function syncSelected() {
       background: var(--uiFillSubtle);
       box-shadow: var(--uiSurfaceRim);
       cursor: pointer;
-      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); }
+      &:active { transform: scale(0.99); }
       &:focus-visible { outline: none; background: var(--uiFillStrong); }
       &.selected { background: var(--uiBrandTint); }
 
@@ -627,7 +630,7 @@ async function syncSelected() {
 }
 
 .drawerSlide-enter-active {
-  transition: opacity var(--uiDurationBase) var(--uiEaseEnter);
+  transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo);
   .scienceDrawerPanel { transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle); }
 }
 

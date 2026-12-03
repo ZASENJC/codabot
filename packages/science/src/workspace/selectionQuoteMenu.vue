@@ -1,38 +1,44 @@
 <template>
   <teleport to="body">
-    <div
-      v-if="current"
-      ref="menuRef"
-      class="selectionQuoteMenu"
-      role="toolbar"
-      aria-label="划词操作"
-      :data-placement="placement"
-      :style="{ left: `${position.left}px`, top: `${position.top}px` }"
-      @pointerdown.prevent
-      @mousedown.prevent>
-      <button type="button" class="quoteAction" @click="run('ask')">
-        <icon-quote :size="14" aria-hidden="true" />
-        <span>引用提问</span>
+    <transition name="sciToolbar">
+      <div
+        v-if="current"
+        ref="menuRef"
+        class="selectionQuoteMenu"
+        role="toolbar"
+        aria-label="划词操作"
+        :data-placement="placement"
+        :style="{ left: `${position.left}px`, top: `${position.top}px` }"
+        @pointerdown.prevent
+        @mousedown.prevent>
+      <button type="button" class="quoteAction" aria-label="引用提问" @click="run('ask')">
+        <icon-quote :size="15" aria-hidden="true" />
+        <span class="quoteTooltip" aria-hidden="true">引用提问</span>
       </button>
-      <button type="button" class="quoteAction" @click="run('explain')">
-        <icon-bulb :size="14" aria-hidden="true" />
-        <span>解释</span>
+      <button type="button" class="quoteAction" aria-label="解释" @click="run('explain')">
+        <icon-bulb :size="15" aria-hidden="true" />
+        <span class="quoteTooltip" aria-hidden="true">解释</span>
       </button>
-      <button type="button" class="quoteAction" @click="run('translate')">
-        <icon-language :size="14" aria-hidden="true" />
-        <span>翻译</span>
+      <button type="button" class="quoteAction" aria-label="翻译" @click="run('translate')">
+        <icon-language :size="15" aria-hidden="true" />
+        <span class="quoteTooltip" aria-hidden="true">翻译</span>
       </button>
-      <button type="button" class="quoteAction" @click="run('saveCard')">
-        <icon-bookmark-plus :size="14" aria-hidden="true" />
-        <span>存为知识卡</span>
+      <button type="button" class="quoteAction" aria-label="存为知识卡" @click="run('saveCard')">
+        <icon-bookmark-plus :size="15" aria-hidden="true" />
+        <span class="quoteTooltip" aria-hidden="true">存为知识卡</span>
       </button>
-    </div>
+      <button v-if="current.quote.kind !== 'manuscript'" type="button" class="quoteAction accent" aria-label="插入文稿" @click="run('insertManuscript')">
+        <icon-file-plus :size="15" aria-hidden="true" />
+        <span class="quoteTooltip" aria-hidden="true">插入文稿</span>
+      </button>
+      </div>
+    </transition>
   </teleport>
 </template>
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from "vue";
-import { IconBookmarkPlus, IconBulb, IconLanguage, IconQuote } from "@tabler/icons-vue";
+import { IconBookmarkPlus, IconBulb, IconFilePlus, IconLanguage, IconQuote } from "@tabler/icons-vue";
 import { normalizeQuoteText, type ScienceQuote, type ScienceQuoteAction, type ScienceQuoteKind } from "../quote";
 
 // 可划词区域在 DOM 上声明 data-quote-kind / data-quote-title，可选 data-quote-path / data-quote-slug；
@@ -109,6 +115,7 @@ function readSelection(): ActiveSelection | null {
       title: zone.dataset.quoteTitle || "未命名",
       path: zone.dataset.quotePath || undefined,
       paperSlug: zone.dataset.quoteSlug || undefined,
+      sourceMessageId: zone.dataset.quoteMessageId || undefined,
       page,
       pageEnd: pageEnd && pageEnd !== page ? pageEnd : undefined,
       truncated: truncated || undefined,
@@ -233,68 +240,94 @@ onBeforeUnmount(() => {
   border-radius: var(--uiRadiusFull);
   background: var(--uiBgElevated);
   box-shadow: var(--uiSurfaceRim), var(--uiShadowFloat);
-  animation: quoteMenuIn var(--uiDurationFast) var(--uiEaseOutExpo);
-
-  &[data-placement="bottom"] {
-    animation-name: quoteMenuInBelow;
-  }
 
   .quoteAction {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--uiSpace4);
-    height: 28px;
-    padding: 0 var(--uiSpace10);
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
     border: 0;
     border-radius: var(--uiRadiusFull);
     background: transparent;
     color: var(--uiTextPrimary);
     font: inherit;
-    font-size: var(--uiFontLabel);
-    line-height: var(--uiLineLabel);
-    white-space: nowrap;
     cursor: pointer;
     transition:
       background-color var(--uiDurationFast) var(--uiEaseStandard),
+      color var(--uiDurationFast) var(--uiEaseStandard),
       transform var(--uiDurationFast) var(--uiEaseStandard);
 
-    &:hover {
+    .quoteTooltip {
+      position: absolute;
+      left: 50%;
+      bottom: calc(100% + 8px);
+      z-index: 2;
+      padding: 3px var(--uiSpace8);
+      border-radius: var(--uiRadiusSm);
+      background: var(--uiTextPrimary);
+      color: var(--uiBgCanvas);
+      font-size: var(--uiFontCaption);
+      line-height: 1.3;
+      font-weight: 500;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(-50%, 3px);
+      box-shadow: var(--uiShadowFloat);
+      transition:
+        opacity var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationFast) var(--uiEaseStandard);
+    }
+
+    &:hover,
+    &:focus-visible {
       background: var(--uiFillDefault);
+
+      .quoteTooltip {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+    }
+
+    &.accent {
+      color: var(--uiBrandText);
+
+      &:hover,
+      &:focus-visible {
+        background: var(--uiBrandTint);
+      }
     }
 
     &:active {
       background: var(--uiFillStrong);
-      transform: scale(0.97);
+      transform: scale(0.95);
     }
 
     &:focus-visible {
       outline: none;
-      background: var(--uiBrandTintStrong);
+      box-shadow: 0 0 0 2px var(--uiBrandTintStrong);
     }
   }
-}
 
-@keyframes quoteMenuIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-}
+  &[data-placement="bottom"] .quoteAction {
+    .quoteTooltip {
+      bottom: auto;
+      top: calc(100% + 8px);
+      transform: translate(-50%, -3px);
+    }
 
-@keyframes quoteMenuInBelow {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    &:hover .quoteTooltip,
+    &:focus-visible .quoteTooltip {
+      transform: translate(-50%, 0);
+    }
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .selectionQuoteMenu {
-    animation: none;
-
-    .quoteAction {
-      transition: none;
-    }
+  .selectionQuoteMenu .quoteAction {
+    transition: none;
   }
 }
 </style>

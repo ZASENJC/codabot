@@ -2,6 +2,7 @@ import axios from "axios";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { tryUseScienceHost } from "./host";
 import type { DiffLine, LiteratureSource } from "./presets";
+import type { ScienceQuote } from "./quote";
 
 const scienceHeaders = { "x-coda-workspace": "1" } as const;
 
@@ -62,6 +63,7 @@ export type SciencePaperOcrProgress = {
 
 export type SciencePaper = {
   slug: string;
+  citeKey?: string;
   title: string;
   authors: string[];
   year?: number;
@@ -93,6 +95,9 @@ export type ScienceMarkdownItem = {
   slug: string;
   title: string;
   kind: "knowledge" | "manuscript";
+  format?: string;
+  readOnlyOriginal?: boolean;
+  nativeRich?: boolean;
   updatedAt?: number | string;
   createdAt?: string;
   citedPapers?: string[];
@@ -100,6 +105,69 @@ export type ScienceMarkdownItem = {
   sourceEntryId?: string;
   seats?: RoundtableSeatMeta[];
   voteSummary?: string;
+};
+
+export type ManuscriptEditMode = "text" | "nativeRich" | "ole2Upgrade" | "readOnly";
+
+export type ManuscriptExportFormat =
+  | "docx"
+  | "docxTrackChanges"
+  | "doc"
+  | "rtf"
+  | "html"
+  | "tex"
+  | "md"
+  | "txt";
+
+export type SuggestionStatus = "pending" | "accepted" | "rejected";
+
+export type ManuscriptSuggestion = {
+  id: string;
+  path: string;
+  baseRevision: string;
+  originalText: string;
+  replacement: string;
+  contextBefore?: string;
+  contextAfter?: string;
+  rationale: string;
+  category?: string;
+  source?: string;
+  sessionId?: string;
+  status: SuggestionStatus;
+  createdAt: string;
+  resolvedAt?: string;
+  anchorStatus: "matched" | "drifted";
+};
+
+export type ManuscriptSuggestionsResponse = {
+  path: string;
+  revision: string;
+  pendingCount: number;
+  suggestions: ManuscriptSuggestion[];
+};
+
+export type ResolveManuscriptSuggestionsResponse = {
+  path: string;
+  updatedIds: string[];
+  pendingCount: number;
+};
+
+export type SciencePaperExcerpt = {
+  slug: string;
+  citeKey: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  parseStatus: PaperParseStatus;
+  hasPdf: boolean;
+  hasFulltext: boolean;
+  page?: number;
+  pageEnd?: number;
+  totalPages: number;
+  matchedPage: boolean;
+  excerpt: string;
 };
 
 export type FigureIntegrityDetail = {
@@ -469,6 +537,7 @@ export type RoundtableModeratorState = {
 export type RoundtableSteerItem = {
   id: string;
   content: string;
+  quotes?: ScienceQuote[];
   targetSeatId?: string;
   targetSeatName?: string;
   createdAt: string;
@@ -477,6 +546,7 @@ export type RoundtableSteerItem = {
 export type RoundtableFollowUpItem = {
   id: string;
   prompt: string;
+  quotes?: ScienceQuote[];
   targetSeatId: string;
   targetSeatName: string;
   modelId: string;
@@ -540,6 +610,7 @@ export type ScienceChatMessage = {
   modelLabel?: string;
   thinkingLevel?: ThinkingLevel;
   pinnedRefs?: PinnedReference[];
+  quotes?: ScienceQuote[];
   roundtable?: RoundtableTurnData;
   streaming?: boolean;
   cancelled?: boolean;
@@ -885,11 +956,83 @@ export const scienceApi = {
 
   // 知识卡与文稿
   readKnowledge: (directory: string, path: string, signal?: AbortSignal) =>
-    scienceGet<{ path: string; content: string; revision?: string }>("/api/science/knowledge/read", { directory, path }, signal),
+    scienceGet<{
+      path: string;
+      content: string;
+      revision?: string;
+      sourceFormat?: string;
+      readOnlyOriginal?: boolean;
+      nativeRich?: boolean;
+      editMode?: ManuscriptEditMode;
+      hasBackup?: boolean;
+      editableTargetPath?: string;
+      upgradeTargetPath?: string;
+    }>("/api/science/knowledge/read", { directory, path }, signal),
   saveKnowledge: (payload: { directory: string; path: string; content: string; expectedRevision?: string }, signal?: AbortSignal) =>
-    sciencePost<{ path: string; revision?: string }>("/api/science/knowledge/save", payload, signal),
+    sciencePost<{ path: string; revision?: string; backupPath?: string | null }>("/api/science/knowledge/save", payload, signal),
   saveKnowledgeCard: (payload: SaveKnowledgeCardRequest, signal?: AbortSignal) =>
     sciencePost<{ item: ScienceMarkdownItem; path: string }>("/api/science/knowledge/saveCard", payload, signal),
+  importManuscript: (
+    payload: { directory: string; filename: string; contentBase64: string },
+    signal?: AbortSignal,
+  ) =>
+    sciencePost<{
+      item: ScienceMarkdownItem;
+      path: string;
+      sourceFormat: string;
+      extractedChars: number;
+      editMode?: ManuscriptEditMode;
+    }>("/api/science/manuscript/import", payload, signal),
+  exportManuscript: (
+    payload: { directory: string; path: string; format: ManuscriptExportFormat; content?: string },
+    signal?: AbortSignal,
+  ) =>
+    sciencePost<{
+      filename: string;
+      mimeType: string;
+      contentBase64: string;
+      bytes: number;
+      trackChangesCount?: number;
+    }>("/api/science/manuscript/export", payload, signal),
+  applyManuscriptTrackChanges: (
+    payload: {
+      directory: string;
+      path: string;
+      content?: string;
+      ids?: string[];
+      markResolved?: boolean;
+    },
+    signal?: AbortSignal,
+  ) =>
+    sciencePost<{
+      path: string;
+      appliedCount: number;
+      resolvedIds: string[];
+      pendingCount: number;
+      revision: string;
+      backupPath?: string | null;
+    }>("/api/science/manuscript/applyTrackChanges", payload, signal),
+  upgradeManuscriptToDocx: (
+    payload: { directory: string; path: string; content?: string },
+    signal?: AbortSignal,
+  ) =>
+    sciencePost<{
+      item: ScienceMarkdownItem;
+      path: string;
+      revision: string;
+      backupPath?: string | null;
+    }>("/api/science/manuscript/upgradeDocx", payload, signal),
+  getPaperExcerpt: (
+    directory: string,
+    params: { citeKey?: string; slug?: string; page?: number; pageEnd?: number },
+    signal?: AbortSignal,
+  ) => scienceGet<SciencePaperExcerpt>("/api/science/literature/excerpt", { directory, ...params }, signal),
+  listManuscriptSuggestions: (directory: string, path: string, includeResolved = false, signal?: AbortSignal) =>
+    scienceGet<ManuscriptSuggestionsResponse>("/api/science/manuscript/suggestions", { directory, path, includeResolved }, signal),
+  resolveManuscriptSuggestions: (
+    payload: { directory: string; path: string; ids: string[]; status: "accepted" | "rejected" },
+    signal?: AbortSignal,
+  ) => sciencePost<ResolveManuscriptSuggestionsResponse>("/api/science/manuscript/suggestions/resolve", payload, signal),
 
   // 会话、单模型对话与异构圆桌
   listSessions: (directory: string, signal?: AbortSignal) =>
@@ -906,6 +1049,7 @@ export const scienceApi = {
       modelId: string;
       thinkingLevel: ThinkingLevel;
       pinnedRefs: PinnedReference[];
+      quotes?: ScienceQuote[];
     },
     signal: AbortSignal,
   ) => readScienceStream<ScienceChatStreamEvent>("/api/science/chat/stream", payload, signal),
@@ -922,6 +1066,7 @@ export const scienceApi = {
       moderator: RoundtableModeratorConfig;
       enablePeerReview: boolean;
       pinnedRefs: PinnedReference[];
+      quotes?: ScienceQuote[];
     },
     signal: AbortSignal,
   ) => readScienceStream<RoundtableStreamEvent>("/api/science/roundtable/start", payload, signal),
@@ -931,6 +1076,7 @@ export const scienceApi = {
       sessionId: string;
       roundId?: string;
       content: string;
+      quotes?: ScienceQuote[];
       targetSeatId?: string;
       targetSeatName?: string;
     },
@@ -945,6 +1091,7 @@ export const scienceApi = {
       targetSeatName: string;
       prompt: string;
       pinnedRefs: PinnedReference[];
+      quotes?: ScienceQuote[];
     },
     signal: AbortSignal,
   ) => readScienceStream<RoundtableStreamEvent>("/api/science/roundtable/followUp", payload, signal),

@@ -307,9 +307,13 @@ async function importPaper(item: PublicLiteratureItem) {
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
-      transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
+      transition:
+        background-color var(--uiDurationInstant) var(--uiEaseStandard),
+        color var(--uiDurationInstant) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiFillStrong); color: var(--uiTextPrimary); }
     }
   }
@@ -342,7 +346,12 @@ async function importPaper(item: PublicLiteratureItem) {
         line-height: var(--uiLineLabel);
         font-weight: 500;
         cursor: pointer;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
+        transition:
+          background-color var(--uiDurationFast) var(--uiEaseStandard),
+          color var(--uiDurationFast) var(--uiEaseStandard),
+          transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+        &:active:not(:disabled) { transform: scale(0.96); }
 
         &:hover { background: var(--uiFillStrong); color: var(--uiTextPrimary); }
         &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
@@ -525,7 +534,7 @@ async function importPaper(item: PublicLiteratureItem) {
 }
 
 .drawerSlide-enter-active {
-  transition: opacity var(--uiDurationBase) var(--uiEaseEnter);
+  transition: opacity var(--uiDurationBase) var(--uiEaseOutExpo);
   .scienceDrawerPanel { transition: transform var(--uiDurationSpringGentle) var(--uiSpringGentle); }
 }
 

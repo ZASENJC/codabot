@@ -6,6 +6,7 @@ mod chat;
 mod figures;
 mod knowledge;
 mod literature;
+mod manuscript;
 mod ocrWorkflow;
 mod projects;
 mod roundtable;
@@ -35,7 +36,9 @@ use coda_science::{
     roundtable::PinnedReference,
     sources::PaperCandidate,
     workspace::{
-        PaperMeta, ScienceProjectSummary, WorkspaceItemEntry, readWorkspaceText, splitFrontmatter,
+        PaperMeta, ScienceProjectSummary, WorkspaceItemEntry,
+        isDirectTextManuscriptExtension, isDirectlyEditableManuscriptExtension,
+        isNativeRichManuscriptExtension, readWorkspaceText, splitFrontmatter,
     },
 };
 use futures_util::stream;
@@ -66,6 +69,7 @@ pub(super) enum Op {
     LiteratureSnowball,
     LiteratureImport,
     LiteraturePaper,
+    LiteratureExcerpt,
     LiteraturePdf,
     LiteratureOcr,
     LiteratureOcrCancel,
@@ -75,6 +79,12 @@ pub(super) enum Op {
     KnowledgeRead,
     KnowledgeSave,
     KnowledgeSaveCard,
+    ManuscriptImport,
+    ManuscriptExport,
+    ManuscriptApplyTrackChanges,
+    ManuscriptUpgradeDocx,
+    ManuscriptSuggestionsList,
+    ManuscriptSuggestionsResolve,
     SessionsList,
     SessionsCreate,
     SessionsHistory,
@@ -116,6 +126,7 @@ impl Op {
             "/api/science/literature/snowball" if post => Self::LiteratureSnowball,
             "/api/science/literature/import" if post => Self::LiteratureImport,
             "/api/science/literature/paper" if get => Self::LiteraturePaper,
+            "/api/science/literature/excerpt" if get => Self::LiteratureExcerpt,
             "/api/science/literature/pdf" if get => Self::LiteraturePdf,
             "/api/science/literature/ocr" if post => Self::LiteratureOcr,
             "/api/science/literature/ocr/cancel" if post => Self::LiteratureOcrCancel,
@@ -125,6 +136,12 @@ impl Op {
             "/api/science/knowledge/read" if get => Self::KnowledgeRead,
             "/api/science/knowledge/save" if post => Self::KnowledgeSave,
             "/api/science/knowledge/savecard" if post => Self::KnowledgeSaveCard,
+            "/api/science/manuscript/import" if post => Self::ManuscriptImport,
+            "/api/science/manuscript/export" if post => Self::ManuscriptExport,
+            "/api/science/manuscript/applytrackchanges" if post => Self::ManuscriptApplyTrackChanges,
+            "/api/science/manuscript/upgradedocx" if post => Self::ManuscriptUpgradeDocx,
+            "/api/science/manuscript/suggestions" if get => Self::ManuscriptSuggestionsList,
+            "/api/science/manuscript/suggestions/resolve" if post => Self::ManuscriptSuggestionsResolve,
             "/api/science/sessions" if get => Self::SessionsList,
             "/api/science/sessions/create" if post => Self::SessionsCreate,
             "/api/science/sessions/history" if get => Self::SessionsHistory,
@@ -220,6 +237,9 @@ pub(super) async fn handle(
         Op::LiteraturePaper => literature::paper(control, caller, &input)
             .await
             .map(Out::Data),
+        Op::LiteratureExcerpt => literature::excerpt(control, caller, &input)
+            .await
+            .map(Out::Data),
         Op::LiteraturePdf => literature::pdf(control, caller, parts, &input).await,
         Op::LiteratureOcr => {
             literature::ocrStream(control, caller, lease.as_deref(), &input).await
@@ -246,6 +266,30 @@ pub(super) async fn handle(
         Op::KnowledgeSaveCard => knowledge::saveCard(control, caller, lease.as_deref(), &input)
             .await
             .map(Out::Data),
+        Op::ManuscriptImport => manuscript::importDoc(control, caller, lease.as_deref(), &input)
+            .await
+            .map(Out::Data),
+        Op::ManuscriptExport => manuscript::exportDoc(control, caller, &input)
+            .await
+            .map(Out::Data),
+        Op::ManuscriptApplyTrackChanges => {
+            manuscript::applyTrackChanges(control, caller, lease.as_deref(), &input)
+                .await
+                .map(Out::Data)
+        }
+        Op::ManuscriptUpgradeDocx => {
+            manuscript::upgradeDocx(control, caller, lease.as_deref(), &input)
+                .await
+                .map(Out::Data)
+        }
+        Op::ManuscriptSuggestionsList => manuscript::listSuggestions(control, caller, &input)
+            .await
+            .map(Out::Data),
+        Op::ManuscriptSuggestionsResolve => {
+            manuscript::resolveSuggestions(control, caller, lease.as_deref(), &input)
+                .await
+                .map(Out::Data)
+        }
 
         Op::SessionsList => sessions::list(control, caller, &input).await.map(Out::Data),
         Op::SessionsCreate => sessions::create(control, caller, lease.as_deref(), &input)
@@ -495,8 +539,14 @@ pub(super) fn paperMetaToApiJson(
         "metadataOnly"
     };
     let hasPdf = meta.pdfRelPath.is_some() || meta.externalPdfPath.is_some();
+    let citeKey = if meta.citeKey.trim().is_empty() {
+        meta.paperSlug.as_str()
+    } else {
+        meta.citeKey.trim()
+    };
     json!({
         "slug": meta.paperSlug,
+        "citeKey": citeKey,
         "title": meta.title,
         "authors": meta.authors,
         "year": meta.year,
@@ -658,16 +708,29 @@ pub(super) fn parseMarkdownItemFromEntry(
     kind: &str,
     entry: &WorkspaceItemEntry,
 ) -> Value {
-    let raw = readWorkspaceText(dir, &entry.relPath, 2 * 1024 * 1024).unwrap_or_default();
+    let ext = Path::new(&entry.name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let stem = Path::new(&entry.name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&entry.name)
+        .to_owned();
+    let isDirectText = kind == "knowledge" || isDirectTextManuscriptExtension(&ext);
+    let isNativeRich = kind == "manuscript" && isNativeRichManuscriptExtension(&ext);
+    let isDirectlyEditable =
+        kind == "knowledge" || isDirectlyEditableManuscriptExtension(&ext);
+    let raw = if isDirectText {
+        readWorkspaceText(dir, &entry.relPath, 2 * 1024 * 1024).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let (fmOpt, _) = splitFrontmatter(&raw);
     let fmVal: Option<Value> = fmOpt.and_then(|y| serde_yaml_ng::from_str::<Value>(y).ok());
 
-    let stem = entry
-        .name
-        .strip_suffix(".md")
-        .or_else(|| entry.name.strip_suffix(".tex"))
-        .unwrap_or(&entry.name)
-        .to_owned();
     let fmTitle = fmVal
         .as_ref()
         .and_then(|v| v.get("title"))
@@ -737,6 +800,9 @@ pub(super) fn parseMarkdownItemFromEntry(
         "slug": stem,
         "title": title,
         "kind": kind,
+        "format": (!ext.is_empty()).then_some(ext),
+        "readOnlyOriginal": kind == "manuscript" && !isDirectlyEditable,
+        "nativeRich": isNativeRich,
         "updatedAt": entry.modifiedAt,
         "createdAt": createdAt,
         "citedPapers": citedPapers,
@@ -814,4 +880,96 @@ pub(super) fn parsePinnedRefs(raw: Option<&Value>) -> (Vec<Value>, Vec<PinnedRef
         });
     }
     (uiItems, coreItems)
+}
+
+pub(super) fn parseAttachedQuotes(raw: Option<&Value>) -> Vec<Value> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len().min(12));
+    for item in arr.iter().take(12) {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(rawText) = obj.get("text").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if rawText.is_empty() {
+            continue;
+        }
+        let kind = match obj.get("kind").and_then(Value::as_str) {
+            Some(k @ ("paper" | "knowledge" | "manuscript" | "reply")) => k,
+            _ => continue,
+        };
+        let title: String = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("未命名")
+            .chars()
+            .take(300)
+            .collect();
+        let text: String = rawText.chars().take(4200).collect();
+
+        let mut normalized = Map::new();
+        normalized.insert("text".into(), Value::String(text));
+        normalized.insert("kind".into(), Value::String(kind.to_owned()));
+        normalized.insert("title".into(), Value::String(title));
+
+        for (key, maxChars) in [
+            ("id", 96usize),
+            ("comment", 4000usize),
+            ("path", 512),
+            ("paperSlug", 128),
+            ("sourceMessageId", 128),
+        ] {
+            if let Some(val) = obj
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                normalized.insert(key.into(), Value::String(val.chars().take(maxChars).collect()));
+            }
+        }
+        for key in ["page", "pageEnd"] {
+            if let Some(n) = obj.get(key).and_then(Value::as_u64).filter(|n| *n > 0) {
+                normalized.insert(key.into(), Value::Number(n.into()));
+            }
+        }
+        if obj.get("truncated").and_then(Value::as_bool) == Some(true) {
+            normalized.insert("truncated".into(), Value::Bool(true));
+        }
+        out.push(Value::Object(normalized));
+    }
+    out
+}
+
+const multiQuoteDirective: &str = "请按引用编号逐条回应以下每条引用及其绑定的对应评论：";
+
+pub(super) fn deriveSessionTitle(prompt: &str, attachedQuotes: &[Value]) -> String {
+    let trimmedPrompt = prompt.trim();
+    let head = if let Some(idx) = trimmedPrompt.find("[引用 1]\n>") {
+        let before = trimmedPrompt[..idx].trim();
+        before
+            .strip_suffix(multiQuoteDirective)
+            .unwrap_or(before)
+            .trim()
+    } else {
+        trimmedPrompt
+    };
+    let source = if !head.is_empty() {
+        head
+    } else if let Some(firstComment) = attachedQuotes.iter().find_map(|item| {
+        item.get("comment")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }) {
+        firstComment
+    } else {
+        trimmedPrompt
+    };
+    source.chars().take(48).collect()
 }

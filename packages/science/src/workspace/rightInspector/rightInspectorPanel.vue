@@ -2,15 +2,17 @@
   <aside class="rightInspector" aria-label="上下文检视与图表留痕抽屉">
     <header class="inspectorTabs">
       <div class="tabRow">
-        <button
-          v-if="showExpandLeft"
-          type="button"
-          class="inspectorIconBtn"
-          aria-label="展开文献与知识栏"
-          title="展开左栏"
-          @click="emit('expandLeft')">
-          <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
-        </button>
+        <transition name="sciCheckPop">
+          <button
+            v-if="showExpandLeft"
+            type="button"
+            class="inspectorIconBtn"
+            aria-label="展开文献与知识栏"
+            title="展开左栏"
+            @click="emit('expandLeft')">
+            <icon-layout-sidebar-left-expand :size="16" aria-hidden="true" />
+          </button>
+        </transition>
         <div class="tabButtons" role="tablist" aria-label="检视器切换">
           <button
             v-for="tab in tabs"
@@ -27,8 +29,34 @@
         </div>
       </div>
       <div class="inspectorActions">
+        <transition name="sciCheckPop">
+          <button
+            v-if="maximized"
+            type="button"
+            class="inspectorChatToggle"
+            :class="{ active: chatDrawerOpen }"
+            :aria-pressed="chatDrawerOpen"
+            title="从右侧滑出或收起 Coda 对话/圆桌抽屉"
+            @click="emit('toggleChatDrawer')">
+            <span v-if="streaming" class="liveDot" aria-hidden="true" />
+            <icon-message-circle :size="14" aria-hidden="true" />
+            <span>{{ chatDrawerOpen ? "收起 Coda" : "唤出 Coda" }}</span>
+          </button>
+        </transition>
         <button
-          v-if="canSwap"
+          v-if="canMaximize"
+          type="button"
+          class="inspectorIconBtn"
+          :class="{ active: maximized }"
+          :aria-pressed="Boolean(maximized)"
+          :aria-label="maximized ? '还原三栏视图' : '一键放大文稿/检视区'"
+          :title="maximized ? '还原三栏视图 (Cmd/Ctrl+Shift+M)' : '一键放大 (Cmd/Ctrl+Shift+M)'"
+          @click="emit('toggleMaximize')">
+          <icon-arrows-minimize v-if="maximized" :size="16" aria-hidden="true" />
+          <icon-arrows-maximize v-else :size="16" aria-hidden="true" />
+        </button>
+        <button
+          v-if="canSwap && !maximized"
           type="button"
           class="inspectorIconBtn"
           :class="{ active: swapped }"
@@ -39,6 +67,7 @@
           <icon-arrows-exchange :size="16" aria-hidden="true" />
         </button>
         <button
+          v-if="!maximized"
           type="button"
           class="inspectorIconBtn"
           :aria-label="swapped ? '收起功能区' : '收起右栏'"
@@ -52,6 +81,7 @@
     <div class="inspectorStage">
       <paperInspector
         v-show="activeTab === 'paper'"
+        ref="paperRef"
         :active="activeTab === 'paper'"
         :directory="directory"
         :slug="selectedPaperSlug"
@@ -64,10 +94,16 @@
         ref="markdownRef"
         :directory="directory"
         :item="selectedMarkdown"
+        :papers="tree?.literature ?? []"
         :pinnedRefs="pinnedRefs"
+        :maximized="maximized"
         @togglePin="emit('togglePin', $event)"
-        @openPaper="emit('openPaper', $event)"
+        @openPaper="(slug, page) => emit('openPaper', slug, page)"
         @openOcrWorkflow="emit('openOcrFromMarkdown', $event)"
+        @switchDocument="emit('switchMarkdown', $event)"
+        @requestRewrite="emit('requestRewrite', $event)"
+        @requestRoundtableCritique="emit('requestRoundtableCritique', $event)"
+        @quoteSelection="emit('quoteSelection', $event)"
         @saved="emit('treeRefresh')" />
       <figureInspector
         v-show="activeTab === 'figure'"
@@ -90,10 +126,13 @@
 import { ref } from "vue";
 import {
   IconArrowsExchange,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconBook,
   IconChartLine,
   IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightCollapse,
+  IconMessageCircle,
   IconNotes,
   IconScan,
 } from "@tabler/icons-vue";
@@ -122,6 +161,10 @@ defineProps<{
   pinnedRefs: readonly PinnedReference[];
   canSwap?: boolean;
   swapped?: boolean;
+  canMaximize?: boolean;
+  maximized?: boolean;
+  chatDrawerOpen?: boolean;
+  streaming?: boolean;
   showExpandLeft?: boolean;
 }>();
 
@@ -129,20 +172,30 @@ const emit = defineEmits<{
   "update:activeTab": [tab: InspectorTab];
   collapse: [];
   toggleSwap: [];
+  toggleMaximize: [];
+  toggleChatDrawer: [];
   expandLeft: [];
   togglePin: [refItem: PinnedReference];
-  openPaper: [slug: string];
+  openPaper: [slug: string, page?: number];
   openOcrFromPaper: [slug: string];
   openOcrFromMarkdown: [path: string];
+  switchMarkdown: [item: ScienceMarkdownItem];
+  requestRewrite: [payload: { path: string; selectedText: string; instruction: string; contextBefore?: string; contextAfter?: string }];
+  requestRoundtableCritique: [payload: { path: string; selectedText: string }];
+  quoteSelection: [payload: { path: string; kind: "knowledge" | "manuscript"; title: string; text: string }];
   treeRefresh: [];
 }>();
 
+const paperRef = ref<InstanceType<typeof paperInspector>>();
 const markdownRef = ref<InstanceType<typeof markdownInspector>>();
 const ocrWorkflowRef = ref<InstanceType<typeof ocrWorkflowInspector>>();
 
 defineExpose({
   isMarkdownDirty: () => markdownRef.value?.isDirty() ?? false,
   flushMarkdownSave: () => markdownRef.value?.flushSave() ?? Promise.resolve(),
+  reloadManuscriptSuggestions: () => markdownRef.value?.reloadSuggestions() ?? Promise.resolve(),
+  insertIntoManuscript: (md: string) => markdownRef.value?.insertMarkdown(md),
+  openPaperPage: (page?: number) => paperRef.value?.openPage(page),
   openOcrFromPaper: (slug: string) => ocrWorkflowRef.value?.openFromPaper(slug),
   openOcrFromMarkdown: (path: string) => ocrWorkflowRef.value?.openFromMarkdown(path),
 });
@@ -250,8 +303,48 @@ defineExpose({
     .inspectorActions {
       display: inline-flex;
       align-items: center;
-      gap: var(--uiSpace2);
+      gap: var(--uiSpace4);
       flex-shrink: 0;
+    }
+
+    .inspectorChatToggle {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--uiSpace4);
+      height: 28px;
+      padding: 0 var(--uiSpace10);
+      border: 0;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiFillSubtle);
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      font-weight: 500;
+      cursor: pointer;
+      transition:
+        background-color var(--uiDurationFast) var(--uiEaseStandard),
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiFillDefault);
+        color: var(--uiTextPrimary);
+      }
+
+      &:active {
+        transform: scale(0.97);
+      }
+
+      &.active {
+        background: var(--uiBrandTint);
+        color: var(--uiBrandText);
+      }
+
+      .liveDot {
+        width: 6px;
+        height: 6px;
+        border-radius: var(--uiRadiusFull);
+        background: var(--uiBrand);
+      }
     }
 
     .inspectorIconBtn {
@@ -267,9 +360,11 @@ defineExpose({
       cursor: pointer;
       transition:
         background-color var(--uiDurationFast) var(--uiEaseStandard),
-        color var(--uiDurationFast) var(--uiEaseStandard);
+        color var(--uiDurationFast) var(--uiEaseStandard),
+        transform var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
+      &:active { transform: scale(0.94); }
       &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
 
       &.active {
