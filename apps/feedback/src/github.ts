@@ -230,7 +230,7 @@ export async function syncReport(env: Env, id: string, now = Date.now()): Promis
 }
 
 // 补同步：GitHub 暂时失败或同类 issue 正在创建时留下的反馈，在 3 天内由每 30 分钟的定时任务补上（见 worker.ts）。
-// 只取一分钟前的，给刚入库那条的同步留出时间。免费版每次调用最多 50 次 D1 查询，每条同步最多用 7 次，所以每次最多 4 条。
+// 只取一分钟前的，给刚入库那条的同步留出时间。Workers 免费套餐每次调用最多 50 次 D1 查询，每条同步最多用 7 次，所以每次最多 4 条。
 export async function retryPending(env: Env, now = Date.now()): Promise<void> {
   await env.DB.prepare("UPDATE reports SET syncState = 'failed', syncClaimedAt = NULL WHERE syncState IN ('pending', 'syncing') AND receivedAt < ?1")
     .bind(now - retryWindowMs).run();

@@ -435,21 +435,14 @@ const fetchRequest = Object.assign(
 const client = createIdentityClient(fetchRequest, "/api/desktop/account");
 
 type Authorization = { verificationUri: string; userCode: string; expiresAt: number };
-type SiteOptions = {
-  passwordLogin?: boolean;
-  registration?: boolean;
-  emailVerification?: boolean;
-  turnstileSiteKey?: string;
-  federatedLogin?: boolean;
-} | null;
-type SiteEntry = { id: TenantId; label: string; available: boolean; options?: SiteOptions };
+type SiteEntry = { id: TenantId; label: string; available: boolean };
 
 const siteLogos: Partial<Record<TenantId, string>> = { coda: "/favicon.svg", siteA: "/aitreezLogo.png", siteB: "/xpeachLogo.png" };
 
 const defaultSites: SiteEntry[] = [
-  { id: "coda", label: tenantLabels.coda, available: true, options: { passwordLogin: true } },
-  { id: "siteA", label: tenantLabels.siteA, available: true, options: { passwordLogin: true } },
-  { id: "siteB", label: tenantLabels.siteB, available: true, options: { passwordLogin: false, federatedLogin: true } },
+  { id: "coda", label: tenantLabels.coda, available: true },
+  { id: "siteA", label: tenantLabels.siteA, available: true },
+  { id: "siteB", label: tenantLabels.siteB, available: true },
 ];
 
 const sites = ref<SiteEntry[]>([]);

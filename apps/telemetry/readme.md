@@ -9,6 +9,8 @@ bun run deploy     # 先应用线上迁移，再部署 Worker 与 telemetry.coda
 bun run typecheck  # 需要先在仓库根目录 bun install
 ```
 
+公开仓库中 `wrangler.jsonc` 的 D1 `database_id` 为全零占位，线上部署前先 `bunx wrangler@4 d1 create coda-telemetry` 并替换为实际 ID。
+
 ## 接口
 
 ### `POST /report`（客户端上报）
@@ -29,11 +31,11 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 
 只给管理后台「使用统计」页用：管理端服务端带 `Authorization: Bearer <STATS_SECRET>` 来取。实现在 `src/stats.ts`，只返回聚合数字（实时在线、每日序列、留存、分布、功能、画布、Agent），不含会话或匿名 ID；结果按 `days` 在本机房缓存 30 秒。
 
-- 密钥：`bunx wrangler@4 secret put STATS_SECRET` 写入，至少 32 位，与 SSO 的 `CODA_TELEMETRY_STATS_SECRET` 相同；换密钥时两边一起换。未配置返回 503，密钥不对返回 401，`days` 不合法返回 400。
+- 密钥：`bunx wrangler@4 secret put STATS_SECRET` 写入，至少 32 位，与管理后台调用方配置的共享密钥相同；换密钥时两边一起换。未配置返回 503，密钥不对返回 401，`days` 不合法返回 400。
 - 口径：按北京时间切日，会话计入最后一次上报那天；“当前在线”是最近 2 分钟有上报的匿名 ID 数；匿名 ID 首个活跃日为新用户日，次日或第 7 天再出现计为留存（只统计已完整过去的日子）；画布与节点类型取每个匿名 ID 最近一次带画布的上报。
 - 首日判断要看全部历史，留存查询会扫全表；数据量到百万行级别时改为每天定时预汇总。
 
-
+## 去重与存储
 
 客户端在一个会话内每次都发**累计值**并递增 `sequence`。`sessions` 表每个 `sessionId` 一行，只有 `sequence` 更大且 `anonymousId` 一致的上报才会覆盖，所以按会话直接求和就是准确总数，不需要取差值。
 

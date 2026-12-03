@@ -14,7 +14,7 @@ export interface Env {
   DB: D1Database;
   SESSION_LIMIT: RateLimit;
   IP_LIMIT: RateLimit;
-  // 管理后台统计接口的共享密钥，与 SSO 的 CODA_TELEMETRY_STATS_SECRET 相同；用 `wrangler secret put STATS_SECRET` 写入。
+  // 管理后台统计接口的共享密钥，与管理后台调用方配置的共享密钥相同；用 `wrangler secret put STATS_SECRET` 写入。
   STATS_SECRET?: string;
 }
 

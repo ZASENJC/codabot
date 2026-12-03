@@ -3,7 +3,7 @@ import type { MusicInput, MusicModelCapabilities } from "@coda/music";
 
 export type MediaType = "image" | "video" | "audio";
 
-// 单位均为 货币/百万 Token（与 AITREEZ 定价页一致），未乘分组倍率；tiered_expr 模型取自 billing_expr 系数，不是 model_ratio。
+// 单位均为 货币/百万 Token，未乘分组倍率；数值由在线网关目录下发，客户端只做展示。
 export interface MediaModelPriceRates {
   input: number;
   output: number;
@@ -75,7 +75,7 @@ function estimateUsageCost(rates: MediaUsagePrice[], request?: { duration?: numb
   return (rate.base ?? 0) + (rate.perSecond ?? 0) * Math.ceil(request?.duration ?? 0) + (rate.perRequest ?? 0);
 }
 
-// 与 AITREEZ 定价页一致：展示乘分组倍率后的实付单价，Token 模型统一按每 1M Token，写作“5积分/1M”。
+// 展示乘分组倍率后的实付单价，Token 模型统一按每 1M Token，写作“5积分/1M”。
 // mergeLongContext：长上下文另计价时不再单列一组，而是在对应价格行带上 badge（如“长 2x”，为长上下文单价相对标准单价的倍数）；
 // 标准价里没有的长上下文项仍单列。hideGroupRatio：倍率已在别处显示（如模型列表行内）时不再附一行“分组倍率”。
 export function buildModelPricingRows(pricing?: MediaModelPricing, options: { mergeLongContext?: boolean; hideGroupRatio?: boolean } = {}): { label: string; value: string; badge?: string }[] {

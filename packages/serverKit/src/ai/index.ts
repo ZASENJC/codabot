@@ -53,7 +53,7 @@ export interface AiProtocolDrivers {
 const protocolProbeTtlMs = 30 * 60 * 1000;
 const maxProtocolProbeEntries = 2048;
 
-// 只记录确认不支持的协议；成功记录不压过首选协议，首选（含 SSO 管理员设置）变更后下一次排序即按新首选。
+// 只记录确认不支持的协议；成功记录不压过首选协议，首选（含在线目录声明）变更后下一次排序即按新首选。
 type ProtocolProbeEntry = {
   unsupported: Set<OpenAiWireProtocol>;
   expiresAt: number;

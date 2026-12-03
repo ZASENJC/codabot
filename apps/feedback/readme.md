@@ -55,14 +55,15 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 - `dailyCounters`：按北京时间每天的计数，保留 7 天。
 - 不保存 IP、User-Agent 原文、Referer 或任何请求头；IP 只在限流时使用。时间字段都是服务端接收时的毫秒时间戳。
 - 定时任务每 30 分钟一次（`*/30 * * * *`）：补同步至多 4 条一分钟前留下的 `pending`（受免费版每次调用 50 次 D1 查询限制）；北京时间当天第一次运行时删除超过 180 天的反馈与问题、7 天前的计数。新反馈入库后只同步它自己，不顺带补别的。
-- 账号是 Workers 免费版，整个账号只有 5 个定时触发器名额（超出时部署报 `code: 10072`）。新增定时任务前先确认名额。
+- 定时触发器名额按部署账号套餐计（Workers 免费套餐每账号 5 个，超出时部署报 `code: 10072`）。新增定时任务前先确认名额。
 - 名额先占后用：GitHub 请求失败时退回当天名额与该错误的评论名额，留给重试；当天名额已满时不发送，记为 `skipped`，不占该错误的评论名额。
 
 改表结构时在 `migrations/` 新增 `m<序号><说明>.sql`，不修改已应用的迁移。
 
 ## 密钥与配置
 
-- `GITHUB_REPOSITORY`：写在 `wrangler.jsonc` 的 `vars`，必须是私有仓库。
+- `GITHUB_REPOSITORY`：写在 `wrangler.jsonc` 的 `vars`（公开仓库中为占位值 `owner/feedbackRepo`，部署前改为实际仓库），必须是私有仓库。
+- D1 `database_id`：公开仓库中为全零占位，部署前先 `bunx wrangler@4 d1 create coda-feedback` 并替换。
 - `GITHUB_TOKEN`：细粒度令牌，资源只选该私有仓库，权限只开 Issues 读写（Metadata 只读为默认附带），用 `bunx wrangler@4 secret put GITHUB_TOKEN` 写入（在本目录执行，否则找不到 Worker 名）。未配置时反馈照常入库，配置后由定时任务补建 issue（3 天内的）。令牌到期后 GitHub 返回 401，反馈只入库并在 5 次重试后记为 `failed`；到期前换新，换完不需要重新部署。
 
 ## 查询示例

@@ -1,6 +1,6 @@
 import type { Request, Response, RequestHandler } from "express";
 
-// 只依赖会话认证和登录响应的形状，双站点 facade 与单站点服务都能复用同一套 Cookie/Origin 行为。
+// 只依赖会话认证和登录响应的形状，宿主复用同一套 Cookie/Origin 行为。
 type IdentityHttpIdentity = { authenticate(token: string): Promise<unknown> };
 type IdentityLoginReply = { kind: "authenticated" | "challenge"; token: string; expiresAt: number };
 

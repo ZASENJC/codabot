@@ -8,7 +8,6 @@
     "./service": "./src/service.ts",
     "./express": "./src/express.ts",
     "./client": "./src/client.ts",
-    "./device": "./src/device.ts",
     "./oidc": "./src/oidc.ts"
   },
   "scripts": { "typecheck": "tsc" },
