@@ -273,7 +273,7 @@ async function buildWindows() {
     "  $taskName = 'CodaSelfBuildSmoke'",
     "  $taskCmd = \"powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `\"$smokeRunner`\"\"",
     "  function invokeSchtasks { param([string[]]$rest) $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & schtasks @rest 2>&1 | Out-Null; return $LASTEXITCODE } finally { $ErrorActionPreference = $prev } }",
-    "  function getSmokeTasks { try { return @(Get-ScheduledTask -TaskPath '\\' -TaskName $taskName -ErrorAction Stop) } catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound' -or $_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') { return @() }; throw } }",
+    "  function getSmokeTasks { try { return @(Get-ScheduledTask -TaskPath '\\' -TaskName $taskName -ErrorAction Stop) } catch { if ($_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-ScheduledTask') { return @() }; throw } }",
     "  $taskCreated = $false",
     "  $smokeErr = $null",
     "  $cleanupErr = $null",

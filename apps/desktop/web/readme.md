@@ -24,7 +24,7 @@
 
 - **调用与托管方**：默认构建产物（`build/web`）由 [apps/desktop/shell](../shell/readme.md) 与 [apps/desktop/mobile](../mobile/readme.md) 通过 Rust 宿主网关托管；`--mode web` 构建产物（`build/webWorkbench`）作为线上 Web 前端运行（仅保留 Coda Cloud 与接力入口，不打包 `@coda/workbench`、`@coda/harness` 与 `@coda/science`）；子路径 `@coda/web/browserCapabilities` 导出给移动端宿主及 `codaRuntime` 构建期内嵌做内核预检。
 - **依赖的内部包**：`@coda/asr`、`@coda/bot`、`@coda/contracts`、`@coda/tokens`（v2.0 设计语义 Token 单一真值包）、`@coda/harness`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/harness.ts` 的 `loadHarness()` 加载公开入口，宿主在加载前注入 `HarnessHost`）、`@coda/science`（仅桌面构建与按需下载，不随 `--mode web` 打包或提供；只经 `src/lib/science.ts` 的 `loadScience()` 加载公开入口，宿主在加载前注入 `ScienceHost`）、`@coda/i18n`、`@coda/identity`、`@coda/media`、`@coda/model-icons`、`@coda/music`、`@coda/node-shared`、`@coda/node-text`、`@coda/node-video`、`@coda/nodes-scaffold`、`@coda/tools-scaffold`（仅保留第三方自定义 v2 插件回退加载）、`@coda/workbench`（仅桌面开发打包与桌面按需下载，不随 `--mode web` 打包或提供；工作台只经 `src/lib/workbench.ts` 的 `loadWorkbench()` 加载公开入口，宿主在加载前注入 `WorkbenchHost`）。
-- **明确不做**：不直接接触 S3 或持有上游站点 Key；桌面端 OIDC 令牌与离线自定义供应商明文 Key 不进入页面或 `localStorage`；不为单端维护分裂的前端代码分支。
+- **明确不做**：不直接接触 S3 或持有上游站点 Key；桌面端 OIDC 令牌不进入页面或 `localStorage`，离线自定义供应商 API Key 仅在用户于本机设置页首次录入或更换时经密码框提交给本机宿主，已保存的完整 Key 不回传页面也不进 `localStorage`（列表与管理接口只返回掩码）；不为单端维护分裂的前端代码分支。
 
 ## 开发与构建命令
 
