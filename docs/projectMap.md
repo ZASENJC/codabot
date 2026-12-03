@@ -161,11 +161,11 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 310 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 311 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |
-| `routes/mod.rs` 内联（account、avatar、providers、fetchModels、relay、lease、settings） | 26 | `/api/desktop/{account,avatar,providers,fetchModels,relay}*`、`/api/workspaces/lease/*`、`/api/settings/*`、`/api/audiotranscription/config` |
+| `routes/mod.rs` 内联（account、avatar、providers、fetchModels、testModel、relay、lease、settings） | 27 | `/api/desktop/{account,avatar,providers,fetchModels,relay}*`、`/api/workspaces/lease/*`、`/api/settings/*`、`/api/audiotranscription/config` |
 | `files/` | 21 | `/api/workspaces/*`、`/api/assets/*` |
 | `plugins/` | 22 | `/api/{tools,nodes,ext,plugins}/*`、`/api/desktop/plugins/install` |
 | `bot/` | 14 | `/api/bot/*`（另有 `dispatch` 的回合端点） |

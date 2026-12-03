@@ -129,7 +129,7 @@ export function useMcpControl() {
             result = { refreshed: true };
           } else if (request.name === "openProject") {
             if (!workbenchAvailable.value) throw new Error("工作台已关闭或尚未下载，不能打开工程");
-            if (!generalSettings.value.workCanvasVisible) throw new Error("画布显示已关闭，请在「设置 → 通用 → Coda for Work」中开启后再打开工程");
+            if (!generalSettings.value.workCanvasVisible) throw new Error("画布显示已关闭，请在「设置 → 模块 → Coda for Work 设置」中开启后再打开工程");
             const directory = request.args.directory;
             if (typeof directory !== "string" || !directory.trim()) throw new Error("缺少工作目录");
             await workspaceControl.value?.flushSave();

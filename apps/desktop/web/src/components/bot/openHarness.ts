@@ -15,7 +15,7 @@ export async function openHarness(target: { directory: string; sessionFile?: str
     return;
   }
   if (!generalSettings.value.workCanvasVisible) {
-    toast.warning("画布显示已关闭，可在「设置 → 通用 → Coda for Work」中开启");
+    toast.warning("画布显示已关闭，可在「设置 → 模块 → Coda for Work 设置」中开启");
     return;
   }
   const workspaceStore = useWorkspaceStore();

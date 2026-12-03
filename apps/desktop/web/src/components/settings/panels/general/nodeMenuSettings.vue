@@ -1,7 +1,8 @@
 <template>
-  <section class="nodeMenuSettings" aria-labelledby="nodeMenuTitle" :aria-busy="loading">
+  <section class="nodeMenuSettings" :class="{ isEmbedded: hideTitle }" :aria-labelledby="hideTitle ? undefined : 'nodeMenuTitle'" :aria-label="hideTitle ? '节点菜单管理' : undefined" :aria-busy="loading">
     <div class="menuHeader">
-      <span id="nodeMenuTitle" class="settingSubTitle">节点菜单管理</span>
+      <span v-if="!hideTitle" id="nodeMenuTitle" class="settingSubTitle">节点菜单管理</span>
+      <span v-else class="menuHint">拖拽调整顺序与子菜单层级，悬停可重命名或隐藏。</span>
       <div class="menuActions">
         <actionButton size="medium" compactTouch :disabled="loading || !!loadError" @click="resetMenu">
           <icon-restore :size="16" aria-hidden="true" />
@@ -129,6 +130,8 @@ import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import actionButton from "@/components/ui/actionButton.vue";
 import popoverPanel from "@/components/ui/popoverPanel.vue";
 import { toast } from "@/components/ui/toast";
+
+const { hideTitle = false } = defineProps<{ hideTitle?: boolean }>();
 
 type MenuEntry = { item: NodeMenuItem; parentId: string; depth: number; siblings: NodeMenuItem[]; index: number; path: string[] };
 type MenuColumn = { id: string; depth: number; label: string; items: NodeMenuItem[] };
@@ -387,6 +390,10 @@ onBeforeUnmount(() => {
   min-width: 0;
   margin-top: var(--uiSpace24);
 
+  &.isEmbedded {
+    margin-top: var(--uiSpace4);
+  }
+
   .menuHeader {
     display: flex;
     align-items: center;
@@ -397,6 +404,14 @@ onBeforeUnmount(() => {
     .settingSubTitle {
       flex: 1;
       margin: 0;
+    }
+
+    .menuHint {
+      flex: 1;
+      min-width: 180px;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
     }
 
     .menuActions {

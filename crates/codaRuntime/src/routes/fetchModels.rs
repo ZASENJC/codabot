@@ -1,6 +1,8 @@
-//! 从供应商拉取模型列表。出站与钥匙串解封都在 `coda-core`，这里只解析并按 TS 规则整理结果。
+//! 从供应商拉取模型列表与测试单个模型。出站与钥匙串解封都在 `coda-core`，这里只做参数校验与结果整理。
 use super::{Control, Fail, Reply, compat, providers::failWith, strictObject};
-use coda_core::offlineProviders::{FetchModelsRequest, OfflineProviderProtocol};
+use coda_core::offlineProviders::{
+    FetchModelsRequest, OfflineModelType, OfflineProviderProtocol, TestModelRequest,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -62,6 +64,12 @@ fn parse(raw: &str) -> Result<Vec<Value>, Fail> {
                 inferred.kind
             }),
         );
+        if let Some(cw) = compat::contextWindow(entry) {
+            model.insert("contextWindow".into(), json!(cw));
+        }
+        if let Some(maxOut) = compat::maxOutputTokens(entry) {
+            model.insert("maxOutputTokens".into(), json!(maxOut));
+        }
         if let Some(levels) = compat::reasoningLevels(entry) {
             model.insert("reasoningLevels".into(), json!(levels));
         }
@@ -76,11 +84,15 @@ fn parse(raw: &str) -> Result<Vec<Value>, Fail> {
     Ok(out)
 }
 
-pub(super) async fn handle(control: &Control, input: &Map<String, Value>) -> Reply {
-    strictObject(
-        input,
-        &["id", "protocol", "baseUrl", "apiKey", "clearApiKey"],
-    )?;
+struct ProbeInput {
+    id: Option<String>,
+    protocol: Option<OfflineProviderProtocol>,
+    baseUrl: Option<String>,
+    apiKey: Option<String>,
+    clearApiKey: bool,
+}
+
+fn parseProbeInput(input: &Map<String, Value>) -> Result<ProbeInput, Fail> {
     let id = input
         .contains_key("id")
         .then(|| super::trimmed(input, "id", 1, 64))
@@ -108,14 +120,29 @@ pub(super) async fn handle(control: &Control, input: &Map<String, Value>) -> Rep
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(super::invalidField("clearApiKey")),
     };
+    Ok(ProbeInput {
+        id,
+        protocol,
+        baseUrl,
+        apiKey,
+        clearApiKey,
+    })
+}
+
+pub(super) async fn handle(control: &Control, input: &Map<String, Value>) -> Reply {
+    strictObject(
+        input,
+        &["id", "protocol", "baseUrl", "apiKey", "clearApiKey"],
+    )?;
+    let probe = parseProbeInput(input)?;
     let fetched = control
         .providers
         .fetchModelsPayload(FetchModelsRequest {
-            id,
-            protocol,
-            baseUrl,
-            apiKey,
-            clearApiKey,
+            id: probe.id,
+            protocol: probe.protocol,
+            baseUrl: probe.baseUrl,
+            apiKey: probe.apiKey,
+            clearApiKey: probe.clearApiKey,
         })
         .await
         .map_err(|e| failWith(e, true))?;
@@ -130,4 +157,47 @@ pub(super) async fn handle(control: &Control, input: &Map<String, Value>) -> Rep
         }
     }
     Ok((Value::Array(models), "成功"))
+}
+
+pub(super) async fn testModel(control: &Control, input: &Map<String, Value>) -> Reply {
+    strictObject(
+        input,
+        &[
+            "id",
+            "protocol",
+            "baseUrl",
+            "apiKey",
+            "clearApiKey",
+            "modelId",
+            "modelType",
+        ],
+    )?;
+    let probe = parseProbeInput(input)?;
+    let modelId = super::trimmed(input, "modelId", 1, maxIdUnits)?.to_owned();
+    if modelId.chars().any(|c| c == ',' || c.is_whitespace()) {
+        return Err(super::invalidField("modelId"));
+    }
+    let modelType = match input.get("modelType") {
+        None => OfflineModelType::Text,
+        Some(v) => serde_json::from_value::<OfflineModelType>(v.clone())
+            .map_err(|_| super::invalidField("modelType"))?,
+    };
+    let outcome = control
+        .providers
+        .testModel(TestModelRequest {
+            id: probe.id,
+            protocol: probe.protocol,
+            baseUrl: probe.baseUrl,
+            apiKey: probe.apiKey,
+            clearApiKey: probe.clearApiKey,
+            modelId,
+            modelType,
+        })
+        .await
+        .map_err(|e| failWith(e, true))?;
+    let message = if outcome.ok { "测试通过" } else { "测试失败" };
+    Ok((
+        serde_json::to_value(outcome).map_err(|_| super::unavailable())?,
+        message,
+    ))
 }

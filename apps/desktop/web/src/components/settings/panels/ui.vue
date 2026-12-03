@@ -1,8 +1,5 @@
 <template>
   <div class="ui">
-    <div id="languageTitle" class="settingSubTitle">语言</div>
-    <languageSelect class="languageCards" aria-labelledby="languageTitle" />
-
     <div id="themeTitle" class="settingSubTitle">外观模式</div>
     <div class="themeOptions" role="radiogroup" aria-labelledby="themeTitle">
       <button
@@ -16,6 +13,23 @@
         <component :is="item.icon" :size="20" aria-hidden="true" />
         <span class="themeName">{{ item.label }}</span>
       </button>
+    </div>
+
+    <div class="settingRow">
+      <div class="settingRowText">
+        <span id="fontTitle" class="settingRowTitle">字体大小</span>
+      </div>
+      <div class="settingRowControl sliderControl">
+        <span class="settingTag sliderValue">{{ fontScale }}%</span>
+        <rangeSlider
+          v-model="fontScale"
+          class="compactSlider"
+          :min="85"
+          :max="125"
+          :step="5"
+          aria-labelledby="fontTitle"
+          @change="value => updateUiSettings({ fontScale: value })" />
+      </div>
     </div>
 
     <div v-if="isMobile" class="settingRow">
@@ -36,23 +50,6 @@
       </div>
     </div>
 
-    <div class="settingRow">
-      <div class="settingRowText">
-        <span id="fontTitle" class="settingRowTitle">字体大小</span>
-      </div>
-      <div class="settingRowControl sliderControl">
-        <span class="settingTag sliderValue">{{ fontScale }}%</span>
-        <rangeSlider
-          v-model="fontScale"
-          class="compactSlider"
-          :min="85"
-          :max="125"
-          :step="5"
-          aria-labelledby="fontTitle"
-          @change="value => updateUiSettings({ fontScale: value })" />
-      </div>
-    </div>
-
     <div v-if="hostCapabilities.musicPulse" class="settingRow">
       <div class="settingRowText">
         <span id="musicPulseTitle" class="settingRowTitle">定位条随音乐律动</span>
@@ -65,6 +62,9 @@
           @change="value => updateUiSettings({ musicPulse: value === true })" />
       </div>
     </div>
+
+    <div id="languageTitle" class="settingSubTitle">语言</div>
+    <languageSelect class="languageCards" aria-labelledby="languageTitle" />
 
     <div class="sectionFooter">
       <actionButton size="medium" compactTouch @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">
@@ -253,7 +253,7 @@ function selectTheme(event: MouseEvent, value: string) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--uiSpace12);
     width: 100%;
-    margin-top: var(--uiSpace4);
+    margin: var(--uiSpace4) 0 var(--uiSpace8);
 
     .themeOption {
       display: flex;
@@ -316,7 +316,7 @@ function selectTheme(event: MouseEvent, value: string) {
   .sectionFooter {
     display: flex;
     justify-content: flex-end;
-    margin-top: var(--uiSpace4);
+    margin-top: var(--uiSpace16);
   }
 
   @media (max-width: 640px) {

@@ -321,8 +321,8 @@ defineExpose({ focus: () => inputEl.value?.focus() });
   }
 
   &:focus-within:not(.disabled) {
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    background: var(--uiInputFocusBg);
+    box-shadow: var(--uiInputFocusShadow);
   }
 
   &.disabled {

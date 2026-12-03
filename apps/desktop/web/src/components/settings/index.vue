@@ -81,6 +81,7 @@ import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   IconAdjustments,
   IconApps,
+  IconBlocks,
   IconChevronDown,
   IconInfoCircle,
   IconPlugConnected,
@@ -96,9 +97,11 @@ type SettingsTab = { id: string; label: string; icon: Component; parts: Settings
 const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false, defaultCollapsed = false): SettingsPart =>
   ({ id, label, component: defineAsyncComponent(load), needsVisible, defaultCollapsed });
 
-const canUseWorkSettings = !isWeb && (appProduct === "bot" || appProduct === "work");
+// 独立 App 或远程连接无「模块」栏时，仍在原位置保留对应模块设置入口；桌面 Coda Bot 统一在「模块」弹窗配置。
+const showWorkInGeneral = !isWeb && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "work");
+const showOcrInExtensions = !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
 
-// 分类按功能拆分为七项（规范 §11.3 D53 桌面双栏工作窗）：插件单独成栏，其余零散小面板并入同一分类，分类内按小标题依次排开。
+// 分类按「基础与个人 → 模块与拓展 → 关于」拆分为八项（规范 §11.3 D53 桌面双栏工作窗）：模块、插件与个性化各自独立成栏。
 const settingsTabs: SettingsTab[] = [
   {
     id: "general",
@@ -106,7 +109,7 @@ const settingsTabs: SettingsTab[] = [
     icon: IconAdjustments,
     parts: [
       part("ui", "界面", () => import("./panels/ui.vue")),
-      ...(canUseWorkSettings ? [part("canvas", "Coda for Work", () => import("./panels/general/index.vue"))] : []),
+      ...(showWorkInGeneral ? [part("canvas", "Coda for Work", () => import("./panels/general/index.vue"))] : []),
       part("privacy", "隐私", () => import("./panels/privacy.vue")),
     ],
   },
@@ -121,6 +124,22 @@ const settingsTabs: SettingsTab[] = [
         ],
       }]
     : []),
+  ...(hostCapabilities.agent
+    ? [{
+        id: "personalization",
+        label: "个性化",
+        icon: IconUserCog,
+        parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
+      }]
+    : []),
+  ...(hostCapabilities.modules
+    ? [{
+        id: "modules",
+        label: "模块",
+        icon: IconBlocks,
+        parts: [part("modules", "模块", () => import("./panels/modules.vue"), true)],
+      }]
+    : []),
   ...(hostCapabilities.pluginManage
     ? [{
         id: "plugins",
@@ -129,21 +148,18 @@ const settingsTabs: SettingsTab[] = [
         parts: [part("pluginMarket", "插件", () => import("./panels/pluginMarket/index.vue"), true)],
       }]
     : []),
-  {
-    id: "extensions",
-    label: "扩展",
-    icon: IconApps,
-    parts: [
-      ...(hostCapabilities.pluginManage
-        ? [
-            part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
-            part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),
-            part("ocr", "OCR", () => import("./panels/ocr.vue"), true),
-          ]
-        : []),
-      ...(hostCapabilities.modules ? [part("modules", "模块", () => import("./panels/modules.vue"), true)] : []),
-    ],
-  },
+  ...(hostCapabilities.pluginManage
+    ? [{
+        id: "extensions",
+        label: "扩展",
+        icon: IconApps,
+        parts: [
+          part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
+          part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),
+          ...(showOcrInExtensions ? [part("ocr", "OCR", () => import("./panels/ocr.vue"), true)] : []),
+        ],
+      }]
+    : []),
   {
     id: "connect",
     label: "连接",
@@ -153,14 +169,6 @@ const settingsTabs: SettingsTab[] = [
       ...(hostCapabilities.mcp || hostCapabilities.pluginManage ? [part("mcp", "MCP", () => import("./panels/mcp/index.vue"), true)] : []),
     ],
   },
-  ...(hostCapabilities.agent
-    ? [{
-        id: "personalization",
-        label: "个性化",
-        icon: IconUserCog,
-        parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
-      }]
-    : []),
   {
     id: "about",
     label: "关于",

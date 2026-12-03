@@ -17,7 +17,7 @@ export async function openWorkspacePage(
     return false;
   }
   if (!generalSettings.value.workCollabVisible) {
-    const message = "协作空间显示已关闭，可在「设置 → 通用 → Coda for Work」中开启";
+    const message = "协作空间显示已关闭，可在「设置 → 模块 → Coda for Work 设置」中开启";
     if (options?.throwOnError) throw new Error(message);
     toast.warning(message);
     return false;

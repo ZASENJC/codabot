@@ -11,6 +11,17 @@
         <div class="settingRowControl">
           <template v-if="entry.installed">
             <span v-if="entry.downloadable && entry.version" class="settingTag">v{{ entry.version }}</span>
+            <actionButton
+              v-if="entry.hasSettings"
+              variant="secondary"
+              size="medium"
+              compactTouch
+              :disabled="entry.busy"
+              :aria-label="`设置 ${entry.displayName}`"
+              @click="openModuleSettings(entry)">
+              <icon-settings :size="16" aria-hidden="true" />
+              <span>设置</span>
+            </actionButton>
             <toggleSwitch
               :modelValue="entry.enabled"
               :loading="entry.switching"
@@ -44,12 +55,16 @@
         </div>
       </div>
     </template>
+    <moduleSettingsDialog
+      v-model="settingsDialogVisible"
+      :moduleId="activeSettingsModule?.id"
+      :displayName="activeSettingsModule?.displayName" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { IconDownload, IconTrash } from "@tabler/icons-vue";
-import { computed, reactive, watch } from "vue";
+import { IconDownload, IconSettings, IconTrash } from "@tabler/icons-vue";
+import { computed, reactive, ref, watch } from "vue";
 import { productModuleList, type ProductModuleId } from "@coda/contracts/productModules";
 import actionButton from "@/components/ui/actionButton.vue";
 import { confirmDialog } from "@/components/ui/confirmDialog";
@@ -63,14 +78,15 @@ import { removeHarness, removeScience, removeWorkbench, setHarnessEnabled, setSc
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { downloadScience, refreshScienceState, scienceDisabled, scienceDownloadable, scienceState } from "@/lib/scienceState";
 import { downloadWorkbench, refreshWorkbenchState, workbenchDownloadable, workbenchInstalled, workbenchState } from "@/lib/workbenchState";
+import moduleSettingsDialog, { hasModuleSettings, type ManagedModuleId } from "./moduleSettingsDialog.vue";
 
-type ManagedModuleId = "work" | "harness" | "science";
 type ModuleEntry = {
   id: ManagedModuleId;
   displayName: string;
   description: string;
   installed: boolean;
   downloadable: boolean;
+  hasSettings: boolean;
   enabled: boolean;
   version?: string;
   downloading: boolean;
@@ -84,6 +100,14 @@ const props = defineProps<{ visible: boolean }>();
 
 const switching = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false });
 const removing = reactive<Record<ManagedModuleId, boolean>>({ work: false, harness: false, science: false });
+const settingsDialogVisible = ref(false);
+const activeSettingsModule = ref<{ id: ManagedModuleId; displayName: string }>();
+
+function openModuleSettings(entry: ModuleEntry) {
+  if (entry.busy || !entry.hasSettings) return;
+  activeSettingsModule.value = { id: entry.id, displayName: entry.displayName };
+  settingsDialogVisible.value = true;
+}
 
 const moduleActions: Record<ManagedModuleId, {
   download(): Promise<unknown>;
@@ -182,6 +206,7 @@ const moduleEntries = computed<ModuleEntry[]>(() => productModuleList
       description: moduleDescription(id),
       installed: status.installed,
       downloadable: status.downloadable,
+      hasSettings: hasModuleSettings(id),
       enabled: status.enabled,
       version: status.state?.version,
       downloading,
@@ -222,6 +247,10 @@ async function removeInstalledModule(entry: ModuleEntry) {
   removing[entry.id] = true;
   try {
     await actions.remove();
+    if (activeSettingsModule.value?.id === entry.id) {
+      settingsDialogVisible.value = false;
+      activeSettingsModule.value = undefined;
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : `删除${actions.errorPrefix}失败，请重试`);
   } finally {

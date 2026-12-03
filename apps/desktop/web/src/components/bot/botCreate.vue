@@ -518,7 +518,7 @@ async function submit() {
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
       &::placeholder { color: var(--uiTextTertiary); }
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
     }
 
     .submit {

@@ -96,13 +96,7 @@ html {
       --uiBgApp: var(--uiBgCanvas);
     }
 
-    // 家族产品左侧专用切换轨在 macOS 原生玻璃下保持透亮，无右侧分隔线。
-    .moduleRailBackdrop {
-      background: transparent;
-    }
-
-    // Coda 与 Work 圆形切换期间：Work 层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
-    // 不设置 contain: paint，避免将 withModuleRail 内 position: fixed 的左下角用户/更新按钮劫持到右移 76px 的包含块内。
+    // Coda 与模块页面圆形切换期间：下层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
     .harnessLayer.modeWipingOut {
       position: fixed;
       inset: 0;
@@ -120,10 +114,6 @@ html {
         transparent calc(var(--modeWipeR) - 0.5px),
         #000 calc(var(--modeWipeR) + 0.5px)
       );
-
-      &.withModuleRail {
-        left: var(--moduleRailWidth, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace16)));
-      }
     }
 
     .floatButton {
@@ -236,10 +226,6 @@ html {
       body,
       #app {
         background: var(--uiBgSurface);
-      }
-
-      .moduleRailBackdrop {
-        background: var(--uiBgCanvas);
       }
 
       &.dark {

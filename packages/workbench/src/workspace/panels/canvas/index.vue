@@ -2,7 +2,7 @@
   <div
     ref="canvasElement"
     class="canvas"
-    :class="{ edgesHidden: !showEdges, handMode, multiSelectionMode: flow.multiSelectionActive.value, compositingEnabled: generalSettings.canvasCompositingEnabled }"
+    :class="{ edgesHidden: !showEdges, handMode, multiSelectionMode: flow.multiSelectionActive.value }"
     :data-edge-mode="generalSettings.canvasEdgeColorMode"
     :style="{ '--canvasEdgeColor': generalSettings.canvasEdgeColor }"
     @wheel.capture="zoomCanvas"
@@ -1376,10 +1376,6 @@ const defaultEdgeOptions = markRaw({
   width: 100%;
   height: 100%;
   background-color: var(--uiBgAppNested, var(--uiBgCanvas));
-
-  &.compositingEnabled :deep(.vue-flow__transformationpane) {
-    will-change: transform;
-  }
 
   &.handMode :deep(.vue-flow__transformationpane),
   &.handMode :deep(.vue-flow__transformationpane *) {

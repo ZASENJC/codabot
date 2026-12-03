@@ -104,7 +104,6 @@ export const generalSettings = computed(() => {
     workCanvasVisible,
     workCollabVisible,
     nodeMenu: normalizeNodeMenu(general.nodeMenu),
-    canvasCompositingEnabled: general.canvasCompositingEnabled === true,
     canvasEdgeAnimationEnabled: general.canvasEdgeAnimationEnabled !== false,
     canvasEdgeColorMode: general.canvasEdgeColorMode === "none" || general.canvasEdgeColorMode === "custom" ? general.canvasEdgeColorMode : "theme",
     canvasEdgeColor: typeof general.canvasEdgeColor === "string" && /^#[\da-f]{6}$/i.test(general.canvasEdgeColor) ? general.canvasEdgeColor : "#C03E35",

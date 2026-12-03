@@ -9,9 +9,10 @@
           aria-label="本机 Zotero 只读浏览"
           @keydown.esc.stop="visible = false">
           <header class="drawerHeader">
+            <span class="drawerBadge" aria-hidden="true"><icon-books :size="16" /></span>
             <div class="drawerTitleGroup">
-              <span class="drawerTitle">本机 Zotero 只读文献库</span>
-              <span class="drawerSubtitle">以只读快照读取分类、题录与已抓取 PDF（不锁库、不改原库）</span>
+              <h2 class="drawerTitle">本机 Zotero 只读文献库</h2>
+              <p class="drawerSubtitle">以只读快照读取分类、题录与已抓取 PDF（不锁库、不改原库）</p>
             </div>
             <button type="button" class="closeBtn" aria-label="关闭 Zotero 抽屉" @click="visible = false">
               <icon-x :size="16" aria-hidden="true" />
@@ -22,7 +23,7 @@
             <div class="pathRow">
               <textInput
                 v-model="dataDirInput"
-                size="small"
+                class="pathInput"
                 clearable
                 placeholder="默认自动探测（如 ~/Zotero），或手动指定路径"
                 aria-label="Zotero 数据目录路径"
@@ -38,18 +39,17 @@
             <div class="statusLine">
               <span class="statusPill" :class="status?.detected ? 'ok' : 'idle'">
                 <span class="statusDot" aria-hidden="true" />
-                <span v-if="status?.detected">
+                <span v-if="status?.detected" class="statusText">
                   已连接：{{ status.dataDir || "本地接口" }}
                   <template v-if="status.itemCount !== undefined"> · {{ status.itemCount }} 条题录</template>
                 </span>
-                <span v-else>{{ status?.message || "未检测到本机 Zotero 数据目录" }}</span>
+                <span v-else class="statusText">{{ status?.message || "未检测到本机 Zotero 数据目录" }}</span>
               </span>
             </div>
 
             <div v-if="status?.detected" class="filterRow">
               <selectBox
                 v-model="selectedCollection"
-                size="small"
                 class="collectionSelect"
                 placeholder="全部分类"
                 ariaLabel="按 Zotero 分类过滤"
@@ -63,47 +63,21 @@
               </selectBox>
               <textInput
                 v-model="queryText"
-                size="small"
+                class="queryInput"
                 clearable
                 placeholder="搜索题录标题 / 作者 / DOI…"
                 aria-label="搜索 Zotero 题录"
                 @keydown.enter.prevent="loadItems" />
             </div>
-
-            <div v-if="status?.detected" class="syncRow">
-              <selectBox
-                v-if="projects.length"
-                v-model="targetDirectory"
-                size="small"
-                class="targetSelect"
-                placeholder="选择同步至论文工作区"
-                ariaLabel="选择同步目标论文工作区">
-                <selectOption
-                  v-for="proj in projects"
-                  :key="proj.directory"
-                  :label="proj.title"
-                  :value="proj.directory" />
-              </selectBox>
-              <span v-else class="noProjectHint">暂无工作区，请先新建后再同步</span>
-              <actionButton
-                variant="ink"
-                size="medium"
-                compactTouch
-                :loading="syncing"
-                :disabled="!selectedKeys.size || !targetDirectory || syncing"
-                @click="syncSelected">
-                同步所选 ({{ selectedKeys.size }})
-              </actionButton>
-            </div>
           </section>
 
           <div class="drawerBody" :aria-busy="loading">
             <div v-if="errorMsg" class="errorBanner" role="alert">
-              <icon-alert-circle :size="15" aria-hidden="true" />
+              <icon-alert-circle :size="16" aria-hidden="true" />
               <span>{{ errorMsg }}</span>
             </div>
             <div v-else-if="!items.length && !loading" class="emptyBox">
-              <icon-books :size="36" class="emptyIcon" aria-hidden="true" />
+              <icon-books :size="40" stroke="1.25" class="emptyIcon" aria-hidden="true" />
               <p class="emptyTitle">{{ status?.detected ? "当前分类暂无匹配题录" : "尚未连接到 Zotero 库" }}</p>
               <p class="emptyDesc">可指定包含 zotero.sqlite 的目录，或在运行 Zotero 7 时开启本地读取。</p>
             </div>
@@ -113,7 +87,12 @@
                 :key="item.key"
                 class="zoteroItem"
                 :class="{ selected: selectedKeys.has(item.key) }"
-                @click="toggleSelection(item.key)">
+                role="checkbox"
+                :aria-checked="selectedKeys.has(item.key)"
+                tabindex="0"
+                @click="toggleSelection(item.key)"
+                @keydown.enter.prevent="toggleSelection(item.key)"
+                @keydown.space.prevent="toggleSelection(item.key)">
                 <span class="checkBox" :class="{ checked: selectedKeys.has(item.key) }" aria-hidden="true">
                   <icon-check v-if="selectedKeys.has(item.key)" :size="12" aria-hidden="true" />
                 </span>
@@ -134,6 +113,31 @@
               </li>
             </ul>
           </div>
+
+          <footer v-if="status?.detected" class="drawerFooter">
+            <selectBox
+              v-if="projects.length"
+              v-model="targetDirectory"
+              class="targetSelect"
+              placeholder="选择同步至论文工作区"
+              ariaLabel="选择同步目标论文工作区">
+              <selectOption
+                v-for="proj in projects"
+                :key="proj.directory"
+                :label="proj.title"
+                :value="proj.directory" />
+            </selectBox>
+            <span v-else class="noProjectHint">暂无工作区，请先新建后再同步</span>
+            <actionButton
+              variant="ink"
+              size="medium"
+              compactTouch
+              :loading="syncing"
+              :disabled="!selectedKeys.size || !targetDirectory || syncing"
+              @click="syncSelected">
+              同步所选 ({{ selectedKeys.size }})
+            </actionButton>
+          </footer>
         </aside>
       </div>
     </transition>
@@ -306,20 +310,35 @@ async function syncSelected() {
 
 <style scoped lang="scss">
 .scienceDrawerOverlay {
+  --drawerInsetY: max(var(--uiSpace16), env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+  --drawerInsetX: var(--uiSpace16);
   position: fixed;
   inset: 0;
   z-index: var(--uiZModeOverlay);
   display: flex;
   justify-content: flex-end;
+  box-sizing: border-box;
+  padding: var(--drawerInsetY) max(var(--drawerInsetX), env(safe-area-inset-right, 0px)) var(--drawerInsetY) max(var(--drawerInsetX), env(safe-area-inset-left, 0px));
   background: var(--uiScrim);
+}
+
+:global(html.windowsWindow) .scienceDrawerOverlay {
+  --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px));
+}
+
+@media (max-width: 720px) {
+  .scienceDrawerOverlay {
+    --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px), env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .scienceDrawerPanel {
   display: flex;
   flex-direction: column;
-  width: min(560px, 100vw);
+  width: min(560px, 100%);
   height: 100%;
-  padding-top: var(--windowInsetTop, 0px);
+  border-radius: var(--uiRadiusLg);
+  overflow: hidden;
   background: var(--uiBgElevated);
   box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   color: var(--uiTextPrimary);
@@ -327,17 +346,33 @@ async function syncSelected() {
   .drawerHeader {
     display: flex;
     align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--uiSpace12);
-    padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace12);
+    gap: var(--uiSpace10);
+    flex-shrink: 0;
+    padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace16);
+
+    .drawerBadge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiInfoTint);
+      color: var(--uiInfoIcon);
+    }
 
     .drawerTitleGroup {
       display: flex;
+      flex: 1;
       flex-direction: column;
       gap: var(--uiSpace2);
+      min-width: 0;
     }
 
     .drawerTitle {
+      margin: 0;
+      color: var(--uiTextPrimary);
       font-size: var(--uiFontTitle);
       line-height: var(--uiLineTitle);
       font-weight: 600;
@@ -345,6 +380,7 @@ async function syncSelected() {
     }
 
     .drawerSubtitle {
+      margin: 0;
       color: var(--uiTextTertiary);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
@@ -361,9 +397,10 @@ async function syncSelected() {
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
+      transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFillStrong); color: var(--uiTextPrimary); }
     }
   }
 
@@ -371,43 +408,51 @@ async function syncSelected() {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
-    padding: var(--uiSpace12) var(--uiSpace20);
+    flex-shrink: 0;
+    margin: 0 var(--uiSpace20);
+    padding: var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
 
     .pathRow,
-    .filterRow,
-    .syncRow {
+    .filterRow {
       display: flex;
       align-items: center;
       gap: var(--uiSpace8);
     }
 
-    .collectionSelect,
-    .targetSelect {
+    .pathInput,
+    .queryInput,
+    .collectionSelect {
       flex: 1;
       min-width: 0;
-    }
-
-    .noProjectHint {
-      flex: 1;
-      color: var(--uiTextTertiary);
-      font-size: var(--uiFontLabel);
     }
 
     .statusLine {
       display: flex;
       align-items: center;
+      min-width: 0;
 
       .statusPill {
         display: inline-flex;
         align-items: center;
         gap: var(--uiSpace6);
+        max-width: 100%;
         padding: var(--uiSpace4) var(--uiSpace12);
         border-radius: var(--uiRadiusFull);
         font-size: var(--uiFontLabel);
         line-height: var(--uiLineLabel);
 
+        .statusText {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
         .statusDot {
+          flex-shrink: 0;
           width: 7px;
           height: 7px;
           border-radius: var(--uiRadiusFull);
@@ -429,10 +474,38 @@ async function syncSelected() {
   }
 
   .drawerBody {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace16) var(--uiSpace20);
+    padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace20);
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .drawerFooter {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    flex-shrink: 0;
+    padding: var(--uiSpace12) var(--uiSpace20) var(--uiSpace20);
+    background: var(--uiBgElevated);
+
+    .targetSelect {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .noProjectHint {
+      flex: 1;
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+    }
   }
 
   .errorBanner {
@@ -444,18 +517,21 @@ async function syncSelected() {
     background: var(--uiDangerTint);
     color: var(--uiDangerText);
     font-size: var(--uiFontBodySm);
+    line-height: var(--uiLineBodySm);
   }
 
   .emptyBox {
     display: flex;
+    flex: 1;
     flex-direction: column;
     align-items: center;
-    padding: var(--uiSpace48) var(--uiSpace16);
+    justify-content: center;
+    padding: var(--uiSpace32) var(--uiSpace16);
     text-align: center;
 
     .emptyIcon { color: var(--uiTextTertiary); margin-bottom: var(--uiSpace12); }
-    .emptyTitle { margin: 0 0 var(--uiSpace4); font-size: var(--uiFontTitleSm); font-weight: 600; }
-    .emptyDesc { margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontLabel); }
+    .emptyTitle { margin: 0 0 var(--uiSpace6); color: var(--uiTextPrimary); font-size: var(--uiFontTitleSm); line-height: var(--uiLineTitleSm); font-weight: 600; }
+    .emptyDesc { max-width: 340px; margin: 0; color: var(--uiTextTertiary); font-size: var(--uiFontLabel); line-height: var(--uiLineLabel); }
   }
 
   .zoteroList {
@@ -470,14 +546,15 @@ async function syncSelected() {
       display: flex;
       align-items: flex-start;
       gap: var(--uiSpace12);
-      padding: var(--uiSpace12);
+      padding: var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
-      background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      background: var(--uiFillSubtle);
+      box-shadow: var(--uiSurfaceRim);
       cursor: pointer;
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
-      &:hover { background: var(--uiFillSubtle); }
+      &:hover { background: var(--uiFillDefault); }
+      &:focus-visible { outline: none; background: var(--uiFillStrong); }
       &.selected { background: var(--uiBrandTint); }
 
       .checkBox {

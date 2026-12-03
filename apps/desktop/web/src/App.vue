@@ -1,14 +1,12 @@
 <template>
   <mobileCoda v-if="isMobile" />
   <template v-else>
-    <!-- 进入家族产品（Work / Harness / Science）时在左侧专门预留切换栏轨道，避免竖向胶囊与左下角用户按钮叠压内容。 -->
-    <div v-if="showModuleRail && !onCoda" class="moduleRailBackdrop" aria-hidden="true" />
     <!-- 画布工作台单独保活：切到 /coda 或 /harness 时隐藏并保留已打开的工作台，切回 /workbench 时不重建实例；切入 Coda 动画期间暂留以免首帧闪空。 -->
-    <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkbench && !workspaceHolding, withModuleRail: showModuleRail }" :inert="!onWorkbench || setupGuidePending">
+    <div v-if="workspaceLayerMounted" class="harnessLayer" :class="{ background: !onWorkbench && !workspaceHolding }" :inert="!onWorkbench || setupGuidePending">
       <router-view :route="workspaceLayerRoute" />
     </div>
     <!-- 其余模块页面（/work、/workspace、/harness、/science）：切入 Coda 动画期间暂留上一非画布工作台页面，动画完成后卸载。 -->
-    <div v-if="otherMounted" class="harnessLayer" :class="{ background: onCoda && !otherHolding, withModuleRail: showModuleRail }" :inert="onCoda || setupGuidePending">
+    <div v-if="otherMounted" class="harnessLayer" :class="{ background: onCoda && !otherHolding }" :inert="onCoda || setupGuidePending">
       <router-view v-slot="{ Component: currentComponent }" :route="otherRoute">
         <transition name="routeFade" mode="out-in">
           <component :is="currentComponent" />
@@ -115,8 +113,6 @@ if (hostCapabilities.mcp) useMcpControl();
 const route = useRoute();
 // 首次导航完成前路由停在 "/"，此时不显示一级入口栏。
 const modeReady = computed(() => route.path !== "/");
-// 桌面 Coda Bot 且存在可用家族模块时，进入模块页在左侧专门预留 76px 切换栏轨道。
-const showModuleRail = computed(() => !isStandaloneApp && !isMobile && modeReady.value && hasAvailableModules.value);
 const botMounted = ref(false);
 // 切入 Coda 期间（含首次异步加载 botMode 与圆形揭开动画）暂留上一个非 Coda 页面，动画完成后再切回后台或卸载。
 const lastNonCodaRoute = shallowRef<RouteLocationNormalizedLoaded>();
@@ -304,39 +300,11 @@ watchEffect(() => {
 </script>
 
 <style lang="scss">
-// 家族产品左侧专用切换轨底板：承载竖向 modeSwitch 胶囊与左下角用户按钮，与右侧产品区无分隔细线自然衔接。
-// z-index 保持 0 且位于 harnessLayer 之前，确保路由淡入淡出过渡期左下角用户按钮不会被底板遮挡。
-.moduleRailBackdrop {
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 0;
-  box-sizing: border-box;
-  width: var(--moduleRailWidth, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace16)));
-  background: var(--uiBgCanvas);
-  pointer-events: none;
-}
-
-// 在 Work 时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
-// 在 Coda Bot 中进入家族产品（withModuleRail）时整体右移让出左侧专用轨道，并清零模块内二次左让位变量避免叠加。
+// 在模块页时只承载 inert，不参与布局；在 Coda 时铺满视口垫在最下层并隐藏，后台工作台保留实际尺寸，节点测量与整理照常。
+// 左侧一级入口胶囊（modeSwitch）与左下角用户按钮直接悬浮在全幅页面之上，不另占整条左轨。
 // Vue Flow 给已初始化节点写内联 visibility: visible，会盖过继承的 hidden；macOS 玻璃窗口下 Coda 底色半透明，须再加 opacity: 0 才不透出画布。
 .harnessLayer {
   display: contents;
-
-  &.withModuleRail:not(.background) {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: var(--moduleRailWidth, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace16)));
-    display: block;
-    min-width: 0;
-    overflow: hidden;
-    --modeSwitchRailOffset: 0px;
-    --windowInsetLeft: 0px;
-    --userMenuCanvasOffset: var(--uiSpace16);
-  }
 
   &.background {
     position: fixed;

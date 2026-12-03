@@ -85,7 +85,6 @@ function syncRailVariables() {
   rootStyle.setProperty("--modeSwitchWidth", "44px");
   if (!hasAvailableModules.value) {
     rootStyle.setProperty("--modeSwitchRailOffset", "0px");
-    rootStyle.setProperty("--moduleRailWidth", "0px");
     return;
   }
   const rect = navElement.value?.getBoundingClientRect();
@@ -93,11 +92,6 @@ function syncRailVariables() {
   rootStyle.setProperty(
     "--modeSwitchRailOffset",
     `calc(max(var(--uiSpace16), env(safe-area-inset-left)) + ${width}px + var(--uiSpace12))`,
-  );
-  // 家族产品左侧专用预留轨宽（左 16 + 胶囊 44 + 右 16 = 76px，恰好对齐 macOS 红黄绿窗口按钮区）。
-  rootStyle.setProperty(
-    "--moduleRailWidth",
-    `calc(max(var(--uiSpace16), env(safe-area-inset-left)) + ${width}px + var(--uiSpace16))`,
   );
 }
 
@@ -128,7 +122,6 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   resizeObserver?.disconnect();
   document.documentElement.style.removeProperty("--modeSwitchRailOffset");
-  document.documentElement.style.removeProperty("--moduleRailWidth");
   document.documentElement.style.removeProperty("--modeSwitchWidth");
 });
 

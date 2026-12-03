@@ -235,32 +235,54 @@ export function cancelLaunchMosaic() {
   cancelActiveMosaic?.();
 }
 
-// 统一转为百分比坐标与半径：Chromium 合成线程的 clip-path: circle(px) 在高分屏（dpr > 1）会错按物理像素缩放导致圆心偏到中左、速度减半，百分比对所有 dpr 与 WebKit/Chromium 均精确。
-function circlePercent(element: Element, x: number, y: number, radiusPx: number) {
-  const rect = element.getBoundingClientRect();
-  const width = rect.width || window.innerWidth || 1;
-  const height = rect.height || window.innerHeight || 1;
-  const xPct = ((x - rect.left) / width) * 100;
-  const yPct = ((y - rect.top) / height) * 100;
-  const refLen = Math.hypot(width, height) / Math.SQRT2 || 1;
-  const rPct = (radiusPx / refLen) * 100;
-  return `circle(${rPct.toFixed(3)}% at ${xPct.toFixed(3)}% ${yPct.toFixed(3)}%)`;
+// 解析 CSS cubic-bezier(x1, y1, x2, y2)，在 rAF 驱动遮罩时保持与设计 token 一致的曲线，
+// 同时用 radial-gradient mask-image 替代 clip-path: circle(...)，彻底避开 Chromium/Skia 圆形 clip-path 外接矩形漏出白底的渲染缺陷。
+function parseCubicBezier(value: string, fallback: [number, number, number, number]): (t: number) => number {
+  const match = value.match(/cubic-bezier\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\)/i);
+  const nums = match ? match.slice(1).map(Number.parseFloat) : fallback;
+  const [x1, y1, x2, y2] = nums.every(Number.isFinite) ? nums as [number, number, number, number] : fallback;
+  const sampleX = (u: number) => ((1 - 3 * x2 + 3 * x1) * u + (3 * x2 - 6 * x1)) * u * u + 3 * x1 * u;
+  const sampleY = (u: number) => ((1 - 3 * y2 + 3 * y1) * u + (3 * y2 - 6 * y1)) * u * u + 3 * y1 * u;
+  const slopeX = (u: number) => (3 * (1 - 3 * x2 + 3 * x1) * u + 2 * (3 * x2 - 6 * x1)) * u + 3 * x1;
+  return (t: number) => {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    let u = t;
+    for (let i = 0; i < 6; i++) {
+      const dx = sampleX(u) - t;
+      const d = slopeX(u);
+      if (Math.abs(dx) < 1e-5 || Math.abs(d) < 1e-6) break;
+      u = Math.min(1, Math.max(0, u - dx / d));
+    }
+    if (Math.abs(sampleX(u) - t) > 1e-4) {
+      let lo = 0;
+      let hi = 1;
+      u = t;
+      for (let i = 0; i < 10; i++) {
+        const x = sampleX(u);
+        if (Math.abs(x - t) < 1e-5) break;
+        if (x < t) lo = u;
+        else hi = u;
+        u = (lo + hi) * 0.5;
+      }
+    }
+    return sampleY(u);
+  };
 }
+
 function farthest(x: number, y: number) {
   return Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
 }
 
 type ActiveWipe = {
-  element: Element;
-  animation: Animation;
+  element: HTMLElement;
   harness?: HTMLElement;
-  harnessAnimation?: Animation;
+  cancel: () => void;
 };
 let activeAnimation: ActiveWipe | undefined;
-let lingeringHarness: { element: HTMLElement; animation?: Animation } | undefined;
+let lingeringHarness: HTMLElement | undefined;
 
-function clearHarnessMask(harness?: HTMLElement, animation?: Animation) {
-  animation?.cancel();
+function clearHarnessMask(harness?: HTMLElement) {
   if (!harness) return;
   harness.classList.remove(harnessWipingClass);
   harness.style.removeProperty("--modeWipeX");
@@ -271,41 +293,110 @@ function clearHarnessMask(harness?: HTMLElement, animation?: Animation) {
 function clearLingeringHarness() {
   const lingering = lingeringHarness;
   lingeringHarness = undefined;
-  if (lingering) clearHarnessMask(lingering.element, lingering.animation);
+  if (lingering) clearHarnessMask(lingering);
 }
 
-let modeWipePropertyRegistered = false;
-function ensureModeWipeProperty() {
-  if (modeWipePropertyRegistered) return;
-  modeWipePropertyRegistered = true;
-  if (typeof CSS === "undefined" || typeof CSS.registerProperty !== "function") return;
-  try {
-    CSS.registerProperty({ name: "--modeWipeR", syntax: "<length>", inherits: false, initialValue: "0px" });
-  } catch { /* 热更新或已注册时忽略。 */ }
+function clearElementClip(element: Element) {
+  if (element instanceof HTMLElement) {
+    element.style.removeProperty("-webkit-mask-image");
+    element.style.removeProperty("mask-image");
+    element.style.removeProperty("clip-path");
+  }
 }
 
-function startHarnessMask(
+function applyCircleMask(element: HTMLElement, x: number, y: number, radius: number) {
+  const r = Math.max(0, radius);
+  const gradient = r <= 0.5
+    ? "radial-gradient(circle at 0 0, transparent 0, transparent 100%)"
+    : `radial-gradient(circle at ${x.toFixed(2)}px ${y.toFixed(2)}px, #000 ${(r - 0.5).toFixed(2)}px, transparent ${(r + 0.5).toFixed(2)}px)`;
+  element.style.setProperty("-webkit-mask-image", gradient);
+  element.style.maskImage = gradient;
+}
+
+function prepareHarnessMask(
   botElement: Element,
   origin: { x: number; y: number },
-  fromRadius: number,
-  toRadius: number,
-  options: KeyframeAnimationOptions,
+  initialRadius: number,
 ) {
   if (!document.documentElement.classList.contains("macGlass")) return undefined;
   const harness = botElement.parentElement?.querySelector<HTMLElement>(":scope > .harnessLayer:not(.background)") ?? undefined;
   if (!harness) return undefined;
-  ensureModeWipeProperty();
   clearLingeringHarness();
   harness.classList.add(harnessWipingClass);
   const harnessRect = harness.getBoundingClientRect();
   harness.style.setProperty("--modeWipeX", `${(origin.x - harnessRect.left).toFixed(2)}px`);
   harness.style.setProperty("--modeWipeY", `${(origin.y - harnessRect.top).toFixed(2)}px`);
-  harness.style.setProperty("--modeWipeR", `${fromRadius.toFixed(2)}px`);
-  const animation = harness.animate(
-    [{ "--modeWipeR": `${fromRadius.toFixed(2)}px` }, { "--modeWipeR": `${toRadius.toFixed(2)}px` }],
-    { ...options, fill: "forwards" },
-  );
-  return { harness, animation };
+  harness.style.setProperty("--modeWipeR", `${initialRadius.toFixed(2)}px`);
+  return harness;
+}
+
+function startCircleWipe(
+  element: HTMLElement,
+  origin: { x: number; y: number },
+  fromRadius: number,
+  toRadius: number,
+  duration: number,
+  ease: (t: number) => number,
+  harness: HTMLElement | undefined,
+  onComplete: () => void,
+  onCancel: () => void,
+): ActiveWipe {
+  let rafId = 0;
+  let settled = false;
+  let safetyTimer: ReturnType<typeof setTimeout> | undefined;
+  const rect = element.getBoundingClientRect();
+  const localX = origin.x - rect.left;
+  const localY = origin.y - rect.top;
+
+  const applyRadius = (radius: number) => {
+    applyCircleMask(element, localX, localY, radius);
+    harness?.style.setProperty("--modeWipeR", `${radius.toFixed(2)}px`);
+  };
+
+  const stopTimers = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (safetyTimer !== undefined) {
+      clearTimeout(safetyTimer);
+      safetyTimer = undefined;
+    }
+  };
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    stopTimers();
+    applyRadius(toRadius);
+    onComplete();
+  };
+
+  const cancel = () => {
+    if (settled) return;
+    settled = true;
+    stopTimers();
+    onCancel();
+  };
+
+  const startAt = performance.now();
+  applyRadius(fromRadius);
+  safetyTimer = setTimeout(finish, duration + 180);
+
+  const tick = (now: number) => {
+    if (settled) return;
+    const progress = (now - startAt) / duration;
+    if (progress >= 1) {
+      finish();
+      return;
+    }
+    const eased = ease(Math.max(0, progress));
+    applyRadius(fromRadius + (toRadius - fromRadius) * eased);
+    rafId = requestAnimationFrame(tick);
+  };
+  rafId = requestAnimationFrame(tick);
+
+  return { element, harness, cancel };
 }
 
 export function cancelModeWipe() {
@@ -313,14 +404,18 @@ export function cancelModeWipe() {
   const running = activeAnimation;
   activeAnimation = undefined;
   if (!running) return;
-  running.animation.cancel();
+  running.cancel();
+  clearElementClip(running.element);
   running.element.classList.remove(wipingClass);
-  clearHarnessMask(running.harness, running.harnessAnimation);
+  clearHarnessMask(running.harness);
 }
 
 export function finishModeWipe(element?: Element) {
   if (!activeAnimation) {
-    if (element instanceof HTMLElement) element.classList.remove(wipingClass);
+    if (element instanceof HTMLElement) {
+      clearElementClip(element);
+      element.classList.remove(wipingClass);
+    }
     clearLingeringHarness();
   }
 }
@@ -351,8 +446,9 @@ export function revealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
   cancelModeWipe();
   element.getAnimations().forEach(animation => animation.cancel());
+  clearElementClip(element);
   element.classList.remove(wipingClass);
-  if (reducedMotion()) return done();
+  if (!(element instanceof HTMLElement) || reducedMotion()) return done();
   if (origin === "launch") {
     // macOS 桌面端由 coda:window-reveal 觸發全窗馬賽克揭幕，不在此重播；其他端直接播放。
     if (!isMacWindow) playLaunchMosaic();
@@ -363,30 +459,31 @@ export function revealBotLayer(element: Element, done: () => void) {
   riseIn(element, durationToken("--uiDurationBase", 200));
   element.classList.add(wipingClass);
   const maxRadius = farthest(origin.x, origin.y);
-  const timing: KeyframeAnimationOptions = {
+  const ease = parseCubicBezier(token("--uiEaseOutExpo", "cubic-bezier(0.16, 1, 0.3, 1)"), [0.16, 1, 0.3, 1]);
+  const harness = prepareHarnessMask(element, origin, 0);
+  let current: ActiveWipe | undefined;
+  current = startCircleWipe(
+    element,
+    origin,
+    0,
+    maxRadius,
     duration,
-    easing: token("--uiEaseOutExpo", "cubic-bezier(0.16, 1, 0.3, 1)"),
-  };
-  const animation = element.animate(
-    [{ clipPath: circlePercent(element, origin.x, origin.y, 0) }, { clipPath: circlePercent(element, origin.x, origin.y, maxRadius) }],
-    timing,
-  );
-  const masked = startHarnessMask(element, origin, 0, maxRadius, timing);
-  const current: ActiveWipe = { element, animation, harness: masked?.harness, harnessAnimation: masked?.animation };
-  activeAnimation = current;
-  animation.finished.then(
+    ease,
+    harness,
     () => {
       if (activeAnimation === current) activeAnimation = undefined;
-      if (current.harness) lingeringHarness = { element: current.harness, animation: current.harnessAnimation };
+      if (harness) lingeringHarness = harness;
       done();
     },
     () => {
       if (activeAnimation === current) activeAnimation = undefined;
+      clearElementClip(element);
       element.classList.remove(wipingClass);
-      clearHarnessMask(current.harness, current.harnessAnimation);
+      clearHarnessMask(harness);
       done();
     },
   );
+  activeAnimation = current;
 }
 
 // 离开 bot 层：收拢回触发点，露出下层的 harness。
@@ -394,37 +491,38 @@ export function concealBotLayer(element: Element, done: () => void) {
   const origin = takeOrigin();
   cancelModeWipe();
   element.getAnimations().forEach(animation => animation.cancel());
+  clearElementClip(element);
   element.classList.remove(wipingClass);
   const duration = durationToken("--uiDurationSpringSnappy", 320);
-  if (reducedMotion() || origin === "launch" || duration <= 0) return done();
+  if (!(element instanceof HTMLElement) || reducedMotion() || origin === "launch" || duration <= 0) return done();
   element.classList.add(wipingClass);
   const maxRadius = farthest(origin.x, origin.y);
-  const timing: KeyframeAnimationOptions = {
+  const ease = parseCubicBezier(token("--uiEaseExit", "cubic-bezier(0.3, 0, 1, 1)"), [0.3, 0, 1, 1]);
+  const harness = prepareHarnessMask(element, origin, maxRadius);
+  let current: ActiveWipe | undefined;
+  current = startCircleWipe(
+    element,
+    origin,
+    maxRadius,
+    0,
     duration,
-    easing: token("--uiEaseExit", "cubic-bezier(0.3, 0, 1, 1)"),
-    fill: "forwards",
-  };
-  const animation = element.animate(
-    [{ clipPath: circlePercent(element, origin.x, origin.y, maxRadius) }, { clipPath: circlePercent(element, origin.x, origin.y, 0) }],
-    timing,
+    ease,
+    harness,
+    () => {
+      if (activeAnimation === current) activeAnimation = undefined;
+      done();
+      clearElementClip(element);
+      element.classList.remove(wipingClass);
+      clearHarnessMask(harness);
+    },
+    () => {
+      if (activeAnimation === current) activeAnimation = undefined;
+      clearElementClip(element);
+      element.classList.remove(wipingClass);
+      clearHarnessMask(harness);
+      done();
+    },
   );
-  const masked = startHarnessMask(element, origin, maxRadius, 0, timing);
-  const current: ActiveWipe = { element, animation, harness: masked?.harness, harnessAnimation: masked?.animation };
   activeAnimation = current;
-  animation.finished.then(
-    () => {
-      if (activeAnimation === current) activeAnimation = undefined;
-      done();
-      animation.cancel();
-      element.classList.remove(wipingClass);
-      clearHarnessMask(current.harness, current.harnessAnimation);
-    },
-    () => {
-      if (activeAnimation === current) activeAnimation = undefined;
-      element.classList.remove(wipingClass);
-      clearHarnessMask(current.harness, current.harnessAnimation);
-      done();
-    },
-  );
 }
 

@@ -765,8 +765,8 @@ defineExpose({
   &.isOpen:not(.isDisabled),
   &.isFocused:not(.isDisabled),
   &:focus-within:not(.isDisabled) {
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    background: var(--uiInputFocusBg);
+    box-shadow: var(--uiInputFocusShadow);
   }
 
   &.isDisabled {

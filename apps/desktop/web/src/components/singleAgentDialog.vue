@@ -418,7 +418,7 @@ defineExpose({ send, pause, resume, stop, sessionId, msgList, tools, status });
           border-radius: var(--uiRadiusMd);
           background: var(--uiFillDefault);
           transition: background-color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
-          &:focus-within { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+          &:focus-within { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
 
           .composerInput {
             min-height: 80px;

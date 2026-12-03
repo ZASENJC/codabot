@@ -1,5 +1,6 @@
 <template>
   <form class="ocrPanel" :aria-busy="loading || saving" @submit.prevent="save">
+    <div class="settingSubTitle">识别引擎</div>
     <div class="settingRow">
       <div class="settingRowText">
         <label for="ocrEngine" class="settingRowTitle">OCR 引擎</label>
@@ -49,9 +50,10 @@
       </div>
     </div>
 
+    <div class="settingSubTitle">基础审校</div>
     <div class="settingRow">
       <div class="settingRowText">
-        <span class="settingRowTitle">基础审校：中文遣词造句标黄标红</span>
+        <span class="settingRowTitle">中文遣词造句标黄标红</span>
         <span class="settingRowDesc">系统快速识别后交由可选多模态模型对照原图标红错漏字、标黄不合理中文表达；未配置模型时自动提醒。</span>
       </div>
       <div class="settingRowControl">
@@ -92,9 +94,10 @@
       </div>
     </div>
 
+    <div class="settingSubTitle">三审三校表决</div>
     <div class="settingRow">
       <div class="settingRowText">
-        <span class="settingRowTitle">高阶步骤：三大模型三审三校一致表决</span>
+        <span class="settingRowTitle">三大模型三审三校一致表决</span>
         <span class="settingRowDesc">基于已有底本配置 3 个大模型独立审校并匿名交叉投票，自动合入一致表决版本。</span>
       </div>
       <div class="settingRowControl threePassTop">

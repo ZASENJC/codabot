@@ -1424,28 +1424,201 @@ pub struct FetchedModels {
     pub protocol: Option<OfflineProviderProtocol>,
 }
 
+#[derive(Debug, Clone)]
+pub struct TestModelRequest {
+    pub id: Option<String>,
+    pub protocol: Option<OfflineProviderProtocol>,
+    pub baseUrl: Option<String>,
+    pub apiKey: Option<String>,
+    pub clearApiKey: bool,
+    pub modelId: String,
+    pub modelType: OfflineModelType,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestModelOutcome {
+    pub ok: bool,
+    pub latencyMs: u64,
+    pub mode: String,
+    pub detail: String,
+}
+
+struct ResolvedEndpoint {
+    normalizedBase: String,
+    v1Base: String,
+    explicitProtocol: Option<OfflineProviderProtocol>,
+    key: Option<Zeroizing<String>>,
+}
+
 const maxModelsBodyBytes: usize = 2 * 1024 * 1024;
+const maxTestBodyBytes: usize = 64 * 1024;
 const modelsTimeout: std::time::Duration = std::time::Duration::from_secs(15);
+const testModelTimeout: std::time::Duration = std::time::Duration::from_secs(25);
+
+fn extractUpstreamError(rawBody: &str, key: Option<&Zeroizing<String>>, status: u16) -> String {
+    let sanitized = match key {
+        Some(k) if !k.is_empty() => rawBody.replace(k.as_str(), ""),
+        _ => rawBody.to_owned(),
+    };
+    let extracted = serde_json::from_str::<serde_json::Value>(&sanitized)
+        .ok()
+        .and_then(|val| {
+            val.pointer("/error/message")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| val.get("message").and_then(serde_json::Value::as_str))
+                .or_else(|| val.get("detail").and_then(serde_json::Value::as_str))
+                .or_else(|| val.get("error").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let compact: String = extracted
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect();
+    if compact.is_empty() {
+        format!("上游返回 HTTP {status}")
+    } else {
+        format!("HTTP {status}：{compact}")
+    }
+}
+
+fn shouldRetryMaxCompletionTokens(status: u16, body: &str) -> bool {
+    if status != 400 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("max_completion_tokens")
+        || (lower.contains("max_tokens")
+            && (lower.contains("unsupported")
+                || lower.contains("not supported")
+                || lower.contains("instead")))
+}
+
+fn shouldFallbackToResponses(status: u16, body: &str) -> bool {
+    if matches!(status, 404 | 405 | 501) {
+        return true;
+    }
+    if status != 400 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("/v1/responses")
+        || lower.contains("responses api")
+        || lower.contains("not a chat model")
+        || lower.contains("v1/chat/completions")
+}
+
+fn modelsBodyContains(rawBody: &str, targetId: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
+        return false;
+    };
+    let items: &[serde_json::Value] = match &parsed {
+        serde_json::Value::Array(list) => list,
+        serde_json::Value::Object(o) => ["data", "models"]
+            .iter()
+            .find_map(|k| o.get(*k).and_then(serde_json::Value::as_array))
+            .map_or(&[], |v| v.as_slice()),
+        _ => &[],
+    };
+    items.iter().any(|entry| {
+        let rawId = match entry {
+            serde_json::Value::String(s) => s.as_str(),
+            serde_json::Value::Object(o) => o
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| o.get("name").and_then(serde_json::Value::as_str))
+                .unwrap_or(""),
+            _ => "",
+        };
+        rawId.trim() == targetId
+    })
+}
+
+async fn sendJsonProbe(
+    client: &reqwest::Client,
+    url: &str,
+    anthropic: bool,
+    key: Option<&Zeroizing<String>>,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), OfflineProviderError> {
+    let mut call = client
+        .post(url)
+        .header("accept", "application/json")
+        .header("content-type", "application/json");
+    if anthropic {
+        call = call.header("anthropic-version", "2023-06-01");
+    }
+    if let Some(key) = key {
+        let name = if anthropic {
+            "x-api-key"
+        } else {
+            "authorization"
+        };
+        let text = if anthropic {
+            Zeroizing::new(key.to_string())
+        } else {
+            Zeroizing::new(format!("Bearer {}", key.as_str()))
+        };
+        let mut value = reqwest::header::HeaderValue::from_str(text.as_str())
+            .map_err(|_| OfflineProviderError::badRequest("API Key 包含非法控制字符"))?;
+        value.set_sensitive(true);
+        call = call.header(name, value);
+    }
+    let bodyBytes = serde_json::to_vec(payload).map_err(|_| {
+        OfflineProviderError::unavailable("SERIALIZE_FAILED", "服务暂时不可用，请稍后再试")
+    })?;
+    let mut response = call.body(bodyBytes).send().await.map_err(|err| {
+        if err.is_timeout() {
+            OfflineProviderError::unavailable("UPSTREAM_UNREACHABLE", "请求超时，请检查模型或网络状态")
+        } else {
+            OfflineProviderError::unavailable(
+                "UPSTREAM_UNREACHABLE",
+                "无法连接供应商地址，请检查 Base URL 与网络状态",
+            )
+        }
+    })?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(OfflineProviderError::unavailable(
+            "UPSTREAM_UNREACHABLE",
+            "无法连接供应商地址，请检查 Base URL 与网络状态",
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| OfflineProviderError::badGateway("读取上游测试响应失败"))?
+    {
+        if body.len() + chunk.len() > maxTestBodyBytes {
+            let take = maxTestBodyBytes.saturating_sub(body.len());
+            body.extend_from_slice(&chunk[..take]);
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((status.as_u16(), String::from_utf8_lossy(&body).into_owned()))
+}
 
 impl OfflineProviderStore {
-    /// 用已保存的 Key（同一 Base URL 时）或本次明文 Key 请求 `/models`。钥匙串解封与出站都在本函数内，
-    /// 明文 Key 不返回给调用方。
-    pub async fn fetchModelsPayload(
+    async fn resolveEndpoint(
         &self,
-        request: FetchModelsRequest,
-    ) -> Result<FetchedModels, OfflineProviderError> {
-        let stored = match request
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        id: Option<&str>,
+        protocol: Option<OfflineProviderProtocol>,
+        baseUrl: Option<&str>,
+        apiKey: Option<&str>,
+        clearApiKey: bool,
+        baseChangedAction: &str,
+    ) -> Result<ResolvedEndpoint, OfflineProviderError> {
+        let stored = match id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => self.list().await?.into_iter().find(|item| item.id == id),
             None => None,
         };
-        let rawBase = request
-            .baseUrl
-            .as_deref()
+        let rawBase = baseUrl
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
@@ -1454,13 +1627,13 @@ impl OfflineProviderStore {
         if rawBase.is_empty() {
             return Err(OfflineProviderError::badRequest("请先填写供应商 Base URL"));
         }
-        let normalized = normalizeProviderBaseUrl(&rawBase)?;
-        let explicit = Zeroizing::new(request.apiKey.as_deref().unwrap_or("").trim().to_owned());
+        let normalizedBase = normalizeProviderBaseUrl(&rawBase)?;
+        let explicit = Zeroizing::new(apiKey.unwrap_or("").trim().to_owned());
         let sameBase = match &stored {
-            Some(item) => normalizeProviderBaseUrl(&item.baseUrl)? == normalized,
+            Some(item) => normalizeProviderBaseUrl(&item.baseUrl)? == normalizedBase,
             None => false,
         };
-        let key: Option<Zeroizing<String>> = if request.clearApiKey {
+        let key: Option<Zeroizing<String>> = if clearApiKey {
             None
         } else if !explicit.is_empty() {
             Some(explicit)
@@ -1479,17 +1652,43 @@ impl OfflineProviderStore {
                 None => None,
             }
         } else if stored.as_ref().is_some_and(|s| s.hasApiKey) {
-            return Err(OfflineProviderError::badRequest(
-                "已修改供应商 Base URL，请重新输入对应的 API Key 后再获取模型",
-            ));
+            return Err(OfflineProviderError::badRequest(format!(
+                "已修改供应商 Base URL，请重新输入对应的 API Key 后再{baseChangedAction}"
+            )));
         } else {
             None
         };
-        let protocol = request
-            .protocol
-            .or_else(|| stored.as_ref().map(|s| s.protocol));
+        let explicitProtocol = protocol.or_else(|| stored.as_ref().map(|s| s.protocol));
+        let v1Base = toOpenAiV1BaseUrl(&normalizedBase)?;
+        Ok(ResolvedEndpoint {
+            normalizedBase,
+            v1Base,
+            explicitProtocol,
+            key,
+        })
+    }
+
+    /// 用已保存的 Key（同一 Base URL 时）或本次明文 Key 请求 `/models`。钥匙串解封与出站都在本函数内，
+    /// 明文 Key 不返回给调用方。
+    pub async fn fetchModelsPayload(
+        &self,
+        request: FetchModelsRequest,
+    ) -> Result<FetchedModels, OfflineProviderError> {
+        let resolved = self
+            .resolveEndpoint(
+                request.id.as_deref(),
+                request.protocol,
+                request.baseUrl.as_deref(),
+                request.apiKey.as_deref(),
+                request.clearApiKey,
+                "获取模型",
+            )
+            .await?;
+        let protocol = resolved.explicitProtocol;
+        let normalized = resolved.normalizedBase;
+        let v1Base = resolved.v1Base;
+        let key = resolved.key;
         let anthropic = protocol == Some(OfflineProviderProtocol::Anthropic);
-        let v1Base = toOpenAiV1BaseUrl(&normalized)?;
         let mut candidates = Vec::new();
         if anthropic {
             candidates.push(format!("{}/v1/models", stripTrailingV1(&normalized)));
@@ -1520,11 +1719,11 @@ impl OfflineProviderStore {
                     "authorization"
                 };
                 let text = if anthropic {
-                    key.to_string()
+                    Zeroizing::new(key.to_string())
                 } else {
-                    format!("Bearer {}", key.as_str())
+                    Zeroizing::new(format!("Bearer {}", key.as_str()))
                 };
-                let mut value = reqwest::header::HeaderValue::from_str(&text)
+                let mut value = reqwest::header::HeaderValue::from_str(text.as_str())
                     .map_err(|_| OfflineProviderError::badRequest("API Key 包含非法控制字符"))?;
                 value.set_sensitive(true);
                 call = call.header(name, value);
@@ -1571,6 +1770,300 @@ impl OfflineProviderStore {
         Err(OfflineProviderError::badGateway(format!(
             "获取上游模型列表失败（HTTP {lastStatus}）"
         )))
+    }
+
+    /// 对单个模型执行连通性与可用性测试；钥匙串解封与出站都在本函数内，明文 Key 不返回且在错误原文中剔除。
+    pub async fn testModel(
+        &self,
+        request: TestModelRequest,
+    ) -> Result<TestModelOutcome, OfflineProviderError> {
+        let modelId = request.modelId.trim();
+        if modelId.is_empty()
+            || modelId.chars().any(|c| c == ',' || c.is_whitespace())
+            || modelId.encode_utf16().count() > maxModelIdChars
+        {
+            return Err(OfflineProviderError::badRequest("模型 ID 无效"));
+        }
+        let resolved = self
+            .resolveEndpoint(
+                request.id.as_deref(),
+                request.protocol,
+                request.baseUrl.as_deref(),
+                request.apiKey.as_deref(),
+                request.clearApiKey,
+                "测试模型",
+            )
+            .await?;
+        let protocol = resolved
+            .explicitProtocol
+            .unwrap_or(OfflineProviderProtocol::Openai);
+        let effectiveType = match protocol {
+            OfflineProviderProtocol::Anthropic | OfflineProviderProtocol::OpenaiResponses => {
+                OfflineModelType::Text
+            }
+            _ => request.modelType,
+        };
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(testModelTimeout)
+            .build()
+            .map_err(|_| {
+                OfflineProviderError::unavailable("HTTP_CLIENT_INIT", "服务暂时不可用，请稍后再试")
+            })?;
+        let started = std::time::Instant::now();
+        let latencyMs = || started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+
+        // 图片 / 视频 / 音频模型只做元数据校验，避免触发付费或长耗时生成任务。
+        if matches!(
+            effectiveType,
+            OfflineModelType::Image | OfflineModelType::Video | OfflineModelType::Audio
+        ) {
+            if let Ok(mut directUrl) = Url::parse(&format!("{}/models", resolved.v1Base)) {
+                let appended = if let Ok(mut segs) = directUrl.path_segments_mut() {
+                    segs.push(modelId);
+                    true
+                } else {
+                    false
+                };
+                if appended {
+                    let mut call = client
+                        .get(directUrl)
+                        .header("accept", "application/json");
+                    if let Some(key) = &resolved.key {
+                        let text = Zeroizing::new(format!("Bearer {}", key.as_str()));
+                        let mut value = reqwest::header::HeaderValue::from_str(text.as_str())
+                            .map_err(|_| {
+                                OfflineProviderError::badRequest("API Key 包含非法控制字符")
+                            })?;
+                        value.set_sensitive(true);
+                        call = call.header("authorization", value);
+                    }
+                    if let Ok(resp) = call.send().await
+                        && resp.status().is_success()
+                    {
+                        return Ok(TestModelOutcome {
+                            ok: true,
+                            latencyMs: latencyMs(),
+                            mode: "metadata".into(),
+                            detail: "模型可访问（元数据校验，未消耗生成额度）".into(),
+                        });
+                    }
+                }
+            }
+            let fetched = self
+                .fetchModelsPayload(FetchModelsRequest {
+                    id: request.id,
+                    protocol: Some(protocol),
+                    baseUrl: request.baseUrl,
+                    apiKey: request.apiKey,
+                    clearApiKey: request.clearApiKey,
+                })
+                .await?;
+            return if modelsBodyContains(&fetched.body, modelId) {
+                Ok(TestModelOutcome {
+                    ok: true,
+                    latencyMs: latencyMs(),
+                    mode: "metadata".into(),
+                    detail: "模型在可用列表中（元数据校验，未消耗生成额度）".into(),
+                })
+            } else {
+                Ok(TestModelOutcome {
+                    ok: false,
+                    latencyMs: latencyMs(),
+                    mode: "metadata".into(),
+                    detail: "接口可连通，但模型列表中未找到该模型 ID".into(),
+                })
+            };
+        }
+
+        if effectiveType == OfflineModelType::Embedding {
+            let mut candidates = vec![format!("{}/embeddings", resolved.v1Base)];
+            if resolved.v1Base != resolved.normalizedBase {
+                candidates.push(format!("{}/embeddings", resolved.normalizedBase));
+            }
+            let payload = serde_json::json!({ "model": modelId, "input": "ping" });
+            let mut last = (0u16, String::new());
+            for (index, url) in candidates.iter().enumerate() {
+                let (status, body) = sendJsonProbe(
+                    &client,
+                    url,
+                    false,
+                    resolved.key.as_ref(),
+                    &payload,
+                )
+                .await?;
+                if (200..300).contains(&status) {
+                    return Ok(TestModelOutcome {
+                        ok: true,
+                        latencyMs: latencyMs(),
+                        mode: "embedding".into(),
+                        detail: "向量接口可用".into(),
+                    });
+                }
+                last = (status, body);
+                if status == 404 && index + 1 < candidates.len() {
+                    continue;
+                }
+                break;
+            }
+            return Ok(TestModelOutcome {
+                ok: false,
+                latencyMs: latencyMs(),
+                mode: "embedding".into(),
+                detail: extractUpstreamError(&last.1, resolved.key.as_ref(), last.0),
+            });
+        }
+
+        if protocol == OfflineProviderProtocol::Anthropic {
+            let url = format!("{}/v1/messages", stripTrailingV1(&resolved.normalizedBase));
+            let payload = serde_json::json!({
+                "model": modelId,
+                "max_tokens": 16,
+                "messages": [{ "role": "user", "content": "hi" }],
+            });
+            let (status, body) = sendJsonProbe(
+                &client,
+                &url,
+                true,
+                resolved.key.as_ref(),
+                &payload,
+            )
+            .await?;
+            return Ok(if (200..300).contains(&status) {
+                TestModelOutcome {
+                    ok: true,
+                    latencyMs: latencyMs(),
+                    mode: "anthropic".into(),
+                    detail: "Anthropic 对话接口可用".into(),
+                }
+            } else {
+                TestModelOutcome {
+                    ok: false,
+                    latencyMs: latencyMs(),
+                    mode: "anthropic".into(),
+                    detail: extractUpstreamError(&body, resolved.key.as_ref(), status),
+                }
+            });
+        }
+
+        let probeResponses = || async {
+            let mut candidates = vec![format!("{}/responses", resolved.v1Base)];
+            if resolved.v1Base != resolved.normalizedBase {
+                candidates.push(format!("{}/responses", resolved.normalizedBase));
+            }
+            let payload = serde_json::json!({
+                "model": modelId,
+                "input": "hi",
+                "max_output_tokens": 16,
+            });
+            let mut last = (0u16, String::new());
+            for (index, url) in candidates.iter().enumerate() {
+                let (status, body) = sendJsonProbe(
+                    &client,
+                    url,
+                    false,
+                    resolved.key.as_ref(),
+                    &payload,
+                )
+                .await?;
+                if (200..300).contains(&status) {
+                    return Ok((true, status, body));
+                }
+                last = (status, body);
+                if status == 404 && index + 1 < candidates.len() {
+                    continue;
+                }
+                break;
+            }
+            Ok((false, last.0, last.1))
+        };
+
+        if protocol == OfflineProviderProtocol::OpenaiResponses {
+            let (ok, status, body) = probeResponses().await?;
+            return Ok(if ok {
+                TestModelOutcome {
+                    ok: true,
+                    latencyMs: latencyMs(),
+                    mode: "responses".into(),
+                    detail: "Responses 接口可用".into(),
+                }
+            } else {
+                TestModelOutcome {
+                    ok: false,
+                    latencyMs: latencyMs(),
+                    mode: "responses".into(),
+                    detail: extractUpstreamError(&body, resolved.key.as_ref(), status),
+                }
+            });
+        }
+
+        // OpenAI Chat Completions（adaptive 模式在不支持 chat 时自动回退探测 Responses）。
+        let mut chatCandidates = vec![format!("{}/chat/completions", resolved.v1Base)];
+        if resolved.v1Base != resolved.normalizedBase {
+            chatCandidates.push(format!("{}/chat/completions", resolved.normalizedBase));
+        }
+        let chatPayload = serde_json::json!({
+            "model": modelId,
+            "messages": [{ "role": "user", "content": "hi" }],
+            "max_tokens": 16,
+        });
+        let mut lastChat = (0u16, String::new());
+        for (index, url) in chatCandidates.iter().enumerate() {
+            let (mut status, mut body) = sendJsonProbe(
+                &client,
+                url,
+                false,
+                resolved.key.as_ref(),
+                &chatPayload,
+            )
+            .await?;
+            if shouldRetryMaxCompletionTokens(status, &body) {
+                let retryPayload = serde_json::json!({
+                    "model": modelId,
+                    "messages": [{ "role": "user", "content": "hi" }],
+                    "max_completion_tokens": 16,
+                });
+                (status, body) = sendJsonProbe(
+                    &client,
+                    url,
+                    false,
+                    resolved.key.as_ref(),
+                    &retryPayload,
+                )
+                .await?;
+            }
+            if (200..300).contains(&status) {
+                return Ok(TestModelOutcome {
+                    ok: true,
+                    latencyMs: latencyMs(),
+                    mode: "chat".into(),
+                    detail: "对话接口可用".into(),
+                });
+            }
+            lastChat = (status, body);
+            if status == 404 && index + 1 < chatCandidates.len() {
+                continue;
+            }
+            break;
+        }
+        if protocol == OfflineProviderProtocol::Openai
+            && shouldFallbackToResponses(lastChat.0, &lastChat.1)
+            && let Ok((true, _, _)) = probeResponses().await
+        {
+            return Ok(TestModelOutcome {
+                ok: true,
+                latencyMs: latencyMs(),
+                mode: "responses".into(),
+                detail: "Responses 接口可用".into(),
+            });
+        }
+        Ok(TestModelOutcome {
+            ok: false,
+            latencyMs: latencyMs(),
+            mode: "chat".into(),
+            detail: extractUpstreamError(&lastChat.1, resolved.key.as_ref(), lastChat.0),
+        })
     }
 
     /// 经显式绑定的已启用自定义供应商代发媒体接口请求；钥匙串解封与出站都在本函数内，
