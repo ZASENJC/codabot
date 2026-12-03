@@ -1268,35 +1268,18 @@ async fn handleCustomProxy(State(state): State<CustomModelState>, mut req: Reque
                 "供应商凭据包含非法字符",
             ));
         }
-        match family {
-            ModelRouteFamily::Anthropic => {
-                if keyStr.starts_with("sk-ant-oat") {
-                    let bearer = Zeroizing::new(format!("Bearer {keyStr}"));
-                    let Ok(val) = reqwest::header::HeaderValue::from_str(&bearer) else {
-                        return providerErrorResponse(OfflineProviderError::badRequest(
-                            "供应商凭据格式无效",
-                        ));
-                    };
-                    outHeaders.insert(reqwest::header::AUTHORIZATION, val);
-                } else {
-                    let Ok(val) = reqwest::header::HeaderValue::from_str(keyStr) else {
-                        return providerErrorResponse(OfflineProviderError::badRequest(
-                            "供应商凭据格式无效",
-                        ));
-                    };
-                    outHeaders.insert(reqwest::header::HeaderName::from_static("x-api-key"), val);
-                }
+        let (name, val) = match crate::offlineProviders::providerAuthHeader(
+            matches!(family, ModelRouteFamily::Anthropic),
+            keyStr,
+        ) {
+            Ok(pair) => pair,
+            Err(_) => {
+                return providerErrorResponse(OfflineProviderError::badRequest(
+                    "供应商凭据格式无效",
+                ));
             }
-            ModelRouteFamily::OpenAi => {
-                let bearer = Zeroizing::new(format!("Bearer {keyStr}"));
-                let Ok(val) = reqwest::header::HeaderValue::from_str(&bearer) else {
-                    return providerErrorResponse(OfflineProviderError::badRequest(
-                        "供应商凭据格式无效",
-                    ));
-                };
-                outHeaders.insert(reqwest::header::AUTHORIZATION, val);
-            }
-        }
+        };
+        outHeaders.insert(name, val);
         secrets.push(Zeroizing::new(keyStr.to_owned()));
     }
 

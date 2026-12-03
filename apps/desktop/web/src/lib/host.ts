@@ -20,6 +20,7 @@ export const hostCapabilities = {
   modules: ownDevice && !isStandaloneApp,
   revealFile: ownDevice,
   pluginManage: toolHost,
+  ocr: toolHost,
   pluginInstall: toolHost && !isRemoteConnection && !isCloudRelay,
   developer: toolHost,
   mcp: local && !isMobile && !isCloudRelay,

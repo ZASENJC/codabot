@@ -127,7 +127,7 @@ const part = (id: string, label: string, load: () => Promise<{ default: Componen
 
 // 独立 App 或远程连接无「模块」栏时，仍在原位置保留对应模块设置入口；桌面 Coda Bot 统一在「模块」弹窗配置。
 const showWorkInGeneral = !isWeb && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "work");
-const showOcrInTools = !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
+const showOcrInTools = hostCapabilities.ocr && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
 
 // 左侧按三组排列（高频主区 / 能力与扩展 / 底部沉底关于）；右侧去重复大标题，多子项使用顶部极简下划线 Tab。
 const settingsTabs: SettingsTab[] = ([
