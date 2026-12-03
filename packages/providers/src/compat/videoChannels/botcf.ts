@@ -2,7 +2,7 @@ import { z } from "zod";
 import { invalid, videoContentItems } from "../endpoints";
 import type { VideoChannelAdapter, VideoChannelModel } from "./index";
 
-// 上游站点 contrib/video-plugins/video-botcf01（openai_video）：Seedance 整数 1-15 秒（2.5 为 1-30 秒）、按模型档位分辨率；
+// 上游任务插件 video-botcf01（openai_video）：Seedance 整数 1-15 秒（2.5 为 1-30 秒）、按模型档位分辨率；
 // MiniMax H3 固定 768P、1-15 秒；首尾帧与参考素材按 content 角色读取，比例缺省时有素材取 adaptive、否则 16:9。
 const frameModes = ["text", "singleImage", "startFrameOptional", "startEndRequired", "endFrameOptional"];
 const seconds = (max: number) => Array.from({ length: max }, (_, index) => index + 1);

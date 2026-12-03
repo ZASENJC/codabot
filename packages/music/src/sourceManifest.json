@@ -1,8 +1,7 @@
 {
-  "source": "<本机外置卷>/Code/tone-music",
+  "source": "tone-music",
   "head": "4a18a0b9bb04a153929661f208b483767dbb203a",
   "snapshotAt": "2026-10-27T18:58:19.177532+00:00",
-  "snapshot": "/tmp/tone-music-source-20261028.tgz",
   "license": "MIT",
   "files": {
     "frontend/src/ops.rs": "899c37face30f78a989482bf2f6ad384eaf284119289027d73c34a5835dd17cc"

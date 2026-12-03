@@ -3,6 +3,7 @@ name = "coda-bundler"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 oxc = { version = "0.160", default-features = false, features = ["ast_visit", "codegen", "semantic", "transformer"] }

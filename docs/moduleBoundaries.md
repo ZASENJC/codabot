@@ -37,7 +37,7 @@
 
 ## 工程位置与跨端接力边界
 
-线上工程副本、桌面接手与显式上传已于 2026-11-03 下线；Work 工作台、浏览器本地文件夹（`localDirectory.ts`）与 `webRelay.ts` 已随 M7 退出线上 Web（`--mode web` 仅保留 Coda Cloud 与跨端接力入口）。工程只保存在本地设备，工程清单（`@coda/contracts/projectManifest`）、素材路径与跨端接力的唯一现行规则见 [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)，历史机制归档见 [历史实现与验证记录](./archive/legacyRecords.md#双端模块边界)。
+线上工程副本、桌面接手与显式上传已于 2026-11-03 下线；Work 工作台、浏览器本地文件夹（`localDirectory.ts`）与 `webRelay.ts` 已随 M7 退出线上 Web（`--mode web` 仅保留 Coda Cloud 与跨端接力入口）。工程只保存在本地设备，工程清单（`@coda/contracts/projectManifest`）、素材路径与跨端接力的唯一现行规则见 [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)。
 
 ## 独立 Harness 模块
 
@@ -56,7 +56,7 @@ Coda for Science 前端包 `packages/science`（`@coda/science`，`scienceHostVe
 - 本机 HTTP 路径与响应形状保持现有节点调用方式；新请求只传 `modelId`，校验仍在接口边界执行。
 - 生成提交不自动重试，查询失败不会重新提交生成。取消仅请求终止，不能承诺上游撤销费用。
 - local 配置与工作区继续按单机方式管理；旧 `customProviders`、`mediaProviderConfigs` 和专用供应商目录只在启动时不可逆清理，cloud 的用户偏好、项目与素材独立隔离。
-- 桌面本机以 local 模式启动；联网账号、网关与 Web 工作台使用 生产机 上的 `*.codabot.app`（见[本地测试与桌面落地](../AGENTS.md#本地测试与桌面落地)）。云端 Lite 的镜像与编排在 `apps/lite/Dockerfile` 与 `apps/lite/compose.yaml`。
+- 桌面本机以 local 模式启动；联网账号、网关与 Web 工作台使用生产机上的 `*.codabot.app`（见[本地测试与桌面落地](../AGENTS.md#本地测试与桌面落地)）。云端 Lite 的镜像与编排在 `apps/lite/Dockerfile` 与 `apps/lite/compose.yaml`。
 
 线上功能限制必须同时作用于后端权限和功能装配；轻量构建应避免加载未启用的重型模块，不能只隐藏菜单。
 
@@ -64,4 +64,4 @@ Coda for Science 前端包 `packages/science`（`@coda/science`，`scienceHostVe
 
 使用现有路由生成、类型检查、对应宿主的构建和必要的实际 HTTP/浏览器操作。日常本地测试和桌面落地遵循 [本地测试与桌面落地规则](../AGENTS.md#本地测试与桌面落地)；需要隔离的配置验证使用独立数据目录和隔离的真实 S3 兼容 Bucket，不新增测试模块、临时测试脚本或模拟供应商，不触发真实付费生成。
 
-此前的双站点链路说明与音乐整合、S3、双站点验收记录已移到[归档](./archive/legacyRecords.md#双端模块边界)。
+此前的双站点链路说明与音乐整合、S3、双站点验收记录已移至维护者私有运维文档。

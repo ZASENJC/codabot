@@ -4,4 +4,4 @@
 
 | 子目录 | 目标平台 | 当前状态与说明 |
 | --- | --- | --- |
-| [`ohos/`](./ohos/readme.md) | OpenHarmony / HarmonyOS NEXT（ARM64 HAP） | 复用 `apps/desktop/mobile/src/server.ts` 与嵌入式 Node 共享库运行；去 pi 后部分构建期传递依赖（`@babel/*`、`semver`、`mime-types`、`which`、`node-fetch`）待补齐显式声明并在 DevEco 验证（详见 [`docs/bunFreeHandoff.md` 第 6 节](../docs/bunFreeHandoff.md)） |
+| [`ohos/`](./ohos/readme.md) | OpenHarmony / HarmonyOS NEXT（ARM64 HAP） | 复用 `apps/desktop/mobile/src/server.ts` 与嵌入式 Node 共享库运行；去 pi 后部分构建期传递依赖（`@babel/*`、`semver`、`mime-types`、`which`、`node-fetch`）待补齐显式声明并在 DevEco 验证 |

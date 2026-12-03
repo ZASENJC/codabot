@@ -1,14 +1,14 @@
 // 自构建链路：在固定的几台机器上构建同一提交，每个平台先真正启动一次，产物归回本机后交给 publishRelease.ts。
 // 用法：bun apps/desktop/shell/scripts/selfBuild.ts <版本号> [平台,...] [--initial] [--skipPublish]
-//   macOS ARM64 与 Android ARM64 在本机（维护者本机）构建；Windows x64 在局域网虚拟机 Windows 构建机；
-//   Linux x64 在开发机 Linux 构建机 的原生 amd64 容器（不能用本机 Rosetta 模拟）。
-// 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh Windows 构建机 与 Linux 构建机；
-//   本机与 Windows 构建机 的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
+//   macOS ARM64 与 Android ARM64 在本机构建；Windows x64 与 Linux x64 在远端构建机（Linux 用原生 amd64 容器，不能用本机 Rosetta 模拟）。
+//   远端主机与目录经环境变量指定：CODA_SELF_BUILD_WINDOWS_HOST / _WINDOWS_HOME / _WINDOWS_REPO、CODA_SELF_BUILD_LINUX_HOST / _LINUX_REPO。
+// 前提：工作树干净且 HEAD 已打 v<版本号> 标签；本机已能免密 ssh 两台远端构建机；
+//   本机与 Windows 构建机的 bun 等于根 package.json 的 packageManager（Linux 容器镜像按它选取）。
 // 发布所需环境变量见 publishRelease.ts。
 import { $ } from "bun";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeAtomicSync } from "@coda/file";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { cliArchiveName, isCliTarget, readKernelInfo } from "./cliRelease";
 import desktopConfig, { productEnv } from "./desktopConfig";
@@ -27,7 +27,7 @@ const productTargets = targetsForProduct(product);
 const version = parseVersion(positionals[0]);
 const selected = parseTargets(positionals[1], product);
 const releaseMode = values.initial ? "--initial" : "--auto";
-// 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机 在构建前核对，Linux 直接用同版本镜像。
+// 各平台用同一个 bun 构建：以 packageManager 为准，本机在这里核对，Windows 构建机在构建前核对，Linux 直接用同版本镜像。
 const bunVersion = /^bun@(\d+\.\d+\.\d+)$/.exec(JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8")).packageManager ?? "")?.[1];
 if (!bunVersion) throw new Error("根 package.json 的 packageManager 须写成 bun@X.Y.Z。");
 if (Bun.version !== bunVersion) throw new Error(`本机 bun 为 ${Bun.version}，与 packageManager 指定的 ${bunVersion} 不一致。`);
@@ -118,12 +118,21 @@ process.on("exit", () => {
 });
 
 const releasesRoot = join(projectDir, "build/desktop/releases");
-// 发布构建用专用目录：<Windows 仓库目录> 是 Windows 验证用仓库，<服务器路径> 是 Linux 构建机 线上服务的部署源码，
-// 发布时强制检出会冲掉它们的状态。专用目录首次使用时自动 git init，再从 bundle 取提交。
-const winRepo = "<Windows 发布目录>";
-const winHome = "<Windows 用户目录>";
+// 发布构建用远端专用目录（不要与远端的日常验证仓库或服务部署目录共用，发布时强制检出会冲掉它们的状态）。
+// 专用目录首次使用时自动 git init，再从 bundle 取提交。只在选中对应平台时才要求配置。
+function remoteSetting(name: string, needed: boolean) {
+  const value = process.env[name]?.trim() ?? "";
+  if (needed && !value) throw new Error(`缺少自构建配置 ${name}；写在本机发布环境文件中。`);
+  return value;
+}
+const needWindows = selected.includes("windowsX64");
+const needLinux = selected.includes("linuxX64");
+const winHost = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOST", needWindows);
+const winHome = remoteSetting("CODA_SELF_BUILD_WINDOWS_HOME", needWindows);
+const winRepo = remoteSetting("CODA_SELF_BUILD_WINDOWS_REPO", needWindows);
 const winPath = "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:USERPROFILE + '\\.cargo\\bin'";
-const linuxRepo = "<服务器路径>";
+const linuxHost = remoteSetting("CODA_SELF_BUILD_LINUX_HOST", needLinux);
+const linuxRepo = remoteSetting("CODA_SELF_BUILD_LINUX_REPO", needLinux);
 
 const startedAt = Date.now();
 const minutes = (since: number) => `${((Date.now() - since) / 60_000).toFixed(1)} 分钟`;
@@ -167,20 +176,20 @@ async function run(command: string[], label: string, capture = false, input?: st
 const ssh = (host: string, command: string, input?: string) => run(["ssh", ...keepAlive, host, command], host, false, input);
 const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
 
-// 构建开始前核对远端：连得上、Windows 构建机 的 bun 版本一致、剩余空间够；任何一台不满足，本机也不必开工。
+// 构建开始前核对远端：连得上、Windows 构建机的 bun 版本一致、剩余空间够；任何一台不满足，本机也不必开工。
 const minFreeGb = 5;
 const assertFree = (host: string, freeGb: number) => {
   if (!(freeGb >= minFreeGb)) throw new Error(`${host} 剩余空间 ${freeGb} GB，少于 ${minFreeGb} GB；先清理再发布。`);
 };
-if (selected.includes("windowsX64")) {
-  const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, "Windows 构建机",
-    `powershell -NoProfile -Command "${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)"`], "Windows 构建机", true)).split(/\r?\n/);
-  if (remoteBun?.trim() !== bunVersion) throw new Error(`Windows 构建机 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
-  assertFree("Windows 构建机", Number(freeGb));
+if (needWindows) {
+  const [remoteBun, freeGb] = (await run(["ssh", ...keepAlive, winHost,
+    `powershell -NoProfile -Command "${winPath}; bun --version; [math]::Floor((Get-PSDrive C).Free / 1GB)"`], winHost, true)).split(/\r?\n/);
+  if (remoteBun?.trim() !== bunVersion) throw new Error(`${winHost} 的 bun 为 ${remoteBun?.trim()}，与 packageManager 指定的 ${bunVersion} 不一致。`);
+  assertFree(winHost, Number(freeGb));
 }
-if (selected.includes("linuxX64")) {
-  assertFree("Linux 构建机", Number(await run(["ssh", ...keepAlive, "Linux 构建机",
-    "docker info >/dev/null && df --output=avail -BG <服务器路径> | tail -1 | tr -dc 0-9"], "Linux 构建机", true)));
+if (needLinux) {
+  assertFree(linuxHost, Number(await run(["ssh", ...keepAlive, linuxHost,
+    `docker info >/dev/null && df --output=avail -BG ${posix.dirname(linuxRepo)} | tail -1 | tr -dc 0-9`], linuxHost, true)));
 }
 
 const workDir = join(tmpdir(), `codaSelfBuild-${product}-${version}`);
@@ -236,7 +245,7 @@ async function buildWindows() {
     // 全局互斥量随进程退出自动释放，不会留下陈旧锁；被占用说明上次中断的构建仍在跑。
     "$lock = New-Object System.Threading.Mutex($false, 'Global\\codaSelfBuild')",
     "try { $owned = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }",
-    "if (-not $owned) { throw 'Windows 构建机 上已有自构建在运行（可能是上次中断的构建）；等它结束后再发布。' }",
+    "if (-not $owned) { throw 'Windows 构建机上已有自构建在运行（可能是上次中断的构建）；等它结束后再发布。' }",
     `New-Item -ItemType Directory -Force -Path ${winRepo} | Out-Null`,
     `Set-Location ${winRepo}`,
     "Run git @('init', '-q')",
@@ -256,25 +265,25 @@ async function buildWindows() {
   const scriptPath = join(workDir, "winBuild.ps1");
   // PowerShell 5 按系统代码页读无 BOM 的脚本，中文提示会乱码，写入 UTF-8 BOM。
   writeAtomicSync(scriptPath, `\uFEFF${script}\r\n`);
-  await scp(bundle, `Windows 构建机:${winHome.replace(/\\/g, "/")}/coda.bundle`);
-  await scp(scriptPath, `Windows 构建机:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
-  await ssh("Windows 构建机", `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`, windowsSigningInput);
+  await scp(bundle, `${winHost}:${winHome.replace(/\\/g, "/")}/coda.bundle`);
+  await scp(scriptPath, `${winHost}:${winHome.replace(/\\/g, "/")}/codaBuild.ps1`);
+  await ssh(winHost, `powershell -NoProfile -ExecutionPolicy Bypass -File ${winHome}\\codaBuild.ps1`, windowsSigningInput);
   const directory = productReleaseDir("windowsX64", version, product);
   mkdirSync(directory, { recursive: true });
-  await scp("-r", `Windows 构建机:${winRepo.replace(/\\/g, "/")}/${remoteRel}/*`, directory);
+  await scp("-r", `${winHost}:${winRepo.replace(/\\/g, "/")}/${remoteRel}/*`, directory);
 }
 
-// Linux：在 Linux 构建机 用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
+// Linux：在 Linux 构建机用原生 amd64 容器构建；再在干净容器里装 deb、用 xvfb 启动检查，确认依赖声明完整。
 async function buildLinux() {
   const env = Object.entries({ ...origins, appVersion: version }).map(([key, value]) => `-e ${key}='${value.replace(/'/g, "'\\''")}'`).join(" ");
   const output = isStandalone ? `build/desktop/releases/${product}/linuxX64/${version}` : `build/desktop/releases/linuxX64/${version}`;
-  await scp(bundle, "Linux 构建机:/tmp/coda.bundle");
-  await ssh("Linux 构建机", [
+  await scp(bundle, `${linuxHost}:/tmp/coda.bundle`);
+  await ssh(linuxHost, [
     "set -euo pipefail",
     // flock 随进程退出释放；构建容器可能比 ssh 会话活得久，仍在时不强删，停下交给人确认。
     `exec 9>${linuxRepo}.lock`,
-    "flock -n 9 || { echo 'Linux 构建机 上已有自构建在运行；等它结束后再发布。' >&2; exit 1; }",
-    "for name in coda-linux coda-linux-smoke; do if docker container inspect $name >/dev/null 2>&1; then echo \"Linux 构建机 上容器 $name 仍在（可能是上次中断的构建）；确认无人使用后运行 ssh Linux 构建机 docker rm -f $name。\" >&2; exit 1; fi; done",
+    "flock -n 9 || { echo 'Linux 构建机上已有自构建在运行；等它结束后再发布。' >&2; exit 1; }",
+    `for name in coda-linux coda-linux-smoke; do if docker container inspect $name >/dev/null 2>&1; then echo "${linuxHost} 上容器 $name 仍在（可能是上次中断的构建）；确认无人使用后运行 ssh ${linuxHost} docker rm -f $name。" >&2; exit 1; fi; done`,
     `mkdir -p ${linuxRepo}`,
     `cd ${linuxRepo}`,
     "git init -q",
@@ -289,7 +298,7 @@ async function buildLinux() {
   ].join("\n"));
   const directory = productReleaseDir("linuxX64", version, product);
   mkdirSync(directory, { recursive: true });
-  await scp("-r", `Linux 构建机:${linuxRepo}/${output}/*`, directory);
+  await scp("-r", `${linuxHost}:${linuxRepo}/${output}/*`, directory);
 }
 
 const builders: Record<TargetName, () => Promise<void>> = {
@@ -311,7 +320,7 @@ const jobs = [
 ];
 const results = await Promise.allSettled(jobs.map(job => job.run()));
 const failed = results.flatMap((result, index) => result.status === "rejected" ? [`${jobs[index]!.names.join("+")}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
-const commandEnv = isStandalone ? `CODA_APP_PRODUCT=${product} bun --env-file ~/.<发布环境文件>` : "bun --env-file ~/.<发布环境文件>";
+const commandEnv = isStandalone ? `CODA_APP_PRODUCT=${product} bun --env-file <发布环境文件>` : "bun --env-file <发布环境文件>";
 const publishCommand = `${commandEnv} apps/desktop/shell/scripts/publishRelease.ts ${version} ${selected.join(",")}`;
 rmSync(workDir, { recursive: true, force: true });
 if (failed.length) {

@@ -1,4 +1,4 @@
-//! N4-A：账号、供应商、接力控制与工作区占用的原生入口（设计见 `docs/bunFreeDesign.md` N4）。
+//! N4-A：账号、供应商、接力控制与工作区占用的原生入口。
 //!
 //! 公开入口先由 `coda_core::gateway::validateRequest` 完成 Host/Origin/Referer 核验与内部头清理，
 //! 并按 `ExecutionDevice::executesLocally` 确认请求留在本机；本模块只处理已确定在本机执行的请求。

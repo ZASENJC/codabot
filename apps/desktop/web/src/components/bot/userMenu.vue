@@ -156,7 +156,7 @@ const emit = defineEmits<{ openSettings: [panel?: string] }>();
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const relayDialog = defineAsyncComponent(() => import("@/components/relayDialog.vue"));
 // ACT: 还没有独立的文档站，先指向仓库里的文档目录；有了公开地址后换掉。
-const docsUrl = "https://github.com/ZASENJC/codabot/tree/main/docs";
+const docsUrl = "https://github.com/ZASENJC/codabot/tree/HEAD/docs";
 
 const open = ref(false);
 const menuElement = ref<HTMLElement>();

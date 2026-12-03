@@ -1,4 +1,4 @@
-//! N2-A：v2 工具插件在 Rust 宿主内的实例装配与注册（设计见 `docs/bunFreeDesign.md` N2）。
+//! N2-A：v2 工具插件在 Rust 宿主内的实例装配与注册。
 //!
 //! 外壳创建一个进程级 `PluginRuntime`，其下是 `coda_plugin_host::PluginHost`（QuickJS，每实例一个
 //! worker）。是否接管只看产品的安装状态（`installed`：`<data>/tools`），`installDir` 只提供 v2 字节。

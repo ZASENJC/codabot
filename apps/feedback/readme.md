@@ -1,6 +1,6 @@
 # 问题反馈收集
 
-`https://feedback.codabot.app` 是专用于收集问题反馈的 Cloudflare Worker，完整反馈与日志存在 D1 数据库 `coda-feedback`，并连同完整运行日志同步到私有仓库 `ZASENJC/codabot` 的 issue 供开发者查看。上报端是 `apps/desktop/web/src/lib/feedback.ts`（桌面、Android、设备互联与线上 Web 共用）：只在用户点击「提交反馈」时发送，不带账号信息，日志已在客户端脱敏。
+`https://feedback.codabot.app` 是专用于收集问题反馈的 Cloudflare Worker，完整反馈与日志存在 D1 数据库 `coda-feedback`，并连同完整运行日志同步到 `GITHUB_REPOSITORY` 指定的**私有**仓库的 issue 供开发者查看（反馈含用户原文与运行日志，不能指向公开仓库）。上报端是 `apps/desktop/web/src/lib/feedback.ts`（桌面、Android、设备互联与线上 Web 共用）：只在用户点击「提交反馈」时发送，不带账号信息，日志已在客户端脱敏。
 
 与匿名使用统计（`apps/telemetry`）是两条独立链路：统计是匿名的计数、可在隐私设置里关闭；反馈是用户主动提交的文字与日志，单独存放、单独保留期，不受统计开关影响。
 
@@ -46,7 +46,7 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 - issue 与评论的正文依次是描述、触发步骤、错误、环境表格与完整运行日志（每条一行：北京时间、级别、内容，调用栈缩进接在后面），日志与 D1 里是同一份。GitHub 正文上限 65,536 个字符（按字符算，不按字节），超出时从最早的日志整行省略并在日志开头注明，完整日志仍可在 D1 按反馈编号查到；正常大小的反馈（64 KB 请求体内）日志全部放得下。
 - 用户写的文字与日志一律放进代码块（围栏比内容里最长的反引号串多一个），标题里的 `@` 换成全角，不会渲染链接、图片，也不会提及任何人。私有仓库里能看到 issue 的人都能看到这些日志；日志在客户端已脱敏，但仍可能包含页面路径、接口路径与报错原文。
 - 每日上限按北京时间切日；被拒绝的请求不占名额（已满时不再加一），但刷满后当天正常用户的反馈也会被拒绝，这是有意的取舍：宁可当天少收，也不让数据库和 issue 列表被刷爆。
-- 令牌只授予 `ZASENJC/codabot` 一个仓库的 Issues 读写，泄露也只能动 issue。
+- 令牌只授予该私有仓库一个仓库的 Issues 读写，泄露也只能动 issue。
 
 ## 数据
 
@@ -55,15 +55,15 @@ bun run typecheck  # 需要先在仓库根目录 bun install
 - `dailyCounters`：按北京时间每天的计数，保留 7 天。
 - 不保存 IP、User-Agent 原文、Referer 或任何请求头；IP 只在限流时使用。时间字段都是服务端接收时的毫秒时间戳。
 - 定时任务每 30 分钟一次（`*/30 * * * *`）：补同步至多 4 条一分钟前留下的 `pending`（受免费版每次调用 50 次 D1 查询限制）；北京时间当天第一次运行时删除超过 180 天的反馈与问题、7 天前的计数。新反馈入库后只同步它自己，不顺带补别的。
-- 账号是 Workers 免费版，整个账号只有 5 个定时触发器名额（超出时部署报 `code: 10072`）。2026-11-11 删除了 `cloud-mail` Worker 腾出 1 个名额给这里，现在 5 个用满：`cf-server-monitor` 2 个、`coda-feedback`、`coda-telemetry`、`rin-server` 各 1 个。新增定时任务前先确认名额。
+- 账号是 Workers 免费版，整个账号只有 5 个定时触发器名额（超出时部署报 `code: 10072`）。新增定时任务前先确认名额。
 - 名额先占后用：GitHub 请求失败时退回当天名额与该错误的评论名额，留给重试；当天名额已满时不发送，记为 `skipped`，不占该错误的评论名额。
 
 改表结构时在 `migrations/` 新增 `m<序号><说明>.sql`，不修改已应用的迁移。
 
 ## 密钥与配置
 
-- `GITHUB_REPOSITORY`：写在 `wrangler.jsonc` 的 `vars`，当前为 `ZASENJC/codabot`。
-- `GITHUB_TOKEN`：细粒度令牌，资源只选 `ZASENJC/codabot`，权限只开 Issues 读写（Metadata 只读为默认附带），用 `bunx wrangler@4 secret put GITHUB_TOKEN` 写入（在本目录执行，否则找不到 Worker 名）。未配置时反馈照常入库，配置后由定时任务补建 issue（3 天内的）。当前令牌 2026-12-10 到期，到期后 GitHub 返回 401，反馈只入库并在 5 次重试后记为 `failed`；到期前换新，换完不需要重新部署。
+- `GITHUB_REPOSITORY`：写在 `wrangler.jsonc` 的 `vars`，必须是私有仓库。
+- `GITHUB_TOKEN`：细粒度令牌，资源只选该私有仓库，权限只开 Issues 读写（Metadata 只读为默认附带），用 `bunx wrangler@4 secret put GITHUB_TOKEN` 写入（在本目录执行，否则找不到 Worker 名）。未配置时反馈照常入库，配置后由定时任务补建 issue（3 天内的）。令牌到期后 GitHub 返回 401，反馈只入库并在 5 次重试后记为 `failed`；到期前换新，换完不需要重新部署。
 
 ## 查询示例
 

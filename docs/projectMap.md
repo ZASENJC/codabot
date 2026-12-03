@@ -192,7 +192,7 @@ flowchart BT
 | `dispatch.rs` | 约 15 | `POST /api/bot`、`POST /api/agent`、`/api/singleAgent/*`、`/api/agent/{list,get,create,rename,message,answer,canvasResult}`、`/api/bot/workbenchResult` |
 | `mcpServer` | — | `/mcp` |
 
-`guard.rs`、`workspace.rs` 是共用守卫。新增原生路由的做法见 [`bunFreeHandoff.md`](./bunFreeHandoff.md) 第 11 节。
+`guard.rs`、`workspace.rs` 是共用守卫。
 
 ### 3.5 外壳与启动装配
 
@@ -373,7 +373,7 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 | 应用 | 运行时与入口 | 规模 | 存储 | 部署 |
 | --- | --- | --- | --- | --- |
-| `apps/sso/server`（`@coda/cloud-sso`） | Bun + Express，`src/index.ts`，端口 3010 | 55 个路由文件（`/oidc/*` 8，`/api/sso/*` 47），45 个迁移 | PostgreSQL | 生产机 蓝绿，`auth.codabot.app` |
+| `apps/sso/server`（`@coda/cloud-sso`） | Bun + Express，`src/index.ts`，端口 3010 | 55 个路由文件（`/oidc/*` 8，`/api/sso/*` 47），45 个迁移 | PostgreSQL | 生产机蓝绿，`auth.codabot.app` |
 | `apps/sso/web` | Vue 3 + Vite | 34 个文件 | — | 由 SSO 托管于 `/`、`/sso/*` |
 | `apps/gateway`（`@coda/gateway`） | Bun + Express，端口 3020，每 60 秒对账 | 40 个路由文件 | PostgreSQL（最小权限角色 `codaGateway`）、私有 R2 桶（音乐来源） | 生产机，`gateway.codabot.app` |
 | `apps/lite/server`（`@coda/lite-server`） | Bun + Express，端口 3000 | 66 个路由文件 | SQLite `state.sqlite`、R2 中继 | `web.codabot.app`，自 2026-11-20 暂时下线 |
@@ -402,7 +402,7 @@ flowchart LR
   gw --- pg
 ```
 
-生产部署与蓝绿流程见 [`productionDeployment.md`](./productionDeployment.md)。服务端部署没有 CI workflow。
+生产部署与蓝绿流程见维护者私有运维文档。服务端部署没有 CI workflow。
 
 ## 9. 构建、发布与 CI
 
@@ -415,7 +415,7 @@ flowchart LR
 | `bun run typecheck` | 所有 `@coda/*` 包类型检查 |
 | `dev:cloudSso`、`dev:gateway`、`dev:liteServer` 等 | 各服务端开发入口 |
 
-`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 本机，Windows 在 `Windows 构建机`，Linux 在 `Linux 构建机`）、`publishRelease.ts`（两条链路共用的唯一发布脚本）、`smokeLaunch.ts`（发布前启动检查）、`desktopConfig.ts`、`packWorkbench.ts`、签名与版本脚本。
+`apps/desktop/shell/scripts/`：`dev.ts`、`build.ts`、`stage.ts`、`packageTauri.ts`/`packageLinux.ts`/`packageWindows.ts`、`release.ts`、`selfBuild.ts`（自构建链路：macOS 与 Android 在维护者本机，Windows 在 Windows 构建机，Linux 在 Linux 构建机）、`publishRelease.ts`（两条链路共用的唯一发布脚本）、`smokeLaunch.ts`（发布前启动检查）、`desktopConfig.ts`、`packWorkbench.ts`、签名与版本脚本。
 
 CI（`.github/workflows/`）：`debug.yml`（四平台矩阵构建、签名、公证、启动检查）、`release.yml`（复用 debug 后调 `publishRelease.ts` 发 Release 并上传 R2 `coda-updates`）、`releaseNotes.yml`（每小时用 DeepSeek 补写待补的发布说明）。
 
@@ -447,7 +447,7 @@ CI（`.github/workflows/`）：`debug.yml`（四平台矩阵构建、签名、�
 | N1-H Android 接线、N5-C Android 去 Bun 与 Windows/Linux 打包验证 | Android Rust 宿主与 APK 去 `libbun.so`/`server.js` 已合入（`crates/codaRuntime/src/mobile/` + `crates/codaMobile` + `apps/desktop/shell/src/mobile.rs`，`Platform::Phone` 纯聊天、`/api/mobile/*`、`AndroidKeyStore` AES-256-GCM 密封与旧密文迁移）；因本机缺 Android NDK，`aarch64-linux-android` `libcoda_desktop_lib.so` C 依赖链接、Gradle APK 组装与 ARM64 真机运行待具备 NDK 的本地环境或 CI 验证；Windows/Linux 打包与真机验证待后续安排 |
 | Bun 遗留清理 | 已彻底移除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与全部 15 个工具插件的 v1 Bun 入口/构建（`build.rs` 编译期内嵌与 C4 校验已迁入 `@coda/contracts` / `@coda/bot`，`SKILL.md` 已迁入 `codaRuntime/src/routes/mcp/skill.md`）；Android 端 `apps/desktop/mobile` 已移除 `src/server.ts` 及 `@coda/server` / `@coda/server-kit` 依赖并切至进程内单 Rust 宿主 |
 | 产品系列路线 | M1 一级入口、M2 拆 Harness 并删除 DSH、M5 CLI 分发、M6 独立 App、M7 Work 退出线上 Web（[`productFamily.md`](./productFamily.md) 第 7 节） |
-| 发版前待办 | 最新安装版手测结论、连接批 P2、正式发版流程（[`bunFreeHandoff.md`](./bunFreeHandoff.md) 第 1 节） |
+| 发版前待办 | 最新安装版手测结论、连接批 P2、正式发版流程（维护者私有运维文档） |
 | 最近完成 | 音乐直连来源（网关私有桶中继、伪立体声预处理修复）、Work 背景透出修复、产品系列文档第三版统一 |
 
 ## 12. 已知遗留与清理记录
