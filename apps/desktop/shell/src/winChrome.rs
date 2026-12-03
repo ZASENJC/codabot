@@ -36,8 +36,11 @@ pub fn attach(main: &WebviewWindow) -> tauri::Result<()> {
                 if !is_desktop_main_page(&take_pwstr(uri), port) {
                     return Ok(());
                 }
+                // 頁面發的是 JSON 字串（見 winChrome.js）。非字串消息不屬於這裡，回 Ok 以免擋住其他處理器。
                 let mut message = Default::default();
-                args.WebMessageAsJson(&mut message)?;
+                if args.TryGetWebMessageAsString(&mut message).is_err() {
+                    return Ok(());
+                }
                 let message = take_pwstr(message);
                 let Ok(["codaWindow", action]) = serde_json::from_str::<[&str; 2]>(&message) else {
                     return Ok(());
