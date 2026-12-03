@@ -28,6 +28,11 @@
   - 出站请求强制 `redirect: "error"`，不跟随重定向；`safeReason` 在对外错误信息中剥离 `sk-`、Bearer 令牌、API Key 与 URL。
   - 上游返回未知状态或缺失必需媒体/文本产物时不猜测为成功，也不自动重发付费请求或静默切换厂商与站点。
 
+## 0.1.2 源码集成升级说明
+
+- `@coda/providers/compat` 已移除 `defaultSiteBaseUrls`、`officialEndpointRegistry`、`getOfficialEndpoints`、`CompatSiteId`、`OfficialEndpointSpec`，以及 `resolveCompatBaseUrl` 的 `env` 兜底参数。
+- `CompatAuthContext` 站点模式（`mode: "site"`）现在必须显式传入 `origin: string`，不再回退内置站点默认地址。
+
 ## 常用命令
 
 ```bash

@@ -74,17 +74,3 @@ const dialogTitle = computed(() => (props.displayName ? `${props.displayName} шо
   min-width: 0;
 }
 </style>
-
-<style lang="scss">
-.moduleSettingsDialog.modalDialogPanel {
-  &,
-  * {
-    scrollbar-width: none;
-  }
-
-  *::-webkit-scrollbar,
-  &::-webkit-scrollbar {
-    display: none;
-  }
-}
-</style>
