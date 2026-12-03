@@ -33,8 +33,8 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
-- 文件读写通过 `useNode().files` 固定在当前工作区（线上 Web 经浏览器 File System Access API 本地目录适配器执行）；音频编辑结果导出为新文件或新节点，不覆盖原音频素材。
+- `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
+- 文件读写通过 `useNode().files` 固定在当前工作区；音频编辑结果导出为新文件或新节点，不覆盖原音频素材。
 
 ## 构建与开发
 

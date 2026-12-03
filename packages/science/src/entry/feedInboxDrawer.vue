@@ -9,9 +9,10 @@
           aria-label="信源订阅收件箱"
           @keydown.esc.stop="visible = false">
           <header class="drawerHeader">
+            <span class="drawerBadge" aria-hidden="true"><icon-inbox :size="16" /></span>
             <div class="drawerTitleGroup">
-              <span class="drawerTitle">信源订阅收件箱</span>
-              <span class="drawerSubtitle">拉取公开合规学术源最新稿件，一键导入目标论文工作区</span>
+              <h2 class="drawerTitle">信源订阅收件箱</h2>
+              <p class="drawerSubtitle">拉取公开合规学术源最新稿件，一键导入目标论文工作区</p>
             </div>
             <button type="button" class="closeBtn" aria-label="关闭信源订阅收件箱" @click="visible = false">
               <icon-x :size="16" aria-hidden="true" />
@@ -35,13 +36,11 @@
             <div class="filterInputs">
               <textInput
                 v-model="categoryInput"
-                size="small"
                 clearable
                 :placeholder="currentSourceMeta.categoryPlaceholder"
                 aria-label="分类或期刊" />
               <textInput
                 v-model="queryInput"
-                size="small"
                 clearable
                 placeholder="关键词过滤（可选）"
                 aria-label="关键词过滤"
@@ -52,7 +51,6 @@
               <selectBox
                 v-if="projects.length"
                 v-model="targetDirectory"
-                size="small"
                 class="targetSelect"
                 placeholder="选择导入的目标工作区"
                 ariaLabel="选择导入的目标论文工作区">
@@ -70,7 +68,7 @@
                 compactTouch
                 :loading="loading"
                 @click="fetchFeed">
-                <icon-refresh v-if="!loading" :size="15" aria-hidden="true" />
+                <icon-refresh v-if="!loading" :size="16" aria-hidden="true" />
                 <span>拉取最新稿件</span>
               </actionButton>
             </div>
@@ -78,12 +76,12 @@
 
           <div class="drawerBody" :aria-busy="loading">
             <div v-if="errorMsg" class="errorBanner" role="alert">
-              <icon-alert-circle :size="15" aria-hidden="true" />
+              <icon-alert-circle :size="16" aria-hidden="true" />
               <span>{{ errorMsg }}</span>
             </div>
 
             <div v-else-if="!items.length && !loading" class="emptyBox">
-              <icon-inbox :size="36" class="emptyIcon" aria-hidden="true" />
+              <icon-inbox :size="40" stroke="1.25" class="emptyIcon" aria-hidden="true" />
               <p class="emptyTitle">{{ hasFetched ? "未拉取到符合条件的新稿件" : "选择学术信源并点击拉取" }}</p>
               <p class="emptyDesc">仅使用官方公开 API 合规拉取（arXiv / bioRxiv / medRxiv / PubMed / OpenAlex）。</p>
             </div>
@@ -222,20 +220,35 @@ async function importPaper(item: PublicLiteratureItem) {
 
 <style scoped lang="scss">
 .scienceDrawerOverlay {
+  --drawerInsetY: max(var(--uiSpace16), env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+  --drawerInsetX: var(--uiSpace16);
   position: fixed;
   inset: 0;
   z-index: var(--uiZModeOverlay);
   display: flex;
   justify-content: flex-end;
+  box-sizing: border-box;
+  padding: var(--drawerInsetY) max(var(--drawerInsetX), env(safe-area-inset-right, 0px)) var(--drawerInsetY) max(var(--drawerInsetX), env(safe-area-inset-left, 0px));
   background: var(--uiScrim);
+}
+
+:global(html.windowsWindow) .scienceDrawerOverlay {
+  --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px));
+}
+
+@media (max-width: 720px) {
+  .scienceDrawerOverlay {
+    --drawerInsetY: max(var(--uiSpace16), var(--windowInsetTop, 0px), env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .scienceDrawerPanel {
   display: flex;
   flex-direction: column;
-  width: min(560px, 100vw);
+  width: min(560px, 100%);
   height: 100%;
-  padding-top: var(--windowInsetTop, 0px);
+  border-radius: var(--uiRadiusLg);
+  overflow: hidden;
   background: var(--uiBgElevated);
   box-shadow: var(--uiSurfaceRim), var(--uiShadowDialog);
   color: var(--uiTextPrimary);
@@ -243,18 +256,33 @@ async function importPaper(item: PublicLiteratureItem) {
   .drawerHeader {
     display: flex;
     align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--uiSpace12);
-    padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace12);
+    gap: var(--uiSpace10);
+    flex-shrink: 0;
+    padding: var(--uiSpace20) var(--uiSpace20) var(--uiSpace16);
+
+    .drawerBadge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--uiRadiusFull);
+      background: var(--uiInfoTint);
+      color: var(--uiInfoIcon);
+    }
 
     .drawerTitleGroup {
       display: flex;
+      flex: 1;
       flex-direction: column;
       gap: var(--uiSpace2);
       min-width: 0;
     }
 
     .drawerTitle {
+      margin: 0;
+      color: var(--uiTextPrimary);
       font-size: var(--uiFontTitle);
       line-height: var(--uiLineTitle);
       font-weight: 600;
@@ -262,6 +290,7 @@ async function importPaper(item: PublicLiteratureItem) {
     }
 
     .drawerSubtitle {
+      margin: 0;
       color: var(--uiTextTertiary);
       font-size: var(--uiFontLabel);
       line-height: var(--uiLineLabel);
@@ -278,9 +307,10 @@ async function importPaper(item: PublicLiteratureItem) {
       background: transparent;
       color: var(--uiTextSecondary);
       cursor: pointer;
+      transition: background-color var(--uiDurationInstant) var(--uiEaseStandard), color var(--uiDurationInstant) var(--uiEaseStandard);
 
       &:hover { background: var(--uiFillDefault); color: var(--uiTextPrimary); }
-      &:focus-visible { outline: none; background: var(--uiBrandTintStrong); color: var(--uiTextPrimary); }
+      &:focus-visible { outline: none; background: var(--uiFillStrong); color: var(--uiTextPrimary); }
     }
   }
 
@@ -288,8 +318,12 @@ async function importPaper(item: PublicLiteratureItem) {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace12);
-    padding: var(--uiSpace12) var(--uiSpace20);
+    flex-shrink: 0;
+    margin: 0 var(--uiSpace20);
+    padding: var(--uiSpace16);
+    border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
 
     .sourcePills {
       display: flex;
@@ -303,6 +337,7 @@ async function importPaper(item: PublicLiteratureItem) {
         border-radius: var(--uiRadiusFull);
         background: var(--uiFillDefault);
         color: var(--uiTextSecondary);
+        font: inherit;
         font-size: var(--uiFontLabel);
         line-height: var(--uiLineLabel);
         font-weight: 500;
@@ -344,10 +379,17 @@ async function importPaper(item: PublicLiteratureItem) {
   }
 
   .drawerBody {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--uiSpace16) var(--uiSpace20);
+    padding: var(--uiSpace16) var(--uiSpace20) var(--uiSpace20);
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
   }
 
   .errorBanner {
@@ -364,10 +406,11 @@ async function importPaper(item: PublicLiteratureItem) {
 
   .emptyBox {
     display: flex;
+    flex: 1;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: var(--uiSpace48) var(--uiSpace16);
+    padding: var(--uiSpace32) var(--uiSpace16);
     text-align: center;
 
     .emptyIcon {
@@ -376,13 +419,15 @@ async function importPaper(item: PublicLiteratureItem) {
     }
 
     .emptyTitle {
-      margin: 0 0 var(--uiSpace4);
+      margin: 0 0 var(--uiSpace6);
+      color: var(--uiTextPrimary);
       font-size: var(--uiFontTitleSm);
       line-height: var(--uiLineTitleSm);
       font-weight: 600;
     }
 
     .emptyDesc {
+      max-width: 340px;
       margin: 0;
       color: var(--uiTextTertiary);
       font-size: var(--uiFontLabel);
@@ -401,11 +446,11 @@ async function importPaper(item: PublicLiteratureItem) {
     .feedItem {
       display: flex;
       flex-direction: column;
-      gap: var(--uiSpace6);
-      padding: var(--uiSpace12);
+      gap: var(--uiSpace8);
+      padding: var(--uiSpace16);
       border-radius: var(--uiRadiusMd);
-      background: var(--uiBgNode);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      background: var(--uiFillSubtle);
+      box-shadow: var(--uiSurfaceRim);
 
       .itemTop {
         display: flex;

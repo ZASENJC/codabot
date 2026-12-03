@@ -170,19 +170,113 @@ fn levelList(value: Option<&Value>) -> Option<Vec<Option<String>>> {
     )
 }
 
+const maxContextWindowLimit: u64 = 10_485_760;
+const maxOutputTokensLimit: u64 = 1_048_576;
+
+fn positiveBoundedInt(value: Option<&Value>, max: u64) -> Option<u64> {
+    let n = match value? {
+        Value::Number(num) => num.as_u64().or_else(|| {
+            let f = num.as_f64()?;
+            (f.is_finite() && f >= 1.0 && f.fract() == 0.0).then_some(f as u64)
+        }),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }?;
+    (1..=max).contains(&n).then_some(n)
+}
+
+fn findBoundedInt(item: &serde_json::Map<String, Value>, keys: &[&str], max: u64) -> Option<u64> {
+    keys.iter()
+        .find_map(|key| positiveBoundedInt(item.get(*key), max))
+}
+
+pub fn contextWindow(entry: &Value) -> Option<u64> {
+    let item = entry.as_object()?;
+    const topKeys: &[&str] = &[
+        "contextWindow",
+        "context_window",
+        "context_length",
+        "contextLength",
+        "max_context_length",
+        "max_context_tokens",
+        "max_input_tokens",
+        "input_token_limit",
+        "inputTokenLimit",
+        "max_model_len",
+        "maxModelLen",
+    ];
+    if let Some(n) = findBoundedInt(item, topKeys, maxContextWindowLimit) {
+        return Some(n);
+    }
+    for (nested, keys) in [
+        ("top_provider", &["context_length", "context_window"][..]),
+        ("limits", &["context", "context_length", "context_window", "max_input_tokens"][..]),
+        ("limit", &["context", "context_length", "context_window", "max_input_tokens"][..]),
+        ("capabilities", &["context_window", "context_length", "contextWindow"][..]),
+    ] {
+        if let Some(obj) = item.get(nested).and_then(Value::as_object)
+            && let Some(n) = findBoundedInt(obj, keys, maxContextWindowLimit)
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+pub fn maxOutputTokens(entry: &Value) -> Option<u64> {
+    let item = entry.as_object()?;
+    const topKeys: &[&str] = &[
+        "maxOutputTokens",
+        "max_output_tokens",
+        "max_completion_tokens",
+        "maxCompletionTokens",
+        "output_token_limit",
+        "outputTokenLimit",
+        "max_tokens",
+    ];
+    if let Some(n) = findBoundedInt(item, topKeys, maxOutputTokensLimit) {
+        return Some(n);
+    }
+    for (nested, keys) in [
+        ("top_provider", &["max_completion_tokens", "max_output_tokens"][..]),
+        ("limits", &["output", "max_output_tokens", "max_completion_tokens"][..]),
+        ("limit", &["output", "max_output_tokens", "max_completion_tokens"][..]),
+        ("capabilities", &["max_output_tokens", "maxOutputTokens"][..]),
+    ] {
+        if let Some(obj) = item.get(nested).and_then(Value::as_object)
+            && let Some(n) = findBoundedInt(obj, keys, maxOutputTokensLimit)
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
 pub fn reasoningLevels(entry: &Value) -> Option<Vec<&'static str>> {
     let item = entry.as_object()?;
-    let raw = [
+    const keys: &[&str] = &[
         "reasoning_levels",
         "reasoningLevels",
         "supported_reasoning_levels",
         "supported_reasoning_efforts",
         "reasoning_efforts",
         "thinking_levels",
-    ]
-    .iter()
-    .filter_map(|k| levelList(item.get(*k)))
-    .find(|list| !list.is_empty());
+    ];
+    let raw = keys
+        .iter()
+        .filter_map(|k| levelList(item.get(*k)))
+        .find(|list| !list.is_empty())
+        .or_else(|| {
+            ["capabilities", "thinking", "reasoning"]
+                .iter()
+                .filter_map(|nested| item.get(*nested).and_then(Value::as_object))
+                .find_map(|obj| {
+                    keys.iter()
+                        .chain(["levels", "efforts"].iter())
+                        .filter_map(|k| levelList(obj.get(*k)))
+                        .find(|list| !list.is_empty())
+                })
+        });
     if let Some(raw) = raw {
         let known: Vec<String> = raw
             .into_iter()

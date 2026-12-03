@@ -46,6 +46,8 @@ defineSlots<{
     line-height: var(--uiLineLabel);
     font-weight: 500;
     color: var(--uiTextSecondary);
+    -webkit-user-select: none;
+    user-select: none;
 
     .requiredMark {
       color: var(--uiDangerText);

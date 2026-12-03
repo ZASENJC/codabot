@@ -16,6 +16,8 @@
 - **菜单防重合与无框交互（D15、D25、D47）**：菜单、下拉与单列高亮列表统一保留 **`2px`（`--uiSpace2`）相邻行间距**（分割线 `margin: 4px 9px` 净距仍为 `6·1·6`）、**单一激活高亮互斥**与选项行零外投影；**延续 D15 无外框纯底板键盘焦点（不加光学焦点环）**；**保留 D25 悬浮按钮 `scale(1.08)` / 按下 `scale(0.94)`**；升级 CSS `linear()` 三档真实阻尼弹簧、油墨红 AI 思考微脉冲与 View Transitions API；正式收编 `html.macGlass` 双态材质（D49）。
 - **全局零 Emoji 与四大产品家族（D50–D52、D54、D56）**：**全局严禁任何 Emoji 图标**，统一使用 Tabler 单色线性 SVG；Coda Bot 沿用现有二次元圆形头像（`codaAvatar.svg`），**重绘 Coda for Work**（双节点贝塞尔工作流 Mark），新增 `harnessMark`、`scienceMark` 与**左侧垂直居中竖向一级入口胶囊**（Y 轴共享滑动高亮与 `--modeSwitchRailOffset` 避让契约，D56）；新增 **§11.11 Coda Harness**（`dense 28px` 密度与 Diff 语义色）与 **§11.12 Coda for Science**（入口减噪、衬线阅读与无顶线三阶段圆桌）；正式收录 `components/ui/` 自有 UI 原语，Element Plus 降为兼容映射层，补齐 `--uiSpace10` 与模式层 z-index token，落地 `@coda/tokens` 单一真值包。
 
+- **输入框深色聚焦态修订（2026-12-03）**：新增语义 token `--uiInputFocusBg`（浅 `#FFFFFF` / 深 `#3C3B38`，对 `#282726` 弹窗底亮度比 `1.33`，正文对比度 `7.01:1 AAA`、占位符 `3.04:1`）与 `--uiInputFocusShadow`（浅 `--uiSurfaceRim, --uiShadowNode` / 深增强受光棱线 + `--uiShadowNode`），修复深色浮层/弹窗中聚焦输入框切回 `--uiBgElevated` 时反而比未聚焦态更暗并塌入背景的层级倒挂，继续保持无外环（D15）与 `--uiBrand` 光标。
+
 ### v1.2（2026-11-06）
 
 - **官网**：新增 §11.9 与 D36，适用范围加入 `apps/site`；语义 token 多一处副本。
@@ -67,6 +69,7 @@
 | `--uiBgSurface` | `#FFFFFF` | `#1C1B1A`（950 / BG-2） | 停靠面板、侧栏（浅对 canvas 1.08；深对 BG 1.11） |
 | `--uiBgNode` | `#FFFFFF` | `#1C1B1A`（950 / BG-2） | 全局卡片与画布节点（按 Flexoki 规范卡片用 950，叠 `--uiSurfaceRim` 与阴影） |
 | `--uiBgElevated` | `#FFFFFF` | `#282726`（900 / UI） | 菜单、下拉、弹出层、对话框、高一级收束卡（深对 950 卡片 1.15 清晰分层） |
+| `--uiInputFocusBg` | `#FFFFFF` | `#3C3B38` | 输入框 / 选择器聚焦抬起底色（浅白抬起；深对 900 浮层 1.33，避免与 `#282726` 弹窗融底，正文 7.01:1 AAA） |
 | `--uiBgFixedWhite` | `#FFFFFF` | `#FFFFFF` | 恒定白底：二维码卡片、品牌标志底板、固定白纸小票 |
 | `--uiFillSubtle` | `rgba(25,24,22,0.035)` → 白底 `#F7F7F7` | `rgba(255,252,240,0.04)` → 900 上 `#32312F` | ghost 悬停、菜单选中项、列表选中、微弱内嵌块 |
 | `--uiFillDefault` | `rgba(25,24,22,0.06)` → `#F1F1F1` | `rgba(255,252,240,0.07)` → `#383735` | 次要按钮、输入框底板、菜单项悬停、双栏导览选中底板 |
@@ -402,7 +405,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 9.5 View Transitions 与模式切换
 
-- **主题切换**：使用 `document.startViewTransition()` 从触发点圆形扩散（`macGlass` 下 `html.themeTransitioning` 短暂承接实色底板）。
+- **主题切换**：使用 `document.startViewTransition()` 配合柔和模糊与渐显过渡（`--uiDurationSlow` + `--uiEaseStandard`，`macGlass` 下 `html.themeTransitioning` 短暂承接实色底板）。
 - **一级入口切换**：从触发按钮中心以 `clip-path: circle()` 揭开并错峰浮起 `data-rise` 元素；`macGlass` 下采用互补 `radial-gradient` 镂空保持全程通透。JS 动画统一读取 §9 token，不另写裸时长与裸曲线。
 
 ### 9.6 减弱动效
@@ -458,7 +461,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 ### 11.2 独立式工具条与一级入口胶囊
 
 - **画布独立胶囊**：高 `40`、内边距 `4`、圆角 `full`、材质 `--uiMaterialGlass`、阴影 `--uiSurfaceRim, --uiShadowFloat`、胶囊间间距 `8`、每块最多 5 个 32px ghost 图标按钮（图标 18），当前工具用 `fillStrong`；核心单一操作可为独立 40px 圆形点火按钮。画布布局：左上工作区菜单、底部居中工具、左下缩放（− 100% +，数字最小宽 48）、右下小地图；选区工具条悬浮于包围盒上方 `12px`。
-- **左侧垂直居中竖向一级入口胶囊与家族产品专用轨（`modeSwitch`，D56）**：固定在视口左侧垂直居中（`left: max(var(--uiSpace16), env(safe-area-inset-left))`、`top: 50%; transform: translateY(-50%)`、`z-index: var(--uiZModeSwitch)`），竖向单列圆角 `full` 玻璃胶囊（宽 `44px`、内边距 `4`、项间 `gap: 2px`，材质 `--uiMaterialGlass` + `--uiSurfaceRim, --uiShadowFloat`）；顺序自上而下固定 `Coda → Work → Harness → Science`（按可用模块显示），统一使用 §10.2 四大产品 Mark（每项 `36×36` 圆形按钮，悬停或键盘焦点在右侧浮现模块名称与快捷键提示；触控/窄屏下扩大点击热区至 `≥ 44×44`）；选中态采用沿 Y 轴平滑位移的 `fillStrong` 共享滑动胶囊（`--uiSpringSnappy`，减弱动效下直接切换）；组件在 `:root` 维护 `--modeSwitchRailOffset`（供 Coda 页窄屏避让）与 `--moduleRailWidth`（左 `16` + 胶囊 `44` + 右 `16` = `76px`，恰好对齐 macOS 红黄绿窗口按钮区；无可用模块或独立 App 时为 `0px`）。在 Coda Bot 内进入任意家族产品（Work / Harness / Science）时，宿主层专门留出左侧 `--moduleRailWidth` 专用切换轨（`.moduleRailBackdrop` + `.harnessLayer.withModuleRail`，不加右侧分隔细线，macOS `macGlass` 下保持透明透出底层液态玻璃，与右侧产品区自然衔接），垂直居中承载 `modeSwitch`、底部锚定 `userMenu` 与更新按钮，绝不叠压家族产品元素。
+- **左侧垂直居中竖向悬浮一级入口胶囊（`modeSwitch`，D56）**：固定悬浮在视口左侧垂直居中（`left: max(var(--uiSpace16), env(safe-area-inset-left))`、`top: 50%; transform: translateY(-50%)`、`z-index: var(--uiZModeSwitch)`），竖向单列圆角 `full` 玻璃胶囊（宽 `44px`、内边距 `4`、项间 `gap: 2px`，材质 `--uiMaterialGlass` + `--uiSurfaceRim, --uiShadowFloat`）；顺序自上而下固定 `Coda → Work → Harness → Science`（按可用模块显示），统一使用 §10.2 四大产品 Mark（每项 `36×36` 圆形按钮，悬停或键盘焦点在右侧浮现模块名称与快捷键提示；触控/窄屏下扩大点击热区至 `≥ 44×44`）；选中态采用沿 Y 轴平滑位移的 `fillStrong` 共享滑动胶囊（`--uiSpringSnappy`，减弱动效下直接切换）；组件在 `:root` 维护 `--modeSwitchRailOffset`（无可用模块或独立 App 时为 `0px`）。各家族产品（Work / Harness / Science）保持全幅铺满视口，不在左侧额外切出整条占位竖条或底板，由悬浮胶囊与左下角用户按钮浮于内容之上，仅在各页面内容区按 `--modeSwitchRailOffset` 避让可交互元素。
 
 ### 11.3 浮动菜单、下拉、对话框与双栏工作窗（参照 P2、D26、D53）
 
@@ -479,7 +482,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 | 组件 | 规格 |
 |---|---|
-| 单行输入框 / 选择器触发器 | 高 `28 (dense)` / `32 (默认)` / `40 (大)`，**圆角 `--uiRadiusControl (10px)`**（`dense` 用 `sm 8px`），左右内边距 `12`，无描边。默认 `fillDefault`；悬停 `fillStrong`；聚焦抬起 `bgElevated` + `--uiSurfaceRim, --uiShadowNode`（无外环）+ `--uiBrand` 光标；错误态 `dangerTint` + 下方 `12/16 dangerText` 说明与 Tabler 图标（始终带可见标签或占位符） |
+| 单行输入框 / 选择器触发器 | 高 `28 (dense)` / `32 (默认)` / `40 (大)`，**圆角 `--uiRadiusControl (10px)`**（`dense` 用 `sm 8px`），左右内边距 `12`，无描边。默认 `fillDefault`；悬停 `fillStrong`；聚焦抬起 `--uiInputFocusBg` + `--uiInputFocusShadow`（浅色 `bgElevated + surfaceRim + shadowNode`，深色 `#3C3B38` + 增强受光棱线 + `shadowNode`，无外环）+ `--uiBrand` 光标；错误态 `dangerTint` + 下方 `12/16 dangerText` 说明与 Tabler 图标（始终带可见标签或占位符） |
 | 多行输入框 | 圆角 `md 12`，内边距 `8 12`，最小高 `64`，状态同上 |
 | 开关 / 复选框 / 单选 / 滑块 | 开关开启轨道 `--uiBrand` + 白滑块，关闭 `fillStrong` + `1.5px borderControl`；复选框 `16×16` 圆角 `4`、选中 `--uiBrand` 实心 + 白对勾；滑块轨高 `4` 填 `--uiBrand`，滑块 `16` 圆形白底 + e1 |
 | 停靠面板 | `bgSurface`，面板间 `1px borderDefault`，无阴影；面板头高 `40`（`dense 36`），标题 `13/20 600` |
@@ -509,9 +512,10 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 
 ### 11.7 设置面板版式
 
-在 §11.3 双栏工作窗右侧内容区延续「两层为止、不叠卡中卡」版式，共用类 `.settingSubTitle`、`.settingRow`（`.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag` 由全局样式提供：
-- 分类内每项平铺，减少不必要折叠：多小节分类默认展开首个主小节（避免切入分类后整页折叠为空），次级长小节超过 3 行时自动折叠，小节标题高 `52`、吸顶 `bgElevated`（**小节标题前不放装饰竖条，改用清晰字重与尾部 chevron 16 旋转表达**）；
-- 设置行最小高 `48`、上下 `12`、行间 `1px borderSubtle`；列表一律单列行列表（自定义供应商例外，采用 `fillSubtle` 统一 `md 12` 圆角、间距 `12` 的单列卡片）；控件统一 `32` 默认尺寸，不嵌套二级标签页。
+在 §11.3 双栏工作窗右侧内容区延续「两层为止、不叠卡中卡」版式，共用类 `.settingSubTitle`、`.settingBlock`、`.settingRow`（`.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag` 由全局样式提供：
+- 左侧导览按三组区分主次：顶部主区（通用 / 账号 / 模型供应商 / 个性化）、中部弱标题「能力与扩展」（模块 / 插件与 MCP / 设备与工具）、底部沉底「关于」；
+- 右侧不重复展示左侧菜单大标题：多子项分类直接在顶栏左侧放置极简下划线 Tab（高 `36px`，激活项底部 `2px --uiBrand` 指示条与顶栏底线平齐），单页分类顶栏仅保留右上角关闭按钮，不再使用自动折叠小节；
+- 设置行（`.settingRow`）与块级设置项（`.settingBlock`）最小高 `48`、上下 `12`、相邻项之间一律以 `1px borderSubtle` 细线分隔，模块与自定义供应商列表同步采用细线行列表而非再叠底板卡片；控件统一 `32` 默认尺寸。
 
 ### 11.8 Work 首页与协作空间（`/work`、`/workspace`）
 
@@ -566,6 +570,8 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 | 禁用 | `opacity: 0.4; cursor: not-allowed`，无悬停 | `textDisabled`，无悬停 | 同按钮 |
 | 加载 | 图标位换 14 转圈（> 300ms 显示），锁宽，`aria-busy="true"` | 尾部转圈 | — |
 | 错误 | — | — | `dangerTint` + 下方说明与 Tabler 图标 |
+
+按钮、菜单行、下拉项、开关、复选、滑块、分段选择、状态标签、提示气泡、表单标签、设置导览与设置行文字等控件文字统一 `-webkit-user-select: none; user-select: none`（WebKit 内核 WebView 需带前缀），避免点按或拖动时误选；正文、输入框、代码块与对话内容保持可选。
 
 ## 13. 密度与移动端
 
@@ -687,7 +693,7 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 | **D53** | 双栏复杂工作窗与菜单防粘连规范 | 复杂工作窗解绑为桌面 `720–860px` 左导览双栏，**选中态仅换底板不加左侧竖条**；菜单、下拉与导览列表相邻行统一留 **`2px` 间距**、**单激活高亮互斥**、选项行零外投影 |
 | **D54** | `@coda/tokens` 单一真值与自有原语定标 | 抽离共享 token 包根治三端漂移；`components/ui/` 定为第一标准，Element Plus 降为兼容层 |
 | **D55** | Flexoki 沉稳油墨红 50–900 体系 | 以 Flexoki Red 50–900（Light 600 `#AF3029` / Dark 400 `#D14D41` / Dark 文字 300 `#E8705F`）统一品牌与危险色源，品牌可实心点火，危险严守淡底 + Tabler 图标永不实心 |
-| **D56** | 左侧垂直居中竖向一级入口胶囊与家族产品专用轨 | 将一级入口胶囊 `modeSwitch` 置为视口左侧垂直居中竖向单列玻璃胶囊（宽 44px、四大产品 Mark + 右侧提示 + Y 轴 `--uiSpringSnappy` 共享滑动高亮）；在 Coda Bot 中进入家族产品（Work/Harness/Science）时由宿主专门预留左侧 `--moduleRailWidth`（76px）专用切换轨放置切换胶囊与左下角用户/更新按钮，绝不叠压模块内容 |
+| **D56** | 左侧垂直居中竖向悬浮一级入口胶囊 | 将一级入口胶囊 `modeSwitch` 置为视口左侧垂直居中竖向单列玻璃胶囊（宽 44px、四大产品 Mark + 右侧提示 + Y 轴 `--uiSpringSnappy` 共享滑动高亮），直接悬浮在各全幅页面之上（不切整条左轨底板），页面内容按 `--modeSwitchRailOffset` 避让 |
 
 ## 17. 实施现状与 v2.0 落地记录
 

@@ -518,6 +518,7 @@ enum Route {
     AvatarSave,
     Provider(providers::Op),
     FetchModels,
+    TestModel,
     Relay(relay::Op),
     Lease(lease::Op),
     /// N4-B：工作区、素材与工程目录。
@@ -594,6 +595,7 @@ impl Route {
             "/api/desktop/providers/save" if post => Self::Provider(providers::Op::Save),
             "/api/desktop/providers/remove" if post => Self::Provider(providers::Op::Remove),
             "/api/desktop/providers/fetchmodels" if post => Self::FetchModels,
+            "/api/desktop/providers/testmodel" if post => Self::TestModel,
             "/api/desktop/relay/config" if post => Self::Relay(relay::Op::Config),
             "/api/desktop/relay/status" if get => Self::Relay(relay::Op::Status),
             "/api/workspaces/lease/claim" if post => Self::Lease(lease::Op::Claim),
@@ -761,7 +763,10 @@ impl Route {
             Self::A2aServer => true,
             _ => matches!(
                 self,
-                Self::Provider(_) | Self::FetchModels | Self::Relay(relay::Op::Status)
+                Self::Provider(_)
+                    | Self::FetchModels
+                    | Self::TestModel
+                    | Self::Relay(relay::Op::Status)
             ),
         }
     }
@@ -1294,6 +1299,7 @@ impl ControlRoutes {
             Route::AvatarSave => avatar::save(control, &input).await,
             Route::Provider(op) => providers::handle(op, control, &input).await,
             Route::FetchModels => fetchModels::handle(control, &input).await,
+            Route::TestModel => fetchModels::testModel(control, &input).await,
             Route::Relay(op) => relay::handle(op, control, &caller.language, &input).await,
             Route::Lease(op) => lease::handle(op, control, &shared, &input).await,
             Route::Settings(op) => {

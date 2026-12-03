@@ -65,6 +65,8 @@ function toggle() {
   border-radius: var(--uiRadiusFull);
   background: transparent;
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
   touch-action: manipulation;
 
   &.small {

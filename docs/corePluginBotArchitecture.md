@@ -48,11 +48,11 @@ flowchart TB
 ```mermaid
 flowchart LR
   kernel["共享内核"] --> router["模型路由"]
-  router -->|在线| gateway["Gateway /v1<br/>实时鉴权与计费"]
+  router -->|在线| gateway["在线模型网关 /v1<br/>（外部服务）"]
   router -->|显式离线配置| custom["自定义供应商"]
 ```
 
-SSO 独立负责登录、OIDC 与账号管理，为在线模型访问签发令牌；Gateway 是独立进程。`packages/media`、`packages/providers`、`packages/file` 等提供共享业务与基础能力。
+在线身份认证服务独立负责登录、OIDC 与账号管理，为在线模型访问签发令牌；在线模型网关为独立外部服务。`packages/media`、`packages/providers`、`packages/file` 等提供共享业务与基础能力。
 
 ### MCP 接入
 
@@ -167,7 +167,7 @@ flowchart LR
 | 关系 | 客户端宿主（Rust，`crates/codaRuntime/src/`） |
 | --- | --- |
 | Bot HTTP 入口与回合 | [dispatch.rs](../crates/codaRuntime/src/dispatch.rs)、[turn/](../crates/codaRuntime/src/turn/mod.rs)、[driver/](../crates/codaRuntime/src/driver/mod.rs)（Android 本机见 `mobile/`） |
-| Bot profile、绑定过滤、跨 Bot 协作 | [profile.rs](../crates/codaRuntime/src/profile.rs)、[registry/collab/](../crates/codaRuntime/src/registry/mod.rs)、[routes/bot/](../crates/codaRuntime/src/routes/mod.rs) |
+| Bot profile、绑定过滤、跨 Bot 协作 | [profile.rs](../crates/codaRuntime/src/profile.rs)、[registry/collab/](../crates/codaRuntime/src/registry/collab/mod.rs)、[routes/bot/](../crates/codaRuntime/src/routes/bot/mod.rs) |
 | Bot 纯策略与权限规则 | [packages/bot](../packages/bot/readme.md)，经 [policy/](../crates/codaRuntime/src/policy/mod.rs) 在 QuickJS 中执行 |
 | 工具统一注册（原生内置工具 + 自定义 v2 插件） | [registry/tools.rs](../crates/codaRuntime/src/registry/tools.rs)、[tools.rs](../crates/codaRuntime/src/tools.rs)、[plugins/](../crates/codaRuntime/src/plugins/mod.rs)（及 R3 迁入的 `builtinTools/`） |
 | 调用审查、授权卡与模型选择 | [approval/](../crates/codaRuntime/src/approval/mod.rs)、[interactions.rs](../crates/codaRuntime/src/interactions.rs) |

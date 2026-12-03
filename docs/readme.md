@@ -4,7 +4,7 @@
 
 ## 项目介绍与开发总纲
 
-[简体中文 README](../README.md) 是唯一持续维护的项目介绍（分「面向用户」与「面向开发者」两篇，配图存放于 `docs/assets/readme/`，提供浅色与深色双模式自适应版本）；[AGENTS.md](../AGENTS.md) 是全仓最高优先级的唯一硬性总纲。任何功能更新、重构或变更前必须先按 [文档地图](./docMap.md) 阅读对应文档，变更完成后必须实时同步更新文档并清理过期内容，保持每类规则唯一权威来源。
+[简体中文 README](../README.md) 是唯一持续维护的项目介绍（分「面向用户」「面向插件与扩展开发者」与「面向参与共建的开发者」三篇，配图存放于 `docs/assets/readme/`，提供浅色与深色双模式自适应版本）；[AGENTS.md](../AGENTS.md) 是全仓最高优先级的唯一硬性总纲。任何功能更新、重构或变更前必须先按 [文档地图](./docMap.md) 阅读对应文档，变更完成后必须实时同步更新文档并清理过期内容，保持每类规则唯一权威来源。
 
 ## 核心规范白皮书（唯一规则源）
 
@@ -16,14 +16,14 @@
 ## 使用、运维与架构现状
 
 - [文档地图](./docMap.md)：按任务类型决定先读哪些文档、查不到时按什么顺序补信息。
-- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、310 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
+- [项目地图](./projectMap.md)：按源码整理的仓库全景快照（目录职责、crate 依赖、311 条前端登记原生路由、插件生态、云端关系与构建期跨语言内嵌点）。
 - [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf)：日常操作与创作流程。
 - [开发与扩展指南](./development.md)：源码运行、插件扩展、桌面打包和更新发布。
 - [贡献指南](../CONTRIBUTING.md)：开发环境准备、代码定位与验证命令。
 - [Coda 本体与模块入口](./botMode.md)：Coda Bot 本体的模块划分、共享运行时、与 Work 模块的切换桥接及权限边界。
 - [内核、插件与 Bot 架构关系图](./corePluginBotArchitecture.md)：内核、插件接入、Bot 工具调用审查时序与数据边界（桌面 Rust 与 Android 双端对照）。
 - [上下文压缩与记忆系统](./memoryAndContext.md)：三层上下文压缩、长期记忆分层与向量混合检索。
-- [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)：严格工程清单、本地目录权威、Web 24h 生成中继与跨端接力规则。
+- [跨端工程交接与最终模型边界](./crossDeviceHandoff.md)：严格工程清单、本地目录权威、Web 端 Coda Cloud 生成产物 24h 保存与跨端接力规则。
 - [双端模块边界](./moduleBoundaries.md)：共享业务核心与轻量在线版、客户端的组装边界及独立 Harness 模块现状。
 - [多用户后端](./cloudRuntime.md)：线上 Web 工作台的对象存储、任务幂等与会话边界。
 - [视频与音频兼容层规范](./mediaCompatibilityLayer.md)：固定通用端口与 `@coda/providers/compat` 多厂商兼容转换。
@@ -62,7 +62,7 @@
 | [codaHarness](../crates/codaHarness/readme.md) | Coda Harness 专属后端（模块规格、编程工作区目录校验与路由判定） |
 | [codaScience](../crates/codaScience/readme.md) | Coda for Science 原生科研后端（论文独立工作区、四大信源、Zotero、多模态 OCR、圆桌与绘图留痕） |
 | [codaMobile](../crates/codaMobile/readme.md) | 移动端协议校验、Android 服务桥与 iOS 登录/接力适配 |
-| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 310 条前端登记路由 |
+| [codaRuntime](../crates/codaRuntime/readme.md) | 桌面与 Android 全部原生业务：回合、审查、上下文与记忆、16 个原生内置工具组与执行器、插件编译安装、内外部 MCP、媒体任务与 311 条前端登记路由 |
 
 ### 共享包（`packages/`）
 
@@ -71,6 +71,6 @@
 | 契约与服务端基础 | [contracts](../packages/contracts/readme.md)、[file](../packages/file/readme.md)、[serverKit](../packages/serverKit/readme.md)、[identity](../packages/identity/readme.md) |
 | Bot、宿主与 Agent | [bot](../packages/bot/readme.md)、[host](../packages/host/readme.md)、[agentKernel](../packages/agentKernel/readme.md)、[toolScaffold](../packages/toolScaffold/readme.md)、[teamScaffold](../packages/teamScaffold/readme.md) 与 [teams](../packages/teams/readme.md)、[skills](../packages/skills/readme.md) |
 | 媒体与音乐 | [media](../packages/media/readme.md)、[providers](../packages/providers/readme.md)、[ffmpeg](../packages/ffmpeg/readme.md)、[music](../packages/music/readme.md)、[musicServer](../packages/musicServer/readme.md)、[musicAudio](../packages/musicAudio/readme.md)、[asr](../packages/asr/readme.md) |
-| 工作台、Harness、Science、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[i18n](../packages/i18n/readme.md)（含[回归记录](../packages/i18n/regression.md)）、[modelIcons](../packages/modelIcons/readme.md) |
+| 工作台、Harness、Science、扩展与多语言 | [workbench](../packages/workbench/readme.md)、[harness](../packages/harness/readme.md)、[science](../packages/science/readme.md)、[nodeScaffold](../packages/nodeScaffold/readme.md) 与 [nodes](../packages/nodes/readme.md)、[nodeShared](../packages/nodeShared/readme.md)、[extScaffold](../packages/extScaffold/readme.md) 与 [ext](../packages/ext/readme.md)、[tokens](../packages/tokens/readme.md)、[i18n](../packages/i18n/readme.md)（含[回归记录](../packages/i18n/regression.md)）、[modelIcons](../packages/modelIcons/readme.md) |
 
 移动或删除文档时必须同步更新全仓 Markdown 相对链接。

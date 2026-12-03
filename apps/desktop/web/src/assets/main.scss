@@ -91,18 +91,12 @@ html {
       --uiChatBubbleUser: rgba(255, 252, 240, 0.1);
     }
 
-    // 主题圆形切换期间由 WebView 短暂承接实色底板，保持 View Transition 圆形扩散边界清晰。
+    // 主题模糊渐显切换期间由 WebView 短暂承接实色底板，避免原生透明底板在快照过渡时闪烁。
     &.themeTransitioning {
       --uiBgApp: var(--uiBgCanvas);
     }
 
-    // 家族产品左侧专用切换轨在 macOS 原生玻璃下保持透亮，无右侧分隔线。
-    .moduleRailBackdrop {
-      background: transparent;
-    }
-
-    // Coda 与 Work 圆形切换期间：Work 层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
-    // 不设置 contain: paint，避免将 withModuleRail 内 position: fixed 的左下角用户/更新按钮劫持到右移 76px 的包含块内。
+    // Coda 与模块页面圆形切换期间：下层在圆内互补镂空，两侧均直接透出原生液态玻璃，不再覆盖一层灰色实底遮罩。
     .harnessLayer.modeWipingOut {
       position: fixed;
       inset: 0;
@@ -120,10 +114,6 @@ html {
         transparent calc(var(--modeWipeR) - 0.5px),
         #000 calc(var(--modeWipeR) + 0.5px)
       );
-
-      &.withModuleRail {
-        left: var(--moduleRailWidth, calc(max(var(--uiSpace16), env(safe-area-inset-left)) + 44px + var(--uiSpace16)));
-      }
     }
 
     .floatButton {
@@ -236,10 +226,6 @@ html {
       body,
       #app {
         background: var(--uiBgSurface);
-      }
-
-      .moduleRailBackdrop {
-        background: var(--uiBgCanvas);
       }
 
       &.dark {
@@ -794,8 +780,25 @@ textarea {
     font-size: var(--uiFontLabel);
     font-weight: 500;
     line-height: var(--uiLineLabel);
+    -webkit-user-select: none;
+    user-select: none;
 
     &:first-child { margin-top: 0; }
+  }
+
+  // 块级设置项（例如方块选项组）：与相邻 .settingRow / .settingBlock 之间同样以细线分隔。
+  .settingBlock {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+    min-width: 0;
+    padding: var(--uiSpace12) 0;
+
+    &:first-child { padding-top: var(--uiSpace4); }
+
+    > .settingSubTitle {
+      margin: 0;
+    }
   }
 
   // 设置行：左侧标题与说明，右侧控件；相邻行之间一条细线。放不下时控件换到下一行。
@@ -821,6 +824,12 @@ textarea {
     }
   }
 
+  .settingBlock + .settingBlock,
+  .settingBlock + .settingRow,
+  .settingRow + .settingBlock {
+    border-top: 1px solid var(--uiBorderSubtle);
+  }
+
   .settingRowText {
     display: flex;
     flex: 1 1 200px;
@@ -834,6 +843,8 @@ textarea {
     font-size: var(--uiFontBodySm);
     font-weight: 400;
     line-height: var(--uiLineBodySm);
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .settingRowDesc {
@@ -859,6 +870,8 @@ textarea {
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
     white-space: nowrap;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 

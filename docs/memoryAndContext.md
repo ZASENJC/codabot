@@ -1,11 +1,11 @@
 # 上下文压缩与记忆系统
 
-本文是 Coda 与 Work 的上下文管理和长期记忆的设计与落地说明：目标是长对话不让每次请求的 token 越积越多，同时记忆按作用域隔离，APP 内的群聊里各个 Coda 不串台。Tauri 桌面（及连接电脑的设备互联与 Web 接力）统一由原生 Rust `crates/codaRuntime/src/{context,memory}` 承载；Android 本机模式仍保留 `apps/desktop/server` 的同构实现。各阶段的落地状态见文末。
+本文是 Coda 与 Work 的上下文管理和长期记忆的设计与落地说明：目标是长对话不让每次请求的 token 越积越多，同时记忆按作用域隔离，APP 内的群聊里各个 Coda 不串台。Tauri 桌面与 Android（进程内单 Rust 宿主）以及连接电脑的设备互联与 Web 接力统一由原生 Rust `crates/codaRuntime/src/{context,memory}` 承载。各阶段的落地状态见文末。
 
 ## 设计依据
 
 - 参考 Hermes Agent、Claude Code、oh-my-pi 与 AstrBot 的记忆插件（LivingMemory、Mnemosyne 等）。共同结论：常驻记忆要小而精，其余按需检索；压缩不能按固定小预算频繁触发，否则反复丢细节，还会打碎提示词缓存，反而更贵。
-- 多平台存储：桌面端使用 `rusqlite`（内置 SQLite + FTS5，`crates/codaRuntime/src/memory/`），Android 端使用 Bun 内置 `bun:sqlite`（开启 FTS5），共用同一份单文件 SQLite 表结构：中文分词预先切二字一组再交给 FTS5 的 `unicode61`（`trigram` 搜不到两个字的词），向量以 Float32 存在同一张表里计算余弦相似度，不依赖 sqlite-vec、FAISS、Chroma 等动态扩展。
+- 多平台存储：桌面与 Android 统一使用 `rusqlite`（内置 SQLite + FTS5，`crates/codaRuntime/src/memory/`），共用同一份单文件 SQLite 表结构：中文分词预先切二字一组再交给 FTS5 的 `unicode61`（`trigram` 搜不到两个字的词），向量以 Float32 存在同一张表里计算余弦相似度，不依赖 sqlite-vec、FAISS、Chroma 等动态扩展。
 - 实测（deepseek-v4.1-flash 的真实会话）：第一轮输入已有约 1.9 万 token，约六成是 28 个插件工具的定义；前缀缓存命中正常；历史要涨到“窗口 − 16384”才压缩。
 
 ## 上下文压缩（三层）
@@ -14,20 +14,20 @@
 |---|---|---|---|
 | 0 入口限流 | 单次工具输出设上限：bot 的 `bash` 只留末尾 16000 字；`readBotChat` 单次合计 3 万字（默认 Coda）/ 1.2 万字，超出翻页 | 每次工具返回 | 否 |
 | 1 旧工具输出裁剪 | 发给模型前（运行时经宿主会话的 `transformMessages()` 注册，codacli 每次请求前的 `beforeModel` 回调里投影），把裁剪边界之前、超过 1200 字的工具输出换成开头 200 字加一行说明；主人原话、Coda 的回复和本轮的工具输出都不动。会话文件里仍是全文 | 边界只往前推、不回退，并记成会话条目 `codaPrune`。最近约 4.8 万字的工具输出受保护；推进一次至少省 8 万字（约 2 万 token），或者距上一轮已超过 5 分钟（缓存已凉）且至少省 8000 字 | 否 |
-| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `historyEstimate.ts` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `beforeRequest` 回调在回合内压缩；首次请求上下文超限时压缩后重试一次 | 是 |
+| 2 模型摘要 | codacli 内核压缩：对当前分支做一次无工具的全量摘要，之后的请求从这条摘要开始，旧行仍留在会话文件里 | 宿主每轮开始前检查上一次请求的实际上下文：超过窗口的 75%（窗口取本轮设置的上下文上限，未设置时为模型上限）时先压缩再发送，最近两次压缩都省不到 10% 时停止这一提前压缩。此外宿主按 `crates/codaRuntime/src/context/estimate.rs` 估算，超过窗口减去预留 16,384 token 时压缩：首次请求前在轮前检查，续轮经 codacli 的 `beforeRequest` 回调在回合内压缩；首次请求上下文超限时压缩后重试一次 | 是 |
 
-- 窗口减去预留 16,384 token 的阈值固定在 `agent/kernel/historyEstimate.ts`；更早的 75% 提前压缩由宿主自己判断，调用宿主会话的 `compact()`。
+- 窗口减去预留 16,384 token 的阈值固定在 `crates/codaRuntime/src/context/compact.rs`；更早的 75% 提前压缩由宿主自己判断，调用宿主会话的 `compact()`。
 - 提前壓縮與會話用量顯示共用宿主的 `calculateContextTokens`：優先使用上游非零的 `totalTokens`，為零或缺省時加總 input、output、cacheRead、cacheWrite。不改計費與缺少實際用量時的估算。
 - 裁剪边界只在省得够多时推进，大多数请求的前缀不变，缓存照常命中；第 1 层负责工具多的会话瘦身，第 2 层很少触发。
-- 实现：桌面在 `crates/codaRuntime/src/context/`，Android 在 `apps/desktop/server/src/agent/runtime/context.ts`，Coda、Work 与子 Agent 共用。
+- 实现：桌面与 Android 均在 `crates/codaRuntime/src/context/`，Coda、Work 与子 Agent 共用。
 
 ## 请求结构与提示词缓存（参照 DeepSeek Harness）
 
-- **系统提示词稳定**：Work 用 `agent/runtime/prompt.ts` 的英文提示词（合并原 pi 规则与 Coda 规则），bot 用 `packages/bot` 的 `buildBotSystemPrompt()`；两者都不含工具列表、日期、工作目录等可变内容，会话内保持不变。宿主 `agent/runtime/codaExtension.ts` 维护上下文与压缩提示词；codacli 会话每轮开始时读取宿主拼好的整段提示词作为本轮系统提示词，回合内提示词变化时停止下一次模型请求。主人保存过的自定义提示词沿用，旧模板的 `{{tools}}`、`{{environment}}` 等占位符只替换成固定说明。
+- **系统提示词稳定**：Work 用 `packages/bot/data/workPrompt.json` 的英文提示词（`workPrompt.ts`，经 `crates/codaRuntime/build.rs` 内嵌；合并原 pi 规则与 Coda 规则），bot 用 `packages/bot` 的 `buildBotSystemPrompt()`；两者都不含工具列表、日期、工作目录等可变内容，会话内保持不变。宿主 `crates/codaRuntime/src/context/` 维护上下文与压缩提示词；codacli 会话每轮开始时读取宿主拼好的整段提示词作为本轮系统提示词，回合内提示词变化时停止下一次模型请求。主人保存过的自定义提示词沿用，旧模板的 `{{tools}}`、`{{environment}}` 等占位符只替换成固定说明。
 - **工具规则进工具定义**：各工具的 `promptGuidelines` 由 `withToolRules()` 写进工具描述末尾的 `Rules:`，插件清单的 `prompt` 只挂在该插件的第一个工具上；系统提示词不再重复列出工具。
 - **会话信息放进消息**：工作目录、工作区 `AGENTS.md`、全局 `AGENTS.md`、全局长期记忆、技能目录（没有 `skillOperator` 时），以及 bot 的工作区绑定、插件绑定、群成员与群协作说明、置顶记忆、QQ 群记忆（`buildBotRuntimeContext()`），拼成一条 `<system-reminder>` 快照，以不显示的自定义消息（`codaRuntimeContext`）存进会话。只在内容与上下文里最近一条快照不同时追加新快照，并注明替代旧版；快照被压缩掉后重新注入；同轮工具改变工作区、群成员或插件绑定后，下一次模型请求即投影最新快照。非主人与受限设备回合不带主人的指令文件与记忆，规则与原来一致。
 - **按需取时间**：日期、时区与平台不再写进提示词，由 `runtimeInfo` 工具按需返回。
-- **请求头**：`@coda/server-kit/ai` 的模型请求统一带 `User-Agent: coda (+https://codabot.app)`（Anthropic OAuth 令牌 `sk-ant-oat` 例外，上游强制校验 claude-cli 标识），同一会话带 `x-coda-session-id`，压缩请求带 `x-coda-compact: 1`。网关转发上游时带 `User-Agent: coda-gateway (+https://codabot.app)`。
+- **请求头**：`@coda/server-kit/ai` 的模型请求统一带 `User-Agent: coda (+https://codabot.app)`（Anthropic OAuth 令牌 `sk-ant-oat` 例外，上游强制校验 claude-cli 标识），同一会话带 `x-coda-session-id`，压缩请求带 `x-coda-compact: 1`。
 - **压缩提示词**：第 2 层压缩把 Coda 的英文压缩提示词（检查点格式参照 DSH）作为指令交给 codacli 的压缩请求；摘要生成失败、截断或为空时显式取消压缩，保留原历史；压缩只发送剔除主人会话快照的内容。
 
 ## 记忆分层与作用域
@@ -65,7 +65,7 @@
 
 - 默认关闭：主人在「设置 → 个性化 → 向量检索」选了模型才启用（应用设置 `personalization.embeddingModelId`），选项是当前账号在网关上的向量模型，加上自定义供应商里类型为“向量”的模型。选了之后记忆条目会发给该模型生成向量，设置页显示已生成向量的条数。
 - 向量模型按名称识别（`@coda/providers/compat` 的 `isEmbeddingModelId`：含 `embed`，或 `bge-`、`gte-`、`e5-`、`voyage-` 开头，不含 `rerank`），不进聊天模型列表；自定义供应商获取模型列表时自动标成“向量”类型，也可以手动改。在线模型目录未单独标注向量类型时按名称识别，返回显式类型时优先使用目录字段。
-- 在线网关 `POST /v1/embeddings`：鉴权与其他 `/v1` 接口相同；只收文本输入（字符串或最多 256 条字符串，单条 3.2 万字、合计 40 万字）与 `float` 编码，可选 `dimensions`，其他参数一律 400。上游结果的条数、下标、维度与数值逐一校验，不存向量。
+- 在线网关 `POST /v1/embeddings`：客户端经该接口（鉴权同其他 `/v1`）发送文本输入与 `float` 编码，并在本机校验返回条数、下标与维度。
 - 客户端（桌面与 Android 统一在 `crates/codaRuntime/src/memory/`）：账号模型经网关调用（带 `request_id`），自定义供应商直接请求它的 `/v1/embeddings`（不带 `request_id`），都禁止重定向；结果归一化后以 Float32 字节存进记忆库的 `embedding` 列，同时记下生成它的模型 `embeddingModel`（旧库打开时自动补列）。换了模型时旧向量不参与检索，由后台补齐。
 - 后台补齐：新增或更新记忆、检索、打开设置页时触发，每批 32 条、单次最多 20 批，同一时间只跑一个；失败后一分钟内不再请求。条目在请求向量期间被删除或失效时跳过。
 - 检索：`memory` 工具的 `search` 有查询词且选了模型时，查询词先生成向量（最多等 8 秒），与记忆库里同一模型的向量逐条算余弦（低于 0.2 的不算），关键词与向量各取前 20 名按 RRF（k = 60）融合，再按条数与字数上限返回，结果带 `retrieval: "hybrid"`。没选模型、模型不可用或超时时只用关键词（`retrieval: "keyword"`），并在 `degraded` 里说明原因，不阻塞对话。`add` 返回的相近旧条目、压缩时整理的候选仍只用关键词。
@@ -85,7 +85,7 @@
 ### 实现位置
 
 - 压缩与回合上下文：`crates/codaRuntime/src/context/` 与 `crates/codaRuntime/src/turn/`（旧工具输出裁剪、窗口阈值判断与回合内 `codacli` 压缩回调；裁剪边界与工具组展开状态记在会话分支上）。
-- 群聊线程：`crates/codaRuntime/src/bot/`，群聊主持交来的回合使用独立线程会话。
+- 群聊线程：`crates/codaRuntime/src/desktop/direct.rs`、`turn/background.rs` 与 `registry/groupBus.rs`，群聊主持交来的回合使用独立线程会话。
 - 记忆库与向量检索：`crates/codaRuntime/src/memory/`（SQLite 存储、Float32 向量列与 RRF 混合检索）；作用域规则在 `packages/bot` 的 `memoryAccess()`。
 - 工具按组展开：组定义在 `packages/bot` 的 `botToolGroups`，运行时工具筛选与按需展开位于 `crates/codaRuntime/src/registry/tools.rs`。
 - 自动整理：`packages/bot/src/memory.ts`（提示词与解析）与 `crates/codaRuntime/src/memory/`（压缩成功后后台提炼，记忆关闭/清空或目标 Coda 已删除时放弃写入）。

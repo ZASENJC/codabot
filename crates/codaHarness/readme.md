@@ -6,7 +6,7 @@ Coda Harness 专属 Rust 后端模块 crate，隶属于客户端 workspace 成�
 
 - `src/lib.rs`：
   - `harnessSpec`：Harness 前端签名模块包规格（`ModuleSpec { kind: "harness", expectedHostVersion: 1 }`），供 `crates/codaRuntime/src/routes/workbench.rs` 下载与验签使用。
-  - `validateCodingDirectory(dir, workspaceDir, dataDir, botsDir)` / `WorkspaceDirError`：编程工作区目录边界校验，拒绝空路径、系统根目录以及位于客户端数据目录或 Bot 工作区内部的路径。
+  - `validateCodingDirectory(path)` / `WorkspaceDirError`：校验路径为已存在的绝对目录并返回规范化路径（`NotAbsolute`/`NotFound`/`NotDirectory`）。
   - `isHarnessRoutePath(path)`：判定请求路径是否属于 Harness 专属路由前缀（`/api/harness/`）。
 
 ## 常用命令

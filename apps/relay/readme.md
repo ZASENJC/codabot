@@ -15,11 +15,11 @@
 
 | 路径 | 调用方 | 鉴权 |
 | --- | --- | --- |
-| `GET /__relay/agent`（WebSocket） | Tauri 桌面（Rust `RelayAgent` 持有出站连接，`cloudRelay.ts` 转发到本机服务） | 升级请求 `Authorization: Bearer <工作台令牌>`，只接受 `azp=codaDesktop`，本地验签 + 实时核验；之后每 4 分钟发 `{"t":"auth","token"}` 续验 |
+| `GET /__relay/agent`（WebSocket） | Tauri 桌面（Rust `RelayAgent`（`crates/codaCore/src/desktopAccount/relayAgent.rs`）持有出站连接并交本机原生路由处理） | 升级请求 `Authorization: Bearer <工作台令牌>`，只接受 `azp=codaDesktop`，本地验签 + 实时核验；之后每 4 分钟发 `{"t":"auth","token"}` 续验 |
 | `GET /__relay/devices` | 桌面、安卓、线上 Web | Bearer，`azp` 为 `codaDesktop` 或 `codaWorkbench`，本地验签 |
 | `POST /__relay/toggle` `{deviceId, enabled}` | 桌面、安卓、线上 Web | Bearer，同上，实时核验；`Origin` 必须是本服务 |
-| `POST /__relay/client` | 作为客户端的桌面或安卓（`remoteConnection.ts`） | Bearer，`azp=codaDesktop`，实时核验；`Origin` 必须是本服务 |
-| 任意路径 + `x-coda-relay-device` | App 数据通道（`remoteConnection.ts`） | Bearer，`azp=codaDesktop`；读请求本地验签，写请求实时核验且 `Origin` 必须是本服务；不带 Cookie |
+| `POST /__relay/client` | 作为客户端的桌面或安卓（`crates/codaRuntime/src/routes/connection/`） | Bearer，`azp=codaDesktop`，实时核验；`Origin` 必须是本服务 |
+| 任意路径 + `x-coda-relay-device` | App 数据通道（`crates/codaRuntime/src/routes/connection/`） | Bearer，`azp=codaDesktop`；读请求本地验签，写请求实时核验且 `Origin` 必须是本服务；不带 Cookie |
 | `GET /__relay/enter?t=` 与其余路径 | 浏览器接力（线上 Web 签发的进入票据） | `__Host-codaRelay` Cookie 票据；写请求每次、读请求过期后回 Web 续签，比对 `x-coda-user` |
 | `GET /api/cloud/relay/exit` | 浏览器接力页面 | 清除接力 Cookie 并回到线上 Web |
 
@@ -41,7 +41,7 @@
 
 ## 关键约定
 
-- 帧协议参照 yetone/alma-relay（MIT）的 protocol 2，与桌面 `cloudRelay.ts` 一致；每个请求最多 4 MiB 未确认，每台电脑最多 256 个并发请求，单次请求体上限 100 MB。
+- 帧协议参照 yetone/alma-relay（MIT）的 protocol 2，与桌面 `crates/codaCore/src/desktopAccount/relayAgent.rs` 一致；每个请求最多 4 MiB 未确认，每台电脑最多 256 个并发请求，单次请求体上限 100 MB。
 - 每个账号最多 10 台电脑；离线电脑的元数据（含内网地址与证书）保留 7 天，客户端记录最多 16 条。
 - 跨端接力工程文件夹始终留在桌面本机（见 [`AGENTS.md` 工程清单与工程位置](../../AGENTS.md#工程清单与工程位置详见-docscrossdevicehandoffmd)）。
 

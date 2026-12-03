@@ -31,7 +31,7 @@
 
 ## 准备开发环境
 
-本仓库使用 Bun Workspaces，Web、业务 Server 和桌面端在同一个仓库中开发，无需另行克隆前端仓库。
+本仓库使用 Bun Workspaces，Web 前端、云端服务端与桌面端（单 Rust 宿主）在同一个仓库中开发，无需另行克隆前端仓库。
 
 - 安装 Git 和根目录 `package.json` 中指定的 **Bun 1.4.4**，使用 `bun --version` 确认版本。
 - 使用 Bun 安装依赖、运行脚本，不混用 npm、Yarn 或 pnpm 的安装流程。
@@ -77,7 +77,7 @@ bun install
 - 开发数据默认保存在当前工作树的 `.tauriDev/`，可用 `CODA_DEV_ROOT` 整体切换。内置节点、扩展与团队产物取自 `build/{nodes,ext,agents}/`，技能从源码加载；自定义第三方 v2 工具插件位于 `data/toolsV2/`。
 - 前端工作区文件操作统一复用 `apps/desktop/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`，不要重复封装 Axios 或拼接文件接口。文件 `path`、`target` 使用工作区内相对路径，目录参数使用绝对路径。
 - 防抖、保存队列或跨 `await` 的多步操作先获取目录字符串快照，再使用固定目录实例，避免切换项目后写错目录。`readJson<T>` 不校验业务结构，调用方仍须检查文件标记与内容。
-- 全局设置继续使用设置接口及 `u.conf`，不重复创建配置实例；未经需求不要把完整覆盖保存改成部分合并。项目列表由 Pinia 持久化，移除列表项不等于删除工作区文件。写入失败必须向调用方反馈，不能吞掉异常后返回成功。
+- 全局设置继续使用设置接口（`apps/desktop/web/src/stores/settings.ts`），不重复创建配置实例；未经需求不要把完整覆盖保存改成部分合并。项目列表由 Pinia 持久化，移除列表项不等于删除工作区文件。写入失败必须向调用方反馈，不能吞掉异常后返回成功。
 
 ## 保持修改集中
 

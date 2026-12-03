@@ -124,7 +124,7 @@ flowchart TB
   - `crates/codaWork` 运行时依赖严格保持单向，仅允许依赖下层 `coda-contracts` 与 `coda-core`（构建期 `[build-dependencies]` 可依赖 `coda-bundler`），**严禁反向依赖 `coda-runtime`、`coda-host` 或 `coda-plugin-host`**；全部原生 HTTP 路由与 `ToolCatalog` 装配在 `crates/codaRuntime` 的 `work` Cargo feature 下组合挂载。
   - `crates/codaWork/build.rs` 及所有客户端 crate **严禁调用 `Command::new("bun")` 或任何外部 JS 运行时**。
   - 桌面端一键部署所需的**预编译单文件 `apps/workspace` Worker Bundle**，在构建期由纯 Rust **`crates/codaBundler`（基于 `oxc`）** 在内存直接转译打包 `apps/workspace/src/*.ts` 与内联静态公开页资源，保证在无 Bun、无 Node 环境下执行纯 Rust `cargo check / clippy / build --workspace --locked` 一次通过。
-  - `workbench` 签名包构建（`kind: "workbench"`、`workbenchHostVersion = 6`）与 C4 路由清单校验统一收归 `crates/codaTask`（`cargo xtask pack-module` / `cargo xtask contracts`），不新增任何 Bun 构建脚本。
+  - `workbench` 签名包构建（`kind: "workbench"`、`workbenchHostVersion = 6`）与 C4 路由清单校验当前由 `apps/desktop/shell/scripts/packWorkbench.ts`（共用 `packModule.ts`）与 `packages/contracts/scripts/validateApiInventory.ts` 执行，R4 后收归 `crates/codaTask`（`cargo xtask pack-module` / `cargo xtask contracts`），不新增任何 Bun 构建脚本。
 
 ### 3.3 离线本地模式磁盘布局（`W-D1`、`W-D6`）
 
@@ -365,7 +365,7 @@ W1 实施时必须按 [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 
 | `apps/desktop/web/src/components/bot/botToolLabels.ts` | **必须** | 在 `toolActions` 中为 12 个工具登记 `[动词, 宾语]` 对话进度行标签 |
 | `apps/desktop/web/src/components/builtinTools/registry.ts` | **必须** | 以动态 `import()` 按需懒加载登记 `workspace/cfDeployCard.vue` 与 `workspace/openWorkspaceCard.vue` |
 | `crates/codaRuntime/src/routes/mod.rs`、`crates/codaWork/src/lib.rs` 与 `packages/contracts/frontendApi.json` | **必须** | 登记全部 `/api/workspace/*`（单数，与既有本机目录路由 `/api/workspaces/*` 复数严格区分不混用）原生路由至 C4 清单与 `isWorkRoutePath`（确保非 Work 独立 App 按 `--no-default-features` 完整裁剪）；复用 `guard::devicePolicy`、`guard::localClient`（CF 部署与凭据管理路由仅限本机，同步纳入非本机 `403` 守卫）、`guard::appRequest` 与 `{ code, data, message }` 响应信封；Android `mobileLocalApiAllowlist` 一期不开放 |
-| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 52 条 `/api/workspace/*` 路由已登记进 C4 `frontendApi.json`（全仓共 310 条）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
+| `packages/contracts` → `crates/codaContracts` 与 `crates/codaWork` | **必须** | 52 条 `/api/workspace/*` 路由已登记进 C4 `frontendApi.json`（全仓共 311 条）；协作空间前后端与 Worker 共享 TS 类型位于 `@coda/contracts/workspace`，Rust 侧领域结构与语义校验位于 `crates/codaWork/src/types.rs`（`crates/codaContracts/src/generated.rs` 专司 C1–C4 核心契约生成），遵守「`serde` 反序列化不等于授权」红线 |
 | `crates/codaRuntime/readme.md` 与 `crates/codaWork/readme.md` | **必须** | 同步原生内置工具与协作空间模块目录说明 |
 
 ### 7.4 随 W1 同步交付的 MCP 接入文档与资源规范
@@ -388,7 +388,7 @@ W1 验收必须同步交付两份文档资产（不作为事后补写）：
    - 桌面端保存的在线空间成员 Token 统一经 `coda_core` 存入 OS 钥匙串（`vaultState` 仅存非机密元数据与 opaque handle），绝不提供 `getToken` 类读取接口，不落 `settings.json`、`localStorage` 或前端状态；
    - **钥匙串硬错误准则**：OS 钥匙串不可用、未解锁或权限被拒时，必须直接返回明确错误码（`503`/`401`/`403`/`409`），**严禁静默降级回内存明文或旧版加密文件**；
    - 部署期 CF API Token 与 `ADMIN_SECRET` 严格走 `cfDeployCard.vue` 原生安全交互卡直交 Rust 内存，用完即清，绝不落盘、不入对话历史；
-   - 管理与配置输出统一经宿主 `redactSecrets` 脱敏为 `"[REDACTED]"`；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止意外覆写密钥；非本机（配对设备与接力）访问工具/配置管理与 CF 部署接口一律返回 `403`；
+   - 管理与配置输出统一经宿主 `redactSecrets` 脱敏为 `"[REDACTED]"`；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止意外覆写密钥；工具与配置管理仅接受满足 `caller.localOwner` 的本机桌面工作区页与已认证同账号接力工作区页（本地配对受限设备等非主人调用方返回 `403`），CF 部署接口进一步限定仅本机桌面端可调用（配对设备与接力均返回 `403`）；
    - Worker 数据库仅存成员 Token、邀请码与 Agent Token 的 SHA-256 哈希，且校验使用常量时间比对。
 2. **原生工具执行与出站网络边界（对齐白皮书 §3.1 & §3.2）**：
    - 全部 `workspace` 协作空间原生工具必须先通过 `toolsForSender()` 与 `reviewToolCall()` 审查并消费一次性 `ApprovedCall`，响应 `CancellationToken` 取消与具名挂钟超时上限；

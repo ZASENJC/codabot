@@ -321,8 +321,8 @@ defineExpose({ focus: () => inputEl.value?.focus() });
   }
 
   &:focus-within:not(.disabled) {
-    background: var(--uiBgElevated);
-    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+    background: var(--uiInputFocusBg);
+    box-shadow: var(--uiInputFocusShadow);
   }
 
   &.disabled {
@@ -377,6 +377,8 @@ defineExpose({ focus: () => inputEl.value?.focus() });
     background: transparent;
     color: var(--uiTextSecondary);
     cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
     touch-action: manipulation;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard);
 

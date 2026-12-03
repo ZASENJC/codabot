@@ -180,7 +180,7 @@ xtask = "run --package coda-task --"
 
 1. **前端与共享包清理 Bun 专有 API**：
    - 将 `apps/desktop/web/desktopDev.ts` 中仅有的两处 `import.meta.dir` 改为标准 ESM `import.meta.dirname`。
-   - 清理 `packages/file/src/index.ts` 中仅针对旧版 Android/OHOS Bun 运行时的 `require("./renameExclusive.ts")`（`bun:ffi`）分支，删除无人引用的 `@coda/file/sqlite`（`packages/file/src/sqlite.ts`）；`@coda/file/bun` 仅保留给云端 Bun 服务（`apps/lite/server`）按子路径导入，客户端包与构建链零引用。
+   - 清理 `packages/file/src/index.ts` 中仅针对旧版 Android/OHOS Bun 运行时的 `require("./renameExclusive.ts")`（`bun:ffi`）分支（无人引用的 `@coda/file/sqlite` / `packages/file/src/sqlite.ts` 已删除）；`@coda/file/bun` 仅保留给云端 Bun 服务（`apps/lite/server`）按子路径导入，客户端包与构建链零引用。
    - 从客户端相关子包（`apps/desktop/*`、`packages/{contracts,i18n,host,extScaffold,nodeScaffold,ext/*}` 等）及根 `package.json` 的客户端脚本中移除 `bun -e`、`bun run` 与 `@types/bun`；前端工作区统一使用标准 Node LTS + Corepack `pnpm`（或经 `cargo xtask` 统一调起 Vite / `vue-tsc`）。
    - 归档或移除已失效且指向已删 `apps/desktop/server` 的 `compat/ohos` 旧 Bun 构建脚本。
 2. **自部署发布链路与 Linux 构建容器去 Bun**：

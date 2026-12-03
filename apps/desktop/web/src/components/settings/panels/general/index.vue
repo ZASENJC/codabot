@@ -1,5 +1,6 @@
 <template>
   <div class="general">
+    <div class="settingSubTitle">功能显示</div>
     <div class="settingRow">
       <div class="settingRowText">
         <span id="workCanvasVisibleTitle" class="settingRowTitle">显示画布</span>
@@ -31,34 +32,11 @@
     </div>
 
     <template v-if="generalSettings.workCanvasVisible">
-      <div class="settingRow">
-        <div class="settingRowText">
-          <span id="canvasCompositingTitle" class="settingRowTitle">工作台合成优化</span>
-          <span class="settingRowDesc">可能增加显存占用并导致模糊。</span>
-        </div>
-        <div class="settingRowControl">
-          <toggleSwitch
-            :modelValue="generalSettings.canvasCompositingEnabled"
-            aria-labelledby="canvasCompositingTitle"
-            @change="value => updateGeneralSettings({ canvasCompositingEnabled: value })" />
-        </div>
-      </div>
-
-      <div class="settingRow">
-        <div class="settingRowText">
-          <span id="canvasEdgeAnimationTitle" class="settingRowTitle">节点连线动画</span>
-        </div>
-        <div class="settingRowControl">
-          <toggleSwitch
-            :modelValue="generalSettings.canvasEdgeAnimationEnabled"
-            aria-labelledby="canvasEdgeAnimationTitle"
-            @change="value => updateGeneralSettings({ canvasEdgeAnimationEnabled: value })" />
-        </div>
-      </div>
-
+      <div class="settingSubTitle">画布与连线</div>
       <div class="settingRow">
         <div class="settingRowText">
           <span id="canvasEdgeColorTitle" class="settingRowTitle">节点连线高亮颜色</span>
+          <span class="settingRowDesc">选中或悬停节点时连线的高亮方式。</span>
         </div>
         <div class="settingRowControl">
           <selectBox
@@ -86,14 +64,65 @@
         </div>
       </div>
 
-      <nodeMenuSettings />
-      <canvasShortcuts />
+      <div class="settingRow">
+        <div class="settingRowText">
+          <span id="canvasEdgeAnimationTitle" class="settingRowTitle">节点连线动画</span>
+          <span class="settingRowDesc">运行时以虚线流动展示节点数据流向。</span>
+        </div>
+        <div class="settingRowControl">
+          <toggleSwitch
+            :modelValue="generalSettings.canvasEdgeAnimationEnabled"
+            aria-labelledby="canvasEdgeAnimationTitle"
+            @change="value => updateGeneralSettings({ canvasEdgeAnimationEnabled: value })" />
+        </div>
+      </div>
+
+      <section class="workFoldSection" :class="{ collapsed: !expanded.nodeMenu }" aria-label="节点菜单管理">
+        <button
+          type="button"
+          class="workFoldToggle"
+          :aria-expanded="expanded.nodeMenu"
+          :aria-controls="`${sectionId}-nodeMenu`"
+          @click="toggleSection('nodeMenu')">
+          <span class="workFoldText">
+            <span class="workFoldTitle">节点菜单管理</span>
+            <span class="workFoldDesc">自定义添加节点菜单的顺序、分组与显隐</span>
+          </span>
+          <icon-chevron-down class="workFoldChevron" :size="16" aria-hidden="true" />
+        </button>
+        <div :id="`${sectionId}-nodeMenu`" class="workFoldBody" :inert="!expanded.nodeMenu">
+          <div class="workFoldInner">
+            <nodeMenuSettings v-if="mountedSections.nodeMenu" hideTitle />
+          </div>
+        </div>
+      </section>
+
+      <section class="workFoldSection" :class="{ collapsed: !expanded.shortcuts }" aria-label="工作台快捷键">
+        <button
+          type="button"
+          class="workFoldToggle"
+          :aria-expanded="expanded.shortcuts"
+          :aria-controls="`${sectionId}-shortcuts`"
+          @click="toggleSection('shortcuts')">
+          <span class="workFoldText">
+            <span class="workFoldTitle">工作台快捷键</span>
+            <span class="workFoldDesc">配置编辑、分组、选择与视图缩放快捷键</span>
+          </span>
+          <icon-chevron-down class="workFoldChevron" :size="16" aria-hidden="true" />
+        </button>
+        <div :id="`${sectionId}-shortcuts`" class="workFoldBody" :inert="!expanded.shortcuts">
+          <div class="workFoldInner">
+            <canvasShortcuts v-if="mountedSections.shortcuts" hideTitle />
+          </div>
+        </div>
+      </section>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, reactive, ref, useId } from "vue";
+import { IconChevronDown } from "@tabler/icons-vue";
 import { generalSettings, updateGeneralSettings } from "@/stores/settings";
 import { setWorkCanvasVisible, setWorkCollabVisible } from "@/lib/modeRoute";
 import { toast } from "@/components/ui/toast";
@@ -102,6 +131,17 @@ import selectOption from "@/components/ui/selectOption.vue";
 import toggleSwitch from "@/components/ui/toggleSwitch.vue";
 import canvasShortcuts from "./canvasShortcuts.vue";
 import nodeMenuSettings from "./nodeMenuSettings.vue";
+
+type FoldSectionKey = "nodeMenu" | "shortcuts";
+const sectionId = useId();
+const expanded = reactive<Record<FoldSectionKey, boolean>>({ nodeMenu: false, shortcuts: false });
+const mountedSections = reactive<Record<FoldSectionKey, boolean>>({ nodeMenu: false, shortcuts: false });
+
+function toggleSection(key: FoldSectionKey) {
+  const next = !expanded[key];
+  if (next) mountedSections[key] = true;
+  expanded[key] = next;
+}
 
 const switchingCanvas = ref(false);
 const switchingCollab = ref(false);
@@ -180,8 +220,8 @@ function onEdgeColorChange(event: Event) {
     }
 
     &:has(:focus-visible) {
-      background: var(--uiBgElevated);
-      box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+      background: var(--uiInputFocusBg);
+      box-shadow: var(--uiInputFocusShadow);
     }
 
     .colorPickerDot {
@@ -222,6 +262,101 @@ function onEdgeColorChange(event: Event) {
 
     @media (prefers-reduced-motion: reduce) {
       transition: none;
+    }
+  }
+
+  .workFoldSection {
+    min-width: 0;
+    margin-top: var(--uiSpace16);
+    border-top: 1px solid var(--uiBorderSubtle);
+
+    & + .workFoldSection {
+      margin-top: 0;
+    }
+
+    .workFoldToggle {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace12);
+      box-sizing: border-box;
+      width: calc(100% + var(--uiSpace16));
+      min-height: 54px;
+      margin-inline: calc(var(--uiSpace8) * -1);
+      padding: var(--uiSpace10) var(--uiSpace8);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: transparent;
+      color: var(--uiTextPrimary);
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover {
+        background: var(--uiFillSubtle);
+      }
+
+      &:focus-visible {
+        outline: 0;
+        background: var(--uiFillDefault);
+      }
+
+      .workFoldText {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+
+      .workFoldTitle {
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontBodySm);
+        font-weight: 600;
+        line-height: var(--uiLineBodySm);
+      }
+
+      .workFoldDesc {
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+      }
+
+      .workFoldChevron {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+        transition: transform var(--uiDurationBase) var(--uiEaseStandard);
+      }
+    }
+
+    .workFoldBody {
+      display: grid;
+      grid-template-rows: 1fr;
+      transition: grid-template-rows var(--uiDurationSlow) var(--uiEaseOutExpo);
+    }
+
+    .workFoldInner {
+      min-width: 0;
+      min-height: 0;
+      overflow-x: visible;
+      overflow-y: clip;
+      padding-bottom: var(--uiSpace16);
+      transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
+    }
+
+    &.collapsed {
+      .workFoldChevron {
+        transform: rotate(-90deg);
+      }
+
+      .workFoldBody {
+        grid-template-rows: 0fr;
+      }
+
+      .workFoldInner {
+        opacity: 0;
+        padding-bottom: 0;
+      }
     }
   }
 }

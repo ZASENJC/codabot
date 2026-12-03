@@ -352,7 +352,7 @@ const label = computed(() => {
       text-align: center;
       transition: background-color var(--uiDurationBase) var(--uiEaseStandard), box-shadow var(--uiDurationBase) var(--uiEaseStandard);
 
-      &:focus { background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+      &:focus { background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
       &[aria-busy="true"] { color: var(--uiTextTertiary); }
     }
   }

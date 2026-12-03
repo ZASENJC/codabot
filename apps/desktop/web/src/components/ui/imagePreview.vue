@@ -337,6 +337,7 @@ defineExpose({ openPreview, closePreview });
     object-fit: contain;
     border-radius: var(--uiRadiusMd);
     box-shadow: var(--uiShadowDialog);
+    -webkit-user-select: none;
     user-select: none;
   }
 
@@ -352,6 +353,7 @@ defineExpose({ openPreview, closePreview });
     font-size: var(--uiFontLabel);
     line-height: var(--uiLineLabel);
     font-variant-numeric: tabular-nums;
+    -webkit-user-select: none;
     user-select: none;
   }
 

@@ -33,7 +33,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop", "web"]`：视频上传、播放、提供 `VIDEO` 输出以及浏览器 `<video>` + `<canvas>` 截取当前帧/首帧/尾帧在桌面端与线上 Web 均可运行；“提取音轨”“分离音视频”“截取片段”调用宿主本地 FFmpeg（`/api/ffmpeg/execute`），原视频文件始终保留。
+- `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）：视频上传、播放、提供 `VIDEO` 输出以及浏览器 `<video>` + `<canvas>` 截取当前帧/首帧/尾帧在桌面端运行；“提取音轨”“分离音视频”“截取片段”调用宿主本地 FFmpeg（`/api/ffmpeg/execute`），原视频文件始终保留。
 - 截帧与分离产物节点依赖对应的 `imageNode`、`audioNode`、`frameAnalysisNode` 插件启用状态。
 
 ## 构建与开发

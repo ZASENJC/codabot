@@ -32,7 +32,7 @@
 
 ## 运行环境与边界
 
-- `environments` 声明为 `["desktop", "web"]`，桌面端与线上 Web 工作台均可加载运行。
+- `environments` 声明为 `["desktop", "web"]`（`"web"` 仅为清单兼容保留；线上 Web 已移除工作台，当前只在桌面加载）。
 - 复用宿主 `window.codaExtHost` 的 Vue 实例，不复制节点状态或新建独立节点实例。
 
 ## 构建与开发

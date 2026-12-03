@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-03（已含纯 Rust + Tauri 单宿主、16 个原生内置工具、Coda for Work 协作空间、Coda for Science、设计规范 v2.0 与桌面静默更新） |
-| 版本 | `0.1.0`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.1.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 去 Bun 的 N0–N5-B、N1-H/N5-C（Android 单 Rust 宿主）与客户端 Bun 清理已完成：桌面与 Android 均切为进程内单 Rust 宿主，彻底删除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与 15 个工具插件 v1 Bun 入口/构建，Android APK 构建移除 `libbun.so` 与 `server.js`（因本机缺 Android NDK，`aarch64-linux-android` 的 `.so` C 依赖链接、Gradle APK 组装与 ARM64 真机运行待具备 NDK 的本地环境或 CI 验证） |
 
 ## 1. 全景
@@ -25,7 +25,7 @@ flowchart TB
   kernelRepo["codacli 内核<br/>NoHumanCode（git 依赖）"]
 
   subgraph cloud["本仓云端与边缘服务"]
-    lite["线上 Web 后端<br/>web.codabot.app<br/>apps/lite（暂时下线）"]
+    lite["线上 Web 后端<br/>web.codabot.app<br/>apps/lite"]
     relay["接力中继 Worker<br/>relay.codabot.app<br/>apps/relay"]
     site["官网与下载 Worker<br/>codabot.app<br/>apps/site"]
     fb["feedback / telemetry Worker"]
@@ -35,7 +35,7 @@ flowchart TB
     gateway["在线模型网关（/v1）<br/>gateway.codabot.app"]
   end
   subgraph store["存储"]
-    r2[("R2 / S3<br/>更新包 · Web 产物中继")]
+    r2[("R2 / S3<br/>更新包 · Coda Cloud 产物")]
     d1[("D1 / Durable Object")]
   end
 
@@ -71,7 +71,7 @@ flowchart TB
 | `compat/ohos` | 鸿蒙 HAP 实验构建（原设计复用原 `apps/desktop/mobile/src/server.ts`，暂未跟进去 Bun） |
 | `brand/logo` | 各平台品牌图标源文件 |
 | `patches/` | `@vue-flow/core@1.48.2` 补丁 |
-| `.github/workflows/` | 桌面构建与发布（第 9 节） |
+| `.github/workflows/` | 仅 `pr.yml`（校验开向 `main` 的 PR 来自 `dev`） |
 | `build/`、`target/`、`data/`、`.tauriDev/`、`work/` 等 | 产物与本机数据，均被 `.gitignore` 忽略 |
 
 工作区声明：Bun workspaces 覆盖 `apps/desktop/*`、`apps/lite/*`、`apps/site`、`packages/*`、`packages/{nodes,teams,ext}/*`；Cargo workspace 覆盖 `apps/desktop/shell` 与 11 个 crate，排除独立构建的 `packages/musicAudio`。
@@ -84,9 +84,13 @@ flowchart TB
 flowchart BT
   contracts["coda-contracts<br/>线上传输类型（生成）"]
   core["coda-core<br/>网关 · 存储 · 钥匙串 · 账号 · 更新"]
+  bundler["coda-bundler<br/>编译期 oxc 转译打包"]
   host["coda-host<br/>C1 能力门禁"]
   kernel["coda-kernel<br/>codacli 适配"]
   pluginHost["coda-plugin-host<br/>QuickJS 插件与策略"]
+  work["coda-work<br/>Work 协作空间后端"]
+  harness["coda-harness<br/>Harness 路由与目录校验"]
+  science["coda-science<br/>Science 科研后端"]
   mobile["coda-mobile<br/>移动端协议与桥"]
   runtime["coda-runtime<br/>回合 · 工具 · 路由 · MCP"]
   shell["coda-desktop<br/>Tauri 外壳"]
@@ -100,12 +104,23 @@ flowchart BT
   kernel --> nhc
   pluginHost --> contracts
   pluginHost --> host
+  pluginHost -. build .-> bundler
+  work --> contracts
+  work --> core
+  work -. build .-> bundler
+  harness --> core
+  science --> contracts
+  science --> core
   mobile -. relay feature .-> core
   runtime --> contracts
   runtime --> core
   runtime --> host
   runtime --> kernel
   runtime --> pluginHost
+  runtime -. work feature .-> work
+  runtime -. harness feature .-> harness
+  runtime -. science feature .-> science
+  runtime -. build .-> bundler
   shell -->|桌面| runtime
   shell -->|桌面| core
   shell -->|桌面| contracts
@@ -118,14 +133,18 @@ flowchart BT
 
 | crate（目录） | 规模 | 职责与关键类型 |
 | --- | --- | --- |
+| `coda-bundler`（`crates/codaBundler`） | 2 文件，约 1.1k 行 | 编译期纯 Rust `oxc` TS 去类型转译与白名单 ESM 打包（供 `coda-runtime`、`coda-work` 的 `build.rs` 与 `packages/bot/buildPolicy.rs` 调用） |
 | `coda-contracts`（`crates/codaContracts`） | 2 文件，约 6.2k 行 | `generated.rs` 由 `packages/contracts/scripts/exportContracts.ts` 生成：`HostCall`、`KernelEvent`、`SessionEntry`、`ToolDescriptor`、`PluginManifestV*` 等约 174 个类型 |
-| `coda-core`（`crates/codaCore`） | 43 文件 | 按 feature 拆分（见下表）；另有 bin `codaUpdate`（安装更新助手）与 `pack`（发布打包） |
-| `coda-host`（`crates/codaHost`） | 14 文件 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
+| `coda-core`（`crates/codaCore`） | 44 文件，约 29.9k 行 | 按 feature 拆分（见下表）；另有 bin `codaUpdate`（安装更新助手）与 `pack`（发布打包） |
+| `coda-host`（`crates/codaHost`） | 14 文件，约 7.4k 行 | 插件宿主侧能力门禁，入口 `Invocation`；按能力分文件：`fs`（`FsMounts`）、`kv`、`lease`、`secret`、`session`、`ws`、`fetch`、`routes`、`browser`/`ffmpeg`/`asr`/`service`（Bridge trait）、`request`（C1 解码与 `Dispatcher`） |
 | `coda-kernel`（`crates/codaKernel`） | 12 文件，约 3.7k 行 | 把 codacli `Engine` 嵌入宿主并适配 C3 v2：`Kernel`、`SessionFile`、`RunFrame`；`transport/` 提供 `DesktopModelTransport`；`media.rs` 处理媒体引用块 |
 | `coda-plugin-host`（`crates/codaPluginHost`） | 9 文件，约 3.8k 行 | QuickJS（rquickjs）运行 v2 插件：`PluginHost`、`PluginSession`，上限 64 实例、8 并发、32 MiB 堆；`policy/` 的 `PolicyWorker` 运行内嵌的 `packages/bot` 策略 |
-| `coda-mobile`（`crates/codaMobile`） | 6 文件，约 3.4k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
-| `coda-runtime`（`crates/codaRuntime`） | 295 文件，约 128k 行 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、86 个路由文件（3.3、3.4） |
-| `coda-desktop`（`apps/desktop/shell`） | 19 文件，约 4.5k 行 | Tauri 2 外壳与组合根（3.5） |
+| `coda-work`（`crates/codaWork`） | 14 文件，约 10.9k 行 | Coda for Work 专属后端：工作台规格、离线协作空间 SQLite FTS5、CF 一键部署器与 12 协作工具 |
+| `coda-harness`（`crates/codaHarness`） | 1 文件，39 行 | Coda Harness 专属后端：`harnessSpec`、编程工作区目录校验 `validateCodingDirectory` 与路由判定 |
+| `coda-science`（`crates/codaScience`） | 21 文件，约 14.4k 行 | Coda for Science 专属科研后端：论文独立工作区、学术检索、Zotero、多模态 OCR、圆桌与科研绘图 |
+| `coda-mobile`（`crates/codaMobile`） | 8 文件，约 3.9k 行 | 移动端协议校验；`android`（Kotlin 插件桥 `MobileHandle`）、`ios`（SFSafariViewController 登录）、`relay`/`iosRelay`（iOS 回环转接） |
+| `coda-runtime`（`crates/codaRuntime`） | 329 文件，约 150k 行 | 桌面全部业务：回合、历史、审查、工具、插件、MCP、媒体任务、102 个路由文件（3.3、3.4） |
+| `coda-desktop`（`apps/desktop/shell`） | 19 文件，约 5.2k 行 | Tauri 2 外壳与组合根（3.5） |
 
 `coda-core` 的 feature 与模块：
 
@@ -161,11 +180,11 @@ flowchart BT
 
 ### 3.4 桌面原生路由
 
-全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 310 条前端登记路由（`packages/contracts/frontendApi.json`）。
+全部路由由 `crates/codaRuntime/src/routes/mod.rs` 的 `Route::lookup` 与 `dispatch.rs` 匹配，共 311 条前端登记路由（`packages/contracts/frontendApi.json`）。
 
 | 位置 | 约条数 | 前缀 |
 | --- | --- | --- |
-| `routes/mod.rs` 内联（account、avatar、providers、fetchModels、relay、lease、settings） | 26 | `/api/desktop/{account,avatar,providers,fetchModels,relay}*`、`/api/workspaces/lease/*`、`/api/settings/*`、`/api/audiotranscription/config` |
+| `routes/mod.rs` 内联（account、avatar、providers、fetchModels、testModel、relay、lease、settings） | 27 | `/api/desktop/{account,avatar,providers,fetchModels,relay}*`、`/api/workspaces/lease/*`、`/api/settings/*`、`/api/audiotranscription/config` |
 | `files/` | 21 | `/api/workspaces/*`、`/api/assets/*` |
 | `plugins/` | 22 | `/api/{tools,nodes,ext,plugins}/*`、`/api/desktop/plugins/install` |
 | `bot/` | 14 | `/api/bot/*`（另有 `dispatch` 的回合端点） |
@@ -227,25 +246,26 @@ sequenceDiagram
 
 | 构建 | 产物 | 用途 |
 | --- | --- | --- |
-| `build` | `build/web` | 桌面与 Android；`CODA_WEB_WORKBENCH=installed`、`CODA_WEB_HARNESS=installed` 时不打包工作台与 Harness |
-| `build:web`（`--mode web`） | `build/webWorkbench` | 线上 Web，由 `apps/lite/server` 托管，注入 `VITE_CODA_HOST="web"` 与 `VITE_CODA_HARNESS="disabled"`（绝不打包 Harness） |
+| `build` | `build/web` | 桌面与 Android；`CODA_WEB_WORKBENCH=installed`、`CODA_WEB_HARNESS=installed`、`CODA_WEB_SCIENCE=installed` 时不打包工作台、Harness 与 Science |
+| `build:web`（`--mode web`） | `build/webWorkbench` | 线上 Web，由 `apps/lite/server` 托管，注入 `VITE_CODA_HOST="web"` 且不打包工作台、Harness 与 Science |
 
 路由（`src/router/index.ts`，hash history）：
 
 | 路径 | 页面 | 条件 |
 | --- | --- | --- |
-| `/` | 重定向到 `/coda`、`/work` 或 `/harness` | 手机或首次启动去 `/coda` |
+| `/` | 重定向到 `/coda`、`/work`、`/harness` 或 `/science` | 手机或首次启动去 `/coda` |
 | `/coda` | 空渲染，Coda 页常驻 `App.vue` | 全端 |
 | `/work` | `loadWorkbench().loadHomePage()` | 工作台可用（保留 `/home` 重定向） |
 | `/harness` | `loadHarness().loadHarnessPage()` | Harness 可用（非手机、非 Web） |
+| `/science` | `loadScience().loadSciencePage()` | Science 可用（非手机、非 Web） |
 | `/workbench` | `loadWorkbench().loadWorkbenchPage()` | 画布工作台，Web 下已停用；切到 `/coda` 或 `/harness` 时留在后台保活 |
 | `/workspace/:id?` | `loadWorkbench().loadWorkspacePage()` | Work 协作空间，可用状态同 Work |
 | `/canvas`、`/home`、`/module/:pathMatch(.*)*` | 重定向旧地址（分别到 `/workbench`、`/work` 与 `/harness`） | — |
 
 目录：
 
-- `src/components/`（164 个文件）：`bot/`（Coda 聊天、授权卡、模式切换）、`agent/`（内置 Agent 对话）、`settings/panels/`（account、providers、modules、mcp、pluginMarket、deviceLink、developer 等）、`mobile/`（Android 导航与「创作」页）、`setupGuide/`、`feedback/`、`ui/`（基础组件）。
-- `src/lib/`：`host.ts`（`isWeb`、`hostCapabilities`）、`platform.ts`（URL 参数 `mobile`/`desktop`/`remote`/`relay`）、`moduleBundleState`/`moduleBundleInstalled`、`workbench.ts`（`createWorkbenchHost`、`loadWorkbench`）、`workbenchSource`/`workbenchInstalled`/`workbenchState`、`harness.ts`（`createHarnessHost`、`loadHarness`）、`harnessSource`/`harnessInstalled`/`harnessUnavailable`/`harnessState`、`workspaceFiles.ts`（`useWorkspaceFiles`）、`localDirectory.ts`（Web 的 File System Access 适配）、`webSession.ts`、`webRelay.ts`、`projectManifest.ts`、`cloudClient.ts`、`appMode.ts`、`modeRoute.ts`、`projectLease.ts`、`codaFiles.ts`。
+- `src/components/`（189 个文件）：`bot/`（Coda 聊天、授权卡、模式切换）、`agent/`（内置 Agent 对话）、`settings/panels/`（account、providers、modules、mcp、pluginMarket、deviceLink、developer 等）、`mobile/`（Android 导航与「创作」页）、`setupGuide/`、`feedback/`、`ui/`（基础组件）。
+- `src/lib/`：`host.ts`（`isWeb`、`hostCapabilities`）、`platform.ts`（URL 参数 `mobile`/`desktop`/`remote`/`relay`）、`moduleBundleState`/`moduleBundleInstalled`、`workbench.ts`（`createWorkbenchHost`、`loadWorkbench`）、`workbenchSource`/`workbenchInstalled`/`workbenchState`、`harness.ts`（`createHarnessHost`、`loadHarness`）、`harnessSource`/`harnessInstalled`/`harnessUnavailable`/`harnessState`、`science.ts`（`createScienceHost`、`loadScience`）、`scienceSource`/`scienceInstalled`/`scienceUnavailable`/`scienceState`、`workspaceFiles.ts`（`useWorkspaceFiles`）、`webSession.ts`、`projectManifest.ts`、`cloudClient.ts`、`appMode.ts`、`modeRoute.ts`、`projectLease.ts`、`codaFiles.ts`。
 - `src/stores/`：Pinia store 只有 `workspace.ts`、`developer.ts`；`settings.ts`、`desktopUpdate.ts` 是模块级 ref。
 - `src/pages/` 只有 `hello/`（启动背景）。
 
@@ -262,7 +282,7 @@ sequenceDiagram
 | Tauri 桌面 | `codaCore` 网关的静态页（`assets/web`） | 进程内 `ControlRoutes` / `NativeDispatch` |
 | 桌面连接另一台电脑（`remote=1`） | 本机网关 | `RemoteClient` 按所选执行设备转发 |
 | Android | `codaRuntime::mobile::gateway` 静态页（APK `assets/payload/web`） | 进程内 `codaRuntime::mobile`（`/api/mobile/*`、`/api/connection/*` 与手机端白名单交给 `ControlRoutes`） |
-| 线上 Web | `apps/lite/server` 托管 `build/webWorkbench`（目前 302 到官网） | lite 的 `/api/cloud/*`；工程文件在浏览器本地目录 |
+| 线上 Web | `apps/lite/server` 托管 `build/webWorkbench` | lite 的 `/api/cloud/*`（Coda Cloud 与接力入口），无本地工程 |
 | 接力（Web / 手机 → 电脑） | `apps/relay` Worker | 电脑 `RelayAgent` 出站 WebSocket 接收后交本机路由 |
 | 局域网设备互联 | 电脑 `LanTls` HTTPS | `NativeLink` 交 `ControlRoutes` |
 
@@ -305,9 +325,9 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 ### 6.1 `packages/bot`（`@coda/bot`）
 
-宿主无关的人设、提示词、发送者过滤与审查，不读写磁盘。关键位置：`builtinToolPlugins`（`src/index.ts:483`，内置工具名权威表）、`toolsForSender`（`:789`，非主人返回空）、`reviewToolCall`（`:1204`）。审查顺序：内置插件改动拦截 → `blockedShellCommand` 硬性禁止（`src/shell.ts`）→ 删除确认 → pluginBuilder 能力授权 → `autoTools` / 完全访问放行 → `reviewAuto` 或 `reviewStrict`。权限模式 `auto | ask | full`。没有独立的风险类别枚举，分级靠 `autoTools`、`costTools`、`autoModeTools` 等集合。
+宿主无关的人设、提示词、发送者过滤与审查，不读写磁盘。关键位置：`builtinToolPlugins`（`src/index.ts`，内置工具名权威表）、`toolsForSender`（非主人返回空）、`reviewToolCall`。审查顺序：内置插件改动拦截 → `blockedShellCommand` 硬性禁止（`src/shell.ts`）→ 删除确认 → pluginBuilder 能力授权 → `autoTools` / 完全访问放行 → `reviewAuto` 或 `reviewStrict`。权限模式 `auto | ask | full`。没有独立的风险类别枚举，分级靠 `autoTools`、`costTools`、`autoModeTools` 等集合。
 
-桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调 `bundlePolicy.ts` 打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
+桌面不经 Bun 运行它：`crates/codaPluginHost` 的构建脚本 `packages/bot/buildPolicy.rs` 调用 `coda-bundler`（`oxc`）打成 `botPolicy.js` 后 `include_str!` 内嵌，由 QuickJS 执行。
 
 ### 6.2 原生内置工具（`crates/codaRuntime/src/builtinTools/*`，共 16 个原生内置工具组，已退役 `packages/tools/*`）
 
@@ -351,9 +371,9 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 | 包 | 职责 | 主要使用方 |
 | --- | --- | --- |
 | `@coda/file` | 文件原语、原子写入、按路径排队（唯一允许直接用 `fs` 的地方） | 几乎所有 TS 应用与包 |
-| `@coda/contracts` | 前后端契约：hostApi、kernelEvent、sessionFile、projectManifest、desktop、apiInventory、modelData 等 18 个子路径；生成 `codaContracts` | desktop/web、desktop/shell、packages/bot |
+| `@coda/contracts` | 前后端契约：hostApi、kernelEvent、sessionFile、projectManifest、desktop、apiInventory、modelData 等 22 个子路径；生成 `codaContracts` | desktop/web、desktop/shell、packages/bot |
 | `@coda/server-kit` | 路由生成、响应、校验、限流、网络、i18n | `apps/lite/server` 及独立云端服务 |
-| `@coda/identity` | 通用会话、Express Cookie 鉴权、浏览器客户端、OIDC 工具与设备校验 | `apps/lite/server`、前端 |
+| `@coda/identity` | 通用会话、Express Cookie 鉴权、浏览器客户端与 OIDC 客户端工具 | `apps/lite/server`、前端 |
 | `@coda/providers` | 模型协议与媒体兼容层 `src/compat/`；视频渠道登记 `videoChannels/index.ts` 的 `registrations`（flow2api、video-botcf01、video-03 三个渠道） | 各后端、media、musicServer |
 | `@coda/media` | 媒体生成类型、校验、编排、轮询 | 前后端、节点 |
 | `@coda/music` / `@coda/music-server` / `@coda/music-audio` | 共用操作定义与音乐档案（`src/catalog.ts`）/ 服务端目录、伙伴、网易云与 B 站提取 / Rust 写的 WASM 音频核心（独立构建） | 前后端 / lite / nodeShared |
@@ -366,11 +386,11 @@ Work 回合（`POST /api/agent`）、临时会话（`/api/singleAgent/*`）、�
 
 | 应用 | 运行时与入口 | 规模 | 存储 | 部署 |
 | --- | --- | --- | --- | --- |
-| `apps/lite/server`（`@coda/lite-server`） | Bun + Express，端口 3000 | 66 个路由文件 | SQLite `state.sqlite`、R2 中继 | `web.codabot.app`，自 2026-11-20 暂时下线 |
+| `apps/lite/server`（`@coda/lite-server`） | Bun + Express，端口 3000 | 30 个路由文件 | SQLite `state.sqlite`、R2（Coda Cloud 生成产物） | `web.codabot.app`（2026-12-02 起仅 Coda Cloud 与接力入口） |
 | `apps/relay` | Cloudflare Worker `coda-relay` | 4 个源文件 | Durable Object `RelayAccount`（按账号用户分实例） | `relay.codabot.app` |
 | `apps/site`（`@coda/site`） | Worker `coda-site` | 静态资源 + 语言分流、`/api/latest`、`/download/*` | R2 `coda-updates`（只读） | `codabot.app` |
 | `apps/feedback` / `apps/telemetry` | Worker | — | D1 | `feedback.codabot.app` / `telemetry.codabot.app` |
-| `apps/workspace` | 用户自建 Cloudflare Worker 模板 | 15 个源文件（零 `@coda/*` 依赖） | D1 + 可选 R2 | 用户自部署 `*.workers.dev` / 自定义域名（`docs/workspaceMcpGuide.md`） |
+| `apps/workspace` | 用户自建 Cloudflare Worker 模板 | 16 个源文件（零 `@coda/*` 依赖） | D1 + 可选 R2 | 用户自部署 `*.workers.dev` / 自定义域名（`docs/workspaceMcpGuide.md`） |
 
 ```mermaid
 flowchart LR
@@ -399,7 +419,7 @@ flowchart LR
 
 CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR 来自本仓库 `dev`，仓库零机密）；多平台构建、签名公证、启动检查与发布统一由维护者自部署链路执行。
 
-更新链路：R2 主源 `dl.codabot.app/desktop`，各平台只读写 `stable-<平台>-<架构>-tauri-*`；工作台签名包 `workbench-<版本>.*` 与平台无关；更新布局 2 起不含 Bun，跨布局需手动重装一次。
+更新链路：R2 主源 `dl.codabot.app/desktop`，Coda Bot 各平台只读写 `stable-<平台>-<架构>-tauri-*`（独立 App 为 `stable-<product>-<平台>-<架构>-tauri-*`）；`workbench-<版本>.*`、`harness-<版本>.*`、`science-<版本>.*` 与 `cli-<CLI版本>.sig.json` 与平台无关；更新布局 2 起不含 Bun，跨布局需手动重装一次。
 
 ## 10. 构建期跨语言内嵌
 
@@ -438,5 +458,5 @@ CI（`.github/workflows/`）：仅保留 `pr.yml`（校验开向 `main` 的 PR �
 | --- | --- |
 | `apps/desktop/shell` sidecar 遗留 | 已删除 `src/{clipboard,protocol,saveFile,updater}.ts` 与 `src/update/linuxInstaller.ts`，移除 `package.json` 的 `@coda/server`/`express` 等依赖、`Cargo.toml` 冗余依赖及 `desktopConfig.ts` 的 Bun 构建配置 |
 | `crates/codaCore` 与 `crates/codaHost` sidecar 控制面 | 已删除 `codaCore` 的 `bin/gateway.rs`、`storageProxy.rs`、`offlineProviders/proxy.rs`、`lanTls/proxy.rs`、`supervisor/policy.rs` 及 `Gateway::bind`/`bindWithAuth`/`x-coda-internal-auth`/`GenerationResources`/`SidecarLeases`；已删除 `codaHost` 的 `control.rs`、`socket.rs` |
-| `apps/desktop/server/scripts/exportApiInventory.ts` 与 `packages/contracts/frontendApi.json` | 已移除对已不存在的 `apps/desktop/shell/src/{connection,updater}.ts` 的引用 |
+| `packages/contracts/frontendApi.json` | 已移除对已不存在的 `apps/desktop/shell/src/{connection,updater}.ts` 的引用 |
 | `packages/bot/src/index.ts` 与 `crates/codaRuntime/src/tools.rs` | `builtinToolPlugins.mediaGeneration` 已补齐 `getMediaStatus`，`codaRuntime/src/tools.rs` 移除显式特判兜底 |

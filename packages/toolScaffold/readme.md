@@ -95,10 +95,10 @@ import type { ToolPluginV2 } from "@coda/tools-scaffold/runtime";
 
 const plugin: ToolPluginV2 = {
   validateConfig: config => ({
-    apiKey: typeof config.apiKey === "string" ? config.apiKey : "",
+    prefix: typeof config.prefix === "string" ? config.prefix.trim() : "",
   }),
   createTools({ config }) {
-    const apiKey = typeof config.apiKey === "string" ? config.apiKey : "";
+    const prefix = typeof config.prefix === "string" ? config.prefix : "";
     return [{
       name: "exampleTool",
       description: "处理一段文本并返回结果。",
@@ -113,8 +113,8 @@ const plugin: ToolPluginV2 = {
         const text = String(args.text ?? "");
         const result = await call("kv.get", { key: "example" }, signal);
         return {
-          content: [{ type: "text", text: `已处理：${text}` }],
-          details: { length: text.length, configured: apiKey !== "", hasState: result !== null },
+          content: [{ type: "text", text: `已处理：${prefix}${text}` }],
+          details: { length: text.length, hasPrefix: prefix !== "", hasState: result.state === "found" },
         };
       },
     }];
@@ -127,13 +127,13 @@ export default plugin;
 `ToolPluginV2` 还可实现 `manage(action, input, signal)`（配置面板的管理动作）与 `dispose()`（卸载或重载时释放资源）。
 
 ```ts
-// buildV2.ts
+// buildV2.ts（自定义第三方 v2 工具插件位于独立插件目录，不放在已退役的 packages/tools/ 下）
 import { createToolConfig } from "@coda/tools-scaffold";
 
 await createToolConfig({
   name: "exampleTool",
   entry: "src/v2.ts",
-  outDir: "../../../build/toolsV2",
+  outDir: "dist",
   capabilities: { kv: true },
   displayName: "示例工具",
   description: "在沙箱内执行示例操作并返回结构化结果。",
@@ -144,18 +144,18 @@ await createToolConfig({
   configComponent: "src/configPanel.vue",
   configRules: [{
     type: "input",
-    field: "apiKey",
-    title: "API Key",
+    field: "prefix",
+    title: "输出前缀",
     value: "",
-    sensitive: true,
-    props: { type: "password", showPassword: true },
   }],
 }, import.meta.url);
 ```
 
+外部账号凭据或 API Key 不得经 `validateConfig` 落盘至普通 `toolConfigs`（`settings.json`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle`；`configRules` 中的 `sensitive: true` 或密码框标记仅在输出对象同时携带 `config` 与 `configRules` 的对外 MCP、管理操作输出、审批预览与受限只读视图等 `redactSecrets` 脱敏路径生效（按自定义字段规则遮盖；单独返回字段或将其拼入普通文本时标记不会随值传递；本机桌面工作区页与已认证的同账号跨端接力工作区页调用 `GET /api/tools/get` 编辑设置时仍会返回合并配置，仅本地配对受限设备等非主人调用方 `config` 固定返回 `{}`），不可替代 `secretStore.bind` 保存真实凭据。
+
 新增工具后还需完成宿主登记，清单见 [`docs/developerWhitepaper.md` 第 6 章](../../docs/developerWhitepaper.md#6-宿主登记清单与交付验证流程)。
 
-在“设置 → 插件”中安装本地 `.tool.js`（或通过 `pluginBuilder` 构建安装）、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。自定义第三方工具插件安装于 `<data>/toolsV2/<name>.tool.js`（内置工具已原生编译进 `crates/codaRuntime/src/builtinTools/`，启动时 `reconcileStartup` 自动清理历史随包内置 `.tool.js` 残留并保留 `.disabled`/`.removed` 状态）。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
+在“设置 → 插件与 MCP”中导入本地零能力 `.tool.js`（声明非空 `capabilities` 如 `capabilities: { kv: true }` 的自定义工具插件直接经设置 HTTP 导入或 `coda://install` 会返回 HTTP `403`，须通过对话内 `pluginBuilder` 弹出主人能力授权卡确认后安装）、启停、卸载或编辑配置；配置写入 `data/settings.json` 的 `toolConfigs`，下一次发送消息时生效。自定义第三方工具插件安装于 `<data>/toolsV2/<name>.tool.js`（内置工具已原生编译进 `crates/codaRuntime/src/builtinTools/`，启动时 `reconcileStartup` 自动清理历史随包内置 `.tool.js` 残留并保留 `.disabled`/`.removed` 状态）。非强制覆盖安装已存在的同名工具时，必须提供高于已安装版本的严格 SemVer，否则返回 HTTP `409`。
 
 文件首行 `/*! codaTool:<JSON> */` 包含由 `pluginHeader("tool", metadata)` 生成的清单（`schemaVersion: 2`、`type: "tool"`、`apiVersion: 2`、`backend: "esm"`、`capabilities`、公共清单字段与工具专属字段），随单个 `.tool.js` 文件安装和分享。宿主只解析首行注释而不执行插件脚本；缺失或损坏的文件头、或者高于宿主支持版本的 `schemaVersion`/`apiVersion` 均抛出 `PluginManifestError`（HTTP `400`），在已安装列表中通过 `loadError` 显示原因。详情见 [`docs/developerWhitepaper.md`](../../docs/developerWhitepaper.md)。
 
@@ -163,7 +163,7 @@ await createToolConfig({
 
 配置 `components` 时，构建器使用 Vite 编译 Vue 组件，第二行 `/*! codaToolClient:<JSON> */` 保存独立 UMD 代码及 CSS，元数据只保存组件对应的工具名称。`config` 是保留名称，不可用作聊天组件键。可用 `configComponent: "src/config.vue"` 声明配置界面，元数据的同名布尔值默认为 false，配置界面不进入 `components` 列表。组件必须显式导入所用 UI 组件与样式，不依赖 web 自动导入；Vue、Element Plus、Axios 和 form-create 复用 `codaToolHost` 的宿主实例。其余客户端依赖随组件打包，不生成安装包外的资源文件。
 
-`/api/tools/renderers` 仅列出已启用的组件映射及内容版本地址，`/api/tools/client` 只下发对应浏览器代码与样式，不执行或暴露服务端入口、配置和密钥。web 使用 `@coda/tools-scaffold/client` 的 `loadToolComponent(tool.name)`，统一向组件传入 `{ tool: ToolCall, directory?: string }`；无组件时展示普通工具消息，加载失败时提示用户停止后重试。历史消息可能只有 `args/result`，组件不能假定一定存在实时交互信息。`askUser` 的回答、跳过和历史展示均由包内 `src/questionCard.vue` 维护，web 不导入该组件。
+`/api/tools/renderers` 仅列出已启用的组件映射及内容版本地址，`/api/tools/client` 只下发对应浏览器 UMD 代码与样式，不执行或暴露服务端入口、配置和密钥。需要注意的是，前端 UMD 代码由客户端经 `<script src="/api/tools/client?...">` 直接加载进宿主页面 DOM 并以**宿主同源页面权限**执行（不在 QuickJS 沙箱内）；安装含前端卡片或配置界面的第三方插件前应先审阅其前端源码与构建产物。web 使用 `@coda/tools-scaffold/client` 的 `loadToolComponent(tool.name)`，统一向组件传入 `{ tool: ToolCall, directory?: string }`；无组件时展示普通工具消息，加载失败时提示用户停止后重试。历史消息可能只有 `args/result`，组件不能假定一定存在实时交互信息。`askUser` 的回答、跳过和历史展示均由包内 `src/questionCard.vue` 维护，web 不导入该组件。
 `CanvasToolCall`、`QuestionAnswer`、`QuestionField`、`QuestionRequest`、`ToolCall` 定义在 `@coda/contracts/agent/toolCalls`，并由 `@coda/tools-scaffold/runtime` 重新导出。
 
 配置组件接收 `modelValue`、`disabled`、`callAction(action, input?)`，通过 `update:modelValue` 更新草稿，宿主保存按钮提交草稿；组件可选暴露 `prepareClose()` 供宿主在保存或关闭弹窗前等待在途管理请求收尾并清理临时状态。`callAction` 调用本机 `/api/tools/action` 并按插件串行执行，插件可实现 `manage(action, input, signal)` 短时返回。`dispose()` 可用于释放后台资源，保存、禁用、卸载和替换时调用；插件目录 `data/toolData/<name>` 保留。浏览器可通过 `loadToolConfigComponent(pluginName)` 按版本加载配置组件。

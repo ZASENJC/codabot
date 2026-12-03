@@ -9,7 +9,7 @@
 
 ### 桌面宿主接线
 
-`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。Tauri 桌面统一由 codacli 处理回合，N5-B 起回合装配在 `crates/codaRuntime` 原生完成，不再经过本接口；本接口只剩 Android 的 Bun 宿主使用。`beforeModel` 在每次模型请求前执行，`review` 与 `execute` 回调按会话、回合、调用 ID 逐项关联。持久会话使用 Coda v2。开发者选项显示内核状态，可批量转换旧会话；不能无损转换的历史仅供读取。无 Rust 宿主的设备提示连接电脑使用。
+`HostAgentSession`、`HostHistory`、`HostToolDefinition` 和 `HostModelBinding` 描述桌面进程内现有产品需要的能力。主对话、团队与临时对话把模型传输、上下文、按权限过滤的工具传给同一个适配器。Coda 在工具实际调用时执行宿主审查。Coda 与 Work 的状态更新仍按原 HTTP 协议发给页面。Tauri 桌面统一由 codacli 处理回合，N5-B/N5-C 起桌面与 Android 均在 `crates/codaRuntime` 原生装配回合，不再经过本接口；本接口仅保留类型声明。`beforeModel` 在每次模型请求前执行，`review` 与 `execute` 回调按会话、回合、调用 ID 逐项关联。持久会话使用 Coda v2。开发者选项显示内核状态，可批量转换旧会话；不能无损转换的历史仅供读取。无 Rust 宿主的设备提示连接电脑使用。
 
 ### C3 v2 的寫入邊界
 

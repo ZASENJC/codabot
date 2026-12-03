@@ -256,7 +256,7 @@ const {
   components: { actionButton, userMenu, workspacePicker, dropdownItem, dropdownMenu, bg },
 } = useHost();
 
-// 首页双轨显示开关（设置 → 通用 → Coda for Work）：两项都开时显示顶部切换胶囊，仅开一项时直入对应视图。
+// 首页双轨显示开关（设置 → 模块 → Coda for Work 设置）：两项都开时显示顶部切换胶囊，仅开一项时直入对应视图。
 const rawCanvasVisible = computed(() => generalSettings.value.workCanvasVisible !== false);
 const rawCollabVisible = computed(() => generalSettings.value.workCollabVisible !== false);
 const showCanvas = computed(() => rawCanvasVisible.value || !rawCollabVisible.value);

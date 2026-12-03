@@ -184,7 +184,7 @@ await ai.generate({
 - 组件卸载会中止浏览器请求；Bun 1.3.14 在部分静默 SSE 场景下不能及时感知断连，上游生成可能继续到结束。需要提前中止时传入 `signal: controller.signal`。HTTP 错误、流内错误和缺少完成事件的断流都会抛错，调用方负责显示错误；客户端不自动重试。
 - 文本节点保留上次输出，直到收到新文本；流中断时保留已生成部分。
 
-需要工具调用时向同一个入口传入 `tools: localTools`，类型为 `NodeAiTool[]`，从运行时入口导出。每个工具包含 `{ name, description, parameters, execute }`；`parameters` 是 JSON Schema，`execute(args, signal)` 在节点侧执行并校验参数。脚手架经 `NodeAiHost.run` 调用 `WorkbenchHost.ai.run`。浏览器宿主 `workbenchAi.ts` 维护本次上下文，接收 SSE 并按声明的 JSON Schema 校验工具参数。显式 `type` 字段支持常见的标量转换、单项数组和可选空值。组合与引用按完整 schema 校验，节点应传符合声明的 JSON 值；校验失败时向模型返回工具错误，以便下一轮修正。单轮模型传输与附件处理属于桌面 Server 或线上 Lite，在线模型经网关 `/v1` 调用。私有工具不注册到 `nodeTools`，后者仅用于外部总 Agent 操作节点。
+需要工具调用时向同一个入口传入 `tools: localTools`，类型为 `NodeAiTool[]`，从运行时入口导出。每个工具包含 `{ name, description, parameters, execute }`；`parameters` 是 JSON Schema，`execute(args, signal)` 在节点侧执行并校验参数。脚手架经 `NodeAiHost.run` 调用 `WorkbenchHost.ai.run`。浏览器宿主 `workbenchAi.ts` 维护本次上下文，接收 SSE 并按声明的 JSON Schema 校验工具参数。显式 `type` 字段支持常见的标量转换、单项数组和可选空值。组合与引用按完整 schema 校验，节点应传符合声明的 JSON 值；校验失败时向模型返回工具错误，以便下一轮修正。单轮模型传输与附件处理由桌面 Rust 宿主执行，在线模型经网关 `/v1` 调用。私有工具不注册到 `nodeTools`，后者仅用于外部总 Agent 操作节点。
 
 带工具的调用最多请求模型 40 次，超过 10 分钟会发出取消信号；异步工具应响应传入的 `signal`，脚手架无法强制中断忽略信号的任意代码。需要原子提交的工具应只修改私有草稿；调用成功后由节点校验并保存，错误或取消时丢弃草稿。脚手架不能自动回滚工具已经产生的外部副作用。
 
@@ -442,7 +442,7 @@ server 从 `data/nodes` 提供节点列表 `/api/nodes/get`，并通过 `/api/no
 节点菜单默认将音频、图片和视频生成节点连续排列；在设置中自定义过的顺序和分组继续保留，恢复默认后使用默认顺序。连接线拖出的菜单沿用同一顺序，并只显示兼容的节点。
 
 已安装列表支持启用、禁用和卸载。禁用状态存为 `data/nodes/<节点名>.disabled` 标记，开发同步不会重置；禁用包仍显示在已安装列表，后端停止提供它的脚本。卸载只删除 `data/nodes` 中对应的 UMD 和状态标记，保留源码及 `build/nodes` 产物；重新安装或开发同步会再次添加该节点。操作后工作台添加菜单立即同步，当前工作台已有实例和连线保留，刷新页面后仅加载已启用包。
-桌面启动时通过 `initializeBundled` 与 `data/nodes/bundled.json` 哈希同步内置节点；用户卸载节点时会写入 `<节点名>.removed` 标记，普通重启或应用升级不会自动恢复已卸载的节点。线上 Web 后端（`apps/lite/server`）只列出并只允许读取 `environments` 包含 `"web"` 的内置节点。
+桌面启动时通过 `initializeBundled` 与 `data/nodes/bundled.json` 哈希同步内置节点；用户卸载节点时会写入 `<节点名>.removed` 标记，普通重启或应用升级不会自动恢复已卸载的节点。`environments` 含 `"web"` 仅为清单兼容保留，线上 Web 已移除工作台，节点当前只在桌面加载。
 
 ## 新增节点
 

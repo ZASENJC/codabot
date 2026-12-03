@@ -1,4 +1,5 @@
 // 问题反馈收集 Worker，专用域名 feedback.codabot.app。部署：在本目录执行 `bun run deploy`（先应用 D1 迁移再发布）。
+// 部署前先创建 D1 数据库并替换 database_id，再把 GITHUB_REPOSITORY 改为接收反馈的私有仓库（维护者实际值不入公开仓库）。
 {
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
   "name": "coda-feedback",
@@ -8,14 +9,14 @@
   "preview_urls": false,
   "routes": [{ "pattern": "feedback.codabot.app", "custom_domain": true }],
   "d1_databases": [
-    { "binding": "DB", "database_name": "coda-feedback", "database_id": "0e598deb-adfe-4fe6-a28d-edbcf7e21226", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "coda-feedback", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
   // 正常用户几分钟才提交一次；同一出口 IP 每分钟 5 次封顶，另有 src/limits.ts 的全局每日上限。
   "ratelimits": [
     { "name": "IP_LIMIT", "namespace_id": "4201", "simple": { "limit": 5, "period": 60 } }
   ],
-  "vars": { "GITHUB_REPOSITORY": "ZASENJC/codabot-feedback" },
+  "vars": { "GITHUB_REPOSITORY": "owner/feedbackRepo" },
   // 每 30 分钟补同步 GitHub，北京时间每天第一次运行时顺带清理超过保留期的反馈。
-  // 账号是 Workers 免费版，整个账号只有 5 个定时触发器名额，这里只占 1 个；新增前先确认名额。
+  // 定时触发器名额按部署账号套餐计（Workers 免费套餐每账号 5 个），这里只占 1 个；新增前先确认名额。
   "triggers": { "crons": ["*/30 * * * *"] }
 }

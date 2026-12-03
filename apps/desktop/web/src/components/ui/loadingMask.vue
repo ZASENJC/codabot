@@ -29,6 +29,8 @@ defineProps<{
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   color: var(--uiTextSecondary);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .loadingMaskSpinner {

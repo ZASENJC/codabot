@@ -95,12 +95,12 @@ export function createNewApiMediaProvider({ origin, model, authorize, reportTask
   signal?: AbortSignal;
   outputSizeLimit?: number;
   fetchRequest?: typeof fetch;
-  compat?: { siteId?: "siteA" | "siteB"; baseUrl?: string; apiKey?: string; endpointStyle?: "auto" | "unified" | "official"; vendor?: MediaVendorFamily };
+  compat?: { baseUrl?: string; apiKey?: string; endpointStyle?: "auto" | "unified" | "official"; vendor?: MediaVendorFamily };
 }): NewApiMediaProvider {
   if ((compat?.baseUrl === undefined) !== (compat?.apiKey === undefined)) throw new Error("自定义媒体服务需要地址和 API Key");
   const auth: CompatAuthContext = compat?.baseUrl !== undefined && compat.apiKey !== undefined
     ? { mode: "custom", baseUrl: compat.baseUrl, apiKey: compat.apiKey, endpointStyle: compat.endpointStyle, vendor: compat.vendor }
-    : { mode: "site", origin, siteId: compat?.siteId, authorize };
+    : { mode: "site", origin, authorize };
   const site = resolveCompatBaseUrl(auth);
   const compatModel = { ...model, vendor: compat?.vendor ?? model.vendor, endpointStyle: compat?.endpointStyle ?? model.endpointStyle };
   const endpointStyle = compat?.endpointStyle ?? model.endpointStyle;

@@ -884,7 +884,7 @@ function reloadCurrentWorkspace() {
     max(var(--uiSpace12), var(--windowInsetTop, 0px))
     calc(var(--uiSpace12) + var(--agentWidth, 0px))
     var(--uiSpace12)
-    var(--modeSwitchRailOffset, 0px);
+    max(var(--uiSpace12), var(--modeSwitchRailOffset, 0px));
   overflow: hidden;
   background: var(--uiBgApp);
   color: var(--uiTextPrimary);

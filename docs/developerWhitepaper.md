@@ -156,7 +156,7 @@ bun run typecheck
 | `node` | `@coda/nodes-scaffold` · `packages/nodes/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/` | `build/nodes/<name>.umd.js` | `data/nodes/<name>.umd.js` | Work 画布页面（WebView / 浏览器） |
 | `ext` | `@coda/ext-scaffold` · `packages/ext/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `id`: `/^ext-[a-z][a-zA-Z0-9]*$/` | `build/ext/<id>.umd.js` | `data/ext/<id>.umd.js` | Work 文档页（Dockview） |
 | `team` | `@coda/teams-scaffold` · `packages/teams/*` | `schemaVersion: 1`<br>`apiVersion: 1` | `name`: `/^[a-z][a-zA-Z0-9]*$/`（禁保留字） | `build/agents/<name>/` 与 `.agent.zip` | `data/agents/<name>/` | 桌面 `codaRuntime::delegation` |
-| `skill` | `packages/skills/*` | `SKILL.md` frontmatter | 小驼峰目录与 `name` | `build/skills/<name>/` | `data/skills/<name>/` 或工作区 `skill/` | 流程说明注入，不承载工具代码 |
+| `skill` | `packages/skills/*` | `SKILL.md` frontmatter | 小驼峰目录与 `name` | 安装包资源 `app/skills/<name>/`（由 `stage.ts` 复制，开发态直读源码） | `data/skills/<name>/` 或工作区 `skill/` | 流程说明注入，不承载工具代码 |
 
 - 文件名或目录名必须与清单中的 `name`（扩展为 `id`）逐字一致，不一致时拒绝构建或返回 HTTP `400`；自定义 v2 工具插件不得使用与任何内置原生工具相同的 `name` 或导出的工具名。
 - 单文件插件（`.tool.js`、`.umd.js`）最大 `20 MiB`；团队包（`.agent.zip`）与技能包单文件、压缩包及解压总大小均不超过 `20 MiB`，条目数不超过 `2000`。
@@ -194,7 +194,7 @@ bun run typecheck
 ### 4.3 单行文件头与前端视图加载规范
 
 - **内置工具前端视图（按需懒加载）**：内置工具专属的对话消息卡片与设置配置面板统一置于 `apps/desktop/web/src/components/builtinTools/`，经 `builtinTools/registry.ts` 使用动态 `import()` 按需拆包懒加载（首屏零额外体积，无需 UMD 注释头或 `/api/tools/client` 请求）。
-- **单文件插件头与自定义插件客户端包**：构建器在单文件插件（自定义 `.tool.js`、`.umd.js`）第 1 行写入 `/*! codaTool:<JSON> */`（或 `codaNode`、`codaExt`），JSON 字符串中的 `/` 统一转义为 `\u002f` 防止提前闭合注释；宿主静态列表扫描只读取首行，不执行插件代码。声明了 `components` 或 `configComponent` 的自定义第三方 v2 工具插件，第 2 行紧跟 `/*! codaToolClient:{"code":"...","css":"..."} */`（前端未命中内置懒加载表时，回退经 `/api/tools/renderers` 与 `/api/tools/client` 加载，绝不暴露后端代码、配置或凭据）。
+- **单文件插件头与自定义插件客户端包**：构建器在单文件插件（自定义 `.tool.js`、`.umd.js`）第 1 行写入 `/*! codaTool:<JSON> */`（或 `codaNode`、`codaExt`），JSON 字符串中的 `/` 统一转义为 `\u002f` 防止提前闭合注释；宿主静态列表扫描只读取首行，不执行插件代码。声明了 `components` 或 `configComponent` 的自定义第三方 v2 工具插件，第 2 行紧跟 `/*! codaToolClient:{"code":"...","css":"..."} */`（前端未命中内置懒加载表时，经 `/api/tools/renderers` 与 `/api/tools/client` 通过 `<script>` 直接注入宿主页面 DOM 并以宿主同源页面权限执行，不经过 QuickJS 沙箱；接口绝不暴露后端代码、配置或凭据）。
 - **注意**：`.tool.js`、`build/{nodes,ext}/*.umd.js` 首行与次行内联了完整 `readme.md`、组件与样式，单行可达数十万字符；排查时严禁直接 `cat` 整文件，应只截取首行或解析指定字段。
 
 ### 4.4 错误码、版本保护、内置管理与脱敏规则
@@ -207,9 +207,9 @@ bun run typecheck
    - 内置原生工具常驻 `codaRuntime` 编译产物（R3 已停止打包与随包同步内置 `toolsV2/*.tool.js`，启动时由 `reconcileStartup` 自动清理 `<data>/toolsV2/` 中未改动的历史内置同名文件），`<data>/toolsV2/` 专供用户安装的自定义第三方 v2 工具插件；节点与扩展同步至 `<data>/{nodes,ext}/`；技能与团队在首次启动未见 `initialized` 标记时初始化，后续保留用户增删改。
    - 首次安装默认禁用策略（如 `fishPet.disabled` `disabledOnFirstInstall`）与用户主动卸载标记（`<data>/tools/<name>.removed`）对内置原生工具同样生效，重启与升级均不自动恢复已卸载项；用户在设置页点击恢复/重装内置工具时删除 `.removed`。
    - 列表接口的 `builtin` 字段只按宿主编译内置工具表（及内置节点/扩展发行集合）判定，严禁按 `author === "Coda Bot"` 判定。
-3. **非本机限权与敏感字段脱敏（`redactSecrets`）**：
-   - 工具与插件的安装、启停、卸载与配置保存只接受本机请求（配对设备与接力返回 `403`；非本机读取列表时 `canManage`/`canConfigure` 为 `false` 且 `config` 返回 `{}`）。
-   - 凡涉及密钥、Token、Cookie、密码的表单字段，必须在 `configRules` 中标记 `sensitive: true` 或 `props: { type: "password", showPassword: true }`。宿主在管理输出与对外 MCP 返回中对敏感字段及键名匹配 `/(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$/i` 的非空值统一替换为 `"[REDACTED]"`；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止覆盖真实密钥。
+3. **非主人限权与敏感字段脱敏（`redactSecrets`）**：
+   - 工具与插件的安装、启停、卸载与配置保存仅接受满足 `caller.localOwner` 的主人工作区请求（即本机桌面工作区页面与已认证的同账号跨端接力工作区页面；其中邮箱管理动作额外限定仅本机桌面端可调用）；本地扫码/配对直连的受限设备等非主人调用方写操作返回 `403`，读取列表时 `canManage`/`canConfigure` 为 `false` 且 `config` 固定返回 `{}`。
+   - 外部真实凭据须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle`；若配置表单仍有涉及密钥、Token、Cookie、密码的字段，必须在 `configRules` 中标记 `sensitive: true` 或 `props: { type: "password", showPassword: true }`。宿主在管理操作输出、对外 MCP 返回、审批预览及受限只读视图中对敏感字段及键名匹配 `/(?:api.?key|access.?token|refresh.?token|password|secret|authorization|cookie)$|^token$/i` 的非空值统一替换为 `"[REDACTED]"`（本机桌面工作区页与已认证的同账号跨端接力工作区页调用 `GET /api/tools/get` 回填设置表单时会返回合并配置，仅本地配对受限设备等非主人调用方 `config` 固定返回 `{}`）；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止覆盖真实密钥。
 
 ---
 

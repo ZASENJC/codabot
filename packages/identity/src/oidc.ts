@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, verify, type KeyObject } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
@@ -19,10 +19,6 @@ export type OidcPublicJwk = {
   kid: string;
   use: "sig";
   alg: "ES256";
-};
-
-export type OidcPrivateJwk = OidcPublicJwk & {
-  d: string;
 };
 
 export type OidcTokenAudience = "codaGateway" | "codaWorkbench" | "oidcUserinfo";
@@ -123,7 +119,6 @@ export function readJwtKid(token: string): string | null {
 const keyObjectCacheLimit = 16;
 const keyObjectCacheTtlMs = 30_000;
 const publicKeyObjects = new Map<string, { key: KeyObject; expiresAt: number }>();
-const privateKeyObjects = new Map<string, { key: KeyObject; expiresAt: number }>();
 
 function cachedKeyObject(cache: Map<string, { key: KeyObject; expiresAt: number }>, id: string, create: () => KeyObject): KeyObject {
   const now = Date.now();
@@ -146,52 +141,10 @@ export function createOidcRandom(): string {
   return randomBytes(32).toString("base64url");
 }
 
-export function oidcTokenHash(token: string): string {
-  if (!/^[A-Za-z0-9_-]{43,128}$/.test(token)) throw unauthorized("令牌格式无效");
-  return createHash("sha256").update(token).digest("hex");
-}
-
 export function createPkcePair(): { verifier: string; challenge: string; method: "S256" } {
   const verifier = createOidcRandom();
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   return { verifier, challenge, method: "S256" };
-}
-
-export function verifyPkceS256(verifier: string, challenge: string): boolean {
-  if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return false;
-  const computed = Buffer.from(createHash("sha256").update(verifier).digest("base64url"), "utf8");
-  const expected = Buffer.from(challenge, "utf8");
-  if (computed.length !== expected.length) return false;
-  return timingSafeEqual(computed, expected);
-}
-
-export function generateEs256SigningKey(): { kid: string; publicJwk: OidcPublicJwk; privateJwk: OidcPrivateJwk } {
-  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const pub = publicKey.export({ format: "jwk" }) as { x: string; y: string };
-  const priv = privateKey.export({ format: "jwk" }) as { x: string; y: string; d: string };
-  const kid = createHash("sha256").update(`${pub.x}.${pub.y}`).digest("base64url").slice(0, 22);
-  const publicJwk: OidcPublicJwk = { kty: "EC", crv: "P-256", x: pub.x, y: pub.y, kid, use: "sig", alg: "ES256" };
-  const privateJwk: OidcPrivateJwk = { ...publicJwk, d: priv.d };
-  return { kid, publicJwk, privateJwk };
-}
-
-export function signEs256Jwt({
-  kid,
-  privateJwk,
-  typ,
-  payload,
-}: {
-  kid: string;
-  privateJwk: OidcPrivateJwk;
-  typ: "at+jwt" | "JWT";
-  payload: Record<string, unknown>;
-}): string {
-  const headerPart = Buffer.from(JSON.stringify({ alg: "ES256", typ, kid }), "utf8").toString("base64url");
-  const payloadPart = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signingInput = `${headerPart}.${payloadPart}`;
-  const key = cachedKeyObject(privateKeyObjects, `${privateJwk.kid}.${privateJwk.x}.${privateJwk.y}`, () => createPrivateKey({ key: privateJwk, format: "jwk" }));
-  const signature = sign("SHA256", Buffer.from(signingInput, "utf8"), { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
-  return `${signingInput}.${signature}`;
 }
 
 export function verifyEs256Jwt(input: {

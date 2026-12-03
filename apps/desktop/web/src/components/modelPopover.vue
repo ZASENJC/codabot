@@ -1036,7 +1036,7 @@ onBeforeUnmount(() => {
       }
     }
 
-    &:focus-visible { outline: none; background: var(--uiBgElevated); box-shadow: var(--uiSurfaceRim), var(--uiShadowNode); }
+    &:focus-visible { outline: none; background: var(--uiInputFocusBg); box-shadow: var(--uiInputFocusShadow); }
     &:active:not(:disabled) { background: var(--uiFillStrong); }
     &:disabled { opacity: 0.4; cursor: not-allowed; }
   }

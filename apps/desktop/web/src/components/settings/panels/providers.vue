@@ -1,21 +1,5 @@
 <template>
   <div class="providersPanel" :aria-busy="loading">
-    <div v-if="!isMobile" class="settingRow">
-      <div class="settingRowText">
-        <div class="rowTitleGroup">
-          <span class="settingRowTitle">用 Magpie 统一管理供应商</span>
-          <span class="settingTag">推荐</span>
-        </div>
-        <span class="settingRowDesc">在 Magpie 里集中配置各家供应商与订阅，用 Coda Bot 插件连接后，模型自动同步到 Coda</span>
-      </div>
-      <div class="settingRowControl">
-        <actionButton variant="secondary" size="medium" compactTouch @click="openMagpieSite">
-          <icon-external-link :size="16" aria-hidden="true" />
-          <span>下载 Magpie</span>
-        </actionButton>
-      </div>
-    </div>
-
     <div class="settingRow">
       <div class="settingRowText">
         <span class="settingRowTitle">自定义供应商</span>
@@ -150,7 +134,7 @@
               :modelValue="formProtocol"
               ariaLabel="接口协议"
               aria-describedby="providerProtocolHint"
-              @update:modelValue="value => (formProtocol = value as ProviderProtocol)"
+              @update:modelValue="value => changeProtocol(value as ProviderProtocol)"
             >
               <selectOption v-for="option in protocolOptions" :key="option.value" :value="option.value" :label="option.label" />
             </selectBox>
@@ -195,18 +179,31 @@
         <div class="sectionHeader">
           <h3 class="sectionTitle">模型</h3>
           <span class="settingTag">{{ modelCountText }}</span>
-          <actionButton
-            variant="ghost"
-            size="small"
-            compactTouch
-            class="sectionAction"
-            :loading="fetchingRemote"
-            :disabled="fetchingRemote || !formBaseUrl.trim()"
-            @click="handleFetchRemoteModels"
-          >
-            <icon-refresh v-if="!fetchingRemote" :size="15" aria-hidden="true" />
-            <span>{{ fetchingRemote ? "正在获取…" : "从接口获取" }}</span>
-          </actionButton>
+          <div class="sectionActions">
+            <actionButton
+              v-if="formModels.length > 0"
+              variant="ghost"
+              size="small"
+              compactTouch
+              :loading="testingAllModels"
+              :disabled="testingAllModels || fetchingRemote || !formBaseUrl.trim()"
+              @click="handleTestAllModels"
+            >
+              <icon-player-play v-if="!testingAllModels" :size="14" aria-hidden="true" />
+              <span>{{ testingAllModels ? `测试中 ${testAllDone}/${testAllTotal}` : "测试所有模型" }}</span>
+            </actionButton>
+            <actionButton
+              variant="ghost"
+              size="small"
+              compactTouch
+              :loading="fetchingRemote"
+              :disabled="fetchingRemote || !formBaseUrl.trim()"
+              @click="handleFetchRemoteModels"
+            >
+              <icon-refresh v-if="!fetchingRemote" :size="15" aria-hidden="true" />
+              <span>{{ fetchingRemote ? "正在获取…" : "获取模型" }}</span>
+            </actionButton>
+          </div>
         </div>
 
         <div class="manualAddRow">
@@ -249,8 +246,8 @@
             v-model="modelFilterKeyword"
             type="search"
             class="searchInput"
-            placeholder="筛选模型"
-            aria-label="筛选模型"
+            placeholder="筛选已添加模型"
+            aria-label="筛选已添加模型"
             autocomplete="off"
             clearable
           >
@@ -258,49 +255,87 @@
               <icon-search :size="16" aria-hidden="true" />
             </template>
           </textInput>
-          <actionButton variant="ghost" size="small" compactTouch :disabled="!visibleModelRows.length" @click="toggleAllVisible">
-            {{ allVisibleSelected ? "取消全选" : "全选" }}
-          </actionButton>
-          <actionButton v-if="hasUnselectedRows" variant="ghost" size="small" compactTouch @click="remoteModels = []">
-            只留已选
-          </actionButton>
         </div>
 
-        <div v-if="visibleModelRows.length" class="modelList" role="list" aria-label="模型列表">
+        <div v-if="visibleFormModels.length" class="modelList" role="list" aria-label="已添加模型列表">
           <div
-            v-for="row in visibleModelRows"
-            :key="row.id"
-            class="modelRow"
-            :class="{ modelRowSelected: row.selected }"
+            v-for="item in visibleFormModels"
+            :key="item.id"
+            class="modelItem"
             role="listitem"
           >
-            <button
-              type="button"
-              class="modelToggle"
-              :aria-pressed="row.selected"
-              :title="row.selected ? '点击移除' : '点击添加'"
-              @click="toggleModelRow(row)"
+            <div class="modelRow">
+              <div class="modelInfo">
+                <span class="modelName">{{ item.label || item.id }}</span>
+                <span v-if="item.label && item.label !== item.id" class="modelId">{{ item.id }}</span>
+              </div>
+              <span
+                v-if="modelTestStates[item.id]?.status === 'ok'"
+                class="modelTestBadge modelTestOk"
+                :title="modelTestStates[item.id]?.detail"
+              >
+                <icon-circle-check-filled :size="14" aria-hidden="true" />
+                <span>{{ formatLatency(modelTestStates[item.id]?.latencyMs) }}</span>
+              </span>
+              <span
+                v-else-if="modelTestStates[item.id]?.status === 'fail'"
+                class="modelTestBadge modelTestFail"
+                :title="modelTestStates[item.id]?.detail"
+              >
+                <icon-alert-circle-filled :size="14" aria-hidden="true" />
+                <span>失败</span>
+              </span>
+              <actionButton
+                variant="ghost"
+                size="compact"
+                compactTouch
+                class="modelTestBtn"
+                :loading="modelTestStates[item.id]?.status === 'testing'"
+                :disabled="!formBaseUrl.trim() || modelTestStates[item.id]?.status === 'testing'"
+                :aria-label="`测试模型 ${item.id}`"
+                @click="handleTestModel(item)"
+              >
+                <span>{{ modelTestStates[item.id]?.status === "testing" ? "测试中" : "测试" }}</span>
+              </actionButton>
+              <selectBox
+                v-if="!textOnlyProtocol"
+                :modelValue="item.type"
+                size="small"
+                class="rowModelTypeSelect"
+                :ariaLabel="`模型 ${item.id} 的类型`"
+                @update:modelValue="value => handleModelTypeChange(item.id, String(value))"
+              >
+                <selectOption v-for="option in modelTypeOptions" :key="option.value" :value="option.value" :label="option.label" />
+              </selectBox>
+              <span v-else class="settingTag rowModelTypeTag">{{ formatModelType(item.type) }}</span>
+              <actionButton
+                variant="ghost"
+                size="compact"
+                iconOnly
+                compactTouch
+                class="modelRemoveBtn"
+                :aria-label="`移除模型 ${item.id}`"
+                @click="removeModels([item.id])"
+              >
+                <icon-x :size="14" aria-hidden="true" />
+              </actionButton>
+            </div>
+            <p
+              v-if="modelTestStates[item.id]?.status === 'fail' && modelTestStates[item.id]?.detail"
+              class="modelTestNote modelTestNoteFail"
             >
-              <icon-circle-check-filled v-if="row.selected" class="modelCheck" :size="16" aria-hidden="true" />
-              <icon-circle v-else class="modelCheck" :size="16" aria-hidden="true" />
-              <span class="modelName">{{ row.label }}</span>
-              <span v-if="row.label !== row.id" class="modelId">{{ row.id }}</span>
-            </button>
-            <selectBox
-              v-if="row.selected && !textOnlyProtocol"
-              :modelValue="row.type"
-              size="small"
-              class="rowModelTypeSelect"
-              :ariaLabel="`模型 ${row.id} 的类型`"
-              @update:modelValue="value => handleModelTypeChange(row.id, String(value))"
+              {{ modelTestStates[item.id]?.detail }}
+            </p>
+            <p
+              v-else-if="modelTestStates[item.id]?.status === 'ok' && modelTestStates[item.id]?.mode === 'metadata' && modelTestStates[item.id]?.detail"
+              class="modelTestNote"
             >
-              <selectOption v-for="option in modelTypeOptions" :key="option.value" :value="option.value" :label="option.label" />
-            </selectBox>
-            <span v-else class="settingTag">{{ formatModelType(row.type) }}</span>
+              {{ modelTestStates[item.id]?.detail }}
+            </p>
           </div>
         </div>
-        <p v-else-if="modelRows.length" class="emptyHint">没有匹配的模型</p>
-        <p v-else class="emptyHint">还没有模型：从接口获取，或手动输入模型 ID 添加</p>
+        <p v-else-if="formModels.length" class="emptyHint">没有匹配的模型</p>
+        <p v-else class="emptyHint">还没有模型：点击「获取模型」，或手动输入模型 ID 添加</p>
 
         <div v-if="editorError" ref="editorErrorRef">
           <inlineAlert :title="editorError" type="error" showIcon />
@@ -321,26 +356,98 @@
         </actionButton>
       </template>
     </modalDialog>
+
+    <modalDialog
+      v-model="pickerVisible"
+      class="workDialog modelPickerDialog"
+      width="520px"
+      alignCenter
+      destroyOnClose
+      @opened="pickerSearchInputRef?.focus()"
+    >
+      <template #header="{ titleId, titleClass }">
+        <span class="dialogBadge" data-tone="info"><icon-server-2 aria-hidden="true" /></span>
+        <span :id="titleId" :class="titleClass">选择模型</span>
+        <span class="dialogSubtitle">共获取到 {{ pickerModels.length }} 个模型，勾选需要添加的模型</span>
+      </template>
+
+      <div class="modelPickerBody">
+        <div class="pickerTools">
+          <textInput
+            ref="pickerSearchInputRef"
+            v-model="pickerSearchKeyword"
+            type="search"
+            class="pickerSearchInput"
+            placeholder="搜索模型名称或 ID"
+            aria-label="搜索模型"
+            autocomplete="off"
+            clearable
+          >
+            <template #prefix>
+              <icon-search :size="16" aria-hidden="true" />
+            </template>
+          </textInput>
+          <actionButton
+            variant="ghost"
+            size="small"
+            compactTouch
+            :disabled="!visiblePickerModels.length"
+            @click="toggleAllPickerVisible"
+          >
+            {{ allPickerVisibleSelected ? "取消全选" : "全选" }}
+          </actionButton>
+        </div>
+
+        <div v-if="visiblePickerModels.length" class="pickerList" role="list" aria-label="可勾选的模型列表">
+          <button
+            v-for="item in visiblePickerModels"
+            :key="item.id"
+            type="button"
+            class="pickerRow"
+            :class="{ pickerRowSelected: pickerSelectedIds.has(item.id) }"
+            role="listitem"
+            :aria-pressed="pickerSelectedIds.has(item.id)"
+            @click="togglePickerModel(item.id)"
+          >
+            <icon-circle-check-filled v-if="pickerSelectedIds.has(item.id)" class="pickerCheck" :size="16" aria-hidden="true" />
+            <icon-circle v-else class="pickerCheck" :size="16" aria-hidden="true" />
+            <span class="pickerName">{{ item.label || item.id }}</span>
+            <span v-if="item.label && item.label !== item.id" class="pickerId">{{ item.id }}</span>
+            <span class="settingTag pickerType">{{ formatModelType(textOnlyProtocol ? "text" : item.type) }}</span>
+          </button>
+        </div>
+        <p v-else class="pickerEmpty">没有匹配的模型</p>
+      </div>
+
+      <template #footer>
+        <div class="workDialogFooterStart">
+          <span class="settingTag">已选 {{ pickerSelectedCount }} / {{ pickerModels.length }}</span>
+        </div>
+        <actionButton variant="secondary" size="medium" compactTouch @click="pickerVisible = false">取消</actionButton>
+        <actionButton variant="ink" size="medium" compactTouch @click="confirmPickerSelection">确认</actionButton>
+      </template>
+    </modalDialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  IconAlertCircleFilled,
   IconCircle,
   IconCircleCheckFilled,
   IconEdit,
-  IconExternalLink,
+  IconPlayerPlay,
   IconPlus,
   IconRefresh,
   IconSearch,
   IconServer2,
   IconTrash,
+  IconX,
 } from "@tabler/icons-vue";
 import type { ThinkingLevel } from "@coda/contracts/modelReasoning";
 import { invalidateNodeModels } from "@coda/nodes-scaffold/nodeAi";
 import { refreshAiModels } from "@/stores/settings";
-import { isMobile } from "@/lib/platform";
 import actionButton from "@/components/ui/actionButton.vue";
 import inlineAlert from "@/components/ui/inlineAlert.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
@@ -367,9 +474,6 @@ const modelTypeOptions: { value: ModelType; label: string }[] = [
   { value: "audio", label: "音频" },
   { value: "embedding", label: "向量" },
 ];
-
-// Magpie 官网的下载区，按系统列出安装包；在系统浏览器中打开。
-const magpieSiteUrl = "https://usemagpie.ai/#get";
 
 function formatProviderProtocol(protocol: ProviderProtocol): string {
   if (protocol === "anthropic") return "Anthropic";
@@ -406,12 +510,11 @@ interface OfflineProviderView {
   updatedAt: number;
 }
 
-// 弹窗里的模型列表：已选的模型与接口返回但未选的模型合在一张表里，勾选即添加、取消即移除。
-interface ModelRow {
-  id: string;
-  label: string;
-  type: ModelType;
-  selected: boolean;
+interface ModelTestState {
+  status: "testing" | "ok" | "fail";
+  latencyMs?: number;
+  mode?: string;
+  detail?: string;
 }
 
 const desktopHeaders: Record<string, string> = {
@@ -453,10 +556,20 @@ const newModelId = ref("");
 const newModelLabel = ref("");
 const newModelType = ref<ModelType>("text");
 
-const remoteModels = ref<ProviderModelItem[]>([]);
 const modelFilterKeyword = ref("");
+const pickerVisible = ref(false);
+const pickerModels = ref<ProviderModelItem[]>([]);
+const pickerSelectedIds = ref<Set<string>>(new Set());
+const pickerSearchKeyword = ref("");
+const pickerSearchInputRef = ref<InstanceType<typeof textInput> | null>(null);
+const modelTestStates = ref<Record<string, ModelTestState>>({});
+const testingAllModels = ref(false);
+const testAllDone = ref(0);
+const testAllTotal = ref(0);
 let editorSessionId = 0;
+let testAllSessionId = 0;
 let fetchAbortController: AbortController | null = null;
+const modelTestControllers = new Map<string, AbortController>();
 
 const protocolHint = computed(() => protocolOptions.find(option => option.value === formProtocol.value)?.hint ?? "");
 
@@ -466,36 +579,33 @@ const apiKeyPlaceholder = computed(() => {
   return "输入 API Key（本地免密服务可留空）";
 });
 
-// 接口返回过模型时按接口顺序列出（勾选不挪位置），只在本地手动添加的排在最前。
-const modelRows = computed<ModelRow[]>(() => {
-  const picked = new Map(formModels.value.map(m => [m.id, m]));
-  const remoteIds = new Set(remoteModels.value.map(m => m.id));
-  const manualRows = formModels.value
-    .filter(m => !remoteIds.has(m.id))
-    .map(m => ({ id: m.id, label: m.label || m.id, type: m.type, selected: true }));
-  const remoteRows = remoteModels.value.map(rm => {
-    const chosen = picked.get(rm.id);
-    return chosen
-      ? { id: chosen.id, label: chosen.label || chosen.id, type: chosen.type, selected: true }
-      : { id: rm.id, label: rm.label || rm.id, type: rm.type || "text", selected: false };
-  });
-  return [...manualRows, ...remoteRows];
-});
-
-const visibleModelRows = computed(() => {
+const visibleFormModels = computed(() => {
   const keyword = modelFilterKeyword.value.trim().toLowerCase();
-  if (!keyword) return modelRows.value;
-  return modelRows.value.filter(row => row.id.toLowerCase().includes(keyword) || row.label.toLowerCase().includes(keyword));
+  if (!keyword) return formModels.value;
+  return formModels.value.filter(
+    item => item.id.toLowerCase().includes(keyword) || (item.label || "").toLowerCase().includes(keyword),
+  );
 });
 
-const allVisibleSelected = computed(() => visibleModelRows.value.length > 0 && visibleModelRows.value.every(row => row.selected));
-const hasUnselectedRows = computed(() => modelRows.value.some(row => !row.selected));
-// ACT: 模型少于这个数时不显示筛选与全选，列表一眼能看完；以后按实际使用再调。
-const modelToolsThreshold = 8;
-const showModelTools = computed(() => remoteModels.value.length > 0 || formModels.value.length > modelToolsThreshold);
-const modelCountText = computed(() =>
-  remoteModels.value.length ? `已选 ${formModels.value.length} / ${modelRows.value.length}` : `${formModels.value.length} 个`,
+const visiblePickerModels = computed(() => {
+  const keyword = pickerSearchKeyword.value.trim().toLowerCase();
+  if (!keyword) return pickerModels.value;
+  return pickerModels.value.filter(
+    item => item.id.toLowerCase().includes(keyword) || (item.label || "").toLowerCase().includes(keyword),
+  );
+});
+
+const pickerSelectedCount = computed(() => pickerSelectedIds.value.size);
+const allPickerVisibleSelected = computed(
+  () => visiblePickerModels.value.length > 0 && visiblePickerModels.value.every(item => pickerSelectedIds.value.has(item.id)),
 );
+
+// ACT: 已添加模型少于这个数且当前没有筛选关键词时不显示筛选输入框，列表一眼能看完；以后按实际使用再调。
+const modelToolsThreshold = 8;
+const showModelTools = computed(
+  () => formModels.value.length > modelToolsThreshold || (formModels.value.length > 0 && Boolean(modelFilterKeyword.value.trim())),
+);
+const modelCountText = computed(() => `${formModels.value.length} 个`);
 
 const busyAction = computed(() => saving.value || Boolean(togglingId.value) || Boolean(removingId.value));
 
@@ -506,10 +616,6 @@ const notifyProvidersChanged = async () => {
   invalidateNodeModels("media");
   await refreshAiModels().catch(() => {});
   window.dispatchEvent(new CustomEvent("coda:providers-updated"));
-};
-
-const openMagpieSite = () => {
-  window.open(magpieSiteUrl, "_blank", "noopener,noreferrer");
 };
 
 const loadProviders = async () => {
@@ -538,9 +644,40 @@ const stopRemoteFetch = () => {
   fetchingRemote.value = false;
 };
 
+const stopModelTest = (modelId: string, clearState = true) => {
+  modelTestControllers.get(modelId)?.abort();
+  modelTestControllers.delete(modelId);
+  if (clearState && modelId in modelTestStates.value) {
+    const next = { ...modelTestStates.value };
+    delete next[modelId];
+    modelTestStates.value = next;
+  }
+};
+
+const stopAllModelTests = (clearState = true) => {
+  testAllSessionId += 1;
+  testingAllModels.value = false;
+  testAllDone.value = 0;
+  testAllTotal.value = 0;
+  for (const controller of modelTestControllers.values()) {
+    controller.abort();
+  }
+  modelTestControllers.clear();
+  if (clearState) {
+    modelTestStates.value = {};
+  }
+};
+
+const formatLatency = (ms?: number): string => {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return "可用";
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.max(1, Math.round(ms))}ms`;
+};
+
 const resetEditorState = () => {
   editorSessionId += 1;
   stopRemoteFetch();
+  stopAllModelTests();
   editingId.value = "";
   editingName.value = "";
   editingHasKey.value = false;
@@ -554,8 +691,11 @@ const resetEditorState = () => {
   newModelId.value = "";
   newModelLabel.value = "";
   newModelType.value = "text";
-  remoteModels.value = [];
   modelFilterKeyword.value = "";
+  pickerVisible.value = false;
+  pickerModels.value = [];
+  pickerSelectedIds.value = new Set();
+  pickerSearchKeyword.value = "";
   remoteFetchError.value = "";
   editorError.value = "";
 };
@@ -595,9 +735,10 @@ const openEditEditor = (item: OfflineProviderView) => {
   editorVisible.value = true;
 };
 
-// 关闭时先停掉拉取；表单等关闭动画结束再清空，避免内容在动画里闪掉。
+// 关闭时先停掉拉取与测试；表单等关闭动画结束再清空，避免内容在动画里闪掉。
 const forceCloseEditor = () => {
   stopRemoteFetch();
+  stopAllModelTests(false);
   editorVisible.value = false;
 };
 
@@ -609,6 +750,7 @@ const closeEditor = () => {
 const handleBeforeClose = (done: () => void) => {
   if (busyAction.value) return;
   stopRemoteFetch();
+  stopAllModelTests(false);
   done();
 };
 
@@ -621,40 +763,93 @@ const toggleClearApiKey = () => {
   if (formClearApiKey.value) formApiKey.value = "";
 };
 
-// Anthropic Messages 与固定 OpenAI Responses 只承载文本，切换后已选模型统一按文本处理。
-watch(formProtocol, protocol => {
+// Anthropic Messages 与固定 OpenAI Responses 只承载文本：仅在主人主动切换协议时把已选模型改为文本，编辑回填已有配置时保留原分类。
+const changeProtocol = (protocol: ProviderProtocol) => {
+  formProtocol.value = protocol;
   if (protocol !== "anthropic" && protocol !== "openaiResponses") return;
   newModelType.value = "text";
   formModels.value = formModels.value.map(m => ({ ...m, type: "text" }));
-});
+};
+
+const resetRemoteModelPicker = () => {
+  stopRemoteFetch();
+  pickerVisible.value = false;
+  pickerModels.value = [];
+  pickerSelectedIds.value = new Set();
+  pickerSearchKeyword.value = "";
+  remoteFetchError.value = "";
+};
 
 watch([formBaseUrl, formProtocol], () => {
-  stopRemoteFetch();
-  remoteModels.value = [];
-  remoteFetchError.value = "";
+  resetRemoteModelPicker();
+  stopAllModelTests();
 });
 
-const addModels = (rows: ModelRow[]) => {
-  const chosen = new Set(formModels.value.map(m => m.id));
-  const additions = rows
-    .filter(row => !chosen.has(row.id))
-    .map(row => ({ id: row.id, label: row.label || row.id, type: textOnlyProtocol.value ? "text" as const : row.type }));
-  formModels.value = [...formModels.value, ...additions];
+watch([formApiKey, formClearApiKey], () => {
+  resetRemoteModelPicker();
+  stopAllModelTests();
+});
+
+// 静默写入上游读取到的上下文窗口、最大输出与思考程度，不覆盖用户自定义名称与类型。
+const withSilentCapabilities = (target: ProviderModelItem, source?: ProviderModelItem): ProviderModelItem => {
+  if (!source) return target;
+  return {
+    ...target,
+    ...(source.streaming !== undefined ? { streaming: source.streaming } : {}),
+    ...(source.toolCalls !== undefined ? { toolCalls: source.toolCalls } : {}),
+    ...(source.contextWindow !== undefined ? { contextWindow: source.contextWindow } : {}),
+    ...(source.maxOutputTokens !== undefined ? { maxOutputTokens: source.maxOutputTokens } : {}),
+    ...(source.reasoningLevels?.length ? { reasoningLevels: [...source.reasoningLevels] } : {}),
+  };
 };
 
 const removeModels = (ids: string[]) => {
   const removing = new Set(ids);
+  for (const id of removing) stopModelTest(id);
   formModels.value = formModels.value.filter(m => !removing.has(m.id));
+  if (formModels.value.length === 0) {
+    modelFilterKeyword.value = "";
+  }
 };
 
-const toggleModelRow = (row: ModelRow) => {
-  if (row.selected) removeModels([row.id]);
-  else addModels([row]);
+const togglePickerModel = (id: string) => {
+  const next = new Set(pickerSelectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  pickerSelectedIds.value = next;
 };
 
-const toggleAllVisible = () => {
-  if (allVisibleSelected.value) removeModels(visibleModelRows.value.map(row => row.id));
-  else addModels(visibleModelRows.value.filter(row => !row.selected));
+const toggleAllPickerVisible = () => {
+  const next = new Set(pickerSelectedIds.value);
+  if (allPickerVisibleSelected.value) {
+    for (const item of visiblePickerModels.value) next.delete(item.id);
+  } else {
+    for (const item of visiblePickerModels.value) next.add(item.id);
+  }
+  pickerSelectedIds.value = next;
+};
+
+const confirmPickerSelection = () => {
+  const fetchedById = new Map(pickerModels.value.map(item => [item.id, item]));
+  const selected = pickerSelectedIds.value;
+  const kept = formModels.value
+    .filter(item => !fetchedById.has(item.id) || selected.has(item.id))
+    .map(item => withSilentCapabilities(item, fetchedById.get(item.id)));
+  const keptIds = new Set(kept.map(item => item.id));
+  const additions = pickerModels.value
+    .filter(item => selected.has(item.id) && !keptIds.has(item.id))
+    .map(item => withSilentCapabilities({
+      id: item.id,
+      label: item.label || item.id,
+      type: textOnlyProtocol.value ? "text" : (item.type || "text"),
+    }, item));
+  const nextModels = [...kept, ...additions];
+  const nextIds = new Set(nextModels.map(item => item.id));
+  for (const id of Object.keys(modelTestStates.value)) {
+    if (!nextIds.has(id)) stopModelTest(id);
+  }
+  formModels.value = nextModels;
+  pickerVisible.value = false;
 };
 
 const handleAddManualModel = (): boolean => {
@@ -666,7 +861,9 @@ const handleAddManualModel = (): boolean => {
   }
   const label = newModelLabel.value.trim() || id;
   const type: ModelType = textOnlyProtocol.value ? "text" : newModelType.value;
-  formModels.value = formModels.value.some(m => m.id === id)
+  const existed = formModels.value.some(m => m.id === id);
+  if (existed) stopModelTest(id);
+  formModels.value = existed
     ? formModels.value.map(m => (m.id === id ? { ...m, label, type } : m))
     : [...formModels.value, { id, label, type }];
   newModelId.value = "";
@@ -677,7 +874,114 @@ const handleAddManualModel = (): boolean => {
 
 const handleModelTypeChange = (modelId: string, rawType: string) => {
   const type = modelTypeOptions.find(option => option.value === rawType)?.value ?? "text";
+  stopModelTest(modelId);
   formModels.value = formModels.value.map(m => (m.id === modelId ? { ...m, type } : m));
+};
+
+const handleTestModel = async (item: ProviderModelItem) => {
+  const baseUrl = formBaseUrl.value.trim();
+  if (!baseUrl) return;
+  const currentSession = editorSessionId;
+  stopModelTest(item.id, false);
+  const controller = new AbortController();
+  modelTestControllers.set(item.id, controller);
+  modelTestStates.value = {
+    ...modelTestStates.value,
+    [item.id]: { status: "testing" },
+  };
+  try {
+    const payload: Record<string, unknown> = {
+      baseUrl,
+      protocol: formProtocol.value,
+      modelId: item.id,
+      modelType: textOnlyProtocol.value ? "text" : item.type,
+    };
+    if (editingId.value) {
+      payload.id = editingId.value;
+    }
+    if (formClearApiKey.value) {
+      payload.clearApiKey = true;
+    } else if (formApiKey.value.trim()) {
+      payload.apiKey = formApiKey.value.trim();
+    }
+    const res = await fetch("/api/desktop/providers/testModel", {
+      method: "POST",
+      headers: desktopHeaders,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || currentSession !== editorSessionId || modelTestControllers.get(item.id) !== controller) return;
+    const json = await res.json().catch(() => null);
+    if (controller.signal.aborted || currentSession !== editorSessionId || modelTestControllers.get(item.id) !== controller) return;
+    if (!res.ok || !json || json.code !== 200 || !json.data) {
+      throw new Error(json?.message || "测试模型失败，请检查 Base URL、API Key 或网络");
+    }
+    const outcome = json.data as { ok?: boolean; latencyMs?: number; mode?: string; detail?: string };
+    modelTestStates.value = {
+      ...modelTestStates.value,
+      [item.id]: outcome.ok
+        ? {
+            status: "ok",
+            latencyMs: outcome.latencyMs,
+            mode: outcome.mode,
+            detail: outcome.detail || "模型可用",
+          }
+        : {
+            status: "fail",
+            latencyMs: outcome.latencyMs,
+            mode: outcome.mode,
+            detail: outcome.detail || "模型测试未通过",
+          },
+    };
+  } catch (err) {
+    if (controller.signal.aborted || currentSession !== editorSessionId || modelTestControllers.get(item.id) !== controller) return;
+    modelTestStates.value = {
+      ...modelTestStates.value,
+      [item.id]: {
+        status: "fail",
+        detail: err instanceof Error ? err.message : "测试模型失败，请检查配置或网络",
+      },
+    };
+  } finally {
+    if (modelTestControllers.get(item.id) === controller) {
+      modelTestControllers.delete(item.id);
+    }
+  }
+};
+
+const handleTestAllModels = async () => {
+  const baseUrl = formBaseUrl.value.trim();
+  const targetIds = formModels.value.map(m => m.id);
+  if (!baseUrl || targetIds.length === 0 || testingAllModels.value) return;
+  const currentEditorSession = editorSessionId;
+  const currentBatchSession = ++testAllSessionId;
+  testingAllModels.value = true;
+  testAllDone.value = 0;
+  testAllTotal.value = targetIds.length;
+  let cursor = 0;
+  const concurrency = Math.min(3, targetIds.length);
+  const runWorker = async () => {
+    while (cursor < targetIds.length) {
+      if (currentEditorSession !== editorSessionId || currentBatchSession !== testAllSessionId) return;
+      const modelId = targetIds[cursor++];
+      const currentItem = modelId ? formModels.value.find(m => m.id === modelId) : undefined;
+      if (!currentItem) {
+        if (currentBatchSession === testAllSessionId) testAllDone.value += 1;
+        continue;
+      }
+      await handleTestModel(currentItem);
+      if (currentBatchSession === testAllSessionId) {
+        testAllDone.value += 1;
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+  } finally {
+    if (currentBatchSession === testAllSessionId) {
+      testingAllModels.value = false;
+    }
+  }
 };
 
 const handleFetchRemoteModels = async () => {
@@ -705,20 +1009,25 @@ const handleFetchRemoteModels = async () => {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    if (currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || fetchAbortController !== controller) return;
     const json = await res.json().catch(() => null);
-    if (currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || fetchAbortController !== controller) return;
     if (!res.ok || !json || json.code !== 200) {
-      throw new Error(json?.message || "从接口获取模型失败，请检查 Base URL 或 API Key");
+      throw new Error(json?.message || "获取模型失败，请检查 Base URL 或 API Key");
     }
     const list: ProviderModelItem[] = Array.isArray(json.data) ? json.data : [];
-    remoteModels.value = list;
     if (list.length === 0) {
       remoteFetchError.value = "接口未返回任何模型，请手动输入模型 ID 添加。";
+      return;
     }
+    pickerModels.value = list;
+    const existingIds = new Set(formModels.value.map(item => item.id));
+    pickerSelectedIds.value = new Set(list.filter(item => existingIds.has(item.id)).map(item => item.id));
+    pickerSearchKeyword.value = "";
+    pickerVisible.value = true;
   } catch (err) {
-    if (controller.signal.aborted || currentSession !== editorSessionId) return;
-    remoteFetchError.value = err instanceof Error ? err.message : "从接口获取模型失败，请检查网络或配置";
+    if (controller.signal.aborted || currentSession !== editorSessionId || fetchAbortController !== controller) return;
+    remoteFetchError.value = err instanceof Error ? err.message : "获取模型失败，请检查网络或配置";
   } finally {
     if (fetchAbortController === controller) {
       fetchAbortController = null;
@@ -849,6 +1158,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopRemoteFetch();
+  stopAllModelTests(false);
 });
 </script>
 
@@ -856,9 +1166,8 @@ onBeforeUnmount(() => {
 .providersPanel {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
-  width: 100%;
   min-width: 0;
+  width: 100%;
   color: var(--uiTextPrimary);
 
   .rowTitleGroup {
@@ -878,21 +1187,15 @@ onBeforeUnmount(() => {
     line-height: var(--uiLineBodySm);
   }
 
-  // 自定义供应商各自一张 fillSubtle 底板卡片，统一 12px 圆角与 12px 间距（§5、§11.7）。
+  // 自定义供应商列表项之间以 1px 细线分隔，避免在设置右侧再叠一层底板卡片。
   .providerList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace12);
     min-width: 0;
-    padding-top: var(--uiSpace8);
+    border-top: 1px solid var(--uiBorderSubtle);
 
     .providerRow {
-      padding: var(--uiSpace12);
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
-
-      & + .providerRow { border-top: 0; }
+      padding: var(--uiSpace12) 0;
 
       &.providerDisabled {
         .settingRowText,
@@ -917,7 +1220,7 @@ onBeforeUnmount(() => {
   }
 }
 
-// 编辑弹窗正文：「连接」两列表单，「模型」一张可勾选的列表，只有弹窗正文滚动。
+// 编辑弹窗正文：「连接」两列表单，「模型」为已添加列表。
 .providerEditor {
   display: flex;
   flex-direction: column;
@@ -942,7 +1245,11 @@ onBeforeUnmount(() => {
       line-height: var(--uiLineLabel);
     }
 
-    .sectionAction {
+    .sectionActions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: var(--uiSpace4);
       margin-left: auto;
     }
   }
@@ -1022,11 +1329,18 @@ onBeforeUnmount(() => {
       background: transparent;
     }
 
+    .modelItem {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
     .modelRow {
       display: flex;
       align-items: center;
       gap: var(--uiSpace8);
       min-width: 0;
+      min-height: 34px;
       padding: 0 var(--uiMenuItemPaddingX);
       border-radius: var(--uiRadiusMd);
       transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
@@ -1036,29 +1350,15 @@ onBeforeUnmount(() => {
         background: var(--uiFillDefault);
       }
 
-      .modelToggle {
+      .modelInfo {
         display: flex;
         align-items: center;
         flex: 1;
         gap: var(--uiSpace8);
         min-width: 0;
-        min-height: 34px;
-        padding: 0;
-        border: 0;
-        background: none;
-        color: var(--uiTextSecondary);
-        font: inherit;
+        color: var(--uiTextPrimary);
         font-size: var(--uiFontBodySm);
         line-height: var(--uiLineBodySm);
-        text-align: left;
-        cursor: pointer;
-
-        &:focus-visible { outline: none; }
-      }
-
-      .modelCheck {
-        flex-shrink: 0;
-        color: var(--uiTextTertiary);
       }
 
       .modelName {
@@ -1080,14 +1380,55 @@ onBeforeUnmount(() => {
         white-space: nowrap;
       }
 
+      .modelTestBadge {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: var(--uiSpace4);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+
+        &.modelTestOk {
+          color: var(--uiSuccessText);
+
+          > svg { color: var(--uiSuccessIcon); }
+        }
+
+        &.modelTestFail {
+          color: var(--uiDangerText);
+
+          > svg { color: var(--uiDangerIcon); }
+        }
+      }
+
       .rowModelTypeSelect {
         flex: 0 0 88px;
         width: 88px;
       }
 
-      &.modelRowSelected {
-        .modelToggle { color: var(--uiTextPrimary); }
-        .modelCheck { color: var(--uiBrand); }
+      .rowModelTypeTag {
+        flex: 0 0 40px;
+        text-align: right;
+      }
+
+      .modelTestBtn,
+      .modelRemoveBtn {
+        flex-shrink: 0;
+      }
+    }
+
+    .modelTestNote {
+      margin: 2px 0 var(--uiSpace4);
+      padding: 0 var(--uiMenuItemPaddingX);
+      color: var(--uiTextTertiary);
+      font-size: var(--uiFontLabel);
+      line-height: var(--uiLineLabel);
+      overflow-wrap: anywhere;
+
+      &.modelTestNoteFail {
+        color: var(--uiDangerText);
       }
     }
   }
@@ -1100,11 +1441,127 @@ onBeforeUnmount(() => {
   }
 }
 
+.modelPickerBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--uiSpace10);
+  min-width: 0;
+  color: var(--uiTextPrimary);
+
+  .pickerTools {
+    display: flex;
+    align-items: center;
+    gap: var(--uiSpace8);
+    min-width: 0;
+
+    .pickerSearchInput {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+  }
+
+  // 行规格同菜单（§11.3 对话框内的列表）：高 34、左右 9、悬停圆角 12、相邻行 2px 间隙、单激活高亮互斥。
+  .pickerList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace2);
+    min-width: 0;
+    max-height: min(360px, 48vh);
+    overflow-y: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+
+    &:has(.pickerRow:hover) .pickerRow:focus-visible:not(:hover) {
+      background: transparent;
+    }
+
+    .pickerRow {
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+      gap: var(--uiSpace8);
+      width: 100%;
+      min-width: 0;
+      min-height: 34px;
+      padding: 0 var(--uiMenuItemPaddingX);
+      border: 0;
+      border-radius: var(--uiRadiusMd);
+      background: transparent;
+      color: var(--uiTextSecondary);
+      font: inherit;
+      font-size: var(--uiFontBodySm);
+      line-height: var(--uiLineBodySm);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        background: var(--uiFillDefault);
+      }
+
+      .pickerCheck {
+        flex-shrink: 0;
+        color: var(--uiTextTertiary);
+      }
+
+      .pickerName {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .pickerId {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--uiTextTertiary);
+        font-family: var(--uiFontMono);
+        font-size: var(--uiFontLabel);
+        line-height: var(--uiLineLabel);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .pickerType {
+        flex-shrink: 0;
+        margin-left: auto;
+      }
+
+      &.pickerRowSelected {
+        color: var(--uiTextPrimary);
+
+        .pickerCheck {
+          color: var(--uiBrand);
+        }
+      }
+    }
+  }
+
+  .pickerEmpty {
+    margin: 0;
+    padding: var(--uiSpace16) 0;
+    color: var(--uiTextTertiary);
+    font-size: var(--uiFontLabel);
+    line-height: var(--uiLineLabel);
+    text-align: center;
+  }
+}
+
 @media (max-width: 640px) {
   .providerEditor {
     .fieldGrid { grid-template-columns: minmax(0, 1fr); }
 
-    .modelList .modelRow .modelToggle { min-height: 44px; }
+    .modelList .modelRow { min-height: 44px; }
+  }
+
+  .modelPickerBody {
+    .pickerList .pickerRow { min-height: 44px; }
   }
 }
 </style>

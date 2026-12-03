@@ -177,7 +177,7 @@ const updateButtonTitle = computed(() =>
   desktopUpdateSnapshot.value?.latestVersion ? `有新版本可用（v${desktopUpdateSnapshot.value.latestVersion}）` : "有新版本可用"
 );
 
-// 按钮与积分行都显示账号 ID 名称（username）；plan.name 在 NewAPI 站点是用户分组，不作为名称。
+// 按钮与积分行都显示账号 ID 名称（username）；plan.name 可能是站点用户分组，不作为名称。
 const avatarUrl = useAccountAvatar();
 const showCustomAvatar = computed(() => account.value.signedIn && Boolean(avatarUrl.value));
 const userName = computed(() => account.value.user?.username || account.value.user?.displayName || "");

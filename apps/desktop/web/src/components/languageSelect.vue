@@ -94,6 +94,8 @@ function navigateLanguages(event: KeyboardEvent) {
     font: inherit;
     text-align: start;
     cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard), color var(--uiDurationFast) var(--uiEaseStandard), box-shadow var(--uiDurationFast) var(--uiEaseStandard);
 
     .selectionMark {
