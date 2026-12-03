@@ -69,7 +69,7 @@ flowchart TB
 1. **后端常驻、前端下载。** 模块的后端能力一律链接进 Coda Bot 宿主并常驻，Coda 与对外 MCP 同样在用，不随模块删除。可下载、可删除的只有前端签名包。DSH 移除后（D11）不再有外部模块进程。
 2. **一级入口。** 一级入口由 Coda 加上已安装且启用的模块组成，顺序固定为 Coda → Work → Harness → Science。模块不可用时，它的入口和路由都不出现，路由守卫回到 `/coda`。各端的入口：
    - 手机端只有 Coda。
-   - 线上 Web 只留 Coda（Coda Cloud 与跨端接力入口）；Work、Harness 与 Science 均不进线上 Web（D7、D10，7.7 已完成并上线生产）。
+   - 线上 Web 只留 Coda（Coda Cloud 与跨端接力入口）；Work、Harness 与 Science 均不进线上 Web（D7、D10，见 7.7）。
    - 接力页面按桌面的 `hostCapabilities` 决定。
 3. **关闭与删除。** 统一沿用 Work 已实现的做法（见 [`packages/workbench/readme.md`](../packages/workbench/readme.md)“签名包、下载与删除”“开关与现状”）：
    - **关闭**只管界面：隐藏入口，已下载的部分仍可被 Coda 在后台使用。关闭前，按该模块的离开守卫保存并释放占用。
@@ -146,7 +146,7 @@ flowchart TB
 
 ### 4.3 Coda for Work
 
-- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除并直接替换上线生产机。
+- **现状**：`@coda/workbench`（`workbenchHostVersion = 6`）已做到后端常驻、前端按需下载签名包、可开关、可删除，包内只留 Work 本身（`/work` 首页、`/workbench` 画布与文件面板、`/workspace` 协作空间与素材库）；原暂留的 Harness 页面与 DSH 兼容已随 M2 拆出/移除，工作区顶部的「Harness」覆盖层改为经宿主 `embeddedHarness` 转接 `@coda/harness`。线上 Web 打包与冗余中继已随 M7 移除。
 - **目标**：
   - 仅桌面：线上 Web 不再提供 Work（D10，7.7 已完成）。
   - 单人跨设备画布与团队协作空间双轨演进：现有本地画布工程（`.coda.json`）继续沿用单端独占租约与跨端接力（[`crossDeviceHandoff.md`](./crossDeviceHandoff.md)）；**团队协作空间（Workspace）**已落地 W1 宿主与前端底座（详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md) 与 [`workspaceMcpGuide.md`](./workspaceMcpGuide.md)），包含 `/work`（首页）、`/workbench`（画布）、`/workspace`（协作空间）路由正名、离线 SQLite + 自建 `apps/workspace` Cloudflare Worker（D1 + 可选 R2）双形态、版本锁异步协同、强制审稿箱 + Secret Scanner、双通道同构 MCP（`coda_ws_agent_` 令牌与 `coda://workspace/ops-kb-skill`）以及 Coda Bot `workspaceDeployer` 安全部署引导（52 条 `/api/workspace/*` 原生路由与 `"workspace"` 12 工具组）。
@@ -214,10 +214,10 @@ flowchart TB
 | M1 | 产品模块注册表、一级入口、去掉首次分屏、设置「模块」页、旧标识改名 | 当前工作树中 `apps/desktop/web`、`packages/workbench`、`packages/contracts` 等未提交改动已由所属会话提交 | **已完成**（2026-12-02）：一级入口按模块可用性显示；首次启动只走设置引导；Work 的关闭、删除行为不回退；旧设置值可读 |
 | M2 | Harness 前端拆包与签名包；移除 DSH 兼容 | M1 完成 | **已完成**（2026-12-02）：`@coda/harness` 独立成包并可按需下载、关闭、删除；`/harness` 迁移与后台工作区保活完成；桌面产物不含两个模块包；仓库不再有 DSH 与 `/api/modules/*` 兼容代码 |
 | M3 | codacli 融合接入与双跑 | 前置 A（本仓库 pi 收口）与前置 B（codacli 嵌入接口与跨平台）完成 | `settings.agent.kernel` 可切换；旧会话兼容读取并可一键转换；同一批会话双跑对比通过；内置 harness 可用 codacli |
-| M4 | 默认启用 codacli，移除 pi | M3 对比通过，并经用户同意 | 桌面与前端不再依赖 `@earendil-works/pi-*`（线上 Lite 的 `piAi.ts` 除外）；规范同步。2026-11-26 随 N0 完成，见 §7.4 |
+| M4 | 默认启用 codacli，移除 pi | M3 对比通过，并经用户同意 | 桌面与前端不再依赖 `@earendil-works/pi-*`（线上 Lite 的 `piAi.ts` 除外）；规范已同步，见 §7.4 |
 | M5 | Harness CLI 形态（codacli 终端程序）的统一分发与 npm 包 | 前置 B 完成；首次发布 npm 前经用户同意 | **底座已完成**（2026-12-02）：各平台 `coda` 二进制打包、`kind: "cli"` 签名与 `@codabot/cli` 包生成已接入统一发布链路；首次执行 `npm publish` 按决定暂不执行 |
 | M6 | 独立 App：构建档、产品后端拆 crate、跨 App 工程占用、按 App 的更新 | M1；该产品的后端已能不经 Bun 运行；首个独立 App 发布前经用户同意 | **共用底座已完成**（2026-12-02）：构建档、`coda-work`/`coda-harness` 拆 crate、跨应用工程租约与绑定 `AppTarget` 更新验签已落地；`Coda for Work` 与 `Coda Harness` 独立桌面 App 分别待立项，后续单独立项开发（见 7.6） |
-| M7 | Work 退出线上 Web | M2；生产变更时间经用户确认 | **已完成并上线生产**（2026-12-02）：线上 Web 只剩 Coda 与接力入口，已移除工作台打包及冗余中继/路由并直接替换上线生产机；见 7.7 |
+| M7 | Work 退出线上 Web | M2 | **已完成**：线上 Web 只剩 Coda Cloud 与跨端接力入口，已移除工作台打包及冗余中继/路由；见 7.7 |
 | S0 | Coda for Science 立项 | 用户确认立项范围 | 已完成（2026-12-02，详见 [`scienceDesign.md`](./scienceDesign.md)），后续按 S1–S3 推进；见 7.8 |
 | S1 | Coda for Science 首期 MVP（前端宿主、原生后端、9 工具/MCP/审查闭环、绘图隔离与打包发布链路） | S0 完成 | `@coda/science` 前端包、`crates/codaScience` 可选原生后端（`science` feature）、9 个工具（含 `scienceOcrWorkflow`）宿主/MCP 统一注册与 `TurnApproval`/`reviewToolCall()` 审查闭环、绘图环境隔离及 macOS arm64 独立桌面 App 本机共存验证已落地；线上付费多模态模型生成与 Windows/Linux 独立安装包编译验收待推进（三平台独立 App 对外发布归属 S3） |
 | W0 | Coda for Work 协作空间（Workspace）立项 | 用户拍板 `W-D1`～`W-D11` | **已完成**（2026-12-02，详见 [`workWorkspaceDesign.md`](./workWorkspaceDesign.md)），后续按 W1–W3 推进；见 7.9 |
@@ -251,122 +251,19 @@ M1 与 M2 改动的是同一批前端文件，在同一条线上依次做。M3 �
 
 ### 7.3 M3：codacli 融合接入
 
-本节记录 M3 双跑阶段的行为与实测；N0a 之后的现状见 §7.4。
+本节说明 codacli 嵌入宿主的接线语义与运行边界（Tauri 单 Rust 宿主现状亦见 §4.2 与 §7.4）。
 
-**宿主历史与压缩估算（2026-11-26）。** Coda 持有历史树、选中分支、模型和思考档位。旧格式的转换与审计在 `legacyPi/`。pi 适配器从宿主取得视图并写回新增条目，codacli 的磁盘与内存回灌直接更新宿主历史。压缩预留为 16,384 token，估算按消息分别向上取整，有效助手用量只沿用到当前分支的压缩或上下文编辑边界。主对话副本在原压缩点的宿主与 pi 1.5.0 结果均为 69,369。隔离 `/api/bot` 的两种内核各完成新建、续写、显式压缩和重开，共 12 次本机模拟模型请求。
-
-桌面 Bun 的模型调用经 `agent/kernel/modelTransport.ts` 和 `utils/ai/modelDrivers.ts` 接入 Chat Completions、Responses、Messages。pi 会话通过 `binding.stream` 使用同一入口，压缩、记忆整理和工作台继续使用既有宿主路由、预算、重试与用量回调。Tauri 内核自身生成仍由 Rust 传输执行。
-
-协议客户端为先前锁定的 `openai@7.19.0`（Apache-2.0）和 `@anthropic-ai/sdk@0.129.0`（MIT），现由桌面 Server 直接依赖。SDK 使用宿主注入的 fetch、原有超时和零次 SDK 重试，拒绝重定向。Messages 使用 OAuth 时以 Coda 身份发送；旧驱动附加的官方 CLI 身份、专用 beta、系统提示与工具名称是目前已知的请求差异。
-
-**前置 A（本仓库，已完成）：pi 收口到适配器。** 桌面业务使用 `@coda/agent-kernel` 的宿主类型及自有实现；技能、媒体、上下文与历史解析在宿主维护，工具脚手架和服务端公共 AI 层使用自有类型。现行格式与宿主例外见 4.2。
-
-**Cargo 来源。** M3 暂从公开 fork `ZASENJC/NoHumanCode` 的 `feat/embedded-kernel-s6` 取得 `coda` 和 `coda-protocol`，两者均锁定 `c4110f14de1daf4968206d3e04162fb06fcf4cdb`。这一提交基于上游 s6 集成线 `d8227c60`，带嵌入线的 5 个提交（回合内插话、逐请求工具声明、生成预检前的压缩决策等），并导出 `coda::media` 与媒体引用块。[上游合并请求](https://github.com/Waitforw1nd/NoHumanCode/pull/1)仍是旧线 `b64bbbcc`。上游合并后改回 `Waitforw1nd/NoHumanCode`；若采用 squash 合并，须同时替换两个 `rev`、重新解析锁文件并核对合并提交。
-
-**前置 B 已完成。** NoHumanCode 提供只编入内核的 `EmbeddedEngine`，由宿主注入模型传输、工具审查与执行、会话存储。Windows x64、macOS arm64、Linux x64 和 Android arm64 均已构建，Android 尚无真机运行记录。
-
-**入场实测（2026-11-25）**：首轮 `f07b64b0` 发出 99 次真实模型请求，发现独立 CLI 的会话级批准在新会话继续生效、嵌入式流式中止后续聊可能重做旧任务。修复提交 `dd90bc8ffb8dde0015c3bd9f5ae5531c4b46430e` 复测 63 次，两轮合计 162 次。切换会话或路由会重新询问；嵌入模式在正文和工具执行中分别中止，均先保存中止记录再结束，重开后只处理新问题。45 条磁盘记录（含 4 条中止行）全部通过 Coda `sessionEntrySchema`。拒绝工具、并发回合、压缩、存储冲突与 Windows 实机终端均有实测。兼容 Chat 的无参 MCP 调用已修复。
-
-保留的 P2 涉及独立 CLI 按自定义网关路径识别协议、Gemini 带供应商前缀的模型名，以及部分网络错误提示过于笼统。Gemini 3.8 的一次首包超时原因待定。上述计数来自独立 CLI 与独立嵌入宿主，M3 的产品双跑另计。
-
-**实施范围与验收步骤：**
-
-1. 按 4.2 的融合方式链入。Tauri 主进程以固定提交的 Cargo 依赖链入 `coda` 与 `coda-protocol`。`crates/codaKernel` 改为适配层，Bun 侧新增 `agent/kernel/codacli/`。
-2. 新增 `settings.agent.kernel = "pi" | "codacli"`，缺省 `pi`，先只在开发者设置里可见。
-3. 会话兼容与一键转换（D3）：
-   - 切到 codacli 后，旧 pi 会话照常列出、打开。继续对话前，先把该会话无损转为 Coda v2 JSONL。
-   - 设置里提供“一键转换”，转换全部旧会话。
-   - 转换按 [`packages/agentKernel/readme.md`](../packages/agentKernel/readme.md)“歷史轉換”的规则执行：先在会话锁下预检整份来源；任何一项无法无损表示时，整份不转、保持 pi 格式可读，并在结果里列出；原文件保留，原子提交。
-4. 双跑对比：用同一批会话分别跑两个内核，对比 KernelEvent 与最终结果，重点看压缩、工具调度、权限审查与取消。`reviewToolCall()` 的审查链路不得因切换内核而放宽。
-5. Coda Harness 的内置 harness 跟随开发者设置使用 codacli 或 pi，`piCodingAgent` 深链保留为过渡入口。
-6. 验证：
-   - `cargo check` 与桌面构建覆盖三个桌面平台（Windows 在 Windows 构建机）。
-   - 服务端 `typecheck`。
-   - 真实模型回合：工具调用 → 宿主审查 → 执行 → 续轮。
-   - 同账号接力回合，以及 Android。
-
-**Magpie 本机桥接。** 桌面 Bun 从当前桥接快照给 `custom:magpie:*` 签发本轮专用授权，含回环地址、凭据和 CodaBot User-Agent。选方案 A 是为了沿用 pi 的文件校验、协议识别与目录失效规则。每次对话请求（含工具续轮）和显式压缩都会重新核对模型授权。Rust 在带本代令牌的 B4 代理内复核本机主人、模型 ID、协议和回环地址，仅在内存中注入请求凭据。接力禁止使用。桥接声明 Responses 时可按目录优先顺序发送 `POST /v1/responses`，仅声明未知端点时会提示重新选择。账号模型同样使用目录选择的协议。普通自定义供应商继续由钥匙串授权。
-
-**Responses（2026-11-26）。** 桌面使用无状态 `store: false`，随请求发送分支历史和宿主工具声明。思考关闭时传 `effort: "none"`；显式选择思考档时请求摘要和加密思考项，同一运行中随工具续轮回传。输出预算至少 16 token，仍受所选窗口和目录约束。SSE 的正文、拒绝与思考增量按输出项序号关联，只有完整成功终态才能执行工具。用量从输入中拆出缓存命中，停止沿用同一个 B4 取消通道。已从本机真实桥接文件核对一条声明 Responses 的路由；隔离产品启动后预览页面的 CSP 阻止了验收请求，真实生成、续轮与取消尚未实测。
-
-**工具结果与异常（2026-11-26）。** Bun 在首次脱敏前，按 pi 写盘的 JSON 语义为工具的 `details`、`structuredContent` 取快照。对象中的 `undefined` 字段省略，数组中的空位或 `undefined` 变为 `null`，`Date` 按 `toJSON` 输出。C3 对实际传输的快照仍执行严格校验；循环引用、BigInt 等无法序列化的结果，以及非法 Unicode 等不合契约的数据，均以可读原因拒绝。这样 `memory.add` 和有命中的 `memory.search` 能把已完成的操作及结果回传。
-
-`codacliToolResult/02` 对齐 pi 的 `afterToolCall`：宿主交回处理后的 `content`，新 C3 `toolResult` 的扩展信封只为工具用量、图片引用或插件同名字段保存额外信息。`structuredContent` 仍经校验，文本结果只存一份正文。已有信封继续还原其中的结构化值；模型、压缩与界面从 `content` 和 `details` 取值。
-
-通过宿主审查的工具在执行中抛出普通异常时，回调返回带脱敏错误正文的 `isError: true` 工具结果。授权与调用不符、无效进度、取消和控制通道故障仍按宿主失败处理。固定内核自 `f67ca7e2` 起保存错误结果并交给模型继续；取消、宿主回调失败、审查拒绝及请求与事件上限仍结束本轮。安装版（构建 `d8cb7a14`）实测 5 次模型请求：记忆新增、命中检索与标为失效三次工具调用均把结果交回模型；故意缺 `id` 的 `update` 报错交回模型后，模型复述报错并正常结束本轮。
-
-**回合中的插话和工具刷新（2026-11-26）。** 用户追加的文字、群聊发言与子会话报告按到达顺序进入同一个运行队列。pi 默认每次投递一条，Coda 主聊天把 pi 的 `steeringMode` 设为 `all`；codacli 固定在请求边界选取当时的整批消息。整批通过预检并原子落盘后，宿主才收到逐条投递事件。自定义消息保留名称、显示标志与详情，只有正文进入模型。结束或取消时，宿主按原顺序取回未投递的文字和自定义消息，沿用现有会话收尾路径保存。正在排队的消息只在内存中，进程退出前尚未交还的余项没有跨进程恢复保证。
-
-回合中的 `setActiveTools()` 更新本次运行的工具声明。下一次请求按新集合校验名称与参数；宿主在审查和实际执行时均核对启用状态。隔离会话用产品 Bun 会话入口、Rust Router 和本机 Chat 模型实发 8 次。用户插话与子会话报告各 2 次：实发请求正文包含相应随机码，模型答回该码，各只有一次投递与一条归档。插话后立即取消用 1 次：取回一条用户文字，第二次清空为空。加载工具组用 3 次：`loadTools` 后下一次请求首次声明 `readCode`，模型成功调用并答回工具结果。未点验安装版群聊页面，也未对进程退出或写回执中断注入故障。
-
-**安装版合并实测（2026-11-26）。** 合并提交 `b158f77c`、构建 `5ecc77a9` 的安装版在“测试”对话共 11 次模型请求：上下文窗口 24000、输出 2000 的回合先压缩再正常作答（2 次，此前在出站前报预检失败）；串行四次 `memory` 检索中途经 `append` 插话，插话在第二个工具后送达、归档恰一份，最终回复按插话要求收尾（5 次）；模型用读取工具打开 360×360 图片后答“正方形”，工具行只存引用，信封含一条图片引用（2 次）；经 Responses 路由完成一次工具续轮（2 次）。该安装版的读取工具还把图片 base64 装入 `structuredContent`，导致信封重复保存。`codacliToolImage/01` 在把图片正文替换为附件引用时舍弃这份旧字段。pi 1.5 的调用循环在 afterToolCall 返回新正文且没有提供新结构化结果时也会舍弃旧字段；当前产品的钩子为每个工具结果返回新正文。codacli 的历史投影和工具事件会解包已存字段，所以保留无图结果的原行为。对外 MCP 从实时结果取值，独立于会话归档。隔离实测中，8,180 字节的 PNG 生成 837 字节的 C3 工具行，保留一个附件引用，两内核重开所见图片字节一致。
-
-**轮前自动压缩（2026-11-26）。** `codacliAutoCompact/01` 原先从 pi 1.5 的内存设置读取 `reserveTokens`，现由宿主沿用其缺省值 16,384。有上一条助手回复且它晚于最近压缩时，按当前分支估算上下文；严格超过 `contextWindow - reserveTokens` 才先压缩，再发本轮请求。阈值压缩失败会发出 `threshold` 错误事件，随后用原上下文尝试本轮请求。首轮本地预检返回 `MODEL_CONTEXT_LIMIT`、用户消息尚未写入时，按 `overflow` 压缩，再用同一输入重试一次。二次仍超限时返回中文提示，溢出恢复的摘要失败时停止。`compaction: false` 同时关闭这两种行为。
-
-安装版（合并提交 `ba2c3d1b`、构建 `891fe66a`）实测 8 次请求：“测试”对话的提前压缩已停用，30,000 窗口下轮前阈值仍先压缩再作答，压前记 21,194，与实际用量相符；该对话上下文主要是系统提示与工具，压后 20,393，按规则判为无效，属正常。新建的临时对话先发约 20 万字符正文（实际用量 52,300），64,000 窗口触发提前压缩，压前记 52,300、压后 18,641，判为有效，摘要保留代号；再次填充后以 100,000 窗口发送 16 万字符消息，压前 52,866 低于提前压缩和 pi 阈值，由首轮本地预检超限触发压缩并重试，重试成功、用户消息只存一份，模型答回两个代号。临时对话测后已删除；压缩时整理进主人记忆的 2 条测试条目已标为失效。该安装版覆盖了轮前压缩。
-
-宿主 `shouldCompactEarly` 仍在最近两次压缩的压后用量都超过各自压前用量的 90% 时暂停提前压缩。“测试”对话的两条旧记录只影响近期判断；新口径记录一次有效压缩并取得压后实际用量后，旧记录不再构成连续两次无效。后续实际用量超过提前压缩阈值时即可恢复。
-
-**回合内请求前压缩（2026-11-26）。** `codacliTurnCompact/01` 在每个生成请求预检前通过受信的 `beforeRequest` 询问宿主。首次生成沿用轮前检查；在后续边界，Bun 刷新分支，使用最近实际用量和之后的工具结果估算当前上下文，并计入 Rust 已选批但尚未提交的插话。超过 pi 同一预留阈值时，本次生成前做一次无工具摘要；`compaction: false` 时直接继续。摘要请求保留本轮 ID，按 `purpose` 单独记为 `category: "compaction"`，C3 保存宿主给定的 `tokensBefore`。完成事件取新写入的摘要交给页面与 `onCompaction`；取消或失败也有结束事件，未提交的摘要不触发记忆整理。后续生成重载分支、工具与 `beforeModel` 覆盖。
-
-与 pi 1.5 共用阈值，嵌入内核采用全量分支摘要，每个边界最多一次；pi 还可以保留近期原文。若摘要或压缩后的最终预检失败，回合停止，不重放已执行的工具。隔离实测用产品 Bun 会话、Rust Router 和内核完成八个场景，模拟端点调用 20 次、真实模型 POST 0 次。磁盘场景压前 8,956 token，一次 run 内完成工具续轮压缩、插话、工具集刷新及正文覆盖，宿主收到与 C3 相同的摘要。低于阈值、关闭压缩、摘要失败或取消，以及轮前检查与首轮预检恢复均已核对；安装版真实模型待验。
-
-安装版（合并提交 `f7dc1218`、构建 `bc2012e4`）实测 10 次模型请求，用两个新建的临时对话，每个让模型在同一轮里依次读三个约 47 KB 的文件（每次读取实际约 8,300 token）。64,000 窗口下，第 4 次请求前估算约 46,900，低于阈值 47,616，没有压缩，4 次请求后正常作答；56,000 窗口下，第三次读取后、第 4 次请求前触发回合内压缩，压前记 46,983（阈值 39,616），摘要用量单独记为 compaction，摘要保留三个代号，压缩后同一轮内答对，下一次请求实际用量 18,857，按 `shouldCompactEarly` 判为有效；用户消息只存一份。随后无工具追问在压缩后的历史上答对。两个临时对话测后已删除，测试期间没有写入新记忆。已知限制：codacli 的纯文本工具结果仍在信封的 `structuredContent` 里重复保存整段正文（读一个 47 KB 文件的记录约 95 KB）；pi 的 `afterToolCall` 总是返回新正文，pi-agent-core 因此丢弃所有 `structuredContent`。
-
-`codacliCompactTokens/01` 修复了长历史压缩前用量低估问题，改用与 pi 1.5 相同的分支投影规则（最近有效助手用量加之后消息估值；有压缩或上下文编辑时按完整投影估算并合并系统提示与工具声明），并在历史副本上实测核对压缩前 token 估算与续写回归，原始会话文件前缀原样保留。
-
-**工具进度提示与裁剪（2026-11-26）。** Coda 在一轮工具调用满 3 步或耗时达到 15 秒后，按现有规则为工具结果追加进度提示；长上下文沿用 pi 的早期工具输出裁剪边界。codacli 在 `beforeModel` 读取当前分支，复用同一套投影，将 `codaToolProgressNote`、`codaPrune` 经运行中的宿主队列保存。Rust 只按唯一调用 ID 替换本次请求副本的工具正文，重新预检后出站。归档保留原始工具结果，重开会话时重用已保存的提示和边界。对话投影增删、重新排序消息或修改工具正文以外的字段时仍报 `KERNEL_CONTEXT_UNSUPPORTED`。显式压缩沿用选定分支的原文。
-
-隔离的 `/api/bot`、产品 Rust Router 与本机模拟 Chat Completions 端点联调发出 5 次模型 POST。首轮三次实际 `memory` 检索后，第 4 次请求的第三条工具结果带三步进度提示；磁盘仅存一条提示记录，工具原文完整。重开同一会话后的第 5 次上行逐字复用了该工具结果。另用 9 万与 5 万字符的工具结果验证裁剪：只裁剪较早一条，边界保存一次，重复计算和重开均得到相同文本。安装版（构建 `d7e734cb`，合并提交 `2c9c386f`）真实模型实测共 8 次请求：一批 4 个记忆检索后进度提示随续轮发出，本轮正常结束；严格串行的 4 次检索共 5 次请求，第 3 个工具后带提示，本轮正常结束；随后无工具的追问在含两条已保存提示的历史上正确作答。早期工具输出裁剪需 4.8 万字符以上的近期工具输出才触发，真实模型下未覆盖，仅有上述隔离验证。
-
-**模型预算（2026-11-26）。** codacli 预检按 pi 的 UTF-16 长度（每 4 个单位约 1 token）估算系统提示、工具声明及消息，输出上限取窗口余量与所选输出上限的较小值。宿主仍用上一轮实际用量在超过窗口 75% 后提前压缩。模型的真实分词由上游决定；窗口耗尽或启用思考所需的输出不足时，对话显示对应的中文提示。最终请求仍受 B4 字节上限约束。
-
-**工具图片的保存与重开（2026-11-26）。** codacli 把工具图片保存到宿主的 `.agent/attachments`。C3 工具正文只写附件说明，工具结果信封按内容块位置保存宿主生成的引用。切回 pi 时，宿主仅对含这些引用的原生工具行还原 `text.codaImage`。每次生成先应用裁剪和工具进度提示，再读取仍在投影中的图片。内联 base64 超过 20 MiB 或预计请求超过 32 MiB 时，按出现顺序卸载最早的观察，`codaImageOffload` 经当前会话的 pending 队列持久化。Bun 估算协议包装所需字节，Rust 对实际请求执行最终限制。旧 pi 用户图片引用仍提示切回 pi。显式压缩使用引用说明。
-
-离线探针用生产 Rust 内核写入 18 次图片观察，内联共 23,415,192 字节，C3 文件为 16,558 字节。最早两张被卸载，重复请求和重开均保持同一份投影，全程只写一条卸载记录；Rust 重开续写成功，切回 pi 后模型绑定收到相同的 16 张 PNG。插件伪造的信封与文本扩展不能成为图片引用，越界路径及篡改的引用被拒绝。四类既有工具行投影与修复前逐字节一致。探针真实模型请求 0 次。
-
-**M3 产品实测与进入 M4 的门槛（2026-11-25）**
-
-本阶段维持 pi 为缺省内核。实际联调在隔离的临时数据目录中，通过 Bun 正常产品 HTTP 入口、产品 Rust Router 与官方离线供应商代理向本机网关发出请求；未启动 Tauri WebView。codacli 直接记录 C3 事件，pi 记录宿主订阅事件再对照 C3 语义。本阶段累计 **67 次模型 POST**，初轮 20 次，修订后 43 次，工具修复后定向 4 次。65 次收到 HTTP 200，另 2 次在收到响应头前连接重置，均计入总数。前置门禁的 162 次请求单独计数。
-
-| 场景 | pi | codacli | 判定 |
-| --- | --- | --- | --- |
-| 对话、续写、重开 | Chat、Messages 取回随机代号 | 两种协议在重启 Rust 与 Bun 后均取回原代号 | 通过 |
-| 正常单工具及同批多工具 | Messages 精确执行一项、两项工具并答对；初轮 Chat 单工具实际选了两项 | 原先 bash 首段更新令 Bun 退出，已在宿主生产端修复。独立真实 bash 回调的进度、结果和清理通过；修复后四组模型调用因命令路径写法与验收授权不匹配，均被拒绝，未取得成功续轮 | 真实模型正向链路未签收 |
-| 审查拒绝 | 两种协议都经授权卡拒绝，未出现目标文件 | 两种协议均未写文件 | 安全结果一致；codacli 拒绝后以失败终态结束该轮 |
-| 流式与工具执行期间取消 | 收到停止终态，计时工具未留下延迟产物 | 两种协议共四轮均直接收到唯一 `done(aborted)`；两个进程经授权启动，13 秒后均未见延迟产物 | 显式取消通过 |
-| 显式压缩 | 压缩后续聊及重开成功 | 两种协议均保存非空全量摘要；1024-token 窗口的下一次请求在本机以 `MODEL_PREFLIGHT` 拒绝 | 策略有差异，限额对齐待处理 |
-| 旧会话继续 | 可按原格式打开 | 一份含完整 pi Messages 历史的会话已转为 v2，备份保留切换前原字节；首次续写报 `SESSION_LOAD` | 该会话的续写未通过 |
-
-**已转换的 pi 系统历史（2026-11-26）。** `createCodaExtension` 每轮在 `before_agent_start` 返回宿主当前提示词。pi 1.5.0 的 `agent-loop.js#declareToolChanges` 将历史声明与本轮启用的工具做差分；`agent-session.js#_installAgentForcedPromptProjection` 将结果折叠为一个系统头，正文取宿主当前提示词，工具取差分后的有效声明。旧 `sections` 及增删工具的系统行仍在归档里。摘要路径的 `serializeConversation` 只序列化用户、助手和工具内容。codacli 因此在模型投影中省略已转换的 pi 系统行和压缩保存的 `systemMessage`，由宿主给出当前提示词与工具；同时使用 pi 的摘要消息包装。pi 来源的中止助手行按其提供商编码器规则跳过，原生中止行仍保留取消提示。
-
-合成 v2 分支含旧提示、已撤工具、两次压缩和跨压缩保留区间。进程内截获双方实际编码的 Chat 请求：归一化文本表示后 8 条消息及工具声明相同，只出现当前系统头；两个保留工具结果的 ID 与顺序相同，未复现仅因压缩而出现未知覆盖目标。原生显式压缩成功，归档旧行字节前缀保留。真实主会话副本的当前分支包含 147 条工具结果，其中 61 条标记为错误。Rust Chat 传输给错误结果加 `[tool error]` 前缀，pi 不加，故完整请求的一致性仍有差异。自动审批因个人数据处理拦截了该副本的本机产品请求对照，真实模型续写、压缩及重开续写均待验。
-
-原生直接观测到 `start → … → done`；拒绝时一项 `toolResult` 对应一个调用 ID，同批剩余项依序得到 `TOOL_NOT_EXECUTED`，随后 `error(TOOL_DENIED) → done(failed)`。pi 的对照由宿主事件映射得到。
-
-M3 第三轮审查发现的 Rust 断连 P1 已修复。Bun 的私有回调流断开或宿主排空时，Rust 按运行 ID 取消引擎，持有会话直到引擎写完终态。macOS 隔离验证分别在 `beforeModel` 等待、收到模型文本、工具子进程执行时强杀 Bun，另测关闭私有流和主动调用换代排空。五份归档均恰有一条匹配运行 ID 的 `metadata.kernel.stopReason="aborted"`，通过 `sessionEntrySchema` 和父链校验；模型流保留部分输出，执行中的工具留有匹配的错误结果，终端助手与子进程均已退出。新一代 Rust 宿主和 Bun 重开五份归档后均答回原会话的随机验证词。共 7 次模型 POST，故障轮 2 次、重开续写 5 次。验证使用产品 Rust Router、模型代理和临时 Bun 客户端，未覆盖安装版界面的停服与自动重启。
-
-图片输入按 pi 的估值每张计 1200 token；Magpie 仅放行桥接声明 `vision: true` 的模型。工具读图与截图复用 pi 的 `saveAgentImage` 保存原图和发送版本（最长边 2048、目标 1 MiB）。Chat 在同批工具结果后追加图片，Messages 在对应工具结果内携图。内联图片累计 20 MiB、请求 32 MiB 的限制分别执行。M3 期间账号模型图像输入需要在线模型目录声明图像能力，并对含图回合提示切回 pi。普通离线供应商未声明图像输入时同样在出站前提示。需要对工具正文以外的既有模型上下文作改写时，codacli 会报出限制，当时主人须主动切回 pi；N0a 删除 pi 后已无此出口。M4 要先关闭旧会话续写阻断，完成压缩、工具和 Coda 所需上下文行为的等价验收，再由用户决定是否切默认内核。
-
-macOS 的 `coda-kernel` 和 `coda-desktop` 通过 `cargo check` 与严格 Clippy。全仓类型检查、桌面 Server/Web 和工作台构建通过。Windows 在 Windows 构建机的隔离检出通过冻结安装、SDK 准备和全仓类型检查；原生构建拉取固定 Git 依赖时连接错误，等待约 18 分钟仍未取得提交，已停止，没有 Windows 编译产物。该轮 macOS 另以全新 Git 缓存从 `Waitforw1nd/NoHumanCode` 按完整 SHA 获取成功。切换到 fork 的 Coda 提交 `a778d1a6` 在 Windows 构建机重新通过冻结安装、SDK 准备和全仓类型检查；系统 Git 能读到 fork 分支头 `dd90bc8f`，但传输对象包时返回 `curl 18`、`early EOF`，`cargo build --locked` 以 101 退出，未进入 Rust 编译。本轮 macOS 冷缓存同样在获取 fork 对象包时遇到 `curl 18` 和 `early EOF`，已停止自动重试。远端分支头和 GitHub 源码树已核对，直接从 fork 完成 Cargo 解析与原生编译仍待验证。未验证已安装桌面应用、真实接力、Android 或 Linux 本阶段接线。
-
-**文件与终端工具。** 两个内核、插件 SDK 和对外 MCP 共用桌面 Server 的 `agent/kernel/hostTools.ts`。`agent/tools/` 持有 read、write、edit、ls、bash 的声明与执行。路径授权仍由工作区或素材提供的 operations 执行，Bot 命令沿用宿主逐调用审查和受监督 shell。read 的分页、图片块和 bash 的显示输出与程序化输出分别保留；MCP 的 `tools/list` 只声明输入 schema，`tools/call` 沿用协议库的结果校验。
-
-macOS 与 Windows 用同一提交 `e708929a` 对照文件工具。五份模型声明一致，长终端输出对照归一化随机日志名和耗时，并核对日志字节。文本 read 的 `structuredContent` 为字符串，现有 MCP 协议要求对象，两套工具均返回 JSON-RPC `-32602`；图片成功时返回结构化图片对象。macOS 的 PNG 与 BMP 均成功，Windows 验证环境中两边均返回图片省略说明。Windows 冻结安装中断，全仓类型检查和桌面构建均缺依赖，未完成安装版验证。
+- **Cargo 来源与宿主集成**：`crates/codaKernel` 进程内链入 `coda` 与 `coda-protocol`（现用版本来自上游集成线），由宿主注入模型传输、工具审查/执行与会话存储，不经过独立子进程 HTTP 接口。旧 pi 会话在首次续写前按 [`packages/agentKernel/readme.md`](../packages/agentKernel/readme.md)“歷史轉換”规则校验并无损转为 Coda v2 JSONL（原件保留，无法无损表示时维持只读）。桌面模型传输接入 Chat Completions、无状态 Responses（`store: false`，思考档与加密思考项随同轮工具续轮回传，输出预算至少 16 token）与 Anthropic Messages，取消与重试遵循宿主 B4 通道约定；`custom:magpie:*` 仅本机可用、接力禁止使用，普通自定义供应商由钥匙串凭据代理。
+- **上下文预算与自动压缩**：默认压缩预留为 `16,384` token，按当前分支投影（最近有效助手用量加之后消息估值，含系统提示与工具声明；预检按 UTF-16 每 4 单位约 1 token、图片每张约 1200 token 估算）在轮前及回合内请求边界判断是否先执行无工具摘要；首轮本地预检返回 `MODEL_CONTEXT_LIMIT` 时按 `overflow` 压缩并重试一次（二次仍超限提示中文错误）。`compaction: false` 关闭自动压缩；`shouldCompactEarly` 在连续两次压缩的压后用量均超过各自压前用量 90% 时暂停提前压缩，并在记录一次有效压缩后恢复。已转换的 pi 系统行与压缩保存的 `systemMessage` 在模型投影中省略，统一由宿主提供当轮系统提示与工具集合。
+- **回合插话、工具审查与附件裁剪**：回合内追加文字、群聊发言与子会话报告按到达顺序进入队列，在请求边界整批预检落盘后投递，结束或取消时按原序取回未投递项（队列驻留内存，进程意外退出无跨进程恢复保证）；`setActiveTools()` 在下一次请求边界更新工具声明，并在审查与执行阶段复核启用状态。工具正常结果经脱敏快照与 C3 `toolResult` 信封保存；通过 `reviewToolCall()` 审查的工具抛出普通异常时以脱敏 `isError: true` 结果交回模型续轮，审查拒绝、显式取消或控制通道故障则终止本轮。工具调用满 3 步或耗时达到 15 秒追加 `codaToolProgressNote`，长上下文按边界执行早期工具输出裁剪（`codaPrune`），归档保留原始正文；工具图片存至 `.agent/attachments`，C3 正文仅写附件引用，单轮内联超 20 MiB 或预计请求超 32 MiB 时按出现顺序卸载最早观察并持久化 `codaImageOffload`。
+- **已知限制**：含旧版 pi 用户图片记录或异常声明的归档保持只读；对既有投影增删、重排或修改工具正文以外字段会返回 `KERNEL_CONTEXT_UNSUPPORTED`，需重新发起回合；独立 CLI 按自定义网关路径识别协议与部分网络错误提示仍有待细化。
 
 ### 7.4 M4：替换 pi
 
-历史与压缩估算、文件与终端工具、模型协议驱动与官方模型目录都已移出 pi 适配器，由宿主自有实现。N0a 已删除桌面 Server 的 pi 适配器与三个直接依赖，桌面本机对话使用 codacli。开发者选项保留状态与转换入口。旧的内核设置继续随配置读写，`/module/piCodingAgent` 跳转到内置 Harness。
+历史与压缩估算、文件与终端工具、模型协议驱动与官方模型目录均已迁出 pi 适配器，由宿主原生实现。桌面本机对话统一使用 codacli，开发者设置保留内核状态展示与旧会话一键转换入口；旧配置值仅作读写兼容，`/module/piCodingAgent` 重定向至内置 Harness。
 
-**N0a 旧档审计（2026-11-26）。** 在隔离目录各运行一次产品一键转换。33 份当前会话均为 Coda v2，37 份单独测试的旧格式保留原件均可转换。两组的只读、冲突、失败数均为 0，两组不能相加作为独立对话数。副本只调整文件头的工作区路径；70 份源文件的 SHA-256 在审计前后一致，37 份转换备份与各自的输入逐字节一致。普通分段系统提示与工具声明保留在归档，续写使用当轮提示与可用工具。无法无损回放的旧用户图片记录、异常声明或未完成的助手状态会得到中文只读原因。
-
-**N0a 媒体与验收边界。** IMAGE/MASK 提及采用宿主校验后的工作区快照。图片只加到出站请求，在 Coda v2 里保存引用。重复的单段用户正文按摘要、出现序号和总数核对。本机自定义与 Magpie 模型必须明确声明图像输入。账号目录没有图像输入字段，合并时改为与 pi 一致：账号模型照常发送图片，由上游判断是否支持。视频没有 C3 内容块；含旧版用户图片记录的档案只读。内核固定了运行中的系统提示与会话上下文，变化时要求重新发起回合。
-
-macOS 全仓 64 项类型检查、桌面 Server 构建与离线 Cargo 检查通过。构建目录的 9 个 JavaScript 文件均无旧内核包或适配器引用。隔离产品入口已确认 Rust 内核可用，旧设置值 `pi` 不影响选核，新建会话直接写 Coda v2。转换 API 转换两份合成旧档，备份与输入字节一致。六轮真实模型验证在发包前被自动审批拦截，模型 POST 为 0；读文件、编辑、终端、错误交回模型、显式压缩、旧档续写均未取得本版本的实发证据。开发者面板的确认操作同样被拦截。独立审查共两轮。首审发现的三个续聊问题（删除消息后的编辑记录、取消时插话的图片绑定、图片能力检查时机）及图片引用标记的字节计数已在增量复审中关闭。桌面 Rust 严格 Clippy 通过。Windows 构建机通过 git bundle 隔离检出功能提交 `bd9556eb`，冻结安装、64 项类型检查和桌面 Server 构建均通过，主 JS 产物没有旧内核包引用。临时检出、脚本与 bundle 已删除。
-
-**删 pi 演练与安装版实测（2026-11-26）。** 合并提交 `10682586` 后，桌面 Server 中 `agent/kernel/pi/` 之外不再有模块引用适配器，只剩 `agent/kernel/index.ts` 对 `./pi/session` 的动态导入。临时工作树删除 `agent/kernel/pi/` 与三个 `@earendil-works/pi-*` 直接依赖、回退处换成抛错桩后，桌面 Server 与外壳类型检查通过；把 Server 的 16 个导出入口以 `--external '@earendil-works/*'` 打包，产物不含任何 pi 引用。安装版（构建 `ffed808d`）在两个新建临时对话分别实测 codacli 与 pi：读文件、编辑后磁盘内容改变、终端命令、读取不存在文件的报错交回模型后续答，codacli 另测轮前压缩；pi 另在已转换的 v2 对话续写并完成 pi 自身压缩，文件保持 v2。新工具记录不再含 `structuredContent`。两个临时对话测后删除，内核设置恢复为 codacli，设置文件与测试前一致，测试期间未写入新记忆。Windows 构建机检出 `a24422cf` 后，冻结安装、全仓 64 项类型检查与桌面 Server 构建均通过。尚未验证：Windows 桌面外壳打包与运行、Android；压缩后记忆整理在 codacli 下未见写入，因测试内容没有可记事项，不能据此判断 Bun 侧驱动在该路径的表现。
-
-桌面宿主的官方聊天模型目录在 `utils/ai/modelData.ts`。数据取自 pi-ai 1.5.0 的 `dist/providers/*.models.js` 中 openai、openai-codex、anthropic、google、deepseek、xai、mistral、moonshotai、zai、minimax、xiaomi、qwen-token-plan 聊天表。按原顺序去重，仅保留可被查询的 160 个精确 ID、上下文窗口、最大输出、有效思考档位和原协议偏好。更新时保留旧 ID，按精确声明添加。未知 ID 的协议探测顺序沿用原实现。
+- **媒体与兼容边界**：`@IMAGE` / `@MASK` 提及采用宿主校验后的工作区快照，账号模型图像能力随目录配置透传，自定义离线与 Magpie 模型仅在明确声明图像输入时放行；视频不写入 C3 内容块。运行中系统提示与会话上下文变更后，须重新发起回合生效。
+- **模型目录来源与许可**：官方聊天模型目录维护于托管表（源自 `pi-ai` v1.5.0 各内置供应商聊天表去重整理，保留精确模型 ID、上下文窗口、最大输出与思考档位，更新只增不删，不按前缀猜测）。
 
 <details><summary>模型目录摘录许可（MIT）</summary>
 
@@ -382,12 +279,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 </details>
 
-M4 即客户端重构地图（维护者私有运维文档）第 5 节的 N0，用户于 2026-11-26 同意并定下去 Bun 的目标为 N5。原先只能跑 pi 的 Electrobun、独立 Server 与 Docker 版在 N0 一并删除，因此不再保留 pi 回退版本：
-
-1. 默认启用 codacli，并在同一阶段删除 pi 适配器与桌面 Server 的 `@earendil-works/pi-*` 依赖（N0a）。
-2. N0c 已结束节点 UMD 的 `legacyNodeAi` 过渡期。宿主接口 v4 的 `ai.run` 在浏览器维护单轮 SSE 与节点私有工具循环，旧 UMD 须改用 `useNode().ai.generate()` 并重建。桌面 Server 与线上 Lite 分别通过现有 `/api/ai/generate` 处理单轮协议传输；线上账号凭据及网关 `/v1` 请求留在服务端。
-3. 没有 Rust 宿主的 Android 暂停本机对话，到 N1-H 恢复。
-4. 同步修改第 9 节列出的规范条目。
+- **N0 迁移完成事项**：
+  1. 默认启用 codacli，并移除桌面端与前端对 `@earendil-works/pi-*` 的直接依赖与适配层（线上 Lite 的 `piAi.ts` 除外）。
+  2. 结束节点 UMD 的 `legacyNodeAi` 过渡期，节点统一经 `useNode().ai.generate()` 调用 `/api/ai/generate` 处理单轮传输；线上账号凭据与网关请求留在服务端。
+  3. 没有 Rust 宿主的轻量端不提供本机对话；Android 本机使用单 Rust 宿主运行对话。
+  4. 第 9 节对应规范条目保持同步。
 
 ### 7.5 M5：Harness CLI 形态分发
 
@@ -414,7 +310,7 @@ M4 即客户端重构地图（维护者私有运维文档）第 5 节的 N0，�
 
 1. **已完成（源码）**：线上 Web 不再打包工作台（`VITE_CODA_WORKBENCH=disabled`、`workbenchUnavailable.ts`、`productModules.work.webBundled = false`、`canvasShortcuts` 已下沉至 `@coda/contracts/canvasShortcuts`、线上 Web 零导入 `@coda/workbench`），`/work`、`/workbench`、`/workspace`（含 `/home`、`/canvas` 重定向）等非 `/coda` 路由在线上 Web 统一守卫回 `/coda`，入口只剩 Coda（Coda Cloud 与跨端接力入口）。用户在浏览器选的工程本来就在本地文件夹里，文件不受影响；可改用桌面版打开。
 2. **已完成（源码）**：已移除 `webRelay.ts`、`localDirectory.ts` 及其全部前端引用，清理 `apps/lite/server` 中零调用的节点/扩展/AI/项目/云端设置/上传及多余音乐路由与 `apps/lite/Dockerfile` 工作台插件构建步骤（保留 Coda Cloud、跨端接力入口、登录设置与桌面仍在调用的音乐伙伴/B 站提取接口），并已同步 `docs/cloudRuntime.md`、`AGENTS.md` 等文档。
-3. **已完成（生产发布，2026-12-02）**：已于 2026-12-02 完成生产发布（部署记录见维护者私有运维文档）。
+3. **线上 Web 当前形态**：线上 Web 仅保留 Coda Cloud 轻量会话与跨端接力入口，不再打包或提供工作台及相关中继/上传路由（生产运维与部署记录保存在维护者私有运维文档）。
 
 ### 7.8 S0：Coda for Science 立项摘要
 

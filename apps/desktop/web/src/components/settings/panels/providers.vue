@@ -600,9 +600,11 @@ const allPickerVisibleSelected = computed(
   () => visiblePickerModels.value.length > 0 && visiblePickerModels.value.every(item => pickerSelectedIds.value.has(item.id)),
 );
 
-// ACT: 已添加模型少于这个数时不显示筛选输入框，列表一眼能看完；以后按实际使用再调。
+// ACT: 已添加模型少于这个数且当前没有筛选关键词时不显示筛选输入框，列表一眼能看完；以后按实际使用再调。
 const modelToolsThreshold = 8;
-const showModelTools = computed(() => formModels.value.length > modelToolsThreshold);
+const showModelTools = computed(
+  () => formModels.value.length > modelToolsThreshold || (formModels.value.length > 0 && Boolean(modelFilterKeyword.value.trim())),
+);
 const modelCountText = computed(() => `${formModels.value.length} 个`);
 
 const busyAction = computed(() => saving.value || Boolean(togglingId.value) || Boolean(removingId.value));
@@ -768,17 +770,22 @@ watch(formProtocol, protocol => {
   formModels.value = formModels.value.map(m => ({ ...m, type: "text" }));
 });
 
-watch([formBaseUrl, formProtocol], () => {
+const resetRemoteModelPicker = () => {
   stopRemoteFetch();
-  stopAllModelTests();
   pickerVisible.value = false;
   pickerModels.value = [];
   pickerSelectedIds.value = new Set();
   pickerSearchKeyword.value = "";
   remoteFetchError.value = "";
+};
+
+watch([formBaseUrl, formProtocol], () => {
+  resetRemoteModelPicker();
+  stopAllModelTests();
 });
 
 watch([formApiKey, formClearApiKey], () => {
+  resetRemoteModelPicker();
   stopAllModelTests();
 });
 
@@ -799,6 +806,9 @@ const removeModels = (ids: string[]) => {
   const removing = new Set(ids);
   for (const id of removing) stopModelTest(id);
   formModels.value = formModels.value.filter(m => !removing.has(m.id));
+  if (formModels.value.length === 0) {
+    modelFilterKeyword.value = "";
+  }
 };
 
 const togglePickerModel = (id: string) => {
@@ -998,9 +1008,9 @@ const handleFetchRemoteModels = async () => {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    if (currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || fetchAbortController !== controller) return;
     const json = await res.json().catch(() => null);
-    if (currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || fetchAbortController !== controller) return;
     if (!res.ok || !json || json.code !== 200) {
       throw new Error(json?.message || "获取模型失败，请检查 Base URL 或 API Key");
     }
@@ -1015,7 +1025,7 @@ const handleFetchRemoteModels = async () => {
     pickerSearchKeyword.value = "";
     pickerVisible.value = true;
   } catch (err) {
-    if (controller.signal.aborted || currentSession !== editorSessionId) return;
+    if (controller.signal.aborted || currentSession !== editorSessionId || fetchAbortController !== controller) return;
     remoteFetchError.value = err instanceof Error ? err.message : "获取模型失败，请检查网络或配置";
   } finally {
     if (fetchAbortController === controller) {
