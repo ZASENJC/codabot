@@ -20,7 +20,7 @@
 
 节点与文件扩展通过 `environments`（`"desktop"`、`"web"`，缺省 `["desktop"]`）声明运行环境，其中 `"web"` 仅为清单兼容保留（线上 Web 已移除工作台，节点与扩展当前只在桌面加载）；工具与团队固定只在客户端宿主运行，不在清单中声明 `environments`。列表接口的内置身份 `builtin` 直接根据宿主编译内置工具表及当前发行包内置节点/扩展目录的文件名集合判定，按 `author === "Coda Bot"` 判断内置的旧逻辑已移除、不兼容。桌面启动时，16 个内置工具组常驻 `codaRuntime::builtinTools` 原生实现（由 `migrateLegacyWorkspaceToolToFiles` 与 `reconcileStartup` 自动迁移旧 `workspace` 文件工具状态至 `files` 并清理 `data/toolsV2/` 中未改动的老版本内置 `.tool.js` 残留，`data/toolsV2/` 专供用户自定义 v2 工具插件），内置节点与扩展同步至 `data/{nodes,ext}/`（其中 `fishPet` 通过 `disabledOnFirstInstall` 仅在首次安装且无记录时默认写入 `fishPet.disabled`；已下线的旧内置插件如 `qqOnebot` 自动清理残留文件）；用户卸载插件时写入 `<name>.removed` 标记防止重启或升级自动恢复；不符合现行规范而无法解析的同名旧文件会先原样备份为 `<文件名>.<内容哈希>.invalid`，再替换为内置版本。
 
-节点、工具与文件扩展的配置表单统一使用 `@form-create/element-ui` 的规则；有必填项未填写时，配置按钮会显示红点。工具只接收自身配置，宿主不向工具直接传递完整应用设置。真实外部凭据须经 C1 `secretStore.bind` 存入系统钥匙串而非写入普通配置；配置规则中标记 `sensitive: true`、`props.type === "password"` 或键名匹配敏感凭据（含 `cookie`、`token`、`apiKey`、`password`、`secret` 等）的字段，在对外 MCP、管理操作结果、审批预览与受限只读视图等输出路径中由 `redactSecrets` 脱敏为 `"[REDACTED]"`（本机主人调用 `GET /api/tools/get` 打开配置弹窗时仍会回填合并配置，非本机请求 `config` 为 `{}`）。
+节点、工具与文件扩展的配置表单统一使用 `@form-create/element-ui` 的规则；有必填项未填写时，配置按钮会显示红点。工具只接收自身配置，宿主不向工具直接传递完整应用设置。真实外部凭据须经 C1 `secretStore.bind` 存入系统钥匙串而非写入普通配置；配置规则中标记 `sensitive: true`、`props.type === "password"` 或键名匹配敏感凭据（含 `cookie`、`token`、`apiKey`、`password`、`secret` 等）的字段，在对外 MCP、管理操作结果、审批预览与受限只读视图等输出路径中由 `redactSecrets` 脱敏为 `"[REDACTED]"`（本机桌面工作区页与已认证的同账号跨端接力工作区页调用 `GET /api/tools/get` 打开配置弹窗时仍会回填合并配置，仅本地配对受限设备等非主人调用方 `config` 固定返回 `{}`）。
 
 媒体接口包含图片、视频和音频，实际能力由当前在线模型目录与权益共同决定。`packages/providers` 提供在线网关协议与多模态兼容层实现，不是可安装插件体系；桌面端离线自定义供应商在「设置 → 账号 → 供应商」配置，不支持第三方供应商代码插件。技能既可以全局安装，也可以放在当前工作区的 `skill/` 目录，同名时优先使用工作区版本。
 

@@ -388,7 +388,7 @@ W1 验收必须同步交付两份文档资产（不作为事后补写）：
    - 桌面端保存的在线空间成员 Token 统一经 `coda_core` 存入 OS 钥匙串（`vaultState` 仅存非机密元数据与 opaque handle），绝不提供 `getToken` 类读取接口，不落 `settings.json`、`localStorage` 或前端状态；
    - **钥匙串硬错误准则**：OS 钥匙串不可用、未解锁或权限被拒时，必须直接返回明确错误码（`503`/`401`/`403`/`409`），**严禁静默降级回内存明文或旧版加密文件**；
    - 部署期 CF API Token 与 `ADMIN_SECRET` 严格走 `cfDeployCard.vue` 原生安全交互卡直交 Rust 内存，用完即清，绝不落盘、不入对话历史；
-   - 管理与配置输出统一经宿主 `redactSecrets` 脱敏为 `"[REDACTED]"`；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止意外覆写密钥；非本机（配对设备与接力）访问工具/配置管理与 CF 部署接口一律返回 `403`；
+   - 管理与配置输出统一经宿主 `redactSecrets` 脱敏为 `"[REDACTED]"`；保存接口收到 `"[REDACTED]"` 时直接报错拒绝，防止意外覆写密钥；工具与配置管理仅接受满足 `caller.localOwner` 的本机桌面工作区页与已认证同账号接力工作区页（本地配对受限设备等非主人调用方返回 `403`），CF 部署接口进一步限定仅本机桌面端可调用（配对设备与接力均返回 `403`）；
    - Worker 数据库仅存成员 Token、邀请码与 Agent Token 的 SHA-256 哈希，且校验使用常量时间比对。
 2. **原生工具执行与出站网络边界（对齐白皮书 §3.1 & §3.2）**：
    - 全部 `workspace` 协作空间原生工具必须先通过 `toolsForSender()` 与 `reviewToolCall()` 审查并消费一次性 `ApprovedCall`，响应 `CancellationToken` 取消与具名挂钟超时上限；

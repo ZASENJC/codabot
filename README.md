@@ -66,7 +66,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。除 Coda Bot 外，
   </picture>
 </p>
 
-- **数据存储与模型请求边界**：**数据存储**方面——**本机对话（桌面 / Android）**的工程文件夹、对话历史与本地向量记忆保存在你自己的设备上，云端不保存工程副本；**跨端接力**经中继操作已开启接力的本机工程与本机对话，历史与文件仍留在本机；**Coda Cloud 轻量会话（线上 Web）**独立于本机数据，提示词、模型回复与任务记录会在服务端数据库加密保存（用于恢复历史与多轮上下文），生成结果经私有对象存储短暂中转并在 24 小时后自动清理。**推理请求去向**方面——**跨端接力**与**线上 Web（Coda Cloud）**只能调用当前登录账号有权限的在线模型网关（不开放离线自定义供应商），提示词及所用会话上下文都会发往在线模型网关；**桌面或 Android 本机对话**使用账号模型时同样发往在线模型网关，仅在**桌面或 Android 本机离线模式**下接入自建本地或内网模型服务时，推理请求才完全留在本机/内网而不经过在线网关。
+- **数据存储与模型请求边界**：**数据存储**方面——**本机对话（桌面 / Android）**的工程文件夹、对话历史与本地向量记忆保存在你自己的设备上，云端不保存工程副本；**跨端接力**经中继操作已开启接力的本机工程与本机对话，历史与文件仍留在本机；**Coda Cloud 轻量会话（线上 Web）**独立于本机数据，提示词、模型回复与任务记录会在服务端数据库加密保存（用于恢复历史与多轮上下文），生成结果经私有对象存储短暂中转，创建满 24 小时后由定时任务清理（工程仍有排队或运行中的任务时顺延）。**推理请求去向**方面——**跨端接力**与**线上 Web（Coda Cloud）**只能调用当前登录账号有权限的在线模型网关（不开放离线自定义供应商），提示词及所用会话上下文都会发往在线模型网关；**桌面或 Android 本机对话**使用账号模型时同样发往在线模型网关，仅在**桌面或 Android 本机离线模式**下接入自建本地或内网模型服务时，推理请求才完全留在本机/内网而不经过在线网关。
 - **凭据存入系统钥匙串**：账号令牌、离线模型 API Key 与局域网证书私钥由操作系统钥匙串保管（macOS Keychain / Windows Credential Manager / Linux Secret Service / Android KeyStore），绝不落明文、不进页面与日志。
 - **在线网关或离线自带 Key（BYOK）**：桌面端既可登录官方/自建在线账号使用统一模型网关，也完全支持**离线模式接入自己的自定义供应商**（支持标准 `/v1` 的 OpenAI 兼容接口——含 OpenAI、兼容 `/v1` 的中转服务或本机兼容服务如 Ollama `http://127.0.0.1:11434/v1`——以及 Anthropic Messages 协议），无需绑定任何云端服务即可在本地独立使用。
 - **跨设备接力与局域网互联**：在线上 Web（含手机浏览器）可选择已开启接力的电脑继续操作本机工程；接力默认关闭，换端编辑须确认接管。局域网内亦可在设置里开启「设备互联」扫码直连。
@@ -120,7 +120,7 @@ Coda 从架构层就围绕**可扩展、可审查、一次实现多端复用**�
 
 | 扩展类型 | 产物格式 | 运行位置与沙箱 | 脚手架 / 开发入口 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| **自定义 v2 工具插件** | 单文件 `.tool.js`（ESM） | 桌面 QuickJS 沙箱 + Rust `codaHost` C1 能力门禁 | [`@coda/tools-scaffold`](./packages/toolScaffold/readme.md) · [`@coda/host`](./packages/host/readme.md) | 为 Agent 新增外部 API、数据处理或自定义业务工具；支持附带 Vue 对话卡片与配置面板，亦可直接用内置 `pluginBuilder` 在对话内生成编译 |
+| **自定义 v2 工具插件** | 单文件 `.tool.js`（ESM） | 后端：桌面 QuickJS 沙箱 + Rust `codaHost` C1 能力门禁；可选 Vue 前端卡片/配置面板：直接运行于宿主页面（同源权限） | [`@coda/tools-scaffold`](./packages/toolScaffold/readme.md) · [`@coda/host`](./packages/host/readme.md) | 为 Agent 新增外部 API、数据处理或自定义业务工具；支持附带 Vue 对话卡片与配置面板，亦可直接用内置 `pluginBuilder` 在对话内生成编译 |
 | **Work 画布节点** | `.umd.js` | Work 画布页面（Vue 3 + Vue Flow） | [`@coda/nodes-scaffold`](./packages/nodeScaffold/readme.md) · [`@coda/node-shared`](./packages/nodeShared/readme.md) · [9 个内置示例](./packages/nodes/readme.md) | 新增创作积木（支持 `useNode().ai.generate()` 与 `ffmpeg()`）；节点函数经 `workbench` / `nodeTools` 自动开放给 Agent |
 | **文档与文件扩展** | `ext-*.umd.js` | Work 文档页（Dockview） | [`@coda/ext-scaffold`](./packages/extScaffold/readme.md) · `bun run create:ext <名称>` · [5 个内置示例](./packages/ext/readme.md) | 为任意文件后缀新增自定义预览器或编辑器，直接复用宿主保存队列与文件关联 |
 | **多角色 Agent 团队** | `.agent.zip` | 桌面 `codaRuntime::delegation` | [`@coda/teams-scaffold`](./packages/teamScaffold/readme.md) · [内置示例](./packages/teams/readme.md) | 用 `team.json` + Markdown 编排多成员角色、无环委派图、专属技能与知识库，统一经 `runTeam` 与标准 A2A 调用 |
@@ -190,9 +190,9 @@ bun run --cwd packages/ext/myViewer build
 ### 插件清单、安全门禁与分发方式
 
 - **静态首行清单与严格版本保护**：单文件插件在首行写入 `/*! codaTool:<JSON> */`（或 `codaNode` / `codaExt`），宿主扫描列表时**不执行插件代码**；非强制覆盖安装必须提供更高的严格 SemVer 2.0.0 版本（冲突返回 HTTP `409`，格式或版本越界返回 `400`）。
-- **C1 实时能力交集门禁**：自定义 v2 工具插件声明的 `capabilities` 只是申请；每次调用都经 Rust `codaHost` 按 **`清单声明 ∩ 主人已授权 ∩ 当次上下文 ∩ 设备限制`** 实时取交集，严格限制命名文件根、公网 HTTPS origin（阻断私网/回环 SSRF 与自动重定向）及配额（单运行时堆上限 32 MiB、CPU 预算 1.5s）。
-- **凭据隔离与输出脱敏（两层分离）**：外部 API Key、Token 等真实凭据不得经 `validateConfig` 写入普通 `settings.json`（`toolConfigs`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle` 在宿主侧注入出站请求；表单规则（`configRules`）中的 `sensitive: true` 或密码框标记仅作用于特定输出脱敏路径（如对外 MCP 返回、管理操作结果、审批预览及受限只读设置视图，由 `redactSecrets` 替换为 `"[REDACTED]"`），本机主人经 `GET /api/tools/get` 打开本机设置表单时仍会收到合并后的配置原值（非本机请求 `config` 固定返回 `{}`），切勿仅依赖表单标记替代钥匙串保存真实凭据。
-- **本地导入与协议唤起**：支持在「设置 → 插件与 MCP」导入本地产物，也支持网页通过 `coda://install?type=<tool|node|ext|skill|agent>&url=<https://...>` 唤起桌面端并由用户二次确认后安装（详见 [开发与扩展指南](./docs/development.md)）。
+- **C1 实时能力交集门禁与前后端边界**：自定义 v2 工具插件声明的 `capabilities` 只是申请，且 QuickJS 沙箱（单运行时堆上限 32 MiB、CPU 预算 1.5s）与 Rust `codaHost` 交集门禁（**`清单声明 ∩ 主人已授权 ∩ 当次上下文 ∩ 设备限制`**，限制命名文件根及阻断私网/回环 SSRF 与自动重定向的公网 HTTPS origin）仅约束**后端 `.tool.js` 代码执行**。若插件附带 Vue 对话卡片或配置面板（`/*! codaToolClient:<JSON> */`），该前端 UMD 脚本会由宿主经 `/api/tools/client` 插入页面 `<script>` 直接运行于宿主页面 DOM 并拥有**宿主同源页面权限**（不经过 QuickJS，与 Work 画布节点、文档扩展相同）；安装含前端 UI 的第三方插件前务必审阅其前端源码或构建产物。
+- **凭据隔离与输出脱敏（两层分离）**：外部 API Key、Token 等真实凭据不得经 `validateConfig` 写入普通 `settings.json`（`toolConfigs`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle` 在宿主侧注入出站请求；表单规则（`configRules`）中的 `sensitive: true` 或密码框标记仅作用于特定输出脱敏路径（如对外 MCP 返回、管理操作结果、审批预览及受限只读设置视图，由 `redactSecrets` 替换为 `"[REDACTED]"`），本机工作区页面及已认证的同账号跨端接力工作区页面（均满足 `caller.localOwner`）经 `GET /api/tools/get` 打开设置表单时仍会收到合并后的配置原值，仅本地扫码/配对直连的受限设备等非主人调用方 `config` 固定返回 `{}`，切勿仅依赖表单标记替代钥匙串保存真实凭据。
+- **本地导入与协议唤起**：支持在「设置 → 插件与 MCP」导入本地产物，也支持网页通过 `coda://install?type=<tool|node|ext|skill|agent>&url=<https://...>` 唤起桌面端并由用户二次确认后安装（含前端 UI 的自定义 v2 工具客户端包、画布节点与文件扩展会以宿主同源权限执行，确认安装前请核验来源与代码，详见 [开发与扩展指南](./docs/development.md)）。
 
 ---
 
