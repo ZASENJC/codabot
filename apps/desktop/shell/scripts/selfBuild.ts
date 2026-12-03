@@ -177,6 +177,7 @@ const ssh = (host: string, command: string, input?: string) => run(["ssh", ...ke
 const scp = (...args: string[]) => run(["scp", "-q", ...keepAlive, ...args], "scp");
 
 // 构建开始前核对远端：连得上、Windows 构建机的 bun 版本一致、剩余空间够；任何一台不满足，本机也不必开工。
+// 远端构建机至少保留 5 GB 可用空间，避免拉取仓库和构建中途写满磁盘。
 const minFreeGb = 5;
 const assertFree = (host: string, freeGb: number) => {
   if (!(freeGb >= minFreeGb)) throw new Error(`${host} 剩余空间 ${freeGb} GB，少于 ${minFreeGb} GB；先清理再发布。`);
