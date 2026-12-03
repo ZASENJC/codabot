@@ -341,19 +341,6 @@ watchEffect(() => {
   opacity: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chooserFade-leave-active,
-  .routeFade-enter-active,
-  .routeFade-leave-active {
-    transition: none;
-  }
-
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation: none;
-  }
-}
-
 .installFailureContent {
   .failureMessage {
     margin: 0;
@@ -424,6 +411,19 @@ watchEffect(() => {
   to {
     opacity: 1;
     filter: blur(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chooserFade-leave-active,
+  .routeFade-enter-active,
+  .routeFade-leave-active {
+    transition: none;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
   }
 }
 
