@@ -529,7 +529,17 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 
 ### 11.10 设置引导
 
-实现位于 `apps/desktop/shell/src/macSplash.rs` 与 `apps/desktop/web/src/components/setupGuide/`，完整沿用 v1.2 §11.10 与 D42（macOS 原生椭圆形渐隐毛玻璃启动字标「Coda.」、真实界面呼吸高亮框、夜色天幕 + 字符潮汐顶部场景、继续键用墨色实心 `--uiInkFill` 胶囊天然契合 D44、油墨红 `--uiBrandFill` 专留给工作台「下载并启用」）。
+实现位于 `apps/desktop/shell/src/macSplash.rs` 与 `apps/desktop/web/src/components/setupGuide/`，全程保持居于**真实路由页面之上**的**八步同级原生毛玻璃悬浮弹窗**形态（禁用伪造底面、多余细线与无意义圆球/泡泡装饰，全部控件与导航统一 `-webkit-user-select: none; user-select: none`）：
+- **原生毛玻璃窗体框架（`.guideWindow`）**：使用 `--uiMaterialGlass` 配合 `backdrop-filter: blur(28px) saturate(180%)` 与 `--uiSurfaceRim, --uiShadowDialog`，与 `.modeSwitch` 保持一致的半透模糊质感；窗顶与窗底不加多余分隔细线，仅以克制留白区分层次——窗顶仅置简洁英文眉题与右侧「跳过引导」（末页隐藏），**不放多余数字序号**；窗底集成「返回」、8 步交互圆点与 `--uiInkFill` 主按钮「继续 / 进入 Coda」（符合 D44）；
+- **逐页聚光灯高光 + 真实只读示例内容（`?guidePreview=1`）**：
+  - **01 欢迎与模块装配（`wideSplit`，`880px`）**：叠在真实 `/coda` 上，聚光灯高光框选左上角 `.modeSwitch` 一级入口胶囊，支持对 Work / Harness / Science 执行下载、删除与开启/关闭；
+  - **02 Coda Bot（`splitRight`，`780px`）**：叠在真实 `/coda` 上，聚光灯高光框选底部 `.botDock .dockTrack` 多卡栏；
+  - **03 画布工作台（`splitLeft`，`780px`）**：叠在真实工程内画布页面 `/workbench?guidePreview=1` 上（空数据时呈现真实顶栏、底栏工具条与四节点连线只读画布示例，绝不落盘），聚光灯框选 `.workspacePage .panelSwitcher`；
+  - **04 协作空间（`splitRight`，`780px`）**：作为独立同级步骤叠在真实空间内看板工作区 `/workspace?guidePreview=1` 上（空数据时呈现左侧导航栏 + 三列 TODO 看板只读示例），聚光灯框选 `.collabRoot .todoBoardView .moduleHeader`；
+  - **05 Coda Harness（`splitLeft`，`780px`）**：叠在真实 `/harness?guidePreview=1` 上（空数据时呈现项目选择器示例与执行时间线/Diff/终端只读示例界面），聚光灯框选 `.projectSelect`；
+  - **06 Coda for Science（`editorial`，`800px`）**：叠在真实科研三栏工作区 `/science?guidePreview=1`（`scienceWorkspace`：左文献与知识脉络栏 + 中圆桌研讨流 + 右共识结论卡 Markdown 检视），聚光灯框选 `.scienceWorkspace .stageTopBar`；
+  - **07 电脑权限（`compact`，`820px`）**：切回真实 `/coda`，聚光灯框选输入栏 `.permissionButton` 盾牌按钮，上方双栏毛玻璃浮窗内左栏呈现 `reviewToolCall()` 网关与高危拦截说明，右栏呈现三档权限单选；
+  - **08 登录与社区收尾（`finale`，`740px`）**：叠在真实 `/coda` 上，半透双列卡片呈现账号登录与自有离线供应商入口，下方置 GitHub 点 Star（`ZASENJC/codabot`）与 QQ 交流群（二维码 Popover + 直接加群链接），外链点击兼容 Tauri 外部浏览器与普通浏览器弹窗回退。
 
 ### 11.11 Coda Harness 界面规范（D50，双模式）
 

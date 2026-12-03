@@ -756,7 +756,7 @@ function loadSavedPinnedRefs(dir: string): PinnedReference[] {
 }
 
 function savePinnedRefs(dir: string, items: PinnedReference[]) {
-  if (!dir || typeof localStorage === "undefined") return;
+  if (!dir || dir.startsWith("guidePreview://") || typeof localStorage === "undefined") return;
   try {
     if (items.length) localStorage.setItem(pinnedStorageKey(dir), JSON.stringify(items));
     else localStorage.removeItem(pinnedStorageKey(dir));
@@ -782,6 +782,95 @@ watch(
 
 async function loadTree() {
   if (!props.directory) return;
+  if (props.directory.startsWith("guidePreview://")) {
+    const previewTree: ScienceWorkspaceTree = {
+      directory: props.directory,
+      title: props.initialProject?.title || "Cross-Modal Evidence Alignment",
+      literature: [
+        {
+          slug: "cross-modal-2025",
+          title: "Cross-Modal Evidence Alignment in Long-Context Models",
+          authors: ["L. Chen", "R. Patel", "S. Tan"],
+          year: 2025,
+          venue: "Nature Machine Intelligence",
+          sourceType: "zotero",
+          parseStatus: "ready",
+          hasPdf: true,
+          pageCount: 14,
+        },
+        {
+          slug: "retrieval-cal-2024",
+          title: "Long-Context Retrieval Calibration Under Sparse Citations",
+          authors: ["A. Rossi", "M. Takahashi"],
+          year: 2024,
+          venue: "ACL",
+          sourceType: "arxiv",
+          parseStatus: "ready",
+          hasPdf: true,
+          pageCount: 11,
+        },
+        {
+          slug: "chart-lineage-2025",
+          title: "Reproducible Chart Lineage via Deterministic Hash Audits",
+          authors: ["H. Müller", "J. Kim"],
+          year: 2025,
+          venue: "IEEE VIS",
+          sourceType: "openalex",
+          parseStatus: "ready",
+          hasPdf: true,
+          pageCount: 9,
+        },
+      ],
+      knowledge: [
+        {
+          path: "knowledge/roundtable-consensus.md",
+          slug: "roundtable-consensus",
+          title: "表 2 消融实验三席位共识结论卡",
+          kind: "knowledge",
+          updatedAt: Date.now() - 20 * 60_000,
+          voteSummary: "3/3 赞成",
+        },
+        {
+          path: "knowledge/topicSeed.md",
+          slug: "topicSeed",
+          title: "研究课题与检索种子设定",
+          kind: "knowledge",
+          updatedAt: Date.now() - 3 * 3600_000,
+        },
+      ],
+      figures: [
+        {
+          figId: "fig-convergence",
+          title: "跨模态对齐收敛曲线对照",
+          currentVersion: "v3",
+          versionCount: 3,
+          integrityStatus: "verified",
+          updatedAt: "2026-12-03T18:40:00Z",
+        },
+      ],
+      manuscripts: [
+        {
+          path: "manuscripts/section-4-ablation.md",
+          slug: "section-4-ablation",
+          title: "Section 4.2 · Ablation Study",
+          kind: "manuscript",
+          updatedAt: Date.now() - 55 * 60_000,
+        },
+      ],
+    };
+    tree.value = previewTree;
+    pinnedRefs.value = [
+      { kind: "paper", id: "cross-modal-2025", title: "Cross-Modal Evidence Alignment in Long-Context Models" },
+      { kind: "knowledge", id: "knowledge/roundtable-consensus.md", title: "表 2 消融实验三席位共识结论卡" },
+    ];
+    selectedPaperSlug.value = "cross-modal-2025";
+    selectedMarkdown.value = previewTree.knowledge[0] ?? null;
+    selectedFigureId.value = "fig-convergence";
+    inspectorTab.value = "markdown";
+    initialSelectionDone = true;
+    loadingTree.value = false;
+    return;
+  }
   treeController?.abort();
   treeController = new AbortController();
   loadingTree.value = true;

@@ -1,96 +1,168 @@
 import type { Component } from "vue";
 import {
   IconArrowsExchange,
-  IconCalendarRepeat,
-  IconCards,
-  IconFolder,
-  IconMusic,
+  IconBolt,
+  IconBook2,
+  IconChartDots3,
+  IconCloudComputing,
+  IconFolderCode,
+  IconGitCompare,
+  IconLayoutKanban,
+  IconLockCheck,
+  IconMessage2,
   IconPhoto,
-  IconRobot,
+  IconSparkles,
+  IconTerminal2,
   IconTopologyStar3,
   IconUsersGroup,
 } from "@tabler/icons-vue";
-
 import type { AppMode } from "@/lib/appMode";
 
-// 设置引导的内容：每页一个顶部场景（guideHero.vue）、眉标、大标题与导语，正文按页给出功能条目、示例或专属组件。
-// 引导窗叠在真实界面上：mode 是这一页下面要显示的一级入口（缺省停在当前入口；模块不可用时留在 Coda），
-// spotlight 是真实界面里要高亮的元素（找不到或不可见时整层只铺遮罩）。
-export type GuideStepId = "overview" | "bot" | "cards" | "work" | "permission";
-export type GuideTone = "brand" | "info" | "success";
-export type GuideItem = { icon: Component; title?: string; text: string };
+export type GuideStepId =
+  | "welcome"
+  | "bot"
+  | "workCanvas"
+  | "workCollab"
+  | "harness"
+  | "science"
+  | "permission"
+  | "ready";
+export type GuideLayout = "welcomeWindow" | "showcaseWindow" | "spotlightWindow" | "finaleWindow";
+export type WindowVariant = "wideSplit" | "splitRight" | "splitLeft" | "editorial" | "compact" | "finale";
+export type GuidePoint = { icon: Component; title: string; text: string };
+
 export type GuideStep = {
   id: GuideStepId;
-  mode?: AppMode;
+  navLabel: string;
+  layout: GuideLayout;
+  windowVariant: WindowVariant;
+  mode: AppMode;
+  workTrack?: "canvas" | "collab";
   spotlight?: string;
   eyebrow: string;
   title: string;
   lead: string;
-  tone: GuideTone;
-  features?: GuideItem[];
-  examples?: GuideItem[];
+  points?: GuidePoint[];
   note?: string;
 };
 
+// 八步同级悬浮毛玻璃弹窗引导（设计规范 v2.0 §11.10）：
+// 每一步均叠在真实内部工程/工作区页面之上（/coda、/workbench?guidePreview=1、/workspace?guidePreview=1、/harness?guidePreview=1、/science?guidePreview=1），
+// 画布工作台与协作空间作为同级独立步骤展示，并在对应功能区给出真实界面聚光灯框选。
 export const guideSteps: GuideStep[] = [
   {
-    id: "overview",
+    id: "welcome",
+    navLabel: "欢迎",
+    layout: "welcomeWindow",
+    windowVariant: "wideSplit",
+    mode: "bot",
     spotlight: ".modeSwitch",
-    eyebrow: "欢迎使用 Coda",
-    title: "Coda Bot 与产品入口",
-    lead: "Coda Bot 是全天候的个人 Agent 主体，可按需搭配 Coda for Work 与 Coda Harness 等模块。账号、模型与素材共用，左侧随时切换一级入口。",
-    tone: "brand",
+    eyebrow: "CODA PRODUCT FAMILY",
+    title: "一个内核，四重工作方式",
+    lead: "Coda Bot 作为常驻个人 Agent，可按需开启工作台、编程与科研模块。",
   },
   {
     id: "bot",
-    mode: "bot",
-    spotlight: ".botMode .messageInput",
-    eyebrow: "Coda Bot",
-    title: "在对话里完成一切",
-    lead: "说出你想要的结果，Coda 自己读写文件、执行命令、搜索网页，再调用工具把图片、视频和音乐直接生成在对话里。",
-    tone: "brand",
-    examples: [
-      { icon: IconPhoto, text: "把这份产品文案配成 4 张海报" },
-      { icon: IconMusic, text: "给这段 vlog 配一首 30 秒的轻快背景音乐" },
-      { icon: IconFolder, text: "整理下载文件夹，列出可以安全删除的文件" },
-      { icon: IconCalendarRepeat, text: "每天早上 9 点把行业新闻整理成一页简报" },
-    ],
-    note: "生成图片、视频和音乐之前，Coda 会先让你挑选模型。",
-  },
-  {
-    id: "cards",
+    navLabel: "Coda Bot",
+    layout: "showcaseWindow",
+    windowVariant: "splitRight",
     mode: "bot",
     spotlight: ".botMode .botDock .dockTrack",
-    eyebrow: "Coda Bot",
-    title: "一手卡牌，一群助手",
-    lead: "每位 Coda 都是一张卡牌，各有专属文件夹、记忆与模型，可以同时各忙各的。",
-    tone: "brand",
-    features: [
-      { icon: IconCards, title: "卡片分布式", text: "新建多位 Coda 分管不同的事，拖动卡牌即可排序、合成分组。" },
-      { icon: IconUsersGroup, title: "群聊模式", text: "把 2 到 12 位 Coda 拉进同一个群，由主持分派，成员实时协作。" },
-      { icon: IconArrowsExchange, title: "互相协作", text: "Coda 之间可以互相传话、共享记忆，把几件事串成一件事。" },
+    eyebrow: "CODA BOT · 核心主体",
+    title: "对话即完整工作流",
+    lead: "在极简对话中完成读写、命令执行与多模态创作。",
+    points: [
+      { icon: IconMessage2, title: "自主执行并交付", text: "安全读写文件、跑命令与查网页，结果直接呈现。" },
+      { icon: IconPhoto, title: "对话内多模态创作", text: "选好模型，即可直接生成海报、视频与配乐。" },
+      { icon: IconUsersGroup, title: "多卡助手协作", text: "每张卡独立目录与记忆，支持群聊分工协作。" },
     ],
   },
   {
-    id: "work",
+    id: "workCanvas",
+    navLabel: "画布工作台",
+    layout: "showcaseWindow",
+    windowVariant: "splitLeft",
     mode: "work",
-    eyebrow: "Coda for Work",
-    title: "强大而直观的节点工作台",
-    lead: "用节点和连线把文本、图片、视频与音频串成流程，每一步都看得见、改得动。",
-    tone: "info",
-    features: [
-      { icon: IconTopologyStar3, title: "节点工作台", text: "拖出节点、连上线就能生成，工程与素材都留在本机文件夹。" },
-      { icon: IconRobot, title: "Agent 辅助操作", text: "内置 Agent 帮你搭节点、改参数、批量生成；Coda 也能直接操作工作台。" },
+    workTrack: "canvas",
+    spotlight: ".workspacePage .panelSwitcher",
+    eyebrow: "CODA FOR WORK · 画布工作台",
+    title: "节点连线编排创作流",
+    lead: "以工程目录为中心的无限画布，串联文本与视听生成。",
+    points: [
+      { icon: IconTopologyStar3, title: "多模态节点连线", text: "自由串联文本、生图、视频与配乐，产物自动落盘。" },
+      { icon: IconSparkles, title: "Agent 辅助搭流", text: "右侧 Agent 自动读写工程、连线并调参。" },
+      { icon: IconFolderCode, title: "本地目录与素材库", text: "工程文件与资产统一落盘，右下角随时调用素材。" },
+    ],
+  },
+  {
+    id: "workCollab",
+    navLabel: "协作空间",
+    layout: "showcaseWindow",
+    windowVariant: "splitRight",
+    mode: "work",
+    workTrack: "collab",
+    spotlight: ".collabRoot .todoBoardView .moduleHeader",
+    eyebrow: "CODA FOR WORK · 协作空间",
+    title: "文档看板与团队空间",
+    lead: "共享文档、TODO 看板与知识库，支持本地与云端。",
+    points: [
+      { icon: IconLockCheck, title: "版本锁协同文档", text: "多人编辑自动冲突校验，修订记录清晰可溯。" },
+      { icon: IconLayoutKanban, title: "看板与知识库", text: "管理 TODO 看板、审稿队列与对外调研表单。" },
+      { icon: IconCloudComputing, title: "本地与 Cloudflare 部署", text: "单人离线即用，也可一键部署至 Cloudflare Worker。" },
+    ],
+  },
+  {
+    id: "harness",
+    navLabel: "Harness",
+    layout: "showcaseWindow",
+    windowVariant: "splitLeft",
+    mode: "harness",
+    spotlight: ".harnessPage .projectSelect",
+    eyebrow: "CODA HARNESS · 编程工坊",
+    title: "高信噪比编程 Agent",
+    lead: "面向深度开发与 Vibe Coding，改动与校验一屏闭环。",
+    points: [
+      { icon: IconBolt, title: "收束式执行流", text: "连续读写自动折叠串联，耗时与改动行数清晰。" },
+      { icon: IconGitCompare, title: "行级 Diff 审阅", text: "等宽对比清晰标出增删行，随时核查代码范围。" },
+      { icon: IconTerminal2, title: "终端校验与双入口", text: "内置命令退出状态，支持独立页或工作区唤出。" },
+    ],
+  },
+  {
+    id: "science",
+    navLabel: "Science",
+    layout: "showcaseWindow",
+    windowVariant: "editorial",
+    mode: "science",
+    spotlight: ".scienceWorkspace .stageTopBar",
+    eyebrow: "CODA FOR SCIENCE · 科研工作区",
+    title: "从文献到图表的学术台面",
+    lead: "三栏沉浸排版，涵盖文献精读、圆桌推演与科研出图。",
+    points: [
+      { icon: IconBook2, title: "Zotero 与三审 OCR", text: "同步文献与信源收件箱，支持对照精读与三校。" },
+      { icon: IconArrowsExchange, title: "多模型圆桌推演", text: "多席位盲答与互评投票，一键沉淀为知识卡。" },
+      { icon: IconChartDots3, title: "代码出图与溯源", text: "附带脚本 Diff 与指纹追踪，图表可完整复现。" },
     ],
   },
   {
     id: "permission",
+    navLabel: "权限",
+    layout: "spotlightWindow",
+    windowVariant: "compact",
     mode: "bot",
     spotlight: ".botMode .permissionButton",
-    eyebrow: "电脑权限",
-    title: "由你决定 Coda 能做多少",
-    lead: "Coda 运行在你的电脑上，每一次工具调用都先经过审查。之后可以随时用输入框旁的盾牌按钮切换。",
-    tone: "success",
-    note: "格式化磁盘、删除主目录这类破坏性命令，在任何模式下都不会执行。",
+    eyebrow: "安全与控制权",
+    title: "每次调用，由你掌舵",
+    lead: "文件与命令调用先经本机审查，随时点盾牌切换级别。",
+    note: "格式化磁盘、删除主目录等高危操作在任何模式下均拦截。",
+  },
+  {
+    id: "ready",
+    navLabel: "开始",
+    layout: "finaleWindow",
+    windowVariant: "finale",
+    mode: "bot",
+    eyebrow: "一切就绪",
+    title: "连接模型，开始创造",
+    lead: "登录启用云端模型路由与跨端接力，或接入离线供应商。",
   },
 ];

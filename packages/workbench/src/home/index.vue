@@ -15,7 +15,7 @@
         @click="homeTrack = 'canvas'">
         <icon-vector :size="15" aria-hidden="true" />
         <span>画布工程</span>
-        <span v-if="sortedProjects.length" class="trackCount">{{ sortedProjects.length }}</span>
+        <span v-if="displayProjects.length" class="trackCount">{{ displayProjects.length }}</span>
       </button>
       <button
         type="button"
@@ -26,12 +26,12 @@
         @click="homeTrack = 'collab'">
         <icon-users-group :size="15" aria-hidden="true" />
         <span>协作空间</span>
-        <span v-if="collabWorkspaces.length" class="trackCount">{{ collabWorkspaces.length }}</span>
+        <span v-if="displayCollabWorkspaces.length" class="trackCount">{{ displayCollabWorkspaces.length }}</span>
       </button>
     </div>
 
     <template v-if="activeTrack === 'canvas'">
-      <homeHero v-if="!sortedProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
+      <homeHero v-if="!displayProjects.length" :busy="creating || relocationPicker?.selecting" @create="createProject" />
       <template v-else>
         <div class="viewSwitch" role="group" aria-label="项目展示方式">
           <button
@@ -39,19 +39,19 @@
             :key="option.value"
             type="button"
             class="viewButton"
-            :class="{ active: homeView === option.value }"
+            :class="{ active: displayHomeView === option.value }"
             :aria-label="option.label"
-            :aria-pressed="homeView === option.value"
+            :aria-pressed="displayHomeView === option.value"
             :title="option.label"
             @click="homeView = option.value">
             <component :is="option.icon" :size="18" aria-hidden="true" />
           </button>
         </div>
         <transition name="homeView" mode="out-in">
-          <div v-if="homeView === 'film'" key="film" class="homeStage">
-            <projectCarousel :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
+          <div v-if="displayHomeView === 'film'" key="film" class="homeStage">
+            <projectCarousel :projects="displayProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
           </div>
-          <projectGrid v-else key="grid" :projects="sortedProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
+          <projectGrid v-else key="grid" :projects="displayProjects" :disabled="creating || opening || relocationPicker?.selecting" :busy="creating || relocationPicker?.selecting" @open="openProject" @create="createProject()" @rename="renameProject" @remove="removeProject" @menu="openProjectMenu" />
         </transition>
       </template>
     </template>
@@ -90,12 +90,12 @@
           <span>{{ collabError }}</span>
         </div>
 
-        <div v-if="collabLoading && !collabWorkspaces.length" class="collabEmptyCard">
+        <div v-if="collabLoading && !displayCollabWorkspaces.length" class="collabEmptyCard">
           <icon-loader-2 :size="32" class="spin emptyIcon" aria-hidden="true" />
           <p class="emptyText">正在读取协作空间列表…</p>
         </div>
 
-        <div v-else-if="!collabWorkspaces.length" class="collabEmptyCard">
+        <div v-else-if="!displayCollabWorkspaces.length" class="collabEmptyCard">
           <div class="emptyIconBox" aria-hidden="true">
             <icon-users-group :size="36" stroke="1.25" />
           </div>
@@ -125,7 +125,7 @@
 
         <div v-else class="collabGrid">
           <article
-            v-for="ws in collabWorkspaces"
+            v-for="ws in displayCollabWorkspaces"
             :key="ws.workspaceId"
             class="wsCard"
             tabindex="0"
@@ -201,7 +201,7 @@
 <script setup lang="ts">
 import axios from "axios";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, toRef, watch, type Component } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   IconAlertTriangle,
   IconCarouselHorizontal,
@@ -279,12 +279,21 @@ const opening = ref(false);
 const relocationPicker = ref<WorkspacePickerHandle>();
 const projectList = toRef(workspaceStore, "projectList");
 
-// 首页双轨切换：画布工程 | 协作空间
+const route = useRoute();
+
+// 首页双轨切换：画布工程 | 协作空间（支持经 query.track 直接定位子视图）
 type HomeTrack = "canvas" | "collab";
 const homeTrackKey = "coda:homeTrack";
 const savedTrack = settingsStorage.getItem(homeTrackKey);
-const homeTrack = ref<HomeTrack>(savedTrack === JSON.stringify("collab") ? "collab" : "canvas");
-watch(homeTrack, value => settingsStorage.setItem(homeTrackKey, JSON.stringify(value)));
+const queryTrack = (): HomeTrack | undefined =>
+  route.query.track === "collab" || route.query.track === "canvas" ? route.query.track : undefined;
+const homeTrack = ref<HomeTrack>(queryTrack() ?? (savedTrack === JSON.stringify("collab") ? "collab" : "canvas"));
+watch(queryTrack, value => {
+  if (value && value !== homeTrack.value) homeTrack.value = value;
+});
+watch(homeTrack, value => {
+  if (!queryTrack()) settingsStorage.setItem(homeTrackKey, JSON.stringify(value));
+});
 const activeTrack = computed<HomeTrack>(() => {
   if (!showCanvas.value && showCollab.value) return "collab";
   if (showCanvas.value && !showCollab.value) return "canvas";
@@ -390,6 +399,63 @@ function savedHomeView(): HomeView {
 const homeView = ref<HomeView>(savedHomeView());
 watch(homeView, value => settingsStorage.setItem(homeViewKey, JSON.stringify(value)));
 
+// 首次引导预览模式（?guidePreview=1）：仅在用户尚未创建任何项目或协作空间时呈现只读示例卡片，绝不落盘。
+const isGuidePreview = computed(() => route.query.guidePreview === "1");
+const previewCanvasProjects: WorkbenchProject[] = [
+  { directory: "guidePreview://canvas-1", name: "秋季视觉企划", lastOpenedAt: Date.now() - 15 * 60_000 },
+  { directory: "guidePreview://canvas-2", name: "15s 动效片头流水线", lastOpenedAt: Date.now() - 2 * 3600_000 },
+  { directory: "guidePreview://canvas-3", name: "极简环境配乐工程", lastOpenedAt: Date.now() - 6 * 3600_000 },
+  { directory: "guidePreview://canvas-4", name: "品牌画册多模态生成", lastOpenedAt: Date.now() - 24 * 3600_000 },
+];
+const previewCollabWorkspaces: WorkspaceSummary[] = [
+  {
+    workspaceId: "guidePreview-local",
+    name: "产品设计协作空间",
+    mode: "local",
+    localDirectory: "~/Workspaces/design-collab",
+    role: "owner",
+    r2Enabled: false,
+    offlineCacheReady: true,
+    pendingKbCount: 0,
+    docCount: 12,
+    todoOpenCount: 6,
+    surveyCount: 2,
+    updatedAt: Date.now() - 18 * 60_000,
+  },
+  {
+    workspaceId: "guidePreview-cloud",
+    name: "Q4 品牌发布云空间",
+    mode: "online",
+    workerOrigin: "https://work.example.workers.dev",
+    role: "admin",
+    r2Enabled: true,
+    offlineCacheReady: true,
+    pendingKbCount: 0,
+    docCount: 24,
+    todoOpenCount: 9,
+    surveyCount: 4,
+    updatedAt: Date.now() - 95 * 60_000,
+  },
+  {
+    workspaceId: "guidePreview-kb",
+    name: "团队运维知识库",
+    mode: "online",
+    workerOrigin: "https://kb.example.workers.dev",
+    role: "editor",
+    r2Enabled: true,
+    offlineCacheReady: true,
+    pendingKbCount: 3,
+    docCount: 18,
+    todoOpenCount: 4,
+    surveyCount: 1,
+    updatedAt: Date.now() - 5 * 3600_000,
+  },
+];
+const displayHomeView = computed<HomeView>(() => (isGuidePreview.value && !sortedProjects.value.length ? "grid" : homeView.value));
+const displayCollabWorkspaces = computed(() =>
+  collabWorkspaces.value.length ? collabWorkspaces.value : isGuidePreview.value ? previewCollabWorkspaces : [],
+);
+
 function selectRailItem(id: string, origin: HTMLElement) {
   if (id !== "assets") return;
   drawDialogFrom(origin);
@@ -426,6 +492,7 @@ watch([creating, opening], ([creating, opening]) => {
 }, { flush: "sync" });
 
 const sortedProjects = computed(() => [...projectList.value].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt));
+const displayProjects = computed(() => (sortedProjects.value.length ? sortedProjects.value : isGuidePreview.value ? previewCanvasProjects : []));
 
 // 项目右键菜单：幻灯片与排列共用，操作与卡片右上角按钮一致。
 type DropdownMenuHandle = { handleOpen: () => void; handleClose: () => void };

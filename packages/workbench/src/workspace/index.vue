@@ -94,7 +94,52 @@
         </el-card>
       </div>
     </div>
+    <div v-if="isGuidePreview" class="guideCanvasPreview" aria-hidden="true">
+      <svg class="previewEdges" viewBox="0 0 1280 800" preserveAspectRatio="none" fill="none">
+        <path class="edgeLine" d="M268 176 C 390 176, 420 380, 540 380" />
+        <path class="edgeLine brandEdge" d="M740 380 C 850 380, 880 184, 994 184" />
+        <path class="edgeLine" d="M740 380 C 850 380, 880 564, 994 564" />
+      </svg>
+
+      <div class="previewNode" style="left: 72px; top: 112px; width: 204px">
+        <div class="nodeHead"><span class="nodeTag toneText">文本</span><strong>新品发布企划</strong></div>
+        <p class="nodeDesc">「暖纸与墨」极简硬件系列，强调低噪秩序与真实材质。</p>
+      </div>
+
+      <div class="previewNode" style="left: 72px; bottom: 108px; width: 204px">
+        <div class="nodeHead"><span class="nodeTag toneText">提示词</span><strong>光线与构图约束</strong></div>
+        <p class="nodeDesc">柔焦漫反射搭配亚麻纹理桌面，保留克制留白。</p>
+      </div>
+
+      <div class="previewNode" style="left: 540px; top: 300px; width: 200px">
+        <div class="nodeHead"><span class="nodeTag toneImage">图片</span><strong>KV 主视觉</strong></div>
+        <svg class="nodeArt" viewBox="0 0 160 84" fill="none">
+          <rect width="160" height="84" rx="6" fill="var(--uiFillSubtle)" />
+          <path d="M28 70 L66 20 L104 70 Z" fill="var(--uiTextPrimary)" />
+          <rect x="108" y="18" width="26" height="26" rx="4" fill="var(--uiBrand)" />
+        </svg>
+      </div>
+
+      <div class="previewNode" style="right: 72px; top: 112px; width: 214px">
+        <div class="nodeHead"><span class="nodeTag toneVideo">视频</span><strong>15s 动效片头</strong></div>
+        <div class="videoStrip"><span v-for="i in 5" :key="i" /></div>
+        <span class="nodeMeta">00:15 · 24fps · 1080p</span>
+      </div>
+
+      <div class="previewNode" style="right: 72px; bottom: 108px; width: 214px">
+        <div class="nodeHead"><span class="nodeTag toneAudio">音频</span><strong>极简环境配乐</strong></div>
+        <svg class="waveArt" viewBox="0 0 180 28" fill="none">
+          <path
+            d="M4 14 H18 V7 H23 V21 H28 V4 H33 V24 H38 V9 H43 V19 H48 V6 H53 V22 H58 V11 H63 V17 H68 V4 H73 V24 H78 V10 H83 V18 H88 V7 H93 V21 H98 V12 H103 V16 H108 V6 H113 V22 H118 V8 H123 V20 H128 V11 H133 V17 H138 V7 H143 V21 H148 V14 H176"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round" />
+        </svg>
+        <span class="nodeMeta">30s · Stereo · FLAC</span>
+      </div>
+    </div>
     <canvasPanel
+      v-else
       :key="workspaceStore.project?.directory"
       v-model:selectedTool="selectedTool"
       ref="canvasPanelRef"
@@ -129,7 +174,7 @@
       class="harnessOverlay"
       :projectDirectory="workspaceStore.project?.directory ?? ''"
       @exit="harnessOpen = false" />
-    <floatingAgent v-if="hostCapabilities.agent" ref="agentPanel" :active="!harnessOpen" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
+    <floatingAgent v-if="hostCapabilities.agent && !isGuidePreview" ref="agentPanel" :active="!harnessOpen" v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible" @resize="agentWidth = $event" />
     <!-- 与首页一致的用户/设置入口：自身固定锚定在视口左下角；设置由本页自己的 settings 实例承载。 -->
     <userMenu externalSettings @openSettings="openSettingsPanel" />
     <settings v-if="appMode === 'work'" v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
@@ -159,7 +204,7 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
-import { onBeforeRouteLeave } from "vue-router";
+import { onBeforeRouteLeave, useRoute } from "vue-router";
 import axios from "axios";
 import { IconVector, IconFileText, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconBook, IconBug, IconBrandWechat, IconBriefcase, IconSparkles, IconTerminal2 } from "@tabler/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -177,6 +222,8 @@ const {
 } = useHost();
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
+const route = useRoute();
+const isGuidePreview = computed(() => route.query.guidePreview === "1" && !workspaceStore.project?.directory);
 const activePanel = ref<"canvas" | "document">("canvas");
 const selectedTool = ref<"move" | "hand">("move");
 const refreshing = ref(false);
@@ -208,6 +255,7 @@ function onLeaseLost(event: Event) {
 }
 onMounted(() => {
   window.addEventListener("coda:lease-lost", onLeaseLost);
+  if (isGuidePreview.value) return;
   const directory = workspaceStore.project?.directory;
   if (directory) void acquireLease(directory, false).catch(error => {
     ElMessage.error(error instanceof Error ? error.message : "项目占用失败");
@@ -283,9 +331,13 @@ function showContact(type: "community" | "business") {
   contactVisible.value = true;
 }
 const canvasPanelRef = ref<InstanceType<typeof canvasPanel>>();
-watch(() => canvasPanelRef.value?.canvasListReady, ready => {
-  workspaceStore.projectLoading = !ready;
-}, { immediate: true });
+watch(
+  [isGuidePreview, () => canvasPanelRef.value?.canvasListReady],
+  ([preview, ready]) => {
+    workspaceStore.projectLoading = preview ? false : !ready;
+  },
+  { immediate: true },
+);
 onScopeDispose(() => { workspaceStore.projectLoading = false; });
 const documentPanelCache = shallowRef<{ directory: string; instance: InstanceType<typeof documentPanel> }>();
 const documentPanelRef = computed(() => documentPanelCache.value?.directory === workspaceStore.project?.directory ? documentPanelCache.value?.instance : undefined);
@@ -407,7 +459,7 @@ async function confirmLeaveWithTasks() {
 }
 
 onBeforeRouteLeave(async to => {
-  if (leaseLost) return true;
+  if (isGuidePreview.value || leaseLost) return true;
   // 切到 Coda 时工作台留在后台继续运行，不保存也不释放占用；回到 Work 时原样继续。
   if (staysInBackground(to)) return true;
   if (canvasPanelRef.value?.saveBusy) {
@@ -769,6 +821,104 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     color: var(--uiTextSecondary);
     font-size: var(--uiFontLabel);
     line-height: 1.7;
+  }
+}
+
+.guideCanvasPreview {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(circle, var(--uiCanvasDot) 1px, transparent 1px) 0 0 / 22px 22px,
+    var(--uiBgCanvas);
+
+  .previewEdges {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+
+    .edgeLine {
+      stroke: var(--uiBorderControl);
+      stroke-width: 1.8;
+    }
+
+    .brandEdge {
+      stroke: var(--uiBrand);
+    }
+  }
+
+  .previewNode {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+    padding: var(--uiSpace10);
+    border-radius: var(--uiRadiusMd);
+    background: var(--uiBgNode);
+    box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
+    .nodeHead {
+      display: flex;
+      align-items: center;
+      gap: var(--uiSpace6);
+
+      strong {
+        color: var(--uiTextPrimary);
+        font-size: var(--uiFontLabel);
+        font-weight: 600;
+      }
+    }
+
+    .nodeTag {
+      padding: 1px var(--uiSpace6);
+      border-radius: var(--uiRadiusSm);
+      font-size: 10px;
+      font-weight: 600;
+
+      &.toneText { background: var(--uiNode1Tint); color: var(--uiNode1Mid); }
+      &.toneImage { background: var(--uiNode7Tint); color: var(--uiNode7Mid); }
+      &.toneVideo { background: var(--uiNode4Tint); color: var(--uiNode4Mid); }
+      &.toneAudio { background: var(--uiNode10Tint); color: var(--uiNode10Mid); }
+    }
+
+    .nodeDesc {
+      margin: 0;
+      color: var(--uiTextSecondary);
+      font-size: var(--uiFontCaption);
+      line-height: var(--uiLineCaption);
+    }
+
+    .nodeArt {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .videoStrip {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 3px;
+
+      span {
+        height: 20px;
+        border-radius: 3px;
+        background: var(--uiFillDefault);
+      }
+    }
+
+    .waveArt {
+      width: 100%;
+      height: 24px;
+      color: var(--uiNode10Mid);
+    }
+
+    .nodeMeta {
+      color: var(--uiTextTertiary);
+      font-family: var(--uiFontMono);
+      font-size: 10px;
+    }
   }
 }
 </style>
