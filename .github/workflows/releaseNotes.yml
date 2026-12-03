@@ -1,11 +1,10 @@
 name: Release notes
 # 补写发布说明：DeepSeek 失败时发布照常进行，正文暂为提交标题并带 <!-- notes:pending --> 标记。
-# 这里每小时只处理带标记的发布，DeepSeek 恢复后自动写上中英文；手写说明删掉标记即不再被改动。
-# 自构建链路在本机运行同一命令：bun apps/desktop/shell/scripts/releaseNotes.ts retry
+# 这里每天处理一次带标记的发布，DeepSeek 恢复后自动写上中英文；手写说明删掉标记即不再被改动。
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       tags:
@@ -23,6 +22,7 @@ jobs:
   notes:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: review
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -47,6 +47,7 @@ jobs:
         if: steps.find.outputs.count != '0'
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL }}
           tags: ${{ inputs.tags }}
         run: |
           bun install --frozen-lockfile --ignore-scripts
