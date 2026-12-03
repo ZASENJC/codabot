@@ -8,7 +8,7 @@
 | --- | --- |
 | 分支 | `dev`（已合并 `refactor/rust-tauri`） |
 | 提交 | 2026-12-03（已含纯 Rust + Tauri 单宿主、16 个原生内置工具、Coda for Work 协作空间、Coda for Science、设计规范 v2.0 与桌面静默更新） |
-| 版本 | `0.1.1`（根 `package.json`，`0.x.y` 仍属内测开发版） |
+| 版本 | `0.1.2`（根 `package.json`，`0.x.y` 仍属内测开发版） |
 | 阶段 | 去 Bun 的 N0–N5-B、N1-H/N5-C（Android 单 Rust 宿主）与客户端 Bun 清理已完成：桌面与 Android 均切为进程内单 Rust 宿主，彻底删除 `apps/desktop/server`、`packages/mcp`、`packages/dshHarness` 与 15 个工具插件 v1 Bun 入口/构建，Android APK 构建移除 `libbun.so` 与 `server.js`（因本机缺 Android NDK，`aarch64-linux-android` 的 `.so` C 依赖链接、Gradle APK 组装与 ARM64 真机运行待具备 NDK 的本地环境或 CI 验证） |
 
 ## 1. 全景
