@@ -124,6 +124,7 @@
             :docs="docs"
             :readOnly="offlineReadOnly || activeWorkspace.role === 'viewer'"
             :focusTodoId="focusTodoId"
+            :previewTodos="isGuidePreview && activeWorkspace.workspaceId.startsWith('guidePreview-') ? todos : undefined"
             @openDoc="openDoc"
             @todosUpdated="onTodosUpdated">
             <template v-if="showExpandSidebarBtn" #headerLeading>
@@ -265,7 +266,7 @@
     <userMenu />
 
     <floatingAgent
-      v-if="hostCapabilities.agent"
+      v-if="hostCapabilities.agent && !isGuidePreview"
       v-model="agentVisible"
       @resize="agentWidth = $event" />
 
@@ -410,6 +411,7 @@ const {
 
 const route = useRoute();
 const router = useRouter();
+const isGuidePreview = computed(() => route.query.guidePreview === "1");
 
 const workspaces = ref<WorkspaceSummary[]>([]);
 const activeWorkspace = ref<WorkspaceSummary | null>(null);
@@ -613,6 +615,146 @@ async function loadWorkspacesAndOverview() {
     workspaces.value = listRes.workspaces;
 
     if (!listRes.workspaces.length) {
+      if (isGuidePreview.value) {
+        const now = Date.now();
+        const previewWs: WorkspaceSummary = {
+          workspaceId: "guidePreview-collab",
+          name: "产品设计协作空间",
+          mode: "online",
+          workerOrigin: "https://work.example.workers.dev",
+          role: "owner",
+          r2Enabled: true,
+          offlineCacheReady: true,
+          pendingKbCount: 2,
+          docCount: 3,
+          todoOpenCount: 4,
+          surveyCount: 1,
+          updatedAt: now - 15 * 60_000,
+        };
+        workspaces.value = [previewWs];
+        activeWorkspace.value = previewWs;
+        spaces.value = [
+          { id: "sp-general", name: "综合协作", kind: "general", sortOrder: 0, createdAt: now },
+          { id: "sp-docs", name: "产品设计与规范", kind: "docs", sortOrder: 1, createdAt: now },
+          { id: "sp-ops", name: "运维知识库", kind: "opsKb", sortOrder: 2, createdAt: now },
+        ];
+        docs.value = [
+          {
+            id: "doc-1",
+            spaceId: "sp-docs",
+            parentId: null,
+            docType: "doc",
+            title: "v2.0 视觉系统与组件走查清单",
+            contentMd: "",
+            revision: 14,
+            updatedBy: "Coda",
+            updatedAt: now - 20 * 60_000,
+          },
+          {
+            id: "doc-2",
+            spaceId: "sp-general",
+            parentId: null,
+            docType: "doc",
+            title: "Cloudflare Worker 协作部署架构",
+            contentMd: "",
+            revision: 7,
+            updatedBy: "Coda",
+            updatedAt: now - 3 * 3600_000,
+          },
+          {
+            id: "doc-3",
+            spaceId: "sp-ops",
+            parentId: null,
+            docType: "runbook",
+            title: "Worker D1 索引重建操作手册",
+            contentMd: "",
+            revision: 3,
+            updatedBy: "Coda",
+            updatedAt: now - 8 * 3600_000,
+          },
+        ];
+        todos.value = [
+          {
+            id: "todo-1",
+            spaceId: "sp-docs",
+            title: "对齐毛玻璃弹窗与侧栏圆角规范",
+            bodyMd: "统一 `--uiMaterialGlass` 模糊参数与光学内边框。",
+            status: "todo",
+            priority: "high",
+            tags: ["视觉", "v2.0"],
+            linkedDocId: "doc-1",
+            revision: 2,
+            sortOrder: 0,
+            updatedAt: now - 15 * 60_000,
+          },
+          {
+            id: "todo-2",
+            spaceId: "sp-general",
+            title: "补充协作空间调研表单导出示例",
+            bodyMd: "",
+            status: "todo",
+            priority: "medium",
+            tags: ["调研"],
+            revision: 1,
+            sortOrder: 1,
+            updatedAt: now - 50 * 60_000,
+          },
+          {
+            id: "todo-3",
+            spaceId: "sp-general",
+            title: "部署团队协作 Cloudflare Worker",
+            bodyMd: "启用 R2 附件存储与版本锁校验。",
+            status: "doing",
+            priority: "urgent",
+            tags: ["Cloudflare", "Worker"],
+            linkedDocId: "doc-2",
+            revision: 4,
+            sortOrder: 0,
+            updatedAt: now - 10 * 60_000,
+          },
+          {
+            id: "todo-4",
+            spaceId: "sp-ops",
+            title: "审校知识库运维提案 #12",
+            bodyMd: "",
+            status: "doing",
+            priority: "high",
+            tags: ["知识库"],
+            linkedDocId: "doc-3",
+            revision: 2,
+            sortOrder: 1,
+            updatedAt: now - 2 * 3600_000,
+          },
+          {
+            id: "todo-5",
+            spaceId: "sp-docs",
+            title: "完成文档版本锁冲突单测",
+            bodyMd: "",
+            status: "done",
+            priority: "medium",
+            tags: ["单测"],
+            revision: 3,
+            sortOrder: 0,
+            updatedAt: now - 4 * 3600_000,
+          },
+          {
+            id: "todo-6",
+            spaceId: "sp-general",
+            title: "离线本地 SQLite 缓存迁移验证",
+            bodyMd: "",
+            status: "done",
+            priority: "low",
+            tags: ["离线"],
+            revision: 2,
+            sortOrder: 1,
+            updatedAt: now - 12 * 3600_000,
+          },
+        ];
+        activeSection.value = "todos";
+        offlineReadOnly.value = false;
+        loading.value = false;
+        return;
+      }
       activeWorkspace.value = null;
       spaces.value = [];
       docs.value = [];

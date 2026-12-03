@@ -1,12 +1,12 @@
 <template>
   <div class="scienceAppRoot">
-    <workspaceEntry v-if="!activeProject" @enterWorkspace="onEnterWorkspace" />
+    <workspaceEntry v-if="!displayProject" @enterWorkspace="onEnterWorkspace" />
     <scienceWorkspace
       v-else
-      :key="activeProject.directory"
+      :key="displayProject.directory"
       ref="workspaceRef"
-      :directory="activeProject.directory"
-      :initialProject="activeProject"
+      :directory="displayProject.directory"
+      :initialProject="displayProject"
       @exitWorkspace="handleExitToEntry" />
     <userMenu externalSettings @openSettings="openSettingsPanel" />
     <settings v-model="settingsVisible" :panel="settingsPanel" @closed="settingsPanel = undefined" />
@@ -14,7 +14,7 @@
 </template>
 
 <script setup lang="ts">
-import { getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import { scienceApi, scienceErrorMessage, type ScienceProjectSummary } from "./api";
 import workspaceEntry from "./entry/workspaceEntry.vue";
@@ -133,6 +133,17 @@ function onLeaseLost(event: Event) {
 
 const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$router);
 const route = hasRouter ? useRoute() : undefined;
+const isGuidePreview = computed(() => route?.query.guidePreview === "1");
+const previewScienceProject: ScienceProjectSummary = {
+  directory: "guidePreview://science-demo",
+  title: "Cross-Modal Evidence Alignment",
+  topicSeed: "多模态跨基准消融对照、PDF 三审 OCR 校对与异构三席位圆桌推演",
+  literatureCount: 48,
+  knowledgeCount: 16,
+  figureCount: 6,
+  updatedAt: Date.now() - 20 * 60_000,
+};
+const displayProject = computed(() => activeProject.value ?? (isGuidePreview.value ? previewScienceProject : null));
 if (hasRouter) {
   onBeforeRouteLeave(async () => leaveGuard());
 }

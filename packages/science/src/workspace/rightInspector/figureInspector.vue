@@ -399,7 +399,7 @@ watch(diffLines, lines => {
 onBeforeUnmount(() => controller?.abort());
 
 async function loadDetail() {
-  if (!props.figId) return;
+  if (!props.figId || props.directory.startsWith("guidePreview://")) return;
   controller?.abort();
   controller = new AbortController();
   loading.value = true;

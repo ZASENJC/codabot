@@ -395,7 +395,7 @@ onBeforeUnmount(() => {
 });
 
 async function loadPaper() {
-  if (!props.slug) return;
+  if (!props.slug || props.directory.startsWith("guidePreview://")) return;
   loadController?.abort();
   loadController = new AbortController();
   loading.value = true;

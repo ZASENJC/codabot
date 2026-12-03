@@ -38,11 +38,13 @@ async function choose(value: PermissionMode) {
 </script>
 
 <style scoped lang="scss">
-// 三种模式做成单选卡片：选中只换底板（品牌淡底），不加描边；完全访问的图标用警示色。
+// 三种模式做成单选卡片（12px 圆角 + --uiSurfaceRim）：选中只换底板（品牌淡底），不加外框环（D15）。
 .guidePermission {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace8);
+  gap: var(--uiSpace10);
+  -webkit-user-select: none;
+  user-select: none;
 
   .permissionOption {
     position: relative;
@@ -52,6 +54,7 @@ async function choose(value: PermissionMode) {
     padding: var(--uiSpace12) var(--uiSpace16);
     border-radius: var(--uiRadiusMd);
     background: var(--uiFillSubtle);
+    box-shadow: var(--uiSurfaceRim);
     cursor: pointer;
     transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
 
@@ -77,6 +80,7 @@ async function choose(value: PermissionMode) {
       height: 36px;
       border-radius: var(--uiRadiusSm);
       background: var(--uiBgElevated);
+      box-shadow: var(--uiSurfaceRim);
       color: var(--uiTextSecondary);
     }
 
@@ -87,7 +91,7 @@ async function choose(value: PermissionMode) {
       display: flex;
       flex: 1;
       flex-direction: column;
-      gap: var(--uiSpace2);
+      gap: var(--uiSpace4);
       min-width: 0;
 
       strong {
@@ -100,7 +104,7 @@ async function choose(value: PermissionMode) {
         line-height: var(--uiLineBodySm);
       }
 
-      > span { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: var(--uiLineLabel); }
+      > span { color: var(--uiTextSecondary); font-size: var(--uiFontLabel); line-height: 1.6; }
     }
 
     .recommend {

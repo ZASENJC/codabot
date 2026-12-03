@@ -27,8 +27,8 @@
             </span>
           </div>
           <selectBox
-            v-if="!embedded && projectList.length"
-            :modelValue="currentDirectory"
+            v-if="!embedded && displayProjects.length"
+            :modelValue="displayDirectory"
             size="small"
             filterable
             placeholder="选择项目文件夹"
@@ -37,7 +37,7 @@
             :disabled="switchingDirectory"
             @change="selectProjectDirectory(String($event))">
             <selectOption
-              v-for="item in projectList"
+              v-for="item in displayProjects"
               :key="item.directory"
               :label="item.name"
               :value="item.directory">
@@ -75,6 +75,44 @@
       <div class="piBody">
         <div v-if="currentDirectory" class="piStage">
           <agent ref="agentView" v-model="agentVisible" />
+        </div>
+        <div v-else-if="isGuidePreview" class="harnessPreviewStage" aria-hidden="true">
+          <div class="previewTimelineRail">
+            <div class="previewStep">
+              <span class="stepDot" />
+              <span>读取 <code>routes/mod.rs</code></span>
+              <em>0.08s</em>
+            </div>
+            <div class="previewStep">
+              <span class="stepDot" />
+              <span>编辑 <code>routes/fetchModels.rs</code>（+38 / -6）</span>
+              <em>0.24s</em>
+            </div>
+            <div class="previewStep">
+              <span class="stepDot okDot" />
+              <span>执行 <code>cargo check --locked -p coda-runtime</code></span>
+              <em>1.82s</em>
+            </div>
+          </div>
+
+          <div class="previewDiffCard">
+            <div class="previewDiffHead">
+              <span>crates/codaRuntime/src/routes/fetchModels.rs</span>
+              <span class="diffStat"><em class="addCount">+38</em> <em class="delCount">-6</em></span>
+            </div>
+            <div class="previewDiffBody">
+              <div class="diffLine"><span>42</span><code>let inferred = compat::resolve(id);</code></div>
+              <div class="diffLine delLine"><span>43</span><code>- out.push(json!({ "id": id }));</code></div>
+              <div class="diffLine addLine"><span>43</span><code>+ if let Some(cw) = compat::contextWindow(entry) {</code></div>
+              <div class="diffLine addLine"><span>44</span><code>+   model.insert("contextWindow".into(), json!(cw));</code></div>
+              <div class="diffLine addLine"><span>45</span><code>+ }</code></div>
+            </div>
+          </div>
+
+          <div class="previewTerminal">
+            <div class="termCmd"><code>$ cargo check --locked -p coda-runtime</code></div>
+            <div class="termPass">Finished `dev` profile in 1.82s · exit code 0</div>
+          </div>
         </div>
         <div v-else class="piEmpty">
           <div class="emptyColumn">
@@ -129,6 +167,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, provide, ref, toRef, watch } from "vue";
+import { useRoute } from "vue-router";
 import { IconArrowLeft, IconFolder, IconFolderOpen, IconFolderPlus, IconSettings } from "@tabler/icons-vue";
 import { useHost, type AgentHandle, type WorkspacePickerHandle } from "./host";
 
@@ -147,7 +186,15 @@ const {
 // ACT: 独立页与工作区 Harness 覆盖层共用内置 Agent 组件；嵌入工作区时与悬浮面板各自持有独立视图状态，由服务端会话锁保证同一会话不并发写入。
 const props = defineProps<{ embedded?: boolean; projectDirectory?: string }>();
 const emit = defineEmits<{ exit: [] }>();
+const route = useRoute();
+const isGuidePreview = computed(() => !props.embedded && route.query.guidePreview === "1");
+const previewProjects = [
+  { name: "coda-runtime", directory: "~/Code/coda/crates/codaRuntime" },
+  { name: "design-tokens", directory: "~/Code/coda/packages/tokens" },
+  { name: "worker-collab", directory: "~/Code/coda/apps/workspace" },
+];
 const projectList = toRef(workspaceStore, "projectList");
+const displayProjects = computed(() => (projectList.value.length ? projectList.value : isGuidePreview.value ? previewProjects : []));
 const agentView = ref<AgentHandle>();
 const directoryPickerRef = ref<WorkspacePickerHandle>();
 const switchingDirectory = ref(false);
@@ -161,6 +208,9 @@ const currentDirectory = ref(
   props.embedded
     ? (props.projectDirectory ?? workspaceStore.project?.directory ?? "")
     : (workspaceStore.project?.directory ?? projectList.value[0]?.directory ?? ""),
+);
+const displayDirectory = computed(() =>
+  currentDirectory.value || (isGuidePreview.value ? (previewProjects[0]?.directory ?? "") : ""),
 );
 const exitLabel = computed(() => (props.embedded ? "返回 Coda for Work 工作台" : "退出 Coda Harness"));
 const currentProjectName = computed(() => {
@@ -498,6 +548,129 @@ onMounted(() => {
         width: min(100%, 880px);
         min-height: 0;
         overflow: hidden;
+      }
+
+      .harnessPreviewStage {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: var(--uiSpace16);
+        align-self: center;
+        width: min(100%, 880px);
+        min-height: 0;
+        padding: var(--uiSpace12) 0 var(--uiSpace16);
+        pointer-events: none;
+
+        .previewTimelineRail {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace8);
+          padding-left: var(--uiSpace16);
+          border-left: 1.5px solid var(--uiBorderDefault);
+
+          .previewStep {
+            display: flex;
+            align-items: center;
+            gap: var(--uiSpace8);
+            color: var(--uiTextSecondary);
+            font-size: var(--uiFontLabel);
+
+            .stepDot {
+              width: 6px;
+              height: 6px;
+              margin-left: -20px;
+              border-radius: var(--uiRadiusFull);
+              background: var(--uiBorderControl);
+
+              &.okDot { background: var(--uiSuccessIcon); }
+            }
+
+            code {
+              color: var(--uiTextPrimary);
+              font-family: var(--uiFontMono);
+            }
+
+            em {
+              margin-left: auto;
+              color: var(--uiTextTertiary);
+              font-family: var(--uiFontMono);
+              font-style: normal;
+              font-variant-numeric: tabular-nums;
+            }
+          }
+        }
+
+        .previewDiffCard {
+          overflow: hidden;
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiBgNode);
+          box-shadow: var(--uiSurfaceRim), var(--uiShadowNode);
+
+          .previewDiffHead {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: var(--uiSpace8) var(--uiSpace12);
+            background: var(--uiFillSubtle);
+            color: var(--uiTextSecondary);
+            font-family: var(--uiFontMono);
+            font-size: var(--uiFontCaption);
+
+            .diffStat {
+              display: flex;
+              gap: var(--uiSpace8);
+              font-variant-numeric: tabular-nums;
+
+              em { font-style: normal; font-weight: 600; }
+              .addCount { color: var(--uiDiffAddText); }
+              .delCount { color: var(--uiDiffDelText); }
+            }
+          }
+
+          .previewDiffBody {
+            display: flex;
+            flex-direction: column;
+            padding: var(--uiSpace8) 0;
+            font-family: var(--uiFontMono);
+            font-size: var(--uiFontMonoSize);
+            line-height: var(--uiLineMono);
+            font-variant-numeric: tabular-nums slashed-zero;
+
+            .diffLine {
+              display: flex;
+              gap: var(--uiSpace12);
+              padding: 1px var(--uiSpace12);
+              color: var(--uiTextSecondary);
+              white-space: nowrap;
+              overflow: hidden;
+
+              > span {
+                width: 24px;
+                color: var(--uiTextTertiary);
+                text-align: right;
+              }
+
+              &.addLine { background: var(--uiDiffAddTint); color: var(--uiDiffAddText); }
+              &.delLine { background: var(--uiDiffDelTint); color: var(--uiDiffDelText); }
+            }
+          }
+        }
+
+        .previewTerminal {
+          display: flex;
+          flex-direction: column;
+          gap: var(--uiSpace4);
+          padding: var(--uiSpace10) var(--uiSpace12);
+          border-radius: var(--uiRadiusMd);
+          background: var(--uiTerminalBg);
+          box-shadow: var(--uiSurfaceRim);
+          font-family: var(--uiFontMono);
+          font-size: var(--uiFontMonoSize);
+
+          .termCmd { color: var(--uiTextSecondary); }
+          .termPass { color: var(--uiSuccessText); }
+        }
       }
 
       .piEmpty {

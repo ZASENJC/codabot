@@ -720,7 +720,7 @@ function openFromMarkdown(path: string) {
 defineExpose({ openFromPaper, openFromMarkdown });
 
 async function loadCapabilitiesAndHistory() {
-  if (!props.directory) return;
+  if (!props.directory || props.directory.startsWith("guidePreview://")) return;
   loading.value = true;
   try {
     const [capRes, listRes] = await Promise.all([

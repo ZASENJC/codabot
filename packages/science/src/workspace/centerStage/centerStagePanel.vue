@@ -530,6 +530,35 @@ function modelLabelFor(modelId: string): string {
 }
 
 async function loadSessions() {
+  if (props.directory.startsWith("guidePreview://")) {
+    sessions.value = [
+      {
+        sessionId: "preview-roundtable-1",
+        title: "表 2 消融实验多模型圆桌推演",
+        mode: "roundtable",
+        updatedAt: Date.now() - 12 * 60_000,
+        messageCount: 2,
+      },
+    ];
+    activeSessionId.value = "preview-roundtable-1";
+    messages.value = [
+      {
+        id: "preview-msg-user",
+        role: "user",
+        content: "请结合 `@cross-modal-2025` 与 `@retrieval-cal-2024`，发起三席位圆桌核验表 2 中的异步批处理统计显著性，并收敛成可引用结论。",
+        createdAt: "2026-12-03T18:20:00Z",
+      },
+      {
+        id: "preview-msg-assistant",
+        role: "assistant",
+        modelLabel: "圆桌主持人收敛",
+        content:
+          "### 共识收敛（匿名互评 3 / 3 通过）\n\n- **统计显著性核验**：三组消融在跨数据集方差检验下均满足 $p < 0.01$，样本量设定与基线严格对齐。\n- **可复现绘图指纹**：已关联图表 `fig-convergence (v3)`，脚本与源数据哈希校验一致。\n- 已生成结论卡 `[knowledge/roundtable-consensus.md]` 供右侧栏核对与归档。",
+        createdAt: "2026-12-03T18:22:00Z",
+      },
+    ];
+    return;
+  }
   historyController?.abort();
   historyController = new AbortController();
   try {

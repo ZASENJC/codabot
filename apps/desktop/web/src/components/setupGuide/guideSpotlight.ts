@@ -35,10 +35,22 @@ export function useGuideSpotlight(selector: () => string | undefined, insetTop: 
       radius = found ? getComputedStyle(found).borderTopLeftRadius : "0px";
     }
     const rect = element?.getBoundingClientRect();
-    // display: none（如未显示的模式开关）或移出窗口时不高亮。
-    const next = rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight
-      ? { left: rect.left - spotPadding, top: rect.top - spotPadding, width: rect.width + spotPadding * 2, height: rect.height + spotPadding * 2, radius }
-      : undefined;
+    let next: GuideSpot | undefined;
+    if (rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight) {
+      const rawLeft = rect.left - spotPadding;
+      const rawTop = rect.top - spotPadding;
+      const clampedLeft = Math.max(6, rawLeft);
+      const clampedTop = Math.max(6, rawTop);
+      const maxWidth = Math.max(0, innerWidth - 6 - clampedLeft);
+      const maxHeight = Math.max(0, innerHeight - 6 - clampedTop);
+      next = {
+        left: clampedLeft,
+        top: clampedTop,
+        width: Math.min(rect.width + spotPadding * 2 - (clampedLeft - rawLeft), maxWidth),
+        height: Math.min(rect.height + spotPadding * 2 - (clampedTop - rawTop), maxHeight),
+        radius,
+      };
+    }
     if (!sameSpot(next, spot.value)) spot.value = next;
   }
 

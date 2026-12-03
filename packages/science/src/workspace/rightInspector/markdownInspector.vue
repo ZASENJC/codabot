@@ -185,6 +185,23 @@ onBeforeUnmount(() => controller?.abort());
 
 async function loadFile() {
   if (!props.item) return;
+  if (props.directory.startsWith("guidePreview://")) {
+    const previewMd = [
+      "# 表 2 消融实验三席位共识结论卡",
+      "",
+      "> 来源：三席位异构多模型圆桌 · 匿名互评投票 3 / 3 赞成",
+      "",
+      "## 核心发现",
+      "- 在 48 篇 Zotero 精读文献与跨模态对齐基准对照下，异步批处理使检索校准误差下降 18.4%（$p < 0.01$）。",
+      "- 已关联科研绘图脚本与 SHA-256 指纹留痕，确保实验图表与论文正文完全溯源一致。",
+    ].join("\n");
+    content.value = previewMd;
+    savedContent.value = previewMd;
+    revision.value = "3";
+    loading.value = false;
+    loadError.value = "";
+    return;
+  }
   controller?.abort();
   controller = new AbortController();
   loading.value = true;
