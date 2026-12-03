@@ -91,7 +91,7 @@ html {
       --uiChatBubbleUser: rgba(255, 252, 240, 0.1);
     }
 
-    // 主题圆形切换期间由 WebView 短暂承接实色底板，保持 View Transition 圆形扩散边界清晰。
+    // 主题模糊渐显切换期间由 WebView 短暂承接实色底板，避免原生透明底板在快照过渡时闪烁。
     &.themeTransitioning {
       --uiBgApp: var(--uiBgCanvas);
     }

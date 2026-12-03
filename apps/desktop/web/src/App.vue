@@ -72,7 +72,7 @@ import { isStandaloneApp } from "@/lib/appProduct";
 import { hostCapabilities, isWeb } from "@/lib/host";
 import { isMobile, isDesktop, isMacWindow, isMacGlassWindow, isWindowsWindow, syncMacAppearance } from "@/lib/platform";
 import { getVersionStageLabel } from "@/lib/versionStage";
-import { darkTheme, saveSettings, settings, uiSettings } from "@/stores/settings";
+import { darkTheme, resolveUiFontStack, saveSettings, settings, uiSettings } from "@/stores/settings";
 import { desktopUpdateDialogVisible, desktopUpdateSnapshot, stopDesktopUpdateObservation } from "@/stores/desktopUpdate";
 import { useMcpControl } from "@/lib/mcpControl";
 import { hasAvailableModules, workRoute } from "@/lib/appMode";
@@ -285,7 +285,7 @@ if (isMobile) watch(darkTheme, (dark) => {
 }, { immediate: true });
 
 watchEffect(() => {
-  const { fontScale, theme } = uiSettings.value;
+  const { fontScale, fontFamily, customFontFamily, theme } = uiSettings.value;
   const dark = darkTheme.value;
   const root = document.documentElement;
   root.classList.toggle("dark", dark);
@@ -295,6 +295,15 @@ watchEffect(() => {
   root.setAttribute("theme-mode", dark ? "dark" : "light");
   root.style.colorScheme = dark ? "dark" : "light";
   root.style.fontSize = `${(16 * fontScale) / 100}px`;
+  root.style.setProperty("--uiFontScale", String(fontScale / 100));
+  const resolvedFont = resolveUiFontStack(fontFamily, customFontFamily);
+  if (resolvedFont) {
+    root.style.setProperty("--uiFontSans", resolvedFont);
+    root.style.setProperty("--uiFontDisplayFamily", resolvedFont);
+  } else {
+    root.style.removeProperty("--uiFontSans");
+    root.style.removeProperty("--uiFontDisplayFamily");
+  }
   syncMacAppearance(theme);
 });
 </script>
@@ -339,6 +348,7 @@ watchEffect(() => {
     transition: none;
   }
 
+  ::view-transition-old(root),
   ::view-transition-new(root) {
     animation: none;
   }
@@ -378,23 +388,42 @@ watchEffect(() => {
   .failureHint { margin: 0; line-height: 1.7; }
 }
 
-// 主题切换圆形扩散动效，坐标由触发点写入 --themeX/--themeY/--themeR。
+// 主题切换采用柔和模糊 + 渐显过渡：旧画面保底防透底，新画面在上方去模糊渐显。
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation: none;
+  animation-duration: var(--uiDurationSlow);
+  animation-timing-function: var(--uiEaseStandard);
+  animation-fill-mode: both;
   mix-blend-mode: normal;
 }
 
-::view-transition-new(root) {
-  animation: themeReveal var(--uiDurationFold) var(--uiEaseOutExpo) forwards;
+::view-transition-old(root) {
+  animation-name: themeBlurOut;
 }
 
-@keyframes themeReveal {
+::view-transition-new(root) {
+  animation-name: themeBlurIn;
+}
+
+@keyframes themeBlurOut {
   from {
-    clip-path: circle(0 at var(--themeX) var(--themeY));
+    opacity: 1;
+    filter: blur(0);
   }
   to {
-    clip-path: circle(var(--themeR) at var(--themeX) var(--themeY));
+    opacity: 1;
+    filter: blur(6px);
+  }
+}
+
+@keyframes themeBlurIn {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
   }
 }
 

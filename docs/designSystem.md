@@ -405,7 +405,7 @@ Token 名为 `--ui{Danger|Warning|Success|Info}{Tint|Text|Icon}`，另有 `--uiD
 
 ### 9.5 View Transitions 与模式切换
 
-- **主题切换**：使用 `document.startViewTransition()` 从触发点圆形扩散（`macGlass` 下 `html.themeTransitioning` 短暂承接实色底板）。
+- **主题切换**：使用 `document.startViewTransition()` 配合柔和模糊与渐显过渡（`--uiDurationSlow` + `--uiEaseStandard`，`macGlass` 下 `html.themeTransitioning` 短暂承接实色底板）。
 - **一级入口切换**：从触发按钮中心以 `clip-path: circle()` 揭开并错峰浮起 `data-rise` 元素；`macGlass` 下采用互补 `radial-gradient` 镂空保持全程通透。JS 动画统一读取 §9 token，不另写裸时长与裸曲线。
 
 ### 9.6 减弱动效

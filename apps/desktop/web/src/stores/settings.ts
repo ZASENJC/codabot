@@ -34,13 +34,90 @@ export const settingsStorage = {
   },
 };
 
-export const defaultUiSettings = { theme: "dark", language: "system", fontScale: 100, mobileScale: 100, musicPulse: true };
+export type UiFontPreset = "default" | "system" | "serif" | "kai" | "mono" | "custom";
+
+const uiFontFallback = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
+
+export const uiFontPresets: readonly {
+  value: UiFontPreset;
+  label: string;
+  sample: string;
+  stack: string;
+}[] = [
+  {
+    value: "default",
+    label: "默认",
+    sample: "Aa 永",
+    stack: `"Google Sans Flex", "Google Sans", "MiSans", ${uiFontFallback}`,
+  },
+  {
+    value: "system",
+    label: "系统无衬线",
+    sample: "Aa 永",
+    stack: uiFontFallback,
+  },
+  {
+    value: "serif",
+    label: "衬线体",
+    sample: "Aa 永",
+    stack: '"New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif',
+  },
+  {
+    value: "kai",
+    label: "楷体",
+    sample: "Aa 永",
+    stack: '"Kaiti SC", "STKaiti", "LXGW WenKai", "KaiTi", "FangSong", Georgia, serif',
+  },
+  {
+    value: "mono",
+    label: "等宽字体",
+    sample: "Aa 永",
+    stack: 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", monospace',
+  },
+  {
+    value: "custom",
+    label: "自定义",
+    sample: "Aa 永",
+    stack: "",
+  },
+];
+
+const uiFontPresetSet = new Set<string>(uiFontPresets.map(item => item.value));
+
+export function resolveUiFontStack(preset: UiFontPreset, customFontFamily = ""): string | null {
+  if (preset === "default") return null;
+  if (preset === "custom") {
+    const names = customFontFamily
+      .split(/[,，]/)
+      .map(part => part.replace(/["'`;{}()\\\r\n\t]/g, "").trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 5);
+    if (!names.length) return null;
+    return `${names.map(name => `"${name}"`).join(", ")}, ${uiFontFallback}`;
+  }
+  return uiFontPresets.find(item => item.value === preset)?.stack ?? null;
+}
+
+export const defaultUiSettings = {
+  theme: "dark",
+  language: "system",
+  fontFamily: "default" as UiFontPreset,
+  customFontFamily: "",
+  fontScale: 100,
+  mobileScale: 100,
+  musicPulse: true,
+};
 export const uiSettings = computed(() => {
   const raw = settings.value.ui;
   const ui = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const rawFont = typeof ui.fontFamily === "string" && uiFontPresetSet.has(ui.fontFamily)
+    ? ui.fontFamily as UiFontPreset
+    : defaultUiSettings.fontFamily;
   return {
     language: normalizeLocale(ui.language) ?? "system" as const,
     theme: ui.theme === "light" || ui.theme === "dark" || ui.theme === "system" ? ui.theme : isMobile ? "light" : defaultUiSettings.theme,
+    fontFamily: rawFont,
+    customFontFamily: typeof ui.customFontFamily === "string" ? ui.customFontFamily.slice(0, 200) : defaultUiSettings.customFontFamily,
     fontScale: typeof ui.fontScale === "number" && Number.isFinite(ui.fontScale) ? Math.min(125, Math.max(85, ui.fontScale)) : defaultUiSettings.fontScale,
     mobileScale: typeof ui.mobileScale === "number" && Number.isFinite(ui.mobileScale) ? Math.min(100, Math.max(50, ui.mobileScale)) : defaultUiSettings.mobileScale,
     // 默认开启，只有主人手动关闭（false）时不律动。
@@ -65,16 +142,15 @@ if (isMacGlassWindow) {
 }
 export const darkTheme = computed(() => uiSettings.value.theme === "system" ? systemDark.value : uiSettings.value.theme === "dark");
 
-// 主题切换圆形扩散动效：以触发点为圆心写入 --themeX/--themeY/--themeR，样式见 App.vue。
-export function changeTheme(theme: string, point = { x: innerWidth / 2, y: innerHeight / 2 }) {
-  const root = document.documentElement;
-  root.style.setProperty("--themeX", `${point.x}px`);
-  root.style.setProperty("--themeY", `${point.y}px`);
-  root.style.setProperty("--themeR", `${Math.hypot(Math.max(point.x, innerWidth - point.x), Math.max(point.y, innerHeight - point.y))}px`);
-  if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+// 主题切换采用模糊 + 渐显过渡，样式见 App.vue。
+export function changeTheme(theme: string, _point?: { x: number; y: number }) {
+  const prevDark = darkTheme.value;
+  const nextDark = theme === "system" ? systemDark.value : theme === "dark";
+  if (prevDark === nextDark || !document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     updateUiSettings({ theme });
     return;
   }
+  const root = document.documentElement;
   root.classList.add("themeTransitioning");
   const transition = document.startViewTransition(async () => {
     updateUiSettings({ theme });
