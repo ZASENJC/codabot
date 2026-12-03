@@ -31,7 +31,7 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           if [[ "$HEAD_REPO" != "$BASE_REPO" || "$HEAD_REF" != "dev" ]]; then
-            echo "::error::开向 main 的 PR 只能来自本仓库（${BASE_REPO}）的 dev 分支，当前来源：${HEAD_REPO:-<unknown>}:${HEAD_REF}"
+            echo "::error::开向 main 的 PR 只能来自本仓库（${BASE_REPO}）的 dev 分支，当前来源：${HEAD_REPO:-<unknown>}:${HEAD_REF}。日常开发与外部贡献请将 PR 目标分支改为 dev。"
             exit 1
           fi
           echo "来源校验通过：${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:main"
