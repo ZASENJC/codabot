@@ -784,6 +784,21 @@ textarea {
     &:first-child { margin-top: 0; }
   }
 
+  // 块级设置项（例如方块选项组）：与相邻 .settingRow / .settingBlock 之间同样以细线分隔。
+  .settingBlock {
+    display: flex;
+    flex-direction: column;
+    gap: var(--uiSpace8);
+    min-width: 0;
+    padding: var(--uiSpace12) 0;
+
+    &:first-child { padding-top: var(--uiSpace4); }
+
+    > .settingSubTitle {
+      margin: 0;
+    }
+  }
+
   // 设置行：左侧标题与说明，右侧控件；相邻行之间一条细线。放不下时控件换到下一行。
   .settingRow {
     display: flex;
@@ -805,6 +820,12 @@ textarea {
       &:hover { background: var(--uiFillSubtle); }
       &:focus-visible { outline: 0; background: var(--uiFillDefault); }
     }
+  }
+
+  .settingBlock + .settingBlock,
+  .settingBlock + .settingRow,
+  .settingRow + .settingBlock {
+    border-top: 1px solid var(--uiBorderSubtle);
   }
 
   .settingRowText {

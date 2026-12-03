@@ -9,58 +9,86 @@
           </button>
         </div>
         <nav class="settingsNav" aria-label="设置分类">
-          <button
-            v-for="tab in settingsTabs"
-            :key="tab.id"
-            class="settingsTab"
-            type="button"
-            :aria-label="tab.id === 'about' && hasDesktopUpdate ? `${tab.label}，有新版本可用` : tab.label"
-            :aria-pressed="activeTab.id === tab.id"
-            @click="openTab(tab)">
-            <dotBadge class="tabIcon" :hidden="tab.id !== 'about' || !hasDesktopUpdate">
-              <component :is="tab.icon" :size="16" aria-hidden="true" />
-            </dotBadge>
-            <span class="tabLabel">{{ tab.label }}</span>
-          </button>
+          <div class="navGroup">
+            <button
+              v-for="tab in primaryTabs"
+              :key="tab.id"
+              class="settingsTab"
+              type="button"
+              :aria-pressed="activeTab.id === tab.id"
+              @click="openTab(tab)">
+              <span class="tabIcon"><component :is="tab.icon" :size="16" aria-hidden="true" /></span>
+              <span class="tabLabel">{{ tab.label }}</span>
+            </button>
+          </div>
+
+          <div v-if="capabilityTabs.length" class="navGroup navGroupCapabilities">
+            <div class="navGroupLabel" aria-hidden="true">能力与扩展</div>
+            <button
+              v-for="tab in capabilityTabs"
+              :key="tab.id"
+              class="settingsTab"
+              type="button"
+              :aria-pressed="activeTab.id === tab.id"
+              @click="openTab(tab)">
+              <span class="tabIcon"><component :is="tab.icon" :size="16" aria-hidden="true" /></span>
+              <span class="tabLabel">{{ tab.label }}</span>
+            </button>
+          </div>
+
+          <div v-if="bottomTabs.length" class="navGroup navGroupBottom">
+            <button
+              v-for="tab in bottomTabs"
+              :key="tab.id"
+              class="settingsTab"
+              type="button"
+              :aria-label="tab.id === 'about' && hasDesktopUpdate ? `${tab.label}，有新版本可用` : tab.label"
+              :aria-pressed="activeTab.id === tab.id"
+              @click="openTab(tab)">
+              <dotBadge class="tabIcon" :hidden="tab.id !== 'about' || !hasDesktopUpdate">
+                <component :is="tab.icon" :size="16" aria-hidden="true" />
+              </dotBadge>
+              <span class="tabLabel">{{ tab.label }}</span>
+            </button>
+          </div>
         </nav>
       </aside>
+
       <div class="settingsMain">
-        <header class="contentHeader">
-          <h2 class="contentTitle">{{ activeTab.label }}</h2>
+        <header class="contentHeader" :class="{ singleHeader: activeTab.parts.length <= 1 }">
+          <div v-if="activeTab.parts.length > 1" class="partTabs" role="tablist" :aria-label="`${activeTab.label}子分类`">
+            <button
+              v-for="part in activeTab.parts"
+              :key="part.id"
+              type="button"
+              role="tab"
+              class="partTab"
+              :aria-selected="activePartId(activeTab) === part.id"
+              @click="selectPart(activeTab, part.id)">
+              {{ part.label }}
+            </button>
+          </div>
           <button type="button" class="closeButton" aria-label="关闭设置" @click="visible = false">
             <icon-x :size="16" aria-hidden="true" />
           </button>
         </header>
-        <!-- 打开过的分类保持挂载，切换时不丢未保存的编辑。 -->
+
+        <!-- 打开过的子面板保持挂载，切换时不丢未保存的编辑。 -->
         <div ref="stage" class="tabStage">
-          <div ref="stageInner" class="tabStageInner">
+          <div class="tabStageInner">
             <template v-for="tab in settingsTabs" :key="tab.id">
-              <div v-if="visitedTabs.has(tab.id)" v-show="activeTab.id === tab.id" ref="tabElements" class="tabContent" :data-tab="tab.id">
-                <section
-                  v-for="(part, partIndex) in tab.parts"
-                  :key="part.id"
-                  class="settingsPart"
-                  :class="{ collapsed: tab.parts.length > 1 && partCollapsed(part.id, partIndex) }"
-                  :data-part="part.id"
-                  :data-part-index="partIndex"
-                  :data-default-collapsed="part.defaultCollapsed ? 'true' : undefined"
-                  :data-collapsible="tab.parts.length > 1 || undefined"
-                  :aria-label="part.label"
-                  @pointerdown="settlePart(part.id, partIndex)"
-                  @focusin="settlePart(part.id, partIndex)">
-                  <h3 v-if="tab.parts.length > 1" class="partTitle">
-                    <button type="button" class="partToggle" :aria-expanded="!partCollapsed(part.id, partIndex)" :aria-controls="`${instanceId}-${part.id}`" @click="togglePart(part.id, partIndex)">
-                      <span>{{ part.label }}</span>
-                      <icon-chevron-down class="partChevron" :size="16" aria-hidden="true" />
-                    </button>
-                  </h3>
-                  <div :id="`${instanceId}-${part.id}`" class="partBody" :inert="tab.parts.length > 1 && partCollapsed(part.id, partIndex)">
-                    <div class="partInner">
-                      <component :is="part.component" v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id } : {}" />
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <template v-for="part in tab.parts" :key="`${tab.id}:${part.id}`">
+                <div
+                  v-if="visitedParts.has(partKey(tab.id, part.id))"
+                  v-show="activeTab.id === tab.id && activePartId(tab) === part.id"
+                  class="tabContent"
+                  :data-tab="tab.id"
+                  :data-part="part.id">
+                  <component
+                    :is="part.component"
+                    v-bind="part.needsVisible ? { visible: visible && activeTab.id === tab.id && activePartId(tab) === part.id } : {}" />
+                </div>
+              </template>
             </template>
           </div>
         </div>
@@ -70,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from "vue";
+import { defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import type { Component } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { appProduct } from "@/lib/appProduct";
@@ -80,31 +108,32 @@ import dotBadge from "@/components/ui/dotBadge.vue";
 import modalDialog from "@/components/ui/modalDialog.vue";
 import {
   IconAdjustments,
-  IconApps,
   IconBlocks,
-  IconChevronDown,
   IconInfoCircle,
   IconPlugConnected,
   IconPuzzle,
-  IconUserCog,
+  IconServer2,
   IconUserCircle,
+  IconUserCog,
   IconX,
 } from "@tabler/icons-vue";
 
-type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean; defaultCollapsed?: boolean };
-type SettingsTab = { id: string; label: string; icon: Component; parts: SettingsPart[] };
+type SettingsGroup = "primary" | "capabilities" | "bottom";
+type SettingsPart = { id: string; label: string; component: Component; needsVisible?: boolean };
+type SettingsTab = { id: string; group: SettingsGroup; label: string; icon: Component; parts: SettingsPart[] };
 
-const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false, defaultCollapsed = false): SettingsPart =>
-  ({ id, label, component: defineAsyncComponent(load), needsVisible, defaultCollapsed });
+const part = (id: string, label: string, load: () => Promise<{ default: Component }>, needsVisible = false): SettingsPart =>
+  ({ id, label, component: defineAsyncComponent(load), needsVisible });
 
 // 独立 App 或远程连接无「模块」栏时，仍在原位置保留对应模块设置入口；桌面 Coda Bot 统一在「模块」弹窗配置。
 const showWorkInGeneral = !isWeb && !hostCapabilities.modules && (appProduct === "bot" || appProduct === "work");
-const showOcrInExtensions = !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
+const showOcrInTools = !hostCapabilities.modules && (appProduct === "bot" || appProduct === "science");
 
-// 分类按「基础与个人 → 模块与拓展 → 关于」拆分为八项（规范 §11.3 D53 桌面双栏工作窗）：模块、插件与个性化各自独立成栏。
-const settingsTabs: SettingsTab[] = [
+// 左侧按三组排列（高频主区 / 能力与扩展 / 底部沉底关于）；右侧去重复大标题，多子项使用顶部极简下划线 Tab。
+const settingsTabs: SettingsTab[] = ([
   {
     id: "general",
+    group: "primary",
     label: "通用",
     icon: IconAdjustments,
     parts: [
@@ -114,19 +143,27 @@ const settingsTabs: SettingsTab[] = [
     ],
   },
   ...(hostCapabilities.desktopAccount
-    ? [{
-        id: "account",
-        label: "账号",
-        icon: IconUserCircle,
-        parts: [
-          part("account", "账号", () => import("./panels/account.vue")),
-          part("providers", "供应商", () => import("./panels/providers.vue")),
-        ],
-      }]
+    ? [
+        {
+          id: "account",
+          group: "primary",
+          label: "账号",
+          icon: IconUserCircle,
+          parts: [part("account", "账号", () => import("./panels/account.vue"))],
+        },
+        {
+          id: "providers",
+          group: "primary",
+          label: "模型供应商",
+          icon: IconServer2,
+          parts: [part("providers", "模型供应商", () => import("./panels/providers.vue"))],
+        },
+      ]
     : []),
   ...(hostCapabilities.agent
     ? [{
         id: "personalization",
+        group: "primary",
         label: "个性化",
         icon: IconUserCog,
         parts: [part("personalization", "个性化", () => import("./panels/personalization.vue"), true)],
@@ -135,149 +172,123 @@ const settingsTabs: SettingsTab[] = [
   ...(hostCapabilities.modules
     ? [{
         id: "modules",
+        group: "capabilities",
         label: "模块",
         icon: IconBlocks,
         parts: [part("modules", "模块", () => import("./panels/modules.vue"), true)],
       }]
     : []),
-  ...(hostCapabilities.pluginManage
+  ...(hostCapabilities.pluginManage || hostCapabilities.mcp
     ? [{
-        id: "plugins",
-        label: "插件",
+        id: "pluginsMcp",
+        group: "capabilities",
+        label: hostCapabilities.pluginManage ? "插件与 MCP" : "MCP",
         icon: IconPuzzle,
-        parts: [part("pluginMarket", "插件", () => import("./panels/pluginMarket/index.vue"), true)],
-      }]
-    : []),
-  ...(hostCapabilities.pluginManage
-    ? [{
-        id: "extensions",
-        label: "扩展",
-        icon: IconApps,
         parts: [
-          part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true),
-          part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true),
-          ...(showOcrInExtensions ? [part("ocr", "OCR", () => import("./panels/ocr.vue"), true)] : []),
+          ...(hostCapabilities.pluginManage ? [part("pluginMarket", "插件市场", () => import("./panels/pluginMarket/index.vue"), true)] : []),
+          ...(hostCapabilities.mcp || hostCapabilities.pluginManage ? [part("mcp", "MCP 服务", () => import("./panels/mcp/index.vue"), true)] : []),
         ],
       }]
     : []),
   {
-    id: "connect",
-    label: "连接",
+    id: "deviceTools",
+    group: "capabilities",
+    label: "设备与工具",
     icon: IconPlugConnected,
     parts: [
       ...(hostCapabilities.deviceLink ? [part("deviceLink", "设备互联", () => import("./panels/deviceLink.vue"), true)] : []),
-      ...(hostCapabilities.mcp || hostCapabilities.pluginManage ? [part("mcp", "MCP", () => import("./panels/mcp/index.vue"), true)] : []),
+      ...(hostCapabilities.pluginManage ? [part("ffmpeg", "FFmpeg", () => import("./panels/pluginMarket/ffmpeg.vue"), true)] : []),
+      ...(hostCapabilities.pluginManage ? [part("audioTranscription", "音频转写", () => import("./panels/audioTranscription.vue"), true)] : []),
+      ...(showOcrInTools ? [part("ocr", "OCR", () => import("./panels/ocr.vue"), true)] : []),
     ],
   },
   {
     id: "about",
+    group: "bottom",
     label: "关于",
     icon: IconInfoCircle,
     parts: [
-      part("about", "关于", () => import("./panels/about.vue")),
-      ...(hostCapabilities.developer ? [part("developer", "开发者选项", () => import("./panels/developer/index.vue"), false, true)] : []),
+      part("about", "版本与声明", () => import("./panels/about.vue")),
+      ...(hostCapabilities.developer ? [part("developer", "开发者选项", () => import("./panels/developer/index.vue"))] : []),
     ],
   },
-].filter(tab => tab.parts.length);
+] as SettingsTab[]).filter(tab => tab.parts.length);
+
+const primaryTabs = settingsTabs.filter(tab => tab.group === "primary");
+const capabilityTabs = settingsTabs.filter(tab => tab.group === "capabilities");
+const bottomTabs = settingsTabs.filter(tab => tab.group === "bottom");
+
+// 兼容旧版分类 ID 跳转。
+const legacyPanelAliases: Record<string, string> = {
+  plugins: "pluginMarket",
+  extensions: "ffmpeg",
+  connect: "deviceLink",
+};
 
 // panel：打开时显示的分类或其中某一项；coda：挂在 Coda 页上。Work 的工作台可能留在后台，两边的设置不能同时响应全局事件。
 const { panel: initialPanel, coda = false } = defineProps<{ panel?: string; coda?: boolean }>();
 const visible = defineModel<boolean>({ default: false });
-const tabElements = ref<HTMLElement[]>([]);
+
+function normalizeTargetId(id?: string) {
+  return id ? (legacyPanelAliases[id] ?? id) : undefined;
+}
 
 function findTab(id?: string) {
-  return id ? settingsTabs.find(tab => tab.id === id || tab.parts.some(item => item.id === id)) : undefined;
+  const target = normalizeTargetId(id);
+  return target ? settingsTabs.find(tab => tab.id === target || tab.parts.some(item => item.id === target)) : undefined;
 }
+
+const partKey = (tabId: string, partId: string) => `${tabId}:${partId}`;
 const activeTab = shallowRef(findTab(initialPanel) ?? settingsTabs[0]!);
-const visitedTabs = reactive(new Set([activeTab.value.id]));
+const activeParts = reactive<Record<string, string>>(
+  Object.fromEntries(settingsTabs.map(tab => [tab.id, tab.parts[0]!.id])),
+);
+const activePartId = (tab: SettingsTab) => activeParts[tab.id] ?? tab.parts[0]!.id;
+const visitedParts = reactive(new Set([partKey(activeTab.value.id, activePartId(activeTab.value))]));
 
 const stage = ref<HTMLElement>();
-const stageInner = ref<HTMLElement>();
 
 function openTab(tab: SettingsTab) {
   const changed = tab.id !== activeTab.value.id;
-  visitedTabs.add(tab.id);
   activeTab.value = tab;
+  visitedParts.add(partKey(tab.id, activePartId(tab)));
   if (changed && stage.value) stage.value.scrollTop = 0;
 }
 
-// 分类里有多个小节时，首节默认展开（避免切入分类只看到全部折叠的标题），后续长小节超过三项（.settingRow）才默认折叠。
-// 次级小节读取中（根元素 aria-busy）或尚未渲染时先保持折叠，免得先展开再收起；主人点过这一节或跳转到这一节后不再自动改变。
-const collapseAbove = 3;
-// Coda 与 Work 各有一个设置实例，小节的 DOM id 要带实例前缀。
-const instanceId = useId();
-const partStates = reactive(new Map<string, { collapsed: boolean; settled: boolean }>());
-const partCollapsed = (id: string, index = 1) => partStates.get(id)?.collapsed ?? index > 0;
-function settlePart(id: string, index = 1, collapsed = partCollapsed(id, index)) {
-  partStates.set(id, { collapsed, settled: true });
-}
-function togglePart(id: string, index = 1) {
-  settlePart(id, index, !partCollapsed(id, index));
-}
-function syncAutoCollapse() {
-  stageInner.value?.querySelectorAll<HTMLElement>(".settingsPart[data-collapsible]").forEach(section => {
-    const id = section.dataset.part!;
-    if (partStates.get(id)?.settled) return;
-    if (section.dataset.defaultCollapsed === "true") {
-      if (partStates.get(id)?.collapsed !== true) partStates.set(id, { collapsed: true, settled: false });
-      return;
-    }
-    const isPrimaryPart = section.dataset.partIndex === "0";
-    if (isPrimaryPart) {
-      if (partStates.get(id)?.collapsed !== false) partStates.set(id, { collapsed: false, settled: false });
-      return;
-    }
-    const inner = section.querySelector(".partInner");
-    const root = inner?.firstElementChild;
-    if (!inner || !root || root.getAttribute("aria-busy") === "true") return;
-    const collapsed = inner.querySelectorAll(".settingRow").length > collapseAbove;
-    if (partStates.get(id)?.collapsed !== collapsed) partStates.set(id, { collapsed, settled: false });
-  });
+function selectPart(tab: SettingsTab, partId: string) {
+  const changed = activePartId(tab) !== partId;
+  activeParts[tab.id] = partId;
+  visitedParts.add(partKey(tab.id, partId));
+  if (changed && stage.value) stage.value.scrollTop = 0;
 }
 
-// 推迟到下一帧再数：面板常在挂载后才置 aria-busy 开始读取，同步数会先按“读取前”的项数展开、读完又收起。
-let syncFrame = 0;
-function scheduleSync() {
-  if (syncFrame) return;
-  syncFrame = requestAnimationFrame(() => {
-    syncFrame = 0;
-    syncAutoCollapse();
-  });
-}
-const contentObserver = new MutationObserver(scheduleSync);
-// 打开设置时预载所有分类的面板：首次切到某个分类时内容同一帧就位。
-// ACT: __asyncLoader 是 Vue 异步组件的内部加载入口（SSR 水合也用它），加载后新实例同步渲染；Vue 改名时这里退化为不预载。
-// 预载失败不在这里报：异步组件失败后会清掉请求，真正挂载时重新加载并照常报错。
+// 打开设置时预载所有分类的面板：首次切到某个分类或子 Tab 时内容同一帧就位。
 type AsyncPart = { __asyncLoader?: () => Promise<unknown> };
 function preloadParts() {
   settingsTabs.forEach(tab => tab.parts.forEach(item => void (item.component as AsyncPart).__asyncLoader?.().catch(() => {})));
 }
+
+function reveal(id?: string) {
+  const target = normalizeTargetId(id);
+  const tab = findTab(target);
+  if (!tab) return;
+  const matchedPart = tab.parts.find(item => item.id === target);
+  if (matchedPart) activeParts[tab.id] = matchedPart.id;
+  openTab(tab);
+}
+
 watch(visible, value => {
   if (!value) return;
   preloadParts();
-  if (initialPanel) void reveal(initialPanel);
+  if (initialPanel) reveal(initialPanel);
 }, { immediate: true });
 
-// 指向分类里的某一项时，打开该分类、展开并滚到那一项。
-async function reveal(id?: string) {
-  const tab = findTab(id);
-  if (!tab) return;
-  openTab(tab);
-  // 分类与小节可能同名（如“账号”），要先按小节展开，再判断是否需要滚动。
-  const partIndex = tab.parts.findIndex(item => item.id === id);
-  if (partIndex >= 0 && tab.parts.length > 1) settlePart(id!, partIndex, false);
-  if (partIndex <= 0) return;
-  await nextTick();
-  tabElements.value.find(item => item.dataset.tab === tab.id)
-    ?.querySelector(`[data-part="${id}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
-}
-
-watch(() => initialPanel, id => { void reveal(id); }, { immediate: true });
+watch(() => initialPanel, id => { reveal(id); }, { immediate: true });
 
 function showPanel(id: string) {
   if (coda !== (appMode.value === "bot")) return;
   visible.value = true;
-  void reveal(id);
+  reveal(id);
 }
 function onAccountLogin() { showPanel("account"); }
 function onOpenProviders() { showPanel("providers"); }
@@ -285,25 +296,16 @@ onMounted(() => {
   window.addEventListener("coda:account-login", onAccountLogin);
   window.addEventListener("coda:open-providers", onOpenProviders);
 });
-// modalDialog 首次打开才渲染正文，ref 在那之后才有值。
-watch(stageInner, (element, previous) => {
-  if (previous) contentObserver.disconnect();
-  if (!element) return;
-  contentObserver.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy"] });
-  scheduleSync();
-});
 onBeforeUnmount(() => {
   window.removeEventListener("coda:account-login", onAccountLogin);
   window.removeEventListener("coda:open-providers", onOpenProviders);
-  contentObserver.disconnect();
-  cancelAnimationFrame(syncFrame);
 });
 </script>
 
 <style lang="scss" scoped>
 .settings {
   display: grid;
-  grid-template-columns: 188px minmax(0, 1fr);
+  grid-template-columns: 196px minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -353,10 +355,9 @@ onBeforeUnmount(() => {
   .settingsSidebar {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace2);
     min-width: 0;
     min-height: 0;
-    padding: var(--uiSpace16) var(--uiSpace8);
+    padding: var(--uiSpace16) var(--uiSpace8) var(--uiSpace12);
     border-right: 1px solid var(--uiBorderSubtle);
     background: var(--uiFillSubtle);
     overflow-y: auto;
@@ -383,14 +384,41 @@ onBeforeUnmount(() => {
 
     .settingsNav {
       display: flex;
+      flex: 1 1 auto;
       flex-direction: column;
-      gap: var(--uiSpace2);
       min-width: 0;
+      min-height: 0;
 
       // 单激活互斥（§12）：鼠标悬停其他项时，清除残留键盘焦点底板，避免双高亮。
       &:has(.settingsTab:hover) .settingsTab:focus-visible:not(:hover):not([aria-pressed="true"]) {
         background: transparent;
         color: var(--uiTextSecondary);
+      }
+
+      .navGroup {
+        display: flex;
+        flex-direction: column;
+        gap: var(--uiSpace2);
+        min-width: 0;
+      }
+
+      .navGroupCapabilities {
+        margin-top: var(--uiSpace12);
+      }
+
+      .navGroupLabel {
+        padding: var(--uiSpace4) var(--uiSpace12) var(--uiSpace4);
+        color: var(--uiTextTertiary);
+        font-size: var(--uiFontCaption);
+        font-weight: 500;
+        line-height: var(--uiLineCaption);
+        letter-spacing: 0.03em;
+      }
+
+      .navGroupBottom {
+        margin-top: auto;
+        padding-top: var(--uiSpace12);
+        border-top: 1px solid var(--uiBorderSubtle);
       }
 
       .settingsTab {
@@ -454,23 +482,78 @@ onBeforeUnmount(() => {
     background: var(--uiBgElevated);
     overflow: hidden;
 
-    // 标题栏与下方内容之间无分隔细线，统一留白 16px（§5、D43）。
+    // 右侧不重复左侧菜单名；多子项时顶部直接展示极简下划线 Tab，单页时仅轻量右上角关闭按钮。
     .contentHeader {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-shrink: 0;
       gap: var(--uiSpace12);
-      padding: var(--uiSpace16) var(--uiSpace24);
+      min-height: 48px;
+      padding: var(--uiSpace10) var(--uiSpace16) 0 var(--uiSpace24);
+      border-bottom: 1px solid var(--uiBorderSubtle);
       background: var(--uiBgElevated);
 
-      .contentTitle {
-        margin: 0;
-        color: var(--uiTextPrimary);
-        font-size: var(--uiFontTitle);
-        font-weight: 600;
-        line-height: var(--uiLineTitle);
-        letter-spacing: -0.012em;
+      &.singleHeader {
+        justify-content: flex-end;
+        min-height: 42px;
+        padding: var(--uiSpace12) var(--uiSpace16) 0 var(--uiSpace24);
+        border-bottom: 0;
+      }
+
+      .partTabs {
+        display: flex;
+        align-items: center;
+        gap: var(--uiSpace20);
+        min-width: 0;
+        margin-bottom: -1px;
+        overflow-x: auto;
+        scrollbar-width: none;
+
+        &::-webkit-scrollbar {
+          display: none;
+        }
+      }
+
+      .partTab {
+        position: relative;
+        flex: 0 0 auto;
+        height: 36px;
+        padding: 0 var(--uiSpace2);
+        border: 0;
+        background: transparent;
+        color: var(--uiTextSecondary);
+        font: inherit;
+        font-size: var(--uiFontBodySm);
+        font-weight: 500;
+        line-height: var(--uiLineBodySm);
+        white-space: nowrap;
+        cursor: pointer;
+        transition: color var(--uiDurationFast) var(--uiEaseStandard);
+
+        &:hover {
+          color: var(--uiTextPrimary);
+        }
+
+        &:focus-visible {
+          outline: 0;
+          color: var(--uiTextPrimary);
+        }
+
+        &[aria-selected="true"] {
+          color: var(--uiTextPrimary);
+
+          &::after {
+            content: "";
+            position: absolute;
+            right: 0;
+            bottom: 0;
+            left: 0;
+            height: 2px;
+            border-radius: 2px;
+            background: var(--uiBrand);
+          }
+        }
       }
     }
 
@@ -478,7 +561,7 @@ onBeforeUnmount(() => {
       flex: 1;
       min-width: 0;
       min-height: 0;
-      padding: 0 var(--uiSpace24) var(--uiSpace24);
+      padding: var(--uiSpace8) var(--uiSpace24) var(--uiSpace24);
       overflow-y: auto;
       overflow-x: hidden;
     }
@@ -489,95 +572,6 @@ onBeforeUnmount(() => {
       flex-direction: column;
       min-width: 0;
     }
-
-    .settingsPart {
-      min-width: 0;
-      scroll-margin-top: 0;
-
-      & + .settingsPart {
-        border-top: 1px solid var(--uiBorderSubtle);
-      }
-
-      // 小节标题吸顶于滚动区顶部，无左侧竖条、无底部投影细线（§11.7、D43）。
-      .partTitle {
-        position: sticky;
-        top: 0;
-        z-index: 1;
-        margin: 0 calc(var(--uiSpace8) * -1);
-        padding-inline: var(--uiSpace8);
-        background: var(--uiBgElevated);
-        font: inherit;
-      }
-
-      .partToggle {
-        display: flex;
-        align-items: center;
-        gap: var(--uiSpace8);
-        box-sizing: border-box;
-        width: calc(100% + var(--uiSpace16));
-        min-height: 52px;
-        margin-inline: calc(var(--uiSpace8) * -1);
-        padding: 0 var(--uiSpace8);
-        border: 0;
-        border-radius: var(--uiRadiusMd);
-        background: transparent;
-        color: var(--uiTextPrimary);
-        font: inherit;
-        font-size: var(--uiFontTitleSm);
-        font-weight: 600;
-        line-height: var(--uiLineTitleSm);
-        letter-spacing: -0.006em;
-        text-align: start;
-        cursor: pointer;
-        transition: background-color var(--uiDurationFast) var(--uiEaseStandard);
-
-        &:hover {
-          background: var(--uiFillSubtle);
-        }
-
-        &:focus-visible {
-          outline: 0;
-          background: var(--uiFillDefault);
-        }
-
-        > span {
-          flex: 1;
-          min-width: 0;
-        }
-
-        .partChevron {
-          flex-shrink: 0;
-          color: var(--uiTextTertiary);
-          transition: transform var(--uiDurationBase) var(--uiEaseStandard);
-        }
-      }
-
-      // 折叠用 0fr ↔ 1fr 让高度随内容伸缩，内容同时淡出淡入。
-      .partBody {
-        display: grid;
-        grid-template-rows: 1fr;
-        transition: grid-template-rows var(--uiDurationSlow) var(--uiEaseOutExpo);
-      }
-
-      .partInner {
-        min-width: 0;
-        min-height: 0;
-        overflow-x: visible;
-        overflow-y: clip;
-        transition: opacity var(--uiDurationSlow) var(--uiEaseOutExpo);
-      }
-
-      // 底部留白放在面板根上：放在 partInner 自身会让 0fr 收不到 0。
-      &[data-collapsible] .partInner > :deep(*) {
-        padding-bottom: var(--uiSpace20);
-      }
-
-      &.collapsed {
-        .partChevron { transform: rotate(-90deg); }
-        .partBody { grid-template-rows: 0fr; }
-        .partInner { opacity: 0; }
-      }
-    }
   }
 
   @media (max-width: 640px) {
@@ -586,7 +580,6 @@ onBeforeUnmount(() => {
 
     .settingsSidebar {
       flex-shrink: 0;
-      gap: 0;
       padding: 0;
       border-right: 0;
       background: transparent;
@@ -608,6 +601,19 @@ onBeforeUnmount(() => {
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
 
+        .navGroup,
+        .navGroupCapabilities,
+        .navGroupBottom {
+          display: contents;
+          margin: 0;
+          padding: 0;
+          border: 0;
+        }
+
+        .navGroupLabel {
+          display: none;
+        }
+
         .settingsTab {
           flex: 0 0 auto;
           width: auto;
@@ -623,11 +629,19 @@ onBeforeUnmount(() => {
       min-height: 0;
 
       .contentHeader {
-        display: none;
+        padding: 0 var(--uiSpace16);
+
+        &.singleHeader {
+          display: none;
+        }
+
+        .closeButton {
+          display: none;
+        }
       }
 
       .tabStage {
-        padding: 0 var(--uiSpace16) var(--uiSpace24);
+        padding: var(--uiSpace8) var(--uiSpace16) var(--uiSpace24);
       }
     }
   }

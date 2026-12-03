@@ -512,9 +512,10 @@ Coda 是 Coda Bot 本体，在严格遵守本规范色彩、统一 `12px` 卡片
 
 ### 11.7 设置面板版式
 
-在 §11.3 双栏工作窗右侧内容区延续「两层为止、不叠卡中卡」版式，共用类 `.settingSubTitle`、`.settingRow`（`.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag` 由全局样式提供：
-- 分类内每项平铺，减少不必要折叠：多小节分类默认展开首个主小节（避免切入分类后整页折叠为空），次级长小节超过 3 行时自动折叠，小节标题高 `52`、吸顶 `bgElevated`（**小节标题前不放装饰竖条，改用清晰字重与尾部 chevron 16 旋转表达**）；
-- 设置行最小高 `48`、上下 `12`、行间 `1px borderSubtle`；列表一律单列行列表（自定义供应商例外，采用 `fillSubtle` 统一 `md 12` 圆角、间距 `12` 的单列卡片）；控件统一 `32` 默认尺寸，不嵌套二级标签页。
+在 §11.3 双栏工作窗右侧内容区延续「两层为止、不叠卡中卡」版式，共用类 `.settingSubTitle`、`.settingBlock`、`.settingRow`（`.clickable`）、`.settingRowText`、`.settingRowTitle`、`.settingRowDesc`、`.settingRowControl`、`.settingTag` 由全局样式提供：
+- 左侧导览按三组区分主次：顶部主区（通用 / 账号 / 模型供应商 / 个性化）、中部弱标题「能力与扩展」（模块 / 插件与 MCP / 设备与工具）、底部沉底「关于」；
+- 右侧不重复展示左侧菜单大标题：多子项分类直接在顶栏左侧放置极简下划线 Tab（高 `36px`，激活项底部 `2px --uiBrand` 指示条与顶栏底线平齐），单页分类顶栏仅保留右上角关闭按钮，不再使用自动折叠小节；
+- 设置行（`.settingRow`）与块级设置项（`.settingBlock`）最小高 `48`、上下 `12`、相邻项之间一律以 `1px borderSubtle` 细线分隔，模块与自定义供应商列表同步采用细线行列表而非再叠底板卡片；控件统一 `32` 默认尺寸。
 
 ### 11.8 Work 首页与协作空间（`/work`、`/workspace`）
 

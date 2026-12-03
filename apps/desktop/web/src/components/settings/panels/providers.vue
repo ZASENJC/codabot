@@ -1152,9 +1152,8 @@ onBeforeUnmount(() => {
 .providersPanel {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
-  width: 100%;
   min-width: 0;
+  width: 100%;
   color: var(--uiTextPrimary);
 
   .rowTitleGroup {
@@ -1174,21 +1173,15 @@ onBeforeUnmount(() => {
     line-height: var(--uiLineBodySm);
   }
 
-  // 自定义供应商各自一张 fillSubtle 底板卡片，统一 12px 圆角与 12px 间距（§5、§11.7）。
+  // 自定义供应商列表项之间以 1px 细线分隔，避免在设置右侧再叠一层底板卡片。
   .providerList {
     display: flex;
     flex-direction: column;
-    gap: var(--uiSpace12);
     min-width: 0;
-    padding-top: var(--uiSpace8);
+    border-top: 1px solid var(--uiBorderSubtle);
 
     .providerRow {
-      padding: var(--uiSpace12);
-      border-radius: var(--uiRadiusMd);
-      background: var(--uiFillSubtle);
-      box-shadow: var(--uiSurfaceRim);
-
-      & + .providerRow { border-top: 0; }
+      padding: var(--uiSpace12) 0;
 
       &.providerDisabled {
         .settingRowText,

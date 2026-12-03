@@ -1,49 +1,53 @@
 <template>
   <div class="ui">
-    <div id="themeTitle" class="settingSubTitle">外观模式</div>
-    <div class="themeOptions" role="radiogroup" aria-labelledby="themeTitle">
-      <button
-        v-for="item in themes"
-        :key="item.value"
-        class="themeOption"
-        type="button"
-        role="radio"
-        :aria-checked="uiSettings.theme === item.value"
-        @click="changeTheme(item.value)">
-        <component :is="item.icon" :size="20" aria-hidden="true" />
-        <span class="themeName">{{ item.label }}</span>
-      </button>
+    <div class="settingBlock">
+      <div id="themeTitle" class="settingSubTitle">外观模式</div>
+      <div class="themeOptions" role="radiogroup" aria-labelledby="themeTitle">
+        <button
+          v-for="item in themes"
+          :key="item.value"
+          class="themeOption"
+          type="button"
+          role="radio"
+          :aria-checked="uiSettings.theme === item.value"
+          @click="changeTheme(item.value)">
+          <component :is="item.icon" :size="20" aria-hidden="true" />
+          <span class="themeName">{{ item.label }}</span>
+        </button>
+      </div>
     </div>
 
-    <div id="fontFamilyTitle" class="settingSubTitle">界面字体</div>
-    <div class="fontOptions" role="radiogroup" aria-labelledby="fontFamilyTitle">
-      <button
-        v-for="item in uiFontPresets"
-        :key="item.value"
-        class="fontOption"
-        type="button"
-        role="radio"
-        :aria-checked="uiSettings.fontFamily === item.value"
-        @click="selectFontPreset(item.value)">
-        <span class="fontName" :style="getSampleStyle(item)">{{ item.label }}</span>
-        <span class="fontSample" :style="getSampleStyle(item)" aria-hidden="true">{{ item.sample }}</span>
-      </button>
-    </div>
-    <div v-if="uiSettings.fontFamily === 'custom'" class="customFontBox">
-      <div class="customFontRow">
-        <textInput
-          ref="customFontInputRef"
-          v-model="customFontInput"
-          class="customFontInput"
-          placeholder="输入本机已安装字体名称，如 PingFang SC、LXGW WenKai"
-          aria-label="自定义字体名称"
-          autocomplete="off"
-          clearable
-          @keydown.enter.prevent="applyCustomFont"
-          @clear="applyCustomFont" />
-        <actionButton variant="secondary" size="medium" compactTouch @click="applyCustomFont">应用</actionButton>
+    <div class="settingBlock">
+      <div id="fontFamilyTitle" class="settingSubTitle">界面字体</div>
+      <div class="fontOptions" role="radiogroup" aria-labelledby="fontFamilyTitle">
+        <button
+          v-for="item in uiFontPresets"
+          :key="item.value"
+          class="fontOption"
+          type="button"
+          role="radio"
+          :aria-checked="uiSettings.fontFamily === item.value"
+          @click="selectFontPreset(item.value)">
+          <span class="fontName" :style="getSampleStyle(item)">{{ item.label }}</span>
+          <span class="fontSample" :style="getSampleStyle(item)" aria-hidden="true">{{ item.sample }}</span>
+        </button>
       </div>
-      <span class="customFontHint">可输入多个字体名并用逗号分隔，未安装时自动回退至默认字体</span>
+      <div v-if="uiSettings.fontFamily === 'custom'" class="customFontBox">
+        <div class="customFontRow">
+          <textInput
+            ref="customFontInputRef"
+            v-model="customFontInput"
+            class="customFontInput"
+            placeholder="输入本机已安装字体名称，如 PingFang SC、LXGW WenKai"
+            aria-label="自定义字体名称"
+            autocomplete="off"
+            clearable
+            @keydown.enter.prevent="applyCustomFont"
+            @clear="applyCustomFont" />
+          <actionButton variant="secondary" size="medium" compactTouch @click="applyCustomFont">应用</actionButton>
+        </div>
+        <span class="customFontHint">可输入多个字体名并用逗号分隔，未安装时自动回退至默认字体</span>
+      </div>
     </div>
 
     <div class="settingRow">
@@ -94,8 +98,10 @@
       </div>
     </div>
 
-    <div id="languageTitle" class="settingSubTitle">语言</div>
-    <languageSelect class="languageCards" aria-labelledby="languageTitle" />
+    <div class="settingBlock">
+      <div id="languageTitle" class="settingSubTitle">语言</div>
+      <languageSelect class="languageCards" aria-labelledby="languageTitle" />
+    </div>
 
     <div class="sectionFooter">
       <actionButton size="medium" compactTouch @click="updateUiSettings({ ...defaultUiSettings, language: uiSettings.language })">
@@ -177,7 +183,6 @@ function applyCustomFont() {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--uiSpace8);
-    margin-top: var(--uiSpace4);
 
     :deep(.languageGrid) {
       display: contents;
@@ -320,9 +325,8 @@ function applyCustomFont() {
   .themeOptions {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--uiSpace12);
+    gap: var(--uiSpace8);
     width: 100%;
-    margin: var(--uiSpace4) 0 var(--uiSpace8);
 
     .themeOption {
       display: flex;
@@ -371,7 +375,6 @@ function applyCustomFont() {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--uiSpace8);
     width: 100%;
-    margin: var(--uiSpace4) 0 var(--uiSpace8);
 
     .fontOption {
       display: flex;
@@ -432,7 +435,6 @@ function applyCustomFont() {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace6);
-    margin: 0 0 var(--uiSpace8);
 
     .customFontRow {
       display: flex;
@@ -472,7 +474,8 @@ function applyCustomFont() {
   .sectionFooter {
     display: flex;
     justify-content: flex-end;
-    margin-top: var(--uiSpace16);
+    padding-top: var(--uiSpace12);
+    border-top: 1px solid var(--uiBorderSubtle);
   }
 
   @media (max-width: 640px) {

@@ -13,16 +13,20 @@
       </div>
     </div>
 
-    <div id="metricsTitle" class="settingSubTitle">统计内容</div>
-    <dl class="metricList" aria-labelledby="metricsTitle">
-      <div v-for="metric in metrics" :key="metric.label" class="settingRow metricRow">
-        <dt class="settingRowTitle metricLabel">{{ metric.label }}</dt>
-        <dd class="settingRowDesc metricValue">{{ metric.description }}</dd>
-      </div>
-    </dl>
+    <div class="settingBlock">
+      <div id="metricsTitle" class="settingSubTitle">统计内容</div>
+      <dl class="metricList" aria-labelledby="metricsTitle">
+        <div v-for="metric in metrics" :key="metric.label" class="settingRow metricRow">
+          <dt class="settingRowTitle metricLabel">{{ metric.label }}</dt>
+          <dd class="settingRowDesc metricValue">{{ metric.description }}</dd>
+        </div>
+      </dl>
+    </div>
 
-    <div id="anonymousIdTitle" class="settingSubTitle">匿名 ID</div>
-    <code class="anonymousId" aria-labelledby="anonymousIdTitle">{{ privacySettings.anonymousId || "开启后自动生成" }}</code>
+    <div class="settingBlock">
+      <div id="anonymousIdTitle" class="settingSubTitle">匿名 ID</div>
+      <code class="anonymousId" aria-labelledby="anonymousIdTitle">{{ privacySettings.anonymousId || "开启后自动生成" }}</code>
+    </div>
   </div>
 </template>
 

@@ -289,18 +289,10 @@ watch(() => props.visible, visible => {
 .modules {
   display: flex;
   flex-direction: column;
-  gap: var(--uiSpace12);
   min-width: 0;
 
   .moduleCard {
-    padding: var(--uiSpace16);
-    border-radius: var(--uiRadiusMd);
-    background: var(--uiFillSubtle);
-    box-shadow: var(--uiSurfaceRim);
-
-    & + .moduleCard {
-      border-top: 0;
-    }
+    padding: var(--uiSpace12) 0;
   }
 
   .moduleError {

@@ -60,29 +60,30 @@
       </div>
     </div>
 
-    <div class="settingSubTitle">字体与开源声明</div>
-
-    <div class="settingRow">
-      <div class="settingRowText">
-        <div class="settingRowTitle">中文字体 · MiSans</div>
-        <div class="settingRowDesc">
-          本软件界面中文使用小米官方 MiSans 字体（全球免费商用），遵循《MiSans 字体知识产权许可协议》，保留官方原版字形文件且不作二次修改。
+    <div class="settingBlock">
+      <div class="settingSubTitle">字体与开源声明</div>
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">中文字体 · MiSans</div>
+          <div class="settingRowDesc">
+            本软件界面中文使用小米官方 MiSans 字体（全球免费商用），遵循《MiSans 字体知识产权许可协议》，保留官方原版字形文件且不作二次修改。
+          </div>
+        </div>
+        <div class="settingRowControl">
+          <span class="settingTag">MiSans 许可协议</span>
         </div>
       </div>
-      <div class="settingRowControl">
-        <span class="settingTag">MiSans 许可协议</span>
-      </div>
-    </div>
 
-    <div class="settingRow">
-      <div class="settingRowText">
-        <div class="settingRowTitle">西文与数字字体 · Google Sans / Google Sans Flex</div>
-        <div class="settingRowDesc">
-          本软件界面西文与数字使用开源字体 Google Sans / Google Sans Flex，依据 SIL Open Font License 1.1 许可协议免费商用与分发。
+      <div class="settingRow">
+        <div class="settingRowText">
+          <div class="settingRowTitle">西文与数字字体 · Google Sans / Google Sans Flex</div>
+          <div class="settingRowDesc">
+            本软件界面西文与数字使用开源字体 Google Sans / Google Sans Flex，依据 SIL Open Font License 1.1 许可协议免费商用与分发。
+          </div>
         </div>
-      </div>
-      <div class="settingRowControl">
-        <span class="settingTag">SIL OFL 1.1</span>
+        <div class="settingRowControl">
+          <span class="settingTag">SIL OFL 1.1</span>
+        </div>
       </div>
     </div>
   </div>
@@ -178,7 +179,8 @@ function getUpdateError(error: unknown) {
     display: flex;
     flex-direction: column;
     gap: var(--uiSpace4);
-    padding: 0 0 var(--uiSpace16);
+    padding: var(--uiSpace4) 0 var(--uiSpace16);
+    border-bottom: 1px solid var(--uiBorderSubtle);
 
     .brandTitle {
       margin: 0;
