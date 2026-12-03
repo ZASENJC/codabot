@@ -7,24 +7,27 @@
 </p>
 
 <p align="center">
-  <strong>全平台的个人 Agent，也是 Coda 产品系列的主体。</strong><br />
-  在桌面、手机和浏览器里与 Coda 对话；按需装入 Work、Harness 与 Science 模块，在一个应用里完成对话、创作、编程与科研。
+  <strong>装在你自己设备上的开源个人 Agent 家族，MIT 许可。</strong><br />
+  单 Rust 宿主、本地数据主权、全链路权限审查；以 <strong>Coda Bot</strong> 为主体，按需装入 <strong>Work</strong>、<strong>Harness</strong> 与 <strong>Science</strong> 模块，在一个应用里完成对话、多模态创作、编程与科研。
 </p>
 
 <p align="center">
   <a href="https://codabot.app/#download">下载客户端</a> ·
   <a href="#面向用户">面向用户</a> ·
-  <a href="#面向开发者">面向开发者</a> ·
+  <a href="#面向插件与扩展开发者">插件与扩展开发</a> ·
+  <a href="#面向参与共建的开发者">参与 Coda 共建</a> ·
   <a href="https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf">使用教程</a> ·
   <a href="./docs/readme.md">文档目录</a> ·
   <a href="./CONTRIBUTING.md">贡献指南</a> ·
+  <a href="./SECURITY.md">安全策略</a> ·
   <a href="./LICENSE">MIT 许可</a>
 </p>
 
 | 如果你是…… | 建议先看 |
 | --- | --- |
-| **普通用户、创作者、科研与协作团队** | 跳转到 [面向用户](#面向用户)：快速了解四大产品模块、隐私与安全审查机制、各平台下载与首次打开方式。 |
-| **开发者、插件作者、仓库贡献者** | 跳转到 [面向开发者](#面向开发者)：查看单 Rust 宿主与云端架构图、回合与安全红线、源码导航、本地运行与扩展规范。 |
+| **普通用户、创作者、科研与协作团队** | 跳转到 [面向用户](#面向用户)：了解四大产品模块、离线自带 Key 与在线模型、安全审查机制、各平台下载与上手方式。 |
+| **插件作者与工作流定制者** | 跳转到 [面向插件与扩展开发者](#面向插件与扩展开发者)：查看六条扩展路径（工具、画布节点、文档扩展、团队、技能、双向 MCP）、最小示例与安全沙箱门禁。 |
+| **想参与 Coda 源码共建的开发者** | 跳转到 [面向参与共建的开发者](#面向参与共建的开发者)：查看单 Rust 宿主架构、安全红线、Monorepo 导航、零云端依赖本地开发与 PR 规范。 |
 
 ---
 
@@ -32,7 +35,7 @@
 
 ### 一个应用，四种工作方式
 
-Coda 是以 **Coda Bot** 为主体的产品系列。除 Coda Bot 外，其余产品均只提供桌面形态，既可作为签名模块在 **「设置 → 模块」** 按需下载、开关或删除，也规划了独立的桌面 App（共用同一底座）。在 Coda Bot 左侧一级入口中随时切换，不会中断另一边正在进行的任务；所有产品共用自研 Agent 内核 `codacli`。
+Coda 是以 **Coda Bot** 为主体的模块化产品家族。除 Coda Bot 外，其余三大专业工作区均面向桌面端提供：你可以在 **「设置 → 模块」** 按需下载、开关或删除签名模块，从左侧一级入口随时切换且不会中断进行中的任务；所有产品共用同一自研 Agent 内核 `codacli` 与桌面底座，也支持组装为独立桌面 App。
 
 <p align="center">
   <picture>
@@ -42,14 +45,14 @@ Coda 是以 **Coda Bot** 为主体的产品系列。除 Coda Bot 外，其余产
   </picture>
 </p>
 
-| 产品 | 定位与典型用法 | 当前状态 |
+| 产品 | 定位与核心能力 | 运行形态与现状 |
 | --- | --- | --- |
-| **Coda Bot** | 全平台个人 Agent，本仓库主应用。直接对话即可查资料、整理文档、定时巡检，还能建多位不同人设的 Coda 拉群协作；重要操作前会先弹出授权卡等你确认。 | 桌面、Android 与线上 Web（Coda Cloud 与跨端接力入口） |
-| **Coda for Work** | 节点画布工作台 + 团队协作空间（Workspace）。用画布积木串联文本、图片、视频、配音与音乐生成；协作空间提供 TODO 便签、在线文档、运维知识库（含审稿箱与 MCP）及对外调研表。 | 仅桌面模块（`/work`、`/workbench`、`/workspace`），已退出线上 Web；离线本地与本地 `wrangler dev` 闭环已完成本地实测（真实公网 Cloudflare 账号一键部署待实测验收）；独立桌面 App 待单独立项开发（共用底座已就绪） |
-| **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，可独立全屏使用或在 Work 工作区内嵌展开；另有终端 CLI 形态（`coda`）。 | 仅桌面模块（`@coda/harness`），已移除旧 DSH 兼容；CLI 归档与 `@codabot/cli` 构建已接入统一发布链路（首次发布 npm 暂缓）；独立桌面 App 待单独立项开发（共用底座已就绪） |
-| **Coda for Science** | 面向科研工作者的论文独立工作区：四大公开学术信源与 Zotero 只读桥接、多模态 OCR 审校、异构多模型圆桌讨论，以及可溯源科研绘图留痕。 | 已落地 S1 MVP：`@coda/science` 模块、`coda-science` 原生后端、9 工具/MCP 审查闭环与 macOS arm64 独立桌面 App 本机共存验证；线上付费多模态模型生成与 Windows / Linux 独立安装包验收待推进 |
+| **Coda Bot** | 全平台个人 Agent（主应用）。自然语言查资料、处理文件、操作浏览器与定时巡检，支持创建多位不同人设的 Coda 拉群协作；高风险操作前弹出授权卡等待确认。 | 桌面、Android 与线上 Web（线上 Web 提供 Coda Cloud 轻量会话与跨端接力入口） |
+| **Coda for Work** | 节点画布工作台 + 团队协作空间（Workspace）。用画布积木串联文本、图片、视频、配音与音乐创作；协作空间内置 TODO 便签、在线文档、运维知识库（含审稿箱与 MCP）与匿名调研表。 | 桌面模块（`/work`、`/workbench`、`/workspace`），协作空间支持纯离线 SQLite 与自建 Cloudflare Worker（`apps/workspace`）双形态；真实公网 Cloudflare 账号一键部署待进一步验收 |
+| **Coda Harness** | 面向专业开发者与 vibe coding 用户的编程 Agent，既可独立全屏编程，也可在 Work 工作区内嵌展开；配套终端 CLI 形态（`coda`）。 | 桌面模块（`/harness`）与 Release 终端 CLI 归档；独立桌面 App 构建底座已就绪 |
+| **Coda for Science** | 面向科研工作者的论文独立工作区：聚合公开学术信源与本地 Zotero 只读桥接、系统/多模态 OCR 审校、异构多模型圆桌讨论，以及可溯源科研绘图留痕。 | 桌面模块（`/science`）与原生后端已落地，支持 macOS arm64 独立 App 共存；线上付费多模态模型生成与 Windows / Linux 独立安装包验收持续推进中 |
 
-> 模块说明：**关闭模块**仅隐藏入口（已下载的 Work / Science 后台能力仍可供 Coda 调用）；**删除模块**仅删除前端包，工程、会话与设置会完整保留。详见 [产品系列与模块架构](./docs/productFamily.md)。
+> **模块说明**：**关闭模块**仅隐藏左侧入口（已下载的 Work / Science 后台能力仍可供 Coda 调用）；**删除模块**只移除前端模块包，本地工程、会话与配置完整保留。详见 [产品系列与模块架构](./docs/productFamily.md)。
 
 ### 交给它，也放心
 
@@ -63,64 +66,159 @@ Coda 是以 **Coda Bot** 为主体的产品系列。除 Coda Bot 外，其余产
   </picture>
 </p>
 
-- **工程与记忆留在本机**：工程文件夹、对话历史与本地记忆始终保存在你自己的设备上，云端不保存工程副本。线上 Web 仅保留 Coda Cloud 轻量会话与跨端接力入口，生成结果经对象存储短暂中转并在 24 小时后自动清理。
-- **凭据存入系统钥匙串**：账号令牌、离线模型 API Key 与局域网证书私钥由操作系统钥匙串保管（macOS Keychain / Windows Credential Manager / Linux Secret Service / Android KeyStore），不落明文、不进页面与日志。
-- **跨设备接力与局域网互联**：在线上 Web（含手机浏览器）可选择已开启接力的电脑继续操作本机工程；接力默认关闭，换端编辑须确认接管。局域网内也可在设置里开启「设备互联」扫码直连。
-- **灵活的模型与账号体系**：在线模型统一经模型网关调用，支持 Coda 账号（积分制，可在线充值）与合作站点账号，不同账号体系的积分与数据严格独立、不合并；桌面端还支持离线模式接入自己的模型供应商。
+- **工程与记忆留在本机**：工程文件夹、对话历史与本地向量记忆始终保存在你自己的设备上，云端不保存工程副本。线上 Web 仅用于轻量会话与跨端接力，生成结果经对象存储短暂中转并在 24 小时后自动清理。
+- **凭据存入系统钥匙串**：账号令牌、离线模型 API Key 与局域网证书私钥由操作系统钥匙串保管（macOS Keychain / Windows Credential Manager / Linux Secret Service / Android KeyStore），绝不落明文、不进页面与日志。
+- **在线网关或离线自带 Key（BYOK）**：桌面端既可登录官方/自建在线账号使用统一模型网关，也完全支持**离线模式接入自己的自定义供应商**（兼容 OpenAI / Anthropic / Gemini 等接口），无需绑定任何云端服务即可在本地独立使用。
+- **跨设备接力与局域网互联**：在线上 Web（含手机浏览器）可选择已开启接力的电脑继续操作本机工程；接力默认关闭，换端编辑须确认接管。局域网内亦可在设置里开启「设备互联」扫码直连。
 
-### 获取与平台支持
+### 下载安装与平台支持
 
-推荐直接从官网 **[codabot.app](https://codabot.app/#download)** 下载（始终指向最新更新源），或在 **[GitHub Releases](https://github.com/ZASENJC/codabot/releases)** 获取安装包：
+推荐直接从官网 **[codabot.app](https://codabot.app/#download)** 下载（自动指向最新更新源），或在 **[GitHub Releases](https://github.com/ZASENJC/codabot/releases)** 获取对应平台安装包：
 
 | 平台 | 支持规格 | 说明 |
 | --- | --- | --- |
 | **macOS** | Apple Silicon（M 系列芯片），不支持 Intel | 当前主要开发与实测平台；提供 `.dmg` 安装包（`Coda Bot.app`） |
 | **Windows** | 64 位（x64）安装包 | 发布链路内置启动检查，尚未完成全量验收 |
 | **Linux** | 64 位（x64）DEB / RPM / Flatpak | 尚未完成全量验收 |
-| **Android** | ARM64，Android 8 及以上 | 手机本机提供 Coda 对话与媒体创作，或连接电脑使用，详见 [Android 说明](./apps/desktop/mobile/readme.md) |
+| **Android** | ARM64，Android 8 及以上 | 手机本机提供 Coda 对话与媒体创作，亦可连接电脑使用，详见 [Android 说明](./apps/desktop/mobile/readme.md) |
 | **线上 Web** | 桌面或手机浏览器 | 提供 Coda Cloud 轻量会话与跨端接力入口（不含 Work / Harness / Science） |
 
 <details>
-<summary>内测版首次打开被系统拦截？点此查看各平台放行方式</summary>
+<summary>首次打开被系统安全提示拦截？点此查看各平台放行方式</summary>
 
 - **macOS**：将 `Coda Bot.app` 拖入「应用程序」后，如提示“已损坏”或“无法验证开发者”，在终端执行：
   ```sh
   xattr -dr com.apple.quarantine "/Applications/Coda Bot.app"
   ```
-- **Windows**：若出现 SmartScreen 蓝色提示，点击「更多信息」→「仍要运行」。
-- **Linux（Ubuntu / Debian）**：在下载目录执行 `sudo apt install ./coda-*-linux-x64.deb`（Fedora 使用 `dnf`，或使用 Flatpak）。
-- **Android**：下载 APK 后允许浏览器「安装未知应用」。
+- **Windows**：若出现 SmartScreen 提示，点击「更多信息」→「仍要运行」。
+- **Linux（Ubuntu / Debian）**：在下载目录执行 `sudo apt install ./coda-*-linux-x64.deb`（Fedora 使用 `dnf`，或安装 Flatpak）。
+- **Android**：下载 APK 后在系统提示中允许「安装未知应用」。
+- **旧版升级提示**：从早期版本升级到现行 Tauri 桌面版时，请直接下载新安装包覆盖安装，本地工程与数据会自动保留。
 
 </details>
 
-> **验证边界说明**：目前主要在 **macOS（Apple Silicon）** 上开发和验证；Windows、Linux、Android、正式签名安装包、真实公网 Cloudflare 账号一键部署、真实付费多模态生成以及未列出的平台均不视为已通过完整验收。
+> **验证边界说明**：当前主要在 **macOS（Apple Silicon）** 上开发与验证；Windows、Linux、Android、正式代码签名安装包、真实公网 Cloudflare 账号一键部署、真实付费多模态生成以及未列出的平台，均不视为已通过完整验收。
 
-- **日常教程**：查看 [使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf) 了解对话、画布与工作流示例。
-- **反馈与交流**：在 [GitHub Issues](https://github.com/ZASENJC/codabot/issues) 提交问题，或加入 QQ 交流群 `1131025199`。
+- **使用教程**：查看 [在线使用教程](https://qcn7xdsqgc4z.feishu.cn/docx/RXFqdgR2Xo0dXZxGfd0cZCGgnwf) 了解对话、画布与工作流示例。
+- **问题反馈与交流**：在 [GitHub Issues](https://github.com/ZASENJC/codabot/issues) 提交缺陷或功能建议，或加入 QQ 交流群 `1131025199`；安全漏洞请按 [安全策略](./SECURITY.md) 私下报告。
 
 ---
 
-## 面向开发者
+## 面向插件与扩展开发者
+
+Coda 从架构层就围绕**可扩展、可审查、一次实现多端复用**设计：无论你只想写一段 Markdown 流程规范，还是想打造完整的自定义工具、画布积木、文件编辑器或接入外部 MCP 服务，都可以独立构建、分享并通过「设置 → 插件与 MCP」或 `coda://install` 一键安装。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/pluginEcosystemDark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/pluginEcosystemLight.png" />
+    <img alt="Coda 插件与扩展生态：六条扩展路径与统一安全门禁" src="./docs/assets/readme/pluginEcosystemLight.png" width="100%" />
+  </picture>
+</p>
+
+### 六条扩展路径一览
+
+| 扩展类型 | 产物格式 | 运行位置与沙箱 | 脚手架 / 开发入口 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **自定义 v2 工具插件** | 单文件 `.tool.js`（ESM） | 桌面 QuickJS 沙箱 + Rust `codaHost` C1 能力门禁 | [`@coda/tools-scaffold`](./packages/toolScaffold/readme.md) · [`@coda/host`](./packages/host/readme.md) | 为 Agent 新增外部 API、数据处理或自定义业务工具；支持附带 Vue 对话卡片与配置面板，亦可直接用内置 `pluginBuilder` 在对话内生成编译 |
+| **Work 画布节点** | `.umd.js` | Work 画布页面（Vue 3 + Vue Flow） | [`@coda/nodes-scaffold`](./packages/nodeScaffold/readme.md) · [`@coda/node-shared`](./packages/nodeShared/readme.md) · [9 个内置示例](./packages/nodes/readme.md) | 新增创作积木（支持 `useNode().ai.generate()` 与 `ffmpeg()`）；节点函数经 `canvas` 工具自动开放给 Agent |
+| **文档与文件扩展** | `ext-*.umd.js` | Work 文档页（Dockview） | [`@coda/ext-scaffold`](./packages/extScaffold/readme.md) · `bun run create:ext <名称>` · [5 个内置示例](./packages/ext/readme.md) | 为任意文件后缀新增自定义预览器或编辑器，直接复用宿主保存队列与文件关联 |
+| **多角色 Agent 团队** | `.agent.zip` | 桌面 `codaRuntime::delegation` | [`@coda/teams-scaffold`](./packages/teamScaffold/readme.md) · [内置示例](./packages/teams/readme.md) | 用 `team.json` + Markdown 编排多成员角色、无环委派图、专属技能与知识库，统一经 `runTeam` 与标准 A2A 调用 |
+| **工作流技能包** | `SKILL.md` + `references/` | 全局 `data/skills/` 或工作区 `skill/` | [`packages/skills`](./packages/skills/readme.md) | 零代码编写领域 SOP、提示词约定与多步编排流程，同名时工作区技能优先 |
+| **MCP 双向互联** | stdio / HTTP / SSE | 客户端 `McpClients` / 对外 `McpHost` | [`crates/codaRuntime`](./crates/codaRuntime/readme.md) · [Workspace MCP 指南](./docs/workspaceMcpGuide.md) | 在「设置 → 插件与 MCP → MCP 服务」接入任意外部 MCP 服务，或开启 `/mcp` / `--coda-mcp-stdio` 让外部编程工具安全调用 Coda 能力 |
+
+> **说明**：如果你希望向 Coda 仓库本身贡献新的**桌面内置核心工具**，客户端内置工具统一以原生 Rust 写在 `crates/codaRuntime/src/builtinTools/`，配套对话卡片或设置面板以懒加载 `.vue` 放在 `apps/desktop/web/src/components/builtinTools/`（不再新建 TS 内置工具子包）。
+
+### 5 分钟上手示例
+
+<details>
+<summary><strong>示例 A：最小自定义 v2 工具插件（QuickJS + <code>@coda/host</code>）</strong></summary>
+
+自定义 v2 工具插件是单文件 ESM，唯一允许的外部导入为 `@coda/host`（不依赖 `node:*` 或 `bun:*`），参数使用标准 JSON Schema：
+
+```ts
+// src/v2.ts
+import { call } from "@coda/host";
+import type { ToolPluginV2 } from "@coda/tools-scaffold/runtime";
+
+const plugin: ToolPluginV2 = {
+  validateConfig: config => ({
+    apiKey: typeof config.apiKey === "string" ? config.apiKey : "",
+  }),
+  createTools({ config }) {
+    return [{
+      name: "helloNote",
+      description: "向插件私有 KV 写入或读取一条笔记。",
+      parameters: {
+        type: "object",
+        properties: { text: { type: "string", minLength: 1, maxLength: 500 } },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      async execute(args, signal) {
+        signal.throwIfAborted();
+        const prev = await call("kv.get", { key: "lastNote" }, signal);
+        await call("kv.set", { key: "lastNote", value: String(args.text) }, signal);
+        return {
+          content: [{ type: "text", text: `已保存笔记，上一条记录：${prev ?? "无"}` }],
+          details: { configured: Boolean(config.apiKey) },
+        };
+      },
+    }];
+  },
+};
+
+export default plugin;
+```
+
+完整构建配置（`buildV2.ts`）、Vue 卡片/配置面板与 `capabilities` 声明见 [`packages/toolScaffold/readme.md`](./packages/toolScaffold/readme.md) 与 [开发者规则与架构白皮书](./docs/developerWhitepaper.md)。
+
+</details>
+
+<details>
+<summary><strong>示例 B：一条命令生成自定义文档扩展（<code>ext-*</code>）</strong></summary>
+
+```sh
+bun run create:ext myViewer
+bun install
+bun run --cwd packages/ext/myViewer typecheck
+bun run --cwd packages/ext/myViewer build
+```
+
+生成的 `build/ext/ext-myViewer.umd.js` 可在「设置 → 插件与 MCP」中直接导入安装，详见 [`packages/extScaffold/readme.md`](./packages/extScaffold/readme.md)。
+
+</details>
+
+### 插件清单、安全门禁与分发方式
+
+- **静态首行清单与严格版本保护**：单文件插件在首行写入 `/*! codaTool:<JSON> */`（或 `codaNode` / `codaExt`），宿主扫描列表时**不执行插件代码**；非强制覆盖安装必须提供更高的严格 SemVer 2.0.0 版本（冲突返回 HTTP `409`，格式或版本越界返回 `400`）。
+- **C1 实时能力交集门禁**：自定义 v2 工具插件声明的 `capabilities` 只是申请；每次调用都经 Rust `codaHost` 按 **`清单声明 ∩ 主人已授权 ∩ 当次上下文 ∩ 设备限制`** 实时取交集，严格限制命名文件根、公网 HTTPS origin（阻断私网/回环 SSRF 与自动重定向）及配额（单运行时堆上限 32 MiB、CPU 预算 1.5s）。
+- **敏感配置自动脱敏**：在 `configRules` 中标记 `sensitive: true` 或密码框的凭据字段，在管理接口与对外 MCP 返回中统一经 `redactSecrets` 脱敏为 `"[REDACTED]"`，插件外部账号凭据存入系统钥匙串。
+- **本地导入与协议唤起**：支持在「设置 → 插件与 MCP」导入本地产物，也支持网页通过 `coda://install?type=<tool|node|ext|skill|agent>&url=<https://...>` 唤起桌面端并由用户二次确认后安装（详见 [开发与扩展指南](./docs/development.md)）。
+
+---
+
+## 面向参与共建的开发者
 
 ### 全仓系统架构
 
-客户端（Tauri 2 桌面与 Android）已全面收敛为 **单 Rust 宿主架构**，运行时零 Bun 依赖，构建期 `build.rs` 亦通过纯 Rust `coda-bundler`（`oxc`）消除了对 Bun 的调用；云端四大核心与独立边缘 Workers 继续采用 Bun / TypeScript / Cloudflare Workers，各应用之间严禁直接穿透源码导入。
+客户端（Tauri 2 桌面与 Android）已全面收敛为 **单 Rust 宿主架构**：运行时零 Bun 依赖，编译期 `build.rs` 通过纯 Rust `coda-bundler`（基于 `oxc`）完成跨语言脚本转译与内嵌；线上轻量 Web 与边缘 Cloudflare Workers 独立部署、按配置驱动，各应用间严禁穿透源码导入。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/devArchitectureDark.png" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/devArchitectureLight.png" />
-    <img alt="Coda 全仓系统架构：客户端单 Rust 宿主与云端服务解耦" src="./docs/assets/readme/devArchitectureLight.png" width="100%" />
+    <img alt="Coda 全仓系统架构：客户端单 Rust 宿主与可选云端服务解耦" src="./docs/assets/readme/devArchitectureLight.png" width="100%" />
   </picture>
 </p>
 
 ### 回合调度、统一工具化与安全红线
 
-Coda 在工程上坚持三条不可违背的架构红线：
+参与核心开发前，请先牢记 Coda 在工程上坚持的三条不可违背红线：
 
-1. **一份工具实现，多处统一对接**：16 个原生内置工具组（`crates/codaRuntime/src/builtinTools/`）、自定义 v2 工具插件（QuickJS + `@coda/host` C1 门禁）与业务能力只写一份实现，统一经 `ToolCatalog` 同时供给 Coda、内置 Agent（Work / Harness / Science）与对外 MCP（`/mcp` 与 stdio）。
-2. **全链路强制策略审查**：每次工具调用都经过编译期内嵌至 `codaPluginHost` 的 `@coda/bot` `reviewToolCall()` 审查，高风险操作经 NDJSON 推授权卡等待主人签发一次性 `TurnApproval`，硬性禁止项在任何模式及外部 MCP 下都不放行。
-3. **凭据隔离与单一权威锁**：明文凭据与 TLS 私钥绝不出 Rust `codaCore`（不提供 `getToken`，钥匙串异常直接报 503/401 不降级）；所有受管文件写入走唯一 `WriteQueue` 三态锁（`Read` / `Write` / `Owner` + 会话 SHA-256 CAS），工程占用由 `Leases` + `.coda/lease.json` 跨进程／跨独立 App 互斥。
+1. **一份工具实现，多处统一对接**：16 个原生内置工具组（`crates/codaRuntime/src/builtinTools/`）、自定义 v2 工具插件与业务能力只写一份实现，经 `ToolCatalog` 同时供给 Coda、Work / Harness / Science Agent 与对外 MCP（`/mcp` 与 stdio）。
+2. **全链路强制策略审查**：每次工具调用都经过编译期内嵌至 `codaPluginHost` 的 `@coda/bot` `reviewToolCall()` 审查；高风险操作经 NDJSON 推授权卡等待主人签发一次性 `TurnApproval`，硬性禁止项在任何模式及外部 MCP 下都不放行。
+3. **凭据隔离与单一权威锁**：明文凭据与 TLS 私钥绝不出 Rust `codaCore`（不提供 `getToken`，钥匙串异常直接报 503/401 绝不静默降级）；受管文件写入走唯一 `WriteQueue` 三态锁（`Read` / `Write` / `Owner` + 会话 SHA-256 CAS），工程占用由 `Leases` + `.coda/lease.json` 跨进程／跨独立 App 互斥。
 
 <p align="center">
   <picture>
@@ -136,62 +234,66 @@ Coda 在工程上坚持三条不可违背的架构红线：
 | --- | --- |
 | **Tauri 2 桌面外壳与组合根** | [`apps/desktop/shell`](./apps/desktop/shell/readme.md)（`src/native.rs` 唯一组合根、窗口与更新交接、按 `CODA_APP_PRODUCT` 组装独立 App） |
 | **客户端统一前端（Vue 3）** | [`apps/desktop/web`](./apps/desktop/web/readme.md)（Coda 本体、`components/ui/` 自有原语、`components/builtinTools/` 懒加载组件与模块桥） |
-| **三大独立产品前端包** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science） |
+| **三大产品前端模块包** | [`packages/workbench`](./packages/workbench/readme.md)（Work）· [`packages/harness`](./packages/harness/readme.md)（Harness）· [`packages/science`](./packages/science/readme.md)（Science） |
 | **Android 移动端壳** | [`apps/desktop/mobile`](./apps/desktop/mobile/readme.md) + [`crates/codaMobile`](./crates/codaMobile/readme.md)（Kotlin 前台服务 + 进程内单 Rust 宿主） |
-| **客户端 Rust 核心（11 Crates）** | [`crates/`](./crates/readme.md)：`codaCore`（底座与钥匙串）、`codaRuntime`（310 路由与 16 原生工具组）、`codaKernel`（嵌入 `codacli`）、`codaPluginHost`（QuickJS）、`codaHost`（C1 门禁）、`codaContracts`、`codaBundler`（`oxc`）、`codaWork`、`codaHarness`、`codaScience`、`codaMobile` |
-| **Bot 策略与跨语言契约** | [`packages/bot`](./packages/bot/readme.md)（纯策略与 `reviewToolCall()`）、[`packages/contracts`](./packages/contracts/readme.md)（C1–C4 Zod 源与生成脚本）、[`packages/tokens`](./packages/tokens/readme.md)（v2.0 设计语义 Token 真值） |
-| **插件脚手架与内置集合** | 自定义 v2 工具 [`toolScaffold`](./packages/toolScaffold/readme.md) + [`host`](./packages/host/readme.md)；9 个画布节点 [`nodes`](./packages/nodes/readme.md)；5 个文档扩展 [`ext`](./packages/ext/readme.md)；团队 [`teams`](./packages/teams/readme.md)；技能 [`skills`](./packages/skills/readme.md) |
-| **线上 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md)（线上 Web BFF）、[`apps/relay`](./apps/relay/readme.md)（跨端接力中继）、[`apps/site`](./apps/site/readme.md)（官网与下载）、[`apps/workspace`](./apps/workspace/readme.md)（自建协作空间 Worker）、[`apps/feedback`](./apps/feedback/readme.md)、[`apps/telemetry`](./apps/telemetry/readme.md) |
+| **客户端 Rust 核心（11 Crates）** | [`crates/`](./crates/readme.md)：`codaCore`（存储/租约/钥匙串/网关）、`codaRuntime`（311 路由与 16 原生工具组）、`codaKernel`（嵌入 `codacli`）、`codaPluginHost`（QuickJS）、`codaHost`（C1 门禁）、`codaContracts`、`codaBundler`（`oxc`）、`codaWork`、`codaHarness`、`codaScience`、`codaMobile` |
+| **Bot 策略、契约与设计 Token** | [`packages/bot`](./packages/bot/readme.md)（纯策略与 `reviewToolCall()`）、[`packages/contracts`](./packages/contracts/readme.md)（C1–C4 Zod 源与生成脚本）、[`packages/tokens`](./packages/tokens/readme.md)（v2.0 设计语义 Token 真值） |
+| **插件脚手架与内置集合** | 工具 [`toolScaffold`](./packages/toolScaffold/readme.md) + [`host`](./packages/host/readme.md)；9 节点 [`nodes`](./packages/nodes/readme.md)；5 扩展 [`ext`](./packages/ext/readme.md)；团队 [`teams`](./packages/teams/readme.md)；技能 [`skills`](./packages/skills/readme.md) |
+| **线上轻量 Web 与边缘 Workers** | [`apps/lite`](./apps/lite/readme.md)（线上 Web BFF）、[`apps/relay`](./apps/relay/readme.md)（跨端接力中继）、[`apps/workspace`](./apps/workspace/readme.md)（自建协作空间 Worker）、[`apps/site`](./apps/site/readme.md)、[`apps/feedback`](./apps/feedback/readme.md)、[`apps/telemetry`](./apps/telemetry/readme.md) |
 
-### 快速开始（本地开发与构建）
+### 本地开发快速开始
 
-**前置环境**：Git、Rust 工具链（Edition 2024）以及与根目录 [`package.json`](./package.json) `packageManager` 一致的 **Bun 1.4.4**（客户端运行时已去 Bun，Bun 目前用于工作区依赖、部分构建脚本与云端服务端）。平台额外依赖：
+**前置环境**：Git、Rust 工具链（Edition 2024）以及与根目录 [`package.json`](./package.json) `packageManager` 一致的 **Bun 1.4.4**（客户端运行时已零 Bun；Bun 目前用于工作区依赖、前端与云端服务脚本）。各平台额外依赖：
 
 - **macOS arm64**：Xcode Command Line Tools
 - **Windows x64**：MSVC C++ 构建工具与 WebView2
 - **Linux x64**：GTK 与 WebKitGTK 4.1
-- **音频 WASM（构建节点时）**：`rustup target add wasm32-unknown-unknown` 与 `wasm-bindgen-cli 0.2.105`
+- **音频 WASM（构建画布节点时）**：`rustup target add wasm32-unknown-unknown` 与 `wasm-bindgen-cli 0.2.105`
 
 ```sh
 git clone https://github.com/ZASENJC/codabot.git
 cd codabot
 bun install --frozen-lockfile
-bun run dev:plugins   # 首次或修改节点 / 扩展 / 团队插件后执行
-bun run dev           # 启动单个 Rust 宿主 (cargo run) + Vite 热更新窗口
+bun run dev:plugins   # 首次拉取或修改节点 / 扩展 / 团队插件后执行
+bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新窗口
 ```
+
+> **零云端依赖本地联调**：开发桌面端或插件**不需要**搭建任何云端服务。启动 `bun run dev` 后，开发数据默认隔离在工作树 `.tauriDev/`（可用 `CODA_DEV_ROOT` 切换目录），直接在「设置 → 模型供应商」中以离线模式填入自己的 OpenAI / Anthropic / Gemini 兼容 API Key 即可跑通全流程；如需调试线上轻量 Web 或协作空间 Worker，也可按需在本地独立启动对应 `apps/*` 服务。
 
 **常用命令速查**（均在仓库根目录执行）：
 
 | 命令 | 说明 |
 | --- | --- |
-| `bun run dev` / `dev:desktop` / `dev:server` | 同一入口：从源码启动 Tauri 2 单 Rust 宿主并连接 Vite 前端热更新（数据默认在 `.tauriDev/`，可用 `CODA_DEV_ROOT` 切换） |
-| `cargo check --workspace --locked` | 检查全部 12 个 Cargo workspace 成员（11 crates + `coda-desktop`） |
+| `bun run dev` / `dev:desktop` / `dev:server` | 从源码启动 Tauri 2 单 Rust 宿主并连接 Vite 热更新（同时直接加载 Work / Harness / Science 模块源码） |
+| `cargo check --workspace --locked` | 检查全部 12 个 Cargo workspace 成员（11 crates + `coda-desktop`，离线纯 Rust 可直接通过） |
 | `cargo clippy --workspace --locked` | 运行 Rust 静态 lint 检查 |
 | `bun run typecheck` | 运行全仓 `@coda/*` TypeScript / Vue 类型检查 |
-| `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 同时生成 DMG；可通过 `CODA_APP_PRODUCT=work\|harness\|science` 构建独立桌面 App） |
-| `bun run package` / `package:desktop` | 经 `scripts/release.ts --packageOnly` 生成当前平台安装包 |
-| `bun run dev:liteServer` / `dev:webWorkbench` | 启动线上轻量 Web 后端与 Web 模式前端开发服务 |
+| `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 同时生成 DMG；可设 `CODA_APP_PRODUCT=work\|harness\|science` 组装独立 App） |
+| `bun run package` / `package:desktop` | 生成当前平台可分发安装包 |
+| `bun run create:ext <name>` | 使用脚手架创建新的工作区文档扩展子包 |
+| `bun run --cwd packages/contracts validate:inventory` | 校验前端路由清单 `frontendApi.json` 与契约一致性 |
+| `bun run dev:liteServer` / `dev:webWorkbench` | 按需启动线上轻量 Web 后端与 Web 模式前端开发服务 |
 
-> 升级提示：旧 Electrobun 版及旧布局（v1）用户请手动覆盖安装新版 Tauri 布局 2 安装包。客户端构建脚本正按 [`docs/nativeToolsAndRustBuildDesign.md`](./docs/nativeToolsAndRustBuildDesign.md)（R4–R5）推进纯 Rust `cargo xtask` 迁移，请勿在客户端代码与脚本中新增 `Bun.*` 依赖。
+### 参与贡献与工程约定
 
-### 扩展与二次开发入口
+欢迎通过 Issue、Discussion 与 Pull Request 参与共建（请先阅读 [行为准则](./CODE_OF_CONDUCT.md) 与 [贡献指南](./CONTRIBUTING.md)）。动手改代码前，请关注以下全仓硬性约定：
 
-- **新增客户端内置工具**：一律写在 `crates/codaRuntime/src/builtinTools/`，专属 `.vue` 卡片或配置面板放 `apps/desktop/web/src/components/builtinTools/` 按需懒加载（严禁在 `packages/tools/*` 新建 TS 工具包），并登记到 `packages/bot` 的 `reviewToolCall()`。
-- **编写自定义 v2 工具插件**：基于 [`packages/toolScaffold`](./packages/toolScaffold/readme.md) 与 [`packages/host`](./packages/host/readme.md) 构建单文件 ESM `.tool.js`，在 `codaPluginHost` QuickJS 沙箱中运行。
-- **扩展画布节点 / 文档预览 / 团队 / 技能**：分别参考 [`nodeScaffold`](./packages/nodeScaffold/readme.md)、[`extScaffold`](./packages/extScaffold/readme.md)、[`teamScaffold`](./packages/teamScaffold/readme.md) 与 [`skills`](./packages/skills/readme.md)。
+1. **文档先行、实时同步**：每次改动前先按 [文档地图](./docs/docMap.md) 阅读 [AGENTS.md](./AGENTS.md) 与目标目录 `readme.md`；行为、契约、路由或目录变化时，在同一 PR 中同步更新受影响文档。
+2. **命名与视觉统一**：自有变量、函数、类名、**所有新建文件与文件夹**、Vue 模板标签与组件属性一律使用 **小驼峰（`lowerCamelCase`）**；界面严禁使用 Emoji，统一使用 `@coda/tokens` 语义 Token 与 Tabler 线性图标（见 [设计规范 v2.0](./docs/designSystem.md)）。
+3. **客户端 Rust 优先**：新增客户端后端能力与内置工具一律写在 `crates/*`，前端配套组件按需懒加载；客户端代码与脚本严禁新增 `Bun.*` / `bun:*` 依赖。新增工具必须同步登记至 `packages/bot` 的 `reviewToolCall()`、`builtinToolPlugins` 与 `botToolLabels.ts`。
+4. **显式验证与测试边界**：本仓库不新增自动化测试文件（如 `.test.ts` / `.spec.ts`），请在 PR 中如实记录所执行的 `cargo check/clippy`、`typecheck`、构建和手动验证步骤，以及尚未覆盖的验证边界。
+5. **严格脱敏与安全提交**：严禁提交密钥、访问令牌、个人本机路径、私有服务配置或真实用户数据；安全漏洞请遵循 [安全策略](./SECURITY.md) 私下报告。
 
 ### 必读权威文档
 
-动手改代码前，请务必先按 **[文档地图](./docs/docMap.md)** 阅读对应领域的唯一权威文档：
-
 | 类别 | 权威文档 | 核心内容 |
 | --- | --- | --- |
-| **全仓唯一总纲** | [AGENTS.md](./AGENTS.md) | 文档先行与实时同步、小驼峰命名、四大核心与模块边界、权限审查、桌面落地与审查轮次 |
-| **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓 `apps/`、`crates/`、`packages/` 索引 |
+| **全仓唯一总纲** | [AGENTS.md](./AGENTS.md) | 文档先行与实时同步、小驼峰命名、模块边界、权限审查与公开仓库内容边界 |
+| **阅读导航** | [文档地图](./docs/docMap.md) · [文档目录](./docs/readme.md) | 按任务类型确定必读清单；全仓 `apps/`、`crates/`、`packages/` 总索引 |
 | **Rust 与插件白皮书** | [开发者规则与架构白皮书](./docs/developerWhitepaper.md) | 客户端 Rust 模块边界、C1–C4 跨语言契约、构建期内嵌同步清单与全类型插件规范 |
 | **产品与视觉规范** | [产品系列与模块架构](./docs/productFamily.md) · [Coda 设计规范 v2.0](./docs/designSystem.md) | 产品 ID 与代码归属、模块下载/验签/独立 App 规则；暖纸/Flexoki Black/油墨红视觉与零 Emoji 规范 |
 | **线上 Web 与跨端接力** | [跨端工程交接](./docs/crossDeviceHandoff.md) · [多用户后端](./docs/cloudRuntime.md) | 严格工程清单、本地目录权威、Web 24h 生成中继与跨端接力规则 |
-| **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) | 源码运行、打包与双发布链路、全仓全景快照与 PR 提交流程 |
+| **开发、全景与协作** | [开发与扩展指南](./docs/development.md) · [项目地图](./docs/projectMap.md) · [贡献指南](./CONTRIBUTING.md) · [安全策略](./SECURITY.md) | 源码运行、插件安装协议、双发布链路、全仓全景快照、PR 规范与漏洞披露 |
 
 ---
 
