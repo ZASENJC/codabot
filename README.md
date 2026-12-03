@@ -66,7 +66,7 @@ Coda 是以 **Coda Bot** 为主体的模块化产品家族。除 Coda Bot 外，
   </picture>
 </p>
 
-- **数据存储与模型请求边界**：**存储位置**按模式区分——**本机对话（桌面 / Android）**的工程文件夹、对话历史与本地向量记忆保存在你自己的设备上，云端不保存工程副本；**跨端接力**经中继操作已开启接力的本机工程与本机对话，历史与文件仍留在本机；**Coda Cloud 轻量会话（线上 Web）**独立于本机数据，提示词、模型回复与任务记录会在服务端数据库加密保存（用于恢复历史与多轮上下文），生成结果经私有对象存储短暂中转并在 24 小时后自动清理。**推理请求去向**则取决于当前所选模型——无论本机对话、跨端接力还是线上 Web，发出的提示词与所用会话上下文都会发送到你选用的在线模型网关或自定义供应商（若需推理完全不出本机/内网，可在离线模式接入自建本地模型服务）。
+- **数据存储与模型请求边界**：**数据存储**方面——**本机对话（桌面 / Android）**的工程文件夹、对话历史与本地向量记忆保存在你自己的设备上，云端不保存工程副本；**跨端接力**经中继操作已开启接力的本机工程与本机对话，历史与文件仍留在本机；**Coda Cloud 轻量会话（线上 Web）**独立于本机数据，提示词、模型回复与任务记录会在服务端数据库加密保存（用于恢复历史与多轮上下文），生成结果经私有对象存储短暂中转并在 24 小时后自动清理。**推理请求去向**方面——**跨端接力**与**线上 Web（Coda Cloud）**只能调用当前登录账号有权限的在线模型网关（不开放离线自定义供应商），提示词及所用会话上下文都会发往在线模型网关；**桌面或 Android 本机对话**使用账号模型时同样发往在线模型网关，仅在**桌面或 Android 本机离线模式**下接入自建本地或内网模型服务时，推理请求才完全留在本机/内网而不经过在线网关。
 - **凭据存入系统钥匙串**：账号令牌、离线模型 API Key 与局域网证书私钥由操作系统钥匙串保管（macOS Keychain / Windows Credential Manager / Linux Secret Service / Android KeyStore），绝不落明文、不进页面与日志。
 - **在线网关或离线自带 Key（BYOK）**：桌面端既可登录官方/自建在线账号使用统一模型网关，也完全支持**离线模式接入自己的自定义供应商**（兼容 OpenAI / Anthropic / Gemini 等接口），无需绑定任何云端服务即可在本地独立使用。
 - **跨设备接力与局域网互联**：在线上 Web（含手机浏览器）可选择已开启接力的电脑继续操作本机工程；接力默认关闭，换端编辑须确认接管。局域网内亦可在设置里开启「设备互联」扫码直连。
@@ -121,7 +121,7 @@ Coda 从架构层就围绕**可扩展、可审查、一次实现多端复用**�
 | 扩展类型 | 产物格式 | 运行位置与沙箱 | 脚手架 / 开发入口 | 适用场景 |
 | --- | --- | --- | --- | --- |
 | **自定义 v2 工具插件** | 单文件 `.tool.js`（ESM） | 桌面 QuickJS 沙箱 + Rust `codaHost` C1 能力门禁 | [`@coda/tools-scaffold`](./packages/toolScaffold/readme.md) · [`@coda/host`](./packages/host/readme.md) | 为 Agent 新增外部 API、数据处理或自定义业务工具；支持附带 Vue 对话卡片与配置面板，亦可直接用内置 `pluginBuilder` 在对话内生成编译 |
-| **Work 画布节点** | `.umd.js` | Work 画布页面（Vue 3 + Vue Flow） | [`@coda/nodes-scaffold`](./packages/nodeScaffold/readme.md) · [`@coda/node-shared`](./packages/nodeShared/readme.md) · [9 个内置示例](./packages/nodes/readme.md) | 新增创作积木（支持 `useNode().ai.generate()` 与 `ffmpeg()`）；节点函数经 `canvas` 工具自动开放给 Agent |
+| **Work 画布节点** | `.umd.js` | Work 画布页面（Vue 3 + Vue Flow） | [`@coda/nodes-scaffold`](./packages/nodeScaffold/readme.md) · [`@coda/node-shared`](./packages/nodeShared/readme.md) · [9 个内置示例](./packages/nodes/readme.md) | 新增创作积木（支持 `useNode().ai.generate()` 与 `ffmpeg()`）；节点函数经 `workbench` / `nodeTools` 自动开放给 Agent |
 | **文档与文件扩展** | `ext-*.umd.js` | Work 文档页（Dockview） | [`@coda/ext-scaffold`](./packages/extScaffold/readme.md) · `bun run create:ext <名称>` · [5 个内置示例](./packages/ext/readme.md) | 为任意文件后缀新增自定义预览器或编辑器，直接复用宿主保存队列与文件关联 |
 | **多角色 Agent 团队** | `.agent.zip` | 桌面 `codaRuntime::delegation` | [`@coda/teams-scaffold`](./packages/teamScaffold/readme.md) · [内置示例](./packages/teams/readme.md) | 用 `team.json` + Markdown 编排多成员角色、无环委派图、专属技能与知识库，统一经 `runTeam` 与标准 A2A 调用 |
 | **工作流技能包** | `SKILL.md` + `references/` | 全局 `data/skills/` 或工作区 `skill/` | [`packages/skills`](./packages/skills/readme.md) | 零代码编写领域 SOP、提示词约定与多步编排流程，同名时工作区技能优先 |
