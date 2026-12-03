@@ -40,7 +40,7 @@ type ModuleSettingsEntry = {
   emptyDesc?: string;
 };
 
-// 各模块弹窗配置注册表：Work / Harness / Science 均提供统一「设置」入口，后续新增面板只需挂入对应 component。
+// 各模块弹窗配置注册表：仅挂入实际 `component` 的模块在「设置 → 模块」展示「设置」按钮，后续新增面板只需挂入对应 component。
 const moduleSettingsRegistry: Record<ManagedModuleId, ModuleSettingsEntry> = {
   work: {
     subtitle: "管理功能视图、画布与连线、节点菜单与快捷键。",
@@ -60,7 +60,7 @@ const moduleSettingsRegistry: Record<ManagedModuleId, ModuleSettingsEntry> = {
 };
 
 export function hasModuleSettings(id: ManagedModuleId): boolean {
-  return Boolean(moduleSettingsRegistry[id]);
+  return Boolean(moduleSettingsRegistry[id]?.component);
 }
 </script>
 

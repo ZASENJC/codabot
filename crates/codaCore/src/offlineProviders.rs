@@ -1383,28 +1383,30 @@ impl OfflineProviderStore {
         })
     }
 
+    async fn loadSecretForRecord(
+        &self,
+        record: &ProxyProviderRecord,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, OfflineProviderError> {
+        let Some(wire) = record.apiKeyHandle.as_deref() else {
+            return Ok(None);
+        };
+        let vault = Vault::offlineProvider(&self.profile, &record.id)
+            .map_err(OfflineProviderError::fromVault)?;
+        let handle = CredentialHandle::fromWire(wire).map_err(OfflineProviderError::fromVault)?;
+        let loaded = vault
+            .loadChunkedAsync(&handle, &record.baseUrl)
+            .await
+            .map_err(OfflineProviderError::fromVault)?;
+        Ok(Some(loaded))
+    }
+
     pub(crate) async fn resolveForProxy(
         &self,
         id: &str,
         embedded: Option<&EmbeddedTextModel>,
     ) -> Result<(ProxyProviderRecord, Option<Zeroizing<Vec<u8>>>), OfflineProviderError> {
         let record = self.inspectForPreflight(id, embedded).await?;
-
-        let secret = match record.apiKeyHandle.as_deref() {
-            None => None,
-            Some(wire) => {
-                let vault = Vault::offlineProvider(&self.profile, &record.id)
-                    .map_err(OfflineProviderError::fromVault)?;
-                let handle =
-                    CredentialHandle::fromWire(wire).map_err(OfflineProviderError::fromVault)?;
-                let loaded = vault
-                    .loadChunkedAsync(&handle, &record.baseUrl)
-                    .await
-                    .map_err(OfflineProviderError::fromVault)?;
-                Some(loaded)
-            }
-        };
-
+        let secret = self.loadSecretForRecord(&record).await?;
         Ok((record, secret))
     }
 }
@@ -1456,33 +1458,60 @@ const maxTestBodyBytes: usize = 64 * 1024;
 const modelsTimeout: std::time::Duration = std::time::Duration::from_secs(15);
 const testModelTimeout: std::time::Duration = std::time::Duration::from_secs(25);
 
-fn extractUpstreamError(rawBody: &str, key: Option<&Zeroizing<String>>, status: u16) -> String {
-    let sanitized = match key {
-        Some(k) if !k.is_empty() => rawBody.replace(k.as_str(), ""),
-        _ => rawBody.to_owned(),
-    };
-    let extracted = serde_json::from_str::<serde_json::Value>(&sanitized)
-        .ok()
-        .and_then(|val| {
-            val.pointer("/error/message")
-                .and_then(serde_json::Value::as_str)
-                .or_else(|| val.get("message").and_then(serde_json::Value::as_str))
-                .or_else(|| val.get("detail").and_then(serde_json::Value::as_str))
-                .or_else(|| val.get("error").and_then(serde_json::Value::as_str))
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    let compact: String = extracted
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(160)
+fn extractRedactedErrorMessage(rawBody: &str, key: Option<&Zeroizing<String>>) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(rawBody).ok()?;
+    let extracted = val
+        .pointer("/error/message")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| val.get("message").and_then(serde_json::Value::as_str))
+        .or_else(|| val.get("detail").and_then(serde_json::Value::as_str))
+        .or_else(|| val.get("error").and_then(serde_json::Value::as_str))?;
+    let secrets: Vec<&str> = key
+        .map(|k| k.as_str())
+        .filter(|s| !s.is_empty())
+        .into_iter()
         .collect();
-    if compact.is_empty() {
-        format!("上游返回 HTTP {status}")
+    let redacted = crate::model::redactSensitiveText(extracted, &secrets);
+    let mut collapsed = String::with_capacity(redacted.len().min(160 * 4));
+    let mut lastWasSpace = true;
+    let mut count = 0usize;
+    for ch in redacted.chars() {
+        if count >= 160 {
+            break;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !lastWasSpace {
+                collapsed.push(' ');
+                lastWasSpace = true;
+                count += 1;
+            }
+        } else {
+            collapsed.push(ch);
+            lastWasSpace = false;
+            count += 1;
+        }
+    }
+    let trimmed = collapsed.trim().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn formatProbeFailure(
+    rawBody: &str,
+    key: Option<&Zeroizing<String>>,
+    status: u16,
+    label: &str,
+) -> String {
+    let redacted = extractRedactedErrorMessage(rawBody, key);
+    if (200..300).contains(&status) {
+        match redacted {
+            Some(msg) => format!("上游返回错误：{msg}"),
+            None => format!("上游返回非有效的{label}响应，请检查 Base URL"),
+        }
     } else {
-        format!("HTTP {status}：{compact}")
+        match redacted {
+            Some(msg) => format!("HTTP {status}：{msg}"),
+            None => format!("上游返回 HTTP {status}"),
+        }
     }
 }
 
@@ -1512,19 +1541,72 @@ fn shouldFallbackToResponses(status: u16, body: &str) -> bool {
         || lower.contains("v1/chat/completions")
 }
 
-fn modelsBodyContains(rawBody: &str, targetId: &str) -> bool {
+fn hasJsonError(val: &serde_json::Value) -> bool {
+    if val.get("type").and_then(serde_json::Value::as_str) == Some("error") {
+        return true;
+    }
+    match val.get("error") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => false,
+        Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn matchesModelId(rawId: &str, targetId: &str) -> bool {
+    let trimmed = rawId.trim();
+    trimmed == targetId || trimmed.strip_prefix("models/") == Some(targetId)
+}
+
+fn isValidModelMetadataBody(rawBody: &str, targetId: &str) -> bool {
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
         return false;
     };
-    let items: &[serde_json::Value] = match &parsed {
-        serde_json::Value::Array(list) => list,
+    let Some(obj) = parsed.as_object() else {
+        return false;
+    };
+    if hasJsonError(&parsed) {
+        return false;
+    }
+    let rawId = obj
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| obj.get("name").and_then(serde_json::Value::as_str))
+        .or_else(|| {
+            obj.get("data").and_then(serde_json::Value::as_object).and_then(|d| {
+                d.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| d.get("name").and_then(serde_json::Value::as_str))
+            })
+        })
+        .unwrap_or("");
+    matchesModelId(rawId, targetId)
+}
+
+enum ModelsListCheck {
+    Found,
+    NotFound,
+    Invalid,
+}
+
+fn checkModelsBody(rawBody: &str, targetId: &str) -> ModelsListCheck {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
+        return ModelsListCheck::Invalid;
+    };
+    if hasJsonError(&parsed) {
+        return ModelsListCheck::Invalid;
+    }
+    let items: Option<&[serde_json::Value]> = match &parsed {
+        serde_json::Value::Array(list) => Some(list.as_slice()),
         serde_json::Value::Object(o) => ["data", "models"]
             .iter()
             .find_map(|k| o.get(*k).and_then(serde_json::Value::as_array))
-            .map_or(&[], |v| v.as_slice()),
-        _ => &[],
+            .map(|v| v.as_slice()),
+        _ => None,
     };
-    items.iter().any(|entry| {
+    let Some(items) = items else {
+        return ModelsListCheck::Invalid;
+    };
+    let found = items.iter().any(|entry| {
         let rawId = match entry {
             serde_json::Value::String(s) => s.as_str(),
             serde_json::Value::Object(o) => o
@@ -1534,8 +1616,119 @@ fn modelsBodyContains(rawBody: &str, targetId: &str) -> bool {
                 .unwrap_or(""),
             _ => "",
         };
-        rawId.trim() == targetId
-    })
+        matchesModelId(rawId, targetId)
+    });
+    if found {
+        ModelsListCheck::Found
+    } else {
+        ModelsListCheck::NotFound
+    }
+}
+
+fn isValidEmbeddingResponse(rawBody: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
+        return false;
+    };
+    let Some(obj) = parsed.as_object() else {
+        return false;
+    };
+    if hasJsonError(&parsed) {
+        return false;
+    }
+    obj.get("data")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|list| list.first())
+        .and_then(serde_json::Value::as_object)
+        .and_then(|first| first.get("embedding"))
+        .is_some_and(|emb| {
+            emb.is_array() || emb.as_str().is_some_and(|s| !s.trim().is_empty())
+        })
+}
+
+fn isValidAnthropicResponse(rawBody: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
+        return false;
+    };
+    let Some(obj) = parsed.as_object() else {
+        return false;
+    };
+    if hasJsonError(&parsed) {
+        return false;
+    }
+    let hasContent = obj
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .is_some();
+    let hasIdentity = obj.get("type").and_then(serde_json::Value::as_str) == Some("message")
+        || obj.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+        || obj
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    hasContent && hasIdentity
+}
+
+fn isValidResponsesResponse(rawBody: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
+        return false;
+    };
+    let Some(obj) = parsed.as_object() else {
+        return false;
+    };
+    if hasJsonError(&parsed) {
+        return false;
+    }
+    if obj.get("status").and_then(serde_json::Value::as_str) == Some("failed") {
+        return false;
+    }
+    obj.get("output")
+        .and_then(serde_json::Value::as_array)
+        .is_some()
+        || obj
+            .get("output_text")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+        || (obj.get("object").and_then(serde_json::Value::as_str) == Some("response")
+            && obj
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty()))
+}
+
+fn isValidChatCompletionsResponse(rawBody: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(rawBody) else {
+        return false;
+    };
+    let Some(obj) = parsed.as_object() else {
+        return false;
+    };
+    if hasJsonError(&parsed) {
+        return false;
+    }
+    obj.get("choices")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|list| list.first())
+        .is_some_and(serde_json::Value::is_object)
+}
+
+async fn readBoundedText(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<String, OfflineProviderError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| OfflineProviderError::badGateway("读取上游测试响应失败"))?
+    {
+        if body.len() + chunk.len() > limit {
+            let take = limit.saturating_sub(body.len());
+            body.extend_from_slice(&chunk[..take]);
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 async fn sendJsonProbe(
@@ -1588,20 +1781,8 @@ async fn sendJsonProbe(
             "无法连接供应商地址，请检查 Base URL 与网络状态",
         ));
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| OfflineProviderError::badGateway("读取上游测试响应失败"))?
-    {
-        if body.len() + chunk.len() > maxTestBodyBytes {
-            let take = maxTestBodyBytes.saturating_sub(body.len());
-            body.extend_from_slice(&chunk[..take]);
-            break;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok((status.as_u16(), String::from_utf8_lossy(&body).into_owned()))
+    let body = readBoundedText(&mut response, maxTestBodyBytes).await?;
+    Ok((status.as_u16(), body))
 }
 
 impl OfflineProviderStore {
@@ -1614,51 +1795,102 @@ impl OfflineProviderStore {
         clearApiKey: bool,
         baseChangedAction: &str,
     ) -> Result<ResolvedEndpoint, OfflineProviderError> {
-        let stored = match id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => self.list().await?.into_iter().find(|item| item.id == id),
-            None => None,
-        };
-        let rawBase = baseUrl
+        let requestedBase = baseUrl
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| stored.as_ref().map(|s| s.baseUrl.clone()))
-            .unwrap_or_default();
-        if rawBase.is_empty() {
-            return Err(OfflineProviderError::badRequest("请先填写供应商 Base URL"));
-        }
-        let normalizedBase = normalizeProviderBaseUrl(&rawBase)?;
+            .map(normalizeProviderBaseUrl)
+            .transpose()?;
         let explicit = Zeroizing::new(apiKey.unwrap_or("").trim().to_owned());
-        let sameBase = match &stored {
-            Some(item) => normalizeProviderBaseUrl(&item.baseUrl)? == normalizedBase,
-            None => false,
-        };
-        let key: Option<Zeroizing<String>> = if clearApiKey {
-            None
-        } else if !explicit.is_empty() {
-            Some(explicit)
-        } else if sameBase {
-            let id = stored.as_ref().map(|s| s.id.clone()).unwrap_or_default();
-            let (_, secret) = self.resolveForProxy(&id, None).await?;
-            match secret {
-                Some(bytes) => Some(Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(
-                    |_| {
-                        OfflineProviderError::unavailable(
-                            "KEY_ENCODING",
-                            "服务暂时不可用，请稍后再试",
-                        )
-                    },
-                )?)),
-                None => None,
+
+        let (normalizedBase, explicitProtocol, key) = match id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(providerId) => {
+                let stored = match self.inspectForPreflight(providerId, None).await {
+                    Ok(record) => Some(record),
+                    Err(err) if err.status == 404 => None,
+                    Err(err) => return Err(err),
+                };
+                if clearApiKey {
+                    let normalized = match requestedBase {
+                        Some(base) => base,
+                        None => match stored.as_ref() {
+                            Some(record) => normalizeProviderBaseUrl(&record.baseUrl)?,
+                            None => {
+                                return Err(OfflineProviderError::badRequest(
+                                    "请先填写供应商 Base URL",
+                                ));
+                            }
+                        },
+                    };
+                    (
+                        normalized,
+                        protocol.or_else(|| stored.as_ref().map(|r| r.protocol)),
+                        None,
+                    )
+                } else if !explicit.is_empty() {
+                    let normalized = match requestedBase {
+                        Some(base) => base,
+                        None => match stored.as_ref() {
+                            Some(record) => normalizeProviderBaseUrl(&record.baseUrl)?,
+                            None => {
+                                return Err(OfflineProviderError::badRequest(
+                                    "请先填写供应商 Base URL",
+                                ));
+                            }
+                        },
+                    };
+                    (
+                        normalized,
+                        protocol.or_else(|| stored.as_ref().map(|r| r.protocol)),
+                        Some(explicit),
+                    )
+                } else if let Some(record) = stored {
+                    let recordBase = normalizeProviderBaseUrl(&record.baseUrl)?;
+                    let explicitProtocol = protocol.or(Some(record.protocol));
+                    if let Some(reqBase) = requestedBase
+                        && reqBase != recordBase
+                    {
+                        if record.apiKeyHandle.is_some() {
+                            return Err(OfflineProviderError::badRequest(format!(
+                                "已修改供应商 Base URL，请重新输入对应的 API Key 后再{baseChangedAction}"
+                            )));
+                        }
+                        (reqBase, explicitProtocol, None)
+                    } else {
+                        let secret = self.loadSecretForRecord(&record).await?;
+                        let loadedKey = match secret {
+                            Some(bytes) => {
+                                let raw = String::from_utf8(bytes.to_vec()).map_err(|_| {
+                                    OfflineProviderError::unavailable(
+                                        "KEY_ENCODING",
+                                        "服务暂时不可用，请稍后再试",
+                                    )
+                                })?;
+                                let trimmed = raw.trim().to_owned();
+                                (!trimmed.is_empty()).then_some(Zeroizing::new(trimmed))
+                            }
+                            None => None,
+                        };
+                        (recordBase, explicitProtocol, loadedKey)
+                    }
+                } else {
+                    let normalized = requestedBase.ok_or_else(|| {
+                        OfflineProviderError::badRequest("请先填写供应商 Base URL")
+                    })?;
+                    (normalized, protocol, None)
+                }
             }
-        } else if stored.as_ref().is_some_and(|s| s.hasApiKey) {
-            return Err(OfflineProviderError::badRequest(format!(
-                "已修改供应商 Base URL，请重新输入对应的 API Key 后再{baseChangedAction}"
-            )));
-        } else {
-            None
+            None => {
+                let normalized = requestedBase.ok_or_else(|| {
+                    OfflineProviderError::badRequest("请先填写供应商 Base URL")
+                })?;
+                let key = (!clearApiKey && !explicit.is_empty()).then_some(explicit);
+                (normalized, protocol, key)
+            }
         };
-        let explicitProtocol = protocol.or_else(|| stored.as_ref().map(|s| s.protocol));
+
         let v1Base = toOpenAiV1BaseUrl(&normalizedBase)?;
         Ok(ResolvedEndpoint {
             normalizedBase,
@@ -1668,30 +1900,19 @@ impl OfflineProviderStore {
         })
     }
 
-    /// 用已保存的 Key（同一 Base URL 时）或本次明文 Key 请求 `/models`。钥匙串解封与出站都在本函数内，
-    /// 明文 Key 不返回给调用方。
-    pub async fn fetchModelsPayload(
+    async fn fetchModelsWithResolved(
         &self,
-        request: FetchModelsRequest,
+        resolved: &ResolvedEndpoint,
+        protocolOverride: Option<OfflineProviderProtocol>,
     ) -> Result<FetchedModels, OfflineProviderError> {
-        let resolved = self
-            .resolveEndpoint(
-                request.id.as_deref(),
-                request.protocol,
-                request.baseUrl.as_deref(),
-                request.apiKey.as_deref(),
-                request.clearApiKey,
-                "获取模型",
-            )
-            .await?;
-        let protocol = resolved.explicitProtocol;
-        let normalized = resolved.normalizedBase;
-        let v1Base = resolved.v1Base;
-        let key = resolved.key;
+        let protocol = protocolOverride.or(resolved.explicitProtocol);
+        let normalized = &resolved.normalizedBase;
+        let v1Base = &resolved.v1Base;
+        let key = &resolved.key;
         let anthropic = protocol == Some(OfflineProviderProtocol::Anthropic);
         let mut candidates = Vec::new();
         if anthropic {
-            candidates.push(format!("{}/v1/models", stripTrailingV1(&normalized)));
+            candidates.push(format!("{}/v1/models", stripTrailingV1(normalized)));
         } else {
             candidates.push(format!("{v1Base}/models"));
             if v1Base != normalized {
@@ -1712,7 +1933,7 @@ impl OfflineProviderStore {
             if anthropic {
                 call = call.header("anthropic-version", "2023-06-01");
             }
-            if let Some(key) = &key {
+            if let Some(key) = key {
                 let name = if anthropic {
                     "x-api-key"
                 } else {
@@ -1770,6 +1991,25 @@ impl OfflineProviderStore {
         Err(OfflineProviderError::badGateway(format!(
             "获取上游模型列表失败（HTTP {lastStatus}）"
         )))
+    }
+
+    /// 用已保存的 Key（同一 Base URL 时）或本次明文 Key 请求 `/models`。钥匙串解封与出站都在本函数内，
+    /// 明文 Key 不返回给调用方。
+    pub async fn fetchModelsPayload(
+        &self,
+        request: FetchModelsRequest,
+    ) -> Result<FetchedModels, OfflineProviderError> {
+        let resolved = self
+            .resolveEndpoint(
+                request.id.as_deref(),
+                request.protocol,
+                request.baseUrl.as_deref(),
+                request.apiKey.as_deref(),
+                request.clearApiKey,
+                "获取模型",
+            )
+            .await?;
+        self.fetchModelsWithResolved(&resolved, None).await
     }
 
     /// 对单个模型执行连通性与可用性测试；钥匙串解封与出站都在本函数内，明文 Key 不返回且在错误原文中剔除。
@@ -1839,8 +2079,10 @@ impl OfflineProviderStore {
                         value.set_sensitive(true);
                         call = call.header("authorization", value);
                     }
-                    if let Ok(resp) = call.send().await
+                    if let Ok(mut resp) = call.send().await
                         && resp.status().is_success()
+                        && let Ok(body) = readBoundedText(&mut resp, maxTestBodyBytes).await
+                        && isValidModelMetadataBody(&body, modelId)
                     {
                         return Ok(TestModelOutcome {
                             ok: true,
@@ -1852,29 +2094,33 @@ impl OfflineProviderStore {
                 }
             }
             let fetched = self
-                .fetchModelsPayload(FetchModelsRequest {
-                    id: request.id,
-                    protocol: Some(protocol),
-                    baseUrl: request.baseUrl,
-                    apiKey: request.apiKey,
-                    clearApiKey: request.clearApiKey,
-                })
+                .fetchModelsWithResolved(&resolved, Some(protocol))
                 .await?;
-            return if modelsBodyContains(&fetched.body, modelId) {
-                Ok(TestModelOutcome {
+            return Ok(match checkModelsBody(&fetched.body, modelId) {
+                ModelsListCheck::Found => TestModelOutcome {
                     ok: true,
                     latencyMs: latencyMs(),
                     mode: "metadata".into(),
                     detail: "模型在可用列表中（元数据校验，未消耗生成额度）".into(),
-                })
-            } else {
-                Ok(TestModelOutcome {
+                },
+                ModelsListCheck::NotFound => TestModelOutcome {
                     ok: false,
                     latencyMs: latencyMs(),
                     mode: "metadata".into(),
                     detail: "接口可连通，但模型列表中未找到该模型 ID".into(),
-                })
-            };
+                },
+                ModelsListCheck::Invalid => TestModelOutcome {
+                    ok: false,
+                    latencyMs: latencyMs(),
+                    mode: "metadata".into(),
+                    detail: formatProbeFailure(
+                        &fetched.body,
+                        resolved.key.as_ref(),
+                        200,
+                        "模型列表",
+                    ),
+                },
+            });
         }
 
         if effectiveType == OfflineModelType::Embedding {
@@ -1893,7 +2139,7 @@ impl OfflineProviderStore {
                     &payload,
                 )
                 .await?;
-                if (200..300).contains(&status) {
+                if (200..300).contains(&status) && isValidEmbeddingResponse(&body) {
                     return Ok(TestModelOutcome {
                         ok: true,
                         latencyMs: latencyMs(),
@@ -1911,7 +2157,12 @@ impl OfflineProviderStore {
                 ok: false,
                 latencyMs: latencyMs(),
                 mode: "embedding".into(),
-                detail: extractUpstreamError(&last.1, resolved.key.as_ref(), last.0),
+                detail: formatProbeFailure(
+                    &last.1,
+                    resolved.key.as_ref(),
+                    last.0,
+                    "向量接口",
+                ),
             });
         }
 
@@ -1930,7 +2181,7 @@ impl OfflineProviderStore {
                 &payload,
             )
             .await?;
-            return Ok(if (200..300).contains(&status) {
+            return Ok(if (200..300).contains(&status) && isValidAnthropicResponse(&body) {
                 TestModelOutcome {
                     ok: true,
                     latencyMs: latencyMs(),
@@ -1942,7 +2193,12 @@ impl OfflineProviderStore {
                     ok: false,
                     latencyMs: latencyMs(),
                     mode: "anthropic".into(),
-                    detail: extractUpstreamError(&body, resolved.key.as_ref(), status),
+                    detail: formatProbeFailure(
+                        &body,
+                        resolved.key.as_ref(),
+                        status,
+                        "Anthropic 对话接口",
+                    ),
                 }
             });
         }
@@ -1967,7 +2223,7 @@ impl OfflineProviderStore {
                     &payload,
                 )
                 .await?;
-                if (200..300).contains(&status) {
+                if (200..300).contains(&status) && isValidResponsesResponse(&body) {
                     return Ok((true, status, body));
                 }
                 last = (status, body);
@@ -1993,7 +2249,12 @@ impl OfflineProviderStore {
                     ok: false,
                     latencyMs: latencyMs(),
                     mode: "responses".into(),
-                    detail: extractUpstreamError(&body, resolved.key.as_ref(), status),
+                    detail: formatProbeFailure(
+                        &body,
+                        resolved.key.as_ref(),
+                        status,
+                        "Responses 接口",
+                    ),
                 }
             });
         }
@@ -2033,7 +2294,7 @@ impl OfflineProviderStore {
                 )
                 .await?;
             }
-            if (200..300).contains(&status) {
+            if (200..300).contains(&status) && isValidChatCompletionsResponse(&body) {
                 return Ok(TestModelOutcome {
                     ok: true,
                     latencyMs: latencyMs(),
@@ -2062,7 +2323,12 @@ impl OfflineProviderStore {
             ok: false,
             latencyMs: latencyMs(),
             mode: "chat".into(),
-            detail: extractUpstreamError(&lastChat.1, resolved.key.as_ref(), lastChat.0),
+            detail: formatProbeFailure(
+                &lastChat.1,
+                resolved.key.as_ref(),
+                lastChat.0,
+                "对话接口",
+            ),
         })
     }
 
