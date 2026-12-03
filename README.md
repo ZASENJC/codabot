@@ -142,10 +142,7 @@ import { call } from "@coda/host";
 import type { ToolPluginV2 } from "@coda/tools-scaffold/runtime";
 
 const plugin: ToolPluginV2 = {
-  validateConfig: config => ({
-    apiKey: typeof config.apiKey === "string" ? config.apiKey : "",
-  }),
-  createTools({ config }) {
+  createTools() {
     return [{
       name: "helloNote",
       description: "向插件私有 KV 写入或读取一条笔记。",
@@ -158,10 +155,11 @@ const plugin: ToolPluginV2 = {
       async execute(args, signal) {
         signal.throwIfAborted();
         const prev = await call("kv.get", { key: "lastNote" }, signal);
+        const previousText = prev.state === "found" ? String(prev.value) : "无";
         await call("kv.set", { key: "lastNote", value: String(args.text) }, signal);
         return {
-          content: [{ type: "text", text: `已保存笔记，上一条记录：${prev ?? "无"}` }],
-          details: { configured: Boolean(config.apiKey) },
+          content: [{ type: "text", text: `已保存笔记，上一条记录：${previousText}` }],
+          details: { hadPrevious: prev.state === "found" },
         };
       },
     }];
@@ -193,7 +191,7 @@ bun run --cwd packages/ext/myViewer build
 
 - **静态首行清单与严格版本保护**：单文件插件在首行写入 `/*! codaTool:<JSON> */`（或 `codaNode` / `codaExt`），宿主扫描列表时**不执行插件代码**；非强制覆盖安装必须提供更高的严格 SemVer 2.0.0 版本（冲突返回 HTTP `409`，格式或版本越界返回 `400`）。
 - **C1 实时能力交集门禁**：自定义 v2 工具插件声明的 `capabilities` 只是申请；每次调用都经 Rust `codaHost` 按 **`清单声明 ∩ 主人已授权 ∩ 当次上下文 ∩ 设备限制`** 实时取交集，严格限制命名文件根、公网 HTTPS origin（阻断私网/回环 SSRF 与自动重定向）及配额（单运行时堆上限 32 MiB、CPU 预算 1.5s）。
-- **敏感配置自动脱敏**：在 `configRules` 中标记 `sensitive: true` 或密码框的凭据字段，在管理接口与对外 MCP 返回中统一经 `redactSecrets` 脱敏为 `"[REDACTED]"`，插件外部账号凭据存入系统钥匙串。
+- **凭据隔离与输出脱敏（两层分离）**：外部 API Key、Token 等真实凭据不得经 `validateConfig` 写入普通 `settings.json`（`toolConfigs`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle` 在宿主侧注入出站请求；若配置表单（`configRules`）包含标记 `sensitive: true` 或密码框的字段，管理接口与对外 MCP 返回中会经 `redactSecrets` 自动脱敏为 `"[REDACTED]"`。
 - **本地导入与协议唤起**：支持在「设置 → 插件与 MCP」导入本地产物，也支持网页通过 `coda://install?type=<tool|node|ext|skill|agent>&url=<https://...>` 唤起桌面端并由用户二次确认后安装（详见 [开发与扩展指南](./docs/development.md)）。
 
 ---
@@ -265,7 +263,7 @@ bun run dev           # 启动单 Rust 宿主 (cargo run) + Vite 前端热更新
 | 命令 | 说明 |
 | --- | --- |
 | `bun run dev` / `dev:desktop` / `dev:server` | 从源码启动 Tauri 2 单 Rust 宿主并连接 Vite 热更新（同时直接加载 Work / Harness / Science 模块源码） |
-| `cargo check --workspace --locked` | 检查全部 12 个 Cargo workspace 成员（11 crates + `coda-desktop`，离线纯 Rust 可直接通过） |
+| `cargo check --workspace --locked` | 检查全部 12 个 Cargo workspace 成员（11 crates + `coda-desktop`；已缓存锁文件依赖后纯 Rust 环境离线可直接通过，全新环境首次需先拉取含 Git 依赖在内的 crates） |
 | `cargo clippy --workspace --locked` | 运行 Rust 静态 lint 检查 |
 | `bun run typecheck` | 运行全仓 `@coda/*` TypeScript / Vue 类型检查 |
 | `bun run build` / `build:desktop` | 组装当前平台 Tauri 应用（macOS 同时生成 DMG；可设 `CODA_APP_PRODUCT=work\|harness\|science` 组装独立 App） |

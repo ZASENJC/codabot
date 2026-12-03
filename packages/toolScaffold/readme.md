@@ -95,10 +95,10 @@ import type { ToolPluginV2 } from "@coda/tools-scaffold/runtime";
 
 const plugin: ToolPluginV2 = {
   validateConfig: config => ({
-    apiKey: typeof config.apiKey === "string" ? config.apiKey : "",
+    prefix: typeof config.prefix === "string" ? config.prefix.trim() : "",
   }),
   createTools({ config }) {
-    const apiKey = typeof config.apiKey === "string" ? config.apiKey : "";
+    const prefix = typeof config.prefix === "string" ? config.prefix : "";
     return [{
       name: "exampleTool",
       description: "处理一段文本并返回结果。",
@@ -113,8 +113,8 @@ const plugin: ToolPluginV2 = {
         const text = String(args.text ?? "");
         const result = await call("kv.get", { key: "example" }, signal);
         return {
-          content: [{ type: "text", text: `已处理：${text}` }],
-          details: { length: text.length, configured: apiKey !== "", hasState: result !== null },
+          content: [{ type: "text", text: `已处理：${prefix}${text}` }],
+          details: { length: text.length, hasPrefix: prefix !== "", hasState: result.state === "found" },
         };
       },
     }];
@@ -144,14 +144,14 @@ await createToolConfig({
   configComponent: "src/configPanel.vue",
   configRules: [{
     type: "input",
-    field: "apiKey",
-    title: "API Key",
+    field: "prefix",
+    title: "输出前缀",
     value: "",
-    sensitive: true,
-    props: { type: "password", showPassword: true },
   }],
 }, import.meta.url);
 ```
+
+外部账号凭据或 API Key 不得经 `validateConfig` 落盘至普通 `toolConfigs`（`settings.json`），须经 C1 `secretStore.bind` 存入系统钥匙串并仅持有不透明 `handle`；若 `configRules` 中存在 `sensitive: true` 或密码框字段，管理接口与 MCP 返回中统一由 `redactSecrets` 脱敏。
 
 新增工具后还需完成宿主登记，清单见 [`docs/developerWhitepaper.md` 第 6 章](../../docs/developerWhitepaper.md#6-宿主登记清单与交付验证流程)。
 
