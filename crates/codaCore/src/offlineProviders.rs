@@ -1524,6 +1524,16 @@ fn matchesPinnedAddr(
     })
 }
 
+/// 探测请求会携带 API Key：公网目标必须走 TLS，本机与内网服务保留 http。
+fn requireHttpsForPublic(parsed: &Url) -> Result<(), OfflineProviderError> {
+    if parsed.scheme() == "https" {
+        return Ok(());
+    }
+    Err(OfflineProviderError::badRequest(
+        "公网供应商必须使用 https 地址，避免 API Key 明文传输；本机或内网服务可继续使用 http",
+    ))
+}
+
 async fn buildPinnedProbeClient(
     baseUrl: &str,
     timeout: std::time::Duration,
@@ -1560,6 +1570,9 @@ async fn buildPinnedProbeClient(
                     "禁止连接保留或链路本地地址",
                 ));
             }
+            if crate::origin::publicIp(ip) {
+                requireHttpsForPublic(&parsed)?;
+            }
             vec![std::net::SocketAddr::new(ip, port)]
         }
         Some(url::Host::Ipv6(v6)) => {
@@ -1568,6 +1581,9 @@ async fn buildPinnedProbeClient(
                 return Err(OfflineProviderError::forbidden(
                     "禁止连接保留或链路本地地址",
                 ));
+            }
+            if crate::origin::publicIp(ip) {
+                requireHttpsForPublic(&parsed)?;
             }
             vec![std::net::SocketAddr::new(ip, port)]
         }
@@ -1583,6 +1599,7 @@ async fn buildPinnedProbeClient(
                     "禁止连接云元数据服务地址",
                 ));
             } else if crate::origin::publicName(&lower) {
+                requireHttpsForPublic(&parsed)?;
                 crate::origin::resolvePublicAddresses(&lower, port)
                     .await
                     .map_err(|err| match err {

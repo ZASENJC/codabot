@@ -134,7 +134,7 @@
               :modelValue="formProtocol"
               ariaLabel="接口协议"
               aria-describedby="providerProtocolHint"
-              @update:modelValue="value => (formProtocol = value as ProviderProtocol)"
+              @update:modelValue="value => changeProtocol(value as ProviderProtocol)"
             >
               <selectOption v-for="option in protocolOptions" :key="option.value" :value="option.value" :label="option.label" />
             </selectBox>
@@ -763,12 +763,13 @@ const toggleClearApiKey = () => {
   if (formClearApiKey.value) formApiKey.value = "";
 };
 
-// Anthropic Messages 与固定 OpenAI Responses 只承载文本，切换后已选模型统一按文本处理。
-watch(formProtocol, protocol => {
+// Anthropic Messages 与固定 OpenAI Responses 只承载文本：仅在主人主动切换协议时把已选模型改为文本，编辑回填已有配置时保留原分类。
+const changeProtocol = (protocol: ProviderProtocol) => {
+  formProtocol.value = protocol;
   if (protocol !== "anthropic" && protocol !== "openaiResponses") return;
   newModelType.value = "text";
   formModels.value = formModels.value.map(m => ({ ...m, type: "text" }));
-});
+};
 
 const resetRemoteModelPicker = () => {
   stopRemoteFetch();
