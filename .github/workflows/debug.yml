@@ -1,5 +1,6 @@
 name: Debug build
-# 手动构建单个或全部平台；release.yml 也经 workflow_call 复用这里。
+# 手动构建单个或全部平台（不发布、不签名）；release.yml 也经 workflow_call 并传入 environment: release 复用这里。
+# 公开仓库的日志与构建产物任何登录用户均可见/可下载，严禁向产物或日志写入密钥或内部环境信息。
 
 on:
   workflow_dispatch:
@@ -20,7 +21,7 @@ on:
         type: boolean
         default: false
       androidRelease:
-        description: Android 发布模式（R8 与资源裁剪，关闭调试，使用私有发布签名）
+        description: Android 发布模式（签名密钥位于 release 环境，需由 release.yml 在 main 触发）
         type: boolean
         default: false
   workflow_call:
@@ -41,40 +42,10 @@ on:
       androidRelease:
         type: boolean
         default: false
-    secrets:
-      MACOS_CERTIFICATE_BASE64:
-        description: 包含 Developer ID Application 证书及私钥的 P12 Base64
-        required: false
-      MACOS_CERTIFICATE_PASSWORD:
-        description: P12 导出密码
-        required: false
-      MACOS_NOTARIZATION_KEY_ID:
-        description: App Store Connect 团队 API Key ID
-        required: false
-      MACOS_NOTARIZATION_ISSUER_ID:
-        description: App Store Connect 团队 API Issuer ID
-        required: false
-      MACOS_NOTARIZATION_KEY_BASE64:
-        description: 对应 API 密钥的 P8 私钥文件 Base64
-        required: false
-      CODA_ANDROID_KEYSTORE_BASE64:
-        description: Android 发布签名 Keystore 文件的 Base64 编码
-        required: false
-      CODA_ANDROID_KEYSTORE_PASSWORD:
-        description: Android 发布签名 Keystore 密码
-        required: false
-      CODA_ANDROID_KEY_ALIAS:
-        description: Android 发布签名密钥别名
-        required: false
-      CODA_ANDROID_KEY_PASSWORD:
-        description: Android 发布签名密钥密码
-        required: false
-      CODA_WINDOWS_SIGNING_PFX_BASE64:
-        description: Windows 代码签名 PFX（Windows 兼容格式）的 Base64，未配置时生成未签名包
-        required: false
-      CODA_WINDOWS_SIGNING_PASSWORD:
-        description: Windows 代码签名 PFX 口令
-        required: false
+      environment:
+        description: 绑定的部署环境（发布工作流传入 release，手动调试留空）
+        type: string
+        default: ""
     outputs:
       version:
         description: 实际构建的包版本号
@@ -130,7 +101,7 @@ jobs:
             { target: "windowsX64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/desktop/releases/windowsX64" },
             { target: "macArm64", os: "macos-15", platform: "darwin", arch: "arm64", releaseFolder: "build/desktop/releases/macArm64" },
             { target: "linuxX64", os: "ubuntu-24.04", platform: "linux", arch: "x64", releaseFolder: "build/desktop/releases/linuxX64" },
-            { target: "androidArm64", os: "windows-2025", platform: "win32", arch: "x64", releaseFolder: "build/mobile/releases" },
+            { target: "androidArm64", os: "ubuntu-24.04", platform: "linux", arch: "x64", releaseFolder: "build/mobile/releases" },
           ];
           // 各平台更新链路独立，发布时可只选部分平台。
           const selected = (process.env.buildTarget || "all").split(",").map(name => name.trim()).filter(Boolean);
@@ -154,7 +125,8 @@ jobs:
   build:
     name: 构建 ${{ matrix.target }}
     needs: prepare
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'workflow_dispatch'
+    environment: ${{ inputs.environment }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -176,15 +148,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # ACT: 签名只使用触发工作流的代码，避免额外 ref 引入未审查的 PR 代码。
-          ref: ${{ (matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease) || env.windowsCodesign == '1') && github.sha || needs.prepare.outputs.commit }}
+          ref: ${{ (env.macCodesign == '1' || (matrix.target == 'androidArm64' && inputs.androidRelease) || env.windowsCodesign == '1') && github.sha || needs.prepare.outputs.commit }}
           persist-credentials: false
       - name: 校验签名来源
-        if: matrix.target == 'macArm64' || (matrix.target == 'androidArm64' && inputs.androidRelease) || env.windowsCodesign == '1'
+        if: env.macCodesign == '1' || (matrix.target == 'androidArm64' && inputs.androidRelease) || env.windowsCodesign == '1'
         env:
           buildCommit: ${{ needs.prepare.outputs.commit }}
         run: |
           if [[ "$(git rev-parse HEAD)" != "$buildCommit" ]]; then
-            echo '::error::签名构建不能使用其他提交。请选择对应的工作流分支或标签，并将 ref 留空。'
+            echo '::error::签名构建不能使用其他提交。请选择对应的工作流分支，并将 ref 留空。'
             exit 1
           fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -198,12 +170,20 @@ jobs:
         run: bun -e 'if (process.platform !== process.env.expectedPlatform || process.arch !== process.env.expectedArch) throw new Error("运行器系统或架构与目标不一致");'
       - name: 准备 Android JDK 与 SDK 目录
         if: matrix.target == 'androidArm64'
-        shell: pwsh
         run: |
-          if (!(Test-Path -LiteralPath "$env:JAVA_HOME_17_X64/bin/javac.exe")) { throw '找不到运行器 JDK 17' }
-          if (!$env:ANDROID_HOME -or !(Test-Path -LiteralPath $env:ANDROID_HOME -PathType Container)) { throw '找不到运行器 Android SDK 目录' }
-          "JAVA_HOME=$env:JAVA_HOME_17_X64" >> $env:GITHUB_ENV
-          $env:JAVA_HOME = $env:JAVA_HOME_17_X64
+          if [[ ! -x "${JAVA_HOME_17_X64:-}/bin/javac" ]]; then
+            echo '::error::找不到运行器 JDK 17'
+            exit 1
+          fi
+          if [[ -z "${ANDROID_HOME:-}" || ! -d "$ANDROID_HOME" ]]; then
+            echo '::error::找不到运行器 Android SDK 目录'
+            exit 1
+          fi
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ -x "$sdkmanager" ]]; then
+            awk 'BEGIN{for(i=0;i<50;i++)print "y"}' | "$sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
       - name: 准备 Rust WASM 与 Android 工具链
         if: matrix.target != 'linuxX64'
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable 分支 2026-12
@@ -260,11 +240,9 @@ jobs:
             bash apps/desktop/shell/scripts/linuxSmoke.sh "$appVersion"
       - name: 准备 Android 构建依赖
         if: matrix.target == 'androidArm64'
-        shell: pwsh
         run: bun run --cwd apps/desktop/mobile setup
       - name: 构建 Android APK
         if: matrix.target == 'androidArm64'
-        shell: pwsh
         env:
           androidRelease: ${{ inputs.androidRelease && '1' || '0' }}
           CODA_ANDROID_KEYSTORE_BASE64: ${{ inputs.androidRelease && secrets.CODA_ANDROID_KEYSTORE_BASE64 || '' }}
@@ -388,7 +366,6 @@ jobs:
         run: bun apps/desktop/shell/scripts/smokeLaunch.ts "${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}"
       - name: 命名 Android 安装包
         if: matrix.target == 'androidArm64'
-        shell: pwsh
         env:
           releaseFolder: ${{ matrix.releaseFolder }}/${{ needs.prepare.outputs.version }}
           debugSuffix: ${{ !inputs.androidRelease && '-debug' || '' }}

@@ -37,7 +37,7 @@
 | Coda for Work 协作空间（Workspace：TODO、运维知识库与 MCP、在线文档、调研表、自定义 CF Worker） | [`docs/productFamily.md`](./productFamily.md) 第 4.3、7.9 节 → [`docs/workWorkspaceDesign.md`](./workWorkspaceDesign.md) → [`docs/workspaceMcpGuide.md`](./workspaceMcpGuide.md) → [`packages/workbench/readme.md`](../packages/workbench/readme.md) → [`crates/codaWork/readme.md`](../crates/codaWork/readme.md) | W0–W1b 边界与路由正名（`/work` `/workbench` `/workspace`）、离线 SQLite 与自定义 `apps/workspace`（D1 + 可选 R2）、版本锁异步、强制审稿箱、双通道同构 MCP（`coda_ws_agent_` 令牌与 `ops-kb-skill`）、Coda Bot `workspaceDeployer` 安全部署引导及 52 条 `/api/workspace/*` 路由 |
 | 多平台打包验证 | [`docs/development.md`](./development.md)“开发与构建” → `AGENTS.md`“跨平台与桌面发布”“Bot 本体” | 桌面与 Android 单 Rust 宿主现状、多平台构建与真机验收边界 |
 | 内置工具全量原生 Rust 化与客户端构建链去 Bun（R1–R5） | [`docs/nativeToolsAndRustBuildDesign.md`](./nativeToolsAndRustBuildDesign.md) → [`docs/developerWhitepaper.md`](./developerWhitepaper.md) 第 2–6 章 → [`crates/codaRuntime/readme.md`](../crates/codaRuntime/readme.md) | 15 个内置工具迁入 `codaRuntime::builtinTools`、9 个 `.vue` 组件迁入 `apps/desktop/web` 按需懒加载、保留自定义 v2 插件沙箱、`codaBundler`（`oxc`）消除 `build.rs` 调 Bun 与 `crates/codaTask`（`cargo xtask`）全链路去 Bun 路线 |
-| 发布版本 | [`docs/development.md`](./development.md)“两条发布链路” → `AGENTS.md`“输出要求” | 版本说明格式、推送前检查 |
+| 发布版本 | [`docs/development.md`](./development.md)“托管 CI 发布链路” → `AGENTS.md`“输出要求” | 版本说明格式、分支保护与推送前检查 |
 | 多语言 | [`packages/i18n/readme.md`](../packages/i18n/readme.md) | 只有用户明确要求时才做 |
 
 ## 第 3 步：文档里查不到时

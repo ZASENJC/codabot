@@ -1,13 +1,13 @@
 name: Release Coda Bot
-run-name: Release Coda Bot ${{ github.event_name == 'push' && github.ref_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) }}
-# CI 链路：在 GitHub 托管运行器上构建并启动检查所选平台，再统一交给 publishRelease.ts 发布。
-# 自构建链路（selfBuild.ts）走同一个发布脚本，两条链路的版本闸门、校验和、说明与 latest 规则一致。
+run-name: Release Coda Bot ${{ startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version) }}
+# 正式发布链路：仅在 main 分支手动触发，经 release 环境审批后在 GitHub 托管运行器构建、签名并启动检查所选平台，
+# 全部通过后交给 publishRelease.ts 上传 R2 更新源并发布 GitHub Release。
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 发布版本号（如 2.1.0、2.1.0-rc.1 或 0.0.1-dev.2）
+        description: 发布版本号（如 2.1.0、2.1.0-rc.1 或 0.1.2）
         type: string
         required: true
       targets:
@@ -15,15 +15,12 @@ on:
         type: string
         default: all
       dryRun:
-        description: 只生成本地预演产物，使用测试密钥签名
+        description: 只生成隔离预演产物（不上传 R2、不创建 Release）
         type: boolean
         default: false
       ref:
-        description: 留空使用当前选择的版本；签名构建要求与所选工作流版本为同一提交
+        description: 留空使用当前 main 提交；若填写，只能指向 main 上的提交（签名构建仍要求与当前触发提交一致）
         type: string
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read
@@ -33,32 +30,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verifyMain:
+    name: 校验发布分支与提交来源
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 校验只能在 main 上运行
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::发布工作流只能在 main 分支上触发，当前 ref：${GITHUB_REF}"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.ref != '' }}
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 校验 ref 指向 main 上的提交
+        if: ${{ inputs.ref != '' }}
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          targetCommit="$(git rev-parse --verify "${INPUT_REF}^{commit}" 2>/dev/null || true)"
+          if [[ -z "$targetCommit" ]]; then
+            echo "::error::无法解析 ref：${INPUT_REF}"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$targetCommit" HEAD; then
+            echo "::error::ref（${INPUT_REF} -> ${targetCommit}）不在当前 main 提交历史中，拒绝构建。"
+            exit 1
+          fi
+          echo "ref 校验通过：${targetCommit} 属于 main"
+
   build:
     name: 构建所有平台版本
+    needs: verifyMain
     uses: ./.github/workflows/debug.yml
     with:
       target: ${{ inputs.targets || 'all' }}
       ref: ${{ inputs.ref || github.sha }}
-      version: ${{ inputs.version || github.ref_name }}
+      version: ${{ inputs.version }}
       generatePatch: ${{ !inputs.dryRun }}
       androidRelease: true
-    secrets:
-      MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
-      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-      MACOS_NOTARIZATION_KEY_ID: ${{ secrets.MACOS_NOTARIZATION_KEY_ID }}
-      MACOS_NOTARIZATION_ISSUER_ID: ${{ secrets.MACOS_NOTARIZATION_ISSUER_ID }}
-      MACOS_NOTARIZATION_KEY_BASE64: ${{ secrets.MACOS_NOTARIZATION_KEY_BASE64 }}
-      CODA_ANDROID_KEYSTORE_BASE64: ${{ secrets.CODA_ANDROID_KEYSTORE_BASE64 }}
-      CODA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CODA_ANDROID_KEYSTORE_PASSWORD }}
-      CODA_ANDROID_KEY_ALIAS: ${{ secrets.CODA_ANDROID_KEY_ALIAS }}
-      CODA_ANDROID_KEY_PASSWORD: ${{ secrets.CODA_ANDROID_KEY_PASSWORD }}
-      CODA_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.CODA_WINDOWS_SIGNING_PFX_BASE64 }}
-      CODA_WINDOWS_SIGNING_PASSWORD: ${{ secrets.CODA_WINDOWS_SIGNING_PASSWORD }}
+      environment: release
+    secrets: inherit
 
   release:
     name: 发布 GitHub Release 与更新源
     if: ${{ !inputs.dryRun }}
-    needs: build
+    needs: [verifyMain, build]
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -78,7 +100,7 @@ jobs:
           bun-version-file: package.json
           no-cache: true
       - name: 安装发布脚本依赖
-        # ACT: 发布脚本除签名上传外还会构建平台无关的工作台包（Vite），依赖照常安装，只跳过依赖安装脚本。
+        # ACT: 发布脚本除签名上传外还会构建平台无关的工作台/Harness/Science 模块包（Vite），依赖照常安装，只跳过依赖安装脚本。
         run: bun install --frozen-lockfile --ignore-scripts
       - name: 安装 rclone
         run: |
@@ -102,6 +124,7 @@ jobs:
           CODA_UPDATE_GITHUB_REPOSITORY: ${{ vars.CODA_UPDATE_GITHUB_REPOSITORY }}
           CODA_UPDATE_GITHUB_TOKEN: ${{ secrets.CODA_UPDATE_GITHUB_TOKEN }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL }}
         run: >-
           bun apps/desktop/shell/scripts/publishRelease.ts
           "${{ needs.build.outputs.version }}" "${{ needs.build.outputs.targets }}"
@@ -109,7 +132,7 @@ jobs:
 
   preview:
     name: 预演签名与发布文件布局
-    needs: build
+    needs: [verifyMain, build]
     if: inputs.dryRun
     runs-on: ubuntu-24.04
     timeout-minutes: 90
